@@ -1530,8 +1530,10 @@ impl SpacewarsScenario {
         let lifecycle_started = Instant::now();
         // The tanks fire once the world holds the bodies of just what the
         // game holds, so nothing that has left the game stands in a barrel.
-        // Their rounds then take bodies as the rest of the debris did.
+        // Their guards aim them first, against the same world. Their rounds
+        // then take bodies as the rest of the debris did.
         let mut lifecycle = reconcile_physics(state, dt);
+        state.guard_tanks();
         let fired_from = state.debris.len();
         let fired = state.fire_tanks();
         let rounds = &mut state.debris[fired_from..];
