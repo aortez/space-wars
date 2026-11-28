@@ -12,7 +12,7 @@ const GOVERNMENT: Allegiance = Allegiance::INITIAL_GOVERNMENT;
 const FIRST: Allegiance = Allegiance::Player(PlayerId::PLAYER_1);
 const SECOND: Allegiance = Allegiance::Player(PlayerId::PLAYER_2);
 
-fn idle(state: &mut SpacewarsState, ticks: usize) {
+pub(super) fn idle(state: &mut SpacewarsState, ticks: usize) {
     for _ in 0..ticks {
         SpacewarsScenario::step(state, &[], std::time::Duration::from_secs_f32(1.0 / 60.0));
     }
@@ -20,7 +20,7 @@ fn idle(state: &mut SpacewarsState, ticks: usize) {
 
 /// The proving ground with its planet's spin off and both ships far from it,
 /// after the step that placing a tank needs.
-fn planet() -> SpacewarsState {
+pub(super) fn planet() -> SpacewarsState {
     let mut state = SpacewarsScenario::init_tank_proving_ground(42);
     state.planets[0].wrapper_omega = 0.0;
     state.ships[0].position = Vec2::new(250.0, 850.0);
@@ -32,7 +32,12 @@ fn planet() -> SpacewarsState {
 /// Places a tank fighting for `allegiance` on the planet's material under
 /// `up`, `arc` units along the surface clockwise of it, and completes the
 /// step that the next placement needs.
-fn place(state: &mut SpacewarsState, up: Vec2, arc: f32, allegiance: Allegiance) -> TankId {
+pub(super) fn place(
+    state: &mut SpacewarsState,
+    up: Vec2,
+    arc: f32,
+    allegiance: Allegiance,
+) -> TankId {
     let planet = state.planets[0];
     let up = up.rotate_radians(-arc / planet.radius);
     let tank = state

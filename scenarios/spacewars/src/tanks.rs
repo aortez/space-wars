@@ -14,6 +14,9 @@
 //!
 //! A tank can tell which units near it oppose it, and whether it sees each
 //! one: its [`Opponent`]s and its [`Sight`] of them.
+//!
+//! The game can give a tank a guard, control that runs inside the game's step
+//! and fights from where the tank stands: [`SpacewarsState::guard_tank`].
 
 use std::collections::BTreeMap;
 
@@ -38,6 +41,16 @@ pub use shot_records::{
 #[path = "tanks_sensing.rs"]
 mod sensing;
 pub use sensing::{MAX_OPPONENTS, Opponent, Sight};
+
+#[path = "tanks_ballistics.rs"]
+mod ballistics;
+
+#[path = "tanks_guard.rs"]
+mod guard;
+pub use guard::{
+    GUARD_PLAN_TICKS, GUARD_RANGE, GuardHold, GuardLesson, GuardObservation, START_ELEVATION,
+    STILL_SPEED, STILL_SPIN, STILL_TICKS,
+};
 
 pub const MAX_TANKS: usize = 16;
 /// A tank's health when placed, with its armor whole.
@@ -170,6 +183,8 @@ struct Tank {
     gravity: [Vec2; 3],
     /// The tick its cannon has reloaded by.
     reloaded: u64,
+    /// The tank's guard, while the game gives it one.
+    guard: Option<Box<guard::Guard>>,
 }
 
 impl Tank {
@@ -238,6 +253,8 @@ pub struct TankWork {
     /// Casts along the sight lines that tanks looked along: one for each
     /// [`Sight`] told.
     pub sight_casts: usize,
+    /// Plans that tanks' guards made: one for each guard whose turn it was.
+    pub guard_plans: usize,
 }
 
 /// Most recent placement attempt, including rejected admission.
@@ -417,6 +434,7 @@ impl Tanks {
                 blocked: false,
                 gravity: [Vec2::ZERO; 3],
                 reloaded: 0,
+                guard: None,
             },
         );
         Some(id)
@@ -504,11 +522,12 @@ impl Tanks {
     /// Bounded lookahead in the current contact frame. Refusal only changes motor
     /// intent: no pose correction, teleport, or artificial ground is introduced.
     pub(crate) fn prepare_controls(&mut self, physics: &mut PhysicsWorld, dirty: bool) {
-        // The step's sighting and firing came first, and their casts stay
-        // counted.
+        // The step's sighting, guards and firing came first, and their work
+        // stays counted.
         self.work = TankWork {
             barrel_casts: self.work.barrel_casts,
             sight_casts: self.work.sight_casts,
+            guard_plans: self.work.guard_plans,
             ..TankWork::default()
         };
         for tank in self.actors.values_mut() {
