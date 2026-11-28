@@ -1127,6 +1127,20 @@ fn garden_lab_tree_bed_grows_cuts_and_returns_in_both_renderers() {
                 (&roots["pulls"], &roots["uprooted"]),
                 (&json!(0), &json!(0))
             );
+            // At their next decision the trees' brains see it: some tree
+            // leaning toward the grass, its anchors, and what holds each
+            // point of wood and anchored root.
+            let seen = snapshot(h, |v| tree_tick(v) > tree_tick(&blown));
+            let trees = seen["tree_bed"]["trees"].as_array().unwrap();
+            let leans = trees.iter().filter_map(|t| t["balance"]["lean"].as_i64());
+            assert!(leans.max().is_some_and(|l| l > 0), "{trees:?}");
+            let eldest = &trees[0]["balance"];
+            assert!(eldest["anchors"].as_u64().unwrap() > 20, "{eldest}");
+            let holding = |v: &Value| {
+                let tissues = v["tree_bed"]["tissues"].as_array().unwrap();
+                tissues.iter().filter(|t| t["hold"].is_object()).count()
+            };
+            assert!(holding(&seen) > 50, "{} points held", holding(&seen));
             press(h, &mut s, InputButton::South);
             press(h, &mut s, InputButton::South);
             snapshot(h, |v| {
@@ -1172,6 +1186,10 @@ fn garden_lab_tree_bed_grows_cuts_and_returns_in_both_renderers() {
             let resting = snapshot(h, |v| v["tree_bed"]["wood"]["physical"] == false);
             let later = snapshot(h, |v| tree_tick(v) > tree_tick(&resting));
             assert_eq!(hinges(&later), 0);
+            // At rest no brain sees a balance, or what holds a point.
+            let trees = later["tree_bed"]["trees"].as_array().unwrap();
+            assert!(trees.iter().all(|t| t["balance"].is_null()), "{trees:?}");
+            assert_eq!(holding(&later), 0);
             assert!(dead(&resting) >= dead(&cut));
             assert_eq!(dead(&later), dead(&resting));
             // A trench beside the eldest tree's roots makes the wood physical

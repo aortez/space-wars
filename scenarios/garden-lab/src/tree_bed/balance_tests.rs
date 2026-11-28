@@ -1,0 +1,299 @@
+//! The trees' balance as their brains see it. At rest no tree is a body, and
+//! no brain sees a balance. Standing, each point of a tree sees what the bed
+//! measured of its body just before the decision, the same loads the bed's
+//! inspection shows, and a decision leaves the bodies as they were. The grown
+//! conifer stands straight on all its roots with its weight over its foot. A
+//! gale leans it and its weight toward the grass and loads its roots and
+//! wood. Cut side roots leave fewer anchors to carry more, and in the gale
+//! they carry past their safe load, spend their capacity and let go one after
+//! another as it leans further. Snow on one side draws its weight that way,
+//! as far as it has built up. A trench's bared roots count as lost. With its
+//! clock running, the conifer grows cut roots back within a few decisions,
+//! but at 4x or slower a gale that blows as they are cut uproots it first.
+use super::dirt_tests::select;
+use super::roots_tests::{cut, gale, grown, hold, longest_line, standing};
+use super::*;
+
+/// The eldest tree, which each test watches.
+const ELDEST: u64 = 1;
+
+/// Decide once, and return the balance the eldest tree's brain saw, with
+/// what the bed measured just before: every one of its points saw that
+/// balance, and what held the point.
+fn decide(bed: &mut TreeBed) -> (tree::Balance, tree::Mechanics) {
+    let measured = bed.mechanics(&bed.plants.observe());
+    bed.tick();
+    let round = &bed.rounds[0];
+    let balance = round.records[0].view.whole.balance.unwrap();
+    assert_eq!(measured.balance[&ELDEST], balance);
+    for r in &round.records {
+        assert_eq!(r.view.whole.balance, Some(balance));
+        let hold = measured.holds.get(&r.view.point.tissue).copied();
+        assert_eq!(r.view.point.hold, hold);
+    }
+    (balance, measured)
+}
+
+/// The eldest tree's balance as the last step left it.
+fn now(bed: &TreeBed) -> Option<tree::Balance> {
+    let mechanics = bed.mechanics(&bed.plants.observe());
+    mechanics.balance.get(&ELDEST).copied()
+}
+
+/// A load over its safe one, read as a brain reads it.
+fn thousandths(v: f32) -> u16 {
+    (v * 1000.0).round() as u16
+}
+
+#[test]
+fn a_brain_sees_its_trees_balance_while_its_wood_is_a_body() {
+    // At rest the bed measures nothing, and no point sees a balance or what
+    // holds it.
+    let mut bed = grown();
+    let o = bed.plants.observe();
+    assert_eq!(bed.mechanics(&o), tree::Mechanics::default());
+    bed.tick();
+    for r in bed.rounds.iter().flat_map(|r| &r.records) {
+        assert_eq!((r.view.whole.balance, r.view.point.hold), (None, None));
+    }
+    assert!(!bed.tree_summary().contains("lean"));
+
+    // Standing in the calm, it leans none, its weight lies 4.75 cells over
+    // its foot, and all 32 of its anchors hold with their whole capacity.
+    let mut bed = standing();
+    let wood: f32 = bed
+        .wood
+        .living
+        .values()
+        .map(|s| bed.world.body_mass(s.body()).unwrap())
+        .sum();
+    let (anchors, hinges) = (bed.anchors(), bed.hinges());
+    let (b, m) = decide(&mut bed);
+    assert_eq!((b.lean, b.center), (Some(0), Some([4753, -52])));
+    assert_eq!(b.mass, (wood * 1000.0).round() as u32);
+    assert_eq!(
+        (b.anchors, b.capacity, b.failing, b.lost),
+        (32, 32000, 0, 0)
+    );
+    // Each anchor's and hinge's hold is the load the bed's inspection shows,
+    // and the balance reads the most loaded of each.
+    assert_eq!(m.holds.len(), anchors.len() + hinges.len());
+    for a in &anchors {
+        let load = thousandths(a.utilization);
+        assert_eq!(
+            m.holds[&a.tissue],
+            tree::Hold {
+                load,
+                integrity: 1000
+            }
+        );
+    }
+    for h in &hinges {
+        assert_eq!(m.holds[&h.tissue].load, thousandths(h.utilization));
+    }
+    let most = |loads: Vec<f32>| loads.into_iter().map(thousandths).max().unwrap();
+    assert_eq!(
+        b.anchor_load,
+        most(anchors.iter().map(|a| a.utilization).collect())
+    );
+    assert_eq!(
+        b.hinge_load,
+        most(hinges.iter().map(|h| h.utilization).collect())
+    );
+    assert!(b.anchor_load < b.hinge_load && b.hinge_load < 500, "{b:?}");
+    // The tree's line shows what its brain saw.
+    let line = bed.tree_summary();
+    assert!(
+        line.ends_with(" | lean 0.0°, weight 0.05 left and 4.75 up"),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_gale_leans_the_tree_and_its_weight_toward_the_grass_and_loads_it() {
+    let mut bed = standing();
+    let (calm, _) = decide(&mut bed);
+    gale(&mut bed);
+    hold(&mut bed, 12.0);
+    // A decision leaves its bodies where they were.
+    let plate = bed.wood.plates[&ELDEST].body();
+    let before = bed.world.motion(plate).unwrap();
+    let (b, _) = decide(&mut bed);
+    let after = bed.world.motion(plate).unwrap();
+    assert_eq!(
+        (after.position, after.angle),
+        (before.position, before.angle)
+    );
+    // It leans toward the grass, on its right, and its weight lies that way,
+    // over a third of a cell further than in the calm.
+    assert!(b.lean.unwrap() > 5, "{b:?}");
+    let ([_, calm_across], [_, across]) = (calm.center.unwrap(), b.center.unwrap());
+    assert!(across > calm_across + 300, "{b:?} after {calm:?}");
+    // Its most loaded root carries over five times what it did, and its
+    // wood more too, all within their safe loads.
+    assert!(
+        b.anchor_load > 5 * calm.anchor_load && b.anchor_load < 1000,
+        "{b:?} after {calm:?}"
+    );
+    assert!(b.hinge_load > calm.hinge_load + 200 && b.hinge_load < 1000);
+    assert_eq!((b.anchors, b.failing, b.lost), (32, 0, 0));
+    let line = bed.tree_summary();
+    assert!(line.contains("° right, weight 0.") && line.ends_with(" up"));
+    assert!(longest_line(&bed) <= 192, "{line}");
+}
+
+#[test]
+fn cut_roots_carry_more_then_past_their_safe_load_and_let_go_as_it_leans() {
+    let mut bed = standing();
+    let calm = now(&bed).unwrap();
+    cut(&mut bed, [13, 7]);
+    cut(&mut bed, [11, 7]);
+    hold(&mut bed, 8.0);
+    // Seventeen anchors are left, each with its whole capacity, and the most
+    // loaded carries over half as much again.
+    let left = now(&bed).unwrap();
+    assert_eq!(
+        (left.anchors, left.capacity, left.failing, left.lost),
+        (17, 17000, 0, 0)
+    );
+    assert!(left.anchor_load > 3 * calm.anchor_load / 2, "{left:?}");
+
+    // In the gale, an anchor carries past its safe load before any lets go.
+    // Then they spend their capacity and let go one after another, each
+    // counted lost, while the tree leans further, until it is uprooted.
+    gale(&mut bed);
+    let mut seen = Vec::new();
+    while bed.wood.uprooted == 0 {
+        bed.step_wood(WOOD_DT);
+        seen.extend(now(&bed));
+        assert!(seen.len() < 600, "the gale left it standing");
+    }
+    let failing = seen.iter().position(|b| b.failing > 0).unwrap();
+    let lost = seen.iter().position(|b| b.lost > 0).unwrap();
+    assert!(failing < lost, "{:?}", seen[failing]);
+    assert!(seen[failing].anchor_load > 1000, "{:?}", seen[failing]);
+    for b in &seen {
+        assert_eq!(b.anchors + b.lost, 17, "{b:?}");
+        assert!(b.capacity <= u32::from(b.anchors) * 1000, "{b:?}");
+    }
+    assert!(seen.windows(2).all(|w| w[1].capacity <= w[0].capacity));
+    let last = seen.last().unwrap();
+    assert!(last.lost > 10, "{last:?}");
+    assert!(
+        last.lean.unwrap() > seen[failing].lean.unwrap() + 30,
+        "{last:?}"
+    );
+    // Uprooted, it has no roots to stand on, and the bed measures none.
+    assert_eq!(now(&bed), None);
+}
+
+#[test]
+fn snow_on_one_side_draws_the_trees_weight_toward_it() {
+    let mut bed = standing();
+    let calm = now(&bed).unwrap();
+    // Light snow lands on the tip of the lowest branch toward the grass. As
+    // it builds up, it weighs as much as it bears on the branch.
+    bed.command(Command::LightSnow);
+    bed.step_wood(WOOD_DT);
+    let snow = bed.wood.snow.unwrap();
+    let share = bed.world.gravity_scale(snow.body()).unwrap();
+    assert!(share > 0.0 && share < 0.1, "{share}");
+    let building = now(&bed).unwrap();
+    assert_eq!(
+        building.mass,
+        calm.mass + (snow.mass * share * 1000.0).round() as u32
+    );
+    // Built up, it adds its whole mass, draws the tree's weight toward it by
+    // over a seventh of a cell, and loads the wood more.
+    hold(&mut bed, SNOW_SECONDS + 4.0);
+    let b = now(&bed).unwrap();
+    assert_eq!(b.mass, calm.mass + (LIGHT_SNOW * 1000.0) as u32);
+    let ([_, calm_across], [_, across]) = (calm.center.unwrap(), b.center.unwrap());
+    assert!(across > calm_across + 150, "{b:?} after {calm:?}");
+    assert!(b.hinge_load > calm.hinge_load, "{b:?} after {calm:?}");
+    // Cleared, the tree's weight lies where it did.
+    bed.command(Command::LightSnow);
+    hold(&mut bed, 10.0);
+    let cleared = now(&bed).unwrap();
+    assert_eq!(cleared.mass, calm.mass);
+    let [_, cleared_across] = cleared.center.unwrap();
+    assert!((cleared_across - calm_across).abs() <= 2, "{cleared:?}");
+}
+
+#[test]
+fn a_trench_counts_the_roots_it_lays_bare_as_lost() {
+    let mut bed = standing();
+    select(&mut bed, [13, 4]);
+    bed.command(Command::Dig);
+    hold(&mut bed, 4.0);
+    // Its seven roots in the trench have let go of the dirt for good, and
+    // hold the tree no more: 25 anchors hold it, with their whole capacity.
+    let (b, m) = decide(&mut bed);
+    assert_eq!(bed.dirt.bare_roots.len(), 7);
+    assert_eq!((b.anchors, b.lost, b.capacity), (25, 7, 25000));
+    assert!(
+        bed.dirt
+            .bare_roots
+            .iter()
+            .all(|id| !m.holds.contains_key(id))
+    );
+}
+
+/// Run the bed a frame at a time, as the lab drives it, at `speed` for up to
+/// `seconds` or until a tree is uprooted, and return the balance the eldest
+/// tree's brain saw at each decision.
+fn run(bed: &mut TreeBed, speed: u64, seconds: u32) -> Vec<tree::Balance> {
+    while bed.speed != speed {
+        bed.command(if bed.speed < speed {
+            Command::Faster
+        } else {
+            Command::Slower
+        });
+    }
+    let mut seen = Vec::new();
+    let mut tick = bed.plants.observe().tick;
+    for _ in 0..seconds * 60 {
+        bed.advance(Duration::from_nanos(16_666_667));
+        if bed.wood.uprooted > 0 {
+            break;
+        }
+        let o = bed.plants.observe();
+        if o.tick != tick {
+            tick = o.tick;
+            seen.extend(bed.rounds[0].records[0].view.whole.balance);
+        }
+    }
+    seen
+}
+
+#[test]
+fn the_conifer_grows_cut_roots_back_unless_a_gale_at_4x_or_slower_uproots_it_first() {
+    // With its clock running, the conifer grows back the roots it lost, four
+    // at a decision, until 29 anchors hold it again.
+    let mut bed = standing();
+    cut(&mut bed, [13, 7]);
+    cut(&mut bed, [11, 7]);
+    let anchors: Vec<_> = run(&mut bed, 1, 5).iter().map(|b| b.anchors).collect();
+    assert_eq!(anchors, [17, 21, 25, 29, 29]);
+
+    // Cut while the gale blows, it goes over within two seconds at 1x, its
+    // next decision a whole tick away, and at 4x, a quarter of one away.
+    // Most of the decisions its brain makes first see anchors past their
+    // safe load, and at 1x it makes one at most.
+    for (speed, quarters, most) in [(1, 0, 1), (4, 3, 8)] {
+        let mut bed = standing();
+        gale(&mut bed);
+        hold(&mut bed, 12.0);
+        cut(&mut bed, [13, 7]);
+        cut(&mut bed, [11, 7]);
+        bed.pending_ns = quarters * TICK_MS * 250_000;
+        let seen = run(&mut bed, speed, 2);
+        assert_eq!(bed.wood.uprooted, 1, "{speed}x");
+        assert!(seen.len() <= most, "{speed}x: {seen:?}");
+        let failing = seen.iter().filter(|b| b.failing > 0).count();
+        assert!(
+            seen.is_empty() || 2 * failing > seen.len(),
+            "{speed}x: {seen:?}"
+        );
+    }
+}

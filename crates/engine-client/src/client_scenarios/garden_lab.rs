@@ -151,22 +151,42 @@ impl ClientScenario for GardenLabClientScenario {
         });
         // The tree bed's tissue records add each tissue's last light reading,
         // null where it takes none, and each of the trees' points' kind, bid
-        // and outcome from the last decision. A point born since has not bid.
-        // Each tree of the grove gives its organism, the seed's cell, the
-        // organism whose cone dropped it, if one did, and whether it has
-        // sprouted.
+        // and outcome from the last decision, with what held the point then,
+        // null where nothing did. A point born since has not bid. Each tree
+        // of the grove gives its organism, the seed's cell, the organism
+        // whose cone dropped it, if one did, whether it has sprouted, and its
+        // balance as its brain saw it at the last decision, null while its
+        // wood was at rest.
         let tree_bed = s.tree_bed.as_ref().map(|bed| {
             let bo = bed.plants.observe();
+            let owner: std::collections::BTreeMap<u64, u64> =
+                bo.tissues.iter().map(|t| (t.id, t.organism)).collect();
+            let seen = |organism: u64| {
+                bed.rounds
+                    .iter()
+                    .filter_map(|r| r.records.first())
+                    .find(|r| owner.get(&r.view.point.tissue) == Some(&organism))
+                    .and_then(|r| r.view.whole.balance)
+            };
             let trees: Vec<_> = bed
                 .grove
                 .trees
                 .iter()
                 .map(|tree| {
                     let organism = tree.organism(&bo);
+                    let balance = organism.and_then(seen).map(|b| {
+                        serde_json::json!({
+                            "lean":b.lean,"center":b.center,"mass":b.mass,
+                            "anchors":b.anchors,"anchor_load":b.anchor_load,
+                            "hinge_load":b.hinge_load,"capacity":b.capacity,
+                            "failing":b.failing,"lost":b.lost,
+                        })
+                    });
                     serde_json::json!({
                         "organism":organism,"origin":tree.origin,
                         "parent":organism.and_then(|o| bo.parents.get(&o)),
                         "sprouted":tree.own(&bo).any(|t| t.role == Role::Wood),
+                        "balance":balance,
                     })
                 })
                 .collect();
@@ -181,6 +201,9 @@ impl ClientScenario for GardenLabClientScenario {
                         v["bid"] = serde_json::json!(format!("{:?}", r.bid.action));
                         v["priority"] = serde_json::json!(r.bid.priority);
                         v["outcome"] = serde_json::json!(format!("{:?}", r.outcome));
+                        v["hold"] = serde_json::json!(r.view.point.hold.map(|h| {
+                            serde_json::json!({"load":h.load,"integrity":h.integrity})
+                        }));
                     }
                     v
                 })
