@@ -1039,6 +1039,7 @@ fn each_bird_takes_the_end_of_the_game_as_it_went_for_it() {
             .unwrap();
         let actions = game(&bench.exhibition).revision().actions;
         bench.tick();
+        let shown = bench.visit.age();
         assert_eq!(bench.visit.pose(loser, &bench.exhibition), Pose::Lost);
         assert_eq!(
             bench.visit.pose(loser.other(), &bench.exhibition),
@@ -1086,21 +1087,20 @@ fn each_bird_takes_the_end_of_the_game_as_it_went_for_it() {
         assert!(won.iter().all(|hop| (0.0..=highest).contains(hop)));
         assert!(won[0] > 0.0 && won.last() == Some(&0.0), "{won:?}");
         assert_eq!(bench.visit.duck().lean(), lean);
-        // Nothing more is played, and the visit goes on until it is asked
-        // to pack up.
-        for _ in 0..Pace::CLOCK.turn {
-            bench.tick();
-        }
+        // Nothing more is played. Five seconds after the end showed, the
+        // visit packs up by itself.
         assert!(bench.visit.play().is_some_and(Play::is_over));
+        while !bench.visit.packing() {
+            assert_eq!(bench.tick(), None);
+            assert_eq!(bench.visit.phase(), Phase::Playing);
+            assert_eq!(bench.visit.pose(loser, &bench.exhibition), Pose::Lost);
+            assert_eq!(
+                bench.visit.pose(loser.other(), &bench.exhibition),
+                Pose::Won
+            );
+        }
+        assert_eq!(bench.visit.age(), shown + RESULT_TICKS);
         assert_eq!(game(&bench.exhibition).revision().actions, actions);
-        assert_eq!(bench.visit.phase(), Phase::Playing);
-        // A reach for a move the ended game refused came to nothing.
-        assert_eq!(bench.visit.pose(loser, &bench.exhibition), Pose::Lost);
-        assert_eq!(
-            bench.visit.pose(loser.other(), &bench.exhibition),
-            Pose::Won
-        );
-        assert!(bench.visit.pack());
         bench.tick();
         for bird in [Bird::Crow, Bird::Duck] {
             assert_eq!(bench.visit.pose(bird, &bench.exhibition), Pose::Packing);
@@ -1147,6 +1147,112 @@ fn each_bird_takes_the_end_of_the_game_as_it_went_for_it() {
     let down = nod.iter().filter(|lean| **lean == 1.0).count();
     assert!((15..30).contains(&down), "{nod:?}");
     assert_eq!(nod.last(), Some(&0.0));
+}
+
+#[test]
+fn a_visit_not_ready_to_play_ten_seconds_in_packs_up_and_goes() {
+    // Its ten seconds are made to run out as the duck brings the case, as
+    // the board opens and as the pieces come out.
+    let moments: [(&str, fn(&Visit) -> bool); 3] = [
+        ("bringing", |visit| {
+            visit.duck().task() == Task::Bringing && visit.duck().ticks() >= 90
+        }),
+        ("opening", |visit| {
+            visit.phase() == Phase::Opening && visit.ticks() >= 20
+        }),
+        ("placing", |visit| {
+            visit.phase() == Phase::Placing && visit.ticks() >= 60
+        }),
+    ];
+    for (name, moment) in moments {
+        let mut bench = Bench::new(17);
+        bench.until(name, moment);
+        bench.visit.age = SETUP_TICKS - 1;
+        bench.tick();
+        assert!(bench.visit.packing(), "{name}");
+        bench.leave();
+        assert!(!bench.visit.abandoned(), "{name}");
+        assert_eq!(game(&bench.exhibition).revision().actions, 0, "{name}");
+    }
+    // A visit ready by then plays on.
+    let mut bench = Bench::new(17);
+    bench.until("ready", |visit| visit.ready);
+    bench.visit.age = SETUP_TICKS - 1;
+    bench.tick();
+    assert!(!bench.visit.packing());
+}
+
+#[test]
+fn a_game_that_ends_sends_the_birds_away_early_and_the_next_visit_starts_a_new_match() {
+    // Black mates at its first move, as in the fool's mate.
+    let mut bench = Bench::new(23);
+    let current = bench.exhibition.current.as_mut().unwrap();
+    for text in ["f2f3", "e7e5", "g2g4"] {
+        let color = current.game.position().side_to_move();
+        let mv = Action::Move(Move::parse(text).unwrap());
+        current
+            .game
+            .apply(current.game.revision(), color, mv)
+            .unwrap();
+    }
+    let (white, winner) = (current.bird(Color::White), current.bird(Color::Black));
+    bench.until_play();
+    let mate = loop {
+        assert!(bench.visit.age() < PACK_TICKS, "no mate");
+        if let Some(Event::Act { action, .. }) = bench.tick() {
+            break action;
+        }
+    };
+    assert_eq!(mate, Action::Move(Move::parse("d8h4").unwrap()));
+    assert_eq!(
+        game(&bench.exhibition).outcome(),
+        Some(Outcome::Checkmate {
+            winner: Color::Black
+        })
+    );
+    // Once the queen has arrived, the birds take the end in for five
+    // seconds and play nothing more. Then they pack up and go.
+    bench.until("the mate's arrival", |visit| visit.moving.is_none());
+    let shown = bench.visit.age();
+    while !bench.visit.packing() {
+        assert_eq!(bench.tick(), None);
+        assert_eq!(bench.visit.pose(winner, &bench.exhibition), Pose::Won);
+        assert_eq!(
+            bench.visit.pose(winner.other(), &bench.exhibition),
+            Pose::Lost
+        );
+    }
+    assert_eq!(bench.visit.age(), shown + RESULT_TICKS);
+    bench.leave();
+    assert!(!bench.visit.abandoned());
+    assert!(bench.visit.age() < PACK_TICKS / 2);
+    assert_eq!(game(&bench.exhibition).revision().actions, 4);
+
+    // The next visit starts a new match, in which the other bird plays
+    // White.
+    let next = bench.exhibition.admit();
+    assert_eq!(next.number(), 2);
+    assert_eq!(next.game().revision().actions, 0);
+    assert_eq!(next.bird(Color::White), white.other());
+}
+
+#[test]
+fn play_that_stops_before_the_game_has_ended_has_the_visit_pack_up_at_once() {
+    // A move made behind the birds' backs, so that the action the bird to
+    // move reaches for no longer fits the game.
+    let mut bench = Bench::new(29);
+    bench.until_play();
+    let current = bench.exhibition.current.as_mut().unwrap();
+    let color = current.game.position().side_to_move();
+    let mv = Action::Move(Move::parse("e2e4").unwrap());
+    current
+        .game
+        .apply(current.game.revision(), color, mv)
+        .unwrap();
+    let ticked = bench.until("packing", Visit::packing);
+    assert_eq!(ticked, Pace::CLOCK.turn);
+    bench.leave();
+    assert_eq!(game(&bench.exhibition).revision().actions, 1);
 }
 
 /// Stands a fixed wall in `world` across the way out of the crow of `stage`,
@@ -2245,6 +2351,121 @@ fn a_stranded_spaceling_goes_by_the_chess_crow_as_by_the_crows_that_visit() {
     assert_eq!(at_the_board(&state), [None, None]);
 }
 
+/// Whether both of the visit's birds are at their seats.
+fn seated(visit: &Visit) -> bool {
+    visit.crow().task() == crow::Task::Seated && visit.duck().task() == Task::Seated
+}
+
+#[test]
+fn a_visit_plays_until_110_seconds_in_and_is_gone_within_its_two_minutes() {
+    let turn = Pace::CLOCK.turn;
+    let reading = |minute| ClockAction::set_reading(ClockReading::new(10, minute, 0).unwrap());
+    for aspect_ratio in [800.0 / 480.0, 1024.0 / 768.0, 480.0 / 800.0, 1280.0 / 720.0] {
+        let view = format!("{aspect_ratio:.3}");
+        let config = ClockConfig {
+            event_profile: ClockEventProfile::Off,
+            aspect_ratio,
+            ..ClockConfig::default()
+        };
+        let mut state = ClockScenario::init(config, 71);
+        ClockScenario::step(&mut state, &[reading(8)], Duration::ZERO);
+        state.admit_chess_visit().expect("a visit");
+        let (mut ready, mut packed, mut acted) = (None, None, Vec::new());
+        let (mut held, mut lasted) = (false, 0);
+        while let Some(visit) = state.chess_visit() {
+            let age = visit.age();
+            assert!(!visit.abandoned(), "{view}: tick {age}");
+            if visit.phase() == Phase::Playing && seated(visit) {
+                ready.get_or_insert(age);
+            }
+            if visit.packing() {
+                packed.get_or_insert(age);
+            }
+            if actions_of(&state) as usize > acted.len() {
+                acted.push(age);
+            }
+            // Steps that take no time, as when the host hands the Clock a
+            // reading, hold the visit where it is, its first move on its
+            // way and all.
+            if !held && visit.moving.is_some() {
+                held = true;
+                let before = state.chess_state();
+                ClockScenario::step(&mut state, &[reading(9)], Duration::ZERO);
+                for _ in 0..FIXED_HZ * 10 {
+                    ClockScenario::step(&mut state, &[], Duration::ZERO);
+                }
+                assert_eq!(state.chess_state(), before, "{view}");
+                assert_eq!(state.chess_visit().unwrap().age(), age, "{view}");
+            }
+            ticks(&mut state, 1);
+            lasted = age + 1;
+        }
+        assert!(held, "{view}");
+        // The birds were ready to play within the visit's first ten
+        // seconds, and moved every five seconds from then until it packed
+        // up, 110 seconds in. No move was hurried, and none begun after.
+        let ready = ready.expect("the birds played");
+        assert!(ready < SETUP_TICKS, "{view}: ready at {ready}");
+        assert!(acted[0] - ready <= turn, "{view}: {acted:?}");
+        assert!(
+            acted.windows(2).all(|pair| pair[1] - pair[0] == turn),
+            "{view}: {acted:?}"
+        );
+        assert_eq!(packed, Some(PACK_TICKS), "{view}");
+        let last = *acted.last().unwrap();
+        assert!(PACK_TICKS - turn < last && last <= PACK_TICKS, "{view}");
+        // Its board and birds had gone within its two minutes, and the
+        // arena kept nothing of it.
+        assert!(lasted <= VISIT_TICKS, "{view}: {lasted} ticks");
+        assert!(!state.arena.holds(arena::Owner::Chess), "{view}");
+
+        // The game was left as it stood, for the next visit to go on with.
+        let left = state.chess().current().unwrap().clone();
+        assert_eq!(left.game().outcome(), None, "{view}");
+        assert_eq!(left.game().revision().actions as usize, acted.len());
+        state.admit_chess_visit().expect("the next visit");
+        assert_eq!(state.chess().current(), Some(&left), "{view}");
+        assert_eq!(state.chess_state().unwrap().actions as usize, acted.len());
+    }
+}
+
+#[test]
+fn a_visit_still_there_when_its_two_minutes_are_up_is_over_where_it_stands() {
+    let mut reference = furnished(37);
+    let mut state = furnished(37);
+    let owners = state.arena.owners().to_vec();
+    let accounting = state.arena_accounting();
+    state.admit_chess_visit().expect("a visit");
+    // The visit packs up after its first move, and its time is made to run
+    // out as the duck steps up to the case.
+    while !state
+        .chess_visit()
+        .is_some_and(|visit| visit.duck().task() == Task::Fetching)
+    {
+        if actions_of(&state) == 1 {
+            state.pack_chess_visit();
+        }
+        ticks(&mut state, 1);
+        ticks(&mut reference, 1);
+    }
+    assert_eq!(own(&state), [BOARD, DUCK, CROW]);
+    state.chess_visit.as_mut().unwrap().age = VISIT_TICKS;
+    ticks(&mut state, 1);
+    ticks(&mut reference, 1);
+    // Its board and birds left the arena before its next step, and the
+    // visit with them, once. Nothing else changed.
+    assert!(state.chess_visit().is_none());
+    assert_eq!(state.arena.owners(), owners);
+    assert_eq!(entities(&state), entities(&reference));
+    let now = state.arena_accounting();
+    assert_eq!(now.steps, reference.arena_accounting().steps);
+    assert_eq!(
+        (now.granted, now.released),
+        (accounting.granted + 1, accounting.released + 1)
+    );
+    assert_eq!(actions_of(&state), 1);
+}
+
 #[test]
 fn the_fixture_stages_visit_after_visit_and_each_goes_on_with_the_match() {
     use crate::chess::FixtureStart;
@@ -2264,8 +2485,9 @@ fn the_fixture_stages_visit_after_visit_and_each_goes_on_with_the_match() {
     assert!(state.chess_visit().is_none() && state.chess().current().is_none());
     hear_the_time(&mut state);
 
-    // Each visit comes after the fixture's pause, plays its two moves and
-    // packs up, and the next goes on with the same match from there.
+    // Each visit comes after the fixture's pause and stays until it packs up
+    // by itself, 110 seconds in. The next goes on with the same match from
+    // there.
     let moves = |state: &ClockState| {
         state
             .chess()
@@ -2274,7 +2496,8 @@ fn the_fixture_stages_visit_after_visit_and_each_goes_on_with_the_match() {
     };
     let mut sides = Vec::new();
     let mut lengths = Vec::new();
-    for visit in 1..=3u32 {
+    let mut played = 0;
+    for visit in 1..=2u32 {
         // The tick in which a visit left was the first without one.
         let waited = u64::from(visit > 1);
         ticks(&mut state, FixtureStart::PAUSE - 1 - waited);
@@ -2291,26 +2514,23 @@ fn the_fixture_stages_visit_after_visit_and_each_goes_on_with_the_match() {
             1,
             "visit {visit}"
         );
-        assert_eq!(moves(&state), 2 * (visit as usize - 1), "visit {visit}");
-        let (mut lasted, mut setup, mut played) = (0, 0, 0);
+        assert_eq!(moves(&state), played, "visit {visit}");
+        let (mut lasted, mut packed) = (0, None);
         while let Some(visit) = state.chess_visit() {
             assert!(lasted < LONGEST, "the visit never left");
-            match visit.phase() {
-                Phase::Arriving | Phase::Opening | Phase::Placing => setup += 1,
-                Phase::Playing => played += 1,
-                _ => {}
+            if visit.packing() {
+                packed.get_or_insert(visit.age());
             }
             ticks(&mut state, 1);
             lasted += 1;
         }
-        // Its board was set up within the ten seconds a visit has for
-        // that, it played for the fixture's time, and it took no longer
-        // than ten seconds more to pack up and go.
-        assert!(setup < 10 * 60, "visit {visit}: {setup} ticks of setup");
-        assert_eq!(played, FixtureStart::PLAY + 1, "visit {visit}");
-        assert!(lasted - setup - played < 10 * 60, "visit {visit}");
+        assert_eq!(packed, Some(PACK_TICKS), "visit {visit}");
+        assert!(lasted <= VISIT_TICKS, "visit {visit}: {lasted} ticks");
         lengths.push(lasted);
-        assert_eq!(moves(&state), 2 * visit as usize, "visit {visit}");
+        assert!(moves(&state) > played, "visit {visit}");
+        played = moves(&state);
+        let current = state.chess().current().unwrap();
+        assert_eq!(current.game().outcome(), None, "visit {visit}");
     }
     assert!(sides.iter().all(|side| *side == sides[0]), "{sides:?}");
     assert!(

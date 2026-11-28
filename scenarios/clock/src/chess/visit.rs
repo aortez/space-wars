@@ -7,10 +7,21 @@
 //! seat. As soon as the duck is clear of the board's place the case opens
 //! out, and the pieces of the match in hand come out onto their squares,
 //! each player's from its own back rank outward. Then the birds play, as
-//! [`Play`] paces them, until the host asks the visit to pack up. No action
-//! is searched for or taken after that: the pieces go back, the board folds
-//! into its case, the crow flies out, and the duck picks the case up and
-//! walks out with it. The match keeps every action its game accepted.
+//! [`Play`] paces them, until the visit packs up. No action is searched for
+//! or taken after that: the pieces go back, the board folds into its case,
+//! the crow flies out, and the duck picks the case up and walks out with it.
+//! The match keeps every action its game accepted.
+//!
+//! A visit has two minutes, from its admission until its birds and its board
+//! have gone. Only the ticks that move time count, so a pause holds them.
+//! Within its first ten seconds the board must be set up and both birds at
+//! their seats, or the visit packs up. It packs up 110 seconds in at the
+//! latest, which leaves ten for putting the board away and going. Nothing is
+//! hurried for that: a game unfinished then goes on at the next visit. Once
+//! play stops the visit packs up early: at once, or, when the game has
+//! ended, once the birds have taken the result in for five seconds. A visit
+//! still in the scene at the end of its two minutes is over where it stands.
+//! The host can also ask a visit to pack up at any time.
 //!
 //! Play goes on only while both birds are at their seats. A crow knocked off
 //! its seat, or a bird not at its seat yet, holds the turn where it is. The
@@ -53,12 +64,12 @@
 //! until the duck carries the case out. Where it does not, as when the drain
 //! opens under them or an event or a duck's visit takes the floor, the duck
 //! could neither stay nor take the board away. The visit is then over where
-//! it stands, before the arena's next step. Where only the crow's room has lost its floor, the crow flies
-//! out at once and the visit packs up. Every half second the visit also
-//! looks at what stands in the board's place and in the birds' rooms. Found
-//! there at two looks in a row, anything but its own board and birds, a
-//! plant or water has the visit pack up, so what only passes through does
-//! not.
+//! it stands, before the arena's next step. Where only the crow's room has
+//! lost its floor, the crow flies out at once and the visit packs up. Every
+//! half second the visit also looks at what stands in the board's place and
+//! in the birds' rooms. Found there at two looks in a row, anything but its
+//! own board and birds, a plant or water has the visit pack up, so what only
+//! passes through does not.
 
 use engine_chess::{Action, Color, Outcome, PieceKind, Position, Square};
 use engine_chess_board::{Board, Presentation, Selection, Squares, Transition};
@@ -71,8 +82,9 @@ use engine_rapier::world::{
 use super::crow::{self, Crow};
 use super::duck::{self, Duck, Task};
 use super::stage::{Area, Scene, Side, Stage};
-use super::{Bird, Event, Exhibition, Pace, Play, Pose};
+use super::{Bird, Event, Exhibition, Match, Pace, Play, Pose};
 use crate::arena::ids::canonical;
+use crate::events::FIXED_HZ;
 use crate::layout::Layout;
 
 #[cfg(test)]
@@ -120,6 +132,18 @@ impl Timed for Phase {
 
 /// How long a move takes to travel to its square, in ticks.
 pub const MOVE_TICKS: u64 = 30;
+
+/// The most a visit lasts, in ticks that move time: from its admission until
+/// its birds and its board have gone.
+pub const VISIT_TICKS: u64 = 120 * FIXED_HZ as u64;
+/// How long a visit has from its admission to set up its board and seat both
+/// birds at it.
+pub const SETUP_TICKS: u64 = 10 * FIXED_HZ as u64;
+/// How far into its time a visit packs up at the latest. The rest is for
+/// putting the board away and going.
+pub const PACK_TICKS: u64 = 110 * FIXED_HZ as u64;
+/// How long the birds take the end of their game in before they pack up.
+pub const RESULT_TICKS: u64 = 5 * FIXED_HZ as u64;
 
 /// How many ticks apart the visit looks at what stands on its stage, and at
 /// how many looks in a row it must find something there to pack up.
@@ -185,6 +209,11 @@ pub struct Visit {
     abandoned: bool,
     /// Ticks since the visit was admitted.
     age: u64,
+    /// The board has been set up, with both birds at their seats.
+    ready: bool,
+    /// The visit's age when its birds began to take the end of their game
+    /// in.
+    ended: Option<u64>,
     /// What the visit found wrong with its stage.
     trouble: Option<Trouble>,
     /// How many looks in a row have found something on the stage.
@@ -239,6 +268,8 @@ impl Visit {
             duck: Duck::new(&stage, layout, world),
             abandoned: false,
             age: 0,
+            ready: false,
+            ended: None,
             trouble: None,
             taken: 0,
         }
@@ -260,6 +291,17 @@ impl Visit {
     /// Ticks into the phase.
     pub fn ticks(&self) -> u64 {
         self.ticks
+    }
+
+    /// Ticks since the visit was admitted, of the [`VISIT_TICKS`] it has.
+    pub fn age(&self) -> u64 {
+        self.age
+    }
+
+    /// Whether the visit is packing up or has ended, so that no action is
+    /// searched for or taken.
+    pub fn packing(&self) -> bool {
+        self.packing
     }
 
     /// Play at the board, while the birds play.
@@ -436,9 +478,12 @@ impl Visit {
 
     /// Has the duck go on with the case as far as it has got, gives the
     /// board in `world` the shape it has now, and steers the birds for the
-    /// step to come. The host calls this before the arena's step.
+    /// step to come. A visit whose time is up is over where it stands, and
+    /// its board and birds leave `world` before the step. The host calls
+    /// this before the arena's step.
     pub fn drive(&mut self, world: &mut PhysicsWorld) {
-        if self.trouble == Some(Trouble::Floor) && !self.abandoned {
+        let over = self.age >= VISIT_TICKS || self.trouble == Some(Trouble::Floor);
+        if over && !self.abandoned {
             self.abandon(world);
         }
         if !self.abandoned {
@@ -584,9 +629,47 @@ impl Visit {
         self.crow.observe(world);
         self.duck.observe(world);
         let event = self.advance(exhibition);
+        self.keep_time(exhibition);
         self.crow.set_pose(self.pose(Bird::Crow, exhibition));
         self.duck.set_pose(self.pose(Bird::Duck, exhibition));
         event
+    }
+
+    /// Has the visit pack up when its time says so, as the
+    /// [module documentation](self) says: when it is not ready to play
+    /// within the time for setup, when play has stopped, and when it is 110
+    /// seconds in. Play that stopped because the game ended has the visit
+    /// pack up once its birds have taken the result in.
+    fn keep_time(&mut self, exhibition: &Exhibition) {
+        if self.phase == Phase::Playing && self.at_board() {
+            self.ready = true;
+        }
+        if self.packing {
+            return;
+        }
+        let result = self
+            .current(exhibition)
+            .and_then(|current| current.game.outcome());
+        if result.is_some() && self.moving.is_none() && self.reaching.is_none() {
+            self.ended.get_or_insert(self.age);
+        }
+        let stopped = match self.ended {
+            Some(ended) => self.age >= ended + RESULT_TICKS,
+            None => result.is_none() && self.play.as_ref().is_some_and(Play::is_over),
+        };
+        let late = !self.ready && self.age >= SETUP_TICKS;
+        if late || stopped || self.age >= PACK_TICKS {
+            self.pack();
+        }
+    }
+
+    /// The match the visit was admitted to, while it is `exhibition`'s match
+    /// in hand.
+    fn current<'a>(&self, exhibition: &'a Exhibition) -> Option<&'a Match> {
+        exhibition
+            .current
+            .as_ref()
+            .filter(|current| current.seed == self.session)
     }
 
     /// The board's part of a tick.
@@ -639,10 +722,7 @@ impl Visit {
         {
             self.enter(next);
             if next == Phase::Playing {
-                let current = exhibition
-                    .current
-                    .as_ref()
-                    .filter(|current| current.seed == self.session);
+                let current = self.current(exhibition);
                 // A match no longer in hand plays nothing, and the visit
                 // packs up.
                 match current {
@@ -708,10 +788,7 @@ impl Visit {
             // A move on its way arrives before either bird takes it in.
             Phase::Playing if self.moving.is_some() => Pose::Waiting,
             Phase::Playing => {
-                let current = exhibition
-                    .current
-                    .as_ref()
-                    .filter(|current| current.seed == self.session);
+                let current = self.current(exhibition);
                 let ended = current.and_then(|current| Some((current, current.game.outcome()?)));
                 match ended {
                     None => Pose::Waiting,
@@ -733,11 +810,7 @@ impl Visit {
 
     /// What the board shows now, of `exhibition`'s match in hand.
     pub fn show(&self, exhibition: &Exhibition) -> Show {
-        let game = exhibition
-            .current
-            .as_ref()
-            .filter(|current| current.seed == self.session)
-            .map(|current| &current.game);
+        let game = self.current(exhibition).map(|current| &current.game);
         match self.phase {
             Phase::Arriving | Phase::Leaving => {
                 return Show::Case(self.duck.case().unwrap_or_else(|| self.stage.case()));
@@ -788,10 +861,7 @@ impl Visit {
     /// hand: its board and the birds of it that are in the scene.
     pub fn state(&self, exhibition: &Exhibition) -> ClockChessState {
         let milli = |value: f32| (value * 1000.0).round() as i32;
-        let current = exhibition
-            .current
-            .as_ref()
-            .filter(|current| current.seed == self.session);
+        let current = self.current(exhibition);
         let board = self.stage.board;
         let mut actors = Vec::new();
         if self.crow.present() {
