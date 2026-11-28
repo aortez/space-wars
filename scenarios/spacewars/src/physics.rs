@@ -2136,7 +2136,7 @@ pub(super) fn ship_entity(index: usize) -> PhysicsId {
     PhysicsId::new(SHIP_ENTITY_BASE + index as u64)
 }
 
-fn rover_entity(id: u64) -> PhysicsId {
+pub(super) fn rover_entity(id: u64) -> PhysicsId {
     debug_assert!(id < DEBRIS_ENTITY_BASE - ROVER_ENTITY_BASE);
     PhysicsId::new(ROVER_ENTITY_BASE + id)
 }
