@@ -1,7 +1,8 @@
 //! What a tank can tell of the units around it: which of them oppose it,
-//! where they are and how they move, and whether it can see them. Telling a
-//! tank's opponents casts nothing. Each sight line is one cast, and the
-//! tanks' work counts every tank's together.
+//! where they are and how they move, which of its own side stand near a
+//! point, and whether it can see them. Telling a tank's opponents or friends
+//! casts nothing. Each sight line is one cast, and the tanks' work counts
+//! every tank's together.
 
 use engine_core::Vec2;
 use engine_rapier::world::{ColliderId, PhysicsWorld, RayCastOptions};
@@ -59,23 +60,9 @@ impl SpacewarsState {
         else {
             return Vec::new();
         };
-        let player = |index| PlayerId::from_index(index).map(Allegiance::Player);
-        let ships = self.ships.iter().enumerate().filter(|(_, ship)| !ship.dead);
-        let ships =
-            ships.filter_map(|(seat, ship)| Some((ShotBody::Ship(seat), player(ship.owner_id)?)));
-        let pilots = (0..SPACEWARS_PLAYER_COUNT)
-            .filter_map(|seat| Some((ShotBody::Spaceling(seat), player(seat)?)));
-        let rovers = self.rovers.iter().filter(|rover| !rover.dead);
-        let rovers =
-            rovers.filter_map(|rover| Some((ShotBody::Rover(rover.id), player(rover.owner_id)?)));
-        let tanks = actors.iter().filter(|&(&other, _)| other != id);
-        let tanks =
-            tanks.map(|(&other, other_tank)| (ShotBody::Tank(other), other_tank.allegiance));
-        let mut opponents: Vec<Opponent> = ships
-            .chain(pilots)
-            .chain(rovers)
-            .chain(tanks)
-            .filter(|&(_, side)| side != tank.allegiance && !self.eliminated(side))
+        let mut opponents: Vec<Opponent> = self
+            .units()
+            .filter(|&(_, side)| side != tank.allegiance)
             .filter_map(|(body, _)| {
                 let motion = self.shot_target_motion(body)?;
                 let distance = motion.position.distance_to(pivot);
@@ -89,6 +76,48 @@ impl SpacewarsState {
         opponents.sort_by(|a, b| a.distance.total_cmp(&b.distance).then(a.body.cmp(&b.body)));
         opponents.truncate(MAX_OPPONENTS);
         opponents
+    }
+
+    /// The nearest unit that fights for tank `id`'s side, other than the tank
+    /// itself, with its center of mass within `range` of `point`, and the
+    /// first of their bodies where two are as near. A unit counts as it does
+    /// among a tank's opponents.
+    pub fn tank_friend_near(&self, id: TankId, point: Vec2, range: f32) -> Option<ShotBody> {
+        let side = self.physics.tanks.actors.get(&id)?.allegiance;
+        let friends = self
+            .units()
+            .filter(|&(body, unit)| unit == side && body != ShotBody::Tank(id));
+        friends
+            .filter_map(|(body, _)| {
+                let distance = self.shot_target_motion(body)?.position.distance_to(point);
+                (distance <= range).then_some((body, distance))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
+            .map(|(body, _)| body)
+    }
+
+    /// The units that count, each with the side it fights for: ships and pods,
+    /// pilots on foot and rovers fight for their players, and tanks for their
+    /// own sides. A unit counts while the game holds it and its player, if it
+    /// fights for one, is still in the game. Whether the world holds its body
+    /// is the caller's to ask.
+    fn units(&self) -> impl Iterator<Item = (ShotBody, Allegiance)> + '_ {
+        let player = |index| PlayerId::from_index(index).map(Allegiance::Player);
+        let ships = self.ships.iter().enumerate().filter(|(_, ship)| !ship.dead);
+        let ships = ships
+            .filter_map(move |(seat, ship)| Some((ShotBody::Ship(seat), player(ship.owner_id)?)));
+        let pilots = (0..SPACEWARS_PLAYER_COUNT)
+            .filter_map(move |seat| Some((ShotBody::Spaceling(seat), player(seat)?)));
+        let rovers = self.rovers.iter().filter(|rover| !rover.dead);
+        let rovers = rovers
+            .filter_map(move |rover| Some((ShotBody::Rover(rover.id), player(rover.owner_id)?)));
+        let tanks = self.physics.tanks.actors.iter();
+        let tanks = tanks.map(|(&other, tank)| (ShotBody::Tank(other), tank.allegiance));
+        ships
+            .chain(pilots)
+            .chain(rovers)
+            .chain(tanks)
+            .filter(|&(_, side)| !self.eliminated(side))
     }
 
     /// Whether `side` is a player the game holds eliminated. A match

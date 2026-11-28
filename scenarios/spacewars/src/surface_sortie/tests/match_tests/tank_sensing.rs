@@ -174,3 +174,35 @@ fn a_tanks_up_is_the_one_its_next_shot_measures_from() {
     let shot = records.iter().find(|shot| shot.id == id).unwrap();
     assert_eq!(shot.launch.up, up);
 }
+
+/// A tank tells the nearest unit of its own side near a point: never the tank
+/// itself, and never a unit of another side. Ships fight for their players as
+/// they do among a tank's opponents.
+#[test]
+fn a_tank_tells_the_nearest_friend_near_a_point() {
+    let mut state = field();
+    let tank = place(&mut state, 0.0, GOVERNMENT);
+    let friend = place(&mut state, 6.0, GOVERNMENT);
+    let other = place(&mut state, 12.0, FIRST);
+    place(&mut state, -6.0, GOVERNMENT);
+    idle(&mut state, 60);
+    // Where a body's center of mass is, as a tank of another side tells it.
+    let at = |from: TankId, body: ShotBody| {
+        let found = state.world.tank_opponents(from, 1000.0);
+        let opponent = found.iter().find(|opponent| opponent.body == body);
+        opponent.unwrap().motion.position
+    };
+    let own = at(other, ShotBody::Tank(tank));
+    let beside = at(other, ShotBody::Tank(friend));
+    let across = at(tank, ShotBody::Tank(other));
+    let ship = at(tank, ShotBody::Ship(0));
+    let near = |from, point, range| state.world.tank_friend_near(from, point, range);
+    let gap = beside.distance_to(across);
+    assert_eq!(near(tank, across, gap + 0.1), Some(ShotBody::Tank(friend)));
+    assert_eq!(near(tank, across, 100.0), Some(ShotBody::Tank(friend)));
+    assert_eq!(near(tank, across, gap - 0.1), None);
+    assert_eq!(near(tank, own, 0.1), None);
+    assert_eq!(near(friend, own, 0.1), Some(ShotBody::Tank(tank)));
+    assert_eq!(near(other, ship, 0.1), Some(ShotBody::Ship(0)));
+    assert_eq!(near(tank, ship, 0.1), None);
+}
