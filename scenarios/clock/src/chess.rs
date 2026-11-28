@@ -197,9 +197,9 @@ impl Pace {
 pub enum FixtureStart {
     #[default]
     None,
-    /// One visit after another. Each sets the board up, plays two moves and
-    /// packs the board away. The first starts a match, and the rest go on
-    /// with it.
+    /// One visit after another, each staying as long as a visit does. The
+    /// first starts a match. The rest go on with it, and start a new one
+    /// once it has ended.
     Visits,
 }
 
@@ -207,9 +207,6 @@ impl FixtureStart {
     /// Ticks without a visit at the board before the fixture admits the
     /// next.
     pub const PAUSE: u64 = 3 * FIXED_HZ as u64;
-    /// Ticks a visit plays before the fixture asks it to pack up: two turns,
-    /// and a second for the second move to arrive and be seen.
-    pub const PLAY: u64 = 2 * Pace::CLOCK.turn + FIXED_HZ as u64;
 
     /// The fixture `SPACEWARS_CLOCK_CHESS_FIXTURE` names: `visits`.
     pub fn from_override(value: Option<&str>) -> Self {
@@ -291,13 +288,14 @@ impl Play {
     /// Plays one tick of the visit and returns what the birds do in it, if
     /// anything. The host calls this for each tick that both birds are at
     /// the board: not while the Clock is paused, nor for a step that takes no
-    /// time.
+    /// time. Play stops for good once the game has ended, however it ended,
+    /// or once the match is no longer the one in hand.
     pub fn tick(&mut self, exhibition: &mut Exhibition) -> Option<Event> {
         let session = self.session;
         let Some(current) = exhibition
             .current
             .as_mut()
-            .filter(|current| current.seed == session)
+            .filter(|current| current.seed == session && current.game.outcome().is_none())
         else {
             self.turn = Turn::Over;
             return None;

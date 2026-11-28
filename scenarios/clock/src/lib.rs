@@ -1438,37 +1438,30 @@ impl ClockState {
         Ok(())
     }
 
-    /// Asks the visit at the board to pack up and go, as the end of its time
-    /// or a cancellation does. No action is searched for or taken after
-    /// this, and the match keeps every action its game accepted. False when
-    /// there is no visit, or it is packing up already.
+    /// Asks the visit at the board to pack up and go before its time is up.
+    /// No action is searched for or taken after this, and the match keeps
+    /// every action its game accepted. False when there is no visit, or it is
+    /// packing up already.
     pub fn pack_chess_visit(&mut self) -> bool {
         self.chess_visit.as_mut().is_some_and(chess::Visit::pack)
     }
 
     /// Stages the chess fixture's visits, one after another: admits the next
-    /// once the board has been away for the fixture's pause, and asks each to
-    /// pack up once it has played for the fixture's time. A visit turned
+    /// once the board has been away for the fixture's pause. A visit turned
     /// away is tried again after another pause.
     fn drive_chess_fixture(&mut self) {
         use chess::FixtureStart;
         if self.config.chess_fixture != FixtureStart::Visits || !self.heard_the_time() {
             return;
         }
-        match &self.chess_visit {
-            Some(visit) => {
-                self.chess_fixture_wait = 0;
-                if visit.phase() == chess::Phase::Playing && visit.ticks() >= FixtureStart::PLAY {
-                    self.pack_chess_visit();
-                }
-            }
-            None => {
-                self.chess_fixture_wait += 1;
-                if self.chess_fixture_wait >= FixtureStart::PAUSE {
-                    self.chess_fixture_wait = 0;
-                    let _ = self.admit_chess_visit();
-                }
-            }
+        if self.chess_visit.is_some() {
+            self.chess_fixture_wait = 0;
+            return;
+        }
+        self.chess_fixture_wait += 1;
+        if self.chess_fixture_wait >= FixtureStart::PAUSE {
+            self.chess_fixture_wait = 0;
+            let _ = self.admit_chess_visit();
         }
     }
 

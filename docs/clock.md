@@ -3014,7 +3014,8 @@ while the crow flies in to its seat on the other side. The board is set up
 from the match in hand and shows the moves the birds play. Each bird leans
 over the board for its own moves, and its piece moves only once it leans all
 the way from its seat. Then the board is packed up again, the crow flies out,
-and the duck carries the case out. All the while the visit checks its stage,
+and the duck carries the case out. A visit lasts two minutes at most, and
+ends early once the game is over. All the while the visit checks its stage,
 and ends or packs up when the floor goes from under it or something comes to
 stand on it. #406 brings the schedule. Until then nothing in ordinary Clock
 starts a visit to the board, so it has no event ID or switch. The
@@ -3090,21 +3091,41 @@ case the duck holds is no body.
 | Arriving | 5.2 to 6.0 s | The door on the duck's side opens, and the duck walks in with the case held before it. Meanwhile the crow flies in over the frame on the other side and comes down at its seat. The duck sets the case down where the board is to stand, and steps back toward its seat. |
 | Opening | 0.75 s | The case opens out into the board, as soon as the duck is clear of the board's place. |
 | Placing | 2 s | The pieces of the match in hand come out one at a time: each player's from its own back rank outward, the king first, the two players in turn. The birds nod over them by turns. |
-| Playing | Until the visit is asked to pack up | The board shows the birds' moves. A bird moves every five seconds, and its piece travels for half a second. Each bird leans over the board from a second before its own move until its piece has arrived. Once it leans all the way, the board marks the piece it reaches for and the square it goes to. |
+| Playing | Until the visit packs up, 110 s in at the latest | The board shows the birds' moves. A bird moves every five seconds, and its piece travels for half a second. Each bird leans over the board from a second before its own move until its piece has arrived. Once it leans all the way, the board marks the piece it reaches for and the square it goes to. |
 | Clearing | 1.5 s | The pieces go back, the last out first. The birds nod over them by turns. |
 | Closing | 0.75 s | The board folds back into its case. |
 | Leaving | 5.4 to 5.6 s | The crow takes off and flies out the way it came. The duck steps up to the case, picks it up, turns with it and walks out through its door, which closes behind it. Then the visit lets go of the arena. |
 
-- The board is set up 8.0 to 8.7 s after the visit is admitted, in each of the
-  four views above. #406 allows ten seconds for it.
-- A visit asked to pack up while its board is being set up puts the board
-  away from where it got to, and a duck still bringing the case turns and
-  takes it away again. A move on its way arrives first. The crow flies out
-  once the board is packed, from wherever it is: one still on its way in
-  turns back in the air.
+A visit lasts two minutes at most, from its admission until its board and
+both birds have gone. Only time the Clock runs counts. The client does not
+step a paused Clock, so a pause holds the visit as it is, a move on its way
+included.
+
+- **Ten seconds to set up.** The board is set up and both birds are at their
+  seats 8.0 to 8.7 s after the visit is admitted, in each of the four views
+  above. A visit that is not ready to play ten seconds in packs up and goes,
+  having played nothing.
+- **Packing up by 110 seconds.** A visit still playing then packs up, which
+  leaves ten seconds to put the board away and go. That takes 7.6 to 8.3 s in
+  each of the four views, a move on its way included. By then the birds have
+  played twenty moves. No move is hurried for the time or begun after it, and
+  no result is declared: the next visit goes on with the game.
+- **A game that ends.** Once its last move has arrived, the birds take the
+  result in for five seconds ([What the birds do](#what-the-birds-do)), or
+  until 110 seconds if that comes first. Then they pack up and go early. The
+  next visit starts a new match, in which the other bird plays White.
+- **The end of the two minutes.** A visit still in the scene then is over
+  where it stands. Its board and birds leave the arena before the next step,
+  and nothing else does.
+- A visit that packs up while its board is being set up puts the board away
+  from where it got to, and a duck still bringing the case turns and takes it
+  away again. A move on its way arrives first. The crow flies out once the
+  board is packed, from wherever it is: one still on its way in turns back in
+  the air.
 - A resize ends the visit at once, with its board and both its birds.
-- Either way the match keeps every move it was given, and the next visit sets
-  the board out as the match stands.
+- In every case the match keeps every move it was given. The next visit sets
+  the board out as the match stands, or starts a new match once the game has
+  ended.
 - The board is turned a quarter, so each bird's pieces start on its own side.
   The frame is lit along the side of the bird to move. While the pieces come
   out or go back, the board marks nothing.
@@ -3296,12 +3317,13 @@ spacewars-cli clock state
 ```
 
 Three seconds after the Clock has heard the time, the fixture admits a visit.
-Each visit sets the board up, plays two moves, and is asked to pack up a
-second after the second move: about 27 seconds in all. Three seconds after
-the visit has gone, the next goes on with the same match, so every visit
-after the first sets out a position that has been played into. A visit that
-is turned away is tried again three seconds later. Any other value of the
-switch, as in ordinary Clock, starts none.
+Each visit stays as long as [a visit does](#the-visit): it packs up 110
+seconds in, or earlier once its game has ended, and is gone within two
+minutes. Three seconds after the visit has gone, the next goes on with the
+same match, or starts a new one once the game has ended. So most visits set
+out a position that has been played into. A visit that is turned away is
+tried again three seconds later. Any other value of the switch, as in
+ordinary Clock, starts none.
 
 While a visit is there, `clock state` shows its claim, beside the floor the
 arena keeps under it, and the visit with its birds:
