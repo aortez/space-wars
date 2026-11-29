@@ -992,6 +992,43 @@ fn wood_whose_hinge_is_strained_thickens_first_and_the_canopy_waits_until_none_i
 }
 
 #[test]
+fn a_strained_anchor_holds_the_canopy_and_keeps_every_root_tip() {
+    let (_, rounds) = grow_under(300, |_| FULL);
+    let records: Vec<&Record> = rounds.iter().flat_map(|r| &r.records).collect();
+    let mut brain = Conifer::default();
+    let strain = brain.strain;
+    // The view with the tree's most loaded anchor carrying `load`.
+    let anchored = |view: &View, load: u16| {
+        let mut view = view.clone();
+        view.whole.balance = Some(Balance {
+            anchor_load: load,
+            ..Balance::default()
+        });
+        view
+    };
+    // The leader climbing, a tier's first branch and a tip reaching out
+    // grow as they would at rest until an anchor is strained, and then wait
+    // for none to be.
+    for kind in [Kind::Leader, Kind::Trunk, Kind::BranchTip] {
+        let record = records
+            .iter()
+            .find(|r| r.view.point.kind == kind && r.bid.action == Action::Grow(Role::Wood))
+            .unwrap_or_else(|| panic!("no {kind:?} grew wood"));
+        assert_eq!(brain.bid(&anchored(&record.view, strain - 1)), record.bid);
+        let held = brain.bid(&anchored(&record.view, strain));
+        assert_ne!(held.action, Action::Grow(Role::Wood), "{kind:?}");
+    }
+    // A root tip dropped with water and nutrients to spare and energy tight
+    // is kept while an anchor is strained.
+    let tip = records
+        .iter()
+        .find(|r| r.view.point.kind == Kind::RootTip && r.bid.action == Action::Shed)
+        .expect("no root tip was dropped");
+    assert_eq!(brain.bid(&anchored(&tip.view, strain - 1)), tip.bid);
+    assert_ne!(brain.bid(&anchored(&tip.view, strain)).action, Action::Shed);
+}
+
+#[test]
 fn a_grown_conifer_hangs_cones_and_drops_seeds_that_its_stores_pay_for() {
     let traits = Traits::default();
     let brain = Conifer::default();

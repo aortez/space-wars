@@ -1334,9 +1334,10 @@ impl Grove {
 /// dropped. A bare tip under another plant waits for it to give way. While
 /// its wood is physical, wood whose hinge is strained thickens ahead of the
 /// needles, branches and cones the tree would grow, and the tree spreads its
-/// canopy no further until no hinge is strained. Once grown, with stores to
-/// spare, it hangs cones below its branch tips, ripens them and drops them
-/// with their seeds.
+/// canopy no further until no hinge or anchor is strained. While an anchor
+/// is strained, it drops no root tip. Once grown, with stores to spare, it
+/// hangs cones below its branch tips, ripens them and drops them with their
+/// seeds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Conifer {
     /// Height of the lowest branch tier, and the cells between tiers.
@@ -1349,8 +1350,8 @@ pub struct Conifer {
     pub needle_light: u16,
     /// Shade ticks a needle is kept before it is dropped.
     pub needle_shade_ticks: u32,
-    /// The least load at which a hinge is strained, in thousandths of its
-    /// safe load.
+    /// The least load at which a hinge or anchor is strained, in thousandths
+    /// of its safe load.
     pub strain: u16,
 }
 impl Default for Conifer {
@@ -1456,9 +1457,15 @@ impl Conifer {
         (p.target.is_some() && p.foliage_beyond >= p.carry?).then(|| act(Action::Thicken, 450))
     }
 
-    /// Whether any of the tree's hinges is strained.
+    /// Whether any of the tree's hinges or anchors is strained.
     fn strained(&self, w: &Whole) -> bool {
-        w.balance.is_some_and(|b| b.hinge_load >= self.strain)
+        w.balance
+            .is_some_and(|b| b.hinge_load.max(b.anchor_load) >= self.strain)
+    }
+
+    /// Whether any of the tree's anchors is strained.
+    fn anchoring(&self, w: &Whole) -> bool {
+        w.balance.is_some_and(|b| b.anchor_load >= self.strain)
     }
 
     /// Wood whose own hinge is strained thickens ahead of every needle,
@@ -1481,9 +1488,11 @@ impl Conifer {
             && plenty(0)
             && plenty(1)
             && Self::net(w) < Self::margin(w)
+            && !self.anchoring(w)
         {
             // Roots cost energy they never return: with water and nutrients
-            // to spare and energy tight, the tree drops a root tip.
+            // to spare and energy tight, the tree drops a root tip, but not
+            // while an anchor is strained and it needs every root it has.
             return act(Action::Shed, 150);
         }
         if !Self::short(w, 0) && !Self::short(w, 1) || Self::net(w) < Self::margin(w) {
