@@ -1331,9 +1331,12 @@ impl Grove {
 /// go where the light is and mature there, roots grow when water or
 /// nutrients run short, wood thickens as the needles beyond it fill what it
 /// supplies, and shaded needles, dead tissue and bare tips in shade are
-/// dropped. A bare tip under another plant waits for it to give way. Once
-/// grown, with stores to spare, it hangs cones below its branch tips, ripens
-/// them and drops them with their seeds.
+/// dropped. A bare tip under another plant waits for it to give way. While
+/// its wood is physical, wood whose hinge is strained thickens ahead of the
+/// needles, branches and cones the tree would grow, and the tree spreads its
+/// canopy no further until no hinge is strained. Once grown, with stores to
+/// spare, it hangs cones below its branch tips, ripens them and drops them
+/// with their seeds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Conifer {
     /// Height of the lowest branch tier, and the cells between tiers.
@@ -1346,6 +1349,9 @@ pub struct Conifer {
     pub needle_light: u16,
     /// Shade ticks a needle is kept before it is dropped.
     pub needle_shade_ticks: u32,
+    /// The least load at which a hinge is strained, in thousandths of its
+    /// safe load.
+    pub strain: u16,
 }
 impl Default for Conifer {
     fn default() -> Self {
@@ -1356,6 +1362,8 @@ impl Default for Conifer {
             max_depth: 6,
             needle_light: 400,
             needle_shade_ticks: 5,
+            // Half the safe load: a factor of safety of two.
+            strain: 500,
         }
     }
 }
@@ -1448,6 +1456,19 @@ impl Conifer {
         (p.target.is_some() && p.foliage_beyond >= p.carry?).then(|| act(Action::Thicken, 450))
     }
 
+    /// Whether any of the tree's hinges is strained.
+    fn strained(&self, w: &Whole) -> bool {
+        w.balance.is_some_and(|b| b.hinge_load >= self.strain)
+    }
+
+    /// Wood whose own hinge is strained thickens ahead of every needle,
+    /// branch and cone the tree would grow: a thicker beam's hinge is
+    /// stronger.
+    fn reinforce(&self, p: &Point) -> Option<Bid> {
+        (p.target.is_some() && p.hold.is_some_and(|h| h.load >= self.strain))
+            .then(|| act(Action::Thicken, 650))
+    }
+
     fn root(&self, view: &View) -> Bid {
         let (w, p) = (&view.whole, &view.point);
         // The seed starts the trunk straight up.
@@ -1513,12 +1534,15 @@ impl Conifer {
         }
         let tier = p.height >= self.first_tier
             && (p.height - self.first_tier) % self.tier_spacing.max(1) == 0;
+        // A strained tree grows no wood that would spread its canopy.
+        let strained = self.strained(w);
         let mut options = Vec::new();
         if p.kind == Kind::Leader {
             if p.height >= self.max_height {
                 // A full-height leader tops itself with a needle.
                 options.extend(self.needle(view, &[UP]));
-            } else if p.foliage_beyond >= MATURE * p.needles_beyond
+            } else if !strained
+                && p.foliage_beyond >= MATURE * p.needles_beyond
                 && Self::net(w) >= Self::margin(w)
             {
                 // Climbing adds no light by itself, and the needles grown
@@ -1534,7 +1558,7 @@ impl Conifer {
         // Tier heights keep their sides for branches, which sprout once the
         // leader is a tier above. Wood earns nothing, so branches grow from a
         // surplus that can keep them and the needles they carry.
-        if tier && Self::net(w) >= 3 && w.height >= p.height + self.tier_spacing {
+        if tier && !strained && Self::net(w) >= 3 && w.height >= p.height + self.tier_spacing {
             let ranking = Self::by_light(view, Role::Wood, &SIDES, None);
             if !ranking.is_empty() {
                 let lower = (self.max_height - p.height).clamp(0, 50) as i16;
@@ -1542,6 +1566,7 @@ impl Conifer {
             }
         }
         options.extend(Self::thicken(p));
+        options.extend(self.reinforce(p));
         best(options)
     }
 
@@ -1560,13 +1585,15 @@ impl Conifer {
                 && c.light.is_none_or(|l| l >= self.needle_light / 2)
         });
         let mut options = Vec::new();
-        if let Some(out) = extend.filter(|_| Self::net(w) >= 3) {
+        // A strained tree's tips reach no further.
+        if let Some(out) = extend.filter(|_| Self::net(w) >= 3 && !self.strained(w)) {
             // Lower tiers first, so they stay wider than the tiers above.
             let lower = (self.max_height - p.height).clamp(0, 50) as i16;
             options.push(grow(Role::Wood, 300 + lower, vec![out]));
         }
         options.extend(self.needle(view, &[UP]));
         options.extend(Self::thicken(p));
+        options.extend(self.reinforce(p));
         // A grown tree with plenty hangs cones below its branch tips, the
         // highest first, while its seeds may still find room.
         if tip

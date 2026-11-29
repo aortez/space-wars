@@ -509,10 +509,9 @@ its root 0.98 s after it is laid, at 1.2 times the safe load. The broken branch
 first touches the dirt a third of a second later, and the snow lands by its
 tip. The same light snow adds 0.16 cells to the thicker branch's tip against
 0.32 to the thinner one's, and laid by the trunk on the thinner branch's first
-segment, it adds 0.01, a thirtieth as much, to that branch's tip. The same light snow adds 0.16 cells to the thicker branch's
-tip against 0.32 to the thinner one's, and laid by the trunk on the thinner
-branch's first segment, it adds 0.02, a twentieth as much, to that branch's
-tip.
+segment, it adds 0.02, a twentieth as much, to that branch's tip. With the
+clock running, the conifer answers the light snow on the tip
+([Wood that answers strain](#wood-that-answers-strain-214)).
 
 A branch that falls lands on the branch below. On the grass's side the second
 tier's branch, five cells of wood, hangs two cells above the lowest. Cut away,
@@ -528,20 +527,26 @@ second tier's branch alone, cut onto it, breaks it 1.1 s later. Light snow on
 the tip of the third tier's branch slides off when that branch is cut, and
 comes to rest with it on the second's, which holds both at 0.29.
 
-Growing on at 16x from tick 600, the conifer and the young trees from its seeds
-gain 48 segments in a minute, to tick 1560, and segments are reshaped 219
-times. No hinge is refused or breaks. Checked every 5 s, none carries more than
-0.35 of its safe load, and no segment lies more than 0.008 cells from the wood
-it hangs from. Over the first 30 s the trees grow exactly as at rest: a bed
-whose wood rests reaches the same tissues, stores and ledger at the same tick.
+Made physical at tick 600 and held there 8 s while it settles, then growing on
+at 16x, the conifer and the young trees from its seeds gain 48 segments in a
+minute, to tick 1560, and segments are reshaped 219 times. No hinge is refused
+or breaks. Checked every 5 s, none carries more than 0.35 of its safe load, and
+no segment lies more than 0.008 cells from the wood it hangs from. No hinge is
+strained, so over the first 30 s the trees grow exactly as at rest: a bed whose
+wood rests reaches the same tissues, stores and ledger at the same tick.
 The minute of the lab's updates takes 12% more processor time than at rest,
 4.49 s against 4.01 s at the best of five runs each on a busy machine; the wood
 alone, before it stood on roots, took 9% more. It ends with 106 bodies, three
 of them the trees' roots. The light's work counts each living segment and root
 plate it passes as a collider record, 14,204 against 134 at rest, with the same
-rays and footprints. Heavy snow laid after 8 s of growth, at tick 728, still
-breaks the lowest branch a second later. Made physical at tick 30 and run at
-64x, the grove reaches 102 segments by tick 2000 without a break. Without water
+rays and footprints. Growing on at once instead, the trees decide during the
+first swing, which strains the lowest branch's root, and from tick 606 they
+grow otherwise ([Wood that answers strain](#wood-that-answers-strain-214)): in
+the minute the bed gains 45 segments and ends with 103 bodies. Heavy snow laid
+after 8 s of that growth, at tick 728, breaks the lowest branch 1.1 s later, one
+segment out from the trunk: the conifer thickens the segment by the trunk as
+the snow builds up, and it holds. Made physical at tick 30 and run at 64x, the
+grove reaches 102 segments by tick 2000 without a break. Without water
 at 64x from tick 600, the conifer dies at tick 776, and its 54 segments stand
 as dead wood without a break.
 
@@ -559,8 +564,8 @@ the only dead wood by then is that top, two segments.
 
 | | Under its own weight | Heavy snow, about to break | Broken, on the dirt | Dead, standing |
 | --- | --- | --- | --- | --- |
-| 1280×720 | ![The conifer between two young trees, its lowest right branch tilted slightly down from the trunk](screenshots/garden-lab/tree-wood-settled-1280x720-raster.png) | ![The conifer with a block of snow on the tip of its lowest right branch, which bends down toward the grass](screenshots/garden-lab/tree-wood-heavy-snow-1280x720-raster.png) | ![The conifer without its lowest right branch, which lies grey on the dirt between the trunk and the grass with the snow at its tip](screenshots/garden-lab/tree-wood-fallen-1280x720-raster.png) | ![Three conifers standing grey and dead on their grey roots over dead grass, the broken branch lying grey by the big one's trunk](screenshots/garden-lab/tree-wood-dead-tree-1280x720-raster.png) |
-| 800×480 | ![The conifer between two young trees, its lowest right branch tilted slightly down from the trunk](screenshots/garden-lab/tree-wood-settled-800x480-raster.png) | ![The conifer with a block of snow on the tip of its lowest right branch, which bends down toward the grass](screenshots/garden-lab/tree-wood-heavy-snow-800x480-raster.png) | ![The conifer without its lowest right branch, which lies grey on the dirt between the trunk and the grass with the snow at its tip](screenshots/garden-lab/tree-wood-fallen-800x480-raster.png) | ![Three conifers standing grey and dead on their grey roots over dead grass, the broken branch lying grey by the big one's trunk](screenshots/garden-lab/tree-wood-dead-tree-800x480-raster.png) |
+| 1280×720 | ![The conifer between two young trees, its lowest right branch tilted slightly down from the trunk](screenshots/garden-lab/tree-wood-settled-1280x720-raster.png) | ![The conifer with a block of snow on the tip of its lowest right branch, which bends down toward the grass, with bids to thicken on its four segments nearest the trunk](screenshots/garden-lab/tree-wood-heavy-snow-1280x720-raster.png) | ![The conifer with only the first segment of its lowest right branch, the rest of which lies grey on the dirt between the trunk and the grass with the snow at its tip](screenshots/garden-lab/tree-wood-fallen-1280x720-raster.png) | ![Three conifers standing grey and dead on their grey roots over dead grass, the broken branch lying grey by the big one's trunk](screenshots/garden-lab/tree-wood-dead-tree-1280x720-raster.png) |
+| 800×480 | ![The conifer between two young trees, its lowest right branch tilted slightly down from the trunk](screenshots/garden-lab/tree-wood-settled-800x480-raster.png) | ![The conifer with a block of snow on the tip of its lowest right branch, which bends down toward the grass, with bids to thicken on its four segments nearest the trunk](screenshots/garden-lab/tree-wood-heavy-snow-800x480-raster.png) | ![The conifer with only the first segment of its lowest right branch, the rest of which lies grey on the dirt between the trunk and the grass with the snow at its tip](screenshots/garden-lab/tree-wood-fallen-800x480-raster.png) | ![Three conifers standing grey and dead on their grey roots over dead grass, the broken branch lying grey by the big one's trunk](screenshots/garden-lab/tree-wood-dead-tree-800x480-raster.png) |
 
 | | Caught by the branch below | Broken under two |
 | --- | --- | --- |
@@ -598,14 +603,18 @@ while it builds up no line of the bed's text is longer than a window 1280
 pixels wide can show; and that a cut drops physical wood, resting the wood lets
 the tree grow again with the dead wood still lying there, and replanting leaves
 only the bodies the bed had before. With the clock running, it checks over 30 s
-at 16x that each new segment starts where its parent ends, at rest on its hinge
-and moving as its parent moves there; that every wood tissue has a segment as
-wide as its wood and as heavy as it and what grows on it, on a hinge as wide,
-with no other joint and nothing stale in the world; that no hinge was refused,
-broke or set the lowest branch upright; and that the trees grew exactly as a
-bed at rest. It checks that thickened wood keeps its hinge's turn and settles
-no lower; that wood shed at a boundary comes away from the trunk with the
-motion it had, drawn grey with its needles, and lands on the lowest branch,
+at 16x, once the wood has settled, that each new segment starts where its
+parent ends, at rest on its hinge and moving as its parent moves there; that
+every wood tissue has a segment as wide as its wood and as heavy as it and what
+grows on it, on a hinge as wide, with no other joint and nothing stale in the
+world; that no hinge was refused, broke or set the lowest branch upright; and
+that the trees grew exactly as a bed at rest. It checks that under light snow
+on the lowest branch's tip, the conifer thickens the two segments nearest the
+trunk within 5 s at 16x, until no hinge is strained, where a conifer that no
+load strains leaves them as they grew, and that heavy snow then breaks the
+branch beyond them. It checks that thickened wood keeps its hinge's turn and
+settles no lower; that wood shed at a boundary comes away from the trunk with
+the motion it had, drawn grey with its needles, and lands on the lowest branch,
 which holds it; that the conifer killed by drought stands as dead wood on its
 hinges for 5 s, and replanting removes it; and that past a cap of ten, the
 first branch cut is cleared with its hinges when the second falls. With the
@@ -708,8 +717,9 @@ fall, and all 54 segments stay in the bed.
 
 At tick 1200 the conifer and the two young trees from its seeds, twelve roots
 each, stand in the gale with their most loaded anchors at 0.61, 0.45 and 0.65.
-Growing on at 16x from tick 600 for a minute, the trees end on 56 anchors with
-none above 0.22, none let go, and they grow exactly as at rest. The conifer
+Made physical at tick 600 and held 8 s, then growing on at 16x for a minute,
+the trees end on 56 anchors with none above 0.22 when checked every 5 s, none
+let go, and they grow exactly as at rest. The conifer
 killed by drought stands on its dead roots' 32 anchors, and leans in the gale
 as it did alive.
 
@@ -929,8 +939,9 @@ left. Its roots pulled out of the dirt or laid bare by a trench count as lost.
 The bed measures once a decision, a tick of its clock at its playback speed,
 while its bodies step sixty times a second. Paused, the trees make no
 decisions, and their brains keep the balance of the last one. At rest the bed
-measures nothing, and the brains see no balance. The conifer's rules read none
-of it, so the trees grow as they did, and a decision moves no body.
+measures nothing, and the brains see no balance. The conifer's rules read only
+the hinges' loads ([Wood that answers strain](#wood-that-answers-strain-214)),
+and a decision moves no body.
 
 With seed 42 at tick 600, held there, the grown conifer stands straight in the
 calm. Its weight, 28.9, lies 4.75 cells over its foot and 0.05 to the left, on
@@ -989,3 +1000,66 @@ within two seconds at 1x and at 4x, most of its first decisions seeing anchors
 past their safe load. The full-only functional case checks
 that in the breeze some tree's brain sees it lean toward the grass, with its
 anchors and what holds each point, and that at rest no brain sees either.
+
+### Wood that answers strain (#214)
+
+The conifer answers what its hinges carry ([The hand-written
+conifer](plants.md#the-hand-written-conifer)). A hinge that carries half its
+safe load or more is strained. Wood whose own hinge is strained bids to thicken
+ahead of every needle, branch and cone, and while any of its hinges is strained
+the tree's leader, tiers and tips grow no wood. Wood a size thicker is wider by
+the square root of its size, and its hinge holds as the cube of its width, so
+wood of size 2 thickened to 3 holds 1.8 times the load. At rest nothing is
+measured and nothing is strained, so the resting bed grows as it did.
+
+With seed 42 at tick 600, made physical and held 8 s, light snow on the lowest
+branch's tip holds the branch's root at 0.63 of its safe load. Growing on at
+16x, the conifer thickens the segment by the trunk to size 3 at tick 606, six
+decisions later, and the next at tick 624. At tick 679, 5 s in, the root
+carries 0.37 and no hinge in the tree is strained. With the light snow cleared
+and heavy snow laid in its place, the clock held, the branch breaks 1.2 s later
+beyond the two segments that thickened, and four segments fall. A conifer that
+no load strains leaves the branch as it grew: after the same 5 s its root
+carries 0.60, and heavy snow breaks the whole branch at its root a second after
+it is laid.
+
+Made physical while the bed runs, the wood swings as it first takes its weight,
+and the lowest branch's root carries up to 0.59 at the decisions of ticks 606 to
+609. The conifer bids to thicken it at each, and at tick 606 that bid takes a
+ripe cone's place among its four. The cone drops its seed five ticks later, and
+where a seed lands is drawn from the tick it drops at, so from there the young
+trees grow otherwise: in the minute to tick 1560 the bed gains 45 segments
+rather than 48, and ends on 58 anchors rather than 56. The physical wood
+pictures show it. A young tree on the grass's side has grown otherwise by tick
+728, the four segments of the lowest branch nearest the trunk bid to thicken
+under heavy snow, and the snow breaks the branch one segment out from the
+trunk, since the segment by the trunk thickens as the snow builds up.
+
+Twelve seconds into the gale, the conifer's most loaded hinge is on the thin
+trunk at [12, 17], at 0.61. Growing on at 16x, the conifer thickens that
+segment to size 4, where after 30 s it carries 0.34. Its wider, heavier top
+loads the trunk's foot, already as thick as wood grows, size 16, from 0.51 to
+0.59, so the conifer stays strained while the gale blows and spreads no
+further. Across twelve bed seeds, a minute of the gale at 16x from tick 600
+broke 118 hinges and uprooted 16 young trees without the response, and broke
+106 and uprooted 22 with it; no conifer planted at the start was uprooted.
+Which young trees grow depends on where each seed lands, and the response
+changes when cones drop, so a seed's minute can go either way. With seed 42
+nothing broke before, and now ten hinges break and three young trees are
+uprooted; with seed 55 twenty broke before, and now none does.
+
+The conifer reads no anchor's load. A root that grows is anchored where its
+tree's plate then lies, so it takes no share of the load the anchors already
+carry. A version of the conifer that also answered its anchors grew roots,
+outward first, and held its canopy while its most loaded anchor carried half
+its safe load. In a minute of the gale it grew four roots outward, and its most
+loaded anchor went from 0.61 to 0.62. When the wind dropped, the new anchors
+held the plate toward the lean they grew under, and the most loaded anchor
+carried 0.43 in the calm where it had carried 0.11. Two young trees that had
+grown roots in the gale stayed at 0.60, strained with no wind. The next gale
+loaded the old anchors as the first had. For roots to hold a tree against a
+load it already bears, an anchor would have to take a share of that load as it
+grips, which is for the roots' model to give rather than the brain.
+
+`tree_policy_contract` checks the rules
+([Verification](plants.md#verification)), and `wood_tests` the snow.
