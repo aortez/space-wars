@@ -3119,3 +3119,299 @@ fn ceiling_frozen_capture(
     h.wait_clock_screen(UiScreen::Gameplay, menu.revision);
     frozen
 }
+
+impl FunctionalHarness {
+    /// The Clock's state once `done` holds for it, within `timeout`. Only
+    /// the last state read goes into the history.
+    fn clock_until(
+        &mut self,
+        what: &str,
+        timeout: Duration,
+        done: impl Fn(&ClockState) -> bool,
+    ) -> ClockState {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let result = self.client.clock_state_before(request_deadline());
+            let matched = result.as_ref().is_ok_and(&done);
+            if matched || result.is_err() || Instant::now() >= deadline {
+                let state = self.require_clock(&format!("clock state until {what}"), result);
+                assert!(matched, "{what} never came: {state:?}");
+                return state;
+            }
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+
+    /// The Clock's state once a visit to the chess board holds the event
+    /// slot as event `event_id`, in `phase` if one is named.
+    fn chess_wait(
+        &mut self,
+        state: &ClockState,
+        phase: Option<&str>,
+        event_id: u64,
+        timeout: Duration,
+    ) -> ClockState {
+        let predicate = ClockStatePredicate {
+            scenario_revision: state.scenario_revision,
+            lifecycle: Some("active".into()),
+            event_kind: Some(ClockEventKind::Chess),
+            phase: phase.map(Into::into),
+            event_id: Some(event_id),
+            min_phase_tick: 0,
+        };
+        let result = self.client.wait_for_clock_state(&predicate, timeout);
+        self.require_clock(&format!("clock wait {predicate:?}"), result)
+    }
+}
+
+#[test]
+#[ignore = "requires an explicit display; CI runs this test under Xvfb"]
+fn chess_play_pause_refusals_and_next_through_the_real_client() {
+    use engine_common::{ClockArenaOwner, ClockChessEnding, ClockChessRefusal};
+    run_functional_test("clock-chess-play", |h| {
+        let page = h.wait_until_ready();
+        let page = h.activate_until_scenario("clock", page);
+        let page = h.activate_guarded("launcher.settings", &page);
+        let page =
+            h.activate_launcher_clock("launcher.settings.clock.event-profile.previous", &page);
+        h.activate_guarded("launcher.settings.start", &page);
+        let gameplay = h.wait_clock_screen(UiScreen::Gameplay, page.revision);
+        let initial = h.clock_state();
+        assert_eq!(initial.profile, "off");
+        assert!(initial.chess.is_none());
+        let run = initial.chess_run.as_ref().expect("the run's chess");
+        assert_eq!((run.visits, run.current_match.as_ref()), (0, None));
+
+        // Play on the Chess row brings the birds, and their visit holds the
+        // event slot.
+        h.activate_guarded("gameplay.clock-controls", &gameplay);
+        let page = h.wait_clock_screen(UiScreen::PauseClock, gameplay.revision);
+        let page = h.activate_guarded("pause.clock.events", &page);
+        assert_eq!(control_value(&page, "pause.clock.chess"), Some("On"));
+        h.activate_guarded("pause.clock.chess.play", &page);
+        let gameplay = h.wait_clock_screen(UiScreen::Gameplay, page.revision);
+        let visiting = h.chess_wait(&initial, None, 1, TRANSITION_TIMEOUT);
+        let chess = visiting.chess.as_ref().expect("the visit");
+        assert_eq!(
+            (chess.visit_id, chess.match_number, chess.actions),
+            (1, 1, 0)
+        );
+        assert_eq!(chess.ending, None);
+        assert_eq!(
+            chess.elapsed_ticks + chess.remaining_ticks,
+            scenario_clock::chess::VISIT_TICKS
+        );
+        let run = visiting.chess_run.as_ref().unwrap();
+        assert_eq!(run.visits, 1);
+        assert_eq!(run.current_match.as_ref().map(|game| game.number), Some(1));
+        // The board and its birds hold the arena alone, and every event,
+        // Chess too, waits for them to leave.
+        assert_eq!(arena_owners(&visiting), [(ClockArenaOwner::Chess, false)]);
+        assert!(visiting.events.iter().all(|event| event.blocked_by_chess));
+        for kind in [ClockEventKind::Rain, ClockEventKind::Chess] {
+            let busy = h.clock_trigger_refusal(&visiting, kind);
+            assert_eq!(busy.code, ControlFailureCode::ActionUnavailable);
+            assert_eq!(
+                busy.message,
+                "The birds are playing chess; wait for them and their board to leave"
+            );
+        }
+        h.capture_screenshot("clock-chess-visit.png");
+
+        // Clock Controls hold the visit still. Play on the Chess row again is
+        // turned away, and the same visit goes on.
+        h.activate_guarded("gameplay.clock-controls", &gameplay);
+        let page = h.wait_clock_screen(UiScreen::PauseClockEvents, gameplay.revision);
+        let paused = h.clock_state();
+        h.assert_clock_stays_paused(&paused);
+        h.activate_guarded("pause.clock.chess.play", &page);
+        h.wait_clock_screen(UiScreen::Gameplay, page.revision);
+        let refused = h.clock_until("the refused Play", TRANSITION_TIMEOUT, |state| {
+            state
+                .chess_run
+                .as_ref()
+                .is_some_and(|run| run.last_refusal.is_some())
+        });
+        let refusal = refused.chess_run.as_ref().unwrap().last_refusal.unwrap();
+        assert_eq!(refusal.refusal, ClockChessRefusal::Busy);
+        assert!(refusal.tick >= paused.simulation_tick);
+        assert_eq!(refused.chess.as_ref().map(|chess| chess.visit_id), Some(1));
+
+        // Next, a controller's right shoulder, has the birds pack up, and a
+        // second Next while they do starts nothing.
+        ceiling_drive_input(h, spacewars_control::InputButton::RightShoulder);
+        let packing = h.clock_until("packing up", TRANSITION_TIMEOUT, |state| {
+            state
+                .chess
+                .as_ref()
+                .is_some_and(|chess| chess.ending.is_some())
+        });
+        assert_eq!(
+            packing.chess.as_ref().unwrap().ending,
+            Some(ClockChessEnding::Next)
+        );
+        ceiling_drive_input(h, spacewars_control::InputButton::RightShoulder);
+        let still = h.clock_state();
+        let chess = still.chess.as_ref().expect("the birds packing up");
+        assert_eq!(
+            (chess.visit_id, chess.ending),
+            (1, Some(ClockChessEnding::Next))
+        );
+        assert_eq!(
+            (still.event_kind, still.event_id),
+            (Some(ClockEventKind::Chess), 1)
+        );
+
+        // Once they have gone, the run keeps how the visit ended and the
+        // match in hand, and the arena is empty again.
+        let idle = h.clock_wait(&initial, "idle", 1, 0);
+        assert!(idle.chess.is_none());
+        let run = idle.chess_run.as_ref().unwrap();
+        let departure = run.last_departure.expect("the visit's departure");
+        assert_eq!(
+            (departure.visit_id, departure.ending, departure.cut_short),
+            (1, ClockChessEnding::Next, None)
+        );
+        assert!(departure.elapsed_ticks < scenario_clock::chess::VISIT_TICKS);
+        assert!(departure.tick <= idle.simulation_tick);
+        assert_eq!(run.visits, 1);
+        assert_eq!(run.current_match.as_ref().map(|game| game.number), Some(1));
+        assert!(arena_owners(&idle).is_empty());
+        assert!(idle.events.iter().all(|event| !event.blocked_by_chess));
+    });
+}
+
+#[test]
+#[ignore = "requires an explicit display; CI runs this test under Xvfb"]
+fn chess_schedule_switch_trigger_and_restart_through_the_real_client() {
+    use engine_common::{ClockChessEnding, ClockEventProfile, ClockEvents};
+    // Demo, with Chess the only event switched on, so that the schedule
+    // brings the birds six to ten seconds after the Clock starts.
+    let mut settings = engine_common::Settings::default();
+    settings.launch.scenario = "clock".into();
+    settings.clock.event_profile = ClockEventProfile::Demo;
+    settings.clock.events = ClockEvents {
+        falling: false,
+        color_cycle: false,
+        meltdown: false,
+        duck: false,
+        marquee: false,
+        digit_slide: false,
+        rain: false,
+        crow: false,
+        explosion: false,
+        aquarium: false,
+        cell_swap: false,
+        grass: false,
+        slot_machine: false,
+        spider: false,
+        coins: false,
+        tanks: false,
+        chess: true,
+    };
+    run_functional_test_with_settings(
+        "clock-chess-schedule",
+        "winit-software",
+        4242,
+        Some(settings),
+        |h| {
+            let page = h.wait_until_ready();
+            assert_eq!(page.selected_scenario, "clock");
+            h.activate_guarded("launcher.start", &page);
+            let gameplay = h.wait_clock_screen(UiScreen::Gameplay, page.revision);
+            let initial = h.clock_state();
+            assert_eq!(initial.profile, "demo");
+            assert!(
+                initial
+                    .events
+                    .iter()
+                    .all(|event| event.enabled == (event.kind == ClockEventKind::Chess))
+            );
+            assert!(
+                initial
+                    .next_event_tick
+                    .is_some_and(|tick| tick <= initial.simulation_tick + 600)
+            );
+
+            // The schedule brings the birds, and they play the match on.
+            h.chess_wait(&initial, Some("playing"), 1, Duration::from_secs(30));
+            let moved = h.clock_until("the first move", Duration::from_secs(20), |state| {
+                state.chess.as_ref().is_some_and(|chess| chess.actions > 0)
+            });
+            assert_eq!(moved.chess.as_ref().unwrap().visit_id, 1);
+            let game = moved
+                .chess_run
+                .as_ref()
+                .unwrap()
+                .current_match
+                .clone()
+                .unwrap();
+            assert_eq!(game.number, 1);
+            assert!(game.last_move.is_some());
+            h.capture_screenshot("clock-chess-playing.png");
+
+            // Switched off in Clock Controls, Chess has the birds pack up at
+            // once, before the Clock goes on.
+            h.activate_guarded("gameplay.clock-controls", &gameplay);
+            let page = h.wait_clock_screen(UiScreen::PauseClock, gameplay.revision);
+            let page = h.activate_guarded("pause.clock.events", &page);
+            let page = h.change_clock_setting("pause.clock.chess", "Off", &page);
+            let configured = h.clock_state();
+            assert!(!configured.settings.events.chess);
+            assert_eq!(
+                configured.chess.as_ref().unwrap().ending,
+                Some(ClockChessEnding::SwitchedOff)
+            );
+            let page = h.leave_clock_controls(&page);
+            h.activate_guarded("pause.resume", &page);
+            h.wait_clock_screen(UiScreen::Gameplay, page.revision);
+            let idle = h.clock_wait(&initial, "idle", 1, 0);
+            let run = idle.chess_run.clone().unwrap();
+            let departure = run.last_departure.unwrap();
+            assert_eq!(
+                (departure.visit_id, departure.ending, departure.cut_short),
+                (1, ClockChessEnding::SwitchedOff, None)
+            );
+            let kept = run.current_match.unwrap();
+            assert_eq!(kept.number, 1);
+            assert!(kept.actions >= game.actions);
+
+            // A trigger brings them with the switch off, and the next visit
+            // sets out the match where the last one left it.
+            h.clock_trigger_event(&idle, ClockEventKind::Chess);
+            let next = h.chess_wait(&idle, None, 2, TRANSITION_TIMEOUT);
+            let chess = next.chess.as_ref().unwrap();
+            assert_eq!(
+                (chess.visit_id, chess.match_number, chess.actions),
+                (2, 1, kept.actions)
+            );
+            assert_eq!(next.chess_run.as_ref().unwrap().visits, 2);
+
+            // A restart ends the visit and the match, and Chess stays off.
+            let gameplay = h.state();
+            h.activate_guarded("gameplay.clock-controls", &gameplay);
+            let page = h.wait_clock_screen(UiScreen::PauseClock, gameplay.revision);
+            let page = h.leave_clock_controls(&page);
+            h.activate_guarded("pause.restart", &page);
+            h.wait_clock_screen(UiScreen::Gameplay, page.revision);
+            let restarted = h.clock_state();
+            assert_ne!(restarted.scenario_revision, initial.scenario_revision);
+            assert!(restarted.chess.is_none());
+            let run = restarted.chess_run.as_ref().unwrap();
+            assert_eq!((run.visits, run.current_match.as_ref()), (0, None));
+            assert_eq!(restarted.settings, configured.settings);
+            let deadline = Instant::now() + TRANSITION_TIMEOUT;
+            loop {
+                let saved: engine_common::Settings = toml::from_str(
+                    &fs::read_to_string(h.run_path().join("config/settings.toml")).unwrap(),
+                )
+                .unwrap();
+                if saved.clock == configured.settings {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "the Chess switch was not saved");
+                thread::sleep(POLL_INTERVAL);
+            }
+        },
+    );
+}
