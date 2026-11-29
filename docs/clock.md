@@ -3449,6 +3449,23 @@ same, but that the square the piece goes to is marked. Set
 the vector backend's SVG. A visit adds at most 323 shapes for its board, 74
 for its crow, 57 for its duck and 14 for an open door.
 
+Two UI functional tests bring the birds through the real client's own
+controls. `clock::chess_play_pause_refusals_and_next_through_the_real_client`
+runs on every pull request. With the events off, it presses **Play** on the
+Chess row of Clock Controls, and checks that the visit holds the arena alone
+and that `clock trigger` is turned away for Rain and for Chess. Clock
+Controls hold the visit still, and **Play** on the Chess row again is turned
+away and recorded as `busy`. Next, pressed as a controller's right shoulder,
+has the birds pack up, and a second Next while they do starts nothing. Once
+they have gone, the run has recorded the visit's departure, and the match
+stays in hand. `clock::chess_schedule_switch_trigger_and_restart_through_the_real_client`
+waits about 30 seconds, so it runs only in the full UI suite. It starts Demo
+with Chess the only event switched on, and waits for the visit the schedule
+brings to make its first move. Switching Chess off in Clock Controls has the
+birds pack up, and they leave once the Clock goes on. `clock trigger chess`
+still brings a second visit, which sets out the match where the first left
+it, and a restart clears the match and keeps Chess off.
+
 #### On the cabinets (2026-11-28)
 
 The trial build ran from `/tmp` on `spacewars.local` (HyperPixel, 800×480)
@@ -3529,6 +3546,78 @@ and a visit's ordinary end, traced the same way, skipped none either.
 | HyperPixel | Rain | 3.31 ms | 3.16 ms |
 | Picade | Falling | 10.17 ms | 9.38 ms |
 | Picade | Rain | 11.34 ms | 12.12 ms |
+
+#### Whole visits on the cabinets (2026-11-28)
+
+A later trial build ran whole visits on the same two cabinets, from `/tmp` in
+the raster renderer, with the 12-hour format and the date shown. Each cabinet
+had three. With the events off, `clock trigger chess` asked for two, one after
+the other. Then, with Demo and Chess the only event switched on, the schedule
+brought one 6.0 s after **Play** on the HyperPixel and 9.1 s after on the
+Picade. The run's records stay on the workstation.
+
+Each visit ran its whole course within its two minutes, and its ticks kept
+time with the wall clock, at 59.98 to 59.99 a second. The birds began to play 8.0 to 8.3 s after
+they came, and made 20 moves between them. The pieces began to go back 110.0
+to 110.1 s in, when the time for play was up. The birds began to leave 112.3
+to 112.4 s in, and were gone 117.6 to 117.9 s after they came. Each visit
+recorded `time-up` and was not cut short. It stayed 7057 ticks on the
+HyperPixel and 7060 on the Picade. The second visit asked for went on with
+the first one's match, from move 11 to move 21. Once the scheduled visit had
+gone, the slot cooled down, and nothing else came in the 15 s the trial went
+on watching. The schedule set its next pick for two minutes after the birds
+had left, when Chess's reuse delay ends.
+
+The first visit asked for was traced at seven moments, 240 loops at each,
+with nothing read from the Clock while a trace ran. The idle Clock is two
+traces of 240 loops before it. No trace on either cabinet skipped a refresh.
+
+| Cabinet | Clock | Loop CPU: mean, 95th percentile, longest | Refreshes skipped |
+| --- | --- | --- | --- |
+| HyperPixel | Idle | 1.50, 1.73, 1.89 ms | 0 |
+| HyperPixel | Birds arriving, from 0.8 s | 1.74, 1.98, 3.12 ms | 0 |
+| HyperPixel | Board set, from 0.4 s into play | 2.24, 2.50, 2.64 ms | 0 |
+| HyperPixel | First move, from 5.0 s into play | 2.21, 2.45, 2.75 ms | 0 |
+| HyperPixel | 60 s in | 2.20, 2.44, 2.64 ms | 0 |
+| HyperPixel | 100 s in | 2.16, 2.41, 2.78 ms | 0 |
+| HyperPixel | Packing up, from 109.8 s | 1.80, 2.19, 2.42 ms | 0 |
+| Picade | Idle | 5.65, 7.34, 8.51 ms | 0 |
+| Picade | Birds arriving, from 0.8 s | 6.11, 8.39, 14.64 ms | 0 |
+| Picade | Board set, from 0.4 s into play | 7.76, 9.95, 11.07 ms | 0 |
+| Picade | First move, from 5.0 s into play | 7.76, 9.75, 11.25 ms | 0 |
+| Picade | 60 s in | 7.49, 9.63, 10.73 ms | 0 |
+| Picade | 100 s in | 7.54, 9.83, 11.13 ms | 0 |
+| Picade | Packing up, from 109.8 s | 6.70, 8.75, 9.75 ms | 0 |
+
+A visit costs about as much 60 and 100 s in as with the board just set. The
+longest loop while the birds arrived was, on each cabinet, one that spent
+1.5 ms on the HyperPixel and 9.1 ms on the Picade swapping the frame's
+buffers, about 2 s after the run's first visit came. No other traced loop
+spent more than 1 ms there. The idle Clock's loop took 1.50 ms on average on
+the HyperPixel and 5.65 ms on the Picade, against 1.51 and 5.67 ms in the
+earlier trial, whose build did not yet look for the board's stage every
+frame.
+
+To fill in each entry's `blocked_by_arena`, the Clock looks every frame for
+the place the board would stand, while no visit is there, and for room for
+Tanks's fight. A test build of each look, timed over 20,000 calls in each of
+the four views above, took these times a call, in µs, as the mean of three
+runs. The ci build is the profile CI tests with. The release build is the
+cabinets' profile with link-time optimization off and 16 codegen units.
+
+| Machine | Build | Chess, bare floor | Chess, grass along it | Tanks, bare floor | Tanks, grass along it |
+| --- | --- | --- | --- | --- | --- |
+| Workstation | ci | 0.90 to 0.99 | 3.24 to 7.19 | 1.25 to 1.44 | 1.57 to 1.84 |
+| Workstation | release | 0.88 to 0.90 | 3.17 to 6.87 | 0.94 to 0.98 | 1.19 to 1.43 |
+| HyperPixel | ci | 2.64 to 2.73 | 8.05 to 18.04 | 3.74 to 3.97 | 4.48 to 5.42 |
+| HyperPixel | release | 2.59 to 2.73 | 8.18 to 17.40 | 2.56 to 2.66 | 3.14 to 3.91 |
+| Picade | ci | 7.12 to 7.33 | 21.53 to 48.49 | 9.27 to 9.92 | 12.12 to 14.69 |
+| Picade | release | 6.60 to 6.86 | 20.24 to 46.45 | 6.77 to 7.24 | 8.92 to 11.22 |
+
+In each cabinet's own view, the release build's look for the board's place
+takes 2.7 µs on the HyperPixel's bare floor and 15.5 µs with grass along it,
+and 6.6 and 24.3 µs on the Picade's. That is under half a percent of the
+Picade's idle loop, and under 0.2% of the 16.7 ms between two refreshes.
 
 ### Managed floor and drain
 
