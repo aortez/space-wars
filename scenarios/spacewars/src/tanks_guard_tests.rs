@@ -8,6 +8,7 @@ use engine_rapier::{
         weapon::{Recipient, body_circles},
     },
 };
+use engine_terrain::{Brush, EditMode, TerrainEdit, TerrainSurface};
 
 use super::*;
 use crate::tanks::fire_tests::{idle, place, planet};
@@ -356,6 +357,7 @@ fn a_round_tells_whether_its_target_kept_its_place() {
     for ticks in [2, 6] {
         let since = ticks as f32 / 60.0;
         let frame = Frame {
+            planet: 0,
             center: Vec2::new(14.3, 0.0) * since,
             velocity: Vec2::new(14.3, 0.0),
             angle: 0.3 * since,
@@ -393,6 +395,15 @@ fn a_guard_reckons_by_its_planets_own_pull() {
 fn guard_of(state: &mut SpacewarsState, tank: TankId) -> &mut Guard {
     let tank = state.physics.tanks.actors.get_mut(&tank).unwrap();
     tank.guard.as_deref_mut().unwrap()
+}
+
+/// Gives `tank` a guard that has made all its moves, so that it fights from
+/// where the tank stands. The proving ground stops a tank that drives within
+/// about 3 units of its post, so the tests of how a guard holds its fire
+/// there hold it to its post.
+fn hold_post(state: &mut SpacewarsState, tank: TankId) {
+    assert!(state.guard_tank(tank));
+    guard_of(state, tank).moves = MOVES;
 }
 
 /// A guard whose power carries its rounds long ranges back by what its
@@ -614,7 +625,7 @@ fn a_round_at_the_least_power_that_passes_its_target_raises_the_barrel() {
     let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
     place(&mut state, Vec2::Y, 16.0, FIRST);
     idle(&mut state, 60);
-    assert!(state.guard_tank(guard));
+    hold_post(&mut state, guard);
     // As each of the guard's rounds ends, its record reads as a round at the
     // least power that came down 3 units past its target.
     let mut rewritten = None;
@@ -665,7 +676,7 @@ fn a_round_that_met_something_with_the_barrel_highest_holds_the_guards_fire() {
     let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
     let target = place(&mut state, Vec2::Y, 16.0, FIRST);
     idle(&mut state, 60);
-    assert!(state.guard_tank(guard));
+    hold_post(&mut state, guard);
     // The guard's rounds strike the target, which stays whole. As each round
     // ends, its record reads as a round that stopped on the ground 4 short of
     // the target and 3 above its height.
@@ -772,7 +783,7 @@ fn a_guard_holds_its_fire_at_a_ship_too_close_or_out_of_reach() {
         let mut state = planet();
         let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
         idle(&mut state, 60);
-        assert!(state.guard_tank(guard));
+        hold_post(&mut state, guard);
         let planet = state.planets[0];
         let up = Vec2::Y.rotate_radians(-along / planet.radius);
         let hanging = planet.position + up * (planet.radius + height);
@@ -799,6 +810,29 @@ fn hang_ship(state: &mut SpacewarsState, along: f32, height: f32) {
     ship.life = ship.life_max;
 }
 
+/// Hangs ship `n` as [`hang_ship`] hangs ship 0, and nose down, without
+/// turning. A ship's center of mass stands off its position: about 1.7
+/// clockwise round the planet as it hangs so.
+fn hang(state: &mut SpacewarsState, n: usize, along: f32, height: f32) {
+    let planet = state.planets[0];
+    let up = Vec2::Y.rotate_radians(-along / planet.radius);
+    let ship = &mut state.ships[n];
+    ship.position = planet.position + up * (planet.radius + height);
+    ship.velocity = Vec2::ZERO;
+    ship.direction = -up;
+    ship.rotation_radians = crate::rotation_for_direction(-up);
+    ship.omega = 0.0;
+    ship.life = ship.life_max;
+}
+
+/// Holds ship `n` still where the proving ground parks it, far from the
+/// planet.
+fn park(state: &mut SpacewarsState, n: usize) {
+    let ship = &mut state.ships[n];
+    ship.position = [Vec2::new(250.0, 850.0), Vec2::new(750.0, 850.0)][n];
+    ship.velocity = Vec2::ZERO;
+}
+
 /// A guard that holds its fire at a target too close for every elevation it
 /// tries fires once the target comes within reach, though the target moves
 /// less than a unit. A ship hanging 18 above the ground 2 round the planet is
@@ -808,7 +842,7 @@ fn a_guard_fires_at_a_target_that_comes_within_reach() {
     let mut state = planet();
     let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
     idle(&mut state, 60);
-    assert!(state.guard_tank(guard));
+    hold_post(&mut state, guard);
     for _ in 0..120 {
         hang_ship(&mut state, 2.0, 18.0);
         idle(&mut state, 1);
@@ -1116,7 +1150,7 @@ fn a_guard_fights_an_opponent_it_can_reach_before_a_nearer_one_it_cannot() {
         assert!(ship.distance_to(over) < 0.1, "{with_tank}: {ship:?}");
         let nearest = state.tank_opponents(guard, GUARD_RANGE)[0].body;
         assert_eq!(nearest, ShotBody::Ship(0), "{with_tank}");
-        assert!(state.guard_tank(guard));
+        hold_post(&mut state, guard);
         let Some(tank) = tank else {
             for _ in 0..120 {
                 hang(&mut state);
@@ -1143,8 +1177,9 @@ fn a_guard_fights_an_opponent_it_can_reach_before_a_nearer_one_it_cannot() {
 }
 
 /// A guard holds its fire at an opponent with a friend of its tank beside it,
-/// where a round that struck the opponent could harm the friend, and fights
-/// another opponent instead, though the one beside the friend is nearer.
+/// where a round that struck the opponent could harm the friend, and makes no
+/// move for it. It fights another opponent instead, though the one beside the
+/// friend is nearer.
 #[test]
 fn a_guard_holds_its_fire_at_an_opponent_beside_a_friend() {
     for alone in [true, false] {
@@ -1163,8 +1198,8 @@ fn a_guard_holds_its_fire_at_an_opponent_beside_a_friend() {
         let Some(other) = other else {
             idle(&mut state, 300);
             let seen = state.tank_guard(guard).unwrap();
-            let held = (Some(ShotBody::Tank(beside)), Some(GuardHold::FriendNear));
-            assert_eq!((seen.target, seen.hold), held);
+            let held = (Some(ShotBody::Tank(beside)), Some(GuardHold::FriendNear), 0);
+            assert_eq!((seen.target, seen.hold, seen.moves), held);
             assert_eq!(state.tank_shots(guard).count(), 0);
             continue;
         };
@@ -1196,10 +1231,10 @@ fn a_guard_keeps_a_target_hidden_for_a_moment() {
             let planned = state.tick;
             idle(&mut state, 1);
             assert_eq!(target(&state), Some(ShotBody::Tank(near)), "{back}");
-            let seen_at = guard_of(&mut state, guard).seen_at;
-            assert_eq!(seen_at, Some(planned), "{back}");
+            let sighted = guard_of(&mut state, guard).sighted;
+            assert_eq!(sighted, Some((ShotBody::Tank(near), planned)), "{back}");
         }
-        let seen_at = guard_of(&mut state, guard).seen_at.unwrap();
+        let (_, seen_at) = guard_of(&mut state, guard).sighted.unwrap();
         // Before the guard's tank has stood still for long enough to fire,
         // its target drives off beyond the horizon, still within the guard's
         // range.
@@ -1370,7 +1405,7 @@ fn a_guard_turns_from_a_target_its_raised_barrel_cannot_reach() {
     let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
     let far = place(&mut state, Vec2::Y, 23.0, FIRST);
     idle(&mut state, 60);
-    assert!(state.guard_tank(guard));
+    hold_post(&mut state, guard);
     let at_far = Some(ShotBody::Tank(far));
     let mut rewritten = None;
     let rewrite = |state: &mut SpacewarsState| {
@@ -1427,7 +1462,7 @@ fn a_guard_turns_from_a_target_its_rounds_cannot_serve() {
         let near = place(&mut state, Vec2::Y, 11.0, FIRST);
         let other = place(&mut state, Vec2::Y, -16.0, FIRST);
         idle(&mut state, 60);
-        assert!(state.guard_tank(guard));
+        hold_post(&mut state, guard);
         // The players' ships hang where they are, beyond the guard's range, as
         // the fight runs on.
         let ships = [state.ships[0].position, state.ships[1].position];
@@ -1535,4 +1570,751 @@ fn a_guard_turns_from_a_target_its_rounds_cannot_serve() {
             );
         }
     }
+}
+
+/// The proving ground with the smooth surface that the surface games'
+/// planets have, where a tank drives anywhere round the planet. The planet is
+/// nobody's, so no player's rover drives about on it.
+fn smooth() -> SpacewarsState {
+    let mut state = planet();
+    state.planets[0].owner_id = None;
+    state.terrain.planets.remove(&0);
+    state.terrain.surface = TerrainSurface::Interpolated;
+    state.enable_planet_terrain(0).unwrap();
+    idle(&mut state, 1);
+    state
+}
+
+/// How far round the planet the center of mass of `tank` stands from the
+/// planet's top as the planet began, clockwise where positive, in the
+/// planet's turning frame.
+fn along_of(state: &SpacewarsState, tank: TankId) -> f32 {
+    let planet = state.physics.world.motion(state.physics.planet_body(0));
+    let planet = planet.unwrap();
+    let at = (located(state, tank) - planet.position).rotate_radians(-planet.angle);
+    -wrap(at.y.atan2(at.x) - PI / 2.0) * state.planets[0].radius
+}
+
+/// Holds `tank` still on the ground with its brakes.
+fn brake(state: &mut SpacewarsState, tank: TankId) {
+    let command = TankCommand {
+        brake: true,
+        ..TankCommand::default()
+    };
+    assert!(state.command_tank(tank, command));
+}
+
+/// Cuts the material out of a circle of `radius` cells, centered a unit under
+/// the ground `along` round the planet from the top, and completes the steps
+/// the cut takes.
+fn cut(state: &mut SpacewarsState, along: f32, radius: u32) {
+    let planet = state.planets[0];
+    let local = Vec2::Y.rotate_radians(-along / planet.radius) * (planet.radius - 1.0);
+    let center = state.terrain.planets[&0]
+        .field
+        .local_to_cell(local)
+        .unwrap();
+    let brush = Brush::Circle { center, radius };
+    let mode = EditMode::Remove;
+    state
+        .queue_planet_edit(0, TerrainEdit { brush, mode })
+        .unwrap();
+    idle(state, 2);
+}
+
+/// Steps the world `ticks` times, doing `before` before each step, and tells
+/// what `guard`'s guard was doing after each.
+fn watch(
+    state: &mut SpacewarsState,
+    guard: TankId,
+    ticks: usize,
+    mut before: impl FnMut(&mut SpacewarsState),
+) -> Vec<GuardObservation> {
+    (0..ticks)
+        .map(|_| {
+            before(state);
+            idle(state, 1);
+            state.tank_guard(guard).unwrap()
+        })
+        .collect()
+}
+
+/// The ticks over which the guard drove, move by move, as `watched` shows. A
+/// move ends where the guard no longer drives, or makes another move.
+fn moves_in(watched: &[GuardObservation]) -> Vec<std::ops::Range<usize>> {
+    let mut moves = Vec::new();
+    let mut began: Option<(usize, u32)> = None;
+    for (tick, seen) in watched.iter().enumerate() {
+        if let Some((start, made)) = began
+            && (seen.drive.is_none() || seen.moves != made)
+        {
+            moves.push(start..tick);
+            began = None;
+        }
+        if began.is_none() && seen.drive.is_some() {
+            began = Some((tick, seen.moves));
+        }
+    }
+    moves
+}
+
+/// Holds `tank` where it stands, as ground its wheels can't climb would, by
+/// setting each of its bodies back where it stood, and still, before each
+/// step.
+fn pin(state: &SpacewarsState, tank: TankId) -> impl FnMut(&mut SpacewarsState) + use<> {
+    let bodies = state.physics.tanks.actors[&tank].assembly.bodies();
+    let world = &state.physics.world;
+    let poses = bodies.map(|body| world.motion(body).unwrap());
+    move |state| {
+        for (body, motion) in bodies.into_iter().zip(poses) {
+            let world = &mut state.physics.world;
+            assert!(world.set_pose(body, motion.position, motion.angle, true));
+            assert!(world.set_velocity(body, Vec2::ZERO, 0.0, true));
+        }
+    }
+}
+
+/// A guard drives its tank toward an opponent beyond its horizon, which
+/// stands about 33 along the ground on the smooth proving ground, stops once
+/// the tank sees the opponent, and strikes it from there once the tank has
+/// settled, on a planet that turns or not.
+#[test]
+fn a_guard_drives_toward_an_opponent_beyond_its_horizon_and_strikes_it() {
+    for spin in [0.0, 0.035] {
+        let mut state = smooth();
+        state.planets[0].wrapper_omega = spin;
+        let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+        let other = place(&mut state, Vec2::Y, 37.0, FIRST);
+        // A tank placed on a turning planet starts still in the world, so the
+        // ground slides under it until it brakes.
+        brake(&mut state, guard);
+        brake(&mut state, other);
+        idle(&mut state, 120);
+        let sight = state.tank_sight(guard, ShotBody::Tank(other));
+        assert!(matches!(sight, Some(Sight::Blocked { .. })), "{spin}");
+        assert!(state.guard_tank(guard));
+        let mut apart = Vec::new();
+        let watched = watch(&mut state, guard, 600, |state| {
+            apart.push(along_of(state, other) - along_of(state, guard));
+        });
+        let hit = Some(GuardLesson::Learned(Outcome::Hit));
+        let struck = watched.iter().position(|seen| seen.last == hit);
+        let struck = struck.unwrap_or_else(|| panic!("{spin} {watched:?}"));
+        let moves = moves_in(&watched[..struck]);
+        assert_eq!(moves.len(), 1, "{spin}");
+        let target = Some(ShotBody::Tank(other));
+        let drove = &watched[moves[0].clone()];
+        assert!(
+            drove
+                .iter()
+                .all(|seen| seen.drive == Some(1.0) && seen.target == target)
+        );
+        let stopped = moves[0].end;
+        assert_eq!(watched[stopped].halt, Some(GuardHalt::Arrived), "{spin}");
+        let moved = watched[stopped].from_post;
+        assert!(
+            moved > 2.0 && (31.0..33.5).contains(&apart[stopped]),
+            "{spin} {moved} {apart:?}"
+        );
+        let fired = watched.iter().position(|seen| seen.fired > 0).unwrap();
+        assert!(fired >= stopped + STILL_TICKS as usize, "{spin}");
+    }
+}
+
+/// A guard drives its tank away from a ship hanging too close above it for
+/// every elevation, with the barrel raised to 80°, to a unit past where the
+/// reckoning first reaches the ship. It fires at the ship once the tank has
+/// settled there. Once the tank creeps half a unit back toward the ship, the
+/// guard fires on from there, and makes no other move.
+#[test]
+fn a_guard_drives_away_from_a_ship_too_close_to_where_it_reaches() {
+    let mut state = smooth();
+    let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+    idle(&mut state, 60);
+    assert!(state.guard_tank(guard));
+    let hang = |state: &mut SpacewarsState| hang_ship(state, 1.0, 24.0);
+    let mut watched = Vec::new();
+    while watched
+        .last()
+        .is_none_or(|seen: &GuardObservation| seen.fired == 0)
+    {
+        assert!(watched.len() < 900);
+        watched.extend(watch(&mut state, guard, 1, hang));
+    }
+    let fired = watched.len() - 1;
+    carry(&mut state, guard, 0.5);
+    watched.extend(watch(&mut state, guard, 600, hang));
+    let moves = moves_in(&watched);
+    assert_eq!(moves.len(), 1, "{watched:?}");
+    let ship = Some(ShotBody::Ship(0));
+    let raised = |seen: &GuardObservation| (seen.elevation - MAX_RAISED_ELEVATION).abs() < 1.0e-4;
+    let drove = &watched[moves[0].clone()];
+    assert!(
+        drove
+            .iter()
+            .all(|seen| seen.drive == Some(-1.0) && seen.target == ship)
+    );
+    assert!(drove.iter().all(raised));
+    let stopped = watched[moves[0].end];
+    assert_eq!(stopped.halt, Some(GuardHalt::Arrived));
+    assert!(stopped.from_post < -1.0, "{stopped:?}");
+    assert!(fired >= moves[0].end + STILL_TICKS as usize);
+    let last = watched.last().unwrap();
+    let again = last.fired > watched[fired].fired;
+    assert!(again && raised(last), "{last:?}");
+}
+
+/// A guard ends a move once its tank has moved less than a quarter unit along
+/// the ground in as long as it takes to settle, as against ground its wheels
+/// can't climb, and makes no other move that way from there. Once the move
+/// ends, the guard holds its fire until the tank has settled again. Here the
+/// tank drives away from a ship hanging too close above it, and is held where
+/// it stands, either as it sets out or once it has driven 36 ticks. In the
+/// second case it also shakes up and down as it drives, faster than the guard
+/// counts as standing still.
+#[test]
+fn a_guard_ends_a_move_that_makes_no_headway() {
+    for (driven, shaking) in [(0, false), (36, true)] {
+        let mut state = smooth();
+        let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+        idle(&mut state, 60);
+        assert!(state.guard_tank(guard));
+        let hang = |state: &mut SpacewarsState| hang_ship(state, 1.0, 24.0);
+        let mut watched = Vec::new();
+        while watched
+            .last()
+            .is_none_or(|seen: &GuardObservation| seen.drive.is_none())
+        {
+            assert!(watched.len() < 600);
+            watched.extend(watch(&mut state, guard, 1, hang));
+        }
+        let began = watched.len() - 1;
+        watched.extend(watch(&mut state, guard, driven, hang));
+        let free = watched.len() - 1;
+        let mut pinned = pin(&state, guard);
+        let up = (located(&state, guard) - state.planets[0].position).normalized();
+        let mut shake = 0.6;
+        watched.extend(watch(&mut state, guard, 600, |state| {
+            hang(state);
+            pinned(state);
+            if shaking && state.tank_guard(guard).unwrap().drive.is_some() {
+                push(state, guard, up * shake);
+                shake = -shake;
+            }
+        }));
+        let moves = moves_in(&watched);
+        assert_eq!(moves.len(), 1, "{driven} {moves:?}");
+        assert_eq!(moves[0].start, began, "{driven} {moves:?}");
+        let ended = moves[0].end;
+        let halt = watched[ended].halt;
+        assert_eq!(
+            halt,
+            Some(GuardHalt::Route),
+            "{driven} {:?}",
+            watched[ended]
+        );
+        // The guard checks the tank's headway every 30 ticks from the start of
+        // the move, so it ends the move within two checks of the hold.
+        let took = ended - free;
+        let least = if driven == 0 { STILL_TICKS } else { 0 } as usize;
+        let most = (2 * STILL_TICKS + GUARD_PLAN_TICKS) as usize;
+        assert!((least..=most).contains(&took), "{driven} {took}");
+        let settling = &watched[ended..ended + STILL_TICKS as usize];
+        let moving = |seen: &GuardObservation| seen.hold == Some(GuardHold::Moving);
+        assert!(settling.iter().all(moving), "{driven} {settling:?}");
+        let last = watched.last().unwrap();
+        let held = (last.hold, last.halt, last.moves);
+        let refused = (Some(GuardHold::TooClose), Some(GuardHalt::Route), 1);
+        assert_eq!(held, refused, "{driven} {last:?}");
+    }
+}
+
+/// A guard's tank refuses to drive into a gap cut in the ground between it
+/// and an opponent beyond its horizon. The guard stops the tank short of the
+/// gap, where the ground still holds it up, and makes no other move that way
+/// from there. Once the tank stands 3 back, the guard drives that way again,
+/// and stops short of the gap again.
+#[test]
+fn a_guard_stops_short_of_a_gap_and_holds_its_ground() {
+    let mut state = smooth();
+    let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+    place(&mut state, Vec2::Y, 37.0, FIRST);
+    idle(&mut state, 60);
+    // The gap runs from about 7 to 13 along the ground.
+    cut(&mut state, 10.0, 3);
+    assert!(state.guard_tank(guard));
+    let mut refused = 0;
+    let mut watch_refusals = |state: &mut SpacewarsState, ticks| {
+        watch(state, guard, ticks, |state| {
+            refused += usize::from(state.tank_snapshot(guard).unwrap().drive_blocked);
+        })
+    };
+    let mut watched = watch_refusals(&mut state, 600);
+    assert_eq!(moves_in(&watched).len(), 1, "{watched:?}");
+    carry(&mut state, guard, -3.0);
+    watched.extend(watch_refusals(&mut state, 600));
+    assert!(refused > 0);
+    let moves = moves_in(&watched);
+    let halts: Vec<_> = moves.iter().map(|span| watched[span.end].halt).collect();
+    assert_eq!(halts, [Some(GuardHalt::Route); 2], "{moves:?}");
+    for span in &moves {
+        assert!(
+            watched[span.clone()]
+                .iter()
+                .all(|seen| seen.drive == Some(1.0))
+        );
+    }
+    let last = watched.last().unwrap();
+    let held = (last.hold, last.halt, last.moves);
+    assert_eq!(held, (Some(GuardHold::NoTarget), Some(GuardHalt::Route), 2));
+    // The tank's hull reaches about 2.6 from its center of mass.
+    assert!((1.0..4.4).contains(&along_of(&state, guard)), "{last:?}");
+    assert!(state.tank_snapshot(guard).unwrap().support.is_some());
+}
+
+/// A guard drives its tank toward a target that its rounds show it can't
+/// serve from where the tank stands, and strikes the target from where the
+/// tank stops, since the target's mark goes with the tank's move. Each round
+/// reads as one that met something in its arc until the guard drives. At a
+/// tank 16 along, the rounds raise the barrel to 80°, where two in a row
+/// spend the target as blocked; at one 23 along, they raise the barrel past
+/// where the reckoning reaches the target.
+#[test]
+fn a_guard_drives_toward_a_target_it_cannot_serve_from_where_it_stands() {
+    for at in [16.0, 23.0] {
+        let mut state = smooth();
+        let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+        let other = place(&mut state, Vec2::Y, at, FIRST);
+        brake(&mut state, other);
+        idle(&mut state, 60);
+        assert!(state.guard_tank(guard));
+        let target = Some(ShotBody::Tank(other));
+        let mut rewritten = None;
+        let watched = watch(&mut state, guard, 3000, |state| {
+            state.physics.tanks.actors.get_mut(&other).unwrap().health = TANK_HEALTH;
+            if state.tank_guard(guard).unwrap().moves == 0 {
+                meet_something(state, guard, |aimed| aimed == target, &mut rewritten);
+            }
+        });
+        let hit = Some(GuardLesson::Learned(Outcome::Hit));
+        let struck = watched.iter().position(|seen| seen.last == hit);
+        let struck = struck.unwrap_or_else(|| panic!("{at} {watched:?}"));
+        let moves = moves_in(&watched[..struck]);
+        assert_eq!(moves.len(), 1, "{at} {moves:?}");
+        // The guard set out as it learned from a round that met something.
+        let began = watched[moves[0].start];
+        let blocked = Some(GuardLesson::Learned(Outcome::Blocked));
+        let raised = (began.elevation - MAX_RAISED_ELEVATION).abs() < 1.0e-4;
+        assert!(began.last == blocked && raised, "{at} {began:?}");
+        let drove = &watched[moves[0].clone()];
+        assert!(
+            drove
+                .iter()
+                .all(|seen| seen.drive == Some(1.0) && seen.target == target)
+        );
+        let stopped = watched[moves[0].end];
+        assert_eq!(stopped.halt, Some(GuardHalt::Arrived), "{at}");
+        assert!(stopped.from_post < 3.0, "{at} {stopped:?}");
+    }
+}
+
+/// A guard whose tank stands within a unit of its leash makes no move that
+/// way, though its target calls for one: a ship hangs too close above the
+/// tank, on its post's side, with the tank 11.5 from its post.
+#[test]
+fn a_guard_makes_no_move_within_a_unit_of_its_leash() {
+    let mut state = smooth();
+    let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+    idle(&mut state, 60);
+    assert!(state.guard_tank(guard));
+    // The guard takes its post once the tank has settled under it.
+    while guard_of(&mut state, guard).post.is_none() {
+        idle(&mut state, 1);
+    }
+    carry(&mut state, guard, 11.5);
+    let watched = watch(&mut state, guard, 300, |state| {
+        let along = along_of(state, guard) - 4.0;
+        hang(state, 0, along, 24.0);
+    });
+    let last = watched.last().unwrap();
+    let held = (last.hold, last.halt, last.moves);
+    assert_eq!(
+        held,
+        (Some(GuardHold::TooClose), Some(GuardHalt::Leash), 0),
+        "{last:?}"
+    );
+    assert!((11.0..12.0).contains(&last.from_post), "{last:?}");
+}
+
+/// A guard drives its tank no farther from its post than its leash, nor
+/// farther in all than its travel, whatever it targets. A ship that hangs too
+/// close above the tank wherever the tank goes keeps the guard driving away
+/// from it: until a move's deadline, and then to the leash. Once the other
+/// ship hangs too close on the tank's other side, the guard drives back past
+/// its post, until it has driven as far as it may, and then it makes no move
+/// for either ship. It settles between its moves. Each ship's center of mass
+/// hangs about 3 round the planet from the tank's.
+#[test]
+fn a_guard_drives_no_farther_than_its_leash_and_its_travel() {
+    let mut state = smooth();
+    let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+    idle(&mut state, 60);
+    assert!(state.guard_tank(guard));
+    let mut watched = Vec::new();
+    for (ship, off, ticks) in [(0, 2.0, 600), (1, -4.0, 700), (0, 2.0, 300)] {
+        watched.extend(watch(&mut state, guard, ticks, |state| {
+            park(state, 1 - ship);
+            let along = along_of(state, guard) + off;
+            hang(state, ship, along, 24.0);
+        }));
+    }
+    let moves = moves_in(&watched);
+    let halts: Vec<_> = moves.iter().map(|span| watched[span.end].halt).collect();
+    use GuardHalt::{Deadline, Exhausted, Leash};
+    assert_eq!(
+        halts,
+        [Deadline, Leash, Deadline, Exhausted].map(Some),
+        "{moves:?}"
+    );
+    for pair in moves.windows(2) {
+        assert!(
+            pair[1].start >= pair[0].end + STILL_TICKS as usize,
+            "{moves:?}"
+        );
+    }
+    for span in &moves {
+        assert!(
+            span.len() <= (MOVE_TICKS + GUARD_PLAN_TICKS) as usize,
+            "{moves:?}"
+        );
+    }
+    for seen in &watched {
+        assert!(seen.from_post.abs() <= LEASH + 0.5, "{seen:?}");
+        assert!(seen.travel <= TRAVEL + 0.5, "{seen:?}");
+    }
+    let last = watched.last().unwrap();
+    let held = (last.hold, last.halt, last.moves);
+    assert_eq!(held, (Some(GuardHold::TooClose), Some(Exhausted), 4));
+}
+
+/// A guard makes no more moves than it may, though its target keeps calling
+/// for them, and it settles before each. An opponent beyond the tank's
+/// horizon moves to the tank's other side as each move goes on, so that the
+/// guard ends the move and, once the tank has settled, drives the other way.
+#[test]
+fn a_guard_makes_no_more_moves_than_it_may() {
+    let mut state = smooth();
+    let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+    let other = place(&mut state, Vec2::Y, 38.0, FIRST);
+    idle(&mut state, 60);
+    assert!(state.guard_tank(guard));
+    let mut watched = watch(&mut state, guard, 100, |_| {});
+    for turn in 0..MOVES + 1 {
+        let side = if turn % 2 == 0 { -1.0 } else { 1.0 };
+        let by = along_of(&state, guard) + 38.0 * side - along_of(&state, other);
+        carry(&mut state, other, by);
+        watched.extend(watch(&mut state, guard, 100, |_| {}));
+    }
+    let moves = moves_in(&watched);
+    assert_eq!(moves.len(), MOVES as usize, "{moves:?}");
+    for (n, span) in moves.iter().enumerate() {
+        assert_eq!(watched[span.end].halt, Some(GuardHalt::Lost), "{n}");
+        let way = if n % 2 == 0 { 1.0 } else { -1.0 };
+        assert!(
+            watched[span.clone()]
+                .iter()
+                .all(|seen| seen.drive == Some(way))
+        );
+    }
+    for pair in moves.windows(2) {
+        assert!(
+            pair[1].start >= pair[0].end + STILL_TICKS as usize,
+            "{moves:?}"
+        );
+    }
+    let last = watched.last().unwrap();
+    let held = (last.hold, last.halt, last.moves);
+    assert_eq!(
+        held,
+        (Some(GuardHold::NoTarget), Some(GuardHalt::Exhausted), MOVES)
+    );
+    assert!(last.travel < TRAVEL, "{last:?}");
+}
+
+/// A guard waits for its round in flight to end before it drives toward an
+/// opponent the tank no longer sees, since the round may yet strike it. Here
+/// the guard's target moves beyond the tank's horizon as the guard's first
+/// round leaves the barrel, and the round flies on for longer than the guard
+/// keeps a hidden target.
+#[test]
+fn a_guard_waits_for_its_round_before_it_drives() {
+    let mut state = smooth();
+    let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+    let other = place(&mut state, Vec2::Y, 20.0, FIRST);
+    idle(&mut state, 60);
+    assert!(state.guard_tank(guard));
+    let mut watched = Vec::new();
+    while watched
+        .last()
+        .is_none_or(|seen: &GuardObservation| seen.pending.is_none())
+    {
+        assert!(watched.len() < 600);
+        watched.extend(watch(&mut state, guard, 1, |_| {}));
+    }
+    let fired = watched.len();
+    carry(&mut state, other, 17.0);
+    watched.extend(watch(&mut state, guard, 600, |_| {}));
+    let moves = moves_in(&watched);
+    // The round ended stale, since its target had moved.
+    let began = watched[moves[0].start];
+    let stale = Some(GuardLesson::Stale);
+    let round = (began.pending, began.last, began.fired);
+    assert_eq!(round, (None, stale, 1), "{began:?}");
+    let ended = watched.iter().position(|seen| seen.last.is_some()).unwrap();
+    assert!(ended > fired + RETAIN_TICKS as usize, "{fired} {ended}");
+}
+
+/// A guard drives its tank only on the planet of its post. Here, in the middle
+/// of a move toward an opponent beyond the horizon, the guard takes its post
+/// to stand on another planet than the tank, as it would once the tank stood
+/// nearest another planet's surface. It ends the move at its next plan, counts
+/// none of the way the tank went since its last plan, and makes no other
+/// move.
+#[test]
+fn a_guard_drives_only_on_the_planet_of_its_post() {
+    let mut state = smooth();
+    let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+    place(&mut state, Vec2::Y, 37.0, FIRST);
+    idle(&mut state, 60);
+    assert!(state.guard_tank(guard));
+    let mut watched = watch(&mut state, guard, 60, |_| {});
+    let driving = *watched.last().unwrap();
+    assert_eq!(
+        (driving.drive, driving.moves),
+        (Some(1.0), 1),
+        "{driving:?}"
+    );
+    assert!(driving.travel > 0.5, "{driving:?}");
+    guard_of(&mut state, guard).post.as_mut().unwrap().0 += 1;
+    watched.extend(watch(&mut state, guard, 300, |_| {}));
+    let ended = watched
+        .iter()
+        .rposition(|seen| seen.drive.is_some())
+        .unwrap()
+        + 1;
+    let ended = watched[ended];
+    assert_eq!(ended.halt, Some(GuardHalt::Lost), "{ended:?}");
+    let last = watched.last().unwrap();
+    let kept = (last.travel, last.from_post, last.moves);
+    assert_eq!(kept, (driving.travel, driving.from_post, 1), "{last:?}");
+}
+
+/// A guard whose tank is carried back out of sight of its opponent as each of
+/// its rounds ends, as blasts might push it, drives back toward the opponent
+/// and fires again from where it stops. The pushes reset neither its post nor
+/// how far it has driven, so it has driven as far as it may in all before it
+/// has made all its moves, and then holds the tank where the last push left
+/// it. The opponent is held where it stands, so the guard's rounds don't push
+/// it, and the players' ships far off.
+#[test]
+fn a_guard_pushed_back_again_and_again_drives_no_farther_than_it_may() {
+    let mut state = smooth();
+    let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+    let other = place(&mut state, Vec2::Y, 37.0, FIRST);
+    idle(&mut state, 60);
+    assert!(state.guard_tank(guard));
+    while guard_of(&mut state, guard).post.is_none() {
+        idle(&mut state, 1);
+    }
+    let post = guard_of(&mut state, guard).post;
+    let mut pinned = pin(&state, other);
+    let mut pushed = None;
+    let mut pushes = 0;
+    let watched = watch(&mut state, guard, 6000, |state| {
+        pinned(state);
+        park(state, 0);
+        park(state, 1);
+        state.physics.tanks.actors.get_mut(&other).unwrap().health = TANK_HEALTH;
+        let ended = state.tank_shots(guard).filter(|shot| shot.end.is_some());
+        let ended = ended.map(|shot| shot.id).max();
+        if ended.is_some() && ended != pushed {
+            assert!(state.tank_guard(guard).unwrap().drive.is_none());
+            carry(state, guard, -5.0);
+            pushed = ended;
+            pushes += 1;
+        }
+    });
+    let moves = moves_in(&watched);
+    for pair in moves.windows(2) {
+        let (ended, began) = (watched[pair[0].end], watched[pair[1].start]);
+        assert!(began.fired > ended.fired, "{ended:?} {began:?}");
+    }
+    let last = watched.last().unwrap();
+    let made = (last.halt, last.moves as usize);
+    assert_eq!(made, (Some(GuardHalt::Exhausted), moves.len()), "{moves:?}");
+    assert!(
+        moves.len() >= 4 && pushes >= moves.len() - 1,
+        "{pushes} {moves:?}"
+    );
+    let travel = TRAVEL..=TRAVEL + 0.5;
+    assert!(
+        last.moves < MOVES && travel.contains(&last.travel),
+        "{last:?}"
+    );
+    assert_eq!(guard_of(&mut state, guard).post, post);
+}
+
+/// A guard driving toward an opponent its tank doesn't see stops once it can
+/// fight another opponent the tank sees, though the tank first saw that one
+/// where the guard couldn't fight it. Here a ship hangs too close above the
+/// tank as it drives toward a tank beyond the horizon, and then 14 ahead of
+/// it and 4 above the ground, where the guard can fight it.
+#[test]
+fn a_guard_driving_for_an_unseen_opponent_stops_for_one_it_can_fight() {
+    let mut state = smooth();
+    let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+    place(&mut state, Vec2::Y, 37.0, FIRST);
+    idle(&mut state, 60);
+    assert!(state.guard_tank(guard));
+    let mut watched = Vec::new();
+    while watched
+        .last()
+        .is_none_or(|seen: &GuardObservation| seen.drive.is_none())
+    {
+        assert!(watched.len() < 600);
+        watched.extend(watch(&mut state, guard, 1, |state| park(state, 0)));
+    }
+    let above = 2 * GUARD_PLAN_TICKS as usize;
+    watched.extend(watch(&mut state, guard, above, |state| {
+        let along = along_of(state, guard) + 1.0;
+        hang_ship(state, along, 24.0);
+    }));
+    let ahead = along_of(&state, guard) + 14.0;
+    let hung = watched.len();
+    watched.extend(watch(&mut state, guard, 600, |state| {
+        hang_ship(state, ahead, 4.0);
+    }));
+    let moves = moves_in(&watched);
+    assert_eq!(moves.len(), 1, "{moves:?}");
+    let ended = watched[moves[0].end];
+    assert_eq!(ended.halt, Some(GuardHalt::Arrived), "{ended:?}");
+    // The tank drives a unit on before the guard stops it.
+    assert!(moves[0].end - hung <= 60, "{hung} {moves:?}");
+    let last = watched.last().unwrap();
+    let fought = (last.target, last.fired > 0);
+    assert_eq!(fought, (Some(ShotBody::Ship(0)), true), "{last:?}");
+}
+
+/// A guard that could fight an opponent for only a moment as its tank drives
+/// drives on, and stops only once it has been able to fight one while the
+/// tank drove a unit. Here a ship hangs where the guard can fight it for a
+/// plan as the tank drives toward a tank beyond the horizon, then leaves. The
+/// guard drives on until the tank sees the tank, and strikes it.
+#[test]
+fn a_guard_drives_on_past_an_opponent_it_could_fight_for_a_moment() {
+    let mut state = smooth();
+    let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+    let other = place(&mut state, Vec2::Y, 37.0, FIRST);
+    brake(&mut state, other);
+    idle(&mut state, 60);
+    assert!(state.guard_tank(guard));
+    let mut watched = Vec::new();
+    while watched
+        .last()
+        .is_none_or(|seen: &GuardObservation| seen.drive.is_none())
+    {
+        assert!(watched.len() < 600);
+        watched.extend(watch(&mut state, guard, 1, |state| park(state, 0)));
+    }
+    let ahead = along_of(&state, guard) + 14.0;
+    watched.extend(watch(
+        &mut state,
+        guard,
+        GUARD_PLAN_TICKS as usize,
+        |state| {
+            hang_ship(state, ahead, 4.0);
+        },
+    ));
+    watched.extend(watch(&mut state, guard, 600, |state| {
+        state.physics.tanks.actors.get_mut(&other).unwrap().health = TANK_HEALTH;
+        park(state, 0);
+    }));
+    let hit = Some(GuardLesson::Learned(Outcome::Hit));
+    let struck = watched.iter().position(|seen| seen.last == hit);
+    let struck = struck.unwrap_or_else(|| panic!("{watched:?}"));
+    let moves = moves_in(&watched[..struck]);
+    assert_eq!(moves.len(), 1, "{moves:?}");
+    let ended = watched[moves[0].end];
+    assert_eq!(ended.halt, Some(GuardHalt::Arrived), "{ended:?}");
+    // The tank sees the other tank from about 4 along.
+    assert!(ended.from_post > 3.0, "{ended:?}");
+}
+
+/// Lifts `tank` `by` units straight up from the planet's center.
+fn lift(state: &mut SpacewarsState, tank: TankId, by: f32) {
+    let up = (located(state, tank) - state.planets[0].position).normalized();
+    let bodies = state.physics.tanks.actors[&tank].assembly.bodies();
+    let world = &mut state.physics.world;
+    for body in bodies {
+        let motion = world.motion(body).unwrap();
+        assert!(world.set_pose(body, motion.position + up * by, motion.angle, true));
+    }
+}
+
+/// A guard given to a tank in the air takes its post where the tank first
+/// settles on the ground, so that its leash runs along the ground.
+#[test]
+fn a_guard_takes_its_post_where_its_tank_first_settles() {
+    let mut state = smooth();
+    let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+    idle(&mut state, 60);
+    lift(&mut state, guard, 1.0);
+    assert!(state.guard_tank(guard));
+    let mut ticks = 0;
+    while guard_of(&mut state, guard).post.is_none() {
+        assert!(ticks < 600);
+        idle(&mut state, 1);
+        ticks += 1;
+    }
+    idle(&mut state, 120);
+    let (_, post) = guard_of(&mut state, guard).post.unwrap();
+    let planet = state.physics.world.motion(state.physics.planet_body(0));
+    let planet = planet.unwrap();
+    let here = (located(&state, guard) - planet.position).rotate_radians(-planet.angle);
+    assert!(post.distance_to(here) < 0.1, "{ticks} {post:?} {here:?}");
+}
+
+/// A guard ends a move once the opponent it drives for stands the other way,
+/// and drives for it that way once the tank has settled. It ends that move
+/// once the opponent stands beyond its pursuit range, and then holds the tank
+/// where it stands, though the tank still tells the opponent.
+#[test]
+fn a_guard_ends_a_move_once_its_target_is_lost() {
+    let mut state = smooth();
+    let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+    let other = place(&mut state, Vec2::Y, 37.0, FIRST);
+    idle(&mut state, 60);
+    assert!(state.guard_tank(guard));
+    let mut watched = watch(&mut state, guard, 60, |_| {});
+    assert_eq!(watched.last().unwrap().drive, Some(1.0));
+    carry(&mut state, other, -74.0);
+    watched.extend(watch(&mut state, guard, 150, |_| {}));
+    assert_eq!(watched.last().unwrap().drive, Some(-1.0));
+    let by = along_of(&state, guard) - 60.0 - along_of(&state, other);
+    carry(&mut state, other, by);
+    watched.extend(watch(&mut state, guard, 300, |_| {}));
+    let moves = moves_in(&watched);
+    let halts: Vec<_> = moves.iter().map(|span| watched[span.end].halt).collect();
+    assert_eq!(halts, [Some(GuardHalt::Lost); 2], "{moves:?}");
+    let last = watched.last().unwrap();
+    let held = (last.hold, last.drive, last.halt, last.moves);
+    assert_eq!(
+        held,
+        (Some(GuardHold::NoTarget), None, Some(GuardHalt::Lost), 2)
+    );
+    let told = state.tank_opponents(guard, GUARD_RANGE);
+    assert!(
+        told.len() == 1 && told[0].distance > PURSUIT_RANGE,
+        "{told:?}"
+    );
 }

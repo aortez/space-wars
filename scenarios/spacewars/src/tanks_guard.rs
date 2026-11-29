@@ -1,15 +1,22 @@
 //! A tank's guard: control that the game gives a tank, which runs inside the
-//! game's own step. A guard fights from where its tank stands. Every
-//! [`GUARD_PLAN_TICKS`] ticks it keeps or picks a target among the opponents
-//! within [`GUARD_RANGE`] that it can fight from there, and aims at it by the
-//! shared cannon's [`Bracket`]. It holds the trigger once its tank has stood
-//! still for [`STILL_TICKS`] and no round of its own is in flight, so it
-//! fires one round at a time. As each round ends, the guard reads the round's
-//! record in the frame of the planet the tank stands on, and the bracket
-//! learns from it. The guard begins again, from the start elevation, whenever
-//! its target or its tank moves, and once its tank settles if it began before
-//! then. It only ever gives its tank a [`TankCommand`], the command a host
-//! gives a tank it drives itself.
+//! game's own step. Every [`GUARD_PLAN_TICKS`] ticks a guard keeps or picks a
+//! target among the opponents within [`GUARD_RANGE`] that it can fight from
+//! where its tank stands, and aims at it by the shared cannon's [`Bracket`].
+//! It holds the trigger once its tank has stood still for [`STILL_TICKS`] and
+//! no round of its own is in flight, so it fires one round at a time. As each
+//! round ends, the guard reads the round's record in the frame of the planet
+//! the tank stands on, and the bracket learns from it. The guard begins
+//! again, from the start elevation, whenever its target or its tank moves,
+//! and once its tank settles if it began before then.
+//!
+//! A guard that can fight no opponent from where its settled tank stands
+//! drives the tank a little way: toward a target out of reach or blocked,
+//! away from one too close, or toward the nearest opponent the tank tells but
+//! doesn't see. It stops a unit past where it could first fight, and drives
+//! the tank no farther than [`LEASH`] from its post, where the tank first
+//! settled under the guard, nor farther than [`TRAVEL`] in all. It only ever
+//! gives its tank a [`TankCommand`], the command a host gives a tank it
+//! drives itself.
 
 use std::f32::consts::{PI, TAU};
 
@@ -21,7 +28,7 @@ use engine_rapier::cannon::{
 
 use super::ballistics::{self, Descent};
 use super::{
-    MAX_OPPONENTS, ShotBody, ShotOutcome, ShotStop, Sight, TankCommand, TankId, TankShot,
+    MAX_OPPONENTS, Opponent, ShotBody, ShotOutcome, ShotStop, Sight, TankCommand, TankId, TankShot,
     TankShotId,
 };
 use crate::SpacewarsState;
@@ -51,6 +58,26 @@ const SHIP_REACH: f32 = 6.0;
 /// How long after its tank last saw its target a guard keeps the target, in
 /// ticks, holding its fire, before it takes another.
 pub const RETAIN_TICKS: u64 = 30;
+/// How far along the ground a guard drives its tank from its post, the point
+/// where the tank first settled under the guard, in the turning frame of the
+/// tank's planet.
+pub const LEASH: f32 = 12.0;
+/// How far a guard drives its tank in all. Its post and its moves stay with
+/// it whatever it targets.
+pub const TRAVEL: f32 = 30.0;
+/// How many moves a guard makes in all.
+pub const MOVES: u32 = 8;
+/// How long a guard's move lasts at most, in ticks.
+pub const MOVE_TICKS: u64 = 240;
+/// How near the barrel's pivot an opponent's center of mass must be for a
+/// guard to drive its tank for it.
+pub const PURSUIT_RANGE: f32 = 40.0;
+/// How far a guard drives its tank on past where it could first fight, so
+/// that a tank that creeps once it stops stands clear of the edge of reach.
+const REACH_MARGIN: f32 = 1.0;
+/// How far along the ground a guard's tank must move in each span of
+/// [`STILL_TICKS`] of a move, counted from its start, for the move to go on.
+const HEADWAY: f32 = 0.25;
 
 // A guard plans more often than its cannon reloads, so it sees each round it
 // fires before the cannon could fire another under the same command.
@@ -76,6 +103,9 @@ pub enum GuardHold {
     Hidden,
     /// Its tank hasn't stood still for long enough.
     Moving,
+    /// It drives its tank where it may fight: toward its target, or away from
+    /// a target too close.
+    Driving,
     /// A round it fired is in flight.
     RoundInFlight,
     /// A friend of its tank stands within the target's [`friend_clearance`],
@@ -95,6 +125,28 @@ pub enum GuardHold {
     /// high as a guard raises it, so the guard holds its fire at its target
     /// while the target and the tank keep their places.
     Blocked,
+}
+
+/// Why a guard's move ended, or why it made none that it would have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardHalt {
+    /// Its tank had driven a unit on from where the guard could first fight
+    /// an opponent, and the guard could fight one still.
+    Arrived,
+    /// Its tank found no safe ground ahead to drive on at two of the guard's
+    /// plans in a row, or moved less than a quarter unit along the ground in
+    /// as long as it takes to settle, counted from the move's start.
+    Route,
+    /// Its tank stood as far from its post as a guard drives it.
+    Leash,
+    /// The move had lasted as long as one may.
+    Deadline,
+    /// It had driven as far, or made as many moves, as a guard may.
+    Exhausted,
+    /// The opponent it drove for was no longer one its tank tells within
+    /// [`PURSUIT_RANGE`], or no longer stood the way the move went, or its
+    /// tank stood on another planet than its post.
+    Lost,
 }
 
 /// How near a friend of a guard's tank may stand to `target`, center of mass
@@ -142,6 +194,17 @@ pub struct GuardObservation {
     pub fired: u32,
     pub learned: u32,
     pub plans: u32,
+    /// The way it drives its tank, if it does: 1 clockwise round the planet,
+    /// as a barrel facing 1 points, and -1 the other way.
+    pub drive: Option<f32>,
+    /// Why its last move ended, or why it made none that it would have.
+    pub halt: Option<GuardHalt>,
+    /// How far along the ground its tank stood from its post at its last
+    /// plan on the post's planet, clockwise as a barrel facing 1 points.
+    pub from_post: f32,
+    /// How far it has driven its tank, and how many moves it has made.
+    pub travel: f32,
+    pub moves: u32,
 }
 
 /// A tank's guard.
@@ -169,8 +232,9 @@ pub(super) struct Guard {
     pending: Option<(TankShotId, Fall)>,
     /// The newest of its tank's shots that the guard has seen.
     seen: Option<TankShotId>,
-    /// The tick of the guard's last plan at which its tank saw its target.
-    seen_at: Option<u64>,
+    /// The last opponent the guard chose that its tank saw, and the tick of
+    /// the plan at which it saw it.
+    sighted: Option<(ShotBody, u64)>,
     /// The tick from which the tank has stood still, while it does.
     still_since: Option<u64>,
     hold: Option<GuardHold>,
@@ -178,11 +242,26 @@ pub(super) struct Guard {
     fired: u32,
     learned: u32,
     plans: u32,
+    /// Where the tank first settled under the guard: its planet, and its
+    /// center of mass in the planet's turning frame.
+    post: Option<(usize, Vec2)>,
+    from_post: f32,
+    /// The move the guard is making, if it is.
+    drive: Option<Drive>,
+    halt: Option<GuardHalt>,
+    /// The way a move last found no safe ground ahead, and where the tank
+    /// stood then. The guard begins no move that way until the tank stands a
+    /// unit from there.
+    barred: Option<(f32, Vec2)>,
+    travel: f32,
+    moves: u32,
 }
 
 /// The frame of the planet a tank stands on, as a guard plans.
 #[derive(Debug, Clone, Copy)]
 struct Frame {
+    /// The planet's index among the world's planets.
+    planet: usize,
     center: Vec2,
     velocity: Vec2,
     /// How far the planet has turned, in radians.
@@ -217,6 +296,7 @@ impl Frame {
         let mu = GRAVITY * planet.mass / state.config.delta_time();
         let pulled = gravity.dot(position - motion.position) < 0.0;
         (pulled && mu.is_finite() && mu > 0.0).then_some(Self {
+            planet: index,
             center: motion.position,
             velocity: motion.linear_velocity,
             angle: motion.angle,
@@ -312,6 +392,13 @@ enum Reach {
 fn wrap(angle: f32) -> f32 {
     let wrapped = angle.rem_euclid(TAU);
     if wrapped > PI { wrapped - TAU } else { wrapped }
+}
+
+/// How far along the ground `to` stands from `from`, two points in a planet's
+/// turning frame: the way a barrel facing 1 points, at `from`'s distance from
+/// the planet's center.
+fn along(from: Vec2, to: Vec2) -> f32 {
+    -wrap(to.y.atan2(to.x) - from.y.atan2(from.x)) * from.length()
 }
 
 impl Fall {
@@ -487,6 +574,58 @@ struct Spent {
     hold: GuardHold,
 }
 
+/// A move a guard makes: it drives its tank one way round its planet, toward
+/// an opponent or away from it.
+#[derive(Debug, Clone, Copy)]
+struct Drive {
+    /// The way the tank drives: 1 the way a barrel facing 1 points, and -1
+    /// the other.
+    way: f32,
+    /// The opponent the guard drives for, and whether toward it.
+    target: ShotBody,
+    toward: bool,
+    /// The tick the move began.
+    since: u64,
+    /// Where the tank stood at the guard's last plan, in its planet's
+    /// turning frame.
+    last: Vec2,
+    /// Whether the tank found no safe ground ahead at the guard's last plan.
+    blocked: bool,
+    /// Where the tank stood at the first of the guard's plans in a row, up
+    /// to its last, at which the guard could fight an opponent.
+    reached: Option<Vec2>,
+    /// The tick of the move's start or of the guard's last check of the
+    /// tank's headway, and where the tank stood then, in its planet's turning
+    /// frame.
+    checked: (u64, Vec2),
+}
+
+impl Drive {
+    /// A move for `target`, toward it in `geometry` or away from it as
+    /// `toward` tells, that begins at `tick` with the tank `at` that point.
+    fn new(target: ShotBody, geometry: Geometry, toward: bool, tick: u64, at: Vec2) -> Self {
+        Self {
+            way: Self::way(geometry, toward),
+            target,
+            toward,
+            since: tick,
+            last: at,
+            blocked: false,
+            reached: None,
+            checked: (tick, at),
+        }
+    }
+
+    /// The way a move toward its target goes in `geometry`, or away from it.
+    fn way(geometry: Geometry, toward: bool) -> f32 {
+        if toward {
+            geometry.facing()
+        } else {
+            -geometry.facing()
+        }
+    }
+}
+
 /// Whether the target of `shot` had moved a unit over the ground, by the
 /// time the round ended, from where it stood in the `geometry` the round was
 /// fired in. `frame`, read at `tick`, tells where the planet stood and how it
@@ -517,13 +656,20 @@ impl Guard {
             aimed: None,
             pending: None,
             seen,
-            seen_at: None,
+            sighted: None,
             still_since: None,
             hold: Some(GuardHold::NoTarget),
             last: None,
             fired: 0,
             learned: 0,
             plans: 0,
+            post: None,
+            from_post: 0.0,
+            drive: None,
+            halt: None,
+            barred: None,
+            travel: 0.0,
+            moves: 0,
         }
     }
 
@@ -539,6 +685,11 @@ impl Guard {
             fired: self.fired,
             learned: self.learned,
             plans: self.plans,
+            drive: self.drive.map(|drive| drive.way),
+            halt: self.halt,
+            from_post: self.from_post,
+            travel: self.travel,
+            moves: self.moves,
         }
     }
 
@@ -548,6 +699,7 @@ impl Guard {
         self.plans += 1;
         let tank = state.physics.tanks.actors.get(&id)?;
         let chassis = tank.assembly.bodies()[0];
+        let blocked = tank.blocked;
         let world = &state.physics.world;
         let (motion, center) = (world.motion(chassis)?, world.center_of_mass(chassis)?);
         let frame = Frame::read(state, motion.position, tank.gravity[0])?;
@@ -569,24 +721,119 @@ impl Guard {
         } else {
             self.still_since = None;
         }
-        let settled = self
+        let mut settled = self
             .still_since
             .is_some_and(|since| state.tick >= since + STILL_TICKS);
 
         self.follow(state, id, frame);
 
+        // The guard takes its post where its tank first settles, and drives
+        // the tank only on the planet of its post.
+        let here = frame.point(center);
+        if settled {
+            self.post.get_or_insert((frame.planet, here));
+        }
+        let post = self.post.filter(|&(planet, _)| planet == frame.planet);
+        let home = post.is_some();
+        if let Some((_, post)) = post {
+            self.from_post = along(post, here);
+        }
         let aim = |position| Geometry {
             pivot: frame.point(pivot),
             up: frame.vector(up),
             target: frame.point(position),
         };
         // The guard reaches an opponent if the elevation it would begin at for
-        // the opponent reaches it.
-        let reaches = |geometry| matches!(fall(geometry).begin().1, Reach::Power(_));
-        let Some(choice) = self.choose(state, id, aim, reaches) else {
+        // the opponent reaches it, with the tank at rest where it stands, so
+        // that the ground under the barrel's pivot carries the round.
+        let resting = frame.vector(frame.ground_velocity(pivot) - frame.velocity);
+        let reaches = |geometry| {
+            let fall = Fall {
+                carried: resting,
+                ..fall(geometry)
+            };
+            matches!(fall.begin().1, Reach::Power(_))
+        };
+        let opponents = state.tank_opponents(id, GUARD_RANGE);
+        let choice = self.choose(state, id, &opponents, aim, reaches);
+        // The tank sees every target the guard chooses but a hidden one.
+        if let Some(choice) = choice.filter(|choice| choice.hold != Some(GuardHold::Hidden)) {
+            self.sighted = Some((choice.body, state.tick));
+        }
+
+        if let Some(mut drive) = self.drive.take() {
+            if home {
+                self.travel += here.distance_to(drive.last);
+            }
+            drive.last = here;
+            // The move goes on while the tank tells its target within pursuit
+            // range, the way the move goes.
+            let geometry = opponents
+                .iter()
+                .find(|opponent| {
+                    opponent.body == drive.target && opponent.distance <= PURSUIT_RANGE
+                })
+                .map(|opponent| aim(opponent.motion.position))
+                .filter(|&geometry| home && Drive::way(geometry, drive.toward) == drive.way);
+            // The move drives on a unit past where the guard could first fight
+            // an opponent.
+            let fights =
+                choice.is_some_and(|choice| choice.hold.is_none() && reaches(aim(choice.position)));
+            drive.reached = if fights {
+                drive.reached.or(Some(here))
+            } else {
+                None
+            };
+            let arrived = drive
+                .reached
+                .is_some_and(|at| at.distance_to(here) >= REACH_MARGIN);
+            // The tank makes no headway if it moved less than a quarter unit
+            // along the ground in as long as it takes to settle, however it
+            // shakes where it stands.
+            let (checked, from) = drive.checked;
+            let due = state.tick >= checked + STILL_TICKS;
+            let stalled = due && along(from, here).abs() < HEADWAY;
+            if due {
+                drive.checked = (state.tick, here);
+            }
+            let halt = match geometry {
+                _ if arrived => GuardHalt::Arrived,
+                None => GuardHalt::Lost,
+                Some(_) if (blocked && drive.blocked) || stalled => GuardHalt::Route,
+                Some(_) if self.from_post * drive.way >= LEASH => GuardHalt::Leash,
+                Some(_) if self.travel >= TRAVEL => GuardHalt::Exhausted,
+                Some(_) if state.tick >= drive.since + MOVE_TICKS => GuardHalt::Deadline,
+                Some(geometry) => {
+                    drive.blocked = blocked;
+                    return Some(self.drive_on(drive, geometry));
+                }
+            };
+            self.halt = Some(halt);
+            if halt == GuardHalt::Route {
+                self.barred = Some((drive.way, here));
+            }
+            // The tank settles again before the guard fires or makes another
+            // move.
+            self.still_since = self.still_since.map(|_| state.tick);
+            settled = false;
+        }
+
+        let Some(choice) = choice else {
             self.target = None;
             self.geometry = None;
             self.hold = Some(GuardHold::NoTarget);
+            // The guard drives toward the nearest opponent the tank tells,
+            // which it doesn't see.
+            if settled
+                && self.pending.is_none()
+                && let Some(nearest) = opponents.first()
+            {
+                let geometry = aim(nearest.motion.position);
+                let drive = Drive::new(nearest.body, geometry, true, state.tick, here);
+                if let Some(command) = self.set_out(drive, geometry, nearest.distance, home) {
+                    return Some(command);
+                }
+            }
             return Some(TankCommand {
                 brake: true,
                 ..TankCommand::default()
@@ -596,10 +843,6 @@ impl Guard {
         if self.target != Some(target) {
             self.target = Some(target);
             self.geometry = None;
-        }
-        // The tank sees every target the guard chooses but a hidden one.
-        if choice.hold != Some(GuardHold::Hidden) {
-            self.seen_at = Some(state.tick);
         }
         let geometry = aim(choice.position);
         // Each geometry begins from the start elevation, and the barrel rises
@@ -644,6 +887,20 @@ impl Guard {
             }
             hold
         };
+        // The guard drives toward a target out of reach or blocked, and away
+        // from one too close.
+        let toward = match self.hold {
+            Some(GuardHold::OutOfReach | GuardHold::Blocked) => Some(true),
+            Some(GuardHold::TooClose) => Some(false),
+            _ => None,
+        };
+        if let Some(toward) = toward {
+            let drive = Drive::new(target, geometry, toward, state.tick, here);
+            let distance = pivot.distance_to(choice.position);
+            if let Some(command) = self.set_out(drive, geometry, distance, home) {
+                return Some(command);
+            }
+        }
         // A round fired now tells of the geometry the guard began, with the
         // hull's motion as the tank fires it.
         if self.hold.is_none() {
@@ -743,6 +1000,64 @@ impl Guard {
         self.bracket.restart(rough, cannon::MAX_POWER);
     }
 
+    /// Sets out on `drive`, with the barrel turned toward the move's target in
+    /// `geometry`, whose center of mass stands `distance` from the barrel's
+    /// pivot. The guard doesn't set out for a target beyond [`PURSUIT_RANGE`],
+    /// nor while the tank stands on another planet than its post, which
+    /// `home` tells, nor once it has made all its moves or driven as far as
+    /// it may, nor while the tank stands within a unit of its leash the way
+    /// the move goes, nor where a move that way found no safe ground. Then it
+    /// notes why, but for a target beyond the pursuit range, and gives None.
+    fn set_out(
+        &mut self,
+        drive: Drive,
+        geometry: Geometry,
+        distance: f32,
+        home: bool,
+    ) -> Option<TankCommand> {
+        if distance > PURSUIT_RANGE {
+            return None;
+        }
+        let barred = self
+            .barred
+            .is_some_and(|(way, at)| way == drive.way && at.distance_to(drive.last) < 1.0);
+        let halt = if !home {
+            Some(GuardHalt::Lost)
+        } else if self.moves >= MOVES || self.travel >= TRAVEL {
+            Some(GuardHalt::Exhausted)
+        } else if self.from_post * drive.way > LEASH - 1.0 {
+            Some(GuardHalt::Leash)
+        } else if barred {
+            Some(GuardHalt::Route)
+        } else {
+            None
+        };
+        if let Some(halt) = halt {
+            self.halt = Some(halt);
+            return None;
+        }
+        self.moves += 1;
+        self.halt = None;
+        Some(self.drive_on(drive, geometry))
+    }
+
+    /// Drives the tank on `drive`, with the barrel turned toward the move's
+    /// target in `geometry`.
+    fn drive_on(&mut self, drive: Drive, geometry: Geometry) -> TankCommand {
+        self.drive = Some(drive);
+        self.hold = Some(GuardHold::Driving);
+        self.target = Some(drive.target);
+        TankCommand {
+            drive: drive.way,
+            brake: false,
+            elevation: self.bracket.elevation,
+            facing: geometry.facing(),
+            power: self.bracket.power,
+            fire: false,
+            target: Some(drive.target),
+        }
+    }
+
     /// Marks `body` spent in `geometry`, where the guard holds its fire at it
     /// for `hold`.
     fn spend(&mut self, body: ShotBody, geometry: Geometry, hold: GuardHold) {
@@ -754,7 +1069,7 @@ impl Guard {
         });
     }
 
-    /// The opponent the guard fights, of those its tank tells within range. The
+    /// The opponent the guard fights, of the `opponents` its tank tells. The
     /// guard prefers one its tank sees, that `reaches` in the geometry `aim`
     /// gives from where the tank stands, that isn't spent, and with no friend
     /// of the tank within its [`friend_clearance`]. Of those, it keeps its
@@ -768,10 +1083,10 @@ impl Guard {
         &mut self,
         state: &mut SpacewarsState,
         id: TankId,
+        opponents: &[Opponent],
         aim: impl Fn(Vec2) -> Geometry,
         reaches: impl Fn(Geometry) -> bool,
     ) -> Option<Choice> {
-        let opponents = state.tank_opponents(id, GUARD_RANGE);
         // A target stays spent while it and the tank keep their places.
         self.spent.retain(|spent| {
             opponents.iter().any(|opponent| {
@@ -817,10 +1132,9 @@ impl Guard {
                 if open[n] {
                     return Some(choice(n, None));
                 }
-            } else if self
-                .seen_at
-                .is_some_and(|at| state.tick < at + RETAIN_TICKS)
-            {
+            } else if self.sighted.is_some_and(|(body, at)| {
+                body == opponents[n].body && state.tick < at + RETAIN_TICKS
+            }) {
                 return Some(choice(n, Some(GuardHold::Hidden)));
             }
         }

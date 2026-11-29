@@ -16,7 +16,8 @@
 //! one: its [`Opponent`]s and its [`Sight`] of them.
 //!
 //! The game can give a tank a guard, control that runs inside the game's step
-//! and fights from where the tank stands: [`SpacewarsState::guard_tank`].
+//! and fights from where the tank stands, or drives it a little way when it
+//! can't fight from there: [`SpacewarsState::guard_tank`].
 
 use std::collections::BTreeMap;
 
@@ -48,8 +49,9 @@ mod ballistics;
 #[path = "tanks_guard.rs"]
 mod guard;
 pub use guard::{
-    GUARD_PLAN_TICKS, GUARD_RANGE, GuardHold, GuardLesson, GuardObservation, RETAIN_TICKS,
-    START_ELEVATION, STILL_SPEED, STILL_SPIN, STILL_TICKS, friend_clearance,
+    GUARD_PLAN_TICKS, GUARD_RANGE, GuardHalt, GuardHold, GuardLesson, GuardObservation, LEASH,
+    MOVE_TICKS, MOVES, PURSUIT_RANGE, RETAIN_TICKS, START_ELEVATION, STILL_SPEED, STILL_SPIN,
+    STILL_TICKS, TRAVEL, friend_clearance,
 };
 
 pub const MAX_TANKS: usize = 16;

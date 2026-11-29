@@ -244,9 +244,10 @@ shell.
 #### Guards
 
 The game can give a tank a guard, control that runs inside the game's own
-step and fights from where the tank stands (#240). `guard_tank` gives one, and
-`tank_guard` tells what it is doing. A guard only ever gives its tank a
-`TankCommand`, the command a host gives a tank it drives itself.
+step and fights from where the tank stands, or drives it a little way when it
+can't fight from there (#240). `guard_tank` gives one, and `tank_guard` tells
+what it is doing. A guard only ever gives its tank a `TankCommand`, the
+command a host gives a tank it drives itself.
 
 A guard plans every 6 ticks, on the ticks its tank's id picks, so guards of
 tanks whose ids differ by less than 6 plan on different ticks. It plans once
@@ -257,6 +258,8 @@ has left the game. Between plans, its tank keeps the last command. Each plan:
 - follows the guard's own rounds, and learns from each round's record as the
   round ends;
 - keeps or chooses a target among the opponents within 120 units, as below;
+- drives the tank a little way if the guard can fight no opponent from where
+  the tank stands, as below;
 - aims by the shared cannon's bracket, which Scorched Earth's CPUs also aim
   by, from a rough power that the planet's pull gives;
 - holds the trigger once the tank has stood still for 30 ticks and none of
@@ -268,28 +271,28 @@ against the ground under it and turns less than 0.2 radians a second against
 the planet, so a tank on a turning or moving planet settles too.
 
 A guard fights first an opponent it can fight from where its tank stands: one
-the tank sees, that the rough reckoning reaches from the elevation the guard
-would begin at, which is 50° raised 10° at a time up to 80° while the target
-is too close, that isn't spent, and with no friend of the tank near it. A
-round that strikes an opponent bursts within a quarter unit of its hull, and
-its blast reaches 5 from there. A tank's hull reaches about 2.6 from its
-center of mass, as do the circles a blast meets it as, a rover's as far and a
-pilot's on foot less, and a ship's about 5.9 with its wings closed. So a
-friend counts as near within about 10.7 of an opponent's center of mass, or 14
-of a ship's, since a government's friends are tanks. That spares friends from
-a round that strikes the opponent, but a ranging round that comes down short
-or long can still land beside one. Of the opponents it can fight, the guard
-keeps its target though another comes nearer, or else takes the nearest, and
-of two as near, the first by their bodies' order. The guard keeps its target
-until the tank hasn't seen it for 30 ticks, holding its fire, in case the
-target comes back into sight, and then takes another. With no opponent it can
-fight, the guard keeps its target if the tank sees it, or else takes the
-nearest it sees, and holds its fire: as too close, out of reach or blocked, as
-the reckoning or its rounds show, or because a friend stands near. The list of
-opponents holds the nearest 8, so a target that 8 nearer opponents push off
-the list is let go, and the guard chooses among those. The tank looks along a
-line only to an opponent the guard would choose by it, and along each at most
-once a plan.
+the tank sees, that the rough reckoning reaches, for the tank at rest where it
+stands, from the elevation the guard would begin at, which is 50° raised 10° at
+a time up to 80° while the target is too close, that isn't spent, and with no
+friend of the tank near it. A round that strikes an opponent bursts within a
+quarter unit of its hull, and its blast reaches 5 from there. A tank's hull
+reaches about 2.6 from its center of mass, as do the circles a blast meets it
+as, a rover's as far and a pilot's on foot less, and a ship's about 5.9 with
+its wings closed. So a friend counts as near within about 10.7 of an opponent's
+center of mass, or 14 of a ship's, since a government's friends are tanks. That
+spares friends from a round that strikes the opponent, but a ranging round that
+comes down short or long can still land beside one. Of the opponents it can
+fight, the guard keeps its target though another comes nearer, or else takes
+the nearest, and of two as near, the first by their bodies' order. The guard
+keeps its target until the tank hasn't seen it for 30 ticks, holding its fire,
+in case the target comes back into sight, and then takes another. With no
+opponent it can fight, the guard keeps its target if the tank sees it, or else
+takes the nearest it sees, and holds its fire: as too close, out of reach or
+blocked, as the reckoning or its rounds show, or because a friend stands near.
+The list of opponents holds the nearest 8, so a target that 8 nearer opponents
+push off the list is let go, and the guard chooses among those. The tank looks
+along a line only to an opponent the guard would choose by it, and along each
+at most once a plan.
 
 The rough power is the one that brings a round down at the target's height,
 where the target is then, as the planet's pull alone draws the round by
@@ -359,6 +362,49 @@ along the planet's motion, so a guard on a planet that orbits learns as one
 on a still planet does. The tanks' work counts the guards' plans in a step as
 `guard_plans`.
 
+A guard that can fight no opponent from where its tank stands drives the tank a
+little way along the ground, by the tanks' own driver. The driver won't drive
+the tank without ground under its wheels, tilted less than about 46° from up,
+nor onto ground ahead that is missing, that steps up or down by more than 0.6
+or turns more than about 32° from the ground under the tank, or that has
+something in the way of the tank's hull. Nor will it drive while the ground is
+being rebuilt, or once its queries of the ground run out. Once the tank has
+settled and none of the guard's rounds is in flight, the guard drives toward
+its target if the target is out of reach or blocked, and away from it if it is
+too close. With no target, it drives toward the nearest opponent the tank
+tells, which the tank doesn't see. It drives only for an opponent whose center
+of mass stands within 40 of the barrel's pivot. It begins no move for a target
+it holds its fire at for a friend beside it, nor for a target the tank has lost
+sight of, for the 30 ticks it keeps one. As the tank drives, the barrel turns
+to face the opponent, and the guard doesn't fire. A move ends at the first plan
+at which:
+
+- the guard has been able to fight an opponent at each plan while the tank
+  drove a unit, so that a tank that creeps once it stops stands clear of the
+  edge of reach;
+- the opponent is no longer one the tank tells within 40, or stands the other
+  way;
+- the driver has refused the ground ahead at two plans in a row, or the tank
+  has moved less than a quarter unit along the ground in 30 ticks, counted from
+  the move's start, as against ground it can't climb, however it shakes. Then
+  the guard makes no move that way until the tank stands a unit from there;
+- the tank stands 12 along the ground from its post, where it first settled
+  under the guard, in the turning frame of its planet, the way the move goes;
+- the guard has driven the tank 30 in all;
+- the move has lasted 240 ticks.
+
+Then the tank brakes, and the guard neither fires nor moves until the tank has
+stood still for 30 ticks from then. It fights from there, or holds its fire as
+before. The post, the distance driven and the count of moves stay with the
+guard whatever it targets and whatever pushes its tank, so neither a change of
+target nor a hit extends them. A guard makes at most 8 moves, makes no move
+toward its leash from within a unit of it, and drives only on its post's
+planet. It doesn't patrol or drive back to its post: with no opponent the tank
+tells within 40, it holds the tank where it stands. `tank_guard` tells the way
+the tank drives, why the last move ended or why the guard made none it would
+have, how far along the ground the tank stands from its post, and how far and
+how many times the guard has driven it.
+
 Guard regressions on the material planet cover a guard striking a near tank
 with its barrel raised and then a far one it turns to face, one round at a
 time, never a tank of its own side and planning once every 6 steps; holding
@@ -374,8 +420,8 @@ way twice. On the proving ground, a guard:
 - keeps its target while another opponent comes nearer;
 - strikes a tank it can reach before a nearer ship hanging too close above
   it;
-- holds its fire at an opponent with a friend of its tank beside it, and
-  strikes a farther opponent instead;
+- holds its fire at an opponent with a friend of its tank beside it, makes no
+  move for it, and strikes a farther opponent instead;
 - keeps a target that drives off beyond the horizon until the tank hasn't seen
   it for 30 ticks, fighting it on if it comes back into sight and otherwise
   turning to another opponent;
@@ -399,6 +445,53 @@ way twice. On the proving ground, a guard:
 - keeps its barrel and its round in flight when its tank is pushed, and
   strikes from a new geometry after a push as it learns;
 - learns from each round on a planet that orbits the sun.
+
+The proving ground's blocks stop a tank that drives about 3 from the top. So
+in the tests above where a guard holds its fire at a target it would drive
+for, the guard has made all its moves, and the tests of moves rebuild the
+ground smooth, as a match's is. There, a guard:
+
+- drives toward an opponent beyond its horizon, on a planet still and turning,
+  stops a unit past where it could first fight it, and strikes it once the
+  tank settles;
+- drives away from a ship hanging too close above it, with its barrel at 80°,
+  to a unit past where it could first fight it. It fires from where the tank
+  stops, and fires on without another move once the tank creeps half a unit
+  back;
+- drives toward a target its rounds show it can't serve, and strikes it from
+  where the tank stops;
+- ends a move once its tank has moved less than a quarter unit along the ground
+  in 30 ticks, held where it stands as against ground it can't climb, from the
+  start of the move or after driving a little, and shaking up and down or not.
+  It holds its fire until the tank has settled again, and makes no other move
+  that way;
+- stops short of a gap cut between it and an opponent, where the ground still
+  holds the tank up, makes no other move that way from there, and stops short
+  of the gap again once the tank stands 3 back;
+- drives no farther than its leash from its post, nor 30 in all, as ships
+  that follow the tank hang too close above it on either side, and ends each
+  move by 240 ticks;
+- makes no move toward its leash from within a unit of it;
+- makes no more than 8 moves for an opponent beyond its horizon that moves to
+  the tank's other side during each, settling before each;
+- waits for its round in flight to end before it drives toward a target that
+  has moved beyond its horizon;
+- drives back each time its tank is pushed out of sight of its opponent, and
+  fires from where it stops between moves, until it has driven as far as it
+  may, before it has made all its moves, and keeps its post. Then it holds the
+  tank where the last push left it. The test carries the tank back 5 as each
+  round ends;
+- ends a move toward an opponent the tank doesn't see once it can fight another
+  the tank sees, though the tank first saw that one where the guard couldn't
+  fight it;
+- drives on past an opponent it could fight for only a plan, until it has
+  been able to fight one while the tank drove a unit;
+- takes its post where its tank first settles, not where the tank fell from;
+- ends a move once its opponent stands the other way, and holds the tank where
+  it stands once the opponent is beyond 40, though the tank still tells it;
+- ends a move once its tank stands on another planet than its post, counts
+  none of the tank's way since its last plan, and makes no other move. The
+  proving ground has one planet, so the test moves the post to another.
 
 Two guards that face each other fire along nearly the same arc from either
 end, so their rounds meet in the air and neither strikes the other: on still
