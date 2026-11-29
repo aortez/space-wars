@@ -3021,9 +3021,9 @@ and the duck carries the case out. A visit lasts two minutes at most, and
 ends early once the game is over. All the while the visit checks its stage,
 and ends or packs up when the floor goes from under it or something comes to
 stand on it. A visit is the Clock's `chess` event
-([When the birds come](#when-the-birds-come)), and the
-[development fixture](#seeing-the-board-in-the-real-client) stages one visit
-after another.
+([When the birds come](#when-the-birds-come)), and `clock state` says how it
+is going and how the last one went
+([Seeing the board in the real client](#seeing-the-board-in-the-real-client)).
 
 ![The duck with the board's case at 800×480: coming with it, setting it down, picking it up, turning with it, going, and passing through its door](screenshots/clock/chess-duck-carrying-800x480.png)
 
@@ -3045,7 +3045,13 @@ on.
   visit looks for its [stage](#where-the-board-stands) and for room in the
   arena. A visit the schedule cannot bring changes nothing, and one that is
   asked for is told why, as "Chess waits for the crow to leave" or "No safe
-  space for this event".
+  space for this event". The schedule leaves Chess out while a visit would
+  be turned away, and looks again each second and whenever a visitor or an
+  event comes or goes. `clock state` keeps the last visit the Clock turned
+  away, with the reason and the tick: one **Play** asked for, or one the
+  schedule picked before it had seen that the birds could not come.
+  `clock trigger` is turned away before it reaches the Clock, and fails with
+  the reason instead.
 - **The visit holds the event slot** from its admission until its board and
   both birds have gone, as Tanks does. Nothing else starts meanwhile, a
   player's duck and a visit of crows included. A preview or a player who
@@ -3341,34 +3347,47 @@ Known limits:
 
 #### Seeing the board in the real client
 
-Start the client with the development chess fixture, and start Clock:
+Start the client, and start Clock:
 
 ```sh
-SPACEWARS_CLOCK_CHESS_FIXTURE=visits cargo run --release -p engine-client
+cargo run --release -p engine-client
 # Choose Clock in the launcher and start it, then:
+spacewars-cli clock trigger chess
+spacewars-cli clock wait --event chess --phase playing --timeout 15s
 spacewars-cli clock state
 ```
 
-Three seconds after the Clock has heard the time, the fixture admits a visit.
-Each visit stays as long as [a visit does](#the-visit): it packs up 110
-seconds in, or earlier once its game has ended, and is gone within two
-minutes. Three seconds after the visit has gone, the next goes on with the
-same match, or starts a new one once the game has ended. So most visits set
-out a position that has been played into. A visit that is turned away is
-tried again three seconds later. Any other value of the switch starts none.
-Without the fixture, **Play** on the Chess row or `spacewars-cli clock
-trigger chess` brings a visit to an idle Clock, and Demo brings one six to
-ten seconds after it starts when Chess is the only event switched on.
+`clock trigger chess` brings a visit to an idle Clock, as **Play** on the
+Chess row does, and Demo brings one six to ten seconds after it starts when
+Chess is the only event switched on. Each visit goes on with the match the
+last one left, or starts a new one once its game has ended, so a visit after
+the first sets out a position that has been played into. The event slot
+cools down for 2 seconds after a visit has gone, and
+`clock wait --lifecycle idle` waits for that before the next is asked for.
+
+`clock wait --event chess --phase NAME` waits for one of the visit's phases:
+`arriving`, `opening`, `placing`, `playing`, `clearing`, `closing` or
+`leaving` ([The visit](#the-visit)). The duck's event also opens, Rain
+also clears, and the crows and the spider also leave, but a wait for the
+chess event matches only the visit's phases. `--min-phase-tick` counts the
+ticks since the phase began.
 
 While a visit is there, `clock state` shows its claim, beside the floor the
-arena keeps under it, and the visit with its birds:
+arena keeps under it, and the visit with its birds. Then come the run's
+match in hand, the last visit to have gone and the last one turned away,
+which it shows between visits too. Here the second visit is playing, after
+Next sent the first home, and **Play** was pressed on the Chess row while the
+birds were there:
 
 ```text
 Arena: 1 claims, 0 residents (at most 9 and 4); 4 bodies, 4 colliders, 0 joints (at most 289, 321, 1); floor 1 bodies
 Arena claims: chess 3/3 bodies, 3/3 colliders
-Chess visit #3: match 1, playing, phase tick=569, actions=5, board=[-45067, -201600, 45067, -111467]
-Chess visit #3 crow: plays Black, moving, position=[61404, -201628], facing right=false, carrying=false
-Chess visit #3 duck: plays White, waiting, position=[-63578, -194692], facing right=true, carrying=false
+Chess visit #2: match 1, playing, phase tick=1611, actions=16, board=[-42543, -201600, 42543, -116515], ticks elapsed=2089 remaining=5111, ending=none
+Chess visit #2 crow: plays White, waiting, position=[-57979, -201630], facing right=true, carrying=false
+Chess visit #2 duck: plays Black, waiting, position=[60017, -195082], facing right=false, carrying=false
+Chess run: visits=2; match 1: crow plays White, white to move, move 9, actions=16, last move=g8f6, result=none
+Chess visit #1 left at tick 4856 after 4272 ticks: ending=next, cut short=no
+Chess visit refused at tick 6092: busy
 ```
 
 The birds are the visit's own, so they are listed under the visit, the crow
@@ -3376,7 +3395,45 @@ before the duck. The duck is in neither the visiting duck's state nor a
 player's, and the crow in neither `crow` nor `crows`. The same holds for
 `chess` in the state's JSON, where each of the visit's birds in the scene is
 one of `actors`. A crow's position is its feet, and a duck's the middle of
-its body.
+its body. The visit's time and its ending are in `chess` too, and the rest is
+in `chess_run`:
+
+- **The visit's time.** `elapsed_ticks` counts the ticks since the visit was
+  admitted, and `remaining_ticks` those left of its two minutes. A pause
+  holds both.
+- **Why it goes.** `ending` is `none` until the visit begins to go, and then
+  says why, as the table below does. It keeps the first reason, so a visit
+  that packs up for Next and then runs out of time went for Next.
+- **The match in hand**, `current_match`, stays as the last visit left it
+  until the next. `last_move` is in UCI, as `e2e4` or `e7e8q`. `result` is
+  `none` until the game has ended, and then names the winner, if there is
+  one, and what decided it, as `white won by checkmate` or
+  `drawn by stalemate`. `actions` counts the moves, claims and resignations
+  the game has taken, so it and the match's number tell one position from
+  another.
+- **The last departure**, `last_departure`, names the visit, the tick it left
+  in, how long it stayed, its `ending`, and `cut_short`: why it ended where it
+  stood, if it did, its board and birds taken from the arena at once.
+- **The last refusal**, `last_refusal`, names the tick and the reason:
+  `busy`, `player`, `duck`, `crow`, `spider`, `stranded`, `event`,
+  `too-small`, `no-room`, or the arena's own, which the text shows as
+  `arena capacity` and the JSON as `{"arena": "capacity"}`.
+
+| Ending | Why the visit goes | How it goes |
+| --- | --- | --- |
+| `game-over` | Its game has ended, and the birds have taken the result in | Packs up |
+| `play-stopped` | Play stopped before the game ended, or the match was no longer in hand | Packs up |
+| `time-up` | It is still playing 110 seconds in | Packs up |
+| `setup-late` | It is not ready to play ten seconds in | Packs up |
+| `taken` | Something has come to stand where the board or a bird must be | Packs up, or takes the case away unopened |
+| `crow-floor` | The floor has gone from under the crow's room | Packs up |
+| `crow` | The crow is late to its seat, or has left the scene some other way | Packs up |
+| `duck` | The duck is late, lost or stuck | Packs up or takes the case away, or ends where it stands |
+| `floor` | The floor has gone from under the duck | Ends where it stands |
+| `out-of-time` | It is still in the scene at the end of its two minutes | Ends where it stands |
+| `next` | Next sends the birds home | Packs up |
+| `switched-off` | Chess is switched off | Packs up |
+| `resized` | The view is resized | Ends where it stands |
 
 `client_scenarios::clock::chess_tests` draws a visit at each of the four
 views above, in the 12-hour format with the date shown, through the CPU
@@ -3394,11 +3451,13 @@ for its crow, 57 for its duck and 14 for an open door.
 
 #### On the cabinets (2026-11-28)
 
-The trial build ran from `/tmp` with the fixture on `spacewars.local`
-(HyperPixel, 800×480) and `sw-picade-2` (Picade, 1024×768), with the events
-off and the 12-hour format with the date shown. Both cabinets run the raster
-renderer, and a round in the vector renderer followed. The run's records stay
-on the workstation.
+The trial build ran from `/tmp` on `spacewars.local` (HyperPixel, 800×480)
+and `sw-picade-2` (Picade, 1024×768), with the events off and the 12-hour
+format with the date shown. It came before a visit lasted two minutes, and a
+development fixture of the time, since retired for `clock trigger chess`,
+staged one visit after another. Both cabinets run the raster renderer, and a
+round in the vector renderer followed. The run's records stay on the
+workstation.
 
 | HyperPixel, the crow's piece picked up in the first visit | Picade, the crow's piece picked up in the first visit |
 | --- | --- |
@@ -3416,7 +3475,7 @@ visit's claim to its release, each visit lasted 26.6 to 26.7 s on the
 HyperPixel and 26.9 to 27.0 s on the Picade. On the HyperPixel its birds
 began to play 8.0 s after it came and began to leave 21.3 s after it came. On
 the Picade they did so at 8.2 s and 21.5 s. Each row is two traces of 240
-loops: the idle Clock without the fixture, the crow flying in and the duck
+loops: the idle Clock with no visit staged, the crow flying in and the duck
 walking in through its open door, the board set and at rest, four seconds
 from the first move, and four seconds from the moment the visit began to
 leave, while the crow flies out and the duck picks the case up and sets off
@@ -5879,7 +5938,12 @@ the acknowledgement waits for saving without blocking the UI. `settings_error` i
 non-null if those settings could not be persisted. Outside Marquee its diagnostics
 are null. The optional `digit_slide` object reports old/new digits, changed slots,
 eased progress in thousandths, and whether this is a manual preview; it is null
-after completion or cancellation. Use matching client/CLI builds: requests
+after completion or cancellation. The optional `chess` object reports a visit
+to the chess board while there is one, and `chess_run` the run's match in
+hand, its last departure and its last refusal, between visits as well
+([Seeing the board in the real client](#seeing-the-board-in-the-real-client)).
+`chess_run` and the visit's time and ending default to null or zero when
+reading older payloads. Use matching client/CLI builds: requests
 of schema 31 and older are rejected. The internal Clock action payload is version 16;
 event ordinals 0–9 are unchanged; Cell Swap is 10. Configure contains a
 little-endian u32 switch mask (bits 0–16, one for each event; a bit that names

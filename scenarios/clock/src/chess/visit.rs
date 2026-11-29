@@ -73,7 +73,7 @@
 
 use engine_chess::{Action, Color, Outcome, PieceKind, Position, Square};
 use engine_chess_board::{Board, Presentation, Selection, Squares, Transition};
-use engine_common::{ClockChessActor, ClockChessBird, ClockChessState};
+use engine_common::{ClockChessActor, ClockChessBird, ClockChessDeparture, ClockChessState};
 use engine_rapier::world::{
     BodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec, PhysicsId,
     PhysicsWorld,
@@ -92,6 +92,9 @@ mod tests;
 
 /// What a visit is doing with its board.
 pub use engine_common::ClockChessPhase as Phase;
+
+/// Why a visit packs up, or ends where it stands.
+pub use engine_common::ClockChessEnding as Ending;
 
 /// What a phase of a visit takes, beyond its name.
 pub(super) trait Timed: Sized {
@@ -205,8 +208,12 @@ pub struct Visit {
     shape: Option<Shape>,
     crow: Crow,
     duck: Duck,
-    /// The visit ended where it stood, with no duck to take the board away.
-    abandoned: bool,
+    /// Why the visit began to go: why it packed up, or ended where it stood
+    /// if nothing had it pack up first.
+    ending: Option<Ending>,
+    /// Why the visit ended where it stood, with no duck to take the board
+    /// away, if it did.
+    abandoned: Option<Ending>,
     /// Ticks since the visit was admitted.
     age: u64,
     /// The board has been set up, with both birds at their seats.
@@ -266,7 +273,8 @@ impl Visit {
             shape: None,
             crow: Crow::new(&stage, layout, world),
             duck: Duck::new(&stage, layout, world),
-            abandoned: false,
+            ending: None,
+            abandoned: None,
             age: 0,
             ready: false,
             ended: None,
@@ -331,7 +339,7 @@ impl Visit {
     /// case, and its door has closed behind it. Or the visit ended where it
     /// stood.
     pub fn done(&self) -> bool {
-        self.abandoned
+        self.abandoned.is_some()
             || (self.phase == Phase::Leaving
                 && self.crow.task() == crow::Task::Gone
                 && self.duck.task() == Task::Gone
@@ -341,19 +349,26 @@ impl Visit {
     /// Whether the visit ended where it stood, with no duck to take the
     /// board away.
     pub fn abandoned(&self) -> bool {
-        self.abandoned
+        self.abandoned.is_some()
     }
 
-    /// Asks the visit to pack up: no action is searched for or taken from
-    /// now on. A move on its way still arrives, a board still being set up
-    /// is put away from where it got to, and a duck still bringing the case
-    /// takes it away again, as the crow flies out again. False if the visit
-    /// is packing up already.
-    pub fn pack(&mut self) -> bool {
+    /// Why the visit began to go, once it has: why it packed up, or ended
+    /// where it stood if nothing had it pack up first.
+    pub fn ending(&self) -> Option<Ending> {
+        self.ending
+    }
+
+    /// Asks the visit to pack up, for `why`: no action is searched for or
+    /// taken from now on. A move on its way still arrives, a board still
+    /// being set up is put away from where it got to, and a duck still
+    /// bringing the case takes it away again, as the crow flies out again.
+    /// False if the visit is packing up already.
+    pub fn pack(&mut self, why: Ending) -> bool {
         if self.packing {
             return false;
         }
         self.packing = true;
+        self.ending.get_or_insert(why);
         self.play = None;
         if self.moving.is_none() {
             self.reaching = None;
@@ -394,18 +409,20 @@ impl Visit {
         }
     }
 
-    /// The visit gives up on its board before it has opened: the duck takes
-    /// the case away, the crow flies out, and nothing is played.
-    fn give_up(&mut self) {
+    /// The visit gives up on its board before it has opened, for `why`: the
+    /// duck takes the case away, the crow flies out, and nothing is played.
+    fn give_up(&mut self, why: Ending) {
         self.packing = true;
+        self.ending.get_or_insert(why);
         self.play = None;
         self.leave();
     }
 
-    /// The visit is over where it stands. Its birds leave `world` at once,
-    /// and its board with the next shape it is given.
-    fn abandon(&mut self, world: &mut PhysicsWorld) {
-        self.abandoned = true;
+    /// The visit is over where it stands, for `why`. Its birds leave `world`
+    /// at once, and its board with the next shape it is given.
+    fn abandon(&mut self, world: &mut PhysicsWorld, why: Ending) {
+        self.abandoned = Some(why);
+        self.ending.get_or_insert(why);
         self.packing = true;
         self.play = None;
         self.down = false;
@@ -443,7 +460,7 @@ impl Visit {
     /// looks at what stands on its stage. The host calls this each tick that
     /// moves time, before [`drive`](Self::drive).
     pub(crate) fn recheck(&mut self, scene: &Scene<'_>) {
-        if self.abandoned || self.trouble == Some(Trouble::Floor) {
+        if self.abandoned.is_some() || self.trouble == Some(Trouble::Floor) {
             return;
         }
         let stage = self.stage;
@@ -462,7 +479,7 @@ impl Visit {
         let crow_down = matches!(self.crow.task(), crow::Task::Coming | crow::Task::Seated);
         if crow_down && !floored(stage.room(crow)) {
             self.crow.leave();
-            if self.pack() {
+            if self.pack(Ending::CrowFloor) {
                 self.trouble.get_or_insert(Trouble::CrowFloor);
             }
         }
@@ -470,7 +487,7 @@ impl Visit {
             let stands = [stage.board, stage.room(duck), stage.room(crow)];
             let clear = stands.into_iter().all(|area| scene.clear_but(area, &OWN));
             self.taken = if clear { 0 } else { self.taken + 1 };
-            if self.taken >= TAKEN_LOOKS && self.pack() {
+            if self.taken >= TAKEN_LOOKS && self.pack(Ending::Taken) {
                 self.trouble.get_or_insert(Trouble::Taken);
             }
         }
@@ -482,11 +499,17 @@ impl Visit {
     /// its board and birds leave `world` before the step. The host calls
     /// this before the arena's step.
     pub fn drive(&mut self, world: &mut PhysicsWorld) {
-        let over = self.age >= VISIT_TICKS || self.trouble == Some(Trouble::Floor);
-        if over && !self.abandoned {
-            self.abandon(world);
+        let over = if self.trouble == Some(Trouble::Floor) {
+            Some(Ending::Floor)
+        } else {
+            (self.age >= VISIT_TICKS).then_some(Ending::OutOfTime)
+        };
+        if let Some(why) = over
+            && self.abandoned.is_none()
+        {
+            self.abandon(world, why);
         }
-        if !self.abandoned {
+        if self.abandoned.is_none() {
             self.direct_crow(world);
             self.direct(world);
         }
@@ -506,11 +529,11 @@ impl Visit {
             // Its body left the scene some other way than the crow flies
             // out. What is left of it goes, and the visit packs up.
             self.crow.remove(world);
-            self.pack();
+            self.pack(Ending::Crow);
         } else if task == crow::Task::Coming && self.crow.late() {
             // Late to its seat, it flies out again, and the visit packs up.
             self.crow.leave();
-            self.pack();
+            self.pack(Ending::Crow);
         } else if task == crow::Task::Going && (self.crow.away() || self.crow.late()) {
             // Out of the view, or late on its way out, it leaves the arena.
             self.crow.remove(world);
@@ -523,22 +546,22 @@ impl Visit {
         let task = self.duck.task();
         let stuck = self.duck.late() && matches!(task, Task::Fetching | Task::Taking);
         if self.duck.lost() || stuck {
-            self.abandon(world);
+            self.abandon(world, Ending::Duck);
             return;
         }
         match (self.phase, task) {
             (Phase::Arriving, Task::Bringing | Task::Retiring) if self.duck.late() => {
-                self.give_up();
+                self.give_up(Ending::Duck);
             }
             // Late to its seat with the board open already, it packs up.
             (_, Task::Retiring) if self.duck.late() => {
-                self.pack();
+                self.pack(Ending::Duck);
             }
             (Phase::Arriving, Task::Bringing) if self.duck.arrived() => {
                 if self.clear(world) {
                     self.duck.begin(Task::Lowering);
                 } else {
-                    self.give_up();
+                    self.give_up(Ending::Taken);
                 }
             }
             (Phase::Arriving, Task::Lowering) if self.duck.finished() => {
@@ -546,7 +569,7 @@ impl Visit {
                     self.down = true;
                     self.duck.begin(Task::Retiring);
                 } else {
-                    self.give_up();
+                    self.give_up(Ending::Taken);
                 }
             }
             // The case opens as soon as the duck has stepped clear of the
@@ -555,7 +578,7 @@ impl Visit {
                 if self.clear(world) {
                     self.enter(Phase::Opening);
                 } else {
-                    self.give_up();
+                    self.give_up(Ending::Taken);
                 }
             }
             (_, Task::Retiring) if self.duck.arrived() => self.duck.begin(Task::Seated),
@@ -580,7 +603,7 @@ impl Visit {
     /// has the case, the case while it stands packed, and the board's square
     /// while it is open.
     fn shape_board(&mut self, world: &mut PhysicsWorld) {
-        let shape = if self.abandoned {
+        let shape = if self.abandoned.is_some() {
             None
         } else if self.phase.packed() {
             self.down.then_some(Shape::Case)
@@ -654,12 +677,14 @@ impl Visit {
             self.ended.get_or_insert(self.age);
         }
         let stopped = match self.ended {
-            Some(ended) => self.age >= ended + RESULT_TICKS,
-            None => result.is_none() && self.play.as_ref().is_some_and(Play::is_over),
+            Some(ended) => (self.age >= ended + RESULT_TICKS).then_some(Ending::GameOver),
+            None => (result.is_none() && self.play.as_ref().is_some_and(Play::is_over))
+                .then_some(Ending::PlayStopped),
         };
-        let late = !self.ready && self.age >= SETUP_TICKS;
-        if late || stopped || self.age >= PACK_TICKS {
-            self.pack();
+        let late = (!self.ready && self.age >= SETUP_TICKS).then_some(Ending::SetupLate);
+        let up = (self.age >= PACK_TICKS).then_some(Ending::TimeUp);
+        if let Some(why) = stopped.or(late).or(up) {
+            self.pack(why);
         }
     }
 
@@ -731,6 +756,7 @@ impl Visit {
                     }
                     _ => {
                         self.packing = true;
+                        self.ending.get_or_insert(Ending::PlayStopped);
                     }
                 }
             }
@@ -899,6 +925,28 @@ impl Visit {
                 milli(board.max.y),
             ],
             actors,
+            elapsed_ticks: self.age,
+            remaining_ticks: VISIT_TICKS.saturating_sub(self.age),
+            ending: self.ending,
+        }
+    }
+
+    /// How the visit ended, as Clock publishes it once the visit has gone
+    /// in the simulation tick `tick`. `cut_short` is why the host took it
+    /// away at once, if it did.
+    pub fn departure(&self, tick: u64, cut_short: Option<Ending>) -> ClockChessDeparture {
+        let cut_short = cut_short.or(self.abandoned);
+        ClockChessDeparture {
+            visit_id: self.id,
+            tick,
+            elapsed_ticks: self.age,
+            // Only a visit that packed up walks out, and one that has not
+            // has ended where it stood.
+            ending: self
+                .ending
+                .or(cut_short)
+                .expect("a visit that has gone has begun to go"),
+            cut_short,
         }
     }
 }

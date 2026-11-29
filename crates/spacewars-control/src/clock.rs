@@ -96,6 +96,11 @@ pub struct ClockState {
     /// in `duck`, `crow` or `crows`, and nobody takes them over.
     #[serde(default)]
     pub chess: Option<engine_common::ClockChessState>,
+    /// The run's chess between visits as well as during them: the match in
+    /// hand, the last visit to have gone and how it ended, and the last
+    /// visit asked for that was turned away.
+    #[serde(default)]
+    pub chess_run: Option<engine_common::ClockChessRunState>,
     #[serde(default)]
     pub explosion: Option<engine_common::ClockExplosionState>,
     #[serde(default)]
@@ -520,6 +525,7 @@ mod tests {
             stranded: None,
             spider: None,
             chess: None,
+            chess_run: None,
             explosion: None,
             coins: None,
             lamps: None,
@@ -674,6 +680,9 @@ mod tests {
                     carrying: false,
                 },
             ],
+            elapsed_ticks: 2_400,
+            remaining_ticks: 4_800,
+            ending: Some(engine_common::ClockChessEnding::Next),
         });
         let json = state.to_json().unwrap();
         for named in [
@@ -684,6 +693,9 @@ mod tests {
             r#""pose":"waiting""#,
             r#""visit_id":3"#,
             r#""match_number":2"#,
+            r#""elapsed_ticks":2400"#,
+            r#""remaining_ticks":4800"#,
+            r#""ending":"next""#,
         ] {
             assert!(json.contains(named), "{named} in {json}");
         }
@@ -725,11 +737,132 @@ mod tests {
             assert_eq!(name.as_str(), Some(bird.as_str()));
         }
 
-        // A payload from before the visit was published has none.
+        // A payload from before the visit's time was published has none of
+        // it, and one from before the visit was published has no visit.
         let mut older: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let visit = older["chess"].as_object_mut().unwrap();
+        for field in ["elapsed_ticks", "remaining_ticks", "ending"] {
+            visit.remove(field);
+        }
+        let timeless = ClockState::from_json(&older.to_string()).unwrap();
+        let timeless = timeless.chess.unwrap();
+        assert_eq!(timeless.elapsed_ticks, 0);
+        assert_eq!(timeless.remaining_ticks, 0);
+        assert_eq!(timeless.ending, None);
         older.as_object_mut().unwrap().remove("chess");
         let older = ClockState::from_json(&older.to_string()).unwrap();
         assert_eq!(older.chess, None);
+    }
+
+    #[test]
+    fn the_runs_chess_round_trips_and_each_ending_refusal_and_result_goes_by_its_name() {
+        use engine_common::{
+            ClockArenaUnavailable, ClockChessBird, ClockChessColor, ClockChessDecider,
+            ClockChessDeparture, ClockChessEnding, ClockChessMatchState, ClockChessRefusal,
+            ClockChessRefused, ClockChessResult, ClockChessRunState,
+        };
+        let mut state = clock_state();
+        state.chess_run = Some(ClockChessRunState {
+            visits: 4,
+            current_match: Some(ClockChessMatchState {
+                number: 2,
+                white: ClockChessBird::Duck,
+                side_to_move: ClockChessColor::Black,
+                move_number: 12,
+                actions: 23,
+                last_move: Some("e7e8q".into()),
+                result: Some(ClockChessResult {
+                    winner: Some(ClockChessColor::White),
+                    by: ClockChessDecider::Checkmate,
+                }),
+            }),
+            last_departure: Some(ClockChessDeparture {
+                visit_id: 3,
+                tick: 52_000,
+                elapsed_ticks: 7_200,
+                ending: ClockChessEnding::TimeUp,
+                cut_short: Some(ClockChessEnding::OutOfTime),
+            }),
+            last_refusal: Some(ClockChessRefused {
+                tick: 53_000,
+                refusal: ClockChessRefusal::Arena(ClockArenaUnavailable::Capacity),
+            }),
+        });
+        let json = state.to_json().unwrap();
+        for named in [
+            r#""white":"duck""#,
+            r#""side_to_move":"black""#,
+            r#""move_number":12"#,
+            r#""last_move":"e7e8q""#,
+            r#""result":{"winner":"white","by":"checkmate"}"#,
+            r#""ending":"time-up""#,
+            r#""cut_short":"out-of-time""#,
+            r#""refusal":{"arena":"capacity"}"#,
+        ] {
+            assert!(json.contains(named), "{named} in {json}");
+        }
+        assert_eq!(ClockState::from_json(&json).unwrap(), state);
+
+        // Each ending, decider, refusal and side goes by its own name. A
+        // refusal by the arena names the arena's reason within it.
+        for ending in [
+            ClockChessEnding::GameOver,
+            ClockChessEnding::PlayStopped,
+            ClockChessEnding::TimeUp,
+            ClockChessEnding::SetupLate,
+            ClockChessEnding::Taken,
+            ClockChessEnding::CrowFloor,
+            ClockChessEnding::Crow,
+            ClockChessEnding::Duck,
+            ClockChessEnding::Floor,
+            ClockChessEnding::OutOfTime,
+            ClockChessEnding::Next,
+            ClockChessEnding::SwitchedOff,
+            ClockChessEnding::Resized,
+        ] {
+            let name = serde_json::to_value(ending).unwrap();
+            assert_eq!(name.as_str(), Some(ending.as_str()));
+        }
+        for decider in [
+            ClockChessDecider::Checkmate,
+            ClockChessDecider::Resignation,
+            ClockChessDecider::Stalemate,
+            ClockChessDecider::DeadPosition,
+            ClockChessDecider::FivefoldRepetition,
+            ClockChessDecider::SeventyFiveMoves,
+            ClockChessDecider::ThreefoldClaim,
+            ClockChessDecider::FiftyMoveClaim,
+        ] {
+            let name = serde_json::to_value(decider).unwrap();
+            assert_eq!(name.as_str(), Some(decider.as_str()));
+        }
+        for refusal in [
+            ClockChessRefusal::Busy,
+            ClockChessRefusal::Player,
+            ClockChessRefusal::Duck,
+            ClockChessRefusal::Crow,
+            ClockChessRefusal::Spider,
+            ClockChessRefusal::Stranded,
+            ClockChessRefusal::Event,
+            ClockChessRefusal::TooSmall,
+            ClockChessRefusal::NoRoom,
+        ] {
+            let name = serde_json::to_value(refusal).unwrap();
+            assert_eq!(name.as_str(), Some(refusal.as_str()));
+        }
+        let arena = ClockChessRefusal::Arena(ClockArenaUnavailable::Residents);
+        let name = serde_json::to_value(arena).unwrap();
+        assert_eq!(name[arena.as_str()].as_str(), Some("residents"));
+        for side in [ClockChessColor::White, ClockChessColor::Black] {
+            let name = serde_json::to_value(side).unwrap();
+            assert_eq!(name.as_str(), Some(side.as_str()));
+        }
+
+        // A payload from before the run's chess was published has none.
+        let mut older: serde_json::Value = serde_json::from_str(&json).unwrap();
+        older.as_object_mut().unwrap().remove("chess_run");
+        let older = ClockState::from_json(&older.to_string()).unwrap();
+        assert_eq!(older.chess_run, None);
     }
 
     #[test]
@@ -1263,6 +1396,54 @@ mod tests {
                 .coins
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_wait_for_the_chess_visit_matches_its_phases_and_no_other_events_of_the_same_name() {
+        use engine_common::ClockChessPhase;
+        let mut state = clock_state();
+        let request = ClockTriggerRequest::new(&state, ClockEventKind::Chess);
+        assert!(!request.started_predicate().matches(&state));
+        // The visit holds the event slot, which reports its phases.
+        state.event_id += 1;
+        state.lifecycle = "active".into();
+        state.event_kind = Some(ClockEventKind::Chess);
+        assert!(request.started_predicate().matches(&state));
+        for phase in [
+            ClockChessPhase::Arriving,
+            ClockChessPhase::Opening,
+            ClockChessPhase::Placing,
+            ClockChessPhase::Playing,
+            ClockChessPhase::Clearing,
+            ClockChessPhase::Closing,
+            ClockChessPhase::Leaving,
+        ] {
+            let name = phase.as_str();
+            state.phase = Some(name.into());
+            state.phase_tick = 30;
+            let chess = ClockStatePredicate {
+                phase: Some(name.into()),
+                min_phase_tick: 30,
+                ..request.started_predicate()
+            };
+            assert!(chess.matches(&state), "{name}");
+            // The duck's event opens, Rain clears, and the crows and the
+            // spider leave, by the same names, but a wait for any of them
+            // does not match the birds'.
+            for kind in [
+                ClockEventKind::Duck,
+                ClockEventKind::Rain,
+                ClockEventKind::Crow,
+                ClockEventKind::Spider,
+            ] {
+                let other = ClockStatePredicate {
+                    event_kind: Some(kind),
+                    lifecycle: None,
+                    ..chess.clone()
+                };
+                assert!(!other.matches(&state), "{kind:?} {name}");
+            }
+        }
     }
 
     #[test]
