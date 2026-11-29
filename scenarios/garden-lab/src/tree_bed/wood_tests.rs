@@ -1,8 +1,11 @@
 //! The tree bed's physical wood. Held as it stood, the grown conifer sags
 //! under its own weight and settles, snow bends a branch that springs back
 //! when it clears, and heavy snow breaks the branch away to fall onto the
-//! dirt. Growing on, the trees grow as they would at rest while new wood is
-//! hinged where its parent hangs and old wood is reshaped where it hangs;
+//! dirt. Growing on under light snow, the conifer thickens that branch near
+//! the trunk, and heavy snow then breaks only what lies beyond. Growing on
+//! in the calm once the wood has settled, the trees grow as they would at
+//! rest while new wood is hinged where its parent hangs and old wood is
+//! reshaped where it hangs;
 //! wood they shed comes away with the motion it had, a tree that dies stands
 //! as dead wood, the oldest dead wood is cleared past the cap, and nothing of
 //! the bodies outlives replanting. A bare tip under another plant waits for it
@@ -307,6 +310,71 @@ fn heavy_snow_breaks_a_branch_that_falls_to_the_dirt_as_dead_wood() {
 }
 
 #[test]
+fn under_light_snow_the_branch_thickens_near_the_trunk_and_heavy_snow_breaks_it_beyond() {
+    // Light snow on the lowest branch's tip, with the trees growing on at the
+    // bed's speed for five seconds, the conifer strained from `strain`.
+    let snowed = |strain: u16| {
+        let mut bed = grown();
+        bed.brain.strain = strain;
+        bed.command(Command::PhysicalWood);
+        hold(&mut bed, 8.0);
+        bed.command(Command::LightSnow);
+        hold(&mut bed, SNOW_SECONDS + 4.0);
+        let root = hinge(&bed, RIGHT_ROOT).utilization;
+        assert!((0.5..0.8).contains(&root), "the root carries {root}");
+        run(&mut bed, 5.0);
+        bed
+    };
+    let size = |bed: &TreeBed, cell: [i32; 2]| {
+        let o = bed.plants.observe();
+        let t = o
+            .tissues
+            .iter()
+            .find(|t| t.cell == cell && t.role == Role::Wood);
+        t.unwrap().size
+    };
+    let most = |bed: &TreeBed| {
+        bed.hinges()
+            .iter()
+            .map(|h| h.utilization)
+            .fold(0.0, f32::max)
+    };
+    // Its root's hinge carries more than half its safe load. A conifer that
+    // no load strains leaves it as it grew.
+    let unstrained = snowed(u16::MAX);
+    assert_eq!(size(&unstrained, RIGHT_ROOT), 2);
+    assert!(hinge(&unstrained, RIGHT_ROOT).utilization > 0.5);
+    // From half its safe load, the default, it is strained, and the branch
+    // thickens near the trunk until no hinge carries half its safe load.
+    let mut bed = snowed(Conifer::default().strain);
+    assert_eq!([size(&bed, RIGHT_ROOT), size(&bed, [14, 10])], [3, 3]);
+    assert!(most(&bed) < 0.5, "a hinge carries {}", most(&bed));
+
+    // The light snow cleared and heavy snow laid on the tip, the branch
+    // breaks within two seconds beyond the wood that thickened, which stays.
+    bed.command(Command::LightSnow);
+    hold(&mut bed, 6.0);
+    bed.command(Command::HeavySnow);
+    let mut seconds = 0.0;
+    while bed.wood.breaks == 0 {
+        hold(&mut bed, WOOD_DT);
+        seconds += WOOD_DT;
+        assert!(seconds < 2.0, "heavy snow broke nothing in 2 s");
+    }
+    let o = bed.plants.observe();
+    let standing: Vec<[i32; 2]> = (13..=18)
+        .map(|x| [x, 10])
+        .filter(|&c| {
+            o.tissues
+                .iter()
+                .any(|t| t.cell == c && t.role == Role::Wood)
+        })
+        .collect();
+    assert_eq!(standing, [RIGHT_ROOT, [14, 10]]);
+    assert_eq!((bed.wood.breaks, bed.wood.dead.len()), (1, 4));
+}
+
+#[test]
 fn a_cut_drops_physical_wood_and_resting_wood_grows_again_without_leftovers() {
     let mut bed = grown();
     let bodies = bed.world.body_count();
@@ -402,6 +470,9 @@ fn the_trees_grow_on_while_their_wood_hangs_as_they_would_at_rest() {
     let mut bed = grown();
     let mut twin = grown();
     bed.command(Command::PhysicalWood);
+    // Its first swing strains the lowest branch's root, which the conifer
+    // would thicken. Settled, no hinge in the calm is strained.
+    hold(&mut bed, 8.0);
     let mut grown_so_far = 0;
     for _ in 0..(30.0 / WOOD_DT).round() as u32 {
         bed.advance(Duration::from_secs_f32(WOOD_DT));
@@ -491,8 +562,8 @@ fn the_trees_grow_on_while_their_wood_hangs_as_they_would_at_rest() {
     let droop = hinge(&bed, RIGHT_TIP).droop;
     assert!(droop > 0.15, "the lowest branch's tip droops {droop}");
 
-    // Light passes living wood, whose tissues shade at their cells, so the
-    // trees grew as they would have at rest.
+    // Light passes living wood, whose tissues shade at their cells, and no
+    // hinge was strained, so the trees grew as they would have at rest.
     while twin.plants.observe().tick < o.tick {
         twin.tick();
     }

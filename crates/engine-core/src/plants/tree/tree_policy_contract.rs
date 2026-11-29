@@ -922,6 +922,76 @@ fn views_carry_the_hosts_measure_of_the_body_read_toward_each_points_side() {
 }
 
 #[test]
+fn wood_whose_hinge_is_strained_thickens_first_and_the_canopy_waits_until_none_is() {
+    let (_, rounds) = grow_under(300, |_| FULL);
+    let records: Vec<&Record> = rounds.iter().flat_map(|r| &r.records).collect();
+    let mut brain = Conifer::default();
+    let strain = brain.strain;
+    // The view with the tree's most loaded hinge carrying `load`, and the
+    // point's own hinge `own`.
+    let measured = |view: &View, load: u16, own: Option<u16>| {
+        let mut view = view.clone();
+        view.whole.balance = Some(Balance {
+            hinge_load: load,
+            ..Balance::default()
+        });
+        view.point.hold = own.map(|load| Hold {
+            load,
+            integrity: 1000,
+        });
+        view
+    };
+    // The leader climbing, a tier's first branch and a tip reaching out
+    // grow as they would at rest until a hinge somewhere in the tree is
+    // strained, and then wait for none to be.
+    for kind in [Kind::Leader, Kind::Trunk, Kind::BranchTip] {
+        let record = records
+            .iter()
+            .find(|r| r.view.point.kind == kind && r.bid.action == Action::Grow(Role::Wood))
+            .unwrap_or_else(|| panic!("no {kind:?} grew wood"));
+        assert_eq!(
+            brain.bid(&measured(&record.view, strain - 1, None)),
+            record.bid
+        );
+        let held = brain.bid(&measured(&record.view, strain, None));
+        assert_ne!(held.action, Action::Grow(Role::Wood), "{kind:?}");
+    }
+    // Wood whose own hinge is strained thickens, ahead of every needle,
+    // branch and cone the tree grew.
+    let growth = records
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.bid.action,
+                Action::Grow(Role::Wood | Role::Shoot | Role::Cone)
+            )
+        })
+        .map(|r| r.bid.priority)
+        .filter(|&p| p < 1000)
+        .max()
+        .unwrap();
+    let wood = records
+        .iter()
+        .find(|r| {
+            r.view.point.kind == Kind::Trunk
+                && r.view.point.target.is_some()
+                && r.bid.action != Action::Thicken
+        })
+        .unwrap();
+    let bid = brain.bid(&measured(&wood.view, strain, Some(strain)));
+    assert_eq!(bid.action, Action::Thicken);
+    assert!(
+        bid.priority > growth,
+        "{} for growth at {growth}",
+        bid.priority
+    );
+    // Wood that can grow no thicker does not try.
+    let mut thickest = measured(&wood.view, strain, Some(strain));
+    thickest.point.target = None;
+    assert_ne!(brain.bid(&thickest).action, Action::Thicken);
+}
+
+#[test]
 fn a_grown_conifer_hangs_cones_and_drops_seeds_that_its_stores_pay_for() {
     let traits = Traits::default();
     let brain = Conifer::default();
