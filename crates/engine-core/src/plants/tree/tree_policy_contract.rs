@@ -330,6 +330,44 @@ fn a_branch_cut_in_the_light_regrows_and_one_under_the_crown_leaves_a_stub() {
 }
 
 #[test]
+fn a_bare_tip_under_another_plant_waits_where_one_in_shade_is_shed() {
+    // A living tip of the grown conifer, beyond the stub beside the trunk,
+    // made bare and hemmed in: nowhere to reach and nothing to grow. What
+    // lies above it decides whether it is shed.
+    let (_, rounds) = grow_under(600, |_| FULL);
+    let mut view = rounds
+        .last()
+        .unwrap()
+        .records
+        .iter()
+        .map(|r| &r.view)
+        .find(|v| v.point.kind == Kind::BranchTip && v.point.alive && v.point.across.abs() > 1)
+        .unwrap()
+        .clone();
+    view.point.needles_beyond = 0;
+    view.point.foliage_beyond = 0;
+    view.point.dead_beyond = 0;
+    for c in &mut view.candidates {
+        c.holder = Some(Holder::Other);
+        c.open = [false; 4];
+        c.light = None;
+    }
+    let needle_light = Conifer::default().needle_light;
+    let mut brain = Conifer::default();
+    // Under another plant it waits for the plant to give way. Shed, it would
+    // grow back at once into its cell, as open and lit as when it grew there.
+    assert_eq!(brain.bid(&view).action, Action::Wait);
+    // Under the tree's own tissue, or an open cell too dark for a needle, it
+    // is shed.
+    view.candidates[UP_].holder = Some(Holder::Needle);
+    assert_eq!(brain.bid(&view).action, Action::Shed);
+    view.candidates[UP_].holder = None;
+    view.candidates[UP_].open = [true; 4];
+    view.candidates[UP_].light = Some(needle_light - 1);
+    assert_eq!(brain.bid(&view).action, Action::Shed);
+}
+
+#[test]
 fn light_water_and_nutrients_each_hold_the_tree_back_until_they_return() {
     let wood = |o: &Observation| living(o, Role::Wood).count();
     let (full, _) = grow_under(300, |_| FULL);

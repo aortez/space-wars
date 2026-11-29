@@ -1154,6 +1154,18 @@ fn garden_lab_tree_bed_grows_cuts_and_returns_in_both_renderers() {
                 control(scenario_garden_lab::Command::Pause),
             );
             let held = snapshot(h, |v| v["tree_bed"]["paused"] == true);
+            // The bed's run ends at tick 2000. At 64x the rest of the case
+            // outlasts it unless the machine is too busy to keep up, so the
+            // bed slows to 16x while it waits. After the cut it runs on for
+            // two seconds, 32 ticks, while the dead wood falls.
+            choose_tree(
+                h,
+                &mut s,
+                &mut t,
+                control(scenario_garden_lab::Command::Slower),
+            );
+            press(h, &mut s, InputButton::South);
+            snapshot(h, |v| v["tree_bed"]["speed"] == 16);
             choose_tree(
                 h,
                 &mut s,
@@ -1175,7 +1187,7 @@ fn garden_lab_tree_bed_grows_cuts_and_returns_in_both_renderers() {
                 &mut t,
                 control(scenario_garden_lab::Command::Pause),
             );
-            let fallen = snapshot(h, |v| tree_tick(v) > tree_tick(&cut) + 128);
+            let fallen = snapshot(h, |v| tree_tick(v) > tree_tick(&cut) + 32);
             capture(h, renderer, "tree-wood-fallen", &fallen);
             choose_tree(
                 h,

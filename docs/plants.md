@@ -885,9 +885,11 @@ dropped after 5 ticks.
 - **Roots** grow down or sideways, richest soil first, when water or nutrients
   run short and energy can keep another root. When both are plentiful and
   energy is tight, root tips are dropped.
-- **Shedding.** Shaded needles, dead tissue and bare branch tips in the dark
-  with nowhere to reach are shed. A bare stub beside the trunk waits instead:
-  shed, it would sprout again into the same shade.
+- **Shedding.** Shaded needles, dead tissue and bare branch tips with nowhere
+  to reach, under shade or the tree's own tissue, are shed. A bare stub beside
+  the trunk waits instead: shed, it would sprout again into the same shade. A
+  bare tip under another plant waits for the plant to give way: its cell stays
+  as open and lit as when it grew there, so shed, it would grow back at once.
 - **Cones.** At full height, while energy comes in beyond upkeep and every
   store is at least half full, a branch tip hangs a cone in the open cell
   below it, the highest tip first, while the tree has fewer cones and
@@ -970,6 +972,8 @@ tests:
 - **Cuts:** a top branch cut away in the light grows back to its full reach
   within 200 ticks. The lowest, cut under the crown, comes back as a one-cell
   stub, the only wood the tree grows or sheds in the next 300 ticks.
+- **Bare tips:** a bare tip with nowhere to reach waits under another plant,
+  and is shed under the tree's own tissue or in shade too dark for a needle.
 - **Seeds:** over 1000 ticks the bed's ledger balances every tick while cones
   drop seeds; cones grow only below the branch tips of a grown tree; no tree
   passes its cone or offspring limit; and each seed is a root in the top row
