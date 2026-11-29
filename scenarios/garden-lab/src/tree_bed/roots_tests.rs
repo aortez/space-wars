@@ -4,8 +4,10 @@
 //! gale that uproots it once its side roots are cut: it falls toward the
 //! grass and dies there with its roots. A root that pulled out grips nothing
 //! again, a dead tree stands on the roots it died with, roots that grow or
-//! are shed gain and lose their anchors before the next step, and nothing
-//! that falls out of the bed, rests or is replanted leaves a body behind.
+//! are shed gain and lose their anchors before the next step, a root grown
+//! while its tree leans takes a share of the load as it takes hold, and
+//! nothing that falls out of the bed, rests or is replanted leaves a body
+//! behind.
 use super::*;
 
 /// The grown conifer, at rest.
@@ -545,6 +547,103 @@ fn roots_gain_and_lose_their_anchors_as_the_trees_grow_and_shed_them() {
     bed.command(Command::PhysicalWood);
     assert_eq!(bed.anchors().len(), count(&bed));
     assert!(!bed.anchors().iter().any(|a| a.cell == [13, 7]));
+}
+
+#[test]
+fn a_root_grown_while_its_tree_leans_takes_hold_where_its_cell_lies() {
+    // Standing in `wind`, the conifer loses its root toward the grass and
+    // all that grew from it, and its clock runs at 1x. The anchors it had
+    // left.
+    let cut_in = |wind: &str| {
+        let mut bed = standing();
+        while WINDS[bed.wood.wind.level].0 != wind {
+            bed.command(Command::Wind);
+        }
+        hold(&mut bed, 12.0);
+        cut(&mut bed, [13, 7]);
+        hold(&mut bed, 4.0);
+        while bed.speed > 1 {
+            bed.command(Command::Slower);
+        }
+        let old: BTreeSet<u64> = bed.anchors().iter().map(|a| a.tissue).collect();
+        (bed, old)
+    };
+    let grow = |bed: &mut TreeBed| {
+        for _ in 0..210 {
+            bed.advance(Duration::from_secs_f32(WOOD_DT));
+        }
+    };
+    let (mut bed, old) = cut_in("breeze");
+    let most = |bed: &TreeBed, new: bool| {
+        bed.anchors()
+            .iter()
+            .filter(|a| old.contains(&a.tissue) != new)
+            .map(|a| a.utilization)
+            .fold(0.0, f32::max)
+    };
+    let (lean, carried) = (bed.leans()[&1], most(&bed, false));
+    // It leans further on the rest, and grows four roots back. Each is
+    // anchored where the plate has carried it, so it carries nothing, and
+    // then takes hold of the dirt where its cell lies.
+    while bed.anchors().len() == old.len() {
+        bed.advance(Duration::from_secs_f32(WOOD_DT));
+    }
+    assert_eq!(bed.anchors().len(), old.len() + 4);
+    assert!(most(&bed, true) < 0.01, "{}", most(&bed, true));
+    let holds = &bed.wood.plates[&1].anchors;
+    assert!(
+        holds
+            .iter()
+            .all(|(id, hold)| old.contains(id) != hold.grip.is_some())
+    );
+    grow(&mut bed);
+    hold(&mut bed, GRIP_SECONDS);
+    assert!(
+        bed.wood.plates[&1]
+            .anchors
+            .values()
+            .all(|hold| hold.grip.is_none())
+    );
+    // Held, the new roots take a share of the load: the tree leans less,
+    // and the old roots carry less.
+    assert!(most(&bed, true) > 0.4, "{}", most(&bed, true));
+    assert!(
+        most(&bed, false) < 0.85 * carried,
+        "{} after {carried}",
+        most(&bed, false)
+    );
+    let less = bed.leans()[&1];
+    assert!(less.abs() < 0.75 * lean.abs(), "{less} after {lean}");
+    // In the calm again, it stands as the tree that grew the same roots back
+    // in the calm.
+    while bed.wood.wind.level != 0 {
+        bed.command(Command::Wind);
+    }
+    hold(&mut bed, 12.0);
+    let (mut calm, _) = cut_in("calm");
+    while calm.anchors().len() == old.len() {
+        calm.advance(Duration::from_secs_f32(WOOD_DT));
+    }
+    grow(&mut calm);
+    hold(&mut calm, GRIP_SECONDS + 12.0);
+    let loads = |bed: &TreeBed| -> BTreeMap<u64, f32> {
+        bed.anchors()
+            .iter()
+            .map(|a| (a.tissue, a.utilization))
+            .collect()
+    };
+    let (windy, still) = (loads(&bed), loads(&calm));
+    assert!(windy.keys().eq(still.keys()));
+    assert!(
+        windy.iter().all(|(id, l)| (l - still[id]).abs() < 1.0e-3),
+        "{windy:?} against {still:?}"
+    );
+    let (upright, calm_lean) = (bed.leans()[&1], calm.leans()[&1]);
+    assert!(
+        (upright - calm_lean).abs() < 1.0e-5,
+        "{upright} against {calm_lean}"
+    );
+    assert_eq!((bed.wood.pulls, calm.wood.pulls), (0, 0));
 }
 
 #[test]

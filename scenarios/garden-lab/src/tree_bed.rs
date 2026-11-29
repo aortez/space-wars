@@ -18,8 +18,8 @@ mod wood;
 use dirt::LooseDirt;
 pub use dirt::{Block, Dirt};
 pub use roots::{
-    Anchor, CONE_SAIL, DeadPlate, FALLEN, GRIP, Hold, NEEDLE_SAIL, Plate, ROOT_MASS, WIND_RISE,
-    WIND_SECONDS, WINDS, Wind,
+    Anchor, CONE_SAIL, DeadPlate, FALLEN, GRIP, GRIP_SECONDS, Grip, Hold, NEEDLE_SAIL, Plate,
+    ROOT_MASS, WIND_RISE, WIND_SECONDS, WINDS, Wind,
 };
 pub use wood::{
     CONE_MASS, DRAG, Dead, GRAVITY, HEAVY_SNOW, Hinge, LIGHT_SNOW, MAX_DEAD, NEEDLE_MASS,

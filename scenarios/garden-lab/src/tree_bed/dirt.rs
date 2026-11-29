@@ -303,8 +303,9 @@ impl TreeBed {
     }
 
     /// Dirt cut away from the bed comes loose where it lies, a body of its
-    /// own. The anchors held in it hold on to it, and a trunk's foot that
-    /// stands in it passes through it.
+    /// own. The anchors held in it hold on to it, a root still taking hold
+    /// where it then lies, and a trunk's foot that stands in it passes through
+    /// it.
     fn loosen(&mut self, piece: DetachedTerrain) {
         let offset = piece.parent_offset;
         let bed = self.assembly.body();
@@ -354,6 +355,7 @@ impl TreeBed {
                 .expect("a live anchor handed to a fresh block");
             hold.dirt = body;
             hold.cell = cell;
+            hold.grip = None;
         }
         for foot in feet {
             self.world.pass_through(foot, entity);

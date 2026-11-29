@@ -678,6 +678,27 @@ seed that has not sprouted holds nothing up. **Cut a branch or root** cuts the
 selected root of a tree with every root that grew from it, as it cuts a branch,
 and the roots that are left hold the tree.
 
+A new root takes hold of the bed's dirt over 4 s. Its anchor joins where the
+plate has carried it, so it carries nothing at first, and then its hold in the
+dirt moves at an even pace to where its cell lies, along the way it grew
+([moving a hold](design/material-connection-loads.md#anchors)). So a root that
+grows while its tree leans takes up its share of the load without snatching it,
+and once the load is gone it holds the tree as if it had grown with the tree
+upright. Loose dirt lies wherever it fell, and a root grips it where it lies; a
+root that a trench hands to a loose block as it takes hold grips the block
+where it then lies.
+
+With its root toward the grass cut away, and the seven beyond it, the conifer
+at tick 600 leans 0.40 degrees in the breeze on the 24 anchors left, the most
+loaded at 0.37. Its clock running at 1x, it grows four roots back at tick 601,
+each carrying nothing as it joins. Once they hold, the most loaded of them
+carries 0.49, the old anchors 0.28 at most, and the tree leans 0.27 degrees. In
+the calm again it stands at 0.045 degrees, every anchor within 0.0002 of what
+it carries in the tree that grew the same four roots back in the calm.
+Had the roots held where they joined, they would have carried 0.15 at most in
+the breeze, and in the calm they would have held the tree more than three
+times as far over, toward the lean they grew under.
+
 **Wind** is the bed's sideways load, toward the grass: calm, a breeze and a
 gale in turn, of 2 and 6 per unit of sail. It makes the wood physical if it is
 not, and rises and drops by the gale's push in 3 s, so that it leans on a tree
@@ -718,7 +739,7 @@ fall, and all 54 segments stay in the bed.
 At tick 1200 the conifer and the two young trees from its seeds, twelve roots
 each, stand in the gale with their most loaded anchors at 0.61, 0.45 and 0.65.
 Made physical at tick 600 and held 8 s, then growing on at 16x for a minute,
-the trees end on 56 anchors with none above 0.22 when checked every 5 s, none
+the trees end on 56 anchors with none above 0.11 when checked every 5 s, none
 let go, and they grow exactly as at rest. The conifer
 killed by drought stands on its dead roots' 32 anchors, and leans in the gale
 as it did alive.
@@ -767,9 +788,13 @@ comes to rest there, the same bodies as it stood on; that with either side root
 cut it holds; and that a root made to let go grips nothing again through rest
 and growth and says so when selected. With the clock running, it checks that
 the conifer killed by drought stands on the anchors its roots had and leans in
-the gale; and that from tick 300 every root the trees grow is anchored before
-the next step, with the plate as heavy as its roots. It checks that resting
-takes the living roots' bodies and the wind, and that roots and a trunk's foot
+the gale; that from tick 300 every root the trees grow is anchored before
+the next step, with the plate as heavy as its roots; and that with its root
+toward the grass cut in the breeze, the four roots the conifer grows back join
+carrying nothing, take hold within 4 s, carry over 0.4 while the old anchors
+carry less and the tree leans less, and leave it in the calm as the tree that
+grew them back in the calm stands, within 0.001 of each anchor's load. It
+checks that resting takes the living roots' bodies and the wind, and that roots and a trunk's foot
 cut loose by hand fall out of the bed and are cleared. `wood_tests` now
 measures a trunk's foot against where its roots have carried it, and counts an
 anchor for every root of a sprouted tree. The window-free
@@ -966,12 +991,14 @@ uprooted.
 Those times are with the trees' clock held. With it running, the conifer grows
 back the roots it lost, four at a decision: cut in the calm, it has 29 anchors
 again within three decisions, so a gale that rises from calm finds them
-regrown. Cut while the gale blows, it goes over within two seconds at 4x
-or slower, before the roots it grows back can hold it, and most of the
-decisions its brain makes first see anchors past their safe load: at 1x it
-makes one at most. At 8x and faster its decisions can grow roots back about as
-fast as the gale pulls them out, and it may stand twenty seconds or more before
-it goes over.
+regrown. Cut while the gale blows, it goes over within a second at 2x or
+slower, before the roots it grows back can hold it: at 1x it makes no decision
+first. At 4x it has 27 anchors again within four decisions, and as the new
+roots take hold it stands on them for about three seconds, the most loaded
+anchor near its safe load. Those past it spend their capacity, and it goes
+over 5 s after the cut, its brain seeing them fail. At 8x and faster its
+decisions can grow roots back about as fast as the gale pulls them out, and it
+may stand twenty seconds or more before it goes over.
 
 While the wood is physical, the tree's line ends with what its brain saw at the
 last decision: its lean and where its weight lies, right toward the grass or
@@ -996,8 +1023,9 @@ built up, draws the tree's weight toward it and, cleared, gives it back; and
 that a trench's bared roots count as lost. With the clock running a frame at a
 time, as the lab runs it, it checks that the conifer grows cut roots back four
 at a decision to 29 anchors, and that cut while the gale blows, it goes over
-within two seconds at 1x and at 4x, most of its first decisions seeing anchors
-past their safe load. The full-only functional case checks
+within two seconds at 1x, and at 4x within six, after standing on 27 anchors
+for more than five of its decisions, its last seeing anchors past their safe
+load. The full-only functional case checks
 that in the breeze some tree's brain sees it lean toward the grass, with its
 anchors and what holds each point, and that at rest no brain sees either.
 
@@ -1041,25 +1069,22 @@ segment to size 4, where after 30 s it carries 0.34. Its wider, heavier top
 loads the trunk's foot, already as thick as wood grows, size 16, from 0.51 to
 0.59, so the conifer stays strained while the gale blows and spreads no
 further. Across twelve bed seeds, a minute of the gale at 16x from tick 600
-broke 118 hinges and uprooted 16 young trees without the response, and broke
-106 and uprooted 22 with it; no conifer planted at the start was uprooted.
-Which young trees grow depends on where each seed lands, and the response
+broke 100 hinges and uprooted 13 trees without the response, two of them
+conifers planted at the start, and broke 71 and uprooted 16 young trees with
+it. Which young trees grow depends on where each seed lands, and the response
 changes when cones drop, so a seed's minute can go either way. With seed 42
-nothing broke before, and now ten hinges break and three young trees are
-uprooted; with seed 55 twenty broke before, and now none does.
+nothing broke before, and now one hinge breaks and one young tree is uprooted;
+with seed 55, 23 hinges broke before and the conifer planted at the start was
+uprooted, and now nothing breaks. Twelve seconds after the wind drops, every
+tree in the 24 beds stands within a third of a degree of upright, but for a
+sprout that fallen wood rests on.
 
-The conifer reads no anchor's load. A root that grows is anchored where its
-tree's plate then lies, so it takes no share of the load the anchors already
-carry. A version of the conifer that also answered its anchors grew roots,
-outward first, and held its canopy while its most loaded anchor carried half
-its safe load. In a minute of the gale it grew four roots outward, and its most
-loaded anchor went from 0.61 to 0.62. When the wind dropped, the new anchors
-held the plate toward the lean they grew under, and the most loaded anchor
-carried 0.43 in the calm where it had carried 0.11. Two young trees that had
-grown roots in the gale stayed at 0.60, strained with no wind. The next gale
-loaded the old anchors as the first had. For roots to hold a tree against a
-load it already bears, an anchor would have to take a share of that load as it
-grips, which is for the roots' model to give rather than the brain.
+The conifer reads no anchor's load. Before new roots took hold where their
+cells lie ([Roots that hold](#roots-that-hold-225)), a version of the conifer
+that also answered its anchors, growing roots outward first and holding its
+canopy while its most loaded anchor carried half its safe load, did no good:
+its new roots took none of the load the anchors already carried, and when the
+wind dropped they held the plate toward the lean they grew under.
 
 `tree_policy_contract` checks the rules
 ([Verification](plants.md#verification)), and `wood_tests` the snow.

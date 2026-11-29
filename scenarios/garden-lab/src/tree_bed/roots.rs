@@ -32,6 +32,12 @@ pub const GRIP: Material = Material {
     damping: 0.9,
     mode: FailureMode::Ductile,
 };
+/// A new root takes hold of the bed's dirt over this many seconds. Its
+/// anchor joins where its tree has carried it, and its hold moves at an even
+/// pace to where its cell lies in the bed, so a root grown while its tree
+/// leans takes up its share of the load without snatching it, and pulls the
+/// tree upright with the rest once the load is gone.
+pub const GRIP_SECONDS: f32 = 4.0;
 /// The mass of a root tissue per size: a cell's length of wood as wide as
 /// wood of its size.
 pub const ROOT_MASS: f32 = 0.15;
@@ -99,6 +105,18 @@ pub struct Hold {
     pub joint: JointId,
     pub dirt: BodyId,
     pub cell: [i32; 2],
+    /// While its root takes hold of the bed's dirt.
+    pub grip: Option<Grip>,
+}
+
+/// A root taking hold of the bed's dirt: where its anchor joined and where
+/// its cell lies in the bed, each with the way the root points there, and
+/// how long it has held. The bed never moves, so its frame is the world's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grip {
+    joined: (Vec2, Vec2),
+    rest: (Vec2, Vec2),
+    held: f32,
 }
 
 /// A dead tree's root plate, with the drawing its roots had, in grey. It
@@ -292,7 +310,9 @@ impl TreeBed {
 
     /// Anchor root `t` of the tree `organism` in `dirt`, the body and cell
     /// of the dirt it grips, where its plate has carried its cell, along the
-    /// way it grew: from the root it grew from, or for the seed downward.
+    /// way it grew: from the root it grew from, or for the seed downward. In
+    /// the bed's dirt, it then takes hold where its cell lies. Loose dirt lies
+    /// wherever it fell, and a root grips it where it lies.
     fn anchor(
         &mut self,
         organism: u64,
@@ -302,8 +322,10 @@ impl TreeBed {
     ) {
         let plate = &self.wood.plates[&organism];
         let moved = self.plate_moved(plate);
-        let at = moved.map_or(self.at(t.cell), |m| m.apply(self.at(t.cell)));
-        let along = parent.map_or(Vec2::new(0.0, -1.0), |p| self.at(t.cell) - self.at(p.cell));
+        let rest = self.at(t.cell);
+        let at = moved.map_or(rest, |m| m.apply(rest));
+        let along = parent.map_or(Vec2::new(0.0, -1.0), |p| rest - self.at(p.cell));
+        let axis = along.rotate_radians(moved.map_or(0.0, |m| m.turn()));
         let width = 0.5 * f32::from(t.size).sqrt();
         let joint = JointId::new(plate.entity, JointRole::new(plate.joints + 1));
         let body = plate.body();
@@ -314,15 +336,53 @@ impl TreeBed {
                     support: dirt,
                     body,
                     at,
-                    axis: along.rotate_radians(moved.map_or(0.0, |m| m.turn())),
+                    axis,
                     connection: Connection::new(GRIP, Beam::new(width, width, 1.0))
                         .expect("a root's beam"),
                 },
             )
             .expect("a fresh anchor between the dirt and a root plate");
+        let grip = (dirt == self.assembly.body() && (at, axis) != (rest, along)).then_some(Grip {
+            joined: (at, axis),
+            rest: (rest, along),
+            held: 0.0,
+        });
         let plate = self.wood.plates.get_mut(&organism).unwrap();
         plate.joints += 1;
-        plate.anchors.insert(t.id, Hold { joint, dirt, cell });
+        plate.anchors.insert(
+            t.id,
+            Hold {
+                joint,
+                dirt,
+                cell,
+                grip,
+            },
+        );
+    }
+
+    /// Each root taking hold of the bed's dirt moves its hold `dt` further
+    /// toward where its cell lies, living or dead.
+    pub(super) fn grip(&mut self, dt: f32) {
+        let living = self.wood.plates.values_mut();
+        let dead = self.wood.dead_plates.iter_mut().map(|d| &mut d.plate);
+        for hold in living.chain(dead).flat_map(|p| p.anchors.values_mut()) {
+            let Some(grip) = &mut hold.grip else {
+                continue;
+            };
+            grip.held += dt;
+            let share = (grip.held / GRIP_SECONDS).min(1.0);
+            let ((at, axis), (rest, along)) = (grip.joined, grip.rest);
+            self.world
+                .move_anchor(
+                    hold.joint,
+                    at + (rest - at) * share,
+                    axis + (along - axis) * share,
+                )
+                .expect("a live anchor in the bed's dirt");
+            if share == 1.0 {
+                hold.grip = None;
+            }
+        }
     }
 
     /// How a plate's body has moved from where it was built.
