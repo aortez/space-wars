@@ -8,8 +8,9 @@
 //! they carry past their safe load, spend their capacity and let go one after
 //! another as it leans further. Snow on one side draws its weight that way,
 //! as far as it has built up. A trench's bared roots count as lost. With its
-//! clock running, the conifer grows cut roots back within a few decisions,
-//! but at 4x or slower a gale that blows as they are cut uproots it first.
+//! clock running, the conifer grows cut roots back within a few decisions.
+//! Cut while a gale blows, it goes over at 1x before it can, and at 4x once
+//! the roots it grew back have spent their capacity.
 use super::dirt_tests::select;
 use super::roots_tests::{cut, gale, grown, hold, longest_line, standing};
 use super::*;
@@ -267,7 +268,7 @@ fn run(bed: &mut TreeBed, speed: u64, seconds: u32) -> Vec<tree::Balance> {
 }
 
 #[test]
-fn the_conifer_grows_cut_roots_back_unless_a_gale_at_4x_or_slower_uproots_it_first() {
+fn the_conifer_grows_cut_roots_back_but_a_gale_at_4x_or_slower_still_uproots_it() {
     // With its clock running, the conifer grows back the roots it lost, four
     // at a decision, until 29 anchors hold it again.
     let mut bed = standing();

@@ -679,25 +679,30 @@ selected root of a tree with every root that grew from it, as it cuts a branch,
 and the roots that are left hold the tree.
 
 A new root takes hold of the bed's dirt over 4 s. Its anchor joins where the
-plate has carried it, so it carries nothing at first, and then its hold in the
-dirt moves at an even pace to where its cell lies, along the way it grew
+plate has carried it, so at first it carries only what a root that held there
+would, and then its hold in the dirt moves at an even pace to where its cell
+lies, along the way it grew
 ([moving a hold](design/material-connection-loads.md#anchors)). So a root that
 grows while its tree leans takes up its share of the load without snatching it,
 and once the load is gone it holds the tree as if it had grown with the tree
 upright. Loose dirt lies wherever it fell, and a root grips it where it lies; a
 root that a trench hands to a loose block as it takes hold grips the block
-where it then lies.
+where it then lies. A tree that loose dirt holds takes hold no further, since
+it can rest away from where it grew ([Trenches and loose
+dirt](#trenches-and-loose-dirt-225)).
 
 With its root toward the grass cut away, and the seven beyond it, the conifer
 at tick 600 leans 0.40 degrees in the breeze on the 24 anchors left, the most
 loaded at 0.37. Its clock running at 1x, it grows four roots back at tick 601,
-each carrying nothing as it joins. Once they hold, the most loaded of them
-carries 0.49, the old anchors 0.28 at most, and the tree leans 0.27 degrees. In
-the calm again it stands at 0.045 degrees, every anchor within 0.0002 of what
-it carries in the tree that grew the same four roots back in the calm.
-Had the roots held where they joined, they would have carried 0.15 at most in
-the breeze, and in the calm they would have held the tree more than three
-times as far over, toward the lean they grew under.
+the most loaded of them carrying 0.15 at its first step. Once they hold, the
+most loaded of them carries 0.49, the old anchors 0.28 at most, and the tree
+leans 0.27 degrees. In the calm again it stands at 0.045 degrees, every anchor
+within 0.0002 of what it carries in the tree that grew the same four roots
+back in the calm. Had the roots held where they joined, they would have
+carried 0.15 at most in the breeze, and in the calm they would have held the
+tree more than three times as far over, toward the lean they grew under. Had
+they taken hold in a single step, the most loaded would have carried 0.47 at
+once and 0.51 at most before it settled to the same 0.49.
 
 **Wind** is the bed's sideways load, toward the grass: calm, a breeze and a
 gale in turn, of 2 and 6 per unit of sail. It makes the wood physical if it is
@@ -790,11 +795,14 @@ and growth and says so when selected. With the clock running, it checks that
 the conifer killed by drought stands on the anchors its roots had and leans in
 the gale; that from tick 300 every root the trees grow is anchored before
 the next step, with the plate as heavy as its roots; and that with its root
-toward the grass cut in the breeze, the four roots the conifer grows back join
-carrying nothing, take hold within 4 s, carry over 0.4 while the old anchors
-carry less and the tree leans less, and leave it in the calm as the tree that
-grew them back in the calm stands, within 0.001 of each anchor's load. It
-checks that resting takes the living roots' bodies and the wind, and that roots and a trunk's foot
+toward the grass cut in the breeze, the four roots the conifer grows back carry
+less than 0.2 at their first step, where taking hold at once would load them to
+0.47, are still taking hold 3.5 s after they join and hold by 4 s, carry over
+0.4 while the old anchors carry less and the tree leans less, and leave it in
+the calm as the tree that grew them back in the calm stands, within 0.001 of
+each anchor's load. It checks that an anchor that gives way in the step that
+moving the shade takes lets go there, even one whose root is still taking
+hold. It checks that resting takes the living roots' bodies and the wind, and that roots and a trunk's foot
 cut loose by hand fall out of the bed and are cleared. `wood_tests` now
 measures a trunk's foot against where its roots have carried it, and counts an
 anchor for every root of a sprouted tree. The window-free
@@ -867,6 +875,15 @@ where the root ball lies in it. Once the gale drops, the ball rights itself on
 its own weight and the tree's, within 3 s, back where it came loose, and the
 tree stands up with it. Filling again closes the trench to lee around it.
 
+A tree that loose dirt holds can rest away from where it grew, so no root of
+it takes hold toward where its cell lies in the bed; each holds where it joins.
+With the ball tipped and the trench to windward filled, the conifer short of
+water grows seven roots into the filled dirt within 30 s at 1x. Held where they
+join, they carry 0.36 of their safe load at most and the ball stays wedged. Had
+they taken hold toward where the tree grew, they would have carried up to 1.26
+of it, five would have pulled out, and the ball would have been drawn to within
+half a degree of upright, against the gale.
+
 A tree's root feeds from the dirt it lies in (#804), as it would grip it: the
 bed's where the bed has dirt at its cell, else a loose block's where its plate
 has carried it. It feeds whether or not its anchor still holds, and at rest
@@ -919,12 +936,17 @@ the next step. It checks that the trench cuts the trunk's side loose with the
 21 anchors in it, the same anchors, now held by the block, and that the block
 rests where it lay while the tree stands as it stood, its foot touching
 nothing. It checks the text: why each root holds what it holds, no line longer
-than the window, and the lowest above the sun. It checks that trenches to
-windward and then to lee cut the root ball loose with all 32 anchors, and that
-the gale tips the ball into the trench until it wedges against the far wall,
-every root holding and the top snapped. Filling then closes only the trench
-to windward, and once the gale drops the ball rights itself and filling
-closes the other. It checks that filling puts back every cell but those the
+than the window, and the lowest above the sun. It checks that two roots the
+conifer grows back, still taking hold of the bed's dirt when a trench cuts it
+loose, hold the block where they then lie, that none of the tree's roots goes
+on taking hold, and that the tree stands on the 21 roots left. It checks that
+trenches to windward and then to lee cut the root ball loose with all 32
+anchors, and that the gale tips the ball into the trench until it wedges
+against the far wall, every root holding and the top snapped. Filling then
+closes only the trench to windward, and once the gale drops the ball rights
+itself and filling closes the other. With the clock running and the ball
+tipped, the seven roots the conifer grows into the filled trench hold where
+they join: none pulls out, and the ball stays wedged. It checks that filling puts back every cell but those the
 trunk's foot lies across, and that a root that lost its dirt grips none as the
 tree grows on. It checks that trenches a column at a time leave fewer anchors
 and a greater lean, until the tree's weight pulls the last four out, and that

@@ -312,7 +312,9 @@ impl TreeBed {
     /// of the dirt it grips, where its plate has carried its cell, along the
     /// way it grew: from the root it grew from, or for the seed downward. In
     /// the bed's dirt, it then takes hold where its cell lies. Loose dirt lies
-    /// wherever it fell, and a root grips it where it lies.
+    /// wherever it fell, and a root grips it where it lies. A tree that loose
+    /// dirt holds too can come to rest away from where it grew, tipped into a
+    /// trench, so a root joining it holds where it joined.
     fn anchor(
         &mut self,
         organism: u64,
@@ -320,7 +322,9 @@ impl TreeBed {
         parent: Option<&Tissue>,
         (dirt, cell): (BodyId, [i32; 2]),
     ) {
+        let bed = self.assembly.body();
         let plate = &self.wood.plates[&organism];
+        let fixed = plate.anchors.values().all(|hold| hold.dirt == bed);
         let moved = self.plate_moved(plate);
         let rest = self.at(t.cell);
         let at = moved.map_or(rest, |m| m.apply(rest));
@@ -342,7 +346,7 @@ impl TreeBed {
                 },
             )
             .expect("a fresh anchor between the dirt and a root plate");
-        let grip = (dirt == self.assembly.body() && (at, axis) != (rest, along)).then_some(Grip {
+        let grip = (dirt == bed && fixed && (at, axis) != (rest, along)).then_some(Grip {
             joined: (at, axis),
             rest: (rest, along),
             held: 0.0,

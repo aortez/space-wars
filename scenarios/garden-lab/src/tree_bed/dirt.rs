@@ -304,8 +304,8 @@ impl TreeBed {
 
     /// Dirt cut away from the bed comes loose where it lies, a body of its
     /// own. The anchors held in it hold on to it, a root still taking hold
-    /// where it then lies, and a trunk's foot that stands in it passes through
-    /// it.
+    /// where it then lies, and no root of a tree it holds goes on taking hold.
+    /// A trunk's foot that stands in it passes through it.
     fn loosen(&mut self, piece: DetachedTerrain) {
         let offset = piece.parent_offset;
         let bed = self.assembly.body();
@@ -341,6 +341,7 @@ impl TreeBed {
                 feet.extend(self.feet(plate));
             }
         }
+        let held: BTreeSet<PhysicsId> = moved.iter().map(|&(plate, _, _)| plate).collect();
         for (plate, tissue, cell) in moved {
             let hold = self
                 .wood
@@ -355,7 +356,15 @@ impl TreeBed {
                 .expect("a live anchor handed to a fresh block");
             hold.dirt = body;
             hold.cell = cell;
-            hold.grip = None;
+        }
+        // A tree the block holds can come to rest away from where it grew,
+        // so none of its roots goes on taking hold toward where it grew.
+        let living = self.wood.plates.values_mut();
+        let dead = self.wood.dead_plates.iter_mut().map(|d| &mut d.plate);
+        for plate in living.chain(dead).filter(|p| held.contains(&p.entity)) {
+            for hold in plate.anchors.values_mut() {
+                hold.grip = None;
+            }
         }
         for foot in feet {
             self.world.pass_through(foot, entity);
