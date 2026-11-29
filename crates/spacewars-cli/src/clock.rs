@@ -761,7 +761,7 @@ fn chess_run_lines(run: &engine_common::ClockChessRunState) -> Vec<String> {
             },
         );
         lines.push(format!(
-            "Chess run: visits={}; match {}: {} plays White, {} to move, move {}, actions={}, last move={}, result={}",
+            "Chess run: visits={}; match {}: {} plays White, {} to move, move {}, actions={}, last move={}, result={}, positions crow={} duck={}",
             run.visits,
             game.number,
             game.white.as_str(),
@@ -769,7 +769,9 @@ fn chess_run_lines(run: &engine_common::ClockChessRunState) -> Vec<String> {
             game.move_number,
             game.actions,
             game.last_move.as_deref().unwrap_or("none"),
-            result
+            result,
+            game.positions.crow,
+            game.positions.duck
         ));
     }
     if let Some(departure) = run.last_departure {
@@ -1181,8 +1183,8 @@ mod tests {
     fn the_runs_chess_lines_show_the_match_the_last_departure_and_the_last_refusal() {
         use engine_common::{
             ClockArenaUnavailable, ClockChessBird, ClockChessColor, ClockChessDecider,
-            ClockChessDeparture, ClockChessEnding, ClockChessMatchState, ClockChessRefusal,
-            ClockChessRefused, ClockChessResult, ClockChessRunState,
+            ClockChessDeparture, ClockChessEnding, ClockChessMatchState, ClockChessPositions,
+            ClockChessRefusal, ClockChessRefused, ClockChessResult, ClockChessRunState,
         };
         // A run that has had no visit and turned none away says nothing.
         let mut run = ClockChessRunState {
@@ -1201,11 +1203,15 @@ mod tests {
             actions: 23,
             last_move: Some("e7e8q".into()),
             result: None,
+            positions: ClockChessPositions {
+                crow: 7_943,
+                duck: 25_119,
+            },
         });
         run.last_departure = Some(ClockChessDeparture {
             visit_id: 3,
             tick: 52_000,
-            elapsed_ticks: 7_200,
+            elapsed_ticks: 36_000,
             ending: ClockChessEnding::TimeUp,
             cut_short: Some(ClockChessEnding::OutOfTime),
         });
@@ -1216,8 +1222,8 @@ mod tests {
         assert_eq!(
             chess_run_lines(&run),
             [
-                "Chess run: visits=4; match 2: duck plays White, black to move, move 12, actions=23, last move=e7e8q, result=none",
-                "Chess visit #3 left at tick 52000 after 7200 ticks: ending=time-up, cut short=out-of-time",
+                "Chess run: visits=4; match 2: duck plays White, black to move, move 12, actions=23, last move=e7e8q, result=none, positions crow=7943 duck=25119",
+                "Chess visit #3 left at tick 52000 after 36000 ticks: ending=time-up, cut short=out-of-time",
                 "Chess visit refused at tick 53000: crow",
             ]
         );
@@ -1233,8 +1239,8 @@ mod tests {
         assert_eq!(
             chess_run_lines(&run),
             [
-                "Chess run: visits=4; match 2: duck plays White, black to move, move 12, actions=23, last move=e7e8q, result=white won by checkmate",
-                "Chess visit #3 left at tick 52000 after 7200 ticks: ending=time-up, cut short=no",
+                "Chess run: visits=4; match 2: duck plays White, black to move, move 12, actions=23, last move=e7e8q, result=white won by checkmate, positions crow=7943 duck=25119",
+                "Chess visit #3 left at tick 52000 after 36000 ticks: ending=time-up, cut short=no",
                 "Chess visit refused at tick 53000: arena capacity",
             ]
         );
@@ -1244,7 +1250,7 @@ mod tests {
         });
         assert_eq!(
             chess_run_lines(&run)[0],
-            "Chess run: visits=4; match 2: duck plays White, black to move, move 12, actions=23, last move=e7e8q, result=drawn by stalemate"
+            "Chess run: visits=4; match 2: duck plays White, black to move, move 12, actions=23, last move=e7e8q, result=drawn by stalemate, positions crow=7943 duck=25119"
         );
     }
 

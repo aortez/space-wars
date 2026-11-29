@@ -1773,8 +1773,8 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
             control_value(&state, "launcher.settings.clock.spider"),
             Some("Off")
         );
-        // A visit to the chess board holds the slot for two minutes, longer
-        // than this smoke waits for an event. Headless tests cover its
+        // A visit to the chess board holds the slot for up to ten minutes,
+        // longer than this smoke waits for an event. Headless tests cover its
         // schedule.
         let state = harness.activate_launcher_clock("launcher.settings.clock.chess", &state);
         assert_eq!(
@@ -2117,9 +2117,15 @@ impl FunctionalHarness {
         };
         // Follow the declared event envelope (Duck now lasts up to 35 s),
         // with host scheduling margin rather than assuming all events < 30 s.
+        // A visit to the chess board may stay ten minutes, so its envelope
+        // counts only when the birds are there in the state waited from.
         let max_ticks = state
             .events
             .iter()
+            .filter(|event| {
+                event.kind != ClockEventKind::Chess
+                    || state.event_kind == Some(ClockEventKind::Chess)
+            })
             .map(|event| event.duration_ticks)
             .max()
             .unwrap_or(0);
@@ -3412,6 +3418,72 @@ fn chess_schedule_switch_trigger_and_restart_through_the_real_client() {
                 assert!(Instant::now() < deadline, "the Chess switch was not saved");
                 thread::sleep(POLL_INTERVAL);
             }
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires an explicit display; CI runs this test under Xvfb"]
+fn chess_a_player_who_would_join_sends_the_birds_home_through_the_real_client() {
+    use engine_common::{ClockChessEnding, ClockEventProfile};
+    // With the events off, so that only the trigger brings the birds.
+    let mut settings = engine_common::Settings::default();
+    settings.launch.scenario = "clock".into();
+    settings.clock.event_profile = ClockEventProfile::Off;
+    run_functional_test_with_settings(
+        "clock-chess-player",
+        "winit-software",
+        4242,
+        Some(settings),
+        |h| {
+            let page = h.wait_until_ready();
+            assert_eq!(page.selected_scenario, "clock");
+            h.activate_guarded("launcher.start", &page);
+            h.wait_clock_screen(UiScreen::Gameplay, page.revision);
+            let initial = h.clock_state();
+            assert_eq!(initial.profile, "off");
+            h.clock_trigger_event(&initial, ClockEventKind::Chess);
+            let playing = h.chess_wait(&initial, Some("playing"), 1, Duration::from_secs(20));
+            assert!(playing.player_duck.is_none());
+
+            // A player's press to join, a controller's North, has the birds
+            // pack up and go, as Next does. The player gets no duck while
+            // they do, and a second press does no more.
+            for press in 1..=2 {
+                ceiling_drive_input(h, spacewars_control::InputButton::North);
+                let packing = h.clock_until("packing up", TRANSITION_TIMEOUT, |state| {
+                    state
+                        .chess
+                        .as_ref()
+                        .is_some_and(|chess| chess.ending.is_some())
+                });
+                let chess = packing.chess.as_ref().unwrap();
+                assert_eq!(
+                    (chess.visit_id, chess.ending),
+                    (1, Some(ClockChessEnding::Player)),
+                    "press {press}"
+                );
+                assert!(packing.player_duck.is_none(), "press {press}");
+            }
+            h.capture_screenshot("clock-chess-player-packing.png");
+
+            // Once they and their board have gone, the run says that they
+            // went for the player. Nothing waited for them, and the next
+            // press brings the player's duck.
+            let idle = h.clock_wait(&initial, "idle", 1, 0);
+            let run = idle.chess_run.as_ref().unwrap();
+            let departure = run.last_departure.expect("the visit's departure");
+            assert_eq!(
+                (departure.visit_id, departure.ending, departure.cut_short),
+                (1, ClockChessEnding::Player, None)
+            );
+            assert!(idle.chess.is_none() && idle.player_duck.is_none());
+            ceiling_drive_input(h, spacewars_control::InputButton::North);
+            let joined = h.clock_until("the player's duck", TRANSITION_TIMEOUT, |state| {
+                state.player_duck.is_some()
+            });
+            assert!(joined.chess.is_none());
+            assert_eq!(joined.chess_run.as_ref().unwrap().visits, 1);
         },
     );
 }

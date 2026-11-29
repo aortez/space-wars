@@ -758,8 +758,8 @@ mod tests {
     fn the_runs_chess_round_trips_and_each_ending_refusal_and_result_goes_by_its_name() {
         use engine_common::{
             ClockArenaUnavailable, ClockChessBird, ClockChessColor, ClockChessDecider,
-            ClockChessDeparture, ClockChessEnding, ClockChessMatchState, ClockChessRefusal,
-            ClockChessRefused, ClockChessResult, ClockChessRunState,
+            ClockChessDeparture, ClockChessEnding, ClockChessMatchState, ClockChessPositions,
+            ClockChessRefusal, ClockChessRefused, ClockChessResult, ClockChessRunState,
         };
         let mut state = clock_state();
         state.chess_run = Some(ClockChessRunState {
@@ -775,11 +775,15 @@ mod tests {
                     winner: Some(ClockChessColor::White),
                     by: ClockChessDecider::Checkmate,
                 }),
+                positions: ClockChessPositions {
+                    crow: 7_943,
+                    duck: 25_119,
+                },
             }),
             last_departure: Some(ClockChessDeparture {
                 visit_id: 3,
                 tick: 52_000,
-                elapsed_ticks: 7_200,
+                elapsed_ticks: 36_000,
                 ending: ClockChessEnding::TimeUp,
                 cut_short: Some(ClockChessEnding::OutOfTime),
             }),
@@ -795,6 +799,7 @@ mod tests {
             r#""move_number":12"#,
             r#""last_move":"e7e8q""#,
             r#""result":{"winner":"white","by":"checkmate"}"#,
+            r#""positions":{"crow":7943,"duck":25119}"#,
             r#""ending":"time-up""#,
             r#""cut_short":"out-of-time""#,
             r#""refusal":{"arena":"capacity"}"#,
@@ -817,6 +822,7 @@ mod tests {
             ClockChessEnding::Floor,
             ClockChessEnding::OutOfTime,
             ClockChessEnding::Next,
+            ClockChessEnding::Player,
             ClockChessEnding::SwitchedOff,
             ClockChessEnding::Resized,
         ] {

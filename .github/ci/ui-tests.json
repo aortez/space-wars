@@ -75,6 +75,10 @@
       "reason": "Complete 300-second unpaused sunlight hold, closing, five-minute aftermath and moss succession at 1x, then a later opening reseeding over the retained mat; existing grass admission/pause/disable/restart smoke covers bounded ceiling controls on PRs."
     },
     {
+      "test": "clock::chess_a_player_who_would_join_sends_the_birds_home_through_the_real_client",
+      "reason": "About 16 seconds of waiting for a visit to set up and go; unit tests cover a player's join on PRs, and the chess Play, pause, refusal and Next smoke stays on PRs."
+    },
+    {
       "test": "clock::chess_schedule_switch_trigger_and_restart_through_the_real_client",
       "reason": "About 30 seconds of waiting for a scheduled visit to set up, make its first move and pack up; the chess Play, pause, refusal and Next smoke stays on PRs."
     },
