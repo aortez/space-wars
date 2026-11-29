@@ -15,6 +15,7 @@ mod balance;
 mod dirt;
 mod roots;
 mod wood;
+use dirt::LooseDirt;
 pub use dirt::{Block, Dirt};
 pub use roots::{
     Anchor, CONE_SAIL, DeadPlate, FALLEN, GRIP, Hold, NEEDLE_SAIL, Plate, ROOT_MASS, WIND_RISE,
@@ -292,6 +293,7 @@ impl TreeBed {
     /// away the trees that have died.
     fn grow(&mut self, before: &plants::Observation) {
         let bodies = self.mechanics(before);
+        self.dirt.fed = self.in_loose_dirt(before);
         let [x, y] = SUNS[self.sun].1;
         let mut source = full_sun(Vec2::new(x, y));
         source.strength = f32::from(self.intensity);
@@ -335,7 +337,10 @@ impl TreeBed {
         self.work = light.work;
         let env = GrassEnvironment {
             roots: &roots,
-            physiology: light.environment(before.tick).unwrap(),
+            physiology: LooseDirt {
+                physiology: light.environment(before.tick).unwrap(),
+                fed: &self.dirt.fed,
+            },
         };
         self.exposure = before
             .tissues

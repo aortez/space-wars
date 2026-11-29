@@ -7,9 +7,13 @@
 //! the dirt back where nothing lies and grips no root that lost it. Trenches
 //! through most of its roots leave too few to hold a tree up, and its own
 //! weight uproots it. Through all of it the dirt keeps every cell, and each
-//! anchor holds the dirt its root grips.
+//! anchor holds the dirt its root grips. A root feeds from the dirt it lies
+//! in: a root ball cut loose feeds its tree as the bed's dirt did, tipped or
+//! not, and the tree lives on. A root laid bare takes nothing until its
+//! trench is filled.
 use super::roots_tests::{gale, grown, hold, longest_line, standing};
 use super::*;
+use plants::UptakeZero;
 
 /// The cells of the bed's dirt, at the start: 32 columns, 8 rows.
 const CELLS: usize = 256;
@@ -389,4 +393,117 @@ fn digging_filling_resting_and_losing_loose_dirt_leave_no_anchor_behind() {
     bed.command(Command::PlantTree);
     assert_eq!((bed.dirt.trenches, bed.dirt.loose.len()), (0, 0));
     assert_eq!(bed.world.body_count(), bodies);
+}
+
+/// Each living root of the eldest tree, with what it took in at the last
+/// decision.
+fn intake(bed: &TreeBed) -> Vec<(Tissue, plants::ContactIntake)> {
+    let o = bed.plants.observe();
+    o.tissues
+        .iter()
+        .filter(|t| t.organism == 1 && t.role == Role::Root && t.health > 0)
+        .map(|t| (t.clone(), o.ledger.roots[&t.id].clone()))
+        .collect()
+}
+
+#[test]
+fn a_root_ball_cut_loose_feeds_its_tree_as_the_bed_did_and_it_lives_on() {
+    // At the next decision, each of the conifer's 32 roots takes from its
+    // root ball, cut loose, just what it takes from the bed's dirt in a bed
+    // with no trench.
+    let mut bed = standing();
+    let mut fixed = standing();
+    bed.command(Command::Dig);
+    bed.command(Command::Dig);
+    bed.tick();
+    fixed.tick();
+    let fed = intake(&bed);
+    assert_eq!(fed.len(), 32);
+    assert!(fed.iter().all(|(_, r)| r.eligible));
+    let taken = fed
+        .iter()
+        .fold([0; 2], |sum, (_, r)| [0, 1].map(|i| sum[i] + r.accepted[i]));
+    assert!(taken.iter().all(|&x| x > 0), "{taken:?}");
+    assert_eq!(fed, intake(&fixed));
+    assert_eq!(bed.dirt.fed.len(), 32);
+    assert_eq!(bed.blocks()[1].roots, 32);
+    let summary = bed.dirt_summary();
+    assert!(
+        summary.contains("on 32 anchors, feeding 32 roots"),
+        "{summary}"
+    );
+    // With the clock running, it lives on the ball. Over 200 decisions none
+    // of its tissue goes short, and every root feeds at each, where roots
+    // that took nothing from it went short within 15 and died at 175.
+    let start = bed.plants.observe().tick;
+    let mut tick = start;
+    while tick < start + 200 {
+        bed.advance(Duration::from_nanos(16_666_667));
+        let o = bed.plants.observe();
+        if o.tick == tick {
+            continue;
+        }
+        tick = o.tick;
+        let tree: Vec<&Tissue> = o.tissues.iter().filter(|t| t.organism == 1).collect();
+        assert!(tree.len() > 100, "{tick}: {}", tree.len());
+        assert!(tree.iter().all(|t| t.shortage_ticks == 0), "{tick}");
+        assert!(intake(&bed).iter().all(|(_, r)| r.eligible), "{tick}");
+    }
+    assert_eq!((bed.wood.pulls, bed.wood.uprooted), (0, 0));
+    // Tipped into its trench by a gale, the ball still feeds every root,
+    // even one the jolt pulls out of it.
+    gale(&mut bed);
+    hold(&mut bed, 12.0);
+    bed.tick();
+    let ball = bed.blocks()[1];
+    assert!(ball.angle < -0.1, "{ball:?}");
+    assert_eq!((ball.anchors, ball.roots, bed.wood.pulls), (31, 32, 1));
+    assert!(intake(&bed).iter().all(|(_, r)| r.eligible));
+}
+
+#[test]
+fn a_root_feeds_from_the_dirt_it_lies_in_and_one_laid_bare_from_none_until_it_is_filled() {
+    // A trench through column 13 lays bare the seven roots in it, and cuts
+    // loose the 21 to windward of it. At the next decision those feed from
+    // the block, and the four past the trench from the bed's dirt. The seven
+    // lie in no dirt, and take nothing.
+    let mut bed = standing();
+    select(&mut bed, [13, 4]);
+    bed.command(Command::Dig);
+    bed.tick();
+    let bare = bed.dirt.bare_roots.clone();
+    let feeding = |bed: &TreeBed, open: &[[i32; 2]]| {
+        for (t, r) in intake(bed) {
+            let none = bare.contains(&t.id) && open.contains(&t.cell);
+            assert_eq!(r.eligible, !none, "{:?}", t.cell);
+            if none {
+                assert_eq!(r.zero, [Some(UptakeZero::NoContact); 2]);
+            }
+            assert_eq!(
+                bed.dirt.fed.contains_key(&t.id),
+                t.cell[0] < 13,
+                "{:?}",
+                t.cell
+            );
+        }
+    };
+    let trench: Vec<[i32; 2]> = bed.dirt.dug.keys().copied().collect();
+    feeding(&bed, &trench);
+    assert_eq!((bare.len(), bed.blocks()[0].roots), (7, 21));
+    // At rest the roots hold nothing, and feed from the block where they lie.
+    bed.command(Command::PhysicalWood);
+    bed.tick();
+    assert_eq!((bed.blocks()[0].anchors, bed.blocks()[0].roots), (0, 21));
+    feeding(&bed, &trench);
+    // Filled back in around six of them, those feed from the bed's dirt
+    // again, though they grip none of it. The top cell, which the trunk's
+    // foot lies across, stays open, and the root in it takes nothing.
+    bed.command(Command::Fill);
+    hold(&mut bed, 1.0);
+    bed.tick();
+    let open: Vec<[i32; 2]> = bed.dirt.dug.keys().copied().collect();
+    assert_eq!(open, [[13, 7]]);
+    feeding(&bed, &open);
+    let anchored: BTreeSet<u64> = bed.anchors().iter().map(|a| a.tissue).collect();
+    assert!(bare.iter().all(|id| !anchored.contains(id)));
 }

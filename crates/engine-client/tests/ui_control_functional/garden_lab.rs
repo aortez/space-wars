@@ -1219,6 +1219,14 @@ fn garden_lab_tree_bed_grows_cuts_and_returns_in_both_renderers() {
                 anchors.iter().any(|a| a["dirt"] != 1),
                 "no anchor grips loose dirt: {dirt}"
             );
+            // At the next decision the roots that lie in loose dirt feed from
+            // it, and each block counts those it fed.
+            let fed = snapshot(h, |v| tree_tick(v) > tree_tick(&loose));
+            let blocks = fed["tree_bed"]["dirt"]["blocks"].as_array().unwrap();
+            assert!(
+                blocks.iter().any(|b| b["roots"].as_u64() > Some(0)),
+                "no loose block feeds a root: {blocks:?}"
+            );
             choose_tree(
                 h,
                 &mut s,

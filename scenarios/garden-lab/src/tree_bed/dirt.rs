@@ -9,10 +9,13 @@
 //! root that lost its dirt does not grip it again, and a loose block stays
 //! loose: only roots that grow into the dirt grip it.
 //!
-//! Only the bed's dirt feeds roots. A root in a loose block holds the block
-//! but takes nothing from it.
+//! A tree's root feeds from the dirt it lies in, as it would grip it: the
+//! bed's where the bed has dirt at its cell, else a loose block's where its
+//! plate has carried it, whether or not its anchor still holds. A root laid
+//! bare lies in no dirt, and takes nothing.
 use super::wood::Lying;
 use super::*;
+use engine_core::plants::{Exposure, Support};
 use engine_rapier::terrain::TerrainFragment;
 use engine_terrain::{Cell, CellDeposit, DetachedTerrain};
 
@@ -38,6 +41,9 @@ pub struct Dirt {
     /// The dirt that trenches cut away from the bed, each block a body of
     /// its own, in the order they came loose.
     pub loose: Vec<TerrainFragment>,
+    /// The living trees' roots that lay in loose dirt at the last decision,
+    /// each with the entity of the block that fed it.
+    pub fed: BTreeMap<u64, PhysicsId>,
 }
 
 /// A loose block of dirt as the last step left it.
@@ -49,6 +55,28 @@ pub struct Block {
     pub angle: f32,
     /// The anchors, living and dead, of the roots that grip it.
     pub anchors: usize,
+    /// The living roots it fed at the last decision.
+    pub roots: usize,
+}
+
+/// The bed's physiology, with the trees' roots that lie in loose dirt in
+/// contact with it: each takes what the bed's dirt would give it.
+pub(super) struct LooseDirt<'a, E> {
+    pub physiology: E,
+    pub fed: &'a BTreeMap<u64, PhysicsId>,
+}
+impl<E: Environment> Environment for LooseDirt<'_, E> {
+    fn exposure(&self, tissue: &Tissue) -> Exposure {
+        let mut exposure = self.physiology.exposure(tissue);
+        exposure.dirt_contact |= self.fed.contains_key(&tissue.id);
+        exposure
+    }
+    fn space_available(&self, cell: [i32; 2], role: Role, size: u16) -> bool {
+        self.physiology.space_available(cell, role, size)
+    }
+    fn support_valid(&self, support: Option<Support>, cell: [i32; 2]) -> bool {
+        self.physiology.support_valid(support, cell)
+    }
 }
 
 /// The dirt cell of `terrain` at `local`, in its own frame.
@@ -101,6 +129,27 @@ impl TreeBed {
             let local = self.world.world_point_to_body(body, point)?;
             Some((body, dirt_cell(&block.terrain, local)?))
         })
+    }
+
+    /// The living trees' roots that lie in loose dirt, each with the entity
+    /// of its block: where the bed has no dirt at a root's cell, the dirt
+    /// that lies where its plate has carried it, or where it rests.
+    pub(super) fn in_loose_dirt(&self, o: &plants::Observation) -> BTreeMap<u64, PhysicsId> {
+        if self.dirt.loose.is_empty() {
+            return BTreeMap::new();
+        }
+        let bed = self.assembly.body();
+        o.tissues
+            .iter()
+            .filter(|t| t.policy == tree::POLICY && t.role == Role::Root && t.health > 0)
+            .filter_map(|t| {
+                let plate = self.wood.plates.get(&t.organism);
+                let moved = plate.and_then(|p| self.plate_moved(p));
+                let at = moved.map_or(self.at(t.cell), |m| m.apply(self.at(t.cell)));
+                let (dirt, _) = self.grips(t.cell, at)?;
+                (dirt != bed).then_some((t.id, dirt.entity))
+            })
+            .collect()
     }
 
     /// The entity of the dirt a plate's seed grips, which its trunk's foot
@@ -468,6 +517,7 @@ impl TreeBed {
                     position: motion.position,
                     angle: motion.angle,
                     anchors: holds.iter().filter(|h| h.dirt == body).count(),
+                    roots: self.dirt.fed.values().filter(|&&e| e == block.id()).count(),
                 })
             })
             .collect()
@@ -475,7 +525,7 @@ impl TreeBed {
 
     /// The trenches and the dirt they took, what has been filled, the
     /// anchors they laid bare, and the loose blocks with the anchors that
-    /// grip them.
+    /// grip them and the roots they fed at the last decision.
     pub fn dirt_summary(&self) -> String {
         let blocks = self.blocks();
         let most = blocks
@@ -489,10 +539,11 @@ impl TreeBed {
         let loose = match blocks.len() {
             0 => "no loose dirt".to_string(),
             n => format!(
-                "loose {n} block{} of {} cells on {} anchors, most turned {most:.1}°",
+                "loose {n} block{} of {} cells on {} anchors, feeding {} roots, most turned {most:.1}°",
                 if n == 1 { "" } else { "s" },
                 blocks.iter().map(|b| b.cells).sum::<usize>(),
                 blocks.iter().map(|b| b.anchors).sum::<usize>(),
+                blocks.iter().map(|b| b.roots).sum::<usize>(),
             ),
         };
         format!(

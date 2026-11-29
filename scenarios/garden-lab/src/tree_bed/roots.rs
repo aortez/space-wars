@@ -187,7 +187,7 @@ impl TreeBed {
     /// The dirt a root at `cell` grips, which its plate has carried to `at`:
     /// the bed's where the bed has dirt at its cell, else a loose block's
     /// where it now lies. Its body and its cell there.
-    fn grips(&self, cell: [i32; 2], at: Vec2) -> Option<(BodyId, [i32; 2])> {
+    pub(super) fn grips(&self, cell: [i32; 2], at: Vec2) -> Option<(BodyId, [i32; 2])> {
         uptake(
             &self.world,
             &self.assembly,
