@@ -992,7 +992,7 @@ fn wood_whose_hinge_is_strained_thickens_first_and_the_canopy_waits_until_none_i
 }
 
 #[test]
-fn a_strained_anchor_holds_the_canopy_and_keeps_every_root_tip() {
+fn a_strained_anchor_holds_the_canopy_and_keeps_every_root() {
     let (_, rounds) = grow_under(300, |_| FULL);
     let records: Vec<&Record> = rounds.iter().flat_map(|r| &r.records).collect();
     let mut brain = Conifer::default();
@@ -1026,6 +1026,19 @@ fn a_strained_anchor_holds_the_canopy_and_keeps_every_root_tip() {
         .expect("no root tip was dropped");
     assert_eq!(brain.bid(&anchored(&tip.view, strain - 1)), tip.bid);
     assert_ne!(brain.bid(&anchored(&tip.view, strain)).action, Action::Shed);
+    // Dead tissue is dropped, but a dead root can still anchor the tree, so
+    // it is kept while an anchor is strained. Dead wood is dropped either way.
+    for kind in [Kind::Root, Kind::RootTip, Kind::Trunk] {
+        let record = records
+            .iter()
+            .find(|r| r.view.point.kind == kind && r.view.point.attached)
+            .unwrap_or_else(|| panic!("no attached {kind:?}"));
+        let mut dead = record.view.clone();
+        dead.point.alive = false;
+        let mut shed = |load| brain.bid(&anchored(&dead, load)).action == Action::Shed;
+        assert!(shed(strain - 1), "{kind:?}");
+        assert_eq!(shed(strain), kind == Kind::Trunk, "{kind:?}");
+    }
 }
 
 #[test]

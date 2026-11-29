@@ -1038,11 +1038,13 @@ The conifer answers what its hinges and anchors carry ([The hand-written
 conifer](plants.md#the-hand-written-conifer)). A hinge or anchor that carries
 half its safe load or more is strained. Wood whose own hinge is strained bids
 to thicken ahead of every needle, branch and cone, and while any of its hinges
-or anchors is strained the tree's leader, tiers and tips grow no wood. While an
-anchor is strained, the tree drops no root tip. Wood a size thicker is wider by
-the square root of its size, and its hinge holds as the cube of its width, so
-wood of size 2 thickened to 3 holds 1.8 times the load. At rest nothing is
-measured and nothing is strained, so the resting bed grows as it did.
+or anchors is strained the tree's leader, tiers and tips grow no wood, though a
+seedling hemmed in before its first needle still climbs past the blades. While
+an anchor is strained, the tree drops no root, living or dead, since a dead
+root still anchors it. Wood a size thicker is wider by the square root of its
+size, and its hinge holds as the cube of its width, so wood of size 2 thickened
+to 3 holds 1.8 times the load. At rest nothing is measured and nothing is
+strained, so the resting bed grows as it did.
 
 With seed 42 at tick 600, made physical and held 8 s, light snow on the lowest
 branch's tip holds the branch's root at 0.63 of its safe load. Growing on at

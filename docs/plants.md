@@ -890,7 +890,8 @@ load.
   above every needle, branch and cone, since a thicker hinge is stronger,
   unless it is as thick as wood grows. While any hinge or anchor is strained,
   the leader does not climb, no tier sprouts a branch and no tip extends, so
-  the canopy spreads no further. Roots, needles and cones grow as before
+  the canopy spreads no further, though a seedling hemmed in before its first
+  needle still climbs past the blades. Roots, needles and cones grow as before
   ([Wood that answers strain](garden-lab.md#wood-that-answers-strain-214)).
   At rest nothing is strained.
 - **Roots** grow down or sideways, richest soil first, when water or nutrients
@@ -898,10 +899,12 @@ load.
   energy is tight, root tips are dropped, but none while an anchor is
   strained.
 - **Shedding.** Shaded needles, dead tissue and bare branch tips with nowhere
-  to reach, under shade or the tree's own tissue, are shed. A bare stub beside
-  the trunk waits instead: shed, it would sprout again into the same shade. A
-  bare tip under another plant waits for the plant to give way: its cell stays
-  as open and lit as when it grew there, so shed, it would grow back at once.
+  to reach, under shade or the tree's own tissue, are shed, but no dead root
+  while an anchor is strained, since it can still anchor the tree. A bare stub
+  beside the trunk waits instead: shed, it would sprout again into the same
+  shade. A bare tip under another plant waits for the plant to give way: its
+  cell stays as open and lit as when it grew there, so shed, it would grow
+  back at once.
 - **Cones.** At full height, while energy comes in beyond upkeep and every
   store is at least half full, a branch tip hangs a cone in the open cell
   below it, the highest tip first, while the tree has fewer cones and
@@ -991,8 +994,8 @@ tests:
   of the strain, and grow no wood once it carries the strain. Wood whose own
   hinge is strained bids to thicken above every needle, branch and cone the
   tree grew, unless it can grow no thicker. The same growth waits while the
-  most loaded anchor carries the strain, and a root tip dropped just short of
-  it is kept at it.
+  most loaded anchor carries the strain, and a root tip or dead root dropped
+  just short of it is kept at it, while dead wood is dropped either way.
 - **Seeds:** over 1000 ticks the bed's ledger balances every tick while cones
   drop seeds; cones grow only below the branch tips of a grown tree; no tree
   passes its cone or offspring limit; and each seed is a root in the top row

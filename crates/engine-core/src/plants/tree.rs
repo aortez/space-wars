@@ -1334,10 +1334,11 @@ impl Grove {
 /// dropped. A bare tip under another plant waits for it to give way. While
 /// its wood is physical, wood whose hinge is strained thickens ahead of the
 /// needles, branches and cones the tree would grow, and the tree spreads its
-/// canopy no further until no hinge or anchor is strained. While an anchor
-/// is strained, it drops no root tip. Once grown, with stores to spare, it
-/// hangs cones below its branch tips, ripens them and drops them with their
-/// seeds.
+/// canopy no further until no hinge or anchor is strained, though a seedling
+/// with no needle yet still climbs past the blades around it. While an
+/// anchor is strained, it drops no root, living or dead. Once grown, with
+/// stores to spare, it hangs cones below its branch tips, ripens them and
+/// drops them with their seeds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Conifer {
     /// Height of the lowest branch tier, and the cells between tiers.
@@ -1660,8 +1661,11 @@ impl TreeBrain for Conifer {
     fn bid(&mut self, view: &View) -> Bid {
         let (w, p) = (&view.whole, &view.point);
         if !p.alive {
-            // Dead tissue holds its cell and feeds nothing.
-            return if p.attached {
+            // Dead tissue holds its cell and feeds nothing. A dead root can
+            // still anchor the tree, so none is dropped while an anchor is
+            // strained.
+            let holding = matches!(p.kind, Kind::Root | Kind::RootTip) && self.anchoring(w);
+            return if p.attached && !holding {
                 act(Action::Shed, 100)
             } else {
                 Bid::wait()
