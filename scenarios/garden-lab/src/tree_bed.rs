@@ -527,6 +527,9 @@ impl TreeBed {
             );
         }
         self.world.step(1.0 / 60.0);
+        // What this step exhausts lets go as in the wood's own step, so no
+        // root goes on gripping through an anchor that gave way.
+        self.let_go();
     }
 
     /// Every tissue of the bed, tree and grass, in ID order.

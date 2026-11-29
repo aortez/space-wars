@@ -692,6 +692,22 @@ fn an_anchor_holds_in_its_supports_own_frame_as_the_support_moves_and_turns() {
         );
         assert!((state.load.utilization - 0.25).abs() < 1.0e-3, "{state:?}");
         assert_eq!(state.connection.integrity(), 1.0);
+        // Its hold moved a stretch nearer the clod's center, in the clod's
+        // own frame, the bar comes to hang from where that point of the
+        // clod now lies.
+        let nearer = Vec2::new(0.0, -4.0 * scale.k + stretch);
+        world
+            .move_anchor(anchor_id(0), nearer, Vec2::new(0.0, -1.0))
+            .unwrap();
+        run(&mut world, 200.0, 60.0);
+        let held = shift + nearer.rotate_radians(FRAC_PI_2);
+        let motion = world.motion(body(BAR)).unwrap();
+        let case = format!("g {}: {motion:?}", scale.g);
+        assert!(
+            (held - motion.position - Vec2::new(0.0, stretch)).length() < 2.0e-3 * stretch,
+            "{case}"
+        );
+        assert!((motion.angle - FRAC_PI_2).abs() < 1.0e-4, "{case}");
     }
 }
 

@@ -1,6 +1,8 @@
 //! Trenches and the dirt they cut loose. A trench through a root lays the
 //! roots in it bare, and they let go of the dirt for good, while the dirt it
-//! cuts away comes loose with the anchors in it. A root ball cut loose that
+//! cuts away comes loose with the anchors in it. A root still taking hold of
+//! the bed's dirt that a trench cuts loose holds the block where it then
+//! lies. A root ball cut loose that
 //! fixed ground would hold upright tips into its trench in a gale, and the
 //! trench wall stops it so short that the conifer's top snaps. Once the gale
 //! drops, the ball rights itself. Filling puts
@@ -11,7 +13,7 @@
 //! in: a root ball cut loose feeds its tree as the bed's dirt did, tipped or
 //! not, and the tree lives on. A root laid bare takes nothing until its
 //! trench is filled.
-use super::roots_tests::{gale, grown, hold, longest_line, standing};
+use super::roots_tests::{cut, gale, grown, hold, longest_line, standing};
 use super::*;
 use plants::UptakeZero;
 
@@ -181,6 +183,50 @@ fn a_trench_lets_go_the_roots_it_lays_bare_and_the_dirt_it_cuts_away_takes_its_a
 }
 
 #[test]
+fn a_root_still_taking_hold_that_a_trench_cuts_loose_holds_its_block_where_it_then_lies() {
+    // Grown back in the breeze after its root toward the grass was cut, as
+    // in `roots_tests`, the conifer's four new roots take hold of the bed's
+    // dirt.
+    let mut bed = standing();
+    while WINDS[bed.wood.wind.level].0 != "breeze" {
+        bed.command(Command::Wind);
+    }
+    hold(&mut bed, 12.0);
+    cut(&mut bed, [13, 7]);
+    hold(&mut bed, 4.0);
+    while bed.speed > 1 {
+        bed.command(Command::Slower);
+    }
+    let roots = bed.anchors().len();
+    while bed.anchors().len() == roots {
+        bed.advance(Duration::from_secs_f32(WOOD_DT));
+    }
+    let taking: Vec<u64> = bed.wood.plates[&1]
+        .anchors
+        .iter()
+        .filter(|(_, hold)| hold.grip.is_some())
+        .map(|(&id, _)| id)
+        .collect();
+    assert_eq!(taking.len(), 4);
+    // A trench through the roots at column 10 cuts loose the dirt that two of
+    // them grow in, at [9, 1] and [9, 2]. They hold the block where they then
+    // lie, as the roots that held it before them do. A tree the block holds
+    // can rest away from where it grew, so the two still in the bed's dirt
+    // take hold no further either, and the tree stands on the 21 roots left.
+    select(&mut bed, [10, 1]);
+    bed.command(Command::Dig);
+    let block = BodyId::new(bed.blocks()[0].entity, BodyRole::PRIMARY);
+    let holds = &bed.wood.plates[&1].anchors;
+    let handed = taking.iter().filter(|id| holds[*id].dirt == block).count();
+    assert_eq!(handed, 2);
+    assert!(holds.values().all(|hold| hold.grip.is_none()));
+    owned(&bed);
+    hold(&mut bed, GRIP_SECONDS + 2.0);
+    assert_eq!((bed.wood.pulls, bed.wood.uprooted), (0, 0));
+    assert_eq!(bed.anchors().len(), 21);
+}
+
+#[test]
 fn a_root_ball_cut_loose_tips_into_its_trench_in_a_gale_and_the_stop_snaps_the_trees_top() {
     let mut bed = standing();
     let lean = bed.leans()[&1];
@@ -257,6 +303,38 @@ fn a_root_ball_cut_loose_tips_into_its_trench_in_a_gale_and_the_stop_snaps_the_t
     assert_eq!(bed.blocks().len(), 2);
     owned(&bed);
     assert_eq!(conserved(&bed), CELLS);
+}
+
+#[test]
+fn roots_a_tipped_root_ball_grows_into_the_bed_hold_where_they_join() {
+    // Its root ball cut loose and tipped into its trench by the gale, as
+    // above, and the trench to windward filled, the conifer runs short of
+    // water at 1x and grows seven roots into the filled dirt. A tree that
+    // loose dirt holds can rest tipped, so they hold where they join and
+    // take no hold toward where the tree grew: none pulls out, and the
+    // ball stays wedged.
+    let mut bed = standing();
+    bed.command(Command::Dig);
+    bed.command(Command::Dig);
+    hold(&mut bed, 4.0);
+    gale(&mut bed);
+    hold(&mut bed, 12.0);
+    bed.command(Command::Fill);
+    bed.command(Command::Water);
+    while bed.speed > 1 {
+        bed.command(Command::Slower);
+    }
+    let roots = bed.anchors().len();
+    let wedged = bed.blocks()[1].angle;
+    for _ in 0..(30.0 / WOOD_DT).round() as u32 {
+        bed.advance(Duration::from_secs_f32(WOOD_DT));
+        let holds = &bed.wood.plates[&1].anchors;
+        assert!(holds.values().all(|hold| hold.grip.is_none()));
+    }
+    assert_eq!((bed.anchors().len(), in_bed(&bed)), (roots + 7, 7));
+    assert_eq!(bed.wood.pulls, 0);
+    let ball = bed.blocks()[1];
+    assert!((ball.angle - wedged).abs() < 0.002, "{ball:?}");
 }
 
 #[test]
