@@ -997,9 +997,11 @@ first. At 4x it has 27 anchors again within four decisions, and as the new
 roots take hold it stands on them for about three seconds, the most loaded
 anchor near its safe load. Those past it spend their capacity, and it goes
 over 5 s after the cut, its brain seeing them fail. At 8x and faster its
-decisions grow roots back about as fast as the gale pulls them out, and it
-still stands 90 s after the cut, where a conifer that no load strains goes over
-after 75 s at 8x and 27 s at 16x.
+decisions can grow roots back about as fast as the gale pulls them out. With
+the next a quarter of one away, as at 4x, it still stands 90 s after the cut,
+where a conifer that no load strains goes over after 75 s at 8x and 27 s at
+16x. At 8x with the next a whole decision away it goes over within 2 s, and at
+16x it stands either way.
 
 While the wood is physical, the tree's line ends with what its brain saw at the
 last decision: its lean and where its weight lies, right toward the grass or
