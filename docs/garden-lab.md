@@ -823,18 +823,31 @@ where the root ball lies in it. Once the gale drops, the ball rights itself on
 its own weight and the tree's, within 3 s, back where it came loose, and the
 tree stands up with it. Filling again closes the trench to lee around it.
 
-Only the bed's dirt feeds roots. A root in a loose block holds the block but
-takes nothing from it, and a root laid bare takes nothing at all: #225 keeps
-what holds a root apart from what feeds it. So a tree whose roots all lie in
-loose dirt starves. With its root ball cut loose and the clock running, the
-conifer's tissues go short 15 ticks after the trenches, and it dies 175 ticks
-after them. The four roots the trench through column 13 leaves in the bed
-cannot feed it either. It dies back to seven tissues by tick 800, and is dead
-at tick 937. A trench cuts only the bed's dirt, never a
-loose block, and the larger side of the bed always stays. A block is rigid: it
-neither crumbles nor settles, and stops harder than soil would. The floor
-comes with the first trench, so a bed that has none is as it was, in its
-bodies and its pictures.
+A tree's root feeds from the dirt it lies in (#804), as it would grip it: the
+bed's where the bed has dirt at its cell, else a loose block's where its plate
+has carried it. It feeds whether or not its anchor still holds, and at rest
+from the block where it lies. A loose block gives what the bed's dirt would,
+and never dries out. A root laid bare lies in no dirt and takes nothing until
+filling puts the dirt back around it. Then it feeds again, though it grips
+nothing. Roots grow only into the bed's dirt, and the grass's roots feed only
+from it. With its root ball cut loose, each of the conifer's 32 roots takes in
+at the next decision exactly what it would in a bed with no trench. With the
+clock running at 16x, none of the conifer's tissue goes short over the next
+400 ticks, and it ends them with 124 tissues, where with no trench it has 123.
+Before, its tissues went short 15 ticks after the trenches, and it died 175
+ticks after them. Tipped into the trench by a gale 200 ticks after the
+trenches, the ball loses one root's anchor in the jolt and still feeds all 32.
+After the trench through column 13, the 21 roots in the block it cuts loose
+feed from the block, and the four past the trench from the bed's dirt, while
+the seven it lays bare take nothing. With the clock running the tree lives on,
+and within 100 ticks it grows four roots in the bed's dirt past the trench.
+Filling puts the dirt back around six of the seven bared roots, and those feed
+again. The top cell, which the trunk's foot lies across, stays open.
+
+A trench cuts only the bed's dirt, never a loose block, and the larger side of
+the bed always stays. A block is rigid: it neither crumbles nor settles, and
+stops harder than soil would. The floor comes with the first trench, so a bed
+that has none is as it was, in its bodies and its pictures.
 
 | | Root ball cut loose | Tipped in the gale |
 | --- | --- | --- |
@@ -846,14 +859,15 @@ trees' clock held at tick 600: 4 s after the two trenches beside the conifer's
 roots, and 12 s into the gale that followed. Once a trench has cut the dirt, the
 dirt has a line of its own after the grove's. It gives the trenches, the cells
 they hold open and those filled back in, and the anchors they laid bare. Then
-come the loose blocks, with their cells, the anchors that grip them and the
-most any has turned. The text's twelve lines then sit a little closer, so that
+come the loose blocks, with their cells, the anchors that grip them, the roots
+they fed at the last decision and the most any has turned. The text's twelve lines then sit a little closer, so that
 the lowest stays above the sun. A selected root laid bare by a trench says so,
 and one that grips a loose block says its anchor is in loose dirt. In the
 status, each anchor adds the entity of the `dirt` it grips, the bed's (1) or a
 block's. `tree_bed` adds `dirt`: the `trenches`, the cells `open` and
 `filled`, the anchors `bared`, the `blocks`, each with its `entity`, `cells`,
-`position`, `angle` in radians and `anchors`, and the `summary`.
+`position`, `angle` in radians, `anchors` and the `roots` it fed at the last
+decision, and the `summary`.
 
 `dirt_tests` checks, with the trees' clock held, that a trench through a root
 takes its whole column and lays bare the seven roots in it, which let go before
@@ -872,7 +886,15 @@ tree grows on. It checks that trenches a column at a time leave fewer anchors
 and a greater lean, until the tree's weight pulls the last four out, and that
 filling then grips none of them. It checks
 that digging at rest, resting, a block lost out of the bed and planting fresh
-leave no anchor or joint behind. Throughout, the dirt keeps all 256 of its
+leave no anchor or joint behind. It checks that the root ball cut loose feeds
+each of the conifer's roots at the next decision just as the bed's dirt does in
+a bed with no trench, and that with the clock running none of the tree's tissue
+goes short over 200 decisions. Tipped by a gale, the ball still feeds every
+root, the one the jolt pulled out among them. It checks that after the trench
+through column 13 the roots in the block and past the trench feed and the
+seven it laid bare take nothing, that at rest the roots feed from the block
+where they lie, and that once the trench is filled the bared roots under the
+dirt feed again but grip nothing. Throughout, the dirt keeps all 256 of its
 cells, and each anchor holds the dirt its root grips. `world::tests::anchor`
 adds moving and loose supports, turned gravity and an anchor handed to another
 support ([qualification](design/material-connection-loads.md#qualification)).
@@ -882,8 +904,9 @@ draws the two pictures. It checks that the trenches take about a sixteenth of
 the dirt's brown, and counts the broken crown's grey. The full-only functional
 case, after resting the wood, digs a trench beside the eldest tree's roots,
 which makes the wood physical, and then a second. It checks that each loose
-block counts the anchors that grip it and that some anchor grips loose dirt,
-and then fills the trenches back in.
+block counts the anchors that grip it, that some anchor grips loose dirt and
+that at the next decision some block feeds roots, and then fills the trenches
+back in.
 
 ### The trees' sense of balance (#225)
 

@@ -280,8 +280,8 @@ impl ClientScenario for GardenLabClientScenario {
             // The dirt as trenches have left it: the trenches dug, the cells
             // they hold open, the cells filled back in and the anchors they
             // laid bare, then each loose block of dirt with its entity, its
-            // cells, where it lies and its turn in radians, and the anchors
-            // that grip it.
+            // cells, where it lies and its turn in radians, the anchors that
+            // grip it and the roots it fed at the last decision.
             let blocks: Vec<_> = bed
                 .blocks()
                 .iter()
@@ -289,7 +289,7 @@ impl ClientScenario for GardenLabClientScenario {
                     serde_json::json!({
                         "entity":b.entity.value(),"cells":b.cells,
                         "position":[b.position.x, b.position.y],"angle":b.angle,
-                        "anchors":b.anchors,
+                        "anchors":b.anchors,"roots":b.roots,
                     })
                 })
                 .collect();

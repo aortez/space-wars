@@ -600,8 +600,8 @@ bodies while they grow, their cells the shape the wood rests in
 roots ([Roots that hold](garden-lab.md#roots-that-hold-225)). A trench there
 can lay roots bare or cut their dirt loose
 ([Trenches and loose dirt](garden-lab.md#trenches-and-loose-dirt-225)): a root
-holds loose dirt but takes nothing from it, since it is no longer the support
-the root grew on.
+laid bare takes nothing, and one in loose dirt holds it and feeds from it as it
+fed from the bed's.
 `engine-material`'s `TissueTable` gains a wood entry in the same role order.
 The grass and moss policies act only on their own tissue, so wood in a shared
 runtime counts only toward the runtime's ceilings.
