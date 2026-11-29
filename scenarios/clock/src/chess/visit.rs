@@ -12,16 +12,16 @@
 //! the crow flies out, and the duck picks the case up and walks out with it.
 //! The match keeps every action its game accepted.
 //!
-//! A visit has two minutes, from its admission until its birds and its board
+//! A visit has ten minutes, from its admission until its birds and its board
 //! have gone. Only the ticks that move time count, so a pause holds them.
 //! Within its first ten seconds the board must be set up and both birds at
-//! their seats, or the visit packs up. It packs up 110 seconds in at the
-//! latest, which leaves ten for putting the board away and going. Nothing is
-//! hurried for that: a game unfinished then goes on at the next visit. Once
-//! play stops the visit packs up early: at once, or, when the game has
-//! ended, once the birds have taken the result in for five seconds. A visit
-//! still in the scene at the end of its two minutes is over where it stands.
-//! The host can also ask a visit to pack up at any time.
+//! their seats, or the visit packs up. It packs up 9 minutes 50 seconds in
+//! at the latest, which leaves ten seconds for putting the board away and
+//! going. Nothing is hurried for that: a game unfinished then goes on at the
+//! next visit. Once play stops the visit packs up early: at once, or, when
+//! the game has ended, once the birds have taken the result in for five
+//! seconds. A visit still in the scene at the end of its ten minutes is over
+//! where it stands. The host can also ask a visit to pack up at any time.
 //!
 //! Play goes on only while both birds are at their seats. A crow knocked off
 //! its seat, or a bird not at its seat yet, holds the turn where it is. The
@@ -138,13 +138,13 @@ pub const MOVE_TICKS: u64 = 30;
 
 /// The most a visit lasts, in ticks that move time: from its admission until
 /// its birds and its board have gone.
-pub const VISIT_TICKS: u64 = 120 * FIXED_HZ as u64;
+pub const VISIT_TICKS: u64 = 10 * 60 * FIXED_HZ as u64;
 /// How long a visit has from its admission to set up its board and seat both
 /// birds at it.
 pub const SETUP_TICKS: u64 = 10 * FIXED_HZ as u64;
-/// How far into its time a visit packs up at the latest. The rest is for
-/// putting the board away and going.
-pub const PACK_TICKS: u64 = 110 * FIXED_HZ as u64;
+/// How far into its time a visit packs up at the latest. The last ten
+/// seconds are for putting the board away and going.
+pub const PACK_TICKS: u64 = VISIT_TICKS - 10 * FIXED_HZ as u64;
 /// How long the birds take the end of their game in before they pack up.
 pub const RESULT_TICKS: u64 = 5 * FIXED_HZ as u64;
 
@@ -304,6 +304,14 @@ impl Visit {
     /// Ticks since the visit was admitted, of the [`VISIT_TICKS`] it has.
     pub fn age(&self) -> u64 {
         self.age
+    }
+
+    /// Moves the visit on to `age` ticks since its admission, as if the
+    /// birds had played all the while. A test of a whole visit skips most of
+    /// its play this way, or its game might end before its time is up.
+    #[cfg(test)]
+    pub(crate) fn skip_to(&mut self, age: u64) {
+        self.age = age;
     }
 
     /// Whether the visit is packing up or has ended, so that no action is

@@ -26,8 +26,8 @@ pub use clock_arena::{
 };
 pub use clock_chess::{
     ClockChessActor, ClockChessBird, ClockChessColor, ClockChessDecider, ClockChessDeparture,
-    ClockChessEnding, ClockChessMatchState, ClockChessPhase, ClockChessPose, ClockChessRefusal,
-    ClockChessRefused, ClockChessResult, ClockChessRunState, ClockChessState,
+    ClockChessEnding, ClockChessMatchState, ClockChessPhase, ClockChessPose, ClockChessPositions,
+    ClockChessRefusal, ClockChessRefused, ClockChessResult, ClockChessRunState, ClockChessState,
 };
 pub use clock_digit_surfaces::{
     ClockDigitSurface, ClockDigitSurfaceState, ClockSurfaceAccounting, ClockSurfaceChange,

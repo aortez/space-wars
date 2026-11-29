@@ -1719,7 +1719,9 @@ fn a_visit_leaves_the_arena_and_its_residents_as_it_found_them() {
     let (mut ticked, mut played) = (0, None);
     let mut seen = std::collections::BTreeSet::new();
     while let Some(visit) = state.chess_visit() {
-        if visit.phase() == Phase::Playing && visit.ticks() == 400 {
+        // Halfway through the second turn, the first move has arrived and
+        // the next bird has yet to reach.
+        if visit.phase() == Phase::Playing && visit.ticks() == 3 * Pace::CLOCK.turn / 2 {
             played = Some(ticked);
             assert!(state.pack_chess_visit(Ending::Next) && !state.pack_chess_visit(Ending::Next));
         }
@@ -1925,7 +1927,7 @@ fn actions_of(state: &ClockState) -> u32 {
 }
 
 #[test]
-fn nobody_takes_the_chess_birds_over_and_they_are_in_no_other_birds_state() {
+fn nobody_takes_the_chess_birds_over_and_a_player_who_would_join_sends_them_home() {
     use engine_common::ClockChessBird;
     let playing = || {
         let mut state = clock(55);
@@ -1946,16 +1948,8 @@ fn nobody_takes_the_chess_birds_over_and_they_are_in_no_other_birds_state() {
     let birds: Vec<_> = chess.actors.iter().map(|actor| actor.bird).collect();
     assert_eq!(birds, [ClockChessBird::Crow, ClockChessBird::Duck]);
 
-    // A player who would join is told that the birds are playing, and gets
-    // no duck. Input sent as if they had the first one moves neither chess
+    // Input sent as if a player had the first duck moves neither chess
     // bird: the visit goes on as one that nobody tried to join.
-    let told = |state: &ClockState| state.event_notice.map(|(notice, _)| notice);
-    for player in [1, 2] {
-        let join = ClockAction::toggle_player_duck(player);
-        ClockScenario::step(&mut state, &[join], Duration::ZERO);
-        assert!(state.player_duck_session().is_none(), "player {player}");
-        assert_eq!(told(&state), Some("The birds are playing chess"));
-    }
     let input = ClockAction::player_duck_input(crate::ClockDuckInput {
         session_id: 1,
         player: 1,
@@ -1976,22 +1970,51 @@ fn nobody_takes_the_chess_birds_over_and_they_are_in_no_other_birds_state() {
         assert!(state.crow_state().is_none(), "tick {ticked}");
     }
 
-    // While the birds pack up, a player is told so. Once they and their
-    // board have gone, a player's duck comes.
-    assert!(state.pack_chess_visit(Ending::Next));
+    // A player who would join sends the birds home, as Next does, and gets
+    // no duck while they pack up. Another press, from either player, does
+    // no more.
+    let told = |state: &ClockState| state.event_notice.map(|(notice, _)| notice);
+    for player in [1, 2, 1] {
+        let join = ClockAction::toggle_player_duck(player);
+        ClockScenario::step(&mut state, &[join], Duration::ZERO);
+        assert!(state.player_duck_session().is_none(), "player {player}");
+        assert_eq!(
+            told(&state),
+            Some("The birds are packing up their chess board"),
+            "player {player}"
+        );
+        let packing = state.chess_state().expect("the visit packing up");
+        assert_eq!(packing.ending, Some(Ending::Player), "player {player}");
+    }
+    // A press while the birds pack up for another reason leaves it as it is.
+    assert!(reference.pack_chess_visit(Ending::Next));
     let join = ClockAction::toggle_player_duck(1);
-    ClockScenario::step(&mut state, std::slice::from_ref(&join), Duration::ZERO);
+    ClockScenario::step(&mut reference, &[join], Duration::ZERO);
+    assert!(reference.player_duck_session().is_none());
     assert_eq!(
-        told(&state),
+        told(&reference),
         Some("The birds are packing up their chess board")
     );
-    assert!(state.player_duck_session().is_none());
+    assert_eq!(
+        reference.chess_visit().unwrap().ending(),
+        Some(Ending::Next)
+    );
+    // Once they and their board have gone, the run says that they went for
+    // the player. Nothing waited for them, and a player's duck comes at the
+    // next press.
     let mut ticked = 0;
     while state.chess_visit().is_some() {
         ticks(&mut state, 1);
         ticked += 1;
         assert!(ticked < LONGEST, "the visit never left");
     }
+    let departure = state.chess_run_state().last_departure.unwrap();
+    assert_eq!(
+        (departure.ending, departure.cut_short),
+        (Ending::Player, None)
+    );
+    assert!(state.player_duck_session().is_none());
+    let join = ClockAction::toggle_player_duck(1);
     ClockScenario::step(&mut state, &[join], Duration::ZERO);
     assert!(state.player_duck_session().is_some());
     assert!(within_claims(&state));
@@ -2235,7 +2258,7 @@ fn seated(visit: &Visit) -> bool {
 }
 
 #[test]
-fn a_visit_plays_until_110_seconds_in_and_is_gone_within_its_two_minutes() {
+fn a_visit_plays_until_9_minutes_50_seconds_in_and_is_gone_within_its_ten_minutes() {
     let turn = Pace::CLOCK.turn;
     let reading = |minute| ClockAction::set_reading(ClockReading::new(10, minute, 0).unwrap());
     for aspect_ratio in [800.0 / 480.0, 1024.0 / 768.0, 480.0 / 800.0, 1280.0 / 720.0] {
@@ -2249,7 +2272,7 @@ fn a_visit_plays_until_110_seconds_in_and_is_gone_within_its_two_minutes() {
         ClockScenario::step(&mut state, &[reading(8)], Duration::ZERO);
         state.admit_chess_visit().expect("a visit");
         let (mut ready, mut packed, mut acted) = (None, None, Vec::new());
-        let (mut held, mut lasted) = (false, 0);
+        let (mut held, mut lasted, mut skipped) = (false, 0, 0);
         while let Some(visit) = state.chess_visit() {
             let age = visit.age();
             assert!(!visit.abandoned(), "{view}: tick {age}");
@@ -2259,8 +2282,10 @@ fn a_visit_plays_until_110_seconds_in_and_is_gone_within_its_two_minutes() {
             if visit.packing() {
                 packed.get_or_insert(age);
             }
+            // Each move at the age the visit would have had, had it skipped
+            // none of its play.
             if actions_of(&state) as usize > acted.len() {
-                acted.push(age);
+                acted.push(age - skipped);
             }
             // Steps that take no time, as when the host hands the Clock a
             // reading, hold the visit where it is, its first move on its
@@ -2275,13 +2300,21 @@ fn a_visit_plays_until_110_seconds_in_and_is_gone_within_its_two_minutes() {
                 assert_eq!(state.chess_state(), before, "{view}");
                 assert_eq!(state.chess_visit().unwrap().age(), age, "{view}");
             }
+            // After two moves the visit skips whole turns, to three turns
+            // before it packs up.
+            if skipped == 0 && acted.len() == 2 {
+                skipped = (PACK_TICKS - age) / turn * turn - 3 * turn;
+                let visit = state.chess_visit.as_mut().unwrap();
+                visit.skip_to(age + skipped);
+            }
             ticks(&mut state, 1);
             lasted = age + 1;
         }
         assert!(held, "{view}");
         // The birds were ready to play within the visit's first ten
-        // seconds, and moved every five seconds from then until it packed
-        // up, 110 seconds in. No move was hurried, and none begun after.
+        // seconds, and moved every three seconds from then until it packed
+        // up, 9 minutes 50 seconds in. No move was hurried, and none begun
+        // after.
         let ready = ready.expect("the birds played");
         assert!(ready < SETUP_TICKS, "{view}: ready at {ready}");
         assert!(acted[0] - ready <= turn, "{view}: {acted:?}");
@@ -2290,9 +2323,9 @@ fn a_visit_plays_until_110_seconds_in_and_is_gone_within_its_two_minutes() {
             "{view}: {acted:?}"
         );
         assert_eq!(packed, Some(PACK_TICKS), "{view}");
-        let last = *acted.last().unwrap();
+        let last = *acted.last().unwrap() + skipped;
         assert!(PACK_TICKS - turn < last && last <= PACK_TICKS, "{view}");
-        // Its board and birds had gone within its two minutes, and the
+        // Its board and birds had gone within its ten minutes, and the
         // arena kept nothing of it. The run says it went because its time
         // was up.
         assert!(lasted <= VISIT_TICKS, "{view}: {lasted} ticks");
@@ -2409,10 +2442,12 @@ fn visits_asked_for_one_after_another_go_on_with_the_match_and_the_run_keeps_the
     assert!(state.chess_run_state().last_refusal.is_none());
     hear_the_time(&mut state);
 
-    // Each visit stays until it packs up by itself, 110 seconds in. The next
-    // goes on with the same match from there, once the event slot has
-    // cooled down after the last. Between visits the run keeps the match
-    // as it was left and how the last visit went.
+    // Each visit stays until it packs up by itself, 9 minutes 50 seconds in,
+    // skipping whole turns of its play from its first move to three turns
+    // before then. The next goes on with the same match from there, once the
+    // event slot has cooled down after the last. Between visits the run
+    // keeps the match as it was left and how the last visit went.
+    let turn = Pace::CLOCK.turn;
     let side = |color| match color {
         Color::White => ClockChessColor::White,
         Color::Black => ClockChessColor::Black,
@@ -2445,14 +2480,21 @@ fn visits_asked_for_one_after_another_go_on_with_the_match_and_the_run_keeps_the
             (1, actions),
             "visit {visit}"
         );
-        let (mut lasted, mut packed) = (0, None);
-        while let Some(visit) = state.chess_visit() {
-            assert!(lasted < LONGEST, "the visit never left");
-            if visit.packing() {
-                packed.get_or_insert(visit.age());
+        let (mut stepped, mut lasted, mut packed, mut skipped) = (0, 0, None, false);
+        while let Some(ongoing) = state.chess_visit() {
+            assert!(stepped < LONGEST, "the visit never left");
+            let age = ongoing.age();
+            if ongoing.packing() {
+                packed.get_or_insert(age);
+            }
+            if !skipped && actions_of(&state) > actions {
+                skipped = true;
+                let skip = (PACK_TICKS - age) / turn * turn - 3 * turn;
+                state.chess_visit.as_mut().unwrap().skip_to(age + skip);
             }
             ticks(&mut state, 1);
-            lasted += 1;
+            stepped += 1;
+            lasted = age + 1;
         }
         assert_eq!(packed, Some(PACK_TICKS), "visit {visit}");
         assert!(lasted <= VISIT_TICKS, "visit {visit}: {lasted} ticks");
