@@ -5,7 +5,8 @@
 //! hinged where its parent hangs and old wood is reshaped where it hangs;
 //! wood they shed comes away with the motion it had, a tree that dies stands
 //! as dead wood, the oldest dead wood is cleared past the cap, and nothing of
-//! the bodies outlives replanting.
+//! the bodies outlives replanting. A bare tip under another plant waits for it
+//! to give way, and drops no dead wood.
 use super::*;
 
 /// The grown conifer, its wood made physical.
@@ -900,4 +901,63 @@ fn living_wood_that_comes_loose_lands_on_the_dirt() {
         assert!(m.linear_velocity.length() < 0.05, "still moving: {m:?}");
     }
     assert_eq!((bed.wood.breaks, bed.wood.dead.len()), (0, 0));
+}
+
+/// The bed cut at tick 650 and with a seed planted in the grass, much as the
+/// full-only functional case leaves it, its wood physical or at rest.
+fn seeded(physical: bool) -> TreeBed {
+    let mut bed = TreeBed::new(42);
+    while bed.plants.observe().tick < 650 {
+        bed.tick();
+    }
+    bed.command(Command::CutBranch);
+    bed.command(Command::PlantSeedling);
+    if physical {
+        bed.command(Command::PhysicalWood);
+    }
+    bed
+}
+
+#[test]
+fn a_bare_tip_under_the_seedling_waits_for_it_to_give_way() {
+    for physical in [false, true] {
+        // The young tree from the seed at x 26 grows a branch tip into
+        // [23, 10], where the seedling's needles lie above and below it and
+        // its trunk beyond: bare, with nowhere to reach. It grows there once,
+        // and waits.
+        let mut bed = seeded(physical);
+        let mut tips = BTreeSet::new();
+        while bed.plants.observe().tick < 860 {
+            if physical {
+                bed.advance(Duration::from_secs_f32(WOOD_DT));
+            } else {
+                bed.tick();
+            }
+            let o = bed.plants.observe();
+            tips.extend(
+                o.tissues
+                    .iter()
+                    .filter(|t| t.cell == [23, 10])
+                    .map(|t| (t.organism, t.id)),
+            );
+        }
+        assert_eq!(tips.len(), 1, "physical {physical}: {tips:?}");
+        let (young, tip) = tips.pop_first().unwrap();
+        let o = bed.plants.observe();
+        assert!(o.tissues.iter().any(|t| t.id == tip && t.health > 0));
+        // Once the seedling's top has died back and been shed, the tip grows
+        // a needle above it.
+        assert!(
+            o.tissues.iter().any(|t| t.organism == young
+                && t.cell == [23, 11]
+                && t.role == Role::Shoot
+                && t.health > 0),
+            "physical {physical}"
+        );
+        // Physical, no tip has fallen: the only dead wood is the seedling's
+        // top, two segments.
+        if physical {
+            assert_eq!(bed.wood.dead.len(), 2);
+        }
+    }
 }

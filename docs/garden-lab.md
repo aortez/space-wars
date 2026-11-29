@@ -426,8 +426,7 @@ its shadow, and cuts the lowest branch. It plants a seed in the grass and finds
 it in the status as an unsprouted tree with no parent, with the grass gone from
 its column but not from either side, makes the wood physical as described
 [below](#physical-wood-224), and returns to the grass bed, retaining a PNG/JSON
-pair at each stage. It took 112 seconds under local Xvfb, on a machine busy
-with other work.
+pair at each stage. It took 136 seconds under local Xvfb.
 
 ### Physical wood (#224)
 
@@ -547,12 +546,16 @@ at 64x from tick 600, the conifer dies at tick 776, and its 54 segments stand
 as dead wood without a break.
 
 Shed wood is the brain's to avoid. After the functional case's cut at tick 650
-and its seed in the grass, the young tree from the seed at x 26 grows a bare
-tip over the grass at x 23 from tick 777 and sheds it two or three ticks
-later, again and again, as it does with the wood at rest. Physical, each tip
-it sheds falls as a segment of dead wood, 24 by tick 854, and they come to
-rest on one another, since dead wood passes through dead wood. The cap bounds
-the pile.
+and its seed in the grass, the young tree from the seed at x 26 grows a branch
+tip into [23, 10] at tick 775, over the grass. The seedling's needles lie above
+and below it and its trunk beyond, so the tip is bare and has nowhere to
+reach. A bare tip under another plant waits for the plant to give way (#214),
+since its cell stays as open and lit as when it grew there: shed, it would grow
+back at once. Before, it was shed and grew back 25 times by tick 856, paying
+for its wood each time, and physical, each tip shed fell as a segment of dead
+wood, 24 by tick 854. Now it grows once. The seedling's top dies back and is
+shed by tick 855, and the tip grows a needle above it the next tick. Physical,
+the only dead wood by then is that top, two segments.
 
 | | Under its own weight | Heavy snow, about to break | Broken, on the dirt | Dead, standing |
 | --- | --- | --- | --- | --- |
@@ -613,17 +616,23 @@ each cut and the break; that a cut branch's first segment alone goes on passing
 through wood, that none is thrown, that at rest all of it falls to the dirt,
 and that physical again the segment lying in the rebuilt trunk passes through
 it without moving; and that snow on a cut branch slides off and comes to rest
-with it on the branch below. The window-free
+with it on the branch below. From the cut at tick 650 and the seed in the
+grass, at rest and physical, it checks that the young tree's bare tip under
+the seedling grows into its cell once and waits there, that it grows a needle
+above it once the seedling's top is gone, and that physical, only that top,
+two segments, falls as dead wood. The window-free
 `garden_render_contract_tree_bed_physical_wood_bends_breaks_falls_and_dies_standing`
 counts living wood, grey wood and snow pixels at both viewports, and
 `garden_render_contract_tree_bed_living_wood_catches_a_cut_branch_and_breaks_under_two`
 counts the grey wood caught and then fallen. The full-only functional case
 above makes the wood physical and lays light snow on the tip of the lowest
 branch left after its earlier cut while the bed waits. It checks that the
-branch droops as the trees grow on, then, with the bed waiting again, that a
-cut moves the lowest branch's segments from the hinges to the dead wood and
-that the snow stays fastened unless its branch was cut. It runs the dead wood
-down to the dirt, and checks that resting the wood leaves it there.
+branch droops as the trees grow on, then, with the bed waiting again, slows it
+to 16x and checks that a cut moves the lowest branch's segments from the hinges
+to the dead wood and that the snow stays fastened unless its branch was cut. It
+runs the dead wood down to the dirt, and checks that resting the wood leaves it
+there. Left at 64x, the bed's run, which ends at tick 2000, would end before
+the case does on a machine that keeps up.
 
 ### Roots that hold (#225)
 

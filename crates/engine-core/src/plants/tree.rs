@@ -1330,7 +1330,8 @@ impl Grove {
 /// branches come out in tiers and reach further the lower they sit, needles
 /// go where the light is and mature there, roots grow when water or
 /// nutrients run short, wood thickens as the needles beyond it fill what it
-/// supplies, and shaded needles, dead tissue and bare tips are dropped. Once
+/// supplies, and shaded needles, dead tissue and bare tips in shade are
+/// dropped. A bare tip under another plant waits for it to give way. Once
 /// grown, with stores to spare, it hangs cones below its branch tips, ripens
 /// them and drops them with their seeds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1578,8 +1579,13 @@ impl Conifer {
             let high = p.height.clamp(0, 50) as i16;
             options.push(grow(Role::Cone, 200 + high, vec![DOWN]));
         }
+        // Dark above a tip: shade, or the tree's own tissue. Another plant
+        // above it is not: the cell the tip grew into stays as open and lit
+        // as it was, so a tip shed from under the plant would grow back at
+        // once and pay for its wood again each time.
         let up = &view.candidates[UP];
-        let dark = up.holder.is_some() || up.light.is_some_and(|l| l < self.needle_light);
+        let dark = up.holder.is_some_and(|h| h != Holder::Other)
+            || up.light.is_some_and(|l| l < self.needle_light);
         if options.is_empty()
             && tip
             && extend.is_none()
