@@ -11,6 +11,7 @@ use engine_core::plants::{
 use engine_rapier::tree::TreeSenses;
 use std::{cmp::Reverse, collections::BTreeSet};
 
+mod balance;
 mod dirt;
 mod roots;
 mod wood;
@@ -24,6 +25,8 @@ pub use wood::{
     SNOW_SECONDS, Segment, Snow, WOOD_DT, Wood, Work,
 };
 use wood::{Moved, beyond};
+#[cfg(test)]
+mod balance_tests;
 #[cfg(test)]
 mod dirt_tests;
 #[cfg(test)]
@@ -288,6 +291,7 @@ impl TreeBed {
     /// runtime. Then the grove takes in the seeds its cones dropped and clears
     /// away the trees that have died.
     fn grow(&mut self, before: &plants::Observation) {
+        let bodies = self.mechanics(before);
         let [x, y] = SUNS[self.sun].1;
         let mut source = full_sun(Vec2::new(x, y));
         source.strength = f32::from(self.intensity);
@@ -341,6 +345,7 @@ impl TreeBed {
         let senses = TreeSenses {
             light: &light,
             roots: &roots,
+            bodies: &bodies,
         };
         // The trees share the intents the grass leaves.
         self.grass_plan = self.grass.plan(before, &env);
@@ -585,7 +590,9 @@ impl TreeBed {
     }
 
     /// The eldest tree's living wood, needles, cones and roots, its dead
-    /// tissue, and how high and deep it reaches.
+    /// tissue, and how high and deep it reaches. Then, as its brain saw them
+    /// at the last decision, its energy, and while its wood is physical, its
+    /// balance.
     pub fn tree_summary(&self) -> String {
         let o = self.plants.observe();
         let Some(tree) = self.grove.trees.first() else {
@@ -614,19 +621,19 @@ impl TreeBed {
             .map(|t| tree.origin[1] - t.cell[1])
             .max()
             .unwrap_or(0);
-        let energy = self
+        let whole = self
             .rounds
             .first()
             .and_then(|r| r.records.first())
-            .map(|r| {
-                format!(
-                    " | energy in {} upkeep {}",
-                    r.view.whole.intake[2], r.view.whole.upkeep[2]
-                )
-            })
+            .map(|r| &r.view.whole);
+        let energy = whole
+            .map(|w| format!(" | energy in {} upkeep {}", w.intake[2], w.upkeep[2]))
             .unwrap_or_default();
+        let balance = whole
+            .and_then(|w| w.balance)
+            .map_or(String::new(), |b| format!(" | {}", balance::summary(&b)));
         format!(
-            "Conifer {:x} | wood {} needles {} cones {} roots {} dead {} | height {height} depth {depth} | cuts {}{energy}",
+            "Conifer {:x} | wood {} needles {} cones {} roots {} dead {} | height {height} depth {depth} | cuts {}{energy}{balance}",
             tree::POLICY,
             count(Role::Wood),
             count(Role::Shoot),
@@ -1108,7 +1115,7 @@ impl TreeBed {
                     let point = &r.view.point;
                     // Only the readings this point has: light for a needle,
                     // carry for wood and headroom where wood lies behind it.
-                    let readings: String = [
+                    let mut readings: String = [
                         ("light", point.light),
                         ("carry", point.carry),
                         ("headroom", point.headroom),
@@ -1116,6 +1123,14 @@ impl TreeBed {
                     .into_iter()
                     .filter_map(|(name, v)| v.map(|v| format!(" | {name} {v}")))
                     .collect();
+                    // And what holds it, while the host holds it as a body.
+                    if let Some(h) = point.hold {
+                        readings += &format!(
+                            " | hold {:.2} of safe, capacity left {:.2}",
+                            f32::from(h.load) / 1000.0,
+                            f32::from(h.integrity) / 1000.0
+                        );
+                    }
                     format!(
                         "{:?} at height {} across {} | bid {:?} priority {} | {:?}{readings}",
                         point.kind,

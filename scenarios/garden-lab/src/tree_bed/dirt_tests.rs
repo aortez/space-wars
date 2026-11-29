@@ -15,7 +15,7 @@ use super::*;
 const CELLS: usize = 256;
 
 /// Select the root at `cell`.
-fn select(bed: &mut TreeBed, cell: [i32; 2]) {
+pub(super) fn select(bed: &mut TreeBed, cell: [i32; 2]) {
     bed.selected = bed
         .plants
         .observe()

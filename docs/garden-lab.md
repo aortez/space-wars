@@ -710,8 +710,8 @@ pulled out still feeds its tree. The plates and the trunks' feet pass through
 the dirt, so a fallen tree's roots are drawn through it. A tree lives or dies
 whole when its roots let go: its cells cannot lie down. A trench can dig the
 dirt away from roots ([Trenches and loose dirt](#trenches-and-loose-dirt-225)).
-The trees' brain does not yet sense what its anchors carry, which is #225's
-next step.
+The trees' brains sense what their roots and wood carry
+([The trees' sense of balance](#the-trees-sense-of-balance-225)).
 
 | | Held in the gale | Uprooted |
 | --- | --- | --- |
@@ -884,3 +884,76 @@ case, after resting the wood, digs a trench beside the eldest tree's roots,
 which makes the wood physical, and then a second. It checks that each loose
 block counts the anchors that grip it and that some anchor grips loose dirt,
 and then fills the trenches back in.
+
+### The trees' sense of balance (#225)
+
+While the wood is physical, each living tree's brain senses its balance at
+every decision ([Balance](plants.md#balance-225)). Before the trees bid, the bed
+measures each tree that stands on a root plate: how far the plate has turned
+from upright against gravity, where the weight of its wood lies from the
+trunk's foot, with its needles and cones and any snow fastened on it, and the
+load on each hinge and anchor over its safe load, with the capacity it has
+left. Its roots pulled out of the dirt or laid bare by a trench count as lost.
+The bed measures once a decision, a tick of its clock at its playback speed,
+while its bodies step sixty times a second. Paused, the trees make no
+decisions, and their brains keep the balance of the last one. At rest the bed
+measures nothing, and the brains see no balance. The conifer's rules read none
+of it, so the trees grow as they did, and a decision moves no body.
+
+With seed 42 at tick 600, held there, the grown conifer stands straight in the
+calm. Its weight, 28.9, lies 4.75 cells over its foot and 0.05 to the left, on
+32 anchors with all their capacity. The most loaded anchor carries 0.10 of its
+safe load, and the most loaded hinge 0.32. Twelve seconds into the gale it
+leans 0.7 degrees toward the grass, its weight lies 0.29 cells that way, the
+most loaded anchor carries 0.58 and the most loaded hinge 0.61. Light snow on
+the tip of the lowest branch toward the grass adds its 1.0 to the weight as it
+builds up, draws the weight 0.19 cells toward it, and the most loaded hinge
+carries 0.63. Cleared, the weight lies where it did. A trench through column
+13 leaves 25 anchors, and the seven roots it laid bare count as lost.
+
+With both side roots cut, 17 anchors hold the conifer in the calm, the most
+loaded at 0.17. In the gale that follows, the first anchor reaches its safe
+load 2.4 s after the wind begins to rise, with the tree leaning 1.3 degrees and
+its weight 0.27 cells toward the grass. The anchors past their safe load spend
+their capacity, and at 2.7 s the first lets go, at a lean of 1.5 degrees. The
+rest follow within half a second while the lean grows to 5.7 degrees and the
+weight to 0.44 cells past the foot, until the last lets go and the tree is
+uprooted.
+
+Those times are with the trees' clock held. With it running, the conifer grows
+back the roots it lost, four at a decision: cut in the calm, it has 29 anchors
+again within three decisions, so a gale that rises from calm finds them
+regrown. Cut while the gale blows, it goes over within two seconds at 4x
+or slower, before the roots it grows back can hold it, and most of the
+decisions its brain makes first see anchors past their safe load: at 1x it
+makes one at most. At 8x and faster its decisions can grow roots back about as
+fast as the gale pulls them out, and it may stand twenty seconds or more before
+it goes over.
+
+While the wood is physical, the tree's line ends with what its brain saw at the
+last decision: its lean and where its weight lies, right toward the grass or
+left. A selected point's bid line adds what held it then: `hold 0.10 of safe,
+capacity left 1.00`. In the status, each of the grove's `trees` adds its
+`balance`, null at rest, with its `lean` in milliradians, its `center` up and
+across in thousandths of a cell, its `mass` in thousandths, its `anchors`,
+`anchor_load` and `hinge_load` in thousandths of the safe load, its `capacity`,
+`failing` and `lost`. Each tissue that bid adds its `hold`, null where nothing
+held it, with its `load` and `integrity` in thousandths.
+
+`balance_tests` checks, with the trees' clock held, that at rest no point sees
+a balance or a hold; that standing, every point sees what the bed measured just
+before the decision, each hold reads as the bed's inspection shows it, and the
+tree's line says what its brain saw; that a gale leans the tree and its weight
+toward the grass and loads its roots and wood, while a decision leaves the
+bodies where they were; that with both side roots cut, 17 anchors carry more,
+and in the gale one reads failing before any lets go, their capacity only
+drains, and each that lets go is counted lost while the tree leans further,
+until it is uprooted and nothing is measured; that light snow weighs what it has
+built up, draws the tree's weight toward it and, cleared, gives it back; and
+that a trench's bared roots count as lost. With the clock running a frame at a
+time, as the lab runs it, it checks that the conifer grows cut roots back four
+at a decision to 29 anchors, and that cut while the gale blows, it goes over
+within two seconds at 1x and at 4x, most of its first decisions seeing anchors
+past their safe load. The full-only functional case checks
+that in the breeze some tree's brain sees it lean toward the grass, with its
+anchors and what holds each point, and that at rest no brain sees either.

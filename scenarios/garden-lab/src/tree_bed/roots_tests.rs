@@ -33,7 +33,7 @@ pub(super) fn hold(bed: &mut TreeBed, seconds: f32) {
 }
 
 /// Cut the root at `cell` away, with all that grew from it.
-fn cut(bed: &mut TreeBed, cell: [i32; 2]) {
+pub(super) fn cut(bed: &mut TreeBed, cell: [i32; 2]) {
     let o = bed.plants.observe();
     bed.selected = o
         .tissues

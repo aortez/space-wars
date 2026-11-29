@@ -120,6 +120,7 @@ fn grow(ticks: u64, sun: Vec2) -> (Vec<Observation>, Vec<Vec<Round>>) {
         let senses = TreeSenses {
             light: &light,
             roots: &roots,
+            bodies: &Mechanics::default(),
         };
         // The grass makes at most one intent a tick; the trees share the rest.
         let grass_plan = grass.plan(&o, &lit);

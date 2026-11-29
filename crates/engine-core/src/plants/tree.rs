@@ -154,6 +154,64 @@ pub struct Whole {
     /// The highest wood above the origin, and the deepest root below it.
     pub height: i32,
     pub depth: i32,
+    /// The tree's balance, while the host holds its wood as bodies.
+    pub balance: Option<Balance>,
+}
+
+/// The most a load reads, in thousandths of the safe load: ten times it.
+pub const MAX_LOAD: u16 = 10_000;
+
+/// A tree's balance, as the host measured its body for one decision: how it
+/// leans, where its weight lies and how its roots hold it. Lengths are in
+/// thousandths of a cell, and loads in thousandths of the safe load, at most
+/// `MAX_LOAD`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Balance {
+    /// The angle from local up, against gravity, to the tree's up, in
+    /// milliradians, positive toward the tree's side: its positive across.
+    /// `None` where gravity is too weak to tell down.
+    pub lean: Option<i16>,
+    /// Where the center of the weight its roots hold up lies from the trunk's
+    /// foot: up, against gravity, and across it, positive on the tree's side.
+    /// `None` where gravity is too weak to tell down.
+    pub center: Option<[i32; 2]>,
+    /// That weight's mass: the wood with what grows on it and what lies
+    /// fastened on it, each as gravity draws it, in thousandths of the host's
+    /// unit of mass. It is in the host's units, so the encoder leaves it out;
+    /// the loads it puts on the hinges and anchors read instead.
+    pub mass: u32,
+    /// Roots whose anchors hold the tree in the dirt, the most loaded anchor's
+    /// load and the most loaded hinge's in the tree's wood.
+    pub anchors: u16,
+    pub anchor_load: u16,
+    pub hinge_load: u16,
+    /// The capacity the anchors have left, summed, in thousandths of one
+    /// fresh anchor's.
+    pub capacity: u32,
+    /// Anchors loaded past their safe load now, and roots that have let go
+    /// of the dirt for good.
+    pub failing: u16,
+    pub lost: u16,
+}
+
+/// What holds one point, as the host measured it: wood's hinge to the wood it
+/// grew from, or for the trunk's foot to the roots, and a root's anchor in the
+/// dirt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Hold {
+    /// Its load in thousandths of its safe load, at most `MAX_LOAD`.
+    pub load: u16,
+    /// The share of its capacity it has left, in thousandths.
+    pub integrity: u16,
+}
+
+/// A host's measure of its trees' bodies for one decision: each tree's
+/// balance by its organism, and each tissue's hold. Empty while no tree's
+/// wood is a body.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Mechanics {
+    pub balance: BTreeMap<OrganismId, Balance>,
+    pub holds: BTreeMap<TissueId, Hold>,
 }
 
 /// One growth point: a tissue of the tree, living or dead.
@@ -186,6 +244,8 @@ pub struct Point {
     /// Paid progress toward the next size, and that size's target if it can develop.
     pub development: Resources,
     pub target: Option<Resources>,
+    /// Its hinge or anchor, while the host holds it as a body.
+    pub hold: Option<Hold>,
 }
 
 /// One neighboring cell of a point, measured by the world before it bids.
@@ -304,13 +364,23 @@ pub struct Round {
     pub records: Vec<Record>,
 }
 
-/// What the host measures at empty cells for the tree's candidates.
+/// What the host measures for the tree: at empty cells for its candidates,
+/// and of its body where the host holds its wood as bodies.
 pub trait Senses {
     /// Light at an empty cell this tick, if the host probed it.
     fn light(&self, cell: [i32; 2]) -> Option<u16>;
     /// Nutrient and water supply fractions a root would take at this cell,
     /// if it is eligible dirt.
     fn soil(&self, cell: [i32; 2]) -> Option<[u16; 2]>;
+    /// A tree's balance, by its organism. A host that holds no tree as a body
+    /// measures none.
+    fn balance(&self, _organism: OrganismId) -> Option<Balance> {
+        None
+    }
+    /// What holds a tissue, if the host holds it as a body.
+    fn hold(&self, _tissue: TissueId) -> Option<Hold> {
+        None
+    }
 }
 
 /// Decides one point's bid from its view alone.
@@ -653,7 +723,8 @@ impl Tree {
             .filter(|t| t.health > 0)
             .map(|t| (t.id, env.exposure(t)))
             .collect();
-        let whole = self.whole(o, &shape, &exposure);
+        let mut whole = self.whole(o, &shape, &exposure);
+        whole.balance = self.organism(o).and_then(|id| senses.balance(id));
         let holders: BTreeMap<[i32; 2], Holder> = o
             .tissues
             .iter()
@@ -713,6 +784,7 @@ impl Tree {
                     headroom: self.headroom(&shape, t.id, &none),
                     development: t.development,
                     target: o.config.development_target(t.role, t.size),
+                    hold: senses.hold(t.id),
                 };
                 let candidates = self.steps().map(|delta| {
                     let Some(cell) = step(t.cell, delta) else {
@@ -1576,15 +1648,20 @@ impl TreeBrain for Conifer {
     }
 }
 
-/// Encoder version 2, which adds cones and offspring. A view encodes as
-/// `COMMON` features of the tree and the point, then `PER_CANDIDATE` features
-/// for each of the four candidates in view order. Values lie in -1..=1. A
-/// reading the world did not take encodes as zero beside a zero "known" flag,
-/// never as darkness or drought.
-pub const ENCODER: u32 = 2;
+/// Encoder version 3, which adds the tree's balance to version 2's cones and
+/// offspring. A view encodes as `COMMON` features of the tree and the point,
+/// then `PER_CANDIDATE` features for each of the four candidates in view
+/// order, then `BALANCE` features of the tree's balance and the point's hold.
+/// Values lie in -1..=1. A reading the world did not take encodes as zero
+/// beside a zero "known" flag, never as darkness, drought or a tree standing
+/// straight. A lean, and the center's offset across, read both as their size
+/// and toward the point's side, since the point's own place reads only as its
+/// distance across: a root reads the tree leaning away from it as negative.
+pub const ENCODER: u32 = 3;
 pub const COMMON: usize = 45;
 pub const PER_CANDIDATE: usize = 17;
-pub const INPUTS: usize = COMMON + 4 * PER_CANDIDATE;
+pub const BALANCE: usize = 16;
+pub const INPUTS: usize = COMMON + 4 * PER_CANDIDATE + BALANCE;
 
 pub fn encode(view: &View) -> [f32; INPUTS] {
     let (w, p) = (&view.whole, &view.point);
@@ -1682,6 +1759,36 @@ pub fn encode(view: &View) -> [f32; INPUTS] {
         x.push(per_mille(soil[0]));
         x.push(per_mille(soil[1]));
     }
+    // The tree's balance and the point's hold: 16 features. A lean reads
+    // over π/16, about 11 degrees, by which a tree on its roots is going
+    // over; the center over 16 cells up and one across; and a load over
+    // twice the safe one.
+    let side = p.across.signum() as f32;
+    let lean = w.balance.and_then(|b| b.lean);
+    let center = w.balance.and_then(|b| b.center);
+    x.push(flag(w.balance.is_some()));
+    x.push(flag(lean.is_some()));
+    let lean = lean.map_or(0.0, |v| f32::from(v) / 1000.0);
+    let over = std::f32::consts::PI / 16.0;
+    x.push(scale(lean.abs(), over));
+    x.push(scale(lean * side, over));
+    let [up, across] = center.map_or([0.0; 2], |c| c.map(|v| v as f32 / 1000.0));
+    x.push(scale(up, 16.0));
+    x.push(scale(across.abs(), 1.0));
+    x.push(scale(across * side, 1.0));
+    let load = |v: u16| scale(f32::from(v) / 1000.0, 2.0);
+    let b = w.balance.unwrap_or_default();
+    let roots = u64::from(w.roots);
+    x.push(fraction(u64::from(b.anchors), roots));
+    x.push(load(b.anchor_load));
+    x.push(load(b.hinge_load));
+    x.push(fraction(u64::from(b.failing), u64::from(b.anchors)));
+    x.push(fraction(u64::from(b.lost), roots));
+    x.push(fraction(u64::from(b.capacity), roots * 1000));
+    x.push(flag(p.hold.is_some()));
+    let hold = p.hold.unwrap_or_default();
+    x.push(load(hold.load));
+    x.push(per_mille(hold.integrity));
     debug_assert_eq!(x.len(), INPUTS);
     std::array::from_fn(|i| x[i])
 }

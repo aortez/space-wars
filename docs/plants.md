@@ -696,13 +696,15 @@ interface. The view holds:
   upkeep, counts of short tissue, shaded needles, needles, foliage (the summed
   sizes of living needles), wood, roots and dead tissue, the trait's tissue
   limit, the highest wood and deepest root, and its living cones and
-  offspring with their limits.
+  offspring with their limits. While the host holds its wood as bodies, it
+  adds the tree's balance ([Balance](#balance-225)).
 - **The point:** its kind (leader, trunk, branch tip, branch, root tip, root,
   needle or cone, from where it sits), whether it lives and whether it grew from
   another tissue, its height along up and offset across from the trunk's axis,
   size, health, shade and shortage ticks, a needle's light, the needles,
   foliage and dead tissue beyond it, what wood carries and the headroom on the
-  way back to the seed, and its paid development and target.
+  way back to the seed, and its paid development and target. While the host
+  holds it as a body, it adds what holds it: wood's hinge, or a root's anchor.
 - **Four candidates,** its neighbors up, down and to either side in the tree's
   frame. Each says which way the step goes, what holds the cell (nothing, the
   tree's own wood, needle, root or cone, or another plant), whether the world
@@ -766,12 +768,66 @@ fractions, and `None` for other material, air, cells off the terrain or invalid
 controls. `TreeSenses` joins the two, and `GrassEnvironment` places the tree's
 tissue and runs its physiology, as it does for grass.
 
+### Balance (#225)
+
+A host that holds a tree's wood as bodies measures the tree's balance once per
+decision, before the tree bids, and hands it over through `Senses::balance`
+by organism and `Senses::hold` by tissue. `Mechanics` carries both for one
+decision. A host that holds no bodies measures none, and the view's balance
+and holds are `None`. A `Balance` reads:
+
+- **Lean:** the angle from local up, against gravity, to the tree's up, in
+  milliradians, positive toward the tree's side: the quarter turn clockwise of
+  its up, the way its positive across points.
+- **Center:** where the weight the roots hold up lies from the trunk's foot,
+  up against gravity and across it, positive on the tree's side, in
+  thousandths of a cell.
+- **Mass:** that weight's mass, each body's mass times its gravity scale, in
+  thousandths of the host's unit.
+- **Anchors and loads:** the roots whose anchors hold the tree in the dirt,
+  the most loaded anchor's load and the most loaded hinge's in its wood. A
+  load is in thousandths of the safe load, at most `MAX_LOAD`, ten times it.
+- **Capacity:** the capacity the anchors have left, summed, in thousandths of
+  one fresh anchor's.
+- **Failing and lost:** the anchors loaded past their safe load now, and the
+  roots that have let go of the dirt for good.
+
+Where gravity is too weak to tell down, the lean and the center are `None` and
+the rest still reads. A `Hold` gives one hinge's or anchor's load and the share
+of its capacity it has left, in thousandths.
+
+In `engine-rapier`, `tree::measure` reads a `TreeBody` as the last completed
+step left it: the roots' body, with the trunk's foot and the tree's up in its
+frame, each wood tissue's body and hinge, each root's anchor, the bodies
+fastened on the wood, such as snow, and the roots lost. Local gravity is the
+world's, times the roots' body's gravity scale, and below `MIN_GRAVITY`
+(0.001) it tells no down. The lean is the roots' body's turn: the bending of
+the wood above shows in where its weight lies and in its hinges' loads. The
+mass and center weigh each body by its mass times its gravity scale, so snow
+still building up weighs what it bears. The loads are the connections'
+utilization, under the shared load law, so a hinge or anchor that failed or is
+gone holds nothing. `TreeSenses` passes the host's `Mechanics` on.
+
+A tree senses its balance at its decision interval, `decision_interval_ticks`,
+not at the bodies' rate. Each measure reads one hold for each living wood
+tissue and anchored root, within the tree's tissue limit. A brain answers with
+growth under the bounds it always had: `bids_per_decision` and the host's
+intent budget. The `Conifer` reads none of it, so its bids are what they were;
+answering strain is #214's.
+
 ### Encoder
 
-`encode` turns a view into `INPUTS` (113) numbers in -1..=1 for a model, under
-`ENCODER` version 2, which adds cones and offspring to version 1's 102. A
-reading the world did not take is zero beside a zero "known" flag, never
-darkness or drought. Ratios with a zero denominator are zero.
+`encode` turns a view into `INPUTS` (129) numbers in -1..=1 for a model, under
+`ENCODER` version 3, which adds the tree's balance and the point's hold to
+version 2's 113. A reading the world did not take is zero beside a zero
+"known" flag, never darkness, drought or a tree standing straight. Ratios with
+a zero denominator are zero. A point's place reads only as its distance
+across (29), so a tree's two sides look alike to it. A lean and the center's
+offset across read both as their size and toward the point's side: positive
+when the tree leans, or its weight lies, toward the side the point is on,
+negative away from it, and zero on the trunk's axis. The tree's mass is in the
+host's units, so the encoder leaves it out; the loads it puts on the hinges
+and anchors read instead.
 
 | Inputs | Meaning |
 | --- | --- |
@@ -792,6 +848,15 @@ darkness or drought. Ratios with a zero denominator are zero.
 | 41, 42 | Headroom known; headroom over 32 |
 | 43, 44 | Can develop; paid development over its target |
 | 45 + 17c, for candidates c = 0–3 | Holder one-hot: empty, own wood, own needle, own root, own cone, other (6); open for wood, needle, root, cone (4); step along up and outward (2); light known and light (2); soil known, nutrients and water (3) |
+| 113, 114 | Balance known; lean known, where gravity tells down |
+| 115, 116 | Lean over π/16, about 11 degrees: its size, and toward the point's side |
+| 117 | Center up over 16 |
+| 118, 119 | Center across over one cell: its size, and toward the point's side |
+| 120 | Anchors over roots |
+| 121, 122 | Most loaded anchor and most loaded hinge, over twice the safe load |
+| 123, 124 | Failing over anchors; lost over roots |
+| 125 | Capacity over a fresh anchor's for every root |
+| 126–128 | Hold known; its load over twice the safe load; its capacity left |
 
 ### The hand-written conifer
 
@@ -915,7 +980,10 @@ tests:
 - **The interface:** every point bids even when broke, the cadence, priority
   order with claims and the budget, each refusal, the role and foliage rules,
   the views' frame and counts, the probes, and the encoder's layout, ranges
-  and unknowns.
+  and unknowns. A host's measure of the body reaches every view, the balance
+  for the whole tree and each hold for its own point, and the encoder reads a
+  lean and an offset toward a point's side on the right, away from it on the
+  left and neither way on the axis.
 
 `tree_growth_contract`, in `engine-rapier`, grows a grove beside grass on a
 terrain support through `PlantLight` with probes, each tree's shares and
@@ -928,3 +996,15 @@ wind sometimes leaves one in its cone. Those beyond the crown and the grass
 sprout at their first decision and grow needles, and one under the crown is
 refused for shade at every decision, dies and is cleared. `plant_light_contract`
 and `root_uptake_contract` cover probes, translucent tissue and soil readings.
+
+`tree_balance_contract`, in `engine-rapier`, measures a trunk two cells tall,
+hinged to a root plate that two roots anchor in the ground a cell to either
+side. Standing straight, it leans none, its weight lies a cell over its foot
+and its roots share that weight within a twentieth. Under gravity turned 0.3
+radians it leans 300 milliradians toward its side, with its weight 0.296 cells
+that way; upside down it leans half a turn; and without gravity it has no lean
+or center, while its mass and holds read as ever. Snow as heavy as the trunk,
+fastened a cell to its side, draws the center half a cell toward it, or a third
+of a cell while gravity draws it half as hard, and leans the tree that way,
+loading the root under it most. A grip too weak for the tree's weight reads
+both anchors failing, and an anchor removed holds nothing.

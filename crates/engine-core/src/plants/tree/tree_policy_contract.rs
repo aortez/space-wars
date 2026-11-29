@@ -782,10 +782,105 @@ fn the_encoder_keeps_its_layout_ranges_and_unknowns() {
                 assert_eq!((f[14], f[15], f[16]), (0.0, 0.0, 0.0));
             }
         }
+        // This bed holds no tree as a body, so the balance is all unknown.
+        assert!(x[COMMON + 4 * PER_CANDIDATE..].iter().all(|v| *v == 0.0));
         seen.insert(record.view.point.kind);
     }
     assert_eq!(seen.len(), 8, "{seen:?}");
-    assert_eq!((ENCODER, COMMON, PER_CANDIDATE, INPUTS), (2, 45, 17, 113));
+    assert_eq!(
+        (ENCODER, COMMON, PER_CANDIDATE, BALANCE, INPUTS),
+        (3, 45, 17, 16, 129)
+    );
+}
+
+/// The bed's senses, with a host's measure of the tree's body.
+struct Measured<'a> {
+    bed: &'a Bed,
+    mechanics: Mechanics,
+}
+impl Senses for Measured<'_> {
+    fn light(&self, cell: [i32; 2]) -> Option<u16> {
+        self.bed.light(cell)
+    }
+    fn soil(&self, cell: [i32; 2]) -> Option<[u16; 2]> {
+        self.bed.soil(cell)
+    }
+    fn balance(&self, organism: OrganismId) -> Option<Balance> {
+        self.mechanics.balance.get(&organism).copied()
+    }
+    fn hold(&self, tissue: TissueId) -> Option<Hold> {
+        self.mechanics.holds.get(&tissue).copied()
+    }
+}
+
+#[test]
+fn views_carry_the_hosts_measure_of_the_body_read_toward_each_points_side() {
+    let (plants, tree) = sapling(Traits::default());
+    let o = plants.observe();
+    let bed = Bed::new(&o, FULL);
+    let block = COMMON + 4 * PER_CANDIDATE;
+    // A host that holds no body measures none: the balance and every hold
+    // are unknown, and encode as zeros.
+    for view in tree.views(&o, &bed, &bed) {
+        assert_eq!((view.whole.balance, view.point.hold), (None, None));
+        assert!(encode(&view)[block..].iter().all(|v| *v == 0.0));
+    }
+    // The tree leans a tenth of a radian toward its side, the right, with
+    // the center of its weight 0.4 cells that way and 2 cells up. Its one
+    // anchor carries 1.5 times its safe load, with half its capacity left,
+    // and the branch's hinge 0.8 of its own.
+    let balance = Balance {
+        lean: Some(100),
+        center: Some([2000, 400]),
+        mass: 2500,
+        anchors: 1,
+        anchor_load: 1500,
+        hinge_load: 800,
+        capacity: 500,
+        failing: 1,
+        lost: 0,
+    };
+    let (anchor, hinge) = (
+        Hold {
+            load: 1500,
+            integrity: 500,
+        },
+        Hold {
+            load: 800,
+            integrity: 1000,
+        },
+    );
+    let measured = Measured {
+        bed: &bed,
+        mechanics: Mechanics {
+            balance: BTreeMap::from([(tree.organism(&o).unwrap(), balance)]),
+            holds: BTreeMap::from([(1, anchor), (5, hinge)]),
+        },
+    };
+    let views = tree.views(&o, &bed, &measured);
+    assert!(views.iter().all(|v| v.whole.balance == Some(balance)));
+    let holds: Vec<Option<Hold>> = views.iter().map(|v| v.point.hold).collect();
+    assert_eq!(holds, [Some(anchor), None, None, None, Some(hinge), None]);
+    // Seed 1 on the axis, needle 4 on the left and branch 5 on the right all
+    // read the same lean and offset. The branch reads them toward its side,
+    // the needle away from its own, and the seed neither way.
+    let x: Vec<[f32; INPUTS]> = views.iter().map(encode).collect();
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-6;
+    let lean = 0.1 / (std::f32::consts::PI / 16.0);
+    for (i, toward) in [(0, 0.0), (3, -1.0), (4, 1.0)] {
+        let f = &x[i][block..];
+        assert_eq!((f[0], f[1]), (1.0, 1.0));
+        assert!(near(f[2], lean) && near(f[3], toward * lean), "{f:?}");
+        assert!(near(f[4], 2.0 / 16.0), "{f:?}");
+        assert!(near(f[5], 0.4) && near(f[6], toward * 0.4), "{f:?}");
+        // One anchor of one root, at three quarters of twice its safe load,
+        // and past it; the hinge at 0.4; none lost and half the capacity
+        // left.
+        assert_eq!(f[7..13], [1.0, 0.75, 0.4, 1.0, 0.0, 0.5]);
+    }
+    assert_eq!(x[0][block + 13..], [1.0, 0.75, 0.5]);
+    assert_eq!(x[3][block + 13..], [0.0, 0.0, 0.0]);
+    assert_eq!(x[4][block + 13..], [1.0, 0.4, 1.0]);
 }
 
 #[test]
