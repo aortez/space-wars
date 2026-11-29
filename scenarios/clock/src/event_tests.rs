@@ -25,6 +25,7 @@ fn ready(profile: ClockEventProfile, seed: u64) -> ClockState {
                 spider: false,
                 coins: false,
                 tanks: false,
+                chess: false,
             },
             ..ClockConfig::default()
         },
@@ -405,9 +406,10 @@ fn mixed_events_replay_schedule_color_and_physics_exactly() {
     ClockScenario::step(&mut a, std::slice::from_ref(&reading), Duration::ZERO);
     ClockScenario::step(&mut b, &[reading], Duration::ZERO);
     let mut seen = [false; ClockEventKind::ALL.len()];
-    // Every periodic kind turns up in a seeded Demo run well inside ten
-    // minutes; the loop runs on to twenty in case a draw is unlucky, and stops
-    // as soon as the catalog is covered.
+    // Every periodic kind turns up in a seeded Demo run within half an hour,
+    // two minutes of it for each visit to the chess board; the loop runs on
+    // to forty in case a draw is unlucky, and stops as soon as the catalog is
+    // covered.
     let covered = |seen: &[bool]| {
         EVENT_CATALOG.iter().all(|definition| {
             !matches!(
@@ -416,7 +418,7 @@ fn mixed_events_replay_schedule_color_and_physics_exactly() {
             ) || seen[definition.kind as usize]
         })
     };
-    for _ in 0..1200 * 60 {
+    for _ in 0..2400 * 60 {
         if covered(&seen) {
             break;
         }
@@ -444,6 +446,7 @@ fn mixed_events_replay_schedule_color_and_physics_exactly() {
         assert_eq!(a.spider_state(), b.spider_state());
         assert_eq!(a.marquee_state(), b.marquee_state());
         assert_eq!(a.cell_swap_state(), b.cell_swap_state());
+        assert_eq!(a.chess_state(), b.chess_state());
         if let Some(kind) = a.event_kind() {
             seen[kind as usize] = true;
         }
@@ -861,6 +864,7 @@ fn slot_machine_reports_a_preview_only_when_a_person_asked_for_one() {
         spider: true,
         coins: false,
         tanks: false,
+        chess: false,
     };
     let mut state = ready(ClockEventProfile::Demo, 7);
     let mut settings = state.settings();

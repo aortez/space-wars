@@ -47,13 +47,16 @@ fn step(state: &mut ClockState, action: Action) {
 }
 
 /// The events that may run beside a visit of crows: all but another visit,
-/// the spider, which waits for crows as they wait for it, and Tanks, which
-/// neither comes while crows visit nor lets them come.
+/// the spider, which waits for crows as they wait for it, and Tanks and
+/// Chess, which neither come while crows visit nor let them come.
 fn joining() -> impl Iterator<Item = ClockEventKind> {
     ClockEventKind::ALL.into_iter().filter(|kind| {
         !matches!(
             kind,
-            ClockEventKind::Crow | ClockEventKind::Spider | ClockEventKind::Tanks
+            ClockEventKind::Crow
+                | ClockEventKind::Spider
+                | ClockEventKind::Tanks
+                | ClockEventKind::Chess
         )
     })
 }
@@ -404,6 +407,7 @@ fn a_flock_carries_on_through_busy_requests_event_cycling_and_setting_changes() 
         spider: false,
         coins: false,
         tanks: false,
+        chess: false,
     };
     let mut settings = state.settings();
     settings.events = only(true, false);

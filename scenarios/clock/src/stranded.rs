@@ -152,9 +152,8 @@ const FLAG_OFFSET: f32 = 0.22;
 const BIRD_CLEAR: f32 = 3.0;
 const WARY_TICKS: u64 = SECOND;
 /// How many places it may have to keep clear of crows at: where each crow of
-/// a visit to the face is and where it is going, and the same for the crow
-/// at the chess board.
-pub(crate) const BIRDS: usize = 2 * (crate::crow::MAX_CROWS + 1);
+/// a visit to the face is and where it is going.
+pub(crate) const BIRDS: usize = 2 * crate::crow::MAX_CROWS;
 /// How far from the middle of its block, and how far below its top, its feet
 /// may be, in pitches, before it has been knocked off it.
 const OFF_BLOCK: f32 = CELL_HALF;

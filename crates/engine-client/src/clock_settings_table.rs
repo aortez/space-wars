@@ -86,7 +86,7 @@ impl Section {
 /// The settings in the order the pages list them: the Look page's, then the
 /// Events page's, how often first and then the events by group, alphabetical
 /// within each.
-pub(crate) static SETTINGS: [&dyn ClockSetting; 21] = [
+pub(crate) static SETTINGS: [&dyn ClockSetting; 22] = [
     &Choice::<ClockTimeFormat> {
         about: about("time-format", "Time", Look, "24-hour or 12-hour digits."),
         value: |settings| &mut settings.time_format,
@@ -208,6 +208,15 @@ pub(crate) static SETTINGS: [&dyn ClockSetting; 21] = [
             "The digits spin like reels and stop on the time.",
         ),
         on: |settings| &mut settings.events.slot_machine,
+    },
+    &Switch {
+        about: about(
+            "chess",
+            "Chess",
+            Visitors,
+            "A duck and a crow play chess below the time, for two minutes a visit.",
+        ),
+        on: |settings| &mut settings.events.chess,
     },
     &OffOr::<ClockCrowWaterTolerance> {
         about: about(
@@ -540,6 +549,7 @@ mod tests {
             "falling",
             "meltdown",
             "slot-machine",
+            "chess",
             "duck",
             "spider",
             "tanks",

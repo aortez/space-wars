@@ -340,6 +340,7 @@ impl ClientScenario for ClockClientScenario {
                     blocked_by_crow: self.state.event_blocked_by_crow(event.kind),
                     blocked_by_tanks: self.state.event_blocked_by_tanks(event.kind),
                     blocked_by_spider: self.state.event_blocked_by_spider(event.kind),
+                    blocked_by_chess: self.state.events_blocked_by_chess(),
                     blocked_by_arena: self.state.event_blocked_by_arena(event.kind),
                     blocked_by_unknown_time: self.state.event_blocked_by_unknown_time(event.kind),
                     automatic_ready_at_tick: self.state.event_ready_at_tick(event.kind),

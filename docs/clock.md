@@ -1136,7 +1136,7 @@ restart and a relaunch.
 ## Events
 
 Choose **Clock → Settings → Event Profile** using touch, keyboard, or gamepad.
-The **Falling**, **Color Cycle**, **Meltdown**, **Duck**, **Crow**, **Marquee**, **Rain**, **Explosion**, **Aquarium**, **Cell Swap**, **Grass**, **Slot Machine**, **Spider**, **Coins**, and **Tanks** controls select the periodic event mix.
+The **Falling**, **Color Cycle**, **Meltdown**, **Duck**, **Crow**, **Marquee**, **Rain**, **Explosion**, **Aquarium**, **Cell Swap**, **Grass**, **Slot Machine**, **Spider**, **Coins**, **Tanks**, and **Chess** controls select the periodic event mix.
 **Digit Slide** enables minute-change transitions. All switches
 default to On and are saved with the other Clock settings. These values
 can also be changed live through **Pause → Clock Controls → Events**, without relaunching.
@@ -1151,7 +1151,9 @@ One global periodic schedule selects one enabled, eligible event, avoiding the p
 kind when another is eligible. Adding event types does not multiply the trigger
 rate. Timed animations never overlap. Duck, Crow and Spider are admissions into separately
 timed visits: admitting one from idle immediately releases the animation slot into cooldown,
-so an ordinary subsequent event can play on its course. After completion or cancellation, there is a shared
+so an ordinary subsequent event can play on its course. Chess is a visit too, but it
+holds the slot, as Tanks does, until its birds and their board have gone
+([When the birds come](#when-the-birds-come)). After completion or cancellation, there is a shared
 2-second cooldown, followed by a new idle wait for periodic events. Digit Slide
 preserves the pending periodic deadline instead of restarting that wait; a
 deadline reached during the slide runs after cooldown. Each kind also has an automatic
@@ -1175,6 +1177,7 @@ the Off profile still disables every automatic event.
 | `spider` | One visitor on a silk line, climbing and swinging on the digits in the run's arena | At most 30 s including departure, with up to 10 s more to finish leaving | 30 s after departure |
 | `coins` | Lit cells turn into coins that drop, roll and pile; a magpie carries three or four off, and the rest fly home | 0.6 s minting + 4 s cascade + 23 s gathering + 1.5 s reform | 45 s |
 | `tanks` | Two CPU tanks duel on destructible hills below the reading, whose lit cells stop their shells | At most 131 s, including entry, one transport retry, a sudden death and departure | 120 s |
+| `chess` | A duck and a crow play a slow game of chess below the reading, in the run's arena | At most 120 s, including setting up and leaving | 120 s after departure |
 
 ### Tanks
 
@@ -2075,9 +2078,9 @@ unknown time have none, leaves it on top of a block.
 **The crow.** It keeps 3 pitches clear of a crow and of where the crow is
 going: when either comes within that of where it stands or is going, it
 flies to a place clear of both, if there is one, and looks again a second
-later. The crow at the [chess board](#chess-board-405) is a crow to it as a
-visiting crow is. The magpie comes only with Coins, which the spaceling does
-not stay for.
+later. The birds at the [chess board](#chess-board-405) wait for it to
+leave, so it never meets their crow. The magpie comes only with Coins, which
+the spaceling does not stay for.
 
 **Knocks.** Standing, walking or running, its body is a spaceling's among
 the arena's others, and what meets it pushes it, as a spider crossing its
@@ -3017,15 +3020,51 @@ the way from its seat. Then the board is packed up again, the crow flies out,
 and the duck carries the case out. A visit lasts two minutes at most, and
 ends early once the game is over. All the while the visit checks its stage,
 and ends or packs up when the floor goes from under it or something comes to
-stand on it. #406 brings the schedule. Until then nothing in ordinary Clock
-starts a visit to the board, so it has no event ID or switch. The
-[development fixture](#seeing-the-board-in-the-real-client) starts visits.
+stand on it. A visit is the Clock's `chess` event
+([When the birds come](#when-the-birds-come)), and the
+[development fixture](#seeing-the-board-in-the-real-client) stages one visit
+after another.
 
 ![The duck with the board's case at 800×480: coming with it, setting it down, picking it up, turning with it, going, and passing through its door](screenshots/clock/chess-duck-carrying-800x480.png)
 
 ![The crow at 800×480: passing behind the frame, flying in, coming down at its seat, and flying out](screenshots/clock/chess-crow-flying-800x480.png)
 
 ![The board at 800×480, with the birds at their seats: the case set down, the board opening and half set, the duck leaning all the way over the set board with the pawn it picked up and the pawn's square marked, the duck's move and the crow's, and the board half cleared and folding](screenshots/clock/chess-board-visit-800x480.png)
+
+#### When the birds come
+
+A visit to the board is the `chess` event. Its switch, **Chess**, is on the
+**Visitors** page and is on by default. Calm and Demo pick it as they pick
+any other event. **Play** and `spacewars-cli clock trigger chess` start it
+under Off and with the switch off too, and **Next** does while the switch is
+on.
+
+- **The birds have the scene to themselves.** They come only when nothing
+  else is there: no event under way, no duck's visit or player's duck, no
+  crows, no spider and no stranded spaceling. Before anything changes, the
+  visit looks for its [stage](#where-the-board-stands) and for room in the
+  arena. A visit the schedule cannot bring changes nothing, and one that is
+  asked for is told why, as "Chess waits for the crow to leave" or "No safe
+  space for this event".
+- **The visit holds the event slot** from its admission until its board and
+  both birds have gone, as Tanks does. Nothing else starts meanwhile, a
+  player's duck and a visit of crows included. A preview or a player who
+  would join is told "The birds are playing chess", or "The birds are packing
+  up their chess board" once they are. Each entry of the state's `events`
+  has `blocked_by_chess` meanwhile, and `clock trigger` fails with
+  `action-unavailable`. Then the 2-second cooldown follows, as after any
+  event, and Chess waits 120 s before the schedule picks it again.
+- **Next** has the birds pack up, as they do 110 seconds in, and starts
+  nothing until they have gone. A second Next while they pack up does no
+  more. While another event is under way, Next goes past Chess, as it goes
+  past the spider.
+- **Switching Chess off** has the birds pack up. Setting the profile to Off
+  brings no more visits and lets the one under way play on. A visit started
+  while the switch is off stays through every other change of the settings.
+- A resize ends the visit at once, a pause holds it, and a restart begins a
+  new run, which has no match.
+- The time and the date still change on the face while the birds are there,
+  though no digit slides.
 
 #### Where the board stands
 
@@ -3055,12 +3094,11 @@ is turned away, and leaves nothing behind.
   where it can, and the right otherwise.
 - The board, the rooms and the ways must be clear of every body in the arena
   and in a world an event keeps apart, of every plant above the soil, and of
-  water. Nothing is moved, flattened or bridged to make room. Over an open
-  drain the board stands on one bank, with the duck's way on the same bank.
-  The banks of the 480×800 view are too short, so a visit there is turned
-  away while the drain is open.
-- An event or a duck's visit that has the floor to itself turns a visit away.
-  So does the arena when it cannot take the visit, as during Tanks.
+  water. Nothing is moved, flattened or bridged to make room. The floor is
+  closed whenever the birds come, since they wait for every event and
+  visitor, so no drain is open under the stage.
+- The arena turns a visit away when it cannot take it, as when its resting
+  residents do not fit the view since a resize.
 
 | View | Board's side | A square on screen | Gap below the face |
 | --- | --- | --- | --- |
@@ -3165,10 +3203,10 @@ steer.
   duck's way and its room, and the board's place until the duck carries the
   case out. Where they do not, the duck could neither stay nor take the board
   away. The visit is then over where it stands: its board and both birds
-  leave the arena before the next step. That happens when the drain opens
-  under the board, and when an event or a duck's visit takes the floor,
-  because the stage stood on the floor's own slabs. A player who joins takes
-  the floor for their duck's course, so the visit ends then too.
+  leave the arena before the next step. Nothing of the Clock's opens the
+  drain or takes the floor while the birds are there, since every event, a
+  duck's visit and a player's duck wait for them, but the visit does not
+  count on that.
 - **The floor under the crow.** Where only the crow's room has lost its floor,
   the crow flies out at once, and the duck packs the board up and takes it
   away.
@@ -3177,7 +3215,6 @@ steer.
   birds, in the arena or in a world that an event keeps apart, for the plants'
   tissue above the soil, and for water. Something found there at two looks in
   a row has the visit pack up, so a body that only passes through does not.
-  Falling's bars, coming down on a bank where a board stands, are found so.
 - **A resize** ends the visit at once.
 
 In every case the match keeps every move it was given, and only the visit's
@@ -3216,8 +3253,9 @@ visit comes with it: no course, no doors in the arena and no player.
   body has fallen out of the scene, cannot take the board away: the visit is
   then over where it stands, and its duck and its board leave the arena at
   once. The match keeps its moves in every case.
-- **Nobody takes it over.** It is not the Clock's visiting duck, and a player
-  who joins gets a duck of their own.
+- **Nobody takes it over.** It is not the Clock's visiting duck. A player who
+  would join while the birds are there is turned away, and gets a duck of
+  their own once they have gone.
 
 | View | The duck's radius | A pixel of its art on screen |
 | --- | --- | --- |
@@ -3261,9 +3299,8 @@ started or started again to keep it there.
   both cases. A crow that is late on its way out leaves the arena where it
   is.
 - **Nobody takes it over, and it is no crow of a visit of crows.** It is in
-  neither `crow` nor `crows` of the Clock's state. A visit of crows that
-  comes meanwhile keeps its own members, times and bodies, and a player who
-  joins gets a duck of their own.
+  neither `crow` nor `crows` of the Clock's state. No visit of crows comes
+  while it is there, and no player joins.
 
 | View | The crow's pitch | A visiting crow's | A pixel of its art on screen | It flies in for | It flies out for |
 | --- | --- | --- | --- | --- | --- |
@@ -3296,15 +3333,11 @@ hop.
 
 Known limits:
 
-- Until #406 lands, nothing keeps events, a duck's visit or a player apart
-  from a visit to the board. One that takes the floor, or opens the drain
-  under the stage, ends the visit where it stands. One whose bodies come to
-  stand on the stage has it pack up
-  ([above](#checks-during-the-visit)). #406 turns them away while a visit is
-  at the board.
-- The chess crow meets a visit's first crow and the magpie as bodies, where
-  their ways cross. A visit's later crows pass through it, as they pass
-  through each other.
+- A [stranded spaceling](#stranded-spaceling) keeps the birds away for the
+  rest of its stay, which can last 20 minutes.
+- A plant in the duck's way leaves it no way in. After Grass, shoots near
+  both ends of the floor can keep the birds away for as long as they grow
+  there.
 
 #### Seeing the board in the real client
 
@@ -3322,8 +3355,10 @@ seconds in, or earlier once its game has ended, and is gone within two
 minutes. Three seconds after the visit has gone, the next goes on with the
 same match, or starts a new one once the game has ended. So most visits set
 out a position that has been played into. A visit that is turned away is
-tried again three seconds later. Any other value of the switch, as in
-ordinary Clock, starts none.
+tried again three seconds later. Any other value of the switch starts none.
+Without the fixture, **Play** on the Chess row or `spacewars-cli clock
+trigger chess` brings a visit to an idle Clock, and Demo brings one six to
+ten seconds after it starts when Chess is the only event switched on.
 
 While a visit is there, `clock state` shows its claim, beside the floor the
 arena keeps under it, and the visit with its birds:
@@ -4273,7 +4308,9 @@ admission waits for its existing visit to end. During a spider visit it cycles
 Color Cycle and Digit Slide, the events that keep the digits where they are,
 and a request for any other reports that the spider is visiting; another
 Spider admission waits for its visit to end, and the spider itself waits for a
-duck, a crow or an event it would not keep live. Preferences are unchanged. The Clock action protocol is version 15; `NextEvent`
+duck, a crow or an event it would not keep live. While the birds are at the
+chess board, Next has them pack up and starts nothing until they have gone
+([When the birds come](#when-the-birds-come)). Preferences are unchanged. The Clock action protocol is version 16; `NextEvent`
 (kind 6) has no payload after the version prefix.
 Physical cabinet mappings are documented in [Picade controls](picade.md).
 
@@ -4281,7 +4318,9 @@ Physical cabinet mappings are documented in [Picade controls](picade.md).
 
 Press **D** on the keyboard, **North (Y)** on a gamepad, or the Picade's
 **bottom-right blue** button to start a visit or take over the automatic duck
-already on screen. Press it again to dismiss your duck.
+already on screen. Press it again to dismiss your duck. While the birds are at
+the [chess board](#when-the-birds-come), it brings no duck and says what they
+are doing.
 **Left/Right** or the joystick moves; **Shift** or **South (bottom face)** runs;
 **Space/Z** or **East (right face)** jumps/swims. Those face buttons are printed
 B (Run) and A (Jump) on the Nintendo-layout SN30 Pro, regardless of its USB name.
@@ -5840,10 +5879,11 @@ the acknowledgement waits for saving without blocking the UI. `settings_error` i
 non-null if those settings could not be persisted. Outside Marquee its diagnostics
 are null. The optional `digit_slide` object reports old/new digits, changed slots,
 eased progress in thousandths, and whether this is a manual preview; it is null
-after completion or cancellation. Use matching client/CLI builds: schema 29 and
-older requests are rejected. The internal Clock action payload is version 15;
+after completion or cancellation. Use matching client/CLI builds: requests
+of schema 31 and older are rejected. The internal Clock action payload is version 16;
 event ordinals 0–9 are unchanged; Cell Swap is 10. Configure contains a
-little-endian u16 switch mask (bits 0–15, one for each event),
+little-endian u32 switch mask (bits 0–16, one for each event; a bit that names
+no event is refused),
 validated recipe and rain-amount bytes, a `show_date` byte (0/1),
 font ID, rotation (0/1) and nonempty four-bit font-pool bytes, a crow-water-tolerance
 byte (0 Varied, 1 Shy, 2 Hardy), a lamps byte (0 Steady, 1 Lively), a theme byte
@@ -5872,13 +5912,14 @@ sleeping bodies, candidate and contact pairs, and contacts. It is null before th
 first step. `limits` gives the most claims and residents the arena holds at once,
 and its capacity in bodies, colliders and joints. Each catalog entry's
 `blocked_by_arena` is null, or the reason the arena would refuse that event now:
-`residents`, `capacity` or `layout-incompatible`. `clock trigger` then fails with
+`residents`, `capacity`, `layout-incompatible`, or `placement` when Tanks or
+the chess board finds no safe place. `clock trigger` then fails with
 `action-unavailable` and the arena's notice. Text `clock state` prints the
 arena's counts, claims, run totals and last step, and `clock events` shows each
 event's refusal.
 
 `clock message TEXT` requires a paused active Clock. Its raw request includes
-schema version 31, `message`, `expected_scenario_revision`, and `expected_message`.
+schema version 32, `message`, `expected_scenario_revision`, and `expected_message`.
 The CLI fetches both guards automatically; `--expect-scenario-revision` can pin
 the instance explicitly. Only the message is changed, using the latest values
 for other settings. Invalid text, a changed instance/message, an unpaused or
@@ -5895,8 +5936,8 @@ a pending trigger. `clock wait` binds to the current instance by default and
 fails if it changes. `--timeout` bounds the entire CLI operation. Structured
 failures retain the current Clock state when available, including on timeout.
 Wait predicates can combine lifecycle, kind, phase, event ID, and minimum phase
-tick. A raw `clock trigger` request must include schema version 31, `event`
-(`falling`, `color-cycle`, `meltdown`, `duck`, `marquee`, `digit-slide`, `rain`, `crow`, `explosion`, `aquarium`, `cell-swap`, `grass`, `slot-machine`, `spider`, `coins`, or `tanks`), `expected_scenario_revision`, and
+tick. A raw `clock trigger` request must include schema version 32, `event`
+(`falling`, `color-cycle`, `meltdown`, `duck`, `marquee`, `digit-slide`, `rain`, `crow`, `explosion`, `aquarium`, `cell-swap`, `grass`, `slot-machine`, `spider`, `coins`, `tanks`, or `chess`), `expected_scenario_revision`, and
 `expected_event_id`. Unknown events, missing guards, and old schemas are rejected.
 
 ## Verification

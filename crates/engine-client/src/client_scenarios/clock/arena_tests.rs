@@ -208,13 +208,16 @@ fn clock_state_publishes_the_arena_and_why_it_refuses_an_event() {
     let arena = clock.arena.as_ref().expect("the arena");
     assert!(arena.accounting.layout_incompatible);
     assert_eq!(arena.accounting.last_remap, Some(ClockArenaRemap::Declined));
-    // The spider and the crow, no residents, rest on the arena's floor and
-    // are refused while the residents do not fit.
+    // The spider, the crow and the birds at the chess board, no residents,
+    // rest on the arena's floor and are refused while the residents do not
+    // fit.
     for event in &clock.events {
         let refused = EVENT_CATALOG[event.kind as usize].uses_floor()
             || matches!(
                 event.kind,
-                engine_common::ClockEventKind::Spider | engine_common::ClockEventKind::Crow
+                engine_common::ClockEventKind::Spider
+                    | engine_common::ClockEventKind::Crow
+                    | engine_common::ClockEventKind::Chess
             );
         assert_eq!(
             event.blocked_by_arena,

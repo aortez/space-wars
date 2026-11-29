@@ -27,6 +27,7 @@ fn ready(aspect: f32, seed: u64) -> ClockState {
                 grass: false,
                 coins: false,
                 tanks: false,
+                chess: false,
                 ..Default::default()
             },
             ..Default::default()
@@ -263,6 +264,7 @@ fn disabled_events_and_off_profile_do_not_disable_player_visits_or_change_prefer
         spider: false,
         coins: false,
         tanks: false,
+        chess: false,
     };
     ClockScenario::step(
         &mut state,

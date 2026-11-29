@@ -548,3 +548,204 @@ fn a_resize_ends_the_visit_and_the_match_goes_on_at_the_next_but_not_into_a_new_
         "a new run has no match"
     );
 }
+
+/// A Demo Clock with `events` switched on, which has heard the time.
+fn demo(seed: u64, events: engine_common::ClockEvents) -> ClockState {
+    let config = ClockConfig {
+        event_profile: ClockEventProfile::Demo,
+        events,
+        ..ClockConfig::default()
+    };
+    let mut state = ClockScenario::init(config, seed);
+    let reading = ClockAction::set_reading(ClockReading::new(10, 8, 0).unwrap());
+    ClockScenario::step(&mut state, &[reading], Duration::ZERO);
+    state
+}
+
+/// Ticks `state` `count` times.
+fn run(state: &mut ClockState, count: u64) {
+    for _ in 0..count {
+        ClockScenario::step(state, &[], TICK);
+    }
+}
+
+/// What `state` last told a person who asked for something.
+fn told(state: &ClockState) -> Option<&'static str> {
+    state.event_notice.map(|(notice, _)| notice)
+}
+
+/// Ticks `state` until the birds and their board have gone.
+fn until_gone(state: &mut ClockState) {
+    for _ in 0..VISIT_TICKS {
+        if state.chess_visit().is_none() {
+            return;
+        }
+        run(state, 1);
+    }
+    panic!("the visit never left");
+}
+
+/// Ticks a Demo `state` to its first event, which Chess must be.
+fn until_the_schedule_brings_the_birds(state: &mut ClockState) {
+    let deadline = state.next_event_tick().expect("a deadline");
+    assert!((360..=600).contains(&deadline), "{deadline}");
+    run(state, deadline - state.simulation_tick() - 1);
+    assert!(state.chess_visit().is_none());
+    run(state, 1);
+    assert!(state.chess_visit().is_some(), "the schedule's visit");
+}
+
+#[test]
+fn the_schedule_brings_the_birds_for_a_whole_visit_and_starts_nothing_else_until_they_have_gone() {
+    use crate::events::EventLifecycle;
+    use engine_common::ClockEventKind;
+    // Demo waits six to ten seconds for its first event, and Chess is the
+    // one it may pick. The visit holds the event slot.
+    let mut state = demo(81, crate::digit_surface_tests::only(ClockEventKind::Chess));
+    until_the_schedule_brings_the_birds(&mut state);
+    let admitted = state.simulation_tick();
+    assert_eq!(state.chess_visit().unwrap().phase(), Phase::Arriving);
+    assert_eq!(state.event_kind(), Some(ClockEventKind::Chess));
+    assert_eq!(state.lifecycle(), EventLifecycle::Active);
+    assert_eq!(state.event_id(), 1);
+    assert_eq!(state.next_event_tick(), None);
+
+    // With every event switched on, the schedule starts none while the
+    // birds set up, play and pack up, and the time still changes on the
+    // face, though no digit slides.
+    let mut settings = state.settings();
+    settings.events = engine_common::ClockEvents::default();
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::configure(settings)],
+        Duration::ZERO,
+    );
+    let mut changed = false;
+    while let Some(ongoing) = state.chess_visit() {
+        let age = ongoing.age();
+        assert!(
+            !ongoing.packing() || age >= visit::PACK_TICKS,
+            "packed at {age}"
+        );
+        if age == 60 * u64::from(FIXED_HZ) {
+            // The minute turns a second after the last reading, as it does
+            // on the wall, which slides the digits of an idle Clock.
+            for (minute, second) in [(8, 59), (9, 0)] {
+                let reading = ClockReading::new(10, minute, second).unwrap();
+                ClockScenario::step(&mut state, &[ClockAction::set_reading(reading)], TICK);
+            }
+            let digits = [Some(1), Some(0), Some(0), Some(9)];
+            assert_eq!(state.display().digits, digits);
+            changed = true;
+        }
+        assert_eq!(state.event_id(), 1, "at {age}");
+        assert_eq!(state.event_kind(), Some(ClockEventKind::Chess), "at {age}");
+        assert!(state.duck_visit.is_none() && state.crow_visit.is_none());
+        assert!(state.spider_visit.is_none() && state.active_event.is_none());
+        run(&mut state, 1);
+        assert!(state.simulation_tick() - admitted <= VISIT_TICKS);
+    }
+    assert!(changed);
+
+    // The slot cools down as after any event, and the schedule picks the
+    // next from the others.
+    assert_eq!(state.lifecycle(), EventLifecycle::Cooldown);
+    let left = state.simulation_tick();
+    while state.event_id() == 1 {
+        run(&mut state, 1);
+        assert!(state.simulation_tick() - left <= 12 * 60, "no next event");
+    }
+    assert_ne!(state.last_started_event, Some(ClockEventKind::Chess));
+}
+
+#[test]
+fn next_sends_the_birds_home_and_starts_nothing_until_they_have_gone() {
+    use engine_common::ClockEventKind;
+    let mut state = clock(82);
+    let reading = ClockAction::set_reading(ClockReading::new(10, 8, 0).unwrap());
+    let next = ClockAction::next_event();
+    ClockScenario::step(&mut state, &[reading], Duration::ZERO);
+    let preview = ClockAction::preview_event(ClockEventKind::Chess);
+    ClockScenario::step(&mut state, &[preview], Duration::ZERO);
+    set_up(&mut state);
+    let id = state.event_id();
+    // Next has the birds pack up, and a second Next while they do starts
+    // nothing.
+    for _ in 0..2 {
+        ClockScenario::step(&mut state, std::slice::from_ref(&next), Duration::ZERO);
+        assert!(state.chess_visit().unwrap().packing());
+        assert_eq!(
+            told(&state),
+            Some("The birds are packing up their chess board")
+        );
+        assert_eq!(state.event_id(), id);
+        assert_eq!(state.event_kind(), Some(ClockEventKind::Chess));
+        run(&mut state, 60);
+    }
+    until_gone(&mut state);
+    // Once they have gone, Next goes on from Chess, the catalog's last, to
+    // its first.
+    ClockScenario::step(&mut state, &[next], Duration::ZERO);
+    assert_eq!(state.event_kind(), Some(ClockEventKind::Falling));
+}
+
+#[test]
+fn switching_chess_off_sends_the_birds_home_but_turning_the_schedule_off_lets_them_play_on() {
+    use engine_common::{ClockEventKind, ClockTimeFormat};
+    let mut state = demo(83, crate::digit_surface_tests::only(ClockEventKind::Chess));
+    until_the_schedule_brings_the_birds(&mut state);
+    let configure = |state: &mut ClockState, settings| {
+        let action = ClockAction::configure(settings);
+        ClockScenario::step(state, &[action], Duration::ZERO);
+    };
+    // Off brings no more visits, and lets the one under way play on.
+    let mut settings = state.settings();
+    settings.event_profile = ClockEventProfile::Off;
+    configure(&mut state, settings);
+    assert_eq!(state.next_event_tick(), None);
+    set_up(&mut state);
+    run(&mut state, 3 * Pace::CLOCK.turn);
+    assert!(!state.chess_visit().unwrap().packing());
+
+    // Switched off, Chess sends the birds home.
+    settings.events.chess = false;
+    configure(&mut state, settings);
+    assert!(state.chess_visit().unwrap().packing());
+    until_gone(&mut state);
+
+    // A visit previewed with Chess switched off stays through every other
+    // change.
+    let preview = ClockAction::preview_event(ClockEventKind::Chess);
+    ClockScenario::step(&mut state, &[preview], Duration::ZERO);
+    assert!(
+        state.chess_visit().is_some(),
+        "a preview of a switched-off event"
+    );
+    settings.time_format = ClockTimeFormat::TwelveHour;
+    configure(&mut state, settings);
+    settings.event_profile = ClockEventProfile::Calm;
+    configure(&mut state, settings);
+    assert!(!state.chess_visit().unwrap().packing());
+}
+
+#[test]
+fn the_birds_close_an_open_ceiling_so_that_nothing_comes_down_on_the_board() {
+    use crate::ceiling::Phase as Ceiling;
+    use engine_common::ClockEventKind;
+    let mut state = clock(84);
+    let reading = ClockAction::set_reading(ClockReading::new(10, 8, 0).unwrap());
+    ClockScenario::step(&mut state, &[reading], Duration::ZERO);
+    assert!(state.ceiling.start(7));
+    run(&mut state, 120);
+    assert_ne!(state.ceiling.phase, Ceiling::Closed);
+    // Turned away, the birds leave it as it is.
+    let preview = ClockAction::preview_event(ClockEventKind::ColorCycle);
+    ClockScenario::step(&mut state, &[preview], Duration::ZERO);
+    assert_eq!(state.admit_chess_visit(), Err(Refusal::Event));
+    assert_ne!(state.ceiling.phase, Ceiling::Closed);
+    state.finish_event();
+    let cancellations = state.ceiling.cancellations;
+    state.admit_chess_visit().expect("a visit");
+    assert_eq!(state.ceiling.phase, Ceiling::Closed);
+    assert_eq!(state.ceiling.cancellations, cancellations + 1);
+}

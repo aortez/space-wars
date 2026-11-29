@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use engine_chess::{Color, Move, Square};
-use engine_common::{ClockEventKind, ClockEventProfile, ClockFloorMode, Scenario};
+use engine_common::{ClockEventKind, ClockEventProfile, Scenario};
 use engine_rapier::world::{
     BodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec, CollisionGroups,
     PhysicsId, PhysicsWorld,
@@ -10,7 +10,7 @@ use engine_rapier::world::{
 use engine_core::Vec2;
 
 use super::*;
-use crate::arena::{self, Unavailable};
+use crate::arena;
 use crate::chess::Refusal;
 use crate::chess::crow;
 use crate::chess::duck::{self, Task};
@@ -1748,14 +1748,32 @@ fn a_refused_visit_changes_nothing() {
         let entities = entities(state);
         let current = state.chess().current().cloned();
         let visits = state.chess().visits();
+        let event = (state.event_id(), state.event_kind(), state.lifecycle());
         assert_eq!(state.admit_chess_visit(), Err(refusal));
         assert_eq!(state.arena.owners(), owners);
         assert_eq!(entities, self::entities(state));
         assert_eq!(state.chess().current(), current.as_ref());
         assert_eq!(state.chess().visits(), visits);
-        let after = state.arena_accounting();
-        assert_eq!(after.granted, accounting.granted);
-        assert_eq!(after.bodies, accounting.bodies);
+        assert_eq!(state.arena_accounting(), accounting);
+        let now = (state.event_id(), state.event_kind(), state.lifecycle());
+        assert_eq!(now, event);
+        // A preview of Chess is turned away and told why, and replaces
+        // nothing. The visit at the board says what its birds are doing.
+        ClockScenario::step(
+            state,
+            &[ClockAction::preview_event(ClockEventKind::Chess)],
+            Duration::ZERO,
+        );
+        let told = state.event_notice.map(|(notice, _)| notice);
+        if refusal == Refusal::Busy {
+            assert_eq!(told, Some("The birds are playing chess"));
+        } else {
+            assert_eq!(told, Some(refusal.notice()));
+        }
+        assert_eq!(state.arena.owners(), owners);
+        assert_eq!(entities, self::entities(state));
+        let now = (state.event_id(), state.event_kind(), state.lifecycle());
+        assert_eq!(now, event);
     };
 
     // One visit at a time.
@@ -1763,24 +1781,49 @@ fn a_refused_visit_changes_nothing() {
     state.admit_chess_visit().unwrap();
     unchanged(&mut state, Refusal::Busy);
 
-    // An event that has the floor to itself.
+    // The birds wait for every other visitor and for an event under way,
+    // whether it has the floor to itself, as Rain does, opens the drain, as
+    // Falling does, or has the arena to itself, as Tanks does.
     let mut state = clock(42);
     ClockScenario::step(
         &mut state,
-        &[ClockAction::trigger_event(ClockEventKind::Rain)],
+        &[ClockAction::toggle_player_duck(1)],
         Duration::ZERO,
     );
-    ticks(&mut state, 30);
-    assert_eq!(state.floor.mode(), ClockFloorMode::EventOwned);
-    unchanged(&mut state, Refusal::Floor);
+    assert!(state.player_duck_session().is_some());
+    unchanged(&mut state, Refusal::Player);
+    for (seed, kind, refusal) in [
+        (43, ClockEventKind::Duck, Refusal::Duck),
+        (44, ClockEventKind::Crow, Refusal::Crow),
+        (45, ClockEventKind::Spider, Refusal::Spider),
+        (46, ClockEventKind::Rain, Refusal::Event),
+        (47, ClockEventKind::Falling, Refusal::Event),
+        (48, ClockEventKind::Tanks, Refusal::Event),
+    ] {
+        let mut state = clock(seed);
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::preview_event(kind)],
+            Duration::ZERO,
+        );
+        ticks(&mut state, 30);
+        let came = match kind {
+            ClockEventKind::Duck => state.duck_visit.is_some(),
+            ClockEventKind::Crow => state.crow_visit.is_some(),
+            ClockEventKind::Spider => state.spider_visit.is_some(),
+            _ => state.event_kind() == Some(kind),
+        };
+        assert!(came, "{kind:?}");
+        unchanged(&mut state, refusal);
+    }
 
     // A view with no room for a legible board.
-    let mut state = clock(43);
+    let mut state = clock(49);
     state.set_aspect_ratio(2.0);
     unchanged(&mut state, Refusal::Stage(stage::Refusal::TooSmall));
 
     // Grass all along the floor leaves the duck no way in.
-    let mut state = clock(44);
+    let mut state = clock(50);
     state.admit_soil();
     let soil = state.soil().unwrap();
     let layout = Layout::new(state.aspect_ratio());
@@ -1793,67 +1836,6 @@ fn a_refused_visit_changes_nothing() {
     }
     ticks(&mut state, 600);
     unchanged(&mut state, Refusal::Stage(stage::Refusal::NoRoom));
-
-    // Tanks has the arena to itself. The arena turns the visit away, and
-    // counts that it did.
-    let mut state = clock(45);
-    ClockScenario::step(
-        &mut state,
-        &[ClockAction::trigger_event(ClockEventKind::Tanks)],
-        Duration::ZERO,
-    );
-    ticks(&mut state, 2);
-    let refused = state.arena_accounting().refused;
-    unchanged(&mut state, Refusal::Arena(Unavailable::Capacity));
-    assert_eq!(state.arena_accounting().refused, refused + 1);
-}
-
-#[test]
-fn over_an_open_drain_the_board_stands_on_a_bank_and_the_duck_keeps_to_it() {
-    let mut state = clock(51);
-    ClockScenario::step(
-        &mut state,
-        &[ClockAction::trigger_event(ClockEventKind::Falling)],
-        Duration::ZERO,
-    );
-    assert_eq!(state.floor.mode(), ClockFloorMode::DrainOpen);
-    let layout = Layout::new(state.aspect_ratio());
-    let drain = layout.drain_half_width();
-    // The digits have yet to fall, and the board stands to one side of the
-    // drain with the duck's way in on that side too.
-    assert_eq!(state.admit_chess_visit(), Ok(()));
-    let stage = *state.chess_visit().unwrap().stage();
-    for area in [
-        stage.board,
-        stage.room(Side::Left),
-        stage.room(Side::Right),
-        stage.way(stage.duck),
-    ] {
-        assert!(area.max.x <= -drain || area.min.x >= drain, "{area:?}");
-    }
-    // The bank holds the stage up. But as the duck walks in along it, the
-    // digits' bars come down on the bank, where the board is to stand, and
-    // the visit packs up before the case is set down. The duck takes the
-    // case away along the bank.
-    let bank = stage.board.center().x.signum();
-    let (mut ticked, mut trouble) = (0, None);
-    while let Some(visit) = state.chess_visit() {
-        assert!(
-            matches!(visit.phase(), Phase::Arriving | Phase::Leaving),
-            "tick {ticked}"
-        );
-        if visit.duck().present() {
-            let at = visit.duck().position();
-            assert!(at.x * bank > drain, "tick {ticked}: {at:?}");
-            assert!(at.y > stage.ground(), "tick {ticked}: {at:?}");
-        }
-        trouble = visit.trouble();
-        ticks(&mut state, 1);
-        ticked += 1;
-        assert!(ticked < LONGEST, "the visit never left");
-    }
-    assert_eq!(trouble, Some(Trouble::Taken));
-    assert_eq!(own(&state), []);
 }
 
 /// What of a visit's board and birds is in the arena.
@@ -1881,126 +1863,74 @@ fn actions_of(state: &ClockState) -> u32 {
 #[test]
 fn nobody_takes_the_chess_birds_over_and_they_are_in_no_other_birds_state() {
     use engine_common::ClockChessBird;
-    let mut state = clock(55);
-    state.admit_chess_visit().expect("a visit");
-    while state.chess_visit().unwrap().phase() != Phase::Playing {
-        ticks(&mut state, 1);
-    }
+    let playing = || {
+        let mut state = clock(55);
+        state.admit_chess_visit().expect("a visit");
+        while state.chess_visit().unwrap().phase() != Phase::Playing {
+            ticks(&mut state, 1);
+        }
+        state
+    };
+    let (mut state, mut reference) = (playing(), playing());
     // The chess birds are the visit's own: the Clock has no visiting duck
     // and nothing to hand a player, and no crow visits it.
     assert!(state.duck_state().is_none() && state.player_duck_state().is_none());
     assert!(state.player_duck_session().is_none());
     assert!(state.crow_state().is_none() && state.crow_states().is_empty());
+    assert!(!state.arena.holds(arena::Owner::Crow));
     let chess = state.chess_state().expect("a visit's state");
     let birds: Vec<_> = chess.actors.iter().map(|actor| actor.bird).collect();
     assert_eq!(birds, [ClockChessBird::Crow, ClockChessBird::Duck]);
-    let seated = chess.actors[1].position_milli;
 
-    // A player who joins gets a duck of their own, with its own course,
-    // and neither chess bird is it or theirs.
-    ClockScenario::step(
-        &mut state,
-        &[ClockAction::toggle_player_duck(1)],
-        Duration::ZERO,
-    );
-    let (session, player) = state.player_duck_session().expect("the player's duck");
-    assert_eq!(player, 1);
-    let joined = state.chess_state().expect("the visit goes on");
-    assert_eq!(joined.actors, chess.actors);
-    assert!(state.crow_state().is_none() && state.crow_states().is_empty());
-    // Their course takes the floor the stage stood on, so the visit is over
-    // before its birds steer again, the chess duck where it sat. The
-    // player's input moves only the player's duck, and no crow visits the
-    // Clock.
+    // A player who would join is told that the birds are playing, and gets
+    // no duck. Input sent as if they had the first one moves neither chess
+    // bird: the visit goes on as one that nobody tried to join.
+    let told = |state: &ClockState| state.event_notice.map(|(notice, _)| notice);
+    for player in [1, 2] {
+        let join = ClockAction::toggle_player_duck(player);
+        ClockScenario::step(&mut state, &[join], Duration::ZERO);
+        assert!(state.player_duck_session().is_none(), "player {player}");
+        assert_eq!(told(&state), Some("The birds are playing chess"));
+    }
     let input = ClockAction::player_duck_input(crate::ClockDuckInput {
-        session_id: session,
-        player,
+        session_id: 1,
+        player: 1,
         move_milli: 1000,
-        jump: false,
+        jump: true,
         run: true,
         dive: false,
     });
-    ClockScenario::step(&mut state, std::slice::from_ref(&input), Duration::ZERO);
-    let chess = state.chess_state().expect("the visit goes on");
-    assert_eq!(chess.actors[1].position_milli, seated);
     for ticked in 1..=600 {
         ClockScenario::step(&mut state, std::slice::from_ref(&input), TICK);
-        assert!(state.chess_state().is_none(), "tick {ticked}");
+        ticks(&mut reference, 1);
+        assert_eq!(
+            state.chess_state(),
+            reference.chess_state(),
+            "tick {ticked}"
+        );
+        assert!(state.player_duck_session().is_none(), "tick {ticked}");
         assert!(state.crow_state().is_none(), "tick {ticked}");
     }
+
+    // While the birds pack up, a player is told so. Once they and their
+    // board have gone, a player's duck comes.
+    assert!(state.pack_chess_visit());
+    let join = ClockAction::toggle_player_duck(1);
+    ClockScenario::step(&mut state, std::slice::from_ref(&join), Duration::ZERO);
+    assert_eq!(
+        told(&state),
+        Some("The birds are packing up their chess board")
+    );
+    assert!(state.player_duck_session().is_none());
+    let mut ticked = 0;
+    while state.chess_visit().is_some() {
+        ticks(&mut state, 1);
+        ticked += 1;
+        assert!(ticked < LONGEST, "the visit never left");
+    }
+    ClockScenario::step(&mut state, &[join], Duration::ZERO);
     assert!(state.player_duck_session().is_some());
     assert!(within_claims(&state));
-}
-
-#[test]
-fn a_player_who_joins_takes_the_floor_and_the_visit_is_over_where_it_stands() {
-    // A player's duck lays its course in place of the floor the stage stood
-    // on. Whatever the course leaves under the birds, the visit is over
-    // before they steer again, and leaves nothing of its own behind. The
-    // match keeps its moves.
-    for seed in 50..58 {
-        let mut state = clock(seed);
-        state.admit_chess_visit().expect("a visit");
-        while state.chess_visit().unwrap().phase() != Phase::Playing {
-            ticks(&mut state, 1);
-        }
-        ticks(&mut state, 2 * Pace::CLOCK.turn);
-        let actions = actions_of(&state);
-        assert!(actions > 0, "{seed}");
-        ClockScenario::step(
-            &mut state,
-            &[ClockAction::toggle_player_duck(1)],
-            Duration::ZERO,
-        );
-        assert!(state.player_duck_session().is_some(), "{seed}");
-        assert_eq!(state.floor.mode(), ClockFloorMode::EventOwned, "{seed}");
-        assert!(state.chess_visit().is_some(), "{seed}");
-        ticks(&mut state, 1);
-        assert!(state.chess_visit().is_none(), "{seed}");
-        assert_eq!(own(&state), [], "{seed}");
-        assert!(state.chess_state().is_none(), "{seed}");
-        assert!(within_claims(&state), "{seed}");
-        assert_eq!(actions_of(&state), actions, "{seed}");
-    }
-}
-
-#[test]
-fn a_visit_over_where_it_stands_takes_only_its_own_out_of_the_arena() {
-    // Beside the residents, a visit is played at until a player joins and
-    // its floor is taken, and the run goes on as one that had no visit.
-    let mut reference = furnished(31);
-    let mut state = furnished(31);
-    state.admit_chess_visit().expect("a visit");
-    while state.chess_visit().unwrap().phase() != Phase::Playing {
-        ticks(&mut state, 1);
-        ticks(&mut reference, 1);
-    }
-    let join = [ClockAction::toggle_player_duck(1)];
-    ClockScenario::step(&mut state, &join, Duration::ZERO);
-    ClockScenario::step(&mut reference, &join, Duration::ZERO);
-    for tick in 1..=600 {
-        ticks(&mut state, 1);
-        ticks(&mut reference, 1);
-        assert!(state.chess_visit().is_none(), "tick {tick}");
-        assert_eq!(entities(&state), entities(&reference), "tick {tick}");
-        let (now, without) = (state.arena_accounting(), reference.arena_accounting());
-        assert_eq!(now.steps, without.steps, "tick {tick}");
-        assert_eq!(now.bodies, without.bodies, "tick {tick}");
-        assert_eq!(
-            state.arena.owners(),
-            reference.arena.owners(),
-            "tick {tick}"
-        );
-    }
-    assert_eq!(
-        state.soil().unwrap().quads(),
-        reference.soil().unwrap().quads()
-    );
-    assert_eq!(state.plant_areas(), reference.plant_areas());
-    assert_eq!(state.arena_fixtures(), reference.arena_fixtures());
-    assert!(within_claims(&state));
-    // The match is as the visit left it, for the next to set out.
-    assert_eq!(state.chess().current().unwrap().number(), 1);
 }
 
 #[test]
@@ -2010,7 +1940,12 @@ fn a_floor_that_goes_from_under_the_duck_ends_the_visit_where_it_stands() {
     // what the duck stands on or walks along, the duck could neither stay
     // nor take the board away, and the visit is over before its birds steer
     // again. It leaves nothing of its own behind, and the match keeps its
-    // moves. Falling opens the drain, and Rain takes the floor.
+    // moves. The floor opens its drain, or goes altogether. Nothing of the
+    // Clock's takes the floor while the birds are there, but the visit does
+    // not count on that.
+    let layout = Layout::new(800.0 / 480.0);
+    let whole = closed_floor();
+    let banks: Vec<_> = crate::floor::test_drain(layout).slabs().collect();
     let moments = [
         "walking in",
         "playing",
@@ -2018,19 +1953,17 @@ fn a_floor_that_goes_from_under_the_duck_ends_the_visit_where_it_stands() {
         "carrying the case out",
     ];
     for (index, moment) in moments.into_iter().enumerate() {
-        for kind in [ClockEventKind::Falling, ClockEventKind::Rain] {
-            let mut state = clock(70 + index as u64);
-            state.admit_chess_visit().expect("a visit");
-            let stage = *state.chess_visit().unwrap().stage();
-            let drain = Layout::new(state.aspect_ratio()).drain_half_width();
+        for (floor, support) in [("an open drain", &banks[..]), ("no floor", &[][..])] {
+            let mut bench = Bench::new(70 + index as u64);
+            let stage = *bench.visit.stage();
+            let drain = layout.drain_half_width();
             assert!(stage.board.min.x < -drain && drain < stage.board.max.x);
-            let mut ticked = 0;
             loop {
-                let visit = state.chess_visit().expect("the visit goes on");
+                let visit = &bench.visit;
                 let played =
                     visit.phase() == Phase::Playing && visit.ticks() >= 2 * Pace::CLOCK.turn;
                 let there = match index {
-                    0 => visit.duck().task() == Task::Bringing && ticked >= 60,
+                    0 => visit.duck().task() == Task::Bringing && bench.ticked >= 60,
                     1 => played,
                     2 => visit.phase() == Phase::Clearing,
                     _ => visit.duck().task() == Task::Taking,
@@ -2039,38 +1972,30 @@ fn a_floor_that_goes_from_under_the_duck_ends_the_visit_where_it_stands() {
                     break;
                 }
                 if played {
-                    state.pack_chess_visit();
+                    bench.visit.pack();
                 }
-                ticks(&mut state, 1);
-                ticked += 1;
-                assert!(ticked < LONGEST, "{moment}: never came");
+                bench.tick_with(&whole, &[]);
+                assert!(bench.ticked < LONGEST, "{moment}: never came");
             }
-            let actions = actions_of(&state);
-            ClockScenario::step(
-                &mut state,
-                &[ClockAction::trigger_event(kind)],
-                Duration::ZERO,
-            );
-            assert_ne!(state.floor.mode(), ClockFloorMode::Closed, "{kind:?}");
-            ticks(&mut state, 1);
-            let what = format!("{moment}, {kind:?}");
-            if kind == ClockEventKind::Falling && index == 3 {
+            let actions = game(&bench.exhibition).revision().actions;
+            bench.tick_with(support, &[]);
+            let what = format!("{moment}, {floor}");
+            if support == &banks[..] && index == 3 {
                 // Carrying the case out, the duck is done with the board's
                 // place, and its own way is on a bank. It walks on out.
-                let visit = state.chess_visit().expect("the visit goes on");
-                assert_eq!(visit.trouble(), None, "{what}");
-                while state.chess_visit().is_some() {
-                    ticks(&mut state, 1);
-                    ticked += 1;
-                    assert!(ticked < LONGEST, "{what}: never left");
+                assert_eq!(bench.visit.trouble(), None, "{what}");
+                while !bench.visit.done() {
+                    bench.tick_with(support, &[]);
+                    assert!(bench.ticked < LONGEST, "{what}: never left");
                 }
+                assert!(!bench.visit.abandoned(), "{what}");
             } else {
-                assert!(state.chess_visit().is_none(), "{what}");
+                assert!(bench.visit.done(), "{what}");
+                assert!(bench.visit.abandoned(), "{what}");
             }
-            assert_eq!(own(&state), [], "{what}");
-            assert!(state.chess_state().is_none(), "{what}");
-            assert!(within_claims(&state), "{what}");
-            assert_eq!(actions_of(&state), actions, "{what}");
+            assert_eq!(bench.owned(), [], "{what}");
+            let now = game(&bench.exhibition).revision().actions;
+            assert_eq!(now, actions, "{what}");
         }
     }
 }
@@ -2173,182 +2098,56 @@ fn what_stays_on_the_stage_has_the_visit_pack_up_and_what_passes_does_not() {
 }
 
 #[test]
-fn ordinary_crows_keep_their_own_times_and_their_own_state_beside_the_chess_crow() {
-    use crate::crow::{CROW_TICKS, MAX_CROWS, Phase as CrowPhase};
-    use engine_common::ClockChessBird;
-    // By this age every crow of an ordinary visit has started for home.
-    const DEADLINE: u64 = 17 * 60;
-    let chess_crow = |state: &ClockState| {
-        let chess = state.chess_state()?;
-        chess
-            .actors
-            .iter()
-            .find(|actor| actor.bird == ClockChessBird::Crow)
-            .copied()
-    };
-    let crow_bodies = |state: &ClockState| -> Vec<usize> {
-        (0..MAX_CROWS)
-            .filter(|member| {
-                let body = crate::crow::body::crow(*member).id().entity;
-                entities(state).contains(&body)
-            })
-            .collect()
-    };
-    // A crow alone, and as many as come together, each beside the birds at
-    // the board.
-    for size in [1, MAX_CROWS] {
-        let mut state = clock(71);
-        state.admit_chess_visit().expect("a visit");
-        while state.chess_visit().unwrap().phase() != Phase::Playing {
-            ticks(&mut state, 1);
-        }
-        // The chess crow is in the scene, and it is the chess visit's: no
-        // crow visits the Clock, and the crows' state has none.
-        assert!(chess_crow(&state).is_some());
-        assert!(entities(&state).contains(&CROW));
-        assert!(state.crow_state().is_none() && state.crow_states().is_empty());
-        assert!(crow_bodies(&state).is_empty());
-        assert!(!state.arena.holds(arena::Owner::Crow));
-        let visit_id = state.chess_state().unwrap().visit_id;
-
-        // Crows come to visit beside it, with their own members, bodies
-        // and age, and the chess crow is none of them.
-        assert!(state.preview_crows(size), "{size} crows");
-        assert!(state.arena.holds(arena::Owner::Crow));
-        assert_eq!(crow_bodies(&state), (0..size).collect::<Vec<_>>());
-        let mut age = 0;
-        let mut most = 0;
-        while !state.crow_states().is_empty() {
-            let crows = state.crow_states();
-            most = most.max(crows.len());
-            assert!(crows.len() <= size, "{size} crows at {age}: {crows:?}");
-            assert!(
-                crows
-                    .iter()
-                    .all(|crow| usize::from(crow.member) < size && crow.age_ticks == age),
-                "{size} crows at {age}: {crows:?}"
-            );
-            assert_eq!(
-                state.crow_state().map(|crow| crow.member),
-                Some(crows[0].member)
-            );
-            // They start for home by their 17 seconds and none outlasts
-            // its 22, however long the chess crow stays.
-            assert!(age < CROW_TICKS, "{size} crows");
-            if age >= DEADLINE {
-                assert!(
-                    crows.iter().all(|crow| crow.phase == CrowPhase::Leaving),
-                    "{size} crows at {age}: {crows:?}"
-                );
-            }
-            // The chess crow is still in the scene, and still the chess
-            // visit's.
-            let chess = state.chess_state().expect("the chess visit goes on");
-            assert_eq!(chess.visit_id, visit_id);
-            assert!(chess_crow(&state).is_some(), "{size} crows at {age}");
-            assert!(entities(&state).contains(&CROW), "{size} crows at {age}");
-            ticks(&mut state, 1);
-            age += 1;
-        }
-        assert_eq!(most, size);
-        eprintln!("{size} ordinary crows beside the chess crow left after {age} ticks");
-
-        // The crows' visit is over and took what was its own. The chess
-        // visit goes on with its crow, which has now stayed longer than
-        // any ordinary crow may.
-        assert!(state.crow_state().is_none() && crow_bodies(&state).is_empty());
-        assert!(!state.arena.holds(arena::Owner::Crow));
-        assert!(state.arena.holds(arena::Owner::Chess));
-        let visit = state.chess_visit().expect("the chess visit goes on");
-        assert!(visit.crow().present() && !visit.crow().lost());
-        assert!(entities(&state).contains(&CROW));
-        ticks(&mut state, CROW_TICKS);
-        let visit = state.chess_visit().expect("the chess visit goes on");
-        assert!(visit.crow().present() && visit.crow().ticks() > CROW_TICKS);
-
-        // Crows that come as the chess visit packs up are left as they are
-        // when its crow leaves the arena.
-        assert!(state.preview_crows(size), "{size} crows again");
-        assert!(state.pack_chess_visit());
-        let mut age = 0;
-        while state.chess_visit().is_some() {
-            let crows = state.crow_states();
-            assert_eq!(crows.len(), size, "{size} crows at {age}: {crows:?}");
-            assert!(crows.iter().all(|crow| crow.age_ticks == age));
-            assert_eq!(crow_bodies(&state), (0..size).collect::<Vec<_>>());
-            ticks(&mut state, 1);
-            age += 1;
-            assert!(age < DEADLINE, "the chess visit never left");
-        }
-        assert!(!entities(&state).contains(&CROW));
-        assert!(chess_crow(&state).is_none() && state.chess_state().is_none());
-        assert!(!state.arena.holds(arena::Owner::Chess));
-        assert!(state.arena.holds(arena::Owner::Crow));
-        assert_eq!(state.crow_states().len(), size);
-        assert_eq!(crow_bodies(&state), (0..size).collect::<Vec<_>>());
-    }
-}
-
-#[test]
-fn a_stranded_spaceling_goes_by_the_chess_crow_as_by_the_crows_that_visit() {
+fn every_other_visitor_and_event_waits_for_the_birds_and_their_board_to_go() {
     use crate::crow::MAX_CROWS;
-    // What a spaceling is shown of the crows that visit the face, and of
-    // the crow at the board: where each is, and where it is going.
-    let visiting = |state: &ClockState| state.stranded_view().birds[..2 * MAX_CROWS].to_vec();
-    let at_the_board = |state: &ClockState| {
-        let birds = state.stranded_view().birds;
-        [birds[2 * MAX_CROWS], birds[2 * MAX_CROWS + 1]]
-    };
-    let mut state = clock(72);
-    assert!(state.stranded_view().birds.iter().all(Option::is_none));
-
-    // On its way in, the chess crow is going to its seat.
+    let mut state = clock(71);
     state.admit_chess_visit().expect("a visit");
-    ticks(&mut state, 30);
-    let crow = state.chess_visit().unwrap().crow();
-    assert_eq!(crow.task(), crow::Task::Coming);
-    assert_eq!(
-        at_the_board(&state),
-        [Some(crow.position()), Some(crow.seat())]
-    );
-    assert!(visiting(&state).iter().all(Option::is_none));
-
-    // Seated, it is going nowhere.
-    while state.chess_visit().unwrap().phase() != Phase::Playing {
+    let id = state.event_id();
+    let visit_id = state.chess_state().unwrap().visit_id;
+    // Whatever is asked for while the birds set up, play and pack up, they
+    // keep the scene: no preview or trigger starts anything, no crows come,
+    // and a preview is told what the birds are doing. They pack up 20
+    // seconds in.
+    let (mut ticked, mut told) = (0, Vec::new());
+    while state.chess_visit().is_some() {
+        if ticked > 0 && ticked % (5 * 60) == 0 {
+            let doing = if state.chess_visit().unwrap().packing() {
+                "The birds are packing up their chess board"
+            } else {
+                "The birds are playing chess"
+            };
+            for kind in ClockEventKind::ALL {
+                let preview = ClockAction::preview_event(kind);
+                ClockScenario::step(&mut state, &[preview], Duration::ZERO);
+                let notice = state.event_notice.map(|(notice, _)| notice);
+                assert_eq!(notice, Some(doing), "{kind:?} at {ticked}");
+                let trigger = ClockAction::trigger_event(kind);
+                ClockScenario::step(&mut state, &[trigger], Duration::ZERO);
+                assert_eq!(state.event_id(), id, "{kind:?} at {ticked}");
+                assert_eq!(state.event_kind(), Some(ClockEventKind::Chess));
+                assert!(state.active_event.is_none(), "{kind:?} at {ticked}");
+                assert!(state.duck_visit.is_none() && state.spider_visit.is_none());
+            }
+            for size in [1, MAX_CROWS] {
+                assert!(!state.preview_crows(size), "{size} crows at {ticked}");
+            }
+            assert!(state.crow_visit.is_none() && state.crow_states().is_empty());
+            let visit = state.chess_state().expect("the visit goes on");
+            assert_eq!(visit.visit_id, visit_id);
+            told.push(doing);
+            if ticked == 20 * 60 {
+                assert!(state.pack_chess_visit());
+            }
+        }
         ticks(&mut state, 1);
+        ticked += 1;
+        assert!(ticked < LONGEST, "the visit never left");
     }
-    let crow = state.chess_visit().unwrap().crow();
-    assert_eq!(crow.task(), crow::Task::Seated);
-    assert_eq!(at_the_board(&state), [Some(crow.position()), None]);
-
-    // Crows that visit meanwhile are shown as they are without it, and it
-    // beside them.
+    assert_eq!(told[..4], ["The birds are playing chess"; 4]);
+    assert!(told[4..].contains(&"The birds are packing up their chess board"));
+    // Once the birds have gone, crows come again.
     assert!(state.preview_crows(MAX_CROWS));
-    ticks(&mut state, 30);
-    let crows: Vec<_> = state
-        .crow_visit
-        .as_ref()
-        .expect("a visit of crows")
-        .crows()
-        .flat_map(|crow| [Some(crow.position), crow.destination()])
-        .collect();
-    assert!(!crows.is_empty());
-    let shown = visiting(&state);
-    assert_eq!(shown[..crows.len()], crows[..]);
-    assert!(shown[crows.len()..].iter().all(Option::is_none));
-    let crow = state.chess_visit().unwrap().crow();
-    assert_eq!(at_the_board(&state), [Some(crow.position()), None]);
-
-    // Once it has flown out it is shown no longer, though its visit goes on.
-    assert!(state.pack_chess_visit());
-    while state
-        .chess_visit()
-        .is_some_and(|visit| visit.crow().present())
-    {
-        ticks(&mut state, 1);
-    }
-    assert!(state.chess_visit().is_some(), "the duck is still going");
-    assert_eq!(at_the_board(&state), [None, None]);
+    assert_eq!(state.crow_states().len(), MAX_CROWS);
 }
 
 /// Whether both of the visit's birds are at their seats.
@@ -2464,6 +2263,27 @@ fn a_visit_still_there_when_its_two_minutes_are_up_is_over_where_it_stands() {
         (accounting.granted + 1, accounting.released + 1)
     );
     assert_eq!(actions_of(&state), 1);
+
+    // The run goes on as one that had no visit, its residents as they were,
+    // and the match as the visit left it, for the next to go on with.
+    for tick in 1..=600 {
+        ticks(&mut state, 1);
+        ticks(&mut reference, 1);
+        assert_eq!(entities(&state), entities(&reference), "tick {tick}");
+        let (now, without) = (state.arena_accounting(), reference.arena_accounting());
+        assert_eq!(now.steps, without.steps, "tick {tick}");
+        assert_eq!(now.bodies, without.bodies, "tick {tick}");
+        let owners = reference.arena.owners();
+        assert_eq!(state.arena.owners(), owners, "tick {tick}");
+    }
+    assert_eq!(
+        state.soil().unwrap().quads(),
+        reference.soil().unwrap().quads()
+    );
+    assert_eq!(state.plant_areas(), reference.plant_areas());
+    assert_eq!(state.arena_fixtures(), reference.arena_fixtures());
+    assert!(within_claims(&state));
+    assert_eq!(state.chess().current().unwrap().number(), 1);
 }
 
 #[test]

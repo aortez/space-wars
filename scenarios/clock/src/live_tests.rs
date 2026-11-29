@@ -57,6 +57,7 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
                             spider: bits & 8192 != 0,
                             coins: bits & 16384 != 0,
                             tanks: bits & 32768 != 0,
+                            chess: bits & 65536 != 0,
                         },
                     };
                     assert_eq!(
@@ -112,25 +113,29 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
         ClockAction::decode(&ClockAction::configure(longest)),
         Some(ClockAction::Configure(longest))
     );
+    // The previous version carried the switches in 16 bits.
     let mut previous_version = payload.clone();
-    previous_version[0] = 14;
-    previous_version.remove(14);
+    previous_version[0] = 15;
+    previous_version.drain(6..8);
     assert_eq!(
         ClockAction::decode(&Action::scenario(kind, previous_version)),
         None
     );
     // Exercise the current encoding too, rather than rejecting these merely
-    // because they have an older version prefix.
+    // because they have an older version prefix. A switch bit that names no
+    // event is refused as well.
     for (offset, invalid) in [
         (2, 13),
         (3, 3),
-        (6, 255),
-        (7, 4),
-        (8, 2),
-        (9, 0xff),
-        (12, 3),
-        (13, 2),
+        (6, 3),
+        (7, 0x80),
+        (8, 255),
+        (9, 4),
+        (10, 2),
+        (11, 0xff),
         (14, 3),
+        (15, 2),
+        (16, 3),
     ] {
         let mut bytes = payload.clone();
         bytes[offset] = invalid;
@@ -185,6 +190,7 @@ fn live_settings_preserve_falling_physics_and_reform_to_the_new_format() {
             spider: false,
             coins: false,
             tanks: false,
+            chess: false,
         },
         marquee_preset: ClockMarqueePreset::default(),
         rain_amount: ClockRainAmount::Varied,
@@ -255,6 +261,7 @@ fn live_cadence_changes_reschedule_only_when_needed_and_preserve_cooldowns() {
     settings.events.spider = false;
     settings.events.coins = false;
     settings.events.tanks = false;
+    settings.events.chess = false;
     ClockScenario::step(
         &mut state,
         &[ClockAction::configure(settings)],

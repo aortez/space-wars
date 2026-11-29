@@ -24,6 +24,7 @@ fn events(enabled: impl Fn(ClockEventKind) -> bool) -> ClockEvents {
         spider: enabled(ClockEventKind::Spider),
         coins: enabled(ClockEventKind::Coins),
         tanks: enabled(ClockEventKind::Tanks),
+        chess: enabled(ClockEventKind::Chess),
     }
 }
 

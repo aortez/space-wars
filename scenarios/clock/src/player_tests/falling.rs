@@ -320,6 +320,7 @@ fn automatic_falling_is_available_and_its_first_frame_matches_shared_physics() {
         spider: false,
         coins: false,
         tanks: false,
+        chess: false,
     };
     state.configure(settings);
     assert!(!state.automatic_events_suspended());
