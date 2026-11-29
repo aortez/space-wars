@@ -1338,6 +1338,7 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             "spider",
             "coins",
             "tanks",
+            "chess",
         ] {
             page = harness.change_clock_setting(&format!("pause.clock.{event}"), "Off", &page);
         }
@@ -1772,6 +1773,14 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
             control_value(&state, "launcher.settings.clock.spider"),
             Some("Off")
         );
+        // A visit to the chess board holds the slot for two minutes, longer
+        // than this smoke waits for an event. Headless tests cover its
+        // schedule.
+        let state = harness.activate_launcher_clock("launcher.settings.clock.chess", &state);
+        assert_eq!(
+            control_value(&state, "launcher.settings.clock.chess"),
+            Some("Off")
+        );
         assert_eq!(
             control_value(&state, "launcher.settings.clock.event-profile.next"),
             Some("Demo")
@@ -1792,7 +1801,10 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
             == (event.trigger == engine_common::ClockEventTrigger::Periodic
                 && !matches!(
                     event.kind,
-                    ClockEventKind::Duck | ClockEventKind::Crow | ClockEventKind::Spider
+                    ClockEventKind::Duck
+                        | ClockEventKind::Crow
+                        | ClockEventKind::Spider
+                        | ClockEventKind::Chess
                 ))));
         assert!((360..=600).contains(&initial.next_event_tick.unwrap()));
         let mut previous = None;
@@ -1853,8 +1865,9 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
                 ClockEventKind::Duck
                 | ClockEventKind::Crow
                 | ClockEventKind::Spider
-                | ClockEventKind::DigitSlide => {
-                    panic!("resident/time-change kind admitted to timed cadence smoke: {kind:?}");
+                | ClockEventKind::DigitSlide
+                | ClockEventKind::Chess => {
+                    panic!("a kind this smoke switches off was admitted: {kind:?}");
                 }
             }
             let soil = active.grass.as_ref().unwrap();
@@ -1895,6 +1908,7 @@ fn color_cycle_preview_preserves_time_and_resets_after_pause_restart_and_relaunc
             "launcher.settings.clock.spider",
             "launcher.settings.clock.coins",
             "launcher.settings.clock.tanks",
+            "launcher.settings.clock.chess",
         ] {
             assert_eq!(control_value(&state, id), Some("On"));
             state = harness.activate_guarded(id, &state);
@@ -2517,13 +2531,14 @@ fn arena_residents_share_a_visit_refuse_what_has_no_room_and_end_with_the_run() 
         let arena = resting.arena.as_ref().unwrap();
         assert_eq!(arena.claims, initial.arena.as_ref().unwrap().claims);
         assert!(arena.last_step.is_some());
-        // The residents rest on the floor the hills would take, so Tanks
-        // alone is refused, by placement.
+        // The residents rest along the floor, where the hills would rise and
+        // where the chess board and its birds' ways would be, so Tanks and
+        // Chess alone are refused, by placement.
         for event in &resting.events {
-            let tanks = event.kind == ClockEventKind::Tanks;
+            let placed = matches!(event.kind, ClockEventKind::Tanks | ClockEventKind::Chess);
             assert_eq!(
                 event.blocked_by_arena,
-                tanks.then_some(ClockArenaUnavailable::Placement),
+                placed.then_some(ClockArenaUnavailable::Placement),
                 "{:?}",
                 event.kind
             );
@@ -2559,9 +2574,9 @@ fn arena_residents_share_a_visit_refuse_what_has_no_room_and_end_with_the_run() 
         let run = refused.arena.as_ref().unwrap().accounting;
         assert_eq!((run.refused, run.worlds), (0, 1));
         // The spider's room is Meltdown's, so it is refused with them; Tanks
-        // is refused by placement before its room is counted.
+        // and Chess are refused by placement before their rooms are counted.
         for event in &refused.events {
-            let expected = if event.kind == ClockEventKind::Tanks {
+            let expected = if matches!(event.kind, ClockEventKind::Tanks | ClockEventKind::Chess) {
                 Some(ClockArenaUnavailable::Placement)
             } else {
                 matches!(

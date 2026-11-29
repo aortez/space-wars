@@ -612,6 +612,7 @@ enabled = true
                 spider: false,
                 coins: false,
                 tanks: false,
+                chess: false,
             };
             save_settings(&loaded.settings, &path).unwrap();
             assert_eq!(
@@ -778,6 +779,7 @@ enabled = true
                         | engine_common::ClockEventKind::Spider
                         | engine_common::ClockEventKind::Coins
                         | engine_common::ClockEventKind::Tanks
+                        | engine_common::ClockEventKind::Chess
                 )
             );
         }
@@ -808,6 +810,7 @@ enabled = true
                         | engine_common::ClockEventKind::Spider
                         | engine_common::ClockEventKind::Coins
                         | engine_common::ClockEventKind::Tanks
+                        | engine_common::ClockEventKind::Chess
                 )
             );
         }

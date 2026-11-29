@@ -181,7 +181,7 @@ fn font_settings_round_trip_and_reject_empty_or_unknown_pools() {
     else {
         panic!()
     };
-    for (index, value) in [(9, 4), (10, 2), (11, 0), (11, 16)] {
+    for (index, value) in [(11, 4), (12, 2), (13, 0), (13, 16)] {
         let mut invalid = payload.clone();
         invalid[index] = value;
         assert_eq!(ClockAction::decode(&Action::scenario(kind, invalid)), None);

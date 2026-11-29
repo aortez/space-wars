@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 pub const CLOCK_STATE_COMMAND: &str = "clock state";
 pub const CLOCK_TRIGGER_COMMAND: &str = "clock trigger";
 pub const CLOCK_MESSAGE_COMMAND: &str = "clock message";
-pub const CLOCK_STATE_SCHEMA_VERSION: u32 = 31;
+pub const CLOCK_STATE_SCHEMA_VERSION: u32 = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockEventInfo {
@@ -31,6 +31,10 @@ pub struct ClockEventInfo {
     /// another spider.
     #[serde(default)]
     pub blocked_by_spider: bool,
+    /// The birds are at the chess board, and every event, Chess among them,
+    /// waits for them and their board to go.
+    #[serde(default)]
+    pub blocked_by_chess: bool,
     /// Why the run's arena would refuse the event now, if it would.
     #[serde(default)]
     pub blocked_by_arena: Option<engine_common::ClockArenaUnavailable>,
@@ -620,6 +624,7 @@ mod tests {
             blocked_by_crow: false,
             blocked_by_tanks: false,
             blocked_by_spider: false,
+            blocked_by_chess: false,
             blocked_by_arena: Some(ClockArenaUnavailable::LayoutIncompatible),
             blocked_by_unknown_time: true,
             automatic_ready_at_tick: 0,
@@ -1745,6 +1750,7 @@ mod tests {
             blocked_by_crow: false,
             blocked_by_tanks: false,
             blocked_by_spider: false,
+            blocked_by_chess: false,
             blocked_by_arena: None,
             blocked_by_unknown_time: false,
             automatic_ready_at_tick: 0,

@@ -1167,6 +1167,7 @@ fn clock_settings_pages_render_at_each_size() {
         ClockRainAmount, ClockSettings, ClockThemeChoice, ClockTimeFormat, Scenario,
     };
     use scenario_clock::{ClockAction, ClockConfig, ClockDate, ClockReading, ClockScenario};
+    use slint::Model;
     use std::time::Duration;
     let windows = Rc::new(RefCell::new(Vec::new()));
     slint::platform::set_platform(Box::new(TestPlatform(windows.clone()))).unwrap();
@@ -1214,15 +1215,20 @@ fn clock_settings_pages_render_at_each_size() {
         let face = crate::thruster_visual_tests::raster(&frames[0], viewport);
         // Focus on Events, or the launcher's Renderer, on Theme, on Cell Swap
         // under its heading, on Crow under its own, and on Rain at the end of
-        // the Events page.
+        // the Events page. Each is found by its ID, so a row added above it
+        // moves the focus with it.
         for (menu, page, focus, name) in
             [Menu::Pause, Menu::Launcher].into_iter().flat_map(|menu| {
+                let top = match menu {
+                    Menu::Pause => "events",
+                    Menu::Launcher => "renderer",
+                };
                 [
-                    (Page::Top, if menu == Menu::Pause { 1 } else { 2 }, "top"),
-                    (Page::Look, 2, "look"),
-                    (Page::Events, 2, "events"),
-                    (Page::Events, 12, "events-visitors"),
-                    (Page::Events, 19, "events-room"),
+                    (Page::Top, top, "top"),
+                    (Page::Look, "theme", "look"),
+                    (Page::Events, "cell-swap", "events"),
+                    (Page::Events, "crow", "events-visitors"),
+                    (Page::Events, "rain", "events-room"),
                 ]
                 .map(|(page, focus, name)| (menu, page, focus, name))
             })
@@ -1247,7 +1253,11 @@ fn clock_settings_pages_render_at_each_size() {
                     format!("launcher-{name}")
                 }
             };
-            menu.set_focus(&ui, focus);
+            let index = crate::clock_menu::page_rows(&ui, menu)
+                .iter()
+                .position(|row| row.id == focus)
+                .unwrap_or_else(|| panic!("{name}: no {focus} row"));
+            menu.set_focus(&ui, index as i32);
             // The list scrolls to the focused row in a change handler, which
             // runs with the timers.
             slint::platform::update_timers_and_animations();

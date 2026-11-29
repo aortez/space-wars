@@ -1256,6 +1256,15 @@ fn validate_clock_trigger(
     } else if clock
         .events
         .iter()
+        .any(|event| event.kind == request.event && event.blocked_by_chess)
+    {
+        Some((
+            ControlFailureCode::ActionUnavailable,
+            "The birds are playing chess; wait for them and their board to leave",
+        ))
+    } else if clock
+        .events
+        .iter()
         .any(|event| event.kind == request.event && event.blocked_by_duck)
     {
         Some((
@@ -1292,6 +1301,16 @@ fn validate_clock_trigger(
             } else {
                 "The spider waits for the duck, crow or event to finish"
             },
+        ))
+    } else if request.event == engine_common::ClockEventKind::Chess
+        && clock
+            .stranded
+            .as_ref()
+            .is_some_and(|stranded| stranded.spaceling.is_some())
+    {
+        Some((
+            ControlFailureCode::ActionUnavailable,
+            "Chess waits for the spaceling to leave",
         ))
     } else if let Some(unavailable) = clock
         .events
@@ -1800,6 +1819,103 @@ mod tests {
                 result.unwrap();
             }
         }
+    }
+
+    #[test]
+    fn a_trigger_waits_for_the_birds_at_the_chess_board_and_chess_for_a_stranded_spaceling() {
+        use crate::client_scenarios::{ScenarioStartMode, registration};
+        use crate::render::Viewport;
+        use engine_common::{
+            ClockArenaUnavailable, ClockEventKind, ClockStrandedPhase, ClockStrandedSpaceling,
+            ClockStrandedState, Settings,
+        };
+        use scenario_clock::{ClockAction, ClockReading};
+        let mut scenario = registration("clock")
+            .unwrap()
+            .create(
+                42,
+                &Settings::default(),
+                Viewport::new(800.0, 480.0),
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        let reading = ClockAction::set_reading(ClockReading::new(10, 8, 0).unwrap());
+        scenario.step(&[reading], Duration::ZERO);
+        let ui = UiState {
+            schema_version: UI_STATE_SCHEMA_VERSION,
+            revision: 1,
+            screen: UiScreen::Gameplay,
+            active_scenario: Some("clock".into()),
+            selected_scenario: "clock".into(),
+            selected_control: None,
+            controls: vec![],
+            actions: vec![],
+            scenario_revision: Some(7),
+            paused: false,
+            benchmark_active: false,
+            error: None,
+        };
+        let published = |scenario: &dyn crate::client_scenarios::ClientScenario| {
+            let mut clock = scenario.clock_state().unwrap();
+            clock.scenario_revision = 7;
+            clock
+        };
+        let idle = published(scenario.as_ref());
+
+        // While the birds are at the board, every event waits for them and
+        // their board to go, Chess among them.
+        let preview = ClockAction::preview_event(ClockEventKind::Chess);
+        scenario.step(&[preview], Duration::ZERO);
+        scenario.step(&[], Duration::from_millis(16));
+        let clock = published(scenario.as_ref());
+        assert_eq!(clock.event_kind, Some(ClockEventKind::Chess));
+        assert!(clock.chess.is_some());
+        for entry in &clock.events {
+            assert!(entry.blocked_by_chess, "{:?}", entry.kind);
+            let request = ClockTriggerRequest::new(&clock, entry.kind);
+            let failure = validate_clock_trigger(&request, &ui, &clock).unwrap_err();
+            assert_eq!(failure.code, ControlFailureCode::ActionUnavailable);
+            assert_eq!(
+                failure.message,
+                "The birds are playing chess; wait for them and their board to leave"
+            );
+        }
+
+        // A spaceling a fight left behind keeps the birds away, and only
+        // them. The Clock publishes it as no place for their board.
+        let mut clock = idle;
+        assert!(clock.events.iter().all(|entry| !entry.blocked_by_chess));
+        clock.stranded = Some(ClockStrandedState {
+            spaceling: Some(ClockStrandedSpaceling {
+                fight_id: 1,
+                slot: 0,
+                phase: ClockStrandedPhase::Standing,
+                phase_tick: 0,
+                age_ticks: 0,
+                position_milli: [0, 0],
+                facing_right: true,
+                perch: None,
+                flags: 0,
+                flights: 0,
+                knockdowns: 0,
+                dodges: 0,
+                leaving: None,
+            }),
+            flag: None,
+            accounting: Default::default(),
+        });
+        let chess = clock
+            .events
+            .iter_mut()
+            .find(|entry| entry.kind == ClockEventKind::Chess)
+            .unwrap();
+        chess.blocked_by_arena = Some(ClockArenaUnavailable::Placement);
+        let request = ClockTriggerRequest::new(&clock, ClockEventKind::Chess);
+        let failure = validate_clock_trigger(&request, &ui, &clock).unwrap_err();
+        assert_eq!(failure.code, ControlFailureCode::ActionUnavailable);
+        assert_eq!(failure.message, "Chess waits for the spaceling to leave");
+        let request = ClockTriggerRequest::new(&clock, ClockEventKind::ColorCycle);
+        validate_clock_trigger(&request, &ui, &clock).unwrap();
     }
 
     #[test]

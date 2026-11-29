@@ -53,12 +53,16 @@ fn next_cycles_enabled_events_in_all_profiles_without_changing_preferences() {
     ] {
         let mut state = ready(profile);
         let settings = state.settings();
-        // The spider waits for the duck and the crow, which visit throughout.
+        // The spider, Tanks and Chess wait for the duck and the crow, which
+        // visit throughout.
         let enabled: Vec<_> = ClockEventKind::ALL
             .into_iter()
             .filter(|kind| {
                 settings.events.enabled(*kind)
-                    && !matches!(kind, ClockEventKind::Spider | ClockEventKind::Tanks)
+                    && !matches!(
+                        kind,
+                        ClockEventKind::Spider | ClockEventKind::Tanks | ClockEventKind::Chess
+                    )
             })
             .collect();
         let repeated = enabled
@@ -101,6 +105,7 @@ fn no_enabled_events_is_a_bounded_noop_and_feedback_expires_only_while_running()
         spider: false,
         coins: false,
         tanks: false,
+        chess: false,
     };
     next(&mut state);
     assert_eq!(state.event_id(), 0);
@@ -154,12 +159,30 @@ fn replacing_each_live_event_recovers_its_resources_and_keeps_the_latest_time() 
             spider: false,
             coins: false,
             tanks: false,
+            chess: false,
         };
         ClockScenario::step(
             &mut state,
             &[ClockAction::configure(settings)],
             Duration::ZERO,
         );
+        if kind == ClockEventKind::Chess {
+            // Switched off, Chess sends the birds at the board home, and Next
+            // waits for them and their board to go.
+            assert!(state.chess_visit().unwrap().packing());
+            next(&mut state);
+            assert_eq!(state.event_kind(), Some(ClockEventKind::Chess));
+            assert_eq!(
+                state.event_notice.unwrap().0,
+                "The birds are packing up their chess board"
+            );
+            let mut ticked = 0;
+            while state.chess_visit().is_some() {
+                ClockScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
+                ticked += 1;
+                assert!(ticked < 60 * 60, "the birds never left");
+            }
+        }
         next(&mut state);
         assert_eq!(
             state.event_kind(),
@@ -241,6 +264,7 @@ fn next_after_automatic_or_preview_events_follows_the_last_started_kind() {
             spider: true,
             coins: true,
             tanks: true,
+            chess: true,
         };
         ClockScenario::step(
             &mut state,
@@ -249,12 +273,21 @@ fn next_after_automatic_or_preview_events_follows_the_last_started_kind() {
         );
         next(&mut state);
         // The spider waits for the Slot Machine before it in the catalog, so
-        // Next moves on to Coins, and Falling waits for the spider.
+        // Next moves on to Coins, and Falling waits for the spider. Chess
+        // waits for Tanks in the same way. Next sends the birds at the chess
+        // board home, and starts nothing else.
         let expected = match kind {
             ClockEventKind::SlotMachine => ClockEventKind::Coins,
             ClockEventKind::Spider => ClockEventKind::ColorCycle,
+            ClockEventKind::Tanks => ClockEventKind::Falling,
+            ClockEventKind::Chess => ClockEventKind::Chess,
             _ => ClockEventKind::ALL[(kind as usize + 1) % ClockEventKind::ALL.len()],
         };
-        assert_eq!(state.last_started_event, Some(expected));
+        assert_eq!(state.last_started_event, Some(expected), "after {kind:?}");
+        assert_eq!(
+            state.chess_visit().is_some_and(chess::Visit::packing),
+            kind == ClockEventKind::Chess,
+            "after {kind:?}"
+        );
     }
 }

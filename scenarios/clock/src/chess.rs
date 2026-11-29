@@ -41,7 +41,11 @@ mod visit;
 /// What a bird of a visit to the board is doing, for whatever draws it or
 /// reports it.
 pub use engine_common::ClockChessPose as Pose;
-pub use visit::{LOOK_TICKS, MOVE_TICKS, Phase, Show, Trouble, Visit};
+pub use visit::{LOOK_TICKS, MOVE_TICKS, Phase, Show, Trouble, VISIT_TICKS, Visit};
+
+/// How long after a visit has gone the schedule waits before it can bring
+/// the birds back, counted as every event's reuse delay is.
+pub const REUSE_TICKS: u64 = 120 * FIXED_HZ as u64;
 
 /// The players.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -218,17 +222,47 @@ impl FixtureStart {
 }
 
 /// Why a visit to the board was turned away. Nothing changed: the scene and
-/// the match are as they were.
+/// the match are as they were. The birds have the scene to themselves for
+/// their visit, so they wait for every other visitor and event to go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// A visit is at the board already.
     Busy,
-    /// An event or a duck's visit has the floor to itself.
-    Floor,
+    /// A player's duck is in the scene.
+    Player,
+    /// A duck is visiting.
+    Duck,
+    /// A crow is visiting.
+    Crow,
+    /// A spider is visiting.
+    Spider,
+    /// A spaceling a Tanks fight left behind is in the scene.
+    Stranded,
+    /// An event is under way.
+    Event,
     /// No stage stands clear, supported and dry below the digits.
     Stage(stage::Refusal),
     /// The arena cannot take the board.
     Arena(engine_common::ClockArenaUnavailable),
+}
+
+impl Refusal {
+    /// What a person who asked for the visit is told.
+    pub const fn notice(self) -> &'static str {
+        match self {
+            Self::Busy => "The birds are already at the chess board",
+            Self::Player => "Dismiss your duck to play chess",
+            Self::Duck => "Chess waits for the duck to leave",
+            Self::Crow => "Chess waits for the crow to leave",
+            Self::Spider => "Chess waits for the spider to leave",
+            Self::Stranded => "Chess waits for the spaceling to leave",
+            Self::Event => "Chess waits for the event to finish",
+            // What the arena says of a place it has no room for, as the
+            // Clock publishes a stage that cannot be found.
+            Self::Stage(_) => engine_common::ClockArenaUnavailable::Placement.notice(),
+            Self::Arena(unavailable) => unavailable.notice(),
+        }
+    }
 }
 
 /// What the birds do at the board in a tick.

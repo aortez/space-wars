@@ -72,13 +72,17 @@ fn next_event_cycles_compatible_events_and_blocked_previews_do_not_evict_anythin
     state.configure(settings);
     let session = state.player_duck_state();
     for cycle in 0..3 {
-        // The spider waits for the player's duck.
+        // The spider and the birds at the chess board wait for the player's
+        // duck.
         for event in ClockEventKind::ALL
             .into_iter()
             .filter(|k| {
                 !matches!(
                     k,
-                    ClockEventKind::Duck | ClockEventKind::Spider | ClockEventKind::Tanks
+                    ClockEventKind::Duck
+                        | ClockEventKind::Spider
+                        | ClockEventKind::Tanks
+                        | ClockEventKind::Chess
                 )
             })
             .filter(|k| cycle == 0 || *k != ClockEventKind::Crow)
@@ -119,7 +123,11 @@ fn next_event_cycles_compatible_events_and_blocked_previews_do_not_evict_anythin
         assert_eq!(state.player_duck_state(), duck);
         assert_eq!(
             state.event_notice.unwrap().0,
-            if state.event_blocked_by_crow(event) {
+            if event == ClockEventKind::Chess {
+                // The birds at the chess board name the player's duck before
+                // the crows.
+                "Dismiss your duck to play chess"
+            } else if state.event_blocked_by_crow(event) {
                 "Crow is already visiting"
             } else {
                 "Dismiss your duck to preview this event"

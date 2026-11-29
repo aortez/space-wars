@@ -79,9 +79,11 @@ impl ClockState {
 
     pub fn event_blocked_by_duck(&self, kind: ClockEventKind) -> bool {
         self.duck_visit.is_some()
-            && (matches!(kind, ClockEventKind::Duck | ClockEventKind::Tanks)
-                || (kind == ClockEventKind::Meltdown
-                    && self.config.water_lab != ClockWaterLab::Off))
+            && (matches!(
+                kind,
+                ClockEventKind::Duck | ClockEventKind::Tanks | ClockEventKind::Chess
+            ) || (kind == ClockEventKind::Meltdown
+                && self.config.water_lab != ClockWaterLab::Off))
     }
 
     pub(super) fn sync_event_schedule(&mut self) {
@@ -104,6 +106,7 @@ impl ClockState {
             spider: enabled(ClockEventKind::Spider),
             coins: enabled(ClockEventKind::Coins),
             tanks: enabled(ClockEventKind::Tanks),
+            chess: enabled(ClockEventKind::Chess),
         };
         self.schedule
             .configure(self.config.event_profile, effective);
@@ -123,6 +126,12 @@ impl ClockState {
         }
         if self.event_kind() == Some(ClockEventKind::Tanks) {
             self.event_notice = Some(("Tanks is using the arena", self.schedule.tick + 120));
+            return;
+        }
+        // The birds at the chess board have the scene to themselves, and no
+        // player takes either of them over.
+        if let Some(notice) = self.chess_notice() {
+            self.event_notice = Some((notice, self.schedule.tick + 2 * u64::from(FIXED_HZ)));
             return;
         }
         let session = self.player_duck_sequence + 1;

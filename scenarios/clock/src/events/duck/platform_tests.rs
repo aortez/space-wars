@@ -684,6 +684,7 @@ fn mixed_spawns_replay_both_personalities_without_changing_courses_or_schedules(
                     spider: false,
                     coins: false,
                     tanks: false,
+                    chess: false,
                 },
                 ..ClockConfig::default()
             },

@@ -245,6 +245,7 @@ fn automatic_rain_and_wet_digit_changes_preserve_the_visit_settings_and_volume()
         spider: false,
         coins: false,
         tanks: false,
+        chess: false,
     };
     state.configure(settings);
     let session = state.player_duck_session();

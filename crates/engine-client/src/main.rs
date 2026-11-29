@@ -4286,6 +4286,7 @@ mod tests {
                     spider: false,
                     coins: false,
                     tanks: false,
+                    chess: false,
                 },
                 marquee_preset: engine_common::ClockMarqueePreset::TextRibbon,
                 marquee_message: "CUSTOM TEXT".parse().unwrap(),

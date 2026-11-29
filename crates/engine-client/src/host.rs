@@ -225,6 +225,7 @@ impl ScenarioControls {
                         && !entry.blocked_by_tanks
                         && !entry.blocked_by_crow
                         && !entry.blocked_by_spider
+                        && !entry.blocked_by_chess
                         && !entry.blocked_by_unknown_time
                 })
         }) {

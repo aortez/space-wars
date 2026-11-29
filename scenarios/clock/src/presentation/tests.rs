@@ -452,12 +452,16 @@ fn resize_and_preview_replacement_release_content_and_restore_latest_time() {
             &[ClockAction::preview_event(kind)],
             Duration::ZERO,
         );
-        // A crow comes in beside the Marquee; the spider waits for it.
+        // A crow comes in beside the Marquee; the spider and the birds at the
+        // chess board wait for it.
         assert_eq!(
             state.marquee_state().is_some(),
             matches!(
                 kind,
-                ClockEventKind::Marquee | ClockEventKind::Crow | ClockEventKind::Spider
+                ClockEventKind::Marquee
+                    | ClockEventKind::Crow
+                    | ClockEventKind::Spider
+                    | ClockEventKind::Chess
             )
         );
         state.set_aspect_ratio(0.75);

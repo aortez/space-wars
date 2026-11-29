@@ -29,6 +29,7 @@ const DIGIT_SLIDE_ONLY: ClockEvents = ClockEvents {
     spider: false,
     coins: false,
     tanks: false,
+    chess: false,
 };
 
 fn ready_with(aspect: f32, seed: u64, time: [u8; 3], sliding: bool) -> ClockState {
@@ -574,6 +575,36 @@ fn it_stays_through_the_events_that_leave_the_digits_standing() {
         assert_eq!(state.stranded.accounting.stranded, 1);
         assert!(state.arena.holds(Owner::Stranded));
     }
+}
+
+#[test]
+fn the_birds_at_the_chess_board_wait_for_it_to_go() {
+    let mut state = stranded(5.0 / 3.0, 42);
+    let id = state.event_id();
+    assert_eq!(
+        state.admit_chess_visit(),
+        Err(crate::chess::Refusal::Stranded)
+    );
+    // The Clock publishes it as a place the board cannot have.
+    assert_eq!(
+        state.event_blocked_by_arena(ClockEventKind::Chess),
+        Some(crate::Unavailable::Placement)
+    );
+    act(
+        &mut state,
+        ClockAction::preview_event(ClockEventKind::Chess),
+    );
+    assert_eq!(
+        state.event_notice.map(|(notice, _)| notice),
+        Some("Chess waits for the spaceling to leave")
+    );
+    assert!(state.chess_visit().is_none());
+    assert_eq!(state.event_id(), id);
+    assert!(state.stranded.spaceling.is_some());
+    // A resize ends its stay at once, and the birds come in the new view.
+    state.set_aspect_ratio(4.0 / 3.0);
+    assert!(state.stranded.spaceling.is_none());
+    assert_eq!(state.admit_chess_visit(), Ok(()));
 }
 
 /// A spaceling the fight at `seed` left, down on the floor at `x` as Falling

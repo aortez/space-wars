@@ -76,12 +76,11 @@ pub use arena::{
     ARENA_CAPACITY, ArenaAccounting, MAX_ARENA_CLAIMS, MAX_RESIDENT_CLAIMS, Population, Remap,
     Unavailable,
 };
-/// The switch bitfield's high byte may only carry bits the catalog defines, so
-/// this is derived from the catalog rather than written out: a new event kind
-/// that widened the field without widening this check would make every
-/// `configure` fail to decode, and the dropped action would leave the client
-/// waiting on a request the host never applied.
-const _: () = assert!(ClockEventKind::ALL.len() == u16::BITS as usize);
+/// Each event's switch travels as one bit of the Configure action's 32-bit
+/// field, at the bit its kind's number names, and decoding refuses a bit
+/// that names no kind. Both follow the catalog, so a new event kind needs
+/// only a bit to spare.
+const _: () = assert!(ClockEventKind::ALL.len() <= u32::BITS as usize);
 
 pub use digit_surfaces::{
     DigitSurface, Footprint, Retirement, SurfaceAccounting, SurfaceChange, SurfaceChangeKind,
@@ -116,7 +115,7 @@ pub use spider::visit::EXIT_GRACE_TICKS as SPIDER_EXIT_GRACE_TICKS;
 /// How long a change of theme takes to fade in (#457).
 pub use theme::FADE_TICKS as THEME_FADE_TICKS;
 
-pub const CLOCK_ACTION_VERSION: u16 = 15;
+pub const CLOCK_ACTION_VERSION: u16 = 16;
 pub const CLOCK_ACTION_SET_READING: u32 = 1;
 pub const CLOCK_ACTION_TRIGGER_EVENT: u32 = 3;
 pub const CLOCK_ACTION_CONFIGURE: u32 = 4;
@@ -133,7 +132,7 @@ pub const CLOCK_OBSERVATION_VERSION: u16 = 2;
 const DEFAULT_ASPECT_RATIO: f32 = 800.0 / 480.0;
 const MIN_ASPECT_RATIO: f32 = 0.25;
 const MAX_ASPECT_RATIO: f32 = 4.0;
-const MAX_CONFIGURE_BYTES: usize = 15 + engine_common::MAX_CLOCK_MESSAGE_BYTES;
+const MAX_CONFIGURE_BYTES: usize = 17 + engine_common::MAX_CLOCK_MESSAGE_BYTES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClockReading {
@@ -212,8 +211,8 @@ impl ClockAction {
             ClockEventProfile::Calm => 1,
             ClockEventProfile::Demo => 2,
         });
-        let flags = ClockEventKind::ALL.into_iter().fold(0u16, |flags, kind| {
-            flags | (u16::from(settings.events.enabled(kind)) << kind as u8)
+        let flags = ClockEventKind::ALL.into_iter().fold(0u32, |flags, kind| {
+            flags | (u32::from(settings.events.enabled(kind)) << kind as u8)
         });
         payload.extend_from_slice(&flags.to_le_bytes());
         payload.push(settings.marquee_preset as u8);
@@ -300,14 +299,19 @@ impl ClockAction {
                 .into_iter()
                 .find(|kind| *kind as u8 == payload[2])
                 .map(Self::PreviewEvent),
-            (CLOCK_ACTION_CONFIGURE, 16..=MAX_CONFIGURE_BYTES)
-                if payload[8] <= 1 && payload[10] <= 1 =>
+            (CLOCK_ACTION_CONFIGURE, 18..=MAX_CONFIGURE_BYTES)
+                if payload[10] <= 1 && payload[12] <= 1 =>
             {
+                let flags = u32::from_le_bytes(payload[4..8].try_into().ok()?);
+                if flags >> ClockEventKind::ALL.len() != 0 {
+                    return None;
+                }
+                let on = |kind: ClockEventKind| flags & (1 << kind as u8) != 0;
                 Some(Self::Configure(ClockSettings {
                     fonts: ClockFontSettings {
-                        selected: *ClockFont::ALL.get(usize::from(payload[9]))?,
-                        rotate: payload[10] != 0,
-                        pool: ClockFontPool::from_bits(payload[11])?,
+                        selected: *ClockFont::ALL.get(usize::from(payload[11]))?,
+                        rotate: payload[12] != 0,
+                        pool: ClockFontPool::from_bits(payload[13])?,
                     },
                     time_format: match payload[2] {
                         12 => ClockTimeFormat::TwelveHour,
@@ -321,31 +325,32 @@ impl ClockAction {
                         _ => return None,
                     },
                     events: ClockEvents {
-                        falling: payload[4] & 1 != 0,
-                        color_cycle: payload[4] & 2 != 0,
-                        meltdown: payload[4] & 4 != 0,
-                        duck: payload[4] & 8 != 0,
-                        marquee: payload[4] & 16 != 0,
-                        digit_slide: payload[4] & 32 != 0,
-                        rain: payload[4] & 64 != 0,
-                        crow: payload[4] & 128 != 0,
-                        explosion: payload[5] & 1 != 0,
-                        aquarium: payload[5] & 2 != 0,
-                        cell_swap: payload[5] & 4 != 0,
-                        grass: payload[5] & 8 != 0,
-                        slot_machine: payload[5] & 16 != 0,
-                        spider: payload[5] & 32 != 0,
-                        coins: payload[5] & 64 != 0,
-                        tanks: payload[5] & 128 != 0,
+                        falling: on(ClockEventKind::Falling),
+                        color_cycle: on(ClockEventKind::ColorCycle),
+                        meltdown: on(ClockEventKind::Meltdown),
+                        duck: on(ClockEventKind::Duck),
+                        marquee: on(ClockEventKind::Marquee),
+                        digit_slide: on(ClockEventKind::DigitSlide),
+                        rain: on(ClockEventKind::Rain),
+                        crow: on(ClockEventKind::Crow),
+                        explosion: on(ClockEventKind::Explosion),
+                        aquarium: on(ClockEventKind::Aquarium),
+                        cell_swap: on(ClockEventKind::CellSwap),
+                        grass: on(ClockEventKind::Grass),
+                        slot_machine: on(ClockEventKind::SlotMachine),
+                        spider: on(ClockEventKind::Spider),
+                        coins: on(ClockEventKind::Coins),
+                        tanks: on(ClockEventKind::Tanks),
+                        chess: on(ClockEventKind::Chess),
                     },
-                    marquee_preset: *ClockMarqueePreset::ALL.get(usize::from(payload[6]))?,
-                    rain_amount: *ClockRainAmount::ALL.get(usize::from(payload[7]))?,
+                    marquee_preset: *ClockMarqueePreset::ALL.get(usize::from(payload[8]))?,
+                    rain_amount: *ClockRainAmount::ALL.get(usize::from(payload[9]))?,
                     crow_water_tolerance: *ClockCrowWaterTolerance::ALL
-                        .get(usize::from(payload[12]))?,
-                    lamps: *ClockLampMode::ALL.get(usize::from(payload[13]))?,
-                    theme: *ClockThemeChoice::ALL.get(usize::from(payload[14]))?,
-                    show_date: payload[8] != 0,
-                    marquee_message: std::str::from_utf8(&payload[15..]).ok()?.parse().ok()?,
+                        .get(usize::from(payload[14]))?,
+                    lamps: *ClockLampMode::ALL.get(usize::from(payload[15]))?,
+                    theme: *ClockThemeChoice::ALL.get(usize::from(payload[16]))?,
+                    show_date: payload[10] != 0,
+                    marquee_message: std::str::from_utf8(&payload[17..]).ok()?.parse().ok()?,
                 }))
             }
             _ => None,
@@ -1004,6 +1009,12 @@ impl ClockState {
         if !settings.events.grass {
             self.ceiling.disable_delivery();
         }
+        // Switched off, Chess sends the birds at the board home, and they
+        // take their board with them. A visit previewed while it was off
+        // stays for any other change.
+        if self.config.events.chess && !settings.events.chess {
+            self.pack_chess_visit();
+        }
         self.config.events = settings.events;
         self.config.marquee_preset = settings.marquee_preset;
         self.config.marquee_message = settings.marquee_message;
@@ -1156,16 +1167,26 @@ impl ClockState {
     pub fn lifecycle(&self) -> EventLifecycle {
         self.schedule.lifecycle
     }
+    /// The event under way: the active event, or Chess while a visit to the
+    /// board holds the event slot.
     pub fn event_kind(&self) -> Option<ClockEventKind> {
-        self.active_event.as_ref().map(ActiveEvent::kind)
-    }
-    pub fn event_phase(&self) -> Option<EventPhase> {
-        self.active_event.as_ref().map(ActiveEvent::phase)
-    }
-    pub fn phase_tick(&self) -> u64 {
         self.active_event
             .as_ref()
-            .map_or(self.schedule.lifecycle_tick, ActiveEvent::phase_tick)
+            .map(ActiveEvent::kind)
+            .or(self.chess_visit.as_ref().map(|_| ClockEventKind::Chess))
+    }
+    pub fn event_phase(&self) -> Option<EventPhase> {
+        self.active_event
+            .as_ref()
+            .map(ActiveEvent::phase)
+            .or(self.chess_visit.as_ref().map(|visit| visit.phase().into()))
+    }
+    pub fn phase_tick(&self) -> u64 {
+        match (&self.active_event, &self.chess_visit) {
+            (Some(event), _) => event.phase_tick(),
+            (None, Some(visit)) => visit.ticks(),
+            (None, None) => self.schedule.lifecycle_tick,
+        }
     }
     /// The digits' colors now: the look's, as the running event colors them
     /// (#457).
@@ -1398,21 +1419,64 @@ impl ClockState {
     /// digits. Its duck comes from the edge of the view on its side with the
     /// board packed, to set it up there, and its crow from the edge on the
     /// other side. The visit plays the run's unfinished match, or a new one,
-    /// with the duck at the left where it can be. Refused, changing nothing,
-    /// while a visit is at the board, while an event or a duck's visit has
-    /// the floor to itself, where no stage stands clear, supported and dry,
-    /// as over an open drain, and when the arena cannot take the visit.
+    /// with the duck at the left where it can be. The birds have the scene to
+    /// themselves: their visit holds the event slot, as an event does, until
+    /// they and their board have gone, and every other visitor and event
+    /// waits for them. Refused, changing nothing, for each reason a
+    /// [`chess::Refusal`] names: while anyone else visits or an event is
+    /// under way, where no stage stands clear, supported and dry, and when
+    /// the arena cannot take the visit.
     pub fn admit_chess_visit(&mut self) -> Result<(), chess::Refusal> {
-        use chess::stage::{Scene, Side, Stage};
-        if self.chess_visit.is_some() {
-            return Err(chess::Refusal::Busy);
+        if let Some(refusal) = self.chess_refusal() {
+            return Err(refusal);
         }
-        if self.duck_visit.is_some()
-            || self.floor.mode() == engine_common::ClockFloorMode::EventOwned
-        {
-            return Err(chess::Refusal::Floor);
-        }
+        // Only an event or a duck's visit takes the floor, and the birds
+        // wait for both.
+        debug_assert_eq!(self.floor.mode(), engine_common::ClockFloorMode::Closed);
         let layout = Layout::new(self.aspect_ratio());
+        let stage = self.chess_stage(layout).map_err(chess::Refusal::Stage)?;
+        let mut owners = self.arena_owners();
+        owners.push(arena::Owner::Chess);
+        self.arena.admit(&owners).map_err(chess::Refusal::Arena)?;
+        // The ceiling closes, so that nothing comes down on the board.
+        self.cancel_ceiling();
+        self.schedule.start(ClockEventKind::Chess);
+        self.chess.admit();
+        let world = self.arena.claim_resident(arena::Owner::Chess, layout);
+        self.chess_visit = Some(chess::Visit::new(stage, layout, &self.chess, world));
+        self.sync_event_schedule();
+        Ok(())
+    }
+
+    /// Why a visit to the board cannot come now, its stage and the arena
+    /// aside, if it cannot: the birds wait for every other visitor and event
+    /// to go, so that they have the scene to themselves.
+    fn chess_refusal(&self) -> Option<chess::Refusal> {
+        use chess::Refusal;
+        if self.chess_visit.is_some() {
+            Some(Refusal::Busy)
+        } else if self.player_duck_session().is_some() {
+            Some(Refusal::Player)
+        } else if self.duck_visit.is_some() {
+            Some(Refusal::Duck)
+        } else if self.crow_visit.is_some() {
+            Some(Refusal::Crow)
+        } else if self.spider_visit.is_some() {
+            Some(Refusal::Spider)
+        } else if self.stranded.spaceling.is_some() {
+            Some(Refusal::Stranded)
+        } else if self.active_event.is_some() {
+            Some(Refusal::Event)
+        } else {
+            None
+        }
+    }
+
+    /// Where a visit to the board would set up now in the view `layout` lays
+    /// out: on a stage the floor holds up, clear of the plants, of water and
+    /// of every body.
+    fn chess_stage(&self, layout: Layout) -> Result<chess::stage::Stage, chess::stage::Refusal> {
+        use chess::stage::{Scene, Side, Stage};
         let support: Vec<_> = self.floor.geometry(layout).support().collect();
         let plants = self.plant_areas();
         // The residents stay in the arena's world while an event simulates
@@ -1428,14 +1492,25 @@ impl ClockState {
             plants: &plants,
             water: self.scene_water(),
         };
-        let stage = Stage::find(&scene, Side::Left).map_err(chess::Refusal::Stage)?;
-        let mut owners = self.arena_owners();
-        owners.push(arena::Owner::Chess);
-        self.arena.admit(&owners).map_err(chess::Refusal::Arena)?;
-        self.chess.admit();
-        let world = self.arena.claim_resident(arena::Owner::Chess, layout);
-        self.chess_visit = Some(chess::Visit::new(stage, layout, &self.chess, world));
-        Ok(())
+        Stage::find(&scene, Side::Left)
+    }
+
+    /// Whether the birds are at the chess board, so that every event waits
+    /// for them and their board to go, Chess among them.
+    pub fn events_blocked_by_chess(&self) -> bool {
+        self.chess_visit.is_some()
+    }
+
+    /// What anyone the birds at the board turn away is told, while they are
+    /// there.
+    fn chess_notice(&self) -> Option<&'static str> {
+        self.chess_visit.as_ref().map(|visit| {
+            if visit.packing() {
+                "The birds are packing up their chess board"
+            } else {
+                "The birds are playing chess"
+            }
+        })
     }
 
     /// Asks the visit at the board to pack up and go before its time is up.
@@ -1467,10 +1542,13 @@ impl ClockState {
 
     /// Takes the visit to the board away at once, with whatever of it is in
     /// the arena, its board and its birds, as when it is over or a resize
-    /// ends it.
+    /// ends it. The event slot it held goes into the cooldown every event's
+    /// does, and Chess into its reuse delay.
     fn finish_chess_visit(&mut self) {
         if self.chess_visit.take().is_some() {
             self.arena.release(arena::Owner::Chess);
+            self.schedule.finish(ClockEventKind::Chess);
+            self.sync_event_schedule();
         }
     }
 
@@ -1566,12 +1644,15 @@ impl ClockState {
     /// the arena at all. A visit claims it, and so does an event that shares
     /// a visit's arena. Starting an event finishes the one it replaces first,
     /// which takes a vacant arena's terrain with it. The crow replaces no
-    /// event: it comes beside the one under way, and the terrain stays.
+    /// event: it comes beside the one under way, and the terrain stays. Nor
+    /// does a visit to the chess board, which waits for the event instead.
     fn arena_owners_for_event(&self, kind: ClockEventKind) -> Option<Vec<arena::Owner>> {
+        let beside = matches!(kind, ClockEventKind::Crow | ClockEventKind::Chess);
         let adding = match kind {
             ClockEventKind::Duck => vec![arena::Owner::Visit],
             ClockEventKind::Spider => vec![arena::Owner::Spider],
             ClockEventKind::Crow => vec![arena::Owner::Crow],
+            ClockEventKind::Chess => vec![arena::Owner::Chess],
             ClockEventKind::Tanks => vec![arena::Owner::Event(kind)],
             ClockEventKind::Aquarium
             | ClockEventKind::Explosion
@@ -1590,8 +1671,8 @@ impl ClockState {
             .filter(|owner| match owner {
                 // The event a preview would replace, and the vacant terrain
                 // it takes with it. The crow comes beside them instead.
-                arena::Owner::Event(_) => kind == ClockEventKind::Crow,
-                arena::Owner::Visit => self.duck_visit.is_some() || kind == ClockEventKind::Crow,
+                arena::Owner::Event(_) => beside,
+                arena::Owner::Visit => self.duck_visit.is_some() || beside,
                 _ => true,
             })
             .collect();
@@ -1614,6 +1695,16 @@ impl ClockState {
                 self.arena.world(),
             )
             .is_none()
+        {
+            return Some(Unavailable::Placement);
+        }
+        // A visit to the board needs a stage, and a floor no stranded
+        // spaceling roams. While the birds are at the board, Chess waits for
+        // them as every event does.
+        if kind == ClockEventKind::Chess
+            && self.chess_visit.is_none()
+            && (self.stranded.spaceling.is_some()
+                || self.chess_stage(Layout::new(self.aspect_ratio())).is_err())
         {
             return Some(Unavailable::Placement);
         }
@@ -1740,13 +1831,19 @@ impl ClockState {
     }
 
     pub fn event_blocked_by_crow(&self, kind: ClockEventKind) -> bool {
-        matches!(kind, ClockEventKind::Crow | ClockEventKind::Tanks) && self.crow_visit.is_some()
+        matches!(
+            kind,
+            ClockEventKind::Crow | ClockEventKind::Tanks | ClockEventKind::Chess
+        ) && self.crow_visit.is_some()
     }
 
     pub fn event_blocked_by_tanks(&self, kind: ClockEventKind) -> bool {
         matches!(
             kind,
-            ClockEventKind::Duck | ClockEventKind::Crow | ClockEventKind::Spider
+            ClockEventKind::Duck
+                | ClockEventKind::Crow
+                | ClockEventKind::Spider
+                | ClockEventKind::Chess
         ) && self.event_kind() == Some(ClockEventKind::Tanks)
     }
 
@@ -1768,9 +1865,8 @@ impl ClockState {
             && (self.duck_visit.is_some()
                 || self.crow_visit.is_some()
                 || self
-                    .active_event
-                    .as_ref()
-                    .is_some_and(|event| !spider::visit::compatible_event(event.kind())))
+                    .event_kind()
+                    .is_some_and(|kind| !spider::visit::compatible_event(kind)))
     }
 
     fn finish_spider_visit(&mut self) {
@@ -1790,12 +1886,14 @@ impl ClockState {
     }
 
     fn event_blocked(&self, kind: ClockEventKind) -> bool {
-        self.event_blocked_by_tanks(kind)
+        self.events_blocked_by_chess()
+            || self.event_blocked_by_tanks(kind)
             || self.event_blocked_by_duck(kind)
             || self.event_blocked_by_crow(kind)
             || self.event_blocked_by_spider(kind)
             || self.event_blocked_by_arena(kind).is_some()
             || kind == ClockEventKind::Grass && self.ceiling.phase != ceiling::Phase::Closed
+            || kind == ClockEventKind::Chess && self.chess_refusal().is_some()
             || self.event_blocked_by_unknown_time(kind)
     }
 
@@ -1857,19 +1955,15 @@ impl ClockState {
             falling: self
                 .arena
                 .holds(arena::Owner::Event(ClockEventKind::Falling)),
+            // The crow at the chess board never comes while a spaceling is
+            // stranded, so the crows that visit the face are all it meets.
             birds: {
                 let mut birds = [None; stranded::BIRDS];
-                let (visiting, chess) = birds.split_at_mut(2 * crow::MAX_CROWS);
                 if let Some(visit) = &self.crow_visit {
-                    for (bird, crow) in visiting.chunks_exact_mut(2).zip(visit.crows()) {
+                    for (bird, crow) in birds.chunks_exact_mut(2).zip(visit.crows()) {
                         bird[0] = Some(crow.position);
                         bird[1] = crow.destination();
                     }
-                }
-                let crow = self.chess_visit.as_ref().map(chess::Visit::crow);
-                if let Some(crow) = crow.filter(|crow| crow.present()) {
-                    chess[0] = Some(crow.position());
-                    chess[1] = crow.destination();
                 }
                 birds
             },
@@ -2029,6 +2123,23 @@ impl ClockState {
         if self.event_blocked_by_unknown_time(kind) {
             self.refuse_while_time_unknown();
         } else if self.heard_the_time() {
+            // The birds at the chess board have the scene to themselves, and
+            // no preview takes it from them.
+            if let Some(notice) = self.chess_notice() {
+                self.event_notice = Some((notice, self.schedule.tick + 2 * u64::from(FIXED_HZ)));
+                return;
+            }
+            // Chess waits for everyone else to go, the event under way
+            // among them: a preview of it replaces nothing.
+            if kind == ClockEventKind::Chess
+                && let Some(refusal) = self.chess_refusal()
+            {
+                self.event_notice = Some((
+                    refusal.notice(),
+                    self.schedule.tick + 2 * u64::from(FIXED_HZ),
+                ));
+                return;
+            }
             if self.event_blocked_by_tanks(kind) {
                 self.event_notice = Some(("Tanks is using the arena", self.schedule.tick + 120));
                 return;
@@ -2079,8 +2190,12 @@ impl ClockState {
             }
             // A deliberate preview replaces an event, including its temporary
             // physics/appearance, but keeps the instance, clock and event IDs.
-            // A visitor comes in beside whatever is running.
-            if !matches!(kind, ClockEventKind::Crow | ClockEventKind::Spider) {
+            // A visitor comes in beside whatever is running, and the birds
+            // come to the board only when nothing is.
+            if !matches!(
+                kind,
+                ClockEventKind::Crow | ClockEventKind::Spider | ClockEventKind::Chess
+            ) {
                 self.finish_event();
             }
             self.start_preview(kind);
@@ -2088,6 +2203,16 @@ impl ClockState {
     }
 
     fn next_event(&mut self) {
+        // Next sends the birds at the chess board home, and nothing else
+        // starts until they and their board have gone. Another Next while
+        // they pack up only says so.
+        if self.chess_visit.is_some() {
+            self.pack_chess_visit();
+            self.event_notice = self
+                .chess_notice()
+                .map(|notice| (notice, self.schedule.tick + 2 * u64::from(FIXED_HZ)));
+            return;
+        }
         // With only events on the digits enabled, nothing can start while the
         // time is unknown; Next says so and leaves an open ceiling be.
         if self.every_enabled_event_waits_for_the_time() {
@@ -2206,6 +2331,17 @@ impl ClockState {
                 }
             }
             self.sync_event_schedule();
+            return;
+        }
+        if kind == ClockEventKind::Chess {
+            // The visit comes, and holds the event slot until the birds and
+            // their board have gone.
+            if let Err(refusal) = self.admit_chess_visit() {
+                self.event_notice = Some((
+                    refusal.notice(),
+                    self.schedule.tick + 2 * u64::from(FIXED_HZ),
+                ));
+            }
             return;
         }
         if !ceiling::compatible_event(kind) {

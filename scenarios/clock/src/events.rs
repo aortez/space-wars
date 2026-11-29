@@ -81,6 +81,27 @@ pub enum EventPhase {
     Aftermath,
     BeamUp,
     Withdrawing,
+    // A visit to the chess board's, besides Opening and Clearing.
+    Arriving,
+    Placing,
+    Playing,
+    Closing,
+    Leaving,
+}
+
+impl From<engine_common::ClockChessPhase> for EventPhase {
+    fn from(phase: engine_common::ClockChessPhase) -> Self {
+        use engine_common::ClockChessPhase as Chess;
+        match phase {
+            Chess::Arriving => Self::Arriving,
+            Chess::Opening => Self::Opening,
+            Chess::Placing => Self::Placing,
+            Chess::Playing => Self::Playing,
+            Chess::Clearing => Self::Clearing,
+            Chess::Closing => Self::Closing,
+            Chess::Leaving => Self::Leaving,
+        }
+    }
 }
 
 impl EventPhase {
@@ -118,6 +139,11 @@ impl EventPhase {
             Self::Aftermath => "aftermath",
             Self::BeamUp => "beam-up",
             Self::Withdrawing => "withdrawing",
+            Self::Arriving => "arriving",
+            Self::Placing => "placing",
+            Self::Playing => "playing",
+            Self::Closing => "closing",
+            Self::Leaving => "leaving",
         }
     }
 }
@@ -288,6 +314,13 @@ pub const EVENT_CATALOG: [EventDefinition; ClockEventKind::ALL.len()] = [
         duration_ticks: tanks::MAX_TICKS,
         cooldown_ticks: tanks::REUSE_TICKS,
     },
+    EventDefinition {
+        kind: ClockEventKind::Chess,
+        trigger: ClockEventTrigger::Periodic,
+        effect: EventEffect::Arena,
+        duration_ticks: crate::chess::VISIT_TICKS,
+        cooldown_ticks: crate::chess::REUSE_TICKS,
+    },
 ];
 
 pub(super) struct EventContext<'a> {
@@ -362,6 +395,7 @@ impl ActiveEvent {
             ClockEventKind::Spider => {
                 unreachable!("a spider admission creates an independent visit")
             }
+            ClockEventKind::Chess => unreachable!("a chess admission creates its own visit"),
             ClockEventKind::Marquee => Self::Marquee(Box::new(MarqueeEvent::new(
                 resolve_marquee_preset(config.marquee_preset, seed),
                 config.marquee_message,

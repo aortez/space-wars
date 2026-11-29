@@ -46,6 +46,7 @@ use crate::{
         ids::canonical::{ARENA_FLOOR, CROW, CROW_PERCHES},
     },
     arena_fixture::{ArenaFixture, FixtureBall, FixtureBallState, FixtureStart},
+    chess,
     events::{COOLDOWN_TICKS, EventLifecycle, EventPhase, duck::arena::CourseGeometry},
     layout::Layout,
 };
@@ -1194,12 +1195,15 @@ fn arena_contract_keeps_its_world_when_the_fixture_cannot_come_in_as_it_is() {
     assert_eq!(floor_reach(&state), Some((-400.0, 400.0)));
     assert_eq!(balls(&state).len(), 3);
 
-    // Nothing that uses the floor starts meanwhile, nor the spider or the
-    // crow, which rest on the arena's floor and are refused while the
-    // residents do not fit the view.
+    // Nothing that uses the floor starts meanwhile, nor the spider, the crow
+    // or the birds at the chess board, which rest on the arena's floor and
+    // are refused while the residents do not fit the view.
     for kind in ClockEventKind::ALL {
         let refused = EVENT_CATALOG[kind as usize].uses_floor()
-            || matches!(kind, ClockEventKind::Spider | ClockEventKind::Crow);
+            || matches!(
+                kind,
+                ClockEventKind::Spider | ClockEventKind::Crow | ClockEventKind::Chess
+            );
         assert_eq!(
             state.event_blocked_by_arena(kind),
             refused.then_some(Unavailable::LayoutIncompatible),
@@ -1217,6 +1221,14 @@ fn arena_contract_keeps_its_world_when_the_fixture_cannot_come_in_as_it_is() {
     toggle(&mut state, 1);
     assert_eq!(untouched(&state), before, "no player");
     assert_eq!(state.arena_accounting().refused, refused + 2);
+    // Nor do the birds come to the chess board, though they have a stage
+    // in the view.
+    assert_eq!(
+        state.admit_chess_visit(),
+        Err(chess::Refusal::Arena(Unavailable::LayoutIncompatible))
+    );
+    assert_eq!(untouched(&state), before, "no chess visit");
+    assert_eq!(state.arena_accounting().refused, refused + 3);
     // An event that leaves the floor alone starts, and a resident joins.
     state.preview_event(ClockEventKind::ColorCycle);
     assert_eq!(state.event_kind(), Some(ClockEventKind::ColorCycle));
@@ -1298,6 +1310,7 @@ fn arena_contract_schedule_starts_nothing_that_uses_the_floor_while_residents_do
             spider: false,
             coins: false,
             tanks: false,
+            chess: false,
         },
         ..ClockConfig::default()
     });
@@ -1452,7 +1465,8 @@ fn arena_contract_a_run_can_start_with_its_fixtures() {
         );
     }
     // Beside a visit, the two leave no room for the largest events, nor for
-    // the spider, whose room is Meltdown's.
+    // the spider, whose room is Meltdown's. Tanks and the chess board find
+    // no safe place among the balls and the visit.
     state.preview_event(ClockEventKind::Duck);
     keep(&mut state, 1, "the visit claiming the arena");
     for kind in ClockEventKind::ALL {
@@ -1466,7 +1480,7 @@ fn arena_contract_a_run_can_start_with_its_fixtures() {
         );
         assert_eq!(
             state.event_blocked_by_arena(kind),
-            if kind == ClockEventKind::Tanks {
+            if matches!(kind, ClockEventKind::Tanks | ClockEventKind::Chess) {
                 Some(Unavailable::Placement)
             } else {
                 largest.then_some(Unavailable::Capacity)

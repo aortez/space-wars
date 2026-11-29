@@ -216,7 +216,12 @@ fn ceiling_light_contract_all_events_and_pending_conservation() {
         seconds(&mut s, 6);
         let before = s.plants.plants.observe().tick;
         ClockScenario::step(&mut s, &[ClockAction::preview_event(kind)], Duration::ZERO);
-        if compatible_event(kind) {
+        if kind == ClockEventKind::Chess {
+            // The shoots at either end of the floor leave the chess duck no
+            // way in, so the birds do not come, and the ceiling stays open.
+            assert!(s.chess_visit().is_none());
+            assert_eq!(s.ceiling.phase, Phase::Open, "{kind:?}");
+        } else if compatible_event(kind) {
             assert_eq!(s.ceiling.phase, Phase::Open, "{kind:?}");
         } else {
             assert_eq!(s.ceiling.phase, Phase::Closed, "{kind:?}");

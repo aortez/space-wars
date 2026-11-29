@@ -55,7 +55,8 @@ impl FloorManager {
             | ClockEventKind::Grass
             | ClockEventKind::SlotMachine
             | ClockEventKind::Spider
-            | ClockEventKind::Tanks => ClockFloorMode::Closed,
+            | ClockEventKind::Tanks
+            | ClockEventKind::Chess => ClockFloorMode::Closed,
         };
     }
 
