@@ -251,6 +251,90 @@ fn a_game_played_to_its_end_stops_play_and_the_next_visit_starts_a_new_match() {
 }
 
 #[test]
+fn a_fixture_starts_only_the_runs_first_match_partway_and_the_birds_play_on_from_there() {
+    assert_eq!(Fixture::from_override(None), Fixture::None);
+    assert_eq!(Fixture::from_override(Some("other")), Fixture::None);
+    let fixtures = [
+        ("middlegame", Fixture::Middlegame),
+        ("mate", Fixture::Mate),
+        ("dead-draw", Fixture::DeadDraw),
+    ];
+    let plain = Exhibition::new(5).admit().clone();
+    assert_eq!(Exhibition::with_fixture(5, Fixture::None).admit(), &plain);
+    for (name, fixture) in fixtures {
+        assert_eq!(Fixture::from_override(Some(name)), fixture);
+        let mut exhibition = Exhibition::with_fixture(5, fixture);
+        let first = exhibition.admit().clone();
+        // Only the game differs: the same bird plays White, and each bird
+        // as strongly.
+        assert_eq!(first.number(), 1, "{name}");
+        assert_eq!(first.bird(Color::White), plain.bird(Color::White), "{name}");
+        for bird in [Bird::Crow, Bird::Duck] {
+            assert_eq!(first.strength(bird), plain.strength(bird), "{name}");
+        }
+        let position = first.game().position();
+        let pieces = position.pieces().count();
+        match fixture {
+            Fixture::Middlegame => {
+                assert_eq!((first.game().moves().len(), pieces), (17, 32));
+                assert_eq!(position.side_to_move(), Color::Black);
+            }
+            Fixture::Mate => {
+                assert_eq!((first.game().moves().len(), pieces), (3, 32));
+                assert_eq!(position.side_to_move(), Color::Black);
+            }
+            Fixture::DeadDraw => {
+                assert_eq!((first.game().moves().len(), pieces), (0, 4));
+                assert!(position.is_check());
+                assert_eq!(
+                    position.legal_moves(),
+                    [Move::parse("a1b2").unwrap()],
+                    "the king can only take the bishop"
+                );
+            }
+            Fixture::None => unreachable!(),
+        }
+        assert_eq!(first.game().outcome(), None, "{name}");
+
+        // The birds play on from there. Mate and the dead draw end the game
+        // with its first action.
+        let mut play = Play::begin(exhibition.admit(), Pace::CLOCK);
+        for _ in 0..2 * Pace::CLOCK.turn {
+            if play.is_over() {
+                break;
+            }
+            play.tick(&mut exhibition);
+        }
+        let played = game(&exhibition);
+        let outcome = match fixture {
+            Fixture::Middlegame => None,
+            Fixture::Mate => Some(Outcome::Checkmate {
+                winner: Color::Black,
+            }),
+            _ => Some(Outcome::Draw(DrawReason::DeadPosition)),
+        };
+        assert_eq!(played.outcome(), outcome, "{name}");
+        let actions = match fixture {
+            Fixture::Middlegame => 2,
+            _ => 1,
+        };
+        assert_eq!(
+            played.moves().len(),
+            first.game().moves().len() + actions,
+            "{name}"
+        );
+
+        // The next match starts from the standard position.
+        if played.outcome().is_none() {
+            resign(&mut exhibition);
+        }
+        let next = exhibition.admit();
+        assert_eq!(next.number(), 2, "{name}");
+        assert_eq!(next.game().position(), &Position::initial(), "{name}");
+    }
+}
+
+#[test]
 fn special_moves_claims_and_mates_stand_once_taken_and_are_never_taken_twice() {
     let knights_back_twice = ["g1f3", "g8f6", "f3g1", "f6g8"].repeat(2);
     let knights: Vec<&str> = knights_back_twice.to_vec();

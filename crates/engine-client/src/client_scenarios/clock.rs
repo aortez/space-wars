@@ -158,6 +158,11 @@ fn live(
                     .ok()
                     .as_deref(),
             ),
+            chess_fixture: scenario_clock::chess::Fixture::from_override(
+                std::env::var("SPACEWARS_CLOCK_CHESS_FIXTURE")
+                    .ok()
+                    .as_deref(),
+            ),
             duck_debug_overlay: std::env::var("SPACEWARS_CLOCK_DUCK_DEBUG")
                 .is_ok_and(|value| value == "1"),
             duck_direct_flap_landing: std::env::var("SPACEWARS_CLOCK_DUCK_FLAP_DETOUR")
