@@ -301,7 +301,9 @@ fn champion_entrances_match_its_visits_and_older_replays_can_omit_counts() {
     };
     let mut job = Trainer::new(config, dir.into()).unwrap();
     let record = job.run_generation().unwrap();
-    let expected = [[0, 1], [2, 2]];
+    // Walls keep these random genomes on the course. Without them, both
+    // right-door visits left by the far end early and waited for the exit.
+    let expected = [[0, 1], [0, 2]];
     assert_eq!(record.door_exits, Some(expected));
     let saved = Trainer::read_replay(dir, Some(1)).unwrap().0;
     assert_eq!(saved.door_exits, Some(expected));
