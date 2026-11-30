@@ -1066,9 +1066,14 @@ fn push(state: &mut SpacewarsState, tank: TankId, by: Vec2) {
     }
 }
 
+/// Whether `tank`'s guard plans in the next step.
+fn plans_next(state: &mut SpacewarsState, tank: TankId) -> bool {
+    state.tick % GUARD_PLAN_TICKS == guard_of(state, tank).turn
+}
+
 /// Steps `state` until the next step is one in which `tank`'s guard plans.
 fn to_plan(state: &mut SpacewarsState, tank: TankId) {
-    while state.tick % GUARD_PLAN_TICKS != tank.0 % GUARD_PLAN_TICKS {
+    while !plans_next(state, tank) {
         idle(state, 1);
     }
 }
@@ -1174,7 +1179,7 @@ fn a_guard_pushed_as_it_learns_strikes_again_once_it_begins_again() {
             let ended = state
                 .tank_shots(guard)
                 .any(|shot| shot.id == id && shot.end.is_some());
-            let plans = state.tick % GUARD_PLAN_TICKS == guard.0 % GUARD_PLAN_TICKS;
+            let plans = plans_next(state, guard);
             if ended && plans && !pushed {
                 push(state, guard, Vec2::X * by);
                 pushed = true;
@@ -2653,7 +2658,7 @@ fn a_guard_begins_again_ahead_of_a_ship_its_barrel_no_longer_reaches() {
         hang(&mut state, 0.0);
         idle(&mut state, 1);
     }
-    while state.tick % GUARD_PLAN_TICKS != guard.0 % GUARD_PLAN_TICKS {
+    while !plans_next(&mut state, guard) {
         hang(&mut state, 0.0);
         idle(&mut state, 1);
     }
@@ -2766,7 +2771,7 @@ fn a_guard_holds_its_fire_for_a_friend_beside_the_aim_it_keeps() {
         diving(&mut state);
         idle(&mut state, 1);
     }
-    while state.tick % GUARD_PLAN_TICKS != guard.0 % GUARD_PLAN_TICKS {
+    while !plans_next(&mut state, guard) {
         diving(&mut state);
         idle(&mut state, 1);
     }
@@ -2795,6 +2800,64 @@ fn a_guard_holds_its_fire_for_a_friend_beside_the_aim_it_keeps() {
     idle(&mut state, 1);
     let seen = state.tank_guard(guard).unwrap();
     assert_eq!(seen.elevation, MAX_RAISED_ELEVATION, "{seen:?}");
+    assert_eq!(seen.hold, Some(GuardHold::FriendNear), "{seen:?}");
+}
+
+/// A guard holds its fire for a friend near the aim it would choose a ship by,
+/// though the aim it keeps ahead of the ship stands clear of the friend.
+#[test]
+fn a_guard_holds_its_fire_for_a_friend_beside_the_aim_it_chooses_by() {
+    let mut state = smooth();
+    let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+    idle(&mut state, 60);
+    hold_post(&mut state, guard);
+    // Held where it hangs, diving past the guard.
+    let diving = |state: &mut SpacewarsState| {
+        hang_ship(state, 14.0, 10.0);
+        let planet = state.planets[0];
+        let up = (state.ships[0].position - planet.position).normalized();
+        state.ships[0].velocity = Vec2::new(up.y, -up.x) * 5.0 - up * 2.0;
+    };
+    for _ in 0..120 {
+        diving(&mut state);
+        idle(&mut state, 1);
+    }
+    // A friend comes to stand on the side the ship dives toward.
+    let friend = place(&mut state, Vec2::Y, 24.0, Allegiance::INITIAL_GOVERNMENT);
+    for _ in 0..60 {
+        diving(&mut state);
+        idle(&mut state, 1);
+    }
+    while !plans_next(&mut state, guard) {
+        diving(&mut state);
+        idle(&mut state, 1);
+    }
+    diving(&mut state);
+    // The aim at 60°, which the guard would keep, on a planet that stands
+    // still, for the ship where the next step's plan meets it.
+    let planet = state.planets[0];
+    let velocity = state.ships[0].velocity;
+    let ship = state.shot_target_motion(ShotBody::Ship(0)).unwrap();
+    let ship = ship.position - velocity / 60.0;
+    let mut fall = guard_of(&mut state, guard).aimed.expect("a round fired");
+    fall.geometry.target = ship - planet.position;
+    let raised = START_ELEVATION + RAISE;
+    let (kept, _) = fall.lead(raised, velocity).unwrap();
+    let fresh = fall.begin(velocity).1;
+    let clearance = friend_clearance(ShotBody::Ship(0));
+    let near = |target: Vec2| state.tank_friend_near(guard, planet.position + target, clearance);
+    assert_eq!(near(fresh.geometry.target), Some(ShotBody::Tank(friend)));
+    assert_eq!(near(kept.geometry.target), None);
+    assert_eq!(near(ship - planet.position), None);
+    // The guard stands as if it had begun at 60°, with no round in flight.
+    let own = guard_of(&mut state, guard);
+    own.bracket.elevation = raised;
+    own.began_at = raised;
+    own.geometry = Some(kept.geometry);
+    own.pending = None;
+    idle(&mut state, 1);
+    let seen = state.tank_guard(guard).unwrap();
+    assert_eq!(seen.elevation, raised, "{seen:?}");
     assert_eq!(seen.hold, Some(GuardHold::FriendNear), "{seen:?}");
 }
 
@@ -2886,4 +2949,93 @@ fn a_guard_fights_a_driving_tank_where_it_stands() {
     let at = Some(ShotBody::Tank(other));
     assert!(seen.iter().filter(|seen| seen.target == at).count() > 300);
     assert!(seen.iter().all(|seen| seen.lead == 0.0));
+}
+
+/// Which of `guards` planned in each of the next `steps` steps. Each step's
+/// work counts as many plans.
+fn planners(state: &mut SpacewarsState, guards: &[TankId], steps: u64) -> Vec<Vec<TankId>> {
+    (0..steps)
+        .map(|_| {
+            let plans = |state: &SpacewarsState, id| state.tank_guard(id).unwrap().plans;
+            let before: Vec<u32> = guards.iter().map(|&id| plans(state, id)).collect();
+            idle(state, 1);
+            let planned: Vec<TankId> = guards
+                .iter()
+                .zip(before)
+                .filter(|&(&id, before)| plans(state, id) > before)
+                .map(|(&id, _)| id)
+                .collect();
+            assert_eq!(state.tank_work().guard_plans, planned.len());
+            planned
+        })
+        .collect()
+}
+
+/// Each guard plans on the turn that the fewest other guards plan on, its
+/// tank id's if that is one, so guards spread over the steps however their
+/// tanks are numbered, and no step plans more than [`GUARD_PLANS_PER_STEP`]
+/// of them.
+#[test]
+fn guards_spread_their_plans_over_the_steps() {
+    let mut state = smooth();
+    let tanks: Vec<TankId> = (0..MAX_TANKS)
+        .map(|n| {
+            place(
+                &mut state,
+                Vec2::Y,
+                n as f32 * 23.0,
+                Allegiance::INITIAL_GOVERNMENT,
+            )
+        })
+        .collect();
+    idle(&mut state, 60);
+    // By their ids alone, the first, seventh and thirteenth tanks' guards
+    // would all plan on the same steps.
+    let colliding = [tanks[0], tanks[6], tanks[12]];
+    for id in colliding {
+        assert_eq!(id.0 % GUARD_PLAN_TICKS, tanks[0].0 % GUARD_PLAN_TICKS);
+        assert!(state.guard_tank(id));
+    }
+    // A guard that begins again keeps its turn, since its own turn is free
+    // but for itself.
+    assert!(state.guard_tank(colliding[0]));
+    let start = state.tick;
+    let planned = planners(&mut state, &colliding, 2 * GUARD_PLAN_TICKS);
+    let own = colliding[0].0 % GUARD_PLAN_TICKS;
+    for (tick, planned) in (start..).zip(planned) {
+        let turn = tick % GUARD_PLAN_TICKS;
+        let expected: Vec<TankId> = (0..)
+            .zip(colliding)
+            .filter(|&(n, _)| turn == (own + n) % GUARD_PLAN_TICKS)
+            .map(|(_, id)| id)
+            .collect();
+        assert_eq!(planned, expected, "tick {tick}");
+    }
+
+    // Every tank guarded, no step plans more than three guards, and each
+    // plans once every six steps.
+    for &id in &tanks {
+        assert!(state.guard_tank(id));
+    }
+    let check = |state: &mut SpacewarsState, guards: &[TankId]| {
+        let planned = planners(state, guards, GUARD_PLAN_TICKS);
+        let most = planned.iter().map(Vec::len).max().unwrap();
+        let even = guards.len().div_ceil(GUARD_PLAN_TICKS as usize);
+        assert_eq!(most, even, "{planned:?}");
+        let mut all: Vec<TankId> = planned.concat();
+        all.sort_unstable();
+        assert_eq!(all, guards);
+    };
+    assert_eq!(GUARD_PLANS_PER_STEP, 3);
+    check(&mut state, &tanks);
+    // Guards that begin again as others are gone spread out as before.
+    for &id in &tanks[..8] {
+        assert!(state.remove_tank(id));
+    }
+    idle(&mut state, 1);
+    let rest = &tanks[8..];
+    for &id in rest {
+        assert!(state.guard_tank(id));
+    }
+    check(&mut state, rest);
 }
