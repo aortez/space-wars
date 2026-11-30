@@ -564,8 +564,8 @@ lone king's reach.
 - **The Clock's birds:** the Clock's test that plays their game of queen
   against king to its end,
   `a_game_played_to_its_end_stops_play_and_the_next_visit_starts_a_new_match`,
-  now ends in checkmate after 17 actions. Before, the lone king claimed the
-  draw after 100.
+  then ended in checkmate after 17 actions, with both birds at Normal. Before,
+  the lone king claimed the draw after 100.
 
 The term counts for both players, so a level left with the lone king now
 keeps it in the middle and away from the other king. Before, the king's

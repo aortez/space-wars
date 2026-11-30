@@ -139,7 +139,7 @@ pub struct ClockChessState {
     /// so a pause holds them.
     #[serde(default)]
     pub elapsed_ticks: u64,
-    /// Ticks left of the visit's two minutes.
+    /// Ticks left of the visit's ten minutes.
     #[serde(default)]
     pub remaining_ticks: u64,
     /// Why the visit began to go, once it has: why it is packing up, or
@@ -230,6 +230,17 @@ pub struct ClockChessMatchState {
     pub last_move: Option<String>,
     /// How the game ended, once it has.
     pub result: Option<ClockChessResult>,
+    /// How many positions each bird's search looks at a move, drawn for each
+    /// bird when the match began. The more positions, the stronger the play.
+    #[serde(default)]
+    pub positions: ClockChessPositions,
+}
+
+/// How many positions each bird at the chess board searches a move.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockChessPositions {
+    pub crow: u64,
+    pub duck: u64,
 }
 
 /// Why a visit to the chess board packed up, or ended where it stood.
@@ -241,7 +252,7 @@ pub enum ClockChessEnding {
     /// Play stopped before the game ended, or the visit's match was no
     /// longer the one in hand.
     PlayStopped,
-    /// Its time for play was up, 110 seconds in.
+    /// Its time for play was up, 9 minutes 50 seconds in.
     TimeUp,
     /// The board was not set up, with both birds at their seats, within ten
     /// seconds of the visit's admission.
@@ -258,10 +269,12 @@ pub enum ClockChessEnding {
     Duck,
     /// The floor no longer held up what the duck stands on and walks along.
     Floor,
-    /// The visit was still in the scene at the end of its two minutes.
+    /// The visit was still in the scene at the end of its ten minutes.
     OutOfTime,
     /// Next asked the birds to pack up.
     Next,
+    /// A player pressed to join, and the birds made room.
+    Player,
     /// Chess was switched off.
     SwitchedOff,
     /// A resize ended the visit at once.
@@ -282,6 +295,7 @@ impl ClockChessEnding {
             Self::Floor => "floor",
             Self::OutOfTime => "out-of-time",
             Self::Next => "next",
+            Self::Player => "player",
             Self::SwitchedOff => "switched-off",
             Self::Resized => "resized",
         }

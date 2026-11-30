@@ -128,10 +128,15 @@ impl ClockState {
             self.event_notice = Some(("Tanks is using the arena", self.schedule.tick + 120));
             return;
         }
-        // The birds at the chess board have the scene to themselves, and no
-        // player takes either of them over.
-        if let Some(notice) = self.chess_notice() {
-            self.event_notice = Some((notice, self.schedule.tick + 2 * u64::from(FIXED_HZ)));
+        // The birds at the chess board make room for a player: they pack up
+        // and go, as for Next. The player joins with a press once they and
+        // their board have gone, so nothing waits in a queue, and no player
+        // takes either bird over.
+        if self.chess_visit.is_some() {
+            self.pack_chess_visit(chess::Ending::Player);
+            self.event_notice = self
+                .chess_notice()
+                .map(|notice| (notice, self.schedule.tick + 2 * u64::from(FIXED_HZ)));
             return;
         }
         let session = self.player_duck_sequence + 1;

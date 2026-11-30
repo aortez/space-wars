@@ -36,6 +36,7 @@ default-filter = '''
         | test(=clock::aquarium_preview_pause_enablement_and_restart_use_the_public_ui)
         | test(=clock::arena_residents_share_a_visit_refuse_what_has_no_room_and_end_with_the_run)
         | test(=clock::cell_swap_preview_and_saved_switch_use_the_public_controls)
+        | test(=clock::chess_play_pause_refusals_and_next_through_the_real_client)
         | test(=clock::clock_fonts_save_live_choices_and_survive_restart)
         | test(=clock::color_cycle_preview_preserves_time_and_resets_after_pause_restart_and_relaunch)
         | test(=clock::crow_trigger_pause_settings_and_restart_preserve_the_resident_contract)
