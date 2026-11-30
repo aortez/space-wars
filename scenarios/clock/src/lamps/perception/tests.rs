@@ -812,8 +812,18 @@ fn the_lamps_perceive_what_changes_in_the_scene() {
 
 #[test]
 fn perception_is_bounded_and_the_scene_runs_the_same_without_it() {
-    let mut seeing = clock(ClockEventProfile::Demo, 42);
-    let mut blind = clock(ClockEventProfile::Demo, 42);
+    // Chess is switched off: its birds keep the scene to themselves for up
+    // to ten minutes, and the lamps are to see other events' bodies.
+    let without_chess = || {
+        let mut state = clock(ClockEventProfile::Demo, 42);
+        let mut settings = state.settings();
+        settings.events.chess = false;
+        let configure = ClockAction::configure(settings);
+        ClockScenario::step(&mut state, &[configure], Duration::ZERO);
+        state
+    };
+    let mut seeing = without_chess();
+    let mut blind = without_chess();
     blind.lamps.perception.blind = true;
     // Steady lamps, so the frames compare: lively ones act on what they see.
     // `lamps_tests` runs Lively lamps against Steady ones, which covers the

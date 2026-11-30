@@ -406,10 +406,11 @@ fn mixed_events_replay_schedule_color_and_physics_exactly() {
     ClockScenario::step(&mut a, std::slice::from_ref(&reading), Duration::ZERO);
     ClockScenario::step(&mut b, &[reading], Duration::ZERO);
     let mut seen = [false; ClockEventKind::ALL.len()];
-    // Every periodic kind turns up in a seeded Demo run within half an hour,
-    // two minutes of it for each visit to the chess board; the loop runs on
-    // to forty in case a draw is unlucky, and stops as soon as the catalog is
-    // covered.
+    // Every periodic kind turns up in a seeded Demo run within half an hour;
+    // the loop runs on to forty in case a draw is unlucky, and stops as soon
+    // as the catalog is covered. Two turns into its play, a visit to the chess
+    // board skips to three turns before it packs up, or its ten minutes would
+    // take most of that time.
     let covered = |seen: &[bool]| {
         EVENT_CATALOG.iter().all(|definition| {
             !matches!(
@@ -421,6 +422,14 @@ fn mixed_events_replay_schedule_color_and_physics_exactly() {
     for _ in 0..2400 * 60 {
         if covered(&seen) {
             break;
+        }
+        for state in [&mut a, &mut b] {
+            let turn = crate::chess::Pace::CLOCK.turn;
+            if let Some(visit) = state.chess_visit.as_mut()
+                && visit.play().is_some_and(|play| play.ticks() == 2 * turn)
+            {
+                visit.skip_to(crate::chess::PACK_TICKS - 3 * turn);
+            }
         }
         ticks(&mut a, 1);
         ticks(&mut b, 1);
