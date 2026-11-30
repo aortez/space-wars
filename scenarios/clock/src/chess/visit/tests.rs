@@ -1250,6 +1250,7 @@ fn each_bird_takes_the_end_of_the_game_as_it_went_for_it() {
     let mut bench = Bench::new(11);
     bench.until_play();
     let current = bench.exhibition.current.as_mut().unwrap();
+    let white = current.bird(Color::White);
     for text in ["g1f3", "g8f6", "f3g1", "f6g8"].repeat(2) {
         let color = current.game.position().side_to_move();
         let mv = engine_chess::Action::Move(Move::parse(text).unwrap());
@@ -1281,6 +1282,21 @@ fn each_bird_takes_the_end_of_the_game_as_it_went_for_it() {
     let down = nod.iter().filter(|lean| **lean == 1.0).count();
     assert!((15..30).contains(&down), "{nod:?}");
     assert_eq!(nod.last(), Some(&0.0));
+
+    // Then they pack up and go, as after a win, and only the next visit
+    // starts a new match, in which the other bird plays White.
+    while !bench.visit.packing() {
+        assert_eq!(bench.tick(), None);
+    }
+    assert_eq!(bench.visit.ending(), Some(Ending::GameOver));
+    bench.leave();
+    assert_eq!(
+        bench.exhibition.current().map(|current| current.number()),
+        Some(1)
+    );
+    let next = bench.exhibition.admit();
+    assert_eq!((next.number(), next.game().revision().actions), (2, 0));
+    assert_eq!(next.bird(Color::White), white.other());
 }
 
 #[test]

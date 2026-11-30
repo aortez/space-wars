@@ -2,7 +2,7 @@
 
 use std::any::Any;
 use std::collections::BTreeSet;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -683,8 +683,127 @@ fn run_functional_test_with_settings(
     }
 }
 
+/// Starts engine-client for `test_name` on the configuration in
+/// `run_directory`, writing to the end of its log. The client answers on a
+/// control socket of its own, whose path comes back with the client and its
+/// arguments.
+fn launch(
+    test_name: &'static str,
+    backend: &'static str,
+    seed: u64,
+    run_directory: &Path,
+) -> Result<(OwnedChild, PathBuf, Vec<String>), String> {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| format!("system clock is before the Unix epoch: {error}"))?
+        .as_nanos();
+    let socket_path = std::env::temp_dir().join(format!(
+        "spacewars-functional-{}-{nonce}.sock",
+        std::process::id()
+    ));
+    let log_path = run_directory.join("engine-client.log");
+    let log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .map_err(|error| format!("could not open {}: {error}", log_path.display()))?;
+    let stderr_log = log
+        .try_clone()
+        .map_err(|error| format!("could not clone engine log handle: {error}"))?;
+
+    let arguments = vec![
+        "--ignore-physical-controllers".to_string(),
+        "--config-dir".to_string(),
+        run_directory.join("config").display().to_string(),
+        "--seed".into(),
+        seed.to_string(),
+        "--renderer".into(),
+        "raster".into(),
+        "--raster-scale".into(),
+        "1.0".into(),
+    ];
+    let mut command = Command::new(env!("CARGO_BIN_EXE_engine-client"));
+    command
+        .args(&arguments)
+        .current_dir(workspace_root())
+        .env("RUST_LOG", "info")
+        .env("SLINT_BACKEND", backend)
+        .env("SPACEWARS_CONTROL_SOCKET", &socket_path)
+        .env(
+            "SPACEWARS_CLOCK_GRASS_INSPECT",
+            if test_name.starts_with("clock-grass-progress")
+                || test_name.starts_with("clock-grass-shortage")
+            {
+                "1"
+            } else {
+                "0"
+            },
+        )
+        .env(
+            "SPACEWARS_CLOCK_GRASS_FIXTURE",
+            if test_name.starts_with("clock-grass-progress") {
+                "favorable-v1"
+            } else if test_name.starts_with("clock-grass-shortage") {
+                "shortage-v1"
+            } else {
+                ""
+            },
+        )
+        .env(
+            "SPACEWARS_CLOCK_CEILING_OPTICS",
+            if test_name.starts_with("clock-ceiling-moving") {
+                "1"
+            } else {
+                "0"
+            },
+        )
+        // The ceiling's reference sequence is the sun's and the room's
+        // light. By day the corner lamps would keep its grass after the
+        // ceiling closes, so on the wall clock its aftermath would
+        // depend on the hour it ran at.
+        .env(
+            "SPACEWARS_CLOCK_LAMP_PLANT_LIGHT",
+            if test_name.starts_with("clock-ceiling-vector")
+                || test_name.starts_with("clock-ceiling-raster")
+            {
+                "0"
+            } else {
+                "1"
+            },
+        )
+        .env(
+            "SPACEWARS_CLOCK_ARENA_FIXTURE",
+            if test_name.starts_with("clock-arena") {
+                "two-owners"
+            } else {
+                ""
+            },
+        )
+        // These UI workflows must not reach the host's NetworkManager or
+        // BlueZ. Wire-protocol tests supply their own private D-Bus daemon.
+        .env(
+            "DBUS_SYSTEM_BUS_ADDRESS",
+            format!(
+                "unix:path={}",
+                run_directory.join("absent-system-bus").display()
+            ),
+        )
+        .env_remove("WAYLAND_DISPLAY")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(stderr_log));
+    let child = OwnedChild(
+        command
+            .spawn()
+            .map_err(|error| format!("could not spawn engine-client: {error}"))?,
+    );
+    Ok((child, socket_path, arguments))
+}
+
 struct FunctionalHarness {
     test_name: &'static str,
+    backend: &'static str,
+    seed: u64,
     started_at: Instant,
     run_directory: Option<TempDir>,
     _socket_path: OwnedSocketPath,
@@ -726,110 +845,13 @@ impl FunctionalHarness {
             .map_err(|error| error.to_string())?;
         }
 
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|error| format!("system clock is before the Unix epoch: {error}"))?
-            .as_nanos();
-        let socket_path = std::env::temp_dir().join(format!(
-            "spacewars-functional-{}-{nonce}.sock",
-            std::process::id()
-        ));
-        let log_path = run_directory.path().join("engine-client.log");
-        let log = File::create(&log_path)
-            .map_err(|error| format!("could not create {}: {error}", log_path.display()))?;
-        let stderr_log = log
-            .try_clone()
-            .map_err(|error| format!("could not clone engine log handle: {error}"))?;
-
-        let arguments = [
-            "--ignore-physical-controllers".to_string(),
-            "--config-dir".to_string(),
-            config_directory.display().to_string(),
-            "--seed".into(),
-            seed.to_string(),
-            "--renderer".into(),
-            "raster".into(),
-            "--raster-scale".into(),
-            "1.0".into(),
-        ];
-        let mut command = Command::new(env!("CARGO_BIN_EXE_engine-client"));
-        command
-            .args(&arguments)
-            .current_dir(workspace_root())
-            .env("RUST_LOG", "info")
-            .env("SLINT_BACKEND", backend)
-            .env("SPACEWARS_CONTROL_SOCKET", &socket_path)
-            .env(
-                "SPACEWARS_CLOCK_GRASS_INSPECT",
-                if test_name.starts_with("clock-grass-progress")
-                    || test_name.starts_with("clock-grass-shortage")
-                {
-                    "1"
-                } else {
-                    "0"
-                },
-            )
-            .env(
-                "SPACEWARS_CLOCK_GRASS_FIXTURE",
-                if test_name.starts_with("clock-grass-progress") {
-                    "favorable-v1"
-                } else if test_name.starts_with("clock-grass-shortage") {
-                    "shortage-v1"
-                } else {
-                    ""
-                },
-            )
-            .env(
-                "SPACEWARS_CLOCK_CEILING_OPTICS",
-                if test_name.starts_with("clock-ceiling-moving") {
-                    "1"
-                } else {
-                    "0"
-                },
-            )
-            // The ceiling's reference sequence is the sun's and the room's
-            // light. By day the corner lamps would keep its grass after the
-            // ceiling closes, so on the wall clock its aftermath would
-            // depend on the hour it ran at.
-            .env(
-                "SPACEWARS_CLOCK_LAMP_PLANT_LIGHT",
-                if test_name.starts_with("clock-ceiling-vector")
-                    || test_name.starts_with("clock-ceiling-raster")
-                {
-                    "0"
-                } else {
-                    "1"
-                },
-            )
-            .env(
-                "SPACEWARS_CLOCK_ARENA_FIXTURE",
-                if test_name.starts_with("clock-arena") {
-                    "two-owners"
-                } else {
-                    ""
-                },
-            )
-            // These UI workflows must not reach the host's NetworkManager or
-            // BlueZ. Wire-protocol tests supply their own private D-Bus daemon.
-            .env(
-                "DBUS_SYSTEM_BUS_ADDRESS",
-                format!(
-                    "unix:path={}",
-                    run_directory.path().join("absent-system-bus").display()
-                ),
-            )
-            .env_remove("WAYLAND_DISPLAY")
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(log))
-            .stderr(Stdio::from(stderr_log));
-        let child = OwnedChild(
-            command
-                .spawn()
-                .map_err(|error| format!("could not spawn engine-client: {error}"))?,
-        );
+        let (child, socket_path, arguments) =
+            launch(test_name, backend, seed, run_directory.path())?;
 
         Ok(Self {
             test_name,
+            backend,
+            seed,
             started_at: Instant::now(),
             run_directory: Some(run_directory),
             _socket_path: OwnedSocketPath(socket_path.clone()),
@@ -844,6 +866,24 @@ impl FunctionalHarness {
             last_state: None,
             failure: None,
         })
+    }
+
+    /// Ends the client without warning, as a power cut would, and starts it
+    /// again on the same configuration. The new client answers on a control
+    /// socket of its own, and writes to the end of the same log.
+    fn restart_client(&mut self) {
+        self.terminate_child();
+        let (child, socket_path, arguments) =
+            launch(self.test_name, self.backend, self.seed, self.run_path())
+                .unwrap_or_else(|error| panic!("could not restart engine-client: {error}"));
+        self.child = child;
+        self._socket_path = OwnedSocketPath(socket_path.clone());
+        self.client = ControlClient::new(socket_path);
+        self.history.push(json!({
+            "elapsed_ms": self.elapsed_ms(),
+            "command": "restart engine-client",
+            "arguments": arguments,
+        }));
     }
 
     fn wait_until_ready(&mut self) -> UiState {

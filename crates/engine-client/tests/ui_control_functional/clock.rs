@@ -2,6 +2,7 @@ use super::*;
 use spacewars_control::{
     ClockEventKind, ClockMessageRequest, ClockState, ClockStatePredicate, ClockTriggerRequest,
 };
+use std::collections::BTreeMap;
 
 #[test]
 #[ignore = "requires an explicit display and real client"]
@@ -3486,4 +3487,341 @@ fn chess_a_player_who_would_join_sends_the_birds_home_through_the_real_client() 
             assert_eq!(joined.chess_run.as_ref().unwrap().visits, 1);
         },
     );
+}
+
+#[test]
+#[ignore = "requires an explicit display and takes about two minutes; run it on demand under Xvfb"]
+fn chess_a_match_over_visits_ends_with_its_run_and_saves_nothing_through_the_real_client() {
+    use engine_common::ClockEventProfile;
+    // With the events off, so that only the trigger brings the birds.
+    let mut settings = engine_common::Settings::default();
+    settings.launch.scenario = "clock".into();
+    settings.clock.event_profile = ClockEventProfile::Off;
+    run_functional_test_with_settings(
+        "clock-chess-match",
+        "winit-software",
+        4242,
+        Some(settings),
+        |h| {
+            let initial = start_clock(h);
+            // From here on, nothing under the client's configuration changes
+            // through the visits, sending the birds home, leaving the Clock
+            // and restarting the app.
+            let config = h.run_path().join("config");
+            let stored = files_under(&config);
+
+            // Three visits play the run's first match on, with three
+            // actions, one and two, so that each opens with the other
+            // side's move. Each sets out the match where the last left it.
+            let mut first = Followed::new();
+            let mut state = initial.clone();
+            for (visit_id, plays) in [(1, 3), (2, 1), (3, 2)] {
+                let playing = h.chess_play(&mut first, &state, visit_id, plays);
+                state = h.chess_next(&mut first, &playing);
+            }
+            assert_eq!(first.moves.len(), 6);
+            assert_eq!(state.chess_run.as_ref().unwrap().visits, 3);
+            assert_unchanged(&stored, &config, "after three visits");
+
+            // Leaving the Clock ends its run, and the match with it. The
+            // next run, from the same seed, sets out the same match from the
+            // start.
+            let gameplay = h.state();
+            h.pause_guarded(&gameplay);
+            let menu = h.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
+            h.activate_guarded("pause.return-to-launcher", &menu);
+            h.wait_for(
+                UiStatePredicate {
+                    screen: Some(UiScreen::LauncherMain),
+                    revision_after: Some(menu.revision),
+                    ..UiStatePredicate::default()
+                },
+                TRANSITION_TIMEOUT,
+            );
+            let again = start_clock(h);
+            assert_ne!(again.scenario_revision, initial.scenario_revision);
+            assert_no_match(&again);
+            let mut second = Followed::new();
+            h.chess_play(&mut second, &again, 1, 1);
+            assert_same_match(&first, &second);
+
+            // Restarting the app while the birds play ends the run too.
+            h.restart_client();
+            let restarted = start_clock(h);
+            assert_no_match(&restarted);
+            let mut third = Followed::new();
+            let playing = h.chess_play(&mut third, &restarted, 1, 1);
+            assert_same_match(&first, &third);
+            h.chess_next(&mut third, &playing);
+            assert_unchanged(
+                &stored,
+                &config,
+                "after leaving the Clock and restarting the app",
+            );
+        },
+    );
+}
+
+/// A match at the chess board followed through `clock state`: the match as
+/// last seen, a board that plays each move seen, and the visit at the board
+/// with the number of actions the match had when it came.
+struct Followed {
+    game: Option<engine_common::ClockChessMatchState>,
+    board: engine_chess::Position,
+    moves: Vec<String>,
+    visit: Option<(u64, u32)>,
+}
+
+impl Followed {
+    fn new() -> Self {
+        Self {
+            game: None,
+            board: engine_chess::Position::initial(),
+            moves: Vec::new(),
+            visit: None,
+        }
+    }
+
+    /// Checks the match in `state` against the match as last seen, and
+    /// plays its last move on the board if it has made one since.
+    fn see(&mut self, state: &ClockState) {
+        use engine_common::{ClockChessColor, ClockChessPhase};
+        let run = state.chess_run.as_ref().expect("the run's chess");
+        let Some(game) = run.current_match.as_ref() else {
+            // Until a visit is admitted, the run has no match.
+            assert!(self.game.is_none() && state.chess.is_none(), "{run:?}");
+            return;
+        };
+        let chess = state.chess.as_ref();
+        match &self.game {
+            // The run's first match is set out from the start.
+            None => assert_eq!(
+                (game.number, game.actions, game.last_move.as_deref()),
+                (1, 0, None)
+            ),
+            // Only birds at play act, one action at a time, and the match
+            // keeps the bird playing White and the strengths drawn for the
+            // birds. Each action is a legal move where it is played.
+            Some(last) if game.actions != last.actions => {
+                assert_eq!(game.actions, last.actions + 1, "an action went unseen");
+                let chess = chess.expect("an action with no birds at the board");
+                assert_eq!(
+                    (chess.phase, chess.ending),
+                    (ClockChessPhase::Playing, None)
+                );
+                assert_eq!(
+                    (game.number, game.white, game.positions),
+                    (last.number, last.white, last.positions)
+                );
+                let text = game.last_move.as_deref().expect("each action a move");
+                let mv = engine_chess::Move::parse(text).expect("a move in coordinates");
+                self.board = self
+                    .board
+                    .play(mv)
+                    .unwrap_or_else(|| panic!("{text} is not a legal move after {:?}", self.moves));
+                self.moves.push(text.into());
+            }
+            // Between actions nothing of the match changes.
+            Some(last) => assert_eq!(game, last),
+        }
+        assert_eq!(game.result, None);
+        let to_move = match self.board.side_to_move() {
+            engine_chess::Color::White => ClockChessColor::White,
+            engine_chess::Color::Black => ClockChessColor::Black,
+        };
+        assert_eq!(
+            (game.side_to_move, game.move_number),
+            (to_move, self.board.fullmove_number())
+        );
+        let Some(chess) = chess else {
+            return;
+        };
+        assert_eq!(
+            (chess.match_number, chess.actions),
+            (game.number, game.actions)
+        );
+        assert_eq!(
+            chess.elapsed_ticks + chess.remaining_ticks,
+            scenario_clock::chess::VISIT_TICKS
+        );
+        // Each bird plays the color the match gives it.
+        for actor in &chess.actors {
+            assert_eq!(actor.white, actor.bird == game.white, "{actor:?}");
+        }
+        if self.visit.is_none_or(|(visit, _)| visit != chess.visit_id) {
+            self.visit = Some((chess.visit_id, game.actions));
+        }
+        // At play, an action ends each turn of three seconds that the Clock
+        // runs.
+        let (_, arrived) = self.visit.unwrap();
+        if chess.phase == ClockChessPhase::Playing && chess.ending.is_none() {
+            assert_eq!(
+                u64::from(game.actions - arrived),
+                chess.phase_tick / scenario_clock::chess::Pace::CLOCK.turn,
+                "{chess:?}"
+            );
+        }
+        self.game = Some(game.clone());
+    }
+}
+
+impl FunctionalHarness {
+    /// The Clock's state once `done` holds for it, within `timeout`, with
+    /// each state read on the way checked by `followed`. Only the last state
+    /// read goes into the history.
+    fn follow_chess(
+        &mut self,
+        followed: &mut Followed,
+        revision: u64,
+        what: &str,
+        timeout: Duration,
+        done: impl Fn(&ClockState) -> bool,
+    ) -> ClockState {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let result = self.client.clock_state_before(request_deadline());
+            if let Ok(state) = &result {
+                assert_eq!(state.scenario_revision, revision, "the run changed");
+                followed.see(state);
+            }
+            let matched = result.as_ref().is_ok_and(&done);
+            if matched || result.is_err() || Instant::now() >= deadline {
+                let state = self.require_clock(&format!("clock state until {what}"), result);
+                assert!(matched, "{what} never came: {state:?}");
+                return state;
+            }
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+
+    /// Brings the birds to the board for the run's visit `visit_id`, and
+    /// follows the match until they have taken `plays` actions in it.
+    fn chess_play(
+        &mut self,
+        followed: &mut Followed,
+        from: &ClockState,
+        visit_id: u64,
+        plays: u32,
+    ) -> ClockState {
+        let revision = from.scenario_revision;
+        self.clock_trigger_event(from, ClockEventKind::Chess);
+        let arrived = self.follow_chess(
+            followed,
+            revision,
+            "the birds",
+            TRANSITION_TIMEOUT,
+            |state| {
+                state
+                    .chess
+                    .as_ref()
+                    .is_some_and(|chess| chess.visit_id == visit_id)
+            },
+        );
+        let goal = arrived.chess.as_ref().unwrap().actions + plays;
+        self.follow_chess(
+            followed,
+            revision,
+            "the birds' actions",
+            Duration::from_secs(30 + 3 * u64::from(plays)),
+            |state| {
+                state
+                    .chess
+                    .as_ref()
+                    .is_some_and(|chess| chess.actions == goal)
+            },
+        )
+    }
+
+    /// Sends the birds home with Next, a controller's right shoulder, and
+    /// follows the match until they and their board have gone.
+    fn chess_next(&mut self, followed: &mut Followed, from: &ClockState) -> ClockState {
+        use engine_common::ClockChessEnding;
+        let chess = from.chess.as_ref().expect("the birds at the board");
+        let (visit_id, actions) = (chess.visit_id, chess.actions);
+        ceiling_drive_input(self, spacewars_control::InputButton::RightShoulder);
+        let gone = self.follow_chess(
+            followed,
+            from.scenario_revision,
+            "the birds gone",
+            Duration::from_secs(30),
+            |state| state.chess.is_none() && state.lifecycle == "idle",
+        );
+        let run = gone.chess_run.as_ref().unwrap();
+        let departure = run.last_departure.expect("the visit's departure");
+        assert_eq!(
+            (departure.visit_id, departure.ending, departure.cut_short),
+            (visit_id, ClockChessEnding::Next, None)
+        );
+        // Nothing more was played once they were sent home.
+        assert_eq!(
+            run.current_match.as_ref().map(|game| game.actions),
+            Some(actions)
+        );
+        gone
+    }
+}
+
+/// Starts the Clock from the launcher once the client answers, and returns
+/// the Clock's first state.
+fn start_clock(h: &mut FunctionalHarness) -> ClockState {
+    let page = h.wait_until_ready();
+    assert_eq!(page.screen, UiScreen::LauncherMain);
+    assert_eq!(page.selected_scenario, "clock");
+    h.activate_guarded("launcher.start", &page);
+    h.wait_clock_screen(UiScreen::Gameplay, page.revision);
+    h.clock_state()
+}
+
+/// Asserts that the run has had no visit to the chess board, and has no
+/// match.
+fn assert_no_match(state: &ClockState) {
+    assert!(state.chess.is_none());
+    let run = state.chess_run.as_ref().expect("the run's chess");
+    assert_eq!((run.visits, run.current_match.as_ref()), (0, None));
+    assert_eq!((run.last_departure, run.last_refusal), (None, None));
+}
+
+/// Asserts that `next` followed the match that `first` did, as far as it
+/// went: the same bird plays White, each bird plays as strongly, and the
+/// moves are the same.
+fn assert_same_match(first: &Followed, next: &Followed) {
+    let (a, b) = (first.game.as_ref().unwrap(), next.game.as_ref().unwrap());
+    assert_eq!((b.number, b.white, b.positions), (1, a.white, a.positions));
+    assert!(!next.moves.is_empty());
+    assert_eq!(next.moves[..], first.moves[..next.moves.len()]);
+}
+
+/// Every file and directory under a root, by its path from the root, with
+/// what each file holds.
+type Stored = BTreeMap<PathBuf, Option<Vec<u8>>>;
+
+/// What is stored under `root`.
+fn files_under(root: &Path) -> Stored {
+    let mut files = Stored::new();
+    let mut directories = vec![root.to_path_buf()];
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(&directory).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.strip_prefix(root).unwrap().to_path_buf();
+            if path.is_dir() {
+                directories.push(path);
+                files.insert(name, None);
+            } else {
+                files.insert(name, Some(fs::read(&path).unwrap()));
+            }
+        }
+    }
+    files
+}
+
+/// Asserts that every file and directory under `root` is as `stored` has
+/// it, and that there are no others.
+fn assert_unchanged(stored: &Stored, root: &Path, when: &str) {
+    let now = files_under(root);
+    let changed: BTreeSet<_> = stored
+        .keys()
+        .chain(now.keys())
+        .filter(|name| stored.get(*name) != now.get(*name))
+        .collect();
+    assert!(changed.is_empty(), "{when}, the client changed {changed:?}");
 }

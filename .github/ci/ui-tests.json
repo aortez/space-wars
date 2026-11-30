@@ -222,5 +222,11 @@
       "test": "spacewars_terrain::surface_comparison_launch_pause_restart_and_both_renderers",
       "reason": "Additional material-world variant of the shared lifecycle; terrain, combat, jetpack and travel representatives stay on PRs."
     }
+  ],
+  "on_demand": [
+    {
+      "test": "clock::chess_a_match_over_visits_ends_with_its_run_and_saves_nothing_through_the_real_client",
+      "reason": "About 105 seconds of five visits to the chess board, a return to the launcher and an app restart, too long for any scheduled run; the chess Play, pause, refusal and Next smoke stays on PRs, and the other chess workflows stay in the full suite."
+    }
   ]
 }

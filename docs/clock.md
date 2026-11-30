@@ -3512,7 +3512,9 @@ the vector backend's SVG. A visit adds at most 323 shapes for its board, 74
 for its crow, 57 for its duck and 14 for an open door.
 
 Three UI functional tests bring the birds through the real client's own
-controls. `clock::chess_play_pause_refusals_and_next_through_the_real_client`
+controls, and a fourth follows a match through it
+([A match through the real client](#a-match-through-the-real-client-407)).
+`clock::chess_play_pause_refusals_and_next_through_the_real_client`
 runs on every pull request. With the events off, it presses **Play** on the
 Chess row of Clock Controls, and checks that the visit holds the arena alone
 and that `clock trigger` is turned away for Rain and for Chess. Clock
@@ -3616,6 +3618,65 @@ Throughout, the arena steps once a tick and every owner keeps within its
 claim. `chess::visit::tests` holds the duck to its way out on a stage of its
 own as well: something in the door at the edge of the view or ahead of the
 duck as it walks ends the visit, and something behind it does not.
+
+#### A match through the real client (#407)
+
+`clock::chess_a_match_over_visits_ends_with_its_run_and_saves_nothing_through_the_real_client`
+follows one match through the client's own controls and `clock state`. It
+takes about two minutes, too long for any scheduled run, so no CI run includes
+it and it runs only on demand
+([how](ci-performance.md#reproduce-locally)). The events are
+off, so only `clock trigger chess` brings the birds, and Next, pressed as a
+controller's right shoulder, sends them home.
+
+- **Three visits** play the run's first match on, with three actions, then
+  one, then two, so that each visit opens with the other side's move. Each
+  sets out the match as the last left it. The same bird plays White, and each
+  bird keeps the strength drawn for it and plays the color the match gives
+  it.
+- **Every state the test reads**, about one every 10 ms, is held to the
+  match as it last saw it. An action comes only while the birds play, one at
+  a time. Each is a legal move on a board that the test plays the moves on,
+  and `clock state` shows the side to move and the move's number as that
+  board has them. While the birds play, the visit has taken an action for
+  each whole turn of play, its `phase_tick` divided by 180: three seconds of
+  ticks that move time. Nothing is played as the birds arrive, set up or pack
+  up, nor while they are away.
+- **Leaving the Clock** ends its run, and the match with it. The next run has
+  no match and no record of the last run's visits. From the same seed, its
+  first visit sets out the same match from the start: the same bird plays
+  White, each bird plays as strongly, and White opens with the same move.
+- **Restarting the app** while the birds play ends the run too. The test ends
+  the client without warning, as a power cut would, and starts it again on
+  the same configuration. Its Clock has no match, and its first visit opens
+  with the same move again.
+- **Nothing is saved.** The client writes only under its configuration
+  directory. Once the Clock has first started, nothing there changes through
+  the visits, sending the birds home, leaving the Clock and restarting the
+  app: every file stays byte for byte as it was, and none comes or goes. Nor
+  does Clock chess read anything back, since a restarted app starts the match
+  afresh.
+
+The rest of what #407 asks of a match would take a UI test too long, so
+`scenario-clock`'s unit tests hold it:
+
+- **The ten minutes.** A whole visit packs up 9 minutes 50 seconds in
+  (`chess::tests::the_schedule_brings_the_birds_for_a_whole_visit_and_starts_nothing_else_until_they_have_gone`,
+  which skips most of its play), and one still in the scene at ten minutes
+  is over where it stands
+  (`chess::visit::tests::a_visit_still_there_when_its_ten_minutes_are_up_is_over_where_it_stands`).
+- **Results**, from set positions rather than wherever the search would take
+  the game. In
+  `chess::visit::tests::a_game_that_ends_sends_the_birds_away_early_and_the_next_visit_starts_a_new_match`
+  Black mates as in the fool's mate. In
+  `chess::visit::tests::each_bird_takes_the_end_of_the_game_as_it_went_for_it`
+  each bird resigns a game, and another is drawn by a threefold claim. After
+  each, the birds take the result in, pack up and go. After the mate and the
+  draw, only the next visit starts a new match, in which the other bird plays
+  White.
+  `chess::tests::special_moves_claims_and_mates_stand_once_taken_and_are_never_taken_twice`
+  plays a capture, castling, en passant, a promotion, a mate and a draw
+  claim, with each visit ended just before the action and just after it.
 
 #### On the cabinets (2026-11-28)
 
