@@ -14,8 +14,9 @@ what a severing means. A connection that [bends](#connections-that-bend)
 stiffness holds the held body's turn, so a branch sags under its load and
 springs back when the load is lifted. An [anchor](#anchors) (#225) holds a
 body in its support by springs in every direction, as the ground holds a root,
-so that several anchors share a load by where they hold, and passes to another
-support where the ground it holds in breaks away.
+so that several anchors share a load by where they hold. It passes to another
+support where the ground it holds in breaks away, and moves where it holds as
+a host asks, so that a new anchor can take up its share of a load.
 
 ## Welds and identity
 
@@ -154,6 +155,21 @@ takes what the old one took, and contacts between the new pair stay off while
 it holds. It is refused, with nothing changed, for a connection that is
 missing or has severed, and for a body that is missing or is the one the
 connection holds. A save keeps the new root body as any other.
+
+`move_anchor` moves where a live anchor holds in its support: to a point,
+along a direction, both in the support's own frame. Its frame on the held body
+stays, so from the next step its springs draw the body toward the new hold. It
+keeps its springs, its beam, the work it has absorbed and its last load. A
+host that joins an anchor where a loaded body lies, and so with no load of its
+own, moves it to where the body would rest to give it its share. Moved there at
+once, it snatches the load its springs then stretch to: a bar's third anchor,
+joined at the middle where two others had let the bar sink and moved to where
+the bar hung before it sank, carries 1.4 times the third of the weight it
+settles to. Moved there at an even pace over four seconds, 240 steps, it takes
+up its third and no more. It is refused, with nothing changed, for an anchor
+that is missing or has severed, for a connection that is no anchor, and for a
+point or direction that is not finite or a direction with no length. A save
+keeps where it now holds.
 
 ## Charging and severing
 
@@ -361,6 +377,19 @@ a unit square and a unit long.
   one up carries the bar the same. A restored copy writes the same save and
   steps exactly as the original. Handing on is refused for a missing anchor, a
   missing body, the bar itself and an anchor that has let go.
+- **Moving a hold:** two anchors 3 units either side of the middle hold the
+  bar, and a third joins at the middle where they let it sink, carrying
+  nothing while the two carry half the weight each, within 0.2% of the
+  weight. Moved at once to where the bar's middle hung before it sank, the
+  third carries over 1.3 times a third of the weight. Moved there at an even
+  pace over four seconds, 240 steps, it never carries 1.02 times that, and the
+  three then share the weight evenly, within 0.2% of the weight, with the bar
+  level and sunk as far as one anchor's springs stretch under a third of the
+  weight. A restored copy
+  writes the same save and steps as the original. Moving is refused for a
+  missing anchor, a hinge, a point or direction that is not finite, a
+  direction with no length and an anchor that has let go, and a refused move
+  changes nothing.
 
 ## Limits
 

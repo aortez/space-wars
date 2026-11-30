@@ -657,11 +657,9 @@ impl TreeBed {
         self.wood.work.reshaped += 1;
     }
 
-    /// Move the bodies on by `dt`: snow builds up, the wind blows, and the
-    /// wood beyond a hinge the load exhausted falls away. A hinge of dead wood
-    /// that breaks lets the wood beyond it fall from the rest. A root whose
-    /// anchor the load exhausted grips nothing again, and a tree that no root
-    /// holds is uprooted.
+    /// Move the bodies on by `dt`: snow builds up, new roots take hold and
+    /// the wind blows. What the load exhausts lets go, and a tree that no
+    /// root holds is uprooted.
     pub(super) fn step_wood(&mut self, dt: f32) {
         if let Some(snow) = &mut self.wood.snow
             && snow.share() < 1.0
@@ -670,8 +668,20 @@ impl TreeBed {
             self.world
                 .set_gravity_scale(snow.body(), snow.share(), true);
         }
+        self.grip(dt);
         self.blow(dt);
         self.world.step(dt);
+        self.let_go();
+        self.uproot();
+        self.settle();
+        self.sweep();
+    }
+
+    /// What the last step exhausted lets go: the wood beyond a living hinge
+    /// falls away, a hinge of dead wood that breaks lets the wood beyond it
+    /// fall from the rest, and a root whose anchor gave way grips nothing
+    /// again.
+    pub(super) fn let_go(&mut self) {
         let severed = self.world.severed_connections().to_vec();
         for joint in severed {
             let living = self
@@ -690,9 +700,6 @@ impl TreeBed {
                 self.pull(joint);
             }
         }
-        self.uproot();
-        self.settle();
-        self.sweep();
     }
 
     /// How a segment's box lies now.

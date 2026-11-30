@@ -638,6 +638,60 @@ impl PhysicsWorld {
         Ok(())
     }
 
+    /// Move where a live anchor holds in its support: to `at`, along `axis`,
+    /// both in the support's own frame. Where it holds the body it carries
+    /// stays, so from the next step its springs draw that body toward the
+    /// new hold. It keeps its springs, its beam, the work it has absorbed and
+    /// its last load. Moved a little each step, an anchor that joined where
+    /// a loaded body lay takes up its share of the load without a jolt.
+    ///
+    /// Refused, with nothing changed, when `id` names no anchor, the anchor
+    /// has severed, or `at` or `axis` is not finite or `axis` has no
+    /// direction.
+    pub fn move_anchor(
+        &mut self,
+        id: JointId,
+        at: Vec2,
+        axis: Vec2,
+    ) -> Result<(), ConnectionRejection> {
+        use ConnectionRejection as R;
+        let record = self.connections.get(&id).ok_or(R::Missing)?;
+        if record.failure.is_some() {
+            return Err(R::Exhausted);
+        }
+        let length = axis.length();
+        if !finite_vec2(at) || !finite_vec2(axis) || !length.is_finite() || length <= 0.0 {
+            return Err(R::Geometry);
+        }
+        let handle = self
+            .joint_indices
+            .get(&id)
+            .and_then(|&index| self.joints.get(index))
+            .map(|entry| entry.handle)
+            .expect("a live connection has its joint");
+        let joint = self
+            .raw
+            .impulse_joints
+            .get(handle)
+            .expect("a live connection has its joint");
+        if !is_anchor(joint) {
+            return Err(R::Missing);
+        }
+        let direction = axis / length;
+        let hold = Pose::from_parts(
+            super::to_rapier(at),
+            Rotation::from_cos_sin_unchecked(direction.x, direction.y),
+        );
+        self.raw
+            .impulse_joints
+            .get_mut(handle, true)
+            .expect("a live connection has its joint")
+            .data
+            .local_frame1 = hold;
+        self.invalidate_gravity(super::GravityInvalidation::ExternalEdit);
+        Ok(())
+    }
+
     /// The connections the last step severed, in identity order. The next
     /// step replaces the list; a snapshot does not keep it.
     pub fn severed_connections(&self) -> &[JointId] {

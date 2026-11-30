@@ -8,8 +8,9 @@
 //! they carry past their safe load, spend their capacity and let go one after
 //! another as it leans further. Snow on one side draws its weight that way,
 //! as far as it has built up. A trench's bared roots count as lost. With its
-//! clock running, the conifer grows cut roots back within a few decisions,
-//! but at 4x or slower a gale that blows as they are cut uproots it first.
+//! clock running, the conifer grows cut roots back within a few decisions.
+//! Cut while a gale blows, it goes over at 1x before it can, and at 4x once
+//! the roots it grew back have spent their capacity.
 use super::dirt_tests::select;
 use super::roots_tests::{cut, gale, grown, hold, longest_line, standing};
 use super::*;
@@ -267,7 +268,7 @@ fn run(bed: &mut TreeBed, speed: u64, seconds: u32) -> Vec<tree::Balance> {
 }
 
 #[test]
-fn the_conifer_grows_cut_roots_back_unless_a_gale_at_4x_or_slower_uproots_it_first() {
+fn the_conifer_grows_cut_roots_back_but_a_gale_at_4x_or_slower_still_uproots_it() {
     // With its clock running, the conifer grows back the roots it lost, four
     // at a decision, until 29 anchors hold it again.
     let mut bed = standing();
@@ -277,23 +278,29 @@ fn the_conifer_grows_cut_roots_back_unless_a_gale_at_4x_or_slower_uproots_it_fir
     assert_eq!(anchors, [17, 21, 25, 29, 29]);
 
     // Cut while the gale blows, it goes over within two seconds at 1x, its
-    // next decision a whole tick away, and at 4x, a quarter of one away.
-    // Most of the decisions its brain makes first see anchors past their
-    // safe load, and at 1x it makes one at most.
-    for (speed, quarters, most) in [(1, 0, 1), (4, 3, 8)] {
+    // next decision a whole tick away, and makes one decision at most.
+    let cut_in_the_gale = |speed, quarters, seconds| {
         let mut bed = standing();
         gale(&mut bed);
         hold(&mut bed, 12.0);
         cut(&mut bed, [13, 7]);
         cut(&mut bed, [11, 7]);
         bed.pending_ns = quarters * TICK_MS * 250_000;
-        let seen = run(&mut bed, speed, 2);
-        assert_eq!(bed.wood.uprooted, 1, "{speed}x");
-        assert!(seen.len() <= most, "{speed}x: {seen:?}");
-        let failing = seen.iter().filter(|b| b.failing > 0).count();
-        assert!(
-            seen.is_empty() || 2 * failing > seen.len(),
-            "{speed}x: {seen:?}"
-        );
-    }
+        let seen = run(&mut bed, speed, seconds);
+        (bed.wood.uprooted, seen)
+    };
+    let (uprooted, seen) = cut_in_the_gale(1, 0, 2);
+    assert_eq!(uprooted, 1);
+    assert!(seen.len() <= 1, "{seen:?}");
+    // At 4x, a quarter of one away, the roots it grows back take hold, and
+    // it stands on 27 anchors for a while, the most loaded near its safe
+    // load. Those past it spend their capacity, and within six seconds it
+    // goes over, its brain seeing them fail.
+    let (uprooted, seen) = cut_in_the_gale(4, 3, 6);
+    assert_eq!(uprooted, 1);
+    assert!(
+        seen.iter().filter(|b| b.anchors == 27).count() > 5,
+        "{seen:?}"
+    );
+    assert!(seen.last().is_some_and(|b| b.failing > 0), "{seen:?}");
 }

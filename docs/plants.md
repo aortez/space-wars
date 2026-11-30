@@ -889,8 +889,7 @@ dropped after 5 ticks, and a hinge strained from half its safe load.
   thick as wood grows. While any hinge is strained, the leader does not climb,
   no tier sprouts a branch and no tip extends, so the canopy spreads no
   further. Roots, needles and cones grow as before. The anchors' loads count
-  for nothing: a root grown under load takes none of what the anchors already
-  carry ([Wood that answers
+  for nothing ([Wood that answers
   strain](garden-lab.md#wood-that-answers-strain-214)). At rest nothing is
   strained.
 - **Roots** grow down or sideways, richest soil first, when water or nutrients

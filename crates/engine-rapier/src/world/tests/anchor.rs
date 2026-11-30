@@ -692,6 +692,22 @@ fn an_anchor_holds_in_its_supports_own_frame_as_the_support_moves_and_turns() {
         );
         assert!((state.load.utilization - 0.25).abs() < 1.0e-3, "{state:?}");
         assert_eq!(state.connection.integrity(), 1.0);
+        // Its hold moved a stretch nearer the clod's center, in the clod's
+        // own frame, the bar comes to hang from where that point of the
+        // clod now lies.
+        let nearer = Vec2::new(0.0, -4.0 * scale.k + stretch);
+        world
+            .move_anchor(anchor_id(0), nearer, Vec2::new(0.0, -1.0))
+            .unwrap();
+        run(&mut world, 200.0, 60.0);
+        let held = shift + nearer.rotate_radians(FRAC_PI_2);
+        let motion = world.motion(body(BAR)).unwrap();
+        let case = format!("g {}: {motion:?}", scale.g);
+        assert!(
+            (held - motion.position - Vec2::new(0.0, stretch)).length() < 2.0e-3 * stretch,
+            "{case}"
+        );
+        assert!((motion.angle - FRAC_PI_2).abs() < 1.0e-4, "{case}");
     }
 }
 
@@ -912,6 +928,145 @@ fn handing_on_an_anchor_is_refused_where_it_has_nothing_to_hand_on() {
     assert!(weak.connection(anchor_id(0)).unwrap().failure.is_some());
     assert_eq!(
         weak.rebind_connection(anchor_id(0), body(CLOD)),
+        Err(R::Exhausted)
+    );
+    assert_eq!(world.identity_fault(), None);
+    assert_eq!(weak.identity_fault(), None);
+}
+
+/// Each of the bar's first `count` anchors' pull along its beam.
+fn pulls(world: &PhysicsWorld, count: u32) -> Vec<f32> {
+    (0..count).map(|i| load(world, i).axial).collect()
+}
+
+#[test]
+fn an_anchor_moved_to_where_its_body_rests_takes_its_share_without_a_jolt() {
+    let down = Vec2::new(0.0, -1.0);
+    for scale in SCALES {
+        let (mut world, connection) = hung(scale, 0.0, &[-3.0, 3.0], 4.0);
+        let weight = weight(&world, scale);
+        let pull = anchor_stiffness(&connection);
+        run(&mut world, 30.0, 60.0);
+        // A third anchor joins at the middle where the bar has sunk to, and
+        // carries nothing: the two it joined carry half the weight each.
+        let sunk = world.motion(body(BAR)).unwrap().position;
+        world
+            .insert_anchor(
+                anchor_id(2),
+                AnchorSpec {
+                    support: body(TRUNK),
+                    body: body(BAR),
+                    at: sunk,
+                    axis: down,
+                    connection,
+                },
+            )
+            .unwrap();
+        run(&mut world, 5.0, 60.0);
+        let case = format!("g {}", scale.g);
+        let joined = pulls(&world, 3);
+        assert!(joined[2].abs() < 1.0e-3 * weight, "{case}: {joined:?}");
+        assert!(
+            joined[..2]
+                .iter()
+                .all(|p| (p - 0.5 * weight).abs() < 2.0e-3 * weight),
+            "{case}: {joined:?}"
+        );
+        // Moved at once to where the bar's middle lay before it sank, it
+        // snatches more than its share.
+        let rest = Vec2::new(0.0, -4.0 * scale.k);
+        let share = weight / 3.0;
+        let mut snatched = world.clone();
+        snatched.move_anchor(anchor_id(2), rest, down).unwrap();
+        let mut most = 0.0f32;
+        for _ in 0..600 {
+            snatched.step(DT);
+            most = most.max(load(&snatched, 2).axial);
+        }
+        assert!(most > 1.3 * share, "{case}: {most} for {share}");
+        // Moved there a little each step over four seconds, it takes up its
+        // share without one, and the three share the weight evenly as they
+        // would had they joined together.
+        let mut eased = 0.0f32;
+        for step in 1..=240 {
+            let along = step as f32 / 240.0;
+            world
+                .move_anchor(anchor_id(2), sunk + (rest - sunk) * along, down)
+                .unwrap();
+            world.step(DT);
+            eased = eased.max(load(&world, 2).axial);
+        }
+        run(&mut world, 30.0, 60.0);
+        assert!(eased < 1.02 * share, "{case}: {eased} for {share}");
+        let shared = pulls(&world, 3);
+        assert!(
+            shared.iter().all(|p| (p - share).abs() < 2.0e-3 * weight),
+            "{case}: {shared:?}"
+        );
+        let motion = world.motion(body(BAR)).unwrap();
+        let sink = rest.y - motion.position.y;
+        assert!(
+            (sink - share / pull).abs() < 1.0e-3 * share / pull,
+            "{case}: {sink}"
+        );
+        assert!(motion.angle.abs() < 1.0e-5, "{case}: {motion:?}");
+        let state = world.connection(anchor_id(2)).unwrap();
+        assert_eq!(state.connection.integrity(), 1.0, "{case}");
+        assert_eq!(world.identity_fault(), None);
+        // A restored world holds it where it was moved to.
+        let bytes = world.snapshot_bytes().unwrap();
+        let mut restored = PhysicsWorld::from_snapshot_bytes(&bytes).unwrap();
+        assert_eq!(restored.snapshot_bytes().unwrap(), bytes);
+        for _ in 0..60 {
+            world.step(DT);
+            restored.step(DT);
+        }
+        assert_eq!(pulls(&restored, 3), pulls(&world, 3), "{case}");
+    }
+}
+
+#[test]
+fn moving_an_anchor_is_refused_where_it_has_no_anchor_to_move() {
+    let scale = SCALES[0];
+    let (mut world, connection) = hung(scale, 0.0, &[0.0], 4.0);
+    run(&mut world, 2.0, 60.0);
+    let (rest, down) = (Vec2::new(0.0, -4.0 * scale.k), Vec2::new(0.0, -1.0));
+    let before = world.snapshot_bytes().unwrap();
+    use ConnectionRejection as R;
+    assert_eq!(world.move_anchor(anchor_id(1), rest, down), Err(R::Missing));
+    for (at, axis) in [
+        (Vec2::new(f32::NAN, rest.y), down),
+        (rest, Vec2::ZERO),
+        (rest, Vec2::new(f32::INFINITY, -1.0)),
+    ] {
+        assert_eq!(
+            world.move_anchor(anchor_id(0), at, axis),
+            Err(R::Geometry),
+            "{at:?} along {axis:?}"
+        );
+    }
+    assert_eq!(world.snapshot_bytes().unwrap(), before);
+    // A hinge is no anchor.
+    world
+        .insert_connection(
+            anchor_id(1),
+            ConnectionSpec {
+                root_body: body(TRUNK),
+                body: body(BAR),
+                root: rest,
+                axis: down,
+                connection,
+                bends: true,
+            },
+        )
+        .unwrap();
+    assert_eq!(world.move_anchor(anchor_id(1), rest, down), Err(R::Missing));
+    // One that let go has nothing to move.
+    let (mut weak, _) = hung(scale, 0.0, &[0.0], 0.5);
+    run(&mut weak, 2.0, 60.0);
+    assert!(weak.connection(anchor_id(0)).unwrap().failure.is_some());
+    assert_eq!(
+        weak.move_anchor(anchor_id(0), rest, down),
         Err(R::Exhausted)
     );
     assert_eq!(world.identity_fault(), None);
