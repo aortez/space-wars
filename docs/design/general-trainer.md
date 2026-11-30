@@ -198,9 +198,19 @@ target/ci/engine-agent evaluate "$run_dir" --partition qualification --pattern p
 ```
 
 Use `--stop-after N` on train or resume to return at a generation boundary.
-An edit reports the first generation that will use it. The job stores each
-scored candidate population by genome hash, the winning case and controls by
-generation, and the generation summaries in `generations.jsonl`.
+An edit reports the first generation that will use it. The checkpoint retains
+the current population for exact recovery. The archive keeps up to 1,000
+distinct generation winners, deduplicated by content hash and ranked by their
+most recent per-case training score. This is a storage ranking, not a held-out
+qualification result. The latest 32 generations retain their replays and all
+referenced genomes. Full score history stays in `generations.jsonl`.
+
+After each durable checkpoint, the owner removes superseded population members
+that neither the champion archive nor recent replays reference. Interrupted
+cleanup runs again on resume. Open replays hold their genomes in memory so
+pinning a visit survives archive pruning. Older replay requests report that
+the replay expired; their scores remain in history. This follows DirtSim's
+separation of a working population from a bounded, selected genome archive.
 `--start-from FILE` on train starts a new population with a saved genome.
 
 ### First learning run

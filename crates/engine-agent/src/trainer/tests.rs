@@ -5,6 +5,78 @@ use std::{
 };
 
 #[test]
+fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
+    let root = tempfile::tempdir().unwrap();
+    let config = TrainerConfig {
+        population: 4,
+        cases_per_generation: 1,
+        generations: 35,
+        workers: 1,
+        ..Default::default()
+    };
+    let path = root.path().join("run");
+    let mut job = Trainer::new(config.clone(), path.clone()).unwrap();
+    job.run_generation().unwrap();
+    let pinned = Trainer::read_replay(&path, Some(1)).unwrap().0.current;
+    for _ in 1..34 {
+        job.run_generation().unwrap();
+    }
+    assert_eq!(job.history().unwrap().len(), 34);
+    assert_eq!(fs::read_dir(path.join("replays")).unwrap().count(), 32);
+    assert!(
+        Trainer::read_replay(&path, Some(1))
+            .unwrap_err()
+            .contains("expired")
+    );
+    for n in 3..=34 {
+        let (record, _) = Trainer::read_replay(&path, Some(n)).unwrap();
+        assert!(record.current.live_genome().is_some());
+        assert!(record.best.live_genome().is_some());
+    }
+    let mut required: std::collections::HashSet<_> = job.state.population.iter().cloned().collect();
+    let checkpoint: serde_json::Value =
+        serde_json::from_slice(&fs::read(path.join("checkpoint.json")).unwrap()).unwrap();
+    required.extend(
+        checkpoint["archive"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap().to_owned()),
+    );
+    for n in 3..=34 {
+        let record = job.state.record(&path, n).unwrap();
+        required.extend([record.current.genome_id, record.best.genome_id]);
+        required.extend(record.last_finished.map(|r| r.genome_id));
+    }
+    assert_eq!(
+        fs::read_dir(path.join("genomes")).unwrap().count(),
+        required.len()
+    );
+    let expected = job.run_generation().unwrap();
+    let expected_population = job.state.population.clone();
+    drop(job);
+    let reopened = Trainer::resume(path.clone()).unwrap();
+    assert_eq!(reopened.state.population, expected_population);
+    assert_eq!(reopened.latest().unwrap().best_genome, expected.best_genome);
+    assert_eq!(reopened.history().unwrap().len(), 35);
+    assert_eq!(pinned.live_genome().unwrap().id(), pinned.genome_id);
+
+    // Uncommitted offspring left by a killed writer are collected on reopen.
+    drop(reopened);
+    let orphan = C3Genome::random(938, 123);
+    store::save_genome(&path, &orphan).unwrap();
+    fs::write(path.join("replays/36.json"), b"incomplete").unwrap();
+    let _recovered = Trainer::resume(path.clone()).unwrap();
+    assert!(
+        !path
+            .join("genomes")
+            .join(format!("{}.json", orphan.id()))
+            .exists()
+    );
+    assert!(!path.join("replays/36.json").exists());
+}
+
+#[test]
 fn interrupted_generation_resumes_with_the_same_rankings_and_records_boundary_edits() {
     let root = tempfile::tempdir().unwrap();
     let config = TrainerConfig {
@@ -201,7 +273,13 @@ fn latest_visit_replaces_unread_completions_and_archives_the_exact_genome() {
     let archived = saved.last_finished.unwrap();
     assert_eq!(archived.visit, latest.visit);
     assert_eq!(archived.genome_id, last_genome);
-    assert!(archived.live_genome().is_none());
+    assert_eq!(archived.live_genome().unwrap().id(), last_genome);
+    assert!(
+        serde_json::to_value(&archived)
+            .unwrap()
+            .get("live_genome")
+            .is_none()
+    );
     assert_eq!(
         Trainer::read_genome(dir, &archived.genome_id).unwrap().id(),
         last_genome

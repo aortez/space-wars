@@ -16,6 +16,8 @@ use std::{
     sync::Arc,
 };
 
+mod retention;
+
 pub(super) const MANIFEST: &str = "checkpoint.json";
 const HISTORY: &str = "generations.jsonl";
 const MAILBOX: &str = "pending-edit.json";
@@ -60,6 +62,8 @@ pub(super) struct Checkpoint {
     pub population: Vec<String>,
     pub history_bytes: u64,
     edit_revision: u64,
+    #[serde(default)]
+    archive: Vec<retention::Champion>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -155,6 +159,7 @@ impl Checkpoint {
             population,
             history_bytes: 0,
             edit_revision: 0,
+            archive: Vec::new(),
         })
     }
     pub fn save(&self, dir: &Path) -> Result<(), String> {
@@ -170,6 +175,7 @@ impl Checkpoint {
             || s.population.len() != s.config.population
             || s.population.iter().any(|id| !valid_id(id))
             || s.history_bytes > u64::from(s.completed) * 16384
+            || !retention::valid(&s.archive, s.completed)
         {
             return Err("Invalid or incompatible Clock trainer checkpoint".into());
         }
@@ -205,10 +211,15 @@ impl Checkpoint {
         if generation == 0 || generation > self.completed {
             return Err("Choose a completed generation for playback".into());
         }
-        let record: Generation = read(
-            &dir.join("replays").join(format!("{generation}.json")),
-            RECORD_LIMIT,
-        )?;
+        let path = dir.join("replays").join(format!("{generation}.json"));
+        if generation <= self.completed.saturating_sub(retention::REPLAY_GENERATIONS)
+            && !path.try_exists().map_err(reason)?
+        {
+            return Err(
+                "This replay has expired; the generation's score remains in history".into(),
+            );
+        }
+        let record: Generation = read(&path, RECORD_LIMIT)?;
         if record.run_id != self.run_id
             || record.generation != generation
             || record.best.genome_id != record.best_genome
@@ -254,6 +265,7 @@ impl Checkpoint {
         next.completed = record.generation;
         next.config = record.config.clone();
         next.population = pop.iter().map(|g| g.id().to_owned()).collect();
+        retention::remember(&mut next.archive, record.summary());
         if let Some(e) = edit {
             next.edit_revision = e.revision;
         }
@@ -274,6 +286,10 @@ impl Checkpoint {
         next.history_bytes += bytes.len() as u64;
         next.save(dir)?;
         Ok(next)
+    }
+
+    pub fn prune(&self, dir: &Path) -> Result<(), String> {
+        retention::prune(self, dir)
     }
 }
 pub(super) fn restore_history(dir: &Path, length: u64) -> Result<File, String> {
