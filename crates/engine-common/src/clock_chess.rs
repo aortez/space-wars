@@ -257,7 +257,8 @@ pub enum ClockChessEnding {
     /// The board was not set up, with both birds at their seats, within ten
     /// seconds of the visit's admission.
     SetupLate,
-    /// Something stood in the board's place or a bird's room.
+    /// Something stood in the board's place, a bird's room or the duck's way
+    /// out.
     Taken,
     /// The floor no longer held up the crow's room.
     CrowFloor,

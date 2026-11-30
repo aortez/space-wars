@@ -49,9 +49,12 @@
 //!
 //! A duck that is late on its way in turns back, and one late to its seat
 //! takes the board away again. A duck that is late to the case or on its way
-//! out, or whose body has left the scene, cannot take the board away. The
-//! visit is then over where it stands, and the host takes what is left of
-//! it out of the arena.
+//! out, or whose body has left the scene, cannot take the board away. Nor
+//! can one with something in its way out, between it and the edge of the
+//! view, from the moment it goes for the case: it would push that before it
+//! and out of the view, where nothing holds it up. The visit is then over
+//! where it stands, and the host takes what is left of it out of the arena.
+//! Whatever stood in the duck's way stays where it is.
 //!
 //! A crow that is late to its seat flies out again, and the visit packs up.
 //! So it does when the crow's body has left the scene some other way than
@@ -74,6 +77,7 @@
 use engine_chess::{Action, Color, Outcome, PieceKind, Position, Square};
 use engine_chess_board::{Board, Presentation, Selection, Squares, Transition};
 use engine_common::{ClockChessActor, ClockChessBird, ClockChessDeparture, ClockChessState};
+use engine_core::Vec2;
 use engine_rapier::world::{
     BodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec, PhysicsId,
     PhysicsWorld,
@@ -238,7 +242,8 @@ pub enum Trouble {
     /// the visit packed up.
     CrowFloor,
     /// Something stood in the board's place or a bird's room, and the visit
-    /// packed up.
+    /// packed up. Or something stood in the duck's way out as it went to
+    /// take the case away, and the visit was over where it stood.
     Taken,
 }
 
@@ -447,6 +452,21 @@ impl Visit {
         self.stage.board.is_clear_in(world, &own)
     }
 
+    /// Whether the duck's way out in `world` is clear of every body but the
+    /// visit's own, from where the duck is to the edge of the view: through
+    /// its room from the board's edge outward, along its way and through the
+    /// door in the frame.
+    fn way_out_clear(&self, world: &PhysicsWorld) -> bool {
+        let room = self.stage.room(self.stage.duck);
+        let (x, edge) = (self.duck.position().x, self.duck.edge());
+        let (left, right) = match self.stage.duck {
+            Side::Left => (edge, x.min(room.max.x)),
+            Side::Right => (x.max(room.min.x), edge),
+        };
+        let ahead = Area::new(Vec2::new(left, room.min.y), Vec2::new(right, room.max.y));
+        ahead.width() <= 0.0 || ahead.is_clear_in(world, &OWN)
+    }
+
     /// Whether the visit looks at what stands on its stage at this tick's
     /// check: one in every [`LOOK_TICKS`], from its first.
     pub fn looks_now(&self) -> bool {
@@ -555,6 +575,17 @@ impl Visit {
         let stuck = self.duck.late() && matches!(task, Task::Fetching | Task::Taking);
         if self.duck.lost() || stuck {
             self.abandon(world, Ending::Duck);
+            return;
+        }
+        // The duck would push whatever stands in its way out before it, out
+        // of the view, where nothing holds it up.
+        let out = matches!(
+            task,
+            Task::Fetching | Task::Lifting | Task::Turning | Task::Taking
+        );
+        if out && !self.way_out_clear(world) {
+            self.trouble.get_or_insert(Trouble::Taken);
+            self.abandon(world, Ending::Taken);
             return;
         }
         match (self.phase, task) {
