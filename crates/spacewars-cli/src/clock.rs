@@ -58,7 +58,11 @@ pub enum ClockCommand {
     Wait {
         #[arg(long, value_parser = ["idle", "active", "cooldown"])]
         lifecycle: Option<String>,
-        #[arg(long, value_parser = ["falling", "reforming", "cycling", "melting", "draining", "opening", "running", "exiting", "resetting", "presenting", "sliding", "raining", "clearing", "entering", "perched", "hopping", "flying", "leaving", "warning", "exploding", "filling", "swimming", "spinning", "descending", "crossing", "climbing", "crawling", "swinging", "recovering", "minting", "cascading", "gathering", "raising", "beam-down", "settling", "fighting", "finishing-shots", "blowing-up", "aftermath", "beam-up", "withdrawing"])]
+        /// The event's phase. The phases of a visit to the chess board are
+        /// arriving, opening, placing, playing, clearing, closing and
+        /// leaving. Other events share some of these names, so --event chess
+        /// waits for the visit's.
+        #[arg(long, value_parser = ["falling", "reforming", "cycling", "melting", "draining", "opening", "running", "exiting", "resetting", "presenting", "sliding", "raining", "clearing", "entering", "perched", "hopping", "flying", "leaving", "warning", "exploding", "filling", "swimming", "spinning", "descending", "crossing", "climbing", "crawling", "swinging", "recovering", "minting", "cascading", "gathering", "raising", "beam-down", "settling", "fighting", "finishing-shots", "blowing-up", "aftermath", "beam-up", "withdrawing", "arriving", "placing", "playing", "closing"])]
         phase: Option<String>,
         #[arg(long, value_parser = parse_event)]
         event: Option<ClockEventKind>,
@@ -461,6 +465,11 @@ fn print_state(state: &ClockState, json: bool) -> Result<(), CliError> {
                 println!("{line}");
             }
         }
+        if let Some(run) = &state.chess_run {
+            for line in chess_run_lines(run) {
+                println!("{line}");
+            }
+        }
         let world_vector =
             |value: Option<[i32; 2]>| value.map(|[x, y]| [x as f64 / 1000.0, y as f64 / 1000.0]);
         if let Some(rain) = state.rain {
@@ -712,13 +721,16 @@ fn print_state(state: &ClockState, json: bool) -> Result<(), CliError> {
 /// scene. The birds are the visit's own, so they are listed under it.
 fn chess_lines(chess: &engine_common::ClockChessState) -> Vec<String> {
     let mut lines = vec![format!(
-        "Chess visit #{}: match {}, {}, phase tick={}, actions={}, board={:?}",
+        "Chess visit #{}: match {}, {}, phase tick={}, actions={}, board={:?}, ticks elapsed={} remaining={}, ending={}",
         chess.visit_id,
         chess.match_number,
         chess.phase.as_str(),
         chess.phase_tick,
         chess.actions,
-        chess.board_milli
+        chess.board_milli,
+        chess.elapsed_ticks,
+        chess.remaining_ticks,
+        chess.ending.map_or("none", |ending| ending.as_str())
     )];
     for actor in &chess.actors {
         lines.push(format!(
@@ -730,6 +742,58 @@ fn chess_lines(chess: &engine_common::ClockChessState) -> Vec<String> {
             actor.position_milli,
             actor.facing_right,
             actor.carrying
+        ));
+    }
+    lines
+}
+
+/// The run's chess between visits as well as during them: the match in
+/// hand, the last visit to have gone, and the last one turned away. A run
+/// that has had none of them has nothing to say.
+fn chess_run_lines(run: &engine_common::ClockChessRunState) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(game) = &run.current_match {
+        let result = game.result.map_or_else(
+            || "none".to_owned(),
+            |result| match result.winner {
+                Some(winner) => format!("{} won by {}", winner.as_str(), result.by.as_str()),
+                None => format!("drawn by {}", result.by.as_str()),
+            },
+        );
+        lines.push(format!(
+            "Chess run: visits={}; match {}: {} plays White, {} to move, move {}, actions={}, last move={}, result={}, positions crow={} duck={}",
+            run.visits,
+            game.number,
+            game.white.as_str(),
+            game.side_to_move.as_str(),
+            game.move_number,
+            game.actions,
+            game.last_move.as_deref().unwrap_or("none"),
+            result,
+            game.positions.crow,
+            game.positions.duck
+        ));
+    }
+    if let Some(departure) = run.last_departure {
+        lines.push(format!(
+            "Chess visit #{} left at tick {} after {} ticks: ending={}, cut short={}",
+            departure.visit_id,
+            departure.tick,
+            departure.elapsed_ticks,
+            departure.ending.as_str(),
+            departure.cut_short.map_or("no", |ending| ending.as_str())
+        ));
+    }
+    if let Some(refused) = run.last_refusal {
+        let reason = match refused.refusal {
+            engine_common::ClockChessRefusal::Arena(unavailable) => {
+                format!("arena {}", unavailable.as_str())
+            }
+            refusal => refusal.as_str().to_owned(),
+        };
+        lines.push(format!(
+            "Chess visit refused at tick {}: {reason}",
+            refused.tick
         ));
     }
     lines
@@ -1071,6 +1135,9 @@ mod tests {
             phase: ClockChessPhase::Arriving,
             phase_tick: 120,
             actions: 17,
+            elapsed_ticks: 120,
+            remaining_ticks: 7_080,
+            ending: None,
             board_milli: [-45_067, -201_600, 45_067, -111_467],
             actors: vec![
                 ClockChessActor {
@@ -1094,7 +1161,7 @@ mod tests {
         assert_eq!(
             chess_lines(&chess),
             [
-                "Chess visit #3: match 2, arriving, phase tick=120, actions=17, board=[-45067, -201600, 45067, -111467]",
+                "Chess visit #3: match 2, arriving, phase tick=120, actions=17, board=[-45067, -201600, 45067, -111467], ticks elapsed=120 remaining=7080, ending=none",
                 "Chess visit #3 crow: plays White, arriving, position=[78402, -187310], facing right=false, carrying=false",
                 "Chess visit #3 duck: plays Black, arriving, position=[-250683, -194660], facing right=true, carrying=true",
             ]
@@ -1102,12 +1169,88 @@ mod tests {
         // A visit whose birds have gone is still a visit until its door has
         // closed.
         chess.phase = ClockChessPhase::Leaving;
+        chess.ending = Some(engine_common::ClockChessEnding::Next);
         chess.actors.clear();
         assert_eq!(
             chess_lines(&chess),
             [
-                "Chess visit #3: match 2, leaving, phase tick=120, actions=17, board=[-45067, -201600, 45067, -111467]"
+                "Chess visit #3: match 2, leaving, phase tick=120, actions=17, board=[-45067, -201600, 45067, -111467], ticks elapsed=120 remaining=7080, ending=next"
             ]
+        );
+    }
+
+    #[test]
+    fn the_runs_chess_lines_show_the_match_the_last_departure_and_the_last_refusal() {
+        use engine_common::{
+            ClockArenaUnavailable, ClockChessBird, ClockChessColor, ClockChessDecider,
+            ClockChessDeparture, ClockChessEnding, ClockChessMatchState, ClockChessPositions,
+            ClockChessRefusal, ClockChessRefused, ClockChessResult, ClockChessRunState,
+        };
+        // A run that has had no visit and turned none away says nothing.
+        let mut run = ClockChessRunState {
+            visits: 0,
+            current_match: None,
+            last_departure: None,
+            last_refusal: None,
+        };
+        assert!(chess_run_lines(&run).is_empty());
+        run.visits = 4;
+        run.current_match = Some(ClockChessMatchState {
+            number: 2,
+            white: ClockChessBird::Duck,
+            side_to_move: ClockChessColor::Black,
+            move_number: 12,
+            actions: 23,
+            last_move: Some("e7e8q".into()),
+            result: None,
+            positions: ClockChessPositions {
+                crow: 7_943,
+                duck: 25_119,
+            },
+        });
+        run.last_departure = Some(ClockChessDeparture {
+            visit_id: 3,
+            tick: 52_000,
+            elapsed_ticks: 36_000,
+            ending: ClockChessEnding::TimeUp,
+            cut_short: Some(ClockChessEnding::OutOfTime),
+        });
+        run.last_refusal = Some(ClockChessRefused {
+            tick: 53_000,
+            refusal: ClockChessRefusal::Crow,
+        });
+        assert_eq!(
+            chess_run_lines(&run),
+            [
+                "Chess run: visits=4; match 2: duck plays White, black to move, move 12, actions=23, last move=e7e8q, result=none, positions crow=7943 duck=25119",
+                "Chess visit #3 left at tick 52000 after 36000 ticks: ending=time-up, cut short=out-of-time",
+                "Chess visit refused at tick 53000: crow",
+            ]
+        );
+        // A game decided, a visit that walked out, and the arena's refusal.
+        let game = run.current_match.as_mut().unwrap();
+        game.result = Some(ClockChessResult {
+            winner: Some(ClockChessColor::White),
+            by: ClockChessDecider::Checkmate,
+        });
+        run.last_departure.as_mut().unwrap().cut_short = None;
+        run.last_refusal.as_mut().unwrap().refusal =
+            ClockChessRefusal::Arena(ClockArenaUnavailable::Capacity);
+        assert_eq!(
+            chess_run_lines(&run),
+            [
+                "Chess run: visits=4; match 2: duck plays White, black to move, move 12, actions=23, last move=e7e8q, result=white won by checkmate, positions crow=7943 duck=25119",
+                "Chess visit #3 left at tick 52000 after 36000 ticks: ending=time-up, cut short=no",
+                "Chess visit refused at tick 53000: arena capacity",
+            ]
+        );
+        run.current_match.as_mut().unwrap().result = Some(ClockChessResult {
+            winner: None,
+            by: ClockChessDecider::Stalemate,
+        });
+        assert_eq!(
+            chess_run_lines(&run)[0],
+            "Chess run: visits=4; match 2: duck plays White, black to move, move 12, actions=23, last move=e7e8q, result=drawn by stalemate, positions crow=7943 duck=25119"
         );
     }
 
@@ -1270,6 +1413,31 @@ mod tests {
                     phase
                 ])
                 .is_ok()
+            );
+        }
+        // Every phase of a visit to the chess board.
+        for phase in [
+            engine_common::ClockChessPhase::Arriving,
+            engine_common::ClockChessPhase::Opening,
+            engine_common::ClockChessPhase::Placing,
+            engine_common::ClockChessPhase::Playing,
+            engine_common::ClockChessPhase::Clearing,
+            engine_common::ClockChessPhase::Closing,
+            engine_common::ClockChessPhase::Leaving,
+        ] {
+            assert!(
+                Args::try_parse_from([
+                    "spacewars-cli",
+                    "clock",
+                    "wait",
+                    "--event",
+                    "chess",
+                    "--phase",
+                    phase.as_str()
+                ])
+                .is_ok(),
+                "{}",
+                phase.as_str()
             );
         }
     }

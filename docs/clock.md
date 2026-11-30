@@ -1177,7 +1177,7 @@ the Off profile still disables every automatic event.
 | `spider` | One visitor on a silk line, climbing and swinging on the digits in the run's arena | At most 30 s including departure, with up to 10 s more to finish leaving | 30 s after departure |
 | `coins` | Lit cells turn into coins that drop, roll and pile; a magpie carries three or four off, and the rest fly home | 0.6 s minting + 4 s cascade + 23 s gathering + 1.5 s reform | 45 s |
 | `tanks` | Two CPU tanks duel on destructible hills below the reading, whose lit cells stop their shells | At most 131 s, including entry, one transport retry, a sudden death and departure | 120 s |
-| `chess` | A duck and a crow play a slow game of chess below the reading, in the run's arena | At most 120 s, including setting up and leaving | 120 s after departure |
+| `chess` | A duck and a crow play a slow game of chess below the reading, in the run's arena | At most 10 min, including setting up and leaving | 120 s after departure |
 
 ### Tanks
 
@@ -3017,13 +3017,15 @@ while the crow flies in to its seat on the other side. The board is set up
 from the match in hand and shows the moves the birds play. Each bird leans
 over the board for its own moves, and its piece moves only once it leans all
 the way from its seat. Then the board is packed up again, the crow flies out,
-and the duck carries the case out. A visit lasts two minutes at most, and
-ends early once the game is over. All the while the visit checks its stage,
-and ends or packs up when the floor goes from under it or something comes to
-stand on it. A visit is the Clock's `chess` event
-([When the birds come](#when-the-birds-come)), and the
-[development fixture](#seeing-the-board-in-the-real-client) stages one visit
-after another.
+and the duck carries the case out. A visit lasts ten minutes at most, and
+ends early once the game is over or a player would join. Each match draws
+how strongly each bird plays
+([How well the birds play](#how-well-the-birds-play)). All the while the
+visit checks its stage, and ends or packs up when the floor goes from under
+it or something comes to stand on it. A visit is the Clock's `chess` event
+([When the birds come](#when-the-birds-come)), and `clock state` says how it
+is going and how the last one went
+([Seeing the board in the real client](#seeing-the-board-in-the-real-client)).
 
 ![The duck with the board's case at 800×480: coming with it, setting it down, picking it up, turning with it, going, and passing through its door](screenshots/clock/chess-duck-carrying-800x480.png)
 
@@ -3045,19 +3047,31 @@ on.
   visit looks for its [stage](#where-the-board-stands) and for room in the
   arena. A visit the schedule cannot bring changes nothing, and one that is
   asked for is told why, as "Chess waits for the crow to leave" or "No safe
-  space for this event".
+  space for this event". The schedule leaves Chess out while a visit would
+  be turned away, and looks again each second and whenever a visitor or an
+  event comes or goes. `clock state` keeps the last visit the Clock turned
+  away, with the reason and the tick: one **Play** asked for, or one the
+  schedule picked before it had seen that the birds could not come.
+  `clock trigger` is turned away before it reaches the Clock, and fails with
+  the reason instead.
 - **The visit holds the event slot** from its admission until its board and
   both birds have gone, as Tanks does. Nothing else starts meanwhile, a
-  player's duck and a visit of crows included. A preview or a player who
-  would join is told "The birds are playing chess", or "The birds are packing
-  up their chess board" once they are. Each entry of the state's `events`
-  has `blocked_by_chess` meanwhile, and `clock trigger` fails with
-  `action-unavailable`. Then the 2-second cooldown follows, as after any
-  event, and Chess waits 120 s before the schedule picks it again.
-- **Next** has the birds pack up, as they do 110 seconds in, and starts
-  nothing until they have gone. A second Next while they pack up does no
-  more. While another event is under way, Next goes past Chess, as it goes
+  player's duck and a visit of crows included. A preview is told "The birds
+  are playing chess", or "The birds are packing up their chess board" once
+  they are. Each entry of the state's `events` has `blocked_by_chess`
+  meanwhile, and `clock trigger` fails with `action-unavailable`. Then the
+  2-second cooldown follows, as after any event, and Chess waits 120 s
+  before the schedule picks it again.
+- **Next** has the birds pack up, as they do 9 minutes 50 seconds in, and
+  starts nothing until they have gone. A second Next while they pack up does
+  no more. While another event is under way, Next goes past Chess, as it goes
   past the spider.
+- **A player who would join** has the birds pack up as Next does, and is
+  told "The birds are packing up their chess board". The player gets no duck
+  while the birds are there. Once they and their board have gone, the
+  player's next press brings one: nothing waits in a queue, and no player
+  takes either bird over. A press while the birds pack up, for a player or
+  for any other reason, does no more.
 - **Switching Chess off** has the birds pack up. Setting the profile to Off
   brings no more visits and lets the one under way play on. A visit started
   while the switch is off stays through every other change of the settings.
@@ -3129,12 +3143,12 @@ case the duck holds is no body.
 | Arriving | 5.2 to 6.0 s | The door on the duck's side opens, and the duck walks in with the case held before it. Meanwhile the crow flies in over the frame on the other side and comes down at its seat. The duck sets the case down where the board is to stand, and steps back toward its seat. |
 | Opening | 0.75 s | The case opens out into the board, as soon as the duck is clear of the board's place. |
 | Placing | 2 s | The pieces of the match in hand come out one at a time: each player's from its own back rank outward, the king first, the two players in turn. The birds nod over them by turns. |
-| Playing | Until the visit packs up, 110 s in at the latest | The board shows the birds' moves. A bird moves every five seconds, and its piece travels for half a second. Each bird leans over the board from a second before its own move until its piece has arrived. Once it leans all the way, the board marks the piece it reaches for and the square it goes to. |
+| Playing | Until the visit packs up, 9 min 50 s in at the latest | The board shows the birds' moves. A bird moves every three seconds, and its piece travels for half a second. Each bird leans over the board from a second before its own move until its piece has arrived. Once it leans all the way, the board marks the piece it reaches for and the square it goes to. |
 | Clearing | 1.5 s | The pieces go back, the last out first. The birds nod over them by turns. |
 | Closing | 0.75 s | The board folds back into its case. |
 | Leaving | 5.4 to 5.6 s | The crow takes off and flies out the way it came. The duck steps up to the case, picks it up, turns with it and walks out through its door, which closes behind it. Then the visit lets go of the arena. |
 
-A visit lasts two minutes at most, from its admission until its board and
+A visit lasts ten minutes at most, from its admission until its board and
 both birds have gone. Only time the Clock runs counts. The client does not
 step a paused Clock, so a pause holds the visit as it is, a move on its way
 included.
@@ -3143,16 +3157,18 @@ included.
   seats 8.0 to 8.7 s after the visit is admitted, in each of the four views
   above. A visit that is not ready to play ten seconds in packs up and goes,
   having played nothing.
-- **Packing up by 110 seconds.** A visit still playing then packs up, which
-  leaves ten seconds to put the board away and go. That takes 7.6 to 8.3 s in
-  each of the four views, a move on its way included. By then the birds have
-  played twenty moves. No move is hurried for the time or begun after it, and
-  no result is declared: the next visit goes on with the game.
+- **Packing up by 9 minutes 50 seconds.** A visit still playing then packs
+  up, which leaves ten seconds to put the board away and go. That takes 7.6
+  to 8.3 s in each of the four views, a move on its way included. By then the
+  birds have played 193 or 194 moves, if their game has gone on that long.
+  No move is hurried for the time or begun after it, and no result is
+  declared: the next visit goes on with the game.
 - **A game that ends.** Once its last move has arrived, the birds take the
   result in for five seconds ([What the birds do](#what-the-birds-do)), or
-  until 110 seconds if that comes first. Then they pack up and go early. The
-  next visit starts a new match, in which the other bird plays White.
-- **The end of the two minutes.** A visit still in the scene then is over
+  until 9 minutes 50 seconds if that comes first. Then they pack up and go
+  early. The next visit starts a new match, in which the other bird plays
+  White.
+- **The end of the ten minutes.** A visit still in the scene then is over
   where it stands. Its board and birds leave the arena before the next step,
   and nothing else does.
 - A visit that packs up while its board is being set up puts the board away
@@ -3193,6 +3209,46 @@ leans all the way again, it plays the move it reached for. So no piece moves
 without its bird, and a turn is longer by the time its bird was away. A crow
 that cannot come down at its seat again is late after six seconds, and the
 visit packs up.
+
+#### How well the birds play
+
+Each match draws how strongly each bird plays when it begins, from the
+match's seed. So the birds play as strongly at every visit to the same game,
+and the next game draws again. A bird's search looks at 1,000 to 100,000
+positions a move. The number is drawn in tenths of a tenfold around Normal's
+10,000, close to a normal distribution with a standard deviation of half a
+tenfold, and held within those ends, two standard deviations either side.
+About 3% of the draws fall at each end. Against Stockfish, 1,000 positions a
+move played like 1175, 10,000 like 1405 and 100,000 like 1725
+([the engine's levels](../crates/engine-chess/REFERENCE.md#the-levels-and-a-players-settings)).
+The margin within which the seed chooses between good moves narrows from 40
+centipawns to 20 as the positions grow, and every bird's search keeps Normal's
+table of 1 MiB. `positions` in the match's state names each bird's
+([Seeing the board in the real client](#seeing-the-board-in-the-real-client)).
+
+The bird to move searches on a thread of its own, 4,000 positions a frame, so
+the strongest bird's move is ready 26 frames into its turn and Normal's
+three, long before the bird reaches for its piece a second before the end of
+the turn.
+
+In 1,000 matches played as the Clock plays them, from the first match of runs
+with seeds 0 to 999, the drawn strengths made the games shorter and fewer of
+them drawn than Normal against Normal:
+
+| | Normal against Normal | Drawn strengths |
+| --- | --- | --- |
+| Actions a game: median, 90th percentile, most | 150, 286, 503 | 114, 217, 474 |
+| Games over within one visit | 69% | 86% |
+| Games over within two | 98.5% | 99.3% |
+| Games drawn | 12% | 6% |
+
+Of the decisive games between birds of different strengths, the stronger
+bird won 87%. It won 62% when the two were one or two tenths of a tenfold
+apart, 88% when they were three to five apart, two to three times the
+positions, and 99% when they were a tenfold apart or more. The closer the
+birds, the longer the game: within two tenths of each other they played 153
+actions at the median, and a tenfold or more apart, 82. White won 49% of the
+decisive games.
 
 #### Checks during the visit
 
@@ -3254,8 +3310,8 @@ visit comes with it: no course, no doors in the arena and no player.
   then over where it stands, and its duck and its board leave the arena at
   once. The match keeps its moves in every case.
 - **Nobody takes it over.** It is not the Clock's visiting duck. A player who
-  would join while the birds are there is turned away, and gets a duck of
-  their own once they have gone.
+  would join while the birds are there sends them home instead, and gets a
+  duck of their own with a press once they have gone.
 
 | View | The duck's radius | A pixel of its art on screen |
 | --- | --- | --- |
@@ -3341,34 +3397,48 @@ Known limits:
 
 #### Seeing the board in the real client
 
-Start the client with the development chess fixture, and start Clock:
+Start the client, and start Clock:
 
 ```sh
-SPACEWARS_CLOCK_CHESS_FIXTURE=visits cargo run --release -p engine-client
+cargo run --release -p engine-client
 # Choose Clock in the launcher and start it, then:
+spacewars-cli clock trigger chess
+spacewars-cli clock wait --event chess --phase playing --timeout 15s
 spacewars-cli clock state
 ```
 
-Three seconds after the Clock has heard the time, the fixture admits a visit.
-Each visit stays as long as [a visit does](#the-visit): it packs up 110
-seconds in, or earlier once its game has ended, and is gone within two
-minutes. Three seconds after the visit has gone, the next goes on with the
-same match, or starts a new one once the game has ended. So most visits set
-out a position that has been played into. A visit that is turned away is
-tried again three seconds later. Any other value of the switch starts none.
-Without the fixture, **Play** on the Chess row or `spacewars-cli clock
-trigger chess` brings a visit to an idle Clock, and Demo brings one six to
-ten seconds after it starts when Chess is the only event switched on.
+`clock trigger chess` brings a visit to an idle Clock, as **Play** on the
+Chess row does, and Demo brings one six to ten seconds after it starts when
+Chess is the only event switched on. Each visit goes on with the match the
+last one left, or starts a new one once its game has ended, so a visit after
+the first sets out a position that has been played into. The event slot
+cools down for 2 seconds after a visit has gone, and
+`clock wait --lifecycle idle` waits for that before the next is asked for.
+
+`clock wait --event chess --phase NAME` waits for one of the visit's phases:
+`arriving`, `opening`, `placing`, `playing`, `clearing`, `closing` or
+`leaving` ([The visit](#the-visit)). The duck's event also opens, Rain
+also clears, and the crows and the spider also leave, but a wait for the
+chess event matches only the visit's phases. `--min-phase-tick` counts the
+ticks since the phase began.
 
 While a visit is there, `clock state` shows its claim, beside the floor the
-arena keeps under it, and the visit with its birds:
+arena keeps under it, and the visit with its birds. Then come the run's
+match in hand, the last visit to have gone and the last one turned away,
+which it shows between visits too. Here, in a 1280×720 window with the
+client started with `--seed 809`, the second visit is playing, after Next
+sent the first home, and **Play** was pressed on the Chess row while the
+birds were there:
 
 ```text
 Arena: 1 claims, 0 residents (at most 9 and 4); 4 bodies, 4 colliders, 0 joints (at most 289, 321, 1); floor 1 bodies
 Arena claims: chess 3/3 bodies, 3/3 colliders
-Chess visit #3: match 1, playing, phase tick=569, actions=5, board=[-45067, -201600, 45067, -111467]
-Chess visit #3 crow: plays Black, moving, position=[61404, -201628], facing right=false, carrying=false
-Chess visit #3 duck: plays White, waiting, position=[-63578, -194692], facing right=true, carrying=false
+Chess visit #2: match 1, playing, phase tick=1511, actions=18, board=[-42543, -201600, 42543, -116515], ticks elapsed=1989 remaining=34011, ending=none
+Chess visit #2 crow: plays White, waiting, position=[-57979, -201630], facing right=true, carrying=false
+Chess visit #2 duck: plays Black, waiting, position=[60017, -195082], facing right=false, carrying=false
+Chess run: visits=2; match 1: crow plays White, white to move, move 10, actions=18, last move=f6f5, result=none, positions crow=100000 duck=50119
+Chess visit #1 left at tick 2771 after 2764 ticks: ending=next, cut short=no
+Chess visit refused at tick 4884: busy
 ```
 
 The birds are the visit's own, so they are listed under the visit, the crow
@@ -3376,7 +3446,48 @@ before the duck. The duck is in neither the visiting duck's state nor a
 player's, and the crow in neither `crow` nor `crows`. The same holds for
 `chess` in the state's JSON, where each of the visit's birds in the scene is
 one of `actors`. A crow's position is its feet, and a duck's the middle of
-its body.
+its body. The visit's time and its ending are in `chess` too, and the rest is
+in `chess_run`:
+
+- **The visit's time.** `elapsed_ticks` counts the ticks since the visit was
+  admitted, and `remaining_ticks` those left of its ten minutes. A pause
+  holds both.
+- **Why it goes.** `ending` is `none` until the visit begins to go, and then
+  says why, as the table below does. It keeps the first reason, so a visit
+  that packs up for Next and then runs out of time went for Next.
+- **The match in hand**, `current_match`, stays as the last visit left it
+  until the next. `last_move` is in UCI, as `e2e4` or `e7e8q`. `result` is
+  `none` until the game has ended, and then names the winner, if there is
+  one, and what decided it, as `white won by checkmate` or
+  `drawn by stalemate`. `actions` counts the moves, claims and resignations
+  the game has taken, so it and the match's number tell one position from
+  another. `positions` names how many positions each bird's search looks at
+  a move, as the match drew them when it began
+  ([How well the birds play](#how-well-the-birds-play)).
+- **The last departure**, `last_departure`, names the visit, the tick it left
+  in, how long it stayed, its `ending`, and `cut_short`: why it ended where it
+  stood, if it did, its board and birds taken from the arena at once.
+- **The last refusal**, `last_refusal`, names the tick and the reason:
+  `busy`, `player`, `duck`, `crow`, `spider`, `stranded`, `event`,
+  `too-small`, `no-room`, or the arena's own, which the text shows as
+  `arena capacity` and the JSON as `{"arena": "capacity"}`.
+
+| Ending | Why the visit goes | How it goes |
+| --- | --- | --- |
+| `game-over` | Its game has ended, and the birds have taken the result in | Packs up |
+| `play-stopped` | Play stopped before the game ended, or the match was no longer in hand | Packs up |
+| `time-up` | It is still playing 9 minutes 50 seconds in | Packs up |
+| `setup-late` | It is not ready to play ten seconds in | Packs up |
+| `taken` | Something has come to stand where the board or a bird must be | Packs up, or takes the case away unopened |
+| `crow-floor` | The floor has gone from under the crow's room | Packs up |
+| `crow` | The crow is late to its seat, or has left the scene some other way | Packs up |
+| `duck` | The duck is late, lost or stuck | Packs up or takes the case away, or ends where it stands |
+| `floor` | The floor has gone from under the duck | Ends where it stands |
+| `out-of-time` | It is still in the scene at the end of its ten minutes | Ends where it stands |
+| `next` | Next sends the birds home | Packs up |
+| `player` | A player presses to join | Packs up |
+| `switched-off` | Chess is switched off | Packs up |
+| `resized` | The view is resized | Ends where it stands |
 
 `client_scenarios::clock::chess_tests` draws a visit at each of the four
 views above, in the 12-hour format with the date shown, through the CPU
@@ -3392,13 +3503,40 @@ same, but that the square the piece goes to is marked. Set
 the vector backend's SVG. A visit adds at most 323 shapes for its board, 74
 for its crow, 57 for its duck and 14 for an open door.
 
+Three UI functional tests bring the birds through the real client's own
+controls. `clock::chess_play_pause_refusals_and_next_through_the_real_client`
+runs on every pull request. With the events off, it presses **Play** on the
+Chess row of Clock Controls, and checks that the visit holds the arena alone
+and that `clock trigger` is turned away for Rain and for Chess. Clock
+Controls hold the visit still, and **Play** on the Chess row again is turned
+away and recorded as `busy`. Next, pressed as a controller's right shoulder,
+has the birds pack up, and a second Next while they do starts nothing. Once
+they have gone, the run has recorded the visit's departure, and the match
+stays in hand. `clock::chess_schedule_switch_trigger_and_restart_through_the_real_client`
+waits about 30 seconds, so it runs only in the full UI suite. It starts Demo
+with Chess the only event switched on, and waits for the visit the schedule
+brings to make its first move. Switching Chess off in Clock Controls has the
+birds pack up, and they leave once the Clock goes on. `clock trigger chess`
+still brings a second visit, which sets out the match where the first left
+it, and a restart clears the match and keeps Chess off.
+`clock::chess_a_player_who_would_join_sends_the_birds_home_through_the_real_client`
+waits about 16 seconds for the birds to set up and go, so it too runs only in
+the full UI suite. With the events off, `clock trigger chess` brings the
+birds. Once they play, a controller's North, a player's press to join, has
+them pack up with the ending `player`, and a second press does no more. The
+player gets no duck while the birds are there. Once they have gone, the run
+has recorded that they went for the player, and the next press brings the
+player's duck.
+
 #### On the cabinets (2026-11-28)
 
-The trial build ran from `/tmp` with the fixture on `spacewars.local`
-(HyperPixel, 800×480) and `sw-picade-2` (Picade, 1024×768), with the events
-off and the 12-hour format with the date shown. Both cabinets run the raster
-renderer, and a round in the vector renderer followed. The run's records stay
-on the workstation.
+The trial build ran from `/tmp` on `spacewars.local` (HyperPixel, 800×480)
+and `sw-picade-2` (Picade, 1024×768), with the events off and the 12-hour
+format with the date shown. It came before a visit lasted two minutes, and a
+development fixture of the time, since retired for `clock trigger chess`,
+staged one visit after another. Both cabinets run the raster renderer, and a
+round in the vector renderer followed. The run's records stay on the
+workstation.
 
 | HyperPixel, the crow's piece picked up in the first visit | Picade, the crow's piece picked up in the first visit |
 | --- | --- |
@@ -3416,7 +3554,7 @@ visit's claim to its release, each visit lasted 26.6 to 26.7 s on the
 HyperPixel and 26.9 to 27.0 s on the Picade. On the HyperPixel its birds
 began to play 8.0 s after it came and began to leave 21.3 s after it came. On
 the Picade they did so at 8.2 s and 21.5 s. Each row is two traces of 240
-loops: the idle Clock without the fixture, the crow flying in and the duck
+loops: the idle Clock with no visit staged, the crow flying in and the duck
 walking in through its open door, the board set and at rest, four seconds
 from the first move, and four seconds from the moment the visit began to
 leave, while the crow flies out and the duck picks the case up and sets off
@@ -3470,6 +3608,156 @@ and a visit's ordinary end, traced the same way, skipped none either.
 | HyperPixel | Rain | 3.31 ms | 3.16 ms |
 | Picade | Falling | 10.17 ms | 9.38 ms |
 | Picade | Rain | 11.34 ms | 12.12 ms |
+
+#### Whole visits on the cabinets (2026-11-28)
+
+A later trial build ran whole visits on the same two cabinets, three on each,
+from `/tmp` in the raster renderer, with the 12-hour format and the date
+shown. A visit then lasted two minutes, and a bird moved every five seconds.
+With the events off, `clock trigger chess` asked for two, one after the
+other. Then, with Demo and Chess the only event switched on, the schedule
+brought one 6.0 s after **Play** on the HyperPixel and 9.1 s after on the
+Picade. The run's records stay on the workstation.
+
+Each visit ran its whole course within its two minutes, and its ticks kept
+time with the wall clock, at 59.98 to 59.99 a second. The birds began to play 8.0 to 8.3 s after
+they came, and made 20 moves between them. The pieces began to go back 110.0
+to 110.1 s in, when the time for play was up. The birds began to leave 112.3
+to 112.4 s in, and were gone 117.6 to 117.9 s after they came. Each visit
+recorded `time-up` and was not cut short. It stayed 7057 ticks on the
+HyperPixel and 7060 on the Picade. The second visit asked for went on with
+the first one's match, from move 11 to move 21. Once the scheduled visit had
+gone, the slot cooled down, and nothing else came in the 15 s the trial went
+on watching. The schedule set its next pick for two minutes after the birds
+had left, when Chess's reuse delay ends.
+
+The first visit asked for was traced at seven moments, 240 loops at each,
+with nothing read from the Clock while a trace ran. The idle Clock is two
+traces of 240 loops before it. No trace on either cabinet skipped a refresh.
+
+| Cabinet | Clock | Loop CPU: mean, 95th percentile, longest | Refreshes skipped |
+| --- | --- | --- | --- |
+| HyperPixel | Idle | 1.50, 1.73, 1.89 ms | 0 |
+| HyperPixel | Birds arriving, from 0.8 s | 1.74, 1.98, 3.12 ms | 0 |
+| HyperPixel | Board set, from 0.4 s into play | 2.24, 2.50, 2.64 ms | 0 |
+| HyperPixel | First move, from 5.0 s into play | 2.21, 2.45, 2.75 ms | 0 |
+| HyperPixel | 60 s in | 2.20, 2.44, 2.64 ms | 0 |
+| HyperPixel | 100 s in | 2.16, 2.41, 2.78 ms | 0 |
+| HyperPixel | Packing up, from 109.8 s | 1.80, 2.19, 2.42 ms | 0 |
+| Picade | Idle | 5.65, 7.34, 8.51 ms | 0 |
+| Picade | Birds arriving, from 0.8 s | 6.11, 8.39, 14.64 ms | 0 |
+| Picade | Board set, from 0.4 s into play | 7.76, 9.95, 11.07 ms | 0 |
+| Picade | First move, from 5.0 s into play | 7.76, 9.75, 11.25 ms | 0 |
+| Picade | 60 s in | 7.49, 9.63, 10.73 ms | 0 |
+| Picade | 100 s in | 7.54, 9.83, 11.13 ms | 0 |
+| Picade | Packing up, from 109.8 s | 6.70, 8.75, 9.75 ms | 0 |
+
+A visit costs about as much 60 and 100 s in as with the board just set. The
+longest loop while the birds arrived was, on each cabinet, one that spent
+1.5 ms on the HyperPixel and 9.1 ms on the Picade swapping the frame's
+buffers, about 2 s after the run's first visit came. No other traced loop
+spent more than 1 ms there. The idle Clock's loop took 1.50 ms on average on
+the HyperPixel and 5.65 ms on the Picade, against 1.51 and 5.67 ms in the
+earlier trial, whose build did not yet look for the board's stage every
+frame.
+
+To fill in each entry's `blocked_by_arena`, the Clock looks every frame for
+the place the board would stand, while no visit is there, and for room for
+Tanks's fight. A test build of each look, timed over 20,000 calls in each of
+the four views above, took these times a call, in µs, as the mean of three
+runs. The ci build is the profile CI tests with. The release build is the
+cabinets' profile with link-time optimization off and 16 codegen units.
+
+| Machine | Build | Chess, bare floor | Chess, grass along it | Tanks, bare floor | Tanks, grass along it |
+| --- | --- | --- | --- | --- | --- |
+| Workstation | ci | 0.90 to 0.99 | 3.24 to 7.19 | 1.25 to 1.44 | 1.57 to 1.84 |
+| Workstation | release | 0.88 to 0.90 | 3.17 to 6.87 | 0.94 to 0.98 | 1.19 to 1.43 |
+| HyperPixel | ci | 2.64 to 2.73 | 8.05 to 18.04 | 3.74 to 3.97 | 4.48 to 5.42 |
+| HyperPixel | release | 2.59 to 2.73 | 8.18 to 17.40 | 2.56 to 2.66 | 3.14 to 3.91 |
+| Picade | ci | 7.12 to 7.33 | 21.53 to 48.49 | 9.27 to 9.92 | 12.12 to 14.69 |
+| Picade | release | 6.60 to 6.86 | 20.24 to 46.45 | 6.77 to 7.24 | 8.92 to 11.22 |
+
+In each cabinet's own view, the release build's look for the board's place
+takes 2.7 µs on the HyperPixel's bare floor and 15.5 µs with grass along it,
+and 6.6 and 24.3 µs on the Picade's. That is under half a percent of the
+Picade's idle loop, and under 0.2% of the 16.7 ms between two refreshes.
+
+#### Ten-minute visits on the cabinets (2026-11-29)
+
+A trial build of the ten-minute visits ran on the same two cabinets, from
+`/tmp` in the raster renderer, with the 12-hour format and the date shown and
+the events off. The client was started with `--seed 809`. That run's first
+match has the crow play White at 100,000 positions a move, the most a bird
+can draw, and the duck at 50,119. The trial traced ten minutes of the idle
+Clock, and then `clock trigger chess` asked for one visit. The Picade ran the
+trial twice, the first time without the idle Clock. The run's records stay
+on the workstation.
+
+Every visit played the same game the same way. The birds began to play 8.0 s
+after they came on the HyperPixel and 8.2 s after on the Picade. Their time
+for play was up 9 minutes 50 seconds in, after 193 actions, and they were gone
+7.6 to 7.7 s later. Each visit recorded `time-up` and was not cut short. It
+stayed 35,857 ticks on the HyperPixel and 35,860 on the Picade, and its ticks
+kept time with the wall clock, at 60.00 a second.
+
+A test build timed the searches of the match's first 194 actions as the
+Clock's thread takes them, 4,000 positions a quota, three times on each
+cabinet and once on the workstation. It was built in the cabinets' profile
+with link-time optimization off and 16 codegen units.
+
+| Machine | The crow's search, 100,000 positions: median, longest | The duck's, 50,119 positions: median, longest | The longest quota |
+| --- | --- | --- | --- |
+| Workstation | 14.2, 19.3 ms | 6.9, 9.4 ms | 1.0 ms |
+| HyperPixel | 38.4 to 38.5, 52.4 ms | 19.0, 25.8 ms | 2.8 ms |
+| Picade | 94.2 to 94.5, 127.8 ms | 46.4 to 46.6, 61.8 ms | 7.9 ms |
+
+The crow's search took at most 26 quotas and the duck's 13, so each bird's
+move was ready within 26 or 13 frames of its turn of 180. Each quota runs on
+a thread of its own and takes under half the 16.7 ms between two refreshes.
+Making a search, which the Clock does in its own step once a turn, took at
+most 0.4 ms on the HyperPixel and 2.1 ms on the Picade.
+
+From the moment the birds came until they had gone, the trial traced the
+loop 240 loops at a time, back to back, and it traced the idle Clock the same
+way. The traces hold 96 to 97% of the loops. Every fifth time, between two
+traces, the trial read the Clock's state, and it read nothing while a trace
+ran. A visit's first three traces, its first 12 s, cover the birds coming,
+setting up the board and making the first move. Its last two cover their
+packing up and leaving, from 590 s in.
+
+| Cabinet | Clock | Loop CPU: mean, 95th percentile, longest | Refreshes skipped |
+| --- | --- | --- | --- |
+| HyperPixel | Idle, ten minutes | 1.48, 1.72, 1.99 ms | 0 |
+| HyperPixel | The visit's first 12 s | 1.91, 2.33, 2.74 ms | 0 |
+| HyperPixel | Playing | 2.00, 2.30, 2.95 ms | 0 |
+| HyperPixel | Packing up and leaving | 1.66, 1.92, 2.06 ms | 0 |
+| Picade | Idle, ten minutes | 5.45, 7.04, 8.77 ms | 1 |
+| Picade | First visit, its first 12 s | 6.71, 9.22, 10.32 ms | 0 |
+| Picade | First visit, playing | 6.95, 9.12, 11.01 ms | 1 |
+| Picade | First visit, packing up and leaving | 6.35, 8.12, 9.40 ms | 0 |
+| Picade | Second visit, its first 12 s | 6.71, 9.21, 11.13 ms | 0 |
+| Picade | Second visit, playing | 7.01, 9.23, 11.62 ms | 1 |
+| Picade | Second visit, packing up and leaving | 6.24, 8.26, 9.54 ms | 0 |
+
+The HyperPixel showed every refresh in turn, through the idle Clock's ten
+minutes and the whole visit. Its counters account for every refresh between
+two traces as well.
+
+On the Picade each visit skipped one refresh, 143 s into the first and 309 s
+into the second, and the idle Clock skipped one in its ten minutes.
+All three came the same way. A loop that had spent 5 to 8 ms on the CPU
+handed its frame over within 3.3 ms of a refresh, and the frame was shown not
+at the next refresh but at the one after. The second visit's came while the
+crow searched, and the first's 2.1 s after the crow's search had ended. So
+the birds do not cause them: the Picade misses a refresh about once in ten
+minutes, whatever the Clock shows. The gaps between its traces may hide one
+or two more, in the idle Clock as in the visits.
+
+A visit's loop takes 0.5 ms more than the idle Clock's at the mean on the
+HyperPixel and 1.5 ms more on the Picade. Its longest, 11.6 ms on the Picade,
+leaves 5 ms to spare. A visit costs no more as it goes on: in its tenth
+minute the loop took 1.8 ms at the mean on the HyperPixel and 6.6 ms on the
+Picade, against 2.1 and 7.2 to 7.3 ms in its first.
 
 ### Managed floor and drain
 
@@ -5879,7 +6167,12 @@ the acknowledgement waits for saving without blocking the UI. `settings_error` i
 non-null if those settings could not be persisted. Outside Marquee its diagnostics
 are null. The optional `digit_slide` object reports old/new digits, changed slots,
 eased progress in thousandths, and whether this is a manual preview; it is null
-after completion or cancellation. Use matching client/CLI builds: requests
+after completion or cancellation. The optional `chess` object reports a visit
+to the chess board while there is one, and `chess_run` the run's match in
+hand, its last departure and its last refusal, between visits as well
+([Seeing the board in the real client](#seeing-the-board-in-the-real-client)).
+`chess_run` and the visit's time and ending default to null or zero when
+reading older payloads. Use matching client/CLI builds: requests
 of schema 31 and older are rejected. The internal Clock action payload is version 16;
 event ordinals 0–9 are unchanged; Cell Swap is 10. Configure contains a
 little-endian u32 switch mask (bits 0–16, one for each event; a bit that names
