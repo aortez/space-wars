@@ -986,9 +986,9 @@ left. Its roots pulled out of the dirt or laid bare by a trench count as lost.
 The bed measures once a decision, a tick of its clock at its playback speed,
 while its bodies step sixty times a second. Paused, the trees make no
 decisions, and their brains keep the balance of the last one. At rest the bed
-measures nothing, and the brains see no balance. The conifer's rules read only
-the hinges' loads ([Wood that answers strain](#wood-that-answers-strain-214)),
-and a decision moves no body.
+measures nothing, and the brains see no balance. The conifer's rules read the
+hinges' loads and the most loaded anchor's ([Wood that answers
+strain](#wood-that-answers-strain-214)), and a decision moves no body.
 
 With seed 42 at tick 600, held there, the grown conifer stands straight in the
 calm. Its weight, 28.9, lies 4.75 cells over its foot and 0.05 to the left, on
@@ -1019,8 +1019,11 @@ first. At 4x it has 27 anchors again within four decisions, and as the new
 roots take hold it stands on them for about three seconds, the most loaded
 anchor near its safe load. Those past it spend their capacity, and it goes
 over 5 s after the cut, its brain seeing them fail. At 8x and faster its
-decisions can grow roots back about as fast as the gale pulls them out, and it
-may stand twenty seconds or more before it goes over.
+decisions can grow roots back about as fast as the gale pulls them out. With
+the next a quarter of one away, as at 4x, it still stands 90 s after the cut,
+where a conifer that no load strains goes over after 75 s at 8x and 27 s at
+16x. At 8x with the next a whole decision away it goes over within 2 s, and at
+16x it stands either way.
 
 While the wood is physical, the tree's line ends with what its brain saw at the
 last decision: its lean and where its weight lies, right toward the grass or
@@ -1053,14 +1056,17 @@ anchors and what holds each point, and that at rest no brain sees either.
 
 ### Wood that answers strain (#214)
 
-The conifer answers what its hinges carry ([The hand-written
-conifer](plants.md#the-hand-written-conifer)). A hinge that carries half its
-safe load or more is strained. Wood whose own hinge is strained bids to thicken
-ahead of every needle, branch and cone, and while any of its hinges is strained
-the tree's leader, tiers and tips grow no wood. Wood a size thicker is wider by
-the square root of its size, and its hinge holds as the cube of its width, so
-wood of size 2 thickened to 3 holds 1.8 times the load. At rest nothing is
-measured and nothing is strained, so the resting bed grows as it did.
+The conifer answers what its hinges and anchors carry ([The hand-written
+conifer](plants.md#the-hand-written-conifer)). A hinge or anchor that carries
+half its safe load or more is strained. Wood whose own hinge is strained bids
+to thicken ahead of every needle, branch and cone, and while any of its hinges
+or anchors is strained the tree's leader, tiers and tips grow no wood, though a
+seedling hemmed in before its first needle still climbs past the blades. While
+an anchor is strained, the tree drops no root, living or dead, since a dead
+root still anchors it. Wood a size thicker is wider by the square root of its
+size, and its hinge holds as the cube of its width, so wood of size 2 thickened
+to 3 holds 1.8 times the load. At rest nothing is measured and nothing is
+strained, so the resting bed grows as it did.
 
 With seed 42 at tick 600, made physical and held 8 s, light snow on the lowest
 branch's tip holds the branch's root at 0.63 of its safe load. Growing on at
@@ -1090,23 +1096,35 @@ trunk at [12, 17], at 0.61. Growing on at 16x, the conifer thickens that
 segment to size 4, where after 30 s it carries 0.34. Its wider, heavier top
 loads the trunk's foot, already as thick as wood grows, size 16, from 0.51 to
 0.59, so the conifer stays strained while the gale blows and spreads no
-further. Across twelve bed seeds, a minute of the gale at 16x from tick 600
-broke 100 hinges and uprooted 13 trees without the response, two of them
-conifers planted at the start, and broke 71 and uprooted 16 young trees with
-it. Which young trees grow depends on where each seed lands, and the response
-changes when cones drop, so a seed's minute can go either way. With seed 42
-nothing broke before, and now one hinge breaks and one young tree is uprooted;
-with seed 55, 23 hinges broke before and the conifer planted at the start was
-uprooted, and now nothing breaks. Twelve seconds after the wind drops, every
-tree in the 24 beds stands within a third of a degree of upright, but for a
-sprout that fallen wood rests on.
+further. Its anchors stay strained too, the most loaded at 0.68 after 30 s.
 
-The conifer reads no anchor's load. Before new roots took hold where their
-cells lie ([Roots that hold](#roots-that-hold-225)), a version of the conifer
-that also answered its anchors, growing roots outward first and holding its
-canopy while its most loaded anchor carried half its safe load, did no good:
-its new roots took none of the load the anchors already carried, and when the
-wind dropped they held the plate toward the lean they grew under.
+Across twelve bed seeds, a minute of the gale at 16x from tick 600 broke 100
+hinges and uprooted 13 trees without the response, two of them conifers planted
+at the start, and broke 8 and uprooted 6 young trees with it. On seeds 55 and
+144, without the response, a young tree was uprooted and wood broke, and then
+the conifer planted at the start dropped root tips in the gale, as it does with
+water and nutrients to spare and energy tight: 24 of its 32 roots on seed 55,
+and 22 on seed 144 after the gale had pulled out five. The gale pulled out the
+rest. With the response it keeps its roots while its anchors are strained, and
+stands on all twelve. A young tree's anchors can be strained in the gale while
+none of its hinges is, and then its canopy spreads no further. Which young
+trees grow depends on where each seed lands, and the response changes when
+cones drop, so a seed's minute can go either way. With seed 42 nothing breaks
+without the response, and with it one hinge breaks and one young tree is
+uprooted; with seed 55, 23 hinges break without it, and nothing with it.
+Twelve seconds after the wind drops, every tree in the 24 beds stands within a
+third of a degree of upright.
+
+The conifer grows no root for strain. A version that also grew roots, outward
+first, while an anchor was strained grew four on every seed. With seed 42, 5 s
+into the gale, its most loaded anchor carried 0.95 of its safe load, and by
+10 s the gale had pulled two of the new roots out. Over the twelve seeds its
+most loaded anchor reached 1.06, the gale pulled two of the new roots out on
+five seeds, and 14 hinges broke and 17 anchors were pulled out in all, against
+8 and 8 without the extra roots, though one tree fewer was uprooted. Twelve
+seconds after the wind dropped, a tree on seed 34 still leaned 0.86 degrees.
 
 `tree_policy_contract` checks the rules
-([Verification](plants.md#verification)), and `wood_tests` the snow.
+([Verification](plants.md#verification)), `wood_tests` the snow, and
+`balance_tests` that in the gale a young tree whose anchors are strained, and
+none of its hinges, spreads its canopy no further.

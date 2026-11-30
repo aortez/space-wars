@@ -471,7 +471,7 @@ fn the_trees_grow_on_while_their_wood_hangs_as_they_would_at_rest() {
     let mut twin = grown();
     bed.command(Command::PhysicalWood);
     // Its first swing strains the lowest branch's root, which the conifer
-    // would thicken. Settled, no hinge in the calm is strained.
+    // would thicken. Settled, no hinge or anchor in the calm is strained.
     hold(&mut bed, 8.0);
     let mut grown_so_far = 0;
     for _ in 0..(30.0 / WOOD_DT).round() as u32 {
@@ -563,7 +563,8 @@ fn the_trees_grow_on_while_their_wood_hangs_as_they_would_at_rest() {
     assert!(droop > 0.15, "the lowest branch's tip droops {droop}");
 
     // Light passes living wood, whose tissues shade at their cells, and no
-    // hinge was strained, so the trees grew as they would have at rest.
+    // hinge or anchor was strained, so the trees grew as they would have at
+    // rest.
     while twin.plants.observe().tick < o.tick {
         twin.tick();
     }

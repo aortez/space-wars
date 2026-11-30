@@ -10,7 +10,9 @@
 //! as far as it has built up. A trench's bared roots count as lost. With its
 //! clock running, the conifer grows cut roots back within a few decisions.
 //! Cut while a gale blows, it goes over at 1x before it can, and at 4x once
-//! the roots it grew back have spent their capacity.
+//! the roots it grew back have spent their capacity. A young tree whose
+//! anchors the gale strains, and none of its hinges, spreads its canopy no
+//! further.
 use super::dirt_tests::select;
 use super::roots_tests::{cut, gale, grown, hold, longest_line, standing};
 use super::*;
@@ -303,4 +305,57 @@ fn the_conifer_grows_cut_roots_back_but_a_gale_at_4x_or_slower_still_uproots_it(
         "{seen:?}"
     );
     assert!(seen.last().is_some_and(|b| b.failing > 0), "{seen:?}");
+}
+
+#[test]
+fn a_young_tree_whose_anchor_is_strained_spreads_its_canopy_no_further() {
+    use tree::{Action, Kind, TreeBrain};
+    // In the gale, a young tree's anchors are strained and none of its
+    // hinges. Wherever a brain that no load strains would spread its canopy,
+    // with the leader, a tier's branch or a tip, its brain waits. A tree with
+    // no needle yet climbs past the grass whatever it carries.
+    let mut bed = standing();
+    gale(&mut bed);
+    hold(&mut bed, 12.0);
+    let strain = bed.brain.strain;
+    let mut unstrained = tree::Conifer {
+        strain: u16::MAX,
+        ..bed.brain.clone()
+    };
+    while bed.speed != 16 {
+        bed.command(Command::Faster);
+    }
+    let (mut held, mut trees) = (0, BTreeSet::new());
+    let mut tick = bed.plants.observe().tick;
+    for _ in 0..30 * 60 {
+        bed.advance(Duration::from_nanos(16_666_667));
+        let o = bed.plants.observe();
+        if o.tick == tick {
+            continue;
+        }
+        tick = o.tick;
+        for r in bed.rounds.iter().flat_map(|r| &r.records) {
+            let Some(b) = r.view.whole.balance else {
+                continue;
+            };
+            let spreads = r.view.whole.needles > 0
+                && matches!(
+                    r.view.point.kind,
+                    Kind::Leader | Kind::Trunk | Kind::BranchTip
+                )
+                && unstrained.bid(&r.view).action == Action::Grow(Role::Wood);
+            if b.anchor_load >= strain && b.hinge_load < strain && spreads {
+                assert_ne!(r.bid.action, Action::Grow(Role::Wood));
+                held += 1;
+                trees.extend(
+                    o.tissues
+                        .iter()
+                        .find(|t| t.id == r.view.point.tissue)
+                        .map(|t| t.organism),
+                );
+            }
+        }
+    }
+    assert!(held > 100, "{held}");
+    assert!(trees.iter().any(|&t| t != ELDEST), "{trees:?}");
 }
