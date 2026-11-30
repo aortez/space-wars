@@ -1070,11 +1070,11 @@ anchors is strained the tree's leader, tiers and tips grow no wood, though a
 seedling hemmed in before its first needle still climbs past the blades. While
 an anchor is strained, the tree drops no root, living or dead, since a dead root
 still anchors it. A root whose own anchor is strained grows another root beside
-it, and the two share what it carried: while the tree is short of neither water
-nor nutrients and has the surplus of energy a branch grows from, after strained
-wood thickens and ahead of every needle, branch and cone. Wood a size thicker is
-wider by the square root of its size, and its hinge holds as the cube of its
-width, so wood of size 2 thickened to 3 holds 1.8 times the load. At rest
+it, and the two share what it carried: while the tree has the surplus of energy
+a branch grows from, whether or not it is short of water or nutrients, after
+strained wood thickens and ahead of every needle, branch and cone. Wood a size
+thicker is wider by the square root of its size, and its hinge holds as the cube
+of its width, so wood of size 2 thickened to 3 holds 1.8 times the load. At rest
 nothing is measured and nothing is strained, so the resting bed grows as it did.
 
 With seed 42 at tick 600, made physical and held 8 s, light snow on the lowest
@@ -1143,6 +1143,46 @@ strain from the tick it sprouts, stands on 12 roots. With seed 42, then, roots
 grown for strain hold up no tree that would fall without them: they leave its
 anchors more to spare.
 
+Losing two of its roots leaves the conifer short of nutrients. At tick 600 its
+32 roots take up 512, 16 each, against an upkeep of 431, and two roots fewer
+cannot cover upkeep with an eighth and two to spare. A tree short of water or
+nutrients grows roots for them only from the margin, 113 for the conifer then,
+and it has 98 to spare. Roots cut away take their upkeep with them, 2 each, and
+six or more cut leave it the margin, but roots a trench lays bare still cost
+theirs. So a root grows for strain whether or not the tree is short. In the gale
+with seed 42, a trench at column 10 lays bare the seven roots there and leaves
+the conifer taking up 400 nutrients against an upkeep of 431. In a minute at 16x
+it grows seven roots beside its strained anchors, three at its first decision
+and five while it takes up fewer nutrients than its upkeep, and its most loaded
+anchor ends the minute at 0.43 of its safe load. Without them it grows four
+roots short of nutrients and ends at 0.56. With a side root cut, both cut, or a
+trench at column 11, 13, 14 or 15 or at 14 and 15, at 16x and at 4x, it grows up
+to nine roots for strain in the minute, and none to two by a trench at column 13
+or beyond. Its most loaded anchor ends the minute as loaded as without them or
+less, by up to 0.26, but for the root at [10, 7] cut: it grows one root for
+strain and four fewer short of nutrients, and ends at 0.48 against 0.44. With
+both side roots cut it is short of water too, and stands either way, though at
+4x the gale pulls out seven of its roots.
+
+Trenches at columns 10 and 11 lay bare all 14 of the conifer's roots on the side
+the gale blows from, and leave it short of water and nutrients with 98 to spare
+against a margin of 113. In a minute at 16x without roots grown for strain, its
+most loaded anchor carries 0.91 of its safe load 2 s in, and it grows no root
+before its anchors let go, past their safe load: at 3.9 s the gale uproots it,
+pulling out all 18. With them it grows nine beside its strained anchors in the
+first 4 s, and by 8 s its most loaded anchor carries 0.46. But it grows no root
+short of nutrients, its nutrient store is empty by 6 s, its tissues are dying by
+16 s, and it is uprooted at 26 s with eight roots pulled out. Settled for a
+quarter of a second with the trees' clock held before the bed runs, the conifer
+without them grows four roots short of nutrients in its first 4 s, and they hold
+it in the gale until it starves at 25 s. At 4x it grows four such roots without
+them and holds at 0.73 until it starves: its tissues die from 52 s, and the gale
+pulls out the 14 roots left at 55 s. With them it grows eight beside its
+strained anchors and stands through the minute at 0.49, its nutrient store
+lasting until 32 s against 16 s, since those roots take nutrients up too.
+Trenches at columns 13 and 14 starve it at 16x either way: it dies standing at
+50 s without them and at 51 s with them.
+
 A new root takes hold of the dirt over 4 s and carries little of the load until
 it has, so it grows no root for strain of its own while it takes hold. Roots
 grown instead beside every anchor that was not strained, while any of the
@@ -1161,9 +1201,10 @@ the safe load, two hinges and no tree.
 `tree_policy_contract` checks the rules
 ([Verification](plants.md#verification)), `wood_tests` the snow, and
 `balance_tests` that in the gale a young tree whose anchors are strained, and
-none of its hinges, spreads its canopy no further, and that the conifer grows
-roots beside its strained anchors and ends the gale with its most loaded anchor
-under half its safe load.
+none of its hinges, spreads its canopy no further, that the conifer grows roots
+beside its strained anchors and ends the gale with its most loaded anchor under
+half its safe load, and that after a trench at column 10 it grows them short of
+nutrients.
 
 ### A conifer's life (#214)
 

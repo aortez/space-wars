@@ -893,11 +893,12 @@ and a root grown beside an anchor that carries as much.
   no further, though a seedling hemmed in before its first needle still climbs
   past the blades. A root whose own anchor carries at least `brace`, also half
   its safe load, grows another root beside it, so that the two share what it
-  carried: while neither water nor nutrients run short and energy has a surplus
-  of 3, after strained wood thickens and ahead of every needle, branch and cone.
-  Needles and cones grow as before ([Wood and roots that answer
-  strain](garden-lab.md#wood-and-roots-that-answer-strain-214)). At rest nothing
-  is strained.
+  carried: while energy has a surplus of 3, short of water or nutrients or not,
+  after strained wood thickens and ahead of every needle, branch and cone: a
+  tree that has lost roots can be short without the margin a root short of
+  water grows from. Needles and cones grow as before ([Wood and roots that
+  answer strain](garden-lab.md#wood-and-roots-that-answer-strain-214)). At rest
+  nothing is strained.
 - **Roots** grow down or sideways, richest soil first, when water or nutrients
   run short and energy can keep another root, and beside a strained anchor.
   When both are plentiful and energy is tight, root tips are dropped, but none
@@ -1003,8 +1004,9 @@ tests:
   that waits while its own anchor carries just short of `brace`, though another
   carries `brace`, grows another root once its own does, into the soil a root
   short of water would take, above every needle, branch and cone the tree grew
-  and below strained wood's thickening. With a surplus under 3, or `brace` at
-  its most, it waits.
+  and below strained wood's thickening. Short of water, with a surplus of 3,
+  under the margin a root short of water grows from, it grows the same root.
+  With a surplus under 3, or `brace` at its most, it waits.
 - **Seeds:** over 1000 ticks the bed's ledger balances every tick while cones
   drop seeds; cones grow only below the branch tips of a grown tree; no tree
   passes its cone or offspring limit; and each seed is a root in the top row
