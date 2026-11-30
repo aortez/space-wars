@@ -249,11 +249,14 @@ can't fight from there (#240). `guard_tank` gives one, and `tank_guard` tells
 what it is doing. A guard only ever gives its tank a `TankCommand`, the
 command a host gives a tank it drives itself.
 
-A guard plans every 6 ticks, on the ticks its tank's id picks, so guards of
-tanks whose ids differ by less than 6 plan on different ticks. It plans once
-the world holds just what the game holds and before the tanks fire, so its
-command takes effect in the same step and its sight lines meet nothing that
-has left the game. Between plans, its tank keeps the last command. Each plan:
+A guard plans every 6 ticks, on one of six turns. As it begins, it takes a
+turn that the fewest other guards plan on: the one its tank's id leaves as a
+remainder by 6, or the next such after it. A world holds at most 16 tanks, so
+no step plans more than 3 guards, and each plan looks along at most 8 sight
+lines. A guard plans once the world holds just what the game holds and before
+the tanks fire, so its command takes effect in the same step and its sight
+lines meet nothing that has left the game. Between plans, its tank keeps the
+last command. Each plan:
 
 - follows the guard's own rounds, and learns from each round's record as the
   round ends;
@@ -283,7 +286,7 @@ circles a blast meets it as, a rover's as far and a pilot's on foot less, and a
 ship's about 5.9 with its wings closed. So a friend counts as near within about
 10.7 of an opponent's center of mass, or 14 of a ship's, since a government's
 friends are tanks. That spares friends from a round that strikes the opponent,
-but a ranging round that comes down short or long can still land beside one. An
+but a round that misses short or long can still come down on or beside one. An
 aim the guard keeps ahead of a ship can differ from the one it chose the ship
 by, so before it fires the guard looks once more for a friend near the aim it
 would fire at. Of the opponents it can fight, the guard keeps its target though
@@ -546,7 +549,59 @@ reckoning's orbits that never come down to a height, and a round fired straight
 up; the planet's own pull; the reading of records; whether a round's target
 kept its place on a planet that moves and turns; and that a friend beyond the
 clearance stands beyond a round's blast, by the hulls and blast circles the
-world holds and a ship's hull at each angle of its wings.
+world holds and a ship's hull at each angle of its wings. A test of a world
+full of tanks checks the guards' turns.
+
+##### Guard acceptance scenes
+
+`GuardFixture` runs scripted scenes of #240's acceptance on the tanks' proving
+ground, rebuilt smooth as a match's planets are, with both dirt shapes. In
+every scene the guards plan on time and within the budget above, fire one round
+at a time, hold their fire while they drive and for 30 ticks after, drive on
+only within their limits and their moves' deadlines, and all survive. Scene by
+scene, a guard:
+
+- `spaceling`: strikes a player's pilot on foot;
+- `tank`: reads its first round at a player's tank as short, since the script
+  slows each of its rounds as a weak charge would, finds the power that
+  strikes the tank, and strikes it with its first round once the tank is
+  carried to the other side;
+- `rover`: attacks a player's patrol rover as it drives by. Its rounds miss,
+  since a guard leads only what flies;
+- `ship`: strikes a landed ship;
+- `pass`: aims ahead of a ship that comes level over it and strikes it, holds
+  its fire once the ship has climbed out of reach, though it still sees it, and
+  has no target once the ship is out of range;
+- `choice`: fights the open opponent first, holds its fire at the one beside a
+  friend, and strikes that one once the friend has gone;
+- `occlusion`: fires only while its opponent is in sight, and keeps it briefly
+  once it hides;
+- `pursuit`: drives a short way and strikes an opponent that began beyond its
+  horizon;
+- `gap`: stops short of a gap on the way to such an opponent, still standing;
+- `harry`: is knocked about while its opponents move from side to side, drives
+  until a limit stops its moves, and fires again from where it stands;
+- `crowd`: is one of 14, whose tank ids alone would put them all on one turn,
+  among two more tanks, two circling ships and two pilots, which puts the
+  budget under load.
+
+A second world built from the seed replays every sample of each scene.
+`planetary_guard_lab` runs one headless and prints its step times and the
+guards' share of each, budget counts, checks and a replay hash, and with
+`--output` keeps the trace:
+
+```sh
+cargo run --release -p scenario-spacewars --example planetary_guard_lab -- \
+  --shape round --case crowd
+```
+
+On the Pi 4 `sw-picade` with its kiosk running, the lab timed a step's plans in
+the `crowd` scene at 0.84 ms at the median and 1.8 ms at the 99th percentile,
+0.36 and 0.75 ms a plan. The whole step took 16 to 19 ms at the median there,
+nearly all of it outside the guards. In `pass`, one guard's plan took 0.30 ms
+at the median and 0.74 ms at the 99th percentile, and the whole step 1.2 ms.
+The slowest steps vary from run to run with the kiosk's load: one plan in
+`pass` once took 3.3 ms.
 
 ### Two-player expedition
 

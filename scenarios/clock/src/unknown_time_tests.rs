@@ -549,8 +549,13 @@ fn visitors_and_scene_events_start_on_request_while_the_time_is_unknown() {
         act(&mut state, ClockAction::preview_event(kind));
         assert!(running(&state, kind), "{kind:?} on a preview");
         assert_eq!(notice(&state).filter(|n| n.contains("clock knows")), None);
-        // It runs its course over the dashes.
-        let mut remaining = 120 * 60;
+        // It runs its course over the dashes: a visit to the chess board in
+        // up to ten minutes, and anything else in two.
+        let mut remaining = if kind == ClockEventKind::Chess {
+            crate::chess::VISIT_TICKS
+        } else {
+            120 * 60
+        };
         while running(&state, kind) {
             assert_no_time(&state, &format!("{kind:?}"));
             assert!(remaining > 0, "{kind:?} never ended");
