@@ -2,7 +2,9 @@ fn main() {
     // Source archives may inject an identity; never mistake a runtime checkout
     // or a machine's installed git for the version of this executable.
     println!("cargo:rerun-if-env-changed=SPACEWARS_BUILD_REVISION");
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let manifest_dir =
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo sets CARGO_MANIFEST_DIR");
+    let root = std::path::PathBuf::from(manifest_dir).join("../..");
     let git = |args: &[&str]| {
         // An archive inside another checkout must not inherit its identity.
         if !root.join(".git").exists() {
