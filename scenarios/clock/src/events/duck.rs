@@ -385,7 +385,7 @@ impl DuckEvent {
         let count = if self.terrain.responsive_floor.is_some() {
             4
         } else {
-            count + usize::from(self.player_session().is_some())
+            count + usize::from(self.player.is_some()) + usize::from(self.brain_driven())
         };
         let world = if arena.idle() {
             let config = crate::arena::world_config(gravity, self.radius);
@@ -400,25 +400,40 @@ impl DuckEvent {
         };
         world.reserve(count + 2, count + 2, 0);
         self.terrain.insert_bodies(world);
-        if self.player_session().is_some() {
+        if self.player.is_some() {
             self.insert_entrance_wall(world);
+        }
+        if self.brain_driven() {
+            self.insert_edge_wall(
+                world,
+                PhysicsId::new(canonical::FAR_WALL.start),
+                self.width + self.radius,
+            );
         }
         world
     }
 
+    /// A brain sends commands without a session, and has no turnaround rule.
+    fn brain_driven(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| p.session.is_none())
+    }
+
     fn insert_entrance_wall(&self, world: &mut PhysicsWorld) {
-        // A physical screen-edge wall replaces the bot's turnaround rule.
-        // The far end remains open so the player can walk through the exit.
+        // A physical screen-edge wall replaces the bot's turnaround rule. The
+        // floor runs on past the edge, so without it the duck walks off view.
         let entity = PhysicsId::new(canonical::ENTRANCE_WALL.start);
+        self.insert_edge_wall(world, entity, -self.radius);
+    }
+
+    /// Close the course at course-frame `x`, the wall's centre, over the
+    /// whole view height. An existing wall with the same id is kept.
+    fn insert_edge_wall(&self, world: &mut PhysicsWorld, entity: PhysicsId, x: f32) {
         let id = BodyId::new(entity, BodyRole::PRIMARY);
         if world.motion(id).is_some() {
             return;
         }
         let height = self.layout.bounds_max.y - self.layout.bounds_min.y;
-        let position = self.physics_position(Vec2::new(
-            -self.radius,
-            self.layout.bounds_min.y + height * 0.5,
-        ));
+        let position = self.physics_position(Vec2::new(x, self.layout.bounds_min.y + height * 0.5));
         let mut wall = ColliderSpec::cuboid(
             ColliderId::new(entity, ColliderRole::PRIMARY, 0),
             self.radius,
@@ -774,6 +789,12 @@ impl DuckEvent {
         }
         if self.phase == EventPhase::Running && self.exit_visible() {
             self.enter(EventPhase::Exiting);
+            // A player's far end is always open. A brain's opens with the exit.
+            if self.brain_driven()
+                && let Some(world) = arena.held_mut(Owner::Visit)
+            {
+                world.remove_entity(PhysicsId::new(canonical::FAR_WALL.start));
+            }
         }
         if let Some(world) = arena.held_mut(Owner::Visit) {
             self.advance_flaps(world);

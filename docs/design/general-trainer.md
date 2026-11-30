@@ -21,8 +21,14 @@ the case dimensions even on a differently sized display. Start a duck-only
 Clock and step its ordinary physics at 60 Hz. Use the automatic visit's opening,
 20-second exit delay and 35-second visit budget, including its reset ticks.
 The training duck takes move, jump, run and dive through the ordinary duck
-actuator. The player visit has an earlier exit, a rear wall and its own lifetime.
-Keep the choice of input source independent of those rules.
+actuator. The player visit has an earlier exit and its own lifetime. Keep the
+choice of input source independent of those rules.
+
+The floor runs on past both edges of the view, and the scripted duck turns
+back by rule. Any other driver gets physical walls instead: a wall behind the
+entrance, and for a brain one at the far end until the exit opens. Without
+them a brain walked back out of the view and fell, or waited off screen for
+the exit to open.
 
 Export wall and exit positions in world coordinates and count tags, clears and
 landings from physical transitions. The scripted planner increments its own

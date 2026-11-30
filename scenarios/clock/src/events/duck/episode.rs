@@ -249,6 +249,72 @@ impl DuckEpisode {
 mod tests {
     use super::*;
 
+    /// The duck's distance from the entrance edge, the course width, and
+    /// whether the exit is open.
+    fn duck_x(episode: &DuckEpisode) -> Option<(f32, f32, bool)> {
+        let duck = episode.state.duck_visit.as_ref()?;
+        let world = episode.state.arena.held(Owner::Visit)?;
+        Some((duck.position(world)?.x, duck.width, duck.exit_visible()))
+    }
+
+    #[test]
+    fn walls_keep_a_brain_driven_duck_in_view_until_the_exit_opens() {
+        for entrance_right in [false, true] {
+            let case = DuckCase {
+                entrance_right,
+                pattern: ClockDuckCoursePattern::Platforms,
+                ..DuckCase::seeded(0)
+            };
+            let direction = if entrance_right { -1000 } else { 1000 };
+
+            // The floor runs on past the entrance. The wall keeps the duck in view.
+            let mut episode = DuckEpisode::new(case, DuckDriver::External).unwrap();
+            let mut nearest = f32::INFINITY;
+            let progress = loop {
+                let progress = episode.step(DuckControls {
+                    move_milli: -direction,
+                    run: true,
+                    ..Default::default()
+                });
+                if let Some((x, _, _)) = duck_x(&episode) {
+                    nearest = nearest.min(x);
+                }
+                if progress.outcome.is_some() {
+                    break progress;
+                }
+            };
+            assert_eq!(progress.outcome, Some(ClockDuckOutcome::TimedOut));
+            assert!(nearest > 0.0, "the duck left by its entrance: {nearest}");
+
+            // Heading for the far end from the start, the duck waits in view
+            // until the exit opens, then leaves through it.
+            let mut episode = DuckEpisode::new(case, DuckDriver::External).unwrap();
+            let mut furthest_closed = f32::NEG_INFINITY;
+            let mut width = 0.0;
+            let progress = loop {
+                let tick = episode.progress().tick;
+                let progress = episode.step(DuckControls {
+                    move_milli: direction,
+                    run: true,
+                    jump: tick % 15 == 0,
+                    dive: false,
+                });
+                if let Some((x, course, false)) = duck_x(&episode) {
+                    furthest_closed = furthest_closed.max(x);
+                    width = course;
+                }
+                if progress.outcome.is_some() {
+                    break progress;
+                }
+            };
+            assert_eq!(progress.outcome, Some(ClockDuckOutcome::Exited));
+            assert!(
+                furthest_closed < width,
+                "the duck passed the closed far end: {furthest_closed} of {width}"
+            );
+        }
+    }
+
     #[test]
     fn both_entrances_replay_player_controls_with_the_timed_visit_rules() {
         for entrance_right in [false, true] {
@@ -268,8 +334,9 @@ mod tests {
                 loop {
                     let tick = first.progress().tick;
                     let controls = match outcome {
+                        // Walk into the course without jumping.
                         ClockDuckOutcome::Fell => DuckControls {
-                            move_milli: -direction,
+                            move_milli: direction,
                             ..Default::default()
                         },
                         ClockDuckOutcome::Exited if tick > 1250 => DuckControls {

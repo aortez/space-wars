@@ -150,13 +150,14 @@ impl Owner {
     pub(crate) const fn budget(self) -> Population {
         match self {
             // A character, a course of at most `MAX_SURFACES` surfaces with
-            // the entrance wall behind it, and two door flaps. A drain-joined
-            // visit's two banks and two walls, or a responsive floor's two
-            // panels, number fewer.
+            // the entrance wall behind it and a brain's far wall, and two door
+            // flaps. A drain-joined visit's two banks and two walls, or a
+            // responsive floor's two panels, number fewer.
             Self::Visit => {
                 let bodies = count(&ids::canonical::DUCK)
                     + MAX_SURFACES
                     + count(&ids::canonical::ENTRANCE_WALL)
+                    + count(&ids::canonical::FAR_WALL)
                     + count(&ids::canonical::FLAPS);
                 Population::new(bodies, bodies)
             }
@@ -236,7 +237,8 @@ impl Owner {
     fn ranges(self) -> &'static [Range<u64>] {
         use ids::canonical::*;
         match self {
-            // A drain-joined visit holds both of Falling's walls.
+            // A drain-joined visit holds both of Falling's walls. The same ids
+            // cover a player's entrance wall and a brain's far wall.
             Self::Visit => &[
                 DUCK,
                 HURDLES,
@@ -1475,11 +1477,15 @@ pub(crate) mod ids {
         /// Responsive floor panels. Moved clear of `COURSE` so that the two are
         /// provably disjoint instead of merely never co-resident.
         pub(crate) const RESPONSIVE_PANELS: Range<u64> = 1900..1902;
-        /// The boundary a player spawn needs behind the entrance.
+        /// The boundary a player or brain needs behind the entrance.
         pub(crate) const ENTRANCE_WALL: Range<u64> = 2000..2001;
+        /// The boundary a brain-driven visit keeps at the far end until its
+        /// exit opens. Drain-joined visits have players, never brains.
+        pub(crate) const FAR_WALL: Range<u64> = 2001..2002;
         /// Falling's standalone side walls. Deliberately overlaps
-        /// `ENTRANCE_WALL`: a drain-joined player inherits Falling's left wall
-        /// instead of inserting its own. See `DuckEvent::insert_entrance_wall`.
+        /// `ENTRANCE_WALL` and `FAR_WALL`: a drain-joined player inherits
+        /// Falling's left wall instead of inserting its own. See
+        /// `DuckEvent::insert_entrance_wall`.
         pub(crate) const FALLING_WALLS: Range<u64> = 2000..2002;
         /// Falling's side walls while its batch falls in the arena beside the
         /// residents, with no visit's terrain to bound it.
@@ -1600,8 +1606,11 @@ pub(crate) mod ids {
 
         /// Canonical ranges permitted to overlap, each because one owner
         /// deliberately addresses another's bodies.
-        const ALIASES: &[(Range<u64>, Range<u64>)] =
-            &[(COURSE, DRAIN_BANKS), (ENTRANCE_WALL, FALLING_WALLS)];
+        const ALIASES: &[(Range<u64>, Range<u64>)] = &[
+            (COURSE, DRAIN_BANKS),
+            (ENTRANCE_WALL, FALLING_WALLS),
+            (FAR_WALL, FALLING_WALLS),
+        ];
 
         /// Every canonical range, named for the assertion message.
         const CANONICAL: &[(&str, Range<u64>)] = &[
@@ -1612,6 +1621,7 @@ pub(crate) mod ids {
             ("DRAIN_BANKS", DRAIN_BANKS),
             ("RESPONSIVE_PANELS", RESPONSIVE_PANELS),
             ("ENTRANCE_WALL", ENTRANCE_WALL),
+            ("FAR_WALL", FAR_WALL),
             ("FALLING_WALLS", FALLING_WALLS),
             ("FALLING_ARENA_WALLS", FALLING_ARENA_WALLS),
             ("FLAPS", FLAPS),
