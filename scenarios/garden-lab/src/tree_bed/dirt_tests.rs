@@ -271,8 +271,9 @@ fn a_root_ball_cut_loose_tips_into_its_trench_in_a_gale_and_the_stop_snaps_the_t
     );
     assert_eq!((bed.anchors().len(), bed.wood.pulls), (32, 0));
     // The wall stops the root ball short, and the crown whips on: its top
-    // breaks away, from ten cells above the dirt.
-    assert_eq!(bed.wood.breaks, 1);
+    // breaks away, from ten cells above the dirt, and falls dead, nine
+    // segments that break once more as they land.
+    assert_eq!((bed.wood.breaks, bed.wood.dead.len()), (2, 9));
     let o = bed.plants.observe();
     let trunk = |y: i32| o.tissues.iter().any(|t| t.cell == [12, y]);
     assert!(trunk(16) && !trunk(17));
@@ -528,13 +529,17 @@ fn a_root_ball_cut_loose_feeds_its_tree_as_the_bed_did_and_it_lives_on() {
         assert!(intake(&bed).iter().all(|(_, r)| r.eligible), "{tick}");
     }
     assert_eq!((bed.wood.pulls, bed.wood.uprooted), (0, 0));
-    // Tipped into its trench by a gale, the ball still feeds every root,
-    // even one the jolt pulls out of it.
+    // Tipped into its trench by a gale, the ball holds every root through
+    // the jolt, and still feeds each, even one pulled out of it.
     gale(&mut bed);
     hold(&mut bed, 12.0);
-    bed.tick();
     let ball = bed.blocks()[1];
     assert!(ball.angle < -0.1, "{ball:?}");
+    assert_eq!((ball.anchors, bed.wood.pulls), (32, 0));
+    let joint = bed.wood.plates[&1].anchors.values().next().unwrap().joint;
+    assert!(bed.pull(joint));
+    bed.tick();
+    let ball = bed.blocks()[1];
     assert_eq!((ball.anchors, ball.roots, bed.wood.pulls), (31, 32, 1));
     assert!(intake(&bed).iter().all(|(_, r)| r.eligible));
 }

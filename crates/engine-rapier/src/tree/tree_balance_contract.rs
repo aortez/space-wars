@@ -27,9 +27,14 @@ const GRIP: Material = Material {
     stiffness: 2.0e3,
     strength: 240.0,
     toughness: 20.0,
-    damping: 0.9,
+    damping: 0.0,
     mode: FailureMode::Ductile,
 };
+
+/// How fast the ground soaks up the plate's own motion, per second, since an
+/// anchor's springs do not damp: as Garden Lab's tree bed damps a plate of
+/// this mass that two roots grip.
+const SOAKED: f32 = 121.0;
 
 fn body(entity: PhysicsId) -> BodyId {
     BodyId::new(entity, BodyRole::PRIMARY)
@@ -91,6 +96,7 @@ fn tree(gravity: Vec2, grip: Material) -> PhysicsWorld {
         Vec2::new(1.0, 0.25),
         0.5,
     );
+    assert!(world.set_damping(body(ROOTS), SOAKED, SOAKED));
     weight(
         &mut world,
         TRUNK,
@@ -171,14 +177,14 @@ fn a_tree_standing_straight_leans_nothing_and_its_roots_share_its_weight() {
     assert_eq!(m.holds.len(), 3);
     run(&mut world, 2.0);
     // Settled, it stands as straight, and its roots share its weight alike,
-    // within a twentieth: the solver takes them in turn.
+    // as near as a brain reads a load.
     let (b, m) = measured(&world, &[]);
     assert!(b.lean.unwrap().abs() <= 1, "{b:?}");
     let [up, across] = b.center.unwrap();
     assert!((up - 1000).abs() <= 10 && across.abs() <= 1, "{b:?}");
     let (left, right, stem) = (m.holds[&LEFT], m.holds[&RIGHT], m.holds[&STEM]);
     assert!(left.load > 0, "{m:?}");
-    assert!(20 * left.load.abs_diff(right.load) <= left.load, "{m:?}");
+    assert!(left.load.abs_diff(right.load) <= 1, "{m:?}");
     assert_eq!(b.anchor_load, left.load.max(right.load));
     assert_eq!(b.hinge_load, stem.load);
     assert!(stem.load > 0, "{m:?}");
