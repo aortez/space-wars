@@ -1134,9 +1134,9 @@ none of its hinges, spreads its canopy no further.
 One bed from seed 42 takes the conifer from its seed to dead wood, its wood
 physical from the first segment. Each step is one of the bed's controls, and
 between them the bed runs at 16x, so what follows each step is the conifer's
-own growth and the bodies' physics. `life_tests` checks the run step by step
-against the numbers below, so a run that went otherwise would fail it. The
-controls, by the tick they are pressed at:
+own growth and the bodies' physics. `life_tests` runs the same steps and
+checks the counts and ticks below exactly, and the loads, droops, angles and
+times within bounds. The controls, by the tick they are pressed at:
 
 - Tick 0: physical wood.
 - Tick 480: the wind to the gale, and at tick 608 back to the calm.
@@ -1167,9 +1167,10 @@ Trenches beside its roots, to windward at column 9 and then to lee at column
 the calm the conifer stands on the ball as it stood on fixed ground.
 
 Light snow on the lowest branch's tip on the grass's side bends the branch,
-and the tip droops 0.40 cells where it drooped 0.31. The three segments nearest
-the trunk carry more than half their safe load, and the conifer thickens the
-two nearest it from size 2 to 3, the only wood that grows in those 5 s.
+and the tip droops 0.40 cells where it drooped 0.31. The branch's three
+segments nearest the trunk carry more than half their safe load, and no other
+hinge does. The conifer thickens the two nearest it from size 2 to 3, the only
+wood that grows in those 5 s.
 Cleared, the thicker branch springs back to 0.19 cells, higher than it hung
 before the snow. Heavy snow in its place breaks the branch from the trunk at
 tick 980, and its six segments fall as dead wood. The conifer grows the branch
@@ -1188,18 +1189,21 @@ side back, the needles and all 54 segments.
 
 Without water again, the conifer dies. Its tissues start to lose health 75
 ticks after the water stops, and the last of them dies 100 ticks later, at tick
-1475. It dies standing: its roots' body has turned 0.04 degrees. All 54 segments of its wood stay, as dead bodies hinged where they
-grew, and the root ball holds the dead roots at all 32 anchors. The plants hold
-none of its tissue, so it pays no upkeep, and watered again, it never grows.
+1475. It dies standing: its roots' body has turned 0.04 degrees. All 54
+segments of its wood stay, as dead bodies hinged where they grew, and the root
+ball holds the dead roots at all 32 anchors. The bed then holds 142 pieces of
+dead wood. The plants hold none of the conifer's tissue, so it pays no upkeep,
+and watered again, it never grows.
 
-The gale then blows against the dead tree, which bears it for 3.9 s before the
-first of its dead roots' anchors pulls out. The root ball tips into the trench
-to lee until its top corner meets the trench's far wall, 7.2 degrees over: one
-cell across, eight deep. All 32 anchors pull out of the ball, and the dead tree
-falls, coming to rest 75 degrees over. The gale breaks 8 hinges of dead wood,
-and none of the wood is lost: the bed still holds all 142 pieces. In the calm
-the tree lies where it fell, and the root ball rights itself. A fresh tree and
-grass leave the world with the dirt's body alone, and no joint.
+The gale then blows against the dead tree, which bears it for 3.95 s before
+the first of its dead roots' anchors pulls out. The root ball tips into the
+trench to lee until its top corner meets the trench's far wall, 7.2 degrees
+over: one cell across, eight deep. All 32 anchors pull out of the ball, and
+the dead tree falls, coming to rest 75 degrees over. The gale breaks eight
+hinges of dead wood, and none of the wood is lost: the bed still holds all 142
+pieces. In the calm the tree lies where it fell, and the root ball rights
+itself. A fresh tree and grass leave the world with the dirt's body alone, and
+no joint.
 
 The snow controls load only living wood, and snow slides off wood that dies,
 so the dead tree bears the gale rather than snow. A trench beside the roots

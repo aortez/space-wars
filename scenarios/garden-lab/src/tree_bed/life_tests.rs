@@ -12,6 +12,7 @@ fn frame(bed: &mut TreeBed) {
     bed.advance(Duration::from_secs_f32(WOOD_DT));
 }
 
+/// The trees' clock.
 fn tick(bed: &TreeBed) -> u64 {
     bed.plants.observe().tick
 }
@@ -201,10 +202,10 @@ fn a_conifer_grows_bears_its_loads_recovers_dies_standing_and_falls_as_dead_wood
     owned(&bed);
 
     // Light snow on the lowest branch's tip on the grass's side bends the
-    // branch and loads the segments nearest the trunk past half their safe
-    // load. The conifer thickens the two nearest it, and no other wood grows.
-    // Cleared, the thicker branch springs back higher than it hung before the
-    // snow.
+    // branch and loads its three segments nearest the trunk past half their
+    // safe load, and no other hinge. The conifer thickens the two nearest it,
+    // and no other wood grows. Cleared, the thicker branch springs back higher
+    // than it hung before the snow.
     bed.command(Command::LightSnow);
     let tip = bed.wood.snow.unwrap().on;
     let droop = |bed: &TreeBed| bed.hinges().iter().find(|h| h.tissue == tip).unwrap().droop;
@@ -230,7 +231,7 @@ fn a_conifer_grows_bears_its_loads_recovers_dies_standing_and_falls_as_dead_wood
         .map(|(cell, size)| (cell, before.get(&cell).copied().unwrap_or(0), size))
         .collect();
     assert_eq!(thickened, [([13, 10], 2, 3), ([14, 10], 2, 3)]);
-    assert!(strained.contains(&[13, 10]) && strained.contains(&[14, 10]));
+    assert_eq!(strained, BTreeSet::from([[13, 10], [14, 10], [15, 10]]));
     bed.command(Command::LightSnow);
     run(&mut bed, 5.0);
     assert!(droop(&bed) < hung - 0.05, "{hung} {}", droop(&bed));
@@ -332,7 +333,8 @@ fn a_conifer_grows_bears_its_loads_recovers_dies_standing_and_falls_as_dead_wood
     // after the water stops, and the last of them dies 100 ticks later. It
     // dies whole and standing: its wood stays, as dead bodies hinged where
     // they grew, and its roots' body stays anchored in the root ball at all
-    // 32 anchors. The plants hold none of its tissue, so it pays no upkeep.
+    // 32 anchors. The bed then holds 142 pieces of dead wood. The plants hold
+    // none of its tissue, so it pays no upkeep.
     bed.command(Command::Water);
     let start = tick(&bed);
     let wood = wood_bodies(&bed);
@@ -365,7 +367,7 @@ fn a_conifer_grows_bears_its_loads_recovers_dies_standing_and_falls_as_dead_wood
         ),
         (54, 54, 54)
     );
-    let dead = bed.wood.dead.len();
+    assert_eq!(bed.wood.dead.len(), 142);
     assert_eq!(bed.blocks()[1].anchors, 32);
     owned(&bed);
     // Watered, it never grows again.
@@ -378,8 +380,8 @@ fn a_conifer_grows_bears_its_loads_recovers_dies_standing_and_falls_as_dead_wood
     // A gale against the dead tree. It bears the load for a few seconds, then
     // the root ball tips into the trench to lee until its top corner meets
     // the trench's far wall, one cell across, eight deep. The dead roots'
-    // 32 anchors pull out of it, and the dead tree falls. Its wood breaks as
-    // it falls, and all of it stays.
+    // 32 anchors pull out of it, and the dead tree falls. Its wood breaks at
+    // eight hinges as it falls, and all of it stays.
     let breaks = bed.wood.breaks;
     wind(&mut bed, "gale");
     let wedged = (1.0f32 / 8.0).asin();
@@ -388,7 +390,7 @@ fn a_conifer_grows_bears_its_loads_recovers_dies_standing_and_falls_as_dead_wood
         frame(&mut bed);
         tipped = tipped.max(bed.blocks()[1].angle.abs());
         if held.is_none() && bed.wood.pulls > 0 {
-            held = Some(i as f32 * WOOD_DT);
+            held = Some((i + 1) as f32 * WOOD_DT);
         }
     }
     assert!((tipped - wedged).abs() < 0.002, "{}", tipped.to_degrees());
@@ -399,8 +401,8 @@ fn a_conifer_grows_bears_its_loads_recovers_dies_standing_and_falls_as_dead_wood
         "{}",
         dead_turn(&bed, seed)
     );
-    assert!(bed.wood.breaks > breaks);
-    assert_eq!(bed.wood.dead.len(), dead);
+    assert_eq!(bed.wood.breaks - breaks, 8);
+    assert_eq!(bed.wood.dead.len(), 142);
     owned(&bed);
     // In the calm it lies where it fell, and the root ball rights itself.
     wind(&mut bed, "calm");
@@ -411,7 +413,7 @@ fn a_conifer_grows_bears_its_loads_recovers_dies_standing_and_falls_as_dead_wood
         dead_turn(&bed, seed)
     );
     assert!(bed.blocks()[1].angle.abs() < 0.002, "{:?}", bed.blocks());
-    assert_eq!(bed.wood.dead.len(), dead);
+    assert_eq!(bed.wood.dead.len(), 142);
 
     // Planting again clears every body and joint the trees held.
     bed.command(Command::PlantTree);
