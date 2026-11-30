@@ -12,13 +12,21 @@ inherits = "ci"
 [profile.physics-diagnostics.junit]
 path = "junit.xml"
 
-# Complete suite for nightly/manual runs and local investigations.
+# Complete suite for nightly/manual runs and local investigations. It leaves out
+# the tests too long for any scheduled run, which run only on demand. Keep their
+# exact names here in step with on_demand in .github/ci/ui-tests.json; the
+# selection guard checks discovery against both.
 # These tests share an X display. Keep them serial until display/focus isolation
 # is explicit; a virtual display does not make real-time scenarios run faster.
 [profile.ui]
 fail-fast = false
 retries = 0
 test-threads = 1
+default-filter = '''
+    not (
+        test(=clock::chess_a_match_over_visits_ends_with_its_run_and_saves_nothing_through_the_real_client)
+    )
+'''
 
 [profile.ui.junit]
 path = "junit.xml"
@@ -36,6 +44,7 @@ default-filter = '''
         | test(=clock::aquarium_preview_pause_enablement_and_restart_use_the_public_ui)
         | test(=clock::arena_residents_share_a_visit_refuse_what_has_no_room_and_end_with_the_run)
         | test(=clock::cell_swap_preview_and_saved_switch_use_the_public_controls)
+        | test(=clock::chess_play_pause_refusals_and_next_through_the_real_client)
         | test(=clock::clock_fonts_save_live_choices_and_survive_restart)
         | test(=clock::color_cycle_preview_preserves_time_and_resets_after_pause_restart_and_relaunch)
         | test(=clock::crow_trigger_pause_settings_and_restart_preserve_the_resident_contract)

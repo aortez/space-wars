@@ -158,7 +158,7 @@ fn live(
                     .ok()
                     .as_deref(),
             ),
-            chess_fixture: scenario_clock::chess::FixtureStart::from_override(
+            chess_fixture: scenario_clock::chess::Fixture::from_override(
                 std::env::var("SPACEWARS_CLOCK_CHESS_FIXTURE")
                     .ok()
                     .as_deref(),
@@ -362,6 +362,7 @@ impl ClientScenario for ClockClientScenario {
             stranded: self.state.stranded_state(),
             spider: self.state.spider_state(),
             chess: self.state.chess_state(),
+            chess_run: Some(self.state.chess_run_state()),
             explosion: self.state.explosion_state(),
             coins: self.state.coins_state(),
             lamps: Some(self.state.lamps_state()),

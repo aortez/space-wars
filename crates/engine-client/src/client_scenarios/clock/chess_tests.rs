@@ -1,8 +1,8 @@
 use super::*;
-use crate::chess_board_visual_tests::captures;
+use crate::chess_board_visual_tests::{captures, is_dark, marked, near_motion, occupied, squares};
 use crate::gpu_scene::{mesh::MeshBuilder, plan};
 use crate::thruster_visual_tests::{svg, write_png};
-use engine_chess::{Color, Square};
+use engine_chess::{Color, DrawReason, Outcome, Square};
 use engine_chess_board::{DARK_SQUARE, LIGHT_SQUARE, MAX_PRIMITIVES, Squares};
 use engine_common::{
     ClockEventProfile, ClockLampMode, ClockTimeFormat, RenderColor, RenderPoint, RenderRect,
@@ -10,7 +10,7 @@ use engine_common::{
 use scenario_clock::chess::crow::{self, Crow};
 use scenario_clock::chess::duck::{Duck, LOWER_TICKS, TURN_TICKS, Task};
 use scenario_clock::chess::stage::Side;
-use scenario_clock::chess::{Bird, Exhibition, Phase, Pose, Show, Visit};
+use scenario_clock::chess::{Bird, Ending, Exhibition, Fixture, Phase, Pose, Show, Visit};
 use slint::{Rgb8Pixel, SharedPixelBuffer};
 
 /// The sizes the board is qualified at, and the desktop's window, where the
@@ -31,7 +31,11 @@ const TICK: Duration = Duration::from_nanos(16_666_667);
 const EDGE: f32 = 2.0;
 
 fn reading(minute: u8) -> ClockReading {
-    ClockReading::new(22, minute, 0)
+    reading_at(22, minute)
+}
+
+fn reading_at(hour: u8, minute: u8) -> ClockReading {
+    ClockReading::new(hour, minute, 0)
         .unwrap()
         .with_date(ClockDate::new(2026, 11, 27).unwrap())
 }
@@ -39,18 +43,30 @@ fn reading(minute: u8) -> ClockReading {
 /// A Clock at eight past ten in the evening, in the 12-hour format with its
 /// date shown, under Steady lamps and with no events of its own.
 fn clock(viewport: Viewport) -> ClockClientScenario {
+    clock_with(viewport, Fixture::None, 22, ClockTimeFormat::TwelveHour)
+}
+
+/// A Clock as `clock` makes it, but at eight past `hour` in `format`, and
+/// with its run's first match starting from `fixture`.
+fn clock_with(
+    viewport: Viewport,
+    fixture: Fixture,
+    hour: u8,
+    format: ClockTimeFormat,
+) -> ClockClientScenario {
     let config = ClockConfig {
         lamps: ClockLampMode::Steady,
         aspect_ratio: viewport.aspect_ratio(),
         event_profile: ClockEventProfile::Off,
         show_date: true,
-        time_format: ClockTimeFormat::TwelveHour,
+        time_format: format,
+        chess_fixture: fixture,
         ..ClockConfig::default()
     };
     let mut state = ClockScenario::init(config, 11);
     ClockScenario::step(
         &mut state,
-        &[ClockAction::set_reading(reading(8))],
+        &[ClockAction::set_reading(reading_at(hour, 8))],
         Duration::ZERO,
     );
     ClockClientScenario {
@@ -246,6 +262,65 @@ fn marked_for(visit: &Visit, exhibition: &Exhibition) -> Squares {
     }
 }
 
+/// How wide the frame round the view is drawn, in pixels.
+fn frame_width(viewport: Viewport) -> f32 {
+    viewport.width.min(viewport.height) * 0.022
+}
+
+/// Where a visit draws: its board or its case, its birds, and its door while
+/// that is open, with the shadow the frame gives an open door.
+struct Places {
+    shown: Pixels,
+    duck: Pixels,
+    crow: Option<Pixels>,
+    door: Option<Pixels>,
+}
+
+impl Places {
+    fn of(visit: &Visit, exhibition: &Exhibition, viewport: Viewport) -> Self {
+        let shown = match visit.show(exhibition) {
+            Show::Case(case) => pixels_of(case.rect(), viewport),
+            Show::Unfolding { .. } | Show::Board(..) => {
+                pixels_of(visit.stage().board.rect(), viewport)
+            }
+        };
+        let frame = frame_width(viewport);
+        let door = visit.duck().door_area().map(|door| {
+            let [left, top, right, bottom] = pixels_of(door.rect(), viewport);
+            [left - frame, top - frame, right + frame, bottom + frame]
+        });
+        let crow = visit.crow();
+        Self {
+            shown,
+            duck: duck_pixels(visit.duck(), viewport),
+            crow: crow.present().then(|| crow_pixels(crow, viewport)),
+            door,
+        }
+    }
+
+    fn all(&self) -> Vec<Pixels> {
+        let mut all = vec![self.shown, self.duck];
+        all.extend(self.crow);
+        all.extend(self.door);
+        all
+    }
+
+    /// Where `bird` may be drawn beside the board and clear of it, while
+    /// the bird is in the view.
+    fn beside(&self, bird: Bird) -> Option<Pixels> {
+        let [left, top, right, bottom] = match bird {
+            Bird::Duck => Some(self.duck),
+            Bird::Crow => self.crow,
+        }?;
+        let [board_left, _, board_right, _] = self.shown;
+        Some(if (left + right) * 0.5 < board_left {
+            [left, top, right.min(board_left - EDGE), bottom]
+        } else {
+            [left.max(board_right + EDGE), top, right, bottom]
+        })
+    }
+}
+
 /// A moment of a visit, by what the visit and its match have come to.
 type Moment = (&'static str, Phase, fn(&Visit, &Exhibition) -> bool);
 
@@ -362,7 +437,7 @@ fn a_chess_visit_draws_its_board_and_its_birds_below_the_digits_on_both_render_p
                     Vec::new()
                 };
                 if asked {
-                    assert!(visited.state.pack_chess_visit(), "{name}");
+                    assert!(visited.state.pack_chess_visit(Ending::Next), "{name}");
                     packed = true;
                 }
                 plain.step(&actions, TICK);
@@ -424,27 +499,9 @@ fn a_chess_visit_draws_its_board_and_its_birds_below_the_digits_on_both_render_p
                 plain_drawn = Some((background[0].clone(), pixels));
             }
             let (_, before) = plain_drawn.as_ref().unwrap();
-            // Where the visit draws: its board or its case, its birds, and
-            // its door while that is open, with the shadow the frame gives
-            // an open door.
-            let shown = match visit.show(exhibition) {
-                Show::Case(case) => pixels_of(case.rect(), viewport),
-                Show::Unfolding { .. } | Show::Board(..) => board,
-            };
-            let ducks = duck_pixels(duck, viewport);
-            let frame_width = viewport.width.min(viewport.height) * 0.022;
-            let doors = door.map(|door| {
-                let [left, top, right, bottom] = pixels_of(door.rect(), viewport);
-                [
-                    left - frame_width,
-                    top - frame_width,
-                    right + frame_width,
-                    bottom + frame_width,
-                ]
-            });
-            let mut allowed = vec![shown, ducks];
-            allowed.extend(crow.present().then(|| crow_pixels(crow, viewport)));
-            allowed.extend(doors);
+            let places = Places::of(visit, exhibition, viewport);
+            let (shown, ducks, allowed) = (places.shown, places.duck, places.all());
+            let frame_width = frame_width(viewport);
             // The frame's rail at the edge of the view the crow flies in
             // over, but for the pixels along its inner edge.
             let rail = match stage.duck.other() {
@@ -539,7 +596,7 @@ fn a_chess_visit_draws_its_board_and_its_birds_below_the_digits_on_both_render_p
                     let square = Square::new(index % 8, index / 8).unwrap();
                     let [left, top, right, bottom] =
                         pixels_of(laid.square_rect(square), viewport).map(f32::round);
-                    let base = if (square.file() + square.rank()) % 2 == 0 {
+                    let base = if is_dark(square) {
                         DARK_SQUARE
                     } else {
                         LIGHT_SQUARE
@@ -599,6 +656,485 @@ fn a_chess_visit_draws_its_board_and_its_birds_below_the_digits_on_both_render_p
         assert_eq!(frames, plain.render_frames(RenderBackend::Raster, viewport));
         let played = visited.state.chess().current().unwrap().game();
         assert_eq!(played.moves().len(), 2, "{name}");
+    }
+}
+
+/// A moment of a fixture's visit, by what the visit and its match have come
+/// to. A moment may remember what it saw on the ticks before.
+type Look = (&'static str, Box<dyn FnMut(&Visit, &Exhibition) -> bool>);
+
+/// The bird that plays `color` in the match in hand.
+fn playing(exhibition: &Exhibition, color: Color) -> Bird {
+    exhibition.current().expect("a match").bird(color)
+}
+
+fn hop(visit: &Visit, bird: Bird) -> f32 {
+    match bird {
+        Bird::Crow => visit.crow().hop(),
+        Bird::Duck => visit.duck().hop(),
+    }
+}
+
+fn lean(visit: &Visit, bird: Bird) -> f32 {
+    match bird {
+        Bird::Crow => visit.crow().lean(),
+        Bird::Duck => visit.duck().lean(),
+    }
+}
+
+fn look(name: &'static str, reached: impl FnMut(&Visit, &Exhibition) -> bool + 'static) -> Look {
+    (name, Box::new(reached))
+}
+
+/// The moments a visit to `fixture`'s match is drawn at, in the order they
+/// come.
+fn looks(fixture: Fixture) -> Vec<Look> {
+    // Set out, once both birds have stood back from setting it.
+    fn set(visit: &Visit, _: &Exhibition) -> bool {
+        visit.phase() == Phase::Playing && visit.ticks() >= 60
+    }
+    fn moving(visit: &Visit, exhibition: &Exhibition) -> bool {
+        visit.phase() == Phase::Playing
+            && move_on_its_way(visit, exhibition).is_some_and(|progress| progress >= 0.5)
+    }
+    fn clearing(visit: &Visit, _: &Exhibition) -> bool {
+        visit.phase() == Phase::Clearing && visit.ticks() >= 45
+    }
+    match fixture {
+        Fixture::Middlegame => vec![
+            look("01-placing", |visit, _| {
+                visit.phase() == Phase::Placing && visit.ticks() >= 60
+            }),
+            look("02-set", set),
+            look("03-reaching", |visit, exhibition| {
+                visit.phase() == Phase::Playing && !marked_for(visit, exhibition).is_empty()
+            }),
+            look("04-moving", moving),
+            look("05-clearing", clearing),
+        ],
+        Fixture::Mate => {
+            // Just past the top of the winner's first hop.
+            let mut last = 0.0;
+            let won = move |visit: &Visit, exhibition: &Exhibition| {
+                let winner = playing(exhibition, Color::Black);
+                if visit.pose(winner, exhibition) != Pose::Won {
+                    return false;
+                }
+                let now = hop(visit, winner);
+                let past = now < last;
+                last = now;
+                past
+            };
+            vec![
+                look("01-set", set),
+                look("02-mating", moving),
+                look("03-won", won),
+                look("04-clearing", clearing),
+            ]
+        }
+        Fixture::DeadDraw => vec![
+            look("01-set", set),
+            look("02-taking", moving),
+            look("03-drawn", |visit, exhibition| {
+                [Bird::Crow, Bird::Duck].into_iter().all(|bird| {
+                    visit.pose(bird, exhibition) == Pose::Drawn && lean(visit, bird) >= 0.9
+                })
+            }),
+            look("04-clearing", clearing),
+        ],
+        Fixture::None => unreachable!("a fixture's visit"),
+    }
+}
+
+/// A visit to a match that a fixture has started partway through is drawn
+/// by the CPU raster and the vector paths at every size the board is
+/// qualified at, as any visit is: a crowded board set out as the match left
+/// it, a mate and how each bird takes it, a draw and how they take that, and
+/// each board packed away. The Clock tells the time in the evening, in the
+/// morning and in the 24-hour format meanwhile. Nothing changes but the
+/// visit's own places, and the date line stays. The board shows each piece
+/// where the game has it, the bird to move leans over the board for its
+/// move and the other does not, a beaten duck leans over the board or a
+/// beaten crow hangs its head, and the winner is drawn off the ground as it
+/// hops. With `SPACEWARS_CLOCK_ARTIFACTS` set, each path's pixels are
+/// written there.
+#[test]
+fn a_chess_visit_to_a_crowded_board_a_mate_and_a_draw_draws_on_both_render_paths() {
+    let output = std::env::var_os("SPACEWARS_CLOCK_ARTIFACTS").map(std::path::PathBuf::from);
+    if let Some(output) = &output {
+        std::fs::create_dir_all(output).unwrap();
+    }
+    let fixtures = [
+        (
+            "middlegame",
+            Fixture::Middlegame,
+            22,
+            ClockTimeFormat::TwelveHour,
+        ),
+        ("mate", Fixture::Mate, 9, ClockTimeFormat::TwelveHour),
+        (
+            "dead-draw",
+            Fixture::DeadDraw,
+            13,
+            ClockTimeFormat::TwentyFourHour,
+        ),
+    ];
+    for (fixture_name, fixture, hour, format) in fixtures {
+        for (view, viewport) in VIEWPORTS {
+            let name = format!("{fixture_name} {view}");
+            let mut plain = clock_with(viewport, Fixture::None, hour, format);
+            let mut visited = clock_with(viewport, fixture, hour, format);
+            visited.state.admit_chess_visit().expect("a visit");
+            let mut ticks = 0;
+            let mut packed = false;
+            // What each path draws of each bird beside the board, at each
+            // moment.
+            let mut seen = Vec::new();
+            // The side whose move the visit opens with.
+            let mover = match fixture {
+                Fixture::DeadDraw => Color::White,
+                _ => Color::Black,
+            };
+            for (moment, mut reached) in looks(fixture) {
+                // Both Clocks step to the moment. The time goes on
+                // meanwhile, and the digits with it.
+                loop {
+                    let visit = visited.state.chess_visit().expect("a visit");
+                    let exhibition = visited.state.chess();
+                    if reached(visit, exhibition) {
+                        break;
+                    }
+                    assert!(ticks < 9_000, "{name}: the visit never came to {moment}");
+                    let over = exhibition
+                        .current()
+                        .is_some_and(|current| current.game().outcome().is_some());
+                    let actions = if visit.phase() == Phase::Playing && visit.ticks() == 30 {
+                        vec![ClockAction::set_reading(reading_at(hour, 9))]
+                    } else {
+                        Vec::new()
+                    };
+                    // Next sends the birds home from a game still on.
+                    if moment.ends_with("clearing") && !over && !packed {
+                        assert!(visited.state.pack_chess_visit(Ending::Next), "{name}");
+                        packed = true;
+                    }
+                    plain.step(&actions, TICK);
+                    visited.step(&actions, TICK);
+                    ticks += 1;
+                }
+                let visit = visited.state.chess_visit().expect("a visit");
+                let exhibition = visited.state.chess();
+                let what = format!("{name} {moment}");
+                let frames = visited.render_frames(RenderBackend::Raster, viewport);
+                assert_eq!(
+                    frames,
+                    visited.render_frames(RenderBackend::Vector, viewport),
+                    "{what}"
+                );
+                // The GPU scene, which the cabinets draw through, prepares
+                // the same frame.
+                let scene = plan::build(&frames, viewport, visited.frame_layout(), 1.0).unwrap();
+                let mut mesh = MeshBuilder::default();
+                mesh.rebuild(&scene).unwrap();
+                assert!(!mesh.buffers.indices.is_empty(), "{what}");
+
+                // The bird to move leans over the board for its move, and
+                // the other does not. Neither leans while both wait.
+                if ["03-reaching", "04-moving", "02-mating", "02-taking"].contains(&moment) {
+                    let bird = playing(exhibition, mover);
+                    assert_eq!(visit.pose(bird, exhibition), Pose::Moving, "{what}");
+                }
+                for bird in [Bird::Crow, Bird::Duck] {
+                    if visit.pose(bird, exhibition) == Pose::Moving {
+                        assert!(lean(visit, bird) > 0.9, "{what}: {bird:?}");
+                        assert!(lean(visit, bird.other()) < 0.1, "{what}: {bird:?}");
+                    }
+                    if moment.ends_with("set") {
+                        assert_eq!(visit.pose(bird, exhibition), Pose::Waiting, "{what}");
+                        assert!(lean(visit, bird) < 0.1, "{what}: {bird:?}");
+                    }
+                }
+                // A beaten duck leans over the board, and a beaten crow
+                // hangs its head.
+                if moment == "03-won" {
+                    let loser = playing(exhibition, Color::White);
+                    assert_eq!(visit.pose(loser, exhibition), Pose::Lost, "{what}");
+                    match loser {
+                        Bird::Duck => assert!(lean(visit, loser) > 0.9, "{what}"),
+                        Bird::Crow => assert!(visit.crow().bowed(), "{what}"),
+                    }
+                }
+                let background = plain.render_frames(RenderBackend::Raster, viewport);
+                // The date line, which the client draws as text over the
+                // scene, stays as it is.
+                let texts =
+                    crate::render::raster_text_overlay(&frames, viewport, visited.frame_layout());
+                assert_eq!(
+                    texts,
+                    crate::render::raster_text_overlay(&background, viewport, plain.frame_layout()),
+                    "{what}"
+                );
+                assert_eq!(texts.len(), 1, "{what}: {texts:?}");
+                assert!(texts[0].text.contains("27"), "{what}: {texts:?}");
+                let places = Places::of(visit, exhibition, viewport);
+                let plain_drawn = captures(&background[0], viewport);
+                let drawn = captures(&frames[0], viewport);
+                for ((path, pixels), (_, before)) in drawn.iter().zip(&plain_drawn) {
+                    let what = format!("{what} {path}");
+                    if let Some(output) = &output {
+                        write_png(
+                            &output
+                                .join(format!("chess-{fixture_name}-{view}-{moment}-{path}.png")),
+                            pixels,
+                        );
+                    }
+                    // Only the visit's own places change.
+                    assert_eq!(
+                        stray(pixels, before, &places.all(), EDGE),
+                        None,
+                        "{what}: a pixel changed outside {:?}",
+                        places.all()
+                    );
+                    for bird in [Bird::Crow, Bird::Duck] {
+                        if let Some(area) = places.beside(bird) {
+                            seen.push(((moment, *path, bird), changed_in(pixels, before, area)));
+                        }
+                    }
+                    let Show::Board(board, presentation) = visit.show(exhibition) else {
+                        continue;
+                    };
+                    if !moment.ends_with("set") {
+                        continue;
+                    }
+                    // Set out, every empty square shows its own colour all
+                    // over, and a piece covers much of each square the game
+                    // has one on. Marked squares and those a move crosses
+                    // are left to the board's own tests.
+                    let width = viewport.width as usize;
+                    for square in squares() {
+                        if marked(&presentation, square) || near_motion(&presentation, square) {
+                            continue;
+                        }
+                        let [left, top, right, bottom] =
+                            pixels_of(board.square_rect(square), viewport).map(f32::round);
+                        let base = if is_dark(square) {
+                            DARK_SQUARE
+                        } else {
+                            LIGHT_SQUARE
+                        };
+                        // The square's pixels, but for two along each edge,
+                        // which the raster may paint for the square beside
+                        // it.
+                        let inside: Vec<_> = (top as usize + 2..bottom as usize - 2)
+                            .flat_map(|y| {
+                                (left as usize + 2..right as usize - 2).map(move |x| (x, y))
+                            })
+                            .map(|(x, y)| pixels.as_slice()[y * width + x])
+                            .collect();
+                        let bare = inside.iter().filter(|pixel| is(**pixel, base)).count();
+                        if occupied(&presentation, square) {
+                            assert!(
+                                bare * 4 < inside.len() * 3,
+                                "{what}: {square:?} shows {bare} of {} pixels bare",
+                                inside.len()
+                            );
+                        } else {
+                            assert_eq!(bare, inside.len(), "{what}: {square:?} is empty");
+                        }
+                    }
+                }
+            }
+
+            // The game went as its fixture has it, and at the top of its
+            // hop the winner of the mate is drawn off the ground it stood on
+            // as it waited, on both paths.
+            let played = visited.state.chess().current().unwrap().game();
+            match fixture {
+                Fixture::Middlegame => assert!(played.moves().len() > 17, "{name}"),
+                Fixture::Mate => {
+                    assert_eq!(
+                        played.outcome(),
+                        Some(Outcome::Checkmate {
+                            winner: Color::Black
+                        }),
+                        "{name}"
+                    );
+                    let winner = playing(visited.state.chess(), Color::Black);
+                    for path in ["raster", "vector"] {
+                        let feet = |moment| {
+                            seen.iter()
+                                .find(|(at, _)| *at == (moment, path, winner))
+                                .and_then(|(_, bounds)| *bounds)
+                                .expect("the winner")[3]
+                        };
+                        assert!(
+                            feet("03-won") < feet("01-set"),
+                            "{name} {path}: {winner:?}'s feet at {} and then {}",
+                            feet("01-set"),
+                            feet("03-won")
+                        );
+                    }
+                }
+                Fixture::DeadDraw => assert_eq!(
+                    played.outcome(),
+                    Some(Outcome::Draw(DrawReason::DeadPosition)),
+                    "{name}"
+                ),
+                Fixture::None => unreachable!(),
+            }
+
+            // Once the birds have gone with the board, the view is as it
+            // would have been.
+            while visited.state.chess_visit().is_some() {
+                assert!(ticks < 9_000, "{name}: the visit never left");
+                plain.step(&[], TICK);
+                visited.step(&[], TICK);
+                ticks += 1;
+            }
+            let frames = visited.render_frames(RenderBackend::Raster, viewport);
+            assert_eq!(
+                frames,
+                plain.render_frames(RenderBackend::Raster, viewport),
+                "{name}"
+            );
+        }
+    }
+}
+
+/// A view with no room below the face for a board whose pieces can be read,
+/// one wider than 16:9 or narrower than 9:16, turns every visit to the board
+/// away, and says so. The Clock publishes Chess as having no safe place, so
+/// the client turns `clock trigger chess` away and the schedule leaves Chess
+/// out. **Play** on the Chess row of Clock Controls shows that there is no
+/// safe space for it, in place of the date line, and the run records the
+/// visit as turned away for the view. Nothing of a board or its birds is
+/// drawn.
+#[test]
+fn a_view_with_no_room_for_a_legible_board_turns_chess_away_and_says_so() {
+    for viewport in [Viewport::new(2560.0, 1080.0), Viewport::new(1080.0, 2340.0)] {
+        let name = format!("{}x{}", viewport.width, viewport.height);
+        let mut plain = clock(viewport);
+        let mut refused = clock(viewport);
+        let published = refused.clock_state().unwrap();
+        let chess = published
+            .events
+            .iter()
+            .find(|entry| entry.kind == engine_common::ClockEventKind::Chess)
+            .unwrap();
+        assert_eq!(
+            chess.blocked_by_arena,
+            Some(engine_common::ClockArenaUnavailable::Placement),
+            "{name}"
+        );
+
+        // Play on the Chess row asks for a preview.
+        refused.step(
+            &[ClockAction::preview_event(
+                engine_common::ClockEventKind::Chess,
+            )],
+            TICK,
+        );
+        plain.step(&[], TICK);
+        let frames = refused.render_frames(RenderBackend::Raster, viewport);
+        let texts = crate::render::raster_text_overlay(&frames, viewport, refused.frame_layout());
+        assert_eq!(texts.len(), 1, "{name}: {texts:?}");
+        assert_eq!(texts[0].text, "No safe space for this event", "{name}");
+        let run = refused.clock_state().unwrap().chess_run.unwrap();
+        assert_eq!(run.visits, 0, "{name}");
+        assert_eq!(
+            run.last_refusal.map(|turned| turned.refusal),
+            Some(engine_common::ClockChessRefusal::TooSmall),
+            "{name}"
+        );
+        let background = plain.render_frames(RenderBackend::Raster, viewport);
+        for ((path, pixels), (_, before)) in captures(&frames[0], viewport)
+            .iter()
+            .zip(&captures(&background[0], viewport))
+        {
+            assert!(
+                pixels.as_slice() == before.as_slice(),
+                "{name} {path}: drew more than the notice"
+            );
+        }
+
+        // Once the notice has gone, the view is as it would have been.
+        for _ in 0..150 {
+            plain.step(&[], TICK);
+            refused.step(&[], TICK);
+        }
+        assert!(refused.state.chess_visit().is_none(), "{name}");
+        assert_eq!(
+            refused.render_frames(RenderBackend::Raster, viewport),
+            plain.render_frames(RenderBackend::Raster, viewport),
+            "{name}"
+        );
+    }
+}
+
+/// A window less than 480 pixels high, smaller than any cabinet's, shows
+/// the same visit as the view of its shape, only smaller. The board shrinks
+/// with everything else, even where its pieces can no longer be read, and
+/// no visit is turned away for the window's size. Both paths and the GPU
+/// scene draw it at that size. With `SPACEWARS_CLOCK_ARTIFACTS` set, each
+/// path's pixels are written there.
+#[test]
+fn a_window_smaller_than_any_cabinets_shows_the_visit_only_smaller() {
+    let output = std::env::var_os("SPACEWARS_CLOCK_ARTIFACTS").map(std::path::PathBuf::from);
+    if let Some(output) = &output {
+        std::fs::create_dir_all(output).unwrap();
+    }
+    for (small, view) in [
+        (Viewport::new(400.0, 240.0), Viewport::new(800.0, 480.0)),
+        (Viewport::new(240.0, 400.0), Viewport::new(480.0, 800.0)),
+    ] {
+        let name = format!("{}x{}", small.width, small.height);
+        let format = ClockTimeFormat::TwelveHour;
+        let mut shrunk = clock_with(small, Fixture::Middlegame, 22, format);
+        let mut full = clock_with(view, Fixture::Middlegame, 22, format);
+        shrunk.state.admit_chess_visit().expect("a visit");
+        full.state.admit_chess_visit().expect("a visit");
+        let mut ticks = 0;
+        let mut packed = false;
+        while shrunk.state.chess_visit().is_some() {
+            assert!(ticks < 6_000, "{name}: the visit never left");
+            if ticks % 120 == 0 {
+                let frames = shrunk.render_frames(RenderBackend::Raster, small);
+                assert_eq!(
+                    frames,
+                    full.render_frames(RenderBackend::Raster, view),
+                    "{name} {ticks}"
+                );
+                for (path, pixels) in captures(&frames[0], small) {
+                    assert_eq!(
+                        (pixels.width(), pixels.height()),
+                        (small.width as u32, small.height as u32),
+                        "{name} {ticks} {path}"
+                    );
+                    if let Some(output) = &output {
+                        write_png(
+                            &output.join(format!("chess-small-{name}-{ticks:05}-{path}.png")),
+                            &pixels,
+                        );
+                    }
+                }
+                let scene = plan::build(&frames, small, shrunk.frame_layout(), 1.0).unwrap();
+                let mut mesh = MeshBuilder::default();
+                mesh.rebuild(&scene).unwrap();
+                assert!(!mesh.buffers.indices.is_empty(), "{name} {ticks}");
+            }
+            // Next sends the birds home once the first move is in.
+            let played = shrunk.state.chess().current().unwrap().game().moves().len();
+            if !packed && played > 17 {
+                assert!(shrunk.state.pack_chess_visit(Ending::Next), "{name}");
+                assert!(full.state.pack_chess_visit(Ending::Next), "{name}");
+                packed = true;
+            }
+            shrunk.step(&[], TICK);
+            full.step(&[], TICK);
+            ticks += 1;
+        }
+        assert!(packed, "{name}: the birds never moved");
+        assert!(full.state.chess_visit().is_none(), "{name}");
     }
 }
 
@@ -681,7 +1217,7 @@ fn clock_state_publishes_a_chess_visit_with_its_birds_as_the_visits_own() {
             .moves()
             .len();
         if !packed && moves == 2 {
-            packed = visited.state.pack_chess_visit();
+            packed = visited.state.pack_chess_visit(Ending::Next);
         }
         visited.step(&[], TICK);
         ticks += 1;

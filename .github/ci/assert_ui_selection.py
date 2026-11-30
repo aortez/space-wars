@@ -1,4 +1,9 @@
-"""Verify explicit UI coverage classification against nextest discovery."""
+"""Verify explicit UI coverage classification against nextest discovery.
+
+Smoke tests run on every pull request, and they and the full-only tests run in
+the full suite. On-demand tests are too long for any scheduled run, so the full
+suite leaves them out, and they run only when someone asks for them.
+"""
 
 import argparse
 import json
@@ -7,20 +12,22 @@ import sys
 
 
 MANIFEST = Path(__file__).with_name("ui-tests.json")
+CLASSES = ("smoke", "full_only", "on_demand")
 
 
 def classified_tests(manifest):
-    if not isinstance(manifest, dict) or set(manifest) != {"smoke", "full_only"}:
-        raise ValueError("UI manifest must contain smoke and full_only lists")
-    if not isinstance(manifest["smoke"], list) or not isinstance(manifest["full_only"], list):
+    if not isinstance(manifest, dict) or set(manifest) != set(CLASSES):
+        raise ValueError("UI manifest must contain smoke, full_only and on_demand lists")
+    if not all(isinstance(manifest[key], list) for key in CLASSES):
         raise ValueError("UI manifest classifications must be lists")
     smoke = set()
     full_only = set()
+    on_demand = set()
 
     def add(names, name):
         if not isinstance(name, str) or not name.strip() or name != name.strip():
             raise ValueError(f"Invalid UI test name: {name!r}")
-        if name in smoke or name in full_only:
+        if name in smoke or name in full_only or name in on_demand:
             raise ValueError(f"Duplicate UI classification: {name}")
         names.add(name)
 
@@ -28,13 +35,17 @@ def classified_tests(manifest):
         add(smoke, name)
     if not smoke:
         raise ValueError("No PR smoke tests classified")
-    for entry in manifest["full_only"]:
-        if not isinstance(entry, dict) or set(entry) != {"test", "reason"}:
-            raise ValueError("Each full-only UI test needs a test name and reason")
-        if not isinstance(entry["reason"], str) or not entry["reason"].strip():
-            raise ValueError(f"Missing deferral reason for {entry['test']!r}")
-        add(full_only, entry["test"])
-    return smoke, full_only
+    for key, kind, names in [
+        ("full_only", "full-only", full_only),
+        ("on_demand", "on-demand", on_demand),
+    ]:
+        for entry in manifest[key]:
+            if not isinstance(entry, dict) or set(entry) != {"test", "reason"}:
+                raise ValueError(f"Each {kind} UI test needs a test name and reason")
+            if not isinstance(entry["reason"], str) or not entry["reason"].strip():
+                raise ValueError(f"Missing deferral reason for {entry['test']!r}")
+            add(names, entry["test"])
+    return smoke, full_only, on_demand
 
 
 def is_ui_case(suite, case):
@@ -60,17 +71,21 @@ def selected_ui_tests(report):
 
 
 def assert_ui_selection(full_report, pr_report, manifest):
-    smoke, full_only = classified_tests(manifest)
+    smoke, full_only, on_demand = classified_tests(manifest)
     full = selected_ui_tests(full_report)
     pr = selected_ui_tests(pr_report)
     discovered = {
         name for suite in full_report["rust-suites"].values()
         for name, case in suite["testcases"].items() if is_ui_case(suite, case)
     }
-    if full != discovered:
-        raise ValueError(f"Full UI selection omitted eligible tests: {sorted(discovered - full)}")
-    unclassified = full - (smoke | full_only)
-    stale = (smoke | full_only) - full
+    omitted = discovered - on_demand - full
+    if omitted:
+        raise ValueError(f"Full UI selection omitted eligible tests: {sorted(omitted)}")
+    if full & on_demand:
+        raise ValueError(f"Full UI selection includes on-demand tests: {sorted(full & on_demand)}")
+    classified = smoke | full_only | on_demand
+    unclassified = discovered - classified
+    stale = classified - discovered
     if unclassified or stale:
         raise ValueError(
             f"UI classification mismatch: unclassified={sorted(unclassified)}, stale={sorted(stale)}"
@@ -82,7 +97,10 @@ def assert_ui_selection(full_report, pr_report, manifest):
             f"Unexpected PR UI selection: missing={sorted(missing)}, "
             f"unexpected={sorted(unexpected)}"
         )
-    return f"UI selection verified: {len(pr)} PR smoke workflows; {len(full_only)} full-only; {len(full)} total."
+    return (
+        f"UI selection verified: {len(pr)} PR smoke workflows; {len(full_only)} full-only; "
+        f"{len(full)} total; {len(on_demand)} on demand only."
+    )
 
 
 def main():
