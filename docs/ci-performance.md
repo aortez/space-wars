@@ -3,7 +3,7 @@
 The normal `CI` workflow runs on pull requests and pushes to `main`. It retains
 platform checks, rendering checks, physics diagnostics and non-ignored workspace
 tests, with three exhaustive OTA sweeps deferred only for verified unrelated PRs
-as described below. PR UI execution uses **47 representative smoke workflows**, budgeted
+as described below. PR UI execution uses **48 representative smoke workflows**, budgeted
 at **3–5 minutes**. Every workspace test target still compiles on every PR.
 
 Linux compilation produces nextest archives once. Independent runners execute
@@ -64,11 +64,12 @@ Nextest 0.9.144 is pinned. The headless invocation runs existing non-ignored
 workspace tests, including display-free UI/HUD checks, while delegating three
 exhaustive OTA sweeps to the required OTA job. The `ui-pr`
 profile runs a reviewed selection of ignored `ui_control_functional` cases under
-Xvfb. The `ui` profile runs every eligible UI case, including the smoke cases.
-Fail-fast and retries remain disabled. Headless cases can run in parallel;
-UI cases remain serial within each runner because they share a display. Full
-nightly uses four nextest slice partitions with separate runners/displays; PRs
-use one partition. Xvfb does not accelerate application time.
+Xvfb. The `ui` profile runs every eligible UI case, including the smoke cases,
+except those that run only on demand. Fail-fast and retries remain disabled.
+Headless cases can run in parallel; UI cases remain serial within each runner
+because they share a display. Full nightly uses four nextest slice partitions
+with separate runners/displays; PRs use one partition. Xvfb does not accelerate
+application time.
 
 The PR selection covers:
 
@@ -82,7 +83,7 @@ The PR selection covers:
   Clock launch/disable, and planetary tank driving/pause/rendering, alongside the
   existing shorter Clock event cases.
 
-The **41 full-only cases** retain all their original assertions. They cover all
+The **43 full-only cases** retain all their original assertions. They cover all
 of Garden Lab and Material Lab, launcher extras used for development: their
 short smoke workflows, Garden Lab's long physiology sequence and moss surfaces,
 and Material Lab's free-pair collisions, collapses, region split, welded branch
@@ -90,8 +91,8 @@ and shell. Both labs' headless scenario and client tests still run on PRs; see
 [the 2026-11-14 change](#labs-leave-the-pr-selection-2026-11-14). The others
 cover repeated marquee recipes, complete tank fixture/player-choice matrices,
 the tank firing fixtures, autostart repetition/relaunch, complete
-rain/duck/Demo/match lifecycles, and additional variants of shared scenario
-lifecycle tests.
+rain/duck/Demo/match lifecycles, Clock chess's player join and schedule
+workflows, and additional variants of shared scenario lifecycle tests.
 The two full-only Clock ceiling workflows retain the 300-second sunlight hold,
 slow closing and five-minute aftermath in vector and raster modes; the existing
 Grass smoke cases retain bounded admission and ownership controls. Two additional
@@ -108,6 +109,11 @@ See [the classification manifest](../.github/ci/ui-tests.json) for exact names a
 individual deferral reasons. Fast replacement checks add coverage; they do not
 shorten the exhaustive workflows or alter the application.
 
+**One on-demand case** is too long for any scheduled run: it follows a Clock
+chess match over five visits, a return to the launcher and an app restart, in
+about 105 seconds. No CI run includes it; it runs
+[locally](#reproduce-locally), when someone asks for it.
+
 OTA selection is separate from UI selection. Verified scenario/documentation/
 render-test-only PRs defer three exact file-replacement, root-installation and
 cleanup checkpoint sweeps. Other enabled OTA tests still run. Relevant or unknown
@@ -119,14 +125,18 @@ and [the exact catalog](../.github/ci/ota-test-suites.json).
 
 ### Adding or changing a UI test
 
-1. Classify its exact name in `.github/ci/ui-tests.json`: `smoke`, or `full_only`
-   with a nonempty reason explaining the retained representative coverage.
+1. Classify its exact name in `.github/ci/ui-tests.json`: `smoke`; `full_only`,
+   with a nonempty reason explaining the retained representative coverage; or
+   `on_demand`, with a reason, for a test too long for any scheduled run.
 2. For smoke tests, also update the exact-name `ui-pr` filter in
    `.config/nextest.toml`. Consider the aggregate runtime, not just the new case;
-   keep practical headroom within five minutes.
+   keep practical headroom within five minutes. For on-demand tests, add the
+   exact name to the `ui` filter there instead, which leaves it out of the full
+   suite.
 3. Run both nextest discovery commands and the guard below. CI rejects
    unclassified, stale, duplicate or overlapping entries, omitted smoke tests,
-   unexpected PR tests, non-UI selections, and full-suite omissions.
+   unexpected PR tests, non-UI selections, full-suite omissions, and on-demand
+   tests in the full suite.
 4. Measure meaningful changes on the hosted runner and run the full UI workflow
    when changing or deferring coverage.
 
@@ -141,8 +151,9 @@ or disappear from the full suite.
 **08:23 UTC**. It calls `ci.yml` with one immutable source SHA and `full=true`,
 running every normal PR check plus:
 
-- all **88 UI workflows**, partitioned across four isolated runners, with tests
-  serial within each runner/display;
+- the full suite's **91 UI workflows**, every one but the on-demand case,
+  partitioned across four isolated runners, with tests serial within each
+  runner/display;
 - Clock's **240-visit mixed-event sweep**;
 - all three extended duck sweeps: jumping profiles, authored patterns and platform seeds;
 - the extended normal Spacewars match versus deterministic arena parity test.
@@ -168,6 +179,7 @@ external/frozen inputs or a fresh explicitly chosen output path remain manual.
 Examples include recovery qualification/replay tools, drain-splash profiling,
 retained packing/geometry inspection, visual fixture exports and durability
 measurement. Feature-gated diagnostic assertions continue in their normal jobs.
+The on-demand UI cases, too long for any scheduled run, remain manual too.
 This workflow does not perform physical Pi or hardware GPU acceptance. The
 separate `OTA image candidate` workflow, run by manual dispatch only, builds and
 qualifies an unsigned Yocto image; it is not part of the Windows nightly
@@ -247,16 +259,19 @@ python3 .github/ci/test_report.py --timings-dir target/ci-timings --ui-budget-se
 ```
 
 Use `--profile ui` in the display command for the full suite. To run only the
-full-only cases, retain `--profile ui-pr` and the other arguments, but replace
-the filter with:
+cases that PRs leave out, retain `--profile ui-pr` and the other arguments, but
+replace the filter with:
 
 ```sh
 --ignore-default-filter -E 'package(=engine-client) & binary(=ui_control_functional) & not default()'
 ```
 
 `default()` still denotes the `ui-pr` default set when `--ignore-default-filter`
-is used, so this selects its complement within the UI binary. The full nightly
-run intentionally includes PR cases too, providing one complete regression report.
+is used, so this selects its complement within the UI binary: the full-only
+cases and the on-demand ones. With `--profile ui` instead, `default()` denotes
+the full suite, and the same filter selects only the on-demand cases. The full
+nightly run intentionally includes PR cases too, providing one complete
+regression report.
 
 For an individual headless case, add e.g.
 `-E 'package(=spacewars-ai) & test(generated_asteroid_duels)'` to the workspace
