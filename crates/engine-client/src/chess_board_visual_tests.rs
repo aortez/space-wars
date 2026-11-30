@@ -132,17 +132,17 @@ fn differs(a: &Rgb8Pixel, b: &Rgb8Pixel) -> bool {
         > 32
 }
 
-fn squares() -> impl Iterator<Item = Square> {
+pub(crate) fn squares() -> impl Iterator<Item = Square> {
     (0..8).flat_map(|rank| (0..8).filter_map(move |file| Square::new(file, rank)))
 }
 
-fn is_dark(square: Square) -> bool {
+pub(crate) fn is_dark(square: Square) -> bool {
     (square.file() + square.rank()).is_multiple_of(2)
 }
 
 /// Squares a move in motion leaves or reaches, and those beside them, which
 /// a castling rook or a pawn taken en passant may cross or stand on.
-fn near_motion(presentation: &Presentation, square: Square) -> bool {
+pub(crate) fn near_motion(presentation: &Presentation, square: Square) -> bool {
     presentation.transition.as_ref().is_some_and(|transition| {
         [transition.mv.from, transition.mv.to].iter().any(|end| {
             end.file().abs_diff(square.file()) <= 1 && end.rank().abs_diff(square.rank()) <= 1
@@ -152,7 +152,7 @@ fn near_motion(presentation: &Presentation, square: Square) -> bool {
 
 /// Squares tinted by a mark: the last move's, the selection's, and the
 /// kings' while one is in check or once the game is over.
-fn marked(presentation: &Presentation, square: Square) -> bool {
+pub(crate) fn marked(presentation: &Presentation, square: Square) -> bool {
     let king = presentation
         .position
         .piece_at(square)
@@ -166,7 +166,7 @@ fn marked(presentation: &Presentation, square: Square) -> bool {
         || (king && (presentation.outcome.is_some() || presentation.position.is_check()))
 }
 
-fn occupied(presentation: &Presentation, square: Square) -> bool {
+pub(crate) fn occupied(presentation: &Presentation, square: Square) -> bool {
     let before = presentation
         .transition
         .as_ref()

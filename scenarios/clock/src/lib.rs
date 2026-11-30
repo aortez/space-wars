@@ -452,6 +452,8 @@ pub struct ClockConfig {
     pub water_lab: ClockWaterLab,
     /// Development-only arena fixtures, residents from the run's start.
     pub arena_fixture: arena_fixture::FixtureStart,
+    /// Development-only: where the run's first chess match starts.
+    pub chess_fixture: chess::Fixture,
     /// Explicit reproducible full-sun fixture; ordinary Clock remains dim.
     pub favorable_grass_fixture: bool,
     /// Isolate the pre-existing zero-input physiology fixture from sunlight.
@@ -496,6 +498,7 @@ impl Default for ClockConfig {
             duck_direct_flap_landing: false,
             water_lab: ClockWaterLab::Off,
             arena_fixture: arena_fixture::FixtureStart::None,
+            chess_fixture: chess::Fixture::None,
             favorable_grass_fixture: false,
             ceiling_sunlight: true,
             lamp_plant_light: true,
@@ -527,6 +530,7 @@ impl ClockConfig {
             duck_direct_flap_landing: self.duck_direct_flap_landing,
             water_lab: self.water_lab,
             arena_fixture: self.arena_fixture,
+            chess_fixture: self.chess_fixture,
             favorable_grass_fixture: self.favorable_grass_fixture,
             ceiling_sunlight: self.ceiling_sunlight,
             lamp_plant_light: self.lamp_plant_light,
@@ -3153,7 +3157,10 @@ impl Scenario for ClockScenario {
             spider_accounting: spider::SpiderAccounting::default(),
             crow_visit: None,
             crow_visit_size: None,
-            chess: chess::Exhibition::new(seed ^ 0x4348_4553_5300_0000),
+            chess: chess::Exhibition::with_fixture(
+                seed ^ 0x4348_4553_5300_0000,
+                config.chess_fixture,
+            ),
             chess_visit: None,
             chess_departure: None,
             chess_refused: None,

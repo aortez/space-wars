@@ -6,7 +6,8 @@
 //! position once the last has ended. The match keeps only what its game has
 //! accepted, so a visit that ends partway through a turn leaves it as the
 //! last action left it. Nothing is written anywhere, and the match goes with
-//! the run.
+//! the run. For development, a [`Fixture`] can start the run's first match
+//! partway through a game.
 //!
 //! A [`Play`] paces one visit at the board. Once the birds have set up the
 //! board, the host calls [`Play::tick`] for each tick of play, and the bird
@@ -30,7 +31,7 @@
 use std::mem;
 
 use engine_chess::search::{Decision, Level, SearchJob, Settings};
-use engine_chess::{Action, Color, DrawReason, Game, Outcome, Position, Transition};
+use engine_chess::{Action, Color, DrawReason, Game, Move, Outcome, Position, Transition};
 use engine_common::background::{Background, Steps};
 use engine_common::{
     ClockChessBird, ClockChessColor, ClockChessDecider, ClockChessMatchState, ClockChessPositions,
@@ -73,6 +74,62 @@ impl Bird {
     }
 }
 
+/// Where the run's first match starts, for development: captures and
+/// measurements of a crowded board or of a game's end, without waiting for
+/// play to come to it. Ordinary Clock starts every match from the standard
+/// position. Each fixture is reached by legal moves or set out as the rules
+/// allow, and only the first match starts from it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Fixture {
+    #[default]
+    None,
+    /// A Ruy Lopez seventeen moves in, both kings castled and every piece
+    /// still on the board, with Black to move.
+    Middlegame,
+    /// The fool's mate but for its last move: Black, to move, mates at once.
+    Mate,
+    /// White's king is in check from a bishop it can only take, which leaves
+    /// a knight against a king, and the game drawn.
+    DeadDraw,
+}
+
+impl Fixture {
+    /// The fixture `SPACEWARS_CLOCK_CHESS_FIXTURE` names: `middlegame`,
+    /// `mate` or `dead-draw`.
+    pub fn from_override(value: Option<&str>) -> Self {
+        match value {
+            Some("middlegame") => Self::Middlegame,
+            Some("mate") => Self::Mate,
+            Some("dead-draw") => Self::DeadDraw,
+            _ => Self::None,
+        }
+    }
+
+    /// The game a match of `session` starts as.
+    fn game(self, session: u64) -> Game {
+        let (start, moves) = match self {
+            Self::None => (None, ""),
+            Self::Middlegame => (
+                None,
+                "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1 b7b5 a4b3 d7d6 c2c3 e8g8 h2h3",
+            ),
+            Self::Mate => (None, "f2f3 e7e5 g2g4"),
+            Self::DeadDraw => (Some("7k/8/8/8/8/2n5/1b6/K7 w - - 0 1"), ""),
+        };
+        let start = start.map_or_else(Position::initial, |fen| {
+            Position::from_fen(fen).expect("a fixture starts from a valid position")
+        });
+        let mut game = Game::new(session, start);
+        for text in moves.split_whitespace() {
+            let mv = Move::parse(text).expect("a fixture's moves are in coordinate notation");
+            let player = game.position().side_to_move();
+            game.apply(game.revision(), player, Action::Move(mv))
+                .expect("a fixture's moves are legal");
+        }
+        game
+    }
+}
+
 /// The run's chess. See the [module documentation](self).
 #[derive(Debug)]
 pub struct Exhibition {
@@ -82,6 +139,8 @@ pub struct Exhibition {
     /// How many visits to the board the run has admitted.
     visits: u64,
     current: Option<Match>,
+    /// Where the run's first match starts.
+    fixture: Fixture,
 }
 
 /// One game between the birds.
@@ -107,11 +166,17 @@ const STRENGTHS: u64 = 1 << 40;
 
 impl Exhibition {
     pub fn new(seed: u64) -> Self {
+        Self::with_fixture(seed, Fixture::None)
+    }
+
+    /// The run's chess, whose first match starts from `fixture`.
+    pub fn with_fixture(seed: u64, fixture: Fixture) -> Self {
         Self {
             seed,
             started: 0,
             visits: 0,
             current: None,
+            fixture,
         }
     }
 
@@ -146,10 +211,15 @@ impl Exhibition {
                 Bird::Duck
             };
             let seed = mix(self.seed, number);
+            let start = if number == 1 {
+                self.fixture
+            } else {
+                Fixture::None
+            };
             self.current = Some(Match {
                 number,
                 seed,
-                game: Game::new(seed, Position::initial()),
+                game: start.game(seed),
                 white: if number % 2 == 1 {
                     first
                 } else {

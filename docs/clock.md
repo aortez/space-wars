@@ -3678,6 +3678,91 @@ The rest of what #407 asks of a match would take a UI test too long, so
   plays a capture, castling, en passant, a promotion, a mate and a draw
   claim, with each visit ended just before the action and just after it.
 
+#### Crowded boards, mates and draws in every view (#407)
+
+A visit seldom comes to a crowded board, a mate or a draw by itself, so for
+development a fixture starts the run's first match partway through a game.
+`SPACEWARS_CLOCK_CHESS_FIXTURE` names it when the client starts:
+
+- `middlegame`: a Ruy Lopez seventeen moves in, both kings castled and every
+  piece still on the board, with Black to move.
+- `mate`: the fool's mate but for its last move, which Black, to move, makes
+  at once.
+- `dead-draw`: White's king is in check from a bishop it can only take, which
+  leaves a knight against a king, and the game drawn.
+
+The birds play on from there. Only the run's first match starts from the
+fixture, and the next starts from the standard position, as every match does
+without one.
+
+```sh
+SPACEWARS_CLOCK_CHESS_FIXTURE=mate cargo run --release -p engine-client
+# Choose Clock in the launcher and start it, then:
+spacewars-cli clock trigger chess
+```
+
+`client_scenarios::clock::chess_tests::a_chess_visit_to_a_crowded_board_a_mate_and_a_draw_draws_on_both_render_paths`
+brings the birds to each fixture's match in each of the four views, through
+the CPU raster and the vector backends, and has the GPU scene prepare each
+frame. The Clock reads 10:08 PM for the middlegame, 9:08 AM for the mate and
+13:08, in the 24-hour format, for the draw, and the minute turns over while
+the birds play. At each moment the test checks that nothing differs from the
+same Clock without a visit but the visit's own places, and that the date line
+is as it was, so the digits, AM/PM and the date read as they would. With the
+board set out and both birds waiting, neither leans, each empty square shows
+its own colour all over, and a piece covers much of each square the game has
+one on. The bird whose move it is leans all the way over the board for it,
+while the other stands back. Black mates, the crow's feet leave the ground at
+the top of its hop, and the beaten duck leans over the board. The other game
+is drawn as a dead position. Once the birds have gone, the view is as it
+would have been. Set `SPACEWARS_CLOCK_ARTIFACTS=DIR` to keep each backend's
+PNG. Castling, en passant and a promotion in motion are among the board's own
+captures ([Chess board drawing](chess-board.md#fixtures-and-tests)).
+
+![At 800×480: the middlegame's crowded board through the raster and the vector backends, the crow reaching over it for its move, and the crow's queen on its way to mate; the crow hopping with its wing raised over White's king, tipped over on a red square, through both backends, as the duck leans over the board; the duck's king taking the bishop, and the drawn board, both kings' squares marked, as both birds nod](screenshots/clock/chess-ends-800x480.png)
+
+![The mate, the crow's wing raised over White's tipped king, and the dead draw, both kings' squares marked as the birds nod, in the 800×480, 1024×768, 480×800 and 1280×720 views](screenshots/clock/chess-ends-views.png)
+
+Looked at one by one, the captures show:
+
+- **The pieces** read as themselves in every view, the crowded board too. The
+  CPU raster backend rounds each shape outward to whole pixels, so at 800×480
+  its outlines and dark squares cover about half as many pixels again as the
+  vector backend's, in the same colours. The cabinets, with the GPU at native
+  scale, draw the GPU scene instead.
+- **Whose move it is** shows three ways: the bar along the board's edge on
+  the side to move, the last move's two squares, and the bird whose move it
+  is leaning over the board while the other stands back.
+- **A mate** tips the beaten king over on a red square. The crow hops, its
+  wing raised at the top of each hop and its feet 4 pixels off the ground at
+  800×480 and 8 at 1024×768, and the duck leans over the board.
+- **A draw** marks both kings' squares, and both birds nod.
+- **The date** is text the client draws over the scene, so it is not in these
+  pixels. The [device captures](#on-the-cabinets-2026-11-28) show it with the
+  board.
+
+**A view with no room for a legible board**, wider than about 1.8 to 1 or
+narrower than about 0.56 to 1 ([Where the board stands](#where-the-board-stands)),
+turns the birds away, and says so. The Clock publishes Chess as having no
+safe place, so `clock trigger chess` is turned away with "No safe space for
+this event", and the schedule leaves Chess out. **Play** on the Chess row of
+Clock Controls shows the same notice in place of the date line for two
+seconds, and the run records the visit as turned away for `too-small`.
+`client_scenarios::clock::chess_tests::a_view_with_no_room_for_a_legible_board_turns_chess_away_and_says_so`
+checks this at 2560×1080 and 1080×2340, and that nothing of a board or its
+birds is drawn.
+
+**A window less than 480 pixels high**, smaller than any cabinet's, still
+has the birds. A board's legibility is judged in the view's own units, 480 of
+them high, and not in the window's pixels, so such a window shows the same
+visit as the view of its shape, only smaller. The board shrinks with
+everything else, below the least board, even where its pieces can no longer
+be read.
+`client_scenarios::clock::chess_tests::a_window_smaller_than_any_cabinets_shows_the_visit_only_smaller`
+follows a visit at 400×240 and 240×400, and checks that each is the same
+scene as at 800×480 or 480×800, drawn through both backends and the GPU
+scene.
+
 #### On the cabinets (2026-11-28)
 
 The trial build ran from `/tmp` on `spacewars.local` (HyperPixel, 800×480)
