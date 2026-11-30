@@ -26,8 +26,12 @@
 use std::mem;
 
 use engine_chess::search::{Decision, Level, SearchJob, Settings};
-use engine_chess::{Action, Color, Game, Position, Transition};
+use engine_chess::{Action, Color, DrawReason, Game, Outcome, Position, Transition};
 use engine_common::background::{Background, Steps};
+use engine_common::{
+    ClockChessBird, ClockChessColor, ClockChessDecider, ClockChessMatchState, ClockChessRefusal,
+    ClockChessResult,
+};
 
 use crate::events::FIXED_HZ;
 
@@ -41,7 +45,7 @@ mod visit;
 /// What a bird of a visit to the board is doing, for whatever draws it or
 /// reports it.
 pub use engine_common::ClockChessPose as Pose;
-pub use visit::{LOOK_TICKS, MOVE_TICKS, Phase, Show, Trouble, VISIT_TICKS, Visit};
+pub use visit::{Ending, LOOK_TICKS, MOVE_TICKS, Phase, Show, Trouble, VISIT_TICKS, Visit};
 
 /// How long after a visit has gone the schedule waits before it can bring
 /// the birds back, counted as every event's reuse delay is.
@@ -164,6 +168,44 @@ impl Match {
     fn search_seed(&self) -> u64 {
         mix(self.seed, self.game.revision().actions.into())
     }
+
+    /// The match as Clock publishes it: its game as it stands.
+    pub fn state(&self) -> ClockChessMatchState {
+        let side = |color: Color| match color {
+            Color::White => ClockChessColor::White,
+            Color::Black => ClockChessColor::Black,
+        };
+        let won = |winner: Color, by| ClockChessResult {
+            winner: Some(side(winner)),
+            by,
+        };
+        let drawn = |by| ClockChessResult { winner: None, by };
+        let result = self.game.outcome().map(|outcome| match outcome {
+            Outcome::Checkmate { winner } => won(winner, ClockChessDecider::Checkmate),
+            Outcome::Resignation { winner } => won(winner, ClockChessDecider::Resignation),
+            Outcome::Draw(reason) => drawn(match reason {
+                DrawReason::Stalemate => ClockChessDecider::Stalemate,
+                DrawReason::DeadPosition => ClockChessDecider::DeadPosition,
+                DrawReason::FivefoldRepetition => ClockChessDecider::FivefoldRepetition,
+                DrawReason::SeventyFiveMoves => ClockChessDecider::SeventyFiveMoves,
+                DrawReason::ThreefoldClaim => ClockChessDecider::ThreefoldClaim,
+                DrawReason::FiftyMoveClaim => ClockChessDecider::FiftyMoveClaim,
+            }),
+        });
+        let position = self.game.position();
+        ClockChessMatchState {
+            number: self.number,
+            white: match self.white {
+                Bird::Crow => ClockChessBird::Crow,
+                Bird::Duck => ClockChessBird::Duck,
+            },
+            side_to_move: side(position.side_to_move()),
+            move_number: position.fullmove_number(),
+            actions: self.game.revision().actions,
+            last_move: self.game.moves().last().map(ToString::to_string),
+            result,
+        }
+    }
 }
 
 /// How play goes at the board.
@@ -192,33 +234,6 @@ impl Pace {
         quota: 4_000,
         settings: Level::Normal.settings(),
     };
-}
-
-/// The visits to the board a run stages by itself, so that the real client
-/// shows them before the Clock's schedule brings the birds. Ordinary Clock
-/// stages none.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum FixtureStart {
-    #[default]
-    None,
-    /// One visit after another, each staying as long as a visit does. The
-    /// first starts a match. The rest go on with it, and start a new one
-    /// once it has ended.
-    Visits,
-}
-
-impl FixtureStart {
-    /// Ticks without a visit at the board before the fixture admits the
-    /// next.
-    pub const PAUSE: u64 = 3 * FIXED_HZ as u64;
-
-    /// The fixture `SPACEWARS_CLOCK_CHESS_FIXTURE` names: `visits`.
-    pub fn from_override(value: Option<&str>) -> Self {
-        match value {
-            Some("visits") => Self::Visits,
-            _ => Self::None,
-        }
-    }
 }
 
 /// Why a visit to the board was turned away. Nothing changed: the scene and
@@ -261,6 +276,22 @@ impl Refusal {
             // Clock publishes a stage that cannot be found.
             Self::Stage(_) => engine_common::ClockArenaUnavailable::Placement.notice(),
             Self::Arena(unavailable) => unavailable.notice(),
+        }
+    }
+
+    /// The refusal as Clock publishes it.
+    pub const fn published(self) -> ClockChessRefusal {
+        match self {
+            Self::Busy => ClockChessRefusal::Busy,
+            Self::Player => ClockChessRefusal::Player,
+            Self::Duck => ClockChessRefusal::Duck,
+            Self::Crow => ClockChessRefusal::Crow,
+            Self::Spider => ClockChessRefusal::Spider,
+            Self::Stranded => ClockChessRefusal::Stranded,
+            Self::Event => ClockChessRefusal::Event,
+            Self::Stage(stage::Refusal::TooSmall) => ClockChessRefusal::TooSmall,
+            Self::Stage(stage::Refusal::NoRoom) => ClockChessRefusal::NoRoom,
+            Self::Arena(unavailable) => ClockChessRefusal::Arena(unavailable),
         }
     }
 }

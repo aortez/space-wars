@@ -466,6 +466,12 @@ fn the_board_takes_only_ticks_that_move_and_pays_no_heed_to_the_time_of_day() {
     let visit = busy.chess_visit().expect("a visit");
     assert_eq!((visit.phase(), visit.ticks()), (Phase::Arriving, 0));
     assert_eq!(visit.duck().ticks(), 0, "nor does the duck take a step");
+    // Nor does any of the visit's time pass.
+    let published = busy.chess_state().unwrap();
+    assert_eq!(
+        (published.elapsed_ticks, published.remaining_ticks),
+        (0, VISIT_TICKS)
+    );
 
     // The same visit in another Clock tells how long its setup takes.
     let setup = {
@@ -490,6 +496,11 @@ fn the_board_takes_only_ticks_that_move_and_pays_no_heed_to_the_time_of_day() {
         );
         let played = tick.saturating_sub(setup) / Pace::CLOCK.turn;
         assert_eq!(clock_moves(&busy).len() as u64, played, "tick {tick}");
+        // Each tick that moves is one more of the visit's time.
+        let published = busy.chess_state().unwrap();
+        assert_eq!(published.elapsed_ticks, tick, "tick {tick}");
+        assert_eq!(published.remaining_ticks, VISIT_TICKS - tick, "tick {tick}");
+        assert_eq!(published.ending, None, "tick {tick}");
     }
 }
 
@@ -515,10 +526,27 @@ fn a_resize_ends_the_visit_and_the_match_goes_on_at_the_next_but_not_into_a_new_
     state.set_aspect_ratio(aspect_ratio * 0.8);
     assert_ne!(state.aspect_ratio(), aspect_ratio);
     // A resize takes the board and the duck away at once, with their claim
-    // on the arena.
+    // on the arena, and the run says so.
     assert!(state.chess_visit().is_none(), "a resize ends the visit");
     assert!(state.chess_state().is_none());
     assert!(!state.arena.holds(crate::arena::Owner::Chess));
+    let record = state.chess_run_state();
+    assert_eq!(
+        record.last_departure,
+        Some(engine_common::ClockChessDeparture {
+            visit_id: 1,
+            tick: state.simulation_tick(),
+            elapsed_ticks: setup + 2 * turn,
+            ending: Ending::Resized,
+            cut_short: Some(Ending::Resized),
+        })
+    );
+    // The match keeps the two moves played, the last of them Black's.
+    let left = record.current_match.expect("the match in hand");
+    assert_eq!((left.number, left.actions, left.move_number), (1, 2, 2));
+    assert_eq!(left.side_to_move, engine_common::ClockChessColor::White);
+    assert_eq!(left.last_move, Some(moves[1].to_string()));
+    assert_eq!(left.result, None);
     let board =
         engine_rapier::world::PhysicsId::new(crate::arena::ids::canonical::CHESS_BOARD.start);
     for entity in [board, duck::ENTITY] {
@@ -542,7 +570,7 @@ fn a_resize_ends_the_visit_and_the_match_goes_on_at_the_next_but_not_into_a_new_
     assert_eq!(state.chess().current().expect("a match").number(), 1);
     assert_eq!(clock_moves(&state), moves);
 
-    assert!(state.pack_chess_visit() && !state.pack_chess_visit());
+    assert!(state.pack_chess_visit(Ending::Next) && !state.pack_chess_visit(Ending::Next));
     assert!(
         clock(22).chess().current().is_none(),
         "a new run has no match"
@@ -646,6 +674,17 @@ fn the_schedule_brings_the_birds_for_a_whole_visit_and_starts_nothing_else_until
         assert!(state.simulation_tick() - admitted <= VISIT_TICKS);
     }
     assert!(changed);
+    let record = state.chess_run_state();
+    assert_eq!(record.visits, 1);
+    let departure = record.last_departure.unwrap();
+    assert_eq!(departure.visit_id, 1);
+    // The visit took its first step in the tick the schedule brought it.
+    let lasted = state.simulation_tick() - admitted + 1;
+    assert_eq!(departure.elapsed_ticks, lasted);
+    assert_eq!(
+        (departure.ending, departure.cut_short),
+        (Ending::TimeUp, None)
+    );
 
     // The slot cools down as after any event, and the schedule picks the
     // next from the others.
@@ -674,6 +713,7 @@ fn next_sends_the_birds_home_and_starts_nothing_until_they_have_gone() {
     for _ in 0..2 {
         ClockScenario::step(&mut state, std::slice::from_ref(&next), Duration::ZERO);
         assert!(state.chess_visit().unwrap().packing());
+        assert_eq!(state.chess_visit().unwrap().ending(), Some(Ending::Next));
         assert_eq!(
             told(&state),
             Some("The birds are packing up their chess board")
@@ -683,6 +723,11 @@ fn next_sends_the_birds_home_and_starts_nothing_until_they_have_gone() {
         run(&mut state, 60);
     }
     until_gone(&mut state);
+    let departure = state.chess_run_state().last_departure.unwrap();
+    assert_eq!(
+        (departure.ending, departure.cut_short),
+        (Ending::Next, None)
+    );
     // Once they have gone, Next goes on from Chess, the catalog's last, to
     // its first.
     ClockScenario::step(&mut state, &[next], Duration::ZERO);
@@ -712,6 +757,11 @@ fn switching_chess_off_sends_the_birds_home_but_turning_the_schedule_off_lets_th
     configure(&mut state, settings);
     assert!(state.chess_visit().unwrap().packing());
     until_gone(&mut state);
+    let departure = state.chess_run_state().last_departure.unwrap();
+    assert_eq!(
+        (departure.ending, departure.cut_short),
+        (Ending::SwitchedOff, None)
+    );
 
     // A visit previewed with Chess switched off stays through every other
     // change.
