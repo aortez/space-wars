@@ -287,16 +287,27 @@ impl SurfacePilot {
 
     /// Passive normal-scale comparison actor for the shared tank fixture.
     pub(super) fn tank_comparison(world: &mut SpacewarsState) -> Self {
-        let mut pilot = Self::new(PlayerId::PLAYER_1, 0, false);
+        Self::standing(world, PlayerId::PLAYER_1, Vec2::new(540.0, 555.0), 0.0)
+    }
+
+    /// A passive pilot of `owner`'s on foot, put at `position` turned by
+    /// `angle`, for the shared tank fixtures.
+    pub(super) fn standing(
+        world: &mut SpacewarsState,
+        owner: PlayerId,
+        position: Vec2,
+        angle: f32,
+    ) -> Self {
+        let mut pilot = Self::new(owner, 0, false);
         pilot.body = Some(
             SpacelingAssembly::insert(
                 &mut world.physics.world,
                 pilot_physics_id(pilot.owner),
-                Vec2::new(540.0, 555.0),
-                0.0,
+                position,
+                angle,
                 SurfaceSortieState::spec(),
             )
-            .expect("comparison pilot admission"),
+            .expect("passive pilot admission"),
         );
         pilot
     }

@@ -14,8 +14,10 @@
 //! view, where there is no floor, it brings none and the duck walks level.
 //! Before each step the controller steers the body toward where the duck is
 //! going. The step moves it, and whatever it meets stops it, pushes it or is
-//! pushed by it. It is one of the arena's birds, which the walls at the
-//! edges of the view let through.
+//! pushed by it. On its way out with the case it meets nothing: the visit
+//! ends first, rather than have it push anything out of the view. It is one
+//! of the arena's birds, which the walls at the edges of the view let
+//! through.
 //!
 //! The duck comes and goes through the door in the frame on its side. That
 //! door is drawn, as the frame is, and is no body. It opens before the duck
@@ -396,7 +398,8 @@ impl Duck {
         self.begin(Task::Gone);
     }
 
-    fn edge(&self) -> f32 {
+    /// The edge of the view the duck comes in and goes out by.
+    pub fn edge(&self) -> f32 {
         self.view[self.side as usize]
     }
 

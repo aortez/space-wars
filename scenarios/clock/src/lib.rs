@@ -452,8 +452,8 @@ pub struct ClockConfig {
     pub water_lab: ClockWaterLab,
     /// Development-only arena fixtures, residents from the run's start.
     pub arena_fixture: arena_fixture::FixtureStart,
-    /// Development-only visits to the chess board, staged by the run itself.
-    pub chess_fixture: chess::FixtureStart,
+    /// Development-only: where the run's first chess match starts.
+    pub chess_fixture: chess::Fixture,
     /// Explicit reproducible full-sun fixture; ordinary Clock remains dim.
     pub favorable_grass_fixture: bool,
     /// Isolate the pre-existing zero-input physiology fixture from sunlight.
@@ -498,7 +498,7 @@ impl Default for ClockConfig {
             duck_direct_flap_landing: false,
             water_lab: ClockWaterLab::Off,
             arena_fixture: arena_fixture::FixtureStart::None,
-            chess_fixture: chess::FixtureStart::None,
+            chess_fixture: chess::Fixture::None,
             favorable_grass_fixture: false,
             ceiling_sunlight: true,
             lamp_plant_light: true,
@@ -608,11 +608,13 @@ pub struct ClockState {
     // The match the crow and the duck play over their visits, kept for the
     // run.
     chess: chess::Exhibition,
-    // The visit to the board, admitted only on request or by the chess
-    // fixture until the birds can come for it.
+    // The visit to the board, from its admission until its birds and its
+    // board have gone.
     chess_visit: Option<chess::Visit>,
-    // Ticks the chess fixture has waited without a visit.
-    chess_fixture_wait: u64,
+    // The last visit to the board to have gone, and how it ended.
+    chess_departure: Option<engine_common::ClockChessDeparture>,
+    // The last visit to the board asked for that was turned away, and why.
+    chess_refused: Option<engine_common::ClockChessRefused>,
     // The spaceling a Tanks fight's hills left behind, the flag one planted,
     // and what became of those the run has had.
     stranded: stranded::Scene,
@@ -1013,7 +1015,7 @@ impl ClockState {
         // take their board with them. A visit previewed while it was off
         // stays for any other change.
         if self.config.events.chess && !settings.events.chess {
-            self.pack_chess_visit();
+            self.pack_chess_visit(chess::Ending::SwitchedOff);
         }
         self.config.events = settings.events;
         self.config.marquee_preset = settings.marquee_preset;
@@ -1150,7 +1152,7 @@ impl ClockState {
         // new view if they can come in as they are.
         self.finish_duck_visit();
         self.finish_crow_visit();
-        self.finish_chess_visit();
+        self.finish_chess_visit(Some(chess::Ending::Resized));
         self.clear_stranded();
         if self.active_event.is_some() {
             self.finish_event();
@@ -1415,6 +1417,18 @@ impl ClockState {
             .map(|visit| visit.state(&self.chess))
     }
 
+    /// The run's chess as Clock's state publishes it, between visits as well
+    /// as during them: the match in hand, the last visit to have gone and
+    /// how it ended, and the last visit asked for that was turned away.
+    pub fn chess_run_state(&self) -> engine_common::ClockChessRunState {
+        engine_common::ClockChessRunState {
+            visits: self.chess.visits(),
+            current_match: self.chess.current().map(chess::Match::state),
+            last_departure: self.chess_departure,
+            last_refusal: self.chess_refused,
+        }
+    }
+
     /// Admits a visit to the board where a stage stands clear below the
     /// digits. Its duck comes from the edge of the view on its side with the
     /// board packed, to set it up there, and its crow from the edge on the
@@ -1422,22 +1436,27 @@ impl ClockState {
     /// with the duck at the left where it can be. The birds have the scene to
     /// themselves: their visit holds the event slot, as an event does, until
     /// they and their board have gone, and every other visitor and event
-    /// waits for them. Refused, changing nothing, for each reason a
-    /// [`chess::Refusal`] names: while anyone else visits or an event is
-    /// under way, where no stage stands clear, supported and dry, and when
-    /// the arena cannot take the visit.
+    /// waits for them. Refused for each reason a [`chess::Refusal`] names:
+    /// while anyone else visits or an event is under way, where no stage
+    /// stands clear, supported and dry, and when the arena cannot take the
+    /// visit. A refusal changes nothing but the run's record of the last.
     pub fn admit_chess_visit(&mut self) -> Result<(), chess::Refusal> {
-        if let Some(refusal) = self.chess_refusal() {
-            return Err(refusal);
-        }
+        self.bring_chess_visit()
+            .inspect_err(|refusal| self.note_chess_refusal(*refusal))
+    }
+
+    /// Admits a visit to the board, as
+    /// [`admit_chess_visit`](Self::admit_chess_visit) says, or says why not.
+    fn bring_chess_visit(&mut self) -> Result<(), chess::Refusal> {
+        let stage = self.chess_admission().inspect_err(|refusal| {
+            if matches!(refusal, chess::Refusal::Arena(_)) {
+                self.arena.count_refusal();
+            }
+        })?;
         // Only an event or a duck's visit takes the floor, and the birds
         // wait for both.
         debug_assert_eq!(self.floor.mode(), engine_common::ClockFloorMode::Closed);
         let layout = Layout::new(self.aspect_ratio());
-        let stage = self.chess_stage(layout).map_err(chess::Refusal::Stage)?;
-        let mut owners = self.arena_owners();
-        owners.push(arena::Owner::Chess);
-        self.arena.admit(&owners).map_err(chess::Refusal::Arena)?;
         // The ceiling closes, so that nothing comes down on the board.
         self.cancel_ceiling();
         self.schedule.start(ClockEventKind::Chess);
@@ -1446,6 +1465,32 @@ impl ClockState {
         self.chess_visit = Some(chess::Visit::new(stage, layout, &self.chess, world));
         self.sync_event_schedule();
         Ok(())
+    }
+
+    /// Where a visit to the board asked for now would set up, or why it is
+    /// turned away, as [`admit_chess_visit`](Self::admit_chess_visit)
+    /// decides. Changes nothing.
+    fn chess_admission(&self) -> Result<chess::stage::Stage, chess::Refusal> {
+        if let Some(refusal) = self.chess_refusal() {
+            return Err(refusal);
+        }
+        let layout = Layout::new(self.aspect_ratio());
+        let stage = self.chess_stage(layout).map_err(chess::Refusal::Stage)?;
+        let mut owners = self.arena_owners();
+        owners.push(arena::Owner::Chess);
+        self.arena
+            .admissible(&owners)
+            .map_err(chess::Refusal::Arena)?;
+        Ok(stage)
+    }
+
+    /// Keeps `refusal` as the run's record of the last visit to the board
+    /// asked for and turned away, in this tick.
+    fn note_chess_refusal(&mut self, refusal: chess::Refusal) {
+        self.chess_refused = Some(engine_common::ClockChessRefused {
+            tick: self.simulation_tick(),
+            refusal: refusal.published(),
+        });
     }
 
     /// Why a visit to the board cannot come now, its stage and the arena
@@ -1513,39 +1558,25 @@ impl ClockState {
         })
     }
 
-    /// Asks the visit at the board to pack up and go before its time is up.
-    /// No action is searched for or taken after this, and the match keeps
-    /// every action its game accepted. False when there is no visit, or it is
-    /// packing up already.
-    pub fn pack_chess_visit(&mut self) -> bool {
-        self.chess_visit.as_mut().is_some_and(chess::Visit::pack)
-    }
-
-    /// Stages the chess fixture's visits, one after another: admits the next
-    /// once the board has been away for the fixture's pause. A visit turned
-    /// away is tried again after another pause.
-    fn drive_chess_fixture(&mut self) {
-        use chess::FixtureStart;
-        if self.config.chess_fixture != FixtureStart::Visits || !self.heard_the_time() {
-            return;
-        }
-        if self.chess_visit.is_some() {
-            self.chess_fixture_wait = 0;
-            return;
-        }
-        self.chess_fixture_wait += 1;
-        if self.chess_fixture_wait >= FixtureStart::PAUSE {
-            self.chess_fixture_wait = 0;
-            let _ = self.admit_chess_visit();
-        }
+    /// Asks the visit at the board to pack up and go before its time is up,
+    /// for `why`. No action is searched for or taken after this, and the
+    /// match keeps every action its game accepted. False when there is no
+    /// visit, or it is packing up already.
+    pub fn pack_chess_visit(&mut self, why: chess::Ending) -> bool {
+        self.chess_visit
+            .as_mut()
+            .is_some_and(|visit| visit.pack(why))
     }
 
     /// Takes the visit to the board away at once, with whatever of it is in
     /// the arena, its board and its birds, as when it is over or a resize
-    /// ends it. The event slot it held goes into the cooldown every event's
-    /// does, and Chess into its reuse delay.
-    fn finish_chess_visit(&mut self) {
-        if self.chess_visit.take().is_some() {
+    /// ends it, and records how it ended. `cut_short` is why the Clock takes
+    /// it away before it is over, as a resize does, if it does. The event
+    /// slot it held goes into the cooldown every event's does, and Chess into
+    /// its reuse delay.
+    fn finish_chess_visit(&mut self, cut_short: Option<chess::Ending>) {
+        if let Some(visit) = self.chess_visit.take() {
+            self.chess_departure = Some(visit.departure(self.simulation_tick(), cut_short));
             self.arena.release(arena::Owner::Chess);
             self.schedule.finish(ClockEventKind::Chess);
             self.sync_event_schedule();
@@ -2103,6 +2134,12 @@ impl ClockState {
                 Unavailable::notice,
             );
             self.event_notice = Some((notice, self.schedule.tick + 120));
+        } else if kind == ClockEventKind::Chess
+            && let Err(refusal) = self.chess_admission()
+        {
+            // Turned away for a reason of the visit's own, which the run
+            // keeps.
+            self.note_chess_refusal(refusal);
         }
     }
 
@@ -2123,6 +2160,13 @@ impl ClockState {
         if self.event_blocked_by_unknown_time(kind) {
             self.refuse_while_time_unknown();
         } else if self.heard_the_time() {
+            // A visit to the board that is turned away leaves a record of
+            // why, for the same reason the notice below gives.
+            if kind == ClockEventKind::Chess
+                && let Err(refusal) = self.chess_admission()
+            {
+                self.note_chess_refusal(refusal);
+            }
             // The birds at the chess board have the scene to themselves, and
             // no preview takes it from them.
             if let Some(notice) = self.chess_notice() {
@@ -2207,7 +2251,7 @@ impl ClockState {
         // starts until they and their board have gone. Another Next while
         // they pack up only says so.
         if self.chess_visit.is_some() {
-            self.pack_chess_visit();
+            self.pack_chess_visit(chess::Ending::Next);
             self.event_notice = self
                 .chess_notice()
                 .map(|notice| (notice, self.schedule.tick + 2 * u64::from(FIXED_HZ)));
@@ -2720,10 +2764,9 @@ impl ClockState {
                 .expect("the chess visit's claim keeps a world");
             visit.tick(&mut self.chess, world);
             if visit.done() {
-                self.finish_chess_visit();
+                self.finish_chess_visit(None);
             }
         }
-        self.drive_chess_fixture();
         let (view, facts) = self.lamp_sight(&layout);
         self.lamps.perceive(
             &Self::scene_worlds(&self.arena, self.active_event.as_ref()),
@@ -3114,9 +3157,13 @@ impl Scenario for ClockScenario {
             spider_accounting: spider::SpiderAccounting::default(),
             crow_visit: None,
             crow_visit_size: None,
-            chess: chess::Exhibition::new(seed ^ 0x4348_4553_5300_0000),
+            chess: chess::Exhibition::with_fixture(
+                seed ^ 0x4348_4553_5300_0000,
+                config.chess_fixture,
+            ),
             chess_visit: None,
-            chess_fixture_wait: 0,
+            chess_departure: None,
+            chess_refused: None,
             stranded: stranded::Scene::default(),
             lamps: lamps::Lamps::new(seed),
             floor_light: Vec::new(),

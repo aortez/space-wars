@@ -26,7 +26,9 @@ pub use clock_arena::{
     ClockArenaRemap, ClockArenaState, ClockArenaStep, ClockArenaUnavailable,
 };
 pub use clock_chess::{
-    ClockChessActor, ClockChessBird, ClockChessPhase, ClockChessPose, ClockChessState,
+    ClockChessActor, ClockChessBird, ClockChessColor, ClockChessDecider, ClockChessDeparture,
+    ClockChessEnding, ClockChessMatchState, ClockChessPhase, ClockChessPose, ClockChessPositions,
+    ClockChessRefusal, ClockChessRefused, ClockChessResult, ClockChessRunState, ClockChessState,
 };
 pub use clock_digit_surfaces::{
     ClockDigitSurface, ClockDigitSurfaceState, ClockSurfaceAccounting, ClockSurfaceChange,
