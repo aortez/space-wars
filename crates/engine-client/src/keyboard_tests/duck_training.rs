@@ -55,6 +55,62 @@ fn automatic_clock_training_resumes_the_saved_run_and_leaves_completed_runs_visi
 }
 
 #[test]
+fn a_run_from_another_build_continues_in_a_new_run_from_its_population() {
+    slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let runs = root.path().join("duck-clock");
+    let old = runs.join("run-old");
+    let mut trainer = engine_agent::trainer::Trainer::new(
+        engine_agent::trainer::TrainerConfig {
+            population: 2,
+            tournament: 2,
+            cases_per_generation: 1,
+            generations: 3,
+            workers: 1,
+            ..Default::default()
+        },
+        old.clone(),
+    )
+    .unwrap();
+    trainer.run_generation().unwrap();
+    drop(trainer);
+    // Pretend that another executable wrote the run.
+    let manifest = old.join("checkpoint.json");
+    let mut checkpoint: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    checkpoint["runtime"] = "another build".into();
+    let written = serde_json::to_vec(&checkpoint).unwrap();
+    std::fs::write(&manifest, &written).unwrap();
+    std::fs::write(runs.join("last-run"), "run-old").unwrap();
+
+    let window = MainWindow::new().unwrap();
+    window.set_launcher_visible(true);
+    let _job = training_controls::install(&window, root.path().to_owned()).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while window.get_training_status_code() != "paused" {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{}",
+            window.get_training_snapshot()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        slint::platform::update_timers_and_animations();
+    }
+    assert!(window.get_training_can_resume());
+    let id = std::fs::read_to_string(runs.join("last-run")).unwrap();
+    assert_ne!(id, "run-old");
+    let directory = runs.join(&id);
+    let snapshot: serde_json::Value =
+        serde_json::from_str(&window.get_training_snapshot()).unwrap();
+    assert_eq!(snapshot["run_dir"], directory.to_str().unwrap());
+    let carried: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(directory.join("checkpoint.json")).unwrap()).unwrap();
+    assert_eq!(carried["population"], checkpoint["population"]);
+    assert_eq!(carried["completed"], 0);
+    assert_eq!(std::fs::read(&manifest).unwrap(), written);
+}
+
+#[test]
 fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_replay() {
     slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
     let window = MainWindow::new().unwrap();

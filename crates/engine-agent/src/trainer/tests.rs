@@ -5,6 +5,48 @@ use std::{
 };
 
 #[test]
+fn another_build_carries_an_unfinished_runs_population_and_waiting_edit_into_a_new_run() {
+    let root = tempfile::tempdir().unwrap();
+    let config = TrainerConfig {
+        population: 4,
+        cases_per_generation: 1,
+        generations: 3,
+        workers: 1,
+        ..Default::default()
+    };
+    let path = root.path().join("run");
+    let mut job = Trainer::new(config.clone(), path.clone()).unwrap();
+    job.run_generation().unwrap();
+    let population = job.state.population.clone();
+    let edited = TrainerConfig {
+        mutation_scale: config.mutation_scale * 2.0,
+        ..config
+    };
+    job.queue_edit(edited.clone()).unwrap();
+    drop(job);
+    assert!(
+        Trainer::carry_over(&path).unwrap().is_none(),
+        "this build resumes its own run"
+    );
+
+    let mut state = store::Checkpoint::load(&path).unwrap();
+    state.runtime = "another build".into();
+    state.save(&path).unwrap();
+    let (carried, seeds) = Trainer::carry_over(&path).unwrap().unwrap();
+    assert_eq!(carried, edited);
+    let next = Trainer::seeded(carried, root.path().join("next"), seeds).unwrap();
+    assert_eq!(next.state.population, population);
+    assert_eq!(next.completed(), 0);
+
+    state.completed = state.config.generations;
+    state.save(&path).unwrap();
+    assert!(
+        Trainer::carry_over(&path).unwrap().is_none(),
+        "a finished run stays finished"
+    );
+}
+
+#[test]
 fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
     let root = tempfile::tempdir().unwrap();
     let config = TrainerConfig {

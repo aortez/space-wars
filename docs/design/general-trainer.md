@@ -372,10 +372,13 @@ must permit this account to launch Xorg. Enable the service with
 
 Build on the target when its system libraries differ from the workstation:
 `cargo build --locked --release -p engine-client -p spacewars-cli`.
-Retain the installed executable for the duration of a run, since exact
-checkpoint recovery requires the same build. The app resumes through its
-ordinary Training view after a service restart. No host address is part of
-these application settings.
+A run resumes exactly only under the executable that wrote it, so a service
+restart with the same build resumes the run through the ordinary Training
+view. When the app finds that another build wrote its unfinished run, it
+starts a new run from that run's ranked population and settings, including an
+edit still waiting for its generation, and leaves the old run on disk. The
+command-line `resume` stays exact. No host address is part of these
+application settings.
 
 The first Garden run, `clock-platforms-20261129`, scored 20,000 visits across
 100 generations. Eight workers took 750.6 seconds of scoring time, averaging

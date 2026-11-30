@@ -52,11 +52,20 @@ pub(super) fn serve(
         && id.trim().starts_with("run-")
     {
         let path = root.join(id.trim());
-        match Trainer::resume(path.clone()).and_then(|trainer| {
-            opened(&trainer, &path, &events)?;
-            Ok(trainer)
-        }) {
-            Ok(trainer) => {
+        let restored = match Trainer::carry_over(&path) {
+            // Another build cannot resume this run exactly. Continue from its
+            // population and settings in a new run, leaving the old one on disk.
+            Ok(Some((config, seeds))) => create_run(&root, &pointer, &events, |dir| {
+                Trainer::seeded(config, dir, seeds)
+            }),
+            Ok(None) => Trainer::resume(path.clone()).and_then(|trainer| {
+                opened(&trainer, &path, &events)?;
+                Ok((trainer, path))
+            }),
+            Err(error) => Err(error),
+        };
+        match restored {
+            Ok((trainer, path)) => {
                 if let Some(generation) = trainer.latest() {
                     let _ = events.send(Event::Finished(Box::new(generation.clone())));
                 }
@@ -100,23 +109,8 @@ pub(super) fn serve(
                     }
                 }
                 Command::Start(config) => {
-                    let result = (|| {
-                        fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-                        let nonce = SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .map_err(|e| e.to_string())?
-                            .as_nanos();
-                        let id = format!("run-{nonce}");
-                        let path = root.join(&id);
-                        let trainer = Trainer::new(config, path.clone())?;
-                        let mut latest =
-                            tempfile::NamedTempFile::new_in(&root).map_err(|e| e.to_string())?;
-                        std::io::Write::write_all(&mut latest, id.as_bytes())
-                            .map_err(|e| e.to_string())?;
-                        latest.persist(&pointer).map_err(|e| e.to_string())?;
-                        opened(&trainer, &path, &events)?;
-                        Ok::<_, String>((trainer, path))
-                    })();
+                    let result =
+                        create_run(&root, &pointer, &events, |dir| Trainer::new(config, dir));
                     match result {
                         Ok((trainer, path)) => {
                             active = Some(trainer);
@@ -191,6 +185,28 @@ pub(super) fn serve(
             }
         }
     }
+}
+
+/// Make a run in a new directory under `root` and point `last-run` at it.
+fn create_run(
+    root: &Path,
+    pointer: &Path,
+    events: &Sender<Event>,
+    make: impl FnOnce(PathBuf) -> Result<Trainer, String>,
+) -> Result<(Trainer, PathBuf), String> {
+    fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let id = format!("run-{nonce}");
+    let path = root.join(&id);
+    let trainer = make(path.clone())?;
+    let mut latest = tempfile::NamedTempFile::new_in(root).map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut latest, id.as_bytes()).map_err(|e| e.to_string())?;
+    latest.persist(pointer).map_err(|e| e.to_string())?;
+    opened(&trainer, &path, events)?;
+    Ok((trainer, path))
 }
 
 fn opened(trainer: &Trainer, path: &Path, events: &Sender<Event>) -> Result<(), String> {

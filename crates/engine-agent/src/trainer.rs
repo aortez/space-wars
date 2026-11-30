@@ -280,6 +280,30 @@ impl Trainer {
         })
     }
 
+    /// Settings and the ranked population to start a new run with, when
+    /// another build wrote this unfinished run and so cannot resume it
+    /// exactly. A waiting edit's settings apply. None when this build can
+    /// resume the run, or when it has finished.
+    pub fn carry_over(dir: &Path) -> Result<Option<(TrainerConfig, Vec<C3Genome>)>, String> {
+        let state = store::Checkpoint::load(dir)?;
+        if state.runtime == runtime_id().map_err(reason)?
+            || state.completed >= state.config.generations
+        {
+            return Ok(None);
+        }
+        let config = match state.edit(dir)? {
+            Some(edit) => edit.config,
+            None => state.config.clone(),
+        };
+        let mut seeds = state
+            .population
+            .iter()
+            .map(|id| store::load_genome(dir, id))
+            .collect::<Result<Vec<_>, _>>()?;
+        seeds.truncate(config.population);
+        Ok(Some((config, seeds)))
+    }
+
     pub fn completed(&self) -> u32 {
         self.state.completed
     }
