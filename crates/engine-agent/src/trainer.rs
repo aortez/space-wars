@@ -175,6 +175,17 @@ impl Generation {
     pub fn summary(&self) -> &GenerationSummary {
         &self.report
     }
+
+    fn hold_genomes(&mut self, dir: &Path) -> Result<(), String> {
+        // A pinned view can outlive the archive entries that supplied its weights.
+        for replay in [&mut self.current, &mut self.best]
+            .into_iter()
+            .chain(&mut self.last_finished)
+        {
+            replay.live_genome = Some(Arc::new(store::load_genome(dir, &replay.genome_id)?));
+        }
+        Ok(())
+    }
 }
 
 fn exits_by_entrance<'a>(visits: impl IntoIterator<Item = &'a Visit>) -> [[u32; 2]; 2] {
@@ -251,9 +262,13 @@ impl Trainer {
             .map(|id| store::load_genome(&dir, id).map(Arc::new))
             .collect::<Result<Vec<_>, _>>()?;
         let pending = state.edit(&dir)?;
-        let latest = state.latest(&dir)?;
+        let mut latest = state.latest(&dir)?;
+        if let Some(record) = &mut latest {
+            record.hold_genomes(&dir)?;
+        }
         let pool = EpisodePool::new(state.config.worker_config()).map_err(reason)?;
         store::restore_history(&dir, state.history_bytes)?;
+        state.prune(&dir)?;
         Ok(Self {
             dir,
             state,
@@ -322,7 +337,8 @@ impl Trainer {
     ) -> Result<(Generation, Vec<GenerationSummary>), String> {
         let state = store::Checkpoint::load(dir)?;
         let generation = generation.unwrap_or(state.completed);
-        let record = state.record(dir, generation)?;
+        let mut record = state.record(dir, generation)?;
+        record.hold_genomes(dir)?;
         let mut history = state.history(dir)?;
         history.truncate(generation as usize);
         if history.last() != Some(record.summary()) {
@@ -528,6 +544,7 @@ impl Trainer {
         self.state = next;
         self.latest = Some(record.clone());
         self.pending = None;
+        self.state.prune(&self.dir)?;
         Ok(record)
     }
 
