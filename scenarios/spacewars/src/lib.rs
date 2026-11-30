@@ -5,6 +5,7 @@
 //! escape pods. Sounds, scoring, and final HUD polish land in later slices.
 
 mod contact_charges;
+pub mod guard_fixture;
 pub mod integrity;
 mod lasers;
 mod physics;
@@ -460,6 +461,8 @@ pub struct SpacewarsStepMetrics {
     pub motion_diagnostics_time: Duration,
     pub workload_time: Duration,
     pub lifecycle_time: Duration,
+    /// The tank guards' plans, part of the lifecycle.
+    pub guard_time: Duration,
     pub gravity_time: Duration,
     pub collision_time: Duration,
     pub physics_time: Duration,
@@ -1533,7 +1536,9 @@ impl SpacewarsScenario {
         // Their guards aim them first, against the same world. Their rounds
         // then take bodies as the rest of the debris did.
         let mut lifecycle = reconcile_physics(state, dt);
+        let guards_started = Instant::now();
         state.guard_tanks();
+        let guard_time = guards_started.elapsed();
         let fired_from = state.debris.len();
         let fired = state.fire_tanks();
         let rounds = &mut state.debris[fired_from..];
@@ -1649,6 +1654,7 @@ impl SpacewarsScenario {
             motion_diagnostics_time,
             workload_time: (step_started.elapsed() + prepared_time).saturating_sub(accounted),
             lifecycle_time,
+            guard_time,
             gravity_time,
             collision_time,
             physics_time: rapier.wall_time,
