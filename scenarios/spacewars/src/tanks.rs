@@ -49,9 +49,9 @@ mod ballistics;
 #[path = "tanks_guard.rs"]
 mod guard;
 pub use guard::{
-    GUARD_PLAN_TICKS, GUARD_RANGE, GuardHalt, GuardHold, GuardLesson, GuardObservation, LEASH,
-    MOVE_TICKS, MOVES, PURSUIT_RANGE, RETAIN_TICKS, START_ELEVATION, STILL_SPEED, STILL_SPIN,
-    STILL_TICKS, TRAVEL, friend_clearance,
+    GUARD_PLAN_TICKS, GUARD_RANGE, GuardHalt, GuardHold, GuardLesson, GuardObservation, LEAD_LIMIT,
+    LEASH, MOVE_TICKS, MOVES, PURSUIT_RANGE, RETAIN_TICKS, START_ELEVATION, STILL_SPEED,
+    STILL_SPIN, STILL_TICKS, TRAVEL, friend_clearance,
 };
 
 pub const MAX_TANKS: usize = 16;
