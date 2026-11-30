@@ -10,13 +10,17 @@
 //!
 //! A [`Play`] paces one visit at the board. Once the birds have set up the
 //! board, the host calls [`Play::tick`] for each tick of play, and the bird
-//! to move takes an action at the end of every turn of five seconds. The
+//! to move takes an action at the end of every turn of three seconds. The
 //! bird searches for it on a thread of its own, a quota of positions a tick,
 //! and knows it a second before the end of the turn, so that it can reach
 //! for the piece. A search unfinished by then gives the best action it has
 //! found. Each search is seeded by the match and the number of actions the
 //! game has accepted, so a turn cut short is played the same way on the next
 //! visit.
+//!
+//! Each match draws a [`Strength`] for each bird from its seed, so the birds
+//! play as strongly at every visit to the same game, and the next game draws
+//! again.
 //!
 //! A pause holds the search instead of ending it: with no tick, the search
 //! takes at most the quota in hand and waits. Started over, it would have
@@ -26,8 +30,12 @@
 use std::mem;
 
 use engine_chess::search::{Decision, Level, SearchJob, Settings};
-use engine_chess::{Action, Color, Game, Position, Transition};
+use engine_chess::{Action, Color, DrawReason, Game, Outcome, Position, Transition};
 use engine_common::background::{Background, Steps};
+use engine_common::{
+    ClockChessBird, ClockChessColor, ClockChessDecider, ClockChessMatchState, ClockChessPositions,
+    ClockChessRefusal, ClockChessResult,
+};
 
 use crate::events::FIXED_HZ;
 
@@ -41,7 +49,9 @@ mod visit;
 /// What a bird of a visit to the board is doing, for whatever draws it or
 /// reports it.
 pub use engine_common::ClockChessPose as Pose;
-pub use visit::{LOOK_TICKS, MOVE_TICKS, Phase, Show, Trouble, VISIT_TICKS, Visit};
+pub use visit::{
+    Ending, LOOK_TICKS, MOVE_TICKS, PACK_TICKS, Phase, Show, Trouble, VISIT_TICKS, Visit,
+};
 
 /// How long after a visit has gone the schedule waits before it can bring
 /// the birds back, counted as every event's reuse delay is.
@@ -85,7 +95,15 @@ pub struct Match {
     game: Game,
     /// The bird playing White.
     white: Bird,
+    /// How strongly the crow plays the match.
+    crow: Strength,
+    /// How strongly the duck plays the match.
+    duck: Strength,
 }
+
+/// Where in a match's seed its birds' strengths are drawn from: beyond any
+/// number of actions a game takes, which seed its searches.
+const STRENGTHS: u64 = 1 << 40;
 
 impl Exhibition {
     pub fn new(seed: u64) -> Self {
@@ -137,6 +155,8 @@ impl Exhibition {
                 } else {
                     first.other()
                 },
+                crow: Strength::draw(mix(seed, STRENGTHS)),
+                duck: Strength::draw(mix(seed, STRENGTHS + 1)),
             });
         }
         self.current.as_ref().expect("a match was admitted")
@@ -160,9 +180,132 @@ impl Match {
         }
     }
 
+    /// How strongly `bird` plays the match.
+    pub fn strength(&self, bird: Bird) -> Strength {
+        match bird {
+            Bird::Crow => self.crow,
+            Bird::Duck => self.duck,
+        }
+    }
+
     /// The seed of the search for the game's next action.
     fn search_seed(&self) -> u64 {
         mix(self.seed, self.game.revision().actions.into())
+    }
+
+    /// The settings of the search for the game's next action: those of the
+    /// bird to move.
+    fn search_settings(&self) -> Settings {
+        let color = self.game.position().side_to_move();
+        self.strength(self.bird(color)).settings()
+    }
+
+    /// The match as Clock publishes it: its game as it stands.
+    pub fn state(&self) -> ClockChessMatchState {
+        let side = |color: Color| match color {
+            Color::White => ClockChessColor::White,
+            Color::Black => ClockChessColor::Black,
+        };
+        let won = |winner: Color, by| ClockChessResult {
+            winner: Some(side(winner)),
+            by,
+        };
+        let drawn = |by| ClockChessResult { winner: None, by };
+        let result = self.game.outcome().map(|outcome| match outcome {
+            Outcome::Checkmate { winner } => won(winner, ClockChessDecider::Checkmate),
+            Outcome::Resignation { winner } => won(winner, ClockChessDecider::Resignation),
+            Outcome::Draw(reason) => drawn(match reason {
+                DrawReason::Stalemate => ClockChessDecider::Stalemate,
+                DrawReason::DeadPosition => ClockChessDecider::DeadPosition,
+                DrawReason::FivefoldRepetition => ClockChessDecider::FivefoldRepetition,
+                DrawReason::SeventyFiveMoves => ClockChessDecider::SeventyFiveMoves,
+                DrawReason::ThreefoldClaim => ClockChessDecider::ThreefoldClaim,
+                DrawReason::FiftyMoveClaim => ClockChessDecider::FiftyMoveClaim,
+            }),
+        });
+        let position = self.game.position();
+        ClockChessMatchState {
+            number: self.number,
+            white: match self.white {
+                Bird::Crow => ClockChessBird::Crow,
+                Bird::Duck => ClockChessBird::Duck,
+            },
+            side_to_move: side(position.side_to_move()),
+            move_number: position.fullmove_number(),
+            actions: self.game.revision().actions,
+            last_move: self.game.moves().last().map(ToString::to_string),
+            result,
+            positions: ClockChessPositions {
+                crow: self.crow.positions(),
+                duck: self.duck.positions(),
+            },
+        }
+    }
+}
+
+/// How strongly a bird plays its side of a match: how many positions its
+/// search looks at a move, and how far below the best a move may be for the
+/// seed to choose it.
+///
+/// A strength goes in tenths of a tenfold, from 1,000 positions a move to
+/// 100,000, with Normal's 10,000 in the middle. Measured against Stockfish,
+/// 1,000 played like 1175, 10,000 like 1405 and 100,000 like 1725: see the
+/// engine's reference. The margin narrows from 40 centipawns to 20 as the
+/// positions grow, as in the settings measured there, and Normal's table of
+/// 1 MiB holds enough for every one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Strength {
+    /// Tenths of a tenfold above 1,000 positions a move.
+    tenths: u8,
+}
+
+impl Strength {
+    /// Normal's strength: 10,000 positions a move, and a margin of 30.
+    pub const NORMAL: Self = Self { tenths: 10 };
+
+    /// The positions a move at each tenth of a tenfold from 1,000 to
+    /// 100,000.
+    const POSITIONS: [u64; 21] = [
+        1_000, 1_259, 1_585, 1_995, 2_512, 3_162, 3_981, 5_012, 6_310, 7_943, 10_000, 12_589,
+        15_849, 19_953, 25_119, 31_623, 39_811, 50_119, 63_096, 79_433, 100_000,
+    ];
+
+    /// The standard deviation of a drawn strength, in tenths of a tenfold.
+    const SPREAD: i64 = 5;
+
+    /// Draws a strength from `seed`. The sum of twelve uniform draws lies
+    /// close to a normal distribution, so the strength falls around Normal's
+    /// with a standard deviation of half a tenfold. It is held within 1,000
+    /// and 100,000 positions, two standard deviations either side.
+    fn draw(seed: u64) -> Self {
+        // Each draw is uniform on [0, ONE), so the sum's mean is six of them
+        // and its standard deviation one.
+        const ONE: i64 = 1 << 16;
+        let sum: i64 = (0..12).map(|index| (mix(seed, index) >> 48) as i64).sum();
+        let tenths = 10 + ((sum - 6 * ONE) * Self::SPREAD + ONE / 2).div_euclid(ONE);
+        Self {
+            tenths: tenths.clamp(0, 20) as u8,
+        }
+    }
+
+    /// The positions a move the bird's search looks at.
+    pub fn positions(self) -> u64 {
+        Self::POSITIONS[usize::from(self.tenths)]
+    }
+
+    /// Moves within this many centipawns of the best are all good enough for
+    /// the bird, and the seed chooses between them.
+    pub fn margin(self) -> u16 {
+        40 - u16::from(self.tenths)
+    }
+
+    /// The settings of the bird's searches.
+    pub fn settings(self) -> Settings {
+        Settings {
+            nodes: self.positions(),
+            margin: self.margin(),
+            ..Level::Normal.settings()
+        }
     }
 }
 
@@ -178,47 +321,18 @@ pub struct Pace {
     pub reach: u64,
     /// Positions the search looks at each tick.
     pub quota: u64,
-    pub settings: Settings,
 }
 
 impl Pace {
-    /// An action every five seconds, known a second ahead, by birds that play
-    /// at Normal. A quota is about 4 ms of work on a Raspberry Pi 4, the
-    /// slower cabinet, so it ends well within a frame, and Normal's search
-    /// ends within three.
+    /// An action every three seconds, known a second ahead. A quota is about
+    /// 4 ms of work on a Raspberry Pi 4, the slower cabinet, so it ends well
+    /// within a frame. The strongest bird's search, of 100,000 positions,
+    /// ends within 26 frames, and Normal's within three.
     pub const CLOCK: Self = Self {
-        turn: 5 * FIXED_HZ as u64,
+        turn: 3 * FIXED_HZ as u64,
         reach: FIXED_HZ as u64,
         quota: 4_000,
-        settings: Level::Normal.settings(),
     };
-}
-
-/// The visits to the board a run stages by itself, so that the real client
-/// shows them before the Clock's schedule brings the birds. Ordinary Clock
-/// stages none.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum FixtureStart {
-    #[default]
-    None,
-    /// One visit after another, each staying as long as a visit does. The
-    /// first starts a match. The rest go on with it, and start a new one
-    /// once it has ended.
-    Visits,
-}
-
-impl FixtureStart {
-    /// Ticks without a visit at the board before the fixture admits the
-    /// next.
-    pub const PAUSE: u64 = 3 * FIXED_HZ as u64;
-
-    /// The fixture `SPACEWARS_CLOCK_CHESS_FIXTURE` names: `visits`.
-    pub fn from_override(value: Option<&str>) -> Self {
-        match value {
-            Some("visits") => Self::Visits,
-            _ => Self::None,
-        }
-    }
 }
 
 /// Why a visit to the board was turned away. Nothing changed: the scene and
@@ -261,6 +375,22 @@ impl Refusal {
             // Clock publishes a stage that cannot be found.
             Self::Stage(_) => engine_common::ClockArenaUnavailable::Placement.notice(),
             Self::Arena(unavailable) => unavailable.notice(),
+        }
+    }
+
+    /// The refusal as Clock publishes it.
+    pub const fn published(self) -> ClockChessRefusal {
+        match self {
+            Self::Busy => ClockChessRefusal::Busy,
+            Self::Player => ClockChessRefusal::Player,
+            Self::Duck => ClockChessRefusal::Duck,
+            Self::Crow => ClockChessRefusal::Crow,
+            Self::Spider => ClockChessRefusal::Spider,
+            Self::Stranded => ClockChessRefusal::Stranded,
+            Self::Event => ClockChessRefusal::Event,
+            Self::Stage(stage::Refusal::TooSmall) => ClockChessRefusal::TooSmall,
+            Self::Stage(stage::Refusal::NoRoom) => ClockChessRefusal::NoRoom,
+            Self::Arena(unavailable) => ClockChessRefusal::Arena(unavailable),
         }
     }
 }
@@ -412,7 +542,11 @@ impl Play {
     /// The search for the next action of `current`, or nothing to do once
     /// its game has ended.
     fn search(current: &Match, pace: Pace) -> Turn {
-        match SearchJob::new(&current.game, pace.settings, current.search_seed()) {
+        match SearchJob::new(
+            &current.game,
+            current.search_settings(),
+            current.search_seed(),
+        ) {
             Some(job) => Turn::Searching(Background::start(Search(job), pace.quota)),
             None => Turn::Over,
         }

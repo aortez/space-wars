@@ -158,11 +158,6 @@ fn live(
                     .ok()
                     .as_deref(),
             ),
-            chess_fixture: scenario_clock::chess::FixtureStart::from_override(
-                std::env::var("SPACEWARS_CLOCK_CHESS_FIXTURE")
-                    .ok()
-                    .as_deref(),
-            ),
             duck_debug_overlay: std::env::var("SPACEWARS_CLOCK_DUCK_DEBUG")
                 .is_ok_and(|value| value == "1"),
             duck_direct_flap_landing: std::env::var("SPACEWARS_CLOCK_DUCK_FLAP_DETOUR")
@@ -362,6 +357,7 @@ impl ClientScenario for ClockClientScenario {
             stranded: self.state.stranded_state(),
             spider: self.state.spider_state(),
             chess: self.state.chess_state(),
+            chess_run: Some(self.state.chess_run_state()),
             explosion: self.state.explosion_state(),
             coins: self.state.coins_state(),
             lamps: Some(self.state.lamps_state()),
