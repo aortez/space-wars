@@ -9,10 +9,11 @@
 //! another as it leans further. Snow on one side draws its weight that way,
 //! as far as it has built up. A trench's bared roots count as lost. With its
 //! clock running, the conifer grows cut roots back within a few decisions.
-//! Cut while a gale blows, it goes over at 1x before it can, and at 4x once
-//! the roots it grew back have spent their capacity. A young tree whose
-//! anchors the gale strains, and none of its hinges, spreads its canopy no
-//! further.
+//! Cut while a gale blows, it goes over at 1x before it can, and at 4x the
+//! roots it grows back take hold and it stands. A young tree whose anchors
+//! the gale strains, and none of its hinges, spreads its canopy no further.
+//! Roots whose anchors a gale strains grow more beside them, and the
+//! conifer's anchors end the gale under half their safe load.
 use super::dirt_tests::select;
 use super::roots_tests::{cut, gale, grown, hold, longest_line, standing};
 use super::*;
@@ -311,6 +312,93 @@ fn the_conifer_grows_cut_roots_back_and_in_a_gale_they_hold_it_at_4x_but_not_at_
     assert!(lean(seen.last().unwrap()) < lean(&seen[3]) / 2, "{seen:?}");
 }
 
+/// Each living tree's roots, and its most loaded anchor's load over its safe
+/// limit, by its organism.
+fn roots(bed: &TreeBed) -> BTreeMap<u64, (usize, f32)> {
+    let o = bed.plants.observe();
+    let anchors = bed.anchors();
+    bed.wood
+        .plates
+        .iter()
+        .map(|(&organism, plate)| {
+            let own = |t: &&plants::Tissue| t.organism == organism && t.health > 0;
+            let roots = o
+                .tissues
+                .iter()
+                .filter(|t| own(t) && t.role == Role::Root)
+                .count();
+            let most = anchors
+                .iter()
+                .filter(|a| plate.anchors.contains_key(&a.tissue))
+                .map(|a| a.utilization)
+                .fold(0.0, f32::max);
+            (organism, (roots, most))
+        })
+        .collect()
+}
+
+#[test]
+fn in_a_gale_roots_grow_beside_strained_anchors_and_relieve_them() {
+    // The gale blows 12 s on the grown conifer's bed with the trees' clock
+    // held, and then a minute at 16x. Each tree's roots grown by a root whose
+    // own anchor carried at least `brace` as it bid, the most roots each tree
+    // had, and the bed then.
+    let gale = |brace: u16| {
+        let mut bed = standing();
+        bed.brain.brace = brace;
+        gale(&mut bed);
+        hold(&mut bed, 12.0);
+        while bed.speed != 16 {
+            bed.command(Command::Faster);
+        }
+        let (mut braced, mut most) = (BTreeMap::new(), BTreeMap::new());
+        let mut tick = bed.plants.observe().tick;
+        for _ in 0..60 * 60 {
+            bed.advance(Duration::from_nanos(16_666_667));
+            let o = bed.plants.observe();
+            if o.tick == tick {
+                continue;
+            }
+            tick = o.tick;
+            for (organism, (n, _)) in roots(&bed) {
+                let seen = most.entry(organism).or_insert(0);
+                *seen = n.max(*seen);
+            }
+            for r in bed.rounds.iter().flat_map(|r| &r.records) {
+                if r.bid.action == tree::Action::Grow(Role::Root)
+                    && matches!(r.outcome, tree::Outcome::Won(Some(_)))
+                    && r.view.point.hold.is_some_and(|h| h.load >= brace)
+                {
+                    let tissue = o.tissues.iter().find(|t| t.id == r.view.point.tissue);
+                    *braced.entry(tissue.unwrap().organism).or_insert(0) += 1;
+                }
+            }
+        }
+        (braced, most, bed)
+    };
+    // Without them, the conifer grows no root in the minute, and at its end
+    // its most loaded anchor carries 0.59 of its safe load.
+    let (braced, most, bed) = gale(u16::MAX);
+    assert!(braced.is_empty());
+    assert_eq!(most[&ELDEST], 32);
+    let unbraced = roots(&bed);
+    assert!(unbraced[&ELDEST].1 > 0.58, "{unbraced:?}");
+    // With them, it grows five roots beside anchors that carry half their safe
+    // load, 37 in all, and its most loaded anchor ends the minute under half
+    // its safe load. A young tree that sprouts as the gale blows grows six
+    // beside its own, 14 in all. No root lets go and no wood breaks. Seeds
+    // land elsewhere once the conifer grows roots for strain, so the young
+    // trees differ from those without them.
+    const YOUNG: u64 = 4;
+    let (braced, most, bed) = gale(tree::Conifer::default().brace);
+    assert_eq!(braced, BTreeMap::from([(ELDEST, 5), (YOUNG, 6)]));
+    assert_eq!((most[&ELDEST], most[&YOUNG]), (37, 14));
+    let ends = (bed.wood.uprooted, bed.wood.pulls, bed.wood.breaks);
+    assert_eq!(ends, (0, 0, 0));
+    let held = roots(&bed);
+    assert!(held[&ELDEST].1 < 0.5, "{held:?}");
+}
+
 #[test]
 fn a_young_tree_whose_anchor_is_strained_spreads_its_canopy_no_further() {
     use tree::{Action, Kind, TreeBrain};
@@ -360,6 +448,6 @@ fn a_young_tree_whose_anchor_is_strained_spreads_its_canopy_no_further() {
             }
         }
     }
-    assert!(held > 50, "{held}");
+    assert!(held > 30, "{held}");
     assert!(trees.iter().any(|&t| t != ELDEST), "{trees:?}");
 }
