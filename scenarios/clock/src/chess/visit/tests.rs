@@ -19,6 +19,9 @@ use crate::floor::FloorGeometry;
 use crate::layout::Layout;
 use crate::{ClockAction, ClockConfig, ClockReading, ClockScenario, ClockState};
 
+mod busy;
+mod interruptions;
+
 /// One of the Clock's ticks.
 const TICK: Duration = Duration::from_nanos(16_666_667);
 
@@ -1783,110 +1786,79 @@ fn a_visit_leaves_the_arena_and_its_residents_as_it_found_them() {
     assert_eq!(state.chess_visit().unwrap().stage().board, stage.board);
 }
 
+/// Asks for a visit to the board in each way it can be asked for, and
+/// checks that each is turned away for `refusal` and changes nothing but
+/// the run's record of the refusal.
+fn turned_away(state: &mut ClockState, refusal: Refusal) {
+    let owners = state.arena.owners().to_vec();
+    let accounting = state.arena_accounting();
+    let entities = entities(state);
+    let current = state.chess().current().cloned();
+    let visits = state.chess().visits();
+    let event = (state.event_id(), state.event_kind(), state.lifecycle());
+    // The run keeps each refusal, with the tick it came in, whichever way
+    // the visit was asked for.
+    let kept = Some(engine_common::ClockChessRefused {
+        tick: state.simulation_tick(),
+        refusal: refusal.published(),
+    });
+    state.chess_refused = None;
+    assert_eq!(state.admit_chess_visit(), Err(refusal));
+    assert_eq!(state.chess_run_state().last_refusal, kept);
+    assert_eq!(state.arena.owners(), owners);
+    assert_eq!(entities, self::entities(state));
+    assert_eq!(state.chess().current(), current.as_ref());
+    assert_eq!(state.chess().visits(), visits);
+    assert_eq!(state.arena_accounting(), accounting);
+    let now = (state.event_id(), state.event_kind(), state.lifecycle());
+    assert_eq!(now, event);
+    // Asked for as an event, it is turned away as well.
+    state.chess_refused = None;
+    ClockScenario::step(
+        state,
+        &[ClockAction::trigger_event(ClockEventKind::Chess)],
+        Duration::ZERO,
+    );
+    assert_eq!(state.chess_run_state().last_refusal, kept);
+    assert_eq!(state.arena.owners(), owners);
+    assert_eq!(entities, self::entities(state));
+    assert_eq!(state.chess().visits(), visits);
+    let now = (state.event_id(), state.event_kind(), state.lifecycle());
+    assert_eq!(now, event);
+    // A preview of Chess is turned away and told why, and replaces nothing.
+    // The visit at the board says what its birds are doing.
+    state.chess_refused = None;
+    ClockScenario::step(
+        state,
+        &[ClockAction::preview_event(ClockEventKind::Chess)],
+        Duration::ZERO,
+    );
+    assert_eq!(state.chess_run_state().last_refusal, kept);
+    let told = state.event_notice.map(|(notice, _)| notice);
+    if refusal == Refusal::Busy {
+        assert_eq!(told, Some("The birds are playing chess"));
+    } else {
+        assert_eq!(told, Some(refusal.notice()));
+    }
+    assert_eq!(state.arena.owners(), owners);
+    assert_eq!(entities, self::entities(state));
+    let now = (state.event_id(), state.event_kind(), state.lifecycle());
+    assert_eq!(now, event);
+}
+
+/// A visit turned away for each reason of its own. The busy contract, in
+/// `busy`, turns one away for each other visitor and event.
 #[test]
 fn a_refused_visit_changes_nothing() {
-    let unchanged = |state: &mut ClockState, refusal: Refusal| {
-        let owners = state.arena.owners().to_vec();
-        let accounting = state.arena_accounting();
-        let entities = entities(state);
-        let current = state.chess().current().cloned();
-        let visits = state.chess().visits();
-        let event = (state.event_id(), state.event_kind(), state.lifecycle());
-        // The run keeps each refusal, with the tick it came in, whichever
-        // way the visit was asked for.
-        let kept = Some(engine_common::ClockChessRefused {
-            tick: state.simulation_tick(),
-            refusal: refusal.published(),
-        });
-        state.chess_refused = None;
-        assert_eq!(state.admit_chess_visit(), Err(refusal));
-        assert_eq!(state.chess_run_state().last_refusal, kept);
-        assert_eq!(state.arena.owners(), owners);
-        assert_eq!(entities, self::entities(state));
-        assert_eq!(state.chess().current(), current.as_ref());
-        assert_eq!(state.chess().visits(), visits);
-        assert_eq!(state.arena_accounting(), accounting);
-        let now = (state.event_id(), state.event_kind(), state.lifecycle());
-        assert_eq!(now, event);
-        // Asked for as an event, it is turned away as well.
-        state.chess_refused = None;
-        ClockScenario::step(
-            state,
-            &[ClockAction::trigger_event(ClockEventKind::Chess)],
-            Duration::ZERO,
-        );
-        assert_eq!(state.chess_run_state().last_refusal, kept);
-        assert_eq!(state.arena.owners(), owners);
-        assert_eq!(entities, self::entities(state));
-        assert_eq!(state.chess().visits(), visits);
-        let now = (state.event_id(), state.event_kind(), state.lifecycle());
-        assert_eq!(now, event);
-        // A preview of Chess is turned away and told why, and replaces
-        // nothing. The visit at the board says what its birds are doing.
-        state.chess_refused = None;
-        ClockScenario::step(
-            state,
-            &[ClockAction::preview_event(ClockEventKind::Chess)],
-            Duration::ZERO,
-        );
-        assert_eq!(state.chess_run_state().last_refusal, kept);
-        let told = state.event_notice.map(|(notice, _)| notice);
-        if refusal == Refusal::Busy {
-            assert_eq!(told, Some("The birds are playing chess"));
-        } else {
-            assert_eq!(told, Some(refusal.notice()));
-        }
-        assert_eq!(state.arena.owners(), owners);
-        assert_eq!(entities, self::entities(state));
-        let now = (state.event_id(), state.event_kind(), state.lifecycle());
-        assert_eq!(now, event);
-    };
-
     // One visit at a time.
     let mut state = clock(41);
     state.admit_chess_visit().unwrap();
-    unchanged(&mut state, Refusal::Busy);
-
-    // The birds wait for every other visitor and for an event under way,
-    // whether it has the floor to itself, as Rain does, opens the drain, as
-    // Falling does, or has the arena to itself, as Tanks does.
-    let mut state = clock(42);
-    ClockScenario::step(
-        &mut state,
-        &[ClockAction::toggle_player_duck(1)],
-        Duration::ZERO,
-    );
-    assert!(state.player_duck_session().is_some());
-    unchanged(&mut state, Refusal::Player);
-    for (seed, kind, refusal) in [
-        (43, ClockEventKind::Duck, Refusal::Duck),
-        (44, ClockEventKind::Crow, Refusal::Crow),
-        (45, ClockEventKind::Spider, Refusal::Spider),
-        (46, ClockEventKind::Rain, Refusal::Event),
-        (47, ClockEventKind::Falling, Refusal::Event),
-        (48, ClockEventKind::Tanks, Refusal::Event),
-    ] {
-        let mut state = clock(seed);
-        ClockScenario::step(
-            &mut state,
-            &[ClockAction::preview_event(kind)],
-            Duration::ZERO,
-        );
-        ticks(&mut state, 30);
-        let came = match kind {
-            ClockEventKind::Duck => state.duck_visit.is_some(),
-            ClockEventKind::Crow => state.crow_visit.is_some(),
-            ClockEventKind::Spider => state.spider_visit.is_some(),
-            _ => state.event_kind() == Some(kind),
-        };
-        assert!(came, "{kind:?}");
-        unchanged(&mut state, refusal);
-    }
+    turned_away(&mut state, Refusal::Busy);
 
     // A view with no room for a legible board.
     let mut state = clock(49);
     state.set_aspect_ratio(2.0);
-    unchanged(&mut state, Refusal::Stage(stage::Refusal::TooSmall));
+    turned_away(&mut state, Refusal::Stage(stage::Refusal::TooSmall));
 
     // Grass all along the floor leaves the duck no way in.
     let mut state = clock(50);
@@ -1901,7 +1873,7 @@ fn a_refused_visit_changes_nothing() {
         state.plant_grass(column).unwrap();
     }
     ticks(&mut state, 600);
-    unchanged(&mut state, Refusal::Stage(stage::Refusal::NoRoom));
+    turned_away(&mut state, Refusal::Stage(stage::Refusal::NoRoom));
 }
 
 /// What of a visit's board and birds is in the arena.
@@ -2199,59 +2171,6 @@ fn what_stays_on_the_stage_has_the_visit_pack_up_and_what_passes_does_not() {
     assert_eq!(bench.visit.trouble(), Some(Trouble::Taken));
 }
 
-#[test]
-fn every_other_visitor_and_event_waits_for_the_birds_and_their_board_to_go() {
-    use crate::crow::MAX_CROWS;
-    let mut state = clock(71);
-    state.admit_chess_visit().expect("a visit");
-    let id = state.event_id();
-    let visit_id = state.chess_state().unwrap().visit_id;
-    // Whatever is asked for while the birds set up, play and pack up, they
-    // keep the scene: no preview or trigger starts anything, no crows come,
-    // and a preview is told what the birds are doing. They pack up 20
-    // seconds in.
-    let (mut ticked, mut told) = (0, Vec::new());
-    while state.chess_visit().is_some() {
-        if ticked > 0 && ticked % (5 * 60) == 0 {
-            let doing = if state.chess_visit().unwrap().packing() {
-                "The birds are packing up their chess board"
-            } else {
-                "The birds are playing chess"
-            };
-            for kind in ClockEventKind::ALL {
-                let preview = ClockAction::preview_event(kind);
-                ClockScenario::step(&mut state, &[preview], Duration::ZERO);
-                let notice = state.event_notice.map(|(notice, _)| notice);
-                assert_eq!(notice, Some(doing), "{kind:?} at {ticked}");
-                let trigger = ClockAction::trigger_event(kind);
-                ClockScenario::step(&mut state, &[trigger], Duration::ZERO);
-                assert_eq!(state.event_id(), id, "{kind:?} at {ticked}");
-                assert_eq!(state.event_kind(), Some(ClockEventKind::Chess));
-                assert!(state.active_event.is_none(), "{kind:?} at {ticked}");
-                assert!(state.duck_visit.is_none() && state.spider_visit.is_none());
-            }
-            for size in [1, MAX_CROWS] {
-                assert!(!state.preview_crows(size), "{size} crows at {ticked}");
-            }
-            assert!(state.crow_visit.is_none() && state.crow_states().is_empty());
-            let visit = state.chess_state().expect("the visit goes on");
-            assert_eq!(visit.visit_id, visit_id);
-            told.push(doing);
-            if ticked == 20 * 60 {
-                assert!(state.pack_chess_visit(Ending::Next));
-            }
-        }
-        ticks(&mut state, 1);
-        ticked += 1;
-        assert!(ticked < LONGEST, "the visit never left");
-    }
-    assert_eq!(told[..4], ["The birds are playing chess"; 4]);
-    assert!(told[4..].contains(&"The birds are packing up their chess board"));
-    // Once the birds have gone, crows come again.
-    assert!(state.preview_crows(MAX_CROWS));
-    assert_eq!(state.crow_states().len(), MAX_CROWS);
-}
-
 /// Whether both of the visit's birds are at their seats.
 fn seated(visit: &Visit) -> bool {
     visit.crow().task() == crow::Task::Seated && visit.duck().task() == Task::Seated
@@ -2349,7 +2268,7 @@ fn a_visit_plays_until_9_minutes_50_seconds_in_and_is_gone_within_its_ten_minute
 }
 
 #[test]
-fn a_visit_still_there_when_its_two_minutes_are_up_is_over_where_it_stands() {
+fn a_visit_still_there_when_its_ten_minutes_are_up_is_over_where_it_stands() {
     let mut reference = furnished(37);
     let mut state = furnished(37);
     let owners = state.arena.owners().to_vec();
