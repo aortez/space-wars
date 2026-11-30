@@ -31,6 +31,8 @@ mod balance_tests;
 #[cfg(test)]
 mod dirt_tests;
 #[cfg(test)]
+mod life_tests;
+#[cfg(test)]
 mod roots_tests;
 #[cfg(test)]
 mod wood_tests;

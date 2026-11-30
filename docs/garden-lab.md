@@ -1128,3 +1128,84 @@ seconds after the wind dropped, a tree on seed 34 still leaned 0.86 degrees.
 ([Verification](plants.md#verification)), `wood_tests` the snow, and
 `balance_tests` that in the gale a young tree whose anchors are strained, and
 none of its hinges, spreads its canopy no further.
+
+### A conifer's life (#214)
+
+One bed from seed 42 takes the conifer from its seed to dead wood, its wood
+physical from the first segment. Each step is one of the bed's controls, and
+between them the bed runs at 16x, so what follows each step is the conifer's
+own growth and the bodies' physics. `life_tests` runs the same steps and
+checks the counts and ticks below exactly, and the loads, droops, angles and
+times within bounds. The controls, by the tick they are pressed at:
+
+- Tick 0: physical wood.
+- Tick 480: the wind to the gale, and at tick 608 back to the calm.
+- Ticks 704 and 752: dig, twice.
+- Tick 800: light snow, cleared at tick 880.
+- Tick 960: heavy snow, cleared at tick 1008.
+- Tick 1040: water off, and on again at tick 1180.
+- Tick 1220: shade on, moved left to column 15, and off at tick 1260.
+- Tick 1300: water off, and on again at tick 1475, once the conifer has died.
+- Tick 1539: the wind to the gale, and at tick 1731 back to the calm.
+- Tick 1859: a fresh tree and grass.
+
+Made physical at tick 0, the bed grows as a resting bed does, tissue for
+tissue. To tick 480 no hinge carries more than 0.48 of its safe load and no
+anchor more than 0.14, so nothing strains the conifer. Each of its 40 segments
+of wood is a body hinged to what it grew from, and each of its 24 roots anchors
+the roots' body in the dirt.
+
+The gale rises at tick 480, as the conifer would grow its top tiers. Its
+anchors carry up to 0.75 of their safe load, and while any carries half, its
+leader, tiers and tips grow no wood: by tick 608 it has grown one segment,
+where the resting bed's conifer grows 14. Nothing breaks and no root pulls
+out. Once the wind drops it grows them, and by tick 704 it has 54 segments and
+36 needles.
+
+Trenches beside its roots, to windward at column 9 and then to lee at column
+16, cut its root ball loose: 48 cells of dirt holding all 32 of its anchors. In
+the calm the conifer stands on the ball as it stood on fixed ground.
+
+Light snow on the lowest branch's tip on the grass's side bends the branch,
+and the tip droops 0.40 cells where it drooped 0.31. The branch's three
+segments nearest the trunk carry more than half their safe load, and no other
+hinge does. The conifer thickens the two nearest it from size 2 to 3, the only
+wood that grows in those 5 s.
+Cleared, the thicker branch springs back to 0.19 cells, higher than it hung
+before the snow. Heavy snow in its place breaks the branch from the trunk at
+tick 980, and its six segments fall as dead wood. The conifer grows the branch
+again, and by tick 1040, 2 s after the snow is cleared, it has all 54 segments
+again.
+
+Then 140 ticks without water. A tissue short of water for 60 ticks loses a
+point of health a tick, and the lowest falls to 34. Watered, each recovers 10
+points a tick, and 7 ticks later all are whole and none is short.
+
+Shade over the crown's grass side kills the eight needles under it in 40
+ticks, though the lit needles feed the tree, and the conifer sheds the bare
+tips they leave, 14 segments. The 20 needles on the other side live, and so do
+its 32 roots, which need no light. In 40 ticks unshaded, it grows the shaded
+side back, the needles and all 54 segments.
+
+Without water again, the conifer dies. Its tissues start to lose health 75
+ticks after the water stops, and the last of them dies 100 ticks later, at tick
+1475. It dies standing: its roots' body has turned 0.04 degrees. All 54
+segments of its wood stay, as dead bodies hinged where they grew, and the root
+ball holds the dead roots at all 32 anchors. The bed then holds 142 pieces of
+dead wood. The plants hold none of the conifer's tissue, so it pays no upkeep,
+and watered again, it never grows.
+
+The gale then blows against the dead tree, which bears it for 3.95 s before
+the first of its dead roots' anchors pulls out. The root ball tips into the
+trench to lee until its top corner meets the trench's far wall, 7.2 degrees
+over: one cell across, eight deep. All 32 anchors pull out of the ball, and
+the dead tree falls, coming to rest 75 degrees over. The gale breaks eight
+hinges of dead wood, and none of the wood is lost: the bed still holds all 142
+pieces. In the calm the tree lies where it fell, and the root ball rights
+itself. A fresh tree and grass leave the world with the dirt's body alone, and
+no joint.
+
+The snow controls load only living wood, and snow slides off wood that dies,
+so the dead tree bears the gale rather than snow. A trench beside the roots
+goes by a living tree's roots, so the trenches are dug while the conifer
+lives.

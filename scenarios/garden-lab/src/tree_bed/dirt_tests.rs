@@ -47,7 +47,7 @@ fn conserved(bed: &TreeBed) -> usize {
 
 /// Every anchor holds the dirt its root grips, and the world holds no joint
 /// but the wood's hinges and the roots' anchors.
-fn owned(bed: &TreeBed) {
+pub(super) fn owned(bed: &TreeBed) {
     let living = bed.wood.plates.values();
     let dead = bed.wood.dead_plates.iter().map(|d| &d.plate);
     let mut anchors = 0;
