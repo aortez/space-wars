@@ -33,14 +33,18 @@ use engine_rapier::cannon::{
 
 use super::ballistics::{self, Descent};
 use super::{
-    MAX_OPPONENTS, Opponent, ShotBody, ShotOutcome, ShotStop, Sight, TankCommand, TankId, TankShot,
-    TankShotId,
+    MAX_OPPONENTS, MAX_TANKS, Opponent, ShotBody, ShotOutcome, ShotStop, Sight, TankCommand,
+    TankId, TankShot, TankShotId, Tanks,
 };
 use crate::SpacewarsState;
 
 /// How often a guard plans, in ticks. Between plans its tank keeps the command
 /// the guard last gave it.
 pub const GUARD_PLAN_TICKS: u64 = 6;
+/// The most guards that plan in one step. A world holds at most [`MAX_TANKS`]
+/// tanks, and each guard takes a turn that the fewest others plan on, so the
+/// cost of a step's plans is bounded.
+pub const GUARD_PLANS_PER_STEP: usize = MAX_TANKS.div_ceil(GUARD_PLAN_TICKS as usize);
 /// How far from its barrel's pivot a guard looks for opponents.
 pub const GUARD_RANGE: f32 = 120.0;
 /// The most a tank's chassis may move against the ground under it, in units
@@ -233,6 +237,9 @@ pub struct GuardObservation {
 /// A tank's guard.
 #[derive(Debug, Clone)]
 pub(super) struct Guard {
+    /// The guard plans on the steps whose tick leaves this remainder by
+    /// [`GUARD_PLAN_TICKS`].
+    turn: u64,
     target: Option<ShotBody>,
     bracket: Bracket,
     geometry: Option<Geometry>,
@@ -786,9 +793,11 @@ fn moved(shot: &TankShot, geometry: Geometry, frame: Frame, tick: u64) -> bool {
 }
 
 impl Guard {
-    /// A guard that has seen its tank's shots up to `seen`.
-    pub(super) fn new(seen: Option<TankShotId>) -> Self {
+    /// A guard that plans on `turn` and has seen its tank's shots up to
+    /// `seen`.
+    pub(super) fn new(turn: u64, seen: Option<TankShotId>) -> Self {
         Self {
+            turn,
             target: None,
             bracket: Bracket::new(START_ELEVATION, cannon::MIN_POWER),
             geometry: None,
@@ -1262,7 +1271,9 @@ impl Guard {
     /// the nearest opponent the tank sees, and holds its fire if a friend
     /// stands near or the opponent is spent. The tank looks along a sight line
     /// only to an opponent the guard would choose by it, and along each at most
-    /// once.
+    /// once. Where to aim takes many flights to reckon for an opponent that
+    /// flies, so the guard reckons it only for an opponent it judges, and for
+    /// each at most once.
     fn choose(
         &mut self,
         state: &mut SpacewarsState,
@@ -1286,18 +1297,18 @@ impl Guard {
         };
         // Where the guard would aim at each opponent it isn't spent on, if it
         // reaches it.
-        let ahead: Vec<Option<Vec2>> = opponents
-            .iter()
-            .enumerate()
-            .map(|(n, opponent)| {
+        let mut aimed_at = [None; MAX_OPPONENTS];
+        let mut ahead = |n: usize| {
+            *aimed_at[n].get_or_insert_with(|| {
+                let opponent = &opponents[n];
                 let aimed = || aims(aim(opponent.motion.position), velocity(opponent));
                 spent(n).is_none().then(aimed).flatten()
             })
-            .collect();
-        let friend_near = |state: &SpacewarsState, n: usize| {
+        };
+        let friend_near = |state: &SpacewarsState, n: usize, ahead: Option<Vec2>| {
             let opponent = &opponents[n];
             let clearance = friend_clearance(opponent.body);
-            let points = [Some(opponent.motion.position), ahead[n]];
+            let points = [Some(opponent.motion.position), ahead];
             points
                 .into_iter()
                 .flatten()
@@ -1308,9 +1319,11 @@ impl Guard {
                 .iter()
                 .position(|opponent| opponent.body == target)
         });
-        let open: Vec<bool> = (0..opponents.len())
-            .map(|n| ahead[n].is_some() && !friend_near(state, n))
-            .collect();
+        // An opponent is open to the guard if it reaches it and no friend
+        // stands near.
+        let mut open = |state: &SpacewarsState, n: usize| {
+            ahead(n).is_some_and(|at| !friend_near(state, n, Some(at)))
+        };
         let mut sight = [None; MAX_OPPONENTS];
         let mut sees = |state: &mut SpacewarsState, n: usize| {
             *sight[n].get_or_insert_with(|| {
@@ -1325,7 +1338,7 @@ impl Guard {
         };
         if let Some(n) = kept {
             if sees(state, n) {
-                if open[n] {
+                if open(state, n) {
                     return Some(choice(n, None));
                 }
             } else if self.sighted.is_some_and(|(body, at)| {
@@ -1334,7 +1347,7 @@ impl Guard {
                 return Some(choice(n, Some(GuardHold::Hidden)));
             }
         }
-        if let Some(n) = (0..opponents.len()).find(|&n| open[n] && sees(state, n)) {
+        if let Some(n) = (0..opponents.len()).find(|&n| open(state, n) && sees(state, n)) {
             return Some(choice(n, None));
         }
         let order = kept
@@ -1342,7 +1355,7 @@ impl Guard {
             .chain((0..opponents.len()).filter(|&n| Some(n) != kept));
         for n in order {
             if sees(state, n) {
-                let near = friend_near(state, n).then_some(GuardHold::FriendNear);
+                let near = friend_near(state, n, ahead(n)).then_some(GuardHold::FriendNear);
                 return Some(choice(n, near.or(spent(n))));
             }
         }
@@ -1350,19 +1363,42 @@ impl Guard {
     }
 }
 
+impl Tanks {
+    /// The turn a new guard of tank `id` takes: of the turns that the fewest
+    /// other tanks' guards plan on, the first from the one that the id leaves
+    /// as a remainder by [`GUARD_PLAN_TICKS`].
+    fn guard_turn(&self, id: TankId) -> u64 {
+        let mut guards = [0; GUARD_PLAN_TICKS as usize];
+        for (_, tank) in self.actors.iter().filter(|&(&other, _)| other != id) {
+            if let Some(guard) = &tank.guard {
+                guards[guard.turn as usize] += 1;
+            }
+        }
+        let turns = (0..GUARD_PLAN_TICKS).map(|n| (id.0 + n) % GUARD_PLAN_TICKS);
+        // The first of the turns with the fewest.
+        let fewest = turns.min_by_key(|&turn| guards[turn as usize]);
+        fewest.expect("there are turns")
+    }
+}
+
 impl SpacewarsState {
     /// Gives tank `id` a guard, which commands the tank from its first plan
     /// on: within [`GUARD_PLAN_TICKS`] steps, once the tank has felt its
-    /// planet's pull. A guard the tank had begins again. False if there is no
-    /// such tank. Guards are meant for the tanks of one side: two guards that
-    /// face each other fire along nearly the same arc, so their rounds meet
-    /// in the air and neither strikes the other.
+    /// planet's pull. A guard plans once every [`GUARD_PLAN_TICKS`] steps, on
+    /// the turn that the fewest other guards plan on: the one its tank's id
+    /// leaves as a remainder if that is one, and else the next that is, so no
+    /// step has more than [`GUARD_PLANS_PER_STEP`] guards plan. A guard the
+    /// tank had begins again. False if there is no such tank. Guards are meant
+    /// for the tanks of one side: two guards that face each other fire along
+    /// nearly the same arc, so their rounds meet in the air and neither strikes
+    /// the other.
     pub fn guard_tank(&mut self, id: TankId) -> bool {
         let seen = self.tank_shots(id).map(|shot| shot.id).max();
+        let turn = self.physics.tanks.guard_turn(id);
         let Some(tank) = self.physics.tanks.actors.get_mut(&id) else {
             return false;
         };
-        tank.guard = Some(Box::new(Guard::new(seen)));
+        tank.guard = Some(Box::new(Guard::new(turn, seen)));
         true
     }
 
@@ -1373,19 +1409,12 @@ impl SpacewarsState {
     }
 
     /// Lets each guard whose turn it is plan its tank's command, in id order.
-    /// A guard plans on the ticks whose remainder by [`GUARD_PLAN_TICKS`] is
-    /// its tank id's, so guards of tanks whose ids differ by less than that
-    /// plan on different ticks.
     pub(crate) fn guard_tanks(&mut self) {
         self.physics.tanks.work.guard_plans = 0;
-        let due: Vec<TankId> = self
-            .physics
-            .tanks
-            .actors
-            .iter()
-            .filter(|(id, tank)| {
-                tank.guard.is_some() && self.tick % GUARD_PLAN_TICKS == id.0 % GUARD_PLAN_TICKS
-            })
+        let turn = self.tick % GUARD_PLAN_TICKS;
+        let actors = self.physics.tanks.actors.iter();
+        let due: Vec<TankId> = actors
+            .filter(|(_, tank)| tank.guard.as_ref().is_some_and(|guard| guard.turn == turn))
             .map(|(&id, _)| id)
             .collect();
         for id in due {
