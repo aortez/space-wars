@@ -15,22 +15,33 @@ use crate::{MainWindow, UserActivity, launcher::Launcher, settings_writer::Setti
 pub(crate) struct Activity {
     pub id: &'static str,
     pub label: &'static str,
-    pub scenario: &'static str,
+    pub target: ActivityTarget,
     pub repeat_matches: bool,
 }
 
-const ACTIVITIES: [Activity; 2] = [
+pub(crate) enum ActivityTarget {
+    Scenario(&'static str),
+    ClockTraining,
+}
+
+const ACTIVITIES: [Activity; 3] = [
     Activity {
         id: "clock",
         label: "Clock",
-        scenario: "clock",
+        target: ActivityTarget::Scenario("clock"),
         repeat_matches: false,
     },
     Activity {
         id: "spacewars-bots",
         label: "Spacewars bots",
-        scenario: "spacewars",
+        target: ActivityTarget::Scenario("spacewars"),
         repeat_matches: true,
+    },
+    Activity {
+        id: "clock-training",
+        label: "Clock training",
+        target: ActivityTarget::ClockTraining,
+        repeat_matches: false,
     },
 ];
 const RESULT_DELAY: Duration = Duration::from_secs(8);
@@ -201,7 +212,8 @@ pub(crate) fn install(
                         .position(|a| a.id == p.activity)
                         .map_or(0, |i| i + 1)
                 };
-                let next = (current as i32 + delta.signum()).rem_euclid(3) as usize;
+                let next = (current as i32 + delta.signum()).rem_euclid(ACTIVITIES.len() as i32 + 1)
+                    as usize;
                 p.enabled = next != 0;
                 if next != 0 {
                     p.activity = ACTIVITIES[next - 1].id.into();
@@ -363,6 +375,13 @@ fn begin(
     runtime: &Rc<RefCell<Runtime>>,
     activity: &Activity,
 ) {
+    window.set_autostart_settings_visible(false);
+    window.set_sound_visible(false);
+    if matches!(activity.target, ActivityTarget::ClockTraining) {
+        runtime.borrow_mut().idle.reset();
+        crate::training_controls::autostart_clock(window);
+        return;
+    }
     let mut state = runtime.borrow_mut();
     state.manual_launch = crate::launch_options_from_window(window).ok();
     state.idle.reset();
@@ -372,8 +391,6 @@ fn begin(
     drop(state);
     window.set_autostart_running(true);
     window.set_autostart_activity(activity.id.into());
-    window.set_autostart_settings_visible(false);
-    window.set_sound_visible(false);
     launcher.start_automatic(activity);
 }
 

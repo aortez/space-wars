@@ -1,6 +1,60 @@
 use super::*;
 
 #[test]
+fn automatic_clock_training_resumes_the_saved_run_and_leaves_completed_runs_visible() {
+    slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("duck-clock/run-test");
+    let mut trainer = engine_agent::trainer::Trainer::new(
+        engine_agent::trainer::TrainerConfig {
+            population: 2,
+            tournament: 2,
+            cases_per_generation: 1,
+            generations: 2,
+            workers: 1,
+            ..Default::default()
+        },
+        directory.clone(),
+    )
+    .unwrap();
+    trainer.run_generation().unwrap();
+    drop(trainer);
+    std::fs::write(root.path().join("duck-clock/last-run"), "run-test").unwrap();
+    let window = MainWindow::new().unwrap();
+    window.set_launcher_visible(true);
+    let _job = training_controls::install(&window, root.path().to_owned()).unwrap();
+    let wait = |state: &str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while window.get_training_status_code() != state {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{}",
+                window.get_training_snapshot()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    wait("paused");
+    let id = window.get_training_run_id();
+    training_controls::autostart_clock(&window);
+    assert!(window.get_training_visible());
+    assert!(!window.get_training_setup());
+    wait("completed");
+    assert_eq!(window.get_training_run_id(), id);
+    window.set_training_visible(false);
+    training_controls::autostart_clock(&window);
+    assert_eq!(window.get_training_status_code(), "completed");
+    assert!(window.get_training_visible());
+    assert_eq!(
+        std::fs::read_dir(root.path().join("duck-clock"))
+            .unwrap()
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_replay() {
     slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
     let window = MainWindow::new().unwrap();

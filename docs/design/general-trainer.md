@@ -338,9 +338,47 @@ edits and lifecycle requests to the owner, which is the sole checkpoint
 writer. A disconnected view can use persisted history.
 
 Back and close detach. Pause keeps the job resumable in memory. Save and stop
-checkpoints it and releases workers. Resume is explicit. An opt-in startup
-policy and long runs on garden.local come after the trainer works on host and
-target. [#757](https://github.com/aortez/space-wars/issues/757)
+checkpoints it and releases workers. Resume is explicit.
+[#757](https://github.com/aortez/space-wars/issues/757)
+
+### Training on a machine with its own display
+
+Run the normal `engine-client` application on the training machine. In App
+Settings → Auto-start, choose **Clock training**. After the idle delay it opens
+the native Training view and resumes the saved Clock run. With no saved job,
+it starts a Platforms population of 50 with a 9,999-generation budget and the
+normal automatic worker target. A completed run stays visible for review.
+Pause and stop stay effective while the Training view is open. This uses the
+existing local trainer and UI callbacks.
+
+For an X11 Linux host, [spacewars-x11.service](../../deploy/systemd/spacewars-x11.service)
+starts the application on the attached display without a desktop login.
+Install Xorg, xinit, xset, xprop and an EWMH window manager exposed as
+`x-window-manager` (Garden uses its installed Marco). Install a host-compatible
+build of `engine-client` and [spacewars-x11-session](../../deploy/spacewars-x11-session)
+under `/opt/space-wars/bin/`, create the `spacewars` system account, and install
+the unit in `/etc/systemd/system/`. The session waits for the window manager
+before opening the app so its fullscreen request takes effect. The account
+needs the video, input, tty and audio groups supplied by the unit. The host
+must permit this account to launch Xorg. Enable the service with
+`systemctl enable --now spacewars-x11`. Settings and runs live under
+`/var/lib/spacewars`. The app's Auto-start choice persists in `settings.toml`.
+
+Build on the target when its system libraries differ from the workstation:
+`cargo build --locked --release -p engine-client -p spacewars-cli`.
+Retain the installed executable for the duration of a run, since exact
+checkpoint recovery requires the same build. The app resumes through its
+ordinary Training view after a service restart. No host address is part of
+these application settings.
+
+The first Garden run, `clock-platforms-20261129`, scored 20,000 visits across
+100 generations. Eight workers took 750.6 seconds of scoring time, averaging
+7.51 seconds per generation. The run occupied 2.11 GiB. Two qualification
+suites tested the generation 100 champion on ten mirrored Platforms courses
+each. On seed 112702 it exited 0/10 left and 5/10 right. On fresh seed 112703
+it exited 0/10 left and 6/10 right. The scripted duck exited all 40 visits
+and random play exited none. The reports are in the run's `qualification/`
+directory on garden.
 
 ## Falling
 

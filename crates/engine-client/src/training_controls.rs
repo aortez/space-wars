@@ -17,6 +17,23 @@ pub(crate) struct Training {
     _duck: crate::duck_training::Job,
 }
 
+/// An idle training activity reopens the saved job before considering a new run.
+pub(crate) fn autostart_clock(window: &MainWindow) {
+    window.invoke_training_open();
+    if window.get_training_has_job() {
+        window.set_training_setup(false);
+        if window.get_duck_job() && window.get_training_can_resume() {
+            window.invoke_training_command("training.resume".into());
+        }
+        return;
+    }
+    window.set_training_recipe(crate::duck_training::RECIPE);
+    window.set_training_population(50);
+    window.set_training_generations(9999);
+    publish_setup(window);
+    window.invoke_training_command("training.start".into());
+}
+
 #[cfg(test)]
 pub(crate) fn install(
     window: &MainWindow,
