@@ -313,7 +313,7 @@ fn the_crow_is_drawn_where_its_body_is_in_front_of_the_board_and_over_no_square(
         assert!(farthest <= frame + 1e-3, "{farthest} of a frame of {frame}");
 
         // Once it has flown out, nothing of it is drawn.
-        assert!(state.pack_chess_visit());
+        assert!(state.pack_chess_visit(crate::chess::Ending::Next));
         while state
             .chess_visit()
             .is_some_and(|visit| visit.crow().present())
