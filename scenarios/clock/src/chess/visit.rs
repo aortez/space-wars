@@ -668,9 +668,9 @@ impl Visit {
 
     /// Has the visit pack up when its time says so, as the
     /// [module documentation](self) says: when it is not ready to play
-    /// within the time for setup, when play has stopped, and when it is 110
-    /// seconds in. Play that stopped because the game ended has the visit
-    /// pack up once its birds have taken the result in.
+    /// within the time for setup, when play has stopped, and when it is 9
+    /// minutes 50 seconds in. Play that stopped because the game ended has
+    /// the visit pack up once its birds have taken the result in.
     fn keep_time(&mut self, exhibition: &Exhibition) {
         if self.phase == Phase::Playing && self.at_board() {
             self.ready = true;

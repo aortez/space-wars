@@ -49,7 +49,9 @@ mod visit;
 /// What a bird of a visit to the board is doing, for whatever draws it or
 /// reports it.
 pub use engine_common::ClockChessPose as Pose;
-pub use visit::{Ending, LOOK_TICKS, MOVE_TICKS, Phase, Show, Trouble, VISIT_TICKS, Visit};
+pub use visit::{
+    Ending, LOOK_TICKS, MOVE_TICKS, PACK_TICKS, Phase, Show, Trouble, VISIT_TICKS, Visit,
+};
 
 /// How long after a visit has gone the schedule waits before it can bring
 /// the birds back, counted as every event's reuse delay is.

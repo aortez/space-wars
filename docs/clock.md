@@ -3528,6 +3528,57 @@ player gets no duck while the birds are there. Once they have gone, the run
 has recorded that they went for the player, and the next press brings the
 player's duck.
 
+#### Interruptions and the busy contract (#407)
+
+`chess::visit::tests::interruptions` comes between the birds and their game
+at eleven moments of a visit: as they arrive, as the case opens, as the
+pieces go out, while the first bird thinks, the tick before its action and
+the tick after, with its move halfway to its square, two seconds into the
+birds' taking in a fool's mate, as the pieces go back, as the board folds,
+and as the duck carries the case out. At each moment it interrupts the
+visit in seven ways:
+
+- **A pause**, ten seconds of steps that take no time while the time of
+  day, the date and the time's source change, holds everything. The visit,
+  what `clock state` shows of it and the match stay as they were, and the
+  visit then goes on as one that never paused.
+- **The time changing** in ticks that move time changes nothing at the
+  board. The test turns the date over at midnight, sets the time hours apart
+  as a sync would, and makes it unknown for two seconds.
+- **Switching Chess off, Next and a player who would join** have the birds
+  pack up. If they are packing up already, the first reason stands.
+- **A resize** takes the visit away at once.
+- **A restart** begins a new run while the old one is still there, as the
+  client makes it. The new run has no match and none of the old run's
+  record, and plays its first match as it would with nothing before it. The
+  old run's search goes on beside it and touches nothing of the new run's
+  game.
+
+After Chess is switched off, Next, a player's press or a resize, no more is
+played, no player's duck comes, and the arena keeps nothing of the visit.
+Nothing is played while the birds are away. The next visit goes on with the
+match where its game stood, or begins the next match after the fool's mate.
+It plays three more moves, the same three that the match plays with nothing
+in its way.
+
+`chess::visit::tests::busy` holds the busy contract between the birds and
+every other visitor and event: while one is in the scene, the other waits.
+The rivals are each event of the catalog, a visit of as many crows as can
+come, and a player's duck.
+
+- **With a rival in the scene**, a visit to the board is turned away
+  however it is asked for, and changes nothing.
+- **While the birds arrive, play and pack up**, each rival is asked for by
+  a preview and by a trigger. It does not come, and the person who asked is
+  told what the birds are doing. A player's press sends the birds home
+  instead.
+- **Once the birds have gone**, each rival can come again.
+
+A new event kind does not compile until it says how it is seen and why the
+birds wait for it, and it then joins the contract. A spaceling that a Tanks
+fight left behind is checked in the stranded tests, since only a whole fight
+leaves one.
+
 #### On the cabinets (2026-11-28)
 
 The trial build ran from `/tmp` on `spacewars.local` (HyperPixel, 800×480)
