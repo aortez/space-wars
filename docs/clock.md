@@ -3271,6 +3271,13 @@ steer.
   birds, in the arena or in a world that an event keeps apart, for the plants'
   tissue above the soil, and for water. Something found there at two looks in
   a row has the visit pack up, so a body that only passes through does not.
+- **The duck's way out.** From the moment the duck goes for the case to take
+  it away, the visit looks each tick between the duck and the edge of the
+  view on its side: through its room, along its way and through the door. A
+  body there that is not the visit's own, a ball that has rolled in and come
+  to rest, say, would be pushed before the duck and out of the view, where
+  there is no floor to hold it up. The visit is then over where it stands,
+  and the body stays where it is.
 - **A resize** ends the visit at once.
 
 In every case the match keeps every move it was given, and only the visit's
@@ -3293,8 +3300,9 @@ visit comes with it: no course, no doors in the arena and no player.
   not change how it walks. Over the floor its controller brings its own pull,
   and the floor holds it up. Beyond the edge of the view there is no floor,
   and there it walks level. Whatever it meets stops it, pushes it or is
-  pushed by it. It is one of the arena's birds (`arena::BIRD`), so the walls
-  at the edges of the view let it through.
+  pushed by it, except on its way out with the case, where the visit ends
+  before it meets anything. It is one of the arena's birds (`arena::BIRD`),
+  so the walls at the edges of the view let it through.
 - **Its door is drawn, and is no body.** It is the frame's wall on the
   duck's side, as tall as a visiting duck's door. It opens before the duck
   reaches it and closes behind it, and the duck keeps out of its way until it
@@ -3478,7 +3486,7 @@ in `chess_run`:
 | `play-stopped` | Play stopped before the game ended, or the match was no longer in hand | Packs up |
 | `time-up` | It is still playing 9 minutes 50 seconds in | Packs up |
 | `setup-late` | It is not ready to play ten seconds in | Packs up |
-| `taken` | Something has come to stand where the board or a bird must be | Packs up, or takes the case away unopened |
+| `taken` | Something has come to stand where the board or a bird must be, or in the duck's way out | Packs up, or takes the case away unopened, or ends where it stands |
 | `crow-floor` | The floor has gone from under the crow's room | Packs up |
 | `crow` | The crow is late to its seat, or has left the scene some other way | Packs up |
 | `duck` | The duck is late, lost or stuck | Packs up or takes the case away, or ends where it stands |
@@ -3578,6 +3586,36 @@ A new event kind does not compile until it says how it is seen and why the
 birds wait for it, and it then joins the contract. A spaceling that a Tanks
 fight left behind is checked in the stranded tests, since only a whole fight
 leaves one.
+
+#### Among the scenery (#407)
+
+`chess::visit::tests::scenery` brings the birds among what stays in the
+Clock's scene: soil, grass and moss, the arena fixture's balls and the drain.
+The Clock keeps no hills, which come and go with the duel, and no wood.
+Where a test has a twin, the twin is the same Clock without the visit.
+
+- **Moss in the middle of the floor** moves the board aside, as grass does.
+  The visit leaves the soil and the moss as the twin has them, and the moss
+  goes on growing as the twin's does. Where only soil was, the arena puts its
+  closed floor up for the birds and takes it away with them.
+- **The fixture's balls**, the ordinary three or with the second owner's two,
+  leave no room for the birds at any of the three qualified views. A visit is
+  turned away and moves none of them.
+- **A ball that rolls in from the crow's side** has the birds pack up once
+  it comes into the crow's room, and nothing more is played. The ball keeps
+  its identity and stays on the floor as it is drawn, and once the visit has
+  gone it rolls on the way it bounced.
+- **A ball that comes to rest in the duck's way out** ends the visit where it
+  stands as the duck goes for the case, and the ball stays where it rested,
+  as the twin's does. The duck would otherwise push it out of the view.
+- **The drain opening under the board** ends the visit where it stands. The
+  soil, the grass and the ball are as the twin's while the drain is open and
+  once it has closed again.
+
+Throughout, the arena steps once a tick and every owner keeps within its
+claim. `chess::visit::tests` holds the duck to its way out on a stage of its
+own as well: something in the door at the edge of the view or ahead of the
+duck as it walks ends the visit, and something behind it does not.
 
 #### On the cabinets (2026-11-28)
 

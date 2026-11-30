@@ -21,6 +21,7 @@ use crate::{ClockAction, ClockConfig, ClockReading, ClockScenario, ClockState};
 
 mod busy;
 mod interruptions;
+mod scenery;
 
 /// One of the Clock's ticks.
 const TICK: Duration = Duration::from_nanos(16_666_667);
@@ -959,10 +960,10 @@ fn a_duck_that_is_late_gives_up_and_one_that_cannot_take_the_board_away_ends_the
 
     // Something that comes to stand in its seat while it sets the case
     // down. It cannot step clear of the board's place, so once it is late
-    // it picks the case up again. Then it cannot get past to walk out, and
-    // once it is late again the visit is over where it stands: the duck and
-    // the case leave the world at once, the crow with them if it is still
-    // on its way out, and nothing else does.
+    // it picks the case up again. Then it could not walk out without pushing
+    // that before it, so as it goes for the case the visit is over where it
+    // stands: the duck and the case leave the world at once, the crow with
+    // them if it is still on its way out, and nothing else does.
     let seat = Vec2::new(stage.room(Side::Left).center().x, ground + 4.0);
     let mut bench = Bench::new(10);
     bench.to(Task::Lowering);
@@ -970,22 +971,47 @@ fn a_duck_that_is_late_gives_up_and_one_that_cannot_take_the_board_away_ends_the
     bench.until("leaving", |visit| visit.phase() == Phase::Leaving);
     assert_eq!(bench.visit.duck().task(), Task::Fetching);
     assert_eq!(bench.board_and_duck(), [BOARD, DUCK]);
-    bench.to(Task::Taking);
-    assert_eq!(bench.board_and_duck(), [DUCK]);
     assert!(!bench.visit.done());
-    bench.until("its end", Visit::done);
+    assert_eq!(bench.until("its end", Visit::done), 1);
     assert!(bench.visit.abandoned());
     // It went because the duck was late, and ended where it stood because
-    // the duck was stuck.
+    // its way out was taken.
     assert_eq!(bench.visit.ending(), Some(Ending::Duck));
+    assert_eq!(bench.visit.trouble(), Some(Trouble::Taken));
     let departure = bench.visit.departure(7, None);
     assert_eq!(
         (departure.ending, departure.cut_short),
-        (Ending::Duck, Some(Ending::Duck))
+        (Ending::Duck, Some(Ending::Taken))
     );
     assert_eq!(bench.owned(), []);
     assert_eq!(bench.visit.duck().task(), Task::Gone);
     assert_eq!(bench.visit.crow().task(), crow::Task::Gone);
+    assert_eq!(bench.world.body_count(), 2, "the floor and the box stay");
+
+    // Something that comes to stand between the duck at its seat and the
+    // case as the board folds, out of the duck's way out. The duck cannot
+    // get to the case, and once it is late the visit is over where it
+    // stands, the duck stuck.
+    let radius = stage.side() * duck::RADIUS;
+    let mut bench = Bench::new(10);
+    bench.until_play();
+    assert!(bench.visit.pack(Ending::Next));
+    bench.until("closing", |visit| visit.phase() == Phase::Closing);
+    let duck = bench.visit.duck().position().x;
+    stand_a_box(
+        &mut bench.world,
+        Vec2::new(duck + radius + 4.5, ground + 4.0),
+        8.0,
+    );
+    bench.until("its end", Visit::done);
+    assert!(bench.visit.abandoned());
+    assert_eq!(bench.visit.trouble(), None);
+    let departure = bench.visit.departure(7, None);
+    assert_eq!(
+        (departure.ending, departure.cut_short),
+        (Ending::Next, Some(Ending::Duck))
+    );
+    assert_eq!(bench.owned(), []);
     assert_eq!(bench.world.body_count(), 2, "the floor and the box stay");
 
     // Something that leaves it clear of the board's place but three units
@@ -1037,6 +1063,88 @@ fn a_duck_that_is_late_gives_up_and_one_that_cannot_take_the_board_away_ends_the
     assert_eq!(bench.world.body_count(), 0);
     assert_eq!(game(&bench.exhibition).revision().actions, 1);
     assert!(bench.visit.play().is_none());
+}
+
+/// Packs the visit on `bench` up as soon as its birds play, and ticks it
+/// until the duck is halfway along its way out with the case.
+fn halfway_out(bench: &mut Bench) {
+    let way = bench.visit.stage().way(Side::Left);
+    bench.until_play();
+    assert!(bench.visit.pack(Ending::Next));
+    bench.until("halfway out", |visit| {
+        visit.duck().task() == Task::Taking && visit.duck().position().x < way.center().x
+    });
+}
+
+#[test]
+fn the_duck_takes_the_case_out_only_while_nothing_stands_between_it_and_the_edge_of_the_view() {
+    let stage = *Bench::new(11).visit.stage();
+    let (ground, way) = (stage.ground(), stage.way(Side::Left));
+
+    // Something in the door, between the end of the duck's way and the edge
+    // of the view, as the board folds. The duck would push it out of the
+    // view, so the visit is over where it stands as the duck goes for the
+    // case, which it never lifts.
+    let mut bench = Bench::new(11);
+    bench.until_play();
+    assert!(bench.visit.pack(Ending::Next));
+    bench.until("closing", |visit| visit.phase() == Phase::Closing);
+    let edge = bench.visit.duck().edge();
+    assert!(way.min.x - edge > 6.0, "a door wider than the box");
+    let door = Vec2::new((edge + way.min.x) * 0.5, ground + 3.0);
+    stand_a_box(&mut bench.world, door, 6.0);
+    let mut lifted = false;
+    while !bench.visit.done() {
+        let task = bench.visit.duck().task();
+        lifted |= matches!(task, Task::Lifting | Task::Turning | Task::Taking);
+        bench.tick();
+        assert!(bench.ticked < LONGEST, "the visit never left");
+    }
+    assert!(!lifted && bench.visit.abandoned());
+    assert_eq!(bench.visit.trouble(), Some(Trouble::Taken));
+    let departure = bench.visit.departure(7, None);
+    assert_eq!(
+        (departure.ending, departure.cut_short),
+        (Ending::Next, Some(Ending::Taken))
+    );
+    assert_eq!(bench.owned(), []);
+    assert_eq!(bench.world.body_count(), 2, "the floor and the box stay");
+
+    // Something that comes to stand behind it on its way as it walks out,
+    // between it and the board. The duck walks on and out.
+    let mut bench = Bench::new(11);
+    halfway_out(&mut bench);
+    let x = bench.visit.duck().position().x;
+    let behind = Vec2::new((x + stage.board.min.x) * 0.5, ground + 4.0);
+    assert!(way.max.x > behind.x + 4.0, "on its way");
+    stand_a_box(&mut bench.world, behind, 8.0);
+    assert_eq!(watch_it_leave(&mut bench), (false, false));
+    assert!(!bench.visit.abandoned());
+    let departure = bench.visit.departure(7, None);
+    assert_eq!(
+        (departure.ending, departure.cut_short),
+        (Ending::Next, None)
+    );
+
+    // Something that comes to stand ahead of it, halfway to the edge. The
+    // visit is over where it stands before the duck gets there.
+    let mut bench = Bench::new(11);
+    halfway_out(&mut bench);
+    let x = bench.visit.duck().position().x;
+    stand_a_box(
+        &mut bench.world,
+        Vec2::new((x + edge) * 0.5, ground + 4.0),
+        8.0,
+    );
+    assert_eq!(bench.until("its end", Visit::done), 1);
+    assert!(bench.visit.abandoned());
+    let departure = bench.visit.departure(7, None);
+    assert_eq!(
+        (departure.ending, departure.cut_short),
+        (Ending::Next, Some(Ending::Taken))
+    );
+    assert_eq!(bench.owned(), []);
+    assert_eq!(bench.world.body_count(), 2, "the floor and the box stay");
 }
 
 #[test]
