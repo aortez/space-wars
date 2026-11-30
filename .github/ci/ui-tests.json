@@ -6,6 +6,7 @@
     "clock::aquarium_preview_pause_enablement_and_restart_use_the_public_ui",
     "clock::arena_residents_share_a_visit_refuse_what_has_no_room_and_end_with_the_run",
     "clock::cell_swap_preview_and_saved_switch_use_the_public_controls",
+    "clock::chess_play_pause_refusals_and_next_through_the_real_client",
     "clock::clock_fonts_save_live_choices_and_survive_restart",
     "clock::color_cycle_preview_preserves_time_and_resets_after_pause_restart_and_relaunch",
     "clock::crow_trigger_pause_settings_and_restart_preserve_the_resident_contract",
@@ -72,6 +73,14 @@
     {
       "test": "clock::ceiling_opening_vector_normal_speed_and_aftermath",
       "reason": "Complete 300-second unpaused sunlight hold, closing, five-minute aftermath and moss succession at 1x, then a later opening reseeding over the retained mat; existing grass admission/pause/disable/restart smoke covers bounded ceiling controls on PRs."
+    },
+    {
+      "test": "clock::chess_a_player_who_would_join_sends_the_birds_home_through_the_real_client",
+      "reason": "About 16 seconds of waiting for a visit to set up and go; unit tests cover a player's join on PRs, and the chess Play, pause, refusal and Next smoke stays on PRs."
+    },
+    {
+      "test": "clock::chess_schedule_switch_trigger_and_restart_through_the_real_client",
+      "reason": "About 30 seconds of waiting for a scheduled visit to set up, make its first move and pack up; the chess Play, pause, refusal and Next smoke stays on PRs."
     },
     {
       "test": "clock::demo_profile_automatically_runs_multiple_bounded_events",

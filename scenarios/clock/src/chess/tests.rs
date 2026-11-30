@@ -22,6 +22,16 @@ fn game(exhibition: &Exhibition) -> &Game {
     exhibition.current().expect("a match").game()
 }
 
+/// Admits a visit to `exhibition`'s match, with both birds playing it at
+/// `strength`.
+fn playing_at(exhibition: &mut Exhibition, strength: Strength) -> &Match {
+    exhibition.admit();
+    let current = exhibition.current.as_mut().expect("a match");
+    current.crow = strength;
+    current.duck = strength;
+    current
+}
+
 /// An exhibition whose first match starts from `fen` and has had `moves`.
 fn starting_from(fen: &str, moves: &[&str]) -> Exhibition {
     let mut exhibition = Exhibition::new(7);
@@ -67,12 +77,14 @@ impl Play {
 }
 
 #[test]
-fn the_bird_to_move_acts_every_five_seconds_and_knows_its_action_a_second_before() {
+fn the_bird_to_move_acts_every_three_seconds_and_knows_its_action_a_second_before() {
+    let Pace { turn, reach, .. } = Pace::CLOCK;
+    assert_eq!((turn, reach), (180, 60));
     let mut exhibition = Exhibition::new(1);
     let mut play = Play::begin(exhibition.admit(), Pace::CLOCK);
     let mut events = Vec::new();
     let mut reaching = Vec::new();
-    for _ in 0..6 * 300 {
+    for _ in 0..6 * turn {
         if let Some(event) = play.tick(&mut exhibition) {
             events.push((play.ticks(), event));
         }
@@ -81,10 +93,12 @@ fn the_bird_to_move_acts_every_five_seconds_and_knows_its_action_a_second_before
 
     let ticks: Vec<_> = events.iter().map(|(tick, _)| *tick).collect();
     let expected: Vec<_> = (1..=6)
-        .flat_map(|turn| [turn * 300 - 60, turn * 300])
+        .flat_map(|count| [count * turn - reach, count * turn])
         .collect();
     assert_eq!(ticks, expected);
-    let expected: Vec<_> = (1..=6 * 300_u64).map(|tick| tick % 300 >= 240).collect();
+    let expected: Vec<_> = (1..=6 * turn)
+        .map(|tick| tick % turn >= turn - reach)
+        .collect();
     assert_eq!(reaching, expected);
 
     let mut bird = exhibition.current().expect("a match").bird(Color::White);
@@ -174,9 +188,23 @@ fn a_match_played_over_many_visits_is_the_match_played_in_one() {
     let done = |visits: &Exhibition| game(visits).revision() == reference.revision();
 
     // Visits that end as a turn begins, just before and just after the bird
-    // reaches or acts, and after whole turns. Each round of them plays 28
+    // reaches or acts, and after whole turns. Each round of them plays 43
     // actions, so a hundred visits are more than enough.
-    let lengths = [1, 239, 240, 241, 299, 300, 301, 599, 600, 1_000, 6_000];
+    let Pace { turn, reach, .. } = Pace::CLOCK;
+    let reached = turn - reach;
+    let lengths = [
+        1,
+        reached - 1,
+        reached,
+        reached + 1,
+        turn - 1,
+        turn,
+        turn + 1,
+        2 * turn - 1,
+        2 * turn,
+        1_000,
+        6_000,
+    ];
     let mut visits = Exhibition::new(11);
     for &ticks in lengths.iter().cycle().take(100) {
         let mut play = Play::begin(visits.admit(), Pace::CLOCK);
@@ -279,6 +307,7 @@ fn special_moves_claims_and_mates_stand_once_taken_and_are_never_taken_twice() {
             Some(Outcome::Draw(DrawReason::ThreefoldClaim)),
         ),
     ];
+    let turn = Pace::CLOCK.turn;
     for (name, fen, moves, action, outcome) in cases {
         let mut exhibition = starting_from(fen, moves);
         let begun = game(&exhibition).clone();
@@ -287,7 +316,7 @@ fn special_moves_claims_and_mates_stand_once_taken_and_are_never_taken_twice() {
         // was.
         let mut play = Play::begin(exhibition.admit(), Pace::CLOCK);
         play.intend(&begun, action);
-        play_for(&mut play, &mut exhibition, 299);
+        play_for(&mut play, &mut exhibition, turn - 1);
         assert_eq!(play.reaching(), Some(action), "{name}");
         drop(play);
         assert_eq!(game(&exhibition), &begun, "{name}");
@@ -295,9 +324,9 @@ fn special_moves_claims_and_mates_stand_once_taken_and_are_never_taken_twice() {
         // One that ends just after leaves the action taken, once.
         let mut play = Play::begin(exhibition.admit(), Pace::CLOCK);
         play.intend(&begun, action);
-        let events = play_for(&mut play, &mut exhibition, 300);
+        let events = play_for(&mut play, &mut exhibition, turn);
         assert!(
-            matches!(events.last(), Some((300, Event::Act { action: taken, .. })) if *taken == action),
+            matches!(events.last(), Some((tick, Event::Act { action: taken, .. })) if *tick == turn && *taken == action),
             "{name}: {events:?}"
         );
         drop(play);
@@ -317,7 +346,7 @@ fn special_moves_claims_and_mates_stand_once_taken_and_are_never_taken_twice() {
         if outcome.is_none() {
             // The next visit goes on from there.
             let mut play = Play::begin(exhibition.admit(), Pace::CLOCK);
-            play_for(&mut play, &mut exhibition, 300);
+            play_for(&mut play, &mut exhibition, turn);
             let next = game(&exhibition);
             assert_eq!(
                 next.revision().actions,
@@ -333,7 +362,7 @@ fn special_moves_claims_and_mates_stand_once_taken_and_are_never_taken_twice() {
             // An ended game has nothing more to play.
             let mut play = Play::begin(exhibition.current().expect("a match"), Pace::CLOCK);
             assert!(play.is_over(), "{name}");
-            assert_eq!(play_for(&mut play, &mut exhibition, 300), [], "{name}");
+            assert_eq!(play_for(&mut play, &mut exhibition, turn), [], "{name}");
             assert_eq!(game(&exhibition), &after, "{name}");
         }
     }
@@ -346,15 +375,20 @@ fn a_search_unfinished_when_the_bird_must_reach_gives_the_best_action_it_had() {
         ..Pace::CLOCK
     };
     let mut exhibition = Exhibition::new(5);
-    let current = exhibition.admit().clone();
+    let current = playing_at(&mut exhibition, Strength::NORMAL).clone();
     let mut play = Play::begin(&current, pace);
-    let events = play_for(&mut play, &mut exhibition, 300);
+    let events = play_for(&mut play, &mut exhibition, pace.turn);
 
-    // By the reach, 240 quotas of 10 positions: a quarter of what Normal
+    // By the reach, 120 quotas of 10 positions: an eighth of what Normal
     // looks at.
-    let mut job =
-        SearchJob::new(current.game(), pace.settings, current.search_seed()).expect("a search");
-    job.run(240 * 10);
+    let reached = pace.turn - pace.reach;
+    let mut job = SearchJob::new(
+        current.game(),
+        current.search_settings(),
+        current.search_seed(),
+    )
+    .expect("a search");
+    job.run(reached * 10);
     assert!(!job.is_finished());
     let best = job.best_so_far().action;
     let actions: Vec<_> = events
@@ -363,21 +397,78 @@ fn a_search_unfinished_when_the_bird_must_reach_gives_the_best_action_it_had() {
             Event::Reach { action, .. } | Event::Act { action, .. } => (*tick, *action),
         })
         .collect();
-    assert_eq!(actions, [(240, best), (300, best)]);
+    assert_eq!(actions, [(reached, best), (pace.turn, best)]);
 }
 
 #[test]
-fn normal_play_has_its_action_within_three_ticks_of_its_turn() {
-    let mut exhibition = Exhibition::new(9);
-    let mut play = Play::begin(exhibition.admit(), Pace::CLOCK);
-    for turn in 0..12 {
-        let decided = (1..=3).find(|_| {
-            play.tick(&mut exhibition);
-            matches!(play.turn, Turn::Decided(_))
-        });
-        assert!(decided.is_some(), "turn {turn}");
-        play_for(&mut play, &mut exhibition, 300 - decided.unwrap_or(0));
-        assert_eq!(game(&exhibition).moves().len(), turn + 1);
+fn normal_play_has_its_action_within_three_ticks_and_the_strongest_within_26() {
+    // The strongest bird's 100,000 positions fill 25 quotas, and the step
+    // that concludes its search falls in a 26th.
+    for (strength, ticks) in [(Strength::NORMAL, 3), (Strength { tenths: 20 }, 26)] {
+        let mut exhibition = Exhibition::new(9);
+        let mut play = Play::begin(playing_at(&mut exhibition, strength), Pace::CLOCK);
+        for turn in 0..12 {
+            let decided = (1..=ticks).find(|_| {
+                play.tick(&mut exhibition);
+                matches!(play.turn, Turn::Decided(_))
+            });
+            assert!(decided.is_some(), "{strength:?}, turn {turn}");
+            play_for(
+                &mut play,
+                &mut exhibition,
+                Pace::CLOCK.turn - decided.unwrap_or(0),
+            );
+            assert_eq!(game(&exhibition).moves().len(), turn + 1);
+        }
+    }
+}
+
+#[test]
+fn each_match_draws_each_birds_strength_from_its_seed_around_normals() {
+    // A match keeps its birds' strengths for every visit to it.
+    let mut exhibition = Exhibition::new(21);
+    let first = exhibition.admit().clone();
+    let again = exhibition.admit().clone();
+    for bird in [Bird::Crow, Bird::Duck] {
+        assert_eq!(first.strength(bird), again.strength(bird));
+    }
+    assert_eq!(
+        first.state().positions,
+        ClockChessPositions {
+            crow: first.strength(Bird::Crow).positions(),
+            duck: first.strength(Bird::Duck).positions(),
+        }
+    );
+
+    // Over many matches the tenths fall around Normal's, half a tenfold to
+    // a standard deviation, within 1,000 and 100,000 positions, and the
+    // crow's and the duck's differ.
+    let mut tenths = Vec::new();
+    let mut differ = 0;
+    for seed in 0..4_000 {
+        let mut exhibition = Exhibition::new(seed);
+        let current = exhibition.admit();
+        let [crow, duck] = [Bird::Crow, Bird::Duck].map(|bird| current.strength(bird));
+        differ += usize::from(crow != duck);
+        tenths.extend([crow.tenths, duck.tenths].map(f64::from));
+    }
+    let mean = tenths.iter().sum::<f64>() / tenths.len() as f64;
+    let deviation =
+        (tenths.iter().map(|t| (t - mean).powi(2)).sum::<f64>() / tenths.len() as f64).sqrt();
+    assert!((mean - 10.0).abs() < 0.1, "mean {mean}");
+    assert!((4.6..=5.1).contains(&deviation), "deviation {deviation}");
+    let at = |end: f64| tenths.iter().filter(|&&t| t == end).count() as f64 / tenths.len() as f64;
+    for end in [0.0, 20.0] {
+        assert!((0.01..=0.04).contains(&at(end)), "{end}: {}", at(end));
+    }
+    assert!(differ > 3_000, "{differ} of 4,000 matches");
+
+    // Each tenth's positions and margin, from Normal's to either end.
+    let strength = |tenths| Strength { tenths };
+    assert_eq!(Strength::NORMAL.settings(), Level::Normal.settings());
+    for (tenths, positions, margin) in [(0, 1_000, 40), (10, 10_000, 30), (20, 100_000, 20)] {
+        assert_eq!(strength(tenths).positions(), positions);
+        assert_eq!(strength(tenths).margin(), margin);
     }
 }
 
@@ -385,11 +476,12 @@ fn normal_play_has_its_action_within_three_ticks_of_its_turn() {
 fn play_for_a_state_the_game_has_left_or_for_another_match_changes_nothing() {
     // Two plays at one match: the first to act moves the game on, and the
     // other's action, chosen for the state before, is refused.
+    let turn = Pace::CLOCK.turn;
     let mut exhibition = Exhibition::new(13);
     let mut first = Play::begin(exhibition.admit(), Pace::CLOCK);
     let mut second = Play::begin(exhibition.admit(), Pace::CLOCK);
     let mut events = [Vec::new(), Vec::new()];
-    for _ in 0..300 {
+    for _ in 0..turn {
         events[0].extend(first.tick(&mut exhibition));
         events[1].extend(second.tick(&mut exhibition));
     }
@@ -405,7 +497,7 @@ fn play_for_a_state_the_game_has_left_or_for_another_match_changes_nothing() {
     resign(&mut exhibition);
     exhibition.admit();
     let next = exhibition.current().expect("a new match").clone();
-    assert_eq!(play_for(&mut first, &mut exhibition, 300), []);
+    assert_eq!(play_for(&mut first, &mut exhibition, turn), []);
     assert!(first.is_over());
     assert_eq!(exhibition.current(), Some(&next));
 
@@ -413,7 +505,7 @@ fn play_for_a_state_the_game_has_left_or_for_another_match_changes_nothing() {
     let mut other = Exhibition::new(14);
     other.admit();
     let mut stray = Play::begin(Exhibition::new(13).admit(), Pace::CLOCK);
-    assert_eq!(play_for(&mut stray, &mut other, 300), []);
+    assert_eq!(play_for(&mut stray, &mut other, turn), []);
     assert!(stray.is_over());
     assert_eq!(game(&other).revision().actions, 0);
 }
@@ -466,6 +558,12 @@ fn the_board_takes_only_ticks_that_move_and_pays_no_heed_to_the_time_of_day() {
     let visit = busy.chess_visit().expect("a visit");
     assert_eq!((visit.phase(), visit.ticks()), (Phase::Arriving, 0));
     assert_eq!(visit.duck().ticks(), 0, "nor does the duck take a step");
+    // Nor does any of the visit's time pass.
+    let published = busy.chess_state().unwrap();
+    assert_eq!(
+        (published.elapsed_ticks, published.remaining_ticks),
+        (0, VISIT_TICKS)
+    );
 
     // The same visit in another Clock tells how long its setup takes.
     let setup = {
@@ -490,6 +588,11 @@ fn the_board_takes_only_ticks_that_move_and_pays_no_heed_to_the_time_of_day() {
         );
         let played = tick.saturating_sub(setup) / Pace::CLOCK.turn;
         assert_eq!(clock_moves(&busy).len() as u64, played, "tick {tick}");
+        // Each tick that moves is one more of the visit's time.
+        let published = busy.chess_state().unwrap();
+        assert_eq!(published.elapsed_ticks, tick, "tick {tick}");
+        assert_eq!(published.remaining_ticks, VISIT_TICKS - tick, "tick {tick}");
+        assert_eq!(published.ending, None, "tick {tick}");
     }
 }
 
@@ -515,10 +618,27 @@ fn a_resize_ends_the_visit_and_the_match_goes_on_at_the_next_but_not_into_a_new_
     state.set_aspect_ratio(aspect_ratio * 0.8);
     assert_ne!(state.aspect_ratio(), aspect_ratio);
     // A resize takes the board and the duck away at once, with their claim
-    // on the arena.
+    // on the arena, and the run says so.
     assert!(state.chess_visit().is_none(), "a resize ends the visit");
     assert!(state.chess_state().is_none());
     assert!(!state.arena.holds(crate::arena::Owner::Chess));
+    let record = state.chess_run_state();
+    assert_eq!(
+        record.last_departure,
+        Some(engine_common::ClockChessDeparture {
+            visit_id: 1,
+            tick: state.simulation_tick(),
+            elapsed_ticks: setup + 2 * turn,
+            ending: Ending::Resized,
+            cut_short: Some(Ending::Resized),
+        })
+    );
+    // The match keeps the two moves played, the last of them Black's.
+    let left = record.current_match.expect("the match in hand");
+    assert_eq!((left.number, left.actions, left.move_number), (1, 2, 2));
+    assert_eq!(left.side_to_move, engine_common::ClockChessColor::White);
+    assert_eq!(left.last_move, Some(moves[1].to_string()));
+    assert_eq!(left.result, None);
     let board =
         engine_rapier::world::PhysicsId::new(crate::arena::ids::canonical::CHESS_BOARD.start);
     for entity in [board, duck::ENTITY] {
@@ -542,7 +662,7 @@ fn a_resize_ends_the_visit_and_the_match_goes_on_at_the_next_but_not_into_a_new_
     assert_eq!(state.chess().current().expect("a match").number(), 1);
     assert_eq!(clock_moves(&state), moves);
 
-    assert!(state.pack_chess_visit() && !state.pack_chess_visit());
+    assert!(state.pack_chess_visit(Ending::Next) && !state.pack_chess_visit(Ending::Next));
     assert!(
         clock(22).chess().current().is_none(),
         "a new run has no match"
@@ -612,7 +732,9 @@ fn the_schedule_brings_the_birds_for_a_whole_visit_and_starts_nothing_else_until
 
     // With every event switched on, the schedule starts none while the
     // birds set up, play and pack up, and the time still changes on the
-    // face, though no digit slides.
+    // face, though no digit slides. Once it has, the visit skips whole
+    // turns of its play, to three turns before it packs up, or its game
+    // might end first.
     let mut settings = state.settings();
     settings.events = engine_common::ClockEvents::default();
     ClockScenario::step(
@@ -620,7 +742,7 @@ fn the_schedule_brings_the_birds_for_a_whole_visit_and_starts_nothing_else_until
         &[ClockAction::configure(settings)],
         Duration::ZERO,
     );
-    let mut changed = false;
+    let (mut changed, mut skipped) = (false, 0);
     while let Some(ongoing) = state.chess_visit() {
         let age = ongoing.age();
         assert!(
@@ -637,15 +759,31 @@ fn the_schedule_brings_the_birds_for_a_whole_visit_and_starts_nothing_else_until
             let digits = [Some(1), Some(0), Some(0), Some(9)];
             assert_eq!(state.display().digits, digits);
             changed = true;
+            let turn = Pace::CLOCK.turn;
+            let playing = state.chess_visit.as_mut().unwrap();
+            let age = playing.age();
+            skipped = (visit::PACK_TICKS - age) / turn * turn - 3 * turn;
+            playing.skip_to(age + skipped);
         }
         assert_eq!(state.event_id(), 1, "at {age}");
         assert_eq!(state.event_kind(), Some(ClockEventKind::Chess), "at {age}");
         assert!(state.duck_visit.is_none() && state.crow_visit.is_none());
         assert!(state.spider_visit.is_none() && state.active_event.is_none());
         run(&mut state, 1);
-        assert!(state.simulation_tick() - admitted <= VISIT_TICKS);
+        assert!(state.simulation_tick() - admitted + skipped <= VISIT_TICKS);
     }
     assert!(changed);
+    let record = state.chess_run_state();
+    assert_eq!(record.visits, 1);
+    let departure = record.last_departure.unwrap();
+    assert_eq!(departure.visit_id, 1);
+    // The visit took its first step in the tick the schedule brought it.
+    let lasted = state.simulation_tick() - admitted + 1 + skipped;
+    assert_eq!(departure.elapsed_ticks, lasted);
+    assert_eq!(
+        (departure.ending, departure.cut_short),
+        (Ending::TimeUp, None)
+    );
 
     // The slot cools down as after any event, and the schedule picks the
     // next from the others.
@@ -674,6 +812,7 @@ fn next_sends_the_birds_home_and_starts_nothing_until_they_have_gone() {
     for _ in 0..2 {
         ClockScenario::step(&mut state, std::slice::from_ref(&next), Duration::ZERO);
         assert!(state.chess_visit().unwrap().packing());
+        assert_eq!(state.chess_visit().unwrap().ending(), Some(Ending::Next));
         assert_eq!(
             told(&state),
             Some("The birds are packing up their chess board")
@@ -683,6 +822,11 @@ fn next_sends_the_birds_home_and_starts_nothing_until_they_have_gone() {
         run(&mut state, 60);
     }
     until_gone(&mut state);
+    let departure = state.chess_run_state().last_departure.unwrap();
+    assert_eq!(
+        (departure.ending, departure.cut_short),
+        (Ending::Next, None)
+    );
     // Once they have gone, Next goes on from Chess, the catalog's last, to
     // its first.
     ClockScenario::step(&mut state, &[next], Duration::ZERO);
@@ -712,6 +856,11 @@ fn switching_chess_off_sends_the_birds_home_but_turning_the_schedule_off_lets_th
     configure(&mut state, settings);
     assert!(state.chess_visit().unwrap().packing());
     until_gone(&mut state);
+    let departure = state.chess_run_state().last_departure.unwrap();
+    assert_eq!(
+        (departure.ending, departure.cut_short),
+        (Ending::SwitchedOff, None)
+    );
 
     // A visit previewed with Chess switched off stays through every other
     // change.
