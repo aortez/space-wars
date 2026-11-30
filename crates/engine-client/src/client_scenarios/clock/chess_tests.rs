@@ -10,7 +10,7 @@ use engine_common::{
 use scenario_clock::chess::crow::{self, Crow};
 use scenario_clock::chess::duck::{Duck, LOWER_TICKS, TURN_TICKS, Task};
 use scenario_clock::chess::stage::Side;
-use scenario_clock::chess::{Bird, Exhibition, Phase, Pose, Show, Visit};
+use scenario_clock::chess::{Bird, Ending, Exhibition, Phase, Pose, Show, Visit};
 use slint::{Rgb8Pixel, SharedPixelBuffer};
 
 /// The sizes the board is qualified at, and the desktop's window, where the
@@ -362,7 +362,7 @@ fn a_chess_visit_draws_its_board_and_its_birds_below_the_digits_on_both_render_p
                     Vec::new()
                 };
                 if asked {
-                    assert!(visited.state.pack_chess_visit(), "{name}");
+                    assert!(visited.state.pack_chess_visit(Ending::Next), "{name}");
                     packed = true;
                 }
                 plain.step(&actions, TICK);
@@ -681,7 +681,7 @@ fn clock_state_publishes_a_chess_visit_with_its_birds_as_the_visits_own() {
             .moves()
             .len();
         if !packed && moves == 2 {
-            packed = visited.state.pack_chess_visit();
+            packed = visited.state.pack_chess_visit(Ending::Next);
         }
         visited.step(&[], TICK);
         ticks += 1;
