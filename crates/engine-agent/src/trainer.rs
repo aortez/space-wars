@@ -408,8 +408,10 @@ impl Trainer {
         store::load_genome(dir, id)
     }
 
+    /// The latest champion of a run whose genomes fit this network, whichever
+    /// recipe scored them. Evaluating it applies the current recipe.
     pub fn read_champion(dir: &Path) -> Result<C3Genome, String> {
-        let state = store::Checkpoint::load(dir)?;
+        let state = store::Checkpoint::load_compatible(dir)?;
         if state.completed == 0 {
             return Err("No generation has finished".into());
         }
