@@ -222,10 +222,11 @@ fn interrupted_generation_resumes_with_the_same_rankings_and_records_boundary_ed
             },
         )
         .unwrap();
-    // The last batch re-checked both trainees on one course. The champion's
+    // The second generation's training winner beat the champion, so the last
+    // batch re-checked it alone on one course from both doors. The champion's
     // validation carried over from the first generation.
     let stats = workers.snapshot();
-    assert_eq!((stats.batch_completed, stats.batch_size), (4, 4));
+    assert_eq!((stats.batch_completed, stats.batch_size), (2, 2));
     assert_eq!(second.config, changed);
     let history = resumed.history().unwrap();
     assert_eq!(history[0].config, config);
@@ -436,20 +437,19 @@ fn champion_entrances_match_its_visits_and_older_replays_can_omit_counts() {
 }
 
 #[test]
-fn the_champion_changes_only_when_a_leader_beats_it_on_validation() {
+fn only_a_training_winner_that_beat_the_champion_is_re_checked() {
     let root = tempfile::tempdir().unwrap();
     let config = TrainerConfig {
-        seed: 3,
+        seed: 18,
         population: 4,
         tournament: 2,
         cases_per_generation: 1,
         validation_pairs: 2,
-        generations: 3,
+        generations: 6,
         workers: 2,
         ..Default::default()
     };
-    let courses = duck_recipe::validation_cases(config.seed, &config.case_mix, 2);
-    let validate = |genome: &C3Genome| -> [f64; 5] {
+    let score = |courses: &[[DuckCase; 2]], genome: &C3Genome| -> Score {
         courses
             .iter()
             .map(|pair| {
@@ -458,39 +458,74 @@ fn the_champion_changes_only_when_a_leader_beats_it_on_validation() {
                         .map(|&case| duck_recipe::run_model(case, genome, false).unwrap().score),
                 )
             })
-            .sum::<Score>()
-            .terms()
-            .map(|t| t as f64)
+            .sum()
     };
-    let mut job = Trainer::new(config, root.path().into()).unwrap();
+    let courses = duck_recipe::validation_cases(config.seed, &config.case_mix, 2);
+    let validate = |genome: &C3Genome| score(&courses, genome).terms().map(|t| t as f64);
+    // Four genomes on one course from both doors, and a re-check of two
+    // courses from both doors.
+    let (training_visits, recheck_visits) = (8, 4);
+    let mut job = Trainer::new(config.clone(), root.path().into()).unwrap();
+    let workers = job.worker_control();
     let mut previous: Option<Generation> = None;
-    for _ in 0..3 {
+    let (mut kept, mut lost, mut promoted) = (0, 0, 0);
+    for generation in 1..=config.generations {
+        let before = workers.snapshot().completed_episodes;
         let record = job.run_generation().unwrap();
+        let visits = workers.snapshot().completed_episodes - before;
         let validation = record.validation.clone().unwrap();
-        // A population this small re-checks every genome, so the champion
-        // has the best validation score of the generation.
-        let scores: Vec<_> = job.population.iter().map(|g| validate(g)).collect();
-        assert_eq!(job.population[0].id(), record.best_genome);
-        assert_eq!(scores[0], validation.terms);
-        assert!(scores.iter().all(|s| *s <= scores[0]));
-        assert_eq!(validation.courses, 2);
+        let champion = &job.population[0];
+        assert_eq!(champion.id(), record.best_genome);
+        assert_eq!(validate(champion), validation.terms);
         let [left, right] = validation.door_exits;
         assert_eq!((left[1], right[1]), (2, 2));
-        match &previous {
-            None => assert!(validation.promoted),
-            Some(previous) => {
-                let before = previous.validation.as_ref().unwrap();
-                assert_eq!(
-                    validation.promoted,
-                    record.best_genome != previous.best_genome
-                );
-                assert!(if validation.promoted {
-                    validation.terms > before.terms
-                } else {
-                    validation.terms == before.terms
-                });
+        // The ranking keeps the training order after the champion.
+        let training =
+            duck_recipe::training_cases(config.seed, u64::from(generation), &config.case_mix, 1)
+                .unwrap();
+        let scores: Vec<_> = job.population.iter().map(|g| score(&training, g)).collect();
+        let top = *scores.iter().max().unwrap();
+        let Some(last) = &previous else {
+            // The first generation's training winner becomes champion.
+            assert_eq!(scores[0], top);
+            assert!(validation.promoted);
+            assert_eq!(visits, training_visits + recheck_visits);
+            previous = Some(record);
+            continue;
+        };
+        let before = last.validation.as_ref().unwrap();
+        let incumbent = job
+            .population
+            .iter()
+            .position(|g| g.id() == last.best_genome)
+            .unwrap();
+        if scores[incumbent] == top {
+            // The champion wins ties in training, so nothing is re-checked.
+            kept += 1;
+            assert_eq!(visits, training_visits);
+            assert_eq!(incumbent, 0);
+            assert!(!validation.promoted);
+            assert_eq!(validation.terms, before.terms);
+        } else {
+            // Only the training winner is re-checked, and it must beat the
+            // champion's validation score.
+            assert_eq!(visits, training_visits + recheck_visits);
+            let winner = scores.iter().position(|&s| s == top).unwrap();
+            let beat = validate(&job.population[winner]) > before.terms;
+            assert_eq!(validation.promoted, beat);
+            assert_eq!(champion.id() != last.best_genome, beat);
+            if beat {
+                promoted += 1;
+            } else {
+                lost += 1;
+                assert_eq!(validation.terms, before.terms);
             }
         }
         previous = Some(record);
     }
+    // The seed exercises each case.
+    assert!(
+        kept > 0 && lost > 0 && promoted > 0,
+        "kept {kept}, lost {lost}, promoted {promoted}"
+    );
 }

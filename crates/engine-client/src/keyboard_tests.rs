@@ -248,7 +248,7 @@ fn clock_generation_selector_wraps_and_starts_a_long_run() {
     pump_worker_until(&window, || window.get_training_can_stop());
     activate("training.stop");
     // Stop takes effect when the generation in progress has been scored, and
-    // the first generation also checks its leaders on the validation courses.
+    // the first generation also re-checks its winner on the validation courses.
     pump_worker_for(&window, Duration::from_secs(180), || {
         window.get_training_status_code() == "stopped"
     });
