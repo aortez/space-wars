@@ -1622,6 +1622,7 @@ dependencies = [
  "engine-agent",
  "engine-chess",
  "engine-chess-board",
+ "engine-chess-save",
  "engine-common",
  "engine-core",
  "engine-nes",
