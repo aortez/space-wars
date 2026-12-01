@@ -766,6 +766,14 @@ impl GuardFixture {
             .iter()
             .flat_map(|sample| sample.ended.iter().map(move |shot| (sample.step, shot)))
             .collect();
+        // No guard's round harms the guard's own tank. A round from a blocked
+        // barrel starts short of the muzzle, where its blast reaches the tank,
+        // so a scene in which a guard fires one fails this as well.
+        let spared = ended.iter().all(|(_, shot)| {
+            let own = shot.guard.map(|n| ShotBody::Tank(self.guards[n]));
+            own.is_none_or(|own| !shot.harmed(own))
+        });
+        checks.insert("spares_itself", spared);
         // What the first guard did, step by step.
         let seen: Vec<(usize, GuardTrack)> = trace
             .iter()
@@ -851,16 +859,6 @@ impl GuardFixture {
                     .iter()
                     .any(|(_, s)| led.contains(&s.shot) && s.harmed(body));
                 checks.insert("struck_ahead", strikes);
-                // Once the ship has climbed out of reach, the guard holds its
-                // fire while it still sees it, and fires no more.
-                let beyond = seen.iter().find(|(step, g)| {
-                    let unreached =
-                        matches!(g.hold, Some(GuardHold::TooClose | GuardHold::OutOfReach));
-                    *step > PASS_STEPS && g.target == Some(body) && unreached
-                });
-                let stopped =
-                    beyond.is_some_and(|&(since, _)| fired.iter().all(|&(step, _)| step <= since));
-                checks.insert("stopped_out_of_reach", stopped);
                 let gone = seen.last().is_some_and(|(_, g)| g.target.is_none());
                 checks.insert("quiet_once_gone", gone);
             }

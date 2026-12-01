@@ -108,22 +108,27 @@ fn the_power_that_reaches_a_target_brings_its_round_down_there() {
 /// before it expires.
 #[test]
 fn a_target_can_be_too_near_or_too_far_for_an_elevation() {
-    assert_eq!(fall(4.0, 0.0).reach(START_ELEVATION), Reach::TooClose);
+    let least = cannon::MIN_POWER;
+    assert_eq!(
+        fall(4.0, 0.0).reach(START_ELEVATION),
+        Reach::TooClose(least)
+    );
     assert!(matches!(
         fall(4.0, 0.0).reach(MAX_RAISED_ELEVATION),
         Reach::Power(_)
     ));
-    assert_eq!(fall(1.0, 0.0).reach(MAX_RAISED_ELEVATION), Reach::TooClose);
+    assert_eq!(
+        fall(1.0, 0.0).reach(MAX_RAISED_ELEVATION),
+        Reach::TooClose(least)
+    );
     // At 45 degrees, a round with the power to land past about 100 expires
     // in flight.
     let elevation = 45.0_f32.to_radians();
     assert!(matches!(fall(90.0, 0.0).reach(elevation), Reach::Power(_)));
     assert_eq!(fall(110.0, 0.0).reach(elevation), Reach::TooFar);
-    // The rough power falls back to the cannon's least and most.
-    assert_eq!(
-        fall(1.0, 0.0).rough(MAX_RAISED_ELEVATION),
-        cannon::MIN_POWER
-    );
+    // The rough power falls back to the power whose round comes down
+    // nearest: on the ground, the cannon's least and most.
+    assert_eq!(fall(1.0, 0.0).rough(MAX_RAISED_ELEVATION), least);
     assert_eq!(fall(110.0, 0.0).rough(elevation), cannon::MAX_POWER);
 
     // The least power reaches a target it comes down within 1.5 units past,
@@ -137,9 +142,9 @@ fn a_target_can_be_too_near_or_too_far_for_an_elevation() {
             far = mid;
         }
     }
-    let least = Reach::Power(cannon::MIN_POWER);
-    assert_eq!(fall(far - 1.0, 0.0).reach(START_ELEVATION), least);
-    assert_eq!(fall(far - 2.0, 0.0).reach(START_ELEVATION), Reach::TooClose);
+    let reach = |along: f32| fall(along, 0.0).reach(START_ELEVATION);
+    assert_eq!(reach(far - 1.0), Reach::Power(least));
+    assert_eq!(reach(far - 2.0), Reach::TooClose(least));
 }
 
 /// As `fall`, at a target `height` above the ground, with the planet still.
@@ -152,15 +157,26 @@ fn fall_above(along: f32, height: f32) -> Fall {
 /// A target above the ground is too close for each elevation at which the
 /// least power that rises to its height already carries past it, and within
 /// reach of one whose arc comes down on it. The power that reaches it may lie
-/// above powers whose arcs never rise so high.
+/// above powers whose arcs never rise so high. Too close, the reckoning tells
+/// that least power, whose round comes down nearest the target.
 #[test]
 fn a_target_above_the_ground_takes_an_arc_that_comes_down_on_it() {
     for (along, height, degrees) in [(3.0, 8.0, 80.0), (10.0, 12.0, 60.0), (4.0, 20.0, 80.0)] {
         let fall = fall_above(along, height);
+        let radius = fall.geometry.target.length();
         let mut lower = 50.0;
         while lower < degrees {
-            let reach = fall.reach(f32::to_radians(lower));
-            assert_eq!(reach, Reach::TooClose, "{along} {height} at {lower}");
+            let low = f32::to_radians(lower);
+            let Reach::TooClose(nearest) = fall.reach(low) else {
+                panic!("{along} {height}: too close at {lower}");
+            };
+            assert!(fall.overshoot(low, nearest) * radius > NEAR);
+            // A little less power never rises to the target's height.
+            let less = fall.overshoot(low, nearest - 0.01);
+            assert!(
+                nearest == cannon::MIN_POWER || less == f32::NEG_INFINITY,
+                "{along} {height} at {lower}: {nearest} {less}"
+            );
             lower += 10.0;
         }
         let elevation = f32::to_radians(degrees);
@@ -175,6 +191,114 @@ fn a_target_above_the_ground_takes_an_arc_that_comes_down_on_it() {
     }
     let least = fall_above(10.0, 12.0).overshoot(60.0_f32.to_radians(), cannon::MIN_POWER);
     assert_eq!(least, f32::NEG_INFINITY);
+    // Nearly overhead, the cannon's least power never rises to the target.
+    let overhead = fall_above(4.0, 20.0).reach(MAX_RAISED_ELEVATION - RAISE);
+    assert!(matches!(overhead, Reach::TooClose(power) if power > cannon::MIN_POWER));
+}
+
+/// A round comes down where the reckoning tells it comes down to a height, as
+/// the game flies it, short of its target, on it or past it, with the planet
+/// still or turning. A round that leaves the planet comes down nowhere.
+#[test]
+fn a_round_comes_down_where_the_reckoning_tells() {
+    for (along, degrees, spin) in [(16.0, 80.0, 0.0), (30.0, 50.0, 0.05), (-20.0, 60.0, -0.05)] {
+        let fall = fall(along, spin);
+        let elevation = f32::to_radians(degrees);
+        let Reach::Power(reaching) = fall.reach(elevation) else {
+            panic!("{along}: some power reaches");
+        };
+        let target = fall.geometry.target;
+        let radius = target.length();
+        for power in [reaching - 3.0, reaching, reaching + 3.0] {
+            let landing = fall.lands(elevation, power, radius).unwrap();
+            let turn = wrap(landing.y.atan2(landing.x) - target.y.atan2(target.x));
+            let past = -fall.geometry.facing() * turn * radius;
+            let flown = stepped(fall, elevation, power);
+            assert!(
+                (past - flown).abs() < 0.6,
+                "{along} {power}: {past} {flown}"
+            );
+        }
+    }
+    let fall = fall(16.0, 0.0);
+    let height = fall.geometry.target.length();
+    assert_eq!(fall.lands(START_ELEVATION, cannon::MAX_POWER, height), None);
+}
+
+/// A guard's round spares the guard's own tank where its blast stays off the
+/// tank: it strikes a target that stands farther from the tank than the
+/// clearance, both where the guard aims and where the target stands now, and
+/// comes down beyond a blast's reach of the tank where it meets nothing on its
+/// way. With the barrel at 80°, a round at the cannon's least power comes down
+/// about 4 from the tank.
+#[test]
+fn a_round_spares_its_own_tank_where_its_blast_stays_off_it() {
+    let tank = ground(0.0, 0.5);
+    let clearance = friend_clearance(TARGET);
+    let high = MAX_RAISED_ELEVATION;
+    let reaching = |fall: Fall| match fall.reach(high) {
+        Reach::Power(power) => power,
+        reach => panic!("{reach:?}"),
+    };
+    let far = fall(16.0, 0.0);
+    let away = far.geometry.target;
+    assert!(far.spares(high, reaching(far), tank, away, clearance));
+    let least = far.lands(high, cannon::MIN_POWER, tank.length()).unwrap();
+    assert!((3.0..5.0).contains(&least.distance_to(tank)), "{least:?}");
+    assert!(!far.spares(high, cannon::MIN_POWER, tank, away, clearance));
+    // A target 8 along, which the power that reaches it strikes, stands too
+    // near the tank.
+    let near = fall(8.0, 0.0);
+    let beside = near.geometry.target;
+    assert!(beside.distance_to(tank) < clearance);
+    assert!(!near.spares(high, reaching(near), tank, beside, clearance));
+    // A round that leaves the planet never comes down on the tank, so it
+    // spares the tank where it would strike its target clear of it, both
+    // where the guard aims and where the target stands now: a round can meet
+    // a target that flies before the aim.
+    let leaves =
+        |aim: Fall, at: Vec2| aim.spares(START_ELEVATION, cannon::MAX_POWER, tank, at, clearance);
+    assert!(leaves(far, away));
+    assert!(!leaves(far, beside));
+    assert!(!leaves(near, away));
+}
+
+/// A guard's round meets a body beside the guard's tank where the body stands
+/// in the round's way out from the muzzle, or comes into it, while the round is
+/// still within a blast's reach of the tank. With the barrel at 80° and the
+/// least power, a round toward a target 16 along meets a ship hanging 10 above
+/// the ground 5 along, and one flying back over the tank at 20 a second from
+/// 7.5 above the ground 8 along, which it would pass standing still there, or
+/// at 30 a second from 7.5 above the ground 13 along, farther from the tank
+/// than a blast and the ship's hull reach. A round the other way passes the
+/// hanging ship. At the most power, a round meets a ship 13 above the ground 3
+/// along the other way only 9 from the tank. On a planet turning at 0.3 a
+/// second, the round passes 4.9 from a body as small as a tank 7.5 above the
+/// ground 3.5 along the other way, which it would pass within half a unit of if
+/// the body stood still against the stars.
+#[test]
+fn a_round_meets_a_body_in_its_way_beside_its_tank() {
+    let tank = ground(0.0, 0.5);
+    let meets = |fall: Fall, power, body, velocity, reach| {
+        fall.meets_beside(MAX_RAISED_ELEVATION, power, tank, body, velocity, reach)
+    };
+    let (least, toward) = (cannon::MIN_POWER, fall(16.0, 0.0));
+    let (still, ship) = (Vec2::ZERO, SHIP_REACH);
+    let hanging = ground(5.0, 10.0);
+    assert!(meets(toward, least, hanging, still, ship));
+    assert!(!meets(fall(-16.0, 0.0), least, hanging, still, ship));
+    let flying = ground(8.0, 7.5);
+    let back = Vec2::new(0.0, 20.0);
+    assert!(meets(toward, least, flying, back, ship));
+    assert!(!meets(toward, least, flying, still, ship));
+    let reach = SHIP_REACH + cannon::ROUND_RADIUS;
+    let far = ground(13.0, 7.5);
+    assert!(far.distance_to(tank) > GROUND_CLEARANCE + reach);
+    assert!(meets(toward, least, far, Vec2::new(0.0, 30.0), ship));
+    let high = ground(-3.0, 13.0);
+    assert!(!meets(toward, cannon::MAX_POWER, high, still, ship));
+    let beside = ground(-3.5, 7.5);
+    assert!(!meets(fall(16.0, 0.3), least, beside, still, TANK_REACH));
 }
 
 /// A guard aims ahead of a target that flies where it will stand as the round
@@ -676,29 +800,37 @@ fn carry(state: &mut SpacewarsState, tank: TankId, along: f32) {
 }
 
 /// A guard raises its barrel for a target too near for the start elevation,
-/// and aims from the start elevation again once the target has moved off past
-/// the raised barrel's reach.
+/// and aims from the start elevation again once the target has moved off. A
+/// ship hanging 10 above the ground 8 round the planet takes the barrel at
+/// 60°, and 25 round, the start elevation. On the proving ground, a tank too
+/// near for the start elevation stands nearer the guard's tank than a round's
+/// blast allows.
 #[test]
 fn a_guard_lowers_its_barrel_again_for_a_target_that_moves_off() {
     let mut state = planet();
     let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
-    let target = place(&mut state, Vec2::Y, 6.0, FIRST);
     idle(&mut state, 60);
     assert!(state.guard_tank(guard));
-    let near = lessons(&mut state, guard, 600, |_| {}, struck);
+    let fired = |_: &SpacewarsState, lessons: &[Lesson]| !lessons.is_empty();
+    let near = lessons(
+        &mut state,
+        guard,
+        600,
+        |state| hang_ship(state, 8.0, 10.0),
+        fired,
+    );
     assert!(
-        near.iter().all(|lesson| lesson.2 > START_ELEVATION),
+        !near.is_empty() && near.iter().all(|lesson| lesson.2 > START_ELEVATION),
         "{near:?}"
     );
-    // At 80 degrees, no power reaches past 20 units.
-    carry(&mut state, target, 17.0);
-    let far = lessons(&mut state, guard, 1200, |_| {}, struck);
-    let hit = GuardLesson::Learned(Outcome::Hit);
-    assert_eq!(
-        far.last(),
-        Some(&(hit, far.last().unwrap().1, START_ELEVATION)),
-        "{far:?}"
-    );
+    let lowered = |_: &SpacewarsState, lessons: &[Lesson]| {
+        lessons
+            .iter()
+            .any(|lesson| (lesson.2 - START_ELEVATION).abs() < 1e-4)
+    };
+    let off = |state: &mut SpacewarsState| hang_ship(state, 25.0, 10.0);
+    let far = lessons(&mut state, guard, 1200, off, lowered);
+    assert!(lowered(&state, &far), "{far:?}");
 }
 
 /// A round whose target moves off while it flies teaches its guard nothing.
@@ -757,14 +889,14 @@ fn a_guard_on_a_turning_planet_strikes_with_its_first_round() {
 fn a_guard_keeps_its_target_while_another_comes_nearer() {
     let mut state = planet();
     let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
-    let first = place(&mut state, Vec2::Y, 11.0, FIRST);
-    let second = place(&mut state, Vec2::Y, -16.0, FIRST);
+    let first = place(&mut state, Vec2::Y, 16.0, FIRST);
+    let second = place(&mut state, Vec2::Y, -23.0, FIRST);
     idle(&mut state, 60);
     assert!(state.guard_tank(guard));
     idle(&mut state, GUARD_PLAN_TICKS as usize);
     let target = |state: &SpacewarsState| state.tank_guard(guard).unwrap().target;
     assert_eq!(target(&state), Some(ShotBody::Tank(first)));
-    carry(&mut state, second, 10.0);
+    carry(&mut state, second, 11.0);
     idle(&mut state, 30);
     let opponents = state.tank_opponents(guard, GUARD_RANGE);
     assert_eq!(opponents[0].body, ShotBody::Tank(second));
@@ -774,52 +906,66 @@ fn a_guard_keeps_its_target_while_another_comes_nearer() {
 /// A guard's round at the cannon's least power that comes down past its
 /// target raises the barrel, as a round that met something does, since the
 /// bracket would only fire the least power again. With the barrel as high as
-/// it rises, the guard holds its fire at the target as too close.
+/// it rises, the guard holds its fire at the target as too close: after such
+/// a round there too, or before it fires one, if the power the bracket gives
+/// there would bring the round down within its blast of the guard's own tank.
 #[test]
 fn a_round_at_the_least_power_that_passes_its_target_raises_the_barrel() {
-    let mut state = planet();
-    let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
-    place(&mut state, Vec2::Y, 16.0, FIRST);
-    idle(&mut state, 60);
-    hold_post(&mut state, guard);
-    // As each of the guard's rounds ends, its record reads as a round at the
-    // least power that came down 3 units past its target.
-    let mut rewritten = None;
-    let rewrite = |state: &mut SpacewarsState| {
-        let Some(id) = state.tank_guard(guard).unwrap().pending else {
-            return;
+    // How far along the smooth ground the target stands, and how many rounds
+    // the guard fires at it. The rounds scale the bracket's power down as far
+    // as it goes. For the target at 15, that power would bring a round at 80°
+    // down beside the guard's tank. For the target at 19, near the most along
+    // that a round at 80° reaches before it expires, it would not.
+    for (along, rounds) in [(15.0, 3), (19.0, 4)] {
+        let mut state = smooth();
+        let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+        let target = place(&mut state, Vec2::Y, along, FIRST);
+        idle(&mut state, 60);
+        hold_post(&mut state, guard);
+        // The target stays where it settled, though the guard's first round
+        // comes down on it. As each of the guard's rounds ends, its record
+        // reads as a round at the least power that came down 3 units past its
+        // target.
+        let mut stay = pin(&state, target);
+        let mut rewritten = None;
+        let rewrite = |state: &mut SpacewarsState| {
+            stay(state);
+            let Some(id) = state.tank_guard(guard).unwrap().pending else {
+                return;
+            };
+            let center = state.planets[0].position;
+            let shot = state.physics.tanks.shots.get_mut(&id).unwrap();
+            let (Some(end), Some(aim)) = (shot.end.as_mut(), shot.flight.target) else {
+                return;
+            };
+            if rewritten == Some(id) {
+                return;
+            }
+            let aim = aim.position - center;
+            let past = -shot.launch.facing * 3.0 / aim.length();
+            end.position = center + aim.rotate_radians(past);
+            end.outcome = on_ground();
+            end.harm.clear();
+            shot.flight.closest = None;
+            shot.launch.power = cannon::MIN_POWER;
+            rewritten = Some(id);
         };
-        let center = state.planets[0].position;
-        let shot = state.physics.tanks.shots.get_mut(&id).unwrap();
-        let (Some(end), Some(aim)) = (shot.end.as_mut(), shot.flight.target) else {
-            return;
-        };
-        if rewritten == Some(id) {
-            return;
+        let lessons = lessons(&mut state, guard, 3000, rewrite, |_, lessons| {
+            lessons.len() >= rounds
+        });
+        let long = GuardLesson::Learned(Outcome::Long);
+        assert_eq!(lessons.len(), rounds, "{along}: {lessons:?}");
+        for (n, &(lesson, power, elevation)) in lessons.iter().enumerate() {
+            let raised = START_ELEVATION + RAISE * n as f32;
+            assert_eq!((lesson, power), (long, cannon::MIN_POWER), "{lessons:?}");
+            assert!((elevation - raised).abs() < 1e-4, "{lessons:?}");
         }
-        let aim = aim.position - center;
-        let past = -shot.launch.facing * 3.0 / aim.length();
-        end.position = center + aim.rotate_radians(past);
-        end.outcome = on_ground();
-        end.harm.clear();
-        shot.flight.closest = None;
-        shot.launch.power = cannon::MIN_POWER;
-        rewritten = Some(id);
-    };
-    let lessons = lessons(&mut state, guard, 3000, rewrite, |_, lessons| {
-        lessons.len() >= 4
-    });
-    let long = GuardLesson::Learned(Outcome::Long);
-    assert_eq!(lessons.len(), 4, "{lessons:?}");
-    for (n, &(lesson, power, elevation)) in lessons.iter().enumerate() {
-        let raised = START_ELEVATION + RAISE * n as f32;
-        assert_eq!((lesson, power), (long, cannon::MIN_POWER), "{lessons:?}");
-        assert!((elevation - raised).abs() < 1e-4, "{lessons:?}");
+        let fired = state.tank_guard(guard).unwrap().fired;
+        idle(&mut state, 600);
+        let seen = state.tank_guard(guard).unwrap();
+        let held = (Some(GuardHold::TooClose), fired, MAX_RAISED_ELEVATION);
+        assert_eq!((seen.hold, seen.fired, seen.elevation), held, "{along}");
     }
-    let fired = state.tank_guard(guard).unwrap().fired;
-    idle(&mut state, 600);
-    let seen = state.tank_guard(guard).unwrap();
-    assert_eq!((seen.hold, seen.fired), (Some(GuardHold::TooClose), fired));
 }
 
 /// A guard's round that met something in its arc raises the barrel, and with
@@ -989,10 +1135,27 @@ fn park(state: &mut SpacewarsState, n: usize) {
     ship.velocity = Vec2::ZERO;
 }
 
+/// The fall a guard reckons from the barrel as it began its geometry, on the
+/// proving ground's still planet with its tank at rest, at ship 0 where it
+/// hangs now.
+fn toward_ship(state: &mut SpacewarsState, guard: TankId) -> Fall {
+    let planet = state.planets[0].position;
+    let ship = state.shot_target_motion(ShotBody::Ship(0)).unwrap();
+    let mut fall = fall(0.0, 0.0);
+    fall.geometry = Geometry {
+        target: ship.position - planet,
+        ..guard_of(state, guard).geometry.unwrap()
+    };
+    fall
+}
+
 /// A guard that holds its fire at a target too close for every elevation it
 /// tries fires once the target comes within reach, though the target moves
 /// less than a unit. A ship hanging 18 above the ground 2 round the planet is
-/// too close, and 17.25 above, within reach of the barrel at 80°.
+/// too close, and 17.25 above, within reach of the barrel at 80°. The guard
+/// fires its first round there with about the power that reaches the ship,
+/// since it kept the least power that brought a round up to the ship's
+/// height, and its rounds spare its own tank.
 #[test]
 fn a_guard_fires_at_a_target_that_comes_within_reach() {
     let mut state = planet();
@@ -1008,10 +1171,25 @@ fn a_guard_fires_at_a_target_that_comes_within_reach() {
     assert_eq!((seen.target, seen.hold), too_close);
     assert!((seen.elevation - MAX_RAISED_ELEVATION).abs() < 1e-4);
     assert_eq!(state.tank_shots(guard).count(), 0);
-    for _ in 0..120 {
-        hang_ship(&mut state, 2.0, 17.25);
-        idle(&mut state, 1);
-    }
+    let mut first = None;
+    let hang = |state: &mut SpacewarsState, _| {
+        hang_ship(state, 2.0, 17.25);
+        if first.is_none()
+            && let Some(id) = state.tank_guard(guard).unwrap().pending
+        {
+            let launch = &state.physics.tanks.shots[&id].launch;
+            let (elevation, power) = (launch.elevation, launch.power);
+            first = Some((elevation, power, toward_ship(state, guard).reach(elevation)));
+        }
+    };
+    let (rounds, _) = engage(&mut state, guard, ShotBody::Tank(guard), 600, hang);
+    let Some((elevation, power, Reach::Power(reaching))) = first else {
+        panic!("{first:?}");
+    };
+    assert!((elevation - MAX_RAISED_ELEVATION).abs() < 1e-4);
+    assert!((power - reaching).abs() < 1.0, "{power} {reaching}");
+    assert!(!rounds.is_empty(), "{rounds:?}");
+    assert!(rounds.iter().all(|&(_, harmed)| !harmed), "{rounds:?}");
     let shots = state.tank_shots(guard);
     let elevations: Vec<f32> = shots.map(|shot| shot.launch.elevation).collect();
     let high = |elevation: &f32| (elevation - MAX_RAISED_ELEVATION).abs() < 1e-4;
@@ -1019,6 +1197,112 @@ fn a_guard_fires_at_a_target_that_comes_within_reach() {
         !elevations.is_empty() && elevations.iter().all(high),
         "{elevations:?}"
     );
+}
+
+/// A guard holds its fire as too close, though the reckoning reaches its
+/// target, where the power it would fire would bring its round down beside
+/// its own tank. Here the bracket gives the cannon's least power, as rounds
+/// that came down long can leave it, as a ship too close, 18 above the ground
+/// 2 round the planet, comes within reach of the barrel at 80°, 17.25 above.
+/// A round at 80° and that power comes down about 4 from the tank. The guard
+/// spends the ship, so it strikes a tank that comes instead, though the ship
+/// stays nearer.
+#[test]
+fn a_guard_holds_its_fire_where_its_round_would_come_down_beside_its_tank() {
+    let mut state = planet();
+    let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+    idle(&mut state, 60);
+    hold_post(&mut state, guard);
+    for _ in 0..120 {
+        hang_ship(&mut state, 2.0, 18.0);
+        idle(&mut state, 1);
+    }
+    guard_of(&mut state, guard).bracket.power = cannon::MIN_POWER;
+    let hang = |state: &mut SpacewarsState| hang_ship(state, 2.0, 17.25);
+    let watched = watch(&mut state, guard, 600, hang);
+    let fall = toward_ship(&mut state, guard);
+    let reach = fall.reach(MAX_RAISED_ELEVATION);
+    assert!(matches!(reach, Reach::Power(_)), "{reach:?}");
+    let tank = located(&state, guard) - state.planets[0].position;
+    let least = fall.lands(MAX_RAISED_ELEVATION, cannon::MIN_POWER, tank.length());
+    let beside = least.map(|landing| landing.distance_to(tank));
+    assert!(
+        beside.is_some_and(|beside| (3.0..5.0).contains(&beside)),
+        "{beside:?}"
+    );
+    let held = |seen: &GuardObservation| {
+        seen.target == Some(ShotBody::Ship(0))
+            && seen.hold == Some(GuardHold::TooClose)
+            && seen.power == cannon::MIN_POWER
+    };
+    assert!(watched.iter().all(held), "{:?}", watched.last());
+    assert_eq!(state.tank_shots(guard).count(), 0);
+    let other = place(&mut state, Vec2::Y, -23.0, FIRST);
+    let nearest = state.tank_opponents(guard, GUARD_RANGE)[0].body;
+    assert_eq!(nearest, ShotBody::Ship(0));
+    let hang = |state: &mut SpacewarsState, _| hang_ship(state, 2.0, 17.25);
+    let (rounds, _) = engage(&mut state, guard, ShotBody::Tank(other), 600, hang);
+    let at = Some(ShotBody::Tank(other));
+    assert!(
+        !rounds.is_empty() && rounds.iter().all(|&(target, _)| target == at),
+        "{rounds:?}"
+    );
+    assert!(rounds.iter().any(|&(_, struck)| struck), "{rounds:?}");
+}
+
+/// A guard chooses an opponent by the round it would begin with for it, with
+/// the power its rounds have scaled. Rounds at 80° at a ship hanging 17.25
+/// above the ground 2 round the planet spare the guard's tank, but here each
+/// reads as long, so the bracket steps the power down. Once the power the
+/// bracket would begin with for the ship would bring a round down beside the
+/// tank, the guard turns to a tank it can fight, without first holding its
+/// fire at the ship.
+#[test]
+fn a_guard_chooses_by_the_power_its_rounds_have_scaled() {
+    let mut state = planet();
+    let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+    let other = place(&mut state, Vec2::Y, -23.0, FIRST);
+    idle(&mut state, 60);
+    hold_post(&mut state, guard);
+    hang_ship(&mut state, 2.0, 17.25);
+    idle(&mut state, 1);
+    let nearest = state.tank_opponents(guard, GUARD_RANGE)[0].body;
+    assert_eq!(nearest, ShotBody::Ship(0));
+    // Each round at the ship reads as one that expired, as a long one does.
+    let ship = Some(ShotBody::Ship(0));
+    let mut rewritten = Vec::new();
+    let hang = |state: &mut SpacewarsState, _| {
+        hang_ship(state, 2.0, 17.25);
+        let Some(id) = state.tank_guard(guard).unwrap().pending else {
+            return;
+        };
+        let shot = state.physics.tanks.shots.get_mut(&id).unwrap();
+        if shot.target != ship || rewritten.contains(&id) {
+            return;
+        }
+        let Some(end) = shot.end.as_mut() else {
+            return;
+        };
+        end.outcome = ShotOutcome::Expired;
+        end.harm.clear();
+        shot.flight.closest = None;
+        rewritten.push(id);
+    };
+    let (rounds, watched) = engage(&mut state, guard, ShotBody::Tank(other), 900, hang);
+    let at = Some(ShotBody::Tank(other));
+    let (at_ship, at_other): (Vec<Round>, Vec<Round>) =
+        rounds.iter().partition(|&&(target, _)| target == ship);
+    assert!(!at_ship.is_empty() && !at_other.is_empty(), "{rounds:?}");
+    assert!(
+        at_other.iter().all(|&(target, _)| target == at),
+        "{rounds:?}"
+    );
+    assert!(at_other.iter().any(|&(_, struck)| struck), "{rounds:?}");
+    let held =
+        |seen: &&GuardObservation| seen.target == ship && seen.hold == Some(GuardHold::TooClose);
+    assert_eq!(watched.iter().find(held), None);
+    let health = state.tank_snapshot(guard).unwrap().health;
+    assert_eq!(health, TANK_HEALTH);
 }
 
 /// A guard begins again for a target that moves less than a unit, to where no
@@ -1346,9 +1630,9 @@ fn a_guard_holds_its_fire_at_an_opponent_beside_a_friend() {
     for alone in [true, false] {
         let mut state = planet();
         let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
-        let beside = place(&mut state, Vec2::Y, 9.0, FIRST);
-        let friend = place(&mut state, Vec2::Y, 16.0, Allegiance::INITIAL_GOVERNMENT);
-        let other = (!alone).then(|| place(&mut state, Vec2::Y, -16.0, FIRST));
+        let beside = place(&mut state, Vec2::Y, 16.0, FIRST);
+        let friend = place(&mut state, Vec2::Y, 23.0, Allegiance::INITIAL_GOVERNMENT);
+        let other = (!alone).then(|| place(&mut state, Vec2::Y, -23.0, FIRST));
         idle(&mut state, 60);
         let clearance = friend_clearance(ShotBody::Tank(beside));
         let near = state.tank_friend_near(guard, located(&state, beside), clearance);
@@ -1381,8 +1665,8 @@ fn a_guard_keeps_a_target_hidden_for_a_moment() {
     for back in [true, false] {
         let mut state = planet();
         let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
-        let near = place(&mut state, Vec2::Y, 11.0, FIRST);
-        let other = place(&mut state, Vec2::Y, -16.0, FIRST);
+        let near = place(&mut state, Vec2::Y, 16.0, FIRST);
+        let other = place(&mut state, Vec2::Y, -23.0, FIRST);
         idle(&mut state, 60);
         assert!(state.guard_tank(guard));
         let target = |state: &SpacewarsState| state.tank_guard(guard).unwrap().target;
@@ -1399,7 +1683,7 @@ fn a_guard_keeps_a_target_hidden_for_a_moment() {
         // Before the guard's tank has stood still for long enough to fire,
         // its target drives off beyond the horizon, still within the guard's
         // range.
-        carry(&mut state, near, 40.0 - 11.0);
+        carry(&mut state, near, 40.0 - 16.0);
         idle(&mut state, 1);
         let opponents = state.tank_opponents(guard, GUARD_RANGE);
         assert!(
@@ -1431,7 +1715,7 @@ fn a_guard_keeps_a_target_hidden_for_a_moment() {
         assert_eq!(hold, Some(GuardHold::Hidden), "{back}");
         assert_eq!(state.tank_shots(guard).count(), 0, "{back}");
         let fought = if back {
-            carry(&mut state, near, 11.0 - 40.0);
+            carry(&mut state, near, 16.0 - 40.0);
             near
         } else {
             other
@@ -1620,7 +1904,7 @@ fn a_guard_turns_from_a_target_its_rounds_cannot_serve() {
     for both in [false, true] {
         let mut state = planet();
         let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
-        let near = place(&mut state, Vec2::Y, 11.0, FIRST);
+        let near = place(&mut state, Vec2::Y, 12.0, FIRST);
         let other = place(&mut state, Vec2::Y, -16.0, FIRST);
         idle(&mut state, 60);
         hold_post(&mut state, guard);
@@ -1923,6 +2207,79 @@ fn a_guard_drives_away_from_a_ship_too_close_to_where_it_reaches() {
     let last = watched.last().unwrap();
     let again = last.fired > watched[fired].fired;
     assert!(again && raised(last), "{last:?}");
+}
+
+/// A guard holds its fire as too close at an opponent nearer its own tank
+/// than [`friend_clearance`], whose blast where a round struck it would reach
+/// the tank, though the reckoning reaches it and a round that missed it would
+/// come down beyond the blast's reach of the tank. The guard drives away from
+/// an opponent 9.5 along the smooth proving ground to a unit past where the
+/// opponent first stands clear of the tank, and strikes it from there with
+/// rounds that spare the tank. Held to its post, it holds its fire.
+#[test]
+fn a_guard_drives_away_from_an_opponent_beside_its_tank() {
+    for held in [false, true] {
+        let mut state = smooth();
+        let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+        let opponent = place(&mut state, Vec2::Y, 9.5, FIRST);
+        idle(&mut state, 60);
+        assert!(state.guard_tank(guard));
+        if held {
+            hold_post(&mut state, guard);
+        }
+        let clearance = friend_clearance(ShotBody::Tank(opponent));
+        let apart =
+            |state: &SpacewarsState| located(state, guard).distance_to(located(state, opponent));
+        assert!(apart(&state) < clearance, "{}", apart(&state));
+        // The opponent stays whole, so the guard fights it throughout.
+        let parked = |state: &mut SpacewarsState, _| {
+            park(state, 0);
+            park(state, 1);
+            state
+                .physics
+                .tanks
+                .actors
+                .get_mut(&opponent)
+                .unwrap()
+                .health = TANK_HEALTH;
+        };
+        let (rounds, watched) = engage(&mut state, guard, ShotBody::Tank(opponent), 600, parked);
+        let body = Some(ShotBody::Tank(opponent));
+        let mut planned = watched.iter().skip_while(|seen| seen.target.is_none());
+        assert!(planned.all(|seen| seen.target == body), "{watched:?}");
+        let health = state.tank_snapshot(guard).unwrap().health;
+        assert_eq!(health, TANK_HEALTH, "{rounds:?}");
+        let moves = moves_in(&watched);
+        if held {
+            let too_close = |seen: &GuardObservation| seen.hold == Some(GuardHold::TooClose);
+            assert!(watched[60..].iter().all(too_close), "{watched:?}");
+            assert!(moves.is_empty() && rounds.is_empty(), "{rounds:?}");
+            // A round fired at the opponent from the elevation the guard
+            // began at would come down beyond the blast's reach of the tank if
+            // it met nothing.
+            let elevation = watched.last().unwrap().elevation;
+            let mut fall = fall(0.0, 0.0);
+            fall.geometry = guard_of(&mut state, guard).geometry.unwrap();
+            let Reach::Power(power) = fall.reach(elevation) else {
+                panic!("some power reaches");
+            };
+            let tank = located(&state, guard) - state.planets[0].position;
+            let landing = fall.lands(elevation, power, tank.length()).unwrap();
+            assert!(landing.distance_to(tank) > GROUND_CLEARANCE, "{landing:?}");
+            continue;
+        }
+        assert_eq!(moves.len(), 1, "{watched:?}");
+        let drove = &watched[moves[0].clone()];
+        assert!(drove.iter().all(|seen| seen.drive == Some(-1.0)));
+        assert_eq!(watched[moves[0].end].halt, Some(GuardHalt::Arrived));
+        assert!(apart(&state) > clearance + 0.5, "{}", apart(&state));
+        assert!(rounds.len() >= 3, "{rounds:?}");
+        assert!(
+            rounds.iter().all(|&(target, _)| target == body),
+            "{rounds:?}"
+        );
+        assert!(rounds.iter().any(|&(_, struck)| struck), "{rounds:?}");
+    }
 }
 
 /// A guard ends a move once its tank has moved less than a quarter unit along
@@ -2493,6 +2850,26 @@ fn fly(state: &mut SpacewarsState, at: Vec2, velocity: Vec2) {
     ship.life = ship.life_max;
 }
 
+/// Holds ship 0's center of mass `at`, in units right of and above the top of
+/// the proving ground's planet, while its player holds the turn key `turn`
+/// down, and makes it whole.
+fn spin(state: &mut SpacewarsState, at: Vec2, turn: f32) {
+    let planet = state.planets[0];
+    let body = state.physics.ship_body(0);
+    let world = &state.physics.world;
+    let motion = world.motion(body).unwrap();
+    let center = world.center_of_mass(body).unwrap();
+    // Where the center of mass stands in the ship's own frame.
+    let offset = (center - motion.position).rotate_radians(-motion.angle);
+    let pivot = crate::physics::ship_pivot(ShipForm::Ship);
+    let ship = &mut state.ships[0];
+    let at = planet.position + Vec2::new(0.0, planet.radius) + at;
+    ship.position = at - pivot - offset.rotate_radians(ship.rotation_radians);
+    ship.velocity = Vec2::ZERO;
+    ship.turn = turn;
+    ship.life = ship.life_max;
+}
+
 /// What one of a guard's rounds was fired at, and whether it harmed the body a
 /// test watches.
 type Round = (Option<ShotBody>, bool);
@@ -2558,6 +2935,293 @@ fn a_guard_strikes_a_ship_as_it_flies_off_and_stops_once_it_is_gone() {
             assert_eq!(doing, quiet, "{velocity:?}");
         }
     }
+}
+
+/// A guard holds its fire at a ship flying low past its tank while the ship
+/// stands within [`friend_clearance`] of the tank, though it would aim ahead of
+/// the ship clear of it: a round can meet the ship before the aim and burst
+/// beside the tank. It strikes the ship with rounds that spare the tank. Here
+/// the ship flies level 6 above the top of the proving ground at 4.5 a second,
+/// either way. A guard that judged only its aim would harm its tank with a
+/// round at 70° that burst on the ship about 5 from the tank.
+#[test]
+fn a_guard_holds_its_fire_at_a_ship_flying_low_beside_its_tank() {
+    for way in [1.0, -1.0] {
+        let mut state = planet();
+        let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+        idle(&mut state, 60);
+        hold_post(&mut state, guard);
+        let (start, velocity) = (Vec2::new(-30.0 * way, 6.0), Vec2::new(4.5 * way, 0.0));
+        let flying = |state: &mut SpacewarsState, tick: usize| {
+            fly(state, start + velocity * (tick as f32 / 60.0), velocity);
+            park(state, 1);
+        };
+        let ship = ShotBody::Ship(0);
+        let (rounds, _) = engage(&mut state, guard, ship, 1400, flying);
+        let at_ship = rounds.iter().all(|&(target, _)| target == Some(ship));
+        assert!(rounds.len() >= 3 && at_ship, "{way}: {rounds:?}");
+        assert!(
+            rounds.iter().any(|&(_, struck)| struck),
+            "{way}: {rounds:?}"
+        );
+        let health = state.tank_snapshot(guard).unwrap().health;
+        assert_eq!(health, TANK_HEALTH, "{way}: {rounds:?}");
+    }
+}
+
+/// A guard holds its fire at a tank while a ship beside its own tank stands in
+/// its round's way, since the round would burst on the ship within a blast's
+/// reach of the guard's tank, and strikes the tank once the ship is out of the
+/// way. Here the ship hangs 13 left of and 8 above the top of the proving
+/// ground, toward a tank 16 along, and drifts back over the guard's tank at a
+/// unit a second, or flies in level 6 above the top from 30 right of it, over a
+/// tank 23 along, at 2 a second. A guard that judged only its target and where
+/// it aims harmed its tank with 5 rounds, and with 3, that burst on the ship.
+#[test]
+fn a_guard_holds_its_fire_where_its_round_would_meet_a_ship_beside_its_tank() {
+    for (along, start, velocity) in [
+        (-16.0, Vec2::new(-13.0, 8.0), Vec2::new(1.0, 0.0)),
+        (23.0, Vec2::new(30.0, 6.0), Vec2::new(-2.0, 0.0)),
+    ] {
+        let mut state = planet();
+        let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+        let opponent = place(&mut state, Vec2::Y, along, FIRST);
+        idle(&mut state, 60);
+        hold_post(&mut state, guard);
+        // A tank that rounds destroy leaves the game, and its health then reads
+        // as none, which falls below any.
+        let health = |state: &SpacewarsState| state.tank_snapshot(opponent).map(|tank| tank.health);
+        let mut healths = Vec::new();
+        let passing = |state: &mut SpacewarsState, tick: usize| {
+            healths.push(health(state));
+            fly(state, start + velocity * (tick as f32 / 60.0), velocity);
+            park(state, 1);
+        };
+        let (rounds, seen) = engage(&mut state, guard, ShotBody::Tank(guard), 1200, passing);
+        let tank = Some(ShotBody::Tank(opponent));
+        let too_close = Some(GuardHold::TooClose);
+        let held = seen
+            .iter()
+            .position(|seen| seen.target == tank && seen.hold == too_close);
+        let held = held.unwrap_or_else(|| panic!("{along}: {rounds:?}"));
+        let struck = health(&state) < healths[held];
+        assert!(struck, "{along}: {rounds:?}");
+        let health = state.tank_snapshot(guard).unwrap().health;
+        assert_eq!(health, TANK_HEALTH, "{along}: {rounds:?}");
+    }
+}
+
+/// A guard chooses only an opponent it can fight with a round that meets no
+/// other opponent beside its tank. Here a ship hangs 9 left of and 8 above the
+/// top of the proving ground, its center of mass 12.7 from the tank's, too
+/// near to fight and in the way of rounds at a tank 16 along that way, and the
+/// guard strikes a tank 23 along the other way instead. A guard that chose by
+/// its target alone would choose the nearer tank and hold its fire at it.
+#[test]
+fn a_guard_strikes_a_tank_clear_of_a_ship_beside_its_tank() {
+    let mut state = planet();
+    let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+    let near = place(&mut state, Vec2::Y, -16.0, FIRST);
+    let far = place(&mut state, Vec2::Y, 23.0, FIRST);
+    idle(&mut state, 60);
+    hold_post(&mut state, guard);
+    let hanging = |state: &mut SpacewarsState, _| {
+        fly(state, Vec2::new(-9.0, 8.0), Vec2::ZERO);
+        park(state, 1);
+    };
+    let (rounds, _) = engage(&mut state, guard, ShotBody::Tank(guard), 600, hanging);
+    let at_far = rounds
+        .iter()
+        .all(|&(target, _)| target == Some(ShotBody::Tank(far)));
+    assert!(rounds.len() >= 2 && at_far, "{rounds:?}");
+    let health = |tank| state.tank_snapshot(tank).unwrap().health;
+    assert!(health(far) < TANK_HEALTH, "{rounds:?}");
+    assert_eq!(health(near), TANK_HEALTH, "{rounds:?}");
+    assert_eq!(health(guard), TANK_HEALTH, "{rounds:?}");
+}
+
+/// A guard takes the hull of a ship beside its tank to fill all the hull
+/// reaches from the ship's center of mass, since the ship may turn as a round
+/// comes by. Here a ship hangs with its center of mass 2 left of and 10 above
+/// the top of the proving ground while its player turns it, and the guard's
+/// rounds at a tank 16 along that way would pass within the ship's reach. The
+/// guard strikes a tank 23 along the other way instead, unharmed. A guard that
+/// judged the ship's hull as it stands would fire at the nearer tank too, and
+/// the turning hull would meet one of those rounds beside the guard's tank.
+#[test]
+fn a_guard_strikes_a_tank_clear_of_the_reach_of_a_turning_ship() {
+    for turn in [1.0, -1.0] {
+        let mut state = planet();
+        let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+        let _near = place(&mut state, Vec2::Y, -16.0, FIRST);
+        let far = place(&mut state, Vec2::Y, 23.0, FIRST);
+        idle(&mut state, 60);
+        hold_post(&mut state, guard);
+        let turning = |state: &mut SpacewarsState, _| {
+            spin(state, Vec2::new(-2.0, 10.0), turn);
+            park(state, 1);
+        };
+        let (rounds, _) = engage(&mut state, guard, ShotBody::Tank(guard), 900, turning);
+        let target = Some(ShotBody::Tank(far));
+        let at_far = rounds.iter().all(|&(at, _)| at == target);
+        assert!(at_far && !rounds.is_empty(), "{turn}: {rounds:?}");
+        let health = |tank| state.tank_snapshot(tank).map_or(0.0, |tank| tank.health);
+        assert!(health(far) < TANK_HEALTH, "{turn}: {rounds:?}");
+        assert_eq!(health(guard), TANK_HEALTH, "{turn}: {rounds:?}");
+    }
+}
+
+/// A guard judges which opponents stand in the way of the round it would fire
+/// at the target it keeps, the bracket's, not of the one it would begin with
+/// there. Here a ship hangs 4 left of and 10 above the top of the proving
+/// ground, and the guard's first round at a tank 16 along that way reads as
+/// one that met something, which raises the barrel. The guard's next round
+/// there would come within the ship's reach beside its tank, though one from
+/// where it began passes clear of it, and the guard strikes a tank 23 along
+/// the other way instead. A guard that judged the round it would begin with
+/// would keep the nearer tank as its target and hold its fire at it for good.
+#[test]
+fn a_guard_turns_from_a_target_whose_raised_round_meets_a_ship_beside_its_tank() {
+    let mut state = planet();
+    let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+    let near = place(&mut state, Vec2::Y, -16.0, FIRST);
+    let far = place(&mut state, Vec2::Y, 23.0, FIRST);
+    idle(&mut state, 60);
+    hold_post(&mut state, guard);
+    let mut rewritten = None;
+    let hanging = |state: &mut SpacewarsState, _| {
+        if rewritten.is_none() {
+            let at_near = |target| target == Some(ShotBody::Tank(near));
+            meet_something(state, guard, at_near, &mut rewritten);
+        }
+        fly(state, Vec2::new(-4.0, 10.0), Vec2::ZERO);
+        park(state, 1);
+    };
+    let (rounds, seen) = engage(&mut state, guard, ShotBody::Tank(guard), 900, hanging);
+    let blocked = Some(GuardLesson::Learned(Outcome::Blocked));
+    assert!(seen.iter().any(|seen| seen.last == blocked), "{rounds:?}");
+    let at_near = Some(ShotBody::Tank(near));
+    let at_near = rounds.iter().filter(|&&(at, _)| at == at_near).count();
+    assert_eq!(at_near, 1, "{rounds:?}");
+    let health = |tank| state.tank_snapshot(tank).map_or(0.0, |tank| tank.health);
+    assert!(health(far) < TANK_HEALTH, "{rounds:?}");
+    assert_eq!(health(guard), TANK_HEALTH, "{rounds:?}");
+}
+
+/// A guard drives away from a ship flying low past its tank by where the ship
+/// stands, not by where it aims ahead of it, since a move goes on only while
+/// its target stands on the side of the tank it stood on as the move began.
+/// Here the ship flies as in the test above, over ground rebuilt smooth, and
+/// the guard is free to drive. A guard that took a move's way from its aim
+/// would set out toward the ship while it aimed beyond the tank, and the move
+/// would end lost at the next plan, one of the guard's moves spent.
+#[test]
+fn a_guard_drives_away_from_where_a_low_ship_stands() {
+    for way in [1.0, -1.0] {
+        let mut state = smooth();
+        let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+        idle(&mut state, 60);
+        assert!(state.guard_tank(guard));
+        let (start, velocity) = (Vec2::new(-30.0 * way, 6.0), Vec2::new(4.5 * way, 0.0));
+        let flying = |state: &mut SpacewarsState, tick: usize| {
+            fly(state, start + velocity * (tick as f32 / 60.0), velocity);
+            park(state, 1);
+        };
+        let (_, seen) = engage(&mut state, guard, ShotBody::Ship(0), 1200, flying);
+        let begun: Vec<usize> = (1..seen.len())
+            .filter(|&tick| seen[tick].moves > seen[tick - 1].moves)
+            .collect();
+        assert!(!begun.is_empty(), "{way}");
+        // Each move goes on past the next plan after it begins.
+        let plan = GUARD_PLAN_TICKS as usize + 2;
+        for &tick in &begun {
+            let next = &seen[tick..(tick + plan).min(seen.len())];
+            let lost = next.iter().any(|seen| seen.halt == Some(GuardHalt::Lost));
+            assert!(!lost, "{way}: the move begun at {tick} was lost");
+        }
+        let health = state.tank_snapshot(guard).unwrap().health;
+        assert_eq!(health, TANK_HEALTH, "{way}");
+    }
+}
+
+/// A guard drives away from an opponent in its round's way, rather than from
+/// its target, so it drives even for a target beyond its pursuit range. Here
+/// the guard, free to drive over ground rebuilt smooth, fights a ship hanging
+/// 20 above the ground 45 along, and then a second ship comes to hang 3 right
+/// of and 7 above the top of the planet, beside its tank and in the way of its
+/// rounds. The guard drives away from the second ship, and fights again from
+/// where it stops, unharmed. A guard that drove away from its target would not
+/// set out for one beyond its pursuit range, and would hold its fire.
+#[test]
+fn a_guard_drives_away_from_an_opponent_in_its_rounds_way() {
+    let mut state = smooth();
+    let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+    idle(&mut state, 60);
+    assert!(state.guard_tank(guard));
+    let scene = |state: &mut SpacewarsState, tick: usize| {
+        if tick >= 400 {
+            fly(state, Vec2::new(3.0, 7.0), Vec2::ZERO);
+        } else {
+            park(state, 0);
+        }
+        hang(state, 1, 45.0, 20.0);
+    };
+    let (rounds, seen) = engage(&mut state, guard, ShotBody::Tank(guard), 1600, scene);
+    let away = seen.iter().position(|seen| {
+        seen.target == Some(ShotBody::Ship(0)) && seen.hold == Some(GuardHold::Driving)
+    });
+    let away = away.unwrap_or_else(|| panic!("{rounds:?}"));
+    assert!(away >= 400, "{away}");
+    assert!(rounds.len() > seen[away].fired as usize, "{rounds:?}");
+    let health = state.tank_snapshot(guard).unwrap().health;
+    assert_eq!(health, TANK_HEALTH, "{rounds:?}");
+}
+
+/// A guard fights a ship that brakes to hang clear of its tank, though it held
+/// its fire as too close while the ship came in, since it judges afresh at
+/// each plan whether the ship, or where it aims ahead of the ship, stands too
+/// near the tank. Here the ship flies in at 3.5 a second, 8 above the top of
+/// the proving ground, and brakes at 2.5 a second² to hang 12 along, 14.7 from
+/// the tank, within a unit of where the guard last aimed ahead of it too near
+/// the tank. A guard that spent the ship for that aim would hold its fire at
+/// it for good.
+#[test]
+fn a_guard_fights_a_ship_that_comes_to_hang_clear_of_its_tank() {
+    let mut state = planet();
+    let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+    idle(&mut state, 60);
+    hold_post(&mut state, guard);
+    let ship = ShotBody::Ship(0);
+    // It flies 25.55 from 40 along, then brakes over 2.45, hanging from tick
+    // 522.
+    let cruise = 25.55 / 3.5;
+    let mut spends = false;
+    let braking = |state: &mut SpacewarsState, tick: usize| {
+        let t = tick as f32 / 60.0;
+        let braked = (t - cruise).clamp(0.0, 1.4);
+        let along = -40.0 + 3.5 * t.min(cruise) + 3.5 * braked - 1.25 * braked * braked;
+        fly(
+            state,
+            Vec2::new(along, 8.0),
+            Vec2::new(3.5 - 2.5 * braked, 0.0),
+        );
+        park(state, 1);
+        spends |= guard_of(state, guard)
+            .spent
+            .iter()
+            .any(|spent| spent.body == ship);
+    };
+    let (rounds, seen) = engage(&mut state, guard, ship, 1122, braking);
+    assert!(!spends, "{rounds:?}");
+    let too_close = seen[..522]
+        .iter()
+        .any(|seen| seen.hold == Some(GuardHold::TooClose));
+    assert!(too_close, "{rounds:?}");
+    let hanging = seen[1121].fired - seen[522].fired;
+    assert!(hanging >= 3, "{hanging}: {rounds:?}");
+    assert!(rounds.iter().any(|&(_, struck)| struck), "{rounds:?}");
+    let health = state.tank_snapshot(guard).unwrap().health;
+    assert_eq!(health, TANK_HEALTH, "{rounds:?}");
 }
 
 /// A guard raises its barrel for a ship that will come too close while its
@@ -2757,15 +3421,16 @@ fn a_guard_holds_its_fire_at_a_ship_a_friend_stands_near() {
 fn a_guard_holds_its_fire_for_a_friend_beside_the_aim_it_keeps() {
     let mut state = smooth();
     let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
-    let friend = place(&mut state, Vec2::Y, 14.0, Allegiance::INITIAL_GOVERNMENT);
+    let friend = place(&mut state, Vec2::Y, 29.0, Allegiance::INITIAL_GOVERNMENT);
     idle(&mut state, 60);
     hold_post(&mut state, guard);
-    // Held where it hangs, flying down past the guard toward the friend's side.
+    // Held where it hangs, flying down and away from the guard toward the
+    // friend.
     let diving = |state: &mut SpacewarsState| {
-        hang_ship(state, -12.0, 8.0);
+        hang_ship(state, 8.0, 10.0);
         let planet = state.planets[0];
         let up = (state.ships[0].position - planet.position).normalized();
-        state.ships[0].velocity = Vec2::new(up.y, -up.x) * 4.0 - up * 3.0;
+        state.ships[0].velocity = Vec2::new(up.y, -up.x) * 3.0 - up * 3.0;
     };
     for _ in 0..120 {
         diving(&mut state);
@@ -2776,7 +3441,7 @@ fn a_guard_holds_its_fire_for_a_friend_beside_the_aim_it_keeps() {
         idle(&mut state, 1);
     }
     diving(&mut state);
-    // The aim at 80°, which the guard would keep, on a planet that stands
+    // The aim at 70°, which the guard would keep, on a planet that stands
     // still, for the ship where the next step's plan meets it.
     let planet = state.planets[0];
     let velocity = state.ships[0].velocity;
@@ -2784,22 +3449,24 @@ fn a_guard_holds_its_fire_for_a_friend_beside_the_aim_it_keeps() {
     let ship = ship.position - velocity / 60.0;
     let mut fall = guard_of(&mut state, guard).aimed.expect("a round fired");
     fall.geometry.target = ship - planet.position;
-    let (kept, _) = fall.lead(MAX_RAISED_ELEVATION, velocity).unwrap();
+    let raised = START_ELEVATION + 2.0 * RAISE;
+    let (kept, power) = fall.lead(raised, velocity).unwrap();
     let fresh = fall.begin(velocity).1;
     let clearance = friend_clearance(ShotBody::Ship(0));
     let near = |target: Vec2| state.tank_friend_near(guard, planet.position + target, clearance);
     assert_eq!(near(kept.geometry.target), Some(ShotBody::Tank(friend)));
     assert_eq!(near(fresh.geometry.target), None);
     assert_eq!(near(ship - planet.position), None);
-    // The guard stands as if it had begun at 80°, with no round in flight.
+    // The guard stands as if it had begun at 70°, with no round in flight.
     let own = guard_of(&mut state, guard);
-    own.bracket.elevation = MAX_RAISED_ELEVATION;
-    own.began_at = MAX_RAISED_ELEVATION;
+    own.bracket.elevation = raised;
+    own.bracket.power = power;
+    own.began_at = raised;
     own.geometry = Some(kept.geometry);
     own.pending = None;
     idle(&mut state, 1);
     let seen = state.tank_guard(guard).unwrap();
-    assert_eq!(seen.elevation, MAX_RAISED_ELEVATION, "{seen:?}");
+    assert_eq!(seen.elevation, raised, "{seen:?}");
     assert_eq!(seen.hold, Some(GuardHold::FriendNear), "{seen:?}");
 }
 
@@ -2842,7 +3509,7 @@ fn a_guard_holds_its_fire_for_a_friend_beside_the_aim_it_chooses_by() {
     let mut fall = guard_of(&mut state, guard).aimed.expect("a round fired");
     fall.geometry.target = ship - planet.position;
     let raised = START_ELEVATION + RAISE;
-    let (kept, _) = fall.lead(raised, velocity).unwrap();
+    let (kept, power) = fall.lead(raised, velocity).unwrap();
     let fresh = fall.begin(velocity).1;
     let clearance = friend_clearance(ShotBody::Ship(0));
     let near = |target: Vec2| state.tank_friend_near(guard, planet.position + target, clearance);
@@ -2852,6 +3519,7 @@ fn a_guard_holds_its_fire_for_a_friend_beside_the_aim_it_chooses_by() {
     // The guard stands as if it had begun at 60°, with no round in flight.
     let own = guard_of(&mut state, guard);
     own.bracket.elevation = raised;
+    own.bracket.power = power;
     own.began_at = raised;
     own.geometry = Some(kept.geometry);
     own.pending = None;
