@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/engine-chess",
     "crates/engine-chess-board",
+    "crates/engine-chess-save",
     "crates/engine-common",
     "crates/engine-core",
     "crates/engine-gravity",
