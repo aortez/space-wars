@@ -3523,6 +3523,14 @@ fn chess_a_match_over_visits_ends_with_its_run_and_saves_nothing_through_the_rea
             assert_eq!(state.chess_run.as_ref().unwrap().visits, 3);
             assert_unchanged(&stored, &config, "after three visits");
 
+            // A person's unfinished game, kept as the standalone Chess board
+            // keeps it, comes through the rest untouched, and the birds never
+            // take it up.
+            keep_a_human_game(&config);
+            let stored = files_under(&config);
+            let save = config.join(engine_chess_save::FILE_NAME);
+            let written = last_written(&save);
+
             // Leaving the Clock ends its run, and the match with it. The
             // next run, from the same seed, sets out the same match from the
             // start.
@@ -3558,8 +3566,38 @@ fn chess_a_match_over_visits_ends_with_its_run_and_saves_nothing_through_the_rea
                 &config,
                 "after leaving the Clock and restarting the app",
             );
+            assert_eq!(last_written(&save), written);
         },
     );
+}
+
+/// Keeps a person's unfinished game in `config` through the slot that the
+/// standalone Chess board will keep it in.
+fn keep_a_human_game(config: &Path) {
+    use engine_chess_save::{Checkpoint, Found, GameId, Player, Players, Slot};
+    let mut game = engine_chess::Game::new(1, engine_chess::Position::initial());
+    for text in ["a2a3", "h7h6", "b2b3"] {
+        let action = engine_chess::Action::Move(engine_chess::Move::parse(text).unwrap());
+        let player = game.position().side_to_move();
+        game.apply(game.revision(), player, action).unwrap();
+    }
+    let players = Players {
+        white: Player::Human,
+        black: Player::Computer(engine_chess::search::Level::Normal),
+    };
+    let (slot, found) = Slot::open(config).unwrap();
+    assert_eq!(found, Found::Empty);
+    slot.begin(Checkpoint::new(GameId(399), players, 7, &game).unwrap());
+    let status = slot.flush(TRANSITION_TIMEOUT);
+    assert_eq!(status.saved, Some((GameId(399), 3)), "{status:?}");
+}
+
+/// The file's inode and when it was last written. Writing the same bytes
+/// again would change one or the other.
+fn last_written(path: &Path) -> (u64, SystemTime) {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::metadata(path).unwrap();
+    (metadata.ino(), metadata.modified().unwrap())
 }
 
 /// A match at the chess board followed through `clock state`: the match as

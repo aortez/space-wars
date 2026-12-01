@@ -3653,12 +3653,16 @@ controller's right shoulder, sends them home.
   the client without warning, as a power cut would, and starts it again on
   the same configuration. Its Clock has no match, and its first visit opens
   with the same move again.
-- **Nothing is saved.** The client writes only under its configuration
-  directory. Once the Clock has first started, nothing there changes through
-  the visits, sending the birds home, leaving the Clock and restarting the
-  app: every file stays byte for byte as it was, and none comes or goes. Nor
-  does Clock chess read anything back, since a restarted app starts the match
-  afresh.
+- **Nothing is saved, and a person's saved game is left alone.** The client
+  writes only under its configuration directory. Once the Clock has first
+  started, nothing there changes through the three visits: every file stays
+  byte for byte as it was, and none comes or goes. The test then keeps a
+  person's unfinished game there, through the slot that the standalone Chess
+  board will keep it in (#399). Through leaving the Clock, a visit, restarting
+  the app and sending the birds home, that file and every other stays as it
+  was, and the save keeps its inode and the time it was written. Nor does
+  Clock chess read anything back: a restarted app starts the birds' match
+  afresh, not from the person's game.
 
 The rest of what #407 asks of a match would take a UI test too long, so
 `scenario-clock`'s unit tests hold it:
