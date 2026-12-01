@@ -11,3 +11,4 @@ description = "Keeps the one unfinished game that people play at the Chess board
 engine-chess = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+tempfile = { workspace = true }
