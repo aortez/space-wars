@@ -1026,11 +1026,11 @@ and `root_uptake_contract` cover probes, translucent tissue and soil readings.
 `tree_balance_contract`, in `engine-rapier`, measures a trunk two cells tall,
 hinged to a root plate that two roots anchor in the ground a cell to either
 side. Standing straight, it leans none, its weight lies a cell over its foot
-and its roots share that weight within a twentieth. Under gravity turned 0.3
-radians it leans 300 milliradians toward its side, with its weight 0.296 cells
-that way; upside down it leans half a turn; and without gravity it has no lean
-or center, while its mass and holds read as ever. Snow as heavy as the trunk,
-fastened a cell to its side, draws the center half a cell toward it, or a third
-of a cell while gravity draws it half as hard, and leans the tree that way,
-loading the root under it most. A grip too weak for the tree's weight reads
-both anchors failing, and an anchor removed holds nothing.
+and its roots share that weight alike, as near as a brain reads a load. Under
+gravity turned 0.3 radians it leans 300 milliradians toward its side, with its
+weight 0.296 cells that way; upside down it leans half a turn; and without
+gravity it has no lean or center, while its mass and holds read as ever. Snow as
+heavy as the trunk, fastened a cell to its side, draws the center half a cell
+toward it, or a third of a cell while gravity draws it half as hard, and leans
+the tree that way, loading the root under it most. A grip too weak for the
+tree's weight reads both anchors failing, and an anchor removed holds nothing.

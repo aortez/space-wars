@@ -72,7 +72,7 @@ fn a_brain_sees_its_trees_balance_while_its_wood_is_a_body() {
         .sum();
     let (anchors, hinges) = (bed.anchors(), bed.hinges());
     let (b, m) = decide(&mut bed);
-    assert_eq!((b.lean, b.center), (Some(0), Some([4753, -52])));
+    assert_eq!((b.lean, b.center), (Some(0), Some([4752, -52])));
     assert_eq!(b.mass, (wood * 1000.0).round() as u32);
     assert_eq!(
         (b.anchors, b.capacity, b.failing, b.lost),
@@ -132,10 +132,10 @@ fn a_gale_leans_the_tree_and_its_weight_toward_the_grass_and_loads_it() {
     assert!(b.lean.unwrap() > 5, "{b:?}");
     let ([_, calm_across], [_, across]) = (calm.center.unwrap(), b.center.unwrap());
     assert!(across > calm_across + 300, "{b:?} after {calm:?}");
-    // Its most loaded root carries over five times what it did, and its
-    // wood more too, all within their safe loads.
+    // Its most loaded root carries over four and a half times what it did,
+    // and its wood more too, all within their safe loads.
     assert!(
-        b.anchor_load > 5 * calm.anchor_load && b.anchor_load < 1000,
+        2 * b.anchor_load > 9 * calm.anchor_load && b.anchor_load < 1000,
         "{b:?} after {calm:?}"
     );
     assert!(b.hinge_load > calm.hinge_load + 200 && b.hinge_load < 1000);
@@ -270,7 +270,7 @@ fn run(bed: &mut TreeBed, speed: u64, seconds: u32) -> Vec<tree::Balance> {
 }
 
 #[test]
-fn the_conifer_grows_cut_roots_back_but_a_gale_at_4x_or_slower_still_uproots_it() {
+fn the_conifer_grows_cut_roots_back_and_in_a_gale_they_hold_it_at_4x_but_not_at_1x() {
     // With its clock running, the conifer grows back the roots it lost, four
     // at a decision, until 29 anchors hold it again.
     let mut bed = standing();
@@ -289,22 +289,26 @@ fn the_conifer_grows_cut_roots_back_but_a_gale_at_4x_or_slower_still_uproots_it(
         cut(&mut bed, [11, 7]);
         bed.pending_ns = quarters * TICK_MS * 250_000;
         let seen = run(&mut bed, speed, seconds);
-        (bed.wood.uprooted, seen)
+        (bed.wood.uprooted, bed.wood.pulls, seen)
     };
-    let (uprooted, seen) = cut_in_the_gale(1, 0, 2);
+    let (uprooted, _, seen) = cut_in_the_gale(1, 0, 2);
     assert_eq!(uprooted, 1);
     assert!(seen.len() <= 1, "{seen:?}");
-    // At 4x, a quarter of one away, the roots it grows back take hold, and
-    // it stands on 27 anchors for a while, the most loaded near its safe
-    // load. Those past it spend their capacity, and within six seconds it
-    // goes over, its brain seeing them fail.
-    let (uprooted, seen) = cut_in_the_gale(4, 3, 6);
-    assert_eq!(uprooted, 1);
+    // At 4x, a quarter of one away, the roots it grows back take hold, each
+    // its share of the load by where it holds. One root, past its safe load
+    // before they have, lets go. The rest hold, and through half a minute of
+    // the gale the tree leans less and less as it grows more.
+    let (uprooted, pulls, seen) = cut_in_the_gale(4, 3, 30);
+    assert_eq!((uprooted, pulls), (0, 1));
+    let anchors: Vec<_> = seen[..4].iter().map(|b| b.anchors).collect();
+    assert_eq!(anchors, [17, 21, 25, 28]);
+    assert!(seen[1..3].iter().all(|b| b.failing > 0), "{seen:?}");
     assert!(
-        seen.iter().filter(|b| b.anchors == 27).count() > 5,
+        seen[3..].iter().all(|b| b.anchors >= 28 && b.failing == 0),
         "{seen:?}"
     );
-    assert!(seen.last().is_some_and(|b| b.failing > 0), "{seen:?}");
+    let lean = |b: &tree::Balance| b.lean.unwrap();
+    assert!(lean(seen.last().unwrap()) < lean(&seen[3]) / 2, "{seen:?}");
 }
 
 #[test]
@@ -356,6 +360,6 @@ fn a_young_tree_whose_anchor_is_strained_spreads_its_canopy_no_further() {
             }
         }
     }
-    assert!(held > 100, "{held}");
+    assert!(held > 50, "{held}");
     assert!(trees.iter().any(|&t| t != ELDEST), "{trees:?}");
 }

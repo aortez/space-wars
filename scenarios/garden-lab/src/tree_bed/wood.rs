@@ -669,6 +669,7 @@ impl TreeBed {
                 .set_gravity_scale(snow.body(), snow.share(), true);
         }
         self.grip(dt);
+        self.damp_plates();
         self.blow(dt);
         self.world.step(dt);
         self.let_go();

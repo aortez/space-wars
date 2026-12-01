@@ -1759,6 +1759,32 @@ impl PhysicsWorld {
         true
     }
 
+    /// How fast a body's own motion dies away, linear then angular, as its
+    /// spec's `linear_damping` and `angular_damping` set them.
+    pub fn damping(&self, id: BodyId) -> Option<(f32, f32)> {
+        let body = self.raw.bodies.get(self.body_handle(id)?)?;
+        Some((body.linear_damping(), body.angular_damping()))
+    }
+
+    /// Change how fast a body's own motion dies away without rebuilding it,
+    /// as its spec's `linear_damping` and `angular_damping` set it. Refused
+    /// for a missing body or a rate that is negative or not finite.
+    pub fn set_damping(&mut self, id: BodyId, linear: f32, angular: f32) -> bool {
+        if !(linear.is_finite() && linear >= 0.0 && angular.is_finite() && angular >= 0.0) {
+            return false;
+        }
+        let Some(before) = self.damping(id) else {
+            return false;
+        };
+        if before != (linear, angular) {
+            let body = self.body_mut(id).expect("a body with damping");
+            body.set_linear_damping(linear);
+            body.set_angular_damping(angular);
+            self.invalidate_gravity(GravityInvalidation::ExternalEdit);
+        }
+        true
+    }
+
     /// Change acceleration without rebuilding a body or discarding its contacts.
     pub fn set_gravity_scale(&mut self, id: BodyId, scale: f32, wake_up: bool) -> bool {
         if !scale.is_finite() {
