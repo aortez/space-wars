@@ -3188,12 +3188,12 @@ export component MainWindow inherits Window {
                     x: 11px; y: 35px; width: parent.width - 22px; height: max(1px, parent.height - 61px);
                     background: #0b1520; clip: true;
                     if root.training-points.length > 0 && !root.duck-chart-zero: Text {
-                        x: 0px; y: 0px; width: 30px; height: 12px; text: root.duck-plot-top;
+                        x: 0px; y: 0px; width: 30px; height: 16px; text: root.duck-plot-top;
                         color: #aab6c0; font-size: 10px; horizontal-alignment: right; overflow: clip;
                     }
                     if root.training-points.length > 0 && !root.duck-chart-zero: Text {
-                        x: 0px; y: parent.height - 12px; width: 30px; height: 12px; text: "0";
-                        color: #aab6c0; font-size: 10px; horizontal-alignment: right;
+                        x: 0px; y: parent.height - 16px; width: 30px; height: 16px; text: "0";
+                        color: #aab6c0; font-size: 10px; horizontal-alignment: right; vertical-alignment: TextVerticalAlignment.bottom;
                     }
                     Rectangle {
                         x: 34px; width: parent.width - 34px; height: parent.height;
@@ -3202,7 +3202,7 @@ export component MainWindow inherits Window {
                         changed height => { root.duck-plot-resized(self.width, self.height); }
                         Image { width: parent.width; height: parent.height; source: root.duck-plot; image-fit: fill; }
                         for boundary in root.duck-mix-changes: Text {
-                            x: 7px + boundary * (parent.width - 10px); y: 0px; width: 28px; height: 13px;
+                            x: 7px + boundary * (parent.width - 10px); y: 0px; width: 28px; height: 16px;
                             text: "Mix"; color: #add5c8; font-size: 10px;
                         }
                     }
