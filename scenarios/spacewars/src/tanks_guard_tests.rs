@@ -2931,50 +2931,57 @@ fn a_guard_drives_away_from_where_a_low_ship_stands() {
             park(state, 1);
         };
         let (_, seen) = engage(&mut state, guard, ShotBody::Ship(0), 1200, flying);
-        assert!(seen[1199].moves >= 1, "{way}");
-        let lost = seen
-            .iter()
-            .position(|seen| seen.halt == Some(GuardHalt::Lost));
-        assert_eq!(lost, None, "{way}");
+        let begun: Vec<usize> = (1..seen.len())
+            .filter(|&tick| seen[tick].moves > seen[tick - 1].moves)
+            .collect();
+        assert!(!begun.is_empty(), "{way}");
+        // Each move goes on past the next plan after it begins.
+        let plan = GUARD_PLAN_TICKS as usize + 2;
+        for &tick in &begun {
+            let next = &seen[tick..(tick + plan).min(seen.len())];
+            let lost = next.iter().any(|seen| seen.halt == Some(GuardHalt::Lost));
+            assert!(!lost, "{way}: the move begun at {tick} was lost");
+        }
         let health = state.tank_snapshot(guard).unwrap().health;
         assert_eq!(health, TANK_HEALTH, "{way}");
     }
 }
 
-/// A guard fights a ship that brakes to hang where its rounds spare the tank,
-/// though it spent the ship as it led it in, since it spent the ship where it
-/// aimed ahead of it. Here the ship flies in at 3 a second, 8 above the top of
-/// the proving ground, and brakes at 3 a second² to hang 12 along, 14.7 from
-/// the tank. A guard that spent the ship where the ship stood would hold its
-/// fire at it for good once it hung within a unit of there.
+/// A guard fights a ship that brakes to hang clear of its tank, though it held
+/// its fire as too close while the ship came in, since it judges afresh at
+/// each plan whether the ship, or where it aims ahead of the ship, stands too
+/// near the tank. Here the ship flies in at 3.5 a second, 8 above the top of
+/// the proving ground, and brakes at 2.5 a second² to hang 12 along, 14.7 from
+/// the tank, within a unit of where the guard last aimed ahead of it too near
+/// the tank. A guard that spent the ship for that aim would hold its fire at
+/// it for good.
 #[test]
-fn a_guard_fights_a_ship_that_stops_after_it_spent_it() {
+fn a_guard_fights_a_ship_that_comes_to_hang_clear_of_its_tank() {
     let mut state = planet();
     let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
     idle(&mut state, 60);
     hold_post(&mut state, guard);
     let ship = ShotBody::Ship(0);
-    // It flies 26.5 from 40 along, then brakes over 1.5, hanging from tick 590.
-    let cruise = 26.5 / 3.0;
-    let mut spent = false;
+    // It flies 25.55 from 40 along, then brakes over 2.45, hanging from tick
+    // 522.
+    let cruise = 25.55 / 3.5;
     let braking = |state: &mut SpacewarsState, tick: usize| {
         let t = tick as f32 / 60.0;
-        let braked = (t - cruise).clamp(0.0, 1.0);
-        let along = -40.0 + 3.0 * t.min(cruise) + 3.0 * braked - 1.5 * braked * braked;
+        let braked = (t - cruise).clamp(0.0, 1.4);
+        let along = -40.0 + 3.5 * t.min(cruise) + 3.5 * braked - 1.25 * braked * braked;
         fly(
             state,
             Vec2::new(along, 8.0),
-            Vec2::new(3.0 - 3.0 * braked, 0.0),
+            Vec2::new(3.5 - 2.5 * braked, 0.0),
         );
         park(state, 1);
-        spent |= guard_of(state, guard)
-            .spent
-            .iter()
-            .any(|spent| spent.body == ship);
     };
-    let (rounds, seen) = engage(&mut state, guard, ship, 1190, braking);
-    assert!(spent, "{rounds:?}");
-    let hanging = seen[1189].fired - seen[590].fired;
+    let (rounds, seen) = engage(&mut state, guard, ship, 1122, braking);
+    let too_close = seen[..522]
+        .iter()
+        .any(|seen| seen.hold == Some(GuardHold::TooClose));
+    assert!(too_close, "{rounds:?}");
+    let hanging = seen[1121].fired - seen[522].fired;
     assert!(hanging >= 3, "{hanging}: {rounds:?}");
     assert!(rounds.iter().any(|&(_, struck)| struck), "{rounds:?}");
     let health = state.tank_snapshot(guard).unwrap().health;

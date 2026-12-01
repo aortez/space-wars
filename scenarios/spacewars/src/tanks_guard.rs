@@ -600,8 +600,15 @@ impl Fall {
         if near(self.geometry.target) || near(opponent) {
             return false;
         }
+        !self.comes_down_beside(elevation, power, tank)
+    }
+
+    /// Whether a round fired at `elevation` with `power` would come down to
+    /// the height of the tank whose center of mass stands at `tank` within
+    /// [`GROUND_CLEARANCE`] of it, if it met nothing on its way.
+    fn comes_down_beside(self, elevation: f32, power: f32, tank: Vec2) -> bool {
         let landing = self.lands(elevation, power, tank.length());
-        landing.is_none_or(|at| at.distance_to(tank) >= GROUND_CLEARANCE)
+        landing.is_some_and(|at| at.distance_to(tank) < GROUND_CLEARANCE)
     }
 
     /// This fall with its target moved on to where an opponent moving at
@@ -1137,12 +1144,17 @@ impl Guard {
                 Reach::TooFar => Some(GuardHold::OutOfReach),
             };
             // Rounds raised the barrel past where the reckoning reaches the
-            // target, or the round the bracket gives would harm the tank, so
-            // the guard can't serve the target from here.
-            let harms = hold.is_some() && matches!(reach, Reach::Power(_));
-            if (raised || harms)
-                && let (Some(hold), Some(begun)) = (hold, self.geometry)
-            {
+            // target, or the power the bracket gives would bring the round
+            // down beside the tank, so the guard can't serve the target from
+            // here until it begins again. Whether the target, or where the
+            // guard aims ahead of it, stands too near the tank, the guard
+            // judges afresh at each plan, so it doesn't spend the target for
+            // that.
+            let spends = match reach {
+                Reach::Power(_) => aimed.comes_down_beside(elevation, power, here),
+                Reach::TooClose(_) | Reach::TooFar => raised,
+            };
+            if spends && let (Some(hold), Some(begun)) = (hold, self.geometry) {
                 self.spend(target, begun, hold);
             }
             // An aim the guard keeps ahead of its target may lie elsewhere than
