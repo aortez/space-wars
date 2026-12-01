@@ -3994,6 +3994,133 @@ leaves 5 ms to spare. A visit costs no more as it goes on: in its tenth
 minute the loop took 1.8 ms at the mean on the HyperPixel and 6.6 ms on the
 Picade, against 2.1 and 7.2 to 7.3 ms in its first.
 
+#### The birds' searches on the cabinets (2026-11-30)
+
+A trial build of main at 70735bab ran on the same two cabinets, from `/tmp`
+in the raster renderer. Its settings had auto-start off, the Clock chosen in
+the launcher, the 12-hour format with the date shown and the events off. The
+client was started with `--seed 809`, so the run's first match again has the
+crow play White at 100,000 positions a move, the most a bird can draw, and the
+duck at 50,119. On each cabinet the trial asked for one whole visit with
+`clock trigger chess`. Then it asked for eight short ones, each sent home
+during a search of the crow's, and a last one that it left for the launcher
+during a search. The run's records stay on the workstation.
+
+The whole visit played 193 actions, as the last trial's did. Its time for
+play was up 9 minutes 50 seconds in, and it was gone with `time-up` after
+35,860 ticks on the Picade and 35,857 on the HyperPixel, as before.
+
+A test build timed the searches of the match's first 194 actions three times
+on each cabinet and once on the workstation, 4,000 positions a quota, as the
+Clock's thread takes them.
+
+| Machine | The crow's search, 100,000 positions: median, longest | The duck's, 50,119 positions: median, longest | The longest quota | Making a search, at most |
+| --- | --- | --- | --- | --- |
+| Workstation | 14.3, 19.4 ms | 6.9, 9.4 ms | 1.0 ms | 0.03 ms |
+| HyperPixel | 38.2 to 38.3, 52.4 ms | 18.8 to 19.0, 25.8 ms | 4.0 ms | 1.0 ms |
+| Picade | 94.1 to 94.9, 129.5 ms | 46.3 to 46.5, 61.6 ms | 6.9 ms | 1.6 ms |
+
+The crow's search took at most 26 quotas and the duck's 13. The crow's 58th
+move needed none: it had one legal move, and a search that has finished when
+it is made needs no thread.
+
+No search goes past the shared caps. A bird's strength is drawn within 1,000
+and 100,000 positions a move, and `SearchJob::new` holds every search's depth,
+captures and table within `MAX_DEPTH`, `MAX_QUIESCENCE` and `MAX_TABLE_BITS`.
+The birds' most, 100,000 positions, is a hundredth of `MAX_PLAY_NODES`, and
+their table is Normal's 1 MiB, a sixty-fourth of the 64 MiB cap. While one of
+24 searches ran, the test build's resident memory rose by 1.9 MiB at most, and
+the allocator kept what a search gave back for the next. After the first
+search the test build held 6.4 MiB, and from the tenth to the 24th 7.3 MiB,
+the same to the KiB on both cabinets.
+
+The test build also let searches go as `Play` does when the birds are sent
+home. It took each of the match's first 100 actions twice, with two draws: it
+set the search going, advanced it a frame of 16.7 ms at a time and dropped it
+at a moment drawn at random. 97 of each 100 were still searching when they
+were dropped. The table gives how long the drop took to return and how long
+until the search's work, its table with it, had gone.
+
+| Machine | The drop returned: median, longest | The work had gone: median, 95th percentile, longest |
+| --- | --- | --- |
+| Workstation, once | 1, 4 µs | 7, 19, 64 µs |
+| HyperPixel | 3 to 4, 23 µs | 48 to 49, 73, 142 µs |
+| Picade | 11 to 12, 444 µs | 128 to 141, 224 to 235, 1,105 µs |
+
+In the client, the test build watched the client's threads every millisecond
+and sent the birds home with `spacewars-cli input press`. It pressed Next and
+a player's join in turn. Next is `west` on the Picade, its upper-right blue
+button, and `right-shoulder` on the HyperPixel, and the join is `north` on
+both. Each press came 0, 100, 200 or 300 ms into the crow's search. From the
+moment the test build ran the press until the search's thread had ended took
+80 to 116 ms on the Picade and 83 to 117 ms on the HyperPixel. The CLI's way
+to the Clock is most of that. Asking the client anything took the CLI 46 ms
+at the median on the Picade and 49 ms on the HyperPixel, and a press asks
+twice, once for the screen it is pressed on and then to press. Each visit
+recorded its ending, `next` or `player`, and no search began after it.
+Leaving the Clock 150 ms into a search, by pausing and choosing Return to
+launcher, ended the search's thread 183 ms after the pause was asked for, on
+both cabinets.
+
+The trial traced the whole visit as the last trial did, 240 loops at a time,
+back to back. This time it used `render-trace start-work`, whose host clocks
+time the Clock's step apart from the rest of the loop. They cost the loop 0.4
+ms at the mean on the Picade and 0.05 ms on the HyperPixel, against a trace of
+the idle Clock without them. The traces hold 95.7% of the visit's loops on the
+Picade and 97.4% on the HyperPixel. Meanwhile the test build noted, every 2
+ms, when each search's thread began and ended. It read the same clock as the
+traces' flip times, so each loop is in a search or not: a loop is in one if
+the search's thread was alive at any time in it. The test build saw 193
+searches on each cabinet. The crow's took 25 or 26 frames, 416 ms at the
+median, and the duck's 12 or 13, about 200 ms.
+
+| Cabinet | Loops | Loop CPU: mean, 99th percentile, longest | The step's longest wait | Refreshes skipped |
+| --- | --- | --- | --- | --- |
+| HyperPixel | In the crow's search, 2,422 | 2.07, 2.58, 2.97 ms | 2.6 ms | 0 |
+| HyperPixel | In the duck's search, 1,212 | 2.09, 2.59, 2.88 ms | 1.7 ms | 0 |
+| HyperPixel | In no search, 32,366 | 2.03, 2.49, 2.89 ms | 0.5 ms | 0 |
+| Picade | In the crow's search, 2,390 | 7.24, 10.15, 11.79 ms | 7.9 ms | 0 |
+| Picade | In the duck's search, 1,220 | 7.26, 10.13, 10.76 ms | 5.7 ms | 0 |
+| Picade | In no search, 31,190 | 7.25, 10.09, 11.64 ms | 0.9 ms | 0 |
+
+A search costs the loop nothing on average, and no loop's CPU came within
+4.9 ms of 16.7 ms. No refresh was skipped in a traced loop of the whole visit
+or the short visits, on either cabinet. Between two traces, the HyperPixel's
+counters account for every refresh as well, and so do both cabinets' in the
+short visits. On the Picade, three of the whole visit's 144 gaps between
+traces each held one skipped refresh, as one or two gaps did in each of the
+last trial's visits there. The trial reads each trace in those gaps, and the
+traces cannot show what happened in them.
+
+A step's wait is its wall time less its CPU time. Outside a search no step
+waited as long as a millisecond. In a search, 19 did: 14 in the Picade's
+visit, for 2.3 to 7.9 ms, and 5 in the HyperPixel's, for 1.7 to 2.6 ms. Each
+of those steps took one and a half times a tick's usual CPU time or more, as
+two ticks do. A loop's host step runs a tick for each sixtieth of a second
+that has built up since the last, so now and then a loop runs two ticks and
+another none: 433 of the Picade's traced loops ran none, and 81 of the
+HyperPixel's. Each tick in a search waits for the quota in hand and orders the
+next. So the second of two ticks in one loop waits for the whole quota that
+the first ordered a moment before. No quota was late otherwise. None of these
+loops missed a refresh. The busiest, on the Picade, was busy for 14.5 ms of
+its 16.7: 6.0 ms of CPU and the 7.9 ms wait. But a Picade loop takes up to
+11.8 ms of CPU while the birds play, so a second tick in a busy loop during a
+long quota could cost a refresh there. On the HyperPixel the busiest leaves
+more than 11 ms to spare.
+
+After each of the ten visits, the trial read the client's memory and threads,
+and after the first nine the Clock's state; the tenth took the Clock with it.
+Once each of the nine had gone, the arena held no claim, resident, body,
+collider or joint, as before the first, and the scene had no bodies or
+colliders. The arena had granted nine claims, released nine and refused none.
+The client had 22 threads before the first visit and after each, none of them
+a search. Its resident memory rose by 3.8 MiB over the whole visit on the
+Picade and 3.3 MiB on the HyperPixel, then by 8 KiB over the eight short
+visits on each. The first short visit played three actions before the birds
+were sent home and lasted 25 s, and each of the others played two in 22 s.
+The match went on from where the last visit left it, as it does after an
+interruption.
+
 ### Managed floor and drain
 
 The ordinary floor is **closed by default**, including unsynchronized startup,
