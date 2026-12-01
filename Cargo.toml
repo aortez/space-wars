@@ -20,6 +20,7 @@ members = [
     "crates/engine-agent",
     "crates/engine-os-manager",
     "crates/engine-ota",
+    "scenarios/chess",
     "scenarios/clock",
     "scenarios/garden-lab",
     "scenarios/falling",
@@ -99,6 +100,7 @@ engine-water = { path = "crates/engine-water" }
 spacewars-ai = { path = "crates/spacewars-ai" }
 spacewars-control = { path = "crates/spacewars-control" }
 scenario-garden-lab = { path = "scenarios/garden-lab" }
+scenario-chess = { path = "scenarios/chess" }
 scenario-clock = { path = "scenarios/clock" }
 scenario-falling = { path = "scenarios/falling" }
 scenario-line-mover = { path = "scenarios/line-mover" }
