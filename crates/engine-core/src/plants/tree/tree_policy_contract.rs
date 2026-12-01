@@ -1078,14 +1078,14 @@ fn a_root_whose_anchor_is_strained_grows_another_beside_it_after_strained_wood_t
     let bid = brain.bid(&measured(&root.view, brace, brace));
     assert_eq!(bid.action, Action::Grow(Role::Root));
     let mut thirsty = measured(&root.view, brace, brace);
-    thirsty.whole.intake[0] = 0;
+    thirsty.whole.intake[1] = 0;
     assert_eq!(bid.ranking, brain.bid(&thirsty).ranking);
     // Short of water, with less to spare than a root short of water grows
     // from, it grows another all the same from `brace`, and waits below it:
     // a tree that has lost roots can be short without the margin.
     let short = |own: u16| {
         let mut view = measured(&root.view, brace, own);
-        view.whole.intake[0] = 0;
+        view.whole.intake[1] = 0;
         view.whole.intake[2] = view.whole.upkeep[2] + 3;
         view
     };

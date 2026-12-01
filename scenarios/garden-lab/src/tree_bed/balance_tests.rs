@@ -14,8 +14,7 @@
 //! the gale strains, and none of its hinges, spreads its canopy no further.
 //! Roots whose anchors a gale strains grow more beside them, and the
 //! conifer's anchors end the gale under half their safe load. A trench
-//! leaves it short of nutrients, and its strained roots grow more all the
-//! same.
+//! leaves it short of water, and its strained roots grow more all the same.
 use super::dirt_tests::select;
 use super::roots_tests::{cut, gale, grown, hold, longest_line, standing};
 use super::*;
@@ -402,11 +401,11 @@ fn in_a_gale_roots_grow_beside_strained_anchors_and_relieve_them() {
 }
 
 #[test]
-fn a_trenched_tree_short_of_nutrients_grows_roots_beside_its_strained_anchors() {
+fn a_trenched_tree_short_of_water_grows_roots_beside_its_strained_anchors() {
     // A trench lays bare the conifer's seven roots in column 10 while the gale
     // blows, and it runs a minute at 16x. Each root grown by a root whose own
-    // anchor carried at least `brace` as it bid, with the tree's nutrient
-    // intake and upkeep then, and the bed after the minute.
+    // anchor carried at least `brace` as it bid, with the tree's water intake
+    // and upkeep then, and the bed after the minute.
     let trenched = |brace: u16| {
         let mut bed = standing();
         bed.brain.brace = brace;
@@ -441,9 +440,9 @@ fn a_trenched_tree_short_of_nutrients_grows_roots_beside_its_strained_anchors() 
         }
         (braced, bed)
     };
-    // Without roots grown for strain, it grows four short of nutrients, 36
-    // roots in all with the seven bared, and its most loaded anchor ends the
-    // minute at 0.56 of its safe load.
+    // Without roots grown for strain, it grows four short of water, 36 roots
+    // in all with the seven bared, and its most loaded anchor ends the minute
+    // at 0.56 of its safe load.
     let (braced, bed) = trenched(u16::MAX);
     assert!(braced.is_empty());
     let unbraced = roots(&bed);
@@ -451,9 +450,9 @@ fn a_trenched_tree_short_of_nutrients_grows_roots_beside_its_strained_anchors() 
     assert!(unbraced[&ELDEST].1 > 0.55, "{unbraced:?}");
     assert_eq!((bed.wood.uprooted, bed.wood.pulls), (0, 0));
     // With them it grows seven beside its strained anchors, three at its first
-    // decision and five in all while it takes up fewer nutrients than its
-    // upkeep, and its most loaded anchor ends the minute under 0.45. No root
-    // lets go either way.
+    // decision and five in all while it takes up less water than its upkeep,
+    // and its most loaded anchor ends the minute under 0.45. No root lets go
+    // either way.
     let (braced, bed) = trenched(tree::Conifer::default().brace);
     assert_eq!(braced.len(), 7, "{braced:?}");
     assert_eq!(
