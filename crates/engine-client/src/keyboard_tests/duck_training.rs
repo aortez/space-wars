@@ -202,11 +202,26 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
     if let Some(path) = &output {
         std::fs::create_dir_all(path).unwrap();
     }
-    for (width, height, chart_x, chart_y) in [(800, 480, 742., 78.), (1024, 768, 532., 540.)] {
+    // Slint runs the plot's resize handler on a later pass of the event loop.
+    let plot_size = |expected| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let size = window.get_duck_plot().size();
+            if (size.width, size.height) == expected || std::time::Instant::now() > deadline {
+                return (size.width, size.height);
+            }
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    for (width, height, chart_x, chart_y, plot) in [
+        (800, 480, 742., 78., (186, 124)),
+        (1024, 768, 532., 540., (358, 147)),
+    ] {
         window
             .window()
             .set_size(slint::LogicalSize::new(width as f32, height as f32));
         window.window().take_snapshot().unwrap();
+        assert_eq!(plot_size(plot), plot, "plot image at {width}×{height}");
         let before = window.get_duck_term();
         click(&window, chart_x, chart_y);
         assert_eq!(
@@ -251,6 +266,15 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
                 .unwrap();
         }
     }
+    // A new display scale alone redraws the plot at its new pixel size.
+    let scale = |scale_factor| {
+        window
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor });
+    };
+    scale(2.);
+    assert_eq!(plot_size((716, 295)), (716, 295));
+    scale(1.);
     drop(job);
     let saved = engine_agent::trainer::Trainer::resume(path.clone()).unwrap();
     assert_eq!(saved.completed(), 2);

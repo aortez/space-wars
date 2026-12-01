@@ -372,12 +372,16 @@ training mean, and a pink marker shows each generation that named a new
 champion. The score compares terms in order, so a new champion can leave a
 later term flat or lower at its marker. A run without validation courses,
 including one recorded before validation, plots the training winner as
-**Best** and marks each new high, as DirtSim does. The scale runs from zero to
-the run's largest value. A run longer than 200 generations merges neighboring
-generations into one point, so the plot always shows the whole run, and a
-**Mix** line marks a change of course mix. The plot is drawn into an image
-because the software renderer, which the tests and the kiosk's software
-recovery use, does not draw Slint paths.
+**Best** and marks each new high, as DirtSim does. A run that turns
+validation off or on partway switches between the two there. The scale runs
+from zero to the run's largest value. The plot has at most one point per two
+pixels of its width and at most 200 points, and a longer run merges
+neighboring generations into one point, so the plot always shows the whole
+run. A merged point shows the champion at its last generation, or the best
+training score among them, and the mean across them. A **Mix** line marks a
+change of course mix. The plot is drawn into an image because the software
+renderer, which the tests and the kiosk's software recovery use, does not
+draw Slint paths.
 
 Open **Training** from the launcher, choose **Clock duck · Platforms**, set a
 generation budget up to **9,999**, and start the run. **Steer** changes settings

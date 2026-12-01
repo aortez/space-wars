@@ -3181,9 +3181,9 @@ export component MainWindow inherits Window {
                     selected: root.training-focus == 6; text-size: 12px; text-padding: 3px;
                     activated => { root.training-command("training.duck.term"); }
                 }
-                // The plot follows DirtSim's fitness plot: the best genome in
-                // gray, the population mean in blue, and a pink marker
-                // wherever the best improved.
+                // The plot follows DirtSim's fitness plot: the champion in
+                // gray, the population mean in blue, and a pink marker at
+                // each new champion.
                 Rectangle {
                     x: 11px; y: 35px; width: parent.width - 22px; height: max(1px, parent.height - 61px);
                     background: #0b1520; clip: true;
@@ -3197,9 +3197,12 @@ export component MainWindow inherits Window {
                     }
                     Rectangle {
                         x: 34px; width: parent.width - 34px; height: parent.height;
+                        // Physical pixels, which also follow the display scale.
+                        property <float> pixels-wide: self.width / 1phx;
+                        property <float> pixels-high: self.height / 1phx;
                         init => { root.duck-plot-resized(self.width, self.height); }
-                        changed width => { root.duck-plot-resized(self.width, self.height); }
-                        changed height => { root.duck-plot-resized(self.width, self.height); }
+                        changed pixels-wide => { root.duck-plot-resized(self.width, self.height); }
+                        changed pixels-high => { root.duck-plot-resized(self.width, self.height); }
                         Image { width: parent.width; height: parent.height; source: root.duck-plot; image-fit: fill; }
                         for boundary in root.duck-mix-changes: Text {
                             x: 7px + boundary * (parent.width - 10px); y: 0px; width: 28px; height: 16px;

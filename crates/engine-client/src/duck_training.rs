@@ -634,7 +634,8 @@ impl View {
 
     fn chart(&self, w: &MainWindow) {
         let index = w.get_duck_term().clamp(0, 4) as usize;
-        let plot = plot::plot(&self.history, index);
+        let (width, height) = self.plot_size.get();
+        let plot = plot::plot(&self.history, index, width);
         let fraction = |v: f64| {
             if plot.maximum > 0. {
                 (v / plot.maximum) as f32
@@ -651,7 +652,6 @@ impl View {
             })
             .collect();
         w.set_training_points(ModelRc::new(VecModel::from(points)));
-        let (width, height) = self.plot_size.get();
         let scale = slint::ComponentHandle::window(w).scale_factor();
         let (width, height) = ((width * scale).round(), (height * scale).round());
         w.set_duck_plot(if width >= 1. && height >= 1. {
@@ -666,8 +666,11 @@ impl View {
         };
         w.set_duck_mix_changes(ModelRc::new(VecModel::from(mix_changes)));
         w.set_duck_chart_zero(!plot.points.is_empty() && plot.maximum == 0.);
-        w.set_duck_plot_top(number(plot.maximum).into());
-        w.set_duck_plot_champion(if plot.validated { "Champion" } else { "Best" }.into());
+        w.set_duck_plot_top(plot::scale_label(plot.maximum).into());
+        // Before its first generation, a run's settings name its line.
+        let validated =
+            plot.validated || self.history.is_empty() && self.config.validation_pairs > 0;
+        w.set_duck_plot_champion(if validated { "Champion" } else { "Best" }.into());
         w.set_duck_chart_range(
             self.history
                 .first()
