@@ -347,8 +347,8 @@ The desktop view shows the entrances side by side. At 800×480 the left column
 switches between the synchronized visits.
 [#756](https://github.com/aortez/space-wars/issues/756)
 
-The fitness plot shows one score term per course. Touching the plot or its
-term button moves to the next term. The gray **Champion** line is the
+The fitness plot shows one score term per course, and the button beside its
+title moves to the next term. The gray **Champion** line is the
 champion's validation score, the blue **Mean** line is the population's
 training mean, and a pink marker shows each generation that named a new
 champion. The score compares terms in order, so a new champion can leave a
