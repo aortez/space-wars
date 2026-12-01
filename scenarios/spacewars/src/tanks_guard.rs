@@ -777,10 +777,8 @@ struct Choice {
 #[derive(Debug, Clone, Copy)]
 struct Spent {
     body: ShotBody,
-    /// The geometry in which the guard found that it can't serve the target,
-    /// with the target where it stood then: where the guard aimed a round that
-    /// showed so, which the target came within a unit of, or where it stood as
-    /// the guard planned.
+    /// The geometry the guard began, in which it found that it can't serve the
+    /// target.
     geometry: Geometry,
     /// Why the guard holds its fire at the target.
     hold: GuardHold,
@@ -1140,14 +1138,12 @@ impl Guard {
             };
             // Rounds raised the barrel past where the reckoning reaches the
             // target, or the round the bracket gives would harm the tank, so
-            // the guard can't serve the target from here. It stays spent until
-            // it moves a unit from where it stands now, not from where the
-            // guard aims ahead of it.
+            // the guard can't serve the target from here.
             let harms = hold.is_some() && matches!(reach, Reach::Power(_));
             if (raised || harms)
-                && let Some(hold) = hold
+                && let (Some(hold), Some(begun)) = (hold, self.geometry)
             {
-                self.spend(target, unled.geometry, hold);
+                self.spend(target, begun, hold);
             }
             // An aim the guard keeps ahead of its target may lie elsewhere than
             // the one it judged as it chose, so it looks for a friend near the
@@ -1167,7 +1163,10 @@ impl Guard {
             _ => None,
         };
         if let Some(toward) = toward {
-            let drive = Drive::new(target, geometry, toward, state.tick, here);
+            // The move takes its way from where the target stands, not from
+            // where the guard aims ahead of it, since it goes on only while
+            // the target stands on that side of the tank.
+            let drive = Drive::new(target, unled.geometry, toward, state.tick, here);
             let distance = pivot.distance_to(choice.position);
             if let Some(command) = self.set_out(drive, geometry, distance, home) {
                 return Some(command);

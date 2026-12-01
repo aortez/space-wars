@@ -371,11 +371,10 @@ Rounds can also raise the barrel past where the reckoning reaches the target,
 and the round the guard would fire, with the power the bracket gives, can come
 to harm the guard's own tank. In each case, the target is spent: the guard holds
 its fire at it, and meanwhile fights another opponent it can, until the target
-has moved a unit from where it stood, not from where the guard aimed ahead of
-it, or the tank has moved a unit or its up has turned 8°, when the guard begins
-again. A target too close for every elevation as the guard begins is too close
-as well, and one that no power reaches from the elevation the guard began at
-before its round expires is out of reach. The guard holds its fire at either
+or the tank has moved a unit or the tank's up has turned 8°, when the guard
+begins again. A target too close for every elevation as the guard begins is too
+close as well, and one that no power reaches from the elevation the guard began
+at before its round expires is out of reach. The guard holds its fire at either
 without spending it, so it fires once the target comes within reach of a round
 that spares its tank. A target, or where the guard aims ahead of it, can move
 less than a unit and past the reach of the barrel as the guard began it, and
@@ -420,15 +419,15 @@ nor onto ground ahead that is missing, that steps up or down by more than 0.6
 or turns more than about 32° from the ground under the tank, or that has
 something in the way of the tank's hull. Nor will it drive while the ground is
 being rebuilt, or once its queries of the ground run out. Once the tank has
-settled and none of the guard's rounds is in flight, the guard drives toward
-its target if the target is out of reach or blocked, and away from it if it is
-too close. With no target, it drives toward the nearest opponent the tank
-tells, which the tank doesn't see. It drives only for an opponent whose center
-of mass stands within 40 of the barrel's pivot. It begins no move for a target
-it holds its fire at for a friend beside it, nor for a target the tank has lost
-sight of, for the 30 ticks it keeps one. As the tank drives, the barrel turns
-to face the opponent, and the guard doesn't fire. A move ends at the first plan
-at which:
+settled and none of the guard's rounds is in flight, the guard drives toward its
+target if the target is out of reach or blocked, and away from it if it is too
+close, by where the target stands, not where the guard would aim ahead of a
+ship. With no target, it drives toward the nearest opponent the tank tells,
+which the tank doesn't see. It drives only for an opponent whose center of mass
+stands within 40 of the barrel's pivot. It begins no move for a target it holds
+its fire at for a friend beside it, nor for a target the tank has lost sight of,
+for the 30 ticks it keeps one. As the tank drives, the barrel turns to face the
+opponent, and the guard doesn't fire. A move ends at the first plan at which:
 
 - the guard has been able to fight an opponent at each plan while the tank
   drove a unit, so that a tank that creeps once it stops stands clear of the
@@ -509,6 +508,8 @@ same fight running the same way twice. On the proving ground, a guard:
 - holds its fire at a ship flying low past it while the ship stands within the
   friends' clearance of its tank, though it would aim ahead of the ship clear
   of it, and strikes the ship with rounds that spare the tank;
+- fights a ship that brakes to hang where its rounds spare its tank, though it
+  spent the ship as it led it in;
 - raises its barrel for a ship coming close, to aim ahead of it, higher than it
   fires at the ship hanging still there;
 - keeps its aim ahead of a ship while it stays within a unit, and begins again,
@@ -538,6 +539,8 @@ ground smooth, as a match's is. There, a guard:
 - drives away from an opponent beside its tank, nearer than the friends'
   clearance, to a unit past where it could first fight it, and strikes it from
   there with rounds that spare the tank. Held to its post, it holds its fire;
+- drives away from a ship flying low past it by where the ship stands, not
+  where it aims ahead of it, so that no move ends lost at the next plan;
 - drives toward a target its rounds show it can't serve, and strikes it from
   where the tank stops;
 - ends a move once its tank has moved less than a quarter unit along the ground

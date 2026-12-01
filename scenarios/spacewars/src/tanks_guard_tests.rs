@@ -2911,6 +2911,76 @@ fn a_guard_holds_its_fire_at_a_ship_flying_low_beside_its_tank() {
     }
 }
 
+/// A guard drives away from a ship flying low past its tank by where the ship
+/// stands, not by where it aims ahead of it, since a move goes on only while
+/// its target stands on the side of the tank it stood on as the move began.
+/// Here the ship flies as in the test above, over ground rebuilt smooth, and
+/// the guard is free to drive. A guard that took a move's way from its aim
+/// would set out toward the ship while it aimed beyond the tank, and the move
+/// would end lost at the next plan, one of the guard's moves spent.
+#[test]
+fn a_guard_drives_away_from_where_a_low_ship_stands() {
+    for way in [1.0, -1.0] {
+        let mut state = smooth();
+        let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+        idle(&mut state, 60);
+        assert!(state.guard_tank(guard));
+        let (start, velocity) = (Vec2::new(-30.0 * way, 6.0), Vec2::new(4.5 * way, 0.0));
+        let flying = |state: &mut SpacewarsState, tick: usize| {
+            fly(state, start + velocity * (tick as f32 / 60.0), velocity);
+            park(state, 1);
+        };
+        let (_, seen) = engage(&mut state, guard, ShotBody::Ship(0), 1200, flying);
+        assert!(seen[1199].moves >= 1, "{way}");
+        let lost = seen
+            .iter()
+            .position(|seen| seen.halt == Some(GuardHalt::Lost));
+        assert_eq!(lost, None, "{way}");
+        let health = state.tank_snapshot(guard).unwrap().health;
+        assert_eq!(health, TANK_HEALTH, "{way}");
+    }
+}
+
+/// A guard fights a ship that brakes to hang where its rounds spare the tank,
+/// though it spent the ship as it led it in, since it spent the ship where it
+/// aimed ahead of it. Here the ship flies in at 3 a second, 8 above the top of
+/// the proving ground, and brakes at 3 a second² to hang 12 along, 14.7 from
+/// the tank. A guard that spent the ship where the ship stood would hold its
+/// fire at it for good once it hung within a unit of there.
+#[test]
+fn a_guard_fights_a_ship_that_stops_after_it_spent_it() {
+    let mut state = planet();
+    let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+    idle(&mut state, 60);
+    hold_post(&mut state, guard);
+    let ship = ShotBody::Ship(0);
+    // It flies 26.5 from 40 along, then brakes over 1.5, hanging from tick 590.
+    let cruise = 26.5 / 3.0;
+    let mut spent = false;
+    let braking = |state: &mut SpacewarsState, tick: usize| {
+        let t = tick as f32 / 60.0;
+        let braked = (t - cruise).clamp(0.0, 1.0);
+        let along = -40.0 + 3.0 * t.min(cruise) + 3.0 * braked - 1.5 * braked * braked;
+        fly(
+            state,
+            Vec2::new(along, 8.0),
+            Vec2::new(3.0 - 3.0 * braked, 0.0),
+        );
+        park(state, 1);
+        spent |= guard_of(state, guard)
+            .spent
+            .iter()
+            .any(|spent| spent.body == ship);
+    };
+    let (rounds, seen) = engage(&mut state, guard, ship, 1190, braking);
+    assert!(spent, "{rounds:?}");
+    let hanging = seen[1189].fired - seen[590].fired;
+    assert!(hanging >= 3, "{hanging}: {rounds:?}");
+    assert!(rounds.iter().any(|&(_, struck)| struck), "{rounds:?}");
+    let health = state.tank_snapshot(guard).unwrap().health;
+    assert_eq!(health, TANK_HEALTH, "{rounds:?}");
+}
+
 /// A guard raises its barrel for a ship that will come too close while its
 /// round flies, and fires ahead of it from higher than it fires at the ship
 /// where it hangs still.
