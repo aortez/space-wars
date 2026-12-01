@@ -74,6 +74,13 @@ pub(crate) fn install_with_replay(
         window.set_training_visible(true);
     });
     let weak = window.as_weak();
+    let duck_plot = duck.client.clone();
+    window.on_duck_plot_resized(move |width, height| {
+        if let Some(window) = weak.upgrade() {
+            duck_plot.resize_plot(&window, width, height);
+        }
+    });
+    let weak = window.as_weak();
     let commands = control.clone();
     let duck_commands = duck.client.clone();
     window.on_training_command(move |id| {

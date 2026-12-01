@@ -223,6 +223,11 @@ fitness terms. Space Wars takes the parts that fix a problem seen here:
   outranks partial progress. Clears count progress past the furthest surface
   on each crossing, so turning back cannot repeat one.
   [DirtSim duck fitness](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/DuckEvaluator.cpp#L108-L128)
+- **Fitness plot.** DirtSim plots the best fitness in gray and the mean in
+  blue, with a pink marker at each new best, so a stall or a new champion
+  shows at a glance. The Clock view draws the same plot for the champion; see
+  [Watching and steering](#watching-and-steering).
+  [DirtSim fitness plot](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/ui/TrainingActiveView.cpp#L964-L979)
 
 Space Wars does not take weighted sums, which let enough partial progress
 outscore an exit. It keeps seeded courses so that every visit replays and a
@@ -354,11 +359,29 @@ saved generation directly starts with **Best** playing. Old archives that
 predate completion-order recording offer their **Saved sample** alongside Best.
 [Completed run](../images/training/clock-duck-completed-1024x768.png)
 
-The main view shows one replay with the generation progress, fitness history,
-and scores. **Both doors** in the Brain inspector opens a paired comparison.
+The main view shows one replay with the generation progress, the fitness plot
+and the scores. **Both doors** in the Brain inspector opens a paired comparison.
 The desktop view shows the entrances side by side. At 800×480 the left column
 switches between the synchronized visits.
 [#756](https://github.com/aortez/space-wars/issues/756)
+
+The fitness plot shows one score term per course, and the button beside its
+title moves to the next term. The gray **Champion** line is the
+champion's validation score, the blue **Mean** line is the population's
+training mean, and a pink marker shows each generation that named a new
+champion. The score compares terms in order, so a new champion can leave a
+later term flat or lower at its marker. A run without validation courses,
+including one recorded before validation, plots the training winner as
+**Best** and marks each new high, as DirtSim does. A run that turns
+validation off or on partway switches between the two there. The scale runs
+from zero to the run's largest value. The plot has at most one point per two
+pixels of its width and at most 200 points, and a longer run merges
+neighboring generations into one point, so the plot always shows the whole
+run. A merged point shows the champion at its last generation, or the best
+training score among them, and the mean across them. A **Mix** line marks a
+change of course mix. The plot is drawn into an image because the software
+renderer, which the tests and the kiosk's software recovery use, does not
+draw Slint paths.
 
 Open **Training** from the launcher, choose **Clock duck · Platforms**, set a
 generation budget up to **9,999**, and start the run. **Steer** changes settings
@@ -371,8 +394,8 @@ read-only and can also run while another process owns the job.
 target/ci/engine-client --training-replay "$run_dir" --training-generation 56
 ```
 
-[Latest during training at 1024×768](../images/training/clock-duck-1024x768.png) ·
-[Best at 800×480](../images/training/clock-duck-800x480.png)
+[Replay of an 80-generation run at 1024×768](../images/training/clock-duck-1024x768.png) ·
+[at 800×480](../images/training/clock-duck-800x480.png)
 
 ### Inspecting a decision
 

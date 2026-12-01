@@ -4,6 +4,7 @@ mod inspector;
 mod navigation;
 mod owner;
 mod playback;
+mod plot;
 
 use crate::{DuckScoreTerm, MainWindow, TrainingPoint};
 use engine_agent::{
@@ -17,7 +18,7 @@ use owner::{Command, Event};
 use playback::Playback;
 use slint::{ModelRc, VecModel};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     path::PathBuf,
     rc::Rc,
     sync::{
@@ -50,6 +51,8 @@ impl Drop for Job {
 pub(super) struct Client {
     sender: Sender<Command>,
     view: Rc<RefCell<View>>,
+    /// The plot's logical size. A resize can arrive while the view is busy.
+    plot_size: Rc<Cell<(f32, f32)>>,
 }
 
 pub(super) fn install(root: PathBuf, restore: bool) -> std::io::Result<Job> {
@@ -59,9 +62,11 @@ pub(super) fn install(root: PathBuf, restore: bool) -> std::io::Result<Job> {
         .name("clock-training".into())
         .stack_size(16 * 1024 * 1024)
         .spawn(move || owner::serve(root.join("duck-clock"), commands, events, restore))?;
+    let plot_size = Rc::new(Cell::new((0., 0.)));
     let client = Client {
         sender,
-        view: Rc::new(RefCell::new(View::new(receiver))),
+        view: Rc::new(RefCell::new(View::new(receiver, plot_size.clone()))),
+        plot_size,
     };
     Ok(Job {
         client,
@@ -117,6 +122,24 @@ struct Trend {
     mean: [f64; 5],
     cases: usize,
     mix: Vec<Pattern>,
+    /// The champion's validation per course, and whether it was new.
+    validation: Option<([f64; 5], bool)>,
+}
+
+impl Trend {
+    fn new(r: &engine_agent::trainer::GenerationSummary) -> Self {
+        Self {
+            generation: r.generation,
+            best: r.best_terms,
+            mean: r.mean_terms,
+            cases: r.config.cases_per_generation,
+            mix: r.config.case_mix.clone(),
+            validation: r
+                .validation
+                .as_ref()
+                .map(|v| (v.terms.map(|t| t / v.courses.max(1) as f64), v.promoted)),
+        }
+    }
 }
 
 struct DoorComparison {
@@ -153,9 +176,18 @@ struct View {
     last_progress: String,
     previous: Instant,
     error: String,
+    plot_size: Rc<Cell<(f32, f32)>>,
 }
 
 impl Client {
+    /// Redraws the plot at its new size, or on the view's next update.
+    pub(super) fn resize_plot(&self, w: &MainWindow, width: f32, height: f32) {
+        self.plot_size.set((width, height));
+        if let Ok(view) = self.view.try_borrow() {
+            view.chart(w);
+        }
+    }
+
     pub(super) fn watch(
         &self,
         w: &MainWindow,
@@ -333,8 +365,9 @@ impl Client {
 }
 
 impl View {
-    fn new(events: Receiver<Event>) -> Self {
+    fn new(events: Receiver<Event>, plot_size: Rc<Cell<(f32, f32)>>) -> Self {
         Self {
+            plot_size,
             events,
             selected: false,
             id: String::new(),
@@ -409,16 +442,7 @@ impl View {
     }
 
     fn set_history(&mut self, history: Vec<engine_agent::trainer::GenerationSummary>) {
-        self.history = history
-            .into_iter()
-            .map(|r| Trend {
-                generation: r.generation,
-                best: r.best_terms,
-                mean: r.mean_terms,
-                cases: r.config.cases_per_generation,
-                mix: r.config.case_mix,
-            })
-            .collect();
+        self.history = history.iter().map(Trend::new).collect();
     }
 
     fn event(&mut self, w: &MainWindow, event: Event) {
@@ -479,13 +503,7 @@ impl View {
                     .last()
                     .is_none_or(|g| g.generation < record.generation)
                 {
-                    self.history.push(Trend {
-                        generation: record.generation,
-                        best: record.best_terms,
-                        mean: record.mean_terms,
-                        cases: record.config.cases_per_generation,
-                        mix: record.config.case_mix.clone(),
-                    });
+                    self.history.push(Trend::new(record));
                 }
                 self.config = record.config.clone();
                 self.best_terms = Some(record.best_terms);
@@ -616,38 +634,50 @@ impl View {
 
     fn chart(&self, w: &MainWindow) {
         let index = w.get_duck_term().clamp(0, 4) as usize;
-        let recent = &self.history[self.history.len().saturating_sub(100)..];
-        let per_case = |value: f64, cases: usize| value / cases.max(1) as f64;
-        let maximum = recent
+        let (width, height) = self.plot_size.get();
+        let plot = plot::plot(&self.history, index, width);
+        let fraction = |v: f64| {
+            if plot.maximum > 0. {
+                (v / plot.maximum) as f32
+            } else {
+                0.
+            }
+        };
+        let points: Vec<_> = plot
+            .points
             .iter()
-            .map(|g| per_case(g.best[index].max(g.mean[index]), g.cases))
-            .fold(0., f64::max);
-        let ceiling = maximum.max(1.);
-        let points: Vec<_> = recent
-            .iter()
-            .map(|g| TrainingPoint {
-                best: (per_case(g.best[index], g.cases) / ceiling) as f32,
-                median: (per_case(g.mean[index], g.cases) / ceiling) as f32,
+            .map(|&[best, mean]| TrainingPoint {
+                best: fraction(best),
+                median: fraction(mean),
             })
             .collect();
         w.set_training_points(ModelRc::new(VecModel::from(points)));
-        let mix_changes: Vec<_> = recent
-            .windows(2)
-            .enumerate()
-            .filter(|(_, pair)| pair[0].mix != pair[1].mix)
-            .map(|(i, _)| (i + 1) as i32)
-            .collect();
-        w.set_duck_mix_changes(ModelRc::new(VecModel::from(mix_changes)));
-        w.set_duck_chart_zero(!recent.is_empty() && maximum == 0.);
-        let generations = recent.first().map_or(String::new(), |first| {
-            format!("G{}–{} · ", first.generation, self.completed)
+        let scale = slint::ComponentHandle::window(w).scale_factor();
+        let (width, height) = ((width * scale).round(), (height * scale).round());
+        w.set_duck_plot(if width >= 1. && height >= 1. {
+            slint::Image::from_rgba8(plot.image(width as u32, height as u32, scale))
+        } else {
+            slint::Image::default()
         });
+        let mix_changes = if plot.maximum > 0. {
+            plot.mix_changes.clone()
+        } else {
+            Vec::new()
+        };
+        w.set_duck_mix_changes(ModelRc::new(VecModel::from(mix_changes)));
+        w.set_duck_chart_zero(!plot.points.is_empty() && plot.maximum == 0.);
+        w.set_duck_plot_top(plot::scale_label(plot.maximum).into());
+        // Before its first generation, a run's settings name its line.
+        let validated =
+            plot.validated || self.history.is_empty() && self.config.validation_pairs > 0;
+        w.set_duck_plot_champion(if validated { "Champion" } else { "Best" }.into());
         w.set_duck_chart_range(
-            format!(
-                "{generations}Gold best · Blue mean · 0–{}/case",
-                number(ceiling)
-            )
-            .into(),
+            self.history
+                .first()
+                .map_or(String::new(), |first| {
+                    format!("G{}–{}", first.generation, self.completed)
+                })
+                .into(),
         );
         let scored_cases = self
             .history
