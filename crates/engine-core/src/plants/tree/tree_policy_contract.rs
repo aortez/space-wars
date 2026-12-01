@@ -1042,6 +1042,100 @@ fn a_strained_anchor_holds_the_canopy_and_keeps_every_root() {
 }
 
 #[test]
+fn a_root_whose_anchor_is_strained_grows_another_beside_it_after_strained_wood_thickens() {
+    let (_, rounds) = grow_under(300, |_| FULL);
+    let records: Vec<&Record> = rounds.iter().flat_map(|r| &r.records).collect();
+    let mut brain = Conifer::default();
+    let (brace, strain) = (brain.brace, brain.strain);
+    // The view with the tree's most loaded anchor carrying `most`, and the
+    // point's own hinge or anchor `own`.
+    let measured = |view: &View, most: u16, own: u16| {
+        let mut view = view.clone();
+        view.whole.balance = Some(Balance {
+            anchor_load: most,
+            ..Balance::default()
+        });
+        view.point.hold = Some(Hold {
+            load: own,
+            integrity: 1000,
+        });
+        view
+    };
+    // A root with the water and nutrients it needs waits while its own anchor
+    // carries less than `brace`, though another anchor carries more. From
+    // `brace`, it grows another root, into the richest soil first, as a root
+    // short of water would.
+    let root = records
+        .iter()
+        .find(|r| {
+            matches!(r.view.point.kind, Kind::Root | Kind::RootTip)
+                && r.view.point.attached
+                && r.bid.action == Action::Wait
+                && r.view.candidates.iter().any(|c| c.open[2])
+        })
+        .expect("no root waited beside open dirt");
+    assert_eq!(brain.bid(&measured(&root.view, brace, brace - 1)), root.bid);
+    let bid = brain.bid(&measured(&root.view, brace, brace));
+    assert_eq!(bid.action, Action::Grow(Role::Root));
+    let mut thirsty = measured(&root.view, brace, brace);
+    thirsty.whole.intake[1] = 0;
+    assert_eq!(bid.ranking, brain.bid(&thirsty).ranking);
+    // Short of water, with less to spare than a root short of water grows
+    // from, it grows another all the same from `brace`, and waits below it:
+    // a tree that has lost roots can be short without the margin.
+    let short = |own: u16| {
+        let mut view = measured(&root.view, brace, own);
+        view.whole.intake[1] = 0;
+        view.whole.intake[2] = view.whole.upkeep[2] + 3;
+        view
+    };
+    assert_eq!(brain.bid(&short(brace)), bid);
+    assert_eq!(brain.bid(&short(brace - 1)).action, Action::Wait);
+    // It bids ahead of every needle, branch and cone the tree grew, and after
+    // wood whose own hinge is strained thickens.
+    let growth = records
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.bid.action,
+                Action::Grow(Role::Wood | Role::Shoot | Role::Cone)
+            )
+        })
+        .map(|r| r.bid.priority)
+        .filter(|&p| p < 1000)
+        .max()
+        .unwrap();
+    let wood = records
+        .iter()
+        .find(|r| r.view.point.kind == Kind::Trunk && r.view.point.target.is_some())
+        .unwrap();
+    let thicken = brain.bid(&measured(&wood.view, 0, strain));
+    assert_eq!(thicken.action, Action::Thicken);
+    assert!(
+        growth < bid.priority && bid.priority < thicken.priority,
+        "{} between {growth} and {}",
+        bid.priority,
+        thicken.priority
+    );
+    // It pays for the root from the surplus a branch grows from: with less,
+    // it waits.
+    let mut poor = measured(&root.view, brace, brace);
+    poor.whole.intake[2] = poor.whole.upkeep[2] + 2;
+    assert_eq!(brain.bid(&poor).action, Action::Wait);
+    // With `brace` at `u16::MAX`, no load has a root grow another.
+    let mut unbraced = Conifer {
+        brace: u16::MAX,
+        ..Conifer::default()
+    };
+    assert_eq!(
+        unbraced
+            .bid(&measured(&root.view, MAX_LOAD, MAX_LOAD))
+            .action,
+        Action::Wait
+    );
+}
+
+#[test]
 fn a_grown_conifer_hangs_cones_and_drops_seeds_that_its_stores_pay_for() {
     let traits = Traits::default();
     let brain = Conifer::default();

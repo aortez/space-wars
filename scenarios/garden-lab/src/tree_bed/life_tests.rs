@@ -162,8 +162,11 @@ fn a_conifer_grows_bears_its_loads_recovers_dies_standing_and_bears_a_gale_as_de
     // 13 of the resting conifer's 14 segments by the time its most loaded
     // anchor carries half its safe load, at tick 527. From then on, while
     // any does, its leader, tiers and tips grow no wood, and by tick 608 it
-    // has grown the 14th. Nothing breaks or pulls out. By tick 704 it has
-    // two needles fewer than the resting conifer.
+    // has grown the 14th. Roots whose own anchors carry half their safe load
+    // grow more beside them, and by tick 608 it has 33 roots to the resting
+    // conifer's 32. Its most loaded anchor carries at most 0.6 of its safe
+    // load, and nothing breaks or pulls out. By tick 704 it has as many
+    // needles as the resting conifer.
     wind(&mut bed, "gale");
     let (mut anchor, mut strained) = (0.0f32, None);
     for _ in 0..frames(8.0) {
@@ -177,9 +180,11 @@ fn a_conifer_grows_bears_its_loads_recovers_dies_standing_and_bears_a_gale_as_de
     until(&mut resting, 608);
     assert_eq!(tick(&bed), 608);
     assert_eq!(strained, Some((527, 53)));
-    assert!(anchor > 0.6, "{anchor}");
+    assert!(anchor > 0.59 && anchor < 0.6, "{anchor}");
     assert_eq!(living(&bed, Role::Wood).len(), 54);
     assert_eq!(living(&resting, Role::Wood).len(), 54);
+    let roots = |bed: &TreeBed| living(bed, Role::Root).len();
+    assert_eq!((roots(&bed), roots(&resting)), (33, 32));
     assert_eq!(
         (bed.wood.breaks, bed.wood.pulls, bed.wood.uprooted),
         (0, 0, 0)
@@ -190,10 +195,10 @@ fn a_conifer_grows_bears_its_loads_recovers_dies_standing_and_bears_a_gale_as_de
     assert_eq!(tick(&bed), 704);
     assert_eq!(living(&bed, Role::Wood).len(), 54);
     let needles = |bed: &TreeBed| living(bed, Role::Shoot).len();
-    assert_eq!((needles(&bed), needles(&resting)), (34, 36));
+    assert_eq!((needles(&bed), needles(&resting)), (36, 36));
 
     // Trenches beside its roots, to windward and then to lee, cut its root
-    // ball loose, 48 cells of dirt holding all 32 of its anchors. The dirt
+    // ball loose, 56 cells of dirt holding all 33 of its anchors. The dirt
     // beyond the trench to windward holds a young tree's two roots. In the
     // calm the conifer stands on the ball as it stood on fixed ground.
     for _ in 0..2 {
@@ -201,11 +206,11 @@ fn a_conifer_grows_bears_its_loads_recovers_dies_standing_and_bears_a_gale_as_de
         run(&mut bed, 3.0);
     }
     let trenches: BTreeSet<i32> = bed.dirt.dug.keys().map(|c| c[0]).collect();
-    assert_eq!(trenches, BTreeSet::from([9, 16]));
+    assert_eq!(trenches, BTreeSet::from([8, 16]));
     let cut = |b: &Block| (b.cells, b.anchors);
     assert_eq!(
         bed.blocks().iter().map(cut).collect::<Vec<_>>(),
-        [(72, 2), (48, 32)]
+        [(64, 2), (56, 33)]
     );
     assert!(bed.leans()[&organism].abs() < 0.001, "{:?}", bed.leans());
     owned(&bed);
@@ -246,9 +251,11 @@ fn a_conifer_grows_bears_its_loads_recovers_dies_standing_and_bears_a_gale_as_de
     assert!(droop(&bed) < hung - 0.05, "{hung} {}", droop(&bed));
 
     // Heavy snow in its place breaks the branch from the trunk at tick 980,
-    // and its six segments fall as dead wood. By tick 1040, 2 s after the
-    // snow is cleared, the conifer has grown the branch's first segment
-    // again, with a cone under it, and the branch grows no further.
+    // and its six segments fall as dead wood. The conifer grows the branch's
+    // first segment again, and beyond it grows five more, one after another,
+    // each of which it drops, bare in shade, as dead wood. By tick 1040, 2 s
+    // after the snow is cleared, the branch has its first segment and grows
+    // no further.
     let branch: BTreeSet<[i32; 2]> = (13..=18).map(|x| [x, 10]).collect();
     bed.command(Command::HeavySnow);
     let mut broke = None;
@@ -266,7 +273,7 @@ fn a_conifer_grows_bears_its_loads_recovers_dies_standing_and_bears_a_gale_as_de
         }
     }
     assert_eq!(broke, Some((980, branch.clone())));
-    assert_eq!(bed.wood.dead.len(), 6);
+    assert_eq!(bed.wood.dead.len(), 11);
     bed.command(Command::HeavySnow);
     run(&mut bed, 2.0);
     assert_eq!(tick(&bed), 1040);
@@ -299,8 +306,8 @@ fn a_conifer_grows_bears_its_loads_recovers_dies_standing_and_bears_a_gale_as_de
     // Shade over the crown's grass side for 40 ticks kills the seven needles
     // under it, though the lit needles feed the tree, and their bare tips
     // are shed. The needles on the other side live, as do its roots, which
-    // need no light. In 40 ticks unshaded, the tree grows the shaded side's
-    // wood back, and five of the seven needles.
+    // need no light. In 40 ticks unshaded, the tree grows back five of the
+    // nine segments of wood it shed, and five of the seven needles.
     bed.command(Command::Shade);
     while bed.shade_x > 15 {
         bed.command(Command::Left);
@@ -328,22 +335,22 @@ fn a_conifer_grows_bears_its_loads_recovers_dies_standing_and_bears_a_gale_as_de
         ]
     );
     assert_eq!((left(&lit), left(&shaded)), (20, 20));
-    assert_eq!(living(&bed, Role::Root).len(), 32);
+    assert_eq!(living(&bed, Role::Root).len(), 33);
     assert_eq!(living(&bed, Role::Wood).len(), 40);
     bed.command(Command::Shade);
     let start = tick(&bed);
     until(&mut bed, start + 40);
     let needles = living(&bed, Role::Shoot);
     let bare: Vec<_> = died.iter().filter(|c| !needles.contains_key(*c)).collect();
-    assert_eq!(bare, [&[15, 15], &[16, 13]]);
-    assert_eq!(living(&bed, Role::Wood).len(), 49);
+    assert_eq!(bare, [&[16, 13], &[17, 13]]);
+    assert_eq!(living(&bed, Role::Wood).len(), 45);
     assert_eq!(tick(&bed), 1300);
 
     // A second drought kills it. Its tissues start to lose health 75 ticks
     // after the water stops, and the last of them dies 100 ticks later. It
     // dies whole and standing: its wood stays, as dead bodies hinged where
     // they grew, and its roots' body stays anchored in the root ball at all
-    // 32 anchors. The bed then holds 146 pieces of dead wood. The plants hold
+    // 33 anchors. The bed then holds 140 pieces of dead wood. The plants hold
     // none of its tissue, so it pays no upkeep.
     bed.command(Command::Water);
     let start = tick(&bed);
@@ -375,10 +382,10 @@ fn a_conifer_grows_bears_its_loads_recovers_dies_standing_and_bears_a_gale_as_de
             wood.iter().filter(dead_wood).count(),
             wood.iter().filter(|b| hinged(b)).count()
         ),
-        (49, 49, 49)
+        (45, 45, 45)
     );
-    assert_eq!(bed.wood.dead.len(), 146);
-    assert_eq!(bed.blocks()[1].anchors, 32);
+    assert_eq!(bed.wood.dead.len(), 140);
+    assert_eq!(bed.blocks()[1].anchors, 33);
     owned(&bed);
     // Watered, it never grows again.
     bed.command(Command::Water);
@@ -389,7 +396,7 @@ fn a_conifer_grows_bears_its_loads_recovers_dies_standing_and_bears_a_gale_as_de
 
     // A gale against the dead tree. It tips the root ball into the trench to
     // lee until the ball's top corner meets the trench's far wall, one cell
-    // across, eight deep. All 32 of the dead roots' anchors hold the ball,
+    // across, eight deep. All 33 of the dead roots' anchors hold the ball,
     // and the dead tree leans with it, a little farther. No wood breaks.
     let breaks = bed.wood.breaks;
     wind(&mut bed, "gale");
@@ -400,11 +407,11 @@ fn a_conifer_grows_bears_its_loads_recovers_dies_standing_and_bears_a_gale_as_de
         tipped = tipped.max(bed.blocks()[1].angle.abs());
     }
     assert!((tipped - wedged).abs() < 0.002, "{}", tipped.to_degrees());
-    assert_eq!((bed.wood.pulls, bed.blocks()[1].anchors), (0, 32));
+    assert_eq!((bed.wood.pulls, bed.blocks()[1].anchors), (0, 33));
     let leaned = dead_turn(&bed, seed).abs();
     assert!(leaned > wedged + 0.005 && leaned < FALLEN, "{leaned}");
     assert_eq!(bed.wood.breaks - breaks, 0);
-    assert_eq!(bed.wood.dead.len(), 146);
+    assert_eq!(bed.wood.dead.len(), 140);
     owned(&bed);
     // In the calm the root ball rights itself, and the dead tree stands up
     // with it.
@@ -416,7 +423,7 @@ fn a_conifer_grows_bears_its_loads_recovers_dies_standing_and_bears_a_gale_as_de
         dead_turn(&bed, seed)
     );
     assert!(bed.blocks()[1].angle.abs() < 0.002, "{:?}", bed.blocks());
-    assert_eq!(bed.wood.dead.len(), 146);
+    assert_eq!(bed.wood.dead.len(), 140);
 
     // Planting again clears every body and joint the trees held.
     bed.command(Command::PlantTree);

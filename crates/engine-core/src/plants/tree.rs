@@ -1354,6 +1354,9 @@ pub struct Conifer {
     /// The least load at which a hinge or anchor is strained, in thousandths
     /// of its safe load.
     pub strain: u16,
+    /// The least load at which a root's own anchor has it grow another root
+    /// beside it, in thousandths of its safe load. `u16::MAX` grows none.
+    pub brace: u16,
 }
 impl Default for Conifer {
     fn default() -> Self {
@@ -1366,6 +1369,8 @@ impl Default for Conifer {
             needle_shade_ticks: 5,
             // Half the safe load: a factor of safety of two.
             strain: 500,
+            // A root whose own anchor is strained.
+            brace: 500,
         }
     }
 }
@@ -1496,7 +1501,15 @@ impl Conifer {
             // while an anchor is strained and it needs every root it has.
             return act(Action::Shed, 150);
         }
-        if !Self::short(w, 0) && !Self::short(w, 1) || Self::net(w) < Self::margin(w) {
+        // A root grows another when water or nutrients run short, from the
+        // margin. A root whose own anchor carries `brace` or more grows
+        // another beside it, short or not, from the surplus a branch grows
+        // from, so that the two share what it carried: a tree that has lost
+        // roots can be short without the margin.
+        let short = Self::short(w, 0) || Self::short(w, 1);
+        let thirst = short && Self::net(w) >= Self::margin(w);
+        let brace = Self::net(w) >= 3 && p.hold.is_some_and(|h| h.load >= self.brace);
+        if !thirst && !brace {
             return Bid::wait();
         }
         let mut ranking: Vec<usize> = [DOWN, SIDES[0], SIDES[1]]
@@ -1517,6 +1530,11 @@ impl Conifer {
                     .map_or(0, |s| u32::from(s[0]) + u32::from(s[1])),
             )
         });
+        if !thirst {
+            // After wood that thickens for strain, and ahead of every needle,
+            // branch and cone.
+            return grow(Role::Root, 640, ranking);
+        }
         let tip = if p.kind == Kind::RootTip { 20 } else { 0 };
         grow(
             Role::Root,

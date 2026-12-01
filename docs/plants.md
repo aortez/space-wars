@@ -812,8 +812,8 @@ A tree senses its balance at its decision interval, `decision_interval_ticks`,
 not at the bodies' rate. Each measure reads one hold for each living wood
 tissue and anchored root, within the tree's tissue limit. A brain answers with
 growth under the bounds it always had: `bids_per_decision` and the host's
-intent budget. The `Conifer` reads its hinges' loads and its most loaded
-anchor's, to answer strain in its wood and roots ([The hand-written
+intent budget. The `Conifer` reads what its hinges and anchors carry, to
+answer strain in its wood and roots ([The hand-written
 conifer](#the-hand-written-conifer)).
 
 ### Encoder
@@ -864,8 +864,8 @@ and anchors read instead.
 `Conifer` bids from fixed rules, with its shape in its fields: the first tier
 at height 3, a tier every 2 cells, a leader that stops at 14, roots no deeper
 than 6, new needles only where the light is at least 400, shaded needles
-dropped after 5 ticks, and a hinge or anchor strained from half its safe
-load.
+dropped after 5 ticks, a hinge or anchor strained from half its safe load,
+and a root grown beside an anchor that carries as much.
 
 - **Start.** The seed starts the trunk straight up, and the trunk grows the
   first needle beside it. Hemmed in on both sides, as among grass blades, the
@@ -884,20 +884,25 @@ load.
   its reach, and the cell, if measured, has at least half the needle light. A
   tier reaches one cell, plus one for each tier spacing of trunk above it.
 - **Wood** thickens when the foliage beyond it fills what it carries.
-- **Strain** (#214). While the host holds the wood as bodies, a hinge or
-  anchor that carries at least `strain`, half its safe load, is strained: a
-  factor of safety of two. Wood whose own hinge is strained bids to thicken
-  above every needle, branch and cone, since a thicker hinge is stronger,
-  unless it is as thick as wood grows. While any hinge or anchor is strained,
-  the leader does not climb, no tier sprouts a branch and no tip extends, so
-  the canopy spreads no further, though a seedling hemmed in before its first
-  needle still climbs past the blades. Roots, needles and cones grow as before
-  ([Wood that answers strain](garden-lab.md#wood-that-answers-strain-214)).
-  At rest nothing is strained.
+- **Strain** (#214). While the host holds the wood as bodies, a hinge or anchor
+  that carries at least `strain`, half its safe load, is strained: a factor of
+  safety of two. Wood whose own hinge is strained bids to thicken above every
+  needle, branch and cone, since a thicker hinge is stronger, unless it is as
+  thick as wood grows. While any hinge or anchor is strained, the leader does
+  not climb, no tier sprouts a branch and no tip extends, so the canopy spreads
+  no further, though a seedling hemmed in before its first needle still climbs
+  past the blades. A root whose own anchor carries at least `brace`, also half
+  its safe load, grows another root beside it, so that the two share what it
+  carried: while energy has a surplus of 3, short of water or nutrients or not,
+  after strained wood thickens and ahead of every needle, branch and cone: a
+  tree that has lost roots can be short without the margin a root short of
+  water grows from. Needles and cones grow as before ([Wood and roots that
+  answer strain](garden-lab.md#wood-and-roots-that-answer-strain-214)). At rest
+  nothing is strained.
 - **Roots** grow down or sideways, richest soil first, when water or nutrients
-  run short and energy can keep another root. When both are plentiful and
-  energy is tight, root tips are dropped, but none while an anchor is
-  strained.
+  run short and energy can keep another root, and beside a strained anchor.
+  When both are plentiful and energy is tight, root tips are dropped, but none
+  while an anchor is strained.
 - **Shedding.** Shaded needles, dead tissue and bare branch tips with nowhere
   to reach, under shade or the tree's own tissue, are shed, but no dead root
   while an anchor is strained, since it can still anchor the tree. A bare stub
@@ -995,7 +1000,13 @@ tests:
   hinge is strained bids to thicken above every needle, branch and cone the
   tree grew, unless it can grow no thicker. The same growth waits while the
   most loaded anchor carries the strain, and a root tip or dead root dropped
-  just short of it is kept at it, while dead wood is dropped either way.
+  just short of it is kept at it, while dead wood is dropped either way. A root
+  that waits while its own anchor carries just short of `brace`, though another
+  carries `brace`, grows another root once its own does, into the soil a root
+  short of water would take, above every needle, branch and cone the tree grew
+  and below strained wood's thickening. Short of water, with a surplus of 3,
+  under the margin a root short of water grows from, it grows the same root.
+  With a surplus under 3, or `brace` at its most, it waits.
 - **Seeds:** over 1000 ticks the bed's ledger balances every tick while cones
   drop seeds; cones grow only below the branch tips of a grown tree; no tree
   passes its cone or offspring limit; and each seed is a root in the top row
