@@ -41,9 +41,6 @@ fn default_validation_pairs() -> usize {
     8
 }
 
-/// Training leaders re-checked each generation besides the champion.
-const LEADERS: usize = 4;
-
 impl Default for TrainerConfig {
     fn default() -> Self {
         Self {
@@ -566,7 +563,7 @@ impl Trainer {
             .collect();
         let mut order: Vec<usize> = (0..scores.len()).collect();
         order.sort_by_key(|&i| std::cmp::Reverse(scores[i]));
-        let (champion, validation, checked) = self.check_leaders(&config, &population, &order)?;
+        let (champion, validation, checked) = self.check_winner(&config, &population, order[0])?;
         let champion_visits = &results[champion * cases.len()..(champion + 1) * cases.len()];
         let door_exits = exits_by_entrance(champion_visits.iter().map(|r| &r.visit));
         let best = champion_visits
@@ -630,16 +627,20 @@ impl Trainer {
     /// replaces the champion only with a better validation score, as DirtSim
     /// promotes a new best only on its re-evaluated median. Returns the
     /// champion's slot, its validation, and the visits run.
-    fn check_leaders(
+    /// Like DirtSim, re-checks only a genome that beat the champion: the
+    /// training winner, when it is not the champion. It becomes champion only
+    /// with a better validation score. Returns the champion's slot, its
+    /// validation and the number of validation visits.
+    fn check_winner(
         &self,
         config: &TrainerConfig,
         population: &[Arc<C3Genome>],
-        order: &[usize],
+        winner: usize,
     ) -> Result<(usize, Option<Validation>, usize), String> {
         let courses =
             duck_recipe::validation_cases(config.seed, &config.case_mix, config.validation_pairs);
         if courses.is_empty() {
-            return Ok((order[0], None, 0));
+            return Ok((winner, None, 0));
         }
         // After the first generation, slot 0 holds the champion. Visits repeat
         // exactly, so its last validation stands while its courses are unchanged.
@@ -655,29 +656,28 @@ impl Trainer {
                     && last.config.validation_pairs == config.validation_pairs
             })
             .and_then(|last| last.validation.clone());
-        let leaders: Vec<usize> = (veteran && known.is_none())
+        // Training ties rank the champion first, so another winner beat it.
+        let slots: Vec<usize> = (veteran && known.is_none())
             .then_some(0)
             .into_iter()
-            .chain(
-                order
-                    .iter()
-                    .copied()
-                    .filter(|&slot| !veteran || slot != 0)
-                    .take(LEADERS),
-            )
+            .chain((!veteran || winner != 0).then_some(winner))
             .collect();
         let cases: Vec<DuckCase> = courses.into_iter().flatten().collect();
-        let tasks: Vec<_> = leaders
+        let tasks: Vec<_> = slots
             .iter()
             .flat_map(|&slot| cases.iter().map(move |&case| (slot, case)))
             .collect();
-        let visits = self
-            .pool
-            .map(&tasks, |&(slot, case)| {
-                duck_recipe::run_model(case, &population[slot], false).map_err(reason)
-            })
-            .into_iter()
-            .collect::<Result<Vec<_>, _>>()?;
+        // A champion that won training keeps its validation without a batch.
+        let visits = if tasks.is_empty() {
+            Vec::new()
+        } else {
+            self.pool
+                .map(&tasks, |&(slot, case)| {
+                    duck_recipe::run_model(case, &population[slot], false).map_err(reason)
+                })
+                .into_iter()
+                .collect::<Result<Vec<_>, _>>()?
+        };
         let checked = visits.chunks(cases.len()).map(|visits| Validation {
             courses: cases.len() / 2,
             terms: visits
@@ -689,11 +689,11 @@ impl Trainer {
             door_exits: exits_by_entrance(visits),
             promoted: false,
         });
-        // Ties keep the champion, or in the first generation the better trainee.
+        // A tie keeps the champion.
         let (slot, mut validation) = known
             .map(|v| (0, v))
             .into_iter()
-            .chain(leaders.iter().copied().zip(checked))
+            .chain(slots.iter().copied().zip(checked))
             .reduce(|best, next| {
                 if next.1.terms > best.1.terms {
                     next
