@@ -129,11 +129,11 @@ The creature v1 takes one observation and decision every three simulation
 ticks and holds the controls between decisions. Physics, contacts and falls
 advance every tick. The initial six-tick interval missed a landing on
 Platforms from both doors when running and holding jump for six ticks out of
-each fifteen. Per-tick control exited at tick 1451 with four clears. With
-six-tick decisions the duck fell at tick 1375 after one clear. At three
-ticks the outcomes and landings matched per-tick control on all four course
-patterns from both doors, for both one- and six-tick jump pulses. The genome
-and replay record the cadence. [C3 inference](../../crates/spacewars-ai/src/c3.rs)
+each fifteen. Per-tick control reached the far wall at tick 1440 with four
+clears. With six-tick decisions the duck fell at tick 1375 after one clear.
+At three ticks the outcomes and landings matched per-tick control on all four
+course patterns from both doors, for both one- and six-tick jump pulses. The
+genome and replay record the cadence. [C3 inference](../../crates/spacewars-ai/src/c3.rs)
 · [#753](https://github.com/aortez/space-wars/issues/753)
 
 The creature C3 has 39,028 parameters. The closed-loop benchmark drives
@@ -292,7 +292,8 @@ separation of a working population from a bounded, selected genome archive.
 
 ### First learning run
 
-Fifty randomly initialized C3 policies trained for 70 generations at seed 1.
+Fifty randomly initialized C3 policies trained for 70 generations at seed 1,
+under `clock_duck_arrival_v1`, when the exit opened on its timer alone.
 Each candidate initially saw two mixed cases. An edit switched to four
 Platforms cases per candidate at generation 16. Mutation probability and
 scale changed from 0.16 and 0.25 to 0.10 and 0.09 at generation 27.
@@ -391,9 +392,9 @@ computes its own controls from its observations. Switch panes to inspect either
 side at the same tick.
 A visit that finishes first holds its terminal frame until its partner ends.
 
-For example, on case `3628204403383288016` at 15:08, the generation 56
-champion cleared four obstacles and exited at tick 1,401 from the right. From
-the left it cleared none and timed out at tick 2,070.
+For example, on case `3628204403383288016` at 15:08, the first learning run's
+generation 56 champion cleared four obstacles and exited at tick 1,401 from
+the right. From the left it cleared none and timed out at tick 2,070.
 
 The inspector recomputes only the replays being viewed. A replay worker checks
 each reconstructed decision against the scored controls before displaying
@@ -453,8 +454,9 @@ command-line `resume` stays exact. No host address is part of these
 application settings.
 
 The first Garden run, `clock-platforms-20261129`, scored 20,000 visits across
-100 generations. Eight workers took 750.6 seconds of scoring time, averaging
-7.51 seconds per generation. The run occupied 2.11 GiB. Two qualification
+100 generations under `clock_duck_arrival_v1`, whose exit opened on its timer
+alone. Eight workers took 750.6 seconds of scoring time, averaging 7.51
+seconds per generation. The run occupied 2.11 GiB. Two qualification
 suites tested the generation 100 champion on ten mirrored Platforms courses
 each. On seed 112702 it exited 0/10 left and 5/10 right. On fresh seed 112703
 it exited 0/10 left and 6/10 right. The scripted duck exited all 40 visits

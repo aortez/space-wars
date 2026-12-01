@@ -48,7 +48,7 @@ fn another_build_carries_an_unfinished_runs_population_and_waiting_edit_into_a_n
 }
 
 #[test]
-fn an_earlier_recipes_unfinished_run_carries_over_but_does_not_reopen() {
+fn an_earlier_recipes_run_carries_over_and_evaluates_but_does_not_reopen() {
     let root = tempfile::tempdir().unwrap();
     let config = TrainerConfig {
         population: 4,
@@ -78,6 +78,8 @@ fn an_earlier_recipes_unfinished_run_carries_over_but_does_not_reopen() {
         seeds.iter().map(|g| g.id().to_owned()).collect::<Vec<_>>(),
         population
     );
+    // Evaluation scores its champion under the current recipe.
+    assert_eq!(Trainer::read_champion(&path).unwrap().id(), population[0]);
 
     // Genomes for another network cannot seed this one.
     state["contract"]["architecture"] = "another network".into();

@@ -114,6 +114,8 @@ fn sampled_jump_inputs_reach_narrow_landings_from_both_doors() {
             let mut held = DuckControls::default();
             loop {
                 let tick = visit.progress().tick;
+                // The jump rhythm follows the absolute tick, so this start
+                // fixes where in the rhythm the duck meets the narrow landing.
                 if tick.is_multiple_of(cadence) && tick > 1250 {
                     held = DuckControls {
                         move_milli: if entrance_right { -1000 } else { 1000 },
@@ -136,8 +138,9 @@ fn sampled_jump_inputs_reach_narrow_landings_from_both_doors() {
         // A six-tick button hold on this narrow obstacle can reach the farther
         // platform when sampled every third tick. Rounding its edges to the
         // next sixth tick misses the landing.
-        assert_eq!(run(1, 6), run(3, 6));
-        assert!(crossed(run(3, 6)), "{:?}", run(3, 6));
+        let sampled = run(3, 6);
+        assert_eq!(run(1, 6), sampled);
+        assert!(crossed(sampled), "{sampled:?}");
         assert_eq!(run(6, 6).outcome, Some(ClockDuckOutcome::Fell));
         let every_tick = run(1, 1);
         let every_decision = run(u64::from(DECISION_TICKS), 1);
