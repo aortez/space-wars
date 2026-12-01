@@ -1048,13 +1048,13 @@ impl Guard {
         let opponents = state.tank_opponents(id, GUARD_RANGE);
         // A round bursts on what it meets first, so it harms the tank where it
         // would meet an opponent other than its target on its way out, within
-        // a blast's reach of the tank. A ship turns its hull a good way round
-        // in the time a round takes to pass it, so the guard takes each hull
-        // to fill its reach. The tank may fire up to a plan after the guard
-        // judges, so the guard gives each hull the room its opponent moves in
-        // that time at its speed now. `in_the_way` tells the first such
-        // opponent, and works out the `round` only once an opponent stands
-        // near enough to meet it.
+        // a blast's reach of the tank. A ship may turn its hull as a round
+        // passes it, so the guard takes each hull to fill its reach, which
+        // bounds the hull however it turns. The tank may fire up to a plan
+        // after the guard judges, so the guard gives each hull the room its
+        // opponent moves in that time at its speed now. `in_the_way` tells the
+        // first such opponent, and works out the `round` only once an opponent
+        // stands near enough to meet it.
         let in_the_way = |round: &dyn Fn() -> (Fall, f32, f32), target| {
             let mut fired = None;
             let mut others = opponents.iter().filter(|opponent| opponent.body != target);

@@ -317,27 +317,32 @@ way out from the muzzle while still within about 8 of the tank. It follows the
 round a 120th of a second at a time, for at most a second, against where each
 other opponent stands and how it moves against the ground, and takes each
 opponent's hull to fill all it reaches from its center of mass: 6 for a ship,
-2.7 for a tank, a rover or a pilot. A ship's hull fills only part of its
-reach, but its player can turn it a right angle either way in under 0.4 s from
-rest, about as long as a round takes to come by, so the round may meet the
-hull anywhere within the reach. The tank may fire up to a plan after the guard
-judges, so the guard gives each hull the room its opponent moves in that time
-at its speed now. As it chooses an opponent, the guard judges the round by the
-power the bracket would begin with for it, as the guard's rounds have scaled
-the bracket's powers. At the target it keeps, while the geometry it began there
-holds and a power reaches the target from the bracket's elevation, it judges
-which opponents stand in the way of the round the bracket gives, which is the
-one it fires. Once the power the bracket gives would bring the round down
-beside the tank though the reckoning reaches the target, the target is spent,
-as below. Whether the opponent, or where the guard would aim ahead of a ship,
-stands within the clearance, and whether another opponent stands in the round's
-way, the guard judges afresh at each plan, so it fights a ship that comes to
-hang clear of the tank, and a tank beyond a ship once the ship is out of the
-way. So a guard fires neither at a pilot or a rover beside its tank, nor at a
-ship flying low beside it, nor at a tank beyond a ship beside it, nor a round at
-a ship overhead that would come down beside the tank if it missed. It judges
-only opponents in its round's way, not friends, and in a crowd of guards, a
-round that misses can still come down on another guard (#825).
+2.7 for a tank, a rover or a pilot. A ship's hull fills only part of its reach,
+but its player may turn it as the round comes by. From rest, an ordinary
+Spacewars ship turns a right angle in 0.37 s with its wings open, or 1.18 s with
+them closed, and a ship in surface flight in about 1 s, or 3 s or more with its
+wings swept. The reach bounds the hull however the ship turns, though in surface
+flight, where ships turn more slowly, it holds the guard's fire more often than
+the hull needs. The tank may fire up to a plan after the guard judges, so the
+guard gives each hull the room its opponent moves in that time at its speed now.
+As it chooses an opponent, the guard judges the round by the power the bracket
+would begin with for it, as the guard's rounds have scaled the bracket's powers.
+At the target it keeps, while the geometry it began there holds and a power
+reaches the target from the bracket's elevation, it judges which opponents stand
+in the way of the round the bracket gives, which is the one it fires. Once the
+power the bracket gives would bring the round down beside the tank though the
+reckoning reaches the target, the target is spent, as below. Whether the
+opponent, or where the guard would aim ahead of a ship, stands within the
+clearance, and whether another opponent stands in the round's way, the guard
+judges afresh at each plan, so it fights a ship that comes to hang clear of the
+tank, and a tank beyond a ship once the ship is out of the way. So a guard fires
+neither at a pilot or a rover beside its tank, nor at a ship flying low beside
+it, nor at a tank beyond a ship beside it, nor a round at a ship overhead that
+would come down beside the tank if it missed. It judges only opponents in its
+round's way, not friends, and in a crowd of guards, a round that misses can
+still come down on another guard (#825). Nor does it judge an opponent that
+strikes its tank after it fires: a ship turning as it flies low past can fling
+the tank into its round's way.
 
 The rough power is the one that brings a round down at the target's height,
 where the target is then, as the planet's pull alone draws the round by

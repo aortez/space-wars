@@ -2988,9 +2988,12 @@ fn a_guard_holds_its_fire_where_its_round_would_meet_a_ship_beside_its_tank() {
         let opponent = place(&mut state, Vec2::Y, along, FIRST);
         idle(&mut state, 60);
         hold_post(&mut state, guard);
+        // A tank that rounds destroy leaves the game, and its health then reads
+        // as none, which falls below any.
+        let health = |state: &SpacewarsState| state.tank_snapshot(opponent).map(|tank| tank.health);
         let mut healths = Vec::new();
         let passing = |state: &mut SpacewarsState, tick: usize| {
-            healths.push(state.tank_snapshot(opponent).unwrap().health);
+            healths.push(health(state));
             fly(state, start + velocity * (tick as f32 / 60.0), velocity);
             park(state, 1);
         };
@@ -3001,7 +3004,7 @@ fn a_guard_holds_its_fire_where_its_round_would_meet_a_ship_beside_its_tank() {
             .iter()
             .position(|seen| seen.target == tank && seen.hold == too_close);
         let held = held.unwrap_or_else(|| panic!("{along}: {rounds:?}"));
-        let struck = state.tank_snapshot(opponent).unwrap().health < healths[held];
+        let struck = health(&state) < healths[held];
         assert!(struck, "{along}: {rounds:?}");
         let health = state.tank_snapshot(guard).unwrap().health;
         assert_eq!(health, TANK_HEALTH, "{along}: {rounds:?}");
