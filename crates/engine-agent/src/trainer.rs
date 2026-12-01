@@ -282,10 +282,11 @@ impl Trainer {
 
     /// Settings and the ranked population to start a new run with, when
     /// another build wrote this unfinished run and so cannot resume it
-    /// exactly. A waiting edit's settings apply. None when this build can
-    /// resume the run, or when it has finished.
+    /// exactly. That build may have scored it under an earlier recipe. A
+    /// waiting edit's settings apply. None when this build can resume the
+    /// run, or when it has finished.
     pub fn carry_over(dir: &Path) -> Result<Option<(TrainerConfig, Vec<C3Genome>)>, String> {
-        let state = store::Checkpoint::load(dir)?;
+        let state = store::Checkpoint::load_compatible(dir)?;
         if state.runtime == runtime_id().map_err(reason)?
             || state.completed >= state.config.generations
         {
@@ -407,8 +408,10 @@ impl Trainer {
         store::load_genome(dir, id)
     }
 
+    /// The latest champion of a run whose genomes fit this network, whichever
+    /// recipe scored them. Evaluating it applies the current recipe.
     pub fn read_champion(dir: &Path) -> Result<C3Genome, String> {
-        let state = store::Checkpoint::load(dir)?;
+        let state = store::Checkpoint::load_compatible(dir)?;
         if state.completed == 0 {
             return Err("No generation has finished".into());
         }

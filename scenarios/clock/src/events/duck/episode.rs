@@ -104,6 +104,9 @@ impl DuckEpisode {
         );
         let visit = state.duck_visit.as_mut().ok_or("duck visit unavailable")?;
         visit.face(if case.entrance_right { -1. } else { 1. });
+        // Every driver must lap the course before its exit opens, so waiting
+        // near the entrance or the far wall never reaches the exit.
+        visit.awaiting_lap = true;
         if driver == DuckDriver::External {
             visit.player = Some(PlayerControl::new(
                 None,
@@ -241,6 +244,13 @@ impl DuckEpisode {
             }
             self.on_floor = support.is_some();
         }
+        // Tags alternate from the far wall, so the second one completes a lap.
+        // The exit still waits for its timer.
+        if self.progress.wall_tags.iter().sum::<u32>() >= 2
+            && let Some(visit) = self.state.duck_visit.as_mut()
+        {
+            visit.awaiting_lap = false;
+        }
         self.progress
     }
 }
@@ -257,8 +267,23 @@ mod tests {
         Some((duck.position(world)?.x, duck.width, duck.exit_visible()))
     }
 
+    /// A Platforms course that `lap` completes from both entrances.
+    const LAP_SEED: u64 = 8;
+
+    /// Run and hop to the far wall, back to the entrance wall, then out
+    /// through the exit. `forward` is the move toward the far end.
+    fn lap(progress: DuckProgress, forward: i16) -> DuckControls {
+        let tags = progress.wall_tags.iter().sum::<u32>();
+        DuckControls {
+            move_milli: if tags == 1 { -forward } else { forward },
+            run: true,
+            jump: progress.tick.is_multiple_of(15),
+            dive: false,
+        }
+    }
+
     #[test]
-    fn walls_keep_a_brain_driven_duck_in_view_until_the_exit_opens() {
+    fn a_brain_driven_duck_stays_in_view_and_its_exit_shut_without_a_lap() {
         for entrance_right in [false, true] {
             let case = DuckCase {
                 entrance_right,
@@ -286,31 +311,89 @@ mod tests {
             assert_eq!(progress.outcome, Some(ClockDuckOutcome::TimedOut));
             assert!(nearest > 0.0, "the duck left by its entrance: {nearest}");
 
-            // Heading for the far end from the start, the duck waits in view
-            // until the exit opens, then leaves through it.
+            // Pressing on at the far end, the duck stays in view. Without a lap
+            // its exit never opens.
             let mut episode = DuckEpisode::new(case, DuckDriver::External).unwrap();
-            let mut furthest_closed = f32::NEG_INFINITY;
+            let mut furthest = f32::NEG_INFINITY;
             let mut width = 0.0;
             let progress = loop {
                 let tick = episode.progress().tick;
                 let progress = episode.step(DuckControls {
                     move_milli: direction,
                     run: true,
-                    jump: tick % 15 == 0,
+                    jump: tick.is_multiple_of(15),
                     dive: false,
                 });
-                if let Some((x, course, false)) = duck_x(&episode) {
-                    furthest_closed = furthest_closed.max(x);
+                if let Some((x, course, exit)) = duck_x(&episode) {
+                    assert!(!exit, "the exit opened without a lap");
+                    furthest = furthest.max(x);
                     width = course;
                 }
                 if progress.outcome.is_some() {
                     break progress;
                 }
             };
-            assert_eq!(progress.outcome, Some(ClockDuckOutcome::Exited));
+            assert_eq!(progress.outcome, Some(ClockDuckOutcome::TimedOut));
+            assert_eq!(progress.wall_tags.iter().sum::<u32>(), 1);
             assert!(
-                furthest_closed < width,
-                "the duck passed the closed far end: {furthest_closed} of {width}"
+                furthest < width,
+                "the duck passed the closed far end: {furthest} of {width}"
+            );
+        }
+    }
+
+    /// A start from which `lap` still laps `LAP_SEED`, finishing after the
+    /// exit's timer has run out.
+    const LATE_LAP_START: u64 = 820;
+
+    /// Stands at the entrance until tick `start`, then laps the course with
+    /// `lap` and exits. Returns the ticks of the second tag and of the exit
+    /// opening.
+    fn lap_and_exit(case: DuckCase, start: u64) -> (u64, u64) {
+        let forward = if case.entrance_right { -1000 } else { 1000 };
+        let mut episode = DuckEpisode::new(case, DuckDriver::External).unwrap();
+        let (mut lapped, mut opened) = (None, None);
+        loop {
+            let before = episode.progress();
+            let controls = if before.tick < start {
+                DuckControls::default()
+            } else {
+                lap(before, forward)
+            };
+            let progress = episode.step(controls);
+            if lapped.is_none() && progress.wall_tags.iter().sum::<u32>() == 2 {
+                lapped = Some(progress.tick);
+            }
+            if opened.is_none() && duck_x(&episode).is_some_and(|(_, _, exit)| exit) {
+                opened = Some(progress.tick);
+            }
+            if let Some(outcome) = progress.outcome {
+                assert_eq!(outcome, ClockDuckOutcome::Exited, "case {case:?}");
+                return (lapped.expect("a lap"), opened.expect("an open exit"));
+            }
+        }
+    }
+
+    #[test]
+    fn the_exit_opens_on_its_timer_only_after_a_lap() {
+        let timer = OPENING_TICKS + EXIT_DELAY_TICKS;
+        for entrance_right in [false, true] {
+            let case = DuckCase {
+                entrance_right,
+                pattern: ClockDuckCoursePattern::Platforms,
+                ..DuckCase::seeded(LAP_SEED)
+            };
+            // An early lap leaves the exit to its timer.
+            let (lapped, opened) = lap_and_exit(case, 0);
+            assert!(
+                lapped < timer && opened == timer,
+                "case {case:?}: lap at {lapped}, exit at {opened}"
+            );
+            // Once the timer has run out, the second tag opens the exit.
+            let (lapped, opened) = lap_and_exit(case, LATE_LAP_START);
+            assert!(
+                lapped > timer && opened == lapped,
+                "case {case:?}: lap at {lapped}, exit at {opened}"
             );
         }
     }
@@ -321,7 +404,7 @@ mod tests {
             let case = DuckCase {
                 entrance_right,
                 pattern: ClockDuckCoursePattern::Platforms,
-                ..DuckCase::seeded(0)
+                ..DuckCase::seeded(LAP_SEED)
             };
             let direction = if entrance_right { -1000 } else { 1000 };
             for outcome in [
@@ -332,19 +415,13 @@ mod tests {
                 let mut first = DuckEpisode::new(case, DuckDriver::External).unwrap();
                 let mut replay = DuckEpisode::new(case, DuckDriver::External).unwrap();
                 loop {
-                    let tick = first.progress().tick;
                     let controls = match outcome {
                         // Walk into the course without jumping.
                         ClockDuckOutcome::Fell => DuckControls {
                             move_milli: direction,
                             ..Default::default()
                         },
-                        ClockDuckOutcome::Exited if tick > 1250 => DuckControls {
-                            move_milli: direction,
-                            run: true,
-                            jump: tick % 15 == 0,
-                            dive: false,
-                        },
+                        ClockDuckOutcome::Exited => lap(first.progress(), direction),
                         _ => DuckControls::default(),
                     };
                     let progress = first.step(controls);

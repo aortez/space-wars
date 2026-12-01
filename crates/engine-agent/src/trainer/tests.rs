@@ -47,6 +47,45 @@ fn another_build_carries_an_unfinished_runs_population_and_waiting_edit_into_a_n
 }
 
 #[test]
+fn an_earlier_recipes_run_carries_over_and_evaluates_but_does_not_reopen() {
+    let root = tempfile::tempdir().unwrap();
+    let config = TrainerConfig {
+        population: 4,
+        cases_per_generation: 1,
+        generations: 3,
+        workers: 1,
+        ..Default::default()
+    };
+    let path = root.path().join("run");
+    let mut job = Trainer::new(config.clone(), path.clone()).unwrap();
+    job.run_generation().unwrap();
+    let population = job.state.population.clone();
+    drop(job);
+
+    let manifest = path.join("checkpoint.json");
+    let mut state: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    state["runtime"] = "an earlier build".into();
+    state["contract"]["recipe"] = "clock_duck_arrival_v1".into();
+    fs::write(&manifest, serde_json::to_vec(&state).unwrap()).unwrap();
+    let error = Trainer::resume(path.clone()).err().unwrap();
+    assert!(error.contains("another Clock recipe"), "{error}");
+    let (carried, seeds) = Trainer::carry_over(&path).unwrap().unwrap();
+    assert_eq!(carried, config);
+    assert_eq!(
+        seeds.iter().map(|g| g.id().to_owned()).collect::<Vec<_>>(),
+        population
+    );
+    // Evaluation scores its champion under the current recipe.
+    assert_eq!(Trainer::read_champion(&path).unwrap().id(), population[0]);
+
+    // Genomes for another network cannot seed this one.
+    state["contract"]["architecture"] = "another network".into();
+    fs::write(&manifest, serde_json::to_vec(&state).unwrap()).unwrap();
+    assert!(Trainer::carry_over(&path).is_err());
+}
+
+#[test]
 fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
     let root = tempfile::tempdir().unwrap();
     let config = TrainerConfig {
