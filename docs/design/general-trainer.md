@@ -129,11 +129,11 @@ The creature v1 takes one observation and decision every three simulation
 ticks and holds the controls between decisions. Physics, contacts and falls
 advance every tick. The initial six-tick interval missed a landing on
 Platforms from both doors when running and holding jump for six ticks out of
-each fifteen. Per-tick control exited at tick 1451 with four clears. With
-six-tick decisions the duck fell at tick 1375 after one clear. At three
-ticks the outcomes and landings matched per-tick control on all four course
-patterns from both doors, for both one- and six-tick jump pulses. The genome
-and replay record the cadence. [C3 inference](../../crates/spacewars-ai/src/c3.rs)
+each fifteen. Per-tick control reached the far wall at tick 1440 with four
+clears. With six-tick decisions the duck fell at tick 1375 after one clear.
+At three ticks the outcomes and landings matched per-tick control on all four
+course patterns from both doors, for both one- and six-tick jump pulses. The
+genome and replay record the cadence. [C3 inference](../../crates/spacewars-ai/src/c3.rs)
 · [#753](https://github.com/aortez/space-wars/issues/753)
 
 The creature C3 has 39,028 parameters. The closed-loop benchmark drives
@@ -177,23 +177,28 @@ champion is scored on each generation's training courses with the rest and
 wins ties. When another genome wins training, that winner is re-checked on
 the run's validation courses: the first eight validation courses of its
 training patterns, the same every generation. It becomes champion only with
-a better validation score, and a tie keeps the champion. The first
-generation's training winner becomes champion once it has been checked. The
-champion leads the ranking and is the next generation's elite, so its
-validation score never falls while the settings stay the same. Its replay,
-door counts and training score still come from the generation's training
-courses, and the score panel adds its exits on validation. Visits repeat
-exactly, so the champion's validation carries over while its courses stay
-the same.
+a better validation score, and a tie keeps the champion. A run's first
+generation has an incumbent in slot 0: the champion of a carried-over or
+seeded run, or a random genome. Its validation is not known yet, so it is
+checked too, and a winner must beat it. The champion leads the ranking and is
+the next generation's elite, so its validation score never falls while its
+validation courses stay the same, even when another build carries the run
+over. Its replay, door counts and training score still come from the
+generation's training courses, and the score panel adds its exits on
+validation. Visits repeat exactly, so the champion's validation carries over
+while its courses stay the same. An edit to the case mix or the validation
+count that changes them checks the champion again.
 
 A re-check costs 16 visits, and a generation that the champion wins needs
-none. Six generations of 50 genomes seeded from Garden's champion re-checked
-a winner in four of them, adding 16 visits to the generation's 200, and one
-challenger became champion. The run took 2.2 times the CPU time of the
-former default of two visits per genome, 2.1 times of it from visiting two
-courses from both doors. The app's Clock runs use 8 genomes: a generation is
-32 visits, or 48 with a re-check. `--cases-per-generation 1` halves the
-training visits, `--validation-pairs N` sets the validation courses, and
+none. A run's first check of its incumbent adds 16 more, once. Before that
+check existed, six generations of 50 genomes seeded from Garden's champion
+re-checked a winner in four of them, adding 16 visits to the generation's
+200, and one challenger became champion. The run took 2.2 times the CPU time
+of the former default of two visits per genome, 2.1 times of it from visiting
+two courses from both doors. Choosing Clock in the app's new-run form sets 8
+genomes: a generation is 32 visits, or 48 with a re-check. The idle
+autostart trains 50: 200 visits, or 216. `--cases-per-generation 1` halves
+the training visits, `--validation-pairs N` sets the validation courses, and
 `--validation-pairs 0` makes the training winner champion.
 
 ## Comparison with DirtSim's duck training
@@ -244,10 +249,11 @@ mean and spread per fitness term, elapsed generation time and episodes per
 second. Keep the ordered terms visible. Use the recipe's comparison to rank
 genomes. Raw runs, checkpoints and replays live on the owner's machine.
 
-Fix the trainee, model and control contracts, recipe and scoring versions,
-run seed and validation protocol when creating the run. Expose mutation
-probability and scale, tournament size, population size, and the training
-case mix (including supported Clock events) as generation-boundary edits.
+Fix the trainee, model and control contracts, recipe and scoring versions
+and run seed when creating the run. Expose mutation probability and scale,
+tournament size, population size, the training case mix (including
+supported Clock events) and the validation count as generation-boundary
+edits. The validation courses follow the case mix and the validation count.
 Validate a proposed edit against the complete pending settings, including
 elite count and storage limits. Acknowledge the generation where it will
 take effect. A change accepted during generation G applies when breeding
@@ -297,7 +303,8 @@ separation of a working population from a bounded, selected genome archive.
 
 ### First learning run
 
-Fifty randomly initialized C3 policies trained for 70 generations at seed 1.
+Fifty randomly initialized C3 policies trained for 70 generations at seed 1,
+under `clock_duck_arrival_v1`, when the exit opened on its timer alone.
 Each candidate initially saw two mixed cases. An edit switched to four
 Platforms cases per candidate at generation 16. Mutation probability and
 scale changed from 0.16 and 0.25 to 0.10 and 0.09 at generation 27.
@@ -315,10 +322,13 @@ four obstacles and exits at tick 1,401. Its genome ID is
 `d674d885595f8bdce20c3b06ea92ebda0e40f855d1337f6f2331186ba4be223e`.
 
 For a smaller repeatable timing run, use `--population 4 --cases-per-generation
-2 --generations 2 --workers 2 --seed 1` with the optimized CI profile. The
-two generations took 1.22 s and 0.91 s on the Ryzen desktop and 6.41 s and
-5.46 s on sw-picade-2 (Pi 4). Both runs produced the same champion ID and
-ordered score terms in both generations.
+2 --generations 2 --workers 2 --seed 1` with the optimized CI profile. On the
+Ryzen desktop the two generations take 7.5 s and 5.6 s, and repeated runs
+produce the same champion ID and ordered score terms. Checks on the eight
+validation courses take most of that time: with `--validation-pairs 0` the
+generations take 2.5 s and 2.6 s. Before training visited both doors and
+re-checked winners, they took 1.22 s and 0.91 s on the desktop and 6.41 s and
+5.46 s on sw-picade-2 (Pi 4).
 
 ## Watching and steering
 
@@ -326,7 +336,7 @@ The Clock workers score independent candidate–case visits in parallel, steppin
 physics as fast as the available CPU allows. Choose a replay in the left column.
 **Latest** starts with the most recently finished visit. When that replay ends,
 the viewer takes the newest available visit and skips any that finished in
-between. **Best** shows the winning genome's best visit from the latest scored
+between. **Best** shows the champion's best visit from the latest scored
 generation. Each replay uses the original settings and controls. At **1×**
 the display targets 60 physics ticks per second. Changing replay speed
 leaves worker scheduling and fitness unchanged.
@@ -385,9 +395,13 @@ target/ci/engine-client --training-replay "$run_dir" --training-generation 56
 
 ### Inspecting a decision
 
-The run header counts completed visits in the current generation and workers
-currently evaluating a visit. The score panel reports the winning genome's
-exits and visits from each entrance on the cases used for that generation.
+The run header counts completed visits in the batch in progress, the
+generation's training visits or its checks on validation courses, and
+workers currently evaluating a visit. The score panel reports the champion's
+training score by term, which can trail the generation's best when a
+challenger lost its check. Below it are the champion's exits and visits from
+each entrance on the generation's training courses, then on validation
+courses.
 
 Each replay shows Move, Jump, Run and Dive. The bars show the network's
 signed outputs, with zero at the center. The labels show the movement or
@@ -410,9 +424,9 @@ computes its own controls from its observations. Switch panes to inspect either
 side at the same tick.
 A visit that finishes first holds its terminal frame until its partner ends.
 
-For example, on case `3628204403383288016` at 15:08, the generation 56
-champion cleared four obstacles and exited at tick 1,401 from the right. From
-the left it cleared none and timed out at tick 2,070.
+For example, on case `3628204403383288016` at 15:08, the first learning run's
+generation 56 champion cleared four obstacles and exited at tick 1,401 from
+the right. From the left it cleared none and timed out at tick 2,070.
 
 The inspector recomputes only the replays being viewed. A replay worker checks
 each reconstructed decision against the scored controls before displaying
@@ -472,8 +486,9 @@ command-line `resume` stays exact. No host address is part of these
 application settings.
 
 The first Garden run, `clock-platforms-20261129`, scored 20,000 visits across
-100 generations. Eight workers took 750.6 seconds of scoring time, averaging
-7.51 seconds per generation. The run occupied 2.11 GiB. Two qualification
+100 generations under `clock_duck_arrival_v1`, whose exit opened on its timer
+alone. Eight workers took 750.6 seconds of scoring time, averaging 7.51
+seconds per generation. The run occupied 2.11 GiB. Two qualification
 suites tested the generation 100 champion on ten mirrored Platforms courses
 each. On seed 112702 it exited 0/10 left and 5/10 right. On fresh seed 112703
 it exited 0/10 left and 6/10 right. The scripted duck exited all 40 visits

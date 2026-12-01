@@ -130,8 +130,9 @@ pub(crate) struct DuckEvent {
     outcome: Option<ClockDuckOutcome>,
     player: Option<PlayerControl>,
     /// A training visit keeps its exit shut until the duck has touched the
-    /// far wall and then the entrance wall. None leaves the exit to its timer.
-    exit_lapped: Option<bool>,
+    /// far wall and then the entrance wall. The live Clock and a player's
+    /// visit leave the exit to its timer.
+    awaiting_lap: bool,
     flaps: flaps::Flaps,
     ledge: ledge::Ledge,
 }
@@ -357,7 +358,7 @@ impl DuckEvent {
             jumps: 0,
             outcome: None,
             player: None,
-            exit_lapped: None,
+            awaiting_lap: false,
             flaps: flaps::Flaps::default(),
             ledge: ledge::Ledge::default(),
         }
@@ -902,7 +903,7 @@ impl DuckEvent {
     }
 
     pub fn exit_visible(&self) -> bool {
-        self.exit_lapped != Some(false)
+        !self.awaiting_lap
             && self.tick
                 >= self
                     .player

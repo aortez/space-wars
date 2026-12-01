@@ -26,7 +26,9 @@ pub(super) fn valid(archive: &[Champion], completed: u32) -> bool {
 pub(super) fn remember(archive: &mut Vec<Champion>, record: &GenerationSummary) {
     archive.retain(|c| c.id != record.best_genome);
     // Rank by validation per course when the run validates, which uses the
-    // same courses each generation until its pattern mix changes.
+    // same courses each generation until its pattern mix or validation count
+    // changes. Scores from other courses, or from training when a run stops
+    // validating, rank on the same scale.
     let terms = match &record.validation {
         Some(v) => v.terms.map(|t| t / v.courses.max(1) as f64),
         None => record
