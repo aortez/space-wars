@@ -14,17 +14,19 @@
 //! to move takes an action at the end of every turn of three seconds. The
 //! bird searches for it on a thread of its own, a quota of positions a tick,
 //! and knows it a second before the end of the turn, so that it can reach
-//! for the piece. A search unfinished by then gives the best action it has
-//! found. Each search is seeded by the match and the number of actions the
-//! game has accepted, so a turn cut short is played the same way on the next
-//! visit.
+//! for the piece. Until then a tick reads what the search has found without
+//! waiting for it. The tick at which the bird must reach waits for every
+//! quota set going, so the action is the same on any machine, and a search
+//! unfinished by then gives the best action it has found. Each search is
+//! seeded by the match and the number of actions the game has accepted, so a
+//! turn cut short is played the same way on the next visit.
 //!
 //! Each match draws a [`Strength`] for each bird from its seed, so the birds
 //! play as strongly at every visit to the same game, and the next game draws
 //! again.
 //!
 //! A pause holds the search instead of ending it: with no tick, the search
-//! takes at most the quota in hand and waits. Started over, it would have
+//! takes at most the quotas set going and waits. Started over, it would have
 //! less time before the bird must reach, so the game would depend on where
 //! the pauses fell.
 
@@ -542,6 +544,8 @@ impl Play {
         let reach_at = self.pace.turn - self.pace.reach;
         if self.into < reach_at {
             if let Turn::Searching(search) = &mut self.turn {
+                // A tick that waited here for the quota in hand would hold
+                // up its frame whenever the host runs two ticks in one.
                 let report = search.advance();
                 if report.finished {
                     self.turn = Turn::Decided(report.output);
@@ -550,7 +554,9 @@ impl Play {
             None
         } else if self.into == reach_at {
             let decision = match mem::replace(&mut self.turn, Turn::Over) {
-                Turn::Searching(mut search) => search.advance().output,
+                // What the quotas set going by now found, which is the same
+                // on any machine.
+                Turn::Searching(mut search) => search.wait().output,
                 Turn::Decided(decision) => decision,
                 Turn::Reaching(_) | Turn::Over => unreachable!("a turn reaches once"),
             };
