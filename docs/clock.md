@@ -3229,7 +3229,10 @@ table of 1 MiB. `positions` in the match's state names each bird's
 The bird to move searches on a thread of its own, 4,000 positions a frame, so
 the strongest bird's move is ready 26 frames into its turn and Normal's
 three, long before the bird reaches for its piece a second before the end of
-the turn.
+the turn. Until then no tick waits for the search: each reads what the thread
+has found so far and sets the next quota going. The tick at which the bird
+reaches waits for every quota set going, so the move is the same on any
+machine.
 
 In 1,000 matches played as the Clock plays them, from the first match of runs
 with seeds 0 to 999, the drawn strengths made the games shorter and fewer of
@@ -4099,14 +4102,14 @@ of those steps took one and a half times a tick's usual CPU time or more, as
 two ticks do. A loop's host step runs a tick for each sixtieth of a second
 that has built up since the last, so now and then a loop runs two ticks and
 another none: 433 of the Picade's traced loops ran none, and 81 of the
-HyperPixel's. Each tick in a search waits for the quota in hand and orders the
-next. So the second of two ticks in one loop waits for the whole quota that
-the first ordered a moment before. No quota was late otherwise. None of these
-loops missed a refresh. The busiest, on the Picade, was busy for 14.5 ms of
-its 16.7: 6.0 ms of CPU and the 7.9 ms wait. But a Picade loop takes up to
-11.8 ms of CPU while the birds play, so a second tick in a busy loop during a
-long quota could cost a refresh there. On the HyperPixel the busiest leaves
-more than 11 ms to spare.
+HyperPixel's. Each tick in a search waited for the quota in hand and ordered
+the next. So the second of two ticks in one loop waited for the whole quota
+that the first had ordered a moment before. No quota was late otherwise.
+None of these loops missed a refresh. The busiest, on the Picade, was busy
+for 14.5 ms of its 16.7: 6.0 ms of CPU and the 7.9 ms wait. But a Picade loop
+takes up to 11.8 ms of CPU while the birds play, so a second tick in a busy
+loop during a long quota could have cost a refresh there. On the HyperPixel
+the busiest left more than 11 ms to spare.
 
 After each of the ten visits, the trial read the client's memory and threads,
 and after the first nine the Clock's state; the tenth took the Clock with it.
@@ -4120,6 +4123,73 @@ visits on each. The first short visit played three actions before the birds
 were sent home and lasted 25 s, and each of the others played two in 22 s.
 The match went on from where the last visit left it, as it does after an
 interruption.
+
+#### Ticks that do not wait for the search (2026-11-30)
+
+The trial above found one way for a search to hold up the loop: the second
+of two ticks in one loop waited for the quota that the first had just
+ordered. Now a tick before the bird must reach reads only the reports that
+the search's thread has already given, and sets the next quota going without
+waiting. When a loop runs two ticks, the thread takes their quotas one after
+the other, and a later tick reads both reports. The tick at which the bird
+must reach waits for every quota set going, so the bird reaches with what the
+same quotas found as before.
+
+A trial build of the change, made on main at 70735bab, ran the trial above
+again on both cabinets, without the test build's runs at the launcher. The
+Picade then had a second whole visit. Each whole visit played the same 193
+actions and was gone with `time-up` after the same number of ticks as before,
+and each short visit ended on the same action as before. Where samples of the
+Clock's state from the two trials fell on the same action, as they did at 44
+actions, the last move was the same.
+
+| Cabinet | Loops | Loop CPU: mean, 99th percentile, longest | The step's longest wait | Refreshes skipped |
+| --- | --- | --- | --- | --- |
+| HyperPixel | In the crow's search, 2,420 | 2.04, 2.54, 2.89 ms | 0.07 ms | 0 |
+| HyperPixel | In the duck's search, 1,213 | 2.07, 2.58, 2.75 ms | 0.07 ms | 0 |
+| HyperPixel | In no search, 32,367 | 2.00, 2.48, 2.81 ms | 0.3 ms | 0 |
+| Picade, first visit | In the crow's search, 2,396 | 7.17, 10.09, 11.07 ms | 4.6 ms | 0 |
+| Picade, first visit | In the duck's search, 1,239 | 7.19, 10.24, 11.11 ms | 0.1 ms | 0 |
+| Picade, first visit | In no search, 31,165 | 7.18, 10.09, 12.11 ms | 2.0 ms | 1 |
+| Picade, second visit | In the crow's search, 2,406 | 7.07, 9.99, 11.63 ms | 0.6 ms | 0 |
+| Picade, second visit | In the duck's search, 1,230 | 7.00, 9.88, 10.88 ms | 0.3 ms | 0 |
+| Picade, second visit | In no search, 31,164 | 7.08, 9.85, 11.18 ms | 0.8 ms | 2 |
+
+A loop ran no tick if its host step did not run or took under 0.02 ms of
+CPU, and two if its step took at least 1.4 times a tick's usual CPU time
+beside a loop that ran none. In a search, 5 of the HyperPixel's loops ran
+two, and 14 and 20 of the Picade's in its two visits. None of their steps
+waited as long as 0.04 ms. In the last trial, the steps of such loops in a
+search waited up to 2.6 ms on the HyperPixel and 7.9 ms on the Picade.
+
+In the Picade's first visit, five other steps waited over a millisecond, each
+in a loop of one tick with no loop near it that ran none: four in the crow's
+searches, for 1.2 to 4.6 ms, and one in no search, for 2.0 ms. In this build
+a tick has nothing of the search's to wait for until the bird must reach.
+Each of those steps took under 0.5 ms of CPU, so for the rest the client's
+main thread was off its core, and the traces do not show why. None of these
+loops missed a refresh. In the Picade's second visit, and on the HyperPixel,
+no step waited as long as a millisecond.
+
+No loop's CPU came within 4.5 ms of 16.7 ms. The HyperPixel skipped no
+refresh. The Picade skipped one in its first visit and two in its second,
+each in a traced loop outside any search, from 0.1 to 2.5 s after a search
+had ended. Each of those loops took under 10 ms of CPU and its step waited
+0.1 ms at most, but its flip came 33 ms after the one before. This time no
+gap between traces held a skipped refresh, where in the last trial three did.
+
+Sending the birds home took as long as before. From the moment the test build
+ran the press until the search's thread had ended took 65 to 116 ms on the
+Picade and 82 to 116 ms on the HyperPixel, and each visit recorded its ending,
+`next` or `player`, with no search after it. Leaving the Clock 150 ms into a
+search ended the search's thread 165 and 199 ms after the pause was asked for
+on the Picade, and 183 ms on the HyperPixel. As before, once each visit that
+kept the Clock had gone, the arena held no claim, resident, body, collider or
+joint, it had released every claim it granted and refused none. After every
+visit the client had 22 threads, none of them a search. Its resident memory
+rose by 4.0 and 3.7 MiB over the Picade's whole visits and 3.0 MiB over the
+HyperPixel's, then by 68 KiB over the eight short visits on the Picade and
+72 KiB on the HyperPixel.
 
 ### Managed floor and drain
 
