@@ -236,6 +236,12 @@ step. Between steps it may still hold the bodies of some of what left the
 game in the last step, such as a rover destroyed then. Once a step has brought
 the world to just what the game holds, it holds none of them.
 
+`tank_round_meets` tells whether a tank's round at a point would meet a body:
+whether a hull of the body that a round meets lies within a distance of the
+point. The world finds the hulls near the point in its last step's index, as
+it does for a line, and measures each where its body stands now. Telling it
+casts nothing.
+
 Sensing regressions on the material planet cover the nearest opponents and
 their bound, units of every kind and when each counts, the nearest friend
 near a point, and sight blocked by the planet and by a rock but not by a
@@ -315,12 +321,20 @@ hull stands beyond it. A round bursts on what it meets first, so the guard also
 holds its fire as too close where the round would meet another opponent on its
 way out from the muzzle while still within about 8 of the tank. It follows the
 round a 120th of a second at a time, for at most a second, against where each
-other opponent stands and how a ship moves, and reckons a ship's hull to reach 6
-from its center of mass and a tank's, a rover's or a pilot's 2.7. As it chooses
-an opponent, the guard judges the round by the power the bracket would begin
-with for it, as the guard's rounds have scaled the bracket's powers. Once the
-power the bracket gives would bring the round down beside the tank though the
-reckoning reaches the target, the target is spent, as below. Whether the
+other opponent stands and how it moves against the ground. Where the round comes
+within 6 of a ship's center of mass, or 2.7 of a tank's, a rover's or a pilot's,
+the guard asks the world whether the round would meet the opponent's hull, from
+where the round would stand against the opponent as the opponent stands now. A
+ship's hull fills only part of the 6 it reaches, so a round can pass that near a
+ship's center of mass and miss it. The tank may fire up to a plan after the
+guard judges, so the guard gives each hull the room its opponent moves in that
+time. As it chooses an opponent, the guard judges the round by the power the
+bracket would begin with for it, as the guard's rounds have scaled the bracket's
+powers. At the target it keeps, while the geometry it began there holds and a
+power reaches the target from the bracket's elevation, it judges which opponents
+stand in the way of the round the bracket gives, which is the one it fires. Once
+the power the bracket gives would bring the round down beside the tank though
+the reckoning reaches the target, the target is spent, as below. Whether the
 opponent, or where the guard would aim ahead of a ship, stands within the
 clearance, and whether another opponent stands in the round's way, the guard
 judges afresh at each plan, so it fights a ship that comes to hang clear of the
@@ -432,7 +446,9 @@ being rebuilt, or once its queries of the ground run out. Once the tank has
 settled and none of the guard's rounds is in flight, the guard drives toward its
 target if the target is out of reach or blocked, and away from it if it holds
 its fire at it as too close, by where the target stands, not where the guard
-would aim ahead of a ship. With no target, it drives toward the nearest opponent
+would aim ahead of a ship. Where it holds its fire as too close because another
+opponent stands in its round's way, the move is for that opponent instead, away
+from where it stands. With no target, it drives toward the nearest opponent
 the tank tells, which the tank doesn't see. It drives only for an opponent whose
 center of mass stands within 40 of the barrel's pivot. It begins no move for a
 target it holds its fire at for a friend beside it, nor for a target the tank
@@ -524,6 +540,12 @@ same fight running the same way twice. On the proving ground, a guard:
   rounds that spare its tank;
 - strikes a tank clear of a ship beside its own, rather than a nearer tank
   that the ship stands in the way of;
+- strikes a tank beyond a ship beside its own whose hull its rounds miss,
+  though they pass within the 6 the hull reaches from the ship's center of
+  mass;
+- turns from a tank whose round would meet a ship beside its own once its
+  rounds have raised the barrel, though a round from where it began passes the
+  ship, and strikes a tank the other way instead;
 - fights a ship that brakes to hang clear of its tank, though it held its fire
   as too close while its aim ahead of the ship stood within the clearance;
 - raises its barrel for a ship coming close, to aim ahead of it, higher than it
@@ -557,6 +579,9 @@ ground smooth, as a match's is. There, a guard:
   there with rounds that spare the tank. Held to its post, it holds its fire;
 - drives away from a ship flying low past it by where the ship stands, not
   where it aims ahead of it, so that no move ends lost at the next plan;
+- drives away from a ship that comes to hang beside its tank in the way of its
+  rounds at a ship more than 40 off, which it wouldn't drive for, and fires at
+  that ship again from where it stops, unharmed;
 - drives toward a target its rounds show it can't serve, and strikes it from
   where the tank stops;
 - ends a move once its tank has moved less than a quarter unit along the ground
@@ -605,7 +630,8 @@ a round comes down to a height, against a stepped flight; that a round spares
 the tank that fires it only where its blast stays off the tank; that a round
 meets a body beside the tank only where the body stands in its way out from the
 muzzle, or comes into it, while the round is within a blast's reach of the tank,
-over ground still or turning; that a guard's aim ahead of a flying target comes
+over ground still or turning, and within the body's reach only where the round
+meets its hull; that a guard's aim ahead of a flying target comes
 down where the target will stand, goes no farther than 30 nor below the surface,
 and raises the barrel only as a lead needs; the reckoning's orbits that never
 come down to a height, and a round fired straight up; the planet's own pull; the
