@@ -707,6 +707,57 @@ impl ClientInput {
         buttons
     }
 
+    /// The standalone chess buttons held now, on the keyboard and both
+    /// controllers together, since whoever is to move plays with any of them.
+    /// Arrows move the cursor; Enter, Space or Z confirms and X goes back. A
+    /// controller's D-pad or left stick moves the cursor, and its face
+    /// buttons confirm and go back as in the menus: South confirms, East goes
+    /// back. Escape reaches the game through the host.
+    pub(crate) fn chess_buttons(&self) -> scenario_chess::Buttons {
+        use scenario_chess::{Button, Buttons};
+        let mut held = Buttons::NONE;
+        let pressed = self.pressed.borrow();
+        for (key, button) in [
+            (GameKey::NesUp, Button::Up),
+            (GameKey::NesDown, Button::Down),
+            (GameKey::NesLeft, Button::Left),
+            (GameKey::NesRight, Button::Right),
+            (GameKey::NesStart, Button::Confirm),
+            (GameKey::P1Laser, Button::Confirm),
+            (GameKey::NesA, Button::Confirm),
+            (GameKey::P1Reverse, Button::Back),
+        ] {
+            if pressed.contains(&key) {
+                held = held.with(button);
+            }
+        }
+        drop(pressed);
+
+        let gamepads = self.gamepads.borrow();
+        for player in 0..2 {
+            let Some(gamepad) = gamepads.seat(player).filter(|gamepad| gamepad.connected) else {
+                continue;
+            };
+            let (left, right) =
+                nes_axis_directions(gamepad.dpad_left, gamepad.dpad_right, gamepad.left_stick_x);
+            let (down, up) =
+                nes_axis_directions(gamepad.dpad_down, gamepad.dpad_up, gamepad.left_stick_y);
+            for (on, button) in [
+                (up, Button::Up),
+                (down, Button::Down),
+                (left, Button::Left),
+                (right, Button::Right),
+                (gamepad.south, Button::Confirm),
+                (gamepad.east, Button::Back),
+            ] {
+                if on {
+                    held = held.with(button);
+                }
+            }
+        }
+        held
+    }
+
     pub(crate) fn reset_spacewars_controls(&mut self) {
         self.spacewars_controls.reset();
     }

@@ -1,0 +1,551 @@
+//! Standalone chess through the host: keys as the window passes them on, both
+//! controllers' seats, taps on the window, Escape and pauses.
+
+use std::cell::RefCell;
+use std::cmp::Ordering;
+use std::rc::Rc;
+
+use super::*;
+use crate::client_scenarios::{ChessClientScenario, LauncherCategory};
+use crate::input::{GameKey, GamepadInput, GamepadSeatInput, ScreenPointerEvent};
+use engine_chess::{
+    Action as GameAction, Color, DrawReason, Game, Move, Outcome, Position, Square,
+};
+use engine_common::{PointerPhase, RenderPoint};
+use scenario_chess::controls::{Focus, Modal};
+use scenario_chess::layout::{ActionKind, DialogButton, Toward, centre, promotion_squares};
+use scenario_chess::{Button, Buttons, ChessState, PROMOTIONS, Players, View};
+
+/// The HyperPixel, the Picade and the HyperPixel upright.
+const SCREENS: [Viewport; 3] = [
+    Viewport::new(800.0, 480.0),
+    Viewport::new(1024.0, 768.0),
+    Viewport::new(480.0, 800.0),
+];
+
+/// The host's fixed update for a game of 60 updates a second.
+const UPDATE: Duration = Duration::from_nanos(16_666_667);
+
+const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
+/// Every kind of move from one position: en passant, castling on both sides,
+/// a capture that promotes to the last of the four pieces and a plain move.
+const EVERY_KIND: &str = "r3k2r/1P6/8/3pP3/8/8/8/R3K2R w KQkq d6 0 1";
+const EVERY_KIND_MOVES: &str = "e5d6 e8g8 b7a8n f8f2 e1c1";
+
+/// Knights out and home twice: White may claim the threefold repetition.
+const DANCE: &str = "g1f3 g8f6 f3g1 f6g8 g1f3 g8f6 f3g1 f6g8";
+
+/// The dance but for Black's last move, which a claim may name.
+const ALMOST_DANCE: &str = "g1f3 g8f6 f3g1 f6g8 g1f3 g8f6 f3g1";
+
+/// A way to play.
+#[derive(Clone, Copy, Debug)]
+enum Device {
+    Keyboard,
+    /// A controller's D-pad, by its seat.
+    DPad(usize),
+    /// A controller's left stick, by its seat.
+    Stick(usize),
+    Taps,
+}
+
+fn square(name: &str) -> Square {
+    Square::from_name(name).unwrap()
+}
+
+/// The game reached from `fen` by `moves`, played straight into the game.
+fn game(fen: &str, moves: &str) -> Game {
+    let mut game = Game::new(1, Position::from_fen(fen).unwrap());
+    for text in moves.split_whitespace() {
+        let player = game.position().side_to_move();
+        let action = GameAction::Move(Move::parse(text).unwrap());
+        game.apply(game.revision(), player, action).unwrap();
+    }
+    game
+}
+
+/// A connected controller, holding what `hold` sets and nothing else.
+fn connected(hold: impl FnOnce(&mut GamepadSeatInput)) -> GamepadSeatInput {
+    let mut pad = GamepadSeatInput {
+        connected: true,
+        ..GamepadSeatInput::default()
+    };
+    hold(&mut pad);
+    pad
+}
+
+struct Session {
+    scenario: HostedScenario,
+    controls: ScenarioControls,
+    settings: Settings,
+    gamepads: Rc<RefCell<GamepadInput>>,
+    input: ClientInput,
+    paused: bool,
+    benchmark: bool,
+    accumulator: Duration,
+    viewport: Viewport,
+    backend: RenderBackend,
+}
+
+impl Session {
+    fn new() -> Self {
+        let settings = Settings::default();
+        let gamepads = Rc::new(RefCell::new(GamepadInput::default()));
+        let viewport = SCREENS[0];
+        Self {
+            scenario: HostedScenario::new(
+                "chess",
+                1,
+                &settings,
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap(),
+            controls: ScenarioControls::default(),
+            settings,
+            input: ClientInput::new(Rc::clone(&gamepads)),
+            gamepads,
+            paused: false,
+            benchmark: false,
+            accumulator: Duration::ZERO,
+            viewport,
+            backend: RenderBackend::Vector,
+        }
+    }
+
+    /// A session of the game reached from `fen` by `moves`.
+    fn at(fen: &str, moves: &str) -> Self {
+        let mut session = Self::new();
+        session.start(fen, moves);
+        session
+    }
+
+    fn start(&mut self, fen: &str, moves: &str) {
+        self.chess_mut().start(game(fen, moves), Players::HOT_SEAT);
+        self.tick();
+    }
+
+    fn chess(&self) -> &ChessState {
+        let any = self.scenario.inner.as_any();
+        any.downcast_ref::<ChessClientScenario>().unwrap().state()
+    }
+
+    fn chess_mut(&mut self) -> &mut ChessState {
+        let any = self.scenario.inner.as_any_mut();
+        any.downcast_mut::<ChessClientScenario>()
+            .unwrap()
+            .state_mut()
+    }
+
+    /// One pass of the client's loop: the window's size, the frame that the
+    /// pointer lands on, then an update.
+    fn tick(&mut self) {
+        self.scenario.set_viewport(self.viewport);
+        let frames = self.scenario.render_frames(self.backend, self.viewport);
+        let projections =
+            render::frame_projections(&frames, self.viewport, self.scenario.frame_layout());
+        let tick_model = self.scenario.tick_model();
+        step_scenario(
+            &mut self.scenario,
+            "chess",
+            1,
+            tick_model,
+            Some(UPDATE),
+            UPDATE,
+            &mut self.accumulator,
+            &mut self.input,
+            &mut self.controls,
+            &mut self.paused,
+            &mut self.benchmark,
+            false,
+            &self.settings,
+            self.viewport,
+            &projections,
+        );
+    }
+
+    /// A key held for one update and let go.
+    fn key(&mut self, key: GameKey) {
+        self.input.press(key);
+        self.tick();
+        self.input.release(key);
+        self.tick();
+    }
+
+    /// Controller `seat`, connected, holding what `hold` sets and nothing
+    /// else.
+    fn pad(&mut self, seat: usize, hold: impl FnOnce(&mut GamepadSeatInput)) {
+        self.gamepads.borrow_mut().set_seat(seat, connected(hold));
+    }
+
+    /// A controller's button held, or its stick pushed, for one update.
+    fn pad_press(&mut self, seat: usize, hold: impl FnOnce(&mut GamepadSeatInput)) {
+        self.pad(seat, hold);
+        self.tick();
+        self.pad(seat, |_| {});
+        self.tick();
+    }
+
+    /// A tap at `point` of the world, through the window, whose y runs down.
+    fn tap(&mut self, point: RenderPoint) {
+        let position = RenderPoint::new(point.x, self.viewport.height - point.y);
+        for phase in [PointerPhase::Press, PointerPhase::Release] {
+            self.input
+                .push_pointer_event(ScreenPointerEvent { position, phase });
+            self.tick();
+        }
+    }
+
+    /// One step of the cursor toward `toward` on the screen.
+    fn go(&mut self, device: Device, toward: Toward) {
+        match device {
+            Device::Keyboard => self.key(match toward {
+                Toward::Up => GameKey::NesUp,
+                Toward::Down => GameKey::NesDown,
+                Toward::Left => GameKey::NesLeft,
+                Toward::Right => GameKey::NesRight,
+            }),
+            Device::DPad(seat) => self.pad_press(seat, |pad| match toward {
+                Toward::Up => pad.dpad_up = true,
+                Toward::Down => pad.dpad_down = true,
+                Toward::Left => pad.dpad_left = true,
+                Toward::Right => pad.dpad_right = true,
+            }),
+            Device::Stick(seat) => self.pad_press(seat, |pad| match toward {
+                Toward::Up => pad.left_stick_y = 1.0,
+                Toward::Down => pad.left_stick_y = -1.0,
+                Toward::Left => pad.left_stick_x = -1.0,
+                Toward::Right => pad.left_stick_x = 1.0,
+            }),
+            Device::Taps => unreachable!("a tap goes straight to its place"),
+        }
+    }
+
+    fn confirm(&mut self, device: Device) {
+        match device {
+            Device::Keyboard => self.key(GameKey::NesStart),
+            Device::DPad(seat) | Device::Stick(seat) => {
+                self.pad_press(seat, |pad| pad.south = true)
+            }
+            Device::Taps => unreachable!("a tap confirms where it lands"),
+        }
+    }
+
+    /// Confirms `to`'s square: the cursor walks there and confirms, or a tap
+    /// lands on it.
+    fn pick(&mut self, device: Device, to: Square) {
+        if let Device::Taps = device {
+            let board = self.chess().layout().board().unwrap();
+            self.tap(centre(board.square_rect(to)));
+            return;
+        }
+        // White is at the bottom.
+        for _ in 0..15 {
+            let at = self.chess().controls().cursor();
+            let toward = match (at.file().cmp(&to.file()), at.rank().cmp(&to.rank())) {
+                (Ordering::Less, _) => Toward::Right,
+                (Ordering::Greater, _) => Toward::Left,
+                (_, Ordering::Less) => Toward::Up,
+                (_, Ordering::Greater) => Toward::Down,
+                (Ordering::Equal, Ordering::Equal) => {
+                    self.confirm(device);
+                    return;
+                }
+            };
+            self.go(device, toward);
+        }
+        panic!("the cursor never reached {to:?}");
+    }
+
+    /// Chooses the open promotion's piece at `index` of [`PROMOTIONS`].
+    fn promote(&mut self, device: Device, index: usize) {
+        let Some(Modal::Promotion { to, .. }) = self.chess().controls().modal() else {
+            panic!("no promotion is open");
+        };
+        if let Device::Taps = device {
+            let board = self.chess().layout().board().unwrap();
+            self.tap(centre(board.square_rect(promotion_squares(to)[index])));
+            return;
+        }
+        let along = self.chess().layout().along_promotions(to).unwrap();
+        for _ in 0..index {
+            self.go(device, along);
+        }
+        self.confirm(device);
+    }
+
+    /// Plays `moves`, each as soon as the one before is played.
+    fn play(&mut self, device: Device, moves: &str) {
+        for text in moves.split_whitespace() {
+            let mv = Move::parse(text).unwrap();
+            self.pick(device, mv.from);
+            self.pick(device, mv.to);
+            if let Some(kind) = mv.promotion {
+                let index = PROMOTIONS.iter().position(|&option| option == kind);
+                self.promote(device, index.unwrap());
+            }
+        }
+    }
+
+    /// Takes the panel's action `kind`: the cursor leaves the board for it
+    /// and confirms, or a tap lands on it.
+    fn act(&mut self, device: Device, kind: ActionKind) {
+        if let Device::Taps = device {
+            let area = self.chess().layout().action(kind);
+            self.tap(centre(area));
+            return;
+        }
+        let toward_panel = self.chess().layout().toward_panel();
+        let along_panel = self.chess().layout().along_panel();
+        for _ in 0..12 {
+            match self.chess().controls().focus() {
+                Focus::Action(at) if at == kind => {
+                    self.confirm(device);
+                    return;
+                }
+                Focus::Action(_) => self.go(device, along_panel),
+                Focus::Board => self.go(device, toward_panel),
+            }
+        }
+        panic!("the cursor never reached {kind:?}");
+    }
+
+    /// Answers the dialog that asks before a player resigns.
+    fn answer(&mut self, device: Device, button: DialogButton) {
+        if let Device::Taps = device {
+            let area = self.chess().layout().dialog().button(button);
+            self.tap(centre(area));
+            return;
+        }
+        let toward = match button {
+            DialogButton::Resign => Toward::Left,
+            DialogButton::Cancel => Toward::Right,
+        };
+        self.go(device, toward);
+        self.confirm(device);
+    }
+}
+
+#[test]
+fn chess_starts_by_name_and_stays_out_of_the_launcher() {
+    validate_scenario("chess").unwrap();
+    let registration = crate::client_scenarios::registration("chess").unwrap();
+    assert_eq!(registration.launcher_category, LauncherCategory::Hidden);
+    assert!(registration.capabilities.pointer_input);
+    let mut launcher = crate::client_scenarios::launcher_registrations();
+    assert!(launcher.all(|shown| shown.id != "chess"));
+
+    let session = Session::new();
+    assert_eq!(session.chess().game(), &game(START, ""));
+    assert_eq!(session.chess().players(), Players::HOT_SEAT);
+    assert_eq!(session.chess().layout().view(), View::new(800.0, 480.0));
+}
+
+#[test]
+fn keys_and_both_controllers_map_onto_the_chess_buttons() {
+    let gamepads = Rc::new(RefCell::new(GamepadInput::default()));
+    let mut input = ClientInput::new(Rc::clone(&gamepads));
+    for (key, button) in [
+        (GameKey::NesUp, Button::Up),
+        (GameKey::NesDown, Button::Down),
+        (GameKey::NesLeft, Button::Left),
+        (GameKey::NesRight, Button::Right),
+        (GameKey::NesStart, Button::Confirm),
+        (GameKey::P1Laser, Button::Confirm),
+        (GameKey::NesA, Button::Confirm),
+        (GameKey::P1Reverse, Button::Back),
+    ] {
+        input.press(key);
+        assert_eq!(input.chess_buttons(), Buttons::of(&[button]), "{key:?}");
+        input.release(key);
+    }
+    // Escape, pausing and the controls are the host's.
+    for key in [GameKey::Back, GameKey::Pause, GameKey::Controls] {
+        input.press(key);
+        assert_eq!(input.chess_buttons(), Buttons::NONE, "{key:?}");
+        input.release(key);
+    }
+
+    /// Sets what a controller holds.
+    type Hold = fn(&mut GamepadSeatInput);
+    let held: [(Hold, Button); 10] = [
+        (|pad| pad.dpad_up = true, Button::Up),
+        (|pad| pad.left_stick_y = 0.6, Button::Up),
+        (|pad| pad.dpad_down = true, Button::Down),
+        (|pad| pad.left_stick_y = -0.6, Button::Down),
+        (|pad| pad.dpad_left = true, Button::Left),
+        (|pad| pad.left_stick_x = -0.6, Button::Left),
+        (|pad| pad.dpad_right = true, Button::Right),
+        (|pad| pad.left_stick_x = 0.6, Button::Right),
+        (|pad| pad.south = true, Button::Confirm),
+        (|pad| pad.east = true, Button::Back),
+    ];
+    for seat in 0..2 {
+        for (hold, button) in held {
+            let mut pad = connected(hold);
+            gamepads.borrow_mut().set_seat(seat, pad.clone());
+            assert_eq!(input.chess_buttons(), Buttons::of(&[button]), "seat {seat}");
+            pad.connected = false;
+            gamepads.borrow_mut().set_seat(seat, pad);
+            assert_eq!(input.chess_buttons(), Buttons::NONE, "seat {seat} gone");
+        }
+        // A stick short of halfway, the other face buttons, Start and
+        // Select do nothing here.
+        let idle = connected(|pad| {
+            (pad.left_stick_x, pad.left_stick_y) = (0.4, -0.4);
+            (pad.north, pad.west, pad.start, pad.select) = (true, true, true, true);
+        });
+        gamepads.borrow_mut().set_seat(seat, idle);
+        assert_eq!(input.chess_buttons(), Buttons::NONE, "seat {seat} idle");
+        gamepads
+            .borrow_mut()
+            .set_seat(seat, GamepadSeatInput::default());
+    }
+
+    // The keyboard and both controllers play together.
+    input.press(GameKey::NesUp);
+    let mut pads = gamepads.borrow_mut();
+    pads.set_seat(0, connected(|pad| pad.south = true));
+    pads.set_seat(1, connected(|pad| pad.east = true));
+    drop(pads);
+    assert_eq!(
+        input.chess_buttons(),
+        Buttons::of(&[Button::Up, Button::Confirm, Button::Back])
+    );
+}
+
+#[test]
+fn the_keyboard_each_controller_and_taps_play_every_kind_of_move() {
+    let expected = game(EVERY_KIND, EVERY_KIND_MOVES);
+    for (device, backend) in [
+        (Device::Keyboard, RenderBackend::Vector),
+        (Device::DPad(0), RenderBackend::Vector),
+        (Device::Stick(1), RenderBackend::Vector),
+        (Device::Taps, RenderBackend::Vector),
+        (Device::Taps, RenderBackend::Raster),
+    ] {
+        let mut session = Session::new();
+        session.backend = backend;
+        session.start(EVERY_KIND, "");
+        // Each move follows the last while it is still crossing the board.
+        session.play(device, EVERY_KIND_MOVES);
+        assert_eq!(session.chess().game(), &expected, "{device:?} {backend:?}");
+    }
+}
+
+#[test]
+fn claims_and_resignations_answer_keys_controllers_and_taps() {
+    // The keys claim the threefold repetition as it stands.
+    let mut session = Session::at(START, DANCE);
+    session.act(Device::Keyboard, ActionKind::ClaimDraw);
+    let claimed = Some(Outcome::Draw(DrawReason::ThreefoldClaim));
+    assert_eq!(session.chess().game().outcome(), claimed);
+
+    // A controller claims it by naming Black's knight's way home, which is
+    // not played.
+    let mut session = Session::at(START, ALMOST_DANCE);
+    session.act(Device::DPad(1), ActionKind::ClaimDraw);
+    session.play(Device::DPad(1), "f6g8");
+    assert_eq!(session.chess().game().outcome(), claimed);
+    assert_eq!(
+        session.chess().game().position(),
+        game(START, ALMOST_DANCE).position()
+    );
+
+    // White resigns with the other controller's stick, past the dialog's
+    // Cancel.
+    let mut session = Session::at(START, "");
+    session.act(Device::Stick(0), ActionKind::Resign);
+    session.answer(Device::Stick(0), DialogButton::Resign);
+    let resigned = |winner| Some(Outcome::Resignation { winner });
+    assert_eq!(session.chess().game().outcome(), resigned(Color::Black));
+
+    // Black resigns by taps in each size of window, which the screen
+    // follows.
+    let mut session = Session::new();
+    for viewport in SCREENS {
+        session.viewport = viewport;
+        session.start(START, "e2e4");
+        let view = View::new(viewport.width, viewport.height);
+        assert_eq!(session.chess().layout().view(), view);
+        session.act(Device::Taps, ActionKind::Resign);
+        session.answer(Device::Taps, DialogButton::Resign);
+        assert_eq!(
+            session.chess().game().outcome(),
+            resigned(Color::White),
+            "{viewport:?}"
+        );
+    }
+}
+
+#[test]
+fn escape_goes_back_before_it_pauses() {
+    let promoting = "4k3/1P6/8/8/8/8/8/4K3 w - - 0 1";
+    // What is open, and the Escapes it takes to close it all. Closing a
+    // promotion's choice leaves its pawn picked up.
+    type Open = fn(&mut Session);
+    let cases: [(&str, &str, &str, usize, Open); 4] = [
+        ("a piece picked up", START, "", 1, |session| {
+            session.pick(Device::Keyboard, square("e2"));
+        }),
+        ("a promotion's choice", promoting, "", 2, |session| {
+            session.play(Device::Keyboard, "b7b8");
+        }),
+        (
+            "a claim waiting for its move",
+            START,
+            ALMOST_DANCE,
+            1,
+            |session| {
+                session.act(Device::Keyboard, ActionKind::ClaimDraw);
+            },
+        ),
+        ("the resignation dialog", START, "", 1, |session| {
+            session.act(Device::Keyboard, ActionKind::Resign);
+        }),
+    ];
+    for (what, fen, moves, escapes, open) in cases {
+        let mut session = Session::at(fen, moves);
+        open(&mut session);
+        for _ in 0..escapes {
+            assert!(session.chess().can_go_back(), "{what}");
+            session.key(GameKey::Back);
+            assert!(!session.paused, "{what}: Escape goes back");
+        }
+        assert!(!session.chess().can_go_back(), "{what}: all closed");
+        assert_eq!(session.chess().game(), &game(fen, moves), "{what}");
+        session.key(GameKey::Back);
+        assert!(session.paused, "{what}: then Escape pauses");
+        session.key(GameKey::Back);
+        assert!(!session.paused, "{what}: and resumes");
+        open(&mut session);
+        assert!(session.chess().can_go_back(), "{what} opens again");
+    }
+}
+
+#[test]
+fn a_button_held_as_play_resumes_acts_once_let_go() {
+    // Held in play, Confirm picks up the pawn on the cursor's square.
+    let mut session = Session::at(START, "");
+    session.pad(0, |pad| pad.south = true);
+    session.tick();
+    assert_eq!(session.chess().controls().selection(), Some(square("e2")));
+
+    // Held as play resumes, as when it chose Resume in the pause menu, it
+    // waits to be let go.
+    let mut session = Session::at(START, "");
+    session.key(GameKey::Back);
+    assert!(session.paused);
+    session.pad(0, |pad| pad.south = true);
+    session.key(GameKey::Back);
+    assert!(!session.paused);
+    for _ in 0..30 {
+        session.tick();
+    }
+    assert_eq!(session.chess().controls().selection(), None);
+    session.pad(0, |_| {});
+    session.tick();
+    session.pad_press(0, |pad| pad.south = true);
+    assert_eq!(session.chess().controls().selection(), Some(square("e2")));
+}

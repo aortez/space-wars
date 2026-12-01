@@ -11,6 +11,7 @@ use crate::input::ClientInput;
 use crate::nes_realtime::{RealtimeTelemetry, RealtimeVideoConsumer};
 use crate::render::{FrameLayout, Viewport};
 
+mod chess;
 mod clock;
 mod falling;
 mod garden_lab;
@@ -31,6 +32,8 @@ mod terrain_lab;
 pub use clock::benchmark::{ClockBenchmarkCase, ClockBenchmarkConfig, ClockBenchmarkTheme};
 pub use spacewars::SpacewarsBenchmarkCase;
 
+#[cfg(test)]
+pub(crate) use chess::ChessClientScenario;
 #[cfg(test)]
 pub(crate) use pizza::PizzaClientScenario;
 #[cfg(test)]
@@ -365,6 +368,13 @@ pub trait ClientScenario {
 
     fn set_viewport(&mut self, _viewport: Viewport) {}
 
+    /// Takes Back, from Escape, while the scenario has a use for it, such as
+    /// a choice to close or a piece to put down, and returns true. Back
+    /// otherwise pauses the game.
+    fn take_back(&mut self) -> bool {
+        false
+    }
+
     fn center_panel_state(
         &self,
         _paused: bool,
@@ -480,6 +490,7 @@ impl std::error::Error for ScenarioCreateError {}
 
 static SCENARIOS: &[ScenarioRegistration] = &[
     null::REGISTRATION,
+    chess::REGISTRATION,
     clock::REGISTRATION,
     falling::REGISTRATION,
     garden_lab::REGISTRATION,
