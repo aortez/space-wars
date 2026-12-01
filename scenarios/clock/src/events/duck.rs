@@ -129,6 +129,9 @@ pub(crate) struct DuckEvent {
     jumps: u32,
     outcome: Option<ClockDuckOutcome>,
     player: Option<PlayerControl>,
+    /// A training visit keeps its exit shut until the duck has touched the
+    /// far wall and then the entrance wall. None leaves the exit to its timer.
+    exit_lapped: Option<bool>,
     flaps: flaps::Flaps,
     ledge: ledge::Ledge,
 }
@@ -354,6 +357,7 @@ impl DuckEvent {
             jumps: 0,
             outcome: None,
             player: None,
+            exit_lapped: None,
             flaps: flaps::Flaps::default(),
             ledge: ledge::Ledge::default(),
         }
@@ -898,11 +902,12 @@ impl DuckEvent {
     }
 
     pub fn exit_visible(&self) -> bool {
-        self.tick
-            >= self
-                .player
-                .as_ref()
-                .map_or(OPENING_TICKS + EXIT_DELAY_TICKS, |p| p.exit_at_tick)
+        self.exit_lapped != Some(false)
+            && self.tick
+                >= self
+                    .player
+                    .as_ref()
+                    .map_or(OPENING_TICKS + EXIT_DELAY_TICKS, |p| p.exit_at_tick)
     }
 
     /// Character facing is independent of the entrance-side course transform.

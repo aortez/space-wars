@@ -93,7 +93,7 @@ fn random_controls_replay_and_the_scripted_baseline_repeats_from_both_doors() {
 }
 
 #[test]
-fn sampled_jump_inputs_reach_narrow_landings_and_exit_from_both_doors() {
+fn sampled_jump_inputs_reach_narrow_landings_from_both_doors() {
     for entrance_right in [false, true] {
         let case = DuckCase {
             pattern: ClockDuckCoursePattern::Platforms,
@@ -119,18 +119,22 @@ fn sampled_jump_inputs_reach_narrow_landings_and_exit_from_both_doors() {
                 }
             }
         };
+        // One crossing reaches the far wall and waits there: without a lap
+        // the exit stays shut until the visit times out.
+        let crossed = |p: DuckProgress| {
+            p.outcome == Some(ClockDuckOutcome::TimedOut) && p.wall_tags.iter().sum::<u32>() == 1
+        };
         // A six-tick button hold on this narrow obstacle can reach the farther
         // platform when sampled every third tick. Rounding its edges to the
         // next sixth tick misses the landing.
         assert_eq!(run(1, 6), run(3, 6));
-        assert_eq!(run(3, 6).outcome, Some(ClockDuckOutcome::Exited));
+        assert!(crossed(run(3, 6)), "{:?}", run(3, 6));
         assert_eq!(run(6, 6).outcome, Some(ClockDuckOutcome::Fell));
         let every_tick = run(1, 1);
         let every_decision = run(u64::from(DECISION_TICKS), 1);
         for result in [every_tick, every_decision] {
-            assert_eq!(
-                result.outcome,
-                Some(ClockDuckOutcome::Exited),
+            assert!(
+                crossed(result),
                 "{entrance_right}: {every_tick:?}, {every_decision:?}"
             );
             assert!(result.landings > 0 && result.cleared > 0);

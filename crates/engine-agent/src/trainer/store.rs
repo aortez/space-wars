@@ -35,6 +35,17 @@ struct Contract {
     decision_ticks: u32,
     validation: String,
 }
+impl Contract {
+    /// Genomes saved under this contract fit this build's network, senses and
+    /// controls, even if an earlier recipe scored them.
+    fn genomes_fit(&self) -> bool {
+        let current = Self::default();
+        self.senses == current.senses
+            && self.profile == current.profile
+            && self.architecture == current.architecture
+            && self.decision_ticks == current.decision_ticks
+    }
+}
 impl Default for Contract {
     fn default() -> Self {
         Self {
@@ -166,10 +177,18 @@ impl Checkpoint {
         write(&dir.join(MANIFEST), self, MANIFEST_LIMIT)
     }
     pub fn load(dir: &Path) -> Result<Self, String> {
+        let s = Self::load_compatible(dir)?;
+        if s.contract != Contract::default() {
+            return Err("This run was scored under another Clock recipe".into());
+        }
+        Ok(s)
+    }
+    /// A checkpoint whose genomes fit this build, whichever recipe scored them.
+    pub fn load_compatible(dir: &Path) -> Result<Self, String> {
         let s: Self = read(&dir.join(MANIFEST), MANIFEST_LIMIT)?;
         s.config.validate()?;
         if s.version != 1
-            || s.contract != Contract::default()
+            || !s.contract.genomes_fit()
             || !valid_id(&s.run_id)
             || s.completed > s.config.generations
             || s.population.len() != s.config.population

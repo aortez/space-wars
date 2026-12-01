@@ -14,7 +14,8 @@ use spacewars_ai::{
 };
 use std::{iter::Sum, ops::Add};
 
-pub const RECIPE: &str = "clock_duck_arrival_v1";
+/// Version 2 opens the exit only after a lap of the course.
+pub const RECIPE: &str = "clock_duck_arrival_v2";
 pub const SCORE: &str = "exit_wall_tags_clears_no_fall_time_v1";
 pub const PATTERNS: [ClockDuckCoursePattern; 4] = [
     ClockDuckCoursePattern::Platforms,

@@ -30,6 +30,13 @@ entrance, and for a brain one at the far end until the exit opens. Without
 them a brain walked back out of the view and fell, or waited off screen for
 the exit to open.
 
+A seeded visit opens its exit only after a lap: the duck must tag the far
+wall and then the entrance wall, and the exit still waits for its timer.
+This applies to every driver, so the scripted and random references face the
+same rule. Without it, a brain crossed once and waited for the exit, turning
+back and forth on the spot. The live Clock and a player's visit keep the
+timer alone.
+
 Export wall and exit positions in world coordinates and count tags, clears and
 landings from physical transitions. The scripted planner increments its own
 tag counters today. A score shared by all controllers has to observe the duck
@@ -141,7 +148,8 @@ the time each candidate stays alive. [Clock C3 benchmark](../../crates/spacewars
 ## Duck arrival recipe
 
 Start with the far wall as the goal. Each arrival changes the goal to the
-opposite wall. When the exit opens it becomes the final goal, even if the
+opposite wall. The second arrival completes a lap, which lets the exit open
+on its timer. When the exit opens it becomes the final goal, even if the
 duck is halfway through a crossing. The visit's exit crossing succeeds.
 Falling ends the episode as a failure. Rank outcomes lexicographically by
 exit, alternating wall tags, obstacles cleared, avoiding a fall, and time
@@ -376,7 +384,8 @@ A run resumes exactly only under the executable that wrote it, so a service
 restart with the same build resumes the run through the ordinary Training
 view. When the app finds that another build wrote its unfinished run, it
 starts a new run from that run's ranked population and settings, including an
-edit still waiting for its generation, and leaves the old run on disk. The
+edit still waiting for its generation, and leaves the old run on disk. This
+works across recipe versions while the network, senses and controls match. The
 command-line `resume` stays exact. No host address is part of these
 application settings.
 
