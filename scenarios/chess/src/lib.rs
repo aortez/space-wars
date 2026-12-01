@@ -12,11 +12,17 @@
 //! is still on, and only in the position they were used in: once the game
 //! moves on, a piece picked up before is put down. Two people at one screen
 //! share the cursor, and whoever is to move uses it.
+//!
+//! [`screen`] draws the board, the cursor, the panel of status and actions,
+//! and any choice open. A move slides across the board for [`MOVE_TIME`],
+//! though the game has played it already, so the slide never holds up the
+//! next move.
 
 #![forbid(unsafe_code)]
 
 pub mod controls;
 pub mod layout;
+pub mod screen;
 #[cfg(test)]
 mod tests;
 
@@ -27,8 +33,7 @@ use engine_chess::{
 };
 use engine_chess_board::Presentation;
 use engine_common::{
-    Action, Camera2, Observation, PointerPhase, RenderFrame, RenderPoint, Scenario, StepResult,
-    TickModel,
+    Action, Observation, PointerPhase, RenderFrame, Scenario, StepResult, TickModel,
 };
 
 pub use controls::{Button, Buttons};
@@ -43,8 +48,8 @@ pub const PROMOTIONS: [PieceKind; 4] = [
     PieceKind::Knight,
 ];
 
-/// The layer the board is drawn on.
-const BOARD_LAYER: i32 = 0;
+/// How long a move takes to cross the board.
+pub const MOVE_TIME: Duration = Duration::from_millis(250);
 
 /// Who plays a side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,14 +144,18 @@ impl ChessAction {
 
 pub struct ChessScenario;
 
-/// A game of chess on the screen: the game, who plays each side, the layout
-/// and the controls.
+/// A game of chess on the screen: the game, who plays each side, the layout,
+/// the controls and the last move on its way across the board.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChessState {
     game: Game,
     players: Players,
     layout: Layout,
     controls: Controls,
+    /// How long the last move has been crossing the board, while it is. The
+    /// move is only shown crossing: the game has played it, and the controls
+    /// act on the position it reached.
+    moving: Option<Duration>,
 }
 
 impl ChessState {
@@ -164,6 +173,7 @@ impl ChessState {
             players: config.players,
             layout,
             controls,
+            moving: None,
         }
     }
 
@@ -199,6 +209,7 @@ impl ChessState {
             players,
             layout: &self.layout,
         });
+        self.moving = None;
     }
 
     /// Carries out an action chosen elsewhere, such as a computer player's
@@ -220,13 +231,15 @@ impl ChessState {
         self.controls.can_go_back()
     }
 
-    /// What the board shows: the game as it stands and the piece picked up.
+    /// What the board shows: the game as it stands, the piece picked up and
+    /// the last move on its way.
     pub fn presentation(&self) -> Presentation {
         let Self {
             game,
             players,
             layout,
             controls,
+            moving,
         } = self;
         Presentation {
             selection: controls.shown_selection(&Context {
@@ -234,17 +247,28 @@ impl ChessState {
                 players: *players,
                 layout,
             }),
+            transition: moving.and_then(|time| {
+                let progress = time.as_secs_f32() / MOVE_TIME.as_secs_f32();
+                engine_chess_board::Transition::of_last_move(game, progress)
+            }),
             ..Presentation::of(game)
         }
     }
 
+    /// Catches up with the game. A move played since sets off across the
+    /// board.
     fn sync(&mut self) {
         let Self {
             game,
             players,
             layout,
             controls,
+            moving,
         } = self;
+        if game.revision() != controls.revision() {
+            *moving =
+                engine_chess_board::Transition::of_last_move(game, 0.0).map(|_| Duration::ZERO);
+        }
         controls.sync(&Context {
             game,
             players: *players,
@@ -260,6 +284,7 @@ impl ChessState {
             players,
             layout,
             controls,
+            ..
         } = self;
         let context = Context {
             game,
@@ -297,6 +322,7 @@ impl ChessState {
             players,
             layout,
             controls,
+            moving,
         } = self;
         controls.tick(
             &Context {
@@ -306,6 +332,12 @@ impl ChessState {
             },
             elapsed,
         );
+        if let Some(time) = moving.as_mut() {
+            *time += elapsed;
+            if *time >= MOVE_TIME {
+                *moving = None;
+            }
+        }
     }
 }
 
@@ -333,15 +365,7 @@ impl Scenario for ChessScenario {
     }
 
     fn render_frame(state: &Self::State) -> RenderFrame {
-        let view = state.layout.view();
-        let mut frame = RenderFrame::new(Camera2::new(
-            RenderPoint::new(view.width / 2.0, view.height / 2.0),
-            view.height,
-        ));
-        if let Some(board) = state.layout.board() {
-            engine_chess_board::draw(&mut frame, BOARD_LAYER, &board, &state.presentation());
-        }
-        frame
+        screen::frame(state)
     }
 
     fn tick_model() -> TickModel {

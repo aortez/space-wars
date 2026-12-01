@@ -1,0 +1,310 @@
+//! The standalone chess screen through both adapters, with the client's text
+//! overlay, at the sizes the game serves. Set
+//! `SPACEWARS_CHESS_SCREEN_ARTIFACTS` to a directory to keep the captures.
+
+use super::tanks::{CapturePlatform, draw};
+use super::*;
+use crate::gpu_scene::{mesh::MeshBuilder, plan};
+use crate::render::{FrameLayout, Viewport};
+use crate::thruster_visual_tests::write_png;
+use engine_chess::{Action as GameAction, Game, Move, Position, Square};
+use engine_common::{Action, PointerAction, PointerPhase, RenderPoint, RenderRect, Scenario};
+use scenario_chess::controls::Focus;
+use scenario_chess::layout::{ActionKind, Toward};
+use scenario_chess::{
+    Button, Buttons, ChessAction, ChessConfig, ChessScenario, ChessState, Player, Players, View,
+};
+use std::time::Duration;
+
+const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+const TICK: Duration = Duration::from_micros(16_667);
+
+/// The screen's background and the cursor's colour, as the adapters paint
+/// them.
+const BACKGROUND: [u8; 3] = [20, 23, 28];
+const CURSOR: [u8; 3] = [64, 179, 255];
+
+fn mv(text: &str) -> Move {
+    Move::parse(text).unwrap()
+}
+
+fn square(name: &str) -> Square {
+    Square::from_name(name).unwrap()
+}
+
+/// The game reached from `fen` by `moves`, on a screen of `view`, with
+/// nothing held.
+fn table(fen: &str, moves: &str, players: Players, view: View) -> ChessState {
+    let mut game = Game::new(1, Position::from_fen(fen).unwrap());
+    for text in moves.split_whitespace() {
+        let player = game.position().side_to_move();
+        game.apply(game.revision(), player, GameAction::Move(mv(text)))
+            .unwrap();
+    }
+    let config = ChessConfig {
+        players,
+        start: Position::initial(),
+        view,
+    };
+    let mut state = ChessScenario::init(config, 1);
+    state.start(game, players);
+    step(&mut state, &[ChessAction::Hold(Buttons::NONE).encode()]);
+    state
+}
+
+fn hot_seat(fen: &str, moves: &str, view: View) -> ChessState {
+    table(fen, moves, Players::HOT_SEAT, view)
+}
+
+fn step(state: &mut ChessState, actions: &[Action]) {
+    ChessScenario::step(state, actions, TICK);
+}
+
+fn press(state: &mut ChessState, button: Button) {
+    step(state, &[ChessAction::Press(button).encode()]);
+}
+
+fn tap(state: &mut ChessState, point: RenderPoint) {
+    for phase in [PointerPhase::Press, PointerPhase::Release] {
+        let pointer = Action::Pointer(PointerAction {
+            position: point,
+            phase,
+        });
+        step(state, &[pointer]);
+    }
+}
+
+fn middle(area: RenderRect) -> RenderPoint {
+    RenderPoint::new(
+        (area.min.x + area.max.x) / 2.0,
+        (area.min.y + area.max.y) / 2.0,
+    )
+}
+
+fn tap_square(state: &mut ChessState, name: &str) {
+    let board = state.layout().board().unwrap();
+    tap(state, middle(board.square_rect(square(name))));
+}
+
+fn tap_action(state: &mut ChessState, kind: ActionKind) {
+    let area = state.layout().action(kind);
+    tap(state, middle(area));
+}
+
+/// Steps the cursor off the board to the panel's first action.
+fn to_panel(state: &mut ChessState) {
+    let button = match state.layout().toward_panel() {
+        Toward::Up => Button::Up,
+        Toward::Down => Button::Down,
+        Toward::Left => Button::Left,
+        Toward::Right => Button::Right,
+    };
+    for _ in 0..9 {
+        if state.controls().focus() != Focus::Board {
+            return;
+        }
+        press(state, button);
+    }
+    panic!("the cursor never reached the panel");
+}
+
+/// The screens to capture: what each shows, and how it is reached.
+fn screens(view: View) -> Vec<(&'static str, ChessState)> {
+    let mut screens = Vec::new();
+    screens.push(("start", hot_seat(START, "", view)));
+
+    // A busy middlegame, the knight on f3 picked up after Black castled.
+    let mut state = hot_seat(
+        START,
+        "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1 b7b5 a4b3 d7d6 c2c3 e8g8",
+        view,
+    );
+    tap_square(&mut state, "f3");
+    screens.push(("selected", state));
+
+    // A check, and a tap on a piece of the player not to move.
+    let mut state = hot_seat(START, "e2e4 e7e5 d1h5 b8c6 h5f7", view);
+    tap_square(&mut state, "e4");
+    screens.push(("check-and-notice", state));
+
+    // A white pawn takes on a8 and becomes a rook, the second piece.
+    let mut state = hot_seat("r3k3/1P6/8/8/8/8/8/4K3 w - - 0 1", "", view);
+    tap_square(&mut state, "b7");
+    tap_square(&mut state, "a8");
+    press(&mut state, Button::Down);
+    screens.push(("promotion-white", state));
+
+    // A black pawn reaches the first rank, its pieces up the file.
+    let mut state = hot_seat("4k3/8/8/8/8/8/1p6/4K3 b - - 0 1", "", view);
+    tap_square(&mut state, "b2");
+    tap_square(&mut state, "b1");
+    screens.push(("promotion-black", state));
+
+    // A draw that may be claimed as the position stands, the cursor on the
+    // claim.
+    let mut state = hot_seat(START, "g1f3 g8f6 f3g1 f6g8 g1f3 g8f6 f3g1 f6g8", view);
+    to_panel(&mut state);
+    screens.push(("claim", state));
+
+    // A draw claimed by naming Black's knight going home.
+    let mut state = hot_seat(START, "g1f3 g8f6 f3g1 f6g8 g1f3 g8f6 f3g1", view);
+    tap_action(&mut state, ActionKind::ClaimDraw);
+    tap_square(&mut state, "f6");
+    screens.push(("claiming", state));
+
+    let mut state = hot_seat(START, "e2e4 e7e5", view);
+    tap_action(&mut state, ActionKind::Resign);
+    screens.push(("resign", state));
+
+    screens.push(("checkmate", hot_seat(START, "f2f3 e7e5 g2g4 d8h4", view)));
+    screens.push((
+        "stalemate",
+        hot_seat("7k/4Q3/6K1/8/8/8/8/8 w - - 0 1", "e7f7", view),
+    ));
+
+    // A knight halfway to f3.
+    let mut state = hot_seat(START, "e2e4 e7e5", view);
+    tap_square(&mut state, "g1");
+    tap_square(&mut state, "f3");
+    for _ in 0..5 {
+        step(&mut state, &[]);
+    }
+    screens.push(("moving", state));
+
+    let computer = Players {
+        white: Player::Human,
+        black: Player::Computer,
+    };
+    screens.push(("computer", table(START, "e2e4", computer, view)));
+    screens
+}
+
+fn pixel(pixels: &SharedPixelBuffer<Rgb8Pixel>, x: f32, y: f32) -> [u8; 3] {
+    let at = pixels.as_slice()[y as usize * pixels.width() as usize + x as usize];
+    [at.r, at.g, at.b]
+}
+
+fn close(a: [u8; 3], b: [u8; 3]) -> bool {
+    a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 3)
+}
+
+/// The pixels of `area`, a part of the world, which is a pixel a unit with
+/// y up.
+fn pixels_in(
+    pixels: &SharedPixelBuffer<Rgb8Pixel>,
+    area: RenderRect,
+    height: f32,
+) -> impl Iterator<Item = [u8; 3]> + '_ {
+    let rows = (height - area.max.y).ceil() as u32..(height - area.min.y).floor() as u32;
+    let columns = area.min.x.ceil() as u32..area.max.x.floor() as u32;
+    rows.flat_map(move |y| columns.clone().map(move |x| (x as f32, y as f32)))
+        .map(|(x, y)| pixel(pixels, x, y))
+}
+
+#[test]
+fn the_chess_screen_reads_at_every_size_through_both_adapters() {
+    let windows = Rc::new(RefCell::new(Vec::new()));
+    slint::platform::set_platform(Box::new(CapturePlatform(windows.clone()))).unwrap();
+    let ui = MainWindow::new().unwrap();
+    ui.show().unwrap();
+    let output = std::env::var_os("SPACEWARS_CHESS_SCREEN_ARTIFACTS").map(|path| {
+        let path = std::path::PathBuf::from(path);
+        let path = if path.is_absolute() {
+            path
+        } else {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(path)
+        };
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    });
+    let mut index = String::from("<!doctype html><title>Chess screens</title>\n");
+    let mut failures = Vec::new();
+    for (width, height) in [(800, 480), (1024, 768), (480, 800)] {
+        let viewport = Viewport::new(width as f32, height as f32);
+        let view = View::new(width as f32, height as f32);
+        windows.borrow()[0].set_size(PhysicalSize::new(width, height));
+        for (name, state) in screens(view) {
+            let frame = ChessScenario::render_frame(&state);
+            let layout = state.layout();
+            let board = layout.board().unwrap();
+            let short = view.width.min(view.height);
+            let ring = (0.08 * board.square_side()).max(2.0);
+            // The band along the view's edges, where nothing is drawn: the
+            // margin, less the ring that the cursor puts around an action
+            // and a pixel for the edges' blending.
+            let band = (0.025 * short - ring).floor() - 1.0;
+            for (adapter, vector) in [("raster", false), ("vector", true)] {
+                let case = format!("{name} {width}x{height} {adapter}");
+                let pixels = draw(&ui, &windows.borrow()[0], &frame, viewport, vector);
+                assert_eq!((pixels.width(), pixels.height()), (width, height));
+                // Nothing reaches the edges of the view: no line of status
+                // runs out of its panel.
+                let mut strays = 0;
+                for y in 0..height {
+                    for x in 0..width {
+                        let (x, y) = (x as f32, y as f32);
+                        let edge = x < band
+                            || y < band
+                            || x >= view.width - band
+                            || y >= view.height - band;
+                        if edge && !close(pixel(&pixels, x, y), BACKGROUND) {
+                            strays += 1;
+                        }
+                    }
+                }
+                if strays > 0 {
+                    failures.push(format!("{case}: {strays} pixels drawn at the edges"));
+                }
+                // The status is written.
+                let written = pixels_in(&pixels, layout.status(), view.height)
+                    .filter(|&at| !close(at, BACKGROUND))
+                    .count();
+                if written < 100 {
+                    failures.push(format!("{case}: {written} pixels of status"));
+                }
+                // The cursor's ring shows on its square, or around its
+                // action, while no choice is open.
+                if state.controls().modal().is_none() {
+                    let ringed = match state.controls().focus() {
+                        Focus::Board => board.square_rect(state.controls().cursor()),
+                        Focus::Action(kind) => {
+                            let area = layout.action(kind);
+                            RenderRect {
+                                min: RenderPoint::new(area.min.x - ring, area.min.y - ring),
+                                max: RenderPoint::new(area.max.x + ring, area.max.y + ring),
+                            }
+                        }
+                    };
+                    let x = (ringed.min.x + ringed.max.x) / 2.0;
+                    let y = view.height - (ringed.min.y + ring / 2.0);
+                    let shown = pixel(&pixels, x, y);
+                    if !close(shown, CURSOR) {
+                        failures.push(format!("{case}: the ring shows {shown:?}"));
+                    }
+                }
+                if let Some(directory) = &output {
+                    let file = format!("chess-{name}-{width}x{height}-{adapter}.png");
+                    write_png(&directory.join(&file), &pixels);
+                    index.push_str(&format!("<p>{case}<br><img src=\"{file}\"></p>\n"));
+                }
+            }
+            // The GPU scene prepares the same frame.
+            let scene = plan::build(
+                std::slice::from_ref(&frame),
+                viewport,
+                FrameLayout::EqualHorizontal,
+                1.0,
+            )
+            .unwrap();
+            let mut mesh = MeshBuilder::default();
+            mesh.rebuild(&scene).unwrap();
+            assert!(!mesh.buffers.indices.is_empty(), "{name}");
+        }
+    }
+    if let Some(directory) = &output {
+        std::fs::write(directory.join("index.html"), index).unwrap();
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

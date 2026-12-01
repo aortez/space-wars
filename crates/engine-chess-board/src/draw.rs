@@ -111,6 +111,20 @@ pub fn draw(frame: &mut RenderFrame, z: i32, board: &Board, presentation: &Prese
     }
 }
 
+/// Draws `piece` standing on `square`, on layer `z`, over whatever the
+/// frame holds there. It is for a host that shows a piece apart from the
+/// position, such as the pieces a promoting pawn may become. The piece is
+/// drawn as [`draw`] would draw it on that square, in filled polygons
+/// within the square.
+pub fn draw_piece(frame: &mut RenderFrame, z: i32, board: &Board, piece: Piece, square: Square) {
+    let placed = Placed {
+        piece,
+        at: board.square_rect(square).min,
+        tipped: false,
+    };
+    Painter { frame, z, board }.pieces(&[placed]);
+}
+
 /// A piece and where it is drawn: the lower left corner of the square it
 /// fills, which for a piece in motion lies between two squares.
 #[derive(Clone, Copy, Debug, PartialEq)]

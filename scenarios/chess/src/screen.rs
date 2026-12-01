@@ -1,0 +1,391 @@
+//! What the screen shows: the board with the cursor on it, the panel of
+//! status and actions, and any choice open over the board. Drawing only reads
+//! the state, so the same state always gives the same frame, whichever
+//! renderer draws it.
+//!
+//! The client draws text in pixels over every shape, so no shape here can
+//! cover text. Text goes only where nothing is drawn over it.
+
+use engine_chess::{Color, DrawReason, Outcome, Piece, Square};
+use engine_chess_board::{Board, draw_piece};
+use engine_common::{
+    Camera2, RenderColor, RenderFrame, RenderPoint, RenderPolygon, RenderPrimitive, RenderRect,
+    RenderText, TextAnchor,
+};
+
+use crate::controls::{Focus, Modal, Notice};
+use crate::layout::{ActionKind, LINE, centre, promotion_squares};
+use crate::{ChessState, PROMOTIONS, Player};
+
+/// The layers, from the bottom: the background, the board, the marks over it
+/// and the panel, the veil over the board while a choice is open, and the
+/// choice.
+const BACKGROUND_LAYER: i32 = -1;
+const BOARD_LAYER: i32 = 0;
+const MARK_LAYER: i32 = 1;
+const VEIL_LAYER: i32 = 2;
+const CHOICE_LAYER: i32 = 3;
+
+const BACKGROUND: RenderColor = RenderColor::rgb(0.08, 0.09, 0.11);
+/// The turn or the result, and the labels of buttons.
+const TEXT: RenderColor = RenderColor::rgb(0.95, 0.95, 0.92);
+/// What explains the turn or the result, or what to do next.
+const SOFT_TEXT: RenderColor = RenderColor::rgb(0.72, 0.75, 0.80);
+/// Why something asked for was not done.
+const NOTICE_TEXT: RenderColor = RenderColor::rgb(1.00, 0.72, 0.30);
+const BUTTON: RenderColor = RenderColor::rgb(0.22, 0.25, 0.31);
+/// The draw claim's button while the player chooses the move to claim with.
+const BUTTON_ON: RenderColor = RenderColor::rgb(0.19, 0.43, 0.26);
+/// The dialog's button that resigns.
+const BUTTON_GRAVE: RenderColor = RenderColor::rgb(0.55, 0.17, 0.14);
+const DIALOG: RenderColor = RenderColor::rgb(0.14, 0.15, 0.18);
+/// The edge of the dialog and of the pieces offered to a promoting pawn.
+const EDGE: RenderColor = RenderColor::rgb(0.55, 0.58, 0.64);
+/// The ground of the piece chosen among those offered to a promoting pawn.
+/// The others stand on the board's light colour, as on its light squares.
+const OFFER_CHOSEN: RenderColor = RenderColor::rgb(0.70, 0.86, 0.98);
+pub const CURSOR: RenderColor = RenderColor::rgb(0.25, 0.70, 1.00);
+/// Darkens the board while a choice is open over it.
+const VEIL: RenderColor = RenderColor::rgba(0.0, 0.0, 0.0, 0.5);
+
+/// The width of the cursor's ring, as a share of a square's side, and the
+/// least width, in pixels.
+const RING: f32 = 0.08;
+const LEAST_RING: f32 = 2.0;
+
+/// The most letters in a line of status, which the narrowest panel holds in
+/// the client's font.
+pub const LONGEST_LINE: usize = 15;
+
+/// How a line of status reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    /// The turn or the result.
+    Plain,
+    /// What explains it, or what to do next.
+    Soft,
+    /// Why something asked for was not done.
+    Notice,
+}
+
+/// A line of status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub text: &'static str,
+    pub tone: Tone,
+}
+
+impl Line {
+    const fn plain(text: &'static str) -> Self {
+        Self {
+            text,
+            tone: Tone::Plain,
+        }
+    }
+
+    const fn soft(text: &'static str) -> Self {
+        Self {
+            text,
+            tone: Tone::Soft,
+        }
+    }
+
+    const fn notice(text: &'static str) -> Self {
+        Self {
+            text,
+            tone: Tone::Notice,
+        }
+    }
+
+    const fn color(self) -> RenderColor {
+        match self.tone {
+            Tone::Plain => TEXT,
+            Tone::Soft => SOFT_TEXT,
+            Tone::Notice => NOTICE_TEXT,
+        }
+    }
+}
+
+/// The lines of status: the turn or the result, what explains it, and a
+/// notice or what to do next. The screen shows those there are from the top,
+/// one under another.
+pub fn status(state: &ChessState) -> [Option<Line>; 3] {
+    let game = state.game();
+    let controls = state.controls();
+    let notice = controls
+        .notice()
+        .map(|notice| Line::notice(notice_text(notice, controls.claiming())));
+    if let Some(outcome) = game.outcome() {
+        let (result, how) = match outcome {
+            Outcome::Checkmate { winner } => (wins(winner), "Checkmate"),
+            Outcome::Resignation { winner } => (wins(winner), resigned(winner.opposite())),
+            Outcome::Draw(reason) => ("Draw", drawn_by(reason)),
+        };
+        return [Some(Line::plain(result)), Some(Line::soft(how)), notice];
+    }
+    let position = game.position();
+    let mover = position.side_to_move();
+    let why = if controls.claiming() {
+        Some("Claiming a draw")
+    } else if position.is_check() {
+        Some("Check")
+    } else if state.players().of(mover) == Player::Computer {
+        Some("Computer's turn")
+    } else {
+        None
+    };
+    let next = match controls.modal() {
+        Some(Modal::Promotion { .. }) => Some("Pick a piece"),
+        _ if controls.claiming() => Some("Pick the move"),
+        _ => None,
+    };
+    [
+        Some(Line::plain(to_move(mover))),
+        why.map(Line::soft),
+        notice.or(next.map(Line::soft)),
+    ]
+}
+
+/// The label of an action's button.
+pub fn label(kind: ActionKind, claiming: bool) -> &'static str {
+    match kind {
+        ActionKind::ClaimDraw if claiming => "Cancel claim",
+        ActionKind::ClaimDraw => "Claim draw",
+        ActionKind::Resign => "Resign",
+    }
+}
+
+/// The two lines of the question that the dialog asks before `player`
+/// resigns.
+pub fn question(player: Color) -> [&'static str; 2] {
+    match player {
+        Color::White => ["Resign as White?", "Black wins."],
+        Color::Black => ["Resign as Black?", "White wins."],
+    }
+}
+
+fn to_move(color: Color) -> &'static str {
+    match color {
+        Color::White => "White to move",
+        Color::Black => "Black to move",
+    }
+}
+
+fn wins(color: Color) -> &'static str {
+    match color {
+        Color::White => "White wins",
+        Color::Black => "Black wins",
+    }
+}
+
+fn resigned(color: Color) -> &'static str {
+    match color {
+        Color::White => "White resigned",
+        Color::Black => "Black resigned",
+    }
+}
+
+fn drawn_by(reason: DrawReason) -> &'static str {
+    match reason {
+        DrawReason::Stalemate => "Stalemate",
+        DrawReason::DeadPosition => "Too few pieces",
+        DrawReason::FivefoldRepetition => "Repetition",
+        DrawReason::SeventyFiveMoves => "75-move rule",
+        DrawReason::ThreefoldClaim => "Threefold claim",
+        DrawReason::FiftyMoveClaim => "50-move claim",
+    }
+}
+
+fn notice_text(notice: Notice, claiming: bool) -> &'static str {
+    match notice {
+        Notice::GameOver => "Game is over",
+        Notice::ComputerToMove => "Not your turn",
+        Notice::NotYourPiece => "Not your piece",
+        Notice::NoMoves if claiming => "No claim moves",
+        Notice::NoMoves => "No legal moves",
+        Notice::IllegalMove => "Can't go there",
+    }
+}
+
+/// Draws the screen into a frame whose camera shows the whole view.
+pub fn frame(state: &ChessState) -> RenderFrame {
+    let layout = state.layout();
+    let view = layout.view();
+    let whole = RenderRect {
+        min: RenderPoint::new(0.0, 0.0),
+        max: RenderPoint::new(view.width, view.height),
+    };
+    let mut painter = Painter {
+        frame: RenderFrame::new(Camera2::new(centre(whole), view.height)),
+        text_size: layout.text_size(),
+    };
+    painter.fill(BACKGROUND_LAYER, whole, BACKGROUND);
+    let Some(board) = layout.board() else {
+        painter.text(centre(whole), "Window too small", TEXT, TextAnchor::Center);
+        return painter.frame;
+    };
+    engine_chess_board::draw(
+        &mut painter.frame,
+        BOARD_LAYER,
+        &board,
+        &state.presentation(),
+    );
+    let controls = state.controls();
+    let ring = (board.square_side() * RING).max(LEAST_RING);
+    let panel = layout.status();
+    let line = LINE * layout.text_size();
+    for (index, shown) in status(state).into_iter().flatten().enumerate() {
+        let top = panel.max.y - index as f32 * line;
+        let at = RenderPoint::new(panel.min.x, top);
+        painter.text(at, shown.text, shown.color(), TextAnchor::TopLeft);
+    }
+    for kind in controls.offers().kinds() {
+        let on = kind == ActionKind::ClaimDraw && controls.claiming();
+        let color = if on { BUTTON_ON } else { BUTTON };
+        painter.button(
+            MARK_LAYER,
+            layout.action(kind),
+            label(kind, controls.claiming()),
+            color,
+        );
+    }
+    let Some(modal) = controls.modal() else {
+        match controls.focus() {
+            Focus::Board => {
+                let square = board.square_rect(controls.cursor());
+                painter.ring_inside(MARK_LAYER, square, ring, CURSOR);
+            }
+            Focus::Action(kind) => {
+                painter.ring_around(MARK_LAYER, layout.action(kind), ring, CURSOR);
+            }
+        }
+        return painter.frame;
+    };
+    painter.fill(VEIL_LAYER, board.bounds(), VEIL);
+    match modal {
+        Modal::Promotion { to, choice, .. } => {
+            let color = state.game().position().side_to_move();
+            promotion(&mut painter, &board, to, choice, color, ring);
+        }
+        Modal::Resign { player, choice } => {
+            let dialog = layout.dialog();
+            let edge = (ring / 2.0).max(1.0);
+            painter.fill(CHOICE_LAYER, expand(dialog.frame, edge), EDGE);
+            painter.fill(CHOICE_LAYER, dialog.frame, DIALOG);
+            let question_area = dialog.question;
+            let middle = centre(question_area).x;
+            for (index, (text, color)) in question(player)
+                .into_iter()
+                .zip([TEXT, SOFT_TEXT])
+                .enumerate()
+            {
+                let y = question_area.max.y - (index as f32 + 0.5) * line;
+                painter.text(RenderPoint::new(middle, y), text, color, TextAnchor::Center);
+            }
+            painter.button(CHOICE_LAYER, dialog.resign, "Resign", BUTTON_GRAVE);
+            painter.button(CHOICE_LAYER, dialog.cancel, "Cancel", BUTTON);
+            painter.ring_around(CHOICE_LAYER, dialog.button(choice), ring, CURSOR);
+        }
+    }
+    painter.frame
+}
+
+/// The pieces a pawn promoting on `to` may become, on their squares down
+/// the file, with the one chosen marked.
+fn promotion(
+    painter: &mut Painter,
+    board: &Board,
+    to: Square,
+    choice: usize,
+    color: Color,
+    ring: f32,
+) {
+    let squares = promotion_squares(to);
+    let areas = squares.map(|square| board.square_rect(square));
+    let span = areas.into_iter().fold(areas[0], |span, area| RenderRect {
+        min: RenderPoint::new(span.min.x.min(area.min.x), span.min.y.min(area.min.y)),
+        max: RenderPoint::new(span.max.x.max(area.max.x), span.max.y.max(area.max.y)),
+    });
+    painter.fill(CHOICE_LAYER, expand(span, ring / 2.0), EDGE);
+    painter.fill(CHOICE_LAYER, span, engine_chess_board::LIGHT_SQUARE);
+    let chosen = areas[choice.min(areas.len() - 1)];
+    painter.fill(CHOICE_LAYER, chosen, OFFER_CHOSEN);
+    for (square, kind) in squares.into_iter().zip(PROMOTIONS) {
+        let piece = Piece { color, kind };
+        draw_piece(&mut painter.frame, CHOICE_LAYER, board, piece, square);
+    }
+    painter.ring_inside(CHOICE_LAYER, chosen, ring, CURSOR);
+}
+
+/// `area` grown by `by` on every side.
+fn expand(area: RenderRect, by: f32) -> RenderRect {
+    RenderRect {
+        min: RenderPoint::new(area.min.x - by, area.min.y - by),
+        max: RenderPoint::new(area.max.x + by, area.max.y + by),
+    }
+}
+
+struct Painter {
+    frame: RenderFrame,
+    text_size: f32,
+}
+
+impl Painter {
+    fn fill(&mut self, z: i32, area: RenderRect, color: RenderColor) {
+        let RenderRect { min, max } = area;
+        let points = vec![
+            min,
+            RenderPoint::new(max.x, min.y),
+            max,
+            RenderPoint::new(min.x, max.y),
+        ];
+        self.frame.push_primitive(
+            z,
+            RenderPrimitive::Polygon(RenderPolygon::filled(points, color)),
+        );
+    }
+
+    /// A ring `width` wide just inside `area`. Its sides overlap at the
+    /// corners, so no seam shows where they meet.
+    fn ring_inside(&mut self, z: i32, area: RenderRect, width: f32, color: RenderColor) {
+        let RenderRect { min, max } = area;
+        let bar = |x0, y0, x1, y1| RenderRect {
+            min: RenderPoint::new(x0, y0),
+            max: RenderPoint::new(x1, y1),
+        };
+        for side in [
+            bar(min.x, min.y, max.x, min.y + width),
+            bar(min.x, max.y - width, max.x, max.y),
+            bar(min.x, min.y, min.x + width, max.y),
+            bar(max.x - width, min.y, max.x, max.y),
+        ] {
+            self.fill(z, side, color);
+        }
+    }
+
+    /// A ring `width` wide just outside `area`.
+    fn ring_around(&mut self, z: i32, area: RenderRect, width: f32, color: RenderColor) {
+        self.ring_inside(z, expand(area, width), width, color);
+    }
+
+    fn button(&mut self, z: i32, area: RenderRect, label: &str, color: RenderColor) {
+        self.fill(z, area, color);
+        self.text(centre(area), label, TEXT, TextAnchor::Center);
+    }
+
+    fn text(&mut self, at: RenderPoint, text: &str, color: RenderColor, anchor: TextAnchor) {
+        self.frame.push_primitive(
+            MARK_LAYER,
+            RenderPrimitive::Text(RenderText {
+                position: at,
+                text: text.into(),
+                color,
+                size: self.text_size,
+                anchor,
+            }),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests;

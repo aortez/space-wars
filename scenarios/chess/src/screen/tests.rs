@@ -1,0 +1,587 @@
+use engine_chess::{Action as GameAction, DrawClaim};
+use engine_common::{Fill, Scenario};
+
+use super::*;
+use crate::controls::Notice;
+use crate::layout::{DialogButton, Toward, View};
+use crate::tests::{
+    COMPUTER_PLAYS_BLACK, DANCE, START, VIEWS, hot_seat, mv, press, square, table, tap_action,
+    tap_dialog, tap_square, ticks, wait,
+};
+use crate::{Button, ChessConfig, ChessScenario, MOVE_TIME, Players};
+
+/// More views than the game must serve: a wide desktop window and a square
+/// one.
+const MORE_VIEWS: [View; 2] = [View::new(1280.0, 720.0), View::new(600.0, 600.0)];
+
+/// A white pawn on b7 that may promote on b8 or by taking on a8.
+const PROMOTING: &str = "r3k3/1P6/8/8/8/8/8/4K3 w - - 0 1";
+
+/// The moves to the start's third time but for Black's last, which a draw
+/// may be claimed with.
+const ALMOST_THREEFOLD: &str = "g1f3 g8f6 f3g1 f6g8 g1f3 g8f6 f3g1";
+
+fn lines(state: &ChessState) -> [Option<&'static str>; 3] {
+    status(state).map(|line| line.map(|line| line.text))
+}
+
+fn draw(state: &ChessState) -> RenderFrame {
+    ChessScenario::render_frame(state)
+}
+
+fn primitives(frame: &RenderFrame) -> impl Iterator<Item = (i32, &RenderPrimitive)> {
+    frame.layers.iter().flat_map(|layer| {
+        layer
+            .primitives
+            .iter()
+            .map(move |primitive| (layer.z, primitive))
+    })
+}
+
+fn texts(frame: &RenderFrame) -> Vec<&RenderText> {
+    primitives(frame)
+        .filter_map(|(_, primitive)| match primitive {
+            RenderPrimitive::Text(text) => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+fn text<'a>(frame: &'a RenderFrame, words: &str) -> &'a RenderText {
+    texts(frame)
+        .into_iter()
+        .find(|text| text.text == words)
+        .unwrap_or_else(|| panic!("no {words:?} among {:?}", texts(frame)))
+}
+
+fn polygons(frame: &RenderFrame, z: i32) -> Vec<&RenderPolygon> {
+    primitives(frame)
+        .filter(|&(layer, _)| layer == z)
+        .filter_map(|(_, primitive)| match primitive {
+            RenderPrimitive::Polygon(polygon) => Some(polygon),
+            _ => None,
+        })
+        .collect()
+}
+
+fn bounds(points: &[RenderPoint]) -> RenderRect {
+    let mut area = RenderRect {
+        min: points[0],
+        max: points[0],
+    };
+    for point in points {
+        area.min = RenderPoint::new(area.min.x.min(point.x), area.min.y.min(point.y));
+        area.max = RenderPoint::new(area.max.x.max(point.x), area.max.y.max(point.y));
+    }
+    area
+}
+
+fn near(a: RenderRect, b: RenderRect) -> bool {
+    [
+        a.min.x - b.min.x,
+        a.min.y - b.min.y,
+        a.max.x - b.max.x,
+        a.max.y - b.max.y,
+    ]
+    .iter()
+    .all(|difference| difference.abs() < 1e-3)
+}
+
+/// The area that the cursor's ring on layer `z` encloses, out to its outer
+/// edge, if the cursor is there. Every side of the ring lies along an edge
+/// of that area and stays clear of its middle.
+fn ringed(frame: &RenderFrame, z: i32) -> Option<RenderRect> {
+    let sides: Vec<RenderRect> = polygons(frame, z)
+        .into_iter()
+        .filter(|polygon| polygon.fill == Some(Fill::new(CURSOR)))
+        .map(|polygon| bounds(&polygon.points))
+        .collect();
+    if sides.is_empty() {
+        return None;
+    }
+    assert_eq!(sides.len(), 4, "{sides:?}");
+    let area = bounds(
+        &sides
+            .iter()
+            .flat_map(|side| [side.min, side.max])
+            .collect::<Vec<_>>(),
+    );
+    let middle = centre(area);
+    for side in &sides {
+        assert!(
+            !crate::layout::contains(*side, middle),
+            "{side:?} in {area:?}"
+        );
+        let thin = side.width().min(side.height());
+        assert!(thin > 0.0 && thin < 0.2 * area.width().min(area.height()));
+    }
+    Some(area)
+}
+
+/// The button that moves the cursor `toward` a way on the screen.
+fn button(toward: Toward) -> Button {
+    match toward {
+        Toward::Up => Button::Up,
+        Toward::Down => Button::Down,
+        Toward::Left => Button::Left,
+        Toward::Right => Button::Right,
+    }
+}
+
+fn every_draw_reason() -> [DrawReason; 6] {
+    [
+        DrawReason::Stalemate,
+        DrawReason::DeadPosition,
+        DrawReason::FivefoldRepetition,
+        DrawReason::SeventyFiveMoves,
+        DrawReason::ThreefoldClaim,
+        DrawReason::FiftyMoveClaim,
+    ]
+}
+
+#[test]
+fn every_line_and_label_fits_the_narrowest_panel() {
+    let mut shown = vec![
+        "Draw",
+        "Checkmate",
+        "Check",
+        "Claiming a draw",
+        "Computer's turn",
+        "Pick a piece",
+        "Pick the move",
+    ];
+    for color in [Color::White, Color::Black] {
+        shown.extend([to_move(color), wins(color), resigned(color)]);
+    }
+    shown.extend(every_draw_reason().map(drawn_by));
+    for notice in [
+        Notice::GameOver,
+        Notice::ComputerToMove,
+        Notice::NotYourPiece,
+        Notice::NoMoves,
+        Notice::IllegalMove,
+    ] {
+        for claiming in [false, true] {
+            shown.push(notice_text(notice, claiming));
+        }
+    }
+    for kind in ActionKind::ALL {
+        for claiming in [false, true] {
+            shown.push(label(kind, claiming));
+        }
+    }
+    for words in shown {
+        assert!(words.len() <= LONGEST_LINE, "{words:?}");
+        // The client centres text by its length in bytes.
+        assert!(words.is_ascii(), "{words:?}");
+    }
+    for color in [Color::White, Color::Black] {
+        assert!(question(color).iter().all(|words| words.is_ascii()));
+    }
+}
+
+#[test]
+fn the_status_says_whose_turn_it_is_and_how_the_game_ended() {
+    let state = &mut hot_seat(START, "");
+    assert_eq!(lines(state), [Some("White to move"), None, None]);
+    assert_eq!(
+        lines(&hot_seat(START, "e2e4 e7e5 d1h5 b8c6 h5f7")),
+        [Some("Black to move"), Some("Check"), None]
+    );
+    let ended = |fen: &str, moves: &str| lines(&hot_seat(fen, moves));
+    assert_eq!(
+        ended(START, "f2f3 e7e5 g2g4 d8h4"),
+        [Some("Black wins"), Some("Checkmate"), None]
+    );
+    // A queen takes the last move from the black king without a check.
+    assert_eq!(
+        ended("7k/4Q3/6K1/8/8/8/8/8 w - - 0 1", "e7f7"),
+        [Some("Draw"), Some("Stalemate"), None]
+    );
+    // The white king takes the last piece that could mate.
+    assert_eq!(
+        ended("8/8/8/8/8/8/1r6/K2k4 w - - 0 1", "a1b2"),
+        [Some("Draw"), Some("Too few pieces"), None]
+    );
+    assert_eq!(
+        ended(START, &format!("{DANCE} {DANCE}")),
+        [Some("Draw"), Some("Repetition"), None]
+    );
+    assert_eq!(
+        ended("4k3/8/8/8/8/8/8/R3K3 w - - 149 80", "a1a2"),
+        [Some("Draw"), Some("75-move rule"), None]
+    );
+    let by = |fen: &str, moves: &str, player: Color, action: GameAction| {
+        let state = &mut hot_seat(fen, moves);
+        state.play(state.game().revision(), player, action).unwrap();
+        lines(state)
+    };
+    assert_eq!(
+        by(START, "", Color::White, GameAction::Resign),
+        [Some("Black wins"), Some("White resigned"), None]
+    );
+    assert_eq!(
+        by(START, "e2e4", Color::White, GameAction::Resign),
+        [Some("Black wins"), Some("White resigned"), None]
+    );
+    assert_eq!(
+        by(START, "e2e4", Color::Black, GameAction::Resign),
+        [Some("White wins"), Some("Black resigned"), None]
+    );
+    let claim = |claim| GameAction::ClaimDraw {
+        claim,
+        intended: None,
+    };
+    assert_eq!(
+        by(START, DANCE, Color::White, claim(DrawClaim::Threefold)),
+        [Some("Draw"), Some("Threefold claim"), None]
+    );
+    assert_eq!(
+        by(
+            "4k3/8/8/8/8/8/8/R3K3 w - - 100 80",
+            "",
+            Color::White,
+            claim(DrawClaim::FiftyMoves)
+        ),
+        [Some("Draw"), Some("50-move claim"), None]
+    );
+}
+
+#[test]
+fn the_status_says_what_to_do_next_and_why_nothing_happened() {
+    // A piece of the other player, then a square a piece cannot reach.
+    let state = &mut hot_seat(START, "");
+    tap_square(state, square("e7"));
+    assert_eq!(
+        lines(state),
+        [Some("White to move"), None, Some("Not your piece")]
+    );
+    assert_eq!(status(state)[2].unwrap().tone, Tone::Notice);
+    let frame = draw(state);
+    assert_eq!(text(&frame, "Not your piece").color, NOTICE_TEXT);
+    assert_ne!(NOTICE_TEXT, TEXT);
+    tap_square(state, square("e2"));
+    assert_eq!(lines(state)[2], None, "something that works clears it");
+    tap_square(state, square("e5"));
+    assert_eq!(lines(state)[2], Some("Can't go there"));
+    tap_square(state, square("a1"));
+    assert_eq!(lines(state)[2], Some("No legal moves"));
+    // The notice goes in time.
+    wait(state, ticks(crate::controls::NOTICE_TIME));
+    assert_eq!(lines(state)[2], None);
+
+    // The pieces offered to a promoting pawn.
+    let state = &mut hot_seat(PROMOTING, "");
+    tap_square(state, square("b7"));
+    tap_square(state, square("b8"));
+    assert_eq!(lines(state)[2], Some("Pick a piece"));
+    assert_eq!(status(state)[2].unwrap().tone, Tone::Soft);
+
+    // A draw claimed by naming a move.
+    let state = &mut hot_seat(START, ALMOST_THREEFOLD);
+    tap_action(state, ActionKind::ClaimDraw);
+    assert_eq!(
+        lines(state),
+        [
+            Some("Black to move"),
+            Some("Claiming a draw"),
+            Some("Pick the move")
+        ]
+    );
+    tap_square(state, square("e7"));
+    assert_eq!(lines(state)[2], Some("No claim moves"));
+
+    // The computer's turn, and a game over.
+    let state = &mut table(START, "e2e4", COMPUTER_PLAYS_BLACK, View::default());
+    assert_eq!(
+        lines(state),
+        [Some("Black to move"), Some("Computer's turn"), None]
+    );
+    press(state, Button::Confirm);
+    assert_eq!(lines(state)[2], Some("Not your turn"));
+    let state = &mut hot_seat(START, "f2f3 e7e5 g2g4 d8h4");
+    tap_square(state, square("e2"));
+    assert_eq!(
+        lines(state),
+        [Some("Black wins"), Some("Checkmate"), Some("Game is over")]
+    );
+}
+
+#[test]
+fn the_panel_shows_the_status_and_the_actions_offered() {
+    for view in VIEWS.into_iter().chain(MORE_VIEWS) {
+        let state = &mut table(START, DANCE, Players::HOT_SEAT, view);
+        let layout = *state.layout();
+        let frame = draw(state);
+        let panel = layout.status();
+        let size = layout.text_size();
+        let headline = text(&frame, "White to move");
+        assert_eq!(
+            headline.position,
+            RenderPoint::new(panel.min.x, panel.max.y)
+        );
+        assert_eq!(
+            (headline.anchor, headline.size, headline.color),
+            (TextAnchor::TopLeft, size, TEXT)
+        );
+        // Each action offered has its label in the middle of its button.
+        for (kind, words) in [
+            (ActionKind::ClaimDraw, "Claim draw"),
+            (ActionKind::Resign, "Resign"),
+        ] {
+            let label = text(&frame, words);
+            assert_eq!(label.position, centre(layout.action(kind)));
+            assert_eq!(label.anchor, TextAnchor::Center);
+            let button = polygons(&frame, MARK_LAYER)
+                .into_iter()
+                .find(|polygon| near(bounds(&polygon.points), layout.action(kind)))
+                .unwrap();
+            assert_eq!(button.fill, Some(Fill::new(BUTTON)));
+        }
+        // Lines of status stay in the panel, at the widest the client's
+        // font draws its letters.
+        for shown in texts(&frame) {
+            if shown.anchor == TextAnchor::TopLeft {
+                let width = shown.text.len() as f32 * 0.6 * shown.size;
+                assert!(shown.position.x + width <= panel.max.x + 0.01, "{shown:?}");
+                assert!(shown.position.y - shown.size >= panel.min.y, "{shown:?}");
+            }
+        }
+        // Without a draw to claim, only the resignation is offered.
+        let frame = draw(&table(START, "", Players::HOT_SEAT, view));
+        assert!(texts(&frame).iter().all(|text| text.text != "Claim draw"));
+        text(&frame, "Resign");
+    }
+    // While a draw is claimed by naming a move, the claim's button says how
+    // to give it up.
+    let state = &mut hot_seat(START, ALMOST_THREEFOLD);
+    tap_action(state, ActionKind::ClaimDraw);
+    let frame = draw(state);
+    text(&frame, "Cancel claim");
+    let area = state.layout().action(ActionKind::ClaimDraw);
+    assert!(
+        polygons(&frame, MARK_LAYER)
+            .iter()
+            .any(|polygon| near(bounds(&polygon.points), area)
+                && polygon.fill == Some(Fill::new(BUTTON_ON)))
+    );
+}
+
+#[test]
+fn the_cursor_rings_its_square_or_its_action() {
+    for view in VIEWS {
+        let state = &mut table(START, DANCE, Players::HOT_SEAT, view);
+        let board = state.layout().board().unwrap();
+        assert_eq!(state.controls().cursor(), square("e2"));
+        let ring = ringed(&draw(state), MARK_LAYER).unwrap();
+        assert!(near(ring, board.square_rect(square("e2"))));
+        tap_square(state, square("g1"));
+        let ring = ringed(&draw(state), MARK_LAYER).unwrap();
+        assert!(near(ring, board.square_rect(square("g1"))));
+        // Off the board, the ring goes around the action, clear of its
+        // label.
+        press(state, Button::Back);
+        let toward_panel = button(state.layout().toward_panel());
+        for _ in 0..8 {
+            press(state, toward_panel);
+        }
+        let Focus::Action(kind) = state.controls().focus() else {
+            panic!("the cursor reached the panel");
+        };
+        let ring = ringed(&draw(state), MARK_LAYER).unwrap();
+        let area = state.layout().action(kind);
+        assert!(crate::layout::contains(ring, area.min));
+        assert!(crate::layout::contains(ring, centre(area)));
+        assert!(ring.width() > area.width() && ring.height() > area.height());
+    }
+}
+
+#[test]
+fn a_choice_darkens_the_board_and_rings_the_option_chosen() {
+    for view in VIEWS {
+        let state = &mut table(PROMOTING, "", Players::HOT_SEAT, view);
+        let board = state.layout().board().unwrap();
+        tap_square(state, square("b7"));
+        tap_square(state, square("b8"));
+        let frame = draw(state);
+        // With nothing to explain the turn, what to do next stands right
+        // under it.
+        let layout = state.layout();
+        let second = layout.status().max.y - LINE * layout.text_size();
+        assert_eq!(text(&frame, "Pick a piece").position.y, second);
+        let veils = polygons(&frame, VEIL_LAYER);
+        assert_eq!(veils.len(), 1);
+        assert!(near(bounds(&veils[0].points), board.bounds()));
+        assert!(
+            veils[0].fill.unwrap().color.a < 1.0,
+            "the board shows through"
+        );
+        // The four pieces stand down the file over the veil, as the board
+        // would draw them.
+        let offered = polygons(&frame, CHOICE_LAYER);
+        for (to, kind) in promotion_squares(square("b8")).into_iter().zip(PROMOTIONS) {
+            let mut alone = RenderFrame::new(frame.camera);
+            let piece = Piece {
+                color: Color::White,
+                kind,
+            };
+            draw_piece(&mut alone, CHOICE_LAYER, &board, piece, to);
+            for part in polygons(&alone, CHOICE_LAYER) {
+                assert!(offered.contains(&part), "{kind:?} on {to}");
+            }
+        }
+        assert!(near(
+            ringed(&frame, CHOICE_LAYER).unwrap(),
+            board.square_rect(square("b8"))
+        ));
+        assert_eq!(ringed(&frame, MARK_LAYER), None);
+        press(state, Button::Down);
+        let frame = draw(state);
+        assert!(near(
+            ringed(&frame, CHOICE_LAYER).unwrap(),
+            board.square_rect(square("b7"))
+        ));
+
+        // The dialog asks before White resigns, on Cancel.
+        let state = &mut table(START, "", Players::HOT_SEAT, view);
+        tap_action(state, ActionKind::Resign);
+        let dialog = state.layout().dialog();
+        let frame = draw(state);
+        assert_eq!(polygons(&frame, VEIL_LAYER).len(), 1);
+        for (words, area) in [
+            ("Resign as White?", dialog.question),
+            ("Black wins.", dialog.question),
+            ("Resign", dialog.resign),
+            ("Cancel", dialog.cancel),
+        ] {
+            let shown = texts(&frame)
+                .into_iter()
+                .find(|text| text.text == words && crate::layout::contains(area, text.position))
+                .unwrap_or_else(|| panic!("{words:?} in {area:?}"));
+            assert_eq!(shown.anchor, TextAnchor::Center);
+        }
+        let ring = ringed(&frame, CHOICE_LAYER).unwrap();
+        assert!(crate::layout::contains(ring, centre(dialog.cancel)));
+        assert!(!crate::layout::contains(ring, centre(dialog.resign)));
+        press(state, Button::Left);
+        let ring = ringed(&draw(state), CHOICE_LAYER).unwrap();
+        assert!(crate::layout::contains(ring, centre(dialog.resign)));
+        assert!(!crate::layout::contains(ring, centre(dialog.cancel)));
+        tap_dialog(state, DialogButton::Cancel);
+        assert_eq!(polygons(&draw(state), VEIL_LAYER).len(), 0);
+    }
+}
+
+#[test]
+fn everything_drawn_lies_in_the_view() {
+    for view in VIEWS.into_iter().chain(MORE_VIEWS) {
+        let mut states = vec![
+            table(START, DANCE, Players::HOT_SEAT, view),
+            table(PROMOTING, "", Players::HOT_SEAT, view),
+            table(START, "f2f3 e7e5 g2g4 d8h4", Players::HOT_SEAT, view),
+        ];
+        tap_square(&mut states[0], square("g1"));
+        tap_square(&mut states[1], square("b7"));
+        tap_square(&mut states[1], square("a8"));
+        let mut resigning = table(START, "", Players::HOT_SEAT, view);
+        tap_action(&mut resigning, ActionKind::Resign);
+        states.push(resigning);
+        for state in &states {
+            let frame = draw(state);
+            let inside = |point: RenderPoint| {
+                (0.0..=view.width).contains(&point.x) && (0.0..=view.height).contains(&point.y)
+            };
+            for (_, primitive) in primitives(&frame) {
+                match primitive {
+                    RenderPrimitive::Polygon(polygon) => {
+                        assert!(polygon.points.iter().all(|&point| inside(point)));
+                    }
+                    RenderPrimitive::Circle(circle) => assert!(inside(circle.center)),
+                    RenderPrimitive::Text(text) => assert!(inside(text.position)),
+                    RenderPrimitive::Line(line) => panic!("no lines are drawn: {line:?}"),
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_move_crosses_the_board_and_the_next_player_need_not_wait() {
+    let state = &mut hot_seat(START, "");
+    tap_square(state, square("e2"));
+    tap_square(state, square("e4"));
+    let transition = state
+        .presentation()
+        .transition
+        .expect("the move is on its way");
+    assert_eq!(transition.mv, mv("e2e4"));
+    assert!(transition.progress > 0.0 && transition.progress < 0.5);
+    let moving = draw(state);
+    wait(state, ticks(MOVE_TIME));
+    assert_eq!(state.presentation().transition, None);
+    assert_ne!(draw(state), moving);
+
+    // Black may move while White's move is still on its way, and the game
+    // is the same as when Black waits for it.
+    let play = |pause: usize| {
+        let state = &mut hot_seat(START, "");
+        for name in ["e2", "e4", "e7", "e5", "g1", "f3"] {
+            tap_square(state, square(name));
+            wait(state, pause);
+        }
+        state.game().clone()
+    };
+    let hasty = play(0);
+    assert_eq!(hasty.moves(), &[mv("e2e4"), mv("e7e5"), mv("g1f3")]);
+    assert_eq!(hasty, play(ticks(MOVE_TIME)));
+
+    // A move played for the computer crosses the board too, and a new game
+    // starts at rest.
+    let state = &mut table(START, "e2e4", COMPUTER_PLAYS_BLACK, View::default());
+    state
+        .play(
+            state.game().revision(),
+            Color::Black,
+            GameAction::Move(mv("e7e5")),
+        )
+        .unwrap();
+    assert_eq!(
+        state
+            .presentation()
+            .transition
+            .map(|transition| transition.mv),
+        Some(mv("e7e5"))
+    );
+    let game = state.game().clone();
+    state.start(game, Players::HOT_SEAT);
+    assert_eq!(state.presentation().transition, None);
+}
+
+#[test]
+fn a_view_too_small_for_a_board_says_so() {
+    let config = ChessConfig {
+        view: View::new(60.0, 40.0),
+        ..ChessConfig::default()
+    };
+    let state = ChessScenario::init(config, 1);
+    let frame = draw(&state);
+    let shown = texts(&frame);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].text, "Window too small");
+    assert_eq!(shown[0].position, RenderPoint::new(30.0, 20.0));
+    assert_eq!(shown[0].anchor, TextAnchor::Center);
+    assert_eq!(
+        primitives(&frame).count(),
+        2,
+        "the background and the words"
+    );
+}
+
+#[test]
+fn the_same_state_draws_the_same_frame() {
+    let state = &mut hot_seat(START, "e2e4");
+    tap_square(state, square("e7"));
+    let frame = draw(state);
+    assert_eq!(draw(state), frame);
+    assert_eq!(draw(&state.clone()), frame);
+}
