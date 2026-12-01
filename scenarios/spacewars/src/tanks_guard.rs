@@ -14,7 +14,9 @@
 //! within [`LEAD_LIMIT`] and no lower than the surface, or than the opponent if
 //! it is lower already. Otherwise it aims where the opponent stands. It holds
 //! its fire as too close where a round's blast would reach its own tank: where
-//! the round strikes its target, or where it comes down if it meets nothing.
+//! the round strikes its target, which it can meet where the target stands or
+//! where the guard aims ahead of it, or where it comes down if it meets
+//! nothing.
 //!
 //! A guard that can fight no opponent from where its settled tank stands
 //! drives the tank a little way: toward a target out of reach or blocked,
@@ -581,11 +583,21 @@ impl Fall {
 
     /// Whether the blast of a round fired at `elevation` with `power` spares
     /// the tank that fires it, whose center of mass stands at `tank`: where
-    /// the round strikes the target, which stands farther from the tank than
-    /// `clearance`, and where it comes down to the tank's height if it meets
-    /// nothing on its way.
-    fn spares(self, elevation: f32, power: f32, tank: Vec2, clearance: f32) -> bool {
-        if self.geometry.target.distance_to(tank) < clearance {
+    /// the round strikes the opponent it is fired at, and where it comes down
+    /// to the tank's height if it meets nothing on its way. A round strikes
+    /// the opponent clear of the tank where both the aim and `opponent`, where
+    /// the opponent stands now, lie farther from the tank than `clearance`,
+    /// since a round can meet an opponent that flies before the aim.
+    fn spares(
+        self,
+        elevation: f32,
+        power: f32,
+        tank: Vec2,
+        opponent: Vec2,
+        clearance: f32,
+    ) -> bool {
+        let near = |point: Vec2| point.distance_to(tank) < clearance;
+        if near(self.geometry.target) || near(opponent) {
             return false;
         }
         let landing = self.lands(elevation, power, tank.length());
@@ -765,8 +777,10 @@ struct Choice {
 #[derive(Debug, Clone, Copy)]
 struct Spent {
     body: ShotBody,
-    /// The geometry the guard began, in which it found that it can't serve the
-    /// target.
+    /// The geometry in which the guard found that it can't serve the target,
+    /// with the target where it stood then: where the guard aimed a round that
+    /// showed so, which the target came within a unit of, or where it stood as
+    /// the guard planned.
     geometry: Geometry,
     /// Why the guard holds its fire at the target.
     hold: GuardHold,
@@ -977,7 +991,8 @@ impl Guard {
             };
             let mut begun = bracket.clone();
             begun.restart(|_| power, cannon::MAX_POWER);
-            let spares = aimed.spares(elevation, begun.power, here, friend_clearance(body));
+            let clearance = friend_clearance(body);
+            let spares = aimed.spares(elevation, begun.power, here, geometry.target, clearance);
             spares.then(|| frame.world(aimed.geometry.target))
         };
         let reaches = |geometry, velocity, body| aims(geometry, velocity, body).is_some();
@@ -1116,7 +1131,8 @@ impl Guard {
             // The round the guard would fire, with the hull's motion now,
             // spares its own tank.
             let (elevation, power) = (self.bracket.elevation, self.bracket.power);
-            let spares = || aimed.spares(elevation, power, here, friend_clearance(target));
+            let (opponent, clearance) = (unled.geometry.target, friend_clearance(target));
+            let spares = || aimed.spares(elevation, power, here, opponent, clearance);
             let hold = match reach {
                 Reach::Power(_) if spares() => None,
                 Reach::Power(_) | Reach::TooClose(_) => Some(GuardHold::TooClose),
@@ -1124,12 +1140,14 @@ impl Guard {
             };
             // Rounds raised the barrel past where the reckoning reaches the
             // target, or the round the bracket gives would harm the tank, so
-            // the guard can't serve the target from here.
+            // the guard can't serve the target from here. It stays spent until
+            // it moves a unit from where it stands now, not from where the
+            // guard aims ahead of it.
             let harms = hold.is_some() && matches!(reach, Reach::Power(_));
             if (raised || harms)
-                && let (Some(hold), Some(begun)) = (hold, self.geometry)
+                && let Some(hold) = hold
             {
-                self.spend(target, begun, hold);
+                self.spend(target, unled.geometry, hold);
             }
             // An aim the guard keeps ahead of its target may lie elsewhere than
             // the one it judged as it chose, so it looks for a friend near the

@@ -227,9 +227,10 @@ fn a_round_comes_down_where_the_reckoning_tells() {
 
 /// A guard's round spares the guard's own tank where its blast stays off the
 /// tank: it strikes a target that stands farther from the tank than the
-/// clearance, and comes down beyond a blast's reach of the tank where it
-/// meets nothing on its way. With the barrel at 80°, a round at the cannon's
-/// least power comes down about 4 from the tank.
+/// clearance, both where the guard aims and where the target stands now, and
+/// comes down beyond a blast's reach of the tank where it meets nothing on its
+/// way. With the barrel at 80°, a round at the cannon's least power comes down
+/// about 4 from the tank.
 #[test]
 fn a_round_spares_its_own_tank_where_its_blast_stays_off_it() {
     let tank = ground(0.0, 0.5);
@@ -240,17 +241,26 @@ fn a_round_spares_its_own_tank_where_its_blast_stays_off_it() {
         reach => panic!("{reach:?}"),
     };
     let far = fall(16.0, 0.0);
-    assert!(far.spares(high, reaching(far), tank, clearance));
+    let away = far.geometry.target;
+    assert!(far.spares(high, reaching(far), tank, away, clearance));
     let least = far.lands(high, cannon::MIN_POWER, tank.length()).unwrap();
     assert!((3.0..5.0).contains(&least.distance_to(tank)), "{least:?}");
-    assert!(!far.spares(high, cannon::MIN_POWER, tank, clearance));
-    // A round that leaves the planet never comes down on the tank.
-    assert!(far.spares(START_ELEVATION, cannon::MAX_POWER, tank, clearance));
+    assert!(!far.spares(high, cannon::MIN_POWER, tank, away, clearance));
     // A target 8 along, which the power that reaches it strikes, stands too
     // near the tank.
     let near = fall(8.0, 0.0);
-    assert!(near.geometry.target.distance_to(tank) < clearance);
-    assert!(!near.spares(high, reaching(near), tank, clearance));
+    let beside = near.geometry.target;
+    assert!(beside.distance_to(tank) < clearance);
+    assert!(!near.spares(high, reaching(near), tank, beside, clearance));
+    // A round that leaves the planet never comes down on the tank, so it
+    // spares the tank where it would strike its target clear of it, both
+    // where the guard aims and where the target stands now: a round can meet
+    // a target that flies before the aim.
+    let leaves =
+        |aim: Fall, at: Vec2| aim.spares(START_ELEVATION, cannon::MAX_POWER, tank, at, clearance);
+    assert!(leaves(far, away));
+    assert!(!leaves(far, beside));
+    assert!(!leaves(near, away));
 }
 
 /// A guard aims ahead of a target that flies where it will stand as the round
@@ -2866,6 +2876,38 @@ fn a_guard_strikes_a_ship_as_it_flies_off_and_stops_once_it_is_gone() {
             let doing = (seen.hold, seen.target, seen.lead, seen.fired);
             assert_eq!(doing, quiet, "{velocity:?}");
         }
+    }
+}
+
+/// A guard holds its fire at a ship flying low past its tank while the ship
+/// stands within [`friend_clearance`] of the tank, though it would aim ahead of
+/// the ship clear of it: a round can meet the ship before the aim and burst
+/// beside the tank. It strikes the ship with rounds that spare the tank. Here
+/// the ship flies level 6 above the top of the proving ground at 4.5 a second,
+/// either way. A guard that judged only its aim would harm its tank with a
+/// round at 70° that burst on the ship about 5 from the tank.
+#[test]
+fn a_guard_holds_its_fire_at_a_ship_flying_low_beside_its_tank() {
+    for way in [1.0, -1.0] {
+        let mut state = planet();
+        let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+        idle(&mut state, 60);
+        hold_post(&mut state, guard);
+        let (start, velocity) = (Vec2::new(-30.0 * way, 6.0), Vec2::new(4.5 * way, 0.0));
+        let flying = |state: &mut SpacewarsState, tick: usize| {
+            fly(state, start + velocity * (tick as f32 / 60.0), velocity);
+            park(state, 1);
+        };
+        let ship = ShotBody::Ship(0);
+        let (rounds, _) = engage(&mut state, guard, ship, 1400, flying);
+        let at_ship = rounds.iter().all(|&(target, _)| target == Some(ship));
+        assert!(rounds.len() >= 3 && at_ship, "{way}: {rounds:?}");
+        assert!(
+            rounds.iter().any(|&(_, struck)| struck),
+            "{way}: {rounds:?}"
+        );
+        let health = state.tank_snapshot(guard).unwrap().health;
+        assert_eq!(health, TANK_HEALTH, "{way}: {rounds:?}");
     }
 }
 

@@ -303,20 +303,22 @@ only to an opponent the guard would choose by it, and along each at most once a
 plan.
 
 A round spares the guard's own tank where its blast stays off the tank. The
-guard holds its fire as too close where it would aim within the friends'
-clearance of the tank's center of mass, about 10.7, or 14 for a ship, whether at
-the opponent or ahead of a ship. It also holds its fire as too close where the
-round it would fire, with the power the bracket gives, would come down to the
-height of the tank's center of mass within about 8 of it if it met nothing on
-its way. A round that comes down farther bursts within a quarter unit of the
-ground, and its blast reaches 5 from there, so the tank's hull stands beyond it.
-As it chooses an opponent, the guard judges the round by the power the bracket
-would begin with for it, as the guard's rounds have scaled the bracket's powers.
-Once the power the bracket gives would bring a round down beside the tank, the
+guard holds its fire as too close where the opponent, or where the guard would
+aim ahead of a ship, stands within the friends' clearance of the tank's center
+of mass, about 10.7, or 14 for a ship, as it does for a friend near either,
+since a round can meet a ship before it reaches the aim. It also holds its fire
+as too close where the round it would fire, with the power the bracket gives,
+would come down to the height of the tank's center of mass within about 8 of it
+if it met nothing on its way. A round that comes down farther bursts within a
+quarter unit of the ground, and its blast reaches 5 from there, so the tank's
+hull stands beyond it. As it chooses an opponent, the guard judges the round by
+the power the bracket would begin with for it, as the guard's rounds have scaled
+the bracket's powers. Once the round the guard would fire, with the power the
+bracket gives, would harm the tank though the reckoning reaches the target, the
 target is spent, as below. So a guard fires neither at a pilot or a rover beside
-its tank, nor a round at a ship overhead that would come down beside the tank if
-it missed. In a crowd of guards, a round that misses can still come down on
-another guard (#825).
+its tank, nor at a ship flying low beside it, nor a round at a ship overhead
+that would come down beside the tank if it missed. In a crowd of guards, a round
+that misses can still come down on another guard (#825).
 
 The rough power is the one that brings a round down at the target's height,
 where the target is then, as the planet's pull alone draws the round by
@@ -366,20 +368,22 @@ the barrel at 80°, such a round shows the target too close, and two rounds in a
 row that met something show it blocked, since one may have met something only
 in passing, and the guard holds its fire rather than fire the same round again.
 Rounds can also raise the barrel past where the reckoning reaches the target,
-and the power the bracket gives can come to bring a round down beside the
-guard's own tank. In each case, the target is spent: the guard holds its fire at
-it, and meanwhile fights another opponent it can, until the target or the tank
-has moved a unit or the tank's up has turned 8°, when the guard begins again. A
-target too close for every elevation as the guard begins is too close as well,
-and one that no power reaches from the elevation the guard began at before its
-round expires is out of reach. The guard holds its fire at either without
-spending it, so it fires once the target comes within reach of a round that
-spares its tank. A target, or where the guard aims ahead of it, can move less
-than a unit and past the reach of the barrel as the guard began it, and then the
-guard begins again if a new beginning reaches the target. For a target too
-close, the bracket begins from the least power that brings a round down at the
-target's height, which comes down nearest it, so once the target comes within
-reach by less than a unit, the guard fires about the power that reaches it.
+and the round the guard would fire, with the power the bracket gives, can come
+to harm the guard's own tank. In each case, the target is spent: the guard holds
+its fire at it, and meanwhile fights another opponent it can, until the target
+has moved a unit from where it stood, not from where the guard aimed ahead of
+it, or the tank has moved a unit or its up has turned 8°, when the guard begins
+again. A target too close for every elevation as the guard begins is too close
+as well, and one that no power reaches from the elevation the guard began at
+before its round expires is out of reach. The guard holds its fire at either
+without spending it, so it fires once the target comes within reach of a round
+that spares its tank. A target, or where the guard aims ahead of it, can move
+less than a unit and past the reach of the barrel as the guard began it, and
+then the guard begins again if a new beginning reaches the target. For a target
+too close, the bracket begins from the least power that brings a round down at
+the target's height, which comes down nearest it, so once the target comes
+within reach by less than a unit, the guard fires about the power that reaches
+it.
 
 The guard reads each of its rounds' records in the frame of its tank's
 planet:
@@ -502,6 +506,9 @@ same fight running the same way twice. On the proving ground, a guard:
 - learns from each round on a planet that orbits the sun;
 - strikes a ship that flies off, whether it crosses or climbs, aiming ahead of
   it, and holds its fire once the ship is gone;
+- holds its fire at a ship flying low past it while the ship stands within the
+  friends' clearance of its tank, though it would aim ahead of the ship clear
+  of it, and strikes the ship with rounds that spare the tank;
 - raises its barrel for a ship coming close, to aim ahead of it, higher than it
   fires at the ship hanging still there;
 - keeps its aim ahead of a ship while it stays within a unit, and begins again,
