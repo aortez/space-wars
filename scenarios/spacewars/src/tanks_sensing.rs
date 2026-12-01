@@ -1,12 +1,11 @@
 //! What a tank can tell of the units around it: which of them oppose it,
 //! where they are and how they move, which of its own side stand near a
-//! point, whether it can see them, and whether its round would meet one of
-//! them at a point. Telling a tank's opponents or friends casts nothing, nor
-//! does telling whether a round would meet one. Each sight line is one cast,
-//! and the tanks' work counts every tank's together.
+//! point, and whether it can see them. Telling a tank's opponents or friends
+//! casts nothing. Each sight line is one cast, and the tanks' work counts
+//! every tank's together.
 
 use engine_core::Vec2;
-use engine_rapier::world::{ColliderId, NearbyOptions, PhysicsWorld, RayCastOptions};
+use engine_rapier::world::{ColliderId, PhysicsWorld, RayCastOptions};
 
 use super::{ShotBody, ShotStop, Tank, TankId, TargetMotion};
 use crate::{
@@ -16,10 +15,6 @@ use crate::{
 
 /// The most opponents a tank tells at once.
 pub const MAX_OPPONENTS: usize = 8;
-
-/// The most colliders a tank looks at about a point as it tells whether a
-/// round there would meet a body, whatever they turn out to be.
-const MEET_VISITS: usize = 16;
 
 /// A unit that opposes a tank, as the tank tells it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -176,22 +171,5 @@ impl SpacewarsState {
                 Some((by, at)) => Sight::Blocked { by, at },
             },
         )
-    }
-
-    /// Whether a tank's round at `point` would meet `body`: whether a hull of
-    /// the body that a round meets lies within `radius` of the point. The
-    /// world answers from its last step's index, as for a sight line, but with
-    /// each hull where its body is now.
-    pub(super) fn tank_round_meets(&self, body: ShotBody, point: Vec2, radius: f32) -> bool {
-        let options = NearbyOptions {
-            collision_groups: physics::tank_round_groups(),
-            exclude_entity: None,
-            max_visited: MEET_VISITS,
-            max_found: 1,
-        };
-        let hull = |collider: ColliderId| ShotStop::of(collider.entity) == ShotStop::Body(body);
-        let world = &self.physics.world;
-        let nearby = world.colliders_within(point, radius, options, hull);
-        !nearby.colliders.is_empty()
     }
 }

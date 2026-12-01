@@ -236,12 +236,6 @@ step. Between steps it may still hold the bodies of some of what left the
 game in the last step, such as a rover destroyed then. Once a step has brought
 the world to just what the game holds, it holds none of them.
 
-`tank_round_meets` tells whether a tank's round at a point would meet a body:
-whether a hull of the body that a round meets lies within a distance of the
-point. The world finds the hulls near the point in its last step's index, as
-it does for a line, and measures each where its body stands now. Telling it
-casts nothing.
-
 Sensing regressions on the material planet cover the nearest opponents and
 their bound, units of every kind and when each counts, the nearest friend
 near a point, and sight blocked by the planet and by a rock but not by a
@@ -321,29 +315,29 @@ hull stands beyond it. A round bursts on what it meets first, so the guard also
 holds its fire as too close where the round would meet another opponent on its
 way out from the muzzle while still within about 8 of the tank. It follows the
 round a 120th of a second at a time, for at most a second, against where each
-other opponent stands and how it moves against the ground. Where the round comes
-within 6 of a ship's center of mass, or 2.7 of a tank's, a rover's or a pilot's,
-the guard asks the world whether the round would meet the opponent's hull, from
-where the round would stand against the opponent as the opponent stands now. A
-ship's hull fills only part of the 6 it reaches, so a round can pass that near a
-ship's center of mass and miss it. The tank may fire up to a plan after the
-guard judges, so the guard gives each hull the room its opponent moves in that
-time. As it chooses an opponent, the guard judges the round by the power the
-bracket would begin with for it, as the guard's rounds have scaled the bracket's
-powers. At the target it keeps, while the geometry it began there holds and a
-power reaches the target from the bracket's elevation, it judges which opponents
-stand in the way of the round the bracket gives, which is the one it fires. Once
-the power the bracket gives would bring the round down beside the tank though
-the reckoning reaches the target, the target is spent, as below. Whether the
-opponent, or where the guard would aim ahead of a ship, stands within the
-clearance, and whether another opponent stands in the round's way, the guard
-judges afresh at each plan, so it fights a ship that comes to hang clear of the
-tank, and a tank beyond a ship once the ship is out of the way. So a guard fires
-neither at a pilot or a rover beside its tank, nor at a ship flying low beside
-it, nor at a tank beyond a ship beside it, nor a round at a ship overhead that
-would come down beside the tank if it missed. It judges only opponents in its
-round's way, not friends, and in a crowd of guards, a round that misses can
-still come down on another guard (#825).
+other opponent stands and how it moves against the ground, and takes each
+opponent's hull to fill all it reaches from its center of mass: 6 for a ship,
+2.7 for a tank, a rover or a pilot. A ship's hull fills only part of its
+reach, but its player can turn it a right angle either way in under 0.4 s from
+rest, about as long as a round takes to come by, so the round may meet the
+hull anywhere within the reach. The tank may fire up to a plan after the guard
+judges, so the guard gives each hull the room its opponent moves in that time
+at its speed now. As it chooses an opponent, the guard judges the round by the
+power the bracket would begin with for it, as the guard's rounds have scaled
+the bracket's powers. At the target it keeps, while the geometry it began there
+holds and a power reaches the target from the bracket's elevation, it judges
+which opponents stand in the way of the round the bracket gives, which is the
+one it fires. Once the power the bracket gives would bring the round down
+beside the tank though the reckoning reaches the target, the target is spent,
+as below. Whether the opponent, or where the guard would aim ahead of a ship,
+stands within the clearance, and whether another opponent stands in the round's
+way, the guard judges afresh at each plan, so it fights a ship that comes to
+hang clear of the tank, and a tank beyond a ship once the ship is out of the
+way. So a guard fires neither at a pilot or a rover beside its tank, nor at a
+ship flying low beside it, nor at a tank beyond a ship beside it, nor a round at
+a ship overhead that would come down beside the tank if it missed. It judges
+only opponents in its round's way, not friends, and in a crowd of guards, a
+round that misses can still come down on another guard (#825).
 
 The rough power is the one that brings a round down at the target's height,
 where the target is then, as the planet's pull alone draws the round by
@@ -540,12 +534,12 @@ same fight running the same way twice. On the proving ground, a guard:
   rounds that spare its tank;
 - strikes a tank clear of a ship beside its own, rather than a nearer tank
   that the ship stands in the way of;
-- strikes a tank beyond a ship beside its own whose hull its rounds miss,
-  though they pass within the 6 the hull reaches from the ship's center of
-  mass;
-- turns from a tank whose round would meet a ship beside its own once its
-  rounds have raised the barrel, though a round from where it began passes the
-  ship, and strikes a tank the other way instead;
+- strikes a tank clear of a ship turning beside its own, rather than a nearer
+  tank whose rounds would pass within the ship's reach, where the turning hull
+  may meet them;
+- turns from a tank whose round would come within the reach of a ship beside
+  its own once its rounds have raised the barrel, though a round from where it
+  began passes clear of it, and strikes a tank the other way instead;
 - fights a ship that brakes to hang clear of its tank, though it held its fire
   as too close while its aim ahead of the ship stood within the clearance;
 - raises its barrel for a ship coming close, to aim ahead of it, higher than it
@@ -580,8 +574,8 @@ ground smooth, as a match's is. There, a guard:
 - drives away from a ship flying low past it by where the ship stands, not
   where it aims ahead of it, so that no move ends lost at the next plan;
 - drives away from a ship that comes to hang beside its tank in the way of its
-  rounds at a ship more than 40 off, which it wouldn't drive for, and fires at
-  that ship again from where it stops, unharmed;
+  rounds at a ship more than 40 off, which it wouldn't drive for, and fights
+  again from where it stops, unharmed;
 - drives toward a target its rounds show it can't serve, and strikes it from
   where the tank stops;
 - ends a move once its tank has moved less than a quarter unit along the ground
@@ -630,8 +624,7 @@ a round comes down to a height, against a stepped flight; that a round spares
 the tank that fires it only where its blast stays off the tank; that a round
 meets a body beside the tank only where the body stands in its way out from the
 muzzle, or comes into it, while the round is within a blast's reach of the tank,
-over ground still or turning, and within the body's reach only where the round
-meets its hull; that a guard's aim ahead of a flying target comes
+over ground still or turning; that a guard's aim ahead of a flying target comes
 down where the target will stand, goes no farther than 30 nor below the surface,
 and raises the barrel only as a lead needs; the reckoning's orbits that never
 come down to a height, and a round fired straight up; the planet's own pull; the

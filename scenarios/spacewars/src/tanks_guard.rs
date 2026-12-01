@@ -637,16 +637,15 @@ impl Fall {
         landing.is_some_and(|at| at.distance_to(tank) < GROUND_CLEARANCE)
     }
 
-    /// Whether a round fired at `elevation` with `power` would meet a body
+    /// Whether a round fired at `elevation` with `power` could meet a body
     /// whose hull reaches `reach` from its center of mass, which stands at
     /// `body` and moves at `body_velocity` against the ground, while the round
     /// is still within [`GROUND_CLEARANCE`] of the tank whose center of mass
     /// stands at `tank`, so that the round's blast would reach the tank. The
-    /// guard follows the round out from the muzzle a [`MEET_STEP`] at a time,
-    /// for at most [`MEET_TIME`]. Where the round comes within the hull's
-    /// reach, `touches` tells whether it meets the hull, from where the round
-    /// would stand against the body as the body stands now.
-    #[allow(clippy::too_many_arguments)]
+    /// round could meet the hull wherever it comes within the hull's reach,
+    /// since the hull may turn about its center of mass as the round flies.
+    /// The guard follows the round out from the muzzle a [`MEET_STEP`] at a
+    /// time, for at most [`MEET_TIME`].
     fn meets_beside(
         self,
         elevation: f32,
@@ -655,7 +654,6 @@ impl Fall {
         body: Vec2,
         body_velocity: Vec2,
         reach: f32,
-        touches: impl Fn(Vec2) -> bool,
     ) -> bool {
         if !may_meet_beside(tank, body, body_velocity, reach) {
             return false;
@@ -669,8 +667,7 @@ impl Fall {
             if at.distance_to(tank) >= GROUND_CLEARANCE {
                 return false;
             }
-            let against = at - body_velocity * time;
-            if against.distance_to(body) < meets && touches(against) {
+            if at.distance_to(body + body_velocity * time) < meets {
                 return true;
             }
             velocity -= position * (self.mu / position.length().powi(3) * MEET_STEP);
@@ -1051,25 +1048,25 @@ impl Guard {
         let opponents = state.tank_opponents(id, GUARD_RANGE);
         // A round bursts on what it meets first, so it harms the tank where it
         // would meet an opponent other than its target on its way out, within
-        // a blast's reach of the tank. `in_the_way` tells the first such
+        // a blast's reach of the tank. A ship turns its hull a good way round
+        // in the time a round takes to pass it, so the guard takes each hull
+        // to fill its reach. The tank may fire up to a plan after the guard
+        // judges, so the guard gives each hull the room its opponent moves in
+        // that time at its speed now. `in_the_way` tells the first such
         // opponent, and works out the `round` only once an opponent stands
-        // near enough to meet it. The tank may fire up to a plan after the
-        // guard judges, so the guard gives each hull the room its opponent
-        // moves in that time.
-        let in_the_way = |state: &SpacewarsState, round: &dyn Fn() -> (Fall, f32, f32), target| {
+        // near enough to meet it.
+        let in_the_way = |round: &dyn Fn() -> (Fall, f32, f32), target| {
             let mut fired = None;
             let mut others = opponents.iter().filter(|opponent| opponent.body != target);
             others.find(|opponent| {
                 let (at, moving) = (frame.point(opponent.motion.position), moves(opponent));
                 let room = moving.length() * GUARD_PLAN_TICKS as f32 / 60.0;
-                let (body, reach) = (opponent.body, hull_reach(opponent.body) + room);
+                let reach = hull_reach(opponent.body) + room;
                 if !may_meet_beside(here, at, moving, reach) {
                     return false;
                 }
                 let (fall, elevation, power) = *fired.get_or_insert_with(round);
-                let radius = cannon::ROUND_RADIUS + room;
-                let touches = |point| state.tank_round_meets(body, frame.world(point), radius);
-                fall.meets_beside(elevation, power, here, at, moving, reach, touches)
+                fall.meets_beside(elevation, power, here, at, moving, reach)
             })
         };
         // The guard reaches an opponent moving at a velocity if the elevation
@@ -1082,14 +1079,15 @@ impl Guard {
         // a power reaches the target from the bracket's elevation, the guard
         // fires the bracket's round instead, so there it judges which
         // opponents stand in that round's way. Where no power reaches it, the
-        // guard would begin again.
+        // guard begins again, as `aims` judges, unless rounds have raised the
+        // barrel. Then it holds its fire and spends the target.
         let resting = frame.vector(frame.ground_velocity(pivot) - frame.velocity);
         let bracket = self.bracket.clone();
         // The target the guard keeps, and the geometry it began there. One
         // begun before the tank settled begins again once it has.
         let began = self.geometry.filter(|_| self.began_settled || !settled);
         let keeps = self.target.zip(began);
-        let aims = |state: &SpacewarsState, geometry: Geometry, velocity, body| {
+        let aims = |geometry: Geometry, velocity, body| {
             let unled = fall(geometry);
             let begins = Fall {
                 carried: resting,
@@ -1113,9 +1111,10 @@ impl Guard {
                 fired.unwrap_or((aimed, elevation, begun.power))
             };
             let spares = aimed.spares(elevation, begun.power, here, geometry.target, clearance)
-                && in_the_way(state, &round, body).is_none();
+                && in_the_way(&round, body).is_none();
             spares.then(|| frame.world(aimed.geometry.target))
         };
+        let reaches = |geometry, velocity, body| aims(geometry, velocity, body).is_some();
         let choice = self.choose(state, id, &opponents, aim, velocity, aims);
         // The tank sees every target the guard chooses but a hidden one.
         if let Some(choice) = choice.filter(|choice| choice.hold != Some(GuardHold::Hidden)) {
@@ -1140,8 +1139,7 @@ impl Guard {
             // an opponent.
             let fights = choice.is_some_and(|choice| {
                 let geometry = aim(choice.position);
-                let opened = || aims(state, geometry, choice.velocity, choice.body);
-                choice.hold.is_none() && opened().is_some()
+                choice.hold.is_none() && reaches(geometry, choice.velocity, choice.body)
             });
             drive.reached = if fights {
                 drive.reached.or(Some(here))
@@ -1245,8 +1243,7 @@ impl Guard {
             // reaches it from the barrel as the guard began it. Then the guard
             // begins again if a new beginning reaches the target.
             let reached = matches!(reach, Reach::Power(_));
-            let anew = || aims(state, unled.geometry, choice.velocity, target).is_some();
-            if !raised && !reached && anew() {
+            if !raised && !reached && reaches(unled.geometry, choice.velocity, target) {
                 aimed = self.begin(unled, choice.velocity, settled);
                 reach = aimed.reach(self.bracket.elevation);
             }
@@ -1260,7 +1257,7 @@ impl Guard {
                     Some(GuardHold::TooClose)
                 }
                 Reach::Power(_) => {
-                    in_way = in_the_way(state, &|| (aimed, elevation, power), target);
+                    in_way = in_the_way(&|| (aimed, elevation, power), target);
                     in_way.map(|_| GuardHold::TooClose)
                 }
                 Reach::TooClose(_) => Some(GuardHold::TooClose),
@@ -1509,7 +1506,7 @@ impl Guard {
         opponents: &[Opponent],
         aim: impl Fn(Vec2) -> Geometry,
         velocity: impl Fn(&Opponent) -> Vec2,
-        aims: impl Fn(&SpacewarsState, Geometry, Vec2, ShotBody) -> Option<Vec2>,
+        aims: impl Fn(Geometry, Vec2, ShotBody) -> Option<Vec2>,
     ) -> Option<Choice> {
         // A target stays spent while it and the tank keep their places.
         self.spent.retain(|spent| {
@@ -1526,12 +1523,12 @@ impl Guard {
         // Where the guard would aim at each opponent it isn't spent on, if it
         // reaches it with a round that spares the tank.
         let mut aimed_at = [None; MAX_OPPONENTS];
-        let mut ahead = |state: &SpacewarsState, n: usize| {
+        let mut ahead = |n: usize| {
             *aimed_at[n].get_or_insert_with(|| {
                 let opponent = &opponents[n];
                 let aimed = || {
                     let geometry = aim(opponent.motion.position);
-                    aims(state, geometry, velocity(opponent), opponent.body)
+                    aims(geometry, velocity(opponent), opponent.body)
                 };
                 spent(n).is_none().then(aimed).flatten()
             })
@@ -1553,7 +1550,7 @@ impl Guard {
         // An opponent is open to the guard if it reaches it and no friend
         // stands near.
         let mut open = |state: &SpacewarsState, n: usize| {
-            ahead(state, n).is_some_and(|at| !friend_near(state, n, Some(at)))
+            ahead(n).is_some_and(|at| !friend_near(state, n, Some(at)))
         };
         let mut sight = [None; MAX_OPPONENTS];
         let mut sees = |state: &mut SpacewarsState, n: usize| {
@@ -1586,7 +1583,7 @@ impl Guard {
             .chain((0..opponents.len()).filter(|&n| Some(n) != kept));
         for n in order {
             if sees(state, n) {
-                let near = friend_near(state, n, ahead(state, n)).then_some(GuardHold::FriendNear);
+                let near = friend_near(state, n, ahead(n)).then_some(GuardHold::FriendNear);
                 return Some(choice(n, near.or(spent(n))));
             }
         }
