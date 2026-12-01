@@ -21,15 +21,16 @@ use engine_material::{Beam, Connection, FailureMode, Material};
 /// root's own section over one cell. It is a hundredth as stiff as wood and a
 /// twelfth as strong, so a root gives an eighth of a cell and then pulls out
 /// of the dirt, long before it would snap, and a loaded tree rocks on its
-/// roots before they let go. Dirt soaks up motion, and yields where wood
-/// snaps.
+/// roots before they let go. Dirt yields where wood snaps. An anchor's
+/// springs do not damp, so that the anchors share a load by where they hold:
+/// the dirt soaks up the plate's motion instead, by `DIRT_DAMPING`.
 pub const GRIP: Material = Material {
     name: "grip",
     density: 1.0,
     stiffness: 2.0e3,
     strength: 240.0,
     toughness: 20.0,
-    damping: 0.9,
+    damping: 0.0,
     mode: FailureMode::Ductile,
 };
 /// A new root takes hold of the bed's dirt over this many seconds. Its
@@ -38,6 +39,11 @@ pub const GRIP: Material = Material {
 /// leans takes up its share of the load without snatching it, and pulls the
 /// tree upright with the rest once the load is gone.
 pub const GRIP_SECONDS: f32 = 4.0;
+/// How hard the bed's dirt soaks up a root plate's motion: the force, per
+/// unit of speed, with which each root that grips it damps its plate. A
+/// plate whose roots of size 2 all grip loses its motion at 100 per second,
+/// besides the air's drag.
+pub const DIRT_DAMPING: f32 = 30.0;
 /// The mass of a root tissue per size: a cell's length of wood as wide as
 /// wood of its size.
 pub const ROOT_MASS: f32 = 0.15;
@@ -362,6 +368,21 @@ impl TreeBed {
                 grip,
             },
         );
+    }
+
+    /// The bed's dirt soaks up the motion of each root plate, living or
+    /// dead: each of the plate's roots that grips it damps the plate by
+    /// `DIRT_DAMPING` for the plate's mass, its speed and its turn alike.
+    /// Loose dirt moves with what it holds, and damps nothing.
+    pub(super) fn damp_plates(&mut self) {
+        let bed = self.assembly.body();
+        let living = self.wood.plates.values();
+        let dead = self.wood.dead_plates.iter().map(|d| &d.plate);
+        for plate in living.chain(dead) {
+            let gripping = plate.anchors.values().filter(|h| h.dirt == bed).count();
+            let rate = DRAG + DIRT_DAMPING * gripping as f32 / plate.mass.mass;
+            assert!(self.world.set_damping(plate.body(), rate, rate));
+        }
     }
 
     /// Each root taking hold of the bed's dirt moves its hold `dt` further

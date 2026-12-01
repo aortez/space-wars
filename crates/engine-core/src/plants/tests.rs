@@ -6,6 +6,8 @@ struct Env {
     water: u16,
     light: u16,
     shade: Option<[i32; 2]>,
+    /// A cell with no dirt in it.
+    bare: Option<[i32; 2]>,
     space: bool,
     support: bool,
 }
@@ -16,6 +18,7 @@ impl Default for Env {
             water: 1000,
             light: 1000,
             shade: None,
+            bare: None,
             space: true,
             support: true,
         }
@@ -24,7 +27,7 @@ impl Default for Env {
 impl Environment for Env {
     fn exposure(&self, t: &Tissue) -> Exposure {
         Exposure {
-            dirt_contact: true,
+            dirt_contact: self.bare != Some(t.cell),
             surface_contact: true,
             nutrients: self.nutrients,
             water: self.water,
@@ -135,6 +138,30 @@ fn each_resource_independently_limits_and_recovers_before_death() {
         }
         assert!(p.tissues.values().all(|t| t.health == 100));
     }
+}
+
+#[test]
+fn a_root_out_of_the_dirt_counts_its_bare_ticks_and_takes_no_damage_from_them() {
+    // A root that loses its dirt takes nothing up and counts the ticks it
+    // goes without, which, unlike shade, do no damage past the grace. The
+    // shoot counts none. Back in the dirt, the root counts from zero again.
+    let mut p = pair();
+    let bare = Env {
+        bare: Some([0, 0]),
+        ..Env::default()
+    };
+    for ticks in 1..=p.config.grace_ticks + 2 {
+        step(&mut p, &bare, &[]);
+        assert_eq!(p.ledger.roots[&1].zero, [Some(UptakeZero::NoContact); 2]);
+        assert_eq!(
+            (p.tissues[&1].bare_ticks, p.tissues[&2].bare_ticks),
+            (ticks, 0)
+        );
+        assert_eq!((p.tissues[&1].health, p.ledger.unmet), (100, [0; 3]));
+    }
+    step(&mut p, &Env::default(), &[]);
+    assert_eq!(p.ledger.roots[&1].zero, [None; 2]);
+    assert_eq!(p.tissues[&1].bare_ticks, 0);
 }
 
 #[test]

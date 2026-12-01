@@ -1199,7 +1199,8 @@ mod tests {
         assert_eq!(blocks, [(72, 0), (48, 32)]);
         let loose = capture("dirt-loose", &s);
         // The gale tips it into the trench to lee until it meets the far
-        // wall, which stops it so short that the conifer's top snaps.
+        // wall, which stops it so short that the conifer's top snaps. The
+        // top breaks once more as it lands.
         s.command(Command::Wind);
         s.command(Command::Wind);
         step(&mut s, 12.0);
@@ -1209,7 +1210,7 @@ mod tests {
             (ball.angle + (1.0f32 / 8.0).asin()).abs() < 0.002,
             "{ball:?}"
         );
-        assert_eq!((bed.wood.breaks, bed.wood.pulls), (1, 0));
+        assert_eq!((bed.wood.breaks, bed.wood.pulls), (2, 0));
         assert_eq!(bed.plants.observe().tick, 600);
         let tipped = capture("dirt-tipped", &s);
         for ((whole, loose), tipped) in whole.into_iter().zip(loose).zip(tipped) {

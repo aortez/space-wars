@@ -1,6 +1,7 @@
 //! An anchor gives by the law's elastic extension for the force it carries
 //! and charges that whole force, whichever way it points. Anchors that hold
-//! one body share its load by where each holds. An overloaded anchor lets go,
+//! one body share its load by where each holds, whatever order they joined
+//! in. An overloaded anchor lets go,
 //! and the rest carry on or follow it, on the same step after a save. An
 //! anchor holds in its support's own frame wherever the support goes, toward
 //! gravity however it points, and from another support it is handed to; a
@@ -13,6 +14,7 @@ use std::f32::consts::FRAC_PI_2;
 
 const BAR: PhysicsId = PhysicsId::new(2);
 const CLOD: PhysicsId = PhysicsId::new(3);
+const POLE: PhysicsId = PhysicsId::new(4);
 
 /// A bar eight units long and half a unit high, level, four units below the
 /// support's center and so clear of it. Its center of mass lies `center`
@@ -40,6 +42,13 @@ fn bar(world: &mut PhysicsWorld, scale: Scale, center: f32) {
         },
         &[collider],
     ));
+}
+
+/// Damp the bar's own motion, as a host damps what its anchors hold, since
+/// their springs are undamped: it dies away at five per second.
+fn damp(world: &mut PhysicsWorld) {
+    assert!(world.set_damping(body(BAR), 5.0, 5.0));
+    assert_eq!(world.damping(body(BAR)), Some((5.0, 5.0)));
 }
 
 fn anchor_id(index: u32) -> JointId {
@@ -112,6 +121,7 @@ fn an_anchor_gives_by_the_laws_elastic_extension_and_charges_its_whole_force() {
             for axis in [Vec2::new(0.0, -1.0), Vec2::X, Vec2::new(3.0, -4.0)] {
                 let mut world = world(scale, iterations);
                 bar(&mut world, scale, 0.0);
+                damp(&mut world);
                 let weight = weight(&world, scale);
                 let beam = beam(scale);
                 let stretch = 0.05 * scale.k;
@@ -289,6 +299,109 @@ fn anchors_share_a_turning_load_by_where_they_hold() {
         // It hangs level but for a slight turn toward the weight.
         let motion = world.motion(body(BAR)).unwrap();
         assert!(motion.angle < 0.0 && motion.angle > -0.01, "{motion:?}");
+    }
+}
+
+/// A pole three units long and twice the bar's mass, hung from a stiff hinge
+/// under the bar's middle: a joint on the bar that the solver takes before
+/// any anchor that joins after it.
+fn hang_pole(world: &mut PhysicsWorld, scale: Scale) {
+    let (half_width, half_length) = (0.25 * scale.k, 1.5 * scale.k);
+    let mass = 2.0 * world.body_mass(body(BAR)).unwrap();
+    let mut collider = ColliderSpec::cuboid(
+        ColliderId::new(POLE, ColliderRole::PRIMARY, 0),
+        half_width,
+        half_length,
+    );
+    collider.mass_properties = Some(ColliderMassProperties {
+        center: Vec2::ZERO,
+        mass,
+        inertia: mass * (half_width * half_width + half_length * half_length) / 3.0,
+    });
+    assert!(world.insert_body(
+        body(POLE),
+        BodySpec {
+            position: Vec2::new(0.0, -5.75 * scale.k),
+            can_sleep: false,
+            ..BodySpec::default()
+        },
+        &[collider],
+    ));
+    let weight = weight(world, scale);
+    world
+        .insert_connection(
+            JointId::new(POLE, JointRole::new(1)),
+            ConnectionSpec {
+                root_body: body(BAR),
+                body: body(POLE),
+                root: Vec2::new(0.0, -4.25 * scale.k),
+                axis: Vec2::new(0.0, -1.0),
+                connection: Connection::new(
+                    material(1.0e4 * weight, 1.0e3 * weight, 1.0e3 * weight),
+                    beam(scale),
+                )
+                .unwrap(),
+                bends: true,
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn anchors_share_a_load_by_where_they_hold_whatever_order_they_joined_in() {
+    let xs = [-3.0, -1.0, 1.0, 3.0];
+    for scale in SCALES {
+        // What each anchor carries of a steady push on the pole, a tenth of
+        // the bar's weight, with the outer right one joined before the
+        // pole's hinge or after it. Bar and pole are weightless, so that
+        // only the push loads them, and the anchors' material would soak up
+        // half a swing's energy each cycle.
+        let [first, last] = [false, true].map(|late| {
+            let (mut world, connection) = hung(scale, 0.0, &xs[..3], 4.0);
+            damp(&mut world);
+            let weight = weight(&world, scale);
+            assert!(world.set_gravity_scale(body(BAR), 0.0, true));
+            if !late {
+                anchor(&mut world, scale, 3, 3.0, Vec2::new(0.0, -1.0), connection).unwrap();
+            }
+            hang_pole(&mut world, scale);
+            assert!(world.set_gravity_scale(body(POLE), 0.0, true));
+            run(&mut world, 1.0, 60.0);
+            if late {
+                anchor(&mut world, scale, 3, 3.0, Vec2::new(0.0, -1.0), connection).unwrap();
+            }
+            for _ in 0..(30.0 * 60.0) as usize {
+                assert!(world.apply_force(body(POLE), Vec2::new(0.1 * weight, 0.0), true));
+                world.step(DT);
+                world.clear_forces();
+            }
+            (0..4).map(|i| load(&world, i)).collect::<Vec<_>>()
+        });
+        // Each anchor carries the same either way, within a hundredth of the
+        // most any carries.
+        let most = |part: fn(&ConnectionLoadSample) -> f32| {
+            first.iter().map(|l| part(l).abs()).fold(0.0, f32::max)
+        };
+        let (axial, shear, moment) = (most(|l| l.axial), most(|l| l.shear), most(|l| l.moment));
+        for (i, (a, b)) in first.iter().zip(&last).enumerate() {
+            let case = format!("g {}, anchor {i}: {b:?} where it carried {a:?}", scale.g);
+            assert!((a.axial - b.axial).abs() < 0.01 * axial, "{case}");
+            assert!((a.shear - b.shear).abs() < 0.01 * shear, "{case}");
+            assert!((a.moment - b.moment).abs() < 0.01 * moment, "{case}");
+        }
+        // That is by where they hold. The bar turns about its middle, so
+        // the outer anchors pull three times as hard as the inner ones, and
+        // all four turn alike, and so carry the same moment.
+        for loads in [&first, &last] {
+            let case = format!("g {}: {loads:?}", scale.g);
+            for (outer, inner) in [(0, 1), (3, 2)] {
+                let ratio = loads[outer].axial / loads[inner].axial;
+                assert!((ratio - 3.0).abs() < 0.05, "{case}");
+            }
+            for load in &loads[1..] {
+                assert!((load.moment / loads[0].moment - 1.0).abs() < 0.02, "{case}");
+            }
+        }
     }
 }
 
@@ -669,8 +782,10 @@ fn an_anchor_holds_in_its_supports_own_frame_as_the_support_moves_and_turns() {
         // counterclockwise.
         let shift = Vec2::new(3.0, 2.0) * scale.k;
         carry(&mut world, shift, FRAC_PI_2);
-        // The long bar swings slowly on its anchor's turn, and takes long
-        // to come to rest.
+        // The long bar swings slowly on its anchor's turn. Damped only now,
+        // since its damping would hold it back against the world while the
+        // clod carried it, it comes to rest.
+        damp(&mut world);
         run(&mut world, 200.0, 60.0);
         // The bar hangs from where the clod now holds it, turned with the
         // clod, by the law's extension for its weight straight down.

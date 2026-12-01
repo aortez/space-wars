@@ -2,13 +2,16 @@
 //!
 //! A [`Background`] runs work that advances one step at a time, such as a
 //! search for a move, on a thread of its own. Each call to
-//! [`Background::advance`] waits for the quota in hand to be taken, reports
-//! what the work had found by then, and sets the next quota going. A caller
-//! that advances once a frame reads each report a frame after its quota
-//! began, so the work runs while the frame is drawn, and a quota that takes
-//! well under a frame keeps the caller from waiting. After the same number of
-//! calls the report is the same on any machine, as if the caller had taken
-//! the steps itself.
+//! [`Background::advance`] sets another quota going and reports what the
+//! work had found by the last quota taken, without waiting for the thread. A
+//! caller that advances once a frame reads each report a frame after its
+//! quota began, so the work runs while the frame is drawn. Should the caller
+//! advance twice in a frame, the thread takes the two quotas one after the
+//! other, and a later call reads their reports.
+//!
+//! [`Background::wait`] waits for every quota set going to be taken. After
+//! the same number of calls to `advance`, it reports the same on any machine,
+//! as if the caller had taken the steps itself.
 //!
 //! [`Background::stop`] ends the work after the step in hand and returns what
 //! it had found. Dropping a `Background` ends the work the same way without
@@ -17,7 +20,7 @@
 use std::panic;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 
 /// Work that advances one step at a time and can say after any step what it
@@ -68,9 +71,14 @@ pub struct Background<W: Steps> {
 enum Runner<W: Steps> {
     Thread(Worker<W>),
     /// The work needed no thread, or none could be made, and the caller
-    /// takes each quota as it advances. The work is boxed, so that a
-    /// `Background` is small whatever its work.
-    Caller(Box<W>),
+    /// takes each quota set going as it next advances or waits. The work is
+    /// boxed, so that a `Background` is small whatever its work.
+    Caller {
+        work: Box<W>,
+        /// Whether a quota has been set going that the caller has yet to
+        /// take.
+        in_hand: bool,
+    },
 }
 
 impl<W: Steps> Background<W> {
@@ -78,20 +86,27 @@ impl<W: Steps> Background<W> {
     /// with the first quota under way. A quota is at least one step.
     ///
     /// Work that has already finished needs no thread. Should no thread be
-    /// made, the caller takes each quota as it advances instead, and the
-    /// reports are the same.
+    /// made, the caller takes each quota set going as it next advances or
+    /// waits instead. Its reports are then those of a thread that takes each
+    /// quota before the caller advances again.
     pub fn start(work: W, quota: u64) -> Self {
         let quota = quota.max(1);
         let last = Report::of(&work, 0);
         let runner = if last.finished {
-            Runner::Caller(Box::new(work))
+            Runner::Caller {
+                work: Box::new(work),
+                in_hand: false,
+            }
         } else {
             match Worker::spawn(work) {
                 Ok(mut worker) => {
                     worker.order(quota);
                     Runner::Thread(worker)
                 }
-                Err(work) => Runner::Caller(Box::new(work)),
+                Err(work) => Runner::Caller {
+                    work: Box::new(work),
+                    in_hand: true,
+                },
             }
         };
         Self {
@@ -101,28 +116,32 @@ impl<W: Steps> Background<W> {
         }
     }
 
-    /// Waits for the quota in hand to be taken and returns what the work had
-    /// found by then, after setting the next quota going if there is more to
-    /// do. Once the work has finished, returns its result each time.
+    /// Reads the reports that the work has given, without waiting for any,
+    /// and sets another quota going if there is more to do. Returns the
+    /// newest report, which may be some quotas behind those set going. Once
+    /// the work has finished, returns its result each time.
     ///
-    /// A panic in the work reaches the caller here.
+    /// A panic in the work reaches the caller here once the thread has
+    /// ended, or as it waits.
     pub fn advance(&mut self) -> &Report<W::Output> {
-        match &mut self.runner {
-            Runner::Thread(worker) => {
-                if let Some(report) = worker.collect() {
-                    self.last = report;
-                }
-                if !self.last.finished {
-                    worker.order(self.quota);
-                }
-            }
-            Runner::Caller(work) => {
-                if !self.last.finished {
-                    let taken = take(work.as_mut(), self.quota, &AtomicBool::new(false));
-                    self.last = Report::of(work.as_ref(), self.last.steps + taken);
-                }
+        self.read(false);
+        if !self.last.finished {
+            match &mut self.runner {
+                Runner::Thread(worker) => worker.order(self.quota),
+                Runner::Caller { in_hand, .. } => *in_hand = true,
             }
         }
+        &self.last
+    }
+
+    /// Waits for every quota set going to be taken and returns what the work
+    /// had found by then. After the same number of calls to
+    /// [`advance`](Self::advance), that is the same on any machine. Sets no
+    /// quota going.
+    ///
+    /// A panic in the work reaches the caller here.
+    pub fn wait(&mut self) -> &Report<W::Output> {
+        self.read(true);
         &self.last
     }
 
@@ -131,7 +150,25 @@ impl<W: Steps> Background<W> {
     pub fn stop(self) -> W::Output {
         match self.runner {
             Runner::Thread(worker) => worker.stop().output(),
-            Runner::Caller(work) => work.output(),
+            Runner::Caller { work, .. } => work.output(),
+        }
+    }
+
+    /// Reads the reports of the quotas set going: every one, waiting for
+    /// each, if `wait` is set, and otherwise those that the thread has given.
+    fn read(&mut self, wait: bool) {
+        match &mut self.runner {
+            Runner::Thread(worker) => {
+                if let Some(report) = worker.collect(wait) {
+                    self.last = report;
+                }
+            }
+            Runner::Caller { work, in_hand } => {
+                if std::mem::take(in_hand) {
+                    let taken = take(work.as_mut(), self.quota, &AtomicBool::new(false));
+                    self.last = Report::of(work.as_ref(), self.last.steps + taken);
+                }
+            }
         }
     }
 }
@@ -146,8 +183,8 @@ struct Worker<W: Steps> {
     /// Asks the thread to end after its step in hand.
     stopping: Arc<AtomicBool>,
     thread: Option<JoinHandle<W>>,
-    /// Whether a quota has been ordered whose report is still to be read.
-    ordered: bool,
+    /// How many quotas have been ordered whose reports are still to be read.
+    in_hand: u64,
 }
 
 impl<W: Steps> Worker<W> {
@@ -175,7 +212,7 @@ impl<W: Steps> Worker<W> {
                     reports,
                     stopping,
                     thread: Some(thread),
-                    ordered: false,
+                    in_hand: 0,
                 })
             }
             // The closure is gone, and the receiver with it, but the work
@@ -189,24 +226,37 @@ impl<W: Steps> Worker<W> {
         // A thread that has panicked takes no quota, and the next collect
         // says why.
         let _ = quotas.send(quota);
-        self.ordered = true;
+        self.in_hand += 1;
     }
 
-    /// Waits for the report of the quota ordered, if one was, and raises a
-    /// panic in the work again.
-    fn collect(&mut self) -> Option<Report<W::Output>> {
-        if !std::mem::take(&mut self.ordered) {
-            return None;
+    /// Reads the reports of the quotas ordered, waiting for each if `wait` is
+    /// set and otherwise reading those that the thread has given, and returns
+    /// the newest. Raises a panic in the work again.
+    fn collect(&mut self, wait: bool) -> Option<Report<W::Output>> {
+        let mut newest = None;
+        while self.in_hand > 0 {
+            let report = if wait {
+                self.reports.recv().map_err(|_| TryRecvError::Disconnected)
+            } else {
+                self.reports.try_recv()
+            };
+            match report {
+                Ok(report) => {
+                    // Once the work has finished, the thread ends and takes
+                    // none of the quotas ordered since.
+                    self.in_hand = if report.finished { 0 } else { self.in_hand - 1 };
+                    newest = Some(report);
+                }
+                Err(TryRecvError::Empty) => break,
+                // While its worker lives, only a panic ends a thread with a
+                // quota in hand.
+                Err(TryRecvError::Disconnected) => match self.thread.take().map(JoinHandle::join) {
+                    Some(Err(payload)) => panic::resume_unwind(payload),
+                    _ => unreachable!("the thread ended without a report or a panic"),
+                },
+            }
         }
-        match self.reports.recv() {
-            Ok(report) => Some(report),
-            // While its worker lives, only a panic ends a thread with a quota
-            // in hand.
-            Err(_) => match self.thread.take().map(JoinHandle::join) {
-                Some(Err(payload)) => panic::resume_unwind(payload),
-                _ => unreachable!("the thread ended without a report or a panic"),
-            },
-        }
+        newest
     }
 
     /// Asks the thread to end after its step in hand, waits for it and
@@ -285,6 +335,8 @@ mod tests {
         end: Option<u64>,
         /// The step to panic at.
         panic_at: Option<u64>,
+        /// The step to hold until told to go on, and where it is told.
+        hold_at: Option<(u64, Receiver<()>)>,
         /// The step to tell of, and where to tell the thread it was taken on.
         tell_at: Option<(u64, Sender<ThreadId>)>,
         /// Dropped with the probe, which closes its channel.
@@ -316,6 +368,13 @@ mod tests {
             if self.panic_at == Some(self.taken) {
                 panic!("the probe panics at step {}", self.taken);
             }
+            if let Some((step, go_on)) = &self.hold_at
+                && *step == self.taken
+            {
+                go_on
+                    .recv_timeout(PATIENCE)
+                    .expect("the probe is told to go on");
+            }
             if let Some((step, tell)) = &self.tell_at
                 && *step == self.taken
             {
@@ -332,21 +391,24 @@ mod tests {
         }
     }
 
-    /// The reports of advancing until the work has finished, and once more.
+    /// The reports of waiting for the first quota and then, after each call
+    /// to advance, for one more, until the work of 500 steps has finished,
+    /// and once more.
     fn reports(mut background: Background<Probe>) -> Vec<Report<(u64, u64)>> {
-        let mut reports = Vec::new();
-        loop {
-            let report = *background.advance();
-            reports.push(report);
-            if report.finished {
-                reports.push(*background.advance());
-                return reports;
+        let mut reports = vec![*background.wait()];
+        for _ in 0..500 {
+            let finished = reports.last().is_some_and(|report| report.finished);
+            background.advance();
+            reports.push(*background.wait());
+            if finished {
+                break;
             }
         }
+        reports
     }
 
     #[test]
-    fn each_report_is_what_the_work_gives_after_a_quota_more_wherever_it_runs() {
+    fn waiting_reports_what_the_work_gives_after_a_quota_for_each_call_wherever_it_runs() {
         for quota in [1, 7, 64, 1000] {
             let expected: Vec<_> = (1..)
                 .map(|quotas: u64| (quotas * quota).min(500))
@@ -363,29 +425,46 @@ mod tests {
             assert!(matches!(threaded.runner, Runner::Thread(_)));
             assert_eq!(reports(threaded), expected, "{quota} steps a quota");
 
+            // As `start` leaves it should no thread be made.
             let on_caller = Background {
                 quota,
                 last: Report::of(&Probe::ending(500), 0),
-                runner: Runner::Caller(Box::new(Probe::ending(500))),
+                runner: Runner::Caller {
+                    work: Box::new(Probe::ending(500)),
+                    in_hand: true,
+                },
             };
             assert_eq!(reports(on_caller), expected, "{quota} steps a quota");
         }
     }
 
     #[test]
-    fn the_next_quota_runs_on_a_thread_of_its_own_before_the_caller_advances_again() {
+    fn advancing_never_waits_and_the_thread_takes_each_quota_set_going_in_turn() {
+        // The probe holds its 15th step, in the second quota, until told to
+        // go on. Were the caller to wait for that quota, the probe would
+        // panic instead of holding for ever.
+        let (go_on, held) = mpsc::channel();
         let (tell, told) = mpsc::channel();
         let probe = Probe {
-            tell_at: Some((15, tell)),
+            hold_at: Some((15, held)),
+            tell_at: Some((40, tell)),
             ..Probe::default()
         };
         let mut background = Background::start(probe, 10);
-        assert_eq!(background.advance().steps, 10);
+        assert_eq!(background.wait().steps, 10);
+        for _ in 0..3 {
+            assert_eq!(background.advance().steps, 10);
+        }
+
+        // The thread takes the four quotas set going one after the other,
+        // without the caller.
+        go_on.send(()).expect("the probe waits to go on");
         let thread = told
             .recv_timeout(PATIENCE)
-            .expect("the second quota went on without the caller");
+            .expect("the thread took the quotas set going");
         assert_ne!(thread, thread::current().id());
-        assert_eq!(background.advance().steps, 20);
+        assert_eq!(background.wait().steps, 40);
+        assert_eq!(background.stop(), Probe::output_after(40));
     }
 
     #[test]
@@ -440,7 +519,7 @@ mod tests {
             };
             // With the first report read and no quota ordered, the thread
             // waits for one.
-            assert_eq!(worker.collect().map(|report| report.steps), Some(10));
+            assert_eq!(worker.collect(true).map(|report| report.steps), Some(10));
             if drops {
                 drop(background);
             } else {
@@ -462,13 +541,22 @@ mod tests {
 
     #[test]
     fn finished_work_takes_no_more_steps_and_needs_no_thread_if_finished_at_the_start() {
+        // Six quotas of 10 set going for work of 25 steps.
         let mut background = Background::start(Probe::ending(25), 10);
-        let steps: Vec<_> = (0..5).map(|_| background.advance().steps).collect();
-        assert_eq!(steps, [10, 20, 25, 25, 25]);
+        for _ in 0..5 {
+            background.advance();
+        }
+        let result = Report {
+            output: Probe::output_after(25),
+            steps: 25,
+            finished: true,
+        };
+        assert_eq!(*background.wait(), result);
+        assert_eq!(*background.advance(), result);
         assert_eq!(background.stop(), Probe::output_after(25));
 
         let mut finished = Background::start(Probe::ending(0), 10);
-        assert!(matches!(finished.runner, Runner::Caller(_)));
+        assert!(matches!(finished.runner, Runner::Caller { .. }));
         assert_eq!(
             *finished.advance(),
             Report {
@@ -481,11 +569,11 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "the probe panics at step 5")]
-    fn a_panic_in_the_work_reaches_the_caller_as_it_advances() {
+    fn a_panic_in_the_work_reaches_the_caller_as_it_waits() {
         let probe = Probe {
             panic_at: Some(5),
             ..Probe::default()
         };
-        Background::start(probe, 10).advance();
+        Background::start(probe, 10).wait();
     }
 }
