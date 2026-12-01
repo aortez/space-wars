@@ -142,6 +142,7 @@ fn training_setup_progress_and_errors_render_with_working_back_controls() {
         can_resume: true,
         workers: Some(engine_agent::training_workers::WorkerSnapshot {
             batch_completed: 0,
+            batch_size: 0,
             config: engine_agent::training_workers::WorkerConfig::default(),
             capacity: 16,
             allowed: 4,

@@ -157,13 +157,67 @@ alive. A duck waiting at the entrance cannot outscore a successful exit.
 Count one tag per requested arrival and report the individual terms.
 
 Keep training, validation and fresh qualification seeds separate. Vary course
-pattern, door and clock reading in training, with other events disabled.
-Validate each case from both doors and take the worse outcome of the pair.
-Score the scripted duck on the same cases for a reproducible reference.
+pattern and clock reading in training, with other events disabled. Visit each
+training and validation course from both doors and score the course by the
+worse visit, so a genome that exits by one door earns no more than one that
+exits by neither. Score the scripted duck on the same cases for a
+reproducible reference.
 For the learning check, start evolution with random genomes and compare its
 champion's exit rate with random play on the same held-out cases, using the
 same action range and cadence. Record successes and episode counts for both.
 [#754](https://github.com/aortez/space-wars/issues/754)
+
+### Choosing the champion
+
+Ranking by training courses alone favors a lucky genome. Garden's last
+champion before this change exited both of its training visits, yet exited
+from both doors on only 57 of 100 fresh Platforms courses. Each generation
+now re-checks the champion and the four best trainees on the run's validation
+courses: the first eight validation courses of its training patterns, the
+same every generation. A trainee becomes champion only with a better
+validation score, and a tie keeps the champion. The champion leads the
+ranking and is the next generation's elite, so its validation score never
+falls while the settings stay the same. Its replay, door counts and training
+score still come from the generation's training courses, and the score panel
+adds its exits on validation. Visits repeat exactly, so the champion's
+validation carries over while its courses stay the same. With 50 genomes on
+two courses, the re-check adds 64 visits to the generation's 200.
+
+Six generations seeded from Garden's champion took 2.8 times the CPU time of
+the former default of two visits per genome: 2.1 times from visiting two
+courses from both doors, and the rest from the re-check.
+`--cases-per-generation 1` halves the training visits, `--validation-pairs N`
+sets the validation courses, and `--validation-pairs 0` makes the training
+winner champion.
+
+## Comparison with DirtSim's duck training
+
+DirtSim trains its Clock duck on unseeded courses with a weighted sum of
+fitness terms. Space Wars takes the parts that fix a problem seen here:
+
+- **Worse side.** DirtSim scores two visits from each side and keeps the
+  worse side's average. Here each training course counts its worse door.
+  [DirtSim pass merge](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/evolution/FitnessModelBundle.cpp#L225-L244)
+- **Re-check before promoting.** DirtSim re-scores a genome that beats the
+  all-time best three more times and promotes it only if the median still
+  beats it. Seeded visits here repeat exactly, so the re-check uses fixed
+  validation courses instead.
+  [Candidate](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L1152-L1162) ·
+  [promotion](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L1477-L1515)
+- **Laps.** DirtSim pays for wall-to-wall traversals and obstacle clears per
+  100 seconds, and counts each obstacle once per traversal. Here the exit
+  waits for a lap, and the score stays lexicographic so that an exit always
+  outranks partial progress. Clears count progress past the furthest surface
+  on each crossing, so turning back cannot repeat one.
+  [DirtSim duck fitness](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/DuckEvaluator.cpp#L108-L128)
+
+Space Wars does not take weighted sums, which let enough partial progress
+outscore an exit. It keeps seeded courses so that every visit replays and a
+run resumes exactly. Adaptive mutation, DirtSim's distance-based diversity
+elite and its warm-start seeding remain options if a population stalls;
+`--start-from` and carry-over already seed a run from saved genomes. DirtSim
+has no held-out suite. Here, qualification compares a champion with scripted
+and random play on fresh courses.
 
 ## Headless runner and live edits
 
@@ -215,7 +269,8 @@ Use `--stop-after N` on train or resume to return at a generation boundary.
 An edit reports the first generation that will use it. The checkpoint retains
 the current population for exact recovery. The archive keeps up to 1,000
 distinct generation winners, deduplicated by content hash and ranked by their
-most recent per-case training score. This is a storage ranking, not a held-out
+most recent validation score per course, or training score per course in a
+run without validation. This is a storage ranking, not a held-out
 qualification result. The latest 32 generations retain their replays and all
 referenced genomes. Full score history stays in `generations.jsonl`.
 
@@ -397,6 +452,17 @@ each. On seed 112702 it exited 0/10 left and 5/10 right. On fresh seed 112703
 it exited 0/10 left and 6/10 right. The scripted duck exited all 40 visits
 and random play exited none. The reports are in the run's `qualification/`
 directory on garden.
+
+With walls, Garden trained 2,690 generations, then 9,999 more in a run that a
+new build carried over (`run-1796030421251448025`, 8.98 hours of scoring).
+On the same two suites its final champion exited 5/10 left and 9/10 right,
+then 7/10 left and 8/10 right. On 100 fresh Platforms pairs (seed 112704) it
+exited 65 times from the left and 86 from the right, and from both doors in
+57 pairs. On 100 mixed pairs (seed 112705) it exited 58, 71 and 41. It fell
+in 22% and 30% of those visits, and tagged 0.4 walls per visit to the
+scripted duck's 2.4. It never tagged more than one wall in a visit, so under
+the lap rule it exits none of these visits. The reports are in that run's
+`qualification/` directory.
 
 ## Falling
 

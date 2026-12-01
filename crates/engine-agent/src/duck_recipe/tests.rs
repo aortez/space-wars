@@ -34,17 +34,12 @@ fn seeded_case_partitions_and_mirrored_worlds_are_reproducible() {
     assert!(
         PATTERNS
             .iter()
-            .all(|p| cases.iter().any(|c| c.pattern == *p))
-    );
-    assert!(
-        cases
-            .chunks_exact(2)
-            .all(|p| p[0].entrance_right != p[1].entrance_right)
+            .all(|p| cases.iter().any(|[c, _]| c.pattern == *p))
     );
     assert!(
         cases
             .iter()
-            .any(|c| c.clock_second != cases[0].clock_second)
+            .any(|[c, _]| c.clock_second != cases[0][0].clock_second)
     );
     let validation = held_out_cases(1, Partition::Validation, 12);
     let qualification = held_out_cases(1, Partition::Qualification, 12);
@@ -52,7 +47,7 @@ fn seeded_case_partitions_and_mirrored_worlds_are_reproducible() {
         qualification,
         held_out_cases(1, Partition::Qualification, 12)
     );
-    for [left, right] in &validation {
+    for [left, right] in cases.iter().chain(&validation) {
         assert!(!left.entrance_right && right.entrance_right);
         assert_eq!(
             *left,
@@ -61,9 +56,23 @@ fn seeded_case_partitions_and_mirrored_worlds_are_reproducible() {
                 ..*right
             }
         );
-        assert!(!cases.iter().any(|c| c.seed == left.seed));
+    }
+    for [left, _] in &validation {
+        assert!(!cases.iter().any(|[c, _]| c.seed == left.seed));
         assert!(!qualification.iter().any(|q| q[0].seed == left.seed));
     }
+    // A run validates on the courses of its own patterns, in partition order.
+    assert_eq!(validation_cases(1, &PATTERNS, 12), validation);
+    let platforms: Vec<_> = held_out_cases(1, Partition::Validation, 200)
+        .into_iter()
+        .filter(|[c, _]| c.pattern == ClockDuckCoursePattern::Platforms)
+        .take(12)
+        .collect();
+    assert_eq!(platforms.len(), 12);
+    assert_eq!(
+        validation_cases(1, &[ClockDuckCoursePattern::Platforms], 12),
+        platforms
+    );
 }
 
 #[test]

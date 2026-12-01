@@ -55,7 +55,9 @@ impl Default for Contract {
             profile: CREATURE_PROFILE.into(),
             architecture: ARCHITECTURE.into(),
             decision_ticks: DECISION_TICKS,
-            validation: "mirrored_worst_v1".into(),
+            // Training also scores each course by its worse door, and the
+            // champion changes only when a leader beats it on validation.
+            validation: "mirrored_worst_validated_v2".into(),
         }
     }
 }

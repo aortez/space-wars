@@ -10,6 +10,7 @@ fn another_build_carries_an_unfinished_runs_population_and_waiting_edit_into_a_n
     let config = TrainerConfig {
         population: 4,
         cases_per_generation: 1,
+        validation_pairs: 0,
         generations: 3,
         workers: 1,
         ..Default::default()
@@ -52,6 +53,7 @@ fn an_earlier_recipes_unfinished_run_carries_over_but_does_not_reopen() {
     let config = TrainerConfig {
         population: 4,
         cases_per_generation: 1,
+        validation_pairs: 0,
         generations: 3,
         workers: 1,
         ..Default::default()
@@ -87,8 +89,10 @@ fn an_earlier_recipes_unfinished_run_carries_over_but_does_not_reopen() {
 fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
     let root = tempfile::tempdir().unwrap();
     let config = TrainerConfig {
-        population: 4,
+        population: 2,
+        tournament: 2,
         cases_per_generation: 1,
+        validation_pairs: 0,
         generations: 35,
         workers: 1,
         ..Default::default()
@@ -162,6 +166,7 @@ fn interrupted_generation_resumes_with_the_same_rankings_and_records_boundary_ed
         population: 2,
         tournament: 2,
         cases_per_generation: 1,
+        validation_pairs: 1,
         generations: 2,
         workers: 2,
         ..Default::default()
@@ -207,7 +212,7 @@ fn interrupted_generation_resumes_with_the_same_rankings_and_records_boundary_ed
                 assert_eq!(stats.batch_completed, 0);
                 assert_eq!(
                     stats.queued,
-                    settings.population * settings.cases_per_generation
+                    settings.population * settings.cases_per_generation * 2
                 );
             },
             |sample| {
@@ -217,7 +222,10 @@ fn interrupted_generation_resumes_with_the_same_rankings_and_records_boundary_ed
             },
         )
         .unwrap();
-    assert_eq!(workers.snapshot().batch_completed, 3);
+    // The last batch re-checked both trainees on one course. The champion's
+    // validation carried over from the first generation.
+    let stats = workers.snapshot();
+    assert_eq!((stats.batch_completed, stats.batch_size), (4, 4));
     assert_eq!(second.config, changed);
     let history = resumed.history().unwrap();
     assert_eq!(history[0].config, config);
@@ -312,11 +320,13 @@ fn latest_visit_replaces_unread_completions_and_archives_the_exact_genome() {
         population: 2,
         tournament: 2,
         cases_per_generation: 2,
+        validation_pairs: 0,
         generations: 1,
         workers: 1,
         ..Default::default()
     };
-    let last_case = *duck_recipe::training_cases(
+    // The last course's right-door visit comes last.
+    let last_case = duck_recipe::training_cases(
         config.seed,
         1,
         &config.case_mix,
@@ -324,7 +334,7 @@ fn latest_visit_replaces_unread_completions_and_archives_the_exact_genome() {
     )
     .unwrap()
     .last()
-    .unwrap();
+    .unwrap()[1];
     let mut job = Trainer::new(config, dir.into()).unwrap();
     let last_genome = job.population[1].id().to_owned();
     let mut feed = None;
@@ -374,15 +384,16 @@ fn champion_entrances_match_its_visits_and_older_replays_can_omit_counts() {
         population: 2,
         tournament: 2,
         cases_per_generation: 3,
+        validation_pairs: 2,
         generations: 1,
         workers: 1,
         ..Default::default()
     };
     let mut job = Trainer::new(config, dir.into()).unwrap();
     let record = job.run_generation().unwrap();
-    // Walls keep these random genomes on the course. Without them, both
-    // right-door visits left by the far end early and waited for the exit.
-    let expected = [[0, 1], [0, 2]];
+    // Each course is visited from both doors. Walls keep these random genomes
+    // on the course, and none laps it, so no visit exits.
+    let expected = [[0, 3], [0, 3]];
     assert_eq!(record.door_exits, Some(expected));
     let saved = Trainer::read_replay(dir, Some(1)).unwrap().0;
     assert_eq!(saved.door_exits, Some(expected));
@@ -422,4 +433,64 @@ fn champion_entrances_match_its_visits_and_older_replays_can_omit_counts() {
             .get("door_exits")
             .is_none()
     );
+}
+
+#[test]
+fn the_champion_changes_only_when_a_leader_beats_it_on_validation() {
+    let root = tempfile::tempdir().unwrap();
+    let config = TrainerConfig {
+        seed: 3,
+        population: 4,
+        tournament: 2,
+        cases_per_generation: 1,
+        validation_pairs: 2,
+        generations: 3,
+        workers: 2,
+        ..Default::default()
+    };
+    let courses = duck_recipe::validation_cases(config.seed, &config.case_mix, 2);
+    let validate = |genome: &C3Genome| -> [f64; 5] {
+        courses
+            .iter()
+            .map(|pair| {
+                duck_recipe::worse(
+                    pair.iter()
+                        .map(|&case| duck_recipe::run_model(case, genome, false).unwrap().score),
+                )
+            })
+            .sum::<Score>()
+            .terms()
+            .map(|t| t as f64)
+    };
+    let mut job = Trainer::new(config, root.path().into()).unwrap();
+    let mut previous: Option<Generation> = None;
+    for _ in 0..3 {
+        let record = job.run_generation().unwrap();
+        let validation = record.validation.clone().unwrap();
+        // A population this small re-checks every genome, so the champion
+        // has the best validation score of the generation.
+        let scores: Vec<_> = job.population.iter().map(|g| validate(g)).collect();
+        assert_eq!(job.population[0].id(), record.best_genome);
+        assert_eq!(scores[0], validation.terms);
+        assert!(scores.iter().all(|s| *s <= scores[0]));
+        assert_eq!(validation.courses, 2);
+        let [left, right] = validation.door_exits;
+        assert_eq!((left[1], right[1]), (2, 2));
+        match &previous {
+            None => assert!(validation.promoted),
+            Some(previous) => {
+                let before = previous.validation.as_ref().unwrap();
+                assert_eq!(
+                    validation.promoted,
+                    record.best_genome != previous.best_genome
+                );
+                assert!(if validation.promoted {
+                    validation.terms > before.terms
+                } else {
+                    validation.terms == before.terms
+                });
+            }
+        }
+        previous = Some(record);
+    }
 }

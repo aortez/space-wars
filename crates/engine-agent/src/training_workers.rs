@@ -76,6 +76,8 @@ pub struct WorkerSnapshot {
     pub completed_episodes: u64,
     /// Returned tasks in this batch; remains at the final count until the next batch starts.
     pub batch_completed: usize,
+    /// Tasks in this batch; remains until the next batch starts.
+    pub batch_size: usize,
     /// Completed episodes / time spent in pool batches; excludes pauses/setup.
     pub episodes_per_second: f64,
 }
@@ -89,6 +91,7 @@ struct State {
     total: usize,
     completed: u64,
     batch_completed: usize,
+    batch_size: usize,
     elapsed: Duration,
     started: Option<Instant>,
     last_end: Instant,
@@ -173,6 +176,7 @@ impl WorkerControl {
             machine_cpu_percent: s.cpu_percent,
             completed_episodes: s.completed,
             batch_completed: s.batch_completed,
+            batch_size: s.batch_size,
             episodes_per_second: if elapsed.is_zero() {
                 0.0
             } else {
@@ -215,6 +219,7 @@ impl EpisodePool {
                 total: 0,
                 completed: 0,
                 batch_completed: 0,
+                batch_size: 0,
                 elapsed: Duration::ZERO,
                 started: None,
                 last_end: Instant::now(),
@@ -240,6 +245,7 @@ impl EpisodePool {
         let mut s = self.control.0.state.lock().unwrap();
         s.completed = 0;
         s.batch_completed = 0;
+        s.batch_size = 0;
         s.elapsed = Duration::ZERO;
     }
 
@@ -272,6 +278,7 @@ impl EpisodePool {
             s.next = 0;
             s.total = items.len();
             s.batch_completed = 0;
+            s.batch_size = items.len();
         }
         let _finish = Batch(&self.control.0);
         on_start();

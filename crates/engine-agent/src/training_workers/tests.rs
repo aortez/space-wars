@@ -91,20 +91,30 @@ fn changing_limits_drains_running_episodes_and_keeps_input_order() {
     });
     assert_eq!(peak.load(Ordering::SeqCst), 2);
     let completed = pool.control.snapshot();
+    // A finished batch keeps its counts until the next one starts.
     assert_eq!(
         (
             completed.active,
             completed.queued,
-            completed.batch_completed
+            completed.batch_completed,
+            completed.batch_size
         ),
-        (0, 0, 20)
+        (0, 0, 20, 20)
     );
     assert_eq!(completed.completed_episodes, 20);
     pool.map_with_start(
         &[0, 1],
         || {
             let next = pool.control.snapshot();
-            assert_eq!((next.active, next.queued, next.batch_completed), (0, 2, 0));
+            assert_eq!(
+                (
+                    next.active,
+                    next.queued,
+                    next.batch_completed,
+                    next.batch_size
+                ),
+                (0, 2, 0, 2)
+            );
         },
         |&i| {
             let active = pool.control.snapshot();
@@ -117,7 +127,8 @@ fn changing_limits_drains_running_episodes_and_keeps_input_order() {
     assert_eq!(pool.control.snapshot().batch_completed, 2);
     let empty: [usize; 0] = [];
     pool.map(&empty, |v| *v);
-    assert_eq!(pool.control.snapshot().batch_completed, 0);
+    let s = pool.control.snapshot();
+    assert_eq!((s.batch_completed, s.batch_size), (0, 0));
     assert_eq!(pool.control.snapshot().completed_episodes, 22);
 }
 
