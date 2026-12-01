@@ -64,6 +64,9 @@ pub struct Tissue {
     pub health: u16,
     pub shortage_ticks: u32,
     pub shade_ticks: u32,
+    /// Consecutive ticks a root has gone without dirt contact, counted while it
+    /// lives. Unlike shade, it does no damage: a policy may drop the root.
+    pub bare_ticks: u32,
     /// Canonical capacity-weighted share of its connected component's stores.
     pub stores: Resources,
     pub allocation: u16,
@@ -582,6 +585,7 @@ impl Plants {
                 health: 100,
                 shortage_ticks: 0,
                 shade_ticks: 0,
+                bare_ticks: 0,
                 stores,
                 allocation: 0,
             },
@@ -742,6 +746,7 @@ impl Plants {
                         health: 100,
                         shortage_ticks: 0,
                         shade_ticks: 0,
+                        bare_ticks: 0,
                         stores,
                         allocation: 0,
                     },
@@ -799,6 +804,7 @@ impl Plants {
                         health: 100,
                         shortage_ticks: 0,
                         shade_ticks: 0,
+                        bare_ticks: 0,
                         stores: [0; 3],
                         allocation: 0,
                     },
@@ -944,6 +950,11 @@ impl Plants {
                 let shade = threshold.is_some_and(|limit| samples[&id].light < limit);
                 t.shade_ticks = if shade {
                     t.shade_ticks.saturating_add(1)
+                } else {
+                    0
+                };
+                t.bare_ticks = if t.role == Role::Root && !samples[&id].dirt_contact {
+                    t.bare_ticks.saturating_add(1)
                 } else {
                     0
                 };

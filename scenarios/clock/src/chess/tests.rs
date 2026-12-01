@@ -487,12 +487,17 @@ fn a_search_unfinished_when_the_bird_must_reach_gives_the_best_action_it_had() {
 #[test]
 fn normal_play_has_its_action_within_three_ticks_and_the_strongest_within_26() {
     // The strongest bird's 100,000 positions fill 25 quotas, and the step
-    // that concludes its search falls in a 26th.
+    // that concludes its search falls in a 26th. Each tick is played as on a
+    // machine whose thread takes each quota within the frame it was set
+    // going in.
     for (strength, ticks) in [(Strength::NORMAL, 3), (Strength { tenths: 20 }, 26)] {
         let mut exhibition = Exhibition::new(9);
         let mut play = Play::begin(playing_at(&mut exhibition, strength), Pace::CLOCK);
         for turn in 0..12 {
             let decided = (1..=ticks).find(|_| {
+                if let Turn::Searching(search) = &mut play.turn {
+                    search.wait();
+                }
                 play.tick(&mut exhibition);
                 matches!(play.turn, Turn::Decided(_))
             });
@@ -505,6 +510,31 @@ fn normal_play_has_its_action_within_three_ticks_and_the_strongest_within_26() {
             assert_eq!(game(&exhibition).moves().len(), turn + 1);
         }
     }
+}
+
+#[test]
+fn the_birds_act_the_same_however_far_their_searches_fall_behind() {
+    // Played as fast as the ticks can come, each search falls behind its
+    // quotas until the bird must reach. Played as on a machine that keeps
+    // up, each tick reads the report of the quota set going a tick before.
+    let played = |keeping_up: bool| {
+        let mut exhibition = Exhibition::new(9);
+        let strongest = Strength { tenths: 20 };
+        let mut play = Play::begin(playing_at(&mut exhibition, strongest), Pace::CLOCK);
+        let mut events = Vec::new();
+        for _ in 0..6 * Pace::CLOCK.turn {
+            if keeping_up && let Turn::Searching(search) = &mut play.turn {
+                search.wait();
+            }
+            if let Some(event) = play.tick(&mut exhibition) {
+                events.push((play.ticks(), event));
+            }
+        }
+        events
+    };
+    let events = played(false);
+    assert_eq!(events.len(), 12);
+    assert_eq!(events, played(true));
 }
 
 #[test]

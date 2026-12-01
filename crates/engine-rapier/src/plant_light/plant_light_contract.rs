@@ -71,6 +71,7 @@ fn shoot(a: &TerrainAssembly, id: u64, cell: [i32; 2]) -> Tissue {
         health: 100,
         shortage_ticks: 0,
         shade_ticks: 0,
+        bare_ticks: 0,
         stores: [0; 3],
         allocation: 1000,
     }

@@ -101,19 +101,24 @@ fn weight(bed: &TreeBed) -> f32 {
     GRAVITY * (wood + roots)
 }
 
-/// The fastest any dead wood moves.
-fn fastest(bed: &TreeBed) -> f32 {
-    bed.wood
-        .dead
+/// The farthest any dead wood moves over the next `seconds`, and the most
+/// any turns. Its speed alone can mislead: a piece lying still can read a
+/// speed that never moves it.
+fn moved(bed: &mut TreeBed, seconds: f32) -> (f32, f32) {
+    let at = |bed: &TreeBed| -> Vec<(Vec2, f32)> {
+        let motion = |d: &Dead| bed.world.motion(d.segment.body()).unwrap();
+        let lying = bed.wood.dead.iter().map(motion);
+        lying.map(|m| (m.position, m.angle)).collect()
+    };
+    let before = at(bed);
+    hold(bed, seconds);
+    let after = at(bed);
+    before
         .iter()
-        .map(|d| {
-            bed.world
-                .motion(d.segment.body())
-                .unwrap()
-                .linear_velocity
-                .length()
+        .zip(&after)
+        .fold((0.0, 0.0), |(far, turned), (b, a)| {
+            (far.max((a.0 - b.0).length()), turned.max((a.1 - b.1).abs()))
         })
-        .fold(0.0, f32::max)
 }
 
 /// The bed's longest line of text, in characters.
@@ -330,7 +335,11 @@ fn the_gale_that_all_its_roots_hold_uproots_a_tree_whose_side_roots_are_cut() {
     // the grass and comes to rest on the dirt and on its own branches, its
     // roots torn out and turned with it.
     hold(&mut bed, 16.0);
-    assert!(fastest(&bed) < 0.01, "still moving at {}", fastest(&bed));
+    let (far, turned) = moved(&mut bed, 1.0);
+    assert!(
+        far < 0.01 && turned < 0.01,
+        "moved {far} and turned {turned}"
+    );
     let surface = bed.at([0, TOP_DIRT]).y + 0.5;
     let lying: Vec<Vec2> = bed
         .wood
@@ -627,16 +636,16 @@ fn a_root_grown_while_its_tree_leans_takes_hold_where_its_cell_lies() {
     };
     let (lean, carried) = (bed.leans()[&1], most(&bed, false));
     // It leans further on the rest, and grows four roots back. Each is
-    // anchored where the plate has carried it, so its first step loads it
-    // only as much as a root that held there, 0.15 at most, where taking
-    // hold at once would load it to 0.47. It takes hold of the dirt where
-    // its cell lies over `GRIP_SECONDS`.
+    // anchored where the plate has carried it, so at its first step it
+    // carries next to nothing, 0.01 at most, where taking hold at once would
+    // load it to 0.38. It takes hold of the dirt where its cell lies over
+    // `GRIP_SECONDS`.
     while bed.anchors().len() == old.len() {
         bed.advance(Duration::from_secs_f32(WOOD_DT));
     }
     assert_eq!(bed.anchors().len(), old.len() + 4);
     hold(&mut bed, WOOD_DT);
-    assert!(most(&bed, true) < 0.2, "{}", most(&bed, true));
+    assert!(most(&bed, true) < 0.05, "{}", most(&bed, true));
     let gripping = |bed: &TreeBed| -> BTreeSet<u64> {
         let holds = &bed.wood.plates[&1].anchors;
         holds
@@ -657,7 +666,7 @@ fn a_root_grown_while_its_tree_leans_takes_hold_where_its_cell_lies() {
     assert!(gripping(&bed).is_empty());
     // Held, the new roots take a share of the load: the tree leans less,
     // and the old roots carry less.
-    assert!(most(&bed, true) > 0.4, "{}", most(&bed, true));
+    assert!(most(&bed, true) > 0.25, "{}", most(&bed, true));
     assert!(
         most(&bed, false) < 0.85 * carried,
         "{} after {carried}",

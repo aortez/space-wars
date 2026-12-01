@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/engine-chess",
     "crates/engine-chess-board",
+    "crates/engine-chess-save",
     "crates/engine-common",
     "crates/engine-core",
     "crates/engine-gravity",
@@ -84,6 +85,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Internal.
 engine-chess = { path = "crates/engine-chess" }
 engine-chess-board = { path = "crates/engine-chess-board" }
+engine-chess-save = { path = "crates/engine-chess-save" }
 engine-common = { path = "crates/engine-common" }
 engine-core = { path = "crates/engine-core" }
 engine-agent = { path = "crates/engine-agent" }
