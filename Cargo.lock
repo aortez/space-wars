@@ -5306,6 +5306,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "scenario-chess"
+version = "0.1.0"
+dependencies = [
+ "engine-chess",
+ "engine-chess-board",
+ "engine-common",
+]
+
+[[package]]
 name = "scenario-clock"
 version = "0.1.0"
 dependencies = [

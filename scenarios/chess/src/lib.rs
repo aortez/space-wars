@@ -1,0 +1,350 @@
+//! Standalone chess: one game on one board, with a person or the computer
+//! playing each side, played with a cursor and taps.
+//!
+//! [`ChessState`] holds the game, who plays each side and the [`Controls`]:
+//! where the cursor is, the piece picked up and any choice open on the
+//! screen. The game alone decides what is legal. The controls only choose
+//! actions for it, from presses of [`Button`]s, which keyboards and
+//! controllers map onto, and from taps. A tap on a square does what moving
+//! the cursor there and pressing Confirm would.
+//!
+//! The controls act for a person only on that person's turn, in a game that
+//! is still on, and only in the position they were used in: once the game
+//! moves on, a piece picked up before is put down. Two people at one screen
+//! share the cursor, and whoever is to move uses it.
+
+#![forbid(unsafe_code)]
+
+pub mod controls;
+pub mod layout;
+#[cfg(test)]
+mod tests;
+
+use std::time::Duration;
+
+use engine_chess::{
+    Action as GameAction, ActionError, Color, Game, PieceKind, Position, Revision, Transition,
+};
+use engine_chess_board::Presentation;
+use engine_common::{
+    Action, Camera2, Observation, PointerPhase, RenderFrame, RenderPoint, Scenario, StepResult,
+    TickModel,
+};
+
+pub use controls::{Button, Buttons};
+use controls::{Context, Controls};
+pub use layout::{Layout, View};
+
+/// The pieces a pawn may become, in the order they are offered.
+pub const PROMOTIONS: [PieceKind; 4] = [
+    PieceKind::Queen,
+    PieceKind::Rook,
+    PieceKind::Bishop,
+    PieceKind::Knight,
+];
+
+/// The layer the board is drawn on.
+const BOARD_LAYER: i32 = 0;
+
+/// Who plays a side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Player {
+    Human,
+    Computer,
+}
+
+/// Who plays each side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Players {
+    pub white: Player,
+    pub black: Player,
+}
+
+impl Players {
+    /// Two people sharing the board.
+    pub const HOT_SEAT: Self = Self {
+        white: Player::Human,
+        black: Player::Human,
+    };
+
+    pub fn of(self, color: Color) -> Player {
+        match color {
+            Color::White => self.white,
+            Color::Black => self.black,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChessConfig {
+    pub players: Players,
+    /// The position the game starts from.
+    pub start: Position,
+    pub view: View,
+}
+
+impl Default for ChessConfig {
+    fn default() -> Self {
+        Self {
+            players: Players::HOT_SEAT,
+            start: Position::initial(),
+            view: View::default(),
+        }
+    }
+}
+
+/// What the client tells the scenario.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChessAction {
+    /// The buttons held now, on every keyboard and controller together. The
+    /// client sends these every tick. A button acts as it goes down.
+    Hold(Buttons),
+    /// One press of a button, as from a key that the host passes on.
+    Press(Button),
+    /// Play was interrupted, by a pause, a menu or the window losing focus.
+    /// Whatever is held now must be let go before it acts.
+    Interrupt,
+}
+
+/// The version of the actions' payloads, their first byte.
+const ACTION_VERSION: u8 = 1;
+const ACTION_HOLD: u32 = 1;
+const ACTION_PRESS: u32 = 2;
+const ACTION_INTERRUPT: u32 = 3;
+
+impl ChessAction {
+    pub fn encode(self) -> Action {
+        match self {
+            Self::Hold(held) => Action::scenario(ACTION_HOLD, vec![ACTION_VERSION, held.bits()]),
+            Self::Press(button) => {
+                Action::scenario(ACTION_PRESS, vec![ACTION_VERSION, button.index()])
+            }
+            Self::Interrupt => Action::scenario(ACTION_INTERRUPT, vec![ACTION_VERSION]),
+        }
+    }
+
+    /// The chess action that `action` carries, if it carries one.
+    pub fn decode(action: &Action) -> Option<Self> {
+        let Action::Scenario { kind, payload } = action else {
+            return None;
+        };
+        match (*kind, payload.as_slice()) {
+            (ACTION_HOLD, &[ACTION_VERSION, bits]) => Buttons::from_bits(bits).map(Self::Hold),
+            (ACTION_PRESS, &[ACTION_VERSION, index]) => Button::from_index(index).map(Self::Press),
+            (ACTION_INTERRUPT, &[ACTION_VERSION]) => Some(Self::Interrupt),
+            _ => None,
+        }
+    }
+}
+
+pub struct ChessScenario;
+
+/// A game of chess on the screen: the game, who plays each side, the layout
+/// and the controls.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChessState {
+    game: Game,
+    players: Players,
+    layout: Layout,
+    controls: Controls,
+}
+
+impl ChessState {
+    /// A game from `config.start`, numbered `session`.
+    pub fn new(config: ChessConfig, session: u64) -> Self {
+        let game = Game::new(session, config.start);
+        let layout = Layout::new(config.view);
+        let controls = Controls::new(&Context {
+            game: &game,
+            players: config.players,
+            layout: &layout,
+        });
+        Self {
+            game,
+            players: config.players,
+            layout,
+            controls,
+        }
+    }
+
+    pub fn game(&self) -> &Game {
+        &self.game
+    }
+
+    pub fn players(&self) -> Players {
+        self.players
+    }
+
+    pub fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
+    pub fn controls(&self) -> &Controls {
+        &self.controls
+    }
+
+    /// Lays the screen out again for `view`.
+    pub fn set_view(&mut self, view: View) {
+        self.layout = Layout::new(view);
+    }
+
+    /// Puts `game` on the board in place of the one there, played by
+    /// `players`. The controls start afresh, and buttons held now must be
+    /// let go before they act.
+    pub fn start(&mut self, game: Game, players: Players) {
+        self.game = game;
+        self.players = players;
+        self.controls = Controls::new(&Context {
+            game: &self.game,
+            players,
+            layout: &self.layout,
+        });
+    }
+
+    /// Carries out an action chosen elsewhere, such as a computer player's
+    /// move, by the game's rules. Whatever the controls had chosen in the
+    /// position before is dropped.
+    pub fn play(
+        &mut self,
+        revision: Revision,
+        player: Color,
+        action: GameAction,
+    ) -> Result<Transition, ActionError> {
+        let transition = self.game.apply(revision, player, action)?;
+        self.sync();
+        Ok(transition)
+    }
+
+    /// Whether Back would close a choice, stop a claim or put a piece down.
+    pub fn can_go_back(&self) -> bool {
+        self.controls.can_go_back()
+    }
+
+    /// What the board shows: the game as it stands and the piece picked up.
+    pub fn presentation(&self) -> Presentation {
+        let Self {
+            game,
+            players,
+            layout,
+            controls,
+        } = self;
+        Presentation {
+            selection: controls.shown_selection(&Context {
+                game,
+                players: *players,
+                layout,
+            }),
+            ..Presentation::of(game)
+        }
+    }
+
+    fn sync(&mut self) {
+        let Self {
+            game,
+            players,
+            layout,
+            controls,
+        } = self;
+        controls.sync(&Context {
+            game,
+            players: *players,
+            layout,
+        });
+    }
+
+    /// Takes one action from the client and carries out what the controls
+    /// choose with it.
+    fn take(&mut self, action: &Action) {
+        let Self {
+            game,
+            players,
+            layout,
+            controls,
+        } = self;
+        let context = Context {
+            game,
+            players: *players,
+            layout,
+        };
+        let submit = match (ChessAction::decode(action), action) {
+            (Some(ChessAction::Hold(held)), _) => controls.hold(&context, held),
+            (Some(ChessAction::Press(button)), _) => controls.press(&context, button),
+            (Some(ChessAction::Interrupt), _) => {
+                controls.interrupt();
+                None
+            }
+            (None, Action::Pointer(pointer)) if pointer.phase == PointerPhase::Press => {
+                controls.tap(&context, pointer.position)
+            }
+            (None, _) => None,
+        };
+        let Some((player, action)) = submit else {
+            return;
+        };
+        // The controls offer only what the rules allow in this revision, so
+        // the game accepts it.
+        let accepted = self
+            .game
+            .apply(self.controls.revision(), player, action)
+            .is_ok();
+        debug_assert!(accepted, "the game refused {action:?} by {player:?}");
+        self.sync();
+    }
+
+    fn tick(&mut self, elapsed: Duration) {
+        let Self {
+            game,
+            players,
+            layout,
+            controls,
+        } = self;
+        controls.tick(
+            &Context {
+                game,
+                players: *players,
+                layout,
+            },
+            elapsed,
+        );
+    }
+}
+
+impl Scenario for ChessScenario {
+    type State = ChessState;
+    type Config = ChessConfig;
+
+    fn init(config: Self::Config, seed: u64) -> Self::State {
+        ChessState::new(config, seed)
+    }
+
+    fn step(state: &mut Self::State, actions: &[Action], dt: Duration) -> StepResult {
+        state.sync();
+        for action in actions {
+            state.take(action);
+        }
+        state.tick(dt);
+        StepResult::default()
+    }
+
+    fn observe(_state: &Self::State) -> Observation {
+        Observation {
+            payload: Vec::new(),
+        }
+    }
+
+    fn render_frame(state: &Self::State) -> RenderFrame {
+        let view = state.layout.view();
+        let mut frame = RenderFrame::new(Camera2::new(
+            RenderPoint::new(view.width / 2.0, view.height / 2.0),
+            view.height,
+        ));
+        if let Some(board) = state.layout.board() {
+            engine_chess_board::draw(&mut frame, BOARD_LAYER, &board, &state.presentation());
+        }
+        frame
+    }
+
+    fn tick_model() -> TickModel {
+        TickModel::FixedTimestep { hz: 60 }
+    }
+}

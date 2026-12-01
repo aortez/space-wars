@@ -1,0 +1,418 @@
+//! Where things go on the screen: the board, the panel of status and actions
+//! beside or below it, the pieces offered to a promoting pawn and the dialog
+//! that asks before a player resigns.
+//!
+//! The world's units are the view's pixels, with the origin at the view's
+//! bottom left and y up. The client draws text in pixels, so text sized here
+//! keeps its size against the board.
+
+use engine_chess::Square;
+use engine_chess_board::{Board, Orientation, TooSmall};
+use engine_common::{RenderPoint, RenderRect};
+
+#[cfg(test)]
+mod tests;
+
+/// The gap around the edge of the view and between things, as a share of the
+/// view's shorter side.
+const MARGIN: f32 = 0.025;
+
+/// The size of status text, as a share of the view's shorter side, and the
+/// least size, in pixels.
+const TEXT: f32 = 0.04;
+const LEAST_TEXT: f32 = 16.0;
+
+/// The distance from one line of text to the next, in text sizes.
+const LINE: f32 = 1.4;
+
+/// The lines of status: the turn or the result, what explains it, and a
+/// notice.
+const STATUS_LINES: f32 = 3.0;
+
+/// The height of a button, as a share of the view's shorter side, and the
+/// least height, in pixels.
+const BUTTON: f32 = 0.11;
+const LEAST_BUTTON: f32 = 40.0;
+
+/// A view at least this many times as wide as it is tall has room for the
+/// panel beside the board.
+const WIDE: f32 = 1.25;
+
+/// The least width of a panel beside the board, in text sizes: room for a
+/// line of about fifteen letters.
+const PANEL: f32 = 9.0;
+
+/// The width of the dialog, as a share of the board's side.
+const DIALOG: f32 = 0.84;
+
+/// The size of the view the screen is laid out for, in pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    pub width: f32,
+    pub height: f32,
+}
+
+impl View {
+    pub const fn new(width: f32, height: f32) -> Self {
+        Self { width, height }
+    }
+
+    /// This view, or the default one if either side is not a positive,
+    /// finite number.
+    fn or_default(self) -> Self {
+        let valid = |side: f32| side.is_finite() && side > 0.0;
+        if valid(self.width) && valid(self.height) {
+            self
+        } else {
+            Self::default()
+        }
+    }
+}
+
+impl Default for View {
+    /// The HyperPixel's screen, the smallest the game runs on.
+    fn default() -> Self {
+        Self::new(800.0, 480.0)
+    }
+}
+
+/// Where the panel of status and actions goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrangement {
+    /// At the board's right, in a landscape view.
+    Beside,
+    /// Below the board, in a portrait view or one nearly square.
+    Below,
+}
+
+/// A way to go on the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Toward {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl Toward {
+    pub const ALL: [Self; 4] = [Self::Up, Self::Down, Self::Left, Self::Right];
+
+    pub const fn opposite(self) -> Self {
+        match self {
+            Self::Up => Self::Down,
+            Self::Down => Self::Up,
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+
+    /// One step this way, x to the right and y up.
+    const fn step(self) -> (f32, f32) {
+        match self {
+            Self::Up => (0.0, 1.0),
+            Self::Down => (0.0, -1.0),
+            Self::Left => (-1.0, 0.0),
+            Self::Right => (1.0, 0.0),
+        }
+    }
+}
+
+/// An action the panel offers, when the game allows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ActionKind {
+    ClaimDraw,
+    Resign,
+}
+
+impl ActionKind {
+    /// Every action, in the order the panel shows them.
+    pub const ALL: [Self; 2] = [Self::ClaimDraw, Self::Resign];
+
+    const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// A button of the dialog that asks before a player resigns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DialogButton {
+    Resign,
+    Cancel,
+}
+
+/// The dialog that asks before a player resigns, over the middle of the
+/// board.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dialog {
+    pub frame: RenderRect,
+    /// Where the question goes, above the buttons.
+    pub question: RenderRect,
+    /// The button on the left.
+    pub resign: RenderRect,
+    /// The button on the right.
+    pub cancel: RenderRect,
+}
+
+impl Dialog {
+    pub fn button(&self, button: DialogButton) -> RenderRect {
+        match button {
+            DialogButton::Resign => self.resign,
+            DialogButton::Cancel => self.cancel,
+        }
+    }
+}
+
+/// The places of everything on the screen, for one view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Layout {
+    view: View,
+    arrangement: Arrangement,
+    board: Result<Board, TooSmall>,
+    status: RenderRect,
+    actions: [RenderRect; ActionKind::ALL.len()],
+    dialog: Dialog,
+    text: f32,
+}
+
+impl Layout {
+    /// Lays the screen out for `view`. The board takes as much of the view
+    /// as the panel leaves it, with White at the bottom.
+    pub fn new(view: View) -> Self {
+        let view = view.or_default();
+        let short = view.width.min(view.height);
+        let margin = short * MARGIN;
+        let text = (short * TEXT).max(LEAST_TEXT);
+        let button = (short * BUTTON).max(LEAST_BUTTON);
+        let status_height = STATUS_LINES * LINE * text;
+        let count = ActionKind::ALL.len() as f32;
+        let (arrangement, area, status, actions) = if view.width >= view.height * WIDE {
+            let side = (view.height - 2.0 * margin)
+                .min(view.width - 3.0 * margin - PANEL * text)
+                .max(0.0);
+            let area = rect(margin, (view.height - side) / 2.0, side, side);
+            let left = area.max.x + margin;
+            let width = (view.width - margin - left).max(0.0);
+            let status = rect(
+                left,
+                view.height - margin - status_height,
+                width,
+                status_height,
+            );
+            // The actions stand at the foot of the panel, the first highest.
+            let actions = std::array::from_fn(|index| {
+                let from_bottom = count - 1.0 - index as f32;
+                rect(
+                    left,
+                    margin + from_bottom * (button + margin),
+                    width,
+                    button,
+                )
+            });
+            (Arrangement::Beside, area, status, actions)
+        } else {
+            let side = (view.width - 2.0 * margin)
+                .min(view.height - 4.0 * margin - status_height - button)
+                .max(0.0);
+            // The board, the status and the actions stand together in the
+            // middle of the view.
+            let total = side + 2.0 * margin + status_height + button;
+            let top = (view.height + total) / 2.0;
+            let area = rect((view.width - side) / 2.0, top - side, side, side);
+            let status = rect(
+                area.min.x,
+                area.min.y - margin - status_height,
+                side,
+                status_height,
+            );
+            let width = (side - (count - 1.0) * margin) / count;
+            let actions = std::array::from_fn(|index| {
+                rect(
+                    area.min.x + index as f32 * (width + margin),
+                    status.min.y - margin - button,
+                    width,
+                    button,
+                )
+            });
+            (Arrangement::Below, area, status, actions)
+        };
+        Self {
+            view,
+            arrangement,
+            board: Board::fit(area, view.height, Orientation::WhiteAtBottom),
+            status,
+            actions,
+            dialog: dialog(area, margin, text, button),
+            text,
+        }
+    }
+
+    pub fn view(&self) -> View {
+        self.view
+    }
+
+    pub fn arrangement(&self) -> Arrangement {
+        self.arrangement
+    }
+
+    /// The board, unless the view is too small for one that can be read.
+    pub fn board(&self) -> Option<Board> {
+        self.board.ok()
+    }
+
+    /// Why there is no board, if there is none.
+    pub fn too_small(&self) -> Option<TooSmall> {
+        self.board.err()
+    }
+
+    /// Where the lines of status go.
+    pub fn status(&self) -> RenderRect {
+        self.status
+    }
+
+    /// Where the panel shows `kind`, when it is offered.
+    pub fn action(&self, kind: ActionKind) -> RenderRect {
+        self.actions[kind.index()]
+    }
+
+    pub fn dialog(&self) -> Dialog {
+        self.dialog
+    }
+
+    /// The size of status text, in pixels.
+    pub fn text_size(&self) -> f32 {
+        self.text
+    }
+
+    /// The square under `point`, or `None` beyond the squares.
+    pub fn square_at(&self, point: RenderPoint) -> Option<Square> {
+        self.board.ok()?.square_at(point)
+    }
+
+    /// The action whose place is under `point`, whether or not it is
+    /// offered.
+    pub fn action_at(&self, point: RenderPoint) -> Option<ActionKind> {
+        ActionKind::ALL
+            .into_iter()
+            .find(|&kind| contains(self.action(kind), point))
+    }
+
+    /// The dialog's button under `point`.
+    pub fn dialog_button_at(&self, point: RenderPoint) -> Option<DialogButton> {
+        [DialogButton::Resign, DialogButton::Cancel]
+            .into_iter()
+            .find(|&button| contains(self.dialog.button(button), point))
+    }
+
+    /// The square next to `square` on the screen, a step `toward` away, or
+    /// `None` beyond the edge of the board.
+    pub fn neighbour(&self, square: Square, toward: Toward) -> Option<Square> {
+        let board = self.board.ok()?;
+        let area = board.square_rect(square);
+        let (x, y) = toward.step();
+        let side = board.square_side();
+        board.square_at(RenderPoint::new(
+            (area.min.x + area.max.x) / 2.0 + x * side,
+            (area.min.y + area.max.y) / 2.0 + y * side,
+        ))
+    }
+
+    /// Which way the panel lies from the board.
+    pub fn toward_panel(&self) -> Toward {
+        match self.arrangement {
+            Arrangement::Beside => Toward::Right,
+            Arrangement::Below => Toward::Down,
+        }
+    }
+
+    /// Which way the panel's actions run, from the first to the last.
+    pub fn along_panel(&self) -> Toward {
+        match self.arrangement {
+            Arrangement::Beside => Toward::Down,
+            Arrangement::Below => Toward::Right,
+        }
+    }
+
+    /// Which way the pieces offered to a pawn promoting on `to` run on the
+    /// screen, from the first to the last.
+    pub fn along_promotions(&self, to: Square) -> Option<Toward> {
+        let [first, second, ..] = promotion_squares(to);
+        Toward::ALL
+            .into_iter()
+            .find(|&toward| self.neighbour(first, toward) == Some(second))
+    }
+}
+
+/// The four squares that offer a promoting pawn's pieces, in the order of
+/// [`PROMOTIONS`](crate::PROMOTIONS): the square the pawn reaches, then the
+/// next three of its file toward the middle of the board.
+pub fn promotion_squares(to: Square) -> [Square; 4] {
+    std::array::from_fn(|index| {
+        let index = index as u8;
+        let rank = if to.rank() >= 4 {
+            to.rank() - index
+        } else {
+            to.rank() + index
+        };
+        Square::new(to.file(), rank).unwrap_or(to)
+    })
+}
+
+/// Whether `point` lies in `area`. A point on the line between two areas
+/// belongs to the one to its right or above it.
+pub(crate) fn contains(area: RenderRect, point: RenderPoint) -> bool {
+    (area.min.x..area.max.x).contains(&point.x) && (area.min.y..area.max.y).contains(&point.y)
+}
+
+/// The middle of `area`.
+pub fn centre(area: RenderRect) -> RenderPoint {
+    RenderPoint::new(
+        (area.min.x + area.max.x) / 2.0,
+        (area.min.y + area.max.y) / 2.0,
+    )
+}
+
+fn rect(x: f32, y: f32, width: f32, height: f32) -> RenderRect {
+    RenderRect {
+        min: RenderPoint::new(x, y),
+        max: RenderPoint::new(x + width, y + height),
+    }
+}
+
+/// The dialog over the middle of the board's `area`: two lines for its
+/// question above two buttons side by side.
+fn dialog(area: RenderRect, margin: f32, text: f32, button: f32) -> Dialog {
+    let middle = centre(area);
+    let width = area.width() * DIALOG;
+    let height = 2.0 * LINE * text + button + 3.0 * margin;
+    let frame = rect(
+        middle.x - width / 2.0,
+        middle.y - height / 2.0,
+        width,
+        height,
+    );
+    let button_width = ((width - 3.0 * margin) / 2.0).max(0.0);
+    let resign = rect(
+        frame.min.x + margin,
+        frame.min.y + margin,
+        button_width,
+        button,
+    );
+    let cancel = rect(
+        resign.max.x + margin,
+        frame.min.y + margin,
+        button_width,
+        button,
+    );
+    let question = rect(
+        frame.min.x + margin,
+        resign.max.y + margin,
+        (width - 2.0 * margin).max(0.0),
+        2.0 * LINE * text,
+    );
+    Dialog {
+        frame,
+        question,
+        resign,
+        cancel,
+    }
+}
