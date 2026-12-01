@@ -6,6 +6,7 @@ mod controller;
 #[cfg(test)]
 mod debris_tests;
 mod drain;
+pub mod episode;
 #[cfg(test)]
 mod exit_tests;
 #[cfg(test)]
@@ -23,6 +24,7 @@ mod platform_tests;
 mod player_control;
 #[cfg(test)]
 mod player_ledge_tests;
+mod polar;
 mod responsive;
 #[cfg(test)]
 mod responsive_tests;
@@ -144,8 +146,7 @@ impl DuckEvent {
 
     fn with_player(mut scene: Self, session_id: u64, seat: u8) -> Self {
         scene.player = Some(PlayerControl::new(
-            session_id,
-            seat,
+            Some((session_id, seat)),
             1.0,
             OPENING_TICKS + PLAYER_EXIT_DELAY_TICKS,
         ));
@@ -173,8 +174,7 @@ impl DuckEvent {
             OPENING_TICKS + EXIT_DELAY_TICKS,
         );
         self.player = Some(PlayerControl::new(
-            session_id,
-            seat,
+            Some((session_id, seat)),
             self.controller.facing(),
             exit_at_tick,
         ));
@@ -185,7 +185,7 @@ impl DuckEvent {
     }
 
     pub fn player_session(&self) -> Option<(u64, u8)> {
-        self.player.as_ref().map(|p| (p.session_id, p.seat))
+        self.player.as_ref().and_then(|p| p.session)
     }
 
     pub fn dive_meter(&self) -> Option<(f32, bool)> {
@@ -208,22 +208,32 @@ impl DuckEvent {
         self.movement = Movement::new(self.width, self.radius);
     }
 
+    #[cfg(test)]
     pub fn set_player_input(&mut self, move_milli: i16, jump: bool, run: bool, dive: bool) {
+        self.set_controls(engine_common::brain_controls::CreatureControls {
+            move_milli,
+            jump,
+            run,
+            dive,
+        });
+    }
+
+    pub fn set_controls(&mut self, controls: engine_common::brain_controls::CreatureControls) {
         if self.phase == EventPhase::Resetting {
             return;
         }
         let Some(player) = &mut self.player else {
             return;
         };
-        player.move_milli = move_milli.clamp(-1000, 1000);
-        player.run_held = run;
-        player.dive_held = dive;
+        player.move_milli = controls.move_milli.clamp(-1000, 1000);
+        player.run_held = controls.run;
+        player.dive_held = controls.dive;
         // No buffered landing jump or opening-phase jump. A new press must
         // happen while running; holding the button never becomes auto-hop.
-        player.jump_pending |= jump
+        player.jump_pending |= controls.jump
             && !player.jump_held
             && matches!(self.phase, EventPhase::Running | EventPhase::Exiting);
-        player.jump_held = jump;
+        player.jump_held = controls.jump;
     }
 
     pub fn dismiss_player(&mut self, world: Option<&mut PhysicsWorld>) {
@@ -237,9 +247,10 @@ impl DuckEvent {
         world: Option<&PhysicsWorld>,
     ) -> Option<engine_common::ClockPlayerDuckState> {
         let player = self.player.as_ref()?;
+        let (session_id, seat) = player.session?;
         Some(engine_common::ClockPlayerDuckState {
-            session_id: player.session_id,
-            player: player.seat,
+            session_id,
+            player: seat,
             phase: self.phase.as_str().into(),
             phase_tick: self.phase_tick,
             move_milli: player.move_milli,
@@ -312,7 +323,6 @@ impl DuckEvent {
 
     /// Mirror the terrain and the character together, as a seed choosing the
     /// other entrance would have. Only before the world exists.
-    #[cfg(test)]
     pub fn face(&mut self, direction: f32) {
         self.terrain.direction = direction;
         self.adopt_frame();
@@ -375,7 +385,7 @@ impl DuckEvent {
         let count = if self.terrain.responsive_floor.is_some() {
             4
         } else {
-            count + usize::from(self.player.is_some())
+            count + usize::from(self.player.is_some()) + usize::from(self.brain_driven())
         };
         let world = if arena.idle() {
             let config = crate::arena::world_config(gravity, self.radius);
@@ -393,22 +403,37 @@ impl DuckEvent {
         if self.player.is_some() {
             self.insert_entrance_wall(world);
         }
+        if self.brain_driven() {
+            self.insert_edge_wall(
+                world,
+                PhysicsId::new(canonical::FAR_WALL.start),
+                self.width + self.radius,
+            );
+        }
         world
     }
 
+    /// A brain sends commands without a session, and has no turnaround rule.
+    fn brain_driven(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| p.session.is_none())
+    }
+
     fn insert_entrance_wall(&self, world: &mut PhysicsWorld) {
-        // A physical screen-edge wall replaces the bot's turnaround rule.
-        // The far end remains open so the player can walk through the exit.
+        // A physical screen-edge wall replaces the bot's turnaround rule. The
+        // floor runs on past the edge, so without it the duck walks off view.
         let entity = PhysicsId::new(canonical::ENTRANCE_WALL.start);
+        self.insert_edge_wall(world, entity, -self.radius);
+    }
+
+    /// Close the course at course-frame `x`, the wall's centre, over the
+    /// whole view height. An existing wall with the same id is kept.
+    fn insert_edge_wall(&self, world: &mut PhysicsWorld, entity: PhysicsId, x: f32) {
         let id = BodyId::new(entity, BodyRole::PRIMARY);
         if world.motion(id).is_some() {
             return;
         }
         let height = self.layout.bounds_max.y - self.layout.bounds_min.y;
-        let position = self.physics_position(Vec2::new(
-            -self.radius,
-            self.layout.bounds_min.y + height * 0.5,
-        ));
+        let position = self.physics_position(Vec2::new(x, self.layout.bounds_min.y + height * 0.5));
         let mut wall = ColliderSpec::cuboid(
             ColliderId::new(entity, ColliderRole::PRIMARY, 0),
             self.radius,
@@ -764,6 +789,12 @@ impl DuckEvent {
         }
         if self.phase == EventPhase::Running && self.exit_visible() {
             self.enter(EventPhase::Exiting);
+            // A player's far end is always open. A brain's opens with the exit.
+            if self.brain_driven()
+                && let Some(world) = arena.held_mut(Owner::Visit)
+            {
+                world.remove_entity(PhysicsId::new(canonical::FAR_WALL.start));
+            }
         }
         if let Some(world) = arena.held_mut(Owner::Visit) {
             self.advance_flaps(world);
@@ -834,7 +865,7 @@ impl DuckEvent {
                                 }
                 {
                     self.reset(Some(world), ClockDuckOutcome::Exited);
-                } else if self.player.is_none() && self.tick >= DUCK_TICKS - RESET_TICKS {
+                } else if self.player_session().is_none() && self.tick >= DUCK_TICKS - RESET_TICKS {
                     self.reset(Some(world), ClockDuckOutcome::TimedOut);
                 }
             }

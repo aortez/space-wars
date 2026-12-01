@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod brain_assembly;
+pub mod duck_recipe;
 pub mod evolution;
 pub mod genome_library;
 pub mod line_diagnostic;
@@ -14,6 +15,7 @@ pub mod ship_curriculum;
 pub mod ship_perception;
 pub mod ship_qualification;
 pub mod ship_training;
+pub mod trainer;
 pub mod training_history;
 pub mod training_job;
 pub mod training_validation;

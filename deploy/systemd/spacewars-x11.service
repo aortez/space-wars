@@ -1,0 +1,23 @@
+[Unit]
+Description=Space Wars on the local display
+After=systemd-user-sessions.service
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=spacewars
+Group=spacewars
+SupplementaryGroups=video input tty audio
+StateDirectory=spacewars
+StateDirectoryMode=0750
+WorkingDirectory=/var/lib/spacewars
+Environment=HOME=/var/lib/spacewars
+Environment=SLINT_BACKEND=winit
+ExecStart=/usr/bin/xinit /opt/space-wars/bin/spacewars-x11-session -- :0 vt7 -keeptty -noreset -nolisten tcp
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

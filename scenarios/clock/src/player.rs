@@ -2,6 +2,7 @@
 //! Player input is a command source, not a different actor or physics world.
 use super::*;
 use arena::Owner;
+use engine_common::brain_controls::CreatureControls;
 use events::duck::{DuckEvent, DuckView};
 
 /// A complete setpoint, guarded against another controller or an old visit.
@@ -15,6 +16,17 @@ pub struct ClockDuckInput {
     pub run: bool,
     /// Down intent: release a ledge, otherwise dive while swimming.
     pub dive: bool,
+}
+
+impl From<ClockDuckInput> for CreatureControls {
+    fn from(input: ClockDuckInput) -> Self {
+        Self {
+            move_milli: input.move_milli,
+            jump: input.jump,
+            run: input.run,
+            dive: input.dive,
+        }
+    }
 }
 
 impl ClockDuckInput {
@@ -128,10 +140,15 @@ impl ClockState {
             self.event_notice = Some(("Tanks is using the arena", self.schedule.tick + 120));
             return;
         }
-        // The birds at the chess board have the scene to themselves, and no
-        // player takes either of them over.
-        if let Some(notice) = self.chess_notice() {
-            self.event_notice = Some((notice, self.schedule.tick + 2 * u64::from(FIXED_HZ)));
+        // The birds at the chess board make room for a player: they pack up
+        // and go, as for Next. The player joins with a press once they and
+        // their board have gone, so nothing waits in a queue, and no player
+        // takes either bird over.
+        if self.chess_visit.is_some() {
+            self.pack_chess_visit(chess::Ending::Player);
+            self.event_notice = self
+                .chess_notice()
+                .map(|notice| (notice, self.schedule.tick + 2 * u64::from(FIXED_HZ)));
             return;
         }
         let session = self.player_duck_sequence + 1;
@@ -255,7 +272,7 @@ impl ClockState {
         if let Some(duck) = &mut self.duck_visit
             && duck.player_session() == Some((input.session_id, input.player))
         {
-            duck.set_player_input(input.move_milli, input.jump, input.run, input.dive);
+            duck.set_controls(input.into());
         }
     }
 

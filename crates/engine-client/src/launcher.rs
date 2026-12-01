@@ -181,6 +181,9 @@ impl Launcher {
     }
 
     pub(crate) fn start_automatic(self: &Rc<Self>, activity: &crate::autostart::Activity) {
+        let crate::autostart::ActivityTarget::Scenario(scenario) = activity.target else {
+            return;
+        };
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -198,7 +201,7 @@ impl Launcher {
             window.get_raster_only(),
             "automatic_launch",
         );
-        launch.scenario = activity.scenario.into();
+        launch.scenario = scenario.into();
         if activity.repeat_matches {
             launch.seed = crate::match_world::fresh_seed(launch.seed);
             effective.spacewars.player_1_controller =
@@ -680,7 +683,7 @@ mod tests {
             .start_automatic(&crate::autostart::Activity {
                 id: "clock",
                 label: "Clock",
-                scenario: "clock",
+                target: crate::autostart::ActivityTarget::Scenario("clock"),
                 repeat_matches: false,
             });
         harness.wait_for(|| !harness.window.get_launcher_busy());

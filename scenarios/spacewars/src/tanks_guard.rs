@@ -7,7 +7,12 @@
 //! round ends, the guard reads the round's record in the frame of the planet
 //! the tank stands on, and the bracket learns from it. The guard begins
 //! again, from the start elevation, whenever its target or its tank moves,
-//! and once its tank settles if it began before then.
+//! and once its tank settles if it began before then. It aims ahead of an
+//! opponent that flies, where the opponent would stand once the round came
+//! down if it moved on as it moves now. It seeks that point from where the
+//! opponent stands, and aims there if it finds one that a round reaches,
+//! within [`LEAD_LIMIT`] and no lower than the surface, or than the opponent if
+//! it is lower already. Otherwise it aims where the opponent stands.
 //!
 //! A guard that can fight no opponent from where its settled tank stands
 //! drives the tank a little way: toward a target out of reach or blocked,
@@ -28,14 +33,18 @@ use engine_rapier::cannon::{
 
 use super::ballistics::{self, Descent};
 use super::{
-    MAX_OPPONENTS, Opponent, ShotBody, ShotOutcome, ShotStop, Sight, TankCommand, TankId, TankShot,
-    TankShotId,
+    MAX_OPPONENTS, MAX_TANKS, Opponent, ShotBody, ShotOutcome, ShotStop, Sight, TankCommand,
+    TankId, TankShot, TankShotId, Tanks,
 };
 use crate::SpacewarsState;
 
 /// How often a guard plans, in ticks. Between plans its tank keeps the command
 /// the guard last gave it.
 pub const GUARD_PLAN_TICKS: u64 = 6;
+/// The most guards that plan in one step. A world holds at most [`MAX_TANKS`]
+/// tanks, and each guard takes a turn that the fewest others plan on, so the
+/// cost of a step's plans is bounded.
+pub const GUARD_PLANS_PER_STEP: usize = MAX_TANKS.div_ceil(GUARD_PLAN_TICKS as usize);
 /// How far from its barrel's pivot a guard looks for opponents.
 pub const GUARD_RANGE: f32 = 120.0;
 /// The most a tank's chassis may move against the ground under it, in units
@@ -48,6 +57,18 @@ pub const STILL_SPIN: f32 = 0.2;
 pub const STILL_TICKS: u64 = 30;
 /// The elevation a guard aims at a new target from, as Scorched's CPUs do.
 pub const START_ELEVATION: f32 = 50.0_f32.to_radians();
+/// How far a guard aims ahead of an opponent that flies: where the opponent
+/// would stand once the round came down to it, if it moved on as it moves
+/// now. For one that would move farther while the round flew, the guard aims
+/// where it stands. A ship flying 3 a second goes this far in the 10 seconds a
+/// round lasts.
+pub const LEAD_LIMIT: f32 = 30.0;
+/// How near to where an opponent that flies would stand as a round came down a
+/// guard's aim ahead of the opponent must come.
+const LEAD_ERROR: f32 = 0.5;
+/// How many rounds a guard reckons at most, after the one to where an opponent
+/// that flies stands, as it seeks where to aim ahead of the opponent.
+const LEAD_STEPS: usize = 8;
 /// How far from its center of mass a tank's hull, and the circles a blast
 /// meets the tank as, reach: about 2.6. A rover's reach about as far, and a
 /// pilot's on foot less.
@@ -108,8 +129,9 @@ pub enum GuardHold {
     Driving,
     /// A round it fired is in flight.
     RoundInFlight,
-    /// A friend of its tank stands within the target's [`friend_clearance`],
-    /// where a round that strikes the target could harm the friend too.
+    /// A friend of its tank stands within the target's [`friend_clearance`]
+    /// of the target, or of where the guard aims ahead of it, where a round
+    /// that strikes the target could harm the friend too.
     FriendNear,
     /// Even the least power that brings a round down at its target's height
     /// carries the round more than 1.5 past it: at the guard's elevation, as
@@ -118,8 +140,8 @@ pub enum GuardHold {
     TooClose,
     /// At the guard's elevation, no power the cannon has brings a round down
     /// at its target before the round expires. The guard aims from the start
-    /// elevation, and raises the barrel only for a target too close or for
-    /// what its rounds show.
+    /// elevation, and raises the barrel only for a target too close, to aim
+    /// ahead of one that flies, or for what its rounds show.
     OutOfReach,
     /// Two rounds in a row met something in their arcs with the barrel as
     /// high as a guard raises it, so the guard holds its fire at its target
@@ -150,10 +172,11 @@ pub enum GuardHalt {
 }
 
 /// How near a friend of a guard's tank may stand to `target`, center of mass
-/// to center of mass, before the guard holds its fire at the target. A round
-/// that strikes the target bursts within a round's radius of its hull, and
-/// the blast reaches 5 from there, so a friend this far off is beyond it. It
-/// reckons the friend a tank, as the friends of a government's tank are.
+/// to center of mass, before the guard holds its fire at the target. The guard
+/// holds it too for a friend that near where it aims ahead of the target. A
+/// round that strikes the target bursts within a round's radius of its hull,
+/// and the blast reaches 5 from there, so a friend this far off is beyond it.
+/// It reckons the friend a tank, as the friends of a government's tank are.
 pub fn friend_clearance(target: ShotBody) -> f32 {
     let reach = match target {
         ShotBody::Ship(_) => SHIP_REACH,
@@ -168,8 +191,8 @@ pub enum GuardLesson {
     /// What the round showed of its power.
     Learned(Outcome),
     /// The round was fired at another target, from another place or at
-    /// another elevation, or its target moved before it ended, so it showed
-    /// nothing of the power now.
+    /// another elevation, or its target stood more than a unit from where the
+    /// round was aimed as it ended, so it showed nothing of the power now.
     Stale,
 }
 
@@ -182,6 +205,10 @@ pub struct GuardObservation {
     /// The elevation and power it aims with.
     pub elevation: f32,
     pub power: f32,
+    /// How far ahead of its target it laid its aim at its last plan: 0 where
+    /// it aimed at the target where it stood, and where it drove its tank or
+    /// had no target.
+    pub lead: f32,
     /// Whether the last round it learned from, since it last began, struck
     /// its target.
     pub confident: bool,
@@ -210,6 +237,9 @@ pub struct GuardObservation {
 /// A tank's guard.
 #[derive(Debug, Clone)]
 pub(super) struct Guard {
+    /// The guard plans on the steps whose tick leaves this remainder by
+    /// [`GUARD_PLAN_TICKS`].
+    turn: u64,
     target: Option<ShotBody>,
     bracket: Bracket,
     geometry: Option<Geometry>,
@@ -237,6 +267,7 @@ pub(super) struct Guard {
     sighted: Option<(ShotBody, u64)>,
     /// The tick from which the tank has stood still, while it does.
     still_since: Option<u64>,
+    lead: f32,
     hold: Option<GuardHold>,
     last: Option<GuardLesson>,
     fired: u32,
@@ -263,6 +294,7 @@ struct Frame {
     /// The planet's index among the world's planets.
     planet: usize,
     center: Vec2,
+    radius: f32,
     velocity: Vec2,
     /// How far the planet has turned, in radians.
     angle: f32,
@@ -298,6 +330,7 @@ impl Frame {
         (pulled && mu.is_finite() && mu > 0.0).then_some(Self {
             planet: index,
             center: motion.position,
+            radius: planet.radius,
             velocity: motion.linear_velocity,
             angle: motion.angle,
             spin: motion.angular_velocity,
@@ -314,6 +347,11 @@ impl Frame {
     /// `vector` in the axes of the planet's turning frame.
     fn vector(self, vector: Vec2) -> Vec2 {
         vector.rotate_radians(-self.angle)
+    }
+
+    /// Where `point` of the planet's turning frame stands in the world.
+    fn world(self, point: Vec2) -> Vec2 {
+        self.center + point.rotate_radians(self.angle)
     }
 
     /// The frame as it stood `since` seconds before: the planet's center and
@@ -375,6 +413,8 @@ struct Fall {
     carried: Vec2,
     spin: f32,
     mu: f32,
+    /// The planet's radius.
+    radius: f32,
 }
 
 /// What power reaches a target at an elevation.
@@ -386,6 +426,15 @@ enum Reach {
     TooClose,
     /// No power brings a round down at it before the round expires.
     TooFar,
+}
+
+/// The elevations a guard begins a geometry at: [`START_ELEVATION`], raised
+/// [`RAISE`] at a time up to the highest a guard raises the barrel.
+fn elevations() -> impl Iterator<Item = f32> {
+    let raised = |&elevation: &f32| {
+        (elevation < MAX_RAISED_ELEVATION).then(|| (elevation + RAISE).min(MAX_RAISED_ELEVATION))
+    };
+    std::iter::successors(Some(START_ELEVATION), raised)
 }
 
 /// `angle` wrapped into (-π, π].
@@ -402,6 +451,16 @@ fn along(from: Vec2, to: Vec2) -> f32 {
 }
 
 impl Fall {
+    /// Where a round fired at `elevation` with `power` leaves the muzzle,
+    /// from the planet's center, and its velocity against the center, both in
+    /// the axes of the planet's turning frame.
+    fn launch(self, elevation: f32, power: f32) -> (Vec2, Vec2) {
+        let geometry = self.geometry;
+        let direction = cannon::direction(elevation, geometry.facing(), geometry.up);
+        let muzzle = geometry.pivot + direction * cannon::BARREL_LENGTH;
+        (muzzle, direction * power + self.carried)
+    }
+
     /// How far past the target, in radians about the planet's center, a
     /// round fired at `elevation` with `power` comes down to the target's
     /// height, with the target turning as the planet does. Negative short of
@@ -410,9 +469,7 @@ impl Fall {
     fn overshoot(self, elevation: f32, power: f32) -> f32 {
         let geometry = self.geometry;
         let facing = geometry.facing();
-        let direction = cannon::direction(elevation, facing, geometry.up);
-        let muzzle = geometry.pivot + direction * cannon::BARREL_LENGTH;
-        let velocity = direction * power + self.carried;
+        let (muzzle, velocity) = self.launch(elevation, power);
         let radius = geometry.target.length();
         let lifetime = cannon::ROUND_LIFETIME_TICKS as f32 / 60.0;
         let (sweep, time) = match ballistics::descent(muzzle, velocity, self.mu, radius) {
@@ -428,6 +485,17 @@ impl Fall {
         let target = wrap(geometry.target.y.atan2(geometry.target.x) - muzzle.y.atan2(muzzle.x));
         // Facing 1 is clockwise of up, which turns the angle down.
         -facing * (sweep - self.spin * time - target)
+    }
+
+    /// How long a round fired at `elevation` with `power` flies before it
+    /// comes down to the target's height, in seconds, if it comes down.
+    fn flight(self, elevation: f32, power: f32) -> Option<f32> {
+        let (muzzle, velocity) = self.launch(elevation, power);
+        let radius = self.geometry.target.length();
+        match ballistics::descent(muzzle, velocity, self.mu, radius) {
+            Descent::Lands { time, .. } => Some(time),
+            Descent::Below | Descent::Above => None,
+        }
     }
 
     /// The power that reaches the target at `elevation`.
@@ -479,18 +547,95 @@ impl Fall {
         }
     }
 
-    /// The elevation a guard begins a geometry at, and how its rounds reach
-    /// the target from there: the start elevation, raised [`RAISE`] at a time
-    /// up to the highest a guard raises the barrel, while the target is too
-    /// close.
-    fn begin(self) -> (f32, Reach) {
-        let mut elevation = START_ELEVATION;
-        let mut reach = self.reach(elevation);
-        while reach == Reach::TooClose && elevation < MAX_RAISED_ELEVATION {
-            elevation = (elevation + RAISE).min(MAX_RAISED_ELEVATION);
-            reach = self.reach(elevation);
+    /// This fall with its target moved on to where an opponent moving at
+    /// `velocity` against the ground, in the axes of the planet's turning
+    /// frame, would stand as a round fired at `elevation` came down there, and
+    /// the power that takes the round there. The guard seeks how long that
+    /// takes by the secant method, in at most [`LEAD_STEPS`] rounds after the
+    /// one to the opponent where it stands. None unless it finds a round that
+    /// reaches within [`LEAD_ERROR`] of where the opponent would stand as it
+    /// came down, no farther than [`LEAD_LIMIT`] from where the opponent stands
+    /// now, and no lower than the planet's surface, or than the opponent if it
+    /// is lower already.
+    fn lead(self, elevation: f32, velocity: Vec2) -> Option<(Self, f32)> {
+        let speed = velocity.length();
+        // This fall aimed where the opponent would stand after `time`, the
+        // power that reaches there, and how long that round flies.
+        let toward = |time: f32| {
+            let mut aimed = self;
+            aimed.geometry.target = self.geometry.target + velocity * time;
+            let Reach::Power(power) = aimed.reach(elevation) else {
+                return None;
+            };
+            Some((aimed, power, aimed.flight(elevation, power)?))
+        };
+        // The gap is how much longer the round to a point flies than the
+        // opponent takes to get there.
+        let longest = LEAD_LIMIT / speed;
+        let (mut last, mut gap) = (0.0, toward(0.0)?.2);
+        let mut time = gap.min(longest);
+        for _ in 0..LEAD_STEPS {
+            let Some((aimed, power, flight)) = toward(time) else {
+                // No round reaches there, so the guard tries halfway back.
+                time = 0.5 * (time + last);
+                continue;
+            };
+            let next_gap = flight - time;
+            if next_gap.abs() * speed <= LEAD_ERROR {
+                let floor = self.radius.min(self.geometry.target.length());
+                let above = aimed.geometry.target.length() >= floor;
+                return above.then_some((aimed, power));
+            }
+            let next = time - next_gap * (time - last) / (next_gap - gap);
+            let next = next.clamp(0.0, longest);
+            // The search goes nowhere once the gap stays the same, or the next
+            // time would be past the longest again.
+            if next_gap == gap || next == time {
+                break;
+            }
+            (last, gap, time) = (time, next_gap, next);
         }
-        (elevation, reach)
+        None
+    }
+
+    /// The elevation a guard begins at for a target where it stands, and how
+    /// its rounds reach the target from there: the first of its [`elevations`]
+    /// at which the target isn't too close, or else the highest.
+    fn rise(self) -> (f32, Reach) {
+        elevations()
+            .map(|elevation| (elevation, self.reach(elevation)))
+            .find(|&(_, reach)| reach != Reach::TooClose)
+            .unwrap_or((MAX_RAISED_ELEVATION, Reach::TooClose))
+    }
+
+    /// This fall as a guard aims it at `elevation` at a target moving at
+    /// `velocity` against the ground: ahead of the target, as [`Self::lead`]
+    /// does, if it can, and otherwise at the target where it stands.
+    fn ahead(self, elevation: f32, velocity: Vec2) -> Self {
+        if velocity == Vec2::ZERO {
+            return self;
+        }
+        self.lead(elevation, velocity)
+            .map_or(self, |(aimed, _)| aimed)
+    }
+
+    /// The elevation a guard begins a geometry at for a target moving at
+    /// `velocity` against the ground, the fall it aims in there, as
+    /// [`Self::ahead`] aims it, and how its rounds reach there. For a target
+    /// that flies, that is the first of its [`elevations`] at which it can aim
+    /// ahead of the target. Failing one, and for one that stands still, it is
+    /// the elevation [`Self::rise`] finds for the target where it stands.
+    fn begin(self, velocity: Vec2) -> (f32, Self, Reach) {
+        let leading = (velocity != Vec2::ZERO).then(|| {
+            elevations().find_map(|elevation| {
+                let (aimed, power) = self.lead(elevation, velocity)?;
+                Some((elevation, aimed, Reach::Power(power)))
+            })
+        });
+        leading.flatten().unwrap_or_else(|| {
+            let (elevation, reach) = self.rise();
+            (elevation, self, reach)
+        })
     }
 }
 
@@ -557,6 +702,9 @@ struct Choice {
     body: ShotBody,
     /// Where its center of mass is.
     position: Vec2,
+    /// How it moves against the ground, in the axes of the planet's turning
+    /// frame, as the guard leads it: still for one that doesn't fly.
+    velocity: Vec2,
     /// Why the guard holds its fire at it, whatever its rounds would do.
     hold: Option<GuardHold>,
 }
@@ -626,10 +774,12 @@ impl Drive {
     }
 }
 
-/// Whether the target of `shot` had moved a unit over the ground, by the
-/// time the round ended, from where it stood in the `geometry` the round was
-/// fired in. `frame`, read at `tick`, tells where the planet stood and how it
-/// had turned as the round ended, a few ticks before.
+/// Whether the target of `shot` stood more than a unit from where the round
+/// was aimed in `geometry`, the geometry it was fired in, by the time the
+/// round ended: from where the target stood, or for one that flies, from
+/// where the guard reckoned it would stand. `frame`, read at `tick`, tells
+/// where the planet stood and how it had turned as the round ended, a few
+/// ticks before.
 fn moved(shot: &TankShot, geometry: Geometry, frame: Frame, tick: u64) -> bool {
     let (Some(target), Some(end)) = (shot.flight.target, &shot.end) else {
         return false;
@@ -643,9 +793,11 @@ fn moved(shot: &TankShot, geometry: Geometry, frame: Frame, tick: u64) -> bool {
 }
 
 impl Guard {
-    /// A guard that has seen its tank's shots up to `seen`.
-    pub(super) fn new(seen: Option<TankShotId>) -> Self {
+    /// A guard that plans on `turn` and has seen its tank's shots up to
+    /// `seen`.
+    pub(super) fn new(turn: u64, seen: Option<TankShotId>) -> Self {
         Self {
+            turn,
             target: None,
             bracket: Bracket::new(START_ELEVATION, cannon::MIN_POWER),
             geometry: None,
@@ -658,6 +810,7 @@ impl Guard {
             seen,
             sighted: None,
             still_since: None,
+            lead: 0.0,
             hold: Some(GuardHold::NoTarget),
             last: None,
             fired: 0,
@@ -679,6 +832,7 @@ impl Guard {
             hold: self.hold,
             elevation: self.bracket.elevation,
             power: self.bracket.power,
+            lead: self.lead,
             confident: self.bracket.confident,
             pending: self.pending.map(|(id, _)| id),
             last: self.last,
@@ -697,6 +851,7 @@ impl Guard {
     /// for the tank or its planet's pull isn't known yet.
     pub(super) fn plan(&mut self, state: &mut SpacewarsState, id: TankId) -> Option<TankCommand> {
         self.plans += 1;
+        self.lead = 0.0;
         let tank = state.physics.tanks.actors.get(&id)?;
         let chassis = tank.assembly.bodies()[0];
         let blocked = tank.blocked;
@@ -711,6 +866,7 @@ impl Guard {
             carried: frame.vector(carried),
             spin: frame.spin,
             mu: frame.mu,
+            radius: frame.radius,
         };
 
         let ground = frame.ground_velocity(center);
@@ -743,19 +899,31 @@ impl Guard {
             up: frame.vector(up),
             target: frame.point(position),
         };
-        // The guard reaches an opponent if the elevation it would begin at for
-        // the opponent reaches it, with the tank at rest where it stands, so
-        // that the ground under the barrel's pivot carries the round.
+        // The guard leads an opponent that flies by how it moves against the
+        // ground, and fights others where they stand.
+        let velocity = |opponent: &Opponent| match opponent.body {
+            ShotBody::Ship(_) => {
+                let motion = opponent.motion;
+                frame.vector(motion.velocity - frame.ground_velocity(motion.position))
+            }
+            _ => Vec2::ZERO,
+        };
+        // The guard reaches an opponent moving at a velocity if the elevation
+        // it would begin at for the opponent reaches where it would aim, with
+        // the tank at rest where it stands, so that the ground under the
+        // barrel's pivot carries the round. `aims` tells where that is.
         let resting = frame.vector(frame.ground_velocity(pivot) - frame.velocity);
-        let reaches = |geometry| {
+        let aims = |geometry, velocity| {
             let fall = Fall {
                 carried: resting,
                 ..fall(geometry)
             };
-            matches!(fall.begin().1, Reach::Power(_))
+            let (_, aimed, reach) = fall.begin(velocity);
+            matches!(reach, Reach::Power(_)).then(|| frame.world(aimed.geometry.target))
         };
+        let reaches = |geometry, velocity| aims(geometry, velocity).is_some();
         let opponents = state.tank_opponents(id, GUARD_RANGE);
-        let choice = self.choose(state, id, &opponents, aim, reaches);
+        let choice = self.choose(state, id, &opponents, aim, velocity, aims);
         // The tank sees every target the guard chooses but a hidden one.
         if let Some(choice) = choice.filter(|choice| choice.hold != Some(GuardHold::Hidden)) {
             self.sighted = Some((choice.body, state.tick));
@@ -777,8 +945,9 @@ impl Guard {
                 .filter(|&geometry| home && Drive::way(geometry, drive.toward) == drive.way);
             // The move drives on a unit past where the guard could first fight
             // an opponent.
-            let fights =
-                choice.is_some_and(|choice| choice.hold.is_none() && reaches(aim(choice.position)));
+            let fights = choice.is_some_and(|choice| {
+                choice.hold.is_none() && reaches(aim(choice.position), choice.velocity)
+            });
             drive.reached = if fights {
                 drive.reached.or(Some(here))
             } else {
@@ -844,18 +1013,27 @@ impl Guard {
             self.target = Some(target);
             self.geometry = None;
         }
-        let geometry = aim(choice.position);
+        let unled = fall(aim(choice.position));
         // Each geometry begins from the start elevation, and the barrel rises
-        // as it begins only while the target is too close. So the barrel comes
-        // down again once its target no longer needs it raised, and between
-        // beginnings it moves only for what rounds show. The hull's motion as
-        // the tank fires carries the round, so a geometry begun before the
-        // tank settled begins again once it has.
+        // as it begins only while the target is too close, or until the guard
+        // can aim ahead of one that flies. So the barrel comes down again once
+        // its target no longer needs it raised, and between beginnings it moves
+        // only for what rounds show. The hull's motion as the tank fires
+        // carries the round, so a geometry begun before the tank settled begins
+        // again once it has.
         let resettled = settled && !self.began_settled;
-        if resettled || self.geometry.is_none_or(|old| !old.matches(geometry)) {
-            self.begin(fall(geometry), settled);
-        }
-        let mut reach = fall(geometry).reach(self.bracket.elevation);
+        // The aim the guard keeps while the geometry it began holds: ahead of a
+        // target that flies by the flight of a round fired at the bracket's
+        // elevation.
+        let kept = self.geometry.filter(|_| !resettled).and_then(|begun| {
+            let aimed = unled.ahead(self.bracket.elevation, choice.velocity);
+            begun.matches(aimed.geometry).then_some(aimed)
+        });
+        let mut aimed = match kept {
+            Some(aimed) => aimed,
+            None => self.begin(unled, choice.velocity, settled),
+        };
+        let mut reach = aimed.reach(self.bracket.elevation);
 
         self.hold = if !settled {
             Some(GuardHold::Moving)
@@ -871,9 +1049,9 @@ impl Guard {
             // reaches it from the barrel as the guard began it. Then the guard
             // begins again if a new beginning reaches the target.
             let reached = matches!(reach, Reach::Power(_));
-            if !raised && !reached && reaches(geometry) {
-                self.begin(fall(geometry), settled);
-                reach = fall(geometry).reach(self.bracket.elevation);
+            if !raised && !reached && reaches(unled.geometry, choice.velocity) {
+                aimed = self.begin(unled, choice.velocity, settled);
+                reach = aimed.reach(self.bracket.elevation);
             }
             let hold = match reach {
                 Reach::Power(_) => None,
@@ -885,8 +1063,16 @@ impl Guard {
             if raised && let (Some(hold), Some(begun)) = (hold, self.geometry) {
                 self.spend(target, begun, hold);
             }
-            hold
+            // An aim the guard keeps ahead of its target may lie elsewhere than
+            // the one it judged as it chose, so it looks for a friend near the
+            // aim it would fire at.
+            hold.or_else(|| {
+                let aimed = frame.world(aimed.geometry.target);
+                let near = state.tank_friend_near(id, aimed, friend_clearance(target));
+                near.map(|_| GuardHold::FriendNear)
+            })
         };
+        let geometry = aimed.geometry;
         // The guard drives toward a target out of reach or blocked, and away
         // from one too close.
         let toward = match self.hold {
@@ -901,6 +1087,7 @@ impl Guard {
                 return Some(command);
             }
         }
+        self.lead = geometry.target.distance_to(unled.geometry.target);
         // A round fired now tells of the geometry the guard began, with the
         // hull's motion as the tank fires it.
         if self.hold.is_none() {
@@ -920,9 +1107,9 @@ impl Guard {
     /// Follows tank `id`'s shots: takes the newest it hasn't seen for the
     /// round it fired, and learns from that round once it ends. A round fired
     /// in the geometry the guard last began for, at the bracket's elevation,
-    /// at a target that kept its place on the ground, shows the bracket of
-    /// its power, against the fall the guard reckoned as it fired the round.
-    /// Any other is stale.
+    /// at a target that came within a unit of where the guard aimed, shows the
+    /// bracket of its power, against the fall the guard reckoned as it fired
+    /// the round. Any other is stale.
     fn follow(&mut self, state: &SpacewarsState, id: TankId, frame: Frame) {
         let newest = state.tank_shots(id).map(|shot| shot.id).max();
         if newest > self.seen {
@@ -987,17 +1174,20 @@ impl Guard {
         self.last = Some(GuardLesson::Learned(outcome));
     }
 
-    /// Begins the geometry `fall` comes down in: aims from the start
-    /// elevation, raised while the target is too close, and brackets the
-    /// power afresh. `settled` tells whether the tank has settled.
-    fn begin(&mut self, fall: Fall, settled: bool) {
+    /// Begins a geometry for the target `fall` comes down at, moving at
+    /// `velocity` against the ground: aims as [`Fall::begin`] does, brackets
+    /// the power afresh and gives the fall it aims in. `settled` tells whether
+    /// the tank has settled.
+    fn begin(&mut self, fall: Fall, velocity: Vec2, settled: bool) -> Fall {
+        let (elevation, fall, _) = fall.begin(velocity);
         self.geometry = Some(fall.geometry);
         self.began_settled = settled;
         self.blocked_high = false;
-        self.bracket.elevation = fall.begin().0;
-        self.began_at = self.bracket.elevation;
+        self.bracket.elevation = elevation;
+        self.began_at = elevation;
         let rough = |elevation| fall.rough(elevation);
         self.bracket.restart(rough, cannon::MAX_POWER);
+        fall
     }
 
     /// Sets out on `drive`, with the barrel turned toward the move's target in
@@ -1070,22 +1260,28 @@ impl Guard {
     }
 
     /// The opponent the guard fights, of the `opponents` its tank tells. The
-    /// guard prefers one its tank sees, that `reaches` in the geometry `aim`
-    /// gives from where the tank stands, that isn't spent, and with no friend
-    /// of the tank within its [`friend_clearance`]. Of those, it keeps its
-    /// target, though another comes nearer, or else takes the nearest. It also
-    /// keeps its target until the tank hasn't seen it for [`RETAIN_TICKS`].
-    /// Failing all that, it fights its target or else the nearest opponent the
-    /// tank sees, and holds its fire if a friend stands near or the opponent is
-    /// spent. The tank looks along a sight line only to an opponent the guard
-    /// would choose by it, and along each at most once.
+    /// guard prefers one its tank sees that isn't spent, that it reaches from
+    /// where the tank stands, and with no friend of the tank within its
+    /// [`friend_clearance`] of it or of where the guard would aim at it. `aims`
+    /// gives that point, if the guard reaches it, in the geometry `aim` gives,
+    /// for an opponent moving as `velocity` tells the guard leads it. Of those
+    /// opponents, it keeps its target, though another comes nearer, or else
+    /// takes the nearest. It also keeps its target until the tank hasn't seen
+    /// it for [`RETAIN_TICKS`]. Failing all that, it fights its target or else
+    /// the nearest opponent the tank sees, and holds its fire if a friend
+    /// stands near or the opponent is spent. The tank looks along a sight line
+    /// only to an opponent the guard would choose by it, and along each at most
+    /// once. Where to aim takes many flights to reckon for an opponent that
+    /// flies, so the guard reckons it only for an opponent it judges, and for
+    /// each at most once.
     fn choose(
         &mut self,
         state: &mut SpacewarsState,
         id: TankId,
         opponents: &[Opponent],
         aim: impl Fn(Vec2) -> Geometry,
-        reaches: impl Fn(Geometry) -> bool,
+        velocity: impl Fn(&Opponent) -> Vec2,
+        aims: impl Fn(Geometry, Vec2) -> Option<Vec2>,
     ) -> Option<Choice> {
         // A target stays spent while it and the tank keep their places.
         self.spent.retain(|spent| {
@@ -1099,23 +1295,35 @@ impl Guard {
             let spent = self.spent.iter().find(|spent| spent.body == body);
             spent.map(|spent| spent.hold)
         };
-        let friend_near = |state: &SpacewarsState, n: usize| {
+        // Where the guard would aim at each opponent it isn't spent on, if it
+        // reaches it.
+        let mut aimed_at = [None; MAX_OPPONENTS];
+        let mut ahead = |n: usize| {
+            *aimed_at[n].get_or_insert_with(|| {
+                let opponent = &opponents[n];
+                let aimed = || aims(aim(opponent.motion.position), velocity(opponent));
+                spent(n).is_none().then(aimed).flatten()
+            })
+        };
+        let friend_near = |state: &SpacewarsState, n: usize, ahead: Option<Vec2>| {
             let opponent = &opponents[n];
             let clearance = friend_clearance(opponent.body);
-            let position = opponent.motion.position;
-            state.tank_friend_near(id, position, clearance).is_some()
+            let points = [Some(opponent.motion.position), ahead];
+            points
+                .into_iter()
+                .flatten()
+                .any(|point| state.tank_friend_near(id, point, clearance).is_some())
         };
         let kept = self.target.and_then(|target| {
             opponents
                 .iter()
                 .position(|opponent| opponent.body == target)
         });
-        let open: Vec<bool> = (0..opponents.len())
-            .map(|n| {
-                let geometry = aim(opponents[n].motion.position);
-                spent(n).is_none() && reaches(geometry) && !friend_near(state, n)
-            })
-            .collect();
+        // An opponent is open to the guard if it reaches it and no friend
+        // stands near.
+        let mut open = |state: &SpacewarsState, n: usize| {
+            ahead(n).is_some_and(|at| !friend_near(state, n, Some(at)))
+        };
         let mut sight = [None; MAX_OPPONENTS];
         let mut sees = |state: &mut SpacewarsState, n: usize| {
             *sight[n].get_or_insert_with(|| {
@@ -1125,11 +1333,12 @@ impl Guard {
         let choice = |n: usize, hold| Choice {
             body: opponents[n].body,
             position: opponents[n].motion.position,
+            velocity: velocity(&opponents[n]),
             hold,
         };
         if let Some(n) = kept {
             if sees(state, n) {
-                if open[n] {
+                if open(state, n) {
                     return Some(choice(n, None));
                 }
             } else if self.sighted.is_some_and(|(body, at)| {
@@ -1138,7 +1347,7 @@ impl Guard {
                 return Some(choice(n, Some(GuardHold::Hidden)));
             }
         }
-        if let Some(n) = (0..opponents.len()).find(|&n| open[n] && sees(state, n)) {
+        if let Some(n) = (0..opponents.len()).find(|&n| open(state, n) && sees(state, n)) {
             return Some(choice(n, None));
         }
         let order = kept
@@ -1146,7 +1355,7 @@ impl Guard {
             .chain((0..opponents.len()).filter(|&n| Some(n) != kept));
         for n in order {
             if sees(state, n) {
-                let near = friend_near(state, n).then_some(GuardHold::FriendNear);
+                let near = friend_near(state, n, ahead(n)).then_some(GuardHold::FriendNear);
                 return Some(choice(n, near.or(spent(n))));
             }
         }
@@ -1154,19 +1363,42 @@ impl Guard {
     }
 }
 
+impl Tanks {
+    /// The turn a new guard of tank `id` takes: of the turns that the fewest
+    /// other tanks' guards plan on, the first from the one that the id leaves
+    /// as a remainder by [`GUARD_PLAN_TICKS`].
+    fn guard_turn(&self, id: TankId) -> u64 {
+        let mut guards = [0; GUARD_PLAN_TICKS as usize];
+        for (_, tank) in self.actors.iter().filter(|&(&other, _)| other != id) {
+            if let Some(guard) = &tank.guard {
+                guards[guard.turn as usize] += 1;
+            }
+        }
+        let turns = (0..GUARD_PLAN_TICKS).map(|n| (id.0 + n) % GUARD_PLAN_TICKS);
+        // The first of the turns with the fewest.
+        let fewest = turns.min_by_key(|&turn| guards[turn as usize]);
+        fewest.expect("there are turns")
+    }
+}
+
 impl SpacewarsState {
     /// Gives tank `id` a guard, which commands the tank from its first plan
     /// on: within [`GUARD_PLAN_TICKS`] steps, once the tank has felt its
-    /// planet's pull. A guard the tank had begins again. False if there is no
-    /// such tank. Guards are meant for the tanks of one side: two guards that
-    /// face each other fire along nearly the same arc, so their rounds meet
-    /// in the air and neither strikes the other.
+    /// planet's pull. A guard plans once every [`GUARD_PLAN_TICKS`] steps, on
+    /// the turn that the fewest other guards plan on: the one its tank's id
+    /// leaves as a remainder if that is one, and else the next that is, so no
+    /// step has more than [`GUARD_PLANS_PER_STEP`] guards plan. A guard the
+    /// tank had begins again. False if there is no such tank. Guards are meant
+    /// for the tanks of one side: two guards that face each other fire along
+    /// nearly the same arc, so their rounds meet in the air and neither strikes
+    /// the other.
     pub fn guard_tank(&mut self, id: TankId) -> bool {
         let seen = self.tank_shots(id).map(|shot| shot.id).max();
+        let turn = self.physics.tanks.guard_turn(id);
         let Some(tank) = self.physics.tanks.actors.get_mut(&id) else {
             return false;
         };
-        tank.guard = Some(Box::new(Guard::new(seen)));
+        tank.guard = Some(Box::new(Guard::new(turn, seen)));
         true
     }
 
@@ -1177,19 +1409,12 @@ impl SpacewarsState {
     }
 
     /// Lets each guard whose turn it is plan its tank's command, in id order.
-    /// A guard plans on the ticks whose remainder by [`GUARD_PLAN_TICKS`] is
-    /// its tank id's, so guards of tanks whose ids differ by less than that
-    /// plan on different ticks.
     pub(crate) fn guard_tanks(&mut self) {
         self.physics.tanks.work.guard_plans = 0;
-        let due: Vec<TankId> = self
-            .physics
-            .tanks
-            .actors
-            .iter()
-            .filter(|(id, tank)| {
-                tank.guard.is_some() && self.tick % GUARD_PLAN_TICKS == id.0 % GUARD_PLAN_TICKS
-            })
+        let turn = self.tick % GUARD_PLAN_TICKS;
+        let actors = self.physics.tanks.actors.iter();
+        let due: Vec<TankId> = actors
+            .filter(|(_, tank)| tank.guard.as_ref().is_some_and(|guard| guard.turn == turn))
             .map(|(&id, _)| id)
             .collect();
         for id in due {

@@ -49,9 +49,9 @@ mod ballistics;
 #[path = "tanks_guard.rs"]
 mod guard;
 pub use guard::{
-    GUARD_PLAN_TICKS, GUARD_RANGE, GuardHalt, GuardHold, GuardLesson, GuardObservation, LEASH,
-    MOVE_TICKS, MOVES, PURSUIT_RANGE, RETAIN_TICKS, START_ELEVATION, STILL_SPEED, STILL_SPIN,
-    STILL_TICKS, TRAVEL, friend_clearance,
+    GUARD_PLAN_TICKS, GUARD_PLANS_PER_STEP, GUARD_RANGE, GuardHalt, GuardHold, GuardLesson,
+    GuardObservation, LEAD_LIMIT, LEASH, MOVE_TICKS, MOVES, PURSUIT_RANGE, RETAIN_TICKS,
+    START_ELEVATION, STILL_SPEED, STILL_SPIN, STILL_TICKS, TRAVEL, friend_clearance,
 };
 
 pub const MAX_TANKS: usize = 16;
@@ -1299,6 +1299,12 @@ impl super::SpacewarsState {
 
     pub fn tank_admission_work(&self) -> TankAdmissionWork {
         self.physics.tanks.admission
+    }
+
+    /// The bodies of tank `id`'s assembly, its chassis first, for a fixture
+    /// that moves the whole tank.
+    pub(crate) fn tank_bodies(&self, id: TankId) -> Option<[BodyId; 3]> {
+        Some(self.physics.tanks.actors.get(&id)?.assembly.bodies())
     }
 
     fn place_tank_bounded(

@@ -249,11 +249,14 @@ can't fight from there (#240). `guard_tank` gives one, and `tank_guard` tells
 what it is doing. A guard only ever gives its tank a `TankCommand`, the
 command a host gives a tank it drives itself.
 
-A guard plans every 6 ticks, on the ticks its tank's id picks, so guards of
-tanks whose ids differ by less than 6 plan on different ticks. It plans once
-the world holds just what the game holds and before the tanks fire, so its
-command takes effect in the same step and its sight lines meet nothing that
-has left the game. Between plans, its tank keeps the last command. Each plan:
+A guard plans every 6 ticks, on one of six turns. As it begins, it takes a
+turn that the fewest other guards plan on: the one its tank's id leaves as a
+remainder by 6, or the next such after it. A world holds at most 16 tanks, so
+no step plans more than 3 guards, and each plan looks along at most 8 sight
+lines. A guard plans once the world holds just what the game holds and before
+the tanks fire, so its command takes effect in the same step and its sight
+lines meet nothing that has left the game. Between plans, its tank keeps the
+last command. Each plan:
 
 - follows the guard's own rounds, and learns from each round's record as the
   round ends;
@@ -261,7 +264,8 @@ has left the game. Between plans, its tank keeps the last command. Each plan:
 - drives the tank a little way if the guard can fight no opponent from where
   the tank stands, as below;
 - aims by the shared cannon's bracket, which Scorched Earth's CPUs also aim
-  by, from a rough power that the planet's pull gives;
+  by, from a rough power that the planet's pull gives, ahead of a ship that
+  flies, as below;
 - holds the trigger once the tank has stood still for 30 ticks and none of
   the guard's rounds is in flight.
 
@@ -272,27 +276,30 @@ the planet, so a tank on a turning or moving planet settles too.
 
 A guard fights first an opponent it can fight from where its tank stands: one
 the tank sees, that the rough reckoning reaches, for the tank at rest where it
-stands, from the elevation the guard would begin at, which is 50° raised 10° at
-a time up to 80° while the target is too close, that isn't spent, and with no
-friend of the tank near it. A round that strikes an opponent bursts within a
-quarter unit of its hull, and its blast reaches 5 from there. A tank's hull
-reaches about 2.6 from its center of mass, as do the circles a blast meets it
-as, a rover's as far and a pilot's on foot less, and a ship's about 5.9 with
-its wings closed. So a friend counts as near within about 10.7 of an opponent's
-center of mass, or 14 of a ship's, since a government's friends are tanks. That
-spares friends from a round that strikes the opponent, but a ranging round that
-comes down short or long can still land beside one. Of the opponents it can
-fight, the guard keeps its target though another comes nearer, or else takes
-the nearest, and of two as near, the first by their bodies' order. The guard
-keeps its target until the tank hasn't seen it for 30 ticks, holding its fire,
-in case the target comes back into sight, and then takes another. With no
-opponent it can fight, the guard keeps its target if the tank sees it, or else
-takes the nearest it sees, and holds its fire: as too close, out of reach or
-blocked, as the reckoning or its rounds show, or because a friend stands near.
-The list of opponents holds the nearest 8, so a target that 8 nearer opponents
-push off the list is let go, and the guard chooses among those. The tank looks
-along a line only to an opponent the guard would choose by it, and along each
-at most once a plan.
+stands, from the elevation the guard would begin at, that isn't spent, and with
+no friend of the tank near it, or near where the guard would aim ahead of it. A
+guard begins at 50°, raised 10° at a time up to 80° while the target is too
+close, or for a ship, until it can aim ahead of it. A round that strikes an
+opponent bursts within a quarter unit of its hull, and its blast reaches 5 from
+there. A tank's hull reaches about 2.6 from its center of mass, as do the
+circles a blast meets it as, a rover's as far and a pilot's on foot less, and a
+ship's about 5.9 with its wings closed. So a friend counts as near within about
+10.7 of an opponent's center of mass, or 14 of a ship's, since a government's
+friends are tanks. That spares friends from a round that strikes the opponent,
+but a round that misses short or long can still come down on or beside one. An
+aim the guard keeps ahead of a ship can differ from the one it chose the ship
+by, so before it fires the guard looks once more for a friend near the aim it
+would fire at. Of the opponents it can fight, the guard keeps its target though
+another comes nearer, or else takes the nearest, and of two as near, the first
+by their bodies' order. The guard keeps its target until the tank hasn't seen
+it for 30 ticks, holding its fire, in case the target comes back into sight,
+and then takes another. With no opponent it can fight, the guard keeps its
+target if the tank sees it, or else takes the nearest it sees, and holds its
+fire: as too close, out of reach or blocked, as the reckoning or its rounds
+show, or because a friend stands near. The list of opponents holds the nearest
+8, so a target that 8 nearer opponents push off the list is let go, and the
+guard chooses among those. The tank looks along a line only to an opponent the
+guard would choose by it, and along each at most once a plan.
 
 The rough power is the one that brings a round down at the target's height,
 where the target is then, as the planet's pull alone draws the round by
@@ -309,30 +316,49 @@ reckoning is checked at, up to 0.05 radians a second either way, and the
 material match turns its planets at most 0.04; random worlds turn planets up
 to 0.52, where it may not.
 
-A guard begins again for a new target, once its tank or target has moved a
-unit or its up has turned 8°, and once its tank settles if it began before
-then, since the hull's motion as the tank fires carries the round. Each time,
-it aims from the start elevation of 50°, and as it begins, the barrel rises
-10° at a time, up to 80°, while the target is too close: while even the least
-power that rises to the target's height comes down more than 1.5 past it. So a
-target above the ground can be too close for a low elevation and within reach
-of a higher one. Between beginnings, the barrel rises only for what rounds
-show: after a round that met something, and after a round at the cannon's
-least power that came down past the target, since the bracket would only fire
-that power again. With the barrel at 80°, such a round shows the target too
-close, and two rounds in a row that met something show it blocked, since one
-may have met something only in passing, and the guard holds its fire rather
-than fire the same round again. Rounds can also raise the barrel past where
-the reckoning reaches the target. Either way, the target is spent: the guard
-holds its fire at it, and meanwhile fights another opponent it can, until the
-target or the tank has moved a unit or the tank's up has turned 8°, when the
-guard begins again. A target too close for every elevation as the guard begins
-is too close as well, and one that no power reaches from the elevation the
-guard began at before its round expires is out of reach. The guard holds its
-fire at either without spending it, so it fires once the target comes within
-reach. A target that moves less than a unit can also move past the reach of
-the barrel as the guard began it, and then the guard begins again if a new
-beginning reaches the target.
+A guard aims ahead of a ship or a pod: at where it would stand as a round came
+down there, if it moved on against the ground as it moves at the guard's plan.
+The guard seeks that point by the secant method over how long a round flies,
+reckoning the flight to where the ship stands and at most 8 more, until a round
+to a point comes down within half a unit of where the ship would stand by then.
+The search starts from where the ship stands, so a guard leads only a ship that
+a round reaches there, and for a fast one it may miss a point that exists. It
+aims there only if that point lies within 30 of the ship, as far as a ship
+flying 3 a second goes in the 10 seconds a round lasts, and no lower than the
+planet's surface, or than the ship if it is lower already. Otherwise it aims
+where the ship stands. The guard knows nothing of what the ship will do, so a
+ship that turns or stops while a round flies leaves the round where the guard
+reckoned, and a ship that bobs back and forth is hit less than if the guard
+didn't aim ahead of it.
+
+A guard begins again for a new target, once its tank has moved a unit or its up
+has turned 8°, once where it aims has moved a unit, and once its tank settles
+if it began before then, since the hull's motion as the tank fires carries the
+round. A ship that flies on takes the aim with it, so the guard begins again as
+the ship goes, and carries nothing from one of its rounds to the next. Each
+time, it aims from the start elevation of 50°, and as it begins, the barrel
+rises 10° at a time, up to 80°, while the target is too close: while even the
+least power that rises to the target's height comes down more than 1.5 past it.
+So a target above the ground can be too close for a low elevation and within
+reach of a higher one. For a ship, the barrel rises instead to the first of
+those elevations at which the guard can aim ahead of it, if there is one.
+Between beginnings, the barrel rises only for what rounds show: after a round
+that met something, and after a round at the cannon's least power that came
+down past the target, since the bracket would only fire that power again. With
+the barrel at 80°, such a round shows the target too close, and two rounds in a
+row that met something show it blocked, since one may have met something only
+in passing, and the guard holds its fire rather than fire the same round again.
+Rounds can also raise the barrel past where the reckoning reaches the target.
+Either way, the target is spent: the guard holds its fire at it, and meanwhile
+fights another opponent it can, until the target or the tank has moved a unit
+or the tank's up has turned 8°, when the guard begins again. A target too close
+for every elevation as the guard begins is too close as well, and one that no
+power reaches from the elevation the guard began at before its round expires is
+out of reach. The guard holds its fire at either without spending it, so it
+fires once the target comes within reach. A target, or where the guard aims
+ahead of it, can move less than a unit and past the reach of the barrel as the
+guard began it, and then the guard begins again if a new beginning reaches the
+target.
 
 The guard reads each of its rounds' records in the frame of its tank's
 planet:
@@ -354,12 +380,12 @@ plan that fires it unless the cannon is still reloading or the world already
 holds as many rounds as it allows. One that leaves later carries the hull's
 motion as it leaves, not as the plan reckoned.
 
-A round fired at another target, from another place or at another
-elevation, or at a target that had moved a unit over the ground by the time
-the round ended, is stale and teaches nothing. The guard reads where the
-target stood then about where the planet stood then, taken back a few ticks
-along the planet's motion, so a guard on a planet that orbits learns as one
-on a still planet does. The tanks' work counts the guards' plans in a step as
+A round fired at another target, from another place or at another elevation, or
+whose target stood more than a unit from where the round was aimed by the time
+the round ended, is stale and teaches nothing. The guard reads where the target
+stood then about where the planet stood then, taken back a few ticks along the
+planet's motion, so a guard on a planet that orbits learns as one on a still
+planet does. The tanks' work counts the guards' plans in a step as
 `guard_plans`.
 
 A guard that can fight no opponent from where its tank stands drives the tank a
@@ -444,7 +470,22 @@ way twice. On the proving ground, a guard:
 - keeps its barrel when its round meets another guard's in the air;
 - keeps its barrel and its round in flight when its tank is pushed, and
   strikes from a new geometry after a push as it learns;
-- learns from each round on a planet that orbits the sun.
+- learns from each round on a planet that orbits the sun;
+- strikes a ship that flies off, whether it crosses or climbs, aiming ahead of
+  it, and holds its fire once the ship is gone;
+- raises its barrel for a ship coming close, to aim ahead of it, higher than it
+  fires at the ship hanging still there;
+- keeps its aim ahead of a ship while it stays within a unit, and begins again,
+  ahead of it, for a ship its barrel no longer reaches;
+- holds its fire at a ship beside a friend, or where it would aim ahead of the
+  ship, though the friend stands clear of the other, and strikes another
+  opponent instead;
+- holds its fire for a friend near the aim it keeps ahead of a ship, though it
+  chose the ship by an aim clear of the friend;
+- leads a ship by how it moves over turning ground, on a planet turned well
+  round: not at all one that the ground carries along, and along its way one
+  that flies over it;
+- fights a driving tank where it stands.
 
 The proving ground's blocks stop a tank that drives about 3 from the top. So
 in the tests above where a guard holds its fire at a target it would drive
@@ -501,12 +542,66 @@ though nothing yet stops a player's tank from having a guard.
 
 Unit tests check the rough power against a stepped flight, with the planet
 still and turning both ways and at targets above the ground; the least power
-reaching a target it comes down within 1.5 of; the reckoning's orbits that
-never come down to a height, and a round fired straight up; the planet's own
-pull; the reading of records; whether a round's target kept its place on a
-planet that moves and turns; and that a friend beyond the clearance stands
-beyond a round's blast, by the hulls and blast circles the world holds and a
-ship's hull at each angle of its wings.
+reaching a target it comes down within 1.5 of; that a guard's aim ahead of a
+flying target comes down where the target will stand, goes no farther than 30
+nor below the surface, and raises the barrel only as a lead needs; the
+reckoning's orbits that never come down to a height, and a round fired straight
+up; the planet's own pull; the reading of records; whether a round's target
+kept its place on a planet that moves and turns; and that a friend beyond the
+clearance stands beyond a round's blast, by the hulls and blast circles the
+world holds and a ship's hull at each angle of its wings. A test of a world
+full of tanks checks the guards' turns.
+
+##### Guard acceptance scenes
+
+`GuardFixture` runs scripted scenes of #240's acceptance on the tanks' proving
+ground, rebuilt smooth as a match's planets are, with both dirt shapes. In
+every scene the guards plan on time and within the budget above, fire one round
+at a time, hold their fire while they drive and for 30 ticks after, drive on
+only within their limits and their moves' deadlines, and all survive. Scene by
+scene, a guard:
+
+- `spaceling`: strikes a player's pilot on foot;
+- `tank`: reads its first round at a player's tank as short, since the script
+  slows each of its rounds as a weak charge would, finds the power that
+  strikes the tank, and strikes it with its first round once the tank is
+  carried to the other side;
+- `rover`: attacks a player's patrol rover as it drives by. Its rounds miss,
+  since a guard leads only what flies;
+- `ship`: strikes a landed ship;
+- `pass`: aims ahead of a ship that comes level over it and strikes it, holds
+  its fire once the ship has climbed out of reach, though it still sees it, and
+  has no target once the ship is out of range;
+- `choice`: fights the open opponent first, holds its fire at the one beside a
+  friend, and strikes that one once the friend has gone;
+- `occlusion`: fires only while its opponent is in sight, and keeps it briefly
+  once it hides;
+- `pursuit`: drives a short way and strikes an opponent that began beyond its
+  horizon;
+- `gap`: stops short of a gap on the way to such an opponent, still standing;
+- `harry`: is knocked about while its opponents move from side to side, drives
+  until a limit stops its moves, and fires again from where it stands;
+- `crowd`: is one of 14, whose tank ids alone would put them all on one turn,
+  among two more tanks, two circling ships and two pilots, which puts the
+  budget under load.
+
+A second world built from the seed replays every sample of each scene.
+`planetary_guard_lab` runs one headless and prints its step times and the
+guards' share of each, budget counts, checks and a replay hash, and with
+`--output` keeps the trace:
+
+```sh
+cargo run --release -p scenario-spacewars --example planetary_guard_lab -- \
+  --shape round --case crowd
+```
+
+On the Pi 4 `sw-picade` with its kiosk running, the lab timed a step's plans in
+the `crowd` scene at 0.84 ms at the median and 1.8 ms at the 99th percentile,
+0.36 and 0.75 ms a plan. The whole step took 16 to 19 ms at the median there,
+nearly all of it outside the guards. In `pass`, one guard's plan took 0.30 ms
+at the median and 0.74 ms at the 99th percentile, and the whole step 1.2 ms.
+The slowest steps vary from run to run with the kiosk's load: one plan in
+`pass` once took 3.3 ms.
 
 ### Two-player expedition
 

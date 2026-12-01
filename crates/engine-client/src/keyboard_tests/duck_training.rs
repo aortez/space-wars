@@ -1,0 +1,339 @@
+use super::*;
+
+#[test]
+fn automatic_clock_training_resumes_the_saved_run_and_leaves_completed_runs_visible() {
+    slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("duck-clock/run-test");
+    let mut trainer = engine_agent::trainer::Trainer::new(
+        engine_agent::trainer::TrainerConfig {
+            population: 2,
+            tournament: 2,
+            cases_per_generation: 1,
+            generations: 2,
+            workers: 1,
+            ..Default::default()
+        },
+        directory.clone(),
+    )
+    .unwrap();
+    trainer.run_generation().unwrap();
+    drop(trainer);
+    std::fs::write(root.path().join("duck-clock/last-run"), "run-test").unwrap();
+    let window = MainWindow::new().unwrap();
+    window.set_launcher_visible(true);
+    let _job = training_controls::install(&window, root.path().to_owned()).unwrap();
+    let wait = |state: &str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while window.get_training_status_code() != state {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{}",
+                window.get_training_snapshot()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    wait("paused");
+    let id = window.get_training_run_id();
+    training_controls::autostart_clock(&window);
+    assert!(window.get_training_visible());
+    assert!(!window.get_training_setup());
+    wait("completed");
+    assert_eq!(window.get_training_run_id(), id);
+    window.set_training_visible(false);
+    training_controls::autostart_clock(&window);
+    assert_eq!(window.get_training_status_code(), "completed");
+    assert!(window.get_training_visible());
+    assert_eq!(
+        std::fs::read_dir(root.path().join("duck-clock"))
+            .unwrap()
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn a_run_from_another_build_continues_in_a_new_run_from_its_population() {
+    slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let runs = root.path().join("duck-clock");
+    let old = runs.join("run-old");
+    let mut trainer = engine_agent::trainer::Trainer::new(
+        engine_agent::trainer::TrainerConfig {
+            population: 2,
+            tournament: 2,
+            cases_per_generation: 1,
+            generations: 3,
+            workers: 1,
+            ..Default::default()
+        },
+        old.clone(),
+    )
+    .unwrap();
+    trainer.run_generation().unwrap();
+    drop(trainer);
+    // Pretend that another executable wrote the run.
+    let manifest = old.join("checkpoint.json");
+    let mut checkpoint: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    checkpoint["runtime"] = "another build".into();
+    let written = serde_json::to_vec(&checkpoint).unwrap();
+    std::fs::write(&manifest, &written).unwrap();
+    std::fs::write(runs.join("last-run"), "run-old").unwrap();
+
+    let window = MainWindow::new().unwrap();
+    window.set_launcher_visible(true);
+    let _job = training_controls::install(&window, root.path().to_owned()).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while window.get_training_status_code() != "paused" {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{}",
+            window.get_training_snapshot()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        slint::platform::update_timers_and_animations();
+    }
+    assert!(window.get_training_can_resume());
+    let id = std::fs::read_to_string(runs.join("last-run")).unwrap();
+    assert_ne!(id, "run-old");
+    let directory = runs.join(&id);
+    let snapshot: serde_json::Value =
+        serde_json::from_str(&window.get_training_snapshot()).unwrap();
+    assert_eq!(snapshot["run_dir"], directory.to_str().unwrap());
+    let carried: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(directory.join("checkpoint.json")).unwrap()).unwrap();
+    assert_eq!(carried["population"], checkpoint["population"]);
+    assert_eq!(carried["completed"], 0);
+    assert_eq!(std::fs::read(&manifest).unwrap(), written);
+}
+
+#[test]
+fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_replay() {
+    slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+    let window = MainWindow::new().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let job = training_controls::install(&window, directory.path().to_owned()).unwrap();
+    let wait = |condition: &dyn Fn() -> bool| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(180);
+        while !condition() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{}",
+                window.get_training_snapshot()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    let activate = |id| assert!(ui_activation::activate(&window, id), "{id}");
+    window
+        .window()
+        .set_size(slint::LogicalSize::new(800., 480.));
+    install_ui_navigation(&window);
+    window.set_launcher_visible(true);
+    window.show().unwrap();
+    wait(&|| window.get_training_can_start());
+    activate("launcher.training");
+    activate("training.recipe.previous");
+    assert_eq!(window.get_training_recipe_label(), "Clock duck · Platforms");
+    window.set_training_population(4);
+    window.set_training_generations(2);
+    activate("training.start");
+    wait(&|| window.get_training_can_pause());
+    assert!(window.get_training_worker_status().contains("/8 visits"));
+    activate("training.duck.steer");
+    activate("training.duck.scale.next");
+    assert!(window.get_duck_edit_status().contains("generation 2"));
+    let proposed: serde_json::Value =
+        serde_json::from_str(&window.get_training_snapshot()).unwrap();
+    let expected_scale = proposed["pending"][0]["mutation_scale"].as_f64().unwrap() as f32;
+    activate("training.duck.steer");
+    wait(&|| window.get_duck_current_frame().size().width > 0);
+    assert_eq!(window.get_training_preview_mode(), 1);
+    assert_eq!(window.get_duck_best_frame().size().width, 0);
+    // Pinning holds the visit's identity while scoring and playback continue.
+    activate("training.preview.follow");
+    assert!(!window.get_training_preview_follow());
+    let pinned_id = window.get_duck_current_id();
+    let case = |details: SharedString| details.split(" · Tick ").next().unwrap().to_string();
+    let pinned_case = case(window.get_duck_current_details());
+    wait(&|| window.get_training_status_code() == "completed");
+    assert_eq!(window.get_duck_current_id(), pinned_id);
+    assert_eq!(case(window.get_duck_current_details()), pinned_case);
+    let snapshot: serde_json::Value =
+        serde_json::from_str(&window.get_training_snapshot()).unwrap();
+    let path = std::path::PathBuf::from(snapshot["run_dir"].as_str().unwrap());
+    activate("training.preview.best");
+    assert_eq!(window.get_training_focus(), 5);
+    wait(&|| window.get_duck_best_frame().size().width > 0);
+    assert!(window.get_duck_best_details().contains("Tick "));
+    assert!(
+        window
+            .get_training_worker_status()
+            .contains("0 active workers")
+    );
+    assert!(window.get_duck_replay_paused());
+    let frozen = window.get_duck_best_details();
+    let until = std::time::Instant::now() + Duration::from_millis(120);
+    wait(&|| std::time::Instant::now() >= until);
+    assert_eq!(window.get_duck_best_details(), frozen);
+    activate("training.preview.speed");
+    activate("training.preview.speed");
+    assert!(window.get_duck_replay_paused());
+    activate("training.duck.replay.toggle");
+    wait(&|| window.get_duck_best_details() != frozen);
+    wait(&|| window.get_duck_replay_paused());
+    let terminal = window.get_duck_best_details();
+    assert!(
+        ["Exited", "Fell", "TimedOut"]
+            .iter()
+            .any(|s| terminal.ends_with(s))
+    );
+    activate("training.duck.replay.toggle");
+    wait(&|| window.get_duck_best_details() != terminal);
+    assert_eq!(window.get_training_status_code(), "completed");
+    assert_eq!(window.get_training_points().row_count(), 2);
+    assert_eq!(window.get_duck_terms().row_count(), 5);
+    let output = std::env::var_os("SPACEWARS_PREVIEW_ARTIFACTS").map(std::path::PathBuf::from);
+    if let Some(path) = &output {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    for (width, height, chart_x, chart_y) in [(800, 480, 742., 78.), (1024, 768, 532., 540.)] {
+        window
+            .window()
+            .set_size(slint::LogicalSize::new(width as f32, height as f32));
+        window.window().take_snapshot().unwrap();
+        let before = window.get_duck_term();
+        click(&window, chart_x, chart_y);
+        assert_eq!(
+            window.get_duck_term(),
+            (before + 1) % 5,
+            "Chart term must be touchable at {width}×{height}"
+        );
+        while window.get_duck_term() != before {
+            activate("training.duck.term");
+        }
+        if let Some(path) = &output {
+            let in_play = |details: SharedString| {
+                let Some((_, ticks)) = details.rsplit_once("Tick ") else {
+                    return false;
+                };
+                let Some((now, total)) = ticks.split_once(" / ") else {
+                    return false;
+                };
+                now.parse::<u64>().unwrap_or(0)
+                    >= (total
+                        .split_whitespace()
+                        .next()
+                        .unwrap()
+                        .parse::<u64>()
+                        .unwrap()
+                        / 2)
+                    .clamp(1, 150)
+            };
+            wait(&|| in_play(window.get_duck_best_details()));
+            let pixels = window.window().take_snapshot().unwrap();
+            let file = std::fs::File::create(
+                path.join(format!("clock-duck-training-{width}x{height}.png")),
+            )
+            .unwrap();
+            let mut encoder = png::Encoder::new(file, pixels.width(), pixels.height());
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(pixels.as_bytes())
+                .unwrap();
+        }
+    }
+    drop(job);
+    let saved = engine_agent::trainer::Trainer::resume(path.clone()).unwrap();
+    assert_eq!(saved.completed(), 2);
+    let history = saved.history().unwrap();
+    assert_eq!(
+        history[0].config.mutation_scale,
+        engine_agent::trainer::TrainerConfig::default().mutation_scale
+    );
+    assert_ne!(history[0].config.mutation_scale, expected_scale);
+    assert_eq!(history[1].config.mutation_scale, expected_scale);
+
+    // A viewer can follow a historical winner while the job directory has an owner.
+    let archive = engine_agent::trainer::Trainer::read_replay(&path, Some(1)).unwrap();
+    let winner = archive.0.best_genome[..8].to_owned();
+    let scored = archive.0.best.clone();
+    let expected_doors = archive.0.door_exits.unwrap();
+    let viewer = MainWindow::new().unwrap();
+    viewer
+        .window()
+        .set_size(slint::LogicalSize::new(1024., 768.));
+    viewer.set_launcher_visible(true);
+    let viewer_dir = tempfile::tempdir().unwrap();
+    let _viewer = training_controls::install_with_replay(
+        &viewer,
+        viewer_dir.path().to_owned(),
+        Some((path, archive.0, archive.1)),
+    )
+    .unwrap();
+    viewer.show().unwrap();
+    wait(&|| viewer.get_duck_best_id().contains(&winner));
+    assert_eq!(viewer.get_duck_current_frame().size().width, 0);
+    assert_eq!(viewer.get_training_preview_mode(), 2);
+    assert_eq!(viewer.get_training_status_code(), "watching");
+    assert_eq!(viewer.get_training_points().row_count(), 1);
+    assert!(!viewer.get_training_can_resume());
+    assert!(!viewer.get_duck_can_edit());
+    assert!(viewer.get_duck_door_exits().contains(&format!(
+        "L {}/{}",
+        expected_doors[0][0], expected_doors[0][1]
+    )));
+
+    let command = |id| assert!(ui_activation::activate(&viewer, id), "{id}");
+    command("training.duck.brain.best");
+    command("training.duck.brain.pause");
+    let inspected_visit = viewer.get_duck_best_details();
+    command("training.duck.brain.compare");
+    command("training.duck.brain.step");
+    wait(&|| viewer.get_duck_units().row_count() == 64);
+    assert_eq!(viewer.get_duck_best_outputs().row_count(), 4);
+    assert_eq!(viewer.get_duck_current_outputs().row_count(), 4);
+    assert!(viewer.get_duck_current_id().contains(&winner));
+    assert!(viewer.get_duck_current_details().contains("Left door"));
+    assert!(viewer.get_duck_best_details().contains("Right door"));
+    assert!(viewer.get_duck_polar().size().width > 0);
+    let decision_tick = || {
+        viewer
+            .get_duck_inspect_status()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+    };
+    let start = decision_tick();
+    let recorded = scored.control_at(start);
+    let outputs = if scored.case.entrance_right {
+        viewer.get_duck_best_outputs()
+    } else {
+        viewer.get_duck_current_outputs()
+    };
+    assert_eq!(
+        outputs.row_data(1).unwrap().applied,
+        f32::from(u8::from(recorded.jump))
+    );
+    command("training.duck.brain.step");
+    wait(&|| decision_tick() == start + u64::from(spacewars_ai::c3::DECISION_TICKS));
+    command("training.duck.brain.current");
+    assert_eq!(decision_tick(), start + 3);
+    command("training.duck.brain.move");
+    assert_eq!(viewer.get_duck_action(), 0);
+    assert!(viewer.get_duck_signal().row_count() >= 2);
+    command("training.duck.brain.close");
+    assert!(!viewer.get_duck_compare());
+    assert_eq!(viewer.get_duck_inspect(), -1);
+    assert_eq!(viewer.get_training_preview_mode(), 2);
+    assert_eq!(viewer.get_duck_best_details(), inspected_visit);
+}
