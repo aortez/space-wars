@@ -54,7 +54,9 @@ pub(super) enum Command {
         /// Restrict the held-out suite to this course pattern.
         #[arg(long, value_parser = pattern)]
         pattern: Option<ClockDuckCoursePattern>,
-        #[arg(long, value_enum, default_value = "validation")]
+        /// Validation courses choose a run's champion, so only qualification
+        /// courses are held out from it.
+        #[arg(long, value_enum, default_value = "qualification")]
         partition: Suite,
         /// Independent suite seed. Use a fresh seed for final qualification.
         #[arg(long, default_value_t = 1)]

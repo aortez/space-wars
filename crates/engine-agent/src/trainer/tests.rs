@@ -239,6 +239,7 @@ fn interrupted_generation_resumes_with_the_same_rankings_and_records_boundary_ed
     let expected = reference.run_generation().unwrap();
     assert_eq!(second.best_genome, expected.best_genome);
     assert_eq!(second.best.visit, expected.best.visit);
+    assert_eq!(second.validation, expected.validation);
     assert_eq!(second.mean_terms, expected.mean_terms);
     assert_eq!(resumed.state.population, reference.state.population);
     assert!(Trainer::submit_edit(&path, resumed.config().clone()).is_err());
@@ -438,6 +439,19 @@ fn champion_entrances_match_its_visits_and_older_replays_can_omit_counts() {
     );
 }
 
+/// A genome's total over the courses, each counting its worse door.
+fn score(courses: &[[DuckCase; 2]], genome: &C3Genome) -> Score {
+    courses
+        .iter()
+        .map(|pair| {
+            duck_recipe::worse(
+                pair.iter()
+                    .map(|&case| duck_recipe::run_model(case, genome, false).unwrap().score),
+            )
+        })
+        .sum()
+}
+
 #[test]
 fn only_a_training_winner_that_beat_the_champion_is_re_checked() {
     let root = tempfile::tempdir().unwrap();
@@ -451,17 +465,6 @@ fn only_a_training_winner_that_beat_the_champion_is_re_checked() {
         workers: 2,
         ..Default::default()
     };
-    let score = |courses: &[[DuckCase; 2]], genome: &C3Genome| -> Score {
-        courses
-            .iter()
-            .map(|pair| {
-                duck_recipe::worse(
-                    pair.iter()
-                        .map(|&case| duck_recipe::run_model(case, genome, false).unwrap().score),
-                )
-            })
-            .sum()
-    };
     let courses = duck_recipe::validation_cases(config.seed, &config.case_mix, 2);
     let validate = |genome: &C3Genome| score(&courses, genome).terms().map(|t| t as f64);
     // Four genomes on one course from both doors, and a re-check of two
@@ -469,65 +472,127 @@ fn only_a_training_winner_that_beat_the_champion_is_re_checked() {
     let (training_visits, recheck_visits) = (8, 4);
     let mut job = Trainer::new(config.clone(), root.path().into()).unwrap();
     let workers = job.worker_control();
-    let mut previous: Option<Generation> = None;
+    // Slot 0 holds the incumbent. A carried-over run's champion starts there,
+    // so the first generation validates it too.
+    let mut incumbent = (job.population[0].clone(), None);
     let (mut kept, mut lost, mut promoted) = (0, 0, 0);
     for generation in 1..=config.generations {
         let before = workers.snapshot().completed_episodes;
         let record = job.run_generation().unwrap();
         let visits = workers.snapshot().completed_episodes - before;
         let validation = record.validation.clone().unwrap();
-        let champion = &job.population[0];
+        let champion = job.population[0].clone();
         assert_eq!(champion.id(), record.best_genome);
-        assert_eq!(validate(champion), validation.terms);
+        assert_eq!(validate(&champion), validation.terms);
         let [left, right] = validation.door_exits;
         assert_eq!((left[1], right[1]), (2, 2));
-        // The ranking keeps the training order after the champion.
         let training =
             duck_recipe::training_cases(config.seed, u64::from(generation), &config.case_mix, 1)
                 .unwrap();
         let scores: Vec<_> = job.population.iter().map(|g| score(&training, g)).collect();
+        // The ranking keeps the training order after the champion.
+        assert!(scores[1..].windows(2).all(|w| w[0] >= w[1]), "{scores:?}");
         let top = *scores.iter().max().unwrap();
-        let Some(last) = &previous else {
-            // The first generation's training winner becomes champion.
-            assert_eq!(scores[0], top);
-            assert!(validation.promoted);
-            assert_eq!(visits, training_visits + recheck_visits);
-            previous = Some(record);
-            continue;
-        };
-        let before = last.validation.as_ref().unwrap();
-        let incumbent = job
+        let (holder, known) = &incumbent;
+        let first = known.is_none();
+        let held = known.unwrap_or_else(|| validate(holder));
+        let at = job
             .population
             .iter()
-            .position(|g| g.id() == last.best_genome)
+            .position(|g| g.id() == holder.id())
             .unwrap();
-        if scores[incumbent] == top {
-            // The champion wins ties in training, so nothing is re-checked.
+        let checks = u64::from(first);
+        if scores[at] == top {
+            // The incumbent wins ties in training, so no winner is re-checked.
             kept += 1;
-            assert_eq!(visits, training_visits);
-            assert_eq!(incumbent, 0);
-            assert!(!validation.promoted);
-            assert_eq!(validation.terms, before.terms);
+            assert_eq!(visits, training_visits + checks * recheck_visits);
+            assert_eq!(at, 0);
+            assert_eq!(validation.promoted, first);
+            assert_eq!(validation.terms, held);
         } else {
-            // Only the training winner is re-checked, and it must beat the
-            // champion's validation score.
-            assert_eq!(visits, training_visits + recheck_visits);
+            // The training winner is re-checked, and it must beat the
+            // incumbent's validation score.
+            assert_eq!(visits, training_visits + (checks + 1) * recheck_visits);
             let winner = scores.iter().position(|&s| s == top).unwrap();
-            let beat = validate(&job.population[winner]) > before.terms;
-            assert_eq!(validation.promoted, beat);
-            assert_eq!(champion.id() != last.best_genome, beat);
+            let beat = validate(&job.population[winner]) > held;
+            assert_eq!(validation.promoted, beat || first);
+            assert_eq!(champion.id() != holder.id(), beat);
             if beat {
                 promoted += 1;
             } else {
                 lost += 1;
-                assert_eq!(validation.terms, before.terms);
+                assert_eq!(validation.terms, held);
             }
         }
-        previous = Some(record);
+        incumbent = (champion, Some(validation.terms));
     }
-    // The seed exercises each case.
     assert!(
         kept > 0 && lost > 0 && promoted > 0,
-        "kept {kept}, lost {lost}, promoted {promoted}"
+        "seed {} no longer covers each case; choose another: kept {kept}, lost {lost}, \
+         promoted {promoted}",
+        config.seed
     );
+}
+
+#[test]
+fn the_champion_is_re_validated_only_when_its_validation_courses_change() {
+    let root = tempfile::tempdir().unwrap();
+    let config = TrainerConfig {
+        population: 2,
+        tournament: 2,
+        cases_per_generation: 1,
+        validation_pairs: 1,
+        generations: 5,
+        workers: 2,
+        ..Default::default()
+    };
+    let mut job = Trainer::new(config.clone(), root.path().into()).unwrap();
+    let workers = job.worker_control();
+    job.run_generation().unwrap();
+    let mix = config.case_mix.clone();
+    let reordered: Vec<_> = mix.iter().rev().copied().collect();
+    // Validation courses match patterns, so a reordered mix keeps them.
+    for (generation, pairs, mix, courses_changed) in [
+        (2, 2, mix.clone(), true),
+        (3, 0, mix.clone(), true),
+        (4, 2, mix, true),
+        (5, 2, reordered, false),
+    ] {
+        let edit = TrainerConfig {
+            validation_pairs: pairs,
+            case_mix: mix,
+            ..config.clone()
+        };
+        job.queue_edit(edit.clone()).unwrap();
+        let incumbent = job.population[0].clone();
+        let before = workers.snapshot().completed_episodes;
+        let record = job.run_generation().unwrap();
+        let visits = workers.snapshot().completed_episodes - before;
+        let training =
+            duck_recipe::training_cases(edit.seed, generation, &edit.case_mix, 1).unwrap();
+        let scores: Vec<_> = job.population.iter().map(|g| score(&training, g)).collect();
+        let at = job
+            .population
+            .iter()
+            .position(|g| g.id() == incumbent.id())
+            .unwrap();
+        let challenged = scores[at] != *scores.iter().max().unwrap();
+        let checks = u64::from(courses_changed) + u64::from(challenged);
+        assert_eq!(
+            visits,
+            4 + 2 * pairs as u64 * checks,
+            "generation {generation}"
+        );
+        let courses = duck_recipe::validation_cases(edit.seed, &edit.case_mix, pairs);
+        let expected = (pairs > 0).then(|| {
+            score(&courses, &job.population[0])
+                .terms()
+                .map(|t| t as f64)
+        });
+        assert_eq!(
+            record.validation.as_ref().map(|v| v.terms),
+            expected,
+            "generation {generation}"
+        );
+    }
 }

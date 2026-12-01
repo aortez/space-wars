@@ -625,14 +625,13 @@ impl Trainer {
         Ok(record)
     }
 
-    /// Re-check the training leaders on the run's validation courses. A leader
-    /// replaces the champion only with a better validation score, as DirtSim
-    /// promotes a new best only on its re-evaluated median. Returns the
-    /// champion's slot, its validation, and the visits run.
     /// Like DirtSim, re-checks only a genome that beat the champion: the
-    /// training winner, when it is not the champion. It becomes champion only
-    /// with a better validation score. Returns the champion's slot, its
-    /// validation and the number of validation visits.
+    /// training winner, when it is not the champion in slot 0. It becomes
+    /// champion only with a better validation score. The champion is
+    /// validated too when its validation is not known, as in a run's first
+    /// generation, where a carried-over or seeded run keeps its starting
+    /// champion in slot 0. Returns the champion's slot, its validation and the
+    /// number of validation visits.
     fn check_winner(
         &self,
         config: &TrainerConfig,
@@ -644,25 +643,26 @@ impl Trainer {
         if courses.is_empty() {
             return Ok((winner, None, 0));
         }
-        // After the first generation, slot 0 holds the champion. Visits repeat
-        // exactly, so its last validation stands while its courses are unchanged.
-        let veteran = self.completed() > 0;
+        // Visits repeat exactly, so the champion's last validation stands while
+        // its courses are unchanged.
         let known = self
             .latest
             .as_ref()
             .filter(|last| {
-                veteran
-                    && last.best_genome == population[0].id()
-                    && last.config.seed == config.seed
-                    && last.config.case_mix == config.case_mix
-                    && last.config.validation_pairs == config.validation_pairs
+                last.best_genome == population[0].id()
+                    && duck_recipe::validation_cases(
+                        last.config.seed,
+                        &last.config.case_mix,
+                        last.config.validation_pairs,
+                    ) == courses
             })
             .and_then(|last| last.validation.clone());
         // Training ties rank the champion first, so another winner beat it.
-        let slots: Vec<usize> = (veteran && known.is_none())
+        let slots: Vec<usize> = known
+            .is_none()
             .then_some(0)
             .into_iter()
-            .chain((!veteran || winner != 0).then_some(winner))
+            .chain((winner != 0).then_some(winner))
             .collect();
         let cases: Vec<DuckCase> = courses.into_iter().flatten().collect();
         let tasks: Vec<_> = slots
@@ -704,7 +704,8 @@ impl Trainer {
                 }
             })
             .unwrap();
-        validation.promoted = !veteran || slot != 0;
+        // A run's first champion counts as new.
+        validation.promoted = slot != 0 || self.completed() == 0;
         Ok((slot, Some(validation), tasks.len()))
     }
 
