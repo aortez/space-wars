@@ -8,7 +8,7 @@ mod playback;
 use crate::{DuckScoreTerm, MainWindow, TrainingPoint};
 use engine_agent::{
     duck_recipe::PATTERNS,
-    trainer::{LatestVisit, Replay, Trainer, TrainerConfig},
+    trainer::{LatestVisit, Replay, Trainer, TrainerConfig, Validation},
     training_workers::WorkerControl,
 };
 use engine_common::ClockDuckCoursePattern as Pattern;
@@ -205,7 +205,7 @@ impl Client {
                 && let Ok(result) = rx.try_recv()
             {
                 let caption = result
-                    .map(door_caption)
+                    .map(|doors| door_caption(doors, None))
                     .unwrap_or_else(|_| "Archived door scores could not be reproduced".into());
                 w.set_duck_door_exits(caption.into());
                 view.archive_doors = None;
@@ -460,7 +460,7 @@ impl View {
                 w.set_duck_door_exits(
                     record
                         .door_exits
-                        .map(door_caption)
+                        .map(|doors| door_caption(doors, record.validation.as_ref()))
                         .unwrap_or_else(|| {
                             if self.archive_doors.is_some() {
                                 "Replaying archived cases for exit counts".into()
@@ -656,7 +656,11 @@ impl View {
         w.set_duck_score_label(
             format!(
                 "Best score by term · {scored_cases} {}",
-                if scored_cases == 1 { "case" } else { "cases" }
+                if scored_cases == 1 {
+                    "course"
+                } else {
+                    "courses"
+                }
             )
             .into(),
         );
@@ -687,12 +691,10 @@ impl View {
     fn worker_status(&mut self, w: &MainWindow) {
         if let Some(workers) = &self.workers {
             let s = workers.snapshot();
+            // A generation runs its training visits, then a validation batch.
             let progress = format!(
                 "{}/{} visits · {} active workers · {:.1} episodes/s",
-                s.batch_completed,
-                self.config.population * self.config.cases_per_generation,
-                s.active,
-                s.episodes_per_second
+                s.batch_completed, s.batch_size, s.active, s.episodes_per_second
             );
             if self.last_progress != progress {
                 w.set_training_worker_status(progress.as_str().into());
@@ -702,11 +704,19 @@ impl View {
     }
 }
 
-fn door_caption([left, right]: [[u32; 2]; 2]) -> String {
-    format!(
-        "Exits by door   L {}/{}   ·   R {}/{}",
-        left[0], left[1], right[0], right[1]
-    )
+/// The champion's exits by door in training, then on validation courses.
+fn door_caption(training: [[u32; 2]; 2], validation: Option<&Validation>) -> String {
+    let doors = |[left, right]: [[u32; 2]; 2]| {
+        format!("L {}/{} · R {}/{}", left[0], left[1], right[0], right[1])
+    };
+    match validation {
+        Some(v) => format!(
+            "Exits by door   {}   ·   Validation {}",
+            doors(training),
+            doors(v.door_exits)
+        ),
+        None => format!("Exits by door   {}", doors(training)),
+    }
 }
 
 fn number(x: f64) -> String {

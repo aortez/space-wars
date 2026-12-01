@@ -91,12 +91,33 @@ fn case_seed(run: u64, generation: u64, index: usize, partition: u64) -> u64 {
     (u64::from_le_bytes(hash.finalize()[..8].try_into().unwrap()) >> 2) | (partition << 62)
 }
 
+/// One course entered from the left, then from the right.
+fn mirrored(case: DuckCase) -> [DuckCase; 2] {
+    [
+        DuckCase {
+            entrance_right: false,
+            ..case
+        },
+        DuckCase {
+            entrance_right: true,
+            ..case
+        },
+    ]
+}
+
+/// A course's score is the worse of its two visits, so a genome that exits
+/// by only one door scores like one that exits by neither.
+pub fn worse(visits: impl IntoIterator<Item = Score>) -> Score {
+    visits.into_iter().min().unwrap_or_default()
+}
+
+/// A generation's training courses, each visited from both doors.
 pub fn training_cases(
     seed: u64,
     generation: u64,
     mix: &[ClockDuckCoursePattern],
     count: usize,
-) -> Result<Vec<DuckCase>, EvolutionError> {
+) -> Result<Vec<[DuckCase; 2]>, EvolutionError> {
     if count == 0
         || mix.is_empty()
         || mix.len() > PATTERNS.len()
@@ -106,47 +127,46 @@ pub fn training_cases(
             "Choose at least one training case and distinct course patterns".into(),
         ));
     }
-    // Give both entrance directions equal weight in an even-sized generation.
-    // A seeded first side also varies single-case training.
-    let first_right = case_seed(seed, generation, 0, 0) & (1 << 31) != 0;
     Ok((0..count)
         .map(|i| {
             let mut case = DuckCase::seeded(case_seed(seed, generation, i, 0));
             case.pattern = mix[(case.seed % mix.len() as u64) as usize];
-            case.entrance_right = first_right ^ (i % 2 == 1);
-            case
+            mirrored(case)
         })
         .collect())
 }
 
+/// The run's fixed validation courses that use its training patterns.
+pub fn validation_cases(
+    seed: u64,
+    mix: &[ClockDuckCoursePattern],
+    count: usize,
+) -> Vec<[DuckCase; 2]> {
+    held_out_cases_matching(seed, Partition::Validation, count, mix)
+}
+
 pub fn held_out_cases(seed: u64, partition: Partition, count: usize) -> Vec<[DuckCase; 2]> {
-    held_out_cases_matching(seed, partition, count, None)
+    held_out_cases_matching(seed, partition, count, &PATTERNS)
 }
 
 fn held_out_cases_matching(
     seed: u64,
     partition: Partition,
     count: usize,
-    pattern: Option<ClockDuckCoursePattern>,
+    patterns: &[ClockDuckCoursePattern],
 ) -> Vec<[DuckCase; 2]> {
     let tag = match partition {
         Partition::Validation => 1,
         Partition::Qualification => 2,
     };
+    if patterns.is_empty() {
+        return Vec::new();
+    }
     (0..)
         .map(|i| DuckCase::seeded(case_seed(seed, 0, i, tag)))
-        .filter(|case| pattern.is_none_or(|p| p == case.pattern))
+        .filter(|case| patterns.contains(&case.pattern))
         .take(count)
-        .map(|mut case| {
-            case.entrance_right = false;
-            [
-                case,
-                DuckCase {
-                    entrance_right: true,
-                    ..case
-                },
-            ]
-        })
+        .map(mirrored)
         .collect()
 }
 
@@ -358,7 +378,8 @@ pub fn evaluate_held_out(
             "Held-out case count must be 1–256 mirrored pairs".into(),
         ));
     }
-    let cases = held_out_cases_matching(seed, partition, count, pattern);
+    let patterns = pattern.map_or(PATTERNS.to_vec(), |p| vec![p]);
+    let cases = held_out_cases_matching(seed, partition, count, &patterns);
     Ok(HeldOutReport {
         recipe: RECIPE.into(),
         scoring: SCORE.into(),

@@ -143,7 +143,8 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
     window.set_training_generations(2);
     activate("training.start");
     wait(&|| window.get_training_can_pause());
-    assert!(window.get_training_worker_status().contains("/8 visits"));
+    // Four genomes visit two courses from both doors.
+    assert!(window.get_training_worker_status().contains("/16 visits"));
     activate("training.duck.steer");
     activate("training.duck.scale.next");
     assert!(window.get_duck_edit_status().contains("generation 2"));

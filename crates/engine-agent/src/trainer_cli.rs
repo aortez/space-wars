@@ -54,7 +54,9 @@ pub(super) enum Command {
         /// Restrict the held-out suite to this course pattern.
         #[arg(long, value_parser = pattern)]
         pattern: Option<ClockDuckCoursePattern>,
-        #[arg(long, value_enum, default_value = "validation")]
+        /// Validation courses choose a run's champion, so only qualification
+        /// courses are held out from it.
+        #[arg(long, value_enum, default_value = "qualification")]
         partition: Suite,
         /// Independent suite seed. Use a fresh seed for final qualification.
         #[arg(long, default_value_t = 1)]
@@ -106,6 +108,10 @@ pub(super) struct Settings {
     /// Comma-separated course patterns.
     #[arg(long, value_delimiter = ',', value_parser = pattern)]
     case_mix: Option<Vec<ClockDuckCoursePattern>>,
+    /// Validation courses that decide the champion each generation. 0 makes
+    /// the training winner champion.
+    #[arg(long)]
+    validation_pairs: Option<usize>,
 }
 
 impl Settings {
@@ -127,6 +133,9 @@ impl Settings {
         }
         if let Some(mix) = self.case_mix {
             config.case_mix = mix;
+        }
+        if let Some(n) = self.validation_pairs {
+            config.validation_pairs = n;
         }
     }
 }

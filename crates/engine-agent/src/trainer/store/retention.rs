@@ -25,12 +25,20 @@ pub(super) fn valid(archive: &[Champion], completed: u32) -> bool {
 
 pub(super) fn remember(archive: &mut Vec<Champion>, record: &GenerationSummary) {
     archive.retain(|c| c.id != record.best_genome);
+    // Rank by validation per course when the run validates, which uses the
+    // same courses each generation until its pattern mix or validation count
+    // changes. Scores from other courses, or from training when a run stops
+    // validating, rank on the same scale.
+    let terms = match &record.validation {
+        Some(v) => v.terms.map(|t| t / v.courses.max(1) as f64),
+        None => record
+            .best_terms
+            .map(|v| v / record.config.cases_per_generation as f64),
+    };
     archive.push(Champion {
         id: record.best_genome.clone(),
         generation: record.generation,
-        terms: record
-            .best_terms
-            .map(|v| v / record.config.cases_per_generation as f64),
+        terms,
     });
     archive.sort_by(|a, b| {
         b.terms
@@ -108,9 +116,10 @@ mod tests {
                 &[engine_common::ClockDuckCoursePattern::Platforms],
                 1,
             )
-            .unwrap()[0],
+            .unwrap()[0][0],
             best_terms: [4000., 0., 0., 0., 0.],
             door_exits: None,
+            validation: None,
             mean_terms: [0.; 5],
             spread_terms: [0.; 5],
             elapsed_seconds: 1.,
@@ -124,5 +133,18 @@ mod tests {
         assert_eq!(winner.terms[0], 1000.);
         assert_eq!(winner.generation, 1002);
         assert!(valid(&archive, 1002));
+
+        // A validated champion ranks by its validation score per course.
+        record.generation = 1003;
+        record.best_genome = format!("{:064x}", CHAMPIONS + 2);
+        record.validation = Some(crate::trainer::Validation {
+            courses: 8,
+            terms: [16000., 0., 0., 0., 0.],
+            door_exits: [[8, 8], [8, 8]],
+            promoted: true,
+        });
+        remember(&mut archive, &record);
+        let validated = archive.iter().find(|c| c.id == record.best_genome).unwrap();
+        assert_eq!(validated.terms[0], 2000.);
     }
 }

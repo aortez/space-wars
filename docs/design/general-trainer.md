@@ -157,13 +157,80 @@ alive. A duck waiting at the entrance cannot outscore a successful exit.
 Count one tag per requested arrival and report the individual terms.
 
 Keep training, validation and fresh qualification seeds separate. Vary course
-pattern, door and clock reading in training, with other events disabled.
-Validate each case from both doors and take the worse outcome of the pair.
-Score the scripted duck on the same cases for a reproducible reference.
+pattern and clock reading in training, with other events disabled. Visit each
+training and validation course from both doors and score the course by the
+worse visit, so a genome that exits by one door earns no more than one that
+exits by neither. Score the scripted duck on the same cases for a
+reproducible reference.
 For the learning check, start evolution with random genomes and compare its
 champion's exit rate with random play on the same held-out cases, using the
 same action range and cadence. Record successes and episode counts for both.
 [#754](https://github.com/aortez/space-wars/issues/754)
+
+### Choosing the champion
+
+Ranking by training courses alone favors a lucky genome. Garden's last
+champion before this change exited both of its training visits, yet exited
+from both doors on only 57 of 100 fresh Platforms courses. As in DirtSim, a
+genome that beats the champion is re-checked before it takes over. The
+champion is scored on each generation's training courses with the rest and
+wins ties. When another genome wins training, that winner is re-checked on
+the run's validation courses: the first eight validation courses of its
+training patterns, the same every generation. It becomes champion only with
+a better validation score, and a tie keeps the champion. A run's first
+generation has an incumbent in slot 0: the champion of a carried-over or
+seeded run, or a random genome. Its validation is not known yet, so it is
+checked too, and a winner must beat it. The champion leads the ranking and is
+the next generation's elite, so its validation score never falls while its
+validation courses stay the same, even when another build carries the run
+over. Its replay, door counts and training score still come from the
+generation's training courses, and the score panel adds its exits on
+validation. Visits repeat exactly, so the champion's validation carries over
+while its courses stay the same. An edit to the case mix or the validation
+count that changes them checks the champion again.
+
+A re-check costs 16 visits, and a generation that the champion wins needs
+none. A run's first check of its incumbent adds 16 more, once. Before that
+check existed, six generations of 50 genomes seeded from Garden's champion
+re-checked a winner in four of them, adding 16 visits to the generation's
+200, and one challenger became champion. The run took 2.2 times the CPU time
+of the former default of two visits per genome, 2.1 times of it from visiting
+two courses from both doors. Choosing Clock in the app's new-run form sets 8
+genomes: a generation is 32 visits, or 48 with a re-check. The idle
+autostart trains 50: 200 visits, or 216. `--cases-per-generation 1` halves
+the training visits, `--validation-pairs N` sets the validation courses, and
+`--validation-pairs 0` makes the training winner champion.
+
+## Comparison with DirtSim's duck training
+
+DirtSim trains its Clock duck on unseeded courses with a weighted sum of
+fitness terms. Space Wars takes the parts that fix a problem seen here:
+
+- **Worse side.** DirtSim scores two visits from each side and keeps the
+  worse side's average. Here each training course counts its worse door.
+  [DirtSim pass merge](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/evolution/FitnessModelBundle.cpp#L225-L244)
+- **Re-check before promoting.** DirtSim re-scores the generation's best
+  genome three more times when it beats the all-time best, and promotes it
+  only if the median still beats it. Here the training winner is re-checked
+  when it beats the champion on the generation's courses. Seeded visits
+  repeat exactly, so the re-check uses fixed validation courses instead of
+  more samples.
+  [Candidate](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L1152-L1162) ·
+  [promotion](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L1477-L1515)
+- **Laps.** DirtSim pays for wall-to-wall traversals and obstacle clears per
+  100 seconds, and counts each obstacle once per traversal. Here the exit
+  waits for a lap, and the score stays lexicographic so that an exit always
+  outranks partial progress. Clears count progress past the furthest surface
+  on each crossing, so turning back cannot repeat one.
+  [DirtSim duck fitness](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/DuckEvaluator.cpp#L108-L128)
+
+Space Wars does not take weighted sums, which let enough partial progress
+outscore an exit. It keeps seeded courses so that every visit replays and a
+run resumes exactly. Adaptive mutation, DirtSim's distance-based diversity
+elite and its warm-start seeding remain options if a population stalls;
+`--start-from` and carry-over already seed a run from saved genomes. DirtSim
+has no held-out suite. Here, qualification compares a champion with scripted
+and random play on fresh courses.
 
 ## Headless runner and live edits
 
@@ -177,10 +244,11 @@ mean and spread per fitness term, elapsed generation time and episodes per
 second. Keep the ordered terms visible. Use the recipe's comparison to rank
 genomes. Raw runs, checkpoints and replays live on the owner's machine.
 
-Fix the trainee, model and control contracts, recipe and scoring versions,
-run seed and validation protocol when creating the run. Expose mutation
-probability and scale, tournament size, population size, and the training
-case mix (including supported Clock events) as generation-boundary edits.
+Fix the trainee, model and control contracts, recipe and scoring versions
+and run seed when creating the run. Expose mutation probability and scale,
+tournament size, population size, the training case mix (including
+supported Clock events) and the validation count as generation-boundary
+edits. The validation courses follow the case mix and the validation count.
 Validate a proposed edit against the complete pending settings, including
 elite count and storage limits. Acknowledge the generation where it will
 take effect. A change accepted during generation G applies when breeding
@@ -215,7 +283,8 @@ Use `--stop-after N` on train or resume to return at a generation boundary.
 An edit reports the first generation that will use it. The checkpoint retains
 the current population for exact recovery. The archive keeps up to 1,000
 distinct generation winners, deduplicated by content hash and ranked by their
-most recent per-case training score. This is a storage ranking, not a held-out
+most recent validation score per course, or training score per course in a
+run without validation. This is a storage ranking, not a held-out
 qualification result. The latest 32 generations retain their replays and all
 referenced genomes. Full score history stays in `generations.jsonl`.
 
@@ -248,10 +317,13 @@ four obstacles and exits at tick 1,401. Its genome ID is
 `d674d885595f8bdce20c3b06ea92ebda0e40f855d1337f6f2331186ba4be223e`.
 
 For a smaller repeatable timing run, use `--population 4 --cases-per-generation
-2 --generations 2 --workers 2 --seed 1` with the optimized CI profile. The
-two generations took 1.22 s and 0.91 s on the Ryzen desktop and 6.41 s and
-5.46 s on sw-picade-2 (Pi 4). Both runs produced the same champion ID and
-ordered score terms in both generations.
+2 --generations 2 --workers 2 --seed 1` with the optimized CI profile. On the
+Ryzen desktop the two generations take 7.5 s and 5.6 s, and repeated runs
+produce the same champion ID and ordered score terms. Checks on the eight
+validation courses take most of that time: with `--validation-pairs 0` the
+generations take 2.5 s and 2.6 s. Before training visited both doors and
+re-checked winners, they took 1.22 s and 0.91 s on the desktop and 6.41 s and
+5.46 s on sw-picade-2 (Pi 4).
 
 ## Watching and steering
 
@@ -259,7 +331,7 @@ The Clock workers score independent candidate–case visits in parallel, steppin
 physics as fast as the available CPU allows. Choose a replay in the left column.
 **Latest** starts with the most recently finished visit. When that replay ends,
 the viewer takes the newest available visit and skips any that finished in
-between. **Best** shows the winning genome's best visit from the latest scored
+between. **Best** shows the champion's best visit from the latest scored
 generation. Each replay uses the original settings and controls. At **1×**
 the display targets 60 physics ticks per second. Changing replay speed
 leaves worker scheduling and fitness unchanged.
@@ -304,9 +376,13 @@ target/ci/engine-client --training-replay "$run_dir" --training-generation 56
 
 ### Inspecting a decision
 
-The run header counts completed visits in the current generation and workers
-currently evaluating a visit. The score panel reports the winning genome's
-exits and visits from each entrance on the cases used for that generation.
+The run header counts completed visits in the batch in progress, the
+generation's training visits or its checks on validation courses, and
+workers currently evaluating a visit. The score panel reports the champion's
+training score by term, which can trail the generation's best when a
+challenger lost its check. Below it are the champion's exits and visits from
+each entrance on the generation's training courses, then on validation
+courses.
 
 Each replay shows Move, Jump, Run and Dive. The bars show the network's
 signed outputs, with zero at the center. The labels show the movement or
@@ -399,6 +475,17 @@ each. On seed 112702 it exited 0/10 left and 5/10 right. On fresh seed 112703
 it exited 0/10 left and 6/10 right. The scripted duck exited all 40 visits
 and random play exited none. The reports are in the run's `qualification/`
 directory on garden.
+
+With walls, Garden trained 2,690 generations, then 9,999 more in a run that a
+new build carried over (`run-1796030421251448025`, 8.98 hours of scoring).
+On the same two suites its final champion exited 5/10 left and 9/10 right,
+then 7/10 left and 8/10 right. On 100 fresh Platforms pairs (seed 112704) it
+exited 65 times from the left and 86 from the right, and from both doors in
+57 pairs. On 100 mixed pairs (seed 112705) it exited 58, 71 and 41. It fell
+in 22% and 30% of those visits, and tagged 0.4 walls per visit to the
+scripted duck's 2.4. It never tagged more than one wall in a visit, so under
+the lap rule it exits none of these visits. The reports are in that run's
+`qualification/` directory.
 
 ## Falling
 

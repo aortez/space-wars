@@ -247,7 +247,11 @@ fn clock_generation_selector_wraps_and_starts_a_long_run() {
     activate("training.start");
     pump_worker_until(&window, || window.get_training_can_stop());
     activate("training.stop");
-    pump_worker_until(&window, || window.get_training_status_code() == "stopped");
+    // Stop takes effect when the generation in progress has been scored, and
+    // the first generation also re-checks its winner on the validation courses.
+    pump_worker_for(&window, Duration::from_secs(180), || {
+        window.get_training_status_code() == "stopped"
+    });
     let snapshot: serde_json::Value =
         serde_json::from_str(&window.get_training_snapshot()).unwrap();
     let dir = std::path::Path::new(snapshot["run_dir"].as_str().unwrap());
@@ -1691,7 +1695,12 @@ fn calendar_date_live_control_reaches_host_and_persists_without_restarting() {
 // they need a separate budget from the two-second menu transitions below.
 #[track_caller]
 fn pump_worker_until(window: &MainWindow, predicate: impl Fn() -> bool) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    pump_worker_for(window, Duration::from_secs(20), predicate);
+}
+
+#[track_caller]
+fn pump_worker_for(window: &MainWindow, budget: Duration, predicate: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + budget;
     while !predicate() {
         assert!(
             std::time::Instant::now() < deadline,
