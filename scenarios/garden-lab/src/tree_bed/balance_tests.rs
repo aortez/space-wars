@@ -9,17 +9,16 @@
 //! another as it leans further. Snow on one side draws its weight that way,
 //! as far as it has built up. A trench's bared roots count as lost. With its
 //! clock running, the conifer grows cut roots back within a few decisions.
-//! Cut while a gale blows, it goes over at 1x before it can, and at 4x the
-//! roots it grows back take hold and it stands. A young tree whose anchors
-//! the gale strains, and none of its hinges, spreads its canopy no further.
-//! Roots whose anchors a gale strains grow more beside them, and the
-//! conifer's anchors end the gale under half their safe load. A trench
-//! leaves it short of water, and its strained roots grow more all the same.
-//! It drops the roots a trench lays bare, and two trenches that would starve
-//! it while it kept them, growing no root from less than the margin, leave it
-//! standing. Two trenches whose bared roots it keeps, since they join roots
-//! still in the dirt to it, drain its water store under half, and then it
-//! grows roots from less than the margin and stands.
+//! Cut while a gale blows, it goes over at 1x before it can, and at 4x as the
+//! roots it grows back let go; at 8x they take hold and it stands. A young
+//! tree whose anchors the gale strains, and none of its hinges, spreads its
+//! canopy no further. Roots whose anchors a gale strains grow more beside
+//! them, and the conifer's anchors end the gale under half their safe load.
+//! A trench leaves it short of water, and its strained roots grow more all
+//! the same. It drops the roots a trench lays bare from the tips in; kept,
+//! they cost it upkeep for nothing. In dim light it has less than the margin,
+//! and once a trench has drained its water store under half, it grows roots
+//! from less and stands.
 use super::dirt_tests::select;
 use super::roots_tests::{cut, gale, grown, hold, longest_line, standing};
 use super::*;
@@ -68,22 +67,24 @@ fn a_brain_sees_its_trees_balance_while_its_wood_is_a_body() {
     }
     assert!(!bed.tree_summary().contains("lean"));
 
-    // Standing in the calm, it leans none, its weight lies 4.75 cells over
-    // its foot, and all 32 of its anchors hold with their whole capacity.
+    // Standing in the calm, it leans none, its weight lies 4.80 cells over
+    // its foot, and all 28 of its anchors hold with their whole capacity.
     let mut bed = standing();
-    let wood: f32 = bed
-        .wood
-        .living
-        .values()
+    let o = bed.plants.observe();
+    let wood: f32 = o
+        .tissues
+        .iter()
+        .filter(|t| t.organism == ELDEST)
+        .filter_map(|t| bed.wood.living.get(&t.id))
         .map(|s| bed.world.body_mass(s.body()).unwrap())
         .sum();
     let (anchors, hinges) = (bed.anchors(), bed.hinges());
     let (b, m) = decide(&mut bed);
-    assert_eq!((b.lean, b.center), (Some(0), Some([4752, -52])));
+    assert_eq!((b.lean, b.center), (Some(0), Some([4799, -56])));
     assert_eq!(b.mass, (wood * 1000.0).round() as u32);
     assert_eq!(
         (b.anchors, b.capacity, b.failing, b.lost),
-        (32, 32000, 0, 0)
+        (28, 28000, 0, 0)
     );
     // Each anchor's and hinge's hold is the load the bed's inspection shows,
     // and the balance reads the most loaded of each.
@@ -114,7 +115,7 @@ fn a_brain_sees_its_trees_balance_while_its_wood_is_a_body() {
     // The tree's line shows what its brain saw.
     let line = bed.tree_summary();
     assert!(
-        line.ends_with(" | lean 0.0°, weight 0.05 left and 4.75 up"),
+        line.ends_with(" | lean 0.0°, weight 0.06 left and 4.80 up"),
         "{line}"
     );
 }
@@ -146,7 +147,7 @@ fn a_gale_leans_the_tree_and_its_weight_toward_the_grass_and_loads_it() {
         "{b:?} after {calm:?}"
     );
     assert!(b.hinge_load > calm.hinge_load + 200 && b.hinge_load < 1000);
-    assert_eq!((b.anchors, b.failing, b.lost), (32, 0, 0));
+    assert_eq!((b.anchors, b.failing, b.lost), (28, 0, 0));
     let line = bed.tree_summary();
     assert!(line.contains("° right, weight 0.") && line.ends_with(" up"));
     assert!(longest_line(&bed) <= 192, "{line}");
@@ -159,12 +160,12 @@ fn cut_roots_carry_more_then_past_their_safe_load_and_let_go_as_it_leans() {
     cut(&mut bed, [13, 7]);
     cut(&mut bed, [11, 7]);
     hold(&mut bed, 8.0);
-    // Seventeen anchors are left, each with its whole capacity, and the most
+    // Fifteen anchors are left, each with its whole capacity, and the most
     // loaded carries over half as much again.
     let left = now(&bed).unwrap();
     assert_eq!(
         (left.anchors, left.capacity, left.failing, left.lost),
-        (17, 17000, 0, 0)
+        (15, 15000, 0, 0)
     );
     assert!(left.anchor_load > 3 * calm.anchor_load / 2, "{left:?}");
 
@@ -183,7 +184,7 @@ fn cut_roots_carry_more_then_past_their_safe_load_and_let_go_as_it_leans() {
     assert!(failing < lost, "{:?}", seen[failing]);
     assert!(seen[failing].anchor_load > 1000, "{:?}", seen[failing]);
     for b in &seen {
-        assert_eq!(b.anchors + b.lost, 17, "{b:?}");
+        assert_eq!(b.anchors + b.lost, 15, "{b:?}");
         assert!(b.capacity <= u32::from(b.anchors) * 1000, "{b:?}");
     }
     assert!(seen.windows(2).all(|w| w[1].capacity <= w[0].capacity));
@@ -237,10 +238,10 @@ fn a_trench_counts_the_roots_it_lays_bare_as_lost() {
     bed.command(Command::Dig);
     hold(&mut bed, 4.0);
     // Its seven roots in the trench have let go of the dirt for good, and
-    // hold the tree no more: 25 anchors hold it, with their whole capacity.
+    // hold the tree no more: 21 anchors hold it, with their whole capacity.
     let (b, m) = decide(&mut bed);
     assert_eq!(bed.dirt.bare_roots.len(), 7);
-    assert_eq!((b.anchors, b.lost, b.capacity), (25, 7, 25000));
+    assert_eq!((b.anchors, b.lost, b.capacity), (21, 7, 21000));
     assert!(
         bed.dirt
             .bare_roots
@@ -277,14 +278,14 @@ fn run(bed: &mut TreeBed, speed: u64, seconds: u32) -> Vec<tree::Balance> {
 }
 
 #[test]
-fn the_conifer_grows_cut_roots_back_and_in_a_gale_they_hold_it_at_4x_but_not_at_1x() {
+fn the_conifer_grows_cut_roots_back_and_in_a_gale_they_hold_it_at_8x_but_not_at_4x() {
     // With its clock running, the conifer grows back the roots it lost, four
-    // at a decision, until 29 anchors hold it again.
+    // at a decision, until 27 anchors hold it again.
     let mut bed = standing();
     cut(&mut bed, [13, 7]);
     cut(&mut bed, [11, 7]);
     let anchors: Vec<_> = run(&mut bed, 1, 5).iter().map(|b| b.anchors).collect();
-    assert_eq!(anchors, [17, 21, 25, 29, 29]);
+    assert_eq!(anchors, [15, 19, 23, 27, 27]);
 
     // Cut while the gale blows, it goes over within two seconds at 1x, its
     // next decision a whole tick away, and makes one decision at most.
@@ -301,21 +302,27 @@ fn the_conifer_grows_cut_roots_back_and_in_a_gale_they_hold_it_at_4x_but_not_at_
     let (uprooted, _, seen) = cut_in_the_gale(1, 0, 2);
     assert_eq!(uprooted, 1);
     assert!(seen.len() <= 1, "{seen:?}");
-    // At 4x, a quarter of one away, the roots it grows back take hold, each
-    // its share of the load by where it holds. One root, past its safe load
-    // before they have, lets go. The rest hold, and through half a minute of
-    // the gale the tree leans less and less as it grows more.
-    let (uprooted, pulls, seen) = cut_in_the_gale(4, 3, 30);
-    assert_eq!((uprooted, pulls), (0, 1));
-    let anchors: Vec<_> = seen[..4].iter().map(|b| b.anchors).collect();
-    assert_eq!(anchors, [17, 21, 25, 28]);
-    assert!(seen[1..3].iter().all(|b| b.failing > 0), "{seen:?}");
+    // At 4x, a quarter of one away, it grows roots back four at a decision,
+    // but as it leans they carry past their safe load and let go one after
+    // another, until it goes over.
+    let (uprooted, pulls, _) = cut_in_the_gale(4, 3, 30);
+    assert_eq!(uprooted, 1);
+    assert!(pulls > 15, "{pulls}");
+    // At 8x the roots it grows back take hold, each its share of the load by
+    // where it holds. Four roots, past their safe load before they have, let
+    // go. The rest hold, and through half a minute of the gale the tree
+    // leans less and less as it grows more.
+    let (uprooted, pulls, seen) = cut_in_the_gale(8, 3, 30);
+    assert_eq!((uprooted, pulls), (0, 4));
+    let anchors: Vec<_> = seen[..5].iter().map(|b| b.anchors).collect();
+    assert_eq!(anchors, [15, 19, 22, 26, 28]);
+    assert!(seen[1..5].iter().all(|b| b.failing > 0), "{seen:?}");
     assert!(
-        seen[3..].iter().all(|b| b.anchors >= 28 && b.failing == 0),
+        seen[5..].iter().all(|b| b.anchors >= 29 && b.failing == 0),
         "{seen:?}"
     );
     let lean = |b: &tree::Balance| b.lean.unwrap();
-    assert!(lean(seen.last().unwrap()) < lean(&seen[3]) / 2, "{seen:?}");
+    assert!(lean(seen.last().unwrap()) < lean(&seen[4]) / 2, "{seen:?}");
 }
 
 /// Each living tree's roots, and its most loaded anchor's load over its safe
@@ -383,22 +390,21 @@ fn in_a_gale_roots_grow_beside_strained_anchors_and_relieve_them() {
         (braced, most, bed)
     };
     // Without them, the conifer grows no root in the minute, and at its end
-    // its most loaded anchor carries 0.59 of its safe load.
+    // its most loaded anchor carries 0.60 of its safe load.
     let (braced, most, bed) = gale(u16::MAX);
     assert!(braced.is_empty());
-    assert_eq!(most[&ELDEST], 32);
+    assert_eq!(most[&ELDEST], 28);
     let unbraced = roots(&bed);
-    assert!(unbraced[&ELDEST].1 > 0.58, "{unbraced:?}");
-    // With them, it grows five roots beside anchors that carry half their safe
-    // load, 37 in all, and its most loaded anchor ends the minute under half
-    // its safe load. A young tree that sprouts as the gale blows grows six
-    // beside its own, 14 in all. No root lets go and no wood breaks. Seeds
-    // land elsewhere once the conifer grows roots for strain, so the young
-    // trees differ from those without them.
+    assert!(unbraced[&ELDEST].1 > 0.59, "{unbraced:?}");
+    // With them, it grows four roots beside anchors that carry half their
+    // safe load, 32 in all, and its most loaded anchor ends the minute under
+    // half its safe load. The young tree at the bed's left edge, grown from
+    // its seed before the gale, grows eight beside its own, 17 in all. No
+    // root lets go and no wood breaks.
     const YOUNG: u64 = 4;
     let (braced, most, bed) = gale(tree::Conifer::default().brace);
-    assert_eq!(braced, BTreeMap::from([(ELDEST, 5), (YOUNG, 6)]));
-    assert_eq!((most[&ELDEST], most[&YOUNG]), (37, 14));
+    assert_eq!(braced, BTreeMap::from([(ELDEST, 4), (YOUNG, 8)]));
+    assert_eq!((most[&ELDEST], most[&YOUNG]), (32, 17));
     let ends = (bed.wood.uprooted, bed.wood.pulls, bed.wood.breaks);
     assert_eq!(ends, (0, 0, 0));
     let held = roots(&bed);
@@ -407,14 +413,20 @@ fn in_a_gale_roots_grow_beside_strained_anchors_and_relieve_them() {
 
 /// The grown conifer with `brain`, once the gale has blown 12 s with the trees'
 /// clock held and trenches at `columns` have laid its roots there bare, set to
-/// run at 16x. The trenches are dug at tick 600, each through the conifer's
-/// root at row 4 of its column, or the nearest below it, and each takes the
-/// whole column.
+/// run at 16x.
 fn trenched(columns: &[i32], brain: tree::Conifer) -> TreeBed {
     let mut bed = standing();
     bed.brain = brain;
     gale(&mut bed);
     hold(&mut bed, 12.0);
+    dig_through(&mut bed, columns);
+    bed
+}
+
+/// Dig trenches at `columns`, each through the conifer's root at row 4 of its
+/// column, or the nearest below it, and each taking the whole column, then
+/// set the bed to run at 16x.
+fn dig_through(bed: &mut TreeBed, columns: &[i32]) {
     for &x in columns {
         let row = bed
             .plants
@@ -427,13 +439,19 @@ fn trenched(columns: &[i32], brain: tree::Conifer) -> TreeBed {
             .map(|t| t.cell[1])
             .max()
             .unwrap();
-        select(&mut bed, [x, row]);
+        select(bed, [x, row]);
         bed.command(Command::Dig);
     }
     while bed.speed != 16 {
         bed.command(Command::Faster);
     }
-    bed
+}
+
+/// Assert that the eldest stands on all `roots` of its roots, each holding in
+/// the dirt, with none lost and none past its safe load.
+fn stands_on(bed: &TreeBed, roots: u16) {
+    let b = now(bed).expect("the eldest standing");
+    assert_eq!((b.anchors, b.lost, b.failing), (roots, 0, 0), "{b:?}");
 }
 
 /// Run the bed for `seconds`, or until the eldest's wood is no longer living,
@@ -468,7 +486,7 @@ fn watch(
 
 #[test]
 fn a_trenched_tree_short_of_water_grows_roots_beside_its_strained_anchors() {
-    // A trench lays bare the conifer's seven roots in column 10 while the gale
+    // A trench lays bare the conifer's five roots in column 10 while the gale
     // blows, and it runs a minute at 16x. Each root grown by a root whose own
     // anchor carried at least `brace` as it bid, with the tree's water intake
     // and upkeep then, and the bed after the minute.
@@ -480,7 +498,7 @@ fn a_trenched_tree_short_of_water_grows_roots_beside_its_strained_anchors() {
                 ..tree::Conifer::default()
             },
         );
-        assert_eq!(bed.dirt.bare_roots.len(), 7);
+        assert_eq!(bed.dirt.bare_roots.len(), 5);
         let mut braced = Vec::new();
         watch(&mut bed, 60, |o, r| {
             if r.bid.action == tree::Action::Grow(Role::Root)
@@ -493,145 +511,134 @@ fn a_trenched_tree_short_of_water_grows_roots_beside_its_strained_anchors() {
         });
         (braced, bed)
     };
-    // Without roots grown for strain, it drops the seven bared roots and grows
-    // eight short of water, 33 roots in all, and its most loaded anchor ends
-    // the minute above 0.48 of its safe load.
+    // Without roots grown for strain, it drops the five bared roots and grows
+    // eight short of water, and it stands through the minute on all 31 of its
+    // roots, its most loaded anchor above 0.53 of its safe load.
     let (braced, bed) = dug(u16::MAX);
     assert!(braced.is_empty());
+    stands_on(&bed, 31);
     let unbraced = roots(&bed);
-    assert_eq!(unbraced[&ELDEST].0, 33, "{unbraced:?}");
-    assert!(unbraced[&ELDEST].1 > 0.48, "{unbraced:?}");
-    assert_eq!((bed.wood.uprooted, bed.wood.pulls), (0, 0));
-    // With them, three of its roots grow roots beside their strained anchors
-    // at its first decision, while it takes up less water than its upkeep,
-    // and one more once it has dropped its bared roots. Its most loaded anchor
-    // ends the minute under 0.46. No root lets go either way.
+    assert!(unbraced[&ELDEST].1 > 0.53, "{unbraced:?}");
+    // With them, two of its roots grow roots beside their strained anchors at
+    // its first decision, while it takes up less water than its upkeep, and
+    // four more later. It stands on all 35 of its roots, its most loaded
+    // anchor under 0.47. The young trees left of the trench go over in the
+    // gale: they stand in the dirt it cuts loose, which no root grows into.
     let (braced, bed) = dug(tree::Conifer::default().brace);
-    assert_eq!(braced.len(), 4, "{braced:?}");
+    assert_eq!(braced.len(), 6, "{braced:?}");
     assert_eq!(
         braced.iter().filter(|b| b.0 == 601 && b.1 < b.2).count(),
-        3,
+        2,
         "{braced:?}"
     );
+    stands_on(&bed, 35);
     let held = roots(&bed);
-    assert_eq!(held[&ELDEST].0, 33, "{held:?}");
-    assert!(held[&ELDEST].1 < 0.46, "{held:?}");
-    assert_eq!((bed.wood.uprooted, bed.wood.pulls), (0, 0));
+    assert!(held[&ELDEST].1 < 0.47, "{held:?}");
+    assert_eq!(bed.wood.uprooted, 2);
 }
 
 #[test]
-fn a_trenched_tree_drops_its_bared_roots_and_stands_where_keeping_them_starves_it() {
-    // Trenches at columns 10 and 11 lay bare all 14 of the conifer's roots on
+fn a_trenched_tree_drops_its_bared_roots_from_the_tips_in() {
+    // Trenches at columns 10 and 11 lay bare all 12 of the conifer's roots on
     // the side the gale blows from, and it runs a minute at 16x. Each living
-    // root it drops out of the dirt, with the tick and its ticks out of the
-    // dirt, the roots it grows, the tick its water first runs out and the
-    // first tick any of its tissue is damaged by a shortage, and the bed after
-    // the minute.
-    let dug = |root_bare_ticks: u32, root_soil: u16| {
+    // root it drops out of the dirt, with the tick, its ticks out of the dirt
+    // and whether it was a tip, the roots it grows, its least store of water
+    // with the capacity then, the upkeep it last paid and the bed after the
+    // minute.
+    let dug = |root_bare_ticks: u32| {
         let mut bed = trenched(
             &[10, 11],
             tree::Conifer {
                 root_bare_ticks,
-                root_soil,
                 ..tree::Conifer::default()
             },
         );
-        assert_eq!(bed.dirt.bare_roots.len(), 14);
+        assert_eq!(bed.dirt.bare_roots.len(), 12);
         let (mut dropped, mut grown) = (Vec::new(), 0);
-        let (mut dry, mut damaged) = (None, None);
+        let (mut least, mut upkeep) = ((u64::MAX, 0), [0; 3]);
         watch(&mut bed, 60, |o, r| {
             let p = &r.view.point;
             if matches!(r.outcome, tree::Outcome::Won(_)) {
                 match r.bid.action {
                     tree::Action::Shed if p.alive && p.bare_ticks > 0 => {
-                        dropped.push((o.tick, p.bare_ticks))
+                        dropped.push((o.tick, p.bare_ticks, p.kind == tree::Kind::RootTip))
                     }
                     tree::Action::Grow(Role::Root) => grown += 1,
                     _ => {}
                 }
             }
-            if dry.is_none() && r.view.whole.stores[1] == 0 {
-                dry = Some(o.tick);
+            let w = &r.view.whole;
+            if w.stores[1] < least.0 {
+                least = (w.stores[1], w.capacity[1]);
             }
-            let grace = o.config.grace_ticks;
-            if damaged.is_none()
-                && o.tissues
-                    .iter()
-                    .any(|t| t.organism == ELDEST && t.health > 0 && t.shortage_ticks > grace)
-            {
-                damaged = Some(o.tick);
-            }
+            upkeep = w.upkeep;
         });
-        (dropped, grown, dry, damaged, bed)
+        (dropped, grown, least, upkeep, bed)
     };
-    // It drops the 14 from the tips in, two at a decision from tick 607 to
-    // 614, each once it has lain out of the dirt more than five ticks. That
-    // leaves it the margin a root short of water grows from, and it grows 16
-    // roots, four for strain first. Its water never runs out, no tissue is
-    // damaged, and it stands through the minute on 34 roots, its most loaded
-    // anchor under 0.4 of its safe load, with no root let go.
-    let (bare, soil) = (
-        tree::Conifer::default().root_bare_ticks,
-        tree::Conifer::default().root_soil,
-    );
-    let (dropped, grown, dry, damaged, bed) = dug(bare, soil);
-    assert_eq!(dropped.len(), 14, "{dropped:?}");
+    // It drops the 12 from the tips in, from tick 607 to 615, each once it has
+    // lain out of the dirt more than five ticks. It grows 19 roots, short of
+    // water and beside strained anchors, its water store never falls under
+    // half, and it stands through the minute on all 35 of its roots, its most
+    // loaded anchor under 0.41 of its safe load.
+    let bare = tree::Conifer::default().root_bare_ticks;
+    let (dropped, grown, least, dropping, bed) = dug(bare);
+    assert_eq!(dropped.len(), 12, "{dropped:?}");
     assert!(
         dropped
             .iter()
-            .all(|&(tick, ticks)| (607..=614).contains(&tick) && ticks > bare)
+            .all(|&(tick, ticks, tip)| (607..=615).contains(&tick) && ticks > bare && tip),
+        "{dropped:?}"
     );
-    assert_eq!((grown, dry, damaged), (16, None, None));
+    assert_eq!(grown, 19);
+    assert!(least.0 * 2 > least.1, "{least:?}");
+    stands_on(&bed, 35);
     let stood = roots(&bed);
-    assert_eq!(stood[&ELDEST].0, 34, "{stood:?}");
-    assert!(stood[&ELDEST].1 < 0.4, "{stood:?}");
-    assert_eq!((bed.wood.uprooted, bed.wood.pulls), (0, 0));
-    // Kept, the bared roots cost their upkeep and leave it short of water
-    // without the margin. With `root_soil` at its most, so that it grows no
-    // root from less, it grows only nine roots for strain, its water runs out
-    // within 5 s, its tissues are damaged from then on, and the gale uproots
-    // it.
-    let (dropped, grown, dry, damaged, bed) = dug(u32::MAX, u16::MAX);
-    assert_eq!((dropped.len(), grown), (0, 9));
-    assert!(dry.is_some_and(|tick| tick < 600 + 5 * 16), "{dry:?}");
-    assert!(damaged > dry, "{damaged:?} {dry:?}");
-    assert!(!bed.wood.plates.contains_key(&ELDEST));
-    assert_eq!(bed.wood.uprooted, 1);
+    assert!(stood[&ELDEST].1 < 0.41, "{stood:?}");
+    // Kept, the bared roots stay out of the dirt through the minute, holding
+    // nothing and taking nothing up, and at its end it pays more upkeep than
+    // when it drops them. In full light it has energy to spare, so it grows
+    // the same 19 roots and stands on the same 35 in the dirt all the same.
+    let (dropped, grown, _, keeping, bed) = dug(u32::MAX);
+    assert_eq!((dropped.len(), grown), (0, 19));
+    let b = now(&bed).unwrap();
+    assert_eq!((b.anchors, b.lost), (35, 12), "{b:?}");
+    assert!(
+        (0..3).all(|r| keeping[r] > dropping[r]),
+        "{keeping:?} {dropping:?}"
+    );
 }
 
 #[test]
-fn a_trenched_tree_that_keeps_its_bared_roots_grows_roots_from_less_than_the_margin_and_stands() {
-    // Trenches at columns 13 and 14 lay bare nine of the conifer's roots, each
-    // of which joins its two roots in column 15 to the tree, so it drops none
-    // of them, and it runs a minute at 16x. The roots it grows short of water
-    // and for strain, its least store of water with the capacity then, the
-    // tick its water first runs out and the first tick any of its tissue is
-    // damaged by a shortage, and the bed after the minute.
+fn a_tree_short_of_light_and_water_grows_roots_from_less_than_the_margin_and_stands() {
+    // In light at three quarters of full, the grown conifer takes in less
+    // energy over its upkeep than the margin a root short of water grows
+    // from. Trenches at columns 10 and 11 lay bare 12 of its roots with no
+    // wind blowing, and it runs a minute at 16x. The roots it grows, the tick
+    // and store of water as it first grows one, the tick its water first runs
+    // out and the first tick any of its tissue is damaged by a shortage, and
+    // the bed after the minute.
     let dug = |root_soil: u16| {
-        let mut bed = trenched(
-            &[13, 14],
-            tree::Conifer {
-                root_soil,
-                ..tree::Conifer::default()
-            },
-        );
-        assert_eq!(bed.dirt.bare_roots.len(), 9);
-        let (mut short, mut braced) = (0, 0);
-        let mut least = (u64::MAX, 0);
+        let mut bed = standing();
+        bed.brain = tree::Conifer {
+            root_soil,
+            ..tree::Conifer::default()
+        };
+        bed.intensity = 750;
+        dig_through(&mut bed, &[10, 11]);
+        assert_eq!(bed.dirt.bare_roots.len(), 12);
+        let (mut grown, mut first) = (0, None);
         let (mut dry, mut damaged) = (None, None);
         watch(&mut bed, 60, |o, r| {
             let w = &r.view.whole;
             if matches!(r.outcome, tree::Outcome::Won(_))
                 && r.bid.action == tree::Action::Grow(Role::Root)
             {
-                if r.bid.priority == 640 {
-                    braced += 1;
-                } else {
-                    short += 1;
-                }
-            }
-            if w.stores[1] < least.0 {
-                least = (w.stores[1], w.capacity[1]);
+                // The margin, as its brain reckons it: six over a quarter of
+                // its upkeep in energy.
+                let net = w.intake[2] as i64 - w.upkeep[2] as i64;
+                assert!(net < 6 + w.upkeep[2] as i64 / 4, "{w:?}");
+                grown += 1;
+                first.get_or_insert((o.tick, w.stores[1], w.capacity[1]));
             }
             if dry.is_none() && w.stores[1] == 0 {
                 dry = Some(o.tick);
@@ -645,33 +652,24 @@ fn a_trenched_tree_that_keeps_its_bared_roots_grows_roots_from_less_than_the_mar
                 damaged = Some(o.tick);
             }
         });
-        (short, braced, least, dry, damaged, bed)
+        (grown, first, dry, damaged, bed)
     };
-    // The bared roots cost their upkeep and leave it short of water without
-    // the margin. It grows two roots for strain, and once its store of water
-    // is under half, eight short of water from less, all out past its roots
-    // in column 15. Its water never runs out, no tissue is damaged, and it
-    // stands through the minute on 42 roots with no root let go.
-    let (short, braced, least, dry, damaged, bed) = dug(tree::Conifer::default().root_soil);
-    assert_eq!((short, braced), (8, 2));
-    assert!(least.0 * 2 < least.1, "{least:?}");
+    // It drops the bared roots and is short of water. Once its store of water
+    // is under half, it grows 12 roots from less than the margin into dirt
+    // that supplies water. Its water never runs out, no tissue is damaged,
+    // and it stands through the minute on all 28 of its roots.
+    let (grown, first, dry, damaged, bed) = dug(tree::Conifer::default().root_soil);
+    assert_eq!(grown, 12);
+    let (_, store, capacity) = first.unwrap();
+    assert!(store * 2 < capacity, "{first:?}");
     assert_eq!((dry, damaged), (None, None));
-    assert_eq!(roots(&bed)[&ELDEST].0, 42);
-    let past = bed
-        .plants
-        .observe()
-        .tissues
-        .iter()
-        .filter(|t| t.organism == ELDEST && t.role == Role::Root && t.cell[0] > 15)
-        .count();
-    assert_eq!(past, 10);
-    assert_eq!((bed.wood.uprooted, bed.wood.pulls), (0, 0));
-    // With `root_soil` at its most, it grows none short of water, its water
-    // runs out within 10 s, its tissue is damaged from then on, and it dies
-    // standing within the minute.
-    let (short, _, _, dry, damaged, bed) = dug(u16::MAX);
-    assert_eq!(short, 0);
-    assert!(dry.is_some_and(|tick| tick < 600 + 10 * 16), "{dry:?}");
+    stands_on(&bed, 28);
+    // With `root_soil` at its most, it grows none, its water runs out within
+    // 4 s, its tissue is damaged from then on, and it dies standing within the
+    // minute.
+    let (grown, _, dry, damaged, bed) = dug(u16::MAX);
+    assert_eq!(grown, 0);
+    assert!(dry.is_some_and(|tick| tick < 600 + 4 * 16), "{dry:?}");
     assert!(damaged > dry, "{damaged:?} {dry:?}");
     let o = bed.plants.observe();
     assert!(o.tissues.iter().all(|t| t.organism != ELDEST));

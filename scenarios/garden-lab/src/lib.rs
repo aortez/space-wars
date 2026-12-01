@@ -1270,7 +1270,7 @@ impl Scenario for GardenLabScenario {
                 ledger.waiting.get(&t.id),
                 t.shade_ticks,
                 t.shortage_ticks,
-                config.maintenance_per_size[t.role.index()].map(|v| v * u64::from(t.size))
+                config.maintenance(t.role, t.size)
             ));
         }
 

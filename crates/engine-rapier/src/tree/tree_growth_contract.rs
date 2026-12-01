@@ -175,10 +175,15 @@ fn tree_growth_contract_conifer_lit_from_the_left_shades_grass_and_replays() {
     let o = history.last().unwrap();
     let picture = draw(o);
     let brain = Conifer::default();
+    // The planted conifer's living tissue, apart from the trees grown from
+    // its seeds.
     let own = |role: Role| {
-        o.tissues
-            .iter()
-            .filter(move |t| t.policy == tree::POLICY && t.role == role && t.health > 0)
+        o.tissues.iter().filter(move |t| {
+            t.policy == tree::POLICY
+                && !o.parents.contains_key(&t.organism)
+                && t.role == role
+                && t.health > 0
+        })
     };
     // A full-height trunk with tiers that shorten toward the top.
     let wood: std::collections::BTreeSet<[i32; 2]> = own(Role::Wood).map(|t| t.cell).collect();
@@ -309,14 +314,18 @@ fn tree_growth_contract_seeds_sprout_in_the_open_and_die_in_the_crowns_shade() {
         r.bid.action == tree::Action::Release
             && r.outcome == tree::Outcome::Refused(tree::Refusal::Space)
     }));
-    // Seeds in the sun beyond the crown, left of it and right of the grass,
-    // sprouted at their first decision and grew needles of their own.
+    // Seeds in the sun sprouted at their first decision and grew needles of
+    // their own: right of the grass, and on the crown's sunny left, out to
+    // below its lowest tier's tip, which shades the dirt to the right of it.
     let o = history.last().unwrap();
     let open: Vec<_> = lives.values().filter(|l| l.sprouted.is_some()).collect();
     assert!(open.len() >= 2, "{lives:#?}");
     for l in &open {
         assert_eq!(l.sprouted, Some(l.landed + 1), "{l:?}");
-        assert!(l.cell[0] < 6 || l.cell[0] > GRASS[0] + 4, "{l:?}");
+        assert!(
+            l.cell[0] <= TREE[0] - 6 || l.cell[0] > GRASS[0] + 4,
+            "{l:?}"
+        );
         let tree = o
             .tissues
             .iter()

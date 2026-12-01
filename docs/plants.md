@@ -97,7 +97,8 @@ For a tick without external topology operations:
 
 `unmet` is diagnostic demand, not spent resources. The ledger exposes aggregate
 intake, paid upkeep, unmet costs, growth, loss, per-intent outcomes and per-tissue
-idle/shortage/shade/dead reasons. Costs per element are its config rate × size.
+idle/shortage/shade/dead reasons. Costs per element are its config rate × size,
+but for wood's upkeep, its rate × its living size ([Wood](#wood-743)).
 
 ## Bounds and verification
 
@@ -560,18 +561,33 @@ accounting. Clock moss on digits (#223), succession on the retained Clock floor
 `Role::Wood` is a fifth runtime role, for a tree's trunk and branches, and the
 role-ordered `Config` tables now hold a wood entry. Wood gathers nothing: it
 takes no contact supply and no energy, and it has no local light threshold, so
-it lives on its component's pool in shade or darkness. It pays upkeep as other
-tissue does, its rate times its size, and its capacity stores reserves at the
-same scale, so full reserves last as long at every size. Defaults, per size per
-fixed one-second tick:
+it lives on its component's pool in shade or darkness. Only its living outer
+layer, its sapwood, pays upkeep: the heartwood inside it holds the tree up and
+pays none, as in a real trunk. Its capacity stores reserves by its whole size.
+Defaults, per size per fixed one-second tick:
 
 | Quantity | Wood | Grass shoot |
 | --- | --- | --- |
 | Capacity, each resource | 20 | 20 |
-| Maintenance (N,W,E) | 1,1,1 | 1,2,2 |
+| Maintenance per living size (N,W,E) | 1,1,1 | 1,2,2 |
+| Living size | its sapwood | all of it |
 | Construction (N,W,E) | 2,2,6 | 4,4,4 |
 | Intake | none | energy from light |
 | Local light threshold | none | 250 |
+
+A segment of size n is a square beam √n widths of a size-one segment across.
+Its sapwood reaches `Config::sapwood` thousandths of a width in from its sides,
+500 by default. Sapwood d widths deep leaves heartwood √n − 2d across, so the
+segment's living size, `Config::living_size`, is n − (√n − 2d)² = 4d(√n − d),
+rounded up, and all of n where √n is at most 2d. `Config::maintenance` gives
+the upkeep a living tissue owes each tick, its rate times its living size: what
+the runtime charges and what a tree's view of its whole counts as upkeep. At
+the default, sizes 1 to 16 have living sizes 1, 2, 3, 3, 4, 4, 5, 5, 5, 6, 6,
+6, 7, 7, 7 and 7. So the foot of a trunk as thick as wood grows, size 16, pays
+upkeep on 7, and its full reserves, 320 of each, last 45 ticks where those of
+wood of size 1 last 20. `sapwood` 0 is invalid, since wood would then cost
+nothing to keep. At `u16::MAX`, every segment up to size 17,179 is all
+sapwood.
 
 Building wood costs mostly energy. Wood thickens through `Intent::Develop`, as
 a blade matures: each intent pays at most one unit of each resource the step
@@ -615,10 +631,13 @@ The grass and moss policies act only on their own tissue, so wood in a shared
 runtime counts only toward the runtime's ceilings.
 
 Non-ignored `plants::` fixtures cover wood's zero intake and its lack of a
-shade deficit in darkness, its upkeep by size and how long full reserves last,
-thickening's payments per intent, the reset at each completed step, the
-investment equal to construction at that size, the capacity at each size and
-the size limit, and the development targets by role and size. They also shed
+shade deficit in darkness, its upkeep on its sapwood and how much longer full
+reserves last in thicker wood, the living sizes with sapwood half a width deep,
+a quarter deep and at its most, every other role's upkeep on its whole size,
+`sapwood` 0 refused, thickening's payments per intent, the reset at each
+completed step, the investment equal to construction at that size, the
+capacity at each size and the size limit, and the development targets by role
+and size. They also shed
 a branch with its dead needle and check the lost share, the refusals for a seed
 and for unknown tissue, and a dead needle shed in a balanced tick.
 `plant_light_contract` covers a blade shaded by wood above it, wood's missing
@@ -874,10 +893,11 @@ came after it, so a trained brain cannot yet tell a root out of the dirt.
 `Conifer` bids from fixed rules, with its shape in its fields: the first tier
 at height 3, a tier every 2 cells, a leader that stops at 14, roots no deeper
 than 6, new needles only where the light is at least 400, shaded needles
-dropped after 5 ticks, roots grown from less than the margin only into dirt
-that supplies at least half of what runs short, root tips dropped after 5
-ticks out of the dirt, a hinge or anchor strained from half its safe load, and
-a root grown beside an anchor that carries as much.
+dropped after 5 ticks, roots grown for what runs short only into dirt that
+supplies some of it, and from less than the margin only into dirt that
+supplies at least half, root tips dropped after 5 ticks out of the dirt, a
+hinge or anchor strained from half its safe load, and a root grown beside an
+anchor that carries as much.
 
 - **Start.** The seed starts the trunk straight up, and the trunk grows the
   first needle beside it. Hemmed in on both sides, as among grass blades, the
@@ -912,25 +932,28 @@ a root grown beside an anchor that carries as much.
   answer strain](garden-lab.md#wood-and-roots-that-answer-strain-214)). At rest
   nothing is strained.
 - **Roots** grow down or sideways, richest soil first, when water or nutrients
-  run short and energy can keep another root, and beside a strained anchor.
-  Energy keeps another root from a surplus of 6 plus a quarter of upkeep, the
-  margin the leader climbs from. A tree paying for roots that take up nothing
-  can be short without it, so once its store of what runs short is under half,
-  a root grows another from a surplus of 3, as a branch does, though only into
-  dirt that supplies at least `root_soil`, 500, of what runs short. Under the
-  default physiology a new root there takes up at least half again the water
-  and nutrients it costs, and a tree short of what the dirt has little of, as
-  in a drought, grows no root that way. Without that, a seedling held to water
-  at 300, as under Limits and recovery below, grows roots there that take up
-  less water than they cost, and builds no wood once water returns ([Roots from
-  less than the margin](garden-lab.md#roots-from-less-than-the-margin-214)).
-  When both are plentiful and energy is tight, root tips are dropped, but none
-  while an anchor is strained. A living root tip out of the dirt for more than
-  `root_bare_ticks`, 5, is dropped, as a shaded needle is, even while an
-  anchor is strained: it takes nothing up and holds nothing, yet costs its
-  upkeep. Since a dropped root takes what grew from it, only a tip goes, so a
-  trench's bared roots go from the tips in, and one that joins roots still in
-  the dirt to the tree stays.
+  run short and energy can keep another root, and beside a strained anchor. A
+  root grown for what runs short goes only into dirt that supplies some of it:
+  in a drought the dirt supplies no water, and a new root there would take up
+  none. Energy keeps another root from a surplus of 6 plus a quarter of upkeep,
+  the margin the leader climbs from. A tree paying for roots that take up
+  nothing can be short without it, so once its store of what runs short is
+  under half, a root grows another from a surplus of 3, as a branch does,
+  though only into dirt that supplies at least `root_soil`, 500, of what runs
+  short. Under the default physiology a new root there takes up at least half
+  again the water and nutrients it costs, and a tree short of what the dirt has
+  little of, as in a drought, grows no root that way. Without that, a seedling
+  held to water at 300, as under Limits and recovery below, grows roots there
+  that take up less water than they cost, and builds no wood once water returns
+  ([Roots from less than the
+  margin](garden-lab.md#roots-from-less-than-the-margin-214)). When both are
+  plentiful and energy is tight, root tips are dropped, but none while an
+  anchor is strained. A living root tip out of the dirt for more than
+  `root_bare_ticks`, 5, is dropped, as a shaded needle is, even while an anchor
+  is strained: it takes nothing up and holds nothing, yet costs its upkeep.
+  Since a dropped root takes what grew from it, only a tip goes, so a trench's
+  bared roots go from the tips in, and one that joins roots still in the dirt
+  to the tree stays.
 - **Shedding.** Shaded needles, root tips out of the dirt, dead tissue and bare
   branch tips with nowhere to reach, under shade or the tree's own tissue, are
   shed, but no dead root while an anchor is strained, since it can still anchor
@@ -943,29 +966,34 @@ a root grown beside an anchor that carries as much.
   store is at least half full, a branch tip hangs a cone in the open cell
   below it, the highest tip first, while the tree has fewer cones and
   offspring than its limits. A cone ripens while that plenty lasts and drops
-  once ripe. The surplus the leader waits for, 6 plus a quarter of upkeep, is
-  more than a grown tree under real light keeps: at #761's tick 600 it takes
-  in 521 and pays 425, a surplus of 96 against the 112 it would wait for.
+  once ripe. Cones do not wait for the surplus the leader waits for, 6 plus a
+  quarter of upkeep. Before only wood's sapwood paid upkeep, a grown tree under
+  real light kept less: at #761's tick 600 it took in 521 and paid 425, a
+  surplus of 96 against the 112 it would have waited for. Now it takes in 555
+  and pays 383, a surplus of 172 against 101.
 
 In `tree_policy_contract`'s bed, light falls straight down and a cell is lit
 only when nothing lies above it, so the needles that live are the ones on the
-cone's outer edge, and the shaded ones inside are shed as the tiers above extend
-over them. In that 25-cell bed in full sun, the seed reaches full height at tick
-386. By tick 600 it has a trunk 14 cells tall, thickened from size 7 at its base
-to 2 at the top, branch tiers reaching 6, 5, 4, 3 and 2 cells to each side, 13
-mature needles and 16 roots down to depth 5, after 36 sheds. It takes in 312
-energy a tick and pays 213.
+cone's outer edge, and the shaded ones inside are shed as the tiers above
+extend over them. In that 25-cell bed in full sun, the seed reaches full height
+at tick 377. By tick 600 it has a trunk 14 cells tall, thickened from size 7 at
+its base to 2 at the top, branch tiers reaching 6, 5, 4, 3 and 2 cells to each
+side, 13 mature needles and 19 roots down to depth 5, after 36 sheds. It takes
+in 312 energy a tick and pays 202.
 
 With `PlantLight` and the tree's shares, the crown lets part of the light
 through, and the tree grows fuller. Under a sun 15 degrees off vertical from the
-left, as in Garden Lab's tree bed, it reaches full height at tick 570. At tick
+left, as in Garden Lab's tree bed, it reaches full height at tick 313. At tick
 600 it has the same tiers and 36 needles: along both sides of the top tiers and
 the whole sunny side of the lower ones, and on the shaded side of the lowest two
-only at their ends. It takes in 521 energy a tick and pays 425. Under an
-overhead sun the conifer stops at 11 cells. There each needle under a tier keeps
-450, which pays little more than its own upkeep and that of the wood carrying
-it, and the leader never sees the surplus of a quarter of upkeep it waits for. A
-brain that weighs a needle's cost in wood could do better.
+only at their ends. It takes in 555 energy a tick and pays 383. Under an
+overhead sun it reaches full height at tick 546, with 25 needles: along the
+whole of the top two tiers, and on the lower three only at their outer two
+cells, where at most one tier lies above them. It takes in 416 and pays 337.
+Before only wood's sapwood paid upkeep, the conifer stopped at 11 cells there:
+each needle under a tier kept 450 of the sun, which paid little more than its
+own upkeep and that of the wood carrying it, and the leader never saw the
+surplus it waits for.
 
 ### Seeds and the grove (#760)
 
@@ -995,11 +1023,13 @@ one brain, and shares the host's intent budget: each tree gets at most what the
 trees before it left. `Grove::owners` maps organisms to their trees, so a host
 can give each tissue its tree's share of the light.
 
-In `tree_policy_contract`'s bed, the first cone grows at tick 389. The first
-seed lands at tick 436 in column 19, beyond the crown, and sprouts the next
-tick. Those that land under the crown are cleared 180 ticks after landing. From
-tick 780 the tree grown from that first seed drops seeds of its own, and by
-tick 1400 three trees stand.
+In `tree_policy_contract`'s bed, the first cone grows at tick 408. The first
+seed lands at tick 443 in column 18, under the lowest tier's tip, and never
+sprouts. The next lands at tick 444 in column 4, beyond the crown, and sprouts
+the next tick, as does one that lands in column 21 at tick 465. Those that land
+under the crown are cleared 180 ticks after landing. From tick 803 the tree
+grown from the seed in column 4 drops seeds of its own, and by tick 1400 three
+trees stand.
 
 ### Verification
 
@@ -1047,6 +1077,10 @@ tests:
   grow from the margin, and with a surplus under 3 it waits. Where no dirt
   beside it supplies `root_soil` of water it waits, though from the margin it
   grows into that dirt, and with `root_soil` at its most it waits.
+- **Roots in dirt that supplies none:** from the margin, a root short of water
+  grows another into dirt that supplies any water, and waits where the dirt
+  supplies none, as in a drought. Short of nutrients instead, it grows one into
+  that dirt, which supplies them.
 - **Seeds:** over 1000 ticks the bed's ledger balances every tick while cones
   drop seeds; cones grow only below the branch tips of a grown tree; no tree
   passes its cone or offspring limit; and each seed is a root in the top row
@@ -1069,9 +1103,10 @@ probes read in full sun and through the crown; every kept needle is lit, at
 least ten of them through tissue above, and more stand on the sunny side; a
 blade dies in the crown's shadow; and the run replays. Its second test follows
 the seeds over 1000 ticks: they land only in the top row of free dirt, and the
-wind sometimes leaves one in its cone. Those beyond the crown and the grass
-sprout at their first decision and grow needles, and one under the crown is
-refused for shade at every decision, dies and is cleared. `plant_light_contract`
+wind sometimes leaves one in its cone. Those in the sun, right of the grass or
+on the crown's sunny left out to below its lowest tier's tip, sprout at their
+first decision and grow needles, and one under the crown is refused for shade
+at every decision, dies and is cleared. `plant_light_contract`
 and `root_uptake_contract` cover probes, translucent tissue and soil readings.
 
 `tree_balance_contract`, in `engine-rapier`, measures a trunk two cells tall,

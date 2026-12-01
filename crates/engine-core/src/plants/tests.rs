@@ -670,34 +670,81 @@ fn development_refusals_are_atomic_and_shade_retains_paid_work() {
 }
 
 #[test]
-fn wood_gathers_nothing_needs_no_light_and_pays_upkeep_by_size() {
+fn wood_gathers_nothing_needs_no_light_and_pays_upkeep_on_its_sapwood() {
     let mut p = plant();
     let dark = Env {
         light: 0,
         ..Env::default()
     };
     let thin = seed(&mut p, Role::Wood, [0, 0], [20; 3]);
+    // Of size 16, a beam four widths across, it has heartwood three across
+    // inside sapwood half a width deep: 7 of its sizes pay upkeep.
     let thick = p
-        .seed(42, Role::Wood, 4, [5, 0], None, [80; 3], &dark)
+        .seed(42, Role::Wood, 16, [5, 0], None, [320; 3], &dark)
         .unwrap();
-    for tick in 1..=20u64 {
+    for tick in 1..=45u64 {
         step(&mut p, &dark, &[]);
         // Contact and light are offered to every tissue here; wood takes neither.
         assert_eq!(p.ledger.intake, [0; 3]);
         assert!(p.ledger.roots.is_empty() && p.ledger.surfaces.is_empty());
-        assert_eq!(p.ledger.maintenance, [5; 3]);
-        assert_eq!(p.tissues[&thin].stores, [20 - tick; 3]);
-        assert_eq!(p.tissues[&thick].stores, [80 - 4 * tick; 3]);
-        for id in [thin, thick] {
-            assert_eq!(p.tissues[&id].shade_ticks, 0);
-            assert_eq!(p.ledger.waiting[&id], WaitReason::Idle);
+        assert_eq!(p.tissues[&thick].stores, [320 - 7 * tick; 3]);
+        assert_eq!(p.tissues[&thick].shade_ticks, 0);
+        assert_eq!(p.ledger.waiting[&thick], WaitReason::Idle);
+        if tick <= 20 {
+            assert_eq!(p.ledger.maintenance, [1 + 7; 3]);
+            assert_eq!(p.tissues[&thin].stores, [20 - tick; 3]);
+            assert_eq!(p.tissues[&thin].shade_ticks, 0);
+            assert_eq!(p.ledger.waiting[&thin], WaitReason::Idle);
+        } else if tick == 21 {
+            // Capacity scales with the whole size, so full reserves last
+            // longer in the thicker wood.
+            assert_eq!(p.ledger.waiting[&thin], WaitReason::Shortage);
         }
     }
-    // Full reserves last as long at every size: capacity and upkeep both scale.
     step(&mut p, &dark, &[]);
-    for id in [thin, thick] {
-        assert_eq!(p.ledger.waiting[&id], WaitReason::Shortage);
+    assert_eq!(p.ledger.waiting[&thick], WaitReason::Shortage);
+}
+
+#[test]
+fn only_woods_sapwood_is_alive_and_pays_upkeep() {
+    let mut config = Config::default();
+    let living = |config: &Config| -> Vec<u16> {
+        (1..=16)
+            .map(|n| config.living_size(Role::Wood, n))
+            .collect()
+    };
+    // Sapwood half a width deep: 2√n − 1 of size n, rounded up.
+    assert_eq!(
+        living(&config),
+        [1, 2, 3, 3, 4, 4, 5, 5, 5, 6, 6, 6, 7, 7, 7, 7]
+    );
+    assert_eq!(config.maintenance(Role::Wood, 16), [7; 3]);
+    for role in [
+        Role::Root,
+        Role::Runner,
+        Role::Shoot,
+        Role::Moss,
+        Role::Cone,
+    ] {
+        assert_eq!(config.living_size(role, 16), 16, "{role:?}");
+        assert_eq!(
+            config.maintenance(role, 16),
+            config.maintenance_per_size[role.index()].map(|v| v * 16),
+            "{role:?}"
+        );
     }
+    // A quarter of a width deep: √n − 1/4, rounded up.
+    config.sapwood = 250;
+    assert_eq!(
+        living(&config),
+        [1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4]
+    );
+    config.sapwood = u16::MAX;
+    assert_eq!(living(&config), (1..=16).collect::<Vec<u16>>());
+    assert!(Plants::new(config.clone(), 0).is_ok());
+    // Wood with no sapwood would cost nothing to keep.
+    config.sapwood = 0;
+    assert_eq!(Plants::new(config, 0), Err(Rejection::Invalid));
 }
 
 #[test]

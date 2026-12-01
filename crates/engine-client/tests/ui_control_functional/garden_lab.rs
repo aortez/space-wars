@@ -950,7 +950,7 @@ fn garden_lab_tree_bed_grows_cuts_and_returns_in_both_renderers() {
             assert!(color_pixels(&image, |p| near(p, WOOD)) > 100);
 
             // Grown, the conifer stands 14 cells tall with its needles lit,
-            // and the grass's nearest blade has died in its shadow.
+            // and the grass's nearest blades have died in its shadow.
             snapshot(h, |v| tree_tick(v) >= 600);
             choose_tree(
                 h,
@@ -1206,8 +1206,9 @@ fn garden_lab_tree_bed_grows_cuts_and_returns_in_both_renderers() {
             assert_eq!(dead(&later), dead(&resting));
             // A trench beside the eldest tree's roots makes the wood physical
             // again, and a second cuts away dirt the anchors of roots grip:
-            // each anchor grips the bed or a loose block, which counts it.
-            // Filling closes what nothing lies in.
+            // each anchor, a living tree's or a dead one's, grips the bed or a
+            // loose block, which counts it. Filling closes what nothing lies
+            // in.
             choose_tree(
                 h,
                 &mut s,
@@ -1220,11 +1221,12 @@ fn garden_lab_tree_bed_grows_cuts_and_returns_in_both_renderers() {
             let loose = snapshot(h, |v| v["tree_bed"]["dirt"]["trenches"] == 2);
             let dirt = &loose["tree_bed"]["dirt"];
             let blocks = dirt["blocks"].as_array().unwrap();
-            let anchors = loose["tree_bed"]["wood"]["roots"]["anchors"]
-                .as_array()
-                .unwrap();
+            let roots = &loose["tree_bed"]["wood"]["roots"];
+            let anchors = roots["anchors"].as_array().unwrap();
+            let dead = roots["dead_anchors"].as_array().unwrap();
             for b in blocks {
-                let gripping = anchors.iter().filter(|a| a["dirt"] == b["entity"]);
+                let all = anchors.iter().chain(dead);
+                let gripping = all.filter(|a| a["dirt"] == b["entity"]);
                 assert_eq!(b["anchors"].as_u64(), Some(gripping.count() as u64), "{b}");
             }
             assert!(
