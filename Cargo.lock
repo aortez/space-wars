@@ -1597,6 +1597,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine-chess-save"
+version = "0.1.0"
+dependencies = [
+ "engine-chess",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "engine-client"
 version = "0.1.0"
 dependencies = [
@@ -1612,6 +1622,7 @@ dependencies = [
  "engine-agent",
  "engine-chess",
  "engine-chess-board",
+ "engine-chess-save",
  "engine-common",
  "engine-core",
  "engine-nes",

@@ -276,22 +276,6 @@ fn inertia_about(body: &RigidBody, point: Vector) -> f32 {
     mass.local_mprops.principal_inertia() + mass.local_mprops.mass() * arm.length_squared()
 }
 
-/// The springs of an anchor of `connection` that holds `held` at `point`:
-/// its stiffness and damping along and across the beam, then in its turn.
-/// Each is damped as a hinge's spring is, for the held body alone.
-fn anchor_springs(connection: &Connection, held: &RigidBody, point: Vector) -> [(f32, f32); 2] {
-    let ratio = damping_ratio(connection.region().material().damping);
-    let mass = if held.is_dynamic() { held.mass() } else { 0.0 };
-    let (pull, turn) = (anchor_stiffness(connection), hinge_stiffness(connection));
-    [
-        (pull, 2.0 * ratio * (pull * mass).sqrt()),
-        (
-            turn,
-            2.0 * ratio * (turn * inertia_about(held, point)).sqrt(),
-        ),
-    ]
-}
-
 impl PhysicsWorld {
     /// Join two existing bodies where they now lie, with a connection that
     /// carries the load: a rigid weld, or a hinge that bends. Contacts between
@@ -334,8 +318,11 @@ impl PhysicsWorld {
     /// points, with its moment. Contacts between the two bodies stay off
     /// while any of their anchors holds.
     ///
-    /// Each spring is damped once, here, for the held body alone, as a
-    /// hinge's is.
+    /// Its springs are undamped, whatever its material's damping. The solver
+    /// takes joints one at a time, and a damped anchor's share of a load
+    /// would depend on where it came in that order as well as on where it
+    /// holds. Damp the held body's own motion instead, with
+    /// [`Self::set_damping`].
     pub fn insert_anchor(
         &mut self,
         id: JointId,
@@ -415,22 +402,19 @@ impl PhysicsWorld {
                     .build()
             }
             Joining::Anchor => {
-                let [pull, turn] = anchor_springs(
-                    &connection,
-                    &self.raw.bodies[body_handle],
-                    frame.translation,
-                );
-                // No axis is locked: a force-based spring holds each.
+                let (pull, turn) = (anchor_stiffness(&connection), hinge_stiffness(&connection));
+                // No axis is locked: an undamped force-based spring holds
+                // each.
                 GenericJointBuilder::new(JointAxesMask::empty())
                     .local_frame1(root_pose.inverse() * frame)
                     .local_frame2(body_pose.inverse() * frame)
                     .contacts_enabled(false)
                     .motor_model(JointAxis::LinX, MotorModel::ForceBased)
-                    .motor_position(JointAxis::LinX, 0.0, pull.0, pull.1)
+                    .motor_position(JointAxis::LinX, 0.0, pull, 0.0)
                     .motor_model(JointAxis::LinY, MotorModel::ForceBased)
-                    .motor_position(JointAxis::LinY, 0.0, pull.0, pull.1)
+                    .motor_position(JointAxis::LinY, 0.0, pull, 0.0)
                     .motor_model(JointAxis::AngX, MotorModel::ForceBased)
-                    .motor_position(JointAxis::AngX, 0.0, turn.0, turn.1)
+                    .motor_position(JointAxis::AngX, 0.0, turn, 0.0)
                     .build()
             }
             Joining::Weld => FixedJointBuilder::new()
@@ -566,9 +550,9 @@ impl PhysicsWorld {
     /// new beam's [`hinge_stiffness`], damped as [`Self::insert_connection`]
     /// damps one for the held body as it now is, so a held body whose mass
     /// changed first is damped for its new mass. An anchor's springs take the
-    /// new beam's stiffnesses the same way. The work the connection has
-    /// absorbed stays absorbed: it keeps the new beam's capacity less what the
-    /// old one used.
+    /// new beam's stiffnesses the same way, still undamped. The work the
+    /// connection has absorbed stays absorbed: it keeps the new beam's
+    /// capacity less what the old one used.
     ///
     /// Refused, with nothing changed, when `id` names no connection, the
     /// connection has severed, the beam is not valid for its material, or the
@@ -617,18 +601,16 @@ impl PhysicsWorld {
                 .data
                 .set_motor_position(JointAxis::AngX, 0.0, stiffness, damping);
         } else if is_anchor(joint) {
-            let held = &self.raw.bodies[joint.body2()];
-            let at = (*held.position() * joint.data.local_frame2).translation;
-            let [pull, turn] = anchor_springs(&connection, held, at);
+            let (pull, turn) = (anchor_stiffness(&connection), hinge_stiffness(&connection));
             let data = &mut self
                 .raw
                 .impulse_joints
                 .get_mut(handle, true)
                 .expect("a live connection has its joint")
                 .data;
-            data.set_motor_position(JointAxis::LinX, 0.0, pull.0, pull.1);
-            data.set_motor_position(JointAxis::LinY, 0.0, pull.0, pull.1);
-            data.set_motor_position(JointAxis::AngX, 0.0, turn.0, turn.1);
+            data.set_motor_position(JointAxis::LinX, 0.0, pull, 0.0);
+            data.set_motor_position(JointAxis::LinY, 0.0, pull, 0.0);
+            data.set_motor_position(JointAxis::AngX, 0.0, turn, 0.0);
         }
         self.connections
             .get_mut(&id)

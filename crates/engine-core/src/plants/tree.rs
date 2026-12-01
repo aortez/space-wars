@@ -229,6 +229,9 @@ pub struct Point {
     pub health: u16,
     pub shade_ticks: u32,
     pub shortage_ticks: u32,
+    /// Consecutive ticks a root has gone without dirt contact, counted while it
+    /// lives; zero for every other role.
+    pub bare_ticks: u32,
     /// A living needle's light this tick; `None` for every other point.
     pub light: Option<u16>,
     /// Living needles, their foliage and dead tissue from this point outward,
@@ -776,6 +779,7 @@ impl Tree {
                     health: t.health,
                     shade_ticks: t.shade_ticks,
                     shortage_ticks: t.shortage_ticks,
+                    bare_ticks: t.bare_ticks,
                     light,
                     needles_beyond,
                     foliage_beyond,
@@ -1330,15 +1334,16 @@ impl Grove {
 /// branches come out in tiers and reach further the lower they sit, needles
 /// go where the light is and mature there, roots grow when water or
 /// nutrients run short, wood thickens as the needles beyond it fill what it
-/// supplies, and shaded needles, dead tissue and bare tips in shade are
-/// dropped. A bare tip under another plant waits for it to give way. While
-/// its wood is physical, wood whose hinge is strained thickens ahead of the
-/// needles, branches and cones the tree would grow, and the tree spreads its
-/// canopy no further until no hinge or anchor is strained, though a seedling
-/// with no needle yet still climbs past the blades around it. While an
-/// anchor is strained, it drops no root, living or dead. Once grown, with
-/// stores to spare, it hangs cones below its branch tips, ripens them and
-/// drops them with their seeds.
+/// supplies, and shaded needles, root tips kept out of the dirt, dead tissue
+/// and bare tips in shade are dropped. A bare tip under another plant waits
+/// for it to give way. While its wood is physical, wood whose hinge is
+/// strained thickens ahead of the needles, branches and cones the tree would
+/// grow, and the tree spreads its canopy no further until no hinge or anchor
+/// is strained, though a seedling with no needle yet still climbs past the
+/// blades around it. While an anchor is strained, the only root it drops is
+/// a living tip kept out of the dirt. Once grown, with stores to spare, it
+/// hangs cones below its branch tips, ripens them and drops them with their
+/// seeds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Conifer {
     /// Height of the lowest branch tier, and the cells between tiers.
@@ -1351,9 +1356,14 @@ pub struct Conifer {
     pub needle_light: u16,
     /// Shade ticks a needle is kept before it is dropped.
     pub needle_shade_ticks: u32,
+    /// Ticks a root tip is kept out of the dirt before it is dropped.
+    pub root_bare_ticks: u32,
     /// The least load at which a hinge or anchor is strained, in thousandths
     /// of its safe load.
     pub strain: u16,
+    /// The least load at which a root's own anchor has it grow another root
+    /// beside it, in thousandths of its safe load. `u16::MAX` grows none.
+    pub brace: u16,
 }
 impl Default for Conifer {
     fn default() -> Self {
@@ -1364,8 +1374,11 @@ impl Default for Conifer {
             max_depth: 6,
             needle_light: 400,
             needle_shade_ticks: 5,
+            root_bare_ticks: 5,
             // Half the safe load: a factor of safety of two.
             strain: 500,
+            // A root whose own anchor is strained.
+            brace: 500,
         }
     }
 }
@@ -1483,6 +1496,13 @@ impl Conifer {
         if !p.attached && w.wood == 0 {
             return grow(Role::Wood, 1000, vec![UP]);
         }
+        // A root kept out of the dirt takes nothing up and holds nothing, yet
+        // costs its upkeep, so it is dropped, even while an anchor is
+        // strained. A root goes with everything beyond it, so only a tip is
+        // dropped: one that joins roots still in the dirt to the tree stays.
+        if p.kind == Kind::RootTip && p.attached && p.bare_ticks > self.root_bare_ticks {
+            return act(Action::Shed, 500);
+        }
         let plenty = |r: usize| w.intake[r] >= 2 * (w.upkeep[r] + 2);
         if p.kind == Kind::RootTip
             && p.attached
@@ -1496,7 +1516,15 @@ impl Conifer {
             // while an anchor is strained and it needs every root it has.
             return act(Action::Shed, 150);
         }
-        if !Self::short(w, 0) && !Self::short(w, 1) || Self::net(w) < Self::margin(w) {
+        // A root grows another when water or nutrients run short, from the
+        // margin. A root whose own anchor carries `brace` or more grows
+        // another beside it, short or not, from the surplus a branch grows
+        // from, so that the two share what it carried: a tree that has lost
+        // roots can be short without the margin.
+        let short = Self::short(w, 0) || Self::short(w, 1);
+        let thirst = short && Self::net(w) >= Self::margin(w);
+        let brace = Self::net(w) >= 3 && p.hold.is_some_and(|h| h.load >= self.brace);
+        if !thirst && !brace {
             return Bid::wait();
         }
         let mut ranking: Vec<usize> = [DOWN, SIDES[0], SIDES[1]]
@@ -1517,6 +1545,11 @@ impl Conifer {
                     .map_or(0, |s| u32::from(s[0]) + u32::from(s[1])),
             )
         });
+        if !thirst {
+            // After wood that thickens for strain, and ahead of every needle,
+            // branch and cone.
+            return grow(Role::Root, 640, ranking);
+        }
         let tip = if p.kind == Kind::RootTip { 20 } else { 0 };
         grow(
             Role::Root,

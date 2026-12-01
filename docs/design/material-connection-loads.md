@@ -141,10 +141,16 @@ an anchor gives way to a pull whichever way it points. A weld's and a hinge's
 shear still charge nothing. An exhausted anchor severs as any connection does,
 and `connection`, `remove_connection`, `severed_connections` and the save treat
 it as one. `reshape_connection` gives its springs the new beam's stiffnesses.
-Contacts between the two bodies stay off while any anchor joins them. Each
-spring is damped at insertion for the held body alone, the linear ones for its
-mass and the turning one for its inertia about the anchor, at the ratio a
-hinge's is.
+Contacts between the two bodies stay off while any anchor joins them.
+
+An anchor's springs are undamped, whatever its material's damping. Rapier
+takes joints one at a time, and a damped anchor's share of a load depends on
+where it comes in that order: one joined to a bar after a hinge below it
+carried 1.4 times the moment it carried when it joined first. A host damps the
+held body's own motion instead, with `set_damping`, which changes a body's
+linear and angular damping, as its spec sets them, without rebuilding it.
+Body damping slows the body against the world, not against its support, so a
+host damps a body that anchors hold in something that stands still.
 
 `rebind_connection` hands a live connection's root end to another body where
 it lies, as when the dirt that holds a root breaks away from the ground with
@@ -326,6 +332,7 @@ support, at both scales, from anchors of a brittle material whose beam is half
 a unit square and a unit long.
 
 - **Give:** one anchor at the bar's middle, safe to four times its weight,
+  with the bar's own motion damped at five per second so that it settles,
   gives 0.05 units under it, the law's extension, within the 0.1% the test
   allows. That holds at 60 and 240 Hz with four solver iterations and at 60 Hz
   with one and with eight, and for an anchor that points down, across or
@@ -337,6 +344,15 @@ a unit square and a unit long.
   0.40 of the weight from the far side to the near, each also bent by the bar's
   slight turn, within 0.2% of the weight of what the springs' stiffnesses give
   for a rigid bar. Together they carry the weight where it lies.
+- **Order:** a pole twice the bar's mass hangs from a stiff hinge under its
+  middle, both weightless and the bar damped, and a steady push on the pole, a
+  tenth of the bar's weight, loads four anchors at 3 and 1 units either side.
+  Each carries the same whether the outer one on the right joined before the
+  hinge or after it, within 1% of the most any carries, although their
+  material would soak up half a swing's energy each cycle. The outer anchors
+  pull three times as hard as the inner ones, and all four carry the same
+  moment. Damped as their material damps, the anchor that joined after the
+  hinge carried 1.4 times the moment.
 - **Letting go:** with the outer anchor toward the weight as stiff as the rest
   but safe to three tenths of the weight, it lets go within half a second as
   the bar settles onto it, alone. The three that are left carry the weight as
@@ -357,9 +373,11 @@ a unit square and a unit long.
 - **Moving supports:** with the bar hung by its middle from a kinematic clod a
   unit square, four units above it, the clod is carried three units right and
   two up and turned a quarter turn over four seconds, setting off and coming to
-  rest gently. The bar comes to hang by the anchor's give below where the clod
-  now holds it, turned the quarter turn with it, and its weight now pulls
-  across the anchor's beam, at the same quarter of its safe stress.
+  rest gently. Damped only then, since its damping would hold it back against
+  the world as the clod carried it, the bar comes to hang by the anchor's give
+  below where the clod now holds it, turned the quarter turn with it, and its
+  weight now pulls across the anchor's beam, at the same quarter of its safe
+  stress.
 - **Loose supports:** a dynamic clod as heavy as the bar, holding it at its
   middle, falls with it: after a second both fall at the same speed, gravity's
   times the second, and the anchor carries nothing. Pushed sideways where
@@ -398,9 +416,10 @@ a unit square and a unit long.
 - **One grip in every direction:** an anchor holds along its beam and across
   it with the same stiffness, and gives way to the same force either way,
   pushed or pulled.
-- **Anchors damped singly:** each anchor is damped for the held body alone, so
-  many anchors on one body damp it by more than the material's ratio, by the
-  square root of their number, and less where that body carries others.
+- **Anchors undamped:** an anchor soaks up none of the held body's motion. A
+  host damps the body against the world instead, so a body held in a support
+  that moves, as a clod of loose dirt does, swings on its anchors with only the
+  damping it has against the world.
 - **Elastic sag only:** a weld does not sag at all, and a hinge's turn is all
   elastic. A yielding branch keeps no bend before it breaks, and the law's
   fallback progression stands in for plastic rotation.
