@@ -15,8 +15,8 @@
 //! it is lower already. Otherwise it aims where the opponent stands. It holds
 //! its fire as too close where a round's blast would reach its own tank: where
 //! the round strikes its target, which it can meet where the target stands or
-//! where the guard aims ahead of it, or where it comes down if it meets
-//! nothing.
+//! where the guard aims ahead of it, where it meets another opponent on its
+//! way out from the muzzle, or where it comes down if it meets nothing.
 //!
 //! A guard that can fight no opponent from where its settled tank stands
 //! drives the tank a little way: toward a target out of reach or blocked,
@@ -186,11 +186,16 @@ pub enum GuardHalt {
 /// The guard's own tank stands no nearer than this to where the guard aims,
 /// or the guard holds its fire as too close.
 pub fn friend_clearance(target: ShotBody) -> f32 {
-    let reach = match target {
+    cannon::BLAST.radius + cannon::ROUND_RADIUS + hull_reach(target) + TANK_REACH
+}
+
+/// How far the hull of `body` reaches from its center of mass, reckoned a
+/// tank's for any but a ship.
+fn hull_reach(body: ShotBody) -> f32 {
+    match body {
         ShotBody::Ship(_) => SHIP_REACH,
         _ => TANK_REACH,
-    };
-    cannon::BLAST.radius + cannon::ROUND_RADIUS + reach + TANK_REACH
+    }
 }
 
 /// How far from a guard's tank's center of mass a round that meets nothing
@@ -198,6 +203,15 @@ pub fn friend_clearance(target: ShotBody) -> f32 {
 /// close. Such a round bursts within a round's radius of the ground, and the
 /// blast reaches 5 from there, so the tank's hull stands beyond it: about 8.
 const GROUND_CLEARANCE: f32 = cannon::BLAST.radius + cannon::ROUND_RADIUS + TANK_REACH;
+
+/// How long a step a guard takes as it follows a round out from the muzzle,
+/// to tell whether the round meets another body beside its tank, in seconds.
+const MEET_STEP: f32 = 1.0 / 120.0;
+
+/// How long a guard follows a round out from the muzzle, in seconds: far
+/// longer than a round takes to fly beyond [`GROUND_CLEARANCE`] of the tank,
+/// unless it comes down beside the tank.
+const MEET_TIME: f32 = 1.0;
 
 /// What a guard took from a round of its own as the round ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -611,6 +625,45 @@ impl Fall {
         landing.is_some_and(|at| at.distance_to(tank) < GROUND_CLEARANCE)
     }
 
+    /// Whether a round fired at `elevation` with `power` would meet a body
+    /// whose hull reaches `reach` from its center of mass, which stands at
+    /// `body` and moves at `body_velocity` against the ground, while the round
+    /// is still within [`GROUND_CLEARANCE`] of the tank whose center of mass
+    /// stands at `tank`, so that the round's blast would reach the tank. The
+    /// guard follows the round out from the muzzle a [`MEET_STEP`] at a time,
+    /// for at most [`MEET_TIME`].
+    fn meets_beside(
+        self,
+        elevation: f32,
+        power: f32,
+        tank: Vec2,
+        body: Vec2,
+        body_velocity: Vec2,
+        reach: f32,
+    ) -> bool {
+        let meets = reach + cannon::ROUND_RADIUS;
+        let reaches = GROUND_CLEARANCE + meets + body_velocity.length() * MEET_TIME;
+        if body.distance_to(tank) > reaches {
+            return false;
+        }
+        let (mut position, mut velocity) = self.launch(elevation, power);
+        let mut time = 0.0;
+        while time < MEET_TIME {
+            // The round flies on as the planet turns beneath it.
+            let at = position.rotate_radians(-self.spin * time);
+            if at.distance_to(tank) >= GROUND_CLEARANCE {
+                return false;
+            }
+            if at.distance_to(body + body_velocity * time) < meets {
+                return true;
+            }
+            velocity -= position * (self.mu / position.length().powi(3) * MEET_STEP);
+            position += velocity * MEET_STEP;
+            time += MEET_STEP;
+        }
+        false
+    }
+
     /// This fall with its target moved on to where an opponent moving at
     /// `velocity` against the ground, in the axes of the planet's turning
     /// frame, would stand as a round fired at `elevation` came down there, and
@@ -977,6 +1030,18 @@ impl Guard {
             }
             _ => Vec2::ZERO,
         };
+        let opponents = state.tank_opponents(id, GUARD_RANGE);
+        // A round bursts on what it meets first, so it harms the tank where it
+        // would meet an opponent other than its target on its way out, within
+        // a blast's reach of the tank.
+        let in_the_way = |fall: Fall, elevation: f32, power: f32, target: ShotBody| {
+            let mut others = opponents.iter().filter(|opponent| opponent.body != target);
+            others.any(|opponent| {
+                let at = frame.point(opponent.motion.position);
+                let reach = hull_reach(opponent.body);
+                fall.meets_beside(elevation, power, here, at, velocity(opponent), reach)
+            })
+        };
         // The guard reaches an opponent moving at a velocity if the elevation
         // it would begin at for the opponent reaches where it would aim, with
         // the tank at rest where it stands, so that the ground under the
@@ -997,11 +1062,11 @@ impl Guard {
             let mut begun = bracket.clone();
             begun.restart(|_| power, cannon::MAX_POWER);
             let clearance = friend_clearance(body);
-            let spares = aimed.spares(elevation, begun.power, here, geometry.target, clearance);
+            let spares = aimed.spares(elevation, begun.power, here, geometry.target, clearance)
+                && !in_the_way(aimed, elevation, begun.power, body);
             spares.then(|| frame.world(aimed.geometry.target))
         };
         let reaches = |geometry, velocity, body| aims(geometry, velocity, body).is_some();
-        let opponents = state.tank_opponents(id, GUARD_RANGE);
         let choice = self.choose(state, id, &opponents, aim, velocity, aims);
         // The tank sees every target the guard chooses but a hidden one.
         if let Some(choice) = choice.filter(|choice| choice.hold != Some(GuardHold::Hidden)) {
@@ -1137,7 +1202,10 @@ impl Guard {
             // spares its own tank.
             let (elevation, power) = (self.bracket.elevation, self.bracket.power);
             let (opponent, clearance) = (unled.geometry.target, friend_clearance(target));
-            let spares = || aimed.spares(elevation, power, here, opponent, clearance);
+            let spares = || {
+                aimed.spares(elevation, power, here, opponent, clearance)
+                    && !in_the_way(aimed, elevation, power, target)
+            };
             let hold = match reach {
                 Reach::Power(_) if spares() => None,
                 Reach::Power(_) | Reach::TooClose(_) => Some(GuardHold::TooClose),
