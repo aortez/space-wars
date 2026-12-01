@@ -15,8 +15,11 @@ use engine_rapier::cannon::bracket::RAISE;
 
 const SECOND: Allegiance = Allegiance::Player(PlayerId::PLAYER_2);
 
-/// A government tank at arc 0 with a guard, among a first player's tank at
-/// 9.5, a second player's at -22.7 and a tank of its own side at 22.7.
+/// A government tank at arc -3 with a guard, among a first player's tank at
+/// 9.5, a second player's at -22.7 and a tank of its own side at 22.7. The
+/// first player's tank stands about 11.3 from the guard's, beyond the
+/// clearance that keeps the blast of a round that strikes it off the guard's
+/// tank.
 struct Fight {
     state: SurfaceSortieState,
     guard: TankId,
@@ -29,7 +32,7 @@ struct Fight {
 
 fn fight() -> Fight {
     let mut state = field();
-    let guard = place(&mut state, 0.0, GOVERNMENT);
+    let guard = place(&mut state, -3.0, GOVERNMENT);
     let near = place(&mut state, 9.5, FIRST);
     let far = place(&mut state, -22.7, SECOND);
     let friend = place(&mut state, 22.7, GOVERNMENT);
@@ -89,7 +92,8 @@ fn run(state: &mut SurfaceSortieState, tank: TankId, ticks: usize) -> Run {
 /// destroyed, then the next, one round at a time and only once its tank has
 /// stood still. Its barrel rises for the near tank, which the start elevation
 /// would carry past, and turns to face the far one. A tank of its own side is
-/// never its target. With no opponent left in sight, it holds its fire.
+/// never its target, and its rounds spare its own tank. With no opponent left
+/// in sight, it holds its fire.
 #[test]
 fn a_guard_strikes_each_opponent_it_sees_in_turn() {
     let Fight {
@@ -116,7 +120,7 @@ fn a_guard_strikes_each_opponent_it_sees_in_turn() {
     let aimed = |shot: &&TankShot, elevation: f32, facing: f32| {
         (shot.launch.elevation - elevation).abs() < 1e-4 && shot.launch.facing == facing
     };
-    let raised = START_ELEVATION + 2.0 * RAISE;
+    let raised = START_ELEVATION + RAISE;
     assert!(on_near.iter().all(|shot| aimed(shot, raised, 1.0)));
     assert!(on_far.iter().all(|shot| aimed(shot, START_ELEVATION, -1.0)));
     for shot in &run.ended {
@@ -125,6 +129,8 @@ fn a_guard_strikes_each_opponent_it_sees_in_turn() {
             harm.iter().any(|harm| Some(harm.body) == shot.target),
             "{shot:?}"
         );
+        let own = Some(ShotBody::Tank(guard));
+        assert!(harm.iter().all(|harm| Some(harm.body) != own), "{shot:?}");
     }
 
     // It learned from each of its rounds, and nothing it sees is left.
