@@ -23,7 +23,7 @@ const TEXT: f32 = 0.04;
 const LEAST_TEXT: f32 = 16.0;
 
 /// The distance from one line of text to the next, in text sizes.
-const LINE: f32 = 1.4;
+pub(crate) const LINE: f32 = 1.4;
 
 /// The lines of status: the turn or the result, what explains it, and a
 /// notice.

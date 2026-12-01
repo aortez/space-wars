@@ -13,36 +13,36 @@ use crate::layout::{ActionKind, Arrangement, DialogButton, centre, promotion_squ
 use crate::*;
 
 /// One tick of the scenario's sixty a second.
-const TICK: Duration = Duration::from_micros(16_667);
+pub(crate) const TICK: Duration = Duration::from_micros(16_667);
 
-const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+pub(crate) const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
 /// The knights go out and back twice, so the start stands for the third
 /// time with White to move.
-const DANCE: &str = "g1f3 g8f6 f3g1 f6g8 g1f3 g8f6 f3g1 f6g8";
+pub(crate) const DANCE: &str = "g1f3 g8f6 f3g1 f6g8 g1f3 g8f6 f3g1 f6g8";
 
 /// The HyperPixel, the Picade and the HyperPixel upright.
-const VIEWS: [View; 3] = [
+pub(crate) const VIEWS: [View; 3] = [
     View::new(800.0, 480.0),
     View::new(1024.0, 768.0),
     View::new(480.0, 800.0),
 ];
 
-const COMPUTER_PLAYS_BLACK: Players = Players {
+pub(crate) const COMPUTER_PLAYS_BLACK: Players = Players {
     white: Player::Human,
     black: Player::Computer,
 };
 
-fn square(name: &str) -> Square {
+pub(crate) fn square(name: &str) -> Square {
     Square::from_name(name).unwrap()
 }
 
-fn mv(text: &str) -> Move {
+pub(crate) fn mv(text: &str) -> Move {
     Move::parse(text).unwrap()
 }
 
 /// The game reached from `fen` by `moves`, in coordinate notation.
-fn game(fen: &str, moves: &str) -> Game {
+pub(crate) fn game(fen: &str, moves: &str) -> Game {
     let mut game = Game::new(1, Position::from_fen(fen).unwrap());
     for text in moves.split_whitespace() {
         let player = game.position().side_to_move();
@@ -53,7 +53,7 @@ fn game(fen: &str, moves: &str) -> Game {
 }
 
 /// That game on a screen of `view`, played by `players`, with nothing held.
-fn table(fen: &str, moves: &str, players: Players, view: View) -> ChessState {
+pub(crate) fn table(fen: &str, moves: &str, players: Players, view: View) -> ChessState {
     let config = ChessConfig {
         players,
         start: Position::initial(),
@@ -65,44 +65,44 @@ fn table(fen: &str, moves: &str, players: Players, view: View) -> ChessState {
     state
 }
 
-fn hot_seat(fen: &str, moves: &str) -> ChessState {
+pub(crate) fn hot_seat(fen: &str, moves: &str) -> ChessState {
     table(fen, moves, Players::HOT_SEAT, View::default())
 }
 
-fn step(state: &mut ChessState, actions: &[Action]) {
+pub(crate) fn step(state: &mut ChessState, actions: &[Action]) {
     ChessScenario::step(state, actions, TICK);
 }
 
 /// Ticks for `ticks` sixtieths of a second with nothing held.
-fn wait(state: &mut ChessState, ticks: usize) {
+pub(crate) fn wait(state: &mut ChessState, ticks: usize) {
     keep(state, &[], ticks);
 }
 
 /// The ticks it takes for `duration` to pass.
-fn ticks(duration: Duration) -> usize {
+pub(crate) fn ticks(duration: Duration) -> usize {
     (duration.as_secs_f64() / TICK.as_secs_f64()).ceil() as usize
 }
 
 /// Holds `buttons` for one tick.
-fn hold(state: &mut ChessState, buttons: &[Button]) {
+pub(crate) fn hold(state: &mut ChessState, buttons: &[Button]) {
     keep(state, buttons, 1);
 }
 
 /// Holds `buttons` for `ticks` ticks, telling the scenario each tick, as
 /// the client does.
-fn keep(state: &mut ChessState, buttons: &[Button], ticks: usize) {
+pub(crate) fn keep(state: &mut ChessState, buttons: &[Button], ticks: usize) {
     for _ in 0..ticks {
         step(state, &[ChessAction::Hold(Buttons::of(buttons)).encode()]);
     }
 }
 
 /// Presses `button` for a few ticks, as a finger does, and lets it go.
-fn press(state: &mut ChessState, button: Button) {
+pub(crate) fn press(state: &mut ChessState, button: Button) {
     keep(state, &[button], 3);
     hold(state, &[]);
 }
 
-fn tap(state: &mut ChessState, point: RenderPoint) {
+pub(crate) fn tap(state: &mut ChessState, point: RenderPoint) {
     let pointer = |phase| {
         Action::Pointer(PointerAction {
             position: point,
@@ -113,23 +113,23 @@ fn tap(state: &mut ChessState, point: RenderPoint) {
     step(state, &[pointer(PointerPhase::Release)]);
 }
 
-fn tap_square(state: &mut ChessState, square: Square) {
+pub(crate) fn tap_square(state: &mut ChessState, square: Square) {
     let board = state.layout().board().unwrap();
     tap(state, centre(board.square_rect(square)));
 }
 
-fn tap_action(state: &mut ChessState, kind: ActionKind) {
+pub(crate) fn tap_action(state: &mut ChessState, kind: ActionKind) {
     let area = state.layout().action(kind);
     tap(state, centre(area));
 }
 
-fn tap_dialog(state: &mut ChessState, button: DialogButton) {
+pub(crate) fn tap_dialog(state: &mut ChessState, button: DialogButton) {
     let area = state.layout().dialog().button(button);
     tap(state, centre(area));
 }
 
 /// Walks the cursor across the board to `to`, a press at a time.
-fn walk(state: &mut ChessState, to: Square) {
+pub(crate) fn walk(state: &mut ChessState, to: Square) {
     assert_eq!(state.controls().focus(), Focus::Board);
     let from = state.controls().cursor();
     let files = i32::from(to.file()) - i32::from(from.file());
@@ -904,17 +904,18 @@ fn the_board_is_drawn_where_the_layout_puts_it() {
             (bounds.min.x..=bounds.max.x).contains(&point.x)
                 && (bounds.min.y..=bounds.max.y).contains(&point.y)
         };
-        for layer in &at_rest.layers {
-            for primitive in &layer.primitives {
-                match primitive {
-                    engine_common::RenderPrimitive::Polygon(polygon) => {
-                        assert!(polygon.points.iter().all(|&point| inside(point)));
-                    }
-                    engine_common::RenderPrimitive::Circle(circle) => {
-                        assert!(inside(circle.center));
-                    }
-                    other => panic!("the board drew {other:?}"),
+        // The board's own layer, under the cursor and the panel.
+        let board_layer = at_rest.layers.iter().find(|layer| layer.z == 0).unwrap();
+        assert!(!board_layer.primitives.is_empty());
+        for primitive in &board_layer.primitives {
+            match primitive {
+                engine_common::RenderPrimitive::Polygon(polygon) => {
+                    assert!(polygon.points.iter().all(|&point| inside(point)));
                 }
+                engine_common::RenderPrimitive::Circle(circle) => {
+                    assert!(inside(circle.center));
+                }
+                other => panic!("the board drew {other:?}"),
             }
         }
         press(state, Button::Confirm);

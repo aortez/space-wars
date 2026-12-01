@@ -41,7 +41,9 @@ use std::fmt;
 use engine_chess::{Color, Game, Move, Outcome, Position, Revision, Square};
 use engine_common::{RenderPoint, RenderRect};
 
-pub use draw::{DARK as DARK_SQUARE, FRAME_COLOR, LIGHT as LIGHT_SQUARE, MAX_PRIMITIVES, draw};
+pub use draw::{
+    DARK as DARK_SQUARE, FRAME_COLOR, LIGHT as LIGHT_SQUARE, MAX_PRIMITIVES, draw, draw_piece,
+};
 
 /// The height in pixels of the shortest screen the game runs on. A host
 /// knows only how much of its world its camera shows, so a board judges its

@@ -39,6 +39,10 @@ no font is needed, and every backend draws them the same way.
    does while its board unfolds, can use the board's colours, `FRAME_COLOR`,
    `LIGHT_SQUARE` and `DARK_SQUARE`, and `FRAME_SHARE`, the share of the
    board's side that the frame takes on each side.
+6. To show a piece apart from the position, `draw_piece(&mut frame, z,
+   &board, piece, square)` draws one standing on a square, as `draw` would
+   draw it there. Standalone chess offers a promoting pawn's pieces this way
+   ([Standalone chess](chess-standalone.md#the-screen)).
 
 The board marks these things on its squares:
 

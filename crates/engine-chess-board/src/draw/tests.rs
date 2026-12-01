@@ -479,6 +479,34 @@ fn pieces_left_off_are_not_drawn_and_nothing_else_changes() {
 }
 
 #[test]
+fn a_piece_drawn_alone_is_the_one_the_board_draws_on_its_square() {
+    let start = named("start");
+    for side in [COMPACT_SIDE, FULL_SIDE] {
+        let board = board(side, start.orientation);
+        for name in ["e1", "d8", "b2", "g7", "a1", "h8"] {
+            let square = square(name);
+            let piece = start.presentation.position.piece_at(square).unwrap();
+            let without = Presentation {
+                hidden: [square].into_iter().collect(),
+                ..start.presentation.clone()
+            };
+            // What the board draws with the piece, less what it draws without
+            // it, is the piece.
+            let mut parts = unordered(&drawn(&board, &start.presentation));
+            for primitive in unordered(&drawn(&board, &without)) {
+                let index = parts.iter().position(|part| *part == primitive).unwrap();
+                parts.remove(index);
+            }
+            assert!(!parts.is_empty());
+            let mut alone = RenderFrame::new(Camera2::new(RenderPoint::ZERO, 480.0));
+            draw_piece(&mut alone, 7, &board, piece, square);
+            assert_eq!(unordered(&alone), parts, "{name} at {side}");
+            assert!(alone.layers.iter().all(|layer| layer.z == 7));
+        }
+    }
+}
+
+#[test]
 fn the_squares_of_a_colour_are_drawn_together() {
     let fixture = named("middlegame");
     let board = board(FULL_SIDE, fixture.orientation);
