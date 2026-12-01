@@ -1136,6 +1136,52 @@ fn a_root_whose_anchor_is_strained_grows_another_beside_it_after_strained_wood_t
 }
 
 #[test]
+fn a_root_tip_kept_out_of_the_dirt_is_dropped_even_while_an_anchor_is_strained() {
+    let (_, rounds) = grow_under(300, |_| FULL);
+    let records: Vec<&Record> = rounds.iter().flat_map(|r| &r.records).collect();
+    let mut brain = Conifer::default();
+    let (bare, strain) = (brain.root_bare_ticks, brain.strain);
+    // The view with the point out of the dirt for `ticks` and the tree's most
+    // loaded anchor strained.
+    let out = |view: &View, ticks: u32| {
+        let mut view = view.clone();
+        view.point.bare_ticks = ticks;
+        view.whole.balance = Some(Balance {
+            anchor_load: strain,
+            ..Balance::default()
+        });
+        view
+    };
+    // A living root tip kept out of the dirt for `root_bare_ticks` bids as it
+    // would in the dirt. After them it is dropped, as a needle kept in shade
+    // is, though an anchor is strained.
+    let find = |kind: Kind| {
+        records
+            .iter()
+            .find(|r| r.view.point.kind == kind && r.view.point.attached && r.view.point.alive)
+            .unwrap_or_else(|| panic!("no attached {kind:?}"))
+    };
+    let tip = find(Kind::RootTip);
+    assert_eq!(
+        brain.bid(&out(&tip.view, bare)),
+        brain.bid(&out(&tip.view, 0))
+    );
+    let dropped = brain.bid(&out(&tip.view, bare + 1));
+    assert_eq!(dropped.action, Action::Shed);
+    let mut shaded = find(Kind::Needle).view.clone();
+    shaded.point.shade_ticks = brain.needle_shade_ticks + 1;
+    assert_eq!(brain.bid(&shaded), dropped);
+    // A root that another grew from stays however long it is out, since the
+    // other would go with it. A dead root stays while an anchor is strained,
+    // as ever.
+    let root = find(Kind::Root);
+    assert_ne!(brain.bid(&out(&root.view, u32::MAX)).action, Action::Shed);
+    let mut dead = out(&tip.view, u32::MAX);
+    dead.point.alive = false;
+    assert_eq!(brain.bid(&dead).action, Action::Wait);
+}
+
+#[test]
 fn a_grown_conifer_hangs_cones_and_drops_seeds_that_its_stores_pay_for() {
     let traits = Traits::default();
     let brain = Conifer::default();
