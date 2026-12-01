@@ -14,6 +14,10 @@
 //! Only a game with a person on at least one side has a checkpoint. A game
 //! between two computers is never kept.
 //!
+//! A [`Slot`] keeps one game's checkpoint in a file, [`FILE_NAME`] in the
+//! directory that it is opened in, and writes each newer checkpoint on a
+//! thread of its own.
+//!
 //! A document looks like this:
 //!
 //! ```json
@@ -42,6 +46,7 @@
 #![forbid(unsafe_code)]
 
 mod document;
+mod slot;
 #[cfg(test)]
 mod tests;
 
@@ -49,6 +54,8 @@ use std::fmt;
 
 use engine_chess::search::Level;
 use engine_chess::{Game, Outcome, SNAPSHOT_VERSION, Snapshot, SnapshotError};
+
+pub use slot::{FILE_NAME, Found, Refused, Slot, Status};
 
 /// The version of the documents that [`Checkpoint::encode`] writes. A
 /// document of any other version is refused.
