@@ -553,7 +553,7 @@ fn a_move_crosses_the_board_and_the_next_player_need_not_wait() {
         Some(mv("e7e5"))
     );
     let game = state.game().clone();
-    state.start(game, Players::HOT_SEAT);
+    state.start(game, Players::HOT_SEAT, state.seed());
     assert_eq!(state.presentation().transition, None);
 }
 
@@ -583,5 +583,7 @@ fn the_same_state_draws_the_same_frame() {
     tap_square(state, square("e7"));
     let frame = draw(state);
     assert_eq!(draw(state), frame);
-    assert_eq!(draw(&state.clone()), frame);
+    let again = &mut hot_seat(START, "e2e4");
+    tap_square(again, square("e7"));
+    assert_eq!(draw(again), frame);
 }

@@ -129,7 +129,7 @@ pub fn status(state: &ChessState) -> [Option<Line>; 3] {
         Some("Claiming a draw")
     } else if position.is_check() {
         Some("Check")
-    } else if state.players().of(mover) == Player::Computer {
+    } else if state.players().of(mover) != Player::Human {
         Some("Computer's turn")
     } else {
         None

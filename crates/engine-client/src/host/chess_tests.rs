@@ -122,7 +122,8 @@ impl Session {
     }
 
     fn start(&mut self, fen: &str, moves: &str) {
-        self.chess_mut().start(game(fen, moves), Players::HOT_SEAT);
+        self.chess_mut()
+            .start(game(fen, moves), Players::HOT_SEAT, 1);
         self.tick();
     }
 

@@ -12,7 +12,8 @@ use engine_common::{Action, PointerAction, PointerPhase, RenderPoint, RenderRect
 use scenario_chess::controls::Focus;
 use scenario_chess::layout::{ActionKind, Toward};
 use scenario_chess::{
-    Button, Buttons, ChessAction, ChessConfig, ChessScenario, ChessState, Player, Players, View,
+    Button, Buttons, ChessAction, ChessConfig, ChessScenario, ChessState, Level, Player, Players,
+    View,
 };
 use std::time::Duration;
 
@@ -47,7 +48,7 @@ fn table(fen: &str, moves: &str, players: Players, view: View) -> ChessState {
         view,
     };
     let mut state = ChessScenario::init(config, 1);
-    state.start(game, players);
+    state.start(game, players, 1);
     step(&mut state, &[ChessAction::Hold(Buttons::NONE).encode()]);
     state
 }
@@ -173,7 +174,7 @@ fn screens(view: View) -> Vec<(&'static str, ChessState)> {
 
     let computer = Players {
         white: Player::Human,
-        black: Player::Computer,
+        black: Player::Computer(Level::Normal),
     };
     screens.push(("computer", table(START, "e2e4", computer, view)));
     screens

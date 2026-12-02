@@ -153,6 +153,48 @@ speaks of the new position.
 
 ![Fool's mate, Black wins, and White's knight halfway to f3](screenshots/chess-standalone/ends-and-motion-800x480.png)
 
+## The computer
+
+The computer can play either side, or both, at Easy, Normal or Hard, the
+levels of the engine's search
+([The levels](../crates/engine-chess/REFERENCE.md#the-levels-and-a-players-settings)).
+`Players` says who plays each side. The client still starts a game for two
+people, until chess's menus offer the computer (#400).
+
+While the computer is to move, the status says "Computer's turn", and its
+search runs on a thread of its own. The computer plays what the search
+chose once the search has finished and a second has passed since the move
+before, or since the game began. That second, `MOVE_INTERVAL`, lets the
+people at the board follow each move. A search that takes longer makes the
+move later still. The interval never cuts a search short, and the search's
+budget does not depend on it.
+
+The search looks at 16,000 positions, `SEARCH_QUOTA`, for each tick of
+play. A Raspberry Pi 4 searches 0.9 to 1.4 million positions a second, so a
+quota is about a tick's work there. Easy's and Normal's searches end within
+the first quota. Hard's million positions take 63 quotas, a little over a
+second, on any machine that keeps up. A Pi 4 falls behind in its slowest
+positions, and its moves come later there. The computer plays only a search
+that has finished, so a slow machine plays the same moves, only later. Each
+game has a seed that varies the computer's play, and each search is seeded
+by it and by the number of actions the game has accepted. A game put back
+on the board with its seed is played the same way again, whatever its
+number.
+
+A pause holds the search once it has taken the quotas already set going,
+and the interval counts only time in play. The search works on a copy of
+the game, and a turn is for one revision of it. As soon as the game moves
+on, as when a person resigns or a new game takes the board, the scenario
+drops the turn, and that ends its search. Leaving chess drops it the same
+way. The game would refuse an action chosen for a revision it has left
+behind.
+
+During the computer's turn, the controls refuse to move its pieces, and no
+draw can be claimed for it. A person playing the other side may still
+resign. The dialog that asks first stays open while the computer moves, and
+it closes only if that move ends the game. Two computers play each other to
+the end of the game, and the board then stays as the game ended.
+
 ## Tests
 
 The scenario's own tests cover:
@@ -166,7 +208,16 @@ The scenario's own tests cover:
 - the layout at five sizes;
 - every line of status, the panel, the cursor's ring, the veil, the picker
   and the dialog in the frame;
-- moves in motion.
+- moves in motion;
+- the computer's turns. Easy's and Normal's moves come as the interval ends,
+  and Hard's once it has had a quota of positions for each tick. Each move
+  is the one the search chooses when run directly. Two computers play to
+  the end of a game. Nothing is played for a turn that a resignation, a
+  host's move or a new game leaves behind. The dialog that asks before
+  resigning stays open while the computer moves. The same moves come when
+  nothing waits for the search. A game put back with its seed is played the
+  same way under another number, and another seed plays it otherwise. Each
+  action of each game has a seed of its own.
 
 `ui_render_tests::chess` in `engine-client` draws twelve screens at 800×480,
 1024×768 and 480×800. It draws them through the CPU raster and the vector
