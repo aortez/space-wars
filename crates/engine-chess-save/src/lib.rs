@@ -53,7 +53,7 @@ mod tests;
 use std::fmt;
 
 use engine_chess::search::Level;
-use engine_chess::{Game, Outcome, SNAPSHOT_VERSION, Snapshot, SnapshotError};
+use engine_chess::{Color, Game, Outcome, SNAPSHOT_VERSION, Snapshot, SnapshotError};
 
 pub use slot::{FILE_NAME, Found, Refused, Slot, Status};
 
@@ -79,6 +79,7 @@ pub struct GameId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Player {
     Human,
+    /// The computer, which searches as hard as its level allows.
     Computer(Level),
 }
 
@@ -90,6 +91,19 @@ pub struct Players {
 }
 
 impl Players {
+    /// Two people sharing the board.
+    pub const HOT_SEAT: Self = Self {
+        white: Player::Human,
+        black: Player::Human,
+    };
+
+    pub fn of(self, color: Color) -> Player {
+        match color {
+            Color::White => self.white,
+            Color::Black => self.black,
+        }
+    }
+
     /// Whether a person plays either side.
     pub fn include_a_human(self) -> bool {
         self.white == Player::Human || self.black == Player::Human

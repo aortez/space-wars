@@ -22,6 +22,11 @@
 //! it is open. Each game the menu starts takes a new number and a new seed,
 //! drawn in turn from the number that the scenario starts with.
 //!
+//! The scenario keeps one game with people in it for them to come back to
+//! ([`kept`]), and the menu offers to continue it while it is unfinished.
+//! The host saves the kept game: the scenario itself reads and writes
+//! nothing.
+//!
 //! [`screen`] draws the board, the cursor, the panel of status and actions,
 //! and any choice open. A move slides across the board for [`MOVE_TIME`],
 //! though the game has played it already, so the slide never holds up the
@@ -31,6 +36,7 @@
 
 pub mod computer;
 pub mod controls;
+pub mod kept;
 pub mod keys;
 pub mod layout;
 pub mod menu;
@@ -44,6 +50,7 @@ use engine_chess::{
     Action as GameAction, ActionError, Color, Game, PieceKind, Position, Revision, Transition,
 };
 use engine_chess_board::Presentation;
+use engine_chess_save::{Found, GameId};
 use engine_common::{
     Action, Observation, PointerPhase, RenderFrame, Scenario, StepResult, TickModel,
 };
@@ -52,6 +59,8 @@ use computer::Turn;
 pub use computer::{MOVE_INTERVAL, SEARCH_QUOTA};
 use controls::{Chosen, Context, Controls};
 pub use engine_chess::search::Level;
+pub use engine_chess_save::{Player, Players};
+use kept::Kept;
 pub use keys::{Button, Buttons};
 pub use layout::{Layout, View};
 use menu::{Menu, Pick};
@@ -67,36 +76,6 @@ pub const PROMOTIONS: [PieceKind; 4] = [
 /// How long a move takes to cross the board.
 pub const MOVE_TIME: Duration = Duration::from_millis(250);
 
-/// Who plays a side.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Player {
-    Human,
-    /// The computer, which searches as hard as its level allows.
-    Computer(Level),
-}
-
-/// Who plays each side.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Players {
-    pub white: Player,
-    pub black: Player,
-}
-
-impl Players {
-    /// Two people sharing the board.
-    pub const HOT_SEAT: Self = Self {
-        white: Player::Human,
-        black: Player::Human,
-    };
-
-    pub fn of(self, color: Color) -> Player {
-        match color {
-            Color::White => self.white,
-            Color::Black => self.black,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChessConfig {
     pub players: Players,
@@ -107,6 +86,8 @@ pub struct ChessConfig {
     /// on the game of `players` from `start`. That game then waits under the
     /// menu, which cannot go back to it.
     pub menu: bool,
+    /// What the host found saved as the scenario began.
+    pub kept: Found,
 }
 
 impl Default for ChessConfig {
@@ -116,6 +97,7 @@ impl Default for ChessConfig {
             start: Position::initial(),
             view: View::default(),
             menu: false,
+            kept: Found::Empty,
         }
     }
 }
@@ -168,7 +150,7 @@ pub struct ChessScenario;
 
 /// A game of chess on the screen: the game, who plays each side, the layout,
 /// the controls, the last move on its way across the board, the computer's
-/// turn and the menu.
+/// turn, the menu and the game kept.
 #[derive(Debug)]
 pub struct ChessState {
     game: Game,
@@ -189,6 +171,7 @@ pub struct ChessState {
     /// Where the numbers and seeds of the games the menu starts are drawn
     /// from.
     draws: u64,
+    kept: Kept,
 }
 
 impl ChessState {
@@ -197,6 +180,7 @@ impl ChessState {
     pub fn new(config: ChessConfig, session: u64) -> Self {
         let game = Game::new(session, config.start);
         let layout = Layout::new(config.view);
+        let kept = Kept::new(config.kept);
         let controls = Controls::new(&Context {
             game: &game,
             players: config.players,
@@ -210,8 +194,9 @@ impl ChessState {
             moving: None,
             seed: session,
             turn: None,
-            menu: Menu::new(config.menu),
+            menu: Menu::new(config.menu, kept.saved()),
             draws: session,
+            kept,
         }
     }
 
@@ -240,6 +225,34 @@ impl ChessState {
         &self.menu
     }
 
+    /// The game that the host should save: the kept game as of its last
+    /// action, or what the host found saved while the menu has started no
+    /// game with people in it.
+    pub fn kept(&self) -> &Found {
+        self.kept.found()
+    }
+
+    /// Whether the game on the board is the kept game.
+    pub fn is_kept(&self) -> bool {
+        self.kept.is_on_board()
+    }
+
+    /// Whether the last write of the kept game failed.
+    pub fn unsaved(&self) -> bool {
+        self.kept.unsaved()
+    }
+
+    /// Tells the scenario whether the last write of the kept game failed.
+    pub fn set_unsaved(&mut self, unsaved: bool) {
+        self.kept.set_unsaved(unsaved);
+    }
+
+    /// Whether a person has asked, since the last call, to try the failed
+    /// write of the kept game again.
+    pub fn take_retry(&mut self) -> bool {
+        self.kept.take_retry()
+    }
+
     /// Lays the screen out again for `view`.
     pub fn set_view(&mut self, view: View) {
         self.layout = Layout::new(view);
@@ -250,7 +263,9 @@ impl ChessState {
     /// with the seed it had is played as it would have been. The menu
     /// closes, the controls start afresh, and buttons held now must be let
     /// go before they act. The computer's turn in the game replaced ends
-    /// with it, and its turn in the new game begins with the next tick.
+    /// with it, and its turn in the new game begins with the next tick. The
+    /// game is not kept: only the games that the menu starts or continues
+    /// are.
     pub fn start(&mut self, game: Game, players: Players, seed: u64) {
         self.game = game;
         self.players = players;
@@ -265,6 +280,7 @@ impl ChessState {
         // must not stand for it.
         self.turn = None;
         self.menu.close();
+        self.kept.leave();
     }
 
     /// Carries out an action chosen other than with the controls, such as
@@ -337,6 +353,7 @@ impl ChessState {
             layout,
         });
         self.think();
+        self.kept.take(&self.game, self.players, self.seed);
     }
 
     /// Begins the computer's turn once it is to move, and drops a turn that
@@ -423,14 +440,17 @@ impl ChessState {
                 debug_assert!(accepted, "the game refused {action:?} by {player:?}");
                 self.sync();
             }
-            Some(Chosen::Menu) => self.menu.open(self.controls.keys()),
+            Some(Chosen::Menu) => self.menu.open(self.controls.keys(), self.kept.saved()),
             None => {}
         }
     }
 
     /// Carries out what the menu chose. A new game takes the next number
-    /// and seed drawn. The controls take the buttons over from the menu, so
-    /// a button held as the menu closes acts only once let go.
+    /// and seed drawn, and a game for people is kept in place of the game
+    /// kept before, under that number. The kept game continues under the
+    /// next number drawn, with the seed it had. The controls take the
+    /// buttons over from the menu, so a button held as the menu closes acts
+    /// only once let go.
     fn pick(&mut self, pick: Pick) {
         match pick {
             Pick::Close => self.menu.close(),
@@ -438,6 +458,21 @@ impl ChessState {
                 let session = self.draw();
                 let seed = self.draw();
                 self.start(Game::new(session, Position::initial()), players, seed);
+                if players.include_a_human() {
+                    self.kept.keep(GameId(session), &self.game, players, seed);
+                }
+            }
+            Pick::Continue => {
+                if let Found::Kept(kept) = self.kept.found().clone() {
+                    let session = self.draw();
+                    self.start(kept.restore(session), kept.players(), kept.seed());
+                    self.kept
+                        .keep(kept.id(), &self.game, kept.players(), kept.seed());
+                }
+            }
+            Pick::Retry => {
+                self.kept.ask_retry();
+                self.menu.close();
             }
         }
         self.controls.take_over(self.menu.keys());

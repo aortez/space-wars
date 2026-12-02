@@ -77,6 +77,8 @@ pub enum ScenarioAsset {
     NesRom(crate::nes_roms::NesRomAsset),
     PizzaLab(crate::pizza_lab::Config),
     MaterialLab(std::path::PathBuf),
+    /// The directory where chess keeps its game.
+    Chess(std::path::PathBuf),
 }
 
 impl ScenarioStartMode {

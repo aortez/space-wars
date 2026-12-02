@@ -7,8 +7,10 @@ the controls: a cursor, the piece picked up and any choice that is open. The
 rules stay with `engine-chess`, which decides what is legal, and
 `engine-chess-board` draws the board
 ([Chess board drawing](chess-board.md)). Chess's menu starts the games, for
-people to play or for two computers to watch ([The menu](#the-menu)). The
-client starts chess by name ([In the client](#in-the-client)).
+people to play or for two computers to watch ([The menu](#the-menu)). Chess
+keeps the last game that people played, for them to continue later
+([The kept game](#the-kept-game)). The client starts chess by name, and
+saves the kept game ([In the client](#in-the-client)).
 
 ![A middlegame with White's knight picked up, and a check after a tap on a piece of the player not to move, on an 800×480 screen](screenshots/chess-standalone/play-800x480.png)
 
@@ -40,6 +42,7 @@ the lines there are stand one under another:
 | What explains it | Check, Claiming a draw, Computer's turn, Checkmate, White resigned, Black resigned, Stalemate, Too few pieces, Repetition, 75-move rule, Threefold claim, 50-move claim |
 | A notice, in amber | Not your piece, Can't go there, No legal moves, No claim moves, Not your turn, Game is over |
 | Or what to do next | Pick a piece, Pick the move |
+| Or that the kept game is not saved, in amber | Not saved |
 
 No line is longer than 15 letters, so that every line fits the narrowest
 panel, the Picade's. That panel is 276 pixels wide. The longest line,
@@ -127,9 +130,10 @@ the menu closes.
 
 | Page | Rows |
 | --- | --- |
-| Chess | New Game, Watch Computers, and Back to game when the menu was opened over a game |
+| Chess | Continue Game while the kept game is unfinished and not in play, New Game, Watch Computers, Retry saving while the kept game cannot be written, and Back to game when the menu was opened over a game |
 | New Game | One player or Two players. For one player, Play as White or Black, and Computer: Easy, Normal or Hard. Then Start and Back |
 | Watch Computers | White and Black, each Easy, Normal or Hard. Then Start and Back |
+| Replace saved game? | Under the title, why it asks: It is not finished, or It cannot be read. Then Replace and Back |
 
 The menu takes the same buttons and taps as the board. Up and Down move the
 cursor along the rows, and it stops at the first and the last. Confirm, or
@@ -141,8 +145,9 @@ the first page back to the game. A tap off the card does the same. On the
 menu that chess opens on, there is no game to go back to.
 
 Start begins a new game from the standard position, played as the page
-says. What the pages choose lasts from one game to the next while chess is
-open. Each game the menu starts takes a new number, and a new seed for the
+says. A new game for people may first ask before it replaces the kept game
+([The kept game](#the-kept-game)). What the pages choose lasts from one
+game to the next while chess is open. Each game the menu starts takes a new number, and a new seed for the
 computer's play. They are drawn in turn, as SplitMix64 draws, from the
 number that the scenario starts with, so the same number draws the same
 games.
@@ -154,12 +159,59 @@ go. A direction held as a page shows does not run on down it.
 
 ![Chess's menu over a game, and the setup of a new game against the computer with the cursor on its level](screenshots/chess-standalone/menu-800x480.png)
 
+## The kept game
+
+Chess keeps one game for people to come back to: the last game with a
+person in it that the menu started or continued, as of its last action. A
+game to watch is never kept, and leaves the kept game as it was. The
+scenario keeps the game and the client saves it
+([In the client](#in-the-client)). The scenario itself reads and writes
+nothing.
+
+While the kept game is unfinished and is not the game in play, the menu's
+first page offers Continue Game above New Game, with the cursor on it.
+Continue puts the game back as it was kept, with its players and the seed
+of the computer's play, so the computer plays on as it would have. A
+finished game, won, drawn or resigned, is not offered.
+
+A new game for people takes the kept game's place. While that game is
+unfinished, or the save that the client found cannot be read, Start asks
+first. The page "Replace saved game?" says why, and opens on Back, which
+goes back to Start. Replace starts the new game. Over the kept game itself,
+Start asks too, since the new game would replace it. Watch Computers never
+asks.
+
+When the kept game cannot be written, the status's last line says "Not
+saved" in amber, once no notice and nothing to do next needs the line. The
+menu's first page then offers Retry saving, which tries the write again and
+goes back to the game. Play goes on meanwhile, and each later action tries
+the write again too.
+
 ## In the client
 
 `engine-client --scenario chess` opens chess on its menu. The launcher does
 not offer chess yet (#400). Each time chess opens, the client draws a new
 number for the games that its menu starts, so that the computers play other
 games each time, and logs it with "opened chess on its menu".
+
+The client saves the kept game in `chess-game.json` in its config
+directory, beside the settings: `$SPACEWARS_CONFIG_DIR`, or else
+`~/.config/spacewars/` on Linux. It reads the file as chess opens and logs
+what it found: "chess has no game kept", "chess found its game kept" with
+the game's number, its actions and whether it is finished, or "chess
+cannot read the game it kept" with the reason. After each update, it gives
+`engine-chess-save`'s slot each newer checkpoint of the kept game. The
+slot's own thread writes it, so play never waits for the disk. Each write
+replaces the whole file through a temporary file beside it, so the file
+always holds a whole game. A file that cannot be read is copied aside, to
+`chess-game.json.bad`, before a new game replaces it.
+
+When play pauses, and as chess closes, the client waits up to a second for
+the kept game to reach the disk. It logs "chess's game did not reach the
+disk" if the game has not. The wait on pausing serves Restart on the pause
+menu, which opens chess anew, reading the file, before the old chess
+closes. Without a config directory, chess plays without keeping its
+game.
 
 | | Keyboard | Controller |
 | --- | --- | --- |
@@ -255,10 +307,17 @@ The scenario's own tests cover:
   one game to the next, the number and seed of each game it starts, buttons
   held as it opens and closes, and the buttons handed over as a tap opens or
   closes it, after an interruption too;
+- the kept game: each action of a game for people kept as it is played, and
+  nothing of a game to watch; Continue putting a saved game back as it was,
+  with the computer answering as it would have; a finished game neither
+  offered nor asked about; the question before a new game replaces an
+  unfinished game or a save that cannot be read, for its own reason; and
+  Retry saving, offered only while a write has failed;
 - the layout at five sizes, with the menu's card;
-- every line of status, the panel, the cursor's ring, the veil, the picker,
-  the dialog and the menu's card in the frame, and the words of every title
-  and row of the menu, each fitting its card;
+- every line of status, with Not saved after a notice and what to do next,
+  the panel, the cursor's ring, the veil, the picker, the dialog and the
+  menu's card in the frame, and the words of every title, line and row of
+  the menu, each fitting its card;
 - moves in motion;
 - the computer's turns. Easy's and Normal's moves come as the interval ends,
   and Hard's once it has had a quota of positions for each tick. Each move
@@ -316,6 +375,14 @@ window feeds it: keys, both controllers' seats and clicks on the window.
 - A button held as play resumes acts only once it is let go.
 - Each key and controller button gives its button. The host's keys and the
   controllers' other buttons give none.
+- Chess keeps its game in a directory of its own. A person's game against
+  the computer, left on the computer's reply, is in the file as chess
+  closes. Chess opens on it again, as after a restart, and offers to
+  continue it. Two computers play a game in between, and the file stays as
+  it was. Continue puts the game back with its players and seed, and once
+  the person resigns, it is offered no more.
+- A game that cannot be written says Not saved, and play goes on, until
+  Retry saving writes it.
 
 To keep every capture, with an `index.html` that shows them, set
 `SPACEWARS_CHESS_SCREEN_ARTIFACTS` to a directory:
