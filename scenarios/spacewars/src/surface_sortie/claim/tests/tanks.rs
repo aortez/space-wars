@@ -297,6 +297,151 @@ fn a_tank_health_bar_shows_what_is_left_above_it_even_on_its_back() {
     }
 }
 
+/// The minimap marks each tank as it marks a flag, above it against its
+/// gravity with a leader down to it, in its side's color whichever seat views
+/// it: a hull upright against that gravity, even with the tank on its back,
+/// and a barrel from the middle of the hull's top along its cannon's aim,
+/// clear of the hull, all beneath the ships. It marks a destroyed tank no
+/// longer.
+#[test]
+fn the_minimap_marks_each_tank_above_where_it_stands_until_it_is_destroyed() {
+    let mut state = garrison(2);
+    let radius = state.world.planets[0].radius;
+    let government = place(&mut state, -Vec2::X, GOVERNMENT);
+    let first = place(&mut state, Vec2::X.rotate_radians(-3.2 / radius), FIRST);
+    // On its back on the planet's underside, where its cannon aims down the
+    // screen.
+    let second = overturned(&mut state, Vec2::new(-0.6, -0.8), SECOND);
+    idle(&mut state, 60);
+    let point = |p: RenderPoint| Vec2::new(p.x, p.y);
+    let middle =
+        |points: &[Vec2]| points.iter().fold(Vec2::ZERO, |a, &b| a + b) / points.len() as f32;
+    // The first seat's minimap's leaders, and its markers with the ships above
+    // them, in the order they are drawn.
+    let layers = |state: &SurfaceSortieState| {
+        let map = SurfaceSortieScenario::minimap_frame(state, 0, 16.0 / 9.0);
+        let on = |z| -> Vec<RenderPrimitive> {
+            map.layers
+                .iter()
+                .filter(|layer| layer.z == z)
+                .flat_map(|layer| layer.primitives.clone())
+                .collect()
+        };
+        (on(1), on(2))
+    };
+    // The lines of a color, each with its place in the drawing order.
+    let lines = |primitives: &[RenderPrimitive], color| -> Vec<(usize, Vec2, Vec2)> {
+        primitives
+            .iter()
+            .enumerate()
+            .filter_map(|(at, primitive)| match primitive {
+                RenderPrimitive::Line(line) if line.stroke.color == color => {
+                    Some((at, point(line.start), point(line.end)))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    // The polygon of a color whose middle is nearest `to`, with its place in
+    // the drawing order.
+    let nearest = |primitives: &[RenderPrimitive], color, to: Vec2| -> (usize, Vec<Vec2>) {
+        primitives
+            .iter()
+            .enumerate()
+            .filter_map(|(at, primitive)| match primitive {
+                RenderPrimitive::Polygon(polygon)
+                    if polygon.fill.map(|fill| fill.color) == Some(color) =>
+                {
+                    Some((
+                        at,
+                        polygon.points.iter().map(|&p| point(p)).collect::<Vec<_>>(),
+                    ))
+                }
+                _ => None,
+            })
+            .min_by(|a, b| {
+                let a = middle(&a.1).distance_to(to);
+                a.total_cmp(&middle(&b.1).distance_to(to))
+            })
+            .expect("a polygon")
+    };
+    let colors: Vec<_> = state
+        .world
+        .players
+        .iter()
+        .map(|p| render_color(p.color))
+        .collect();
+    let olive = render_color(GOVERNMENT_TANK_COLOR);
+    let (leaders, markers) = layers(&state);
+    // Where each tank's hull and barrel are in the drawing order.
+    let mut drawn = Vec::new();
+    for (tank, color) in [(government, olive), (first, colors[0]), (second, colors[1])] {
+        let snapshot = state.world.tank_snapshot(tank).unwrap();
+        let (ground, up) = (snapshot.assembly.chassis.position, snapshot.up);
+        // Its leader rises from where it stands, against its gravity.
+        let &[(_, start, marker)] = lines(&leaders, color).as_slice() else {
+            panic!("{tank:?}: one leader");
+        };
+        assert_eq!(start, ground);
+        let rise = marker - ground;
+        assert!(rise.length() > 35.0 - 1.0e-3, "{tank:?}: {rise:?}");
+        assert!(rise.normalized().dot(up) > 0.999, "{tank:?}");
+        // Its hull is the polygon of its color centered on the leader's end;
+        // the ships fly or stand far from it.
+        let (hull_at, hull) = nearest(&markers, color, marker);
+        assert!(
+            middle(&hull).distance_to(marker) < rise.length() * 0.1,
+            "{tank:?}"
+        );
+        // Across and along its up, the hull stands upright: its base and its
+        // top are level, and its base is the wider.
+        let across = Vec2::new(up.y, -up.x);
+        let frame = |p: Vec2| Vec2::new((p - marker).dot(across), (p - marker).dot(up));
+        let mut corners: Vec<Vec2> = hull.iter().map(|&p| frame(p)).collect();
+        corners.sort_by(|a, b| a.y.total_cmp(&b.y));
+        let &[a, b, c, d] = corners.as_slice() else {
+            panic!("{tank:?}: {corners:?}");
+        };
+        assert!((a.y - b.y).abs() < 1.0e-3, "{tank:?}: {corners:?}");
+        assert!((c.y - d.y).abs() < 1.0e-3, "{tank:?}: {corners:?}");
+        assert!(c.y > a.y + 1.0, "{tank:?}: {corners:?}");
+        assert!(
+            (a.x - b.x).abs() > (c.x - d.x).abs() + 1.0,
+            "{tank:?}: {corners:?}"
+        );
+        // Its barrel leaves the middle of the hull's top along its cannon's
+        // aim, and ends clear of the hull.
+        let &[(barrel_at, from, to)] = lines(&markers, color).as_slice() else {
+            panic!("{tank:?}: one barrel");
+        };
+        assert!(frame(from).distance_to((c + d) * 0.5) < 1.0e-3, "{tank:?}");
+        assert!(frame(to).y > c.y, "{tank:?}: {:?}", frame(to));
+        let aim = (to - from).normalized();
+        assert!(aim.dot(snapshot.muzzle_direction) > 0.999, "{tank:?}");
+        drawn.extend([hull_at, barrel_at]);
+    }
+    // Each seat's ship is drawn after every tank's mark, over them.
+    for (player, &color) in colors.iter().enumerate() {
+        let ship = state.world.ships[state.pilots[player].vehicle.0].position;
+        let (at, _) = nearest(&markers, color, ship);
+        assert!(drawn.iter().all(|&tank| tank < at), "seat {player}");
+    }
+    let hit = TankDamage {
+        tick: state.world.tick,
+        cause: TankDamageCause::Laser,
+        amount: TANK_HEALTH,
+        source: Some(FIRST),
+    };
+    state.world.physics.tanks.damage(government, hit);
+    idle(&mut state, 1);
+    assert!(state.world.tank_snapshot(government).is_none());
+    let (leaders, markers) = layers(&state);
+    assert!(lines(&leaders, olive).is_empty());
+    assert!(lines(&markers, olive).is_empty());
+    assert_eq!(lines(&leaders, colors[0]).len(), 1);
+    assert_eq!(lines(&leaders, colors[1]).len(), 1);
+}
+
 #[test]
 fn clearing_the_last_hostile_tank_lets_the_claim_finish_beside_a_flying_ship() {
     let mut state = garrison(2);
