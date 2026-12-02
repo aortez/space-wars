@@ -986,6 +986,7 @@ impl FunctionalHarness {
             "pizza",
             "falling",
             "nes",
+            "chess",
         ]
         .contains(&target)
             && control_value(&state, "launcher.scenarios.show_all") == Some("Off")

@@ -131,7 +131,8 @@ mod tests {
                 "scorched-earth",
                 "pizza",
                 "falling",
-                "nes"
+                "nes",
+                "chess"
             ]
         );
         let all = scenario_names(true);

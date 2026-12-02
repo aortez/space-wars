@@ -19,10 +19,11 @@ settings rows rather than scaling down text on smaller displays.
   launches directly. Touch arrows continue to browse. The picker-focused hint
   explains this distinction, and confirmation does not change the scenario or seed.
 - The default picker contains Clock, Space-Wars, Scorched Earth, Pizza, Falling,
-  and NES Library in that order. **Show all: On** appends the labs and experiments
-  in registry order, including Space-Wars Classic. Hidden scenarios stay hidden.
-  Down from the picker reaches Show all; Confirm or a tap toggles it and leaves
-  focus there. Its stable API control is `launcher.scenarios.show_all` (index 9).
+  NES Library, and Chess in that order. **Show all: On** appends the labs and
+  experiments in registry order, including Space-Wars Classic. Hidden scenarios
+  stay hidden. Down from the picker reaches Show all; Confirm or a tap toggles
+  it and leaves focus there. Its stable API control is
+  `launcher.scenarios.show_all` (index 9).
 - Show all is saved device-wide in `[launcher].show_all`. Turning it off retains
   a main selection or switches an extra to Space-Wars, without launching or
   changing the seed or scenario settings. Restoring a saved or just-played extra

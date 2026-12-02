@@ -561,6 +561,7 @@ mod tests {
             ("nes", "NES Library"),
             ("rover-lab", "Rover Lab"),
             ("spacewars-terrain-ai", "Space-Wars Terrain AI"),
+            ("chess", "Chess"),
         ] {
             let registration = registration(id).unwrap();
             assert_eq!(registration.id, id);
@@ -606,6 +607,7 @@ mod tests {
                 .map(|registration| registration.id)
                 .collect::<Vec<_>>(),
             vec![
+                "chess",
                 "clock",
                 "falling",
                 "garden-lab",

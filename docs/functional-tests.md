@@ -444,7 +444,7 @@ asynchronous host transition on observable state and scenario revisions.
 
 ### Launcher catalog
 
-`launcher_catalog` covers the six-item default and wraparound, the Show all
+`launcher_catalog` covers the seven-item default and wraparound, the Show all
 control, fallback from extras, settings/Play targets, extra scenario return,
 process restart, saved-extra expansion, direct extra and hidden launches, and
 shared save-error/retry handling. `ui_render_tests` also checks real keyboard and

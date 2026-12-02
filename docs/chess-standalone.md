@@ -9,7 +9,7 @@ rules stay with `engine-chess`, which decides what is legal, and
 ([Chess board drawing](chess-board.md)). Chess's menu starts the games, for
 people to play or for two computers to watch ([The menu](#the-menu)). Chess
 keeps the last game that people played, for them to continue later
-([The kept game](#the-kept-game)). The client starts chess by name, and
+([The kept game](#the-kept-game)). The launcher offers chess, and the client
 saves the kept game ([In the client](#in-the-client)).
 
 ![A middlegame with White's knight picked up, and a check after a tap on a piece of the player not to move, on an 800×480 screen](screenshots/chess-standalone/play-800x480.png)
@@ -191,13 +191,14 @@ the write again too.
 
 ## In the client
 
-`engine-client --scenario chess` opens chess on its menu. The launcher does
-not offer chess yet (#400). Each time chess opens, the client draws a new
+The launcher offers Chess after its six earlier main scenarios, without Show
+all, and `engine-client --scenario chess` starts it by name. Either way,
+chess opens on its menu. Each time chess opens, the client draws a new
 number for the games that its menu starts, so that the computers play other
 games each time, and logs it with "opened chess on its menu". Each game put
 on the board after that, by the menu or as two computers play again, is
-logged with "chess put a game on the board": its number, the seed that
-plays it the same way again, its players and the actions it has.
+logged with "chess put a game on the board": its number, the seed that plays
+it the same way again, its players and the actions it has.
 
 The client saves the kept game in `chess-game.json` in its config
 directory, beside the settings: `$SPACEWARS_CONFIG_DIR`, or else
