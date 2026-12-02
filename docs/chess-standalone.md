@@ -42,6 +42,7 @@ the lines there are stand one under another:
 | What explains it | Check, Claiming a draw, Computer's turn, Checkmate, White resigned, Black resigned, Stalemate, Too few pieces, Repetition, 75-move rule, Threefold claim, 50-move claim |
 | A notice, in amber | Not your piece, Can't go there, No legal moves, No claim moves, Not your turn, Game is over |
 | Or what to do next | Pick a piece, Pick the move |
+| Or, as two computers show their result, when they play again | Next game in 10, down to Next game in 1 |
 | Or that the kept game is not saved, in amber | Not saved |
 
 No line is longer than 15 letters, so that every line fits the narrowest
@@ -146,11 +147,12 @@ menu that chess opens on, there is no game to go back to.
 
 Start begins a new game from the standard position, played as the page
 says. A new game for people may first ask before it replaces the kept game
-([The kept game](#the-kept-game)). What the pages choose lasts from one
-game to the next while chess is open. Each game the menu starts takes a new number, and a new seed for the
-computer's play. They are drawn in turn, as SplitMix64 draws, from the
-number that the scenario starts with, so the same number draws the same
-games.
+([The kept game](#the-kept-game)). Two computers play game after game
+([The computer](#the-computer)). What the pages choose lasts from one game
+to the next while chess is open. Each new game takes a new number, and a
+new seed for the computer's play. They are drawn in turn, as SplitMix64
+draws, from the number that the scenario starts with, so the same number
+draws the same games.
 
 The menu takes the buttons over from the controls as it opens, and the
 controls take them back as it closes. A button held then, such as the
@@ -192,7 +194,10 @@ the write again too.
 `engine-client --scenario chess` opens chess on its menu. The launcher does
 not offer chess yet (#400). Each time chess opens, the client draws a new
 number for the games that its menu starts, so that the computers play other
-games each time, and logs it with "opened chess on its menu".
+games each time, and logs it with "opened chess on its menu". Each game put
+on the board after that, by the menu or as two computers play again, is
+logged with "chess put a game on the board": its number, the seed that
+plays it the same way again, its players and the actions it has.
 
 The client saves the kept game in `chess-game.json` in its config
 directory, beside the settings: `$SPACEWARS_CONFIG_DIR`, or else
@@ -279,18 +284,27 @@ on the board with its seed is played the same way again, whatever its
 number.
 
 A pause, or chess's menu, holds the search once it has taken the quotas
-already set going, and the interval counts only time in play. The search works on a copy of
-the game, and a turn is for one revision of it. As soon as the game moves
-on, as when a person resigns or a new game takes the board, the scenario
-drops the turn, and that ends its search. Leaving chess drops it the same
-way. The game would refuse an action chosen for a revision it has left
-behind.
+already set going, and the interval counts only time in play. The search
+works on a copy of the game, and a turn is for one revision of it. As soon
+as the game moves on, as when a person resigns or a new game takes the
+board, the scenario drops the turn, and that ends its search. Leaving chess
+drops it the same way. The game would refuse an action chosen for a revision
+it has left behind.
 
 During the computer's turn, the controls refuse to move its pieces, and no
 draw can be claimed for it. A person playing the other side may still
 resign. The dialog that asks first stays open while the computer moves, and
-it closes only if that move ends the game. Two computers play each other to
-the end of the game, and the board then stays as the game ended.
+it closes only if that move ends the game.
+
+Two computers play each other to the end of the game, and the board then
+shows its result for 10 seconds, `RESULT_HOLD`. The status's last line
+counts the seconds down: "Next game in 10", then 9, down to 1. The two then
+play a new game from the standard position, at the same levels, with a
+number and a seed of its own, drawn as the menu draws them. Only time in
+play counts toward the 10 seconds: neither a pause nor the menu does, so
+nothing catches up afterwards. The people watching move no piece, and the
+games between computers leave the kept game alone. A game with a person in
+it stays on its result until someone acts.
 
 ## Tests
 
@@ -308,16 +322,18 @@ The scenario's own tests cover:
   held as it opens and closes, and the buttons handed over as a tap opens or
   closes it, after an interruption too;
 - the kept game: each action of a game for people kept as it is played, and
-  nothing of a game to watch; Continue putting a saved game back as it was,
-  with the computer answering as it would have; a finished game neither
-  offered nor asked about; the question before a new game replaces an
-  unfinished game or a save that cannot be read, for its own reason; and
-  Retry saving, offered only while a write has failed;
+  nothing of a game to watch or of the computers' next game; Continue
+  putting a saved game back as it was, with the computer answering as it
+  would have; a finished game neither offered nor asked about; the question
+  before a new game replaces an unfinished game or a save that cannot be
+  read, for its own reason; and Retry saving, offered only while a write has
+  failed;
 - the layout at five sizes, with the menu's card;
 - every line of status, with Not saved after a notice and what to do next,
-  the panel, the cursor's ring, the veil, the picker, the dialog and the
-  menu's card in the frame, and the words of every title, line and row of
-  the menu, each fitting its card;
+  and the countdown to two computers' next game, rounded up, the panel, the
+  cursor's ring, the veil, the picker, the dialog and the menu's card in the
+  frame, and the words of every title, line and row of the menu, each
+  fitting its card;
 - moves in motion;
 - the computer's turns. Easy's and Normal's moves come as the interval ends,
   and Hard's once it has had a quota of positions for each tick. Each move
@@ -327,7 +343,11 @@ The scenario's own tests cover:
   resigning stays open while the computer moves. The same moves come when
   nothing waits for the search. A game put back with its seed is played the
   same way under another number, and another seed plays it otherwise. Each
-  action of each game has a seed of its own.
+  action of each game has a seed of its own. Two computers show their
+  result for 10 seconds, which neither the menu nor the people watching
+  move on, then play a new game from the standard position at the same
+  levels, with a number and a seed of its own. A game with a person in it
+  stays as it ended.
 
 `ui_render_tests::chess` in `engine-client` draws sixteen screens at
 800×480, 1024×768 and 480×800. It draws them through the CPU raster and the vector
@@ -383,6 +403,7 @@ window feeds it: keys, both controllers' seats and clicks on the window.
   the person resigns, it is offered no more.
 - A game that cannot be written says Not saved, and play goes on, until
   Retry saving writes it.
+- A pause, however long, stops the time before two computers play again.
 
 To keep every capture, with an `index.html` that shows them, set
 `SPACEWARS_CHESS_SCREEN_ARTIFACTS` to a directory:

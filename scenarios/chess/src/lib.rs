@@ -76,6 +76,10 @@ pub const PROMOTIONS: [PieceKind; 4] = [
 /// How long a move takes to cross the board.
 pub const MOVE_TIME: Duration = Duration::from_millis(250);
 
+/// How long a game between two computers shows its result before they play
+/// again. Only time in play counts: neither a pause nor the menu does.
+pub const RESULT_HOLD: Duration = Duration::from_secs(10);
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChessConfig {
     pub players: Players,
@@ -167,9 +171,11 @@ pub struct ChessState {
     seed: u64,
     /// The turn of the side to move, while the computer plays it.
     turn: Option<Turn>,
+    /// How long a game between two computers has shown its result.
+    result_shown: Duration,
     menu: Menu,
-    /// Where the numbers and seeds of the games the menu starts are drawn
-    /// from.
+    /// Where the numbers and seeds of new games are drawn from: those the
+    /// menu starts, and those two computers play again.
     draws: u64,
     kept: Kept,
 }
@@ -194,6 +200,7 @@ impl ChessState {
             moving: None,
             seed: session,
             turn: None,
+            result_shown: Duration::ZERO,
             menu: Menu::new(config.menu, kept.saved()),
             draws: session,
             kept,
@@ -211,6 +218,13 @@ impl ChessState {
     /// The seed of the computer's play in this game.
     pub fn seed(&self) -> u64 {
         self.seed
+    }
+
+    /// How long the result of a game between two computers will still be
+    /// shown before they play again, while it is shown.
+    pub fn next_game_in(&self) -> Option<Duration> {
+        let shown = self.game.outcome().is_some() && !self.players.include_a_human();
+        shown.then(|| RESULT_HOLD.saturating_sub(self.result_shown))
     }
 
     pub fn layout(&self) -> &Layout {
@@ -279,6 +293,7 @@ impl ChessState {
         // The new game may share the old one's revision, so the old turn
         // must not stand for it.
         self.turn = None;
+        self.result_shown = Duration::ZERO;
         self.menu.close();
         self.kept.leave();
     }
@@ -454,14 +469,7 @@ impl ChessState {
     fn pick(&mut self, pick: Pick) {
         match pick {
             Pick::Close => self.menu.close(),
-            Pick::Play(players) => {
-                let session = self.draw();
-                let seed = self.draw();
-                self.start(Game::new(session, Position::initial()), players, seed);
-                if players.include_a_human() {
-                    self.kept.keep(GameId(session), &self.game, players, seed);
-                }
-            }
+            Pick::Play(players) => self.new_game(players),
             Pick::Continue => {
                 if let Found::Kept(kept) = self.kept.found().clone() {
                     let session = self.draw();
@@ -478,8 +486,19 @@ impl ChessState {
         self.controls.take_over(self.menu.keys());
     }
 
-    /// The next number of the sequence that the games the menu starts take
-    /// their numbers and seeds from, as SplitMix64 draws it.
+    /// Starts a new game from the standard position between `players`, with
+    /// a number and a seed of its own. A game with a person in it is kept.
+    fn new_game(&mut self, players: Players) {
+        let session = self.draw();
+        let seed = self.draw();
+        self.start(Game::new(session, Position::initial()), players, seed);
+        if players.include_a_human() {
+            self.kept.keep(GameId(session), &self.game, players, seed);
+        }
+    }
+
+    /// The next number of the sequence that new games take their numbers
+    /// and seeds from, as SplitMix64 draws it.
     fn draw(&mut self) -> u64 {
         self.draws = self.draws.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut draw = self.draws;
@@ -516,6 +535,14 @@ impl ChessState {
             },
             elapsed,
         );
+        // Two computers show the result of their game for a while, then play
+        // again with the same levels. No turn is left in a game that is over.
+        if self.next_game_in().is_some() {
+            self.result_shown += elapsed;
+            if self.result_shown >= RESULT_HOLD {
+                self.new_game(self.players);
+            }
+        }
         let Some(decision) = self.turn.as_mut().and_then(|turn| turn.tick(elapsed)) else {
             return;
         };

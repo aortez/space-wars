@@ -7,9 +7,9 @@ use crate::layout::{ActionKind, DialogButton};
 use crate::menu::{Page, Replaced, Row};
 use crate::tests::{
     SEED, START, found, game, hold, page, press, reach_row, square, table, tap_action, tap_dialog,
-    tap_row, tap_square, ticks_to_act,
+    tap_row, tap_square, ticks, ticks_to_act, wait,
 };
-use crate::{Button, ChessState, Level, Player, Players, View};
+use crate::{Button, ChessState, Level, Player, Players, RESULT_HOLD, View};
 
 /// A person plays White against the computer at Normal, as a new game on
 /// the menu is set up unless it is changed.
@@ -201,6 +201,13 @@ fn watching_leaves_the_kept_game_to_continue_later() {
     assert!(!state.is_kept());
     ticks_to_act(state);
     ticks_to_act(state);
+    assert_eq!(state.kept(), &Found::Kept(before.clone()));
+    // Nor is their next game, which begins once a game of theirs has ended.
+    let players = state.players();
+    state.start(game(START, "f2f3 e7e5 g2g4 d8h4"), players, SEED);
+    wait(state, ticks(RESULT_HOLD));
+    assert!(state.game().moves().is_empty());
+    assert!(!state.is_kept());
     assert_eq!(state.kept(), &Found::Kept(before.clone()));
     // The menu over their game offers the kept game first, and puts it
     // back as it was.
