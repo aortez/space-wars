@@ -54,15 +54,10 @@ fn enabled(w: &MainWindow, id: &str) -> bool {
 }
 
 pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
-    let latest = if w.get_duck_archived_sample() {
-        "Saved sample"
-    } else {
-        "Latest replay"
-    };
     let (first, second) = if w.get_duck_compare() {
         ("Left door", "Right door")
     } else {
-        (latest, "Best replay")
+        ("Latest replay", "Best replay")
     };
     let mut controls = vec![
         UiControl::new("training.snapshot", "Training job", false)
@@ -105,8 +100,6 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
             "training.duck.brain.current",
             if w.get_duck_compare() {
                 "Inspect left-door replay"
-            } else if w.get_duck_archived_sample() {
-                "Inspect saved sample brain"
             } else {
                 "Inspect latest brain"
             },

@@ -1,51 +1,32 @@
-//! Keep recovery state separate from the bounded archive of selected champions.
+//! Keep recovery state separate from the bounded archive of promoted champions.
 use super::*;
+use crate::trainer::Champion;
 use std::collections::HashSet;
 
 const CHAMPIONS: usize = 1000;
 pub(super) const REPLAY_GENERATIONS: u32 = 32;
 
-#[derive(Clone, Serialize, Deserialize)]
-pub(super) struct Champion {
-    id: String,
-    generation: u32,
-    terms: [f64; 5],
-}
-
 pub(super) fn valid(archive: &[Champion], completed: u32) -> bool {
     let mut ids = HashSet::new();
     archive.len() <= CHAMPIONS
         && archive.iter().all(|c| {
-            valid_id(&c.id)
-                && ids.insert(&c.id)
+            valid_id(&c.genome)
+                && ids.insert(&c.genome)
                 && (1..=completed).contains(&c.generation)
-                && c.terms.iter().all(|v| v.is_finite() && *v >= 0.)
+                && c.fitness.is_finite()
+                && c.fitness >= 0.
         })
 }
 
-pub(super) fn remember(archive: &mut Vec<Champion>, record: &GenerationSummary) {
-    archive.retain(|c| c.id != record.best_genome);
-    // Rank by validation per course when the run validates, which uses the
-    // same courses each generation until its pattern mix or validation count
-    // changes. Scores from other courses, or from training when a run stops
-    // validating, rank on the same scale.
-    let terms = match &record.validation {
-        Some(v) => v.terms.map(|t| t / v.courses.max(1) as f64),
-        None => record
-            .best_terms
-            .map(|v| v / record.config.cases_per_generation as f64),
-    };
-    archive.push(Champion {
-        id: record.best_genome.clone(),
-        generation: record.generation,
-        terms,
-    });
+/// Keeps a promoted champion, ranked by its robust fitness.
+pub(super) fn remember(archive: &mut Vec<Champion>, champion: &Champion) {
+    archive.retain(|c| c.genome != champion.genome);
+    archive.push(champion.clone());
     archive.sort_by(|a, b| {
-        b.terms
-            .partial_cmp(&a.terms)
-            .unwrap()
+        b.fitness
+            .total_cmp(&a.fitness)
             .then_with(|| b.generation.cmp(&a.generation))
-            .then_with(|| a.id.cmp(&b.id))
+            .then_with(|| a.genome.cmp(&b.genome))
     });
     archive.truncate(CHAMPIONS);
 }
@@ -55,15 +36,16 @@ pub(super) fn prune(state: &Checkpoint, dir: &Path) -> Result<(), String> {
         .population
         .iter()
         .cloned()
-        .chain(state.archive.iter().map(|c| c.id.clone()))
+        .chain(state.archive.iter().map(|c| c.genome.clone()))
         .collect();
     let first = state.completed.saturating_sub(REPLAY_GENERATIONS) + 1;
     for generation in first..=state.completed {
         let record = state.record(dir, generation)?;
-        keep.extend([record.current.genome_id, record.best.genome_id]);
-        if let Some(replay) = record.last_finished {
-            keep.insert(replay.genome_id);
-        }
+        keep.extend([
+            record.current.genome_id,
+            record.best.genome_id,
+            record.last_finished.genome_id,
+        ]);
     }
     // The checkpoint is already durable. A crash here only leaves excess files.
     for entry in fs::read_dir(dir.join("genomes")).map_err(reason)? {
@@ -96,55 +78,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn archive_deduplicates_winners_and_evicts_the_lowest_per_case_score() {
-        let mut archive = Vec::new();
-        for n in 1..=CHAMPIONS + 1 {
-            archive.push(Champion {
-                id: format!("{n:064x}"),
-                generation: n as u32,
-                terms: [n as f64, 0., 0., 0., 0.],
-            });
-        }
-        let mut record = GenerationSummary {
-            run_id: "test".into(),
-            generation: 1002,
-            config: super::super::super::TrainerConfig::default(),
-            best_genome: format!("{:064x}", CHAMPIONS + 1),
-            best_case: duck_recipe::training_cases(
-                1,
-                1,
-                &[engine_common::ClockDuckCoursePattern::Platforms],
-                1,
-            )
-            .unwrap()[0][0],
-            best_terms: [4000., 0., 0., 0., 0.],
-            door_exits: None,
-            validation: None,
-            mean_terms: [0.; 5],
-            spread_terms: [0.; 5],
-            elapsed_seconds: 1.,
-            episodes_per_second: 1.,
+    fn the_archive_keeps_each_champion_once_and_evicts_the_lowest_robust_fitness() {
+        let champion = |n: usize, fitness: f64| Champion {
+            genome: format!("{n:064x}"),
+            generation: n as u32,
+            fitness,
         };
-        record.config.cases_per_generation = 4;
-        remember(&mut archive, &record);
+        let mut archive = Vec::new();
+        for n in 1..=CHAMPIONS {
+            remember(&mut archive, &champion(n, n as f64));
+        }
+        remember(&mut archive, &champion(CHAMPIONS + 1, 500.5));
         assert_eq!(archive.len(), CHAMPIONS);
-        assert!(!archive.iter().any(|c| c.id == format!("{:064x}", 1)));
-        let winner = archive.iter().find(|c| c.id == record.best_genome).unwrap();
-        assert_eq!(winner.terms[0], 1000.);
-        assert_eq!(winner.generation, 1002);
-        assert!(valid(&archive, 1002));
-
-        // A validated champion ranks by its validation score per course.
-        record.generation = 1003;
-        record.best_genome = format!("{:064x}", CHAMPIONS + 2);
-        record.validation = Some(crate::trainer::Validation {
-            courses: 8,
-            terms: [16000., 0., 0., 0., 0.],
-            door_exits: [[8, 8], [8, 8]],
-            promoted: true,
-        });
-        remember(&mut archive, &record);
-        let validated = archive.iter().find(|c| c.id == record.best_genome).unwrap();
-        assert_eq!(validated.terms[0], 2000.);
+        assert!(!archive.iter().any(|c| c.genome == champion(1, 0.).genome));
+        assert_eq!(archive[0], champion(CHAMPIONS, CHAMPIONS as f64));
+        // A champion promoted again keeps one entry, at its new fitness.
+        remember(&mut archive, &champion(CHAMPIONS + 1, 2000.));
+        assert_eq!(archive.len(), CHAMPIONS);
+        assert_eq!(archive[0].fitness, 2000.);
+        assert!(valid(&archive, CHAMPIONS as u32 + 1));
+        assert!(!valid(&archive, CHAMPIONS as u32));
     }
 }

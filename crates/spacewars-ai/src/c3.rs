@@ -45,6 +45,31 @@ pub struct ActionTrace {
     pub contributions: [[f32; 64]; 4],
 }
 
+/// DirtSim's split of a perturbation budget over layers: one for each layer
+/// in order while the budget lasts, the rest by layer size rounded down, and
+/// what rounding leaves to the largest layers.
+fn layer_budgets(sizes: &[usize], budget: usize) -> Vec<usize> {
+    let mut shares = vec![0; sizes.len()];
+    let floor = budget.min(sizes.len());
+    shares[..floor].fill(1);
+    let remaining = budget - floor;
+    let total: usize = sizes.iter().sum();
+    if remaining == 0 || total == 0 {
+        return shares;
+    }
+    for (share, size) in shares.iter_mut().zip(sizes) {
+        *share += remaining * size / total;
+    }
+    // Rounding down leaves less than one per layer.
+    let leftover = budget - shares.iter().sum::<usize>();
+    let mut largest: Vec<usize> = (0..sizes.len()).collect();
+    largest.sort_by_key(|&i| std::cmp::Reverse(sizes[i]));
+    for i in largest.into_iter().take(leftover) {
+        shares[i] += 1;
+    }
+    shares
+}
+
 fn shapes() -> BTreeMap<String, Vec<usize>> {
     encoder::shapes(
         CREATURE_SELF_FEATURES.len(),
@@ -94,25 +119,64 @@ impl C3Genome {
         }
     }
 
+    /// DirtSim's mutation. `resets` weights anywhere are redrawn from
+    /// N(0, 2σ), then `perturbations` distinct weights get N(0, σ) added.
+    /// Each layer, its weights with its biases, gets one perturbation while
+    /// they last and the rest go by layer size, so the small layers keep
+    /// changing but are not swamped.
     pub fn mutated(
         &self,
         draws: &mut EvolutionDraws,
-        probability: f32,
-        scale: f32,
+        perturbations: usize,
+        resets: usize,
+        sigma: f32,
     ) -> Result<Self, ModelError> {
-        if !(0.0..=1.0).contains(&probability) || !(0.0..=PARAMETER_LIMIT).contains(&scale) {
-            return Err(ModelError(
-                "invalid C3 mutation probability or scale".into(),
-            ));
+        if !(0.0..=PARAMETER_LIMIT).contains(&sigma) {
+            return Err(ModelError("invalid C3 mutation sigma".into()));
         }
         let mut file = self.file.clone();
-        draws.mutate(
-            file.weights.values_mut().flat_map(|t| t.values.iter_mut()),
-            probability,
-            scale,
-            PARAMETER_LIMIT,
-        );
+        let mut layers: Vec<(&str, usize)> = Vec::new();
+        for (name, tensor) in &self.file.weights {
+            let layer = name.split('.').next().unwrap_or(name);
+            match layers.last_mut() {
+                Some((last, size)) if *last == layer => *size += tensor.values.len(),
+                _ => layers.push((layer, tensor.values.len())),
+            }
+        }
+        let sizes: Vec<usize> = layers.iter().map(|(_, size)| *size).collect();
+        let mut values: Vec<&mut f32> = file
+            .weights
+            .values_mut()
+            .flat_map(|t| t.values.iter_mut())
+            .collect();
+        let resets = resets.min(values.len());
+        let perturbations = perturbations.min(values.len() - resets);
+        for index in draws.distinct(values.len(), resets) {
+            *values[index] = (draws.normal() * 2. * sigma).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
+        }
+        let mut offset = 0;
+        for (size, budget) in sizes.iter().zip(layer_budgets(&sizes, perturbations)) {
+            for index in draws.distinct(*size, budget) {
+                let value = &mut *values[offset + index];
+                *value = (*value + draws.normal() * sigma).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
+            }
+            offset += size;
+        }
         Ok(Self::from_file(file))
+    }
+
+    /// The root mean square difference between two genomes' weights.
+    pub fn distance(&self, other: &Self) -> f64 {
+        let (sum, count) = self
+            .file
+            .weights
+            .values()
+            .zip(other.file.weights.values())
+            .flat_map(|(a, b)| a.values.iter().zip(&b.values))
+            .fold((0., 0_usize), |(sum, count), (a, b)| {
+                (sum + (f64::from(*a) - f64::from(*b)).powi(2), count + 1)
+            });
+        (sum / count.max(1) as f64).sqrt()
     }
 
     pub fn id(&self) -> &str {

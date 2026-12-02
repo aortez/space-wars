@@ -1,6 +1,6 @@
-//! The fitness plot follows DirtSim's: a line for the champion, a line for the
-//! population mean, and a marker at each new champion. It is drawn into an
-//! image because the software renderer does not draw Slint paths.
+//! The fitness plot follows DirtSim's: a line for each generation's best, a
+//! line for the population mean, and a marker at each new champion. It is
+//! drawn into an image because the software renderer does not draw Slint paths.
 use super::Trend;
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 
@@ -19,78 +19,35 @@ const POINTS: usize = 200;
 
 #[derive(Debug, PartialEq)]
 pub(super) struct Plot {
-    /// The champion's value and the population mean per course, for each point.
+    /// The best value and the population mean, for each point.
     pub points: Vec<[f64; 2]>,
-    /// Points with a new champion. A run without validation marks each new
-    /// high of the plotted term, as DirtSim does.
+    /// Points with a new champion.
     pub marks: Vec<usize>,
     /// Where the course mix changed, as fractions of the plotted width.
     pub mix_changes: Vec<f32>,
     pub maximum: f64,
-    /// The champion line shows validation scores.
-    pub validated: bool,
-}
-
-struct Point {
-    champion: f64,
-    mean: f64,
-    mark: bool,
-    validated: bool,
 }
 
 /// The plot of one term for a plot `width` logical pixels wide.
 pub(super) fn plot(history: &[Trend], term: usize, width: f32) -> Plot {
-    let per_course = |value: f64, courses: usize| value / courses.max(1) as f64;
-    let mut high = f64::NEG_INFINITY;
-    let generations: Vec<Point> = history
-        .iter()
-        .map(|g| {
-            let (champion, mark) = match g.validation {
-                Some((terms, promoted)) => {
-                    // A run that stops validating counts new highs from there.
-                    high = f64::NEG_INFINITY;
-                    (terms[term], promoted)
-                }
-                None => {
-                    let best = per_course(g.best[term], g.cases);
-                    let new = best > high;
-                    high = high.max(best);
-                    (best, new)
-                }
-            };
-            Point {
-                champion,
-                mean: per_course(g.mean[term], g.cases),
-                mark,
-                validated: g.validation.is_some(),
-            }
-        })
-        .collect();
     let budget = ((width / 2.) as usize).clamp(2, POINTS);
-    let chunk = generations.len().div_ceil(budget).max(1);
-    let points: Vec<[f64; 2]> = generations
+    let chunk = history.len().div_ceil(budget).max(1);
+    // A merged point shows the best's peak and the mean's average.
+    let points: Vec<[f64; 2]> = history
         .chunks(chunk)
         .map(|c| {
-            // A promotion can lower the plotted term, so a validated point
-            // shows the champion at its end. A training best shows the peak.
-            let last = &c[c.len() - 1];
-            let champion = if last.validated {
-                last.champion
-            } else {
-                c.iter()
-                    .map(|g| g.champion)
-                    .fold(f64::NEG_INFINITY, f64::max)
-            };
             [
-                champion,
-                c.iter().map(|g| g.mean).sum::<f64>() / c.len() as f64,
+                c.iter()
+                    .map(|g| g.best[term])
+                    .fold(f64::NEG_INFINITY, f64::max),
+                c.iter().map(|g| g.mean[term]).sum::<f64>() / c.len() as f64,
             ]
         })
         .collect();
-    let marks = generations
+    let marks = history
         .chunks(chunk)
         .enumerate()
-        .filter(|(_, c)| c.iter().any(|g| g.mark))
+        .filter(|(_, c)| c.iter().any(|g| g.promoted))
         .map(|(i, _)| i)
         .collect();
     // A change between generations g-1 and g sits halfway between them.
@@ -107,7 +64,6 @@ pub(super) fn plot(history: &[Trend], term: usize, width: f32) -> Plot {
         points,
         marks,
         mix_changes,
-        validated: history.last().is_some_and(|g| g.validation.is_some()),
     }
 }
 
@@ -278,35 +234,27 @@ mod tests {
     use super::*;
     use engine_common::ClockDuckCoursePattern as Pattern;
 
-    fn trend(generation: u32, best: f64, mean: f64, validation: Option<(f64, bool)>) -> Trend {
+    fn trend(generation: u32, best: f64, mean: f64, promoted: bool) -> Trend {
         Trend {
             generation,
-            best: [best * 2., 0., 0., 0., 0.],
-            mean: [mean * 2., 0., 0., 0., 0.],
+            best: [best, 0., 0., 0., 0.],
+            mean: [mean, 0., 0., 0., 0.],
             cases: 2,
             mix: vec![Pattern::Platforms],
-            validation: validation.map(|(v, promoted)| ([v, 0., 0., 0., 0.], promoted)),
+            promoted,
         }
     }
 
     #[test]
-    fn marks_new_champions_or_new_highs_and_scales_to_the_largest_value() {
-        // Validation draws the champion line and marks its promotions, though
-        // here the training best's high comes at generation 2 and the plotted
-        // term falls at the second promotion.
-        let validated: Vec<_> = [
-            (3., 1., (1., true)),
-            (4., 1.5, (1., false)),
-            (2., 2., (0.5, true)),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(i, (best, mean, v))| trend(i as u32 + 1, best, mean, Some(v)))
-        .collect();
-        let checked = plot(&validated, 0, 400.);
+    fn marks_new_champions_and_scales_to_the_largest_value() {
+        let history: Vec<_> = [(1., 1., true), (1., 1.5, false), (0.5, 2., true)]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (best, mean, promoted))| trend(i as u32 + 1, best, mean, promoted))
+            .collect();
+        let checked = plot(&history, 0, 400.);
         assert_eq!(checked.points, vec![[1., 1.], [1., 1.5], [0.5, 2.]]);
         assert_eq!(checked.marks, vec![0, 2]);
-        assert!(checked.validated);
         assert_eq!(checked.maximum, 2.);
         // In a 101 × 51 image the values span x 5–96 and y 5–46.
         let image = checked.image(101, 51, 1.);
@@ -319,23 +267,8 @@ mod tests {
         assert_eq!(pixel(50, 40).a, 0);
         assert_eq!(pixel(50, 46).a, 255);
 
-        // Without validation, each new high of the per-course best is marked.
-        let training: Vec<_> = [(1., 0.5), (3., 1.), (2., 1.), (3., 2.), (4., 3.)]
-            .into_iter()
-            .enumerate()
-            .map(|(i, (best, mean))| trend(i as u32 + 1, best, mean, None))
-            .collect();
-        let trained = plot(&training, 0, 400.);
-        assert_eq!(trained.marks, vec![0, 1, 4]);
-        assert!(!trained.validated);
-        assert_eq!(trained.maximum, 4.);
-
-        // When a run stops validating, new highs count from there.
-        let stopped = [trend(1, 1., 1., Some((1., true))), trend(2, 0.5, 1., None)];
-        assert_eq!(plot(&stopped, 0, 400.).marks, vec![0, 1]);
-
         // A term that stays zero leaves the plot empty for the view's message.
-        let zero = plot(&[trend(1, 0., 0., None)], 0, 400.);
+        let zero = plot(&[trend(1, 0., 0., true)], 0, 400.);
         assert!(zero.image(20, 20, 1.).as_slice().iter().all(|p| p.a == 0));
     }
 
@@ -352,7 +285,9 @@ mod tests {
 
     #[test]
     fn long_runs_merge_generations_and_place_mix_changes_between_points() {
-        let mut history: Vec<_> = (1..=1000).map(|g| trend(g, g as f64, 1., None)).collect();
+        let mut history: Vec<_> = (1..=1000)
+            .map(|g| trend(g, g as f64, 1., g % 100 == 1))
+            .collect();
         for g in &mut history[500..] {
             g.mix = vec![Pattern::Terraces];
         }
@@ -362,7 +297,7 @@ mod tests {
         assert_eq!(plot.points.len(), 200);
         assert_eq!(plot.points[0], [5., 1.]);
         assert_eq!(plot.points[199], [1000., 1.]);
-        assert_eq!(plot.marks.len(), 200);
+        assert_eq!(plot.marks, (0..10).map(|i| i * 20).collect::<Vec<_>>());
         // Generation 501 starts point 100, so the change sits just before it.
         let [change] = plot.mix_changes[..] else {
             panic!("{:?}", plot.mix_changes)
@@ -372,18 +307,6 @@ mod tests {
 
         // A narrower plot takes one point per two pixels: 11 generations each.
         assert_eq!(super::plot(&history, 0, 186.).points.len(), 91);
-
-        // A merged validated point shows the champion at its end, even when
-        // a promotion lowered the plotted term.
-        let validated: Vec<_> = (1..=400)
-            .map(|g| {
-                let value = if g < 4 { 0.75 } else { 0.5 };
-                trend(g, 1., 1., Some((value, g == 1 || g == 4)))
-            })
-            .collect();
-        let merged = super::plot(&validated, 0, 400.);
-        assert_eq!(merged.points[1], [0.5, 1.]);
-        assert_eq!(merged.marks, vec![0, 1]);
 
         // One generation draws flat lines across the plot.
         let single = super::plot(&history[..1], 0, 400.);

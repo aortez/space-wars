@@ -30,19 +30,18 @@ entrance, and for a brain one at the far end until the exit opens. Without
 them a brain walked back out of the view and fell, or waited off screen for
 the exit to open.
 
-A seeded visit opens its exit only after a lap: the duck must tag the far
-wall and then the entrance wall, and the exit still waits for its timer.
-This applies to every driver, so the scripted and random references face the
-same rule. Without it, a brain crossed once and waited for the exit, turning
-back and forth on the spot. The live Clock and a player's visit keep the
-timer alone.
+The exit opens on the live Clock's timer for every driver. For a while
+training kept it shut until the duck had touched the far wall and then the
+entrance wall ([#837](https://github.com/aortez/space-wars/pull/837)),
+because a brain crossed once and waited for the exit. The
+[duck arrival recipe](#duck-arrival-recipe) now pays for crossing quickly
+instead.
 
-Export wall and exit positions in world coordinates and count tags, clears and
-landings from physical transitions. The scripted planner increments its own
-tag counters today. A score shared by all controllers has to observe the duck
-arriving at the requested wall, including when the planner is off. Replay a
-case with the same controls and check the same events, ticks and terminal
-outcome. [#750](https://github.com/aortez/space-wars/issues/750)
+Export wall and exit positions in world coordinates. The episode counts
+crossings, cleared gaps and landings from the duck's position and support, the
+same way for every driver. Replay a case with the same controls and check the
+same events, ticks and terminal outcome.
+[#750](https://github.com/aortez/space-wars/issues/750)
 
 ## Creature controls and brain compatibility
 
@@ -112,10 +111,10 @@ two 64-wide fusion layers. Size the self and object inputs and the action
 head from the observation and control contracts. The existing flight model
 has 39,447 parameters. The creature has four action outputs and its own input
 widths. Store tensor shapes, schema and decoder identity with the weights and
-hash the versioned genome with SHA-256. Use the existing seeded mutation,
-tournament selection, elite retention and full-population re-evaluation.
-Order tensor traversal explicitly so a save and exact resume consume the same
-random draws. The first trainer uses mutation alone.
+hash the versioned genome with SHA-256. Breed it with DirtSim's selection
+and mutation, described under [Generations](#generations). Order tensor
+traversal explicitly so a save and exact resume consume the same random
+draws. The trainer uses mutation alone.
 
 The dense checkpoint budgets one million stored parameters across the
 population and generation winners. Fifty flight-sized genomes alone exceed
@@ -147,95 +146,124 @@ the time each candidate stays alive. [Clock C3 benchmark](../../crates/spacewars
 
 ## Duck arrival recipe
 
-Start with the far wall as the goal. Each arrival changes the goal to the
-opposite wall. The second arrival completes a lap, which lets the exit open
-on its timer. When the exit opens it becomes the final goal, even if the
-duck is halfway through a crossing. The visit's exit crossing succeeds.
-Falling ends the episode as a failure. Rank outcomes lexicographically by
-exit, alternating wall tags, obstacles cleared, avoiding a fall, and time
-alive. A duck waiting at the entrance cannot outscore a successful exit.
-Count one tag per requested arrival and report the individual terms.
+The duck starts with the far wall as its goal, and each arrival turns it
+toward the opposite wall. When the exit opens it becomes the goal, even
+halfway through a crossing. Leaving through the exit ends the visit as a
+success. Falling into a gap ends it as a failure, since no duck has climbed
+out of one.
 
-Keep training, validation and fresh qualification seeds separate. Vary course
-pattern and clock reading in training, with other events disabled. Visit each
-training and validation course from both doors and score the course by the
-worse visit, so a genome that exits by one door earns no more than one that
-exits by neither. Score the scripted duck on the same cases for a
-reproducible reference.
-For the learning check, start evolution with random genomes and compare its
-champion's exit rate with random play on the same held-out cases, using the
-same action range and cadence. Record successes and episode counts for both.
-[#754](https://github.com/aortez/space-wars/issues/754)
+Each visit earns DirtSim's duck fitness, the sum of these terms:
 
-### Choosing the champion
+- **Survival:** 500 times the fraction of the visit's 34.5 seconds that the
+  duck lived. An exit counts as the whole visit.
+- **Crossings:** 500 times the crossings per 100 seconds alive. A crossing
+  counts from the wall the duck last touched, and a partial crossing counts
+  its fraction of the way.
+- **Gaps:** 100 times the gaps cleared per 100 seconds alive, plus up to 100
+  for the share of gaps cleared, discounted while the duck has faced few.
+  Each gap counts once per crossing.
+- **Exit:** up to 100 for coming within ten duck widths of the open exit, and
+  250 for leaving through it.
 
-Ranking by training courses alone favors a lucky genome. Garden's last
-champion before this change exited both of its training visits, yet exited
-from both doors on only 57 of 100 fresh Platforms courses. As in DirtSim, a
-genome that beats the champion is re-checked before it takes over. The
-champion is scored on each generation's training courses with the rest and
-wins ties. When another genome wins training, that winner is re-checked on
-the run's validation courses: the first eight validation courses of its
-training patterns, the same every generation. It becomes champion only with
-a better validation score, and a tie keeps the champion. A run's first
-generation has an incumbent in slot 0: the champion of a carried-over or
-seeded run, or a random genome. Its validation is not known yet, so it is
-checked too, and a winner must beat it. The champion leads the ranking and is
-the next generation's elite, so its validation score never falls while its
-validation courses stay the same, even when another build carries the run
-over. Its replay, door counts and training score still come from the
-generation's training courses, and the score panel adds its exits on
-validation. Visits repeat exactly, so the champion's validation carries over
-while its courses stay the same. An edit to the case mix or the validation
-count that changes them checks the champion again.
+A fall multiplies every term by the square of the fraction of the visit
+survived, so an early fall scores almost nothing. Rates per second alive pay
+for speed, and an exit stops the clock.
+[DirtSim duck fitness](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/DuckEvaluator.cpp#L11-L168) ·
+[crossing progress](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/DuckClockEvaluationTracker.cpp#L86-L103)
 
-A re-check costs 16 visits, and a generation that the champion wins needs
-none. A run's first check of its incumbent adds 16 more, once. Before that
-check existed, six generations of 50 genomes seeded from Garden's champion
-re-checked a winner in four of them, adding 16 visits to the generation's
-200, and one challenger became champion. The run took 2.2 times the CPU time
-of the former default of two visits per genome, 2.1 times of it from visiting
-two courses from both doors. Choosing Clock in the app's new-run form sets 8
-genomes: a generation is 32 visits, or 48 with a re-check. The idle
-autostart trains 50: 200 visits, or 216. `--cases-per-generation 1` halves
-the training visits, `--validation-pairs N` sets the validation courses, and
-`--validation-pairs 0` makes the training winner champion.
+Each genome visits every course of its generation from both doors. Its
+fitness is the worse door's average over the courses, as in DirtSim, so a
+genome that exits by one door scores as its other door does.
+[DirtSim side merge](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/evolution/FitnessModelBundle.cpp#L225-L244)
 
-## Comparison with DirtSim's duck training
+Training, robust checks and qualification draw courses from separate seed
+sets. Vary course pattern and clock reading in training, with other events
+disabled. Score the scripted duck on the same cases for a reproducible
+reference. For the learning check, start evolution with random genomes and
+compare its champion's exit rate with random play on the same held-out cases,
+using the same action range and cadence. Record successes and episode counts
+for both. [#754](https://github.com/aortez/space-wars/issues/754)
 
-DirtSim trains its Clock duck on unseeded courses with a weighted sum of
-fitness terms. Space Wars takes the parts that fix a problem seen here:
+### Generations
 
-- **Worse side.** DirtSim scores two visits from each side and keeps the
-  worse side's average. Here each training course counts its worse door.
-  [DirtSim pass merge](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/evolution/FitnessModelBundle.cpp#L225-L244)
-- **Re-check before promoting.** DirtSim re-scores the generation's best
-  genome three more times when it beats the all-time best, and promotes it
-  only if the median still beats it. Here the training winner is re-checked
-  when it beats the champion on the generation's courses. Seeded visits
-  repeat exactly, so the re-check uses fixed validation courses instead of
-  more samples.
-  [Candidate](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L1152-L1162) ·
-  [promotion](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L1477-L1515)
-- **Laps.** DirtSim pays for wall-to-wall traversals and obstacle clears per
-  100 seconds, and counts each obstacle once per traversal. Here the exit
-  waits for a lap, and the score stays lexicographic so that an exit always
-  outranks partial progress. Clears count progress past the furthest surface
-  on each crossing, so turning back cannot repeat one.
-  [DirtSim duck fitness](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/DuckEvaluator.cpp#L108-L128)
-- **Fitness plot.** DirtSim plots the best fitness in gray and the mean in
-  blue, with a pink marker at each new best, so a stall or a new champion
-  shows at a glance. The Clock view draws the same plot for the champion; see
-  [Watching and steering](#watching-and-steering).
-  [DirtSim fitness plot](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/ui/TrainingActiveView.cpp#L964-L979)
+A generation scores the genomes kept from the last one and as many children,
+all on the same courses, so every genome is rated on the same scale. Rank
+them by fitness, children first on ties, so a neutral mutation outranks its
+parent. Keep the best, then DirtSim's diversity elite, which is the genome
+tied with the best whose weights are furthest from it, then the next best
+until the population is full. A run's first generation scores only its
+starting genomes.
+[DirtSim survivors](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L1661-L1754) ·
+[diversity elite](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L306-L391)
 
-Space Wars does not take weighted sums, which let enough partial progress
-outscore an exit. It keeps seeded courses so that every visit replays and a
-run resumes exactly. Adaptive mutation, DirtSim's distance-based diversity
-elite and its warm-start seeding remain options if a population stalls;
-`--start-from` and carry-over already seed a run from saved genomes. DirtSim
-has no held-out suite. Here, qualification compares a champion with scripted
-and random play on fresh courses.
+Each child copies the winner of a three-genome tournament among the kept
+genomes and changes a fixed budget of weights: 200 get N(0, 0.05) added and
+one is redrawn from N(0, 0.1), each clamped to ±8. Every layer gets at least
+one of the 200 and the rest go by layer size, so a small layer such as the
+action head still changes.
+[DirtSim breeding](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L1756-L1834) ·
+[budget mutation](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/Mutation.cpp#L55-L166)
+
+A leader's training score is the best of many noisy draws, so it does not
+make the leader champion. Garden's last champion before this check exited
+both of its training visits, yet exited from both doors on only 57 of 100
+fresh Platforms courses. When a generation's leader beats the champion's
+fitness, it plays three fresh sets of courses and becomes champion if the
+median of the three beats the champion's. DirtSim re-scores on random
+courses. Seeded courses repeat exactly, so the samples here use new seeds.
+[DirtSim candidate](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L1152-L1162) ·
+[promotion](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L1477-L1515)
+
+The robust checks also set the mutation. Five generations without a gain of
+0.001 in robust fitness is a plateau, where children get 300 perturbations, 2
+resets and σ 0.0625. Ten is stuck: 500, 4 and 0.08. When fitness improves
+again, three generations ease the mutation back to the baseline. A generation
+without a robust check counts as no gain.
+[DirtSim training phase](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/TrainingPhaseTracker.cpp#L67-L110) ·
+[adaptive mutation](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/AdaptiveMutation.cpp#L36-L154)
+
+With 8 kept genomes on two courses, as the app's new-run form sets, a
+generation is 64 visits, plus 12 for a robust check. The idle autostart keeps
+50: 400 visits, plus 12. `--cases-per-generation 1` halves both.
+
+## Lessons from DirtSim
+
+DirtSim trained its Clock duck first. Space Wars follows the procedure that
+DirtSim arrived at, rather than learning its lessons again:
+
+- **Both sides, worse side.** Scoring both spawn sides and keeping the worse
+  stops a genome from gaming one side
+  ([DirtSim #77](https://github.com/aortez/dirtsim/pull/77)).
+- **Robust promotion.** DirtSim replaced single-evaluation fitness with the
+  median of fresh samples for promotion
+  ([#72](https://github.com/aortez/dirtsim/pull/72)).
+- **Shaped progress.** DirtSim pays for crossing, clearing obstacles and
+  nearing the exit, with a fixed bonus for leaving
+  ([#118](https://github.com/aortez/dirtsim/pull/118)). Part of a crossing
+  counts, and repeated clean crossings score better than one perfect lap
+  ([#131](https://github.com/aortez/dirtsim/pull/131)).
+- **No credit for camping.** DirtSim's exit is its entrance door, reopened
+  only after the duck reaches the opposite wall, so crossing the middle and
+  waiting earns nothing ([#128](https://github.com/aortez/dirtsim/pull/128)).
+  The Clock's exit is at the far wall, which already demands the crossing.
+  [DirtSim exit door](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/TrainingRunner.cpp#L946-L969)
+- **Mutation by budget.** A fixed number of weight changes per child, spread
+  over coarse segments, replaced per-weight probabilities. A tiny segment no
+  longer changes in every child (#131). Adaptive mutation widens the search
+  when progress stalls (#128).
+- **Roll forward.** DirtSim lost a lot of time keeping old runs and genomes
+  compatible after each change. A new Space Wars build deletes the Clock runs
+  that another build wrote, and [AGENTS.md](../../AGENTS.md) rules out
+  compatibility code for training data.
+
+Space Wars departs from DirtSim where its own needs differ. Seeded courses
+let every visit replay and a run resume exactly. An exit counts as surviving
+the whole visit, where DirtSim counts survival only until the exit, so
+leaving early costs nothing. A gap counts as a chance when the duck sets out
+on a crossing, rather than once per lap, so a duck that exits is not charged
+for a crossing it never makes. A fall ends the visit, so there is no health
+drain. DirtSim has no held-out suite. Here, qualification compares a champion with scripted and
+random play on courses that no run trains or checks on.
 
 ## Headless runner and live edits
 
@@ -244,21 +272,20 @@ the same job API the client uses. For example,
 `engine-agent train duck-clock --population 50 --generations 100 --seed 1 --out DIR`
 runs without a window on desktop or Pi. Write one JSON line per completed
 generation to stdout and persist the same record in the run directory.
-Include run ID, generation, effective settings, best genome and case, best,
-mean and spread per fitness term, elapsed generation time and episodes per
-second. Keep the ordered terms visible. Use the recipe's comparison to rank
-genomes. Raw runs, checkpoints and replays live on the owner's machine.
+Include run ID, generation, effective settings, the leader's terms and exits
+by door, any robust check, the champion, the mutation and training phase, the
+mean and spread per term, elapsed generation time and episodes per second.
+Raw runs, checkpoints and replays live on the owner's machine.
 
 Fix the trainee, model and control contracts, recipe and scoring versions
-and run seed when creating the run. Expose mutation probability and scale,
-tournament size, population size, the training case mix (including
-supported Clock events) and the validation count as generation-boundary
-edits. The validation courses follow the case mix and the validation count.
-Validate a proposed edit against the complete pending settings, including
-elite count and storage limits. Acknowledge the generation where it will
-take effect. A change accepted during generation G applies when breeding
-and scheduling G+1. All G candidates finish under G's settings. Re-score
-elites in G+1. Keep the scored settings with each champion and its replay.
+and run seed when creating the run. Expose population size, perturbations,
+resets, sigma, tournament size, the training case mix and the courses per
+generation as generation-boundary edits. Validate a proposed edit against the
+complete pending settings, including storage limits. Acknowledge the
+generation where it will take effect. A change accepted during generation G
+applies when breeding and scheduling G+1. All G candidates finish under G's
+settings. Kept genomes play G+1's courses with its children. Keep the scored
+settings with each champion and its replay.
 Label changes of case mix in history so scores can be interpreted against
 their cases.
 
@@ -266,7 +293,8 @@ One job owner serializes edits, pause, checkpoints and generation transitions.
 Include accepted pending edits, effective settings, generation and RNG state
 in the atomic checkpoint so a stop/resume at the boundary applies an edit
 once. Reuse the existing worker pool and fixed-order reduction. Exact resume
-requires the same build. A new run can start from compatible saved genomes.
+requires the same build. A new run can start from saved genomes that fit its
+network.
 Measure time per generation on the Pi with the same command as on desktop.
 [#755](https://github.com/aortez/space-wars/issues/755)
 
@@ -281,17 +309,16 @@ run, and compare its champion against scripted and random play.
 target/ci/engine-agent train duck-clock --population 50 --generations 100 --seed 1 --out "$run_dir"
 target/ci/engine-agent edit "$run_dir" --case-mix platforms --cases-per-generation 4
 target/ci/engine-agent resume "$run_dir"
-target/ci/engine-agent evaluate "$run_dir" --partition qualification --pattern platforms --cases 10 --seed 112702
+target/ci/engine-agent evaluate "$run_dir" --pattern platforms --cases 100 --seed 112704
 ```
 
 Use `--stop-after N` on train or resume to return at a generation boundary.
 An edit reports the first generation that will use it. The checkpoint retains
 the current population for exact recovery. The archive keeps up to 1,000
-distinct generation winners, deduplicated by content hash and ranked by their
-most recent validation score per course, or training score per course in a
-run without validation. This is a storage ranking, not a held-out
-qualification result. The latest 32 generations retain their replays and all
-referenced genomes. Full score history stays in `generations.jsonl`.
+distinct champions, deduplicated by content hash and ranked by robust
+fitness. This is a storage ranking, not a held-out qualification result. The
+latest 32 generations retain their replays and all referenced genomes. Full
+score history stays in `generations.jsonl`.
 
 After each durable checkpoint, the owner removes superseded population members
 that neither the champion archive nor recent replays reference. Interrupted
@@ -321,14 +348,9 @@ exited from both doors in every pair. The generation 56 scored replay clears
 four obstacles and exits at tick 1,401. Its genome ID is
 `d674d885595f8bdce20c3b06ea92ebda0e40f855d1337f6f2331186ba4be223e`.
 
-For a smaller repeatable timing run, use `--population 4 --cases-per-generation
-2 --generations 2 --workers 2 --seed 1` with the optimized CI profile. On the
-Ryzen desktop the two generations take 7.5 s and 5.6 s, and repeated runs
-produce the same champion ID and ordered score terms. Checks on the eight
-validation courses take most of that time: with `--validation-pairs 0` the
-generations take 2.5 s and 2.6 s. Before training visited both doors and
-re-checked winners, they took 1.22 s and 0.91 s on the desktop and 6.41 s and
-5.46 s on sw-picade-2 (Pi 4).
+For a small repeatable run, use `--population 4 --cases-per-generation 2
+--generations 2 --workers 2 --seed 1` with the optimized CI profile. Repeated
+runs produce the same champion ID and score terms.
 
 ## Watching and steering
 
@@ -336,8 +358,8 @@ The Clock workers score independent candidate–case visits in parallel, steppin
 physics as fast as the available CPU allows. Choose a replay in the left column.
 **Latest** starts with the most recently finished visit. When that replay ends,
 the viewer takes the newest available visit and skips any that finished in
-between. **Best** shows the champion's best visit from the latest scored
-generation. Each replay uses the original settings and controls. At **1×**
+between. **Best** shows the champion's best visit from the generation that
+promoted it. Each replay uses the original settings and controls. At **1×**
 the display targets 60 physics ticks per second. Changing replay speed
 leaves worker scheduling and fitness unchanged.
 
@@ -355,8 +377,7 @@ exact controls that earned the score.
 
 When training completes or is saved and stopped, the selected replay holds
 still. **Play replay** plays it once and holds its terminal frame. Opening a
-saved generation directly starts with **Best** playing. Old archives that
-predate completion-order recording offer their **Saved sample** alongside Best.
+saved generation directly starts with **Best** playing.
 [Completed run](../images/training/clock-duck-completed-1024x768.png)
 
 The main view shows one replay with the generation progress, the fitness plot
@@ -365,21 +386,16 @@ The desktop view shows the entrances side by side. At 800×480 the left column
 switches between the synchronized visits.
 [#756](https://github.com/aortez/space-wars/issues/756)
 
-The fitness plot shows one score term per course, and the button beside its
-title moves to the next term. The gray **Champion** line is the
-champion's validation score, the blue **Mean** line is the population's
-training mean, and a pink marker shows each generation that named a new
-champion. The score compares terms in order, so a new champion can leave a
-later term flat or lower at its marker. A run without validation courses,
-including one recorded before validation, plots the training winner as
-**Best** and marks each new high, as DirtSim does. A run that turns
-validation off or on partway switches between the two there. The scale runs
-from zero to the run's largest value. The plot has at most one point per two
-pixels of its width and at most 200 points, and a longer run merges
-neighboring generations into one point, so the plot always shows the whole
-run. A merged point shows the champion at its last generation, or the best
-training score among them, and the mean across them. A **Mix** line marks a
-change of course mix. The plot is drawn into an image because the software
+The fitness plot shows one score term: fitness, survival, crossings, gaps or
+exit. The button beside its title moves to the next term. After DirtSim's
+plot, the gray **Best** line is the generation leader's score, the blue
+**Mean** line is the population's mean, and a pink marker shows each
+generation that promoted a new champion. The scale runs from zero to the run's largest value.
+The plot has at most one point per two pixels of its width and at most 200
+points, and a longer run merges neighboring generations into one point, so
+the plot always shows the whole run. A merged point shows the highest best
+among them and their mean. A **Mix** line marks a change of course mix. The
+plot is drawn into an image because the software
 renderer, which the tests and the kiosk's software recovery use, does not
 draw Slint paths.
 
@@ -400,12 +416,10 @@ target/ci/engine-client --training-replay "$run_dir" --training-generation 56
 ### Inspecting a decision
 
 The run header counts completed visits in the batch in progress, the
-generation's training visits or its checks on validation courses, and
-workers currently evaluating a visit. The score panel reports the champion's
-training score by term, which can trail the generation's best when a
-challenger lost its check. Below it are the champion's exits and visits from
-each entrance on the generation's training courses, then on validation
-courses.
+generation's training visits or its robust check, and workers currently
+evaluating a visit. The score panel reports the generation leader's score by
+term. Below it are the leader's exits and visits from each entrance, and the
+champion's generation and robust fitness.
 
 Each replay shows Move, Jump, Run and Dive. The bars show the network's
 signed outputs, with zero at the center. The labels show the movement or
@@ -434,9 +448,7 @@ the right. From the left it cleared none and timed out at tick 2,070.
 
 The inspector recomputes only the replays being viewed. A replay worker checks
 each reconstructed decision against the scored controls before displaying
-network activity. For older archives the viewer can recover the door counts
-by replaying the scored cases and comparing all five aggregate fitness terms
-with the saved generation.
+network activity.
 
 [Inspect a decision at 1024×768](../images/training/clock-brain-1024x768.png) ·
 [Compare entrances at 800×480](../images/training/clock-brain-800x480.png)
@@ -480,14 +492,12 @@ must permit this account to launch Xorg. Enable the service with
 
 Build on the target when its system libraries differ from the workstation:
 `cargo build --locked --release -p engine-client -p spacewars-cli`.
-A run resumes exactly only under the executable that wrote it, so a service
-restart with the same build resumes the run through the ordinary Training
-view. When the app finds that another build wrote its unfinished run, it
-starts a new run from that run's ranked population and settings, including an
-edit still waiting for its generation, and leaves the old run on disk. This
-works across recipe versions while the network, senses and controls match. The
-command-line `resume` stays exact. No host address is part of these
-application settings.
+A run resumes only under the executable that wrote it, so a service restart
+with the same build resumes the run through the ordinary Training view.
+Training rolls forward: when the app opens, it deletes the Clock runs that
+another build wrote, genomes included, and the autostart begins a new run.
+The command-line `resume` refuses a run from another build. No host address
+is part of these application settings.
 
 The first Garden run, `clock-platforms-20261129`, scored 20,000 visits across
 100 generations under `clock_duck_arrival_v1`, whose exit opened on its timer
@@ -506,9 +516,8 @@ then 7/10 left and 8/10 right. On 100 fresh Platforms pairs (seed 112704) it
 exited 65 times from the left and 86 from the right, and from both doors in
 57 pairs. On 100 mixed pairs (seed 112705) it exited 58, 71 and 41. It fell
 in 22% and 30% of those visits, and tagged 0.4 walls per visit to the
-scripted duck's 2.4. It never tagged more than one wall in a visit, so under
-the lap rule it exits none of these visits. The reports are in that run's
-`qualification/` directory.
+scripted duck's 2.4. It never tagged more than one wall in a visit. The
+reports are in that run's `qualification/` directory.
 
 ## Falling
 

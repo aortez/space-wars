@@ -291,7 +291,7 @@ pub(crate) fn publish_setup(window: &MainWindow) {
     if window.get_training_recipe() == crate::duck_training::RECIPE {
         window.set_training_recipe_label("Clock duck · Platforms".into());
         window.set_training_setup_detail(
-            "Cross the Clock course, tag alternating walls and find the exit.".into(),
+            "Cross the Clock course, clear its gaps and leave by the exit.".into(),
         );
         window.set_training_seed_label(
             format!("{} random C3 genomes", window.get_training_population()).into(),

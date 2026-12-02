@@ -1,7 +1,7 @@
 //! Command-line access to the job owner used by the Training view.
 use clap::{Args, Subcommand, ValueEnum};
 use engine_agent::{
-    duck_recipe::{self, Partition},
+    duck_recipe,
     trainer::{Trainer, TrainerConfig},
     training_workers::{EpisodePool, WorkerConfig},
 };
@@ -45,19 +45,16 @@ pub(super) enum Command {
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         stop_after: Option<u32>,
     },
-    /// Score the last saved champion, scripted duck and random play on both doors.
+    /// Score the last saved champion, scripted duck and random play on both
+    /// doors of qualification courses, which no run trains or checks on.
     Evaluate {
         directory: PathBuf,
-        /// Saved genome file or ID in the run's store. Defaults to the latest winner.
+        /// Saved genome file or ID in the run's store. Defaults to the latest champion.
         #[arg(long, value_name = "FILE_OR_ID")]
         genome: Option<String>,
         /// Restrict the held-out suite to this course pattern.
         #[arg(long, value_parser = pattern)]
         pattern: Option<ClockDuckCoursePattern>,
-        /// Validation courses choose a run's champion, so only qualification
-        /// courses are held out from it.
-        #[arg(long, value_enum, default_value = "qualification")]
-        partition: Suite,
         /// Independent suite seed. Use a fresh seed for final qualification.
         #[arg(long, default_value_t = 1)]
         seed: u64,
@@ -81,12 +78,6 @@ pub(super) enum Recipe {
     DuckClock,
 }
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
-pub(super) enum Suite {
-    Validation,
-    Qualification,
-}
-
 fn pattern(value: &str) -> Result<ClockDuckCoursePattern, String> {
     serde_json::from_value(serde_json::Value::String(value.to_owned())).map_err(|_| {
         format!("Unknown pattern '{value}'. Choose platforms, terraces, two-jump or shortcut.")
@@ -95,12 +86,17 @@ fn pattern(value: &str) -> Result<ClockDuckCoursePattern, String> {
 
 #[derive(Debug, Default, Args)]
 pub(super) struct Settings {
+    /// Genomes kept each generation. Each generation also scores as many children.
     #[arg(long)]
     population: Option<usize>,
+    /// Weights each child changes by N(0, sigma).
     #[arg(long)]
-    mutation_probability: Option<f32>,
+    perturbations: Option<usize>,
+    /// Weights each child redraws from N(0, 2 sigma).
     #[arg(long)]
-    mutation_scale: Option<f32>,
+    resets: Option<usize>,
+    #[arg(long)]
+    sigma: Option<f32>,
     #[arg(long)]
     tournament: Option<usize>,
     #[arg(long)]
@@ -108,10 +104,6 @@ pub(super) struct Settings {
     /// Comma-separated course patterns.
     #[arg(long, value_delimiter = ',', value_parser = pattern)]
     case_mix: Option<Vec<ClockDuckCoursePattern>>,
-    /// Validation courses that decide the champion each generation. 0 makes
-    /// the training winner champion.
-    #[arg(long)]
-    validation_pairs: Option<usize>,
 }
 
 impl Settings {
@@ -119,11 +111,14 @@ impl Settings {
         if let Some(n) = self.population {
             config.population = n;
         }
-        if let Some(p) = self.mutation_probability {
-            config.mutation_probability = p;
+        if let Some(n) = self.perturbations {
+            config.perturbations = n;
         }
-        if let Some(s) = self.mutation_scale {
-            config.mutation_scale = s;
+        if let Some(n) = self.resets {
+            config.resets = n;
+        }
+        if let Some(sigma) = self.sigma {
+            config.sigma = sigma;
         }
         if let Some(n) = self.tournament {
             config.tournament = n;
@@ -133,9 +128,6 @@ impl Settings {
         }
         if let Some(mix) = self.case_mix {
             config.case_mix = mix;
-        }
-        if let Some(n) = self.validation_pairs {
-            config.validation_pairs = n;
         }
     }
 }
@@ -219,7 +211,6 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             directory,
             genome,
             pattern,
-            partition,
             seed,
             cases,
             workers,
@@ -227,22 +218,12 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             let pool = EpisodePool::new(workers.map_or_else(WorkerConfig::default, |workers| {
                 WorkerConfig::Fixed { workers }
             }))?;
-            let partition = match partition {
-                Suite::Validation => Partition::Validation,
-                Suite::Qualification => Partition::Qualification,
-            };
             let champion = match genome {
                 Some(value) => warm_genome(&value, &directory.join("genomes"))?,
                 None => Trainer::read_champion(&directory)?,
             };
-            let report = duck_recipe::evaluate_held_out(
-                &champion,
-                seed,
-                partition,
-                cases,
-                pattern,
-                Some(&pool),
-            )?;
+            let report =
+                duck_recipe::evaluate_held_out(&champion, seed, cases, pattern, Some(&pool))?;
             let mut out = io::stdout().lock();
             serde_json::to_writer(&mut out, &report)?;
             writeln!(out)?;
@@ -298,19 +279,14 @@ mod tests {
                 ClockDuckCoursePattern::Platforms
             ]
         );
-        let parsed = crate::Args::try_parse_from([
-            "engine-agent",
-            "edit",
-            "/tmp/duck",
-            "--mutation-scale",
-            "0.2",
-        ])
-        .unwrap();
+        let parsed =
+            crate::Args::try_parse_from(["engine-agent", "edit", "/tmp/duck", "--sigma", "0.2"])
+                .unwrap();
         let Some(Command::Edit { settings, .. }) = parsed.command else {
             panic!("edit")
         };
         let expected = TrainerConfig {
-            mutation_scale: 0.2,
+            sigma: 0.2,
             ..config.clone()
         };
         settings.apply(&mut config);

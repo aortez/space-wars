@@ -41,3 +41,11 @@ and the ground pulls `engine_rapier::SURFACE_GRAVITY`, 18 m/s².
   moved, don't add to its own scale: no new gravity of its own, no gravity
   scale that makes up for another's, and no conversion of units at a
   boundary.
+
+## Training rolls forward
+
+Until the owner says that training must stay compatible across releases, an
+update may discard saved training: runs, checkpoints and genomes. Don't write
+or propose compatibility, migration or carry-over code for training data from
+an earlier build. When a change makes saved training unusable, delete it. The
+Clock duck trainer deletes the runs that another build wrote.

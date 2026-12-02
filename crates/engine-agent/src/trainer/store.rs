@@ -1,6 +1,9 @@
 //! The manifest is the commit point. Genome files and a generation's replay and
 //! summary are durable before it advances. A crashed append is truncated on resume.
-use super::{Generation, GenerationSummary, TrainerConfig, reason};
+use super::{
+    Generation, GenerationSummary, TrainerConfig, reason,
+    selection::{Mutation, PhaseTracker},
+};
 use crate::{
     duck_recipe,
     evolution::{atomic_write, read_bounded, runtime_id},
@@ -33,18 +36,7 @@ struct Contract {
     profile: String,
     architecture: String,
     decision_ticks: u32,
-    validation: String,
-}
-impl Contract {
-    /// Genomes saved under this contract fit this build's network, senses and
-    /// controls, even if an earlier recipe scored them.
-    fn genomes_fit(&self) -> bool {
-        let current = Self::default();
-        self.senses == current.senses
-            && self.profile == current.profile
-            && self.architecture == current.architecture
-            && self.decision_ticks == current.decision_ticks
-    }
+    selection: String,
 }
 impl Default for Contract {
     fn default() -> Self {
@@ -55,9 +47,9 @@ impl Default for Contract {
             profile: CREATURE_PROFILE.into(),
             architecture: ARCHITECTURE.into(),
             decision_ticks: DECISION_TICKS,
-            // Training also scores each course by its worse door, and the
-            // champion changes only when a leader beats it on validation.
-            validation: "mirrored_worst_validated_v2".into(),
+            // DirtSim's kept genomes and children, robust champions and
+            // adaptive mutation.
+            selection: "dirtsim_kept_children_robust_v1".into(),
         }
     }
 }
@@ -71,12 +63,17 @@ pub(super) struct Checkpoint {
     contract: Contract,
     pub config: TrainerConfig,
     pub completed: u32,
-    /// Scored slots in descending fitness order. The first member is the elite.
+    /// The kept genomes, the best first. Before the first generation, the
+    /// starting genomes.
     pub population: Vec<String>,
+    /// The kept genomes' fitness in their last generation.
+    pub fitness: Vec<f64>,
+    pub phase: PhaseTracker,
+    /// The mutation that bred the last generation's children.
+    pub mutation: Mutation,
     pub history_bytes: u64,
     edit_revision: u64,
-    #[serde(default)]
-    archive: Vec<retention::Champion>,
+    archive: Vec<super::Champion>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -166,10 +163,13 @@ impl Checkpoint {
             version: 1,
             run_id: format!("{:x}", Sha256::digest(identity)),
             contract,
+            mutation: config.mutation(),
             config,
             runtime,
             completed: 0,
             population,
+            fitness: Vec::new(),
+            phase: PhaseTracker::default(),
             history_bytes: 0,
             edit_revision: 0,
             archive: Vec::new(),
@@ -179,26 +179,24 @@ impl Checkpoint {
         write(&dir.join(MANIFEST), self, MANIFEST_LIMIT)
     }
     pub fn load(dir: &Path) -> Result<Self, String> {
-        let s = Self::load_compatible(dir)?;
-        if s.contract != Contract::default() {
-            return Err("This run was scored under another Clock recipe".into());
-        }
-        Ok(s)
-    }
-    /// A checkpoint whose genomes fit this build, whichever recipe scored them.
-    pub fn load_compatible(dir: &Path) -> Result<Self, String> {
         let s: Self = read(&dir.join(MANIFEST), MANIFEST_LIMIT)?;
         s.config.validate()?;
+        let scored = if s.completed == 0 {
+            s.fitness.is_empty()
+        } else {
+            s.fitness.len() == s.population.len() && s.fitness.iter().all(|f| f.is_finite())
+        };
         if s.version != 1
-            || !s.contract.genomes_fit()
+            || s.contract != Contract::default()
             || !valid_id(&s.run_id)
             || s.completed > s.config.generations
             || s.population.len() != s.config.population
             || s.population.iter().any(|id| !valid_id(id))
+            || !scored
             || s.history_bytes > u64::from(s.completed) * 16384
             || !retention::valid(&s.archive, s.completed)
         {
-            return Err("Invalid or incompatible Clock trainer checkpoint".into());
+            return Err("Invalid Clock trainer checkpoint".into());
         }
         Ok(s)
     }
@@ -222,8 +220,8 @@ impl Checkpoint {
             return Ok(None);
         }
         let record = self.record(dir, self.completed)?;
-        if record.best_genome != self.population[0] || record.config != self.config {
-            return Err("Saved winner does not match its checkpoint".into());
+        if record.config != self.config {
+            return Err("Saved generation does not match its checkpoint".into());
         }
         Ok(Some(record))
     }
@@ -241,18 +239,20 @@ impl Checkpoint {
             );
         }
         let record: Generation = read(&path, RECORD_LIMIT)?;
+        // The champion's replay comes from the generation that promoted it.
         if record.run_id != self.run_id
             || record.generation != generation
-            || record.best.genome_id != record.best_genome
-            || record.best.case != record.best_case
+            || record.best.genome_id != record.champion.genome
+            || record.best.generation != record.champion.generation
+            || !(1..=generation).contains(&record.champion.generation)
+            || [&record.current, &record.last_finished]
+                .iter()
+                .any(|replay| replay.generation != generation)
         {
             return Err("Saved replay does not match its generation".into());
         }
-        for replay in [&record.current, &record.best]
-            .into_iter()
-            .chain(&record.last_finished)
-        {
-            if replay.generation != generation || !valid_id(&replay.genome_id) {
+        for replay in [&record.current, &record.best, &record.last_finished] {
+            if !valid_id(&replay.genome_id) {
                 return Err("Saved replay does not match its generation".into());
             }
             replay.validate_replay().map_err(reason)?;
@@ -279,14 +279,21 @@ impl Checkpoint {
         &self,
         dir: &Path,
         record: &Generation,
-        pop: &[Arc<C3Genome>],
+        kept: &[Arc<C3Genome>],
+        fitness: Vec<f64>,
+        phase: PhaseTracker,
         edit: Option<&Edit>,
     ) -> Result<Self, String> {
         let mut next = self.clone();
         next.completed = record.generation;
         next.config = record.config.clone();
-        next.population = pop.iter().map(|g| g.id().to_owned()).collect();
-        retention::remember(&mut next.archive, record.summary());
+        next.population = kept.iter().map(|g| g.id().to_owned()).collect();
+        next.fitness = fitness;
+        next.phase = phase;
+        next.mutation = record.mutation;
+        if record.robust.as_ref().is_some_and(|check| check.promoted) {
+            retention::remember(&mut next.archive, &record.champion);
+        }
         if let Some(e) = edit {
             next.edit_revision = e.revision;
         }
@@ -312,6 +319,11 @@ impl Checkpoint {
     pub fn prune(&self, dir: &Path) -> Result<(), String> {
         retention::prune(self, dir)
     }
+}
+/// The build that wrote a run's checkpoint, if one can be read.
+pub(super) fn written_by(dir: &Path) -> Option<String> {
+    let manifest: serde_json::Value = read(&dir.join(MANIFEST), MANIFEST_LIMIT).ok()?;
+    manifest["runtime"].as_str().map(str::to_owned)
 }
 pub(super) fn restore_history(dir: &Path, length: u64) -> Result<File, String> {
     let f = OpenOptions::new()

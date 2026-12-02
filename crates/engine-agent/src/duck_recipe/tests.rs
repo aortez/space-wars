@@ -1,33 +1,71 @@
 use super::*;
 
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9 * b.abs().max(1.)
+}
+
 #[test]
-fn sorted_terms_keep_each_primary_goal_ahead_of_all_lower_ones() {
-    let progress = |outcome, wall_tags, cleared, tick| {
-        Score::from_terminal(DuckProgress {
-            tick,
-            wall_tags,
-            cleared,
-            landings: 0,
-            outcome: Some(outcome),
-        })
+fn a_visit_scores_dirtsims_points_and_a_fall_keeps_survival_squared_of_them() {
+    // 2.5 crossings and 6 of 8 gaps, at best 4 duck widths from the open exit.
+    let progress = |tick, outcome| DuckProgress {
+        tick,
+        crossings: 2,
+        crossing_milli: 500,
+        cleared: 6,
+        opportunities: 8,
+        exit_distance_milli: Some(4000),
+        landings: 7,
+        outcome,
     };
-    let scores = [
-        progress(ClockDuckOutcome::Fell, [0, 0], 0, 1),
-        progress(ClockDuckOutcome::Fell, [0, 0], 0, 2000),
-        progress(ClockDuckOutcome::TimedOut, [0, 0], 0, 2000),
-        progress(ClockDuckOutcome::Fell, [0, 0], 5, 100),
-        progress(ClockDuckOutcome::Fell, [1, 0], 0, 100),
-        progress(ClockDuckOutcome::Exited, [0, 0], 0, 1),
-    ];
-    assert!(scores.windows(2).all(|w| w[0] < w[1]));
+    let seconds = VISIT_TICKS as f64 / 60.;
+    let full = Score::of(progress(VISIT_TICKS, Some(ClockDuckOutcome::TimedOut)));
+    assert_eq!(full.survival, 500.);
+    assert!(close(full.crossing, 500. * 100. * 2.5 / seconds));
+    assert!(close(full.clear_rate, 100. * 100. * 6. / seconds));
+    assert!(close(
+        full.competence,
+        100. * 0.75 * (1. - (-8_f64 / 3.).exp())
+    ));
+    assert!(close(full.exit_proximity, 60.));
+    assert_eq!(full.exit_completion, 0.);
+    assert!(close(full.terms()[0], full.fitness()));
+
+    // Rates count the time alive. A fall halfway keeps a quarter of each point.
+    let half = VISIT_TICKS / 2;
+    let alive = Score::of(progress(half, None));
+    assert!(close(alive.survival, 250.));
+    assert!(close(alive.crossing, 2. * full.crossing));
+    let fell = Score::of(progress(half, Some(ClockDuckOutcome::Fell)));
+    assert_eq!(fell.terms().map(|t| t * 4.), alive.terms());
+
+    // An exit survives the whole visit, and completes and reaches the exit.
+    let exited = Score::of(progress(half, Some(ClockDuckOutcome::Exited)));
+    assert_eq!(exited.survival, 500.);
+    assert_eq!(exited.crossing, alive.crossing);
     assert_eq!(
-        scores.into_iter().sum::<Score>().terms(),
-        [1, 1, 5, 2, 4202]
+        [exited.exit_proximity, exited.exit_completion],
+        [100., 150.]
+    );
+    assert_eq!(Score::of(DuckProgress::default()), Score::default());
+}
+
+#[test]
+fn a_genome_scores_the_average_of_its_worse_door() {
+    let points = |survival| Score {
+        survival,
+        ..Default::default()
+    };
+    // The left door averages 300 and the right door 250.
+    let pairs = [[points(100.), points(300.)], [points(500.), points(200.)]];
+    assert_eq!(merged(pairs), points(250.));
+    assert_eq!(
+        merged(pairs.map(|[left, right]| [right, left])),
+        points(250.)
     );
 }
 
 #[test]
-fn seeded_case_partitions_and_mirrored_worlds_are_reproducible() {
+fn seeded_course_sets_and_mirrored_worlds_are_reproducible_and_disjoint() {
     let cases = training_cases(1, 1, &PATTERNS, 64).unwrap();
     assert_eq!(cases, training_cases(1, 1, &PATTERNS, 64).unwrap());
     assert_ne!(cases, training_cases(1, 2, &PATTERNS, 64).unwrap());
@@ -41,13 +79,13 @@ fn seeded_case_partitions_and_mirrored_worlds_are_reproducible() {
             .iter()
             .any(|[c, _]| c.clock_second != cases[0][0].clock_second)
     );
-    let validation = held_out_cases(1, Partition::Validation, 12);
-    let qualification = held_out_cases(1, Partition::Qualification, 12);
-    assert_eq!(
-        qualification,
-        held_out_cases(1, Partition::Qualification, 12)
-    );
-    for [left, right] in cases.iter().chain(&validation) {
+    let robust: Vec<_> = (0..3)
+        .flat_map(|sample| robust_cases(1, 1, sample, &PATTERNS, 4).unwrap())
+        .collect();
+    assert_eq!(robust[4..8], robust_cases(1, 1, 1, &PATTERNS, 4).unwrap());
+    let qualification = qualification_cases(1, 12, &PATTERNS);
+    assert_eq!(qualification, qualification_cases(1, 12, &PATTERNS));
+    for [left, right] in cases.iter().chain(&robust).chain(&qualification) {
         assert!(!left.entrance_right && right.entrance_right);
         assert_eq!(
             *left,
@@ -57,27 +95,24 @@ fn seeded_case_partitions_and_mirrored_worlds_are_reproducible() {
             }
         );
     }
-    for [left, _] in &validation {
-        assert!(!cases.iter().any(|[c, _]| c.seed == left.seed));
-        assert!(!qualification.iter().any(|q| q[0].seed == left.seed));
-    }
-    // A run validates on the courses of its own patterns, in partition order.
-    assert_eq!(validation_cases(1, &PATTERNS, 12), validation);
-    let platforms: Vec<_> = held_out_cases(1, Partition::Validation, 200)
-        .into_iter()
-        .filter(|[c, _]| c.pattern == ClockDuckCoursePattern::Platforms)
-        .take(12)
-        .collect();
+    let seeds = |set: &[[DuckCase; 2]]| set.iter().map(|[c, _]| c.seed).collect::<Vec<_>>();
+    let mut all = [seeds(&cases), seeds(&robust), seeds(&qualification)].concat();
+    let count = all.len();
+    all.sort();
+    all.dedup();
+    assert_eq!(all.len(), count);
+    let platforms = qualification_cases(1, 12, &[ClockDuckCoursePattern::Platforms]);
     assert_eq!(platforms.len(), 12);
-    assert_eq!(
-        validation_cases(1, &[ClockDuckCoursePattern::Platforms], 12),
+    assert!(
         platforms
+            .iter()
+            .all(|[c, _]| c.pattern == ClockDuckCoursePattern::Platforms)
     );
 }
 
 #[test]
 fn random_controls_replay_and_the_scripted_baseline_repeats_from_both_doors() {
-    let pairs = held_out_cases(1, Partition::Validation, 1);
+    let pairs = qualification_cases(1, 1, &PATTERNS);
     let scripted = || {
         suite(&pairs, None, |case| {
             run_reference(case, Reference::Scripted, false)
@@ -86,10 +121,17 @@ fn random_controls_replay_and_the_scripted_baseline_repeats_from_both_doors() {
     };
     let result = scripted();
     assert_eq!(result, scripted());
-    assert_eq!(result.episodes, 2);
-    assert_eq!(result.score.terms(), [1, 2, 12, 1, 1378]);
-    let pair = &result.pairs[0];
-    assert_eq!(result.score, pair.left.score.min(pair.right.score));
+    assert_eq!(
+        (
+            result.episodes,
+            result.exits,
+            result.falls,
+            result.both_doors_exited
+        ),
+        (2, 2, 0, 1)
+    );
+    let [left, right] = &result.pairs[0];
+    assert_eq!(result.score, merged([[left.score, right.score]]));
     for case in pairs[0] {
         let visit = run_reference(case, Reference::Random, true).unwrap();
         visit.validate_replay().unwrap();
@@ -130,11 +172,9 @@ fn sampled_jump_inputs_reach_narrow_landings_from_both_doors() {
                 }
             }
         };
-        // One crossing reaches the far wall and waits there: without a lap
-        // the exit stays shut until the visit times out.
-        let crossed = |p: DuckProgress| {
-            p.outcome == Some(ClockDuckOutcome::TimedOut) && p.wall_tags.iter().sum::<u32>() == 1
-        };
+        // The exit is open by then, so one crossing leaves by it.
+        let crossed =
+            |p: DuckProgress| p.outcome == Some(ClockDuckOutcome::Exited) && p.crossings == 1;
         // A six-tick button hold on this narrow obstacle can reach the farther
         // platform when sampled every third tick. Rounding its edges to the
         // next sixth tick misses the landing.
