@@ -831,11 +831,13 @@ assembly, and rebuilding reuses the assigned slot with a fresh full assembly.
 Recovery adds bounded per-seat checks, not another physics step or gravity
 solve. Expedition no longer spawns physical outpost terminals.
 
-A tank is placed on the material under it, and starts moving as that material
-does: each of its bodies takes the velocity of the body it lands on at the tank
-body's center of mass, and that body's spin, as a rover's bodies do. So a tank
-placed on a planet that orbits or turns lands where it was put, rather than
-having the ground run under it.
+A tank is placed on the material under it, and starts moving as the planet
+under it does: each of its bodies takes the planet's velocity at the tank
+body's center of mass, and the planet's spin, as a rover's bodies take their
+planet's. Placed over loose material, a tank takes the motion of the planet
+whose surface lies nearest, never the loose body's own, which a blast may have
+set spinning. So a tank placed on a planet that orbits or turns lands where it
+was put, rather than having the ground run under it.
 
 Each live tank is registered as a ground force the first time claims update
 after it is placed, with its chassis body, its chassis and wheel colliders, and

@@ -1126,7 +1126,7 @@ mod tests {
     /// A tank placed on the proving ground, whose planet turns, starts moving
     /// as the ground under it does: each of its bodies with the planet's
     /// velocity at the body's center of mass, and the planet's spin. Braked,
-    /// it holds where it was put.
+    /// it holds where it was put, and goes nowhere along the ground.
     #[test]
     fn a_placed_tank_moves_with_the_turning_ground_and_holds_where_put() {
         let mut state = super::super::SpacewarsScenario::init_tank_proving_ground(42);
@@ -1154,24 +1154,79 @@ mod tests {
             ..Default::default()
         };
         assert!(state.command_tank(id, brake));
-        // Where the chassis stands in the planet's turning frame, once it has
-        // come down onto its wheels.
+        // Where the chassis stands in the planet's turning frame, and how far
+        // it has gone along the ground there since it was put. Coming down
+        // onto its wheels moves it only out from the planet.
         let local = |state: &super::super::SpacewarsState| {
             let planet = state.physics.world.motion(ground).unwrap();
             let chassis = state.tank_snapshot(id).unwrap().assembly.chassis;
             (chassis.position - planet.position).rotate_radians(-planet.angle)
         };
-        for _ in 0..30 {
-            host_step(&mut state);
-        }
         let put = local(&state);
-        for _ in 0..180 {
+        let along = Vec2::new(put.y, -put.x).normalized();
+        for _ in 0..210 {
             host_step(&mut state);
         }
-        let moved = local(&state).distance_to(put);
+        let moved = (local(&state) - put).dot(along).abs();
         assert!(moved < 0.05, "{moved}");
         let tank = state.tank_snapshot(id).unwrap();
         assert_eq!(tank.assembly.grounded_wheel_count(), 2);
+    }
+
+    /// A tank placed over loose material starts moving as the planet under it
+    /// does, not as the loose body does, which a blast may have set spinning.
+    #[test]
+    fn a_tank_placed_over_loose_material_moves_with_the_planet() {
+        use engine_rapier::world::{BodyRole, BodySpec, ColliderRole, ColliderSpec};
+        let mut state = super::super::SpacewarsScenario::init_tank_proving_ground(42);
+        host_step(&mut state);
+        let origin = Vec2::new(500.0, 565.0);
+        let options = RayCastOptions {
+            max_distance: 20.0,
+            collision_groups: super::super::physics::tank_material_groups(),
+            ..Default::default()
+        };
+        let ground = state
+            .physics
+            .world
+            .cast_ray(origin, -Vec2::Y, options)
+            .unwrap();
+        // A weightless grain of the planet's material, spinning fast, hangs
+        // a unit above the ground where the tank is to be placed.
+        let grain = BodyId::new(PhysicsId::new(20_000), BodyRole::PRIMARY);
+        let groups = super::super::physics::terrain_spec().collision_groups;
+        let collider = ColliderSpec {
+            collision_groups: groups,
+            solver_groups: groups,
+            ..ColliderSpec::ball(ColliderId::new(grain.entity, ColliderRole::PRIMARY, 0), 0.3)
+        };
+        let spec = BodySpec {
+            position: ground.point + ground.normal,
+            linear_velocity: Vec2::new(5.0, 0.0),
+            angular_velocity: 8.0,
+            gravity_scale: 0.0,
+            can_sleep: false,
+            ..BodySpec::default()
+        };
+        assert!(state.physics.world.insert_body(grain, spec, &[collider]));
+        host_step(&mut state);
+        // The tank's ray meets the grain, not the ground.
+        let met = state.physics.world.cast_ray(origin, -Vec2::Y, options);
+        assert_eq!(met.unwrap().collider.entity, grain.entity);
+        let id = state
+            .place_tank(origin, -Vec2::Y, Allegiance::INITIAL_GOVERNMENT)
+            .unwrap();
+        let planet = state.physics.planet_body(0);
+        let world = &state.physics.world;
+        let spin = world.motion(planet).unwrap().angular_velocity;
+        assert!(spin.abs() > 0.01);
+        for body in state.physics.tanks.actors[&id].assembly.bodies() {
+            let center = world.center_of_mass(body).unwrap();
+            let carried = world.velocity_at_point(planet, center).unwrap();
+            let motion = world.motion(body).unwrap();
+            assert!(motion.linear_velocity.distance_to(carried) < 1.0e-5);
+            assert_eq!(motion.angular_velocity, spin);
+        }
     }
 
     #[test]
@@ -1335,7 +1390,7 @@ impl super::SpacewarsState {
     /// share an 8192-unit traversal cap; capacity rejection does no query work.
     /// Admission requires a completed host step and invalidates queries afterward.
     /// The tank fights for `allegiance` for as long as it lives. It starts
-    /// moving as the material it is placed on does, so that a tank placed on a
+    /// moving as the planet it is placed on does, so that a tank placed on a
     /// planet that orbits or turns lands where it was put.
     pub fn place_tank(
         &mut self,
@@ -1450,12 +1505,22 @@ impl super::SpacewarsState {
             spec,
             allegiance,
         )?;
-        // The tank starts moving as the ground under it does, so that it
-        // lands on the ground rather than having the ground run under it. Each
-        // of its bodies takes the velocity of the ground's body at the body's
-        // center of mass, and the ground's spin.
+        // The tank starts moving as the planet under it does, so that it
+        // lands on the ground rather than having the ground run under it.
+        // Each of its bodies takes the planet's velocity at the body's center
+        // of mass, and the planet's spin. A ray that meets loose material
+        // takes the planet whose surface lies nearest, never the loose body's
+        // own motion, which a blast may have set spinning.
+        let planet = super::physics::planet_index(hit.collider.entity).or_else(|| {
+            let gap = |planet: &super::PlanetState| {
+                planet.position.distance_to(hit.point) - planet.radius
+            };
+            let planets = &self.planets;
+            (0..planets.len()).min_by(|&a, &b| gap(&planets[a]).total_cmp(&gap(&planets[b])))
+        });
+        let ground = planet.map(|index| self.physics.planet_body(index));
         let world = &mut self.physics.world;
-        if let Some(ground) = world.collider_body(hit.collider)
+        if let Some(ground) = ground
             && let Some(motion) = world.motion(ground)
         {
             for body in self.physics.tanks.actors[&id].assembly.bodies() {
