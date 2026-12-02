@@ -1398,14 +1398,26 @@ impl super::SpacewarsState {
         down: Vec2,
         allegiance: Allegiance,
     ) -> Option<TankId> {
+        self.place_tank_within(origin, down, allegiance, ADMISSION_BUDGET)
+    }
+
+    /// Places a tank as `place_tank` does, with `budget` units of query work
+    /// rather than 8192, for a placement made once rather than on demand.
+    pub(crate) fn place_tank_within(
+        &mut self,
+        origin: Vec2,
+        down: Vec2,
+        allegiance: Allegiance,
+        budget: usize,
+    ) -> Option<TankId> {
         self.physics.tanks.admission = TankAdmissionWork::default();
         if self.physics.tanks.len() >= MAX_TANKS {
             self.physics.tanks.admission.capacity_rejected = true;
             return None;
         }
-        let mut remaining = ADMISSION_BUDGET;
+        let mut remaining = budget;
         let result = self.place_tank_bounded(origin, down, allegiance, &mut remaining);
-        self.physics.tanks.admission.traversal = ADMISSION_BUDGET - remaining;
+        self.physics.tanks.admission.traversal = budget - remaining;
         self.physics.tanks.admission.exhausted = remaining == 0 && result.is_none();
         result
     }
