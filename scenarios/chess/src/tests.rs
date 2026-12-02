@@ -1,14 +1,16 @@
+use std::cmp::Ordering;
 use std::time::Duration;
 
 use engine_chess::{
     Action as GameAction, ActionError, Color, DrawClaim, DrawReason, Ending, Game, Move, Outcome,
     Position, Square,
 };
-use engine_common::{Action, PointerAction, PointerPhase, RenderPoint, Scenario};
+use engine_common::{Action, PointerAction, PointerPhase, RenderPoint, RenderRect, Scenario};
 
 use crate::controls::{ClaimOffer, Focus, Modal, NOTICE_TIME, Notice};
 use crate::keys::{REPEAT_DELAY, REPEAT_INTERVAL};
 use crate::layout::{ActionKind, Arrangement, DialogButton, centre, promotion_squares};
+use crate::menu::{Page, Row};
 use crate::*;
 
 /// One tick of the scenario's sixty a second.
@@ -61,6 +63,7 @@ pub(crate) fn table(fen: &str, moves: &str, players: Players, view: View) -> Che
         start: Position::initial(),
         view,
         menu: false,
+        kept: Found::Empty,
     };
     let mut state = ChessState::new(config, 1);
     state.start(game(fen, moves), players, SEED);
@@ -79,6 +82,18 @@ pub(crate) fn opened(players: Players, view: View) -> ChessState {
         players,
         view,
         menu: true,
+        ..ChessConfig::default()
+    };
+    let mut state = ChessScenario::init(config, SEED);
+    hold(&mut state, &[]);
+    state
+}
+
+/// Chess opened on its menu, as `opened` opens it, with `kept` found saved.
+pub(crate) fn found(kept: Found) -> ChessState {
+    let config = ChessConfig {
+        menu: true,
+        kept,
         ..ChessConfig::default()
     };
     let mut state = ChessScenario::init(config, SEED);
@@ -144,6 +159,48 @@ pub(crate) fn tap(state: &mut ChessState, point: RenderPoint) {
     };
     step(state, &[pointer(PointerPhase::Press)]);
     step(state, &[pointer(PointerPhase::Release)]);
+}
+
+/// The menu's page shown, while it is open.
+pub(crate) fn page(state: &ChessState) -> Option<Page> {
+    state.menu().page()
+}
+
+/// Where the page shown puts `row`.
+pub(crate) fn row_area(state: &ChessState, row: Row) -> RenderRect {
+    let rows = state.menu().rows();
+    let index = rows.iter().position(|&shown| shown == row);
+    let index = index.unwrap_or_else(|| panic!("{row:?} is not among {rows:?}"));
+    state.menu().card(state.layout()).rows[index]
+}
+
+/// Taps the middle of `row`.
+pub(crate) fn tap_row(state: &mut ChessState, row: Row) {
+    let area = row_area(state, row);
+    tap(state, centre(area));
+}
+
+/// Taps `row` near its left end.
+pub(crate) fn tap_row_left(state: &mut ChessState, row: Row) {
+    let area = row_area(state, row);
+    tap(
+        state,
+        RenderPoint::new(area.min.x + area.width() / 6.0, centre(area).y),
+    );
+}
+
+/// Moves the cursor up or down the page to `row`, a press at a time.
+pub(crate) fn reach_row(state: &mut ChessState, row: Row) {
+    let rows = state.menu().rows();
+    let index = |row| rows.iter().position(|&shown| shown == row).unwrap();
+    for _ in 0..rows.len() {
+        match index(state.menu().focus()).cmp(&index(row)) {
+            Ordering::Less => press(state, Button::Down),
+            Ordering::Greater => press(state, Button::Up),
+            Ordering::Equal => return,
+        }
+    }
+    panic!("the cursor never reached {row:?}");
 }
 
 pub(crate) fn tap_square(state: &mut ChessState, square: Square) {

@@ -1,12 +1,13 @@
 use engine_chess::{Action as GameAction, DrawClaim};
+use engine_chess_save::{Checkpoint, Found, GameId};
 use engine_common::{Fill, Scenario};
 
 use super::*;
 use crate::controls::Notice;
 use crate::layout::{DialogButton, Toward, View};
 use crate::tests::{
-    COMPUTER_PLAYS_BLACK, DANCE, START, VIEWS, hot_seat, mv, opened, press, square, table,
-    tap_action, tap_dialog, tap_square, ticks, wait,
+    COMPUTER_PLAYS_BLACK, DANCE, START, VIEWS, found, game, hot_seat, mv, opened, press, square,
+    table, tap_action, tap_dialog, tap_row, tap_square, ticks, wait,
 };
 use crate::{Button, ChessConfig, ChessScenario, Layout, MOVE_TIME, Players};
 
@@ -149,6 +150,7 @@ fn every_line_and_label_fits_the_narrowest_panel() {
         "Computer's turn",
         "Pick a piece",
         "Pick the move",
+        "Not saved",
     ];
     for color in [Color::White, Color::Black] {
         shown.extend([to_move(color), wins(color), resigned(color)]);
@@ -305,6 +307,46 @@ fn the_status_says_what_to_do_next_and_why_nothing_happened() {
         lines(state),
         [Some("Black wins"), Some("Checkmate"), Some("Game is over")]
     );
+
+    // A kept game that could not be written says so, unless a notice or
+    // what to do next needs the line. Two players take White's pawn to b7,
+    // where it may take the rook and promote.
+    let moves = "a2a4 b7b5 a4b5 a7a6 b5a6 c8b7 a6b7 h7h6";
+    let saved = Checkpoint::new(GameId(7), Players::HOT_SEAT, 1, &game(START, moves));
+    let state = &mut found(Found::Kept(saved.unwrap()));
+    tap_row(state, Row::Continue);
+    state.set_unsaved(true);
+    assert_eq!(
+        lines(state),
+        [Some("White to move"), None, Some("Not saved")]
+    );
+    assert_eq!(status(state)[2].unwrap().tone, Tone::Notice);
+    tap_square(state, square("e7"));
+    assert_eq!(lines(state)[2], Some("Not your piece"));
+    wait(state, ticks(crate::controls::NOTICE_TIME));
+    assert_eq!(lines(state)[2], Some("Not saved"));
+    tap_square(state, square("b7"));
+    tap_square(state, square("a8"));
+    assert_eq!(lines(state)[2], Some("Pick a piece"));
+    state.set_unsaved(false);
+    press(state, Button::Back);
+    assert_eq!(lines(state)[2], None);
+    // Over a finished game too.
+    state.set_unsaved(true);
+    tap_action(state, ActionKind::Resign);
+    tap_dialog(state, DialogButton::Resign);
+    assert_eq!(
+        lines(state),
+        [
+            Some("Black wins"),
+            Some("White resigned"),
+            Some("Not saved")
+        ]
+    );
+    // A game that is not kept never says so.
+    let state = &mut hot_seat(START, "");
+    state.set_unsaved(true);
+    assert_eq!(lines(state)[2], None);
 }
 
 #[test]
@@ -454,6 +496,33 @@ fn the_menu_shows_its_page_on_a_card_over_the_board_darkened() {
         }
         assert_eq!(ringed(&frame, MARK_LAYER), None);
     }
+
+    // The question before a new game replaces the kept game says why under
+    // its title, both on lines of the card's own above the rows.
+    let saved = Checkpoint::new(GameId(7), Players::HOT_SEAT, 1, &game(START, "e2e4"));
+    let saved = saved.unwrap();
+    for view in VIEWS.into_iter().chain(MORE_VIEWS) {
+        let state = &mut found(Found::Kept(saved.clone()));
+        state.set_view(view);
+        tap_row(state, Row::NewGame);
+        tap_row(state, Row::Start);
+        let layout = *state.layout();
+        let card = state.menu().card(&layout);
+        let frame = draw(state);
+        let title = text(&frame, "Replace saved game?");
+        let reason = text(&frame, "It is not finished.");
+        assert_eq!((title.color, reason.color), (TEXT, SOFT_TEXT));
+        for line in [title, reason] {
+            let words = &line.text;
+            assert!(
+                crate::layout::contains(card.lines, line.position),
+                "{words} in {view:?}"
+            );
+            assert!((line.position.x - centre(card.lines).x).abs() < 0.01);
+        }
+        assert!(title.position.y > reason.position.y);
+        assert!(card.rows.iter().all(|row| row.max.y <= card.lines.min.y));
+    }
 }
 
 #[test]
@@ -508,11 +577,52 @@ fn the_menu_says_what_each_page_and_row_is() {
     tap_action(state, ActionKind::Menu);
     let entry = ["Chess", "New Game", "Watch Computers", "Back to game"];
     assert_eq!(words(state), entry);
+
+    // With an unfinished game saved, the first page offers to continue it,
+    // and a new game asks before it replaces it.
+    let saved = Checkpoint::new(GameId(7), Players::HOT_SEAT, 1, &game(START, "e2e4"));
+    let state = &mut found(Found::Kept(saved.unwrap()));
+    let entry = ["Chess", "Continue Game", "New Game", "Watch Computers"];
+    assert_eq!(words(state), entry);
+    tap_row(state, Row::NewGame);
+    tap_row(state, Row::Start);
+    let question = [
+        "Replace saved game?",
+        "It is not finished.",
+        "Replace",
+        "Back",
+    ];
+    assert_eq!(words(state), question);
+    // While the kept game cannot be written, the first page offers to try
+    // again.
+    tap_row(state, Row::Replace);
+    state.set_unsaved(true);
+    tap_action(state, ActionKind::Menu);
+    let entry = [
+        "Chess",
+        "New Game",
+        "Watch Computers",
+        "Retry saving",
+        "Back to game",
+    ];
+    assert_eq!(words(state), entry);
+    // A save that could not be read is asked about for its own reason.
+    let state = &mut found(Found::Unreadable("not a chess game".into()));
+    tap_row(state, Row::NewGame);
+    tap_row(state, Row::Start);
+    let question = [
+        "Replace saved game?",
+        "It cannot be read.",
+        "Replace",
+        "Back",
+    ];
+    assert_eq!(words(state), question);
 }
 
 #[test]
 fn every_title_and_row_of_the_menu_fits_its_card() {
     let rows = [
+        Row::Continue,
         Row::NewGame,
         Row::Watch,
         Row::BackToGame,
@@ -522,6 +632,8 @@ fn every_title_and_row_of_the_menu_fits_its_card() {
         Row::White,
         Row::Black,
         Row::Start,
+        Row::Replace,
+        Row::Retry,
         Row::Back,
     ];
     let mut setups = Vec::new();
@@ -544,8 +656,18 @@ fn every_title_and_row_of_the_menu_fits_its_card() {
         let card = layout.card(1, 5);
         // At the widest the client's font draws its letters.
         let width = |words: &str| words.len() as f32 * 0.6 * size;
-        for page in [Page::Entry, Page::NewGame, Page::Watch] {
-            assert!(width(title(page)) <= card.lines.width(), "{page:?}");
+        let pages = [Page::Entry, Page::NewGame, Page::Watch, Page::Replace];
+        for page in pages {
+            for replaces in [Replaced::Unfinished, Replaced::Unreadable] {
+                let saved = Saved {
+                    replaces: Some(replaces),
+                    ..Saved::default()
+                };
+                for words in page_lines(page, saved) {
+                    assert!(words.is_ascii(), "{words}");
+                    assert!(width(words) <= card.lines.width(), "{words}");
+                }
+            }
         }
         for row in rows {
             // A row's arrows stand just inside its ends.

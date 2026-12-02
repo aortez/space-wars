@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
+use std::path::Path;
 use std::rc::Rc;
 
 use super::*;
@@ -12,6 +13,7 @@ use crate::input::{GameKey, GamepadInput, GamepadSeatInput, ScreenPointerEvent};
 use engine_chess::{
     Action as GameAction, Color, DrawReason, Game, Move, Outcome, Position, Square,
 };
+use engine_chess_save::Checkpoint;
 use engine_common::{PointerPhase, RenderPoint, RenderRect};
 use scenario_chess::controls::{Focus, Modal};
 use scenario_chess::layout::{ActionKind, DialogButton, Toward, centre, promotion_squares};
@@ -91,17 +93,31 @@ struct Session {
 }
 
 impl Session {
+    /// Chess with nowhere to keep its game.
     fn new() -> Self {
+        Self::with_asset(&ScenarioAsset::None)
+    }
+
+    /// Chess keeping its game in `directory`, as the client opens it from
+    /// the config directory.
+    fn keeping_in(directory: &Path) -> Self {
+        let mut session = Self::with_asset(&ScenarioAsset::Chess(directory.to_path_buf()));
+        session.tick();
+        session
+    }
+
+    fn with_asset(asset: &ScenarioAsset) -> Self {
         let settings = Settings::default();
         let gamepads = Rc::new(RefCell::new(GamepadInput::default()));
         let viewport = SCREENS[0];
         Self {
-            scenario: HostedScenario::new(
+            scenario: HostedScenario::new_with_asset(
                 "chess",
                 1,
                 &settings,
                 viewport,
                 ScenarioStartMode::Normal,
+                asset,
             )
             .unwrap(),
             controls: ScenarioControls::default(),
@@ -139,6 +155,17 @@ impl Session {
         any.downcast_mut::<ChessClientScenario>()
             .unwrap()
             .state_mut()
+    }
+
+    /// Updates until `done` holds of chess, as the host would, for at most
+    /// a minute. The host's updates wait neither for the computer's search
+    /// nor for the file's writes.
+    fn wait_until(&mut self, done: impl Fn(&ChessState) -> bool, what: &str) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while !done(self.chess()) {
+            assert!(std::time::Instant::now() < deadline, "{what} never came");
+            self.tick();
+        }
     }
 
     /// One pass of the client's loop: the window's size, the frame that the
@@ -484,16 +511,156 @@ fn the_menu_chooses_games_with_the_keyboard_each_controller_and_taps() {
     session.choose(Device::Keyboard, Row::Start);
     assert_eq!(session.chess().players(), against(human, normal));
     session.play(Device::Keyboard, "e2e4");
-    // The host's updates do not wait for the computer's search.
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    while session.chess().game().moves().len() < 2 {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the computer never moved"
-        );
+    session.wait_until(|chess| chess.game().moves().len() == 2, "the reply");
+    assert_eq!(session.chess().players(), against(human, normal));
+}
+
+#[test]
+fn chess_keeps_its_game_through_leaving_watching_and_restarting() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join(engine_chess_save::FILE_NAME);
+    let normal = Players {
+        white: Player::Human,
+        black: Player::Computer(Level::Normal),
+    };
+    // A person plays the computer, and chess closes on the computer's reply.
+    let mut session = Session::keeping_in(directory.path());
+    session.choose(Device::Keyboard, Row::NewGame);
+    session.choose(Device::Keyboard, Row::Start);
+    session.play(Device::Keyboard, "e2e4");
+    session.wait_until(|chess| chess.game().moves().len() == 2, "the reply");
+    let played = session.chess().game().moves().to_vec();
+    let seed = session.chess().seed();
+    drop(session);
+    // The file holds the game as chess closed on it.
+    let kept = Checkpoint::decode(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(kept.actions(), 2);
+    assert_eq!(kept.players(), normal);
+
+    // Chess opens on it again, as after a restart, and offers it first.
+    // Two computers play in between, and the game stays kept.
+    let mut session = Session::keeping_in(directory.path());
+    let rows = [Row::Continue, Row::NewGame, Row::Watch];
+    assert_eq!(session.chess().menu().rows(), rows);
+    session.choose(Device::Taps, Row::Watch);
+    session.choose(Device::Taps, Row::Start);
+    session.wait_until(|chess| chess.game().moves().len() == 2, "two moves");
+    drop(session);
+    assert_eq!(Checkpoint::decode(&std::fs::read(&file).unwrap()), Ok(kept));
+    let mut session = Session::keeping_in(directory.path());
+    session.choose(Device::DPad(0), Row::Continue);
+    assert_eq!(session.chess().game().moves(), played);
+    assert_eq!(session.chess().players(), normal);
+    assert_eq!(session.chess().seed(), seed);
+
+    // Once the person resigns, the game is finished, and no longer offered.
+    session.act(Device::Keyboard, ActionKind::Resign);
+    session.answer(Device::Keyboard, DialogButton::Resign);
+    drop(session);
+    let session = Session::keeping_in(directory.path());
+    assert_eq!(session.chess().menu().rows(), [Row::NewGame, Row::Watch]);
+}
+
+/// The file's inode and when it was last written. Writing the same bytes
+/// again would change one or the other.
+#[cfg(unix)]
+fn last_written(path: &Path) -> (u64, std::time::SystemTime) {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = std::fs::metadata(path).unwrap();
+    (metadata.ino(), metadata.modified().unwrap())
+}
+
+#[cfg(unix)]
+#[test]
+fn chess_writes_its_game_once_for_each_action_and_leaves_a_game_found_alone() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join(engine_chess_save::FILE_NAME);
+    // Two players, so that nothing moves but for them. A pause waits for
+    // the writes.
+    let mut session = Session::keeping_in(directory.path());
+    session.choose(Device::Keyboard, Row::NewGame);
+    session.change(Device::Keyboard, Row::Mode, true);
+    session.choose(Device::Keyboard, Row::Start);
+    session.play(Device::Keyboard, "e2e4");
+    session.key(GameKey::Pause);
+    let written = last_written(&file);
+    // A second of play without an action writes nothing.
+    session.key(GameKey::Pause);
+    for _ in 0..60 {
         session.tick();
     }
-    assert_eq!(session.chess().players(), against(human, normal));
+    session.key(GameKey::Pause);
+    assert_eq!(last_written(&file), written);
+    // The next action is written.
+    session.key(GameKey::Pause);
+    session.play(Device::Keyboard, "e7e5");
+    session.key(GameKey::Pause);
+    let kept = Checkpoint::decode(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(kept.actions(), 2);
+    drop(session);
+    // Chess opened on the game it found, and left, writes nothing either.
+    let written = last_written(&file);
+    let mut session = Session::keeping_in(directory.path());
+    for _ in 0..60 {
+        session.tick();
+    }
+    drop(session);
+    assert_eq!(last_written(&file), written);
+}
+
+#[test]
+fn a_restart_from_the_pause_menu_finds_the_game_as_play_paused() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut session = Session::keeping_in(directory.path());
+    session.choose(Device::Keyboard, Row::NewGame);
+    session.change(Device::Keyboard, Row::Mode, true);
+    session.choose(Device::Keyboard, Row::Start);
+    session.play(Device::Keyboard, "e2e4 e7e5");
+    // Restart opens chess anew, which reads the file, before this chess
+    // closes. The pause before it waited for the last move to be written.
+    session.key(GameKey::Pause);
+    session.controls.request_restart();
+    session.tick();
+    assert!(!session.paused);
+    session.tick();
+    let rows = [Row::Continue, Row::NewGame, Row::Watch];
+    assert_eq!(session.chess().menu().rows(), rows);
+    session.choose(Device::Keyboard, Row::Continue);
+    assert_eq!(session.chess().game().moves().len(), 2);
+}
+
+#[test]
+fn a_game_that_cannot_be_written_says_so_until_a_retry_writes_it() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("chess");
+    // Chess opens with nothing kept, then a file takes the directory's
+    // place, so that no write succeeds.
+    let mut session = Session::keeping_in(&directory);
+    std::fs::write(&directory, b"").unwrap();
+    // A game for two, which moves only as they play.
+    session.choose(Device::Keyboard, Row::NewGame);
+    session.change(Device::Keyboard, Row::Mode, true);
+    session.choose(Device::Keyboard, Row::Start);
+    assert_eq!(session.chess().players(), Players::HOT_SEAT);
+    session.wait_until(ChessState::unsaved, "the failed write");
+    let status = scenario_chess::screen::status(session.chess());
+    assert_eq!(status[2].map(|line| line.text), Some("Not saved"));
+    // Play goes on meanwhile. The move's own write fails too, and a pause
+    // waits for it.
+    session.play(Device::Keyboard, "e2e4");
+    assert_eq!(session.chess().game().moves().len(), 1);
+    session.key(GameKey::Pause);
+    session.key(GameKey::Pause);
+    assert!(!session.paused);
+    // Once the directory can be made, a retry from the menu writes the game.
+    std::fs::remove_file(&directory).unwrap();
+    session.act(Device::Keyboard, ActionKind::Menu);
+    session.choose(Device::Keyboard, Row::Retry);
+    session.wait_until(|chess| !chess.unsaved(), "the retried write");
+    let kept = std::fs::read(directory.join(engine_chess_save::FILE_NAME)).unwrap();
+    assert_eq!(Checkpoint::decode(&kept).unwrap().actions(), 1);
+    let status = scenario_chess::screen::status(session.chess());
+    assert_ne!(status[2].map(|line| line.text), Some("Not saved"));
 }
 
 #[test]

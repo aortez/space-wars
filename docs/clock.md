@@ -3657,8 +3657,8 @@ controller's right shoulder, sends them home.
   writes only under its configuration directory. Once the Clock has first
   started, nothing there changes through the three visits: every file stays
   byte for byte as it was, and none comes or goes. The test then keeps a
-  person's unfinished game there, through the slot that the standalone Chess
-  board will keep it in (#399). Through leaving the Clock, a visit, restarting
+  person's unfinished game there, through the slot that standalone chess
+  keeps it in (#399, #400). Through leaving the Clock, a visit, restarting
   the app and sending the birds home, that file and every other stays as it
   was, and the save keeps its inode and the time it was written. Nor does
   Clock chess read anything back: a restarted app starts the birds' match

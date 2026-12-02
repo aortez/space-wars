@@ -1007,6 +1007,15 @@ fn resolve_launch_asset(
             directory.join("material-lab.bin"),
         ));
     }
+    if launch.scenario == "chess" {
+        // Chess keeps its game beside the settings, and plays on without
+        // keeping it where there is nowhere to.
+        return Ok(
+            config_directory.map_or(client_scenarios::ScenarioAsset::None, |directory| {
+                client_scenarios::ScenarioAsset::Chess(directory.to_path_buf())
+            }),
+        );
+    }
     if launch.scenario != "nes" {
         return Ok(client_scenarios::ScenarioAsset::None);
     }
@@ -3941,6 +3950,27 @@ mod tests {
         };
         assert_eq!(asset.digest.to_string(), id);
         assert_eq!(asset.display_name, "falling-copy");
+    }
+
+    #[test]
+    fn chess_keeps_its_game_in_the_config_directory_when_there_is_one() {
+        let config = tempfile::tempdir().unwrap();
+        let catalog = nes_roms::NesRomCatalog::new(config.path());
+        let settings = Settings::default();
+        let launch = EffectiveLaunch {
+            scenario: "chess".into(),
+            seed: 0,
+            renderer: host::RenderBackend::Vector,
+            raster_scale: 1.0,
+        };
+
+        let asset =
+            resolve_launch_asset(&launch, None, &settings, &catalog, Some(config.path())).unwrap();
+        let nowhere = resolve_launch_asset(&launch, None, &settings, &catalog, None).unwrap();
+
+        let directory = config.path().to_path_buf();
+        assert_eq!(asset, client_scenarios::ScenarioAsset::Chess(directory));
+        assert_eq!(nowhere, client_scenarios::ScenarioAsset::None);
     }
 
     #[test]

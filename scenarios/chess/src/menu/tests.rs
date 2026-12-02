@@ -1,10 +1,9 @@
 //! Chess's menu, page by page, through the scenario as the client drives it.
 
-use std::cmp::Ordering;
 use std::collections::HashSet;
 
 use engine_chess::{Color, Game, Position, Square};
-use engine_common::{RenderPoint, RenderRect, Scenario};
+use engine_common::{RenderPoint, Scenario};
 
 use super::*;
 use crate::computer::{MOVE_INTERVAL, SEARCH_QUOTA};
@@ -12,10 +11,10 @@ use crate::controls::Focus;
 use crate::keys::REPEAT_DELAY;
 use crate::layout::{ActionKind, centre};
 use crate::tests::{
-    SEED, START, VIEWS, hold, hot_seat, keep, opened, press, step, table, tap, tap_action, ticks,
-    ticks_to_act, wait,
+    SEED, START, VIEWS, hold, hot_seat, keep, opened, page, press, reach_row, step, table, tap,
+    tap_action, tap_row, tap_row_left, ticks, ticks_to_act, wait,
 };
-use crate::{ChessAction, ChessConfig, ChessScenario, ChessState, View};
+use crate::{ChessAction, ChessConfig, ChessScenario, View};
 
 /// A point off the card on every view.
 const OFF_THE_CARD: RenderPoint = RenderPoint::new(1.0, 1.0);
@@ -26,47 +25,6 @@ fn against(level: Level) -> Players {
         white: Player::Human,
         black: Player::Computer(level),
     }
-}
-
-fn page(state: &ChessState) -> Option<Page> {
-    state.menu().page()
-}
-
-/// Where the page shown puts `row`.
-fn row_area(state: &ChessState, row: Row) -> RenderRect {
-    let rows = state.menu().rows();
-    let index = rows.iter().position(|&shown| shown == row);
-    let index = index.unwrap_or_else(|| panic!("{row:?} is not among {rows:?}"));
-    state.menu().card(state.layout()).rows[index]
-}
-
-/// Taps the middle of `row`.
-fn tap_row(state: &mut ChessState, row: Row) {
-    let area = row_area(state, row);
-    tap(state, centre(area));
-}
-
-/// Taps `row` near its left end.
-fn tap_row_left(state: &mut ChessState, row: Row) {
-    let area = row_area(state, row);
-    tap(
-        state,
-        RenderPoint::new(area.min.x + area.width() / 6.0, centre(area).y),
-    );
-}
-
-/// Moves the cursor up or down the page to `row`, a press at a time.
-fn reach_row(state: &mut ChessState, row: Row) {
-    let rows = state.menu().rows();
-    let index = |row| rows.iter().position(|&shown| shown == row).unwrap();
-    for _ in 0..rows.len() {
-        match index(state.menu().focus()).cmp(&index(row)) {
-            Ordering::Less => press(state, Button::Down),
-            Ordering::Greater => press(state, Button::Up),
-            Ordering::Equal => return,
-        }
-    }
-    panic!("the cursor never reached {row:?}");
 }
 
 #[test]
@@ -151,11 +109,15 @@ fn new_game_sets_up_a_game_against_the_computer_or_for_two() {
     assert_eq!(state.game().position().side_to_move(), Color::Black);
 
     // Two people at one screen, in a new game from the start, though the
-    // game under the menu had begun.
+    // game under the menu had begun. That game is kept, so the menu asks
+    // before the new game takes its place.
     tap_action(state, ActionKind::Menu);
     press(state, Button::Confirm);
     press(state, Button::Right);
     reach_row(state, Row::Start);
+    press(state, Button::Confirm);
+    assert_eq!(page(state), Some(Page::Replace));
+    reach_row(state, Row::Replace);
     press(state, Button::Confirm);
     assert_eq!(state.players(), Players::HOT_SEAT);
     assert_eq!(page(state), None);
@@ -331,12 +293,16 @@ fn each_game_the_menu_starts_has_a_number_and_a_seed_of_its_own() {
         };
         let state = &mut ChessScenario::init(config, first);
         let mut drawn = Vec::new();
-        for _ in 0..3 {
+        for game in 0..3 {
             if !state.menu().is_open() {
                 tap_action(state, ActionKind::Menu);
             }
             tap_row(state, Row::NewGame);
             tap_row(state, Row::Start);
+            if game > 0 {
+                // The game before is kept, and not finished.
+                tap_row(state, Row::Replace);
+            }
             drawn.push((state.game().revision().session, state.seed()));
         }
         drawn

@@ -45,9 +45,8 @@ fn table(fen: &str, moves: &str, players: Players, view: View) -> ChessState {
     }
     let config = ChessConfig {
         players,
-        start: Position::initial(),
         view,
-        menu: false,
+        ..ChessConfig::default()
     };
     let mut state = ChessScenario::init(config, 1);
     state.start(game, players, 1);

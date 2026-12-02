@@ -16,7 +16,7 @@ use engine_common::{
 
 use crate::controls::{Focus, Modal, Notice};
 use crate::layout::{ActionKind, LINE, Layout, centre, promotion_squares};
-use crate::menu::{Menu, Mode, Page, Row, Setup};
+use crate::menu::{Menu, Mode, Page, Replaced, Row, Saved, Setup};
 use crate::{ChessState, Level, PROMOTIONS, Player};
 
 /// The layers, from the bottom: the background, the board, the marks over it
@@ -115,21 +115,28 @@ impl Line {
 }
 
 /// The lines of status: the turn or the result, what explains it, and a
-/// notice or what to do next. The screen shows those there are from the top,
-/// one under another.
+/// notice, what to do next, or that the kept game is not saved. The screen
+/// shows those there are from the top, one under another.
 pub fn status(state: &ChessState) -> [Option<Line>; 3] {
     let game = state.game();
     let controls = state.controls();
     let notice = controls
         .notice()
         .map(|notice| Line::notice(notice_text(notice, controls.claiming())));
+    // A game not saved stays so until a write succeeds, so it waits for the
+    // line while anything about this moment needs it.
+    let unsaved = (state.is_kept() && state.unsaved()).then_some(Line::notice("Not saved"));
     if let Some(outcome) = game.outcome() {
         let (result, how) = match outcome {
             Outcome::Checkmate { winner } => (wins(winner), "Checkmate"),
             Outcome::Resignation { winner } => (wins(winner), resigned(winner.opposite())),
             Outcome::Draw(reason) => ("Draw", drawn_by(reason)),
         };
-        return [Some(Line::plain(result)), Some(Line::soft(how)), notice];
+        return [
+            Some(Line::plain(result)),
+            Some(Line::soft(how)),
+            notice.or(unsaved),
+        ];
     }
     let position = game.position();
     let mover = position.side_to_move();
@@ -150,7 +157,7 @@ pub fn status(state: &ChessState) -> [Option<Line>; 3] {
     [
         Some(Line::plain(to_move(mover))),
         why.map(Line::soft),
-        notice.or(next.map(Line::soft)),
+        notice.or(next.map(Line::soft)).or(unsaved),
     ]
 }
 
@@ -170,12 +177,27 @@ pub fn title(page: Page) -> &'static str {
         Page::Entry => "Chess",
         Page::NewGame => "New Game",
         Page::Watch => "Watch Computers",
+        Page::Replace => "Replace saved game?",
     }
+}
+
+/// The lines at the top of a page of the menu: its title, and on the
+/// question before a new game replaces the saved one, why it asks.
+pub fn page_lines(page: Page, saved: Saved) -> Vec<&'static str> {
+    let mut lines = vec![title(page)];
+    if page == Page::Replace {
+        lines.push(match saved.replaces {
+            Some(Replaced::Unreadable) => "It cannot be read.",
+            Some(Replaced::Unfinished) | None => "It is not finished.",
+        });
+    }
+    lines
 }
 
 /// What a row of the menu says, with the choice it holds.
 pub fn row_label(row: Row, setup: Setup) -> String {
     match row {
+        Row::Continue => "Continue Game".into(),
         Row::NewGame => "New Game".into(),
         Row::Watch => "Watch Computers".into(),
         Row::BackToGame => "Back to game".into(),
@@ -193,6 +215,8 @@ pub fn row_label(row: Row, setup: Setup) -> String {
         Row::White => format!("White: {}", level_name(setup.white)),
         Row::Black => format!("Black: {}", level_name(setup.black)),
         Row::Start => "Start".into(),
+        Row::Replace => "Replace".into(),
+        Row::Retry => "Retry saving".into(),
         Row::Back => "Back".into(),
     }
 }
@@ -353,8 +377,16 @@ fn menu(painter: &mut Painter, layout: &Layout, menu: &Menu, page: Page, ring: f
     painter.fill(CHOICE_LAYER, expand(card.frame, edge), EDGE);
     painter.fill(CHOICE_LAYER, card.frame, DIALOG);
     let line = LINE * layout.text_size();
-    let at = RenderPoint::new(centre(card.lines).x, card.lines.max.y - line / 2.0);
-    painter.text(at, title(page), TEXT, TextAnchor::Center);
+    for (index, text) in page_lines(page, menu.saved()).into_iter().enumerate() {
+        let y = card.lines.max.y - (index as f32 + 0.5) * line;
+        let color = if index == 0 { TEXT } else { SOFT_TEXT };
+        painter.text(
+            RenderPoint::new(centre(card.lines).x, y),
+            text,
+            color,
+            TextAnchor::Center,
+        );
+    }
     let setup = menu.setup();
     for (row, area) in menu.rows().into_iter().zip(card.rows) {
         painter.button(CHOICE_LAYER, area, &row_label(row, setup), BUTTON);
