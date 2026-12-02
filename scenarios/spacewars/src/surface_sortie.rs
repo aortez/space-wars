@@ -947,6 +947,7 @@ impl Scenario for SurfaceSortieScenario {
             Some(prepared),
             Some(&mut state.asteroids),
             false,
+            state.garrison.as_mut(),
         );
         state.release_destroyed_pods();
         state.reconcile_recovery_vehicles();
@@ -976,9 +977,6 @@ impl Scenario for SurfaceSortieScenario {
             }
             state.record_motion_step(player, before, effective);
         }
-        // A garrison takes its planet once a completed step lets a tank be
-        // placed. Claims count the tank once its wheels touch the ground.
-        state.admit_garrison();
         // Resolve all claimants together, then service each eligible vehicle once.
         state.update_outpost(Duration::from_secs_f32(dt));
         state.update_planet_claims(Duration::from_secs_f32(dt));

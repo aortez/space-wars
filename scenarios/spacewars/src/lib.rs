@@ -1389,7 +1389,7 @@ impl Scenario for SpacewarsScenario {
     }
 
     fn step(state: &mut Self::State, actions: &[Action], dt: Duration) -> StepResult {
-        Self::step_with_surface_pilots(state, actions, dt, &mut [], None, None, false)
+        Self::step_with_surface_pilots(state, actions, dt, &mut [], None, None, false, None)
     }
 
     fn observe(state: &Self::State) -> Observation {
@@ -1418,6 +1418,7 @@ impl SpacewarsScenario {
 
     // The opt-in fixture shares this exact physics step. Ordinary Spacewars
     // passes no pilot and retains its existing services and observation model.
+    #[allow(clippy::too_many_arguments)]
     fn step_with_surface_pilots(
         state: &mut SpacewarsState,
         actions: &[Action],
@@ -1426,6 +1427,7 @@ impl SpacewarsScenario {
         prepared_terrain: Option<(Duration, Duration)>,
         asteroid_pressure: Option<&mut surface_sortie::asteroids::AsteroidPressure>,
         passive_pilots: bool,
+        garrison: Option<&mut surface_sortie::garrison::Garrison>,
     ) -> StepResult {
         let experimental = !surface_pilots.is_empty() && !passive_pilots;
         state.last_step_metrics = SpacewarsStepMetrics::default();
@@ -1576,6 +1578,14 @@ impl SpacewarsScenario {
         let bind_started = Instant::now();
         contact_charges::bind(&mut state.physics);
         let contact_bind_time = bind_started.elapsed();
+        // A planned garrison's tank is placed after the step's controls and
+        // shots have made their queries, since placing it leaves the queries
+        // stale until the physics that follows settles them. No seat's
+        // controls or observations ever read them stale, and the tank takes
+        // no gravity until the next step.
+        if let Some(garrison) = garrison {
+            garrison.admit(state);
+        }
         let rapier = state.physics.step(dt);
         terrain::loose::sample_impacts(state);
         motion_diagnostics_time += terrain::capture_motion(state, TerrainMotionStage::AfterPhysics);

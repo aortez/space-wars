@@ -638,6 +638,7 @@ impl GuardFixture {
                 None,
                 None,
                 true,
+                None,
             );
         }
     }
