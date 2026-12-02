@@ -6,7 +6,7 @@ use crate::{
     Allegiance,
     tanks::{TANK_HEALTH, TankCommand, TankDamage, TankDamageCause, TankId, TankLoss},
 };
-use engine_rapier::rover::RoverSpawnPose;
+use engine_rapier::{rover::RoverSpawnPose, world::RayCastOptions};
 
 const GOVERNMENT: Allegiance = Allegiance::INITIAL_GOVERNMENT;
 const FIRST_SEAT: Allegiance = Allegiance::Player(PlayerId::PLAYER_1);
@@ -392,6 +392,66 @@ fn place(state: &mut SurfaceSortieState, up: Vec2) -> TankId {
         .expect("clear material under the tank");
     idle(state, 1);
     tank
+}
+
+/// A tank placed on a match planet, which orbits the sun as it turns, and
+/// braked there holds on its wheels where it was put. A tank placed at rest in
+/// the world would have the ground run under it at 15 to 18 units a second at
+/// these four places, and end on its back.
+#[test]
+fn a_tank_placed_on_an_orbiting_planet_holds_on_its_wheels_where_it_was_put() {
+    for seed in [5, 6, 7, 9] {
+        let mut state = SurfaceSortieScenario::init_material_match(seed);
+        idle(&mut state, 1);
+        // The second planet, where no seat starts.
+        let planet = state.world.planets[1];
+        let up = Vec2::Y.rotate_radians(seed as f32 * std::f32::consts::TAU / 16.0);
+        let above = planet.radius * 1.5 + 20.0;
+        let ground = state
+            .world
+            .physics
+            .world
+            .cast_ray(
+                planet.position + up * above,
+                -up,
+                RayCastOptions {
+                    max_distance: above,
+                    collision_groups: physics::tank_material_groups(),
+                    ..Default::default()
+                },
+            )
+            .expect("material under the tank")
+            .point;
+        let tank = state
+            .world
+            .place_tank(ground + up * 6.0, -up, GOVERNMENT)
+            .expect("clear material under the tank");
+        let brake = TankCommand {
+            brake: true,
+            ..TankCommand::default()
+        };
+        assert!(state.world.command_tank(tank, brake));
+        // Where the chassis stands in the planet's moving frame, and how far
+        // it stands above its wheels, out from the planet.
+        let local = |state: &SurfaceSortieState| {
+            let frame = motion::SurfaceFrame::read(&state.world.physics, 1);
+            let tank = state.world.tank_snapshot(tank).unwrap().assembly;
+            let chassis = tank.chassis.position;
+            let wheels = (tank.wheels[0].position + tank.wheels[1].position) * 0.5;
+            let out = (chassis - frame.position).normalized();
+            let local = (chassis - frame.position).rotate_radians(-frame.angle);
+            (local, (chassis - wheels).dot(out))
+        };
+        idle(&mut state, 1);
+        let (put, _) = local(&state);
+        idle(&mut state, 600);
+        let (now, above_wheels) = local(&state);
+        let moved = now.distance_to(put);
+        assert!(moved < 0.5, "{seed} {moved}");
+        assert!(above_wheels > 1.0, "{seed} {above_wheels}");
+        let tank = state.world.tank_snapshot(tank).unwrap();
+        assert_eq!(tank.assembly.grounded_wheel_count(), 2, "{seed}");
+    }
 }
 
 /// Sets the whole tank moving straight out from the planet at `speed`.
