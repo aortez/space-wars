@@ -13,112 +13,15 @@ use engine_chess::{Action as GameAction, Color, DrawClaim, Game, Move, Revision,
 use engine_chess_board::Selection;
 use engine_common::RenderPoint;
 
+use crate::keys::{Button, Buttons, Keys};
 use crate::layout::{ActionKind, DialogButton, Layout, Toward, promotion_squares};
 use crate::{PROMOTIONS, Player, Players};
-
-/// How long a direction is held before the cursor takes another step, and
-/// how often it steps after that while the direction is held.
-pub const REPEAT_DELAY: Duration = Duration::from_millis(350);
-pub const REPEAT_INTERVAL: Duration = Duration::from_millis(120);
 
 /// How long a notice stays up unless something replaces it first.
 pub const NOTICE_TIME: Duration = Duration::from_millis(2500);
 
 /// The draws a player may claim, in the order they are tried.
 const CLAIMS: [DrawClaim; 2] = [DrawClaim::Threefold, DrawClaim::FiftyMoves];
-
-/// A button of the controls. Keyboards and controllers map their own keys
-/// and buttons onto these.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Button {
-    Up,
-    Down,
-    Left,
-    Right,
-    Confirm,
-    Back,
-}
-
-impl Button {
-    pub const ALL: [Self; 6] = [
-        Self::Up,
-        Self::Down,
-        Self::Left,
-        Self::Right,
-        Self::Confirm,
-        Self::Back,
-    ];
-
-    /// The way a direction moves the cursor on the screen.
-    pub const fn toward(self) -> Option<Toward> {
-        match self {
-            Self::Up => Some(Toward::Up),
-            Self::Down => Some(Toward::Down),
-            Self::Left => Some(Toward::Left),
-            Self::Right => Some(Toward::Right),
-            Self::Confirm | Self::Back => None,
-        }
-    }
-
-    pub(crate) const fn index(self) -> u8 {
-        self as u8
-    }
-
-    pub(crate) fn from_index(index: u8) -> Option<Self> {
-        Self::ALL.get(usize::from(index)).copied()
-    }
-
-    const fn bit(self) -> u8 {
-        1 << self.index()
-    }
-}
-
-/// Buttons held at once.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Buttons(u8);
-
-impl Buttons {
-    pub const NONE: Self = Self(0);
-    pub const ALL: Self = Self((1 << Button::ALL.len()) - 1);
-
-    pub fn of(buttons: &[Button]) -> Self {
-        buttons
-            .iter()
-            .fold(Self::NONE, |held, &button| held.with(button))
-    }
-
-    pub const fn with(self, button: Button) -> Self {
-        Self(self.0 | button.bit())
-    }
-
-    pub const fn contains(self, button: Button) -> bool {
-        self.0 & button.bit() != 0
-    }
-
-    /// The buttons held here and in `other`.
-    pub const fn and(self, other: Self) -> Self {
-        Self(self.0 & other.0)
-    }
-
-    /// The buttons held here and not in `other`.
-    pub const fn without(self, other: Self) -> Self {
-        Self(self.0 & !other.0)
-    }
-
-    pub const fn bits(self) -> u8 {
-        self.0
-    }
-
-    /// The buttons that `bits` stand for, or `None` if any bit stands for no
-    /// button.
-    pub const fn from_bits(bits: u8) -> Option<Self> {
-        if bits & !Self::ALL.0 == 0 {
-            Some(Self(bits))
-        } else {
-            None
-        }
-    }
-}
 
 /// Where the cursor is: on the board, or on one of the panel's actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,10 +92,12 @@ impl Offers {
         Self { claim, resign }
     }
 
+    /// Whether the panel offers `kind`. It always offers the menu.
     pub fn has(self, kind: ActionKind) -> bool {
         match kind {
             ActionKind::ClaimDraw => self.claim.is_some(),
             ActionKind::Resign => self.resign.is_some(),
+            ActionKind::Menu => true,
         }
     }
 
@@ -228,23 +133,22 @@ pub enum Notice {
     IllegalMove,
 }
 
-/// What the controls have chosen for the game: an action, and the player
-/// taking it.
+/// An action for the game, and the player taking it.
 pub(crate) type Submit = (Color, GameAction);
+
+/// What the controls have chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Chosen {
+    Action(Submit),
+    /// Chess's menu, from the panel.
+    Menu,
+}
 
 /// What the controls see: the game, who plays it and the screen.
 pub(crate) struct Context<'a> {
     pub game: &'a Game,
     pub players: Players,
     pub layout: &'a Layout,
-}
-
-/// A direction held down, which steps the cursor again after a while.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Repeat {
-    button: Button,
-    held_for: Duration,
-    next: Duration,
 }
 
 /// The state of the controls. Nothing here is part of the game: the
@@ -264,15 +168,7 @@ pub struct Controls {
     modal: Option<Modal>,
     offers: Offers,
     notice: Option<(Notice, Duration)>,
-    /// The buttons held as of the last tick. A button acts only as it goes
-    /// down, so one held as a choice opens or closes acts again only once
-    /// it is let go and pressed again.
-    held: Buttons,
-    /// Buttons that may have gone down before an interruption or a new
-    /// game, while the controls could not see them. They act only once let
-    /// go.
-    blocked: Buttons,
-    repeat: Option<Repeat>,
+    keys: Keys,
 }
 
 impl Controls {
@@ -296,9 +192,7 @@ impl Controls {
             modal: None,
             offers: Offers::of(context.game, context.players),
             notice: None,
-            held: Buttons::NONE,
-            blocked: Buttons::ALL,
-            repeat: None,
+            keys: Keys::new(),
         }
     }
 
@@ -387,38 +281,19 @@ impl Controls {
 
     /// Takes the buttons held now. Each button acts as it goes down, and a
     /// direction steps again while it is held.
-    pub(crate) fn hold(&mut self, context: &Context, held: Buttons) -> Option<Submit> {
-        let pressed = held.without(self.held).without(self.blocked);
-        self.blocked = self.blocked.and(held);
-        self.held = held;
-        if self
-            .repeat
-            .is_some_and(|repeat| !held.contains(repeat.button))
-        {
-            self.repeat = None;
-        }
-        if pressed.contains(Button::Back) {
-            self.back();
-        }
-        for button in [Button::Up, Button::Down, Button::Left, Button::Right] {
-            if pressed.contains(button) {
-                self.step(context, button);
-                self.repeat = Some(Repeat {
-                    button,
-                    held_for: Duration::ZERO,
-                    next: REPEAT_DELAY,
-                });
+    pub(crate) fn hold(&mut self, context: &Context, held: Buttons) -> Option<Chosen> {
+        for button in self.keys.hold(held).iter() {
+            let chosen = self.press(context, button);
+            if chosen.is_some() {
+                return chosen;
             }
-        }
-        if pressed.contains(Button::Confirm) {
-            return self.confirm(context);
         }
         None
     }
 
     /// Takes one press of `button`, as from a key that the host passes on,
     /// whatever is held.
-    pub(crate) fn press(&mut self, context: &Context, button: Button) -> Option<Submit> {
+    pub(crate) fn press(&mut self, context: &Context, button: Button) -> Option<Chosen> {
         match button {
             Button::Confirm => self.confirm(context),
             Button::Back => {
@@ -435,7 +310,7 @@ impl Controls {
     /// Takes a tap at `point`: on a square or an action it is the cursor
     /// moving there and Confirm. While a choice is open, a tap on one of its
     /// options chooses it, and a tap anywhere else closes it.
-    pub(crate) fn tap(&mut self, context: &Context, point: RenderPoint) -> Option<Submit> {
+    pub(crate) fn tap(&mut self, context: &Context, point: RenderPoint) -> Option<Chosen> {
         let layout = context.layout;
         match self.modal {
             Some(Modal::Promotion { from, to, .. }) => {
@@ -483,11 +358,20 @@ impl Controls {
         }
     }
 
-    /// Takes an interruption, such as a pause, a menu or the window losing
-    /// focus: whatever is held now must be let go before it acts.
+    /// Takes an interruption, such as a pause or the window losing focus:
+    /// whatever is held now must be let go before it acts.
     pub(crate) fn interrupt(&mut self) {
-        self.blocked = Buttons::ALL;
-        self.repeat = None;
+        self.keys.interrupt();
+    }
+
+    pub(crate) fn keys(&self) -> &Keys {
+        &self.keys
+    }
+
+    /// Takes the buttons over from `keys`, which has seen them while the
+    /// menu was open: whatever is held must be let go before it acts.
+    pub(crate) fn take_over(&mut self, keys: &Keys) {
+        self.keys.take_over(keys);
     }
 
     /// Lets `elapsed` pass: a held direction may step again, and a notice
@@ -499,28 +383,17 @@ impl Controls {
                 self.notice = None;
             }
         }
-        let Some(mut repeat) = self.repeat else {
-            return;
-        };
-        repeat.held_for += elapsed;
-        if repeat.held_for >= repeat.next {
-            self.step(context, repeat.button);
-            repeat.next += REPEAT_INTERVAL;
-            if repeat.next <= repeat.held_for {
-                // A late tick takes one step, not all those it missed, so
-                // the cursor never jumps across the board.
-                repeat.next = repeat.held_for + REPEAT_INTERVAL;
-            }
+        if let Some(button) = self.keys.tick(elapsed) {
+            self.step(context, button);
         }
-        self.repeat = Some(repeat);
     }
 
-    fn confirm(&mut self, context: &Context) -> Option<Submit> {
+    fn confirm(&mut self, context: &Context) -> Option<Chosen> {
         if let Some(modal) = self.modal {
-            return self.choose(context, modal);
+            return self.choose(context, modal).map(Chosen::Action);
         }
         match self.focus {
-            Focus::Board => self.confirm_square(context),
+            Focus::Board => self.confirm_square(context).map(Chosen::Action),
             Focus::Action(kind) => self.activate(context, kind),
         }
     }
@@ -549,16 +422,16 @@ impl Controls {
         }
     }
 
-    fn activate(&mut self, context: &Context, kind: ActionKind) -> Option<Submit> {
+    fn activate(&mut self, context: &Context, kind: ActionKind) -> Option<Chosen> {
         match kind {
             ActionKind::ClaimDraw => match self.offers.claim? {
-                ClaimOffer::Now(claim) => Some((
+                ClaimOffer::Now(claim) => Some(Chosen::Action((
                     context.game.position().side_to_move(),
                     GameAction::ClaimDraw {
                         claim,
                         intended: None,
                     },
-                )),
+                ))),
                 ClaimOffer::WithMove => {
                     self.claiming = !self.claiming;
                     self.selection = None;
@@ -577,6 +450,7 @@ impl Controls {
                 });
                 None
             }
+            ActionKind::Menu => Some(Chosen::Menu),
         }
     }
 
@@ -738,14 +612,14 @@ impl Controls {
     /// it.
     fn open(&mut self, modal: Modal) {
         self.modal = Some(modal);
-        self.repeat = None;
+        self.keys.stop_repeat();
     }
 
     /// Closes the choice. A direction held as it closes does not run on
     /// across the board.
     fn close(&mut self) {
         self.modal = None;
-        self.repeat = None;
+        self.keys.stop_repeat();
     }
 }
 

@@ -13,8 +13,8 @@ use super::{MOVE_INTERVAL, SEARCH_QUOTA, search_seed};
 use crate::controls::{Modal, Notice};
 use crate::layout::{ActionKind, DialogButton};
 use crate::tests::{
-    SEED, START, TICK, game, hold, mv, press, square, table, tap_action, tap_dialog, tap_square,
-    ticks, wait,
+    SEED, START, TICK, game, mv, press, square, table, tap_action, tap_dialog, tap_square, ticks,
+    ticks_to_act, wait,
 };
 use crate::*;
 
@@ -62,19 +62,6 @@ fn played(game: &Game, players: Players, actions: usize) -> Game {
             Player::Human => panic!("a person is to move"),
         }
     })
-}
-
-/// Ticks until the game accepts an action, and returns how many ticks that
-/// took.
-fn ticks_to_act(state: &mut ChessState) -> usize {
-    let revision = state.game().revision();
-    for taken in 1..=10 * ticks(MOVE_INTERVAL) {
-        hold(state, &[]);
-        if state.game().revision() != revision {
-            return taken;
-        }
-    }
-    panic!("no action came in ten intervals");
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! Where things go on the screen: the board, the panel of status and actions
-//! beside or below it, the pieces offered to a promoting pawn and the dialog
-//! that asks before a player resigns.
+//! beside or below it, the pieces offered to a promoting pawn, the dialog
+//! that asks before a player resigns and the cards of chess's menu.
 //!
 //! The world's units are the view's pixels, with the origin at the view's
 //! bottom left and y up. The client draws text in pixels, so text sized here
@@ -42,7 +42,8 @@ const WIDE: f32 = 1.25;
 /// line of about fifteen letters.
 const PANEL: f32 = 9.0;
 
-/// The width of the dialog, as a share of the board's side.
+/// The width of the dialog and of the menu's cards, as a share of the
+/// board's side.
 const DIALOG: f32 = 0.84;
 
 /// The size of the view the screen is laid out for, in pixels.
@@ -122,11 +123,13 @@ impl Toward {
 pub enum ActionKind {
     ClaimDraw,
     Resign,
+    /// Opens chess's menu. It is always offered.
+    Menu,
 }
 
 impl ActionKind {
     /// Every action, in the order the panel shows them.
-    pub const ALL: [Self; 2] = [Self::ClaimDraw, Self::Resign];
+    pub const ALL: [Self; 3] = [Self::ClaimDraw, Self::Resign, Self::Menu];
 
     const fn index(self) -> usize {
         self as usize
@@ -162,16 +165,39 @@ impl Dialog {
     }
 }
 
+/// A page of chess's menu on its card over the middle of the board: lines
+/// of text at the top, the first of them the page's title, and rows one
+/// under another.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Card {
+    pub frame: RenderRect,
+    /// Where the lines of text go, from the top.
+    pub lines: RenderRect,
+    /// The rows, from the top.
+    pub rows: Vec<RenderRect>,
+}
+
+impl Card {
+    /// The index of the row under `point`.
+    pub fn row_at(&self, point: RenderPoint) -> Option<usize> {
+        self.rows.iter().position(|&row| contains(row, point))
+    }
+}
+
 /// The places of everything on the screen, for one view.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
     view: View,
     arrangement: Arrangement,
+    /// Where the board goes, whether or not there is room for one.
+    area: RenderRect,
     board: Result<Board, TooSmall>,
     status: RenderRect,
     actions: [RenderRect; ActionKind::ALL.len()],
     dialog: Dialog,
+    margin: f32,
     text: f32,
+    button: f32,
 }
 
 impl Layout {
@@ -224,10 +250,13 @@ impl Layout {
                 side,
                 status_height,
             );
-            let width = (side - (count - 1.0) * margin) / count;
+            // The actions run across the view, which may be wider than the
+            // board.
+            let across = view.width - 2.0 * margin;
+            let width = (across - (count - 1.0) * margin) / count;
             let actions = std::array::from_fn(|index| {
                 rect(
-                    area.min.x + index as f32 * (width + margin),
+                    margin + index as f32 * (width + margin),
                     status.min.y - margin - button,
                     width,
                     button,
@@ -238,11 +267,14 @@ impl Layout {
         Self {
             view,
             arrangement,
+            area,
             board: Board::fit(area, view.height, Orientation::WhiteAtBottom),
             status,
             actions,
             dialog: dialog(area, margin, text, button),
+            margin,
             text,
+            button,
         }
     }
 
@@ -276,6 +308,40 @@ impl Layout {
 
     pub fn dialog(&self) -> Dialog {
         self.dialog
+    }
+
+    /// The card of a menu's page with `lines` lines of text and `rows`
+    /// rows, over the middle of the board. Its rows are as tall as buttons
+    /// unless the view is too short for them, and it stays in the view.
+    pub fn card(&self, lines: usize, rows: usize) -> Card {
+        let margin = self.margin;
+        let text = lines as f32 * LINE * self.text;
+        let count = rows as f32;
+        // A margin above the lines, one between them and the rows, one
+        // between each two rows and one below the rows.
+        let fixed = text + (count + 2.0) * margin;
+        let room = self.view.height - 2.0 * margin;
+        let row = if rows == 0 {
+            0.0
+        } else {
+            ((room - fixed) / count).min(self.button).max(0.0)
+        };
+        let height = fixed + count * row;
+        let width = self.area.width() * DIALOG;
+        let middle = centre(self.area);
+        let top = (middle.y + height / 2.0)
+            .min(self.view.height - margin)
+            .max(margin + height);
+        let frame = rect(middle.x - width / 2.0, top - height, width, height);
+        let inner = (width - 2.0 * margin).max(0.0);
+        let lines = rect(frame.min.x + margin, top - margin - text, inner, text);
+        let rows = (0..rows)
+            .map(|index| {
+                let row_top = lines.min.y - margin - index as f32 * (row + margin);
+                rect(frame.min.x + margin, row_top - row, inner, row)
+            })
+            .collect();
+        Card { frame, lines, rows }
     }
 
     /// The size of status text, in pixels.

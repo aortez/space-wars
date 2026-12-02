@@ -11,6 +11,7 @@ use engine_chess::{Action as GameAction, Game, Move, Position, Square};
 use engine_common::{Action, PointerAction, PointerPhase, RenderPoint, RenderRect, Scenario};
 use scenario_chess::controls::Focus;
 use scenario_chess::layout::{ActionKind, Toward};
+use scenario_chess::menu::Row;
 use scenario_chess::{
     Button, Buttons, ChessAction, ChessConfig, ChessScenario, ChessState, Level, Player, Players,
     View,
@@ -46,6 +47,7 @@ fn table(fen: &str, moves: &str, players: Players, view: View) -> ChessState {
         players,
         start: Position::initial(),
         view,
+        menu: false,
     };
     let mut state = ChessScenario::init(config, 1);
     state.start(game, players, 1);
@@ -177,6 +179,35 @@ fn screens(view: View) -> Vec<(&'static str, ChessState)> {
         black: Player::Computer(Level::Normal),
     };
     screens.push(("computer", table(START, "e2e4", computer, view)));
+
+    // Chess's menu as chess opens on it, then the setup of a new game
+    // against the computer with the cursor on its level, and the setup of
+    // a game to watch.
+    let opened = || {
+        let config = ChessConfig {
+            view,
+            menu: true,
+            ..ChessConfig::default()
+        };
+        let mut state = ChessScenario::init(config, 1);
+        step(&mut state, &[ChessAction::Hold(Buttons::NONE).encode()]);
+        state
+    };
+    screens.push(("menu", opened()));
+    let mut state = opened();
+    press(&mut state, Button::Confirm);
+    press(&mut state, Button::Down);
+    press(&mut state, Button::Down);
+    press(&mut state, Button::Right);
+    screens.push(("menu-new-game", state));
+    let mut state = opened();
+    press(&mut state, Button::Down);
+    press(&mut state, Button::Confirm);
+    screens.push(("menu-watch", state));
+    // The menu over a game, from the panel.
+    let mut state = hot_seat(START, "e2e4 e7e5", view);
+    tap_action(&mut state, ActionKind::Menu);
+    screens.push(("menu-over-game", state));
     screens
 }
 
@@ -258,16 +289,38 @@ fn the_chess_screen_reads_at_every_size_through_both_adapters() {
                 if strays > 0 {
                     failures.push(format!("{case}: {strays} pixels drawn at the edges"));
                 }
-                // The status is written.
-                let written = pixels_in(&pixels, layout.status(), view.height)
-                    .filter(|&at| !close(at, BACKGROUND))
-                    .count();
+                // The status is written, or the menu's title.
+                let menu = state.menu();
+                let written = if menu.is_open() {
+                    let lines = menu.card(layout).lines;
+                    pixels_in(&pixels, lines, view.height)
+                        .filter(|at| at[0] > 150)
+                        .count()
+                } else {
+                    pixels_in(&pixels, layout.status(), view.height)
+                        .filter(|&at| !close(at, BACKGROUND))
+                        .count()
+                };
                 if written < 100 {
-                    failures.push(format!("{case}: {written} pixels of status"));
+                    failures.push(format!("{case}: {written} pixels of status or title"));
+                }
+                // The cursor's ring shows around the menu's row it is on.
+                if menu.is_open() {
+                    let rows = menu.rows();
+                    let index = rows.iter().position(|&row| row == menu.focus()).unwrap();
+                    let area = menu.card(layout).rows[index];
+                    let y = view.height - (area.min.y - ring / 2.0);
+                    let shown = pixel(&pixels, (area.min.x + area.max.x) / 2.0, y);
+                    if !close(shown, CURSOR) {
+                        failures.push(format!("{case}: the menu's ring shows {shown:?}"));
+                    }
+                    if menu.focus() == Row::Level && rows.len() != 5 {
+                        failures.push(format!("{case}: the setup shows {rows:?}"));
+                    }
                 }
                 // The cursor's ring shows on its square, or around its
-                // action, while no choice is open.
-                if state.controls().modal().is_none() {
+                // action, while no choice or menu is open.
+                if state.controls().modal().is_none() && !menu.is_open() {
                     let ringed = match state.controls().focus() {
                         Focus::Board => board.square_rect(state.controls().cursor()),
                         Focus::Action(kind) => {

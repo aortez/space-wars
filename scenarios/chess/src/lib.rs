@@ -17,6 +17,11 @@
 //! its own, as hard as its [`Level`] allows, and plays it once the turn has
 //! lasted [`MOVE_INTERVAL`] ([`computer`]).
 //!
+//! Chess's [`menu`] chooses the games: a new game for people to play, or a
+//! game between two computers to watch. The game under the menu waits while
+//! it is open. Each game the menu starts takes a new number and a new seed,
+//! drawn in turn from the number that the scenario starts with.
+//!
 //! [`screen`] draws the board, the cursor, the panel of status and actions,
 //! and any choice open. A move slides across the board for [`MOVE_TIME`],
 //! though the game has played it already, so the slide never holds up the
@@ -26,7 +31,9 @@
 
 pub mod computer;
 pub mod controls;
+pub mod keys;
 pub mod layout;
+pub mod menu;
 pub mod screen;
 #[cfg(test)]
 mod tests;
@@ -43,10 +50,11 @@ use engine_common::{
 
 use computer::Turn;
 pub use computer::{MOVE_INTERVAL, SEARCH_QUOTA};
-pub use controls::{Button, Buttons};
-use controls::{Context, Controls};
+use controls::{Chosen, Context, Controls};
 pub use engine_chess::search::Level;
+pub use keys::{Button, Buttons};
 pub use layout::{Layout, View};
+use menu::{Menu, Pick};
 
 /// The pieces a pawn may become, in the order they are offered.
 pub const PROMOTIONS: [PieceKind; 4] = [
@@ -95,6 +103,10 @@ pub struct ChessConfig {
     /// The position the game starts from.
     pub start: Position,
     pub view: View,
+    /// Whether the scenario opens on its menu, to choose a game, rather than
+    /// on the game of `players` from `start`. That game then waits under the
+    /// menu, which cannot go back to it.
+    pub menu: bool,
 }
 
 impl Default for ChessConfig {
@@ -103,6 +115,7 @@ impl Default for ChessConfig {
             players: Players::HOT_SEAT,
             start: Position::initial(),
             view: View::default(),
+            menu: false,
         }
     }
 }
@@ -154,8 +167,8 @@ impl ChessAction {
 pub struct ChessScenario;
 
 /// A game of chess on the screen: the game, who plays each side, the layout,
-/// the controls, the last move on its way across the board and the
-/// computer's turn.
+/// the controls, the last move on its way across the board, the computer's
+/// turn and the menu.
 #[derive(Debug)]
 pub struct ChessState {
     game: Game,
@@ -172,11 +185,15 @@ pub struct ChessState {
     seed: u64,
     /// The turn of the side to move, while the computer plays it.
     turn: Option<Turn>,
+    menu: Menu,
+    /// Where the numbers and seeds of the games the menu starts are drawn
+    /// from.
+    draws: u64,
 }
 
 impl ChessState {
     /// A game from `config.start`, numbered `session`, which also seeds the
-    /// computer's play.
+    /// computer's play and the games the menu starts.
     pub fn new(config: ChessConfig, session: u64) -> Self {
         let game = Game::new(session, config.start);
         let layout = Layout::new(config.view);
@@ -193,6 +210,8 @@ impl ChessState {
             moving: None,
             seed: session,
             turn: None,
+            menu: Menu::new(config.menu),
+            draws: session,
         }
     }
 
@@ -217,6 +236,10 @@ impl ChessState {
         &self.controls
     }
 
+    pub fn menu(&self) -> &Menu {
+        &self.menu
+    }
+
     /// Lays the screen out again for `view`.
     pub fn set_view(&mut self, view: View) {
         self.layout = Layout::new(view);
@@ -224,10 +247,10 @@ impl ChessState {
 
     /// Puts `game` on the board in place of the one there, played by
     /// `players`, with `seed` varying the computer's play. A game put back
-    /// with the seed it had is played as it would have been. The controls
-    /// start afresh, and buttons held now must be let go before they act.
-    /// The computer's turn in the game replaced ends with it, and its turn
-    /// in the new game begins with the next tick.
+    /// with the seed it had is played as it would have been. The menu
+    /// closes, the controls start afresh, and buttons held now must be let
+    /// go before they act. The computer's turn in the game replaced ends
+    /// with it, and its turn in the new game begins with the next tick.
     pub fn start(&mut self, game: Game, players: Players, seed: u64) {
         self.game = game;
         self.players = players;
@@ -241,6 +264,7 @@ impl ChessState {
         // The new game may share the old one's revision, so the old turn
         // must not stand for it.
         self.turn = None;
+        self.menu.close();
     }
 
     /// Carries out an action chosen other than with the controls, such as
@@ -257,9 +281,14 @@ impl ChessState {
         Ok(transition)
     }
 
-    /// Whether Back would close a choice, stop a claim or put a piece down.
+    /// Whether Back would close a choice, stop a claim or put a piece down,
+    /// or go back a page of the menu or back to the game under it.
     pub fn can_go_back(&self) -> bool {
-        self.controls.can_go_back()
+        if self.menu.is_open() {
+            self.menu.can_go_back()
+        } else {
+            self.controls.can_go_back()
+        }
     }
 
     /// What the board shows: the game as it stands, the piece picked up and
@@ -338,9 +367,33 @@ impl ChessState {
         self.turn.as_mut().map(Turn::settle)
     }
 
-    /// Takes one action from the client and carries out what the controls
-    /// choose with it.
+    /// Takes one action from the client and carries out what the menu or
+    /// the controls choose with it.
     fn take(&mut self, action: &Action) {
+        let chess = ChessAction::decode(action);
+        if chess == Some(ChessAction::Interrupt) {
+            self.menu.interrupt();
+            self.controls.interrupt();
+            return;
+        }
+        let tapped = match action {
+            Action::Pointer(pointer) if pointer.phase == PointerPhase::Press => {
+                Some(pointer.position)
+            }
+            _ => None,
+        };
+        if self.menu.is_open() {
+            let pick = match (chess, tapped) {
+                (Some(ChessAction::Hold(held)), _) => self.menu.hold(held),
+                (Some(ChessAction::Press(button)), _) => self.menu.press(button),
+                (_, Some(point)) => self.menu.tap(&self.layout, point),
+                _ => None,
+            };
+            if let Some(pick) = pick {
+                self.pick(pick);
+            }
+            return;
+        }
         let Self {
             game,
             players,
@@ -353,38 +406,71 @@ impl ChessState {
             players: *players,
             layout,
         };
-        let submit = match (ChessAction::decode(action), action) {
+        let chosen = match (chess, tapped) {
             (Some(ChessAction::Hold(held)), _) => controls.hold(&context, held),
             (Some(ChessAction::Press(button)), _) => controls.press(&context, button),
-            (Some(ChessAction::Interrupt), _) => {
-                controls.interrupt();
-                None
-            }
-            (None, Action::Pointer(pointer)) if pointer.phase == PointerPhase::Press => {
-                controls.tap(&context, pointer.position)
-            }
-            (None, _) => None,
+            (_, Some(point)) => controls.tap(&context, point),
+            _ => None,
         };
-        let Some((player, action)) = submit else {
-            return;
-        };
-        // The controls offer only what the rules allow in this revision, so
-        // the game accepts it.
-        let accepted = self
-            .game
-            .apply(self.controls.revision(), player, action)
-            .is_ok();
-        debug_assert!(accepted, "the game refused {action:?} by {player:?}");
-        self.sync();
+        match chosen {
+            Some(Chosen::Action((player, action))) => {
+                // The controls offer only what the rules allow in this
+                // revision, so the game accepts it.
+                let accepted = self
+                    .game
+                    .apply(self.controls.revision(), player, action)
+                    .is_ok();
+                debug_assert!(accepted, "the game refused {action:?} by {player:?}");
+                self.sync();
+            }
+            Some(Chosen::Menu) => self.menu.open(self.controls.keys()),
+            None => {}
+        }
+    }
+
+    /// Carries out what the menu chose. A new game takes the next number
+    /// and seed drawn. The controls take the buttons over from the menu, so
+    /// a button held as the menu closes acts only once let go.
+    fn pick(&mut self, pick: Pick) {
+        match pick {
+            Pick::Close => self.menu.close(),
+            Pick::Play(players) => {
+                let session = self.draw();
+                let seed = self.draw();
+                self.start(Game::new(session, Position::initial()), players, seed);
+            }
+        }
+        self.controls.take_over(self.menu.keys());
+    }
+
+    /// The next number of the sequence that the games the menu starts take
+    /// their numbers and seeds from, as SplitMix64 draws it.
+    fn draw(&mut self) -> u64 {
+        self.draws = self.draws.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut draw = self.draws;
+        draw = (draw ^ (draw >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        draw = (draw ^ (draw >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        draw ^ (draw >> 31)
     }
 
     fn tick(&mut self, elapsed: Duration) {
+        if let Some(time) = self.moving.as_mut() {
+            *time += elapsed;
+            if *time >= MOVE_TIME {
+                self.moving = None;
+            }
+        }
+        if self.menu.is_open() {
+            // The game waits while the menu is open: the computer's turn
+            // takes no more time, and its search no more quotas.
+            self.menu.tick(elapsed);
+            return;
+        }
         let Self {
             game,
             players,
             layout,
             controls,
-            moving,
             ..
         } = self;
         controls.tick(
@@ -395,12 +481,6 @@ impl ChessState {
             },
             elapsed,
         );
-        if let Some(time) = moving.as_mut() {
-            *time += elapsed;
-            if *time >= MOVE_TIME {
-                *moving = None;
-            }
-        }
         let Some(decision) = self.turn.as_mut().and_then(|turn| turn.tick(elapsed)) else {
             return;
         };
