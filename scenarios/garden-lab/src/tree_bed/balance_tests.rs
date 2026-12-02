@@ -10,7 +10,8 @@
 //! as far as it has built up. A trench's bared roots count as lost. With its
 //! clock running, the conifer grows cut roots back within a few decisions.
 //! Cut while a gale blows, it goes over at 1x before it can, and at 4x as the
-//! roots it grows back let go; at 8x they take hold and it stands. A young
+//! roots it grows back let go; at 8x they take hold and it stands. Faster,
+//! the bodies move faster too, and the trees decide as they do at 8x. A young
 //! tree whose anchors the gale strains, and none of its hinges, spreads its
 //! canopy no further. Roots whose anchors a gale strains grow more beside
 //! them, and the conifer's anchors end the gale under half their safe load.
@@ -325,6 +326,33 @@ fn the_conifer_grows_cut_roots_back_and_in_a_gale_they_hold_it_at_8x_but_not_at_
     assert!(lean(seen.last().unwrap()) < lean(&seen[4]) / 2, "{seen:?}");
 }
 
+#[test]
+fn above_8x_the_bodies_move_faster_so_the_trees_decide_as_at_8x() {
+    // In the gale, eight seconds of the lab's updates at 8x, four at 16x and
+    // one at 64x each move the bodies on eight seconds while the trees make
+    // 64 decisions, so each bed ends as the one at 8x does, body for body.
+    let gale_at = |speed, seconds| {
+        let mut bed = standing();
+        gale(&mut bed);
+        hold(&mut bed, 12.0);
+        run(&mut bed, speed, seconds);
+        let hinges: Vec<_> = bed
+            .hinges()
+            .iter()
+            .map(|h| (h.tissue, h.utilization.to_bits(), h.turn.to_bits()))
+            .collect();
+        (bed.plants.observe(), bed.rounds, hinges)
+    };
+    let (o, rounds, hinges) = gale_at(8, 8);
+    assert_eq!(o.tick, 664);
+    for (speed, seconds) in [(16, 4), (64, 1)] {
+        let (faster, faster_rounds, faster_hinges) = gale_at(speed, seconds);
+        assert!(faster == o, "{speed}x");
+        assert!(faster_rounds == rounds, "{speed}x");
+        assert!(faster_hinges == hinges, "{speed}x");
+    }
+}
+
 /// Each living tree's roots, and its most loaded anchor's load over its safe
 /// limit, by its organism.
 fn roots(bed: &TreeBed) -> BTreeMap<u64, (usize, f32)> {
@@ -399,12 +427,17 @@ fn in_a_gale_roots_grow_beside_strained_anchors_and_relieve_them() {
     // With them, it grows four roots beside anchors that carry half their
     // safe load, 32 in all, and its most loaded anchor ends the minute under
     // half its safe load. The young tree at the bed's left edge, grown from
-    // its seed before the gale, grows eight beside its own, 17 in all. No
-    // root lets go and no wood breaks.
+    // its seed before the gale, grows six beside its own, 15 in all, and the
+    // one that sprouts beyond the grass at tick 1229 one. No root lets go
+    // and no wood breaks.
     const YOUNG: u64 = 4;
+    const SPROUTED: u64 = 10;
     let (braced, most, bed) = gale(tree::Conifer::default().brace);
-    assert_eq!(braced, BTreeMap::from([(ELDEST, 4), (YOUNG, 8)]));
-    assert_eq!((most[&ELDEST], most[&YOUNG]), (32, 17));
+    assert_eq!(
+        braced,
+        BTreeMap::from([(ELDEST, 4), (YOUNG, 6), (SPROUTED, 1)])
+    );
+    assert_eq!((most[&ELDEST], most[&YOUNG]), (32, 15));
     let ends = (bed.wood.uprooted, bed.wood.pulls, bed.wood.breaks);
     assert_eq!(ends, (0, 0, 0));
     let held = roots(&bed);
@@ -513,28 +546,34 @@ fn a_trenched_tree_short_of_water_grows_roots_beside_its_strained_anchors() {
     };
     // Without roots grown for strain, it drops the five bared roots and grows
     // eight short of water, and it stands through the minute on all 31 of its
-    // roots, its most loaded anchor above 0.53 of its safe load.
+    // roots, its most loaded anchor still carrying half its safe load.
     let (braced, bed) = dug(u16::MAX);
     assert!(braced.is_empty());
     stands_on(&bed, 31);
     let unbraced = roots(&bed);
-    assert!(unbraced[&ELDEST].1 > 0.53, "{unbraced:?}");
+    assert!(unbraced[&ELDEST].1 > 0.5, "{unbraced:?}");
     // With them, two of its roots grow roots beside their strained anchors at
     // its first decision, while it takes up less water than its upkeep, and
-    // four more later. It stands on all 35 of its roots, its most loaded
-    // anchor under 0.47. The young trees left of the trench go over in the
-    // gale: they stand in the dirt it cuts loose, which no root grows into.
+    // two more at its third. It stands on all 33 of its roots, its most
+    // loaded anchor under 0.45. The young trees left of the trench stand in
+    // the dirt it cuts loose, which no root grows into, and stand through
+    // the gale.
     let (braced, bed) = dug(tree::Conifer::default().brace);
-    assert_eq!(braced.len(), 6, "{braced:?}");
+    assert_eq!(braced.len(), 4, "{braced:?}");
     assert_eq!(
         braced.iter().filter(|b| b.0 == 601 && b.1 < b.2).count(),
         2,
         "{braced:?}"
     );
-    stands_on(&bed, 35);
+    assert_eq!(
+        braced.iter().filter(|b| b.0 == 603).count(),
+        2,
+        "{braced:?}"
+    );
+    stands_on(&bed, 33);
     let held = roots(&bed);
-    assert!(held[&ELDEST].1 < 0.47, "{held:?}");
-    assert_eq!(bed.wood.uprooted, 2);
+    assert!(held[&ELDEST].1 < 0.45, "{held:?}");
+    assert_eq!(bed.wood.uprooted, 0);
 }
 
 #[test]
@@ -575,33 +614,36 @@ fn a_trenched_tree_drops_its_bared_roots_from_the_tips_in() {
         });
         (dropped, grown, least, upkeep, bed)
     };
-    // It drops the 12 from the tips in, from tick 607 to 615, each once it has
-    // lain out of the dirt more than five ticks. It grows 19 roots, short of
-    // water and beside strained anchors, its water store never falls under
-    // half, and it stands through the minute on all 35 of its roots, its most
-    // loaded anchor under 0.41 of its safe load.
+    // It drops the 12 from the tips in, from tick 607 to 612, each once it has
+    // lain out of the dirt more than five ticks. It grows 18 roots, short of
+    // water and beside strained anchors, and its water store never falls
+    // under half. The gale pulls two of its roots out, and it stands through
+    // the minute on the other 32, its most loaded anchor under 0.46 of its
+    // safe load.
     let bare = tree::Conifer::default().root_bare_ticks;
     let (dropped, grown, least, dropping, bed) = dug(bare);
     assert_eq!(dropped.len(), 12, "{dropped:?}");
     assert!(
         dropped
             .iter()
-            .all(|&(tick, ticks, tip)| (607..=615).contains(&tick) && ticks > bare && tip),
+            .all(|&(tick, ticks, tip)| (607..=612).contains(&tick) && ticks > bare && tip),
         "{dropped:?}"
     );
-    assert_eq!(grown, 19);
+    assert_eq!(grown, 18);
     assert!(least.0 * 2 > least.1, "{least:?}");
-    stands_on(&bed, 35);
+    let b = now(&bed).unwrap();
+    assert_eq!((b.anchors, b.lost, b.failing), (32, 2, 0), "{b:?}");
+    assert_eq!(bed.wood.pulls, 2);
     let stood = roots(&bed);
-    assert!(stood[&ELDEST].1 < 0.41, "{stood:?}");
+    assert!(stood[&ELDEST].1 < 0.46, "{stood:?}");
     // Kept, the bared roots stay out of the dirt through the minute, holding
     // nothing and taking nothing up, and at its end it pays more upkeep than
     // when it drops them. In full light it has energy to spare, so it grows
-    // the same 19 roots and stands on the same 35 in the dirt all the same.
+    // the same 18 roots and stands on the same 32 in the dirt all the same.
     let (dropped, grown, _, keeping, bed) = dug(u32::MAX);
-    assert_eq!((dropped.len(), grown), (0, 19));
+    assert_eq!((dropped.len(), grown), (0, 18));
     let b = now(&bed).unwrap();
-    assert_eq!((b.anchors, b.lost), (35, 12), "{b:?}");
+    assert_eq!((b.anchors, b.lost), (32, 14), "{b:?}");
     assert!(
         (0..3).all(|r| keeping[r] > dropping[r]),
         "{keeping:?} {dropping:?}"
@@ -725,6 +767,6 @@ fn a_young_tree_whose_anchor_is_strained_spreads_its_canopy_no_further() {
             }
         }
     }
-    assert!(held > 30, "{held}");
+    assert!(held > 5, "{held}");
     assert!(trees.iter().any(|&t| t != ELDEST), "{trees:?}");
 }

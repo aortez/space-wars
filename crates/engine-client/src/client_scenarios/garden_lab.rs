@@ -881,7 +881,7 @@ mod tests {
         while bed.plants.observe().tick < 600 {
             bed.tick();
         }
-        // The bodies move a step for each displayed update.
+        // Each displayed update moves the bodies a step, and two at 16x.
         let step = |s: &mut GardenLabState, seconds: f32| {
             for _ in 0..(seconds * 60.0).round() as u32 {
                 s.advance(std::time::Duration::from_secs_f32(1.0 / 60.0));
@@ -892,9 +892,10 @@ mod tests {
         step(&mut s, 8.0);
         let settled = capture("wood-settled", &s);
         // Heavy snow bends the lowest branch toward the grass nearly to
-        // breaking within its second of building up, then breaks it away.
+        // breaking as it builds up, which at 16x takes half a second, then
+        // breaks it away at the trunk.
         s.command(Command::HeavySnow);
-        step(&mut s, 0.9);
+        step(&mut s, 0.45);
         assert_eq!(s.shown_tree_bed().unwrap().wood.breaks, 0);
         let laden = capture("wood-heavy-snow", &s);
         step(&mut s, 3.0);

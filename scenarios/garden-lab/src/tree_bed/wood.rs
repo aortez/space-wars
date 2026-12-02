@@ -45,8 +45,8 @@ pub const HEAVY_SNOW: f32 = 5.0;
 /// striking it. Landing at once, light snow would swing the lowest branch's
 /// tip down to 0.81 cells, where it comes to rest at 0.60.
 pub const SNOW_SECONDS: f32 = 1.0;
-/// The bodies move in real time, a step for each of the lab's updates, sixty a
-/// second, of at most this long.
+/// The longest step the bodies take. Up to 8x they take one for each of the
+/// lab's updates, sixty a second, and faster they take more.
 pub const WOOD_DT: f32 = 1.0 / 60.0;
 /// The most segments of dead wood the bed keeps, as many as it has tissues.
 /// Were every tissue living wood as well, the world would hold about a

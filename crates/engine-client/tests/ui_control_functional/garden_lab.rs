@@ -1032,6 +1032,7 @@ fn garden_lab_tree_bed_grows_cuts_and_returns_in_both_renderers() {
                 (&tree["parent"], &tree["sprouted"]),
                 (&Value::Null, &Value::Bool(false))
             );
+            let planted = tree["organism"].clone();
             let blade = |column: i32| {
                 tree_tissues(&sown).iter().any(|t| {
                     t["policy"] == engine_core::plants::grass::POLICY
@@ -1097,8 +1098,11 @@ fn garden_lab_tree_bed_grows_cuts_and_returns_in_both_renderers() {
             assert!(tree_tick(&snowy) > tree_tick(&physical), "growth waited");
             // Every root of a tree with wood anchors it in the dirt. While the
             // bed runs, a breeze toward the grass leans the trees on their roots,
-            // which hold, and the control's next two presses bring the gale and
-            // then the calm.
+            // and the control's next two presses bring the gale and then the
+            // calm. The eldest's roots hold. The seed planted in the grass
+            // stands on a single root, which the breeze can pull out, at any
+            // speed within a few seconds of the bodies' motion; it is then the
+            // one tree uprooted.
             let anchors = snowy["tree_bed"]["wood"]["roots"]["anchors"]
                 .as_array()
                 .unwrap()
@@ -1123,10 +1127,33 @@ fn garden_lab_tree_bed_grows_cuts_and_returns_in_both_renderers() {
                 .filter_map(|l| l["turn"].as_f64())
                 .fold(0.0, f64::min);
             assert!(lean < -0.001, "the breeze leans no tree: {roots}");
-            assert_eq!(
-                (&roots["pulls"], &roots["uprooted"]),
-                (&json!(0), &json!(0))
+            let stands = |organism: &Value| {
+                roots["leans"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|l| &l["organism"] == organism)
+            };
+            let eldest = &blown["tree_bed"]["trees"][0]["organism"];
+            let own: Vec<&Value> = tree_tissues(&blown)
+                .iter()
+                .filter(|t| &t["organism"] == eldest)
+                .map(|t| &t["id"])
+                .collect();
+            let mut held = roots["anchors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|a| own.contains(&&a["tissue"]));
+            assert!(
+                stands(eldest) && held.all(|a| a["utilization"].as_f64().unwrap() < 1.0),
+                "{roots}"
             );
+            match roots["uprooted"].as_u64().unwrap() {
+                0 => assert_eq!(roots["pulls"], json!(0), "{roots}"),
+                1 => assert!(!stands(&planted), "{roots}"),
+                n => panic!("{n} trees uprooted: {roots}"),
+            }
             // At their next decision the trees' brains see it: some tree
             // leaning toward the grass, its anchors, and what holds each
             // point of wood and anchored root.
