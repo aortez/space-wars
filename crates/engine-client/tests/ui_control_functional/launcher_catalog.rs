@@ -52,15 +52,16 @@ fn main_catalog_wraps_and_toggle_preserves_setup_and_extra_return() {
             "pizza",
             "falling",
             "nes",
+            "chess",
             "clock",
         ] {
             state = h.activate_guarded("launcher.scenario.next", &state);
             assert_eq!(state.selected_scenario, expected);
         }
         state = h.activate_guarded("launcher.scenario.previous", &state);
-        assert_eq!(state.selected_scenario, "nes");
+        assert_eq!(state.selected_scenario, "chess");
         state = h.activate_guarded(TOGGLE, &state);
-        assert_eq!(state.selected_scenario, "nes");
+        assert_eq!(state.selected_scenario, "chess");
         assert_eq!(control_value(&state, TOGGLE), Some("On"));
         assert_eq!(selected_control(&state), TOGGLE);
         assert_eq!(state.active_scenario, None);
@@ -68,7 +69,7 @@ fn main_catalog_wraps_and_toggle_preserves_setup_and_extra_return() {
         loop {
             assert!(visited.insert(state.selected_scenario.clone()));
             state = h.activate_guarded("launcher.scenario.next", &state);
-            if state.selected_scenario == "nes" {
+            if state.selected_scenario == "chess" {
                 break;
             }
         }

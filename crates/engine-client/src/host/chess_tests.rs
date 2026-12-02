@@ -409,13 +409,17 @@ impl Session {
 }
 
 #[test]
-fn chess_starts_by_name_and_stays_out_of_the_launcher() {
+fn chess_starts_by_name_or_from_the_launcher_after_the_first_six() {
     validate_scenario("chess").unwrap();
     let registration = crate::client_scenarios::registration("chess").unwrap();
-    assert_eq!(registration.launcher_category, LauncherCategory::Hidden);
+    assert_eq!(registration.launcher_category, LauncherCategory::Main(6));
     assert!(registration.capabilities.pointer_input);
-    let mut launcher = crate::client_scenarios::launcher_registrations();
-    assert!(launcher.all(|shown| shown.id != "chess"));
+    // The launcher shows chess without Show all, after the six main
+    // scenarios that came before it.
+    assert_eq!(
+        crate::launcher_catalog::scenario_names(false)[6..],
+        ["chess"]
+    );
 
     // Chess opens on its menu, with the start waiting under it.
     let session = Session::new();

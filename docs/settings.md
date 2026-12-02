@@ -7,7 +7,7 @@ or `/data/spacewars/config` (also mounted at `/var/lib/spacewars`) on the kiosks
 ## Launcher preference
 
 `[launcher] show_all = false` is the default for new and older settings. Turning
-it on adds the labs and experiments after the six main scenarios. Restoring a
+it on adds the labs and experiments after the seven main scenarios. Restoring a
 valid saved or just-played extra enables and persists the preference. It controls
 picker visibility only; explicit scenario launches and scenario settings are
 unchanged. A failed save shows a launcher warning directing users to the shared

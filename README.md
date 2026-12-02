@@ -174,6 +174,11 @@ The local launcher includes the following scenarios and presets:
   cartridges running through the same emulator, realtime worker, native-video,
   audio, input, and host lifecycle as Falling. Unsupported cartridges remain
   visible with a compatibility reason.
+- **Chess** — standard chess for one player against the computer at Easy,
+  Normal or Hard, for two players sharing the screen, or between two computers
+  that play game after game. It keeps the last game that people played, so
+  that they can continue it, even after a restart. See
+  [Standalone chess](docs/chess-standalone.md).
 
 Textures and sounds for Spacewars have yet to be done. Pizza retains its
 Classic collision implementation as a benchmark reference. Mutual gravity is

@@ -25,8 +25,7 @@ use crate::render::{FrameLayout, Viewport};
 
 pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     id: "chess",
-    // Started by name until the launcher lists chess (#400).
-    launcher_category: LauncherCategory::Hidden,
+    launcher_category: LauncherCategory::Main(6),
     capabilities: ScenarioCapabilities {
         benchmark: false,
         headless_benchmark: false,
