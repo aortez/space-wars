@@ -245,6 +245,31 @@ keys.
 `spacewars-cli input press right` or, for the second controller,
 `spacewars-cli input press south --player 2`.
 
+### Chess's status
+
+While chess is open, the control socket's `status`, which
+`spacewars-cli status` prints, ends with a line of its own: `chess=` and a
+JSON object, as of the host's last update, paused or not. Its `version` is
+1, and changes whenever a field comes to mean something else.
+
+| Field | What it says |
+| --- | --- |
+| `scenario_revision`, `paused` | The host's number for this chess, and whether play is paused |
+| `game`, `actions`, `seed` | The game on the board: its number, the actions it has accepted, and the seed that plays it the same way again |
+| `white`, `black` | Who plays each side: `{"player": "human"}`, or `{"player": "computer", "level": "easy"}`, with `normal` or `hard` for the other levels |
+| `position`, `side_to_move`, `move_number`, `check` | The position as FEN, the side to move, the number of the move to come, and whether the side to move is in check |
+| `last_move` | The last move played, as `e2e4` or `e7e8q` |
+| `search` | While the computer is to move, `thinking`, or `chosen` once its move waits only for the interval |
+| `result` | How the game ended, in the words of the Clock's chess: `{"winner": "white", "by": "checkmate"}`, with no winner for a draw |
+| `next_game_in_ms` | While two computers show their result, the time before they play again |
+| `menu` | The menu's page while it is open: `entry`, `new-game`, `watch` or `replace` |
+| `setup` | What the menu's pages have chosen: `mode`, `one-player` or `two-players`, the person's `side`, the computer's `level`, and the levels of `white` and `black` in a game to watch |
+| `kept`, `kept_on_board` | The game kept for people, `none`, `unfinished`, `finished` or `unreadable`, and whether it is the game on the board |
+| `save` | The kept game's file: `off` without a config directory, `saved`, `saving` while a write is under way, or `failed` until a write succeeds |
+
+The screen shows people only what they need to play. The seed, the search
+and the file are the line's alone.
+
 ## Moves in motion
 
 A move slides across the board in 250 ms, half the time the Clock's birds
@@ -405,6 +430,11 @@ window feeds it: keys, both controllers' seats and clicks on the window.
 - A game that cannot be written says Not saved, and play goes on, until
   Retry saving writes it.
 - A pause, however long, stops the time before two computers play again.
+- Chess's line of `status`, whole as chess opens, then through the menu's
+  pages and choices, a game against the computer while its search thinks
+  and chooses, a resignation, a check, a stalemate, and two computers'
+  checkmate with the time before they play again. The file's state follows
+  a failed write and the retry that succeeds.
 
 To keep every capture, with an `index.html` that shows them, set
 `SPACEWARS_CHESS_SCREEN_ARTIFACTS` to a directory:

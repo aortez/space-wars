@@ -29,6 +29,7 @@ mod surface_sortie;
 mod terrain_grains;
 mod terrain_lab;
 
+pub(crate) use chess::ChessStatus;
 pub use clock::benchmark::{ClockBenchmarkCase, ClockBenchmarkConfig, ClockBenchmarkTheme};
 pub use spacewars::SpacewarsBenchmarkCase;
 
@@ -310,6 +311,11 @@ pub trait ClientScenario {
     fn frame_layout(&self) -> FrameLayout;
 
     fn pizza_status(&self) -> Option<crate::host::PizzaStatus> {
+        None
+    }
+
+    /// Chess's state for the control API's `status`.
+    fn chess_status(&self) -> Option<ChessStatus> {
         None
     }
 

@@ -82,6 +82,9 @@ fn the_computer_plays_what_its_search_chose_once_the_interval_has_passed() {
         // The turn begins with the tick as the table is laid.
         let state = &mut table(START, "e2e4", against(level), View::default());
         let before = state.game().clone();
+        // Their searches choose within the first quota, and the action then
+        // waits for the interval.
+        assert_eq!(state.search(), Some(Search::Chosen), "{level:?}");
         wait(state, ticks(MOVE_INTERVAL) - 2);
         assert_eq!(state.game(), &before, "{level:?} waits out the interval");
         wait(state, 1);
@@ -93,6 +96,7 @@ fn the_computer_plays_what_its_search_chose_once_the_interval_has_passed() {
             state.game().moves().last().copied(),
         );
         assert_eq!(state.settle(), None);
+        assert_eq!(state.search(), None);
         tap_square(state, square("d2"));
         assert_eq!(state.controls().selection(), Some(square("d2")));
     }
@@ -105,6 +109,7 @@ fn hard_looks_at_a_quota_of_positions_a_tick_and_waits_for_the_next() {
     // The turn began with a quota under way, and its first tick set another
     // going. Until the next tick, the search takes no more.
     assert_eq!(state.settle(), Some(2 * SEARCH_QUOTA));
+    assert_eq!(state.search(), Some(Search::Thinking));
     thread::sleep(Duration::from_millis(20));
     assert_eq!(state.settle(), Some(2 * SEARCH_QUOTA));
     wait(state, 1);

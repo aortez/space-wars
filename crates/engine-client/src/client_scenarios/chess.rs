@@ -12,9 +12,16 @@ use std::cell::Cell;
 use std::path::Path;
 use std::time::Duration;
 
+use engine_chess::{Color, DrawReason, Outcome};
 use engine_chess_save::{Found, GameId, Slot};
-use engine_common::{Action, RenderFrame, Scenario, Settings, StepResult, TickModel};
-use scenario_chess::{Button, ChessAction, ChessConfig, ChessScenario, ChessState, View};
+use engine_common::{
+    Action, ClockChessColor, ClockChessDecider, ClockChessResult, RenderFrame, Scenario, Settings,
+    StepResult, TickModel,
+};
+use scenario_chess::menu::{Mode, Page};
+use scenario_chess::{
+    Button, ChessAction, ChessConfig, ChessScenario, ChessState, Level, Player, Search, View,
+};
 
 use super::{
     ClientScenario, LauncherCategory, RenderBackend, ScenarioAsset, ScenarioCapabilities,
@@ -131,6 +138,201 @@ impl Saving {
             let pending = status.pending;
             tracing::warn!(pending, error, "chess's game did not reach the disk.");
         }
+    }
+}
+
+/// Chess as the control API's `status` shows it, on its `chess=` line.
+/// `version` changes whenever a field changes what it means.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct ChessStatus {
+    pub version: u32,
+    /// The host's number for this chess, and whether play is paused.
+    pub scenario_revision: u64,
+    pub paused: bool,
+    /// The number of the game on the board, how many actions it has
+    /// accepted, and the seed that plays it the same way again.
+    pub game: u64,
+    pub actions: u32,
+    pub seed: u64,
+    pub white: SideStatus,
+    pub black: SideStatus,
+    /// The position as FEN.
+    pub position: String,
+    pub side_to_move: ClockChessColor,
+    /// The number of the move to come, as chess counts moves.
+    pub move_number: u32,
+    pub check: bool,
+    /// The last move played, as `e2e4` or `e7e8q`.
+    pub last_move: Option<String>,
+    /// Where the computer's turn stands, while the computer is to move:
+    /// `thinking`, or `chosen` once its action waits only for the interval.
+    pub search: Option<&'static str>,
+    /// How the game ended, once it has.
+    pub result: Option<ClockChessResult>,
+    /// How long before two computers play again, while their result shows.
+    pub next_game_in_ms: Option<u64>,
+    /// The menu's page while it is open: `entry`, `new-game`, `watch` or
+    /// `replace`.
+    pub menu: Option<&'static str>,
+    /// What the menu's pages have chosen for the games they start.
+    pub setup: SetupStatus,
+    /// The game kept for people to continue: `none`, `unfinished`,
+    /// `finished` or `unreadable`.
+    pub kept: &'static str,
+    /// Whether the game on the board is the kept game.
+    pub kept_on_board: bool,
+    /// The kept game's file: `off` when chess has none, or else `saved`,
+    /// `saving` while a write is under way, or `failed` until a write
+    /// succeeds.
+    pub save: &'static str,
+}
+
+/// Who plays a side.
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+pub(crate) struct SideStatus {
+    /// `human` or `computer`.
+    pub player: &'static str,
+    /// The computer's level: `easy`, `normal` or `hard`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<&'static str>,
+}
+
+/// What the menu's pages have chosen.
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+pub(crate) struct SetupStatus {
+    /// `one-player` or `two-players`.
+    pub mode: &'static str,
+    /// The side that the person plays against the computer.
+    pub side: ClockChessColor,
+    /// The computer's level against a person.
+    pub level: &'static str,
+    /// The computers' levels in a game to watch.
+    pub white: &'static str,
+    pub black: &'static str,
+}
+
+/// The version of [`ChessStatus`].
+const STATUS_VERSION: u32 = 1;
+
+impl ChessStatus {
+    fn of(state: &ChessState, saving: Option<&Saving>) -> Self {
+        let game = state.game();
+        let position = game.position();
+        let revision = game.revision();
+        let players = state.players();
+        let setup = state.menu().setup();
+        let kept = match state.kept() {
+            Found::Empty => "none",
+            Found::Kept(checkpoint) if checkpoint.outcome().is_some() => "finished",
+            Found::Kept(_) => "unfinished",
+            Found::Unreadable(_) => "unreadable",
+        };
+        let save = saving.map_or("off", |saving| {
+            let status = saving.slot.status();
+            if status.error.is_some() {
+                "failed"
+            } else if status.pending {
+                "saving"
+            } else {
+                "saved"
+            }
+        });
+        Self {
+            version: STATUS_VERSION,
+            scenario_revision: 0,
+            paused: false,
+            game: revision.session,
+            actions: revision.actions,
+            seed: state.seed(),
+            white: SideStatus::of(players.white),
+            black: SideStatus::of(players.black),
+            position: position.to_string(),
+            side_to_move: color(position.side_to_move()),
+            move_number: position.fullmove_number(),
+            check: position.is_check(),
+            last_move: game.moves().last().map(ToString::to_string),
+            search: state.search().map(|search| match search {
+                Search::Thinking => "thinking",
+                Search::Chosen => "chosen",
+            }),
+            result: game.outcome().map(result),
+            next_game_in_ms: state
+                .next_game_in()
+                .map(|left| u64::try_from(left.as_millis()).unwrap_or(u64::MAX)),
+            menu: state.menu().page().map(|page| match page {
+                Page::Entry => "entry",
+                Page::NewGame => "new-game",
+                Page::Watch => "watch",
+                Page::Replace => "replace",
+            }),
+            setup: SetupStatus {
+                mode: match setup.mode {
+                    Mode::OnePlayer => "one-player",
+                    Mode::TwoPlayers => "two-players",
+                },
+                side: color(setup.side),
+                level: level(setup.level),
+                white: level(setup.white),
+                black: level(setup.black),
+            },
+            kept,
+            kept_on_board: state.is_kept(),
+            save,
+        }
+    }
+}
+
+impl SideStatus {
+    fn of(player: Player) -> Self {
+        match player {
+            Player::Human => Self {
+                player: "human",
+                level: None,
+            },
+            Player::Computer(chosen) => Self {
+                player: "computer",
+                level: Some(level(chosen)),
+            },
+        }
+    }
+}
+
+// Sides and results take the words of the Clock's chess, so that the
+// control API names them one way.
+fn color(color: Color) -> ClockChessColor {
+    match color {
+        Color::White => ClockChessColor::White,
+        Color::Black => ClockChessColor::Black,
+    }
+}
+
+fn result(outcome: Outcome) -> ClockChessResult {
+    let (winner, by) = match outcome {
+        Outcome::Checkmate { winner } => (Some(winner), ClockChessDecider::Checkmate),
+        Outcome::Resignation { winner } => (Some(winner), ClockChessDecider::Resignation),
+        Outcome::Draw(reason) => (
+            None,
+            match reason {
+                DrawReason::Stalemate => ClockChessDecider::Stalemate,
+                DrawReason::DeadPosition => ClockChessDecider::DeadPosition,
+                DrawReason::FivefoldRepetition => ClockChessDecider::FivefoldRepetition,
+                DrawReason::SeventyFiveMoves => ClockChessDecider::SeventyFiveMoves,
+                DrawReason::ThreefoldClaim => ClockChessDecider::ThreefoldClaim,
+                DrawReason::FiftyMoveClaim => ClockChessDecider::FiftyMoveClaim,
+            },
+        ),
+    };
+    ClockChessResult {
+        winner: winner.map(color),
+        by,
+    }
+}
+
+fn level(level: Level) -> &'static str {
+    match level {
+        Level::Easy => "easy",
+        Level::Normal => "normal",
+        Level::Hard => "hard",
     }
 }
 
@@ -285,6 +487,10 @@ impl ClientScenario for ChessClientScenario {
         {
             saving.flush();
         }
+    }
+
+    fn chess_status(&self) -> Option<ChessStatus> {
+        Some(ChessStatus::of(&self.state, self.saving.as_ref()))
     }
 
     fn set_viewport(&mut self, viewport: Viewport) {

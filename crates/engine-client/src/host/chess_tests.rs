@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::path::Path;
 use std::rc::Rc;
+use std::thread;
 
 use super::*;
 use crate::client_scenarios::{ChessClientScenario, LauncherCategory};
@@ -19,6 +20,7 @@ use scenario_chess::controls::{Focus, Modal};
 use scenario_chess::layout::{ActionKind, DialogButton, Toward, centre, promotion_squares};
 use scenario_chess::menu::{Page, Row};
 use scenario_chess::{Button, Buttons, ChessState, Level, PROMOTIONS, Player, Players, View};
+use serde_json::json;
 
 /// The HyperPixel, the Picade and the HyperPixel upright.
 const SCREENS: [Viewport; 3] = [
@@ -148,6 +150,14 @@ impl Session {
     fn chess(&self) -> &ChessState {
         let any = self.scenario.inner.as_any();
         any.downcast_ref::<ChessClientScenario>().unwrap().state()
+    }
+
+    /// Chess's line of the control API's `status`, as the host publishes
+    /// it after each update.
+    fn status(&mut self) -> serde_json::Value {
+        self.controls
+            .publish_chess_status(&self.scenario, 1, self.paused);
+        serde_json::to_value(self.controls.chess_status().unwrap()).unwrap()
     }
 
     fn chess_mut(&mut self) -> &mut ChessState {
@@ -677,6 +687,10 @@ fn a_game_that_cannot_be_written_says_so_until_a_retry_writes_it() {
     session.wait_until(ChessState::unsaved, "the failed write");
     let status = scenario_chess::screen::status(session.chess());
     assert_eq!(status[2].map(|line| line.text), Some("Not saved"));
+    let status = session.status();
+    assert_eq!(status["save"], "failed");
+    assert_eq!(status["kept"], "unfinished");
+    assert_eq!(status["kept_on_board"], true);
     // Play goes on meanwhile. The move's own write fails too, and a pause
     // waits for it.
     session.play(Device::Keyboard, "e2e4");
@@ -693,6 +707,165 @@ fn a_game_that_cannot_be_written_says_so_until_a_retry_writes_it() {
     assert_eq!(Checkpoint::decode(&kept).unwrap().actions(), 1);
     let status = scenario_chess::screen::status(session.chess());
     assert_ne!(status[2].map(|line| line.text), Some("Not saved"));
+    assert_eq!(session.status()["save"], "saved");
+}
+
+#[test]
+fn chess_publishes_its_game_and_its_menu_for_the_control_api() {
+    // Chess opens on its menu, over a game for two at the start.
+    let mut session = Session::new();
+    let number = session.chess().game().revision().session;
+    assert_eq!(
+        session.status(),
+        json!({
+            "version": 1,
+            "scenario_revision": 1,
+            "paused": false,
+            "game": number,
+            "actions": 0,
+            "seed": number,
+            "white": {"player": "human"},
+            "black": {"player": "human"},
+            "position": START,
+            "side_to_move": "white",
+            "move_number": 1,
+            "check": false,
+            "last_move": null,
+            "search": null,
+            "result": null,
+            "next_game_in_ms": null,
+            "menu": "entry",
+            "setup": {
+                "mode": "one-player",
+                "side": "white",
+                "level": "normal",
+                "white": "normal",
+                "black": "normal",
+            },
+            "kept": "none",
+            "kept_on_board": false,
+            "save": "off",
+        })
+    );
+    session.paused = true;
+    assert_eq!(session.status()["paused"], true);
+    session.paused = false;
+
+    // The pages of the menu, and what they choose.
+    session.choose(Device::Keyboard, Row::Watch);
+    session.change(Device::Keyboard, Row::White, true);
+    session.change(Device::Keyboard, Row::Black, false);
+    let status = session.status();
+    assert_eq!(status["menu"], "watch");
+    assert_eq!(status["setup"]["white"], "hard");
+    assert_eq!(status["setup"]["black"], "easy");
+    session.key(GameKey::Back);
+    assert_eq!(session.status()["menu"], "entry");
+    session.choose(Device::Keyboard, Row::NewGame);
+    assert_eq!(session.status()["menu"], "new-game");
+    session.change(Device::Keyboard, Row::Mode, true);
+    assert_eq!(session.status()["setup"]["mode"], "two-players");
+    session.change(Device::Keyboard, Row::Mode, true);
+    session.change(Device::Keyboard, Row::Side, true);
+    session.change(Device::Keyboard, Row::Level, false);
+    session.choose(Device::Keyboard, Row::Start);
+
+    // A game against the computer at Easy, as Black, kept for the person.
+    let status = session.status();
+    assert_eq!(status["menu"], json!(null));
+    assert_eq!(
+        status["setup"],
+        json!({
+            "mode": "one-player",
+            "side": "black",
+            "level": "easy",
+            "white": "hard",
+            "black": "easy",
+        })
+    );
+    assert_eq!(
+        status["white"],
+        json!({"player": "computer", "level": "easy"})
+    );
+    assert_eq!(status["black"], json!({"player": "human"}));
+    assert_eq!(status["kept"], "unfinished");
+    assert_eq!(status["kept_on_board"], true);
+    // The computer's search thinks, then its move waits for the interval.
+    // Real time passes between the updates, for the search.
+    let mut searches = Vec::new();
+    while session.chess().game().moves().is_empty() {
+        let search = session.status()["search"].clone();
+        if searches.last() != Some(&search) {
+            searches.push(search);
+        }
+        thread::sleep(Duration::from_millis(5));
+        session.tick();
+    }
+    assert!(
+        searches == [json!("thinking"), json!("chosen")] || searches == [json!("chosen")],
+        "{searches:?}"
+    );
+    let status = session.status();
+    let played = session.chess().game().moves()[0];
+    assert_eq!(status["search"], json!(null));
+    assert_eq!(status["actions"], 1);
+    assert_eq!(status["side_to_move"], "black");
+    assert_eq!(status["move_number"], 1);
+    assert_eq!(status["last_move"], json!(played.to_string()));
+    assert_eq!(
+        status["position"],
+        json!(session.chess().game().position().to_string())
+    );
+
+    // Over the kept game, a new game for people asks first.
+    session.act(Device::Keyboard, ActionKind::Menu);
+    session.choose(Device::Keyboard, Row::NewGame);
+    session.choose(Device::Keyboard, Row::Start);
+    assert_eq!(session.status()["menu"], "replace");
+    session.key(GameKey::Back);
+    session.key(GameKey::Back);
+    session.choose(Device::Keyboard, Row::BackToGame);
+
+    // The person resigns.
+    session.act(Device::Taps, ActionKind::Resign);
+    session.answer(Device::Taps, DialogButton::Resign);
+    let status = session.status();
+    assert_eq!(
+        status["result"],
+        json!({"winner": "white", "by": "resignation"})
+    );
+    assert_eq!(status["kept"], "finished");
+
+    // A check, a stalemate, and two computers' checkmate, with the time
+    // before they play again.
+    session.start(START, "e2e4 f7f6 d1h5");
+    assert_eq!(session.status()["check"], true);
+    session.start("7k/8/6K1/5Q2/8/8/8/8 w - - 0 1", "f5f7");
+    let status = session.status();
+    assert_eq!(status["result"], json!({"winner": null, "by": "stalemate"}));
+    let computers = Players {
+        white: Player::Computer(Level::Easy),
+        black: Player::Computer(Level::Easy),
+    };
+    session
+        .chess_mut()
+        .start(game(START, "f2f3 e7e5 g2g4 d8h4"), computers, 1);
+    session.tick();
+    let status = session.status();
+    assert_eq!(
+        status["result"],
+        json!({"winner": "black", "by": "checkmate"})
+    );
+    let left = status["next_game_in_ms"].as_u64().unwrap();
+    assert!((9_900..10_000).contains(&left), "{left} ms");
+
+    // A file that cannot be read.
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join(engine_chess_save::FILE_NAME);
+    std::fs::write(file, b"not a game").unwrap();
+    let status = Session::keeping_in(directory.path()).status();
+    assert_eq!(status["kept"], "unreadable");
+    assert_eq!(status["save"], "saved");
 }
 
 #[test]

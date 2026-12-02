@@ -68,6 +68,12 @@ impl Turn {
         self.revision
     }
 
+    /// Whether the search had chosen the computer's action by the turn's
+    /// last tick, so that the action waits only for the interval.
+    pub(crate) fn has_chosen(&self) -> bool {
+        self.search.last().finished
+    }
+
     /// Lets `elapsed` of play pass and sets the search's next quota going.
     /// Returns what the computer plays once the search has finished and the
     /// turn has lasted [`MOVE_INTERVAL`].
