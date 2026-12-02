@@ -5,10 +5,10 @@ use super::*;
 use crate::controls::Notice;
 use crate::layout::{DialogButton, Toward, View};
 use crate::tests::{
-    COMPUTER_PLAYS_BLACK, DANCE, START, VIEWS, hot_seat, mv, press, square, table, tap_action,
-    tap_dialog, tap_square, ticks, wait,
+    COMPUTER_PLAYS_BLACK, DANCE, START, VIEWS, hot_seat, mv, opened, press, square, table,
+    tap_action, tap_dialog, tap_square, ticks, wait,
 };
-use crate::{Button, ChessConfig, ChessScenario, MOVE_TIME, Players};
+use crate::{Button, ChessConfig, ChessScenario, Layout, MOVE_TIME, Players};
 
 /// More views than the game must serve: a wide desktop window and a square
 /// one.
@@ -397,6 +397,176 @@ fn the_cursor_rings_its_square_or_its_action() {
 }
 
 #[test]
+fn the_menu_shows_its_page_on_a_card_over_the_board_darkened() {
+    for view in VIEWS.into_iter().chain(MORE_VIEWS) {
+        // The setup of a new game, the cursor on the side to play.
+        let state = &mut opened(Players::HOT_SEAT, view);
+        press(state, Button::Confirm);
+        press(state, Button::Down);
+        let layout = *state.layout();
+        let board = layout.board().unwrap();
+        let menu = state.menu();
+        let card = menu.card(&layout);
+        let frame = draw(state);
+        let filled = |z, area, color| {
+            polygons(&frame, z).iter().any(|polygon| {
+                near(bounds(&polygon.points), area) && polygon.fill == Some(Fill::new(color))
+            })
+        };
+        assert!(filled(VEIL_LAYER, board.bounds(), VEIL), "{view:?}");
+        assert!(filled(CHOICE_LAYER, card.frame, DIALOG));
+        // The title stands in the middle of the card's line.
+        let title = text(&frame, "New Game");
+        assert_eq!(title.anchor, TextAnchor::Center);
+        assert!((title.position.x - centre(card.lines).x).abs() < 0.01);
+        assert!(crate::layout::contains(card.lines, title.position));
+        // Each row is a button with its label in the middle, and each row
+        // that holds a choice has an arrow at either end.
+        for (row, area) in menu.rows().into_iter().zip(&card.rows) {
+            assert!(filled(CHOICE_LAYER, *area, BUTTON), "{row:?}");
+            let label = text(&frame, &row_label(row, menu.setup()));
+            assert_eq!(label.position, centre(*area));
+            let arrows = polygons(&frame, CHOICE_LAYER)
+                .into_iter()
+                .filter(|polygon| {
+                    polygon.points.len() == 3
+                        && polygon
+                            .points
+                            .iter()
+                            .all(|&point| crate::layout::contains(*area, point))
+                })
+                .count();
+            assert_eq!(arrows, if row.is_choice() { 2 } else { 0 }, "{row:?}");
+        }
+        // The cursor's ring goes around the row it is on.
+        assert_eq!(menu.focus(), Row::Side);
+        let ring = ringed(&frame, CHOICE_LAYER).unwrap();
+        let area = card.rows[1];
+        assert!(crate::layout::contains(ring, area.min));
+        assert!(ring.width() > area.width() && ring.height() > area.height());
+        // Neither the status, the panel's actions nor the board's cursor
+        // show under the menu.
+        for words in ["White to move", "Resign", "Menu"] {
+            assert!(
+                texts(&frame).iter().all(|shown| shown.text != words),
+                "{words}"
+            );
+        }
+        assert_eq!(ringed(&frame, MARK_LAYER), None);
+    }
+}
+
+#[test]
+fn the_menu_says_what_each_page_and_row_is() {
+    let words = |state: &ChessState| -> Vec<String> {
+        texts(&draw(state))
+            .iter()
+            .map(|shown| shown.text.to_string())
+            .collect()
+    };
+    let state = &mut opened(Players::HOT_SEAT, View::default());
+    assert_eq!(words(state), ["Chess", "New Game", "Watch Computers"]);
+    press(state, Button::Confirm);
+    let new_game = [
+        "New Game",
+        "One player",
+        "Play as White",
+        "Computer: Normal",
+        "Start",
+        "Back",
+    ];
+    assert_eq!(words(state), new_game);
+    for button in [Button::Down, Button::Right, Button::Down, Button::Right] {
+        press(state, button);
+    }
+    let changed = [
+        "New Game",
+        "One player",
+        "Play as Black",
+        "Computer: Hard",
+        "Start",
+        "Back",
+    ];
+    assert_eq!(words(state), changed);
+    for button in [Button::Up, Button::Up, Button::Right] {
+        press(state, button);
+    }
+    assert_eq!(words(state), ["New Game", "Two players", "Start", "Back"]);
+    for button in [Button::Back, Button::Down, Button::Confirm, Button::Left] {
+        press(state, button);
+    }
+    let watch = [
+        "Watch Computers",
+        "White: Easy",
+        "Black: Normal",
+        "Start",
+        "Back",
+    ];
+    assert_eq!(words(state), watch);
+    // Over a game, the first page offers the way back to it.
+    let state = &mut hot_seat(START, "");
+    tap_action(state, ActionKind::Menu);
+    let entry = ["Chess", "New Game", "Watch Computers", "Back to game"];
+    assert_eq!(words(state), entry);
+}
+
+#[test]
+fn every_title_and_row_of_the_menu_fits_its_card() {
+    let rows = [
+        Row::NewGame,
+        Row::Watch,
+        Row::BackToGame,
+        Row::Mode,
+        Row::Side,
+        Row::Level,
+        Row::White,
+        Row::Black,
+        Row::Start,
+        Row::Back,
+    ];
+    let mut setups = Vec::new();
+    for mode in Mode::ALL {
+        for side in [Color::White, Color::Black] {
+            for level in Level::ALL {
+                setups.push(Setup {
+                    mode,
+                    side,
+                    level,
+                    white: level,
+                    black: level,
+                });
+            }
+        }
+    }
+    for view in VIEWS.into_iter().chain(MORE_VIEWS) {
+        let layout = Layout::new(view);
+        let size = layout.text_size();
+        let card = layout.card(1, 5);
+        // At the widest the client's font draws its letters.
+        let width = |words: &str| words.len() as f32 * 0.6 * size;
+        for page in [Page::Entry, Page::NewGame, Page::Watch] {
+            assert!(width(title(page)) <= card.lines.width(), "{page:?}");
+        }
+        for row in rows {
+            // A row's arrows stand just inside its ends.
+            let arrows = if row.is_choice() {
+                2.0 * (ARROW_INSET + ARROW) * size
+            } else {
+                0.0
+            };
+            for &setup in &setups {
+                let words = row_label(row, setup);
+                assert!(words.is_ascii(), "{words}");
+                assert!(
+                    width(&words) + arrows <= card.rows[0].width(),
+                    "{words} in {view:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_choice_darkens_the_board_and_rings_the_option_chosen() {
     for view in VIEWS {
         let state = &mut table(PROMOTING, "", Players::HOT_SEAT, view);
@@ -486,6 +656,19 @@ fn everything_drawn_lies_in_the_view() {
         let mut resigning = table(START, "", Players::HOT_SEAT, view);
         tap_action(&mut resigning, ActionKind::Resign);
         states.push(resigning);
+        // Each page of the menu, and the first over a game.
+        states.push(opened(Players::HOT_SEAT, view));
+        for row in [0, 1] {
+            let mut page = opened(Players::HOT_SEAT, view);
+            for _ in 0..row {
+                press(&mut page, Button::Down);
+            }
+            press(&mut page, Button::Confirm);
+            states.push(page);
+        }
+        let mut over_game = table(START, "", Players::HOT_SEAT, view);
+        tap_action(&mut over_game, ActionKind::Menu);
+        states.push(over_game);
         for state in &states {
             let frame = draw(state);
             let inside = |point: RenderPoint| {

@@ -1,6 +1,6 @@
-//! Standalone chess in the client. The keyboard, both controllers and the
-//! pointer drive the one cursor, and whoever is to move plays with any of
-//! them.
+//! Standalone chess in the client. It opens on chess's menu, which chooses
+//! the game. The keyboard, both controllers and the pointer drive the one
+//! cursor, and whoever is to move plays with any of them.
 
 use std::cell::Cell;
 use std::time::Duration;
@@ -17,7 +17,7 @@ use crate::render::{FrameLayout, Viewport};
 
 pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     id: "chess",
-    // Started by name until the launcher has chess's own menus (#400).
+    // Started by name until the launcher lists chess (#400).
     launcher_category: LauncherCategory::Hidden,
     capabilities: ScenarioCapabilities {
         benchmark: false,
@@ -29,7 +29,7 @@ pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
         captures_gamepad_start: false,
         captures_gamepad_select: false,
     },
-    controls_help: "Chess: two players share the screen and one cursor. Whoever is to move plays with the keyboard, either controller or a tap. Arrows, d-pad or left stick move the cursor. Enter, Space, Z or the bottom/South face button picks up a piece, then plays it on a square it may reach. X, Esc or the right/East face button puts the piece down or closes a choice. A tap on a square or a button does what moving there and confirming would. Claim draw and Resign wait beside or below the board. Esc pauses when nothing is picked up or open; P or Start always pauses.",
+    controls_help: "Chess: the menu starts a game for one player against the computer at Easy, Normal or Hard, or for two players sharing the screen and one cursor, or a game between two computers to watch. Whoever is to move plays with the keyboard, either controller or a tap. Arrows, d-pad or left stick move the cursor, and Left and Right change a choice on the menu. Enter, Space, Z or the bottom/South face button picks up a piece, then plays it on a square it may reach. X, Esc or the right/East face button puts the piece down, closes a choice or goes back a page of the menu. A tap on a square or a button does what moving there and confirming would. Claim draw, Resign and Menu wait beside or below the board. Esc pauses when there is nothing to put down, close or go back from; P or Start always pauses.",
     create,
 };
 
@@ -54,10 +54,16 @@ fn create(
 ) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
     let config = ChessConfig {
         view: view(viewport),
+        menu: true,
         ..ChessConfig::default()
     };
+    // The games that the menu starts draw their numbers and seeds in turn
+    // from this one, which differs each time chess opens, so that the
+    // computers play other games each time.
+    let draws = crate::match_world::fresh_seed(seed);
+    tracing::info!(draws, "opened chess on its menu.");
     Ok(Box::new(ChessClientScenario {
-        state: ChessScenario::init(config, seed),
+        state: ChessScenario::init(config, draws),
         viewport,
         back: false,
         interrupted: Cell::new(false),

@@ -1,5 +1,6 @@
 //! Standalone chess through the host: keys as the window passes them on, both
-//! controllers' seats, taps on the window, Escape and pauses.
+//! controllers' seats, taps on the window, Escape and pauses, on the board and
+//! on chess's menu.
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
@@ -11,10 +12,11 @@ use crate::input::{GameKey, GamepadInput, GamepadSeatInput, ScreenPointerEvent};
 use engine_chess::{
     Action as GameAction, Color, DrawReason, Game, Move, Outcome, Position, Square,
 };
-use engine_common::{PointerPhase, RenderPoint};
+use engine_common::{PointerPhase, RenderPoint, RenderRect};
 use scenario_chess::controls::{Focus, Modal};
 use scenario_chess::layout::{ActionKind, DialogButton, Toward, centre, promotion_squares};
-use scenario_chess::{Button, Buttons, ChessState, PROMOTIONS, Players, View};
+use scenario_chess::menu::{Page, Row};
+use scenario_chess::{Button, Buttons, ChessState, Level, PROMOTIONS, Player, Players, View};
 
 /// The HyperPixel, the Picade and the HyperPixel upright.
 const SCREENS: [Viewport; 3] = [
@@ -312,6 +314,57 @@ impl Session {
         panic!("the cursor never reached {kind:?}");
     }
 
+    /// Moves the menu's cursor up or down its page to `row`.
+    fn to_row(&mut self, device: Device, row: Row) {
+        for _ in 0..8 {
+            let menu = self.chess().menu();
+            let rows = menu.rows();
+            let index = |row| rows.iter().position(|&shown| shown == row).unwrap();
+            match index(menu.focus()).cmp(&index(row)) {
+                Ordering::Less => self.go(device, Toward::Down),
+                Ordering::Greater => self.go(device, Toward::Up),
+                Ordering::Equal => return,
+            }
+        }
+        panic!("the cursor never reached {row:?}");
+    }
+
+    /// Where the menu's page puts `row`.
+    fn row_area(&self, row: Row) -> RenderRect {
+        let menu = self.chess().menu();
+        let index = menu.rows().iter().position(|&shown| shown == row).unwrap();
+        menu.card(self.chess().layout()).rows[index]
+    }
+
+    /// Uses the menu's `row`: the cursor goes there and confirms, or a tap
+    /// lands in its middle.
+    fn choose(&mut self, device: Device, row: Row) {
+        if let Device::Taps = device {
+            self.tap(centre(self.row_area(row)));
+            return;
+        }
+        self.to_row(device, row);
+        self.confirm(device);
+    }
+
+    /// Changes the choice that the menu's `row` holds, to the next or the
+    /// one before: Right or Left on it, or a tap in its middle or on its
+    /// left third.
+    fn change(&mut self, device: Device, row: Row, forward: bool) {
+        if let Device::Taps = device {
+            let area = self.row_area(row);
+            let x = if forward {
+                centre(area).x
+            } else {
+                area.min.x + area.width() / 6.0
+            };
+            self.tap(RenderPoint::new(x, centre(area).y));
+            return;
+        }
+        self.to_row(device, row);
+        self.go(device, if forward { Toward::Right } else { Toward::Left });
+    }
+
     /// Answers the dialog that asks before a player resigns.
     fn answer(&mut self, device: Device, button: DialogButton) {
         if let Device::Taps = device {
@@ -337,10 +390,110 @@ fn chess_starts_by_name_and_stays_out_of_the_launcher() {
     let mut launcher = crate::client_scenarios::launcher_registrations();
     assert!(launcher.all(|shown| shown.id != "chess"));
 
+    // Chess opens on its menu, with the start waiting under it.
     let session = Session::new();
-    assert_eq!(session.chess().game(), &game(START, ""));
+    assert_eq!(session.chess().menu().page(), Some(Page::Entry));
+    assert_eq!(session.chess().game().position(), &Position::initial());
+    assert!(session.chess().game().moves().is_empty());
     assert_eq!(session.chess().players(), Players::HOT_SEAT);
     assert_eq!(session.chess().layout().view(), View::new(800.0, 480.0));
+    // Each opening draws its games from a number of its own.
+    let number = |session: &Session| session.chess().game().revision().session;
+    assert_ne!(number(&session), number(&Session::new()));
+}
+
+#[test]
+fn the_menu_chooses_games_with_the_keyboard_each_controller_and_taps() {
+    let against = |white, black| Players { white, black };
+    let (human, easy, normal, hard) = (
+        Player::Human,
+        Player::Computer(Level::Easy),
+        Player::Computer(Level::Normal),
+        Player::Computer(Level::Hard),
+    );
+    // Each way of playing sets up a game of its own.
+    type Setup = fn(&mut Session, Device);
+    let cases: [(Device, Setup, Players); 4] = [
+        (
+            Device::Keyboard,
+            |session, device| {
+                session.choose(device, Row::NewGame);
+                session.change(device, Row::Side, true);
+                session.change(device, Row::Level, true);
+                session.choose(device, Row::Start);
+            },
+            against(hard, human),
+        ),
+        (
+            Device::DPad(0),
+            |session, device| {
+                session.choose(device, Row::Watch);
+                session.change(device, Row::White, false);
+                session.change(device, Row::Black, true);
+                session.choose(device, Row::Start);
+            },
+            against(easy, hard),
+        ),
+        (
+            Device::Stick(1),
+            |session, device| {
+                session.choose(device, Row::NewGame);
+                session.change(device, Row::Mode, true);
+                session.choose(device, Row::Start);
+            },
+            Players::HOT_SEAT,
+        ),
+        (
+            Device::Taps,
+            |session, device| {
+                session.choose(device, Row::NewGame);
+                session.change(device, Row::Level, false);
+                session.choose(device, Row::Start);
+            },
+            against(human, easy),
+        ),
+    ];
+    for (device, set_up, players) in cases {
+        for viewport in SCREENS {
+            let mut session = Session::new();
+            session.viewport = viewport;
+            // The first update holds nothing, as when the launcher's button
+            // that started chess has been let go.
+            session.tick();
+            set_up(&mut session, device);
+            let chess = session.chess();
+            assert_eq!(chess.menu().page(), None, "{device:?} {viewport:?}");
+            assert_eq!(chess.players(), players, "{device:?} {viewport:?}");
+            assert_eq!(chess.game().position(), &Position::initial());
+            // The panel's Menu opens the menu over the game, and its row
+            // goes back to it.
+            let started = chess.game().revision().session;
+            session.act(device, ActionKind::Menu);
+            assert_eq!(session.chess().menu().page(), Some(Page::Entry));
+            session.choose(device, Row::BackToGame);
+            assert_eq!(session.chess().menu().page(), None, "{device:?}");
+            assert_eq!(session.chess().game().revision().session, started);
+        }
+    }
+    // A game against the computer that a person plays through the menu.
+    // Chess waits for whatever is held as it opens to be let go, so the
+    // first update holds nothing.
+    let mut session = Session::new();
+    session.tick();
+    session.choose(Device::Keyboard, Row::NewGame);
+    session.choose(Device::Keyboard, Row::Start);
+    assert_eq!(session.chess().players(), against(human, normal));
+    session.play(Device::Keyboard, "e2e4");
+    // The host's updates do not wait for the computer's search.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while session.chess().game().moves().len() < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the computer never moved"
+        );
+        session.tick();
+    }
+    assert_eq!(session.chess().players(), against(human, normal));
 }
 
 #[test]
@@ -486,7 +639,7 @@ fn escape_goes_back_before_it_pauses() {
     // What is open, and the Escapes it takes to close it all. Closing a
     // promotion's choice leaves its pawn picked up.
     type Open = fn(&mut Session);
-    let cases: [(&str, &str, &str, usize, Open); 4] = [
+    let cases: [(&str, &str, &str, usize, Open); 6] = [
         ("a piece picked up", START, "", 1, |session| {
             session.pick(Device::Keyboard, square("e2"));
         }),
@@ -504,6 +657,13 @@ fn escape_goes_back_before_it_pauses() {
         ),
         ("the resignation dialog", START, "", 1, |session| {
             session.act(Device::Keyboard, ActionKind::Resign);
+        }),
+        ("chess's menu", START, "", 1, |session| {
+            session.act(Device::Keyboard, ActionKind::Menu);
+        }),
+        ("a page of chess's menu", START, "", 2, |session| {
+            session.act(Device::Keyboard, ActionKind::Menu);
+            session.choose(Device::Keyboard, Row::Watch);
         }),
     ];
     for (what, fen, moves, escapes, open) in cases {
@@ -523,6 +683,15 @@ fn escape_goes_back_before_it_pauses() {
         open(&mut session);
         assert!(session.chess().can_go_back(), "{what} opens again");
     }
+    // The menu that chess opens on has no game to go back to, so Escape
+    // pauses at once.
+    let mut session = Session::new();
+    assert!(!session.chess().can_go_back());
+    session.key(GameKey::Back);
+    assert!(session.paused);
+    session.key(GameKey::Back);
+    assert!(!session.paused);
+    assert_eq!(session.chess().menu().page(), Some(Page::Entry));
 }
 
 #[test]

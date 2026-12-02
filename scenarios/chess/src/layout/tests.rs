@@ -82,6 +82,48 @@ fn everything_fits_in_the_view_without_overlapping() {
 }
 
 #[test]
+fn a_card_of_the_menu_stands_over_the_board_and_in_the_view() {
+    for (width, height) in VIEWS {
+        let view = View::new(width, height);
+        let layout = Layout::new(view);
+        let board = layout.board().unwrap().bounds();
+        let button = layout.action(ActionKind::Resign).height();
+        for rows in 1..=5 {
+            let card = layout.card(1, rows);
+            let name = format!("{rows} rows in {width}x{height}");
+            assert!(inside(card.frame, whole(view)), "{name}");
+            // As wide as the dialog, over the middle of the board.
+            assert!(card.frame.min.x > board.min.x && card.frame.max.x < board.max.x);
+            assert!(
+                (centre(card.frame).x - centre(board).x).abs() < 0.01,
+                "{name}"
+            );
+            assert!(inside(card.lines, card.frame), "{name}");
+            assert_eq!(card.rows.len(), rows);
+            for (index, row) in card.rows.iter().enumerate() {
+                assert!(inside(*row, card.frame), "{name}");
+                assert!((row.height() - button).abs() < 0.01, "{name}");
+                assert!(!overlap(*row, card.lines), "{name}");
+                assert_eq!(card.row_at(centre(*row)), Some(index), "{name}");
+                // Each row stands below the one before.
+                if let Some(above) = index.checked_sub(1).map(|above| card.rows[above]) {
+                    assert!(row.max.y < above.min.y, "{name}");
+                }
+            }
+            assert_eq!(card.row_at(centre(card.lines)), None, "{name}");
+        }
+    }
+    // A view too short for rows as tall as buttons gets shorter rows, and
+    // the card stays in it.
+    let view = View::new(800.0, 200.0);
+    let layout = Layout::new(view);
+    let card = layout.card(1, 5);
+    assert!(inside(card.frame, whole(view)));
+    assert!(card.rows[0].height() < layout.action(ActionKind::Resign).height());
+    assert!(card.rows[0].height() > 0.0);
+}
+
+#[test]
 fn the_board_takes_most_of_the_view_with_full_pieces() {
     for (width, height) in VIEWS {
         let layout = Layout::new(View::new(width, height));

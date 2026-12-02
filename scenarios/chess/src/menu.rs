@@ -1,0 +1,373 @@
+//! Chess's menu: the pages that choose a game, on a card over the board. Its
+//! first page offers a new game for people to play, a game between two
+//! computers to watch, and the way back to the game under the menu, if
+//! there is one. What the pages choose lasts from one game to the next.
+//!
+//! The pages take the same buttons and taps as the board. The rows of a page
+//! run down its card, and Up and Down move the cursor among them. Confirm
+//! or a tap uses the row the cursor is on. Left and Right change a row that
+//! holds a choice, such as the computer's level, and Confirm or a tap on it
+//! takes the next choice, or the one before for a tap on its left third.
+//! Back goes back a page, and so does a tap off the card.
+
+#[cfg(test)]
+mod tests;
+
+use std::time::Duration;
+
+use engine_chess::Color;
+use engine_common::RenderPoint;
+
+use crate::keys::{Button, Buttons, Keys};
+use crate::layout::{Card, Layout, Toward, contains};
+use crate::{Level, Player, Players};
+
+/// A page of the menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    /// The first page, which leads to the others.
+    Entry,
+    /// The setup of a new game with people in it.
+    NewGame,
+    /// The setup of a game between two computers.
+    Watch,
+}
+
+/// Who plays a new game with people in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// A person against the computer.
+    OnePlayer,
+    /// Two people at one screen.
+    TwoPlayers,
+}
+
+impl Mode {
+    pub const ALL: [Self; 2] = [Self::OnePlayer, Self::TwoPlayers];
+}
+
+/// What the menu's pages have chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Setup {
+    pub mode: Mode,
+    /// The side the person plays against the computer.
+    pub side: Color,
+    /// The computer's level against a person.
+    pub level: Level,
+    /// The computers' levels in a game to watch.
+    pub white: Level,
+    pub black: Level,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            mode: Mode::OnePlayer,
+            side: Color::White,
+            level: Level::Normal,
+            white: Level::Normal,
+            black: Level::Normal,
+        }
+    }
+}
+
+impl Setup {
+    /// Who plays a new game with people in it.
+    pub fn players(self) -> Players {
+        let computer = Player::Computer(self.level);
+        match (self.mode, self.side) {
+            (Mode::TwoPlayers, _) => Players::HOT_SEAT,
+            (Mode::OnePlayer, Color::White) => Players {
+                white: Player::Human,
+                black: computer,
+            },
+            (Mode::OnePlayer, Color::Black) => Players {
+                white: computer,
+                black: Player::Human,
+            },
+        }
+    }
+
+    /// Who plays a game to watch.
+    pub fn watched(self) -> Players {
+        Players {
+            white: Player::Computer(self.white),
+            black: Player::Computer(self.black),
+        }
+    }
+}
+
+/// A row of a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row {
+    /// Opens the setup of a new game with people in it.
+    NewGame,
+    /// Opens the setup of a game to watch.
+    Watch,
+    /// Closes the menu, back to the game under it.
+    BackToGame,
+    /// Chooses [`Setup::mode`].
+    Mode,
+    /// Chooses [`Setup::side`].
+    Side,
+    /// Chooses [`Setup::level`].
+    Level,
+    /// Chooses [`Setup::white`].
+    White,
+    /// Chooses [`Setup::black`].
+    Black,
+    /// Starts the game that the page sets up.
+    Start,
+    /// Goes back to the first page.
+    Back,
+}
+
+impl Row {
+    /// Whether the row holds a choice, which Left and Right change.
+    pub fn is_choice(self) -> bool {
+        matches!(
+            self,
+            Self::Mode | Self::Side | Self::Level | Self::White | Self::Black
+        )
+    }
+}
+
+/// What the menu has chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pick {
+    /// The game under the menu, to go back to.
+    Close,
+    /// A new game, played by these players.
+    Play(Players),
+}
+
+/// The menu: the page shown, while it is open, the row the cursor is on and
+/// what the pages have chosen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Menu {
+    page: Option<Page>,
+    focus: Row,
+    /// Whether the menu was opened over a game that it may go back to.
+    over_game: bool,
+    setup: Setup,
+    keys: Keys,
+}
+
+impl Menu {
+    /// A menu that is closed or, if `open`, open on its first page over a
+    /// game that it cannot go back to. Every button held as it opens must be
+    /// let go before it acts.
+    pub(crate) fn new(open: bool) -> Self {
+        let mut menu = Self {
+            page: None,
+            focus: Row::NewGame,
+            over_game: false,
+            setup: Setup::default(),
+            keys: Keys::new(),
+        };
+        if open {
+            menu.show(Page::Entry, None);
+        }
+        menu
+    }
+
+    /// The page shown, while the menu is open.
+    pub fn page(&self) -> Option<Page> {
+        self.page
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.page.is_some()
+    }
+
+    /// The row the cursor is on, while the menu is open.
+    pub fn focus(&self) -> Row {
+        self.focus
+    }
+
+    pub fn setup(&self) -> Setup {
+        self.setup
+    }
+
+    /// The rows of the page shown, from the top.
+    pub fn rows(&self) -> Vec<Row> {
+        match self.page {
+            None => Vec::new(),
+            Some(Page::Entry) if self.over_game => vec![Row::NewGame, Row::Watch, Row::BackToGame],
+            Some(Page::Entry) => vec![Row::NewGame, Row::Watch],
+            Some(Page::NewGame) => match self.setup.mode {
+                Mode::OnePlayer => vec![Row::Mode, Row::Side, Row::Level, Row::Start, Row::Back],
+                Mode::TwoPlayers => vec![Row::Mode, Row::Start, Row::Back],
+            },
+            Some(Page::Watch) => vec![Row::White, Row::Black, Row::Start, Row::Back],
+        }
+    }
+
+    /// The card of the page shown. Its one line of text is the page's
+    /// title.
+    pub fn card(&self, layout: &Layout) -> Card {
+        layout.card(1, self.rows().len())
+    }
+
+    /// Whether Back would go back a page, or back to the game.
+    pub fn can_go_back(&self) -> bool {
+        match self.page {
+            None => false,
+            Some(Page::Entry) => self.over_game,
+            Some(Page::NewGame | Page::Watch) => true,
+        }
+    }
+
+    /// Opens the first page over the game, which the menu may go back to.
+    /// It takes the buttons over from `keys`, which saw them until now, and
+    /// whatever is held as it opens must be let go before it acts.
+    pub(crate) fn open(&mut self, keys: &Keys) {
+        self.over_game = true;
+        self.show(Page::Entry, None);
+        self.keys.take_over(keys);
+    }
+
+    pub(crate) fn keys(&self) -> &Keys {
+        &self.keys
+    }
+
+    pub(crate) fn close(&mut self) {
+        self.page = None;
+    }
+
+    /// Takes the buttons held now. Each button acts as it goes down, and a
+    /// direction steps again while it is held.
+    pub(crate) fn hold(&mut self, held: Buttons) -> Option<Pick> {
+        for button in self.keys.hold(held).iter() {
+            let pick = self.press(button);
+            if pick.is_some() {
+                return pick;
+            }
+        }
+        None
+    }
+
+    /// Takes one press of `button`, as from a key that the host passes on,
+    /// whatever is held.
+    pub(crate) fn press(&mut self, button: Button) -> Option<Pick> {
+        match button {
+            Button::Confirm => self.confirm(),
+            Button::Back => self.back(),
+            direction => {
+                self.step(direction);
+                None
+            }
+        }
+    }
+
+    /// Takes a tap at `point`: on a row it is the cursor moving there and
+    /// Confirm, but for a tap on the left third of a choice, which takes the
+    /// choice before. A tap off the card goes back.
+    pub(crate) fn tap(&mut self, layout: &Layout, point: RenderPoint) -> Option<Pick> {
+        let card = self.card(layout);
+        if !contains(card.frame, point) {
+            return self.back();
+        }
+        let index = card.row_at(point)?;
+        let row = self.rows()[index];
+        self.focus = row;
+        let area = card.rows[index];
+        if row.is_choice() && point.x < area.min.x + area.width() / 3.0 {
+            self.change(row, false);
+            return None;
+        }
+        self.confirm()
+    }
+
+    /// Takes an interruption, such as a pause or the window losing focus:
+    /// whatever is held now must be let go before it acts.
+    pub(crate) fn interrupt(&mut self) {
+        self.keys.interrupt();
+    }
+
+    /// Lets `elapsed` pass: a held direction may step again.
+    pub(crate) fn tick(&mut self, elapsed: Duration) {
+        if let Some(button) = self.keys.tick(elapsed) {
+            self.step(button);
+        }
+    }
+
+    fn confirm(&mut self) -> Option<Pick> {
+        match self.focus {
+            Row::NewGame => self.show(Page::NewGame, None),
+            Row::Watch => self.show(Page::Watch, None),
+            Row::BackToGame => return Some(Pick::Close),
+            Row::Start if self.page == Some(Page::Watch) => {
+                return Some(Pick::Play(self.setup.watched()));
+            }
+            Row::Start => return Some(Pick::Play(self.setup.players())),
+            Row::Back => return self.back(),
+            choice => self.change(choice, true),
+        }
+        None
+    }
+
+    /// Goes back a page, or back to the game from the first page.
+    fn back(&mut self) -> Option<Pick> {
+        match self.page? {
+            Page::Entry => return self.over_game.then_some(Pick::Close),
+            Page::NewGame => self.show(Page::Entry, Some(Row::NewGame)),
+            Page::Watch => self.show(Page::Entry, Some(Row::Watch)),
+        }
+        None
+    }
+
+    /// Moves the cursor a step `button`'s way among the rows, or changes the
+    /// choice it is on.
+    fn step(&mut self, button: Button) {
+        let rows = self.rows();
+        let Some(index) = rows.iter().position(|&row| row == self.focus) else {
+            return;
+        };
+        match button.toward() {
+            Some(Toward::Up) => self.focus = rows[index.saturating_sub(1)],
+            Some(Toward::Down) => self.focus = rows[(index + 1).min(rows.len() - 1)],
+            Some(Toward::Left) => self.change(self.focus, false),
+            Some(Toward::Right) => self.change(self.focus, true),
+            None => {}
+        }
+    }
+
+    /// Takes the next choice of `row`, or the one before, round and round.
+    fn change(&mut self, row: Row, forward: bool) {
+        let setup = &mut self.setup;
+        match row {
+            Row::Mode => setup.mode = turn(&Mode::ALL, setup.mode, forward),
+            Row::Side => setup.side = setup.side.opposite(),
+            Row::Level => setup.level = turn(&Level::ALL, setup.level, forward),
+            Row::White => setup.white = turn(&Level::ALL, setup.white, forward),
+            Row::Black => setup.black = turn(&Level::ALL, setup.black, forward),
+            _ => {}
+        }
+    }
+
+    /// Shows `page` with the cursor on `focus`, or else on its first row. A
+    /// direction held as it shows does not run on into it.
+    fn show(&mut self, page: Page, focus: Option<Row>) {
+        self.page = Some(page);
+        let first = self.rows()[0];
+        self.focus = focus.unwrap_or(first);
+        self.keys.stop_repeat();
+    }
+}
+
+/// The option after `now` among `options`, or the one before it, round and
+/// round.
+fn turn<T: Copy + PartialEq>(options: &[T], now: T, forward: bool) -> T {
+    let count = options.len();
+    let index = options
+        .iter()
+        .position(|&option| option == now)
+        .unwrap_or(0);
+    let next = if forward {
+        index + 1
+    } else {
+        index + count - 1
+    };
+    options[next % count]
+}

@@ -1,7 +1,8 @@
 //! What the screen shows: the board with the cursor on it, the panel of
-//! status and actions, and any choice open over the board. Drawing only reads
-//! the state, so the same state always gives the same frame, whichever
-//! renderer draws it.
+//! status and actions, and any choice open over the board, or else the
+//! board alone with the menu's page over it. Drawing only reads the state,
+//! so the same state always gives the same frame, whichever renderer draws
+//! it.
 //!
 //! The client draws text in pixels over every shape, so no shape here can
 //! cover text. Text goes only where nothing is drawn over it.
@@ -14,12 +15,13 @@ use engine_common::{
 };
 
 use crate::controls::{Focus, Modal, Notice};
-use crate::layout::{ActionKind, LINE, centre, promotion_squares};
-use crate::{ChessState, PROMOTIONS, Player};
+use crate::layout::{ActionKind, LINE, Layout, centre, promotion_squares};
+use crate::menu::{Menu, Mode, Page, Row, Setup};
+use crate::{ChessState, Level, PROMOTIONS, Player};
 
 /// The layers, from the bottom: the background, the board, the marks over it
-/// and the panel, the veil over the board while a choice is open, and the
-/// choice.
+/// and the panel, the veil over the board while a choice or the menu is
+/// open, and the choice or the menu's card.
 const BACKGROUND_LAYER: i32 = -1;
 const BOARD_LAYER: i32 = 0;
 const MARK_LAYER: i32 = 1;
@@ -45,13 +47,19 @@ const EDGE: RenderColor = RenderColor::rgb(0.55, 0.58, 0.64);
 /// The others stand on the board's light colour, as on its light squares.
 const OFFER_CHOSEN: RenderColor = RenderColor::rgb(0.70, 0.86, 0.98);
 pub const CURSOR: RenderColor = RenderColor::rgb(0.25, 0.70, 1.00);
-/// Darkens the board while a choice is open over it.
+/// Darkens the board while a choice or the menu is open over it.
 const VEIL: RenderColor = RenderColor::rgba(0.0, 0.0, 0.0, 0.5);
 
 /// The width of the cursor's ring, as a share of a square's side, and the
 /// least width, in pixels.
 const RING: f32 = 0.08;
 const LEAST_RING: f32 = 2.0;
+
+/// The arrows at the ends of a row of the menu that holds a choice: half
+/// their height, and how far in from the row's ends they stand, in text
+/// sizes.
+const ARROW: f32 = 0.35;
+const ARROW_INSET: f32 = 0.6;
 
 /// The most letters in a line of status, which the narrowest panel holds in
 /// the client's font.
@@ -152,6 +160,48 @@ pub fn label(kind: ActionKind, claiming: bool) -> &'static str {
         ActionKind::ClaimDraw if claiming => "Cancel claim",
         ActionKind::ClaimDraw => "Claim draw",
         ActionKind::Resign => "Resign",
+        ActionKind::Menu => "Menu",
+    }
+}
+
+/// The title of a page of the menu.
+pub fn title(page: Page) -> &'static str {
+    match page {
+        Page::Entry => "Chess",
+        Page::NewGame => "New Game",
+        Page::Watch => "Watch Computers",
+    }
+}
+
+/// What a row of the menu says, with the choice it holds.
+pub fn row_label(row: Row, setup: Setup) -> String {
+    match row {
+        Row::NewGame => "New Game".into(),
+        Row::Watch => "Watch Computers".into(),
+        Row::BackToGame => "Back to game".into(),
+        Row::Mode => match setup.mode {
+            Mode::OnePlayer => "One player",
+            Mode::TwoPlayers => "Two players",
+        }
+        .into(),
+        Row::Side => match setup.side {
+            Color::White => "Play as White",
+            Color::Black => "Play as Black",
+        }
+        .into(),
+        Row::Level => format!("Computer: {}", level_name(setup.level)),
+        Row::White => format!("White: {}", level_name(setup.white)),
+        Row::Black => format!("Black: {}", level_name(setup.black)),
+        Row::Start => "Start".into(),
+        Row::Back => "Back".into(),
+    }
+}
+
+fn level_name(level: Level) -> &'static str {
+    match level {
+        Level::Easy => "Easy",
+        Level::Normal => "Normal",
+        Level::Hard => "Hard",
     }
 }
 
@@ -230,8 +280,13 @@ pub fn frame(state: &ChessState) -> RenderFrame {
         &board,
         &state.presentation(),
     );
-    let controls = state.controls();
     let ring = (board.square_side() * RING).max(LEAST_RING);
+    if let Some(page) = state.menu().page() {
+        painter.fill(VEIL_LAYER, board.bounds(), VEIL);
+        menu(&mut painter, layout, state.menu(), page, ring);
+        return painter.frame;
+    }
+    let controls = state.controls();
     let panel = layout.status();
     let line = LINE * layout.text_size();
     for (index, shown) in status(state).into_iter().flatten().enumerate() {
@@ -290,6 +345,28 @@ pub fn frame(state: &ChessState) -> RenderFrame {
     painter.frame
 }
 
+/// The menu's page on its card: the title, then the rows, with the cursor's
+/// ring around the row it is on.
+fn menu(painter: &mut Painter, layout: &Layout, menu: &Menu, page: Page, ring: f32) {
+    let card = menu.card(layout);
+    let edge = (ring / 2.0).max(1.0);
+    painter.fill(CHOICE_LAYER, expand(card.frame, edge), EDGE);
+    painter.fill(CHOICE_LAYER, card.frame, DIALOG);
+    let line = LINE * layout.text_size();
+    let at = RenderPoint::new(centre(card.lines).x, card.lines.max.y - line / 2.0);
+    painter.text(at, title(page), TEXT, TextAnchor::Center);
+    let setup = menu.setup();
+    for (row, area) in menu.rows().into_iter().zip(card.rows) {
+        painter.button(CHOICE_LAYER, area, &row_label(row, setup), BUTTON);
+        if row.is_choice() {
+            painter.arrows(CHOICE_LAYER, area, SOFT_TEXT);
+        }
+        if row == menu.focus() {
+            painter.ring_around(CHOICE_LAYER, area, ring, CURSOR);
+        }
+    }
+}
+
 /// The pieces a pawn promoting on `to` may become, on their squares down
 /// the file, with the one chosen marked.
 fn promotion(
@@ -339,9 +416,42 @@ impl Painter {
             max,
             RenderPoint::new(min.x, max.y),
         ];
+        self.shape(z, points, color);
+    }
+
+    /// A shape filled in, with its corners counterclockwise.
+    fn shape(&mut self, z: i32, points: Vec<RenderPoint>, color: RenderColor) {
         self.frame.push_primitive(
             z,
             RenderPrimitive::Polygon(RenderPolygon::filled(points, color)),
+        );
+    }
+
+    /// Two small arrows just inside the ends of `area`, pointing out, that
+    /// say Left and Right change what it holds.
+    fn arrows(&mut self, z: i32, area: RenderRect, color: RenderColor) {
+        let y = centre(area).y;
+        let half = ARROW * self.text_size;
+        let left = area.min.x + ARROW_INSET * self.text_size;
+        let right = area.max.x - ARROW_INSET * self.text_size;
+        let point = RenderPoint::new;
+        self.shape(
+            z,
+            vec![
+                point(left, y),
+                point(left + half, y - half),
+                point(left + half, y + half),
+            ],
+            color,
+        );
+        self.shape(
+            z,
+            vec![
+                point(right, y),
+                point(right - half, y + half),
+                point(right - half, y - half),
+            ],
+            color,
         );
     }
 

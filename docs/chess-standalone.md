@@ -6,8 +6,9 @@ holds the game, who plays each side, where everything goes on the screen and
 the controls: a cursor, the piece picked up and any choice that is open. The
 rules stay with `engine-chess`, which decides what is legal, and
 `engine-chess-board` draws the board
-([Chess board drawing](chess-board.md)). The client starts it by name
-([In the client](#in-the-client)).
+([Chess board drawing](chess-board.md)). Chess's menu starts the games, for
+people to play or for two computers to watch ([The menu](#the-menu)). The
+client starts chess by name ([In the client](#in-the-client)).
 
 ![A middlegame with White's knight picked up, and a check after a tap on a piece of the player not to move, on an 800×480 screen](screenshots/chess-standalone/play-800x480.png)
 
@@ -23,7 +24,7 @@ right. Otherwise it lies below the board.
 | --- | --- | --- | --- | --- | --- |
 | 800×480, the HyperPixel | Beside, 308 wide | 456 | 53.6 | 19.2 | 53 high |
 | 1024×768, the Picade | Beside, 276 wide | 690 | 81.2 | 30.7 | 84 high |
-| 480×800, the HyperPixel upright | Below | 456 | 53.6 | 19.2 | 53 high, 222 wide |
+| 480×800, the HyperPixel upright | Below | 456 | 53.6 | 19.2 | 53 high, 144 wide |
 
 All sizes are in pixels. The text is 4% of the view's shorter side, and the
 buttons are 11%.
@@ -44,9 +45,11 @@ No line is longer than 15 letters, so that every line fits the narrowest
 panel, the Picade's. That panel is 276 pixels wide. The longest line,
 "Computer's turn", takes 237 pixels in Noto Sans and 250 in DejaVu Sans.
 
-Below the status, the panel offers the actions the game allows: Claim draw,
-while the player to move may claim a draw, and Resign. When nothing can be
-done, as after the game ends, the panel offers neither.
+Below the status, the panel offers its actions: Claim draw, while the
+player to move may claim a draw, Resign, while a person plays, and Menu,
+which opens chess's menu. When the game allows neither a claim nor a
+resignation, as after it ends, the panel offers only Menu. Below the board,
+the buttons run across the view, which may be wider than the board.
 
 The board shows its own marks: the last move, the piece picked up and the
 squares it may reach, a check and the result. The screen adds these:
@@ -64,7 +67,9 @@ squares it may reach, a check and the result. The screen adds these:
 
 The client draws text over every shape, so the screen puts no text where a
 shape could need to cover it. The status and the buttons' labels stay off
-the board, and the dialog's question and buttons stand over the veil.
+the board, and the dialog's question and buttons stand over the veil. While
+the menu is open, its card is the only text, since it may reach past the
+board in a square window.
 
 ## Controls
 
@@ -109,13 +114,52 @@ opens or closes does not run on into it or across the board.
 
 `ChessState::play` carries out an action chosen elsewhere, such as the
 computer's move, by the same rules. `ChessState::start` puts a new or
-restored game on the board with fresh controls.
+restored game on the board with fresh controls, and closes the menu.
+
+## The menu
+
+Chess's menu chooses the games. Chess opens on it, and the panel's Menu
+opens it over the game in play. Its page stands on a card over the middle of
+the board, which a veil darkens, and the panel shows neither status nor
+actions while the menu is open. The game under the menu waits: the
+computer's turn takes no more time, and its search no more positions, until
+the menu closes.
+
+| Page | Rows |
+| --- | --- |
+| Chess | New Game, Watch Computers, and Back to game when the menu was opened over a game |
+| New Game | One player or Two players. For one player, Play as White or Black, and Computer: Easy, Normal or Hard. Then Start and Back |
+| Watch Computers | White and Black, each Easy, Normal or Hard. Then Start and Back |
+
+The menu takes the same buttons and taps as the board. Up and Down move the
+cursor along the rows, and it stops at the first and the last. Confirm, or
+a tap, uses the row it is on. A row that holds a choice has an arrow at
+each end: Left and Right change it, round and round, and Confirm takes the
+next choice. A tap takes the next choice too, or the one before on the
+row's left third. Back goes back a page, to the row that opened it, and from
+the first page back to the game. A tap off the card does the same. On the
+menu that chess opens on, there is no game to go back to.
+
+Start begins a new game from the standard position, played as the page
+says. What the pages choose lasts from one game to the next while chess is
+open. Each game the menu starts takes a new number, and a new seed for the
+computer's play. They are drawn in turn, as SplitMix64 draws, from the
+number that the scenario starts with, so the same number draws the same
+games.
+
+The menu takes the buttons over from the controls as it opens, and the
+controls take them back as it closes. A button held then, such as the
+Confirm that opened the menu or started a game, acts only once it is let
+go. A direction held as a page shows does not run on down it.
+
+![Chess's menu over a game, and the setup of a new game against the computer with the cursor on its level](screenshots/chess-standalone/menu-800x480.png)
 
 ## In the client
 
-`engine-client --scenario chess` starts a game for two people at one
-screen. The launcher does not offer chess until chess has its own menus
-(#400).
+`engine-client --scenario chess` opens chess on its menu. The launcher does
+not offer chess yet (#400). Each time chess opens, the client draws a new
+number for the games that its menu starts, so that the computers play other
+games each time, and logs it with "opened chess on its menu".
 
 | | Keyboard | Controller |
 | --- | --- | --- |
@@ -129,8 +173,10 @@ move can play with any of them. A click works as a tap does.
 
 Escape goes back before it pauses. A step at a time, it closes a choice,
 stops a claim waiting for its move or puts down a piece picked up, as Back
-does. Closing a promotion's choice leaves its pawn picked up. Once there is
-nothing to go back from, Escape pauses. P and Start always pause.
+does. Closing a promotion's choice leaves its pawn picked up. On the menu,
+it goes back a page, and from the first page back to the game. Once there
+is nothing to go back from, as on the menu that chess opens on, Escape
+pauses. P and Start always pause.
 
 A pause, or the controls shown over the game, interrupts play. A button
 still held when play resumes, such as the one that chose Resume, acts only
@@ -158,8 +204,7 @@ speaks of the new position.
 The computer can play either side, or both, at Easy, Normal or Hard, the
 levels of the engine's search
 ([The levels](../crates/engine-chess/REFERENCE.md#the-levels-and-a-players-settings)).
-`Players` says who plays each side. The client still starts a game for two
-people, until chess's menus offer the computer (#400).
+`Players` says who plays each side, and chess's menu chooses them.
 
 While the computer is to move, the status says "Computer's turn", and its
 search runs on a thread of its own. The computer plays what the search
@@ -181,8 +226,8 @@ by it and by the number of actions the game has accepted. A game put back
 on the board with its seed is played the same way again, whatever its
 number.
 
-A pause holds the search once it has taken the quotas already set going,
-and the interval counts only time in play. The search works on a copy of
+A pause, or chess's menu, holds the search once it has taken the quotas
+already set going, and the interval counts only time in play. The search works on a copy of
 the game, and a turn is for one revision of it. As soon as the game moves
 on, as when a person resigns or a new game takes the board, the scenario
 drops the turn, and that ends its search. Leaving chess drops it the same
@@ -205,9 +250,15 @@ The scenario's own tests cover:
 - claims, resignation, the computer's turn and finished games;
 - the cursor's way to the panel and back, and its timing;
 - buttons held through a choice, an interruption or a new game;
-- the layout at five sizes;
-- every line of status, the panel, the cursor's ring, the veil, the picker
-  and the dialog in the frame;
+- the menu: each page and its rows, choices by buttons and by taps, Back and
+  taps off the card, the game waiting under the menu, the choices kept from
+  one game to the next, the number and seed of each game it starts, buttons
+  held as it opens and closes, and the buttons handed over as a tap opens or
+  closes it, after an interruption too;
+- the layout at five sizes, with the menu's card;
+- every line of status, the panel, the cursor's ring, the veil, the picker,
+  the dialog and the menu's card in the frame, and the words of every title
+  and row of the menu, each fitting its card;
 - moves in motion;
 - the computer's turns. Easy's and Normal's moves come as the interval ends,
   and Hard's once it has had a quota of positions for each tick. Each move
@@ -219,8 +270,8 @@ The scenario's own tests cover:
   same way under another number, and another seed plays it otherwise. Each
   action of each game has a seed of its own.
 
-`ui_render_tests::chess` in `engine-client` draws twelve screens at 800×480,
-1024×768 and 480×800. It draws them through the CPU raster and the vector
+`ui_render_tests::chess` in `engine-client` draws sixteen screens at
+800×480, 1024×768 and 480×800. It draws them through the CPU raster and the vector
 adapters, with the client's text overlay. The screens are these:
 
 - the start;
@@ -232,11 +283,14 @@ adapters, with the client's text overlay. The screens are these:
 - the resignation dialog;
 - checkmate and stalemate;
 - a knight halfway across;
-- the computer's turn.
+- the computer's turn;
+- the menu as chess opens on it, the setup of a new game, the setup of a
+  game to watch, and the menu over a game.
 
 The test checks three things in each capture. Nothing is drawn along the
-view's edges, so no line of status runs out of its panel. The status is
-written. The cursor's ring shows in its colour. The GPU scene must also plan
+view's edges, so no line of status runs out of its panel. The status, or
+the menu's title, is written. The cursor's ring shows in its colour, around
+the menu's row it is on while the menu is open. The GPU scene must also plan
 and tessellate each frame. The two adapters differ only where a piece's edge
 falls between pixels: the CPU raster draws the pieces' cells crisp, and the
 vector adapter blends their edges.
@@ -251,8 +305,14 @@ window feeds it: keys, both controllers' seats and clicks on the window.
 - The keys claim a draw as the position stands, a controller claims one by
   naming its move, the other resigns through the dialog, and taps resign
   as the window takes each of the three sizes.
-- Escape goes back from each of the four things it closes before it
-  pauses, and each opens again after the pause.
+- The keyboard, the first controller's D-pad, the second controller's stick
+  and taps each set up a game on the menu in each of the three sizes: one
+  player as Black against Hard, two computers at Easy and Hard, two players,
+  and one player against Easy. Each then opens the menu from the panel and
+  goes back to its game. A person plays the computer through the menu.
+- Escape goes back from each of the six things it closes, the menu and its
+  pages among them, before it pauses, and each opens again after the pause.
+  On the menu that chess opens on, Escape pauses at once.
 - A button held as play resumes acts only once it is let go.
 - Each key and controller button gives its button. The host's keys and the
   controllers' other buttons give none.

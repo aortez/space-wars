@@ -6,9 +6,8 @@ use engine_chess::{
 };
 use engine_common::{Action, PointerAction, PointerPhase, RenderPoint, Scenario};
 
-use crate::controls::{
-    ClaimOffer, Focus, Modal, NOTICE_TIME, Notice, REPEAT_DELAY, REPEAT_INTERVAL,
-};
+use crate::controls::{ClaimOffer, Focus, Modal, NOTICE_TIME, Notice};
+use crate::keys::{REPEAT_DELAY, REPEAT_INTERVAL};
 use crate::layout::{ActionKind, Arrangement, DialogButton, centre, promotion_squares};
 use crate::*;
 
@@ -61,6 +60,7 @@ pub(crate) fn table(fen: &str, moves: &str, players: Players, view: View) -> Che
         players,
         start: Position::initial(),
         view,
+        menu: false,
     };
     let mut state = ChessState::new(config, 1);
     state.start(game(fen, moves), players, SEED);
@@ -70,6 +70,20 @@ pub(crate) fn table(fen: &str, moves: &str, players: Players, view: View) -> Che
 
 pub(crate) fn hot_seat(fen: &str, moves: &str) -> ChessState {
     table(fen, moves, Players::HOT_SEAT, View::default())
+}
+
+/// Chess as the client opens it, on its menu, with a game of `players`
+/// waiting under it.
+pub(crate) fn opened(players: Players, view: View) -> ChessState {
+    let config = ChessConfig {
+        players,
+        view,
+        menu: true,
+        ..ChessConfig::default()
+    };
+    let mut state = ChessScenario::init(config, SEED);
+    hold(&mut state, &[]);
+    state
 }
 
 /// Takes one tick, and waits for the computer's search to take the quotas
@@ -87,6 +101,19 @@ pub(crate) fn wait(state: &mut ChessState, ticks: usize) {
 /// The ticks it takes for `duration` to pass.
 pub(crate) fn ticks(duration: Duration) -> usize {
     (duration.as_secs_f64() / TICK.as_secs_f64()).ceil() as usize
+}
+
+/// Ticks until the game accepts an action, and returns how many ticks that
+/// took.
+pub(crate) fn ticks_to_act(state: &mut ChessState) -> usize {
+    let revision = state.game().revision();
+    for taken in 1..=10 * ticks(MOVE_INTERVAL) {
+        hold(state, &[]);
+        if state.game().revision() != revision {
+            return taken;
+        }
+    }
+    panic!("no action came in ten intervals");
 }
 
 /// Holds `buttons` for one tick.
@@ -501,7 +528,8 @@ fn a_draw_is_claimed_as_the_position_stands_by_buttons_or_a_tap() {
                 Some(Outcome::Draw(DrawReason::ThreefoldClaim))
             );
             assert_eq!(state.game().moves().len(), 8);
-            assert_eq!(state.controls().focus(), Focus::Board);
+            // The claim is gone, and the cursor goes on to the menu.
+            assert_eq!(state.controls().focus(), Focus::Action(ActionKind::Menu));
         }
     }
     let fifty = &mut hot_seat("4k3/8/8/8/8/8/8/R3K3 w - - 100 80", "");
@@ -648,29 +676,32 @@ fn resigning_asks_first() {
 
 #[test]
 fn the_cursor_crosses_to_the_panel_and_back() {
-    let state = &mut hot_seat(START, "");
-    walk(state, square("h4"));
-    press(state, Button::Right);
-    assert_eq!(state.controls().focus(), Focus::Action(ActionKind::Resign));
-    for button in [Button::Right, Button::Up, Button::Down] {
-        press(state, button);
-        assert_eq!(state.controls().focus(), Focus::Action(ActionKind::Resign));
-    }
-    press(state, Button::Left);
-    assert_eq!(state.controls().focus(), Focus::Board);
-    assert_eq!(state.controls().cursor(), square("h4"));
-
-    let state = &mut hot_seat(START, DANCE);
-    walk(state, square("h4"));
     let focus = |state: &mut ChessState, button| {
         press(state, button);
         state.controls().focus()
     };
     let claim = Focus::Action(ActionKind::ClaimDraw);
     let resign = Focus::Action(ActionKind::Resign);
+    let menu = Focus::Action(ActionKind::Menu);
+    let state = &mut hot_seat(START, "");
+    walk(state, square("h4"));
+    assert_eq!(focus(state, Button::Right), resign);
+    for button in [Button::Right, Button::Up] {
+        assert_eq!(focus(state, button), resign);
+    }
+    assert_eq!(focus(state, Button::Down), menu);
+    assert_eq!(focus(state, Button::Down), menu);
+    assert_eq!(focus(state, Button::Up), resign);
+    assert_eq!(focus(state, Button::Left), Focus::Board);
+    assert_eq!(state.controls().cursor(), square("h4"));
+
+    let state = &mut hot_seat(START, DANCE);
+    walk(state, square("h4"));
     assert_eq!(focus(state, Button::Right), claim);
     assert_eq!(focus(state, Button::Down), resign);
-    assert_eq!(focus(state, Button::Down), resign);
+    assert_eq!(focus(state, Button::Down), menu);
+    assert_eq!(focus(state, Button::Down), menu);
+    assert_eq!(focus(state, Button::Up), resign);
     assert_eq!(focus(state, Button::Up), claim);
     assert_eq!(focus(state, Button::Up), claim);
     assert_eq!(focus(state, Button::Left), Focus::Board);
@@ -680,14 +711,18 @@ fn the_cursor_crosses_to_the_panel_and_back() {
     walk(state, square("d1"));
     assert_eq!(focus(state, Button::Down), claim);
     assert_eq!(focus(state, Button::Right), resign);
+    assert_eq!(focus(state, Button::Right), menu);
+    assert_eq!(focus(state, Button::Right), menu);
+    assert_eq!(focus(state, Button::Left), resign);
     assert_eq!(focus(state, Button::Left), claim);
     assert_eq!(focus(state, Button::Up), Focus::Board);
     assert_eq!(state.controls().cursor(), square("d1"));
 
-    // With nothing to offer, the cursor stays on the board.
+    // Once the game is over, the panel offers only the menu.
     let over = &mut hot_seat(START, "f2f3 e7e5 g2g4 d8h4");
     walk(over, square("h4"));
-    assert_eq!(focus(over, Button::Right), Focus::Board);
+    assert_eq!(focus(over, Button::Right), menu);
+    assert_eq!(focus(over, Button::Left), Focus::Board);
     assert_eq!(over.controls().cursor(), square("h4"));
 
     // An action that goes leaves the cursor on the next one offered, as
@@ -700,12 +735,12 @@ fn the_cursor_crosses_to_the_panel_and_back() {
         .unwrap();
     assert_eq!(state.controls().offers().claim, None);
     assert_eq!(state.controls().focus(), resign);
-    // And on the board once the game is over.
+    // And on the menu once the game is over.
     press(state, Button::Confirm);
     press(state, Button::Left);
     press(state, Button::Confirm);
     assert!(state.game().outcome().is_some());
-    assert_eq!(state.controls().focus(), Focus::Board);
+    assert_eq!(state.controls().focus(), menu);
 }
 
 #[test]
