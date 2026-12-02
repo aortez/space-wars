@@ -1182,6 +1182,67 @@ fn a_root_tip_kept_out_of_the_dirt_is_dropped_even_while_an_anchor_is_strained()
 }
 
 #[test]
+fn a_tree_short_of_water_grows_roots_from_less_than_the_margin_once_its_store_is_under_half() {
+    let (_, rounds) = grow_under(300, |_| FULL);
+    let records: Vec<&Record> = rounds.iter().flat_map(|r| &r.records).collect();
+    let mut brain = Conifer::default();
+    let root = records
+        .iter()
+        .find(|r| {
+            matches!(r.view.point.kind, Kind::Root | Kind::RootTip)
+                && r.view.point.attached
+                && r.bid.action == Action::Wait
+                && r.view.candidates.iter().any(|c| c.open[2])
+        })
+        .expect("no root waited beside open dirt");
+    let capacity = root.view.whole.capacity[1];
+    let (full, low) = (capacity.div_ceil(2), (capacity - 1) / 2);
+    let margin = Conifer::margin(&root.view.whole) as u64;
+    // The view taking up no water, with `spare` energy beyond its upkeep and
+    // `store` water in store.
+    let short = |spare: u64, store: u64| {
+        let mut view = root.view.clone();
+        view.whole.intake[1] = 0;
+        view.whole.intake[2] = view.whole.upkeep[2] + spare;
+        view.whole.stores[1] = store;
+        view
+    };
+    // From the margin, a root short of water grows another, into the richest
+    // soil first.
+    let thirst = brain.bid(&short(margin, full));
+    assert_eq!(thirst.action, Action::Grow(Role::Root));
+    // With less to spare, it waits while the tree's store of water is at
+    // least half full. Under half, it grows another from the surplus a branch
+    // grows from, as it would from the margin, and with less than that waits.
+    assert_eq!(brain.bid(&short(3, full)).action, Action::Wait);
+    assert_eq!(brain.bid(&short(3, low)), thirst);
+    assert_eq!(brain.bid(&short(2, low)).action, Action::Wait);
+    // It grows only into dirt that supplies at least `root_soil` of the
+    // water, where a new root takes up more than it costs. From the margin,
+    // it grows into poorer dirt all the same.
+    let least = brain.root_soil;
+    let poor = |mut view: View| {
+        for c in &mut view.candidates {
+            if let Some(soil) = &mut c.soil {
+                soil[1] = least - 1;
+            }
+        }
+        view
+    };
+    assert_eq!(brain.bid(&poor(short(3, low))).action, Action::Wait);
+    assert_eq!(
+        brain.bid(&poor(short(margin, full))).action,
+        Action::Grow(Role::Root)
+    );
+    // With `root_soil` at `u16::MAX`, no root grows from less than the margin.
+    let mut never = Conifer {
+        root_soil: u16::MAX,
+        ..Conifer::default()
+    };
+    assert_eq!(never.bid(&short(3, low)).action, Action::Wait);
+}
+
+#[test]
 fn a_grown_conifer_hangs_cones_and_drops_seeds_that_its_stores_pay_for() {
     let traits = Traits::default();
     let brain = Conifer::default();

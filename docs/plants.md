@@ -874,9 +874,10 @@ came after it, so a trained brain cannot yet tell a root out of the dirt.
 `Conifer` bids from fixed rules, with its shape in its fields: the first tier
 at height 3, a tier every 2 cells, a leader that stops at 14, roots no deeper
 than 6, new needles only where the light is at least 400, shaded needles
-dropped after 5 ticks, root tips dropped after 5 ticks out of the dirt, a
-hinge or anchor strained from half its safe load, and a root grown beside an
-anchor that carries as much.
+dropped after 5 ticks, roots grown from less than the margin only into dirt
+that supplies at least half of what runs short, root tips dropped after 5
+ticks out of the dirt, a hinge or anchor strained from half its safe load, and
+a root grown beside an anchor that carries as much.
 
 - **Start.** The seed starts the trunk straight up, and the trunk grows the
   first needle beside it. Hemmed in on both sides, as among grass blades, the
@@ -912,6 +913,17 @@ anchor that carries as much.
   nothing is strained.
 - **Roots** grow down or sideways, richest soil first, when water or nutrients
   run short and energy can keep another root, and beside a strained anchor.
+  Energy keeps another root from a surplus of 6 plus a quarter of upkeep, the
+  margin the leader climbs from. A tree paying for roots that take up nothing
+  can be short without it, so once its store of what runs short is under half,
+  a root grows another from a surplus of 3, as a branch does, though only into
+  dirt that supplies at least `root_soil`, 500, of what runs short. Under the
+  default physiology a new root there takes up at least half again the water
+  and nutrients it costs, and a tree short of what the dirt has little of, as
+  in a drought, grows no root that way. Without that, a seedling held to water
+  at 300, as under Limits and recovery below, grows roots there that take up
+  less water than they cost, and builds no wood once water returns ([Roots from
+  less than the margin](garden-lab.md#roots-from-less-than-the-margin-214)).
   When both are plentiful and energy is tight, root tips are dropped, but none
   while an anchor is strained. A living root tip out of the dirt for more than
   `root_bare_ticks`, 5, is dropped, as a shaded needle is, even while an
@@ -1029,6 +1041,12 @@ tests:
   out a tick longer is dropped, bidding as a needle kept in shade does. A root
   that another grew from is kept however long it is out, and a dead root while
   an anchor is strained.
+- **Roots from less than the margin:** a root that waits beside open dirt,
+  short of water with a surplus of 3, under the margin, waits while the tree's
+  store of water is at least half full. Under half, it grows the root it would
+  grow from the margin, and with a surplus under 3 it waits. Where no dirt
+  beside it supplies `root_soil` of water it waits, though from the margin it
+  grows into that dirt, and with `root_soil` at its most it waits.
 - **Seeds:** over 1000 ticks the bed's ledger balances every tick while cones
   drop seeds; cones grow only below the branch tips of a grown tree; no tree
   passes its cone or offspring limit; and each seed is a root in the top row

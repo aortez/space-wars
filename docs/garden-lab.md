@@ -1152,30 +1152,32 @@ anchors more to spare.
 Losing two of its roots leaves the conifer short of water. At tick 600 its 32
 roots take up 512, 16 each, against a water upkeep of 431, and two roots fewer
 cannot cover upkeep with an eighth and two to spare. A tree short of water or
-nutrients grows roots for them only from the margin, 113 for the conifer then,
-and it has 98 to spare. Roots cut away take their upkeep with them, 2 each, and
-six or more cut leave it the margin. Roots a trench lays bare cost theirs until
-the conifer drops them, and some it keeps ([Roots out of the
-dirt](#roots-out-of-the-dirt-214)). So a root grows for strain whether or not
-the tree is short. In the gale with seed 42, a trench at column 10 lays bare the
-seven roots there and leaves the conifer taking up 400 water against an upkeep
-of 431. In a minute at 16x, three of its roots grow roots beside their strained
-anchors at its first decision, while it takes up less water than its upkeep. It
-drops the seven bared roots in ticks 607 to 612, then grows one more root for
-strain and four short of water, and its most loaded anchor ends the minute at
-0.46 of its safe load, on 33 roots. Without roots grown for strain it grows
-eight short of water and ends at 0.48. At 4x it ends at 0.49 with them and 0.48
-without. With a side root cut, both cut, or a trench at column 11, 13, 14 or 15
-or at 14 and 15, at 16x and at 4x, it grows up to nine roots for strain in the
-minute, and none to two by a trench at column 13 or beyond. Its most loaded
-anchor ends the minute as loaded as without them or less, by up to 0.26, but
-for the root at [10, 7] cut: it grows one root for strain and four fewer short
-of water, and ends at 0.48 against 0.44. A trench at column 15, or at 14 and
-15, lays bare two or four roots that join no root in the dirt to the tree. The
-conifer drops them within 2 s, and then grows no root short of water; kept,
-they leave it short, and it grows two. With both side roots cut it is short of
-nutrients too, and stands either way, though at 4x the gale pulls out seven of
-its roots.
+nutrients grows roots for them from the margin, 113 for the conifer then, and it
+has 98 to spare. Roots cut away take their upkeep with them, 2 each, and six or
+more cut leave it the margin. Roots a trench lays bare cost theirs until the
+conifer drops them, and some it keeps ([Roots out of the
+dirt](#roots-out-of-the-dirt-214)). From less than the margin it grows roots
+only once its store of what runs short is under half ([Roots from less than the
+margin](#roots-from-less-than-the-margin-214)). So a root grows for strain
+whether or not the tree is short. In the gale with seed 42, a trench at column
+10 lays bare the seven roots there and leaves the conifer taking up 400 water
+against an upkeep of 431. In a minute at 16x, three of its roots grow roots
+beside their strained anchors at its first decision, while it takes up less
+water than its upkeep. It drops the seven bared roots in ticks 607 to 612, then
+grows one more root for strain and four short of water, and its most loaded
+anchor ends the minute at 0.46 of its safe load, on 33 roots. Without roots
+grown for strain it grows eight short of water and ends at 0.48. At 4x it ends
+at 0.49 with them and 0.48 without. With a side root cut, both cut, or a trench
+at column 11, 13, 14 or 15 or at 14 and 15, at 16x and at 4x, it grows up to
+nine roots for strain in the minute, and none to two by a trench at column 13 or
+beyond. Its most loaded anchor ends the minute as loaded as without them or
+less, by up to 0.26, but for the root at [10, 7] cut: it grows one root for
+strain and four fewer short of water, and ends at 0.48 against 0.44. A trench at
+column 15, or at 14 and 15, lays bare two or four roots that join no root in the
+dirt to the tree. The conifer drops them within 2 s, and then grows no root
+short of water; kept, they leave it short, and it grows two. With both side
+roots cut it is short of nutrients too, and stands either way, though at 4x the
+gale pulls out seven of its roots.
 
 A new root takes hold of the dirt over 4 s and carries little of the load until
 it has, so it grows no root for strain of its own while it takes hold. Roots
@@ -1229,32 +1231,95 @@ within 4 s and ends the minute at 0.41 with roots grown for strain and 0.42
 without.
 
 Kept, with `root_bare_ticks` at its most, the 14 bared roots cost their upkeep
-and leave the conifer short without the margin, so it grows no root short of
-water. At 16x without roots grown for strain, its most loaded anchor carries
-0.91 of its safe load 2 s in, and its anchors let go, past their safe load: at
-3.9 s the gale uproots it, pulling out all 18. With them it grows nine beside
-its strained anchors in the first 4 s, and by 8 s its most loaded anchor
-carries 0.46. But its water store is empty within 5 s, its tissues are damaged
-from then on, and it is uprooted at 26 s with eight roots pulled out. At 4x
-without them its tissues are damaged from 13.5 s, and the gale pulls out the 14
-roots left at 55 s. With them it stands through the minute at 0.49, its tissues
-damaged from 30 s.
+and leave the conifer short without the margin until its water store is under
+half. Then it grows roots short of water from less ([Roots from less than the
+margin](#roots-from-less-than-the-margin-214)), and at 16x and at 4x, with roots
+grown for strain or without, it stands through the minute on 48 roots, its most
+loaded anchor at 0.36 to 0.40 of its safe load. Without roots grown for strain
+it carries up to 1.07 of its safe load at 16x, and none lets go. Growing none
+that way, with `root_soil` at its most too, it starves. At 16x without roots
+grown for strain, its most loaded anchor carries 0.91 of its safe load 2 s in,
+and its anchors let go, past their safe load: at 3.9 s the gale uproots it,
+pulling out all 18. With them it grows nine beside its strained anchors in the
+first 4 s, and by 8 s its most loaded anchor carries 0.46. But its water store
+is empty within 5 s, its tissues are damaged from 8 s, and it is uprooted at
+26 s with eight roots pulled out. At 4x without them its water store is empty
+from 13 s, its tissues are damaged from 28 s, and the gale pulls out the 14
+roots left at 55 s. With them it stands through the minute at 0.49, its water
+store empty from 30 s and its tissues damaged from 45 s.
 
 Trenches at columns 13 and 14 lay bare nine roots, each of which joins the two
 roots in column 15, still in the dirt, to the tree, so the conifer keeps them
-all. Like the 14 kept, they leave it short without the margin and starve it at
-16x either way: it dies standing at 50 s without roots grown for strain and at
-51 s with them. At 4x it stands through the minute, its tissues damaged from
-about 30 s and its most loaded anchor at 0.98 of its safe load. A brain that
-weighed what a bared root costs against what the roots beyond it take up could
-drop those too.
+all, and they too leave it short without the margin ([Roots from less than the
+margin](#roots-from-less-than-the-margin-214)).
 
 `plants::tests` checks that a root out of the dirt counts its ticks there and
 takes no damage from them, `tree_policy_contract` the rule
 ([Verification](plants.md#verification)), and `balance_tests` that after
 trenches at columns 10 and 11 the conifer drops the 14 bared roots within a
 second, grows roots short of water and stands through the minute, where kept,
-they starve it and the gale uproots it.
+while it grows no root from less than the margin, they starve it and the gale
+uproots it.
+
+### Roots from less than the margin (#214)
+
+A tree short of water or nutrients grows roots for them from the margin the
+leader climbs from, 6 plus a quarter of its energy upkeep ([The hand-written
+conifer](plants.md#the-hand-written-conifer)). A tree paying for roots that take
+up nothing can be short without the margin, as the conifer is while it keeps
+roots a trench laid bare. So once its store of what runs short is under half, a
+root grows another from a surplus of 3, as a branch does, where a root grown
+from the margin would and at the same priority, though only into dirt that
+supplies at least `root_soil`, 500 thousandths, of what runs short. Under the
+default physiology a new root takes up at least half again what it costs there.
+The tree bed's dirt supplies all its water while the water is on, and none in a
+drought, when the tree grows no root that way.
+
+Trenches at columns 13 and 14 lay bare nine roots, which the conifer keeps. At
+its first decision after them it is short of water, with 98 to spare against a
+margin of 113. In a minute at 16x it grows two roots for strain at that
+decision. Its water store falls from 6287 to 3516 of 7070 by tick 656, under
+half, and over that decision and the next three it grows eight roots short of
+water, two at each, all out past its roots in column 15, along the two rows
+above the bottom one. By tick 660 it takes up 528 water against an upkeep of 468
+and is short no longer, and its store holds 3408 at the least. It stands through
+the minute on 42 roots, 33 of them anchored, none of its tissue damaged and no
+root let go, its most loaded anchor ending at 0.92 of its safe load, at most
+0.98 in the minute. Run on to the bed's end at tick 2000, it stands the same.
+Without roots grown for strain it grows 12 short of water and ends the minute at
+0.97, carrying up to 1.06 of its safe load, and none lets go. At 4x it grows the
+same eight, or ten without roots grown for strain, and ends at 0.97 or 0.98.
+
+Growing none from less than the margin, with `root_soil` at its most, the
+conifer grows no root short of water with roots grown for strain, and two
+without. At 16x its water store is empty within 10 s, and it dies standing at
+51 s, or 50 s without roots grown for strain. At 4x it stands through the
+minute, its water store empty from about 30 s and its tissues damaged from about
+45 s. A brain that weighed what a bared root costs against what the roots
+beyond it take up could drop those instead.
+
+A single trench at column 11 or 13 leaves the conifer short without the margin
+too, while it grows roots for strain. At 16x it grows one root short of water
+after the trench at column 11, and eight after the one at column 13, and its
+water store keeps at least 3415. With `root_soil` at its most it grows none, and
+its store falls to 1769 after the first, and runs out after the second, at 23 s,
+its tissues damaged from 27 s. After the trench at column 13 it ends the minute
+on 42 roots, against 28, its most loaded anchor at 0.76 of its safe load,
+against 0.64. At 4x it grows eight roots after the trench at column 13 and its
+store keeps 3470, against 1910 with `root_soil` at its most, and after the
+trench at column 11 nothing changes. Without roots grown for strain it grows
+four roots short of water from the margin after either trench, and growing roots
+from less changes nothing. Nor does it change what follows cut roots, a trench
+at column 10, 14 or 15, or trenches at columns 10 and 11 or 14 and 15, or the
+twelve bed seeds' minute of the gale, tissue for tissue. The counts and ticks
+`life_tests` checks of the conifer's life below come out the same.
+
+`tree_policy_contract` checks the rule ([Verification](plants.md#verification)),
+and `balance_tests` that after trenches at columns 13 and 14 the conifer's water
+store falls under half, it grows eight roots short of water and two for strain,
+all past column 15, never runs out of water and stands through the minute,
+where growing none from less than the margin, it runs out within 10 s and dies
+standing.
 
 ### A conifer's life (#214)
 

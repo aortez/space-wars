@@ -1356,6 +1356,10 @@ pub struct Conifer {
     pub needle_light: u16,
     /// Shade ticks a needle is kept before it is dropped.
     pub needle_shade_ticks: u32,
+    /// The least supply of what the tree runs short of, in thousandths, that
+    /// a root grows another into from less than the margin, once the tree's
+    /// store of it is under half. `u16::MAX` grows none that way.
+    pub root_soil: u16,
     /// Ticks a root tip is kept out of the dirt before it is dropped.
     pub root_bare_ticks: u32,
     /// The least load at which a hinge or anchor is strained, in thousandths
@@ -1374,6 +1378,9 @@ impl Default for Conifer {
             max_depth: 6,
             needle_light: 400,
             needle_shade_ticks: 5,
+            // Half the supply: under the default physiology, a root there
+            // takes up at least half again the water and nutrients it costs.
+            root_soil: 500,
             root_bare_ticks: 5,
             // Half the safe load: a factor of safety of two.
             strain: 500,
@@ -1517,14 +1524,20 @@ impl Conifer {
             return act(Action::Shed, 150);
         }
         // A root grows another when water or nutrients run short, from the
-        // margin. A root whose own anchor carries `brace` or more grows
-        // another beside it, short or not, from the surplus a branch grows
-        // from, so that the two share what it carried: a tree that has lost
-        // roots can be short without the margin.
-        let short = Self::short(w, 0) || Self::short(w, 1);
-        let thirst = short && Self::net(w) >= Self::margin(w);
+        // margin. A tree paying for roots that take up nothing can be short
+        // without the margin, so once its store of what runs short is under
+        // half, a root grows another from the surplus a branch grows from,
+        // though only into dirt that supplies at least `root_soil` of it,
+        // where a new root takes up more than it costs. A root whose own
+        // anchor carries `brace` or more grows another beside it, short or
+        // not, from that surplus too, so that the two share what it carried:
+        // a tree that has lost roots can be short without the margin.
+        let short = |r: usize| Self::short(w, r);
+        let thirst = (short(0) || short(1)) && Self::net(w) >= Self::margin(w);
+        let draining =
+            Self::net(w) >= 3 && (0..2).any(|r| short(r) && w.stores[r] * 2 < w.capacity[r]);
         let brace = Self::net(w) >= 3 && p.hold.is_some_and(|h| h.load >= self.brace);
-        if !thirst && !brace {
+        if !thirst && !draining && !brace {
             return Bid::wait();
         }
         let mut ranking: Vec<usize> = [DOWN, SIDES[0], SIDES[1]]
@@ -1545,17 +1558,31 @@ impl Conifer {
                     .map_or(0, |s| u32::from(s[0]) + u32::from(s[1])),
             )
         });
-        if !thirst {
+        let tip = if p.kind == Kind::RootTip { 20 } else { 0 };
+        let need = 700 + tip + (-p.height).clamp(0, 20) as i16;
+        if thirst {
+            return grow(Role::Root, need, ranking);
+        }
+        if draining {
+            let rich: Vec<usize> = ranking
+                .iter()
+                .copied()
+                .filter(|&i| {
+                    view.candidates[i]
+                        .soil
+                        .is_some_and(|s| (0..2).all(|r| !short(r) || s[r] >= self.root_soil))
+                })
+                .collect();
+            if !rich.is_empty() {
+                return grow(Role::Root, need, rich);
+            }
+        }
+        if brace {
             // After wood that thickens for strain, and ahead of every needle,
             // branch and cone.
             return grow(Role::Root, 640, ranking);
         }
-        let tip = if p.kind == Kind::RootTip { 20 } else { 0 };
-        grow(
-            Role::Root,
-            700 + tip + (-p.height).clamp(0, 20) as i16,
-            ranking,
-        )
+        Bid::wait()
     }
 
     fn trunk(&self, view: &View) -> Bid {
