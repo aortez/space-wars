@@ -152,6 +152,7 @@ fn every_line_and_label_fits_the_narrowest_panel() {
         "Pick the move",
         "Not saved",
     ];
+    shown.extend(NEXT_GAME);
     for color in [Color::White, Color::Black] {
         shown.extend([to_move(color), wins(color), resigned(color)]);
     }
@@ -213,6 +214,38 @@ fn the_status_says_whose_turn_it_is_and_how_the_game_ended() {
         ended("4k3/8/8/8/8/8/8/R3K3 w - - 149 80", "a1a2"),
         [Some("Draw"), Some("75-move rule"), None]
     );
+    // A game between two computers counts down to their next.
+    let computers = Players {
+        white: Player::Computer(Level::Easy),
+        black: Player::Computer(Level::Hard),
+    };
+    let state = &mut table(START, "f2f3 e7e5 g2g4 d8h4", computers, View::default());
+    assert_eq!(
+        lines(state),
+        [
+            Some("Black wins"),
+            Some("Checkmate"),
+            Some("Next game in 10")
+        ]
+    );
+    assert_eq!(status(state)[2].unwrap().tone, Tone::Soft);
+    // A notice takes the line while it shows.
+    press(state, Button::Confirm);
+    assert_eq!(lines(state)[2], Some("Game is over"));
+    wait(state, ticks(crate::controls::NOTICE_TIME));
+    // The table's tick, the press and the notice's time make 2.58 seconds.
+    assert_eq!(lines(state)[2], Some("Next game in 8"));
+    let left = state.next_game_in().unwrap();
+    wait(state, ticks(left) - 1);
+    assert_eq!(lines(state)[2], Some("Next game in 1"));
+    // Each part of a second left counts as a whole one.
+    assert_eq!(next_game(RESULT_HOLD), "Next game in 10");
+    assert_eq!(next_game(Duration::from_millis(9_001)), "Next game in 10");
+    assert_eq!(next_game(Duration::from_secs(9)), "Next game in 9");
+    assert_eq!(next_game(Duration::from_nanos(1)), "Next game in 1");
+    // Times outside the result's own still give a line.
+    assert_eq!(next_game(Duration::ZERO), "Next game in 1");
+    assert_eq!(next_game(Duration::from_secs(60)), "Next game in 10");
     let by = |fen: &str, moves: &str, player: Color, action: GameAction| {
         let state = &mut hot_seat(fen, moves);
         state.play(state.game().revision(), player, action).unwrap();

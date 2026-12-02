@@ -7,6 +7,8 @@
 //! The client draws text in pixels over every shape, so no shape here can
 //! cover text. Text goes only where nothing is drawn over it.
 
+use std::time::Duration;
+
 use engine_chess::{Color, DrawReason, Outcome, Piece, Square};
 use engine_chess_board::{Board, draw_piece};
 use engine_common::{
@@ -17,7 +19,7 @@ use engine_common::{
 use crate::controls::{Focus, Modal, Notice};
 use crate::layout::{ActionKind, LINE, Layout, centre, promotion_squares};
 use crate::menu::{Menu, Mode, Page, Replaced, Row, Saved, Setup};
-use crate::{ChessState, Level, PROMOTIONS, Player};
+use crate::{ChessState, Level, PROMOTIONS, Player, RESULT_HOLD};
 
 /// The layers, from the bottom: the background, the board, the marks over it
 /// and the panel, the veil over the board while a choice or the menu is
@@ -114,9 +116,35 @@ impl Line {
     }
 }
 
+/// What the status says while two computers show the result of their game:
+/// the whole seconds left before their next, from one up.
+const NEXT_GAME: [&str; 10] = [
+    "Next game in 1",
+    "Next game in 2",
+    "Next game in 3",
+    "Next game in 4",
+    "Next game in 5",
+    "Next game in 6",
+    "Next game in 7",
+    "Next game in 8",
+    "Next game in 9",
+    "Next game in 10",
+];
+
+// Each whole second of the result's time has its line.
+const _: () = assert!(RESULT_HOLD.as_secs() as usize == NEXT_GAME.len());
+const _: () = assert!(RESULT_HOLD.subsec_nanos() == 0);
+
+/// When the next game between two computers begins, `left` from now.
+pub fn next_game(left: Duration) -> &'static str {
+    let seconds = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+    NEXT_GAME[(seconds as usize).clamp(1, NEXT_GAME.len()) - 1]
+}
+
 /// The lines of status: the turn or the result, what explains it, and a
-/// notice, what to do next, or that the kept game is not saved. The screen
-/// shows those there are from the top, one under another.
+/// notice, what to do next, when two computers play again, or that the
+/// kept game is not saved. The screen shows those there are from the top,
+/// one under another.
 pub fn status(state: &ChessState) -> [Option<Line>; 3] {
     let game = state.game();
     let controls = state.controls();
@@ -132,10 +160,11 @@ pub fn status(state: &ChessState) -> [Option<Line>; 3] {
             Outcome::Resignation { winner } => (wins(winner), resigned(winner.opposite())),
             Outcome::Draw(reason) => ("Draw", drawn_by(reason)),
         };
+        let next = state.next_game_in().map(|left| Line::soft(next_game(left)));
         return [
             Some(Line::plain(result)),
             Some(Line::soft(how)),
-            notice.or(unsaved),
+            notice.or(next).or(unsaved),
         ];
     }
     let position = game.position();

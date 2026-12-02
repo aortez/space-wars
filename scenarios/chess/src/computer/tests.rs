@@ -38,7 +38,13 @@ fn against(level: Level) -> Players {
 /// What the search at `level` chooses in `game`, a game of the tables'
 /// seed, searched here to its end.
 fn chosen(game: &Game, level: Level) -> Decision {
-    let seed = search_seed(SEED, game.revision().actions);
+    chosen_with(game, level, SEED)
+}
+
+/// What the search at `level` chooses in `game`, a game of `seed`, searched
+/// here to its end.
+fn chosen_with(game: &Game, level: Level, seed: u64) -> Decision {
+    let seed = search_seed(seed, game.revision().actions);
     let mut job = SearchJob::new(game, level.settings(), seed).unwrap();
     job.run(u64::MAX);
     *job.decision().unwrap()
@@ -46,7 +52,13 @@ fn chosen(game: &Game, level: Level) -> Decision {
 
 /// `game` after the action that the search at `level` chooses in it.
 fn answered(game: &Game, level: Level) -> Game {
-    let decision = chosen(game, level);
+    answered_with(game, level, SEED)
+}
+
+/// `game`, a game of `seed`, after the action that the search at `level`
+/// chooses in it.
+fn answered_with(game: &Game, level: Level, seed: u64) -> Game {
+    let decision = chosen_with(game, level, seed);
     let mut game = game.clone();
     let mover = game.position().side_to_move();
     game.apply(decision.revision, mover, decision.action)
@@ -128,7 +140,7 @@ fn two_computers_take_turns_an_interval_apart_until_the_game_ends() {
     assert_eq!(state.controls().notice(), Some(Notice::ComputerToMove));
     assert_eq!(state.controls().offers(), controls::Offers::default());
 
-    // The game stays as it ended.
+    // The game stays as it ended while its result shows.
     let state = &mut table(MATE_IN_ONE, "", COMPUTERS, View::default());
     ticks_to_act(state);
     assert_eq!(state.game().moves(), &[mv("d1d8")]);
@@ -142,6 +154,79 @@ fn two_computers_take_turns_an_interval_apart_until_the_game_ends() {
     wait(state, 2 * ticks(MOVE_INTERVAL));
     assert_eq!(state.game(), &ended);
     assert_eq!(state.settle(), None);
+}
+
+#[test]
+fn two_computers_show_their_result_for_a_while_and_then_play_again() {
+    let state = &mut table(MATE_IN_ONE, "", COMPUTERS, View::default());
+    ticks_to_act(state);
+    let ended = state.game().clone();
+    let seed = state.seed();
+    // The result stays for its time, and then the two play again.
+    assert_eq!(state.next_game_in(), Some(RESULT_HOLD));
+    wait(state, ticks(RESULT_HOLD) - 1);
+    assert_eq!(state.game(), &ended);
+    assert!(state.next_game_in().unwrap() < TICK);
+    wait(state, 1);
+    // The next game starts from the standard position, with the same
+    // levels and a number and a seed of its own, and they play it with its
+    // seed.
+    let next = state.game().clone();
+    assert_eq!(
+        next,
+        Game::new(next.revision().session, Position::initial())
+    );
+    assert_ne!(next.revision().session, ended.revision().session);
+    assert_ne!(state.seed(), seed);
+    assert_eq!(state.players(), COMPUTERS);
+    assert_eq!(state.next_game_in(), None);
+    assert_eq!(ticks_to_act(state), ticks(MOVE_INTERVAL));
+    let first = answered_with(&next, Level::Easy, state.seed());
+    assert_eq!(state.game(), &first);
+
+    // A game put on the board shows its result for the whole time, however
+    // long the game before showed its own.
+    let state = &mut table(MATE_IN_ONE, "", COMPUTERS, View::default());
+    ticks_to_act(state);
+    let ended = state.game().clone();
+    wait(state, ticks(RESULT_HOLD) / 2);
+    state.start(ended.clone(), COMPUTERS, SEED);
+    assert_eq!(state.next_game_in(), Some(RESULT_HOLD));
+    // The people watching cannot move a piece meanwhile, and the menu stops
+    // the time. A new game takes only buttons pressed after it began.
+    wait(state, 1);
+    press(state, Button::Confirm);
+    assert_eq!(state.controls().notice(), Some(Notice::GameOver));
+    tap_action(state, ActionKind::Menu);
+    let left = state.next_game_in().unwrap();
+    wait(state, 2 * ticks(RESULT_HOLD));
+    assert_eq!(state.next_game_in(), Some(left));
+    assert_eq!(state.game(), &ended);
+    press(state, Button::Back);
+    assert!(!state.menu().is_open());
+    wait(state, ticks(left));
+    assert!(state.game().moves().is_empty());
+
+    // Steps that add up to the time exactly end it.
+    let state = &mut table(MATE_IN_ONE, "", COMPUTERS, View::default());
+    ticks_to_act(state);
+    let second = |state: &mut ChessState| {
+        let nothing = ChessAction::Hold(Buttons::NONE).encode();
+        ChessScenario::step(state, &[nothing], Duration::from_secs(1));
+    };
+    for _ in 0..RESULT_HOLD.as_secs() - 1 {
+        second(state);
+    }
+    assert!(state.game().outcome().is_some());
+    second(state);
+    assert!(state.game().moves().is_empty());
+
+    // A game with a person in it stays as it ended.
+    let finished = "f2f3 e7e5 g2g4 d8h4";
+    let state = &mut table(START, finished, against(Level::Normal), View::default());
+    wait(state, 2 * ticks(RESULT_HOLD));
+    assert_eq!(state.game(), &game(START, finished));
+    assert_eq!(state.next_game_in(), None);
 }
 
 #[test]

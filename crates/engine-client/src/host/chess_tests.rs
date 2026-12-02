@@ -609,6 +609,34 @@ fn chess_writes_its_game_once_for_each_action_and_leaves_a_game_found_alone() {
 }
 
 #[test]
+fn a_pause_stops_the_time_before_two_computers_play_again() {
+    let computers = Players {
+        white: Player::Computer(Level::Easy),
+        black: Player::Computer(Level::Easy),
+    };
+    let mut session = Session::new();
+    session
+        .chess_mut()
+        .start(game(START, "f2f3 e7e5 g2g4 d8h4"), computers, 1);
+    session.tick();
+    let ended = session.chess().game().revision().session;
+    let left = session.chess().next_game_in().unwrap();
+    // A pause, however long, holds the result's time.
+    session.key(GameKey::Pause);
+    for _ in 0..1_200 {
+        session.tick();
+    }
+    assert_eq!(session.chess().next_game_in(), Some(left));
+    session.key(GameKey::Pause);
+    assert!(!session.paused);
+    // Then the two play again.
+    let next = |chess: &ChessState| chess.game().revision().session != ended;
+    session.wait_until(next, "the next game");
+    assert!(session.chess().game().moves().is_empty());
+    assert_eq!(session.chess().players(), computers);
+}
+
+#[test]
 fn a_restart_from_the_pause_menu_finds_the_game_as_play_paused() {
     let directory = tempfile::tempdir().unwrap();
     let mut session = Session::keeping_in(directory.path());

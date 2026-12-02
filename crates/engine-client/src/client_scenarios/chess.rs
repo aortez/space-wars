@@ -55,6 +55,8 @@ pub(crate) struct ChessClientScenario {
     paused: Cell<bool>,
     /// The file that keeps chess's game, if chess has somewhere to keep it.
     saving: Option<Saving>,
+    /// The number of the game on the board when the last step ended.
+    on_board: u64,
 }
 
 /// How long a pause, or chess closing, waits for the kept game to reach the
@@ -155,13 +157,16 @@ fn create(
     // computers play other games each time.
     let draws = crate::match_world::fresh_seed(seed);
     tracing::info!(draws, "opened chess on its menu.");
+    let state = ChessScenario::init(config, draws);
+    let on_board = state.game().revision().session;
     Ok(Box::new(ChessClientScenario {
-        state: ChessScenario::init(config, draws),
+        state,
         viewport,
         back: false,
         interrupted: Cell::new(false),
         paused: Cell::new(false),
         saving,
+        on_board,
     }))
 }
 
@@ -182,6 +187,25 @@ impl ChessClientScenario {
 }
 
 impl ChessClientScenario {
+    /// Logs each game put on the board, with what plays it the same way
+    /// again: its seed and its players.
+    fn log_new_game(&mut self) {
+        let revision = self.state.game().revision();
+        if revision.session == self.on_board {
+            return;
+        }
+        self.on_board = revision.session;
+        let players = self.state.players();
+        tracing::info!(
+            game = revision.session,
+            seed = self.state.seed(),
+            white = ?players.white,
+            black = ?players.black,
+            actions = revision.actions,
+            "chess put a game on the board."
+        );
+    }
+
     /// Gives the file the kept game if it has moved on, passes on a
     /// person's request to try a failed write again, and tells the scenario
     /// whether the kept game is saved.
@@ -226,6 +250,7 @@ impl ClientScenario for ChessClientScenario {
         }
         taken.extend_from_slice(actions);
         let result = ChessScenario::step(&mut self.state, &taken, dt);
+        self.log_new_game();
         self.save();
         result
     }
