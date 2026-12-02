@@ -28,9 +28,12 @@ pub(crate) const VIEWS: [View; 3] = [
     View::new(480.0, 800.0),
 ];
 
+/// The seed of the tables' games, which differs from their number, 1.
+pub(crate) const SEED: u64 = 0x5eed;
+
 pub(crate) const COMPUTER_PLAYS_BLACK: Players = Players {
     white: Player::Human,
-    black: Player::Computer,
+    black: Player::Computer(Level::Normal),
 };
 
 pub(crate) fn square(name: &str) -> Square {
@@ -60,7 +63,7 @@ pub(crate) fn table(fen: &str, moves: &str, players: Players, view: View) -> Che
         view,
     };
     let mut state = ChessState::new(config, 1);
-    state.start(game(fen, moves), players);
+    state.start(game(fen, moves), players, SEED);
     hold(&mut state, &[]);
     state
 }
@@ -69,8 +72,11 @@ pub(crate) fn hot_seat(fen: &str, moves: &str) -> ChessState {
     table(fen, moves, Players::HOT_SEAT, View::default())
 }
 
+/// Takes one tick, and waits for the computer's search to take the quotas
+/// set going, so that the computer moves at the same tick on any machine.
 pub(crate) fn step(state: &mut ChessState, actions: &[Action]) {
     ChessScenario::step(state, actions, TICK);
+    state.settle();
 }
 
 /// Ticks for `ticks` sixtieths of a second with nothing held.
@@ -385,11 +391,12 @@ fn a_promotion_waits_for_its_piece() {
 
 #[test]
 fn turns_of_the_computer_and_finished_games_refuse_piece_moves() {
+    // All of this comes well within the second before the computer moves.
     let state = &mut table(START, "e2e4", COMPUTER_PLAYS_BLACK, View::default());
+    walk(state, square("e4"));
+    press(state, Button::Confirm);
+    assert_eq!(state.controls().notice(), Some(Notice::ComputerToMove));
     for name in ["e7", "e4", "g8"] {
-        walk(state, square(name));
-        press(state, Button::Confirm);
-        assert_eq!(state.controls().notice(), Some(Notice::ComputerToMove));
         tap_square(state, square(name));
         assert_eq!(state.controls().notice(), Some(Notice::ComputerToMove));
         assert_eq!(state.controls().selection(), None);
@@ -414,8 +421,8 @@ fn turns_of_the_computer_and_finished_games_refuse_piece_moves() {
         START,
         "",
         Players {
-            white: Player::Computer,
-            black: Player::Computer,
+            white: Player::Computer(Level::Easy),
+            black: Player::Computer(Level::Hard),
         },
         View::default(),
     );
@@ -463,7 +470,7 @@ fn what_was_chosen_in_a_position_goes_when_the_game_moves_on() {
     hold(state, &[Button::Confirm]);
     assert_eq!(state.controls().notice(), Some(Notice::IllegalMove));
     let replacement = Game::new(2, Position::initial());
-    state.start(replacement.clone(), Players::HOT_SEAT);
+    state.start(replacement.clone(), Players::HOT_SEAT, SEED);
     assert_eq!(state.controls().selection(), None);
     assert_eq!(state.controls().notice(), None);
     assert_eq!(state.controls().cursor(), square("e2"));

@@ -13,6 +13,10 @@
 //! moves on, a piece picked up before is put down. Two people at one screen
 //! share the cursor, and whoever is to move uses it.
 //!
+//! While the computer is to move, it searches for its action on a thread of
+//! its own, as hard as its [`Level`] allows, and plays it once the turn has
+//! lasted [`MOVE_INTERVAL`] ([`computer`]).
+//!
 //! [`screen`] draws the board, the cursor, the panel of status and actions,
 //! and any choice open. A move slides across the board for [`MOVE_TIME`],
 //! though the game has played it already, so the slide never holds up the
@@ -20,6 +24,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod computer;
 pub mod controls;
 pub mod layout;
 pub mod screen;
@@ -36,8 +41,11 @@ use engine_common::{
     Action, Observation, PointerPhase, RenderFrame, Scenario, StepResult, TickModel,
 };
 
+use computer::Turn;
+pub use computer::{MOVE_INTERVAL, SEARCH_QUOTA};
 pub use controls::{Button, Buttons};
 use controls::{Context, Controls};
+pub use engine_chess::search::Level;
 pub use layout::{Layout, View};
 
 /// The pieces a pawn may become, in the order they are offered.
@@ -55,7 +63,8 @@ pub const MOVE_TIME: Duration = Duration::from_millis(250);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Player {
     Human,
-    Computer,
+    /// The computer, which searches as hard as its level allows.
+    Computer(Level),
 }
 
 /// Who plays each side.
@@ -145,8 +154,9 @@ impl ChessAction {
 pub struct ChessScenario;
 
 /// A game of chess on the screen: the game, who plays each side, the layout,
-/// the controls and the last move on its way across the board.
-#[derive(Clone, Debug, PartialEq)]
+/// the controls, the last move on its way across the board and the
+/// computer's turn.
+#[derive(Debug)]
 pub struct ChessState {
     game: Game,
     players: Players,
@@ -156,10 +166,17 @@ pub struct ChessState {
     /// move is only shown crossing: the game has played it, and the controls
     /// act on the position it reached.
     moving: Option<Duration>,
+    /// Varies the computer's play from one game to another. It goes with
+    /// the game: each search is seeded by it and by the number of actions
+    /// the game has accepted.
+    seed: u64,
+    /// The turn of the side to move, while the computer plays it.
+    turn: Option<Turn>,
 }
 
 impl ChessState {
-    /// A game from `config.start`, numbered `session`.
+    /// A game from `config.start`, numbered `session`, which also seeds the
+    /// computer's play.
     pub fn new(config: ChessConfig, session: u64) -> Self {
         let game = Game::new(session, config.start);
         let layout = Layout::new(config.view);
@@ -174,6 +191,8 @@ impl ChessState {
             layout,
             controls,
             moving: None,
+            seed: session,
+            turn: None,
         }
     }
 
@@ -183,6 +202,11 @@ impl ChessState {
 
     pub fn players(&self) -> Players {
         self.players
+    }
+
+    /// The seed of the computer's play in this game.
+    pub fn seed(&self) -> u64 {
+        self.seed
     }
 
     pub fn layout(&self) -> &Layout {
@@ -199,22 +223,29 @@ impl ChessState {
     }
 
     /// Puts `game` on the board in place of the one there, played by
-    /// `players`. The controls start afresh, and buttons held now must be
-    /// let go before they act.
-    pub fn start(&mut self, game: Game, players: Players) {
+    /// `players`, with `seed` varying the computer's play. A game put back
+    /// with the seed it had is played as it would have been. The controls
+    /// start afresh, and buttons held now must be let go before they act.
+    /// The computer's turn in the game replaced ends with it, and its turn
+    /// in the new game begins with the next tick.
+    pub fn start(&mut self, game: Game, players: Players, seed: u64) {
         self.game = game;
         self.players = players;
+        self.seed = seed;
         self.controls = Controls::new(&Context {
             game: &self.game,
             players,
             layout: &self.layout,
         });
         self.moving = None;
+        // The new game may share the old one's revision, so the old turn
+        // must not stand for it.
+        self.turn = None;
     }
 
-    /// Carries out an action chosen elsewhere, such as a computer player's
-    /// move, by the game's rules. Whatever the controls had chosen in the
-    /// position before is dropped.
+    /// Carries out an action chosen other than with the controls, such as
+    /// the computer's, by the game's rules. Whatever the controls had chosen
+    /// in the position before is dropped.
     pub fn play(
         &mut self,
         revision: Revision,
@@ -240,6 +271,7 @@ impl ChessState {
             layout,
             controls,
             moving,
+            ..
         } = self;
         Presentation {
             selection: controls.shown_selection(&Context {
@@ -256,7 +288,7 @@ impl ChessState {
     }
 
     /// Catches up with the game. A move played since sets off across the
-    /// board.
+    /// board, and the computer's turn begins if it is to move.
     fn sync(&mut self) {
         let Self {
             game,
@@ -264,6 +296,7 @@ impl ChessState {
             layout,
             controls,
             moving,
+            ..
         } = self;
         if game.revision() != controls.revision() {
             *moving =
@@ -274,6 +307,35 @@ impl ChessState {
             players: *players,
             layout,
         });
+        self.think();
+    }
+
+    /// Begins the computer's turn once it is to move, and drops a turn that
+    /// the game has left behind, which ends its search.
+    fn think(&mut self) {
+        let revision = self.game.revision();
+        if self
+            .turn
+            .as_ref()
+            .is_some_and(|turn| turn.revision() == revision)
+        {
+            return;
+        }
+        let mover = self.game.position().side_to_move();
+        self.turn = match self.players.of(mover) {
+            Player::Computer(level) if self.game.outcome().is_none() => {
+                Turn::begin(&self.game, level, self.seed)
+            }
+            _ => None,
+        };
+    }
+
+    /// Waits for the computer's search to take every quota set going, and
+    /// returns how many steps it has taken, or `None` if the computer is
+    /// not to move.
+    #[cfg(test)]
+    pub(crate) fn settle(&mut self) -> Option<u64> {
+        self.turn.as_mut().map(Turn::settle)
     }
 
     /// Takes one action from the client and carries out what the controls
@@ -323,6 +385,7 @@ impl ChessState {
             layout,
             controls,
             moving,
+            ..
         } = self;
         controls.tick(
             &Context {
@@ -338,6 +401,15 @@ impl ChessState {
                 *moving = None;
             }
         }
+        let Some(decision) = self.turn.as_mut().and_then(|turn| turn.tick(elapsed)) else {
+            return;
+        };
+        self.turn = None;
+        // Whatever moves the game on drops its turn, so this turn is for the
+        // game as it stands, and the game accepts what its search chose.
+        let mover = self.game.position().side_to_move();
+        let accepted = self.play(decision.revision, mover, decision.action).is_ok();
+        debug_assert!(accepted, "the game refused the computer's {decision:?}");
     }
 }
 
