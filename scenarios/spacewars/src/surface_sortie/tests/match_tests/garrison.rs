@@ -1,5 +1,5 @@
 //! A match's government garrison (#232): one tank of the initial government,
-//! placed in the match's second step on the planet where no seat starts.
+//! placed early in the match on the planet where no seat starts.
 use super::*;
 use crate::surface_sortie::garrison::{GARRISON_SITES, GarrisonRefusal, GarrisonStatus};
 use crate::{
@@ -76,14 +76,50 @@ fn way_out(state: &SurfaceSortieState, index: usize, tank: TankId) -> Vec2 {
     (chassis.position - state.world.planets[index].position).normalized()
 }
 
-/// Whether a tank stands within half a site's spacing of the ground that lies
-/// farthest from both seats' ships: whether its clearance, as `start` held it
-/// when the match began, falls short of the best by less than half a site's
-/// spacing round the planet.
+/// Whether a tank's ground lies nearly as far from both seats' ships, as
+/// `start` held them when the match began, as the farthest ground a sweep of
+/// the planet finds: whether its clearance falls short of the best by less
+/// than half a site's spacing round the planet. Clearance changes slowly near
+/// its best, so a few sites either side of the best one pass.
 fn on_the_far_side(start: &SurfaceSortieState, state: &SurfaceSortieState, tank: TankId) -> bool {
     let radius = start.world.planets[1].radius;
     let half_spacing = radius * PI / GARRISON_SITES as f32;
     clearance(start, 1, way_out(state, 1, tank)) > best_clearance(start, 1) - half_spacing
+}
+
+/// Asserts that both seats' ships, positions, velocities and landings in
+/// `state` match those in `plain`, a match on the same seed without a
+/// garrison.
+fn assert_seats_alike(plain: &SurfaceSortieState, state: &SurfaceSortieState, label: &str) {
+    for seat in 0..2 {
+        let (a, b) = (plain.observation(seat), state.observation(seat));
+        let vehicle = state.pilots[seat].vehicle.0;
+        let ships = (&state.world.ships[vehicle], &plain.world.ships[vehicle]);
+        assert_eq!(ships.0, ships.1, "{label} {seat}");
+        assert_eq!(
+            (b.position, b.velocity),
+            (a.position, a.velocity),
+            "{label} {seat}"
+        );
+        assert_eq!(b.landing, a.landing, "{label} {seat}");
+    }
+}
+
+/// A match on `seed` after its first step, with another tank put where its
+/// garrison would stand, on the ground at the top-ranked site. Returns the
+/// match, the other tank and that site's way out from the planet.
+fn blocked(seed: u64) -> (SurfaceSortieState, TankId, Vec2) {
+    let mut state = garrisoned(seed);
+    let mut unblocked = state.clone();
+    idle(&mut unblocked, 2);
+    let (tank, site) = admitted(&unblocked);
+    assert_eq!(site, 0, "{seed}");
+    let first = way_out(&unblocked, 1, tank);
+    idle(&mut state, 1);
+    let at = ground(&state, 1, first).unwrap();
+    let government = Allegiance::INITIAL_GOVERNMENT;
+    let blocker = state.world.place_tank(at + first * 6.0, -first, government);
+    (state, blocker.unwrap(), first)
 }
 
 /// Where a cast from above planet `index` first meets its material under
@@ -158,16 +194,63 @@ fn a_garrison_leaves_both_seats_as_they_would_be_without_it() {
             idle(&mut plain, 1);
             idle(&mut state, 1);
             assert!(!state.world.physics.material_queries_dirty, "{seed} {tick}");
-            for seat in 0..2 {
-                let (a, b) = (plain.observation(seat), state.observation(seat));
-                let vehicle = state.pilots[seat].vehicle.0;
-                let ships = (&state.world.ships[vehicle], &plain.world.ships[vehicle]);
-                assert_eq!(ships.0, ships.1, "{seed} {tick} {seat}");
-                assert_eq!((b.position, b.velocity), (a.position, a.velocity));
-                assert_eq!(b.landing, a.landing, "{seed} {tick} {seat}");
-            }
+            assert_seats_alike(&plain, &state, &format!("{seed} {tick}"));
         }
         admitted(&state);
+    }
+}
+
+/// While a seat's wings move, each step changes its ship's hull before the
+/// seats' controls, so the world's material queries are stale at the point in
+/// the step where the garrison would be placed. The garrison waits, however long the wings keep
+/// moving, and is placed in the first step where they rest, while both seats
+/// fly exactly as they would in a match without a garrison.
+#[test]
+fn a_garrison_waits_while_a_seats_wings_move() {
+    let dt = Duration::from_secs_f64(1.0 / 60.0);
+    let brake = SurfaceSortieAction {
+        brake_held: true,
+        ..SurfaceSortieAction::default()
+    };
+    for seed in [0, 1, 2] {
+        let mut plain = SurfaceSortieScenario::init_material_match(seed);
+        let mut state = garrisoned(seed);
+        let vehicle = state.pilots[0].vehicle.0;
+        let mut placed = None;
+        for tick in 1..=300u64 {
+            // From the second step to the 120th, the first seat's wing key
+            // flips every 10 steps, sooner than its wings can fold or open,
+            // so they never rest. Its brake holds its ship against the thrust
+            // that folded wings give, once neutral input in the first step
+            // has armed its controls.
+            let closed = (2..=120).contains(&tick) && (tick - 2) / 10 % 2 == 0;
+            let input = if tick == 1 {
+                SurfaceSortieAction::default()
+            } else {
+                brake
+            };
+            let actions = [
+                input.encode(PlayerId::PLAYER_1),
+                SurfaceWingAction { closed }.encode(PlayerId::PLAYER_1),
+            ];
+            let wings = state.world.ships[vehicle].wing_theta;
+            SurfaceSortieScenario::step(&mut plain, &actions, dt);
+            SurfaceSortieScenario::step(&mut state, &actions, dt);
+            let moved = state.world.ships[vehicle].wing_theta != wings;
+            assert!(!state.world.physics.material_queries_dirty, "{seed} {tick}");
+            assert_seats_alike(&plain, &state, &format!("{seed} {tick}"));
+            match state.garrison().unwrap().status {
+                GarrisonStatus::Planned => assert!(tick == 1 || moved, "{seed} {tick}"),
+                GarrisonStatus::Admitted { tick: at, .. } if placed.is_none() => {
+                    assert!(!moved, "{seed} {tick}");
+                    assert_eq!(at, tick, "{seed}");
+                    placed = Some(tick);
+                }
+                GarrisonStatus::Admitted { .. } => {}
+                status => panic!("{seed} {status:?}"),
+            }
+        }
+        assert!(placed.is_some_and(|tick| tick > 120), "{seed} {placed:?}");
     }
 }
 
@@ -199,17 +282,7 @@ fn a_turned_planet_takes_its_garrison_on_the_side_away_from_both_seats() {
 /// queries stale for a step, and admission waits the step out.
 #[test]
 fn a_site_that_cant_take_the_tank_passes_it_to_the_next() {
-    let mut state = garrisoned(5);
-    let mut unblocked = state.clone();
-    idle(&mut unblocked, 2);
-    let (tank, site) = admitted(&unblocked);
-    assert_eq!(site, 0);
-    let first = way_out(&unblocked, 1, tank);
-    idle(&mut state, 1);
-    let at = ground(&state, 1, first).unwrap();
-    let government = Allegiance::INITIAL_GOVERNMENT;
-    let blocker = state.world.place_tank(at + first * 6.0, -first, government);
-    let blocker = blocker.unwrap();
+    let (mut state, blocker, first) = blocked(5);
     idle(&mut state, 1);
     assert_eq!(state.garrison().unwrap().status, GarrisonStatus::Planned);
     idle(&mut state, 1);
@@ -224,6 +297,61 @@ fn a_site_that_cant_take_the_tank_passes_it_to_the_next() {
     let apart = way_out(&state, 1, tank).dot(first).acos();
     let spacing = TAU / GARRISON_SITES as f32;
     assert!((apart - spacing).abs() < spacing / 4.0, "{apart}");
+}
+
+/// The sites admission tries share the query work it may spend, so however
+/// many refuse the tank, the step that places it spends no more. With the
+/// top-ranked site blocked, admission places the tank at the next site given
+/// exactly the work the top site's refusal and that placement take, and runs
+/// out given a unit less.
+#[test]
+fn a_garrison_shares_its_work_among_the_sites_it_tries() {
+    let (state, blocker, _) = blocked(5);
+    let admit = |work: Option<usize>| {
+        let mut state = state.clone();
+        if let Some(work) = work {
+            state.garrison.as_mut().unwrap().work = work;
+        }
+        idle(&mut state, 2);
+        state
+    };
+    let ample = admit(None);
+    assert_eq!(admitted(&ample).1, 1);
+    let placing = ample.world.tank_admission_work().traversal;
+    // Given only what placing the tank takes, the top site's refusal leaves
+    // too little, and the placement runs out partway.
+    let short = admit(Some(placing));
+    assert_eq!(refusal(&short), Some(GarrisonRefusal::WorkLimit));
+    assert_eq!(short.world.tank_ids().collect::<Vec<_>>(), [blocker]);
+    let refusing = placing - short.world.tank_admission_work().traversal;
+    assert!(refusing > 0);
+    assert_eq!(admitted(&admit(Some(refusing + placing))).1, 1);
+    let under = admit(Some(refusing + placing - 1));
+    assert_eq!(refusal(&under), Some(GarrisonRefusal::WorkLimit));
+}
+
+/// Ground dug or blasted anywhere in the world leaves its material queries
+/// stale from the start of the step that changes it, so that step can't place
+/// the garrison, and the next one does.
+#[test]
+fn a_garrison_waits_out_a_step_that_changes_the_ground() {
+    let mut state = garrisoned(5);
+    idle(&mut state, 1);
+    // A hole in the core of the first seat's planet, far from anything on it.
+    let field = state.world.planet_terrain(0).unwrap();
+    let center = field.local_to_cell(Vec2::ZERO).unwrap();
+    let edit = TerrainEdit {
+        brush: Brush::Circle { center, radius: 2 },
+        mode: EditMode::Remove,
+    };
+    state.world.queue_planet_edit(0, edit).unwrap();
+    idle(&mut state, 1);
+    assert_eq!(state.garrison().unwrap().status, GarrisonStatus::Planned);
+    idle(&mut state, 1);
+    let GarrisonStatus::Admitted { tick, .. } = state.garrison().unwrap().status else {
+        panic!("{:?}", state.garrison());
+    };
+    assert_eq!(tick, 3);
 }
 
 /// The garrison's tank is placed once. Once it is lost nothing replaces it,
@@ -322,8 +450,8 @@ fn a_planet_without_ground_for_a_tank_has_no_garrison() {
     assert_eq!(state.world.tank_ids().count(), 0);
 }
 
-/// A garrison whose placements all run out of the query work they may spend
-/// says so, rather than that its planet has no ground for a tank.
+/// A garrison that runs out of the query work its admission may spend says
+/// so, rather than that its planet has no ground for a tank.
 #[test]
 fn a_garrison_whose_placements_run_out_of_work_says_so() {
     let mut state = garrisoned(5);
@@ -383,21 +511,23 @@ fn a_world_full_of_tanks_has_no_garrison() {
     assert_eq!(state.world.tank_ids().count(), MAX_TANKS);
 }
 
-/// Admission waits for the world's material queries to settle, and gives the
-/// garrison up if they never do. After the match's first step, only a step
-/// that changes the world's bodies before its physics could keep them
-/// unsettled, so the test holds them so.
+/// Admission waits for a step whose material queries are settled at the point
+/// in it where the tank is placed, however many steps that takes. The test holds them stale
+/// through a minute's attempts, then lets the next step's physics settle
+/// them, and the step after places the tank.
 #[test]
-fn a_garrison_whose_queries_never_settle_gives_up() {
+fn a_garrison_waits_however_long_the_queries_stay_stale() {
     let mut state = garrisoned(5);
-    for _ in 0..59 {
+    idle(&mut state, 1);
+    for _ in 0..3600 {
         state.world.physics.material_queries_dirty = true;
         state.garrison.as_mut().unwrap().admit(&mut state.world);
         assert_eq!(state.garrison().unwrap().status, GarrisonStatus::Planned);
     }
-    state.world.physics.material_queries_dirty = true;
-    state.garrison.as_mut().unwrap().admit(&mut state.world);
-    assert_eq!(refusal(&state), Some(GarrisonRefusal::Unsettled));
-    idle(&mut state, 2);
+    idle(&mut state, 1);
+    assert_eq!(state.garrison().unwrap().status, GarrisonStatus::Planned);
     assert_eq!(state.world.tank_ids().count(), 0);
+    idle(&mut state, 1);
+    let (tank, _) = admitted(&state);
+    assert_eq!(state.world.tank_ids().collect::<Vec<_>>(), [tank]);
 }

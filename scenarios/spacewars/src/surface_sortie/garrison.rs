@@ -1,6 +1,6 @@
-//! A government garrison: one tank of the initial government, placed once in
-//! a match's second step on a planet where no seat starts, and held there by
-//! its guard. Nothing replaces it once it is lost.
+//! A government garrison: one tank of the initial government, placed once on
+//! a planet where no seat starts, as early in the match as its world allows,
+//! and held there by its guard. Nothing replaces it once it is lost.
 use super::*;
 use crate::{
     Allegiance,
@@ -13,12 +13,6 @@ use std::f32::consts::TAU;
 /// spaced.
 pub const GARRISON_SITES: usize = 16;
 
-/// The steps admission waits for the world's material queries to settle
-/// before it gives the garrison up. The match's first step always waits, as
-/// the queries hold nothing until its physics. After that, only a step that
-/// changes the world's bodies before its physics leaves them unsettled.
-const ADMISSION_STEPS: u32 = 60;
-
 /// How far above the planet's radius the search for the ground at a site
 /// begins, clear of all the planet's material.
 const SEARCH_HEIGHT: f32 = 20.0;
@@ -27,10 +21,14 @@ const SEARCH_HEIGHT: f32 = 20.0;
 /// that placing casts.
 const DROP_HEIGHT: f32 = 6.0;
 
-/// The query work each site's placement may spend. Off the world's axes, the
-/// smallest generated planets need up to about 10,400 units, more than the
-/// 8192 a placement made on demand may spend.
-const PLACEMENT_WORK: usize = 32_768;
+/// The query work admission's placements may spend in all, shared by the
+/// sites it tries so that however many refuse the tank, the step that places
+/// it spends no more. The casts that find each site's ground cost little and
+/// aren't counted. Off the world's axes, placing a tank on the smallest
+/// generated planets takes up to about 10,400 units, more than the 8192 a
+/// placement made on demand may spend, and a site that refuses one up to
+/// about 7,200.
+const ADMISSION_WORK: usize = 32_768;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Garrison {
@@ -38,18 +36,21 @@ pub(crate) struct Garrison {
     /// Each site's way out from the planet in the planet's own frame, the
     /// farthest from both seats' ships first.
     sites: Vec<Vec2>,
-    /// The query work each site's placement may spend.
+    /// The query work admission may spend in all.
     pub(super) work: usize,
-    /// The steps admission has waited for the material queries to settle.
-    waited: u32,
     status: GarrisonStatus,
 }
 
 /// What became of a match's garrison.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum GarrisonStatus {
-    /// Waiting for the step that places the tank, the match's second. A
-    /// round that ends in its first step leaves it planned.
+    /// Waiting for a step whose material queries are still settled at the
+    /// point in it where the tank is placed: the match's second, unless
+    /// something earlier in a step leaves them stale anywhere in the world,
+    /// as a ship's hull does while its wings move or the ground does as it is
+    /// dug or blasted. Nothing limits the wait, so a seat whose wings never
+    /// rest holds the garrison off until they do. A round that ends before
+    /// then leaves it planned.
     Planned,
     /// The tank was placed at the site ranked `site`, 0 being the farthest
     /// from both seats' ships, and its guard took it. `tick` is the first
@@ -71,14 +72,12 @@ pub enum GarrisonRefusal {
     NoFreePlanet,
     /// The world already held as many tanks as it may.
     TankLimit,
-    /// The world's material queries didn't settle within the steps admission
-    /// waits.
-    Unsettled,
     /// No site took the tank: none had ground level enough for it, clear of
     /// everything else.
     NoSite,
-    /// No site took the tank, and at one or more, placing it ran out of the
-    /// query work it may spend, so their ground might have held it.
+    /// Admission ran out of the query work it may spend before a site took
+    /// the tank, so the ground at the site it was trying, or at those it
+    /// hadn't tried, might have held it.
     WorkLimit,
 }
 
@@ -93,10 +92,12 @@ pub struct GarrisonObservation {
 impl SurfaceSortieState {
     /// Select once at initialization, like the match's rules. The first
     /// planet where no seat starts takes one tank of the initial government,
-    /// placed in the match's second step at the site farthest from both
-    /// seats' ships that takes it, and held there by its guard. The sites are
-    /// evenly spaced round the planet and ranked as the match begins, so a
-    /// seed always places its garrison at the same site.
+    /// placed once the world allows, as [`GarrisonStatus::Planned`] tells, and
+    /// held there by its guard. Its site is the first that takes it of 16
+    /// evenly spaced round the planet and ranked as the match begins, the
+    /// farthest from both seats' ships first, so a seed ranks them alike in
+    /// every run, and a garrison placed late keeps to that ranking wherever
+    /// the seats have gone.
     pub fn enable_garrisons(&mut self) {
         assert_eq!(self.world.tick, 0, "select garrisons before stepping");
         let planet = (0..self.world.planets.len())
@@ -111,8 +112,7 @@ impl SurfaceSortieState {
         self.garrison = Some(Garrison {
             planet,
             sites,
-            work: PLACEMENT_WORK,
-            waited: 0,
+            work: ADMISSION_WORK,
             status,
         });
     }
@@ -155,20 +155,17 @@ impl SurfaceSortieState {
 }
 
 impl Garrison {
-    /// Places the planned tank, once the world's material queries have
-    /// settled, at the first site in rank whose ground takes it. A site that
-    /// refuses it adds nothing to the world, so the next is tried. The world
-    /// step calls this after the step's controls and just before its
-    /// physics, which settle the queries the placement leaves stale.
+    /// Places the planned tank at the first site in rank whose ground takes
+    /// it. A site that refuses it adds nothing to the world, so the next is
+    /// tried. The world step calls this after the step's controls and just
+    /// before its physics, which settle the queries the placement leaves
+    /// stale. A step that has already left them stale, as one where a seat's
+    /// wings move does, can't place a tank, so admission waits for the next.
     pub(crate) fn admit(&mut self, world: &mut SpacewarsState) {
         let (GarrisonStatus::Planned, Some(index)) = (self.status, self.planet) else {
             return;
         };
         if world.physics.material_queries_dirty {
-            self.waited += 1;
-            if self.waited >= ADMISSION_STEPS {
-                self.status = GarrisonStatus::Refused(GarrisonRefusal::Unsettled);
-            }
             return;
         }
         if world.tank_ids().count() >= MAX_TANKS {
@@ -190,20 +187,27 @@ impl Garrison {
             ..Default::default()
         };
         let government = Allegiance::INITIAL_GOVERNMENT;
-        let mut exhausted = false;
+        let mut left = self.work;
         for (site, out) in self.sites.iter().enumerate() {
             let up = out.rotate_radians(pose.angle);
             let from = pose.position + up * reach;
+            let mut exhausted = false;
             let placed = world
                 .physics
                 .world
                 .cast_ray(from, -up, options)
                 .and_then(|hit| {
                     let origin = hit.point + up * DROP_HEIGHT;
-                    let tank = world.place_tank_within(origin, -up, government, self.work);
-                    exhausted |= world.tank_admission_work().exhausted;
+                    let tank = world.place_tank_within(origin, -up, government, left);
+                    let work = world.tank_admission_work();
+                    left -= work.traversal;
+                    exhausted = work.exhausted;
                     tank
                 });
+            if exhausted {
+                self.status = GarrisonStatus::Refused(GarrisonRefusal::WorkLimit);
+                return;
+            }
             let Some(tank) = placed else {
                 continue;
             };
@@ -227,11 +231,6 @@ impl Garrison {
             };
             return;
         }
-        let refusal = if exhausted {
-            GarrisonRefusal::WorkLimit
-        } else {
-            GarrisonRefusal::NoSite
-        };
-        self.status = GarrisonStatus::Refused(refusal);
+        self.status = GarrisonStatus::Refused(GarrisonRefusal::NoSite);
     }
 }

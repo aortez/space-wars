@@ -862,27 +862,32 @@ match builds one from a fresh seed, so no tank, wreck or loss carries over.
 
 A match may ask for a garrison as it begins, with
 `SurfaceSortieState::enable_garrisons`. The first planet where no seat starts
-then takes one tank of the initial government. A tank can be placed only once
-a completed step has settled the world's material queries, and placing one
-leaves them stale until the next physics, so the world step places the
-garrison's tank in the match's second step, after the seats' controls and shots
-have made their queries and just before its physics. No seat's controls or
-observations read the queries stale, and both seats fly and land as they would
-in a match without a garrison. The tank's site is one of 16 evenly spaced round
-the planet, ranked as the match begins by how far its ground lies from the
-nearer seat's ship, and the tank takes the farthest site whose ground takes it,
-so a seed always places its garrison at the same site. Placing it at a site may
-spend 32,768 units of query work, four times what a placement made on demand
-may, since off the world's axes the smallest generated planets need up to about
-10,400. The tank is braked and guarded, and once its wheels touch the ground, a
-few steps on, the planet's claim counts it against both seats. It is placed
-once: nothing replaces it once it is lost. A match where a seat starts on every
-planet, whose planet takes the tank at no site, or whose world already holds as
-many tanks as it may has no garrison, and `SurfaceSortieState::garrison` says
-why, telling ground that can't take a tank from placements that ran out of
-work. Admission also gives the garrison up if the world's queries stay
-unsettled for 60 steps, a bound a match's opening steps never reach. No match
-asks for a garrison yet.
+then takes one tank of the initial government. A tank can be placed only while
+the world's material queries are settled, and placing one leaves them stale
+until the next physics, so the world step places the garrison's tank after the
+seats' controls and shots have made their queries and just before its physics.
+Placing it there changes nothing either seat's controls or observations read.
+The garrison waits for the first step whose queries are still settled at that
+point: the match's second, unless something earlier in a step leaves them stale
+anywhere in the world, as a ship's hull does while its wings move or the ground
+does as it is dug or blasted. Nothing limits the wait, so a seat whose wings
+never rest holds the garrison off until they do. The tank's site is one of 16
+evenly spaced round the planet, ranked as the match begins by how far its ground
+lies from the nearer seat's ship, and the tank takes the first site in that
+ranking whose ground takes it. A seed ranks its sites alike in every run, and a
+garrison placed late keeps to that ranking wherever the seats have gone.
+Admission's placements may spend 32,768 units of query work in all, shared by
+the sites it tries, so however many refuse the tank, admission costs its step at
+most about a millisecond on a workstation. Off the world's axes, placing a tank
+on the smallest generated planets takes up to about 10,400 units, more than the
+8192 a placement made on demand may spend, and a site that refuses one up to
+about 7,200. The tank is braked and guarded, and once its wheels touch the
+ground, a few steps on, the planet's claim counts it against both seats. It is
+placed once: nothing replaces it once it is lost. A match where a seat starts on
+every planet, whose planet takes the tank at no site, or whose world already
+holds as many tanks as it may has no garrison, and
+`SurfaceSortieState::garrison` says why, telling ground that can't take a tank
+from admission that ran out of work. No match asks for a garrison yet.
 
 ## Observations and verification
 
