@@ -2,6 +2,7 @@
 use crate::{
     BrainReset,
     combat_pilot::{CombatIntent, CombatPilotTelemetry, RulePilotV4},
+    defended,
     flight_pilot::FlightIntent,
     recovery_task::{RecoverShipTask, RecoveryTelemetry, TaskStatus},
     shortest_heading_error,
@@ -105,6 +106,8 @@ mod remote_surveys;
 pub use remote_surveys::{RemoteSurveyMemory, RemoteSurveySnapshot};
 pub type TransferComparisonQueue = TransferForecastQueue<TransferComparisonJob>;
 
+#[path = "mission_defended_recovery.rs"]
+mod defended_recovery;
 #[path = "mission_disengagement.rs"]
 mod disengagement;
 pub use disengagement::{
@@ -125,6 +128,9 @@ const CLIMB_GOAL_MARGIN: f32 = 60.0;
 const PURSUIT_CLIMB_EDGE_HOLD: f32 = 20.0;
 pub const HUNT_CLEARANCE_HANDOFF_PROFILE: &str = "material_hunt_clearance_handoff_v1";
 
+#[cfg(test)]
+#[path = "mission_defended_tests.rs"]
+mod defended_tests;
 #[cfg(test)]
 #[path = "mission_hunt_clearance_tests.rs"]
 mod hunt_clearance_tests;
@@ -329,6 +335,8 @@ pub struct MaterialMissionPilot {
     leg: Option<FlightLeg>,
     climb: Option<Climb>,
     learned_bearing: Option<transfer_approach::LearnedBearing>,
+    pod_departure: Option<defended_recovery::PodDeparture>,
+    pod_departure_retry_tick: u64,
 }
 
 impl MaterialMissionPilot {
@@ -420,6 +428,8 @@ impl MaterialMissionPilot {
             leg: None,
             climb: None,
             learned_bearing: None,
+            pod_departure: None,
+            pod_departure_retry_tick: 0,
         }
     }
     pub fn reset(&mut self, context: BrainReset) {
@@ -535,10 +545,11 @@ impl MaterialMissionPilot {
                 .as_ref()
                 .map_or(self.telemetry.goal.label(), |c| c.label())
         } else if self.telemetry.goal == MissionGoal::Recover {
-            self.telemetry
-                .recovery
-                .as_ref()
-                .map_or(self.telemetry.goal.label(), |r| r.label())
+            // A pod's departure from a defended planet has no recovery task.
+            self.telemetry.recovery.as_ref().map_or(
+                self.telemetry.reason.unwrap_or(self.telemetry.goal.label()),
+                |r| r.label(),
+            )
         } else if let Some(combat) = &self.telemetry.combat {
             combat.goal
         } else {
@@ -751,13 +762,22 @@ impl MaterialMissionPilot {
         }
     }
     fn event(&mut self, tick: u64, kind: &'static str, reason: Option<&'static str>) {
+        self.planet_event(tick, self.telemetry.target, kind, reason);
+    }
+    fn planet_event(
+        &mut self,
+        tick: u64,
+        planet: Option<usize>,
+        kind: &'static str,
+        reason: Option<&'static str>,
+    ) {
         // Bounded history for an indefinitely running interactive scene.
         if self.telemetry.events.len() == 128 {
             self.telemetry.events.remove(0);
         }
         self.telemetry.events.push(MissionEvent {
             tick,
-            planet: self.telemetry.target,
+            planet,
             kind,
             reason,
         });
@@ -956,8 +976,13 @@ impl MaterialMissionPilot {
         let replacing = self.recovery.as_ref().is_some_and(|task| {
             task.telemetry().goal == crate::recovery_task::RecoveryGoal::Scuttle
         });
+        self.restart_unopposed_recovery(o);
+        self.update_pod_departure(o);
+        // A pod's departure takes the place of a recovery, but a ship lost
+        // ends the mission it flew either way.
         if losses > self.seen_losses && !replacing
-            || self.recovery.is_none()
+            || self.pod_departure.is_none()
+                && self.recovery.is_none()
                 && (!p.ship_available
                     || p.ship_form != ShipForm::Ship
                     || p.location == PilotLocation::OnFoot && self.capture.is_none())
@@ -965,11 +990,33 @@ impl MaterialMissionPilot {
             self.end_disengagement(p.tick, "recovery required");
             self.end_pursuit(p.tick, "ship or surface recovery required");
             self.reconsider(p.tick, "ship or surface recovery required", false);
-            self.recovery = Some(RecoverShipTask::new(self.context));
-            #[cfg(feature = "terrain-recovery")]
-            self.configure_recovery_task();
+            if self.pod_departure.is_none() {
+                self.recovery = Some(RecoverShipTask::new(self.context));
+                #[cfg(feature = "terrain-recovery")]
+                self.configure_recovery_task();
+            }
         }
         self.seen_losses = losses;
+        // A destination that opposing ground units come to hold is dropped
+        // here, before sun avoidance, disarmed controls or anything else below
+        // can return and keep it. A pilot on foot there leaves its capture for
+        // a recovery, which starts on the next tick, rather than set off on
+        // foot for another planet.
+        if let Some(target) = self.telemetry.target
+            && o.planets.iter().any(|planet| {
+                planet.index == target
+                    && planet
+                        .claim
+                        .as_ref()
+                        .is_none_or(|c| c.owner != Some(p.owner))
+                    && defended(planet)
+            })
+        {
+            self.reconsider(p.tick, "destination defended", false);
+            if p.location == PilotLocation::OnFoot {
+                return CombatIntent::default();
+            }
+        }
         if p.controls_armed
             && p.ship_available
             && p.location != PilotLocation::OnFoot
@@ -1010,6 +1057,9 @@ impl MaterialMissionPilot {
         if let Some(trial) = continuation
             && let Some(intent) = trial.flight_intent(self, o)
         {
+            return intent;
+        }
+        if let Some(intent) = self.pod_departure_intent(o) {
             return intent;
         }
         if let Some(recovery) = &mut self.recovery {
@@ -1085,6 +1135,7 @@ impl MaterialMissionPilot {
                 .iter()
                 .filter(|planet| {
                     !owned(planet)
+                        && !defended(planet)
                         && !self
                             .deferred
                             .iter()
@@ -1140,7 +1191,13 @@ impl MaterialMissionPilot {
                 self.best_distance = f32::INFINITY;
                 self.event(p.tick, "selected", None);
             } else {
-                if o.planets.iter().any(|planet| !owned(planet)) {
+                // The pilot waits while a planet it could take is deferred, or
+                // held back for another to be retried first. Once every planet
+                // is its own or defended, it hunts.
+                if o.planets
+                    .iter()
+                    .any(|planet| !owned(planet) && !defended(planet))
+                {
                     self.goal(MissionGoal::Patrol, p.tick);
                     self.telemetry.reason = Some("waiting before another landing attempt");
                     return self.patrol.intent(c);
@@ -1605,13 +1662,15 @@ impl MaterialMissionPilot {
         (velocity, direction, true)
     }
     fn detour_velocity(&self, o: &MissionObservationV1, destination_velocity: Vec2) -> Vec2 {
-        // Transfers and pursuit can pass several moving obstacles. Follow
-        // the local waypoint's frame instead of adding a distant destination's
-        // velocity while circling a planet or the stationary sun.
-        if matches!(
+        // Transfers, pursuit and a pod's departure can pass several moving
+        // obstacles. Follow the local waypoint's frame instead of adding a
+        // distant destination's velocity while circling a planet or the
+        // stationary sun.
+        if (matches!(
             self.telemetry.goal,
             MissionGoal::Hunt | MissionGoal::Watch | MissionGoal::Transfer | MissionGoal::Disengage
-        ) && let Some(avoidance) = self.telemetry.avoidance
+        ) || self.pod_departure.is_some())
+            && let Some(avoidance) = self.telemetry.avoidance
         {
             match avoidance.obstacle {
                 MissionObstacleId::Sun => return Vec2::ZERO,

@@ -301,6 +301,17 @@ impl GroundNavigationTask {
     pub fn is_crossing(&self) -> bool {
         self.crossing_task.is_some() || self.settling_after_interrupt
     }
+    /// A task for `destination` still settling from a crossing it broke off,
+    /// for tests of what a recovery does partway through a crossing.
+    #[cfg(test)]
+    pub(crate) fn settling_from_crossing(
+        context: BrainReset,
+        destination: GroundDestination,
+    ) -> Self {
+        let mut task = Self::new(context, destination);
+        task.settling_after_interrupt = true;
+        task
+    }
     /// Finish an active landing before following a changed objective.
     pub fn retarget(&mut self, destination: GroundDestination) {
         self.telemetry.destination = destination;

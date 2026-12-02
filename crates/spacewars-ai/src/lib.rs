@@ -37,11 +37,21 @@ use core::f32::consts::PI;
 use engine_core::Vec2;
 use scenario_spacewars::{
     DebrisId, HazardObservationV1, PlanetId, PlanetObservationV1, PlayerId, ShipForm, ShipIntent,
-    ShipObservationV1,
+    ShipObservationV1, surface_sortie::pilot::PilotPlanetObservation,
 };
 use serde::Serialize;
 
 const TARGET_EPSILON: f32 = 1.0e-5;
+
+/// Whether opposing ground units, such as a government garrison's tank, stand
+/// on the planet. Its claim can't be taken while they do, and they fight a
+/// pilot who lands there.
+pub(crate) fn defended(planet: &PilotPlanetObservation) -> bool {
+    planet
+        .claim
+        .as_ref()
+        .is_some_and(|claim| claim.opposition.ground_units > 0)
+}
 
 /// The existing Spacewars pursuit, projectile lead and firing windows, shared
 /// with material combat. Hosts still own navigation and physical steering.

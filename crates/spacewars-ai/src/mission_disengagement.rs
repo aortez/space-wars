@@ -184,6 +184,7 @@ impl MaterialMissionPilot {
                     .claim
                     .as_ref()
                     .is_none_or(|c| c.owner != Some(p.owner))
+                    && !crate::defended(planet)
             })
         {
             return;
@@ -546,7 +547,7 @@ mod tests {
 
     #[test]
     fn supported_landings_surface_tasks_and_disarmed_opponents_do_not_start_escape() {
-        for case in 0..7 {
+        for case in 0..8 {
             let (mut bot, mut o) = fixture(true);
             match case {
                 0 => o.local.combat.recovery.flight.pilot.landing.supported_feet = 2,
@@ -556,6 +557,10 @@ mod tests {
                 4 => o.local.combat.target.as_mut().unwrap().ground_occluded = true,
                 5 => o.planets.iter_mut().for_each(|p| {
                     p.claim.as_mut().unwrap().owner = Some(PlayerId::PLAYER_1);
+                }),
+                // Opposing ground units hold every planet it could take.
+                6 => o.planets.iter_mut().for_each(|p| {
+                    p.claim.as_mut().unwrap().opposition.ground_units = 1;
                 }),
                 _ => o.local.combat.recovery.flight.pilot.location = PilotLocation::OnFoot,
             }

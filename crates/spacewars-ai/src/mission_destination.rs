@@ -167,6 +167,12 @@ impl MaterialMissionPilot {
             .any(|(index, until)| *index == destination && p.tick < *until)
         {
             Err("destination deferred")
+        } else if o
+            .planets
+            .iter()
+            .any(|planet| planet.index == destination && super::defended(planet))
+        {
+            Err("destination defended")
         } else if self
             .capture
             .as_ref()

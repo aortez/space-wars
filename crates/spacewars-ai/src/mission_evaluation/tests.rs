@@ -547,3 +547,29 @@ fn physical_controls_sensor_requests_and_bot_memory_match_with_evaluation_enable
         assert!(evaluator.completed_total > 0);
     }
 }
+
+/// A planet where opposing ground units stand is no capture candidate, since
+/// the pilot can't take it, unless the mission already targets it.
+#[test]
+fn a_defended_planet_is_a_candidate_only_as_the_target() {
+    let (_, mut o, bot) = fixture();
+    let free = 1;
+    let candidates = |o: &MissionObservationV1, mission: &MissionTelemetry| {
+        let report = snapshot(o, mission, &[]);
+        report
+            .candidates
+            .iter()
+            .map(|c| c.planet)
+            .collect::<Vec<_>>()
+    };
+    let mut mission = bot.telemetry().clone();
+    assert!(candidates(&o, &mission).contains(&free));
+    for planet in &mut o.planets {
+        if planet.index == free {
+            planet.claim.as_mut().unwrap().opposition.ground_units = 1;
+        }
+    }
+    assert!(!candidates(&o, &mission).contains(&free));
+    mission.target = Some(free);
+    assert!(candidates(&o, &mission).contains(&free));
+}

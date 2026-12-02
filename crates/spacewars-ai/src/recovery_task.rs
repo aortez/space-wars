@@ -139,6 +139,23 @@ pub struct PodLandingRejection {
 const POD_SITE_WAIT_TICKS: u64 = 15 * 60;
 const GROUND_BUDGET_TICKS: u64 = 90 * 60;
 const FLIGHT_BUDGET_REASON: &str = "recovery exceeded two-minute task budget";
+/// Why a recovery stops on a planet whose claim opposing surface forces hold.
+pub(crate) const OPPOSED_CAPTURE_REASON: &str = "opposing surface forces prevent capture";
+pub(crate) const POD_HATCH_REASON: &str = "escape pod unreachable on a defended planet";
+
+/// Whether the pilot has its escape pod and is on or over a planet, not its
+/// own, that opposing ground units hold, aboard the pod or on foot. They keep
+/// the pilot from taking the planet's claim to rebuild the ship, and fight a
+/// pilot who walks out there.
+fn pod_planet_defended(p: &PilotObservationV1) -> bool {
+    p.ship_available
+        && p.ship_form == ShipForm::EscapePod
+        && crate::defended(&p.planet)
+        && p.planet
+            .claim
+            .as_ref()
+            .is_none_or(|claim| claim.owner != Some(p.owner))
+}
 impl RecoveryTelemetry {
     pub fn label(&self) -> &'static str {
         if let Some(reason) = self.reason {
@@ -325,6 +342,11 @@ impl RecoverShipTask {
     }
     pub fn telemetry(&self) -> &RecoveryTelemetry {
         &self.telemetry
+    }
+    /// Puts the recovery partway through `task`, for tests of how it goes on.
+    #[cfg(test)]
+    pub(crate) fn set_ground_task(&mut self, task: GroundNavigationTask) {
+        self.ground_task = Some(task);
     }
     fn goal(&mut self, goal: RecoveryGoal, tick: u64) {
         if self.telemetry.goal != goal {
@@ -551,6 +573,12 @@ impl RecoverShipTask {
                 .as_ref()
                 .is_some_and(|task| task.is_crossing())
             {
+                // A crossing on a defended planet makes for the pod's hatch,
+                // as the pilot boards its pod again below.
+                if pod_planet_defended(p) {
+                    self.goal(RecoveryGoal::Board, p.tick);
+                    return self.return_to_defended_pod(o);
+                }
                 let destination = if p.ship_available && p.ship_form == ShipForm::Ship {
                     GroundDestination::Hatch
                 } else if let Some(site) = self.telemetry.relocation_site
@@ -606,6 +634,22 @@ impl RecoverShipTask {
                 }
                 return action;
             }
+            if pod_planet_defended(p) {
+                // The pilot boards its pod again, for its mission to fly the
+                // pod to a planet it can take.
+                self.goal(RecoveryGoal::Board, p.tick);
+                if p.transfer == TransferResult::Ready {
+                    action.interact_held = !self.was_interacting;
+                } else {
+                    action = self.return_to_defended_pod(o);
+                }
+                if self.telemetry.status != TaskStatus::Blocked
+                    && p.tick.saturating_sub(self.telemetry.last_progress_tick) > 900
+                {
+                    self.block(POD_HATCH_REASON, p.tick);
+                }
+                return action;
+            }
             let claim = p.planet.claim.as_ref();
             if claim.is_none_or(|c| c.owner != Some(p.owner)) {
                 if self.finish_rebuild_ground_rejoin(p.tick, "ownership changed") {
@@ -640,7 +684,7 @@ impl RecoverShipTask {
                 {
                     self.block(
                         if claim.is_some_and(|c| !c.opposition.is_empty()) {
-                            "opposing surface forces prevent capture"
+                            OPPOSED_CAPTURE_REASON
                         } else {
                             "no supported claim progress"
                         },
@@ -764,6 +808,12 @@ impl RecoverShipTask {
         if p.landing.phase == LandingPhase::Landed {
             self.telemetry.site_search_since = None;
             self.telemetry.landed_tick.get_or_insert(p.tick);
+            if pod_planet_defended(p) {
+                // The pilot stays aboard rather than walk out to the ground
+                // units, and its mission may fly the pod elsewhere.
+                self.block(OPPOSED_CAPTURE_REASON, p.tick);
+                return action;
+            }
             self.goal(RecoveryGoal::ExitPod, p.tick);
             if p.transfer == TransferResult::Ready {
                 action.interact_held = !self.was_interacting;
@@ -973,6 +1023,20 @@ impl RecoverShipTask {
             } else {
                 self.block(reason, o.flight.pilot.tick);
             }
+        }
+        action
+    }
+
+    /// Walks a pilot on a planet that opposing ground units hold back to its
+    /// pod's hatch. Whatever stops the route blocks the recovery as kept from
+    /// its pod, so that it starts over once the ground units leave; a pod has
+    /// nothing to replace it, as a ship does.
+    fn return_to_defended_pod(&mut self, o: &RecoveryTaskObservationV1) -> SurfaceSortieAction {
+        let action = self.traverse(o, GroundDestination::Hatch);
+        if self.return_fallback_since.take().is_some()
+            || self.telemetry.status == TaskStatus::Blocked
+        {
+            self.block(POD_HATCH_REASON, o.flight.pilot.tick);
         }
         action
     }
