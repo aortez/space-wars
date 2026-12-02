@@ -313,6 +313,42 @@ pub(super) fn minimap_with_camera(
             }),
         );
     }
+    // A tank is marked as a flag is, above it against its gravity with a
+    // leader down to it, in its side's color: a hull upright against that
+    // gravity, with a barrel from the middle of its top along the cannon's
+    // aim. The cannon aims above that gravity's horizontal, so the barrel
+    // stays clear of the hull whichever way the tank faces. A tank's mark
+    // covers a flag's beside it, and the ships and pilots cover both.
+    let half = (radius * 0.025).max(12.0);
+    let lift = (half * 2.0).max(35.0);
+    for id in state.world.tank_ids() {
+        let Some(tank) = state.world.tank_snapshot(id) else {
+            continue;
+        };
+        let ground = tank.assembly.chassis.position;
+        let marker = ground + tank.up * lift;
+        let across = Vec2::new(tank.up.y, -tank.up.x);
+        let color = render_color(tank_color(&state.world, tank.allegiance));
+        line(&mut map, 1, ground, marker, color, 1.0);
+        map.push_primitive(
+            2,
+            RenderPrimitive::Polygon(RenderPolygon {
+                points: [
+                    Vec2::new(-half, -half * 0.6),
+                    Vec2::new(half, -half * 0.6),
+                    Vec2::new(half * 0.6, half * 0.4),
+                    Vec2::new(-half * 0.6, half * 0.4),
+                ]
+                .map(|point| render_point(marker + across * point.x + tank.up * point.y))
+                .to_vec(),
+                fill: Some(Fill::new(color)),
+                stroke: Some(Stroke::new(LIGHT, 1.0)),
+            }),
+        );
+        let turret = marker + tank.up * half * 0.4;
+        let muzzle = turret + tank.muzzle_direction * half * 1.2;
+        line(&mut map, 2, turret, muzzle, color, 2.0);
+    }
     // Use exactly the displayed camera, including smoothing and resizes.
     let aspect = if viewport_aspect.is_finite() && viewport_aspect > 0.0 {
         viewport_aspect

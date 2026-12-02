@@ -106,8 +106,11 @@ Minimap planet colors show completed ownership; triangles locate flags, even
 while raising or lowering. A rising flag does not prematurely recolor the
 planet. Flags move and rotate with their planet at their original contact
 location. Tanks are drawn as in Spacewars, in their player's color or a
-government's olive, with a bar above each that its health fills. Rounds, the
-laser and hard crashes wear a tank's armor, as
+government's olive, with a bar above each that its health fills. The minimap
+marks each tank as it marks a flag, above the tank against its gravity with a
+leader down to it: a hull in the tank's color, upright against that gravity,
+with a barrel along its cannon's aim.
+Rounds, the laser and hard crashes wear a tank's armor, as
 [Spacewars bodies](design/material-sources.md#spacewars-bodies) describes, and
 a tank whose armor fails breaks up.
 
