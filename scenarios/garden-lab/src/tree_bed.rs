@@ -462,13 +462,18 @@ impl TreeBed {
         }
     }
 
-    /// Plant a tree seed inside the grass patch. A cell holds one tissue, so
-    /// the grass is lifted from the seed's column first, as a plug of turf
-    /// is, and its shares are lost. Where a tree already stands in the
-    /// column's top two cells, nothing happens.
+    /// Plant a tree seed inside the grass patch.
     fn plant_seedling(&mut self) {
+        self.plant_at(TREE_SEEDLING_ORIGIN);
+    }
+
+    /// Plant a tree seed at `origin`. A cell holds one tissue, so the grass
+    /// is lifted from the seed's column first, as a plug of turf is, and its
+    /// shares are lost. Where a tree already stands in the column's top two
+    /// cells, nothing happens.
+    fn plant_at(&mut self, origin: [i32; 2]) {
         let o = self.plants.observe();
-        let [x, top] = TREE_SEEDLING_ORIGIN;
+        let [x, top] = origin;
         if o.tissues
             .iter()
             .any(|t| t.policy != grass::POLICY && (t.cell == [x, top] || t.cell == [x, top + 1]))
@@ -485,13 +490,7 @@ impl TreeBed {
             self.plants.remove_many(&plug).unwrap();
         }
         let support = self.assembly.plant_support();
-        let tree = Tree::new(
-            tree::Traits::default(),
-            TREE_SEEDLING_ORIGIN,
-            [0, 1],
-            support,
-        )
-        .unwrap();
+        let tree = Tree::new(tree::Traits::default(), origin, [0, 1], support).unwrap();
         let roots = uptake(
             &self.world,
             &self.assembly,
@@ -1286,12 +1285,18 @@ mod tree_bed_contract {
         }
     }
 
+    /// The planted conifer's living wood, apart from the trees grown from
+    /// its seeds.
     fn wood(bed: &TreeBed) -> BTreeMap<[i32; 2], u16> {
-        bed.plants
-            .observe()
-            .tissues
+        let o = bed.plants.observe();
+        o.tissues
             .iter()
-            .filter(|t| t.policy == tree::POLICY && t.role == Role::Wood && t.health > 0)
+            .filter(|t| {
+                t.policy == tree::POLICY
+                    && !o.parents.contains_key(&t.organism)
+                    && t.role == Role::Wood
+                    && t.health > 0
+            })
             .map(|t| (t.cell, t.size))
             .collect()
     }
@@ -1374,6 +1379,7 @@ mod tree_bed_contract {
                 .iter()
                 .filter(|t| {
                     t.policy == tree::POLICY
+                        && !o.parents.contains_key(&t.organism)
                         && t.role == Role::Shoot
                         && t.health > 0
                         && t.cell[1] == TREE_ORIGIN[1] + height
@@ -1386,8 +1392,8 @@ mod tree_bed_contract {
         // The tree measured light at the cells it asked about, and bid.
         assert!(bed.probes > 0 && bed.probes <= tree::MAX_PROBES);
         assert!(!bed.rounds[0].records.is_empty());
-        // The crown's shadow falls to the right, where the grass's nearest
-        // blade died in it; the others live.
+        // The crown's shadow falls to the right, where the grass's two
+        // nearest blades died in it; the others live.
         let blades = |alive: bool| -> Vec<i32> {
             let mut cells: Vec<i32> = o
                 .tissues
@@ -1400,8 +1406,8 @@ mod tree_bed_contract {
             cells.sort_unstable();
             cells
         };
-        assert_eq!(blades(false), [17], "{picture}");
-        assert_eq!(blades(true), (18..=24).collect::<Vec<_>>(), "{picture}");
+        assert_eq!(blades(false), [17, 18], "{picture}");
+        assert_eq!(blades(true), (19..=24).collect::<Vec<_>>(), "{picture}");
         let mut again = TreeBed::new(42);
         run(&mut again, 600);
         assert_eq!(again.plants.observe(), o);
@@ -1618,10 +1624,16 @@ mod tree_bed_contract {
             assert_eq!((life.parent, life.cell[1]), (1, TOP_DIRT), "{life:?}");
             assert!(!(17..=24).contains(&life.cell[0]), "{life:?}");
         }
-        let reach = |l: &Life| (l.cell[0] - TREE_ORIGIN[0]).abs();
-        // Beyond the crown's reach, they sprouted at their first decision and
-        // grew needles of their own.
-        let open: Vec<_> = lives.iter().filter(|(_, l)| reach(l) > 6).collect();
+        // The crown reaches six cells to each side. Under the sun from the
+        // left, its lowest tier's tip shades the dirt to the right of it, so
+        // the sunny side's tip lies over lit dirt.
+        let lit = |l: &Life| {
+            let across = l.cell[0] - TREE_ORIGIN[0];
+            across <= -6 || across > 6
+        };
+        // In the sun, they sprouted at their first decision and grew needles
+        // of their own.
+        let open: Vec<_> = lives.iter().filter(|(_, l)| lit(l)).collect();
         assert!(open.len() >= 2, "{lives:#?}");
         for (organism, life) in &open {
             assert_eq!(life.sprouted, Some(life.landed + 1), "{life:?}");
@@ -1632,9 +1644,9 @@ mod tree_bed_contract {
                 "{picture}"
             );
         }
-        // Under it, they never sprouted. Once their reserves ran out they
+        // In its shade, they never sprouted. Once their reserves ran out they
         // died, and were cleared away.
-        let under: Vec<_> = lives.values().filter(|l| reach(l) <= 6).collect();
+        let under: Vec<_> = lives.values().filter(|l| !lit(l)).collect();
         assert!(under.iter().all(|l| l.sprouted.is_none()), "{lives:#?}");
         let cleared: Vec<_> = under.iter().filter(|l| l.cleared.is_some()).collect();
         assert!(cleared.len() >= 2, "{lives:#?}");
@@ -1721,7 +1733,8 @@ mod tree_bed_contract {
         assert!(whole.intake[1] < whole.upkeep[1], "{whole:?}");
         assert!(own(&o, Role::Wood).len() <= 4 && !own(&o, Role::Shoot).is_empty());
         // Planted again, nothing happens: the sapling stands in the column.
+        let trees = bed.grove.trees.len();
         bed.command(Command::PlantSeedling);
-        assert_eq!((bed.grove.trees.len(), bed.plants.observe()), (2, o));
+        assert_eq!((bed.grove.trees.len(), bed.plants.observe()), (trees, o));
     }
 }

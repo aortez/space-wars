@@ -856,10 +856,7 @@ impl Tree {
                 &mut whole.capacity,
                 scaled(c.capacity_per_size[t.role.index()], t.size),
             );
-            add(
-                &mut whole.upkeep,
-                scaled(c.maintenance_per_size[t.role.index()], t.size),
-            );
+            add(&mut whole.upkeep, c.maintenance(t.role, t.size));
             let e = exposure[&t.id];
             // The runtime's own intake rules, from this tick's exposures.
             match t.role {
@@ -1524,7 +1521,9 @@ impl Conifer {
             return act(Action::Shed, 150);
         }
         // A root grows another when water or nutrients run short, from the
-        // margin. A tree paying for roots that take up nothing can be short
+        // margin, into dirt that supplies some of what runs short: in dirt
+        // that supplies none, as in a drought, a new root would take up
+        // nothing. A tree paying for roots that take up nothing can be short
         // without the margin, so once its store of what runs short is under
         // half, a root grows another from the surplus a branch grows from,
         // though only into dirt that supplies at least `root_soil` of it,
@@ -1560,19 +1559,27 @@ impl Conifer {
         });
         let tip = if p.kind == Kind::RootTip { 20 } else { 0 };
         let need = 700 + tip + (-p.height).clamp(0, 20) as i16;
-        if thirst {
-            return grow(Role::Root, need, ranking);
-        }
-        if draining {
-            let rich: Vec<usize> = ranking
+        // The candidates whose dirt supplies at least `least` thousandths of
+        // each resource that runs short.
+        let supplying = |least: u16| -> Vec<usize> {
+            ranking
                 .iter()
                 .copied()
                 .filter(|&i| {
                     view.candidates[i]
                         .soil
-                        .is_some_and(|s| (0..2).all(|r| !short(r) || s[r] >= self.root_soil))
+                        .is_some_and(|s| (0..2).all(|r| !short(r) || s[r] >= least))
                 })
-                .collect();
+                .collect()
+        };
+        if thirst {
+            let feeding = supplying(1);
+            if !feeding.is_empty() {
+                return grow(Role::Root, need, feeding);
+            }
+        }
+        if draining {
+            let rich = supplying(self.root_soil);
             if !rich.is_empty() {
                 return grow(Role::Root, need, rich);
             }

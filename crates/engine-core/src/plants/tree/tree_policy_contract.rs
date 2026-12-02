@@ -1181,32 +1181,51 @@ fn a_root_tip_kept_out_of_the_dirt_is_dropped_even_while_an_anchor_is_strained()
     assert_eq!(brain.bid(&dead).action, Action::Wait);
 }
 
-#[test]
-fn a_tree_short_of_water_grows_roots_from_less_than_the_margin_once_its_store_is_under_half() {
+/// The view of a root that waited beside open dirt as the seed grew in full
+/// light.
+fn waiting_root() -> View {
     let (_, rounds) = grow_under(300, |_| FULL);
-    let records: Vec<&Record> = rounds.iter().flat_map(|r| &r.records).collect();
-    let mut brain = Conifer::default();
-    let root = records
-        .iter()
+    rounds
+        .into_iter()
+        .flat_map(|r| r.records)
         .find(|r| {
             matches!(r.view.point.kind, Kind::Root | Kind::RootTip)
                 && r.view.point.attached
                 && r.bid.action == Action::Wait
                 && r.view.candidates.iter().any(|c| c.open[2])
         })
-        .expect("no root waited beside open dirt");
-    let capacity = root.view.whole.capacity[1];
+        .expect("no root waited beside open dirt")
+        .view
+}
+
+/// The view taking up no water, with `spare` energy beyond its upkeep and
+/// `store` water in store.
+fn short_of_water(view: &View, spare: u64, store: u64) -> View {
+    let mut view = view.clone();
+    view.whole.intake[1] = 0;
+    view.whole.intake[2] = view.whole.upkeep[2] + spare;
+    view.whole.stores[1] = store;
+    view
+}
+
+/// The view with every candidate's dirt supplying `water`.
+fn watered(mut view: View, water: u16) -> View {
+    for c in &mut view.candidates {
+        if let Some(soil) = &mut c.soil {
+            soil[1] = water;
+        }
+    }
+    view
+}
+
+#[test]
+fn a_tree_short_of_water_grows_roots_from_less_than_the_margin_once_its_store_is_under_half() {
+    let root = waiting_root();
+    let mut brain = Conifer::default();
+    let capacity = root.whole.capacity[1];
     let (full, low) = (capacity.div_ceil(2), (capacity - 1) / 2);
-    let margin = Conifer::margin(&root.view.whole) as u64;
-    // The view taking up no water, with `spare` energy beyond its upkeep and
-    // `store` water in store.
-    let short = |spare: u64, store: u64| {
-        let mut view = root.view.clone();
-        view.whole.intake[1] = 0;
-        view.whole.intake[2] = view.whole.upkeep[2] + spare;
-        view.whole.stores[1] = store;
-        view
-    };
+    let margin = Conifer::margin(&root.whole) as u64;
+    let short = |spare: u64, store: u64| short_of_water(&root, spare, store);
     // From the margin, a root short of water grows another, into the richest
     // soil first.
     let thirst = brain.bid(&short(margin, full));
@@ -1221,14 +1240,7 @@ fn a_tree_short_of_water_grows_roots_from_less_than_the_margin_once_its_store_is
     // water, where a new root takes up more than it costs. From the margin,
     // it grows into poorer dirt all the same.
     let least = brain.root_soil;
-    let poor = |mut view: View| {
-        for c in &mut view.candidates {
-            if let Some(soil) = &mut c.soil {
-                soil[1] = least - 1;
-            }
-        }
-        view
-    };
+    let poor = |view: View| watered(view, least - 1);
     assert_eq!(brain.bid(&poor(short(3, low))).action, Action::Wait);
     assert_eq!(
         brain.bid(&poor(short(margin, full))).action,
@@ -1240,6 +1252,30 @@ fn a_tree_short_of_water_grows_roots_from_less_than_the_margin_once_its_store_is
         ..Conifer::default()
     };
     assert_eq!(never.bid(&short(3, low)).action, Action::Wait);
+}
+
+#[test]
+fn a_tree_short_of_water_grows_no_roots_into_dirt_that_supplies_none() {
+    let root = waiting_root();
+    let mut brain = Conifer::default();
+    let margin = Conifer::margin(&root.whole) as u64;
+    let short = short_of_water(&root, margin, root.whole.capacity[1]);
+    // From the margin, a root short of water grows another into dirt that
+    // supplies any water at all.
+    assert_eq!(
+        brain.bid(&watered(short.clone(), 1)).action,
+        Action::Grow(Role::Root)
+    );
+    // Where the dirt supplies none, as in a drought, it waits: a new root
+    // there would take up nothing.
+    let dry = watered(short, 0);
+    assert_eq!(brain.bid(&dry).action, Action::Wait);
+    // Short of nutrients rather than water, it grows one into that dirt,
+    // which supplies them.
+    let mut hungry = dry;
+    hungry.whole.intake[0] = 0;
+    hungry.whole.intake[1] = 2 * (hungry.whole.upkeep[1] + 2);
+    assert_eq!(brain.bid(&hungry).action, Action::Grow(Role::Root));
 }
 
 #[test]

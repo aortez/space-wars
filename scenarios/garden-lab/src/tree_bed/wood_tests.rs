@@ -589,8 +589,8 @@ fn thickened_wood_keeps_the_rest_its_hinge_was_joined_at() {
             })
             .collect()
     };
-    let mut thickened = 0;
-    while thickened == 0 {
+    let mut thickened = Vec::new();
+    while thickened.is_empty() {
         let (widths, before) = (
             bed.wood
                 .living
@@ -606,7 +606,7 @@ fn thickened_wood_keeps_the_rest_its_hinge_was_joined_at() {
             if segment.width == width {
                 continue;
             }
-            thickened += 1;
+            thickened.push(id);
             // The same turn from the same rest, on a wider beam.
             assert_eq!(after[&id], before[&id], "wood {id}");
             let beam = bed
@@ -628,10 +628,11 @@ fn thickened_wood_keeps_the_rest_its_hinge_was_joined_at() {
     let hung = droops(&bed);
     hold(&mut bed, 8.0);
     let settled = droops(&bed);
-    for (id, droop) in &hung {
+    for id in &thickened {
         assert!(
-            settled[id] < droop + 0.01,
-            "wood {id} dropped from {droop} to {}",
+            settled[id] < hung[id] + 0.01,
+            "wood {id} dropped from {} to {}",
+            hung[id],
             settled[id]
         );
     }
@@ -714,19 +715,22 @@ fn a_tree_that_dies_stands_as_dead_wood_until_its_wood_is_cleared() {
     let mut bed = grown();
     let bodies = bed.world.body_count();
     bed.command(Command::PhysicalWood);
-    let conifer: BTreeMap<u64, Segment> = bed.wood.living.clone();
-    // Without water the grove dies, and its trees are cleared away.
+    // Without water the grove dies, and its trees are cleared away. Each
+    // segment of wood that lived as it died, the young trees' with the
+    // conifer's.
+    let mut grove: BTreeMap<u64, Segment> = bed.wood.living.clone();
     bed.command(Command::Water);
     bed.speed = MAX_SPEED;
     while bed.grove.trees.iter().any(|t| t.origin == TREE_ORIGIN) {
         run(&mut bed, 1.0);
+        grove.extend(bed.wood.living.iter().map(|(&id, &s)| (id, s)));
         assert!(
             bed.plants.observe().tick < 1200,
             "the conifer outlived the drought"
         );
     }
     let o = bed.plants.observe();
-    assert!(!o.tissues.iter().any(|t| conifer.contains_key(&t.id)));
+    assert!(!o.tissues.iter().any(|t| grove.contains_key(&t.id)));
 
     // Its wood stands where it died: the same bodies, on their hinges, the
     // trunk's foot still on the dirt, drawn grey.
@@ -738,7 +742,7 @@ fn a_tree_that_dies_stands_as_dead_wood_until_its_wood_is_cleared() {
         .collect();
     assert_eq!(
         dead.keys().copied().collect::<BTreeSet<_>>(),
-        conifer.values().map(|s| s.entity).collect::<BTreeSet<_>>()
+        grove.values().map(|s| s.entity).collect::<BTreeSet<_>>()
     );
     assert!(
         dead.values()
@@ -799,8 +803,11 @@ fn past_the_cap_the_wood_that_died_first_is_cleared() {
             .all(|d| !first.contains(&d.segment.entity))
     );
     assert_eq!((bed.wood.work.died, bed.wood.work.cleared), (12, 6));
-    // The living wood and its tree's roots, less the cleared branch.
-    assert_eq!(bed.world.body_count(), bodies + living + 1 - 6);
+    // The living wood and the trees' roots, less the cleared branch.
+    assert_eq!(
+        bed.world.body_count(),
+        bodies + living + bed.wood.plates.len() - 6
+    );
     // Each cut took a branch's root hinge, and the cleared branch took the
     // five within it, with nothing it named left behind.
     assert_eq!(bed.world.joint_count(), joints - 7);
@@ -918,10 +925,10 @@ fn snow_that_slides_off_cut_wood_lands_on_the_branch_below() {
     let mut bed = grown();
     bed.command(Command::PhysicalWood);
     hold(&mut bed, 6.0);
-    let second = hinge(&bed, [13, 12]).utilization;
-    // Light snow on the tip of the third tier's branch.
+    let second = hinge(&bed, [11, 12]).utilization;
+    // Light snow on the tip of the third tier's branch away from the grass.
     let o = bed.plants.observe();
-    bed.selected = o.tissues.iter().position(|t| t.cell == [16, 14]).unwrap();
+    bed.selected = o.tissues.iter().position(|t| t.cell == [8, 14]).unwrap();
     bed.command(Command::LightSnow);
     hold(&mut bed, 6.0);
     assert!(bed.wood.snow.is_some_and(|s| s.fastened && !s.parting));
@@ -929,7 +936,7 @@ fn snow_that_slides_off_cut_wood_lands_on_the_branch_below() {
     // The branch is cut away. Its snow slides off, passing through wood
     // until it is clear, and comes to rest with the branch on the second
     // tier's, which holds both.
-    cut(&mut bed, [13, 14]);
+    cut(&mut bed, [11, 14]);
     assert!(bed.wood.snow.is_some_and(|s| !s.fastened && s.parting));
     hold(&mut bed, 8.0);
     let snow = bed.wood.snow.unwrap();
@@ -939,7 +946,7 @@ fn snow_that_slides_off_cut_wood_lands_on_the_branch_below() {
     assert!((4.6..5.4).contains(&up), "snow {up} up");
     assert!(m.linear_velocity.length() < 0.1, "still moving: {m:?}");
     assert_eq!(bed.wood.breaks, 0);
-    let carrying = hinge(&bed, [13, 12]).utilization;
+    let carrying = hinge(&bed, [11, 12]).utilization;
     assert!(
         carrying > 2.0 * second && carrying < 0.5,
         "{carrying} after {second}"
@@ -975,10 +982,14 @@ fn living_wood_that_comes_loose_lands_on_the_dirt() {
     assert_eq!((bed.wood.breaks, bed.wood.dead.len()), (0, 0));
 }
 
-/// The bed cut at tick 650 and with a seed planted in the grass, much as the
-/// full-only functional case leaves it, its wood physical or at rest.
+/// The bed with a young tree planted at x 26 at tick 550, then cut at tick
+/// 650 and with a seed planted in the grass, its wood physical or at rest.
 fn seeded(physical: bool) -> TreeBed {
     let mut bed = TreeBed::new(42);
+    while bed.plants.observe().tick < 550 {
+        bed.tick();
+    }
+    bed.plant_at([26, 7]);
     while bed.plants.observe().tick < 650 {
         bed.tick();
     }
@@ -993,10 +1004,9 @@ fn seeded(physical: bool) -> TreeBed {
 #[test]
 fn a_bare_tip_under_the_seedling_waits_for_it_to_give_way() {
     for physical in [false, true] {
-        // The young tree from the seed at x 26 grows a branch tip into
-        // [23, 10], where the seedling's needles lie above and below it and
-        // its trunk beyond: bare, with nowhere to reach. It grows there once,
-        // and waits.
+        // The young tree at x 26 grows a branch tip into [23, 10], where the
+        // seedling's needles lie above and below it and its trunk beyond:
+        // bare, with nowhere to reach. It grows there once, and waits.
         let mut bed = seeded(physical);
         let mut tips = BTreeSet::new();
         while bed.plants.observe().tick < 860 {

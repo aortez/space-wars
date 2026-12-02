@@ -237,8 +237,9 @@ impl ClientScenario for GardenLabClientScenario {
             // over its safe limit and the force it carries along its root and
             // across it, how far each living tree's root plate has turned in
             // radians, the roots that have pulled out, the anchors the load
-            // broke and the trees it uprooted. Then the wind: its name, and
-            // its push now as it rises or drops.
+            // broke and the trees it uprooted. Then the dead trees' root
+            // plates, with each of their anchors' cell and the dirt it grips.
+            // Then the wind: its name, and its push now as it rises or drops.
             let anchors: Vec<_> = bed
                 .anchors()
                 .iter()
@@ -254,10 +255,18 @@ impl ClientScenario for GardenLabClientScenario {
                 .iter()
                 .map(|(organism, turn)| serde_json::json!({"organism":organism,"turn":turn}))
                 .collect();
+            let dead_anchors: Vec<_> = bed
+                .wood
+                .dead_plates
+                .iter()
+                .flat_map(|d| d.plate.anchors.values())
+                .map(|h| serde_json::json!({"cell":h.cell,"dirt":h.dirt.entity.value()}))
+                .collect();
             let roots = serde_json::json!({
                 "anchors":anchors,"leans":leans,"pulled":bed.wood.pulled.len(),
                 "pulls":bed.wood.pulls,"uprooted":bed.wood.uprooted,
-                "dead_plates":bed.wood.dead_plates.len(),"summary":bed.roots_summary(),
+                "dead_plates":bed.wood.dead_plates.len(),"dead_anchors":dead_anchors,
+                "summary":bed.roots_summary(),
             });
             let wind = serde_json::json!({
                 "name":scenario_garden_lab::WINDS[bed.wood.wind.level].0,
@@ -794,11 +803,11 @@ mod tests {
         }
         run(&mut s, 800);
         capture("stub", &s);
-        // Planted fresh, by tick 612 the grown tree hangs a ripe cone and a
+        // Planted fresh, at tick 362 the grown tree hangs a ripe cone and a
         // young one below its lowest branches, and its first seed lies under
         // the crown.
         s.command(Command::PlantTree);
-        run(&mut s, 612);
+        run(&mut s, 362);
         let cones = capture("cones", &s);
         for &[.., cone, seed] in &cones {
             assert!(cone > 20, "cones invisible: {cone}");
@@ -1099,12 +1108,23 @@ mod tests {
             s.command(Command::Wind);
             s.command(Command::Wind);
         };
+        // The conifer's anchors, and all the trees'.
+        let anchors = |s: &GardenLabState| {
+            let bed = s.shown_tree_bed().unwrap();
+            let plate = &bed.wood.plates[&1];
+            let anchors = bed.anchors();
+            let own = anchors
+                .iter()
+                .filter(|a| plate.anchors.contains_key(&a.tissue));
+            (own.count(), anchors.len())
+        };
         step(&mut s, 6.0);
-        // On all its roots the conifer leans into the gale and holds.
+        // On all its roots the conifer leans into the gale and holds, beside
+        // the young trees from its seeds.
         gale(&mut s);
         step(&mut s, 12.0);
+        assert_eq!(anchors(&s), (28, 41));
         let bed = s.shown_tree_bed().unwrap();
-        assert_eq!(bed.anchors().len(), 32);
         assert_eq!(
             (bed.wood.pulls, bed.wood.uprooted, bed.wood.breaks),
             (0, 0, 0)
@@ -1118,12 +1138,14 @@ mod tests {
         step(&mut s, 6.0);
         cut(&mut s, [13, 7]);
         cut(&mut s, [11, 7]);
-        assert_eq!(s.shown_tree_bed().unwrap().anchors().len(), 17);
+        assert_eq!(anchors(&s), (15, 28));
         gale(&mut s);
         step(&mut s, 14.0);
+        // The young trees stand, all 26 segments of their wood living.
         let bed = s.shown_tree_bed().unwrap();
-        assert_eq!((bed.wood.pulls, bed.wood.uprooted), (17, 1));
-        assert_eq!((bed.wood.living.len(), bed.wood.dead.len()), (0, 54));
+        assert_eq!((bed.wood.pulls, bed.wood.uprooted), (15, 1));
+        assert!(!bed.wood.plates.contains_key(&1));
+        assert_eq!((bed.wood.living.len(), bed.wood.dead.len()), (26, 54));
         assert_eq!(bed.plants.observe().tick, 600);
         let down = capture("roots-uprooted", &s);
         for (held, down) in held.into_iter().zip(down) {
@@ -1190,35 +1212,49 @@ mod tests {
         step(&mut s, 8.0);
         let whole = capture("dirt-whole", &s);
         // Trenches beside the conifer's roots, to windward and then to lee,
-        // cut its root ball loose, with the anchors of all its roots.
+        // cut its root ball loose, with the anchors of all its roots. The
+        // dirt cut loose to windward holds the young trees' roots.
         s.command(Command::Dig);
         s.command(Command::Dig);
         step(&mut s, 4.0);
         let bed = s.shown_tree_bed().unwrap();
         let blocks: Vec<_> = bed.blocks().iter().map(|b| (b.cells, b.anchors)).collect();
-        assert_eq!(blocks, [(72, 0), (48, 32)]);
+        assert_eq!(blocks, [(72, 13), (40, 28)]);
         let loose = capture("dirt-loose", &s);
         // The gale tips it into the trench to lee until it meets the far
-        // wall, which stops it so short that the conifer's top snaps. The
-        // top breaks once more as it lands.
+        // wall, and the conifer leans on past it, every root still holding.
         s.command(Command::Wind);
         s.command(Command::Wind);
-        step(&mut s, 12.0);
+        step(&mut s, 3.3);
         let bed = s.shown_tree_bed().unwrap();
         let ball = bed.blocks()[1];
         assert!(
             (ball.angle + (1.0f32 / 8.0).asin()).abs() < 0.002,
             "{ball:?}"
         );
-        assert_eq!((bed.wood.breaks, bed.wood.pulls), (2, 0));
-        assert_eq!(bed.plants.observe().tick, 600);
+        assert_eq!((bed.wood.breaks, bed.wood.pulls), (0, 0));
         let tipped = capture("dirt-tipped", &s);
-        for ((whole, loose), tipped) in whole.into_iter().zip(loose).zip(tipped) {
+        // The wall stops the ball so short that the conifer pulls its roots
+        // out of it and falls dead toward the grass. Its weight off it, the
+        // ball rights itself.
+        step(&mut s, 8.7);
+        let bed = s.shown_tree_bed().unwrap();
+        assert_eq!((bed.wood.pulls, bed.wood.uprooted), (28, 1));
+        let ball = bed.blocks()[1];
+        assert!(ball.angle.abs() < 0.002, "{ball:?}");
+        assert_eq!(bed.plants.observe().tick, 600);
+        let uprooted = capture("dirt-uprooted", &s);
+        for (((whole, loose), tipped), uprooted) in
+            whole.into_iter().zip(loose).zip(tipped).zip(uprooted)
+        {
             // The trenches show sixteen cells less dirt.
             assert!(loose[0] < whole[0] * 96 / 100, "{loose:?} after {whole:?}");
             assert!(loose[0] > whole[0] * 90 / 100, "{loose:?} after {whole:?}");
-            // The snapped top lies grey.
-            assert!(tipped[1] > loose[1] + 500, "{tipped:?} after {loose:?}");
+            // The fallen tree lies grey.
+            assert!(
+                uprooted[1] > tipped[1] + 1000,
+                "{uprooted:?} after {tipped:?}"
+            );
         }
     }
 }

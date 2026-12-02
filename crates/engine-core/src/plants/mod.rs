@@ -82,6 +82,13 @@ pub struct Config {
     /// Role-ordered tables: root, runner, shoot, moss, wood, cone.
     pub capacity_per_size: [Resources; 6],
     pub maintenance_per_size: [Resources; 6],
+    /// How deep wood's living layer, its sapwood, reaches in from its sides,
+    /// in thousandths of the width of a size-one segment. A segment of size
+    /// n is a square beam √n such widths across. Only its sapwood pays
+    /// upkeep: the heartwood within is structural and pays none. At 500 a
+    /// size-one segment is all sapwood; at `u16::MAX` so is every segment up
+    /// to size 17,179.
+    pub sapwood: u16,
     pub growth_per_size: [Resources; 6],
     /// A shoot's or a cone's development target per added size. Wood
     /// thickens toward its own `growth_per_size` instead, so a thickened
@@ -118,6 +125,7 @@ impl Default for Config {
                 [1, 1, 1],
                 [1, 1, 1],
             ],
+            sapwood: 500,
             growth_per_size: [[3; 3], [2; 3], [4; 3], [20; 3], [2, 2, 6], [2, 2, 4]],
             development_per_size: [4; 3],
             root_intake_per_size: [4, 3, 0],
@@ -146,6 +154,32 @@ impl Config {
             Role::Wood => Some(self.growth_per_size[Role::Wood.index()]),
             _ => None,
         }
+    }
+
+    /// The part of a tissue's size that is alive and pays upkeep: all of it
+    /// but wood's heartwood. A segment of size n and sapwood d widths deep
+    /// has heartwood √n − 2d widths across, so its sapwood is
+    /// n − (√n − 2d)² = 4d(√n − d), rounded up.
+    pub fn living_size(&self, role: Role, size: u16) -> u16 {
+        if role != Role::Wood {
+            return size;
+        }
+        let depth = u64::from(self.sapwood);
+        // √n in thousandths of a width, rounded down.
+        let width = (1_000_000 * u64::from(size)).isqrt();
+        if width <= 2 * depth {
+            return size;
+        }
+        // Since (√n − 2d)² ≥ 0, this is at most n.
+        (4 * depth * (width - depth)).div_ceil(1_000_000) as u16
+    }
+
+    /// The upkeep a living tissue of this role and size owes each tick.
+    pub fn maintenance(&self, role: Role, size: u16) -> Resources {
+        scaled(
+            self.maintenance_per_size[role.index()],
+            self.living_size(role, size),
+        )
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -387,6 +421,7 @@ impl Plants {
             || config.max_organisms > config.max_tissues
             || config.max_intents > 1024
             || config.max_size == 0
+            || config.sapwood == 0
             || config.local_light_threshold > 1000
             || config.grace_ticks == u32::MAX
             || config.damage_per_tick == 0
@@ -928,7 +963,7 @@ impl Plants {
             order.sort_by_key(|id| (std::cmp::Reverse(self.tissues[id].allocation), *id));
             for id in order {
                 let t = self.tissues.get_mut(&id).unwrap();
-                let cost = scaled(self.config.maintenance_per_size[t.role.index()], t.size);
+                let cost = self.config.maintenance(t.role, t.size);
                 let mut shortage = false;
                 for i in 0..3 {
                     let paid = cost[i].min(pool[i]);

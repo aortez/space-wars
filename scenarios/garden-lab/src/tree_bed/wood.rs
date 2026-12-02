@@ -34,7 +34,7 @@ pub const GRAVITY: f32 = 9.81;
 pub const NEEDLE_MASS: f32 = 0.02;
 pub const CONE_MASS: f32 = 0.05;
 /// Air drag on the wood, its needles and its snow, per second. On wood's own
-/// damping alone, the grown tree's lowest branch would swing for 46 s before
+/// damping alone, the grown tree's lowest branch would swing for 42 s before
 /// it settled; with the drag, it settles in 6 s.
 pub const DRAG: f32 = 1.0;
 /// Snow's mass. Laid on the tip of the grown tree's lowest branch toward the
