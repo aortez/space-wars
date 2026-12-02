@@ -6,8 +6,8 @@ holds the game, who plays each side, where everything goes on the screen and
 the controls: a cursor, the piece picked up and any choice that is open. The
 rules stay with `engine-chess`, which decides what is legal, and
 `engine-chess-board` draws the board
-([Chess board drawing](chess-board.md)). The client does not start the
-scenario yet.
+([Chess board drawing](chess-board.md)). The client starts it by name
+([In the client](#in-the-client)).
 
 ![A middlegame with White's knight picked up, and a check after a tap on a piece of the player not to move, on an 800×480 screen](screenshots/chess-standalone/play-800x480.png)
 
@@ -111,6 +111,36 @@ opens or closes does not run on into it or across the board.
 computer's move, by the same rules. `ChessState::start` puts a new or
 restored game on the board with fresh controls.
 
+## In the client
+
+`engine-client --scenario chess` starts a game for two people at one
+screen. The launcher does not offer chess until chess has its own menus
+(#400).
+
+| | Keyboard | Controller |
+| --- | --- | --- |
+| Move the cursor | Arrows | D-pad or left stick |
+| Confirm | Enter, Space or Z | South, the bottom face button |
+| Back | X or Escape | East, the right face button |
+| Pause | P, or Escape with nothing to go back from | Start |
+
+The keyboard and both controllers move the one cursor, so whoever is to
+move can play with any of them. A click works as a tap does.
+
+Escape goes back before it pauses. A step at a time, it closes a choice,
+stops a claim waiting for its move or puts down a piece picked up, as Back
+does. Closing a promotion's choice leaves its pawn picked up. Once there is
+nothing to go back from, Escape pauses. P and Start always pause.
+
+A pause, or the controls shown over the game, interrupts play. A button
+still held when play resumes, such as the one that chose Resume, acts only
+once it is let go. When the window loses focus, the client lets go of the
+keys.
+
+`spacewars-cli input press` plays as a controller would, as in
+`spacewars-cli input press right` or, for the second controller,
+`spacewars-cli input press south --player 2`.
+
 ## Moves in motion
 
 A move slides across the board in 250 ms, half the time the Clock's birds
@@ -159,6 +189,22 @@ written. The cursor's ring shows in its colour. The GPU scene must also plan
 and tessellate each frame. The two adapters differ only where a piece's edge
 falls between pixels: the CPU raster draws the pieces' cells crisp, and the
 vector adapter blends their edges.
+
+`host::chess_tests` in `engine-client` plays through the host as the
+window feeds it: keys, both controllers' seats and clicks on the window.
+
+- The keyboard, the first controller's D-pad, the second controller's stick
+  and taps on each backend's frame each play en passant, castling both
+  ways, a capture that promotes to a knight and a plain move. Each gives
+  the game that playing the moves directly gives.
+- The keys claim a draw as the position stands, a controller claims one by
+  naming its move, the other resigns through the dialog, and taps resign
+  as the window takes each of the three sizes.
+- Escape goes back from each of the four things it closes before it
+  pauses, and each opens again after the pause.
+- A button held as play resumes acts only once it is let go.
+- Each key and controller button gives its button. The host's keys and the
+  controllers' other buttons give none.
 
 To keep every capture, with an `index.html` that shows them, set
 `SPACEWARS_CHESS_SCREEN_ARTIFACTS` to a directory:

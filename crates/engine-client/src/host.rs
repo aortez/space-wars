@@ -35,6 +35,8 @@ use crate::nes_realtime::{
 use crate::raster;
 use crate::render::{self, Viewport};
 
+#[cfg(test)]
+mod chess_tests;
 mod performance_overlay;
 #[cfg(test)]
 mod pizza_tests;
@@ -1395,16 +1397,20 @@ fn step_scenario_inner(
             return HostStepResult::default();
         }
 
-        *paused = true;
-        *accumulator = Duration::ZERO;
-        deliver_pointer_cancellation(scenario, input, input_projections);
-        input.clear();
-        tracing::info!(
-            paused = *paused,
-            benchmark = *benchmark_active,
-            "toggled pause."
-        );
-        return HostStepResult::default();
+        // A scenario with something to close, such as a choice, takes Back
+        // before it pauses the game. Back then goes with the next update.
+        if !scenario.inner.take_back() {
+            *paused = true;
+            *accumulator = Duration::ZERO;
+            deliver_pointer_cancellation(scenario, input, input_projections);
+            input.clear();
+            tracing::info!(
+                paused = *paused,
+                benchmark = *benchmark_active,
+                "toggled pause."
+            );
+            return HostStepResult::default();
+        }
     }
 
     if input.take_controls_requested() && !scenario.is_game_over() {
