@@ -755,6 +755,14 @@ fn handle_request(
                     &serde_json::to_string(status).expect("bounded Pizza status serializes"),
                 );
             }
+            if !window.get_launcher_visible()
+                && !window.get_launcher_busy()
+                && let Some(status) = scenario_controls.borrow().chess_status()
+            {
+                diagnostics.push_str("\nchess=");
+                diagnostics
+                    .push_str(&serde_json::to_string(status).expect("chess's status serializes"));
+            }
             diagnostics.push_str(&format!(
                 "\nraster_upload_format={}",
                 crate::raster::publication::requested_format().name(),

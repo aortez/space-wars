@@ -106,6 +106,16 @@ impl Default for ChessConfig {
     }
 }
 
+/// Where the computer's turn stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Search {
+    /// The search is choosing the computer's action.
+    Thinking,
+    /// The search has chosen, and the action waits for the turn to have
+    /// lasted [`MOVE_INTERVAL`].
+    Chosen,
+}
+
 /// What the client tells the scenario.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChessAction {
@@ -218,6 +228,18 @@ impl ChessState {
     /// The seed of the computer's play in this game.
     pub fn seed(&self) -> u64 {
         self.seed
+    }
+
+    /// Where the computer's turn stands, while the computer is to move. A
+    /// pause or the menu holds the turn where it stands.
+    pub fn search(&self) -> Option<Search> {
+        self.turn.as_ref().map(|turn| {
+            if turn.has_chosen() {
+                Search::Chosen
+            } else {
+                Search::Thinking
+            }
+        })
     }
 
     /// How long the result of a game between two computers will still be

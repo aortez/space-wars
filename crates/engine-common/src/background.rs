@@ -134,6 +134,12 @@ impl<W: Steps> Background<W> {
         &self.last
     }
 
+    /// The newest report read, by the last advance or wait, without reading
+    /// any more.
+    pub fn last(&self) -> &Report<W::Output> {
+        &self.last
+    }
+
     /// Waits for every quota set going to be taken and returns what the work
     /// had found by then. After the same number of calls to
     /// [`advance`](Self::advance), that is the same on any machine. Sets no

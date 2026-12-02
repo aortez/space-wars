@@ -83,6 +83,7 @@ pub struct ScenarioControls {
     request: Option<ScenarioControlRequest>,
     clock_state: Option<spacewars_control::ClockState>,
     pizza_status: Option<PizzaStatus>,
+    chess_status: Option<client_scenarios::ChessStatus>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,6 +134,18 @@ impl PizzaStatus {
 impl ScenarioControls {
     pub(crate) fn pizza_status(&self) -> Option<&PizzaStatus> {
         self.pizza_status.as_ref()
+    }
+
+    pub(crate) fn chess_status(&self) -> Option<&client_scenarios::ChessStatus> {
+        self.chess_status.as_ref()
+    }
+
+    fn publish_chess_status(&mut self, scenario: &HostedScenario, revision: u64, paused: bool) {
+        self.chess_status = scenario.inner.chess_status().map(|mut status| {
+            status.scenario_revision = revision;
+            status.paused = paused;
+            status
+        });
     }
 
     pub(crate) fn request_pizza_gravity(&mut self) -> bool {
@@ -308,6 +321,7 @@ impl ScenarioControls {
     pub fn clear(&mut self) {
         self.request = None;
         self.pizza_status = None;
+        self.chess_status = None;
     }
 
     fn take_request(&mut self) -> Option<ScenarioControlRequest> {
@@ -661,6 +675,9 @@ pub fn start_scenario_loop(
     controls
         .borrow_mut()
         .publish_pizza_status(&scenario, scenario_revision, paused, window);
+    controls
+        .borrow_mut()
+        .publish_chess_status(&scenario, scenario_revision, paused);
     if scenario_name == "clock" {
         crate::clock_controls::publish_settings(window, settings.clock);
         crate::clock_menu::reset(window, crate::clock_menu::Menu::Pause);
@@ -884,6 +901,7 @@ pub fn start_scenario_loop(
 
         controls.borrow_mut().publish_clock_state(&scenario, scenario_revision, paused);
         controls.borrow_mut().publish_pizza_status(&scenario, scenario_revision, paused, &window);
+        controls.borrow_mut().publish_chess_status(&scenario, scenario_revision, paused);
         let clock_settings = controls.borrow().clock_state.as_ref().map(|clock| clock.settings);
         publish_runtime_clock_settings(
             &window,
