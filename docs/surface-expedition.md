@@ -831,6 +831,14 @@ assembly, and rebuilding reuses the assigned slot with a fresh full assembly.
 Recovery adds bounded per-seat checks, not another physics step or gravity
 solve. Expedition no longer spawns physical outpost terminals.
 
+A tank is placed on the material under it, and starts moving as the planet
+under it does: each of its bodies takes the planet's velocity at the tank
+body's center of mass, and the planet's spin, as a rover's bodies take their
+planet's. Placed over loose material, a tank takes the motion of the planet
+whose surface lies nearest, never the loose body's own, which a blast may have
+set spinning. So a tank placed on a planet that orbits or turns lands where it
+was put, rather than having the ground run under it.
+
 Each live tank is registered as a ground force the first time claims update
 after it is placed, with its chassis body, its chassis and wheel colliders, and
 its allegiance. Removing a tank takes its bodies out of the world, and the next
@@ -931,11 +939,12 @@ the last tank beside a flying ship; a lost flag footing that keeps every tank
 with its allegiance and damage; a health bar that stays above a tank on its
 back; a claim that completes on the tick its last defender dies, while the
 defender's wreck never counts; and a world rebuilt from its seed after tanks
-fought, as a restart rebuilds it, which holds nothing of them. Firing
-regressions cover the barrel's aim on the planet's top and flank, a held
-trigger against the reload and both limits, a round's exit and launch
-velocity, its clearance, gravity and expiry, the credit for each side, and a
-burst on terrain.
+fought, as a restart rebuilds it, which holds nothing of them. A tank placed
+and braked on a match planet, which orbits the sun as it turns, holds on its
+wheels where it was put. Firing regressions cover the barrel's aim on the
+planet's top and flank, a held trigger against the reload and both limits, a
+round's exit and launch velocity, its clearance, gravity and expiry, the credit
+for each side, and a burst on terrain.
 
 The driving fixture and the driving and firing regressions run on the tanks'
 proving ground, `SpacewarsScenario::init_tank_proving_ground`, or on a planet
@@ -980,7 +989,7 @@ the script. The script fires:
 
 - a 45° lob at power 13.2 onto player 1's tank, 14 units clockwise along the
   surface, and one at power 18.3 onto player 2's, 26.5 units clockwise. They
-  land after 94 and 139 steps and cost the tanks 22.4 and 22.8 health, which
+  land after 94 and 139 steps and cost the tanks 22.3 and 22.0 health, which
   name the government as their source.
 - its flattest shot, 5° at power 20, at seat 0's ship, which has come down 52
   units the other way and stands there on its tail, held by nothing but the
@@ -990,10 +999,10 @@ the script. The script fires:
   a unit under its surface. The round bursts on the ground half way there, 26
   units from its tank, and digs the run's one crater.
 - a 40° lob at power 24 over that horizon onto the same ship, which it strikes
-  after 243 steps for 9.4 life.
+  after 243 steps for 9.5 life.
 - a 33° shot at power 35 at seat 1's ship, which the script carries round the
   planet at 8 units a second, its hull about 24 units up. The round meets it
-  after 65 steps for 8.5 life.
+  after 65 steps for 7.9 life.
 
 Each aim has room on both sides: the lobs at the tanks and the landed ship hit
 across about 2 units of power, and the shot at the flying ship across 15. The

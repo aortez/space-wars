@@ -25,7 +25,7 @@ use crate::{
     },
 };
 
-pub const GUARD_FIXTURE_VERSION: &str = "planetary-guard-240-v1";
+pub const GUARD_FIXTURE_VERSION: &str = "planetary-guard-240-v2";
 /// The steps each scene takes, once built, before its guards begin.
 const WARMUP_STEPS: usize = 60;
 const GOVERNMENT: Allegiance = Allegiance::INITIAL_GOVERNMENT;

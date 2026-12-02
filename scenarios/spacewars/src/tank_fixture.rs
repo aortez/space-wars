@@ -16,7 +16,7 @@ use crate::{
 };
 use engine_rapier::cannon;
 
-pub const FIXTURE_VERSION: &str = "planetary-tank-237-v3";
+pub const FIXTURE_VERSION: &str = "planetary-tank-237-v4";
 pub const WARMUP_STEPS: usize = 120;
 pub const MEASURED_STEPS: usize = 600;
 /// How fast the script carries the planet along world +X during the
@@ -65,10 +65,10 @@ pub struct FireOrder {
 
 /// The firing case's script. Each aim was found by scanning and has room on
 /// both sides. At these elevations the lobs at the tanks strike from power 12
-/// to 14.4 and from 16.8 to 19, the lob at the landed ship from 23 to 25, and
-/// the shot at the flying ship from 29 to 43. The flat shot comes down 20
+/// to 14.4 and from 17 to 19, the lob at the landed ship from 22.8 to 25, and
+/// the shot at the flying ship from 28 to 42. The flat shot comes down 20
 /// units or more short of the landed ship at any power up to 22, and reaches
-/// it at 26 to 28.
+/// it at 26 to 29.
 pub const FIRE_SCRIPT: [FireOrder; 5] = [
     FireOrder {
         tick: 0,

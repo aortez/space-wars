@@ -859,9 +859,10 @@ fn a_round_whose_target_moves_off_while_it_flies_teaches_nothing() {
 }
 
 /// On a turning planet, a guard's first round strikes a target that the
-/// planet carries round while the round flies. The guard's tank, unbraked
-/// until its guard begins, slides against the turning ground until the guard
-/// brakes it, and the round carries the hull's motion only from then on.
+/// planet carries round while the round flies. The planet starts turning only
+/// after the guard's tank is placed on it, so the tank, unbraked until its
+/// guard begins, slides against the turning ground until the guard brakes it,
+/// and the round carries the hull's motion only from then on.
 #[test]
 fn a_guard_on_a_turning_planet_strikes_with_its_first_round() {
     for spin in [0.035, -0.035] {
@@ -2130,8 +2131,8 @@ fn a_guard_drives_toward_an_opponent_beyond_its_horizon_and_strikes_it() {
         state.planets[0].wrapper_omega = spin;
         let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
         let other = place(&mut state, Vec2::Y, 37.0, FIRST);
-        // A tank placed on a turning planet starts still in the world, so the
-        // ground slides under it until it brakes.
+        // A planet that turns starts turning only after the guard's tank is
+        // placed on it, so the ground slides under that tank until it brakes.
         brake(&mut state, guard);
         brake(&mut state, other);
         idle(&mut state, 120);
