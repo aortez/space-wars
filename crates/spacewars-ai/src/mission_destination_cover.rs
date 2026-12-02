@@ -28,6 +28,7 @@ impl MaterialMissionPilot {
                     .claim
                     .as_ref()
                     .is_none_or(|c| c.owner != Some(p.owner))
+                    && !crate::defended(planet)
                     && !self
                         .deferred
                         .iter()
@@ -102,6 +103,23 @@ mod tests {
         let mut changed = o.clone();
         changed.planets[0].claim.as_mut().unwrap().owner =
             Some(o.local.combat.recovery.flight.pilot.owner);
+        let request = probe.destination_shortlist(&changed);
+        assert_eq!(request.candidates.into_iter().flatten().count(), 2);
+        assert!(
+            request
+                .candidates
+                .into_iter()
+                .flatten()
+                .all(|id| id.planet == 1)
+        );
+        // Nor does a planet that opposing ground units hold.
+        let mut changed = o.clone();
+        changed.planets[0]
+            .claim
+            .as_mut()
+            .unwrap()
+            .opposition
+            .ground_units = 1;
         let request = probe.destination_shortlist(&changed);
         assert_eq!(request.candidates.into_iter().flatten().count(), 2);
         assert!(

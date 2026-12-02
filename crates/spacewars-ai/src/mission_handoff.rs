@@ -106,6 +106,7 @@ impl MaterialMissionPilot {
                     .claim
                     .as_ref()
                     .is_none_or(|claim| claim.owner != Some(p.owner))
+                    && !crate::defended(planet)
                     && !self
                         .deferred
                         .iter()
@@ -401,7 +402,7 @@ mod tests {
     }
 
     #[test]
-    fn candidate_work_is_capped_and_excludes_owned_or_deferred_destinations() {
+    fn candidate_work_is_capped_and_excludes_owned_deferred_or_defended_destinations() {
         let (mut bot, mut o) = following_enemy();
         let template = o.planets[0].clone();
         o.planets = (0..10)
@@ -413,6 +414,7 @@ mod tests {
             })
             .collect();
         o.planets[0].claim.as_mut().unwrap().owner = Some(PlayerId::PLAYER_1);
+        o.planets[2].claim.as_mut().unwrap().opposition.ground_units = 1;
         bot.deferred
             .push((1, o.local.combat.recovery.flight.pilot.tick + 100));
         bot.probe_disengagement_handoff(&o);
@@ -427,6 +429,6 @@ mod tests {
         assert_eq!(h.candidates.len(), MAX_DESTINATIONS);
         assert!(h.evaluated_ticks <= MAX_DESTINATIONS as u64 * FORECAST_TICKS);
         assert!(h.opponent_ticks <= 3 * MAX_DESTINATIONS as u64 * FORECAST_TICKS);
-        assert!(h.candidates.iter().all(|f| f.planet >= 2));
+        assert!(h.candidates.iter().all(|f| f.planet >= 3));
     }
 }

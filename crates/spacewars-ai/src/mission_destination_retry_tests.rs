@@ -480,3 +480,25 @@ fn experiment_requires_the_value_policy() {
     )
     .with_destination_retry(true);
 }
+
+/// A planet that opposing ground units hold can't be taken, so it doesn't
+/// hold back a planet the pilot failed to take before, when that is the only
+/// other planet it can take.
+#[test]
+fn a_defended_planet_does_not_hold_back_the_only_planet_the_pilot_can_take() {
+    let (mut bot, mut o) = fixture();
+    failure(
+        &mut bot,
+        &o,
+        1,
+        "capture approach exhausted its time or retry budget",
+    );
+    for planet in &mut o.planets {
+        if planet.index == 2 {
+            planet.claim.as_mut().unwrap().opposition.ground_units = 1;
+        }
+    }
+    bot.intent(&o);
+    assert_eq!(bot.telemetry.target, Some(1));
+    assert_ne!(bot.telemetry.goal, MissionGoal::Patrol);
+}

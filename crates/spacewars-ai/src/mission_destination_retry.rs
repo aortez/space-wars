@@ -237,12 +237,14 @@ impl MaterialMissionPilot {
         let priority = self.retry_priority(o, destination);
         // Try an eligible destination without this failure first. If all have
         // failed, incomplete evidence precedes observed constraints, oldest
-        // failure first within each class. Native cooldowns still apply.
+        // failure first within each class. Native cooldowns still apply. A
+        // planet that opposing ground units hold isn't eligible.
         !o.planets.iter().any(|planet| {
             planet
                 .claim
                 .as_ref()
                 .is_none_or(|c| c.owner != Some(p.owner))
+                && !crate::defended(planet)
                 && !self
                     .deferred
                     .iter()

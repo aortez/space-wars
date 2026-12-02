@@ -3,6 +3,7 @@ use scenario_spacewars::{
     PlayerId, ShipForm,
     surface_sortie::{
         SurfaceSortieScenario,
+        mission::MissionObservationV1,
         pilot::{LANDING_SITE_COUNT, LandingSiteId},
     },
 };
@@ -15,6 +16,11 @@ use std::{collections::BTreeSet, time::Duration};
 #[path = "support/unopposed_capture.rs"]
 mod capture_fixture;
 const DT: Duration = Duration::from_nanos(16_666_667);
+/// Match seeds whose bots, before they knew of ground units, stood on the
+/// planet a garrison holds within two minutes.
+const GARRISON_SEEDS: [u64; 6] = [1, 2, 3, 4, 5, 6];
+/// Match seeds where a bot's pod leaves the planet a garrison holds.
+const POD_SEEDS: [u64; 3] = [4, 5, 11];
 fn context(seat: usize) -> BrainReset {
     BrainReset {
         actor: PlayerId::from_index(seat).unwrap(),
@@ -989,6 +995,180 @@ fn generated_match_captures_and_engages() {
     let audit = state.terrain_diagnostics();
     assert!(audit.issues.is_empty() && audit.max_speed < 500.0);
     assert_eq!(audit.occupied_cells + audit.removed_cells, initial);
+}
+
+/// A government garrison's tank holds the planet where no seat starts. Once
+/// its claim counts the tank, neither bot takes that planet for a
+/// destination. No ship settles on it, though one may brush it in passing,
+/// and no pilot walks out onto it from one. A bot claims a planet. Pods are
+/// the next test's subject: one knocked onto the planet, or a pilot thrown
+/// there from one, has no choice in it.
+#[test]
+fn bots_keep_off_a_garrisoned_planet() {
+    for seed in GARRISON_SEEDS {
+        let mut state = SurfaceSortieScenario::init_material_match(seed);
+        state.enable_garrisons();
+        let garrison = state.garrison().unwrap().planet.unwrap();
+        let mut brains = [0, 1]
+            .map(|seat| MaterialMissionPilot::new(context(seat), CombatBreakSettings::default()));
+        let mut touching = [0; 2];
+        let mut claimed = false;
+        for _ in 0..120 * 60 {
+            let mut actions = Vec::new();
+            for (seat, brain) in brains.iter_mut().enumerate() {
+                let o = state.mission_observation(seat, brain.site_request());
+                actions.extend(brain.intent(&o).encode(context(seat).actor));
+                let p = &o.local.combat.recovery.flight.pilot;
+                let here = format!("seed {seed}, seat {seat}, tick {}", p.tick);
+                let defended = o
+                    .planets
+                    .iter()
+                    .find(|planet| planet.index == garrison)
+                    .and_then(|planet| planet.claim.as_ref())
+                    .is_some_and(|claim| claim.opposition.ground_units > 0);
+                if defended {
+                    assert_ne!(brain.telemetry().target, Some(garrison), "{here}");
+                }
+                let ship = p.ship_available && p.ship_form == ShipForm::Ship;
+                if ship {
+                    assert_ne!(p.supported_planet, Some(garrison), "{here}");
+                }
+                touching[seat] =
+                    if ship && p.planet.index == garrison && p.landing.supported_feet > 0 {
+                        touching[seat] + 1
+                    } else {
+                        0
+                    };
+                assert!(touching[seat] < 60, "{here}");
+                claimed |= o.planets.iter().any(|planet| {
+                    planet
+                        .claim
+                        .as_ref()
+                        .is_some_and(|claim| claim.owner.is_some())
+                });
+            }
+            SurfaceSortieScenario::step(&mut state, &actions, DT);
+            if state.match_outcome().is_some() {
+                break;
+            }
+        }
+        assert!(claimed, "seed {seed}");
+    }
+}
+
+/// Shows a bot every planet but `free` held by ground units, `free` held by
+/// none, and no opponent, so that it makes for `free` whatever its flight.
+fn steer_to(o: &mut MissionObservationV1, free: usize) {
+    o.opponent = None;
+    o.local.combat.target = None;
+    let below = &mut o.local.combat.recovery.flight.pilot.planet;
+    for planet in o.planets.iter_mut().chain([below]) {
+        if let Some(claim) = planet.claim.as_mut() {
+            claim.opposition.ground_units = u16::from(planet.index != free);
+        }
+    }
+}
+
+/// A ship lost over the planet a garrison holds leaves its pilot in an escape
+/// pod there. Ground units hold that planet's claim and fight a pilot who
+/// walks out, so the pod flies off for a planet none hold, its pilot never
+/// walking out onto the garrison's planet and the pod keeping out of the
+/// sun's heat, and a recovery starts where it arrives. A pod knocked hard
+/// into the ground can lie there past its departure's time, and leaves when
+/// it tries again. How the recovery goes from there is the recovery's own
+/// work, which other tests cover.
+///
+/// The first seat's bot sees the garrison's planet as the only one it can
+/// take until its ship is lost, so that its ship comes to that planet
+/// whatever its flight, and the second seat sits out, so that nothing but the
+/// garrison acts on the pod.
+#[test]
+fn a_pod_over_a_garrisoned_planet_leaves_for_one_it_can_take() {
+    use scenario_spacewars::surface_sortie::impact::RecoveryHazard;
+    for seed in POD_SEEDS {
+        let mut state = SurfaceSortieScenario::init_material_match(seed);
+        state.enable_garrisons();
+        let garrison = state.garrison().unwrap().planet.unwrap();
+        let mut brain = MaterialMissionPilot::new(context(0), CombatBreakSettings::default());
+        let mut struck = false;
+        let mut next_strike = 0;
+        let mut ejected_over = None;
+        let mut departing = false;
+        let sun = state.solar_hazard().unwrap();
+        let mut arrived = false;
+        for _ in 0..150 * 60 {
+            let mut o = state.mission_observation(0, brain.site_request());
+            if o.local.combat.recovery.flight.pilot.ship_form == ShipForm::Ship {
+                steer_to(&mut o, garrison);
+            }
+            let actions = brain.intent(&o).encode(context(0).actor);
+            let p = &o.local.combat.recovery.flight.pilot;
+            let here = format!("seed {seed}, tick {}", p.tick);
+            let altitude = p.ship.position.distance_to(p.planet.motion.position) - p.planet.radius;
+            // The ship takes heavy asteroids, a second each second it
+            // survives, as it comes down to the garrison's planet.
+            if p.ship_form == ShipForm::Ship
+                && p.planet.index == garrison
+                && p.landing.supported_feet == 0
+                && altitude < 200.0
+                && p.tick >= next_strike
+                && state.spawn_recovery_hazard(0, RecoveryHazard::HeavyAsteroid, false)
+            {
+                struck = true;
+                next_strike = p.tick + 60;
+            }
+            if p.ship_form == ShipForm::EscapePod {
+                ejected_over.get_or_insert(p.planet.index);
+            }
+            if ejected_over.is_some() {
+                assert_ne!(p.supported_planet, Some(garrison), "{here}");
+            }
+            let now = |kind| {
+                brain
+                    .telemetry()
+                    .events
+                    .iter()
+                    .find(|event| event.tick == p.tick && event.kind == kind)
+            };
+            // A departure that turns for another planet ends and starts on
+            // the same tick.
+            departing =
+                now("pod_departure").is_some() || departing && now("pod_departure_ended").is_none();
+            if departing {
+                // A pod takes no heat, but a departure keeps it as far off
+                // as a ship needs to stay.
+                let reach = p.ship.position.distance_to(sun.position);
+                assert!(reach > sun.heat_radius, "{here}: {reach}");
+            }
+            if now("pod_departure_ended").is_some_and(|ended| ended.reason == Some("arrived")) {
+                assert!(brain.telemetry().recovery.is_some(), "{here}");
+                arrived = true;
+                break;
+            }
+            SurfaceSortieScenario::step(&mut state, &actions, DT);
+            if state.match_outcome().is_some() {
+                break;
+            }
+        }
+        assert!(struck, "seed {seed}: no ship was struck");
+        assert_eq!(ejected_over, Some(garrison), "seed {seed}");
+        // Each departure is for a planet the garrison doesn't hold, and the
+        // last arrives there.
+        let departures: Vec<_> = brain
+            .telemetry()
+            .events
+            .iter()
+            .filter(|event| event.kind.starts_with("pod_departure"))
+            .map(|event| (event.tick, event.kind, event.planet, event.reason))
+            .collect();
+        assert!(
+            departures
+                .iter()
+                .all(|&(_, _, planet, _)| planet.is_some_and(|planet| planet != garrison)),
+            "seed {seed}: {departures:?}"
+        );
+        assert!(arrived, "seed {seed}: {departures:?}");
+    }
 }
 
 #[test]

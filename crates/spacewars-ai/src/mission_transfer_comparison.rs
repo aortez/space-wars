@@ -164,6 +164,7 @@ impl TransferComparisonJob {
                         .claim
                         .as_ref()
                         .is_none_or(|c| c.owner != Some(p.owner))
+                    && !crate::defended(planet)
             })
             .map(|planet| planet.index)
             .collect();
@@ -893,6 +894,31 @@ mod tests {
         job.rank();
         assert_eq!(job.report.fastest_known_handoffs.len(), 1);
         assert!(job.report.preferred_handoffs.is_empty());
+    }
+
+    /// A planet that opposing ground units hold is no alternative.
+    #[test]
+    fn defended_planets_are_not_alternatives() {
+        let (state, before, actual, mut o) = transfer_forecast::tests::source_with_before();
+        let destinations = |o: &MissionObservationV1| -> Vec<usize> {
+            let environment = state.transfer_environment().unwrap();
+            let evaluator = MissionEvaluator::new(1);
+            let job = TransferComparisonJob::new(&before, &actual, o, &evaluator, environment);
+            let candidates = job.unwrap().report.candidates;
+            candidates.iter().map(|c| c.destination).collect()
+        };
+        let current = actual.telemetry.target.unwrap();
+        let alternative = destinations(&o)
+            .into_iter()
+            .find(|&d| d != current)
+            .unwrap();
+        let observed = &mut o.local.combat.recovery.flight.pilot.planet;
+        for planet in o.planets.iter_mut().chain([observed]) {
+            if planet.index == alternative {
+                planet.claim.as_mut().unwrap().opposition.ground_units = 1;
+            }
+        }
+        assert!(!destinations(&o).contains(&alternative));
     }
 
     #[test]

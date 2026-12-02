@@ -3,7 +3,7 @@ use super::*;
 use scenario_spacewars::surface_sortie::VehicleId;
 
 pub const TRANSFER_APPROACH_PROFILE: &str = "clear_transfer_approach_v1";
-const ENTRY_ALTITUDE: f32 = 85.0;
+pub(super) const ENTRY_ALTITUDE: f32 = 85.0;
 const OTHER_CLEARANCE: f32 = 105.0;
 const SAMPLES: u32 = 32;
 

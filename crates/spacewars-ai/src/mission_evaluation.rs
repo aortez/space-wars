@@ -707,6 +707,7 @@ fn candidate_planets<'a>(
                     .claim
                     .as_ref()
                     .is_none_or(|c| c.owner != Some(p.owner))
+                    && !crate::defended(planet)
         })
         .collect();
     options.sort_by(|a, b| {
