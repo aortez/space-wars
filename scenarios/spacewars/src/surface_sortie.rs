@@ -22,6 +22,7 @@ pub mod flight_environment;
 pub mod flight_policy_observation;
 pub mod flight_sensing;
 pub mod free_flight;
+pub mod garrison;
 mod ground_diagnostics;
 pub mod ground_navigation;
 pub mod ground_posture;
@@ -191,6 +192,7 @@ pub struct SurfaceSortieState {
     damage: impact::SurfaceDamageState,
     asteroids: asteroids::AsteroidPressure,
     round: Option<match_rules::MatchRound>,
+    garrison: Option<garrison::Garrison>,
     #[cfg(feature = "sensor-profile")]
     rebuild_local_forecasts: Option<Vec<rebuild_placement::RebuildLocalForecast>>,
     #[cfg(feature = "sensor-profile")]
@@ -974,6 +976,9 @@ impl Scenario for SurfaceSortieScenario {
             }
             state.record_motion_step(player, before, effective);
         }
+        // A garrison takes its planet once a completed step lets a tank be
+        // placed. Claims count the tank once its wheels touch the ground.
+        state.admit_garrison();
         // Resolve all claimants together, then service each eligible vehicle once.
         state.update_outpost(Duration::from_secs_f32(dt));
         state.update_planet_claims(Duration::from_secs_f32(dt));
@@ -1062,6 +1067,7 @@ impl SurfaceSortieScenario {
             damage: impact::SurfaceDamageState::default(),
             asteroids: asteroids::AsteroidPressure::default(),
             round: None,
+            garrison: None,
             #[cfg(feature = "sensor-profile")]
             rebuild_local_forecasts: None,
             #[cfg(feature = "sensor-profile")]
