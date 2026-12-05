@@ -462,6 +462,11 @@ mod tests {
                 .iter()
                 .all(|p| p.mass() > 0.0 && p.damage_scalar == 0.0 && p.velocity.length() > 0.0)
         );
+        // A shell without a set mass breaks into pieces weighed by their own
+        // sizes.
+        let legacy_pieces = debris_breakup_fragments(&legacy, 42, 1, 0, 0);
+        assert!(!legacy_pieces.is_empty());
+        assert!(legacy_pieces.iter().all(|p| p.inertial_mass.is_none()));
     }
 
     #[test]
