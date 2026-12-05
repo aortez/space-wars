@@ -4,9 +4,11 @@
 //! wood beam as wide as the segment. The trunk's foot is hinged to its tree's
 //! roots, which `roots` anchors in the dirt.
 //! Needles and cones weigh on the wood they grow on. Snow on a branch bends it
-//! further. A load that exhausts a hinge breaks the wood beyond it away: the
-//! tree loses those tissues, as in a cut, and they fall to the dirt as dead
-//! wood, while the snow on them slides off.
+//! further. A load that exhausts a hinge breaks the wood beyond it away, as a
+//! cut does: it leaves its tree as an organism of its own with the stores it
+//! took with it, and falls to the dirt as dead wood does, while the snow on it
+//! slides off. With no roots and no brain it lives on those stores until its
+//! tissue has all died, and then it is dead wood.
 //!
 //! The trees grow on while their wood is physical. Their cells stay the shape
 //! the wood rests in, where growth and light work as they do at rest, and the
@@ -26,7 +28,8 @@
 //! one another. Wood that dies lies in the living wood it came away from, so
 //! it passes living wood until it is clear of it, as dead wood does that
 //! living wood grows into. Light passes living wood's bodies, since its
-//! tissues shade at their cells; dead wood shades where it lies.
+//! tissues shade at their cells, and fallen wood's while it lives, since its
+//! tissues shade where they lie; dead wood shades where it lies.
 use super::*;
 use engine_material::{Beam, Connection, FailureMode, Material};
 use std::f32::consts::FRAC_PI_2;
@@ -117,8 +120,11 @@ pub struct Wood {
     /// Each living wood tissue's segment.
     pub living: BTreeMap<u64, Segment>,
     /// Dead wood in the order it died: wood that broke, was cut or was shed
-    /// away, and trees that died standing.
+    /// away, and trees that died standing. Wood that broke or was cut away
+    /// from a living tree is here from its fall, while it lives on.
     pub dead: Vec<Dead>,
+    /// The wood that fell from a living tree and lives on, by its organism.
+    pub fallen: BTreeMap<u64, Fallen>,
     /// At most this many segments of dead wood stay. Past it, the wood that
     /// died first is cleared away, with all that died with it.
     pub max_dead: usize,
@@ -150,6 +156,7 @@ impl Default for Wood {
             physical: false,
             living: BTreeMap::new(),
             dead: Vec::new(),
+            fallen: BTreeMap::new(),
             max_dead: MAX_DEAD,
             snow: None,
             breaks: 0,
@@ -189,7 +196,7 @@ pub struct Work {
     /// and cones grew, dropped or were shed.
     pub reshaped: u32,
     /// Living wood that became dead wood: shed, broken or cut away, or dead
-    /// with its tree.
+    /// with its tree. Wood that broke or was cut away counts as it falls.
     pub died: u32,
     /// Dead wood cleared away to stay within the cap.
     pub cleared: u32,
@@ -284,9 +291,40 @@ pub struct Dead {
     /// itself, which overlaps where it joins, the dead wood it died in, and
     /// the piece it broke from. A tangle is named for one of its pieces.
     pub tangle: u64,
+    /// The organism it fell as, while it lives on: its tissue is drawn where
+    /// it lies until it has all died, and then it is drawn grey.
+    pub fallen: Option<u64>,
     drawing: Vec<(i32, RenderPrimitive)>,
     /// Wood that died together shares a death, and is cleared together.
     death: u32,
+}
+
+/// Wood that broke or was cut away from a living tree, as an organism of its
+/// own: it lives on the stores it took with it, with no roots to take in water
+/// and nutrients and no brain to grow it.
+#[derive(Clone, Debug)]
+pub struct Fallen {
+    /// The tree it fell from, as it was then, whose needles and wood it
+    /// shades and is drawn as.
+    pub tree: Tree,
+    /// The cell each of its wood tissues grew from, which its wood is drawn
+    /// from though what it grew on broke away or was cleared.
+    pub grew_from: BTreeMap<u64, [i32; 2]>,
+}
+
+/// Fallen wood as the last step left it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FallenWood {
+    /// The organism it fell as.
+    pub organism: u64,
+    /// Its segments of wood.
+    pub segments: usize,
+    /// Its tissues: its wood, with the needles and cones on it.
+    pub tissues: usize,
+    /// How many of its tissues still live.
+    pub living: usize,
+    /// The nutrients, water and energy its tissues have left.
+    pub stores: [u64; 3],
 }
 
 /// Snow fastened on top of a segment.
@@ -536,13 +574,18 @@ type Growing<'a> = BTreeMap<u64, Vec<&'a Tissue>>;
 
 /// Every tree's wood tissue with the tissue it grew from, in ID order, so
 /// that wood comes after the wood it grew on, and what grows on each tissue.
-fn wood_of(o: &plants::Observation) -> (Vec<(&Tissue, &Tissue)>, Growing<'_>) {
+/// Fallen wood, which lies as dead wood does, is no tree's.
+fn wood_of<'a>(
+    o: &'a plants::Observation,
+    fallen: &BTreeMap<u64, Fallen>,
+) -> (Vec<(&'a Tissue, &'a Tissue)>, Growing<'a>) {
     let tissues: BTreeMap<u64, &Tissue> = o.tissues.iter().map(|t| (t.id, t)).collect();
     let mut wood: Vec<(&Tissue, &Tissue)> = o
         .connections
         .iter()
         .map(|(p, c)| (tissues[c], tissues[p]))
         .filter(|(t, _)| t.policy == tree::POLICY && t.role == Role::Wood)
+        .filter(|(t, _)| !fallen.contains_key(&t.organism))
         .collect();
     wood.sort_by_key(|(t, _)| t.id);
     let mut on = Growing::new();
@@ -572,7 +615,7 @@ impl TreeBed {
     pub(super) fn build_wood(&mut self) {
         let o = self.plants.observe();
         self.sync_plates(&o);
-        let (wood, on) = wood_of(&o);
+        let (wood, on) = wood_of(&o, &self.wood.fallen);
         for (t, parent) in wood {
             self.grow_segment(t, parent, on.get(&t.id).map_or(&[], Vec::as_slice));
         }
@@ -711,7 +754,7 @@ impl TreeBed {
     /// reshaped where it hangs.
     pub(super) fn sync_wood(&mut self, before: &plants::Observation) {
         let o = self.plants.observe();
-        let (wood, on) = wood_of(&o);
+        let (wood, on) = wood_of(&o, &self.wood.fallen);
         let present: BTreeSet<u64> = wood.iter().map(|(t, _)| t.id).collect();
         // Everything that went, so that dying wood takes its needles and
         // cones with it.
@@ -724,7 +767,7 @@ impl TreeBed {
             .collect();
         gone.extend(self.wood.living.keys().filter(|id| !present.contains(id)));
         if gone.iter().any(|id| self.wood.living.contains_key(id)) {
-            self.kill(before, &gone.into_iter().collect::<Vec<_>>());
+            self.kill(before, &gone.into_iter().collect::<Vec<_>>(), None);
         }
         self.sync_plates(&o);
         for (t, parent) in wood {
@@ -825,7 +868,15 @@ impl TreeBed {
     /// Dead wood `i`, whose hinge broke, and the dead wood still hinged
     /// beyond it become a piece of their own. They lie in the rest of their
     /// piece at the break, so the two stay one tangle until they are clear.
+    /// Fallen wood that breaks no longer shares its stores across the break.
     fn split(&mut self, i: usize) {
+        let d = &self.wood.dead[i];
+        if d.fallen.is_some()
+            && let Some(parent) = d.segment.parent
+        {
+            // The wood it grew on may have been cleared away with its tissue.
+            self.plants.sever(parent, d.tissue).ok();
+        }
         let from = self.wood.dead[i].piece;
         let mut part = vec![i];
         let mut k = 0;
@@ -954,48 +1005,191 @@ impl TreeBed {
         }
     }
 
-    /// The living wood's colliders, which light passes: its tissues shade at
-    /// their cells.
+    /// The colliders of the living wood and of the fallen wood while it
+    /// lives, which light passes: their tissues shade, the living wood's at
+    /// their cells and the fallen wood's where they lie.
     pub(super) fn living_colliders(&self) -> Vec<ColliderId> {
-        self.wood.living.values().map(Segment::collider).collect()
+        let fallen = self.wood.dead.iter().filter(|d| d.fallen.is_some());
+        (self.wood.living.values())
+            .chain(fallen.map(|d| &d.segment))
+            .map(Segment::collider)
+            .collect()
     }
 
-    /// The wood beyond a broken or cut hinge leaves its tree, as in a cut, and
-    /// falls as dead wood.
+    /// The wood beyond a broken or cut hinge leaves its tree as an organism
+    /// of its own, with its share of the stores, and falls as dead wood does.
+    /// If the plants have no room for another organism, its tissues leave
+    /// them with their shares, as in a cut at rest, and it falls as dead
+    /// wood.
     pub(super) fn fall(&mut self, id: u64) {
         let o = self.plants.observe();
         let gone = beyond(&o, id);
-        self.kill(&o, &gone);
+        let tissue = |id: u64| o.tissues.iter().find(|t| t.id == id);
+        let parent = |id: u64| o.connections.iter().find(|&&(_, c)| c == id).map(|c| c.0);
+        let owners = self.grove.owners(&o);
+        let tree = tissue(id).and_then(|t| owners.get(&t.organism));
+        let grew_from = (gone.iter().filter_map(|&id| tissue(id)))
+            .filter(|t| t.role == Role::Wood)
+            .filter_map(|t| Some((t.id, tissue(parent(t.id)?)?.cell)))
+            .collect();
+        let fallen = match (parent(id), tree) {
+            (Some(p), Some(&tree)) => self.plants.detach(p, id).ok().map(|organism| {
+                let tree = tree.clone();
+                (organism, Fallen { tree, grew_from })
+            }),
+            _ => None,
+        };
+        match fallen {
+            Some((organism, fallen)) => {
+                self.wood.fallen.insert(organism, fallen);
+                self.kill(&o, &gone, Some(organism));
+            }
+            None => {
+                self.kill(&o, &gone, None);
+                self.plants.remove_many(&gone).unwrap();
+            }
+        }
+    }
+
+    /// Fallen wood whose tissue has all died is dead wood: it leaves the
+    /// plants, and each of its segments is drawn grey with what grew on it.
+    pub(super) fn wither(&mut self) {
+        if self.wood.fallen.is_empty() {
+            return;
+        }
+        let o = self.plants.observe();
+        let withered: Vec<u64> = (self.wood.fallen.keys().copied())
+            .filter(|&organism| {
+                let mut own = o.tissues.iter().filter(|t| t.organism == organism);
+                own.all(|t| t.health == 0)
+            })
+            .collect();
+        if withered.is_empty() {
+            return;
+        }
+        let gone: Vec<u64> = (o.tissues.iter())
+            .filter(|t| withered.contains(&t.organism))
+            .map(|t| t.id)
+            .collect();
+        let (mut drawings, _) = self.grey(&o, &gone);
+        for d in &mut self.wood.dead {
+            if d.fallen
+                .is_some_and(|organism| withered.contains(&organism))
+            {
+                d.drawing = drawings.remove(&d.tissue).unwrap_or_default();
+                d.fallen = None;
+            }
+        }
         self.plants.remove_many(&gone).unwrap();
+        for organism in withered {
+            self.wood.fallen.remove(&organism);
+        }
+    }
+
+    /// Fallen wood cleared away takes its tissue out of the plants: each
+    /// segment's wood with the needles and cones on it, and their shares.
+    pub(super) fn lose(&mut self, cleared: &[u64]) {
+        if cleared.is_empty() {
+            return;
+        }
+        let o = self.plants.observe();
+        let scene = self.scene(&o);
+        let lost: Vec<u64> = (o.tissues.iter())
+            .filter(|t| scene.carrier(t).is_some_and(|c| cleared.contains(&c)))
+            .map(|t| t.id)
+            .collect();
+        self.plants.remove_many(&lost).unwrap();
+        let o = self.plants.observe();
+        // Fallen wood stays while the plants hold any of its tissue.
+        let held = |organism: &u64| o.tissues.iter().any(|t| t.organism == *organism);
+        self.wood.fallen.retain(|organism, _| held(organism));
+    }
+
+    /// Where each tissue of the fallen wood lies now, for the light: its
+    /// cell's center as it lay at rest, moved with the body that carries it.
+    pub(super) fn fallen_places(&self, o: &plants::Observation) -> BTreeMap<u64, Vec2> {
+        if self.wood.fallen.is_empty() {
+            return BTreeMap::new();
+        }
+        let scene = self.scene(o);
+        (o.tissues.iter())
+            .filter(|t| self.wood.fallen.contains_key(&t.organism))
+            .filter_map(|t| Some((t.id, self.moved(&scene, t)?.apply(self.at(t.cell)))))
+            .collect()
+    }
+
+    /// The fallen wood as the last step left it, in the order of its
+    /// organisms.
+    pub fn fallen(&self) -> Vec<FallenWood> {
+        let o = self.plants.observe();
+        (self.wood.fallen.keys())
+            .map(|&organism| {
+                let own: Vec<&Tissue> = (o.tissues.iter())
+                    .filter(|t| t.organism == organism)
+                    .collect();
+                let mut stores = [0; 3];
+                for t in &own {
+                    for (total, store) in stores.iter_mut().zip(t.stores) {
+                        *total += store;
+                    }
+                }
+                FallenWood {
+                    organism,
+                    segments: (self.wood.dead.iter())
+                        .filter(|d| d.fallen == Some(organism))
+                        .count(),
+                    tissues: own.len(),
+                    living: own.iter().filter(|t| t.health > 0).count(),
+                    stores,
+                }
+            })
+            .collect()
+    }
+
+    /// The tissues of `gone` drawn grey as `o`, where they still grow, has
+    /// them: each wood tissue with what grew on it, and each tree's roots.
+    #[allow(clippy::type_complexity)]
+    fn grey(
+        &self,
+        o: &plants::Observation,
+        gone: &[u64],
+    ) -> (
+        BTreeMap<u64, Vec<(i32, RenderPrimitive)>>,
+        BTreeMap<u64, Vec<(i32, RenderPrimitive)>>,
+    ) {
+        let mut drawings: BTreeMap<u64, Vec<(i32, RenderPrimitive)>> = BTreeMap::new();
+        let mut roots: BTreeMap<u64, Vec<(i32, RenderPrimitive)>> = BTreeMap::new();
+        let scene = self.scene(o);
+        for t in gone.iter().filter_map(|id| scene.tissues.get(id)) {
+            if let Some(carrier) = scene.carrier(t) {
+                drawings
+                    .entry(carrier)
+                    .or_default()
+                    .extend(self.tissue_drawing(&scene, t, DEAD));
+            } else if t.policy == tree::POLICY && t.role == Role::Root {
+                roots
+                    .entry(t.organism)
+                    .or_default()
+                    .extend(self.tissue_drawing(&scene, t, DEAD));
+            }
+        }
+        (drawings, roots)
     }
 
     /// The living wood of `gone` becomes dead wood where it is, each segment
     /// drawn grey with what grew on it as `o`, where those tissues still grow,
-    /// has them. Wood hinged to wood or roots that live on comes away from
-    /// them; the rest keeps its hinges, to one another and to its roots,
-    /// which die with their tree and hold on, so a tree that died stands
-    /// until it breaks or is uprooted. Wood still hinged together is one
-    /// piece. Snow on it slides off. Past the cap, the wood that died first is
-    /// cleared away.
-    pub(super) fn kill(&mut self, o: &plants::Observation, gone: &[u64]) {
-        let mut drawings: BTreeMap<u64, Vec<(i32, RenderPrimitive)>> = BTreeMap::new();
-        let mut roots: BTreeMap<u64, Vec<(i32, RenderPrimitive)>> = BTreeMap::new();
-        {
-            let scene = self.scene(o);
-            for t in gone.iter().filter_map(|id| scene.tissues.get(id)) {
-                if let Some(carrier) = scene.carrier(t) {
-                    drawings
-                        .entry(carrier)
-                        .or_default()
-                        .extend(self.tissue_drawing(&scene, t, DEAD));
-                } else if t.policy == tree::POLICY && t.role == Role::Root {
-                    roots
-                        .entry(t.organism)
-                        .or_default()
-                        .extend(self.tissue_drawing(&scene, t, DEAD));
-                }
-            }
-        }
+    /// has them. Wood that fell as the organism `fallen` lies as dead wood
+    /// does, and its tissues are drawn where it lies until they die. Wood
+    /// hinged to wood or roots that live on comes away from them; the rest
+    /// keeps its hinges, to one another and to its roots, which die with their
+    /// tree and hold on, so a tree that died stands until it breaks or is
+    /// uprooted. Wood still hinged together is one piece. Snow on it slides
+    /// off. Past the cap, the wood that died first is cleared away.
+    pub(super) fn kill(&mut self, o: &plants::Observation, gone: &[u64], fallen: Option<u64>) {
+        let (mut drawings, roots) = match fallen {
+            Some(_) => (BTreeMap::new(), BTreeMap::new()),
+            None => self.grey(o, gone),
+        };
         let death = self.wood.deaths;
         self.wood.deaths += 1;
         let standing = self.standing_plates(gone);
@@ -1032,6 +1226,7 @@ impl TreeBed {
                 parting: true,
                 piece: 0,
                 tangle: 0,
+                fallen,
                 drawing: drawings.remove(id).unwrap_or_default(),
                 death,
             });
@@ -1059,9 +1254,12 @@ impl TreeBed {
                 .iter()
                 .take_while(|d| d.death == first)
                 .count();
+            let mut lost = Vec::new();
             for d in self.wood.dead.drain(..cleared) {
                 self.world.remove_entity(d.segment.entity);
+                lost.extend(d.fallen.map(|_| d.tissue));
             }
+            self.lose(&lost);
             // Its roots go with it.
             let world = &mut self.world;
             self.wood.dead_plates.retain(|d| {
@@ -1226,13 +1424,18 @@ impl TreeBed {
     }
 
     /// How the body that carries a tissue has moved from where it lies at
-    /// rest: wood rides its own segment, a needle or cone the wood it grows
-    /// on, and a tree's root its tree's plate.
+    /// rest: wood rides its own segment, living or fallen, a needle or cone
+    /// the wood it grows on, and a tree's root its tree's plate.
     pub(super) fn moved(&self, scene: &Scene, t: &Tissue) -> Option<Moved> {
         if t.policy == tree::POLICY && t.role == Role::Root {
             return self.plate_moved(self.wood.plates.get(&t.organism)?);
         }
-        self.segment_moved(self.wood.living.get(&scene.carrier(t)?)?)
+        let carrier = scene.carrier(t)?;
+        if self.wood.fallen.contains_key(&t.organism) {
+            let fallen = self.wood.dead.iter().find(|d| d.tissue == carrier)?;
+            return self.segment_moved(&fallen.segment);
+        }
+        self.segment_moved(self.wood.living.get(&carrier)?)
     }
 
     fn segment_moved(&self, segment: &Segment) -> Option<Moved> {
@@ -1321,11 +1524,17 @@ impl TreeBed {
     }
 
     /// The wood: at rest, or on its hinges with the most loaded one and the
-    /// snow; and the dead wood against its cap, and the breaks. It follows
+    /// snow; and the dead wood against its cap, with the segments of it that
+    /// fell from a living tree and still live, and the breaks. It follows
     /// the light's work on one line of the bed's text, so it stays short.
     pub fn wood_summary(&self) -> String {
+        let fallen = self.wood.dead.iter().filter(|d| d.fallen.is_some()).count();
+        let living = match fallen {
+            0 => String::new(),
+            n => format!(" ({n} living)"),
+        };
         let dead = format!(
-            "dead {}/{} | breaks {}",
+            "dead {}/{}{living} | breaks {}",
             self.wood.dead.len(),
             self.wood.max_dead,
             self.wood.breaks

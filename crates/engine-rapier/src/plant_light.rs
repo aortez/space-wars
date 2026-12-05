@@ -110,6 +110,7 @@ impl<'a, 'w> PlantLight<'a, 'w> {
             occluders,
             &[],
             &|_| 0.0,
+            &|_| None,
         )
     }
 
@@ -118,7 +119,9 @@ impl<'a, 'w> PlantLight<'a, 'w> {
     /// solid geometry reads dark. Probes shade nothing; a tree reads them to
     /// choose where to grow. `transmits` gives the share of the light each
     /// tissue's disk lets through, below 1; 0 keeps it opaque, as the other
-    /// publications do.
+    /// publications do. `placed` gives the world center of a tissue that no
+    /// longer lies at its cell, such as wood that fell from its plant, which
+    /// then shades and samples light there; `None` keeps it at its cell.
     #[allow(clippy::too_many_arguments)]
     pub fn publish_with_probes(
         publisher: &mut LightingPublisher,
@@ -131,6 +134,7 @@ impl<'a, 'w> PlantLight<'a, 'w> {
         occluders: WorldOccluders<'_>,
         probes: &[[i32; 2]],
         transmits: &dyn Fn(&Tissue) -> f32,
+        placed: &dyn Fn(&Tissue) -> Option<engine_core::Vec2>,
     ) -> Result<Self, LightingError> {
         if occluders.tick != tick {
             return Err(LightingError::Stale);
@@ -183,7 +187,16 @@ impl<'a, 'w> PlantLight<'a, 'w> {
             if tissue.size == 0 || tissue.support != Some(roots.assembly.plant_support()) {
                 return Err(LightingError::InvalidInput);
             }
-            let (center, footprint) = disk(roots, &motion, tissue, namespace);
+            let (mut center, mut footprint) = disk(roots, &motion, tissue, namespace);
+            if let Some(at) = placed(tissue) {
+                if !(at.x.is_finite() && at.y.is_finite()) {
+                    return Err(LightingError::InvalidInput);
+                }
+                center = at;
+                if let Some(d) = &mut footprint {
+                    d.center = at;
+                }
+            }
             let share = transmits(tissue);
             if !(0.0..1.0).contains(&share) {
                 return Err(LightingError::InvalidInput);

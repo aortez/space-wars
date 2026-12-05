@@ -111,6 +111,7 @@ fn grow(ticks: u64, sun: Vec2) -> (Vec<Observation>, Vec<Vec<Round>>) {
                     .get(&t.organism)
                     .map_or(0.0, |tree| tree.transmits(t))
             },
+            &|_| None,
         )
         .unwrap();
         let lit = GrassEnvironment {

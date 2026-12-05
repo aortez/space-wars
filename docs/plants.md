@@ -83,7 +83,11 @@ A component's bounded pool is represented by canonical shares on its tissues.
 Each resource is partitioned proportional to living role/size capacity, rounding
 down, then assigning the remainder in ascending ID order without exceeding any
 capacity. This avoids duplicating stores when connections disappear. `sever`
-normalizes before disconnecting and preserves those shares exactly. `remove`
+normalizes before disconnecting and preserves those shares exactly. `detach`
+severs the same way and makes the side cut away an organism of its own, a
+fragment of the same policy with no lineage. It keeps its shares and pays its
+own upkeep from them, and no brain that keeps to its own organism grows it. With
+no roots, it lives until its stores run out. `remove`
 discards the removed share. `resize_storage` only permits shrinkage, normalizes
 before shrinking, then clamps the remaining component pool to the smaller
 capacity and records overflow loss. It cannot create free larger tissue.
@@ -131,6 +135,9 @@ Non-ignored `plants::` fixtures cover:
   conflicting growth, space/support/cost/size/adjacency validation.
 - `severing_*`, `unequal_capacity_*`, `death_of_bridge_*`: partition, policy
   preservation, overflow/removal/death conservation and disconnected intake.
+- `a_detached_fragment_is_an_organism_of_its_own_that_lives_on_its_share`:
+  `detach`'s new organism, conserved shares, death on them alone, and atomic
+  rejection of a missing edge and of the organism limit.
 - `work_counts_*`, `role_size_*`, `brain_observation_*`: bounds, per-element bills,
   immutable brain contract and bounded host queries.
 - `paused_zero_duplicate_and_seeded_replay_ignore_render_schedule`: pause,
@@ -242,7 +249,10 @@ lets through. A share of 0, which `publish` and `publish_with_occluders` give
 every tissue, keeps a disk opaque; one below 1 lets that much through, and a
 ray keeps the product of the shares it crosses
 ([translucent disks](lighting.md#translucent-disks)). A share of 1 or more,
-below 0 or not a number is invalid input.
+below 0 or not a number is invalid input. It also takes where a tissue lies that
+no longer lies at its cell, such as wood that fell from its plant: its disk is
+centered there, shades there, and samples its light there. A place that is not
+finite is invalid input.
 All attached elements must name the assembly's current generational support.
 A caller-reserved surface namespace plus never-reused tissue ID identifies each
 disk; reserve that namespace from physical entity IDs and other tissue sets.
@@ -255,8 +265,9 @@ solid remains blocked; no organism-wide exclusion exists. Sensors are ignored;
 all other canonical solids (including terrain) block, except the colliders a
 host names in `WorldOccluders::transparent`, at most 256 of this support's
 world. Garden Lab's tree bed names its living wood's bodies, whose tissues
-already shade at their cells. Nothing is excluded unnamed: physical water
-represented as a collider is opaque here until its host names it.
+already shade at their cells, and the bodies of wood that fell from a tree and
+lives on, whose tissues shade where they lie. Nothing is excluded unnamed:
+physical water represented as a collider is opaque here until its host names it.
 
 Complete terrain edits, assembly synchronization and the normal canonical step
 before publishing. The adapter copies the canonical query snapshot and derives

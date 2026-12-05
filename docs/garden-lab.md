@@ -286,7 +286,7 @@ ticks, catch-up limit and fractional carry. A run stops aging at 2000 ticks.
 | Underground inspection | Shows or hides roots and the links between tissues. |
 | Inspect next tissue | Moves the pink selection through the bed's tissue in ID order. |
 | Bids on/off | Shows or hides each point's last bid. |
-| Cut a branch or root | Cuts the selected wood and everything beyond it, if it is off its tree's trunk, or the selected root of a tree and every root that grew from it, unless it is the tree's seed; otherwise the planted tree's lowest branch, on the grass's side first. The cut tissue's shares are lost. Physical wood falls where it was cut, and a cut root no longer holds its tree. |
+| Cut a branch or root | Cuts the selected wood and everything beyond it, if it is off its tree's trunk, or the selected root of a tree and every root that grew from it, unless it is the tree's seed; otherwise the planted tree's lowest branch, on the grass's side first. Cut roots, and wood at rest, are lost with their shares of the stores. Physical wood falls where it was cut and lives on its share until it dies ([Physical wood](#physical-wood-224)), and a cut root no longer holds its tree. |
 | Physical wood on/off | Hangs the trees' wood on hinges under gravity while they grow; off, the living wood leaves the world and the trees grow on as their cells stand. See [Physical wood](#physical-wood-224). |
 | Light snow, heavy snow | Lays snow on the selected wood, else the tip of the planted tree's lowest branch, on the grass's side first, making the wood physical; the same control again clears it. |
 | Wind | Cycles calm, a breeze and a gale that blow toward the grass, making the wood physical. See [Roots that hold](#roots-that-hold-225). |
@@ -454,10 +454,11 @@ damping would take. Living wood is solid to all but living wood: dead wood and
 loose snow land on it, and it lands on the dirt. Living wood passes living
 wood, since its segments overlap where they join, and the two bodies of a hinge
 never touch. A trunk's foot stands half in the dirt, and passes through it.
-Light passes living wood's bodies, since its tissues shade at their cells: the
-bed names them to the light as transparent. Turned off, the living wood, its
-roots' bodies and any snow leave the world, the wind drops, and the trees grow
-on as their cells stand.
+Light passes living wood's bodies, since its tissues shade at their cells, and
+the bodies of wood that fell from its tree and lives on, since its tissues shade
+where they lie: the bed names them to the light as transparent. Turned off, the
+living wood, its roots' bodies and any snow leave the world, the wind drops, and
+the trees grow on as their cells stand.
 
 The trees' cells stay the shape their wood rests in. Growth and light work on
 them as they do at rest, and the bodies and the drawing carry the sag. At each
@@ -472,8 +473,19 @@ bend](design/material-connection-loads.md#connections-that-bend)), so nothing
 sets a tree back upright and nothing makes its sag creep.
 
 Wood beyond a break or a cut, and wood a tree sheds, becomes dead wood: the
-same bodies, moving as they were, drawn grey with what grew on them. The tree
-loses those tissues and their shares of the stores, as in any cut. Wood hinged
+same bodies, moving as they were. Shed wood is drawn grey with what grew on it,
+and the tree loses those tissues and their shares of the stores, as in any cut.
+Wood beyond a break or a cut lives on where it lies as a plant of its own: a
+fragment of its tree with no seed, which no brain grows. It takes its share of
+the stores with it, as severing any plant shares them out, and pays its tissues'
+upkeep from that share. With no roots, it draws no water. It is drawn where it
+lies as living wood is, its wood brown and its needles green, or amber when
+short of water or light, and its needles shade and take in light there, letting
+light through as its tree's do. Once the last of its tissue has died, it is
+drawn grey with what grew on it, and the plants let its tissue go. Until then
+its tissue holds its cells, so its tree grows nothing into them, and counts
+among the bed's 256 tissues. If the bed already holds 64 plants, as many as it
+may, the wood dies as it falls. Wood hinged
 to living wood comes away from it, and keeps its other hinges, so a tree that
 dies stands on them, its foot still on its roots, which die with it and hold
 on, until it breaks or is uprooted. Dead wood, and snow that slid off it, lands
@@ -496,11 +508,12 @@ clear. Dead wood that living wood grows into, or is built over when the wood is
 made physical again, passes through living wood the same way. A box ends at
 the cells its wood spans, so a thick trunk's lowest segments, which a capsule's
 rounded ends would push into the soil, stand clear of it. The bed keeps at most
-256 segments of dead wood, as many as it has tissues, and past
-that clears away the wood that died first, with all that died with it, its
-roots among it. Dead wood and roots that fall out of the bed are cleared away
-too. Resting the wood leaves dead wood where it is, and replanting the bed
-removes it.
+256 segments of dead wood, as many as it has tissues, counting wood that fell
+and lives on, and past that clears away the wood that died or fell first, with
+all that died or fell with it, its roots among it and any of its tissue that
+still lives. Dead wood, wood that lives on, and roots that fall out of the bed
+are cleared away too. Resting the wood leaves dead wood where it is, and
+replanting the bed removes it.
 
 **Light snow** and **Heavy snow** lay a block of snow of mass 1 or 5 on top of
 the selected wood, or else on the tip of the planted tree's lowest branch, on
@@ -508,9 +521,9 @@ the grass's side first, and make the wood physical if it is not. The snow's
 weight builds up over a second, so that it bends the branch rather than
 striking it. The same control again clears it, and the other replaces it,
 building up from the weight already there if it lands on the same wood. A load
-that exhausts a hinge breaks it, and the wood beyond falls as dead wood. A cut
-while the wood is physical drops the branch the same way. Snow on wood that
-dies slides off. Resting the wood clears the snow.
+that exhausts a hinge breaks it, and the wood beyond falls, to live on where it
+lies. A cut while the wood is physical drops the branch the same way. Snow on
+wood that dies or falls slides off. Resting the wood clears the snow.
 
 With seed 42 at tick 600, held there, the grown conifer's most loaded hinge is
 the root of its lowest branch toward the grass, six cells of wood, five of size
@@ -545,6 +558,15 @@ second tier's branch alone, cut onto it, breaks it 1.1 s later. Light snow on
 the tip of the third tier's branch away from the grass slides off when that
 branch is cut, and comes to rest with it on the second's, which holds both at
 0.31. On the grass's side, the second tier's branch breaks under them.
+
+Cut away at tick 600, the lowest branch toward the grass, six segments with two
+needles and a cone, takes 332 nutrients and 324 each of water and energy with
+it, and none is lost or made. Its needles took in 450 and 1000 of full sun on
+the tree, and lying on the dirt they take in 72 and 270. With the clock running
+at 16x it pays its upkeep from what it took. With no roots, it has used all its
+water 14 ticks after the cut, and its tissues, short of water and its needles of
+light too, lose health until the last dies 174 ticks after the cut, about 11 s
+at 16x. It then lies grey, and its tissue leaves the plants.
 
 Made physical at tick 600 and held there 8 s while it settles, then growing on
 at 16x, the conifer and the young trees from its seeds gain 25 segments in a
@@ -581,24 +603,26 @@ next tick. Physical, the only dead wood by then is that top, two segments.
 
 | | Under its own weight | Heavy snow, about to break | Broken, on the dirt | Dead, standing |
 | --- | --- | --- | --- | --- |
-| 1280×720 | ![The conifer beside two young trees to its left, one at the bed's left edge and a small one under its lowest left branch, its lowest right branch tilted slightly down from the trunk](screenshots/garden-lab/tree-wood-settled-1280x720-raster.png) | ![The conifer with a block of snow on the tip of its lowest right branch, which bends down toward the grass, with bids to thicken on its three segments nearest the trunk](screenshots/garden-lab/tree-wood-heavy-snow-1280x720-raster.png) | ![The conifer with a new first segment where its lowest right branch broke away, the branch lying grey on the dirt between the trunk and the grass with the snow at its tip](screenshots/garden-lab/tree-wood-fallen-1280x720-raster.png) | ![Three conifers standing grey and dead on their grey roots over dead grass, the broken branch lying grey by the big one's trunk](screenshots/garden-lab/tree-wood-dead-tree-1280x720-raster.png) |
-| 800×480 | ![The conifer beside two young trees to its left, one at the bed's left edge and a small one under its lowest left branch, its lowest right branch tilted slightly down from the trunk](screenshots/garden-lab/tree-wood-settled-800x480-raster.png) | ![The conifer with a block of snow on the tip of its lowest right branch, which bends down toward the grass, with bids to thicken on its three segments nearest the trunk](screenshots/garden-lab/tree-wood-heavy-snow-800x480-raster.png) | ![The conifer with a new first segment where its lowest right branch broke away, the branch lying grey on the dirt between the trunk and the grass with the snow at its tip](screenshots/garden-lab/tree-wood-fallen-800x480-raster.png) | ![Three conifers standing grey and dead on their grey roots over dead grass, the broken branch lying grey by the big one's trunk](screenshots/garden-lab/tree-wood-dead-tree-800x480-raster.png) |
+| 1280×720 | ![The conifer beside two young trees to its left, one at the bed's left edge and a small one under its lowest left branch, its lowest right branch tilted slightly down from the trunk](screenshots/garden-lab/tree-wood-settled-1280x720-raster.png) | ![The conifer with a block of snow on the tip of its lowest right branch, which bends down toward the grass, with bids to thicken on its three segments nearest the trunk](screenshots/garden-lab/tree-wood-heavy-snow-1280x720-raster.png) | ![The conifer without its lowest right branch, which lies on the dirt between the trunk and the grass with the snow at its tip, all of it amber, alive but short of water](screenshots/garden-lab/tree-wood-fallen-1280x720-raster.png) | ![Three conifers standing grey and dead on their grey roots over dead grass, the broken branch lying grey by the big one's trunk](screenshots/garden-lab/tree-wood-dead-tree-1280x720-raster.png) |
+| 800×480 | ![The conifer beside two young trees to its left, one at the bed's left edge and a small one under its lowest left branch, its lowest right branch tilted slightly down from the trunk](screenshots/garden-lab/tree-wood-settled-800x480-raster.png) | ![The conifer with a block of snow on the tip of its lowest right branch, which bends down toward the grass, with bids to thicken on its three segments nearest the trunk](screenshots/garden-lab/tree-wood-heavy-snow-800x480-raster.png) | ![The conifer without its lowest right branch, which lies on the dirt between the trunk and the grass with the snow at its tip, all of it amber, alive but short of water](screenshots/garden-lab/tree-wood-fallen-800x480-raster.png) | ![Three conifers standing grey and dead on their grey roots over dead grass, the broken branch lying grey by the big one's trunk](screenshots/garden-lab/tree-wood-dead-tree-800x480-raster.png) |
 
 | | Caught by the branch below | Broken under two |
 | --- | --- | --- |
-| 1280×720 | ![The conifer with its third right branch lying grey along the second, which holds it](screenshots/garden-lab/tree-wood-caught-1280x720-raster.png) | ![The conifer without its three lowest right branches, which lie grey in a heap on the dirt by its trunk](screenshots/garden-lab/tree-wood-broke-under-1280x720-raster.png) |
-| 800×480 | ![The conifer with its third right branch lying grey along the second, which holds it](screenshots/garden-lab/tree-wood-caught-800x480-raster.png) | ![The conifer without its three lowest right branches, which lie grey in a heap on the dirt by its trunk](screenshots/garden-lab/tree-wood-broke-under-800x480-raster.png) |
+| 1280×720 | ![The conifer with its third right branch lying along the second, which holds it, the cut branch still brown with green needles](screenshots/garden-lab/tree-wood-caught-1280x720-raster.png) | ![The conifer without its three lowest right branches, which lie in a heap on the dirt by its trunk, still brown with green needles](screenshots/garden-lab/tree-wood-broke-under-1280x720-raster.png) |
+| 800×480 | ![The conifer with its third right branch lying along the second, which holds it, the cut branch still brown with green needles](screenshots/garden-lab/tree-wood-caught-800x480-raster.png) | ![The conifer without its three lowest right branches, which lie in a heap on the dirt by its trunk, still brown with green needles](screenshots/garden-lab/tree-wood-broke-under-800x480-raster.png) |
 
 The pictures are from the window-free renderer without the text. The first four
 have the trees growing at 16x: 8 s after the wood became physical at tick 600,
 0.45 s after heavy snow was laid, 3 s after that, and at tick 1103, 2 s after
 the conifer died of the drought that turning the water off at 64x began. The
-last two hold the trees' clock at tick 600: 8 s after the third tier's branch
+last two hold the trees' clock at tick 600, so the branches cut away live on as
+they lie: 8 s after the third tier's branch
 on the grass's side was cut away, and 10 s after the second tier's was cut in
 turn. The render contract's command above regenerates them with the others. The
 light's line gives the wood after it while the wood is physical or any is dead:
 its hinges with the most loaded one, the snow, the dead segments against the
-cap, and the breaks. A selected wood tissue shows its hinge's load and turn.
+cap, with how many of them still live, and the breaks. A selected wood tissue
+shows its hinge's load and turn.
 The status's `tree_bed` adds `wood`: whether it is `physical`; each living wood
 tissue's hinge, with its `utilization`, its `turn` in radians from the rest it
 was joined at and how far its wood's end hangs below its cell, in `droop`; the
@@ -607,17 +631,20 @@ there, whether, slid off, it is `parting` from living wood it lies in, and the
 `share` of its weight built up; the `dead` segments and the cap, `max_dead`,
 with how many of them are `parting`; the dead wood's `tangles`, each with its
 name, `tangle`, its `pieces`, its `segments` and how high above the dirt its
-`lowest` segment lies at its middle, in cells; the `breaks`; the `work` of
-keeping the bodies in step with growth, in segments `grown`, `reshaped`, `died`
-and `cleared`, with the hinges `refused` a new beam and the last `refusal`; the
-world's `bodies` and `colliders`; and the `summary`.
+`lowest` segment lies at its middle, in cells; the wood among it that fell and
+lives on, in `fallen`, each with its `organism`, its `segments`, its `tissues`,
+how many of them are `living` and the `stores` it has left; the `breaks`; the
+`work` of keeping the bodies in step with growth, in segments `grown`,
+`reshaped`, `died` and `cleared`, with the hinges `refused` a new beam and the
+last `refusal`; the world's `bodies` and `colliders`; and the `summary`.
 
 `wood_tests` checks, with the trees' clock held, that the grown tree made
 physical is first drawn where it was, then sags and settles near the droop and
 load above; that light snow bends the lowest branch and that it springs back
 when cleared; that the same snow bends the thicker branch and one nearer the
 trunk less; that heavy snow breaks the branch within 2 s, takes its tissue from
-the tree and leaves it and the snow at rest on the dirt, drawn grey, and that
+the tree as a plant of its own and leaves it and the snow at rest on the dirt,
+not drawn grey while it lives, and that
 while it builds up no line of the bed's text is longer than a window 1280
 pixels wide can show; and that a cut drops physical wood, resting the wood lets
 the tree grow again with the dead wood still lying there, and replanting leaves
@@ -637,8 +664,12 @@ the motion it had, drawn grey with its needles, and lands on the lowest branch,
 which holds it; that the trees killed by drought stand as dead wood on their
 hinges for 5 s, and replanting removes them; that the second tier's branch
 toward the grass, cut beyond its first two segments, lies on the lowest branch
-and stays there when the grove dies standing; and that past a cap of ten, the
-first branch cut is cleared with its hinges when the second falls. With the
+and stays there when the grove dies standing; that past a cap of ten, the first
+branch cut is cleared with its hinges and its living tissue when the second
+falls, which lives on; and that the lowest branch toward the grass, cut away,
+takes its share of the stores, lies where it fell with its needles lit there,
+and lives on that share until it dies 174 ticks later, when it turns grey and
+its tissue leaves the plants. With the
 clock held again, it checks that the third tier's branch, cut away, lies on the
 second's, which carries more for it, and that the second's, cut in turn, breaks
 the lowest under the two, leaving all three on the dirt as one tangle, since
@@ -656,14 +687,17 @@ young tree's bare tip under the seedling grows into its cell once and waits
 there, that it grows a needle above it once the seedling's top is gone, and
 that physical, only that top, two segments, falls as dead wood. The window-free
 `garden_render_contract_tree_bed_physical_wood_bends_breaks_falls_and_dies_standing`
-counts living wood, grey wood and snow pixels at both viewports, and
+counts living wood, grey wood and snow pixels at both viewports, and checks that
+the broken branch, living on, is not drawn grey, and
 `garden_render_contract_tree_bed_living_wood_catches_a_cut_branch_and_breaks_under_two`
-counts the grey wood caught and then fallen. The full-only functional case
-above makes the wood physical and lays light snow on the tip of the lowest
-branch left after its earlier cut while the bed waits. It checks that the
-branch droops as the trees grow on, then, with the bed waiting again, slows it
-to 16x and checks that a cut moves the lowest branch's segments from the hinges
-to the dead wood and that the snow stays fastened unless its branch was cut. It
+counts the pixels of living tissue drawn three pixels or more from any drawn
+before the cuts, where the cut wood lies, caught and then fallen. The full-only
+functional case above makes the wood physical and lays light snow on the tip of
+the lowest branch left after its earlier cut while the bed waits. It checks that
+the branch droops as the trees grow on, then, with the bed waiting again, slows
+it to 16x and checks that a cut moves the lowest branch's segments from the
+hinges to the dead wood, where all of its tissue lives on in `fallen`, and that
+the snow stays fastened unless its branch was cut. It
 runs the dead wood down to the dirt, and checks that resting the wood leaves it
 there. Left at 64x, the bed's run, which ends at tick 2000, would end before
 the case does on a machine that keeps up.
@@ -696,7 +730,8 @@ overloaded hinge, and an anchor it exhausts lets go for good: its root grips
 nothing again, at rest or physical, for as long as its tree has it. What it
 carried passes to the anchors that are left. A tree whose last anchor lets go
 is uprooted: it leaves the bed's plants, as in a cut at its seed, and its wood
-and roots die where they are and fall. A tree that dies standing keeps its
+and roots die where they are and fall. Wood that broke from it before then lives
+on, as wood that breaks off does. A tree that dies standing keeps its
 roots as it keeps its wood: they die with it and hold it by the anchors they
 had.
 
@@ -904,7 +939,9 @@ degrees, loading its anchors to up to 1.13 of their safe load. The first lets
 go at 3.45 s and the rest follow, and at 4.0 s the tree is uprooted and goes
 over dead toward the grass. Nine of its hinges break, the first at 3.5 s and
 the last by 5.6 s, and its wood comes to rest 2.5 to 12.2 cells past where its
-trunk stood. Its weight off it, the ball rights itself by 6.1 s, back where it
+trunk stood. The two pieces that broke from it before it was uprooted, nine
+segments and two, live on as plants of their own. Its weight off it, the ball
+rights itself by 6.1 s, back where it
 came loose, as the gale blows on. With the gale starting up to eleven steps
 later, all 28 roots pull out and nine hinges break each time; with the trees'
 clock held at tick 598 or 599 instead, nine or ten break. Filling then closes
@@ -949,8 +986,8 @@ that has none is as it was, in its bodies and its pictures.
 
 | | Root ball cut loose | Tipped in the gale | Uprooted |
 | --- | --- | --- | --- |
-| 1280×720 | ![The conifer standing on a block of dirt between two open trenches, its roots inside the block](screenshots/garden-lab/tree-dirt-loose-1280x720-raster.png) | ![The root ball tipped into the trench toward the grass and wedged against its far wall, the conifer leaning with it and farther, every branch still on it](screenshots/garden-lab/tree-dirt-tipped-1280x720-raster.png) | ![The conifer lying grey across the grass, its roots pulled up out of the root ball, which stands upright again between the open trenches](screenshots/garden-lab/tree-dirt-uprooted-1280x720-raster.png) |
-| 800×480 | ![The conifer standing on a block of dirt between two open trenches, its roots inside the block](screenshots/garden-lab/tree-dirt-loose-800x480-raster.png) | ![The root ball tipped into the trench toward the grass and wedged against its far wall, the conifer leaning with it and farther, every branch still on it](screenshots/garden-lab/tree-dirt-tipped-800x480-raster.png) | ![The conifer lying grey across the grass, its roots pulled up out of the root ball, which stands upright again between the open trenches](screenshots/garden-lab/tree-dirt-uprooted-800x480-raster.png) |
+| 1280×720 | ![The conifer standing on a block of dirt between two open trenches, its roots inside the block](screenshots/garden-lab/tree-dirt-loose-1280x720-raster.png) | ![The root ball tipped into the trench toward the grass and wedged against its far wall, the conifer leaning with it and farther, every branch still on it](screenshots/garden-lab/tree-dirt-tipped-1280x720-raster.png) | ![The conifer lying grey across the grass, its roots pulled up out of the root ball, which stands upright again between the open trenches, and under it, still brown with green needles, the branches that broke from it before it was uprooted](screenshots/garden-lab/tree-dirt-uprooted-1280x720-raster.png) |
+| 800×480 | ![The conifer standing on a block of dirt between two open trenches, its roots inside the block](screenshots/garden-lab/tree-dirt-loose-800x480-raster.png) | ![The root ball tipped into the trench toward the grass and wedged against its far wall, the conifer leaning with it and farther, every branch still on it](screenshots/garden-lab/tree-dirt-tipped-800x480-raster.png) | ![The conifer lying grey across the grass, its roots pulled up out of the root ball, which stands upright again between the open trenches, and under it, still brown with green needles, the branches that broke from it before it was uprooted](screenshots/garden-lab/tree-dirt-uprooted-800x480-raster.png) |
 
 The pictures are from the window-free renderer without the text, with the
 trees' clock held at tick 600: 4 s after the two trenches beside the conifer's
@@ -981,8 +1018,10 @@ of the tree's roots goes on taking hold, and that the tree stands on the 18
 roots left. It checks that trenches to windward and then to lee cut the root
 ball loose with all 28 anchors, and that the gale tips the ball into the trench
 until it wedges against the far wall, every root holding, then pulls all 28 out
-of it, so that the tree is uprooted and its 54 segments fall dead, while the
-ball, its weight off it, rights itself back where it came loose. The dead tree
+of it, so that the tree is uprooted and its 54 segments fall, while the ball,
+its weight off it, rights itself back where it came loose. Two pieces, nine
+segments and two, broke from it before its last root let go and live on; the
+rest dies as it is uprooted. The tree
 breaks into ten pieces as it lands: eight still lie in one another as one
 tangle, two come clear of the rest, and none lies in another tangle. Filling
 then closes both trenches but for the top cell to lee, which the dead tree lies
@@ -1402,41 +1441,45 @@ does. The conifer thickens the one by the trunk from size 2 to 3, the only wood
 that grows in those 5 s. Cleared, the thicker branch springs back to 0.24
 cells, higher than it hung before the snow. Heavy snow in its place breaks the
 branch at tick 969 beyond its two segments nearest the trunk, and its four
-outer segments fall as dead wood. By tick 1040, 2 s after the snow is cleared,
-the conifer has grown none of them back, and it has 50 segments in all.
+outer segments fall, to live on what they took with them. By tick 1040, 2 s
+after the snow is cleared, the conifer has grown none of them back, and it has
+50 segments in all.
 
 Then 140 ticks without water. A tissue short of water for 60 ticks loses a
-point of health a tick, and the lowest falls to 36. Watered, each recovers 10
-points a tick, and 7 ticks later all are whole and none is short.
+point of health a tick, and the conifer's lowest falls to 37. Watered, each
+recovers 10 points a tick, and 7 ticks later all are whole and none is short.
+The fallen branch, with no roots, has long since used the water it took, and the
+last of its tissue dies at tick 1142. It then lies grey, and its cells are free.
 
 Shade over the crown's grass side kills the seven needles under it in 40 ticks,
-though the lit needles feed the tree, and the conifer sheds the bare tips they
-leave, nine segments, leaving 40. The 20 needles on the other side live, and so
-do its 33 roots, which need no light. Unshaded, it wins five bids to grow
-before the bed is full at tick 1287: its leader grows back the needle beside
-it, and a branch another of the seven. From then on the bed holds all the
-tissue it can, much of it the young trees', and in the 40 ticks it refuses the
-95 more bids the conifer makes to grow wood and needles.
+though the lit needles feed the tree. The fallen branch's cells came free in the
+drought, when nothing grew, and the bed was full again two ticks after the water
+came back, so the conifer has not grown its broken branch back. The room the
+dead needles leave goes to it: four segments, out to [17, 10]. The bare tips the
+needles leave bid for the conifer's second cone until one hangs at tick 1231,
+and of the three it then sheds, two grow straight back. It ends the shade with
+52 segments. The 20 needles on the other side live, and so do its 33 roots,
+which need no light. Unshaded, it wins three bids to grow before the bed is full
+at tick 1284, each a needle of the seven grown back. From then on the bed holds
+all the tissue it can, much of it the young trees', and in the 40 ticks it
+refuses the 239 more bids the conifer makes to grow.
 
 Without water again, the conifer dies. Its tissues start to lose health 78
 ticks after the water stops, and the last of them dies 100 ticks later, at
-tick 1478. It dies standing: its roots' body has turned 0.03 degrees. All 42
+tick 1478. It dies standing: its roots' body has turned 0.02 degrees. All 52
 segments of its wood stay, as dead bodies hinged where they grew, and the root
 ball holds the dead roots at all 33 anchors. The young trees die with it, and
-the bed then holds 140 segments of dead wood. The plants hold none of the
+the bed then holds 122 segments of dead wood. The plants hold none of the
 conifer's tissue, so it pays no upkeep, and watered again, neither it nor the
 young trees grow.
 
 The gale then blows against the dead tree. It tips the root ball into the
-trench to lee, and the dead tree leans with it onto the wood heaped beside it,
-which fell before it died. That holds the ball at 3.7 degrees. With the 41
-segments of wood that fell before the grove died taken away, the ball tips on
-until its top corner meets the trench's far wall, 7.3 degrees over: one cell
-across, eight deep. All 33 of the dead roots' anchors hold the ball, its wood
-stays hinged where it grew, and the dead tree stands on the tipped ball through
-the gale, leaning 4.0 degrees, and no dead wood breaks. In the calm the root
-ball rights itself, and the dead tree stands up with it. A fresh tree and grass
-leave the world with the dirt's body alone, and no joint.
+trench to lee until the ball's top corner meets the trench's far wall, 7.2
+degrees over: one cell across, eight deep. All 33 of the dead roots' anchors
+hold the ball, its wood stays hinged where it grew, and the dead tree stands on
+the tipped ball through the gale, leaning 8.0 degrees, and no dead wood breaks.
+In the calm the root ball rights itself, and the dead tree stands up with it. A
+fresh tree and grass leave the world with the dirt's body alone, and no joint.
 
 The snow controls load only living wood, and snow slides off wood that dies,
 so the dead tree bears the gale rather than snow. A trench beside the roots

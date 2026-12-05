@@ -594,15 +594,15 @@ impl TreeBed {
                 .filter(|t| t.organism == organism)
                 .map(|t| t.id)
                 .collect();
-            self.kill(&o, &gone);
+            self.kill(&o, &gone, None);
             self.plants.remove_many(&gone).unwrap();
             self.wood.pulled.retain(|id| !gone.contains(id));
             self.wood.uprooted += 1;
         }
     }
 
-    /// Dead wood, dead roots and loose dirt that have fallen out of the bed
-    /// are cleared away.
+    /// Dead wood, fallen wood, dead roots and loose dirt that have fallen out
+    /// of the bed are cleared away.
     pub(super) fn sweep(&mut self) {
         let floor = self.at([0, 0]).y - 0.5 - LOST_BELOW;
         self.sweep_dirt(floor);
@@ -610,12 +610,14 @@ impl TreeBed {
             world.motion(body).is_none_or(|m| m.position.y < floor)
         };
         let mut cleared = 0;
+        let mut fallen = Vec::new();
         let world = &mut self.world;
         self.wood.dead.retain(|d| {
             let gone = lost(world, d.segment.body());
             if gone {
                 world.remove_entity(d.segment.entity);
                 cleared += 1;
+                fallen.extend(d.fallen.map(|_| d.tissue));
             }
             !gone
         });
@@ -627,6 +629,7 @@ impl TreeBed {
             !gone
         });
         self.wood.work.cleared += cleared;
+        self.lose(&fallen);
     }
 
     /// The anchor of each living tree's gripping roots, as the last step left
