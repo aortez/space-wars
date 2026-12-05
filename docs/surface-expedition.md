@@ -892,6 +892,23 @@ holds as many tanks as it may has no garrison, and
 `SurfaceSortieState::garrison` says why, telling ground that can't take a tank
 from admission that ran out of work. No match asks for a garrison yet.
 
+A tank runs on a rover's chassis and wheels at four times a rover's density and
+weighs about 32, about what a ship does. Its suspension, motors and brakes are
+four times what they would be at a rover's weight, so on fixed ground it
+settles, drives and brakes exactly as it would at that weight, but an asteroid
+moves it far less and so wears it more. In 200 five-minute matches with a
+garrison, seeds 0 to 199, under mixed asteroids every 3 seconds, the
+garrison's tank left its planet for good in 5, none into space, where one of a
+rover's weight left in 14, 5 into space. In 3 of each, a planet passing close
+by lifted the tank off, as it does without asteroids. The tanks left on their
+planets kept 97.7 health on average, where those of a rover's weight kept
+99.4, and none failed. Under heavy asteroids every second, in 80 matches,
+seeds 0 to 79, the tank left its planet for good in 8, 4 into space, where one
+of a rover's weight left in 21, 17 into space, and in 1 of each a planet
+passing close by lifted it off. The 72 tanks left on their planets kept 83.0
+health on average, against 95.7, and 5 kept less than half, one of them
+failing.
+
 ## Observations and verification
 
 Claim-enabled scenario observations are version **12**, with a top-level `version` and
@@ -1021,7 +1038,7 @@ the script. The script fires:
 
 - a 45° lob at power 13.2 onto player 1's tank, 14 units clockwise along the
   surface, and one at power 18.3 onto player 2's, 26.5 units clockwise. They
-  land after 94 and 139 steps and cost the tanks 22.3 and 22.0 health, which
+  land after 94 and 139 steps and cost the tanks 22.1 and 21.8 health, which
   name the government as their source.
 - its flattest shot, 5° at power 20, at seat 0's ship, which has come down 52
   units the other way and stands there on its tail, held by nothing but the

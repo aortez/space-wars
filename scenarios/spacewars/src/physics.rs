@@ -130,16 +130,38 @@ pub(super) fn terrain_spec() -> engine_rapier::terrain::TerrainSpec {
     }
 }
 
+/// How many times as dense as a rover's a tank's bodies are. A tank runs on a
+/// rover's chassis and wheels, which at a rover's density weigh about a
+/// quarter of a ship, light enough for an asteroid to throw off its planet. At
+/// four times the density a tank weighs about what a ship does. Its
+/// suspension, motors and brakes are four times what they would be at a
+/// rover's weight, so that on fixed ground it drives, brakes and rides as it
+/// would at that weight. A power of two scales each mass and force exactly.
+pub(super) const TANK_MASS_SCALE: f32 = 4.0;
+
 pub(super) fn tank_spec() -> RoverSpec {
+    scaled_tank_spec(TANK_MASS_SCALE)
+}
+
+/// A tank whose bodies are `scale` times as dense as a rover's, and whose
+/// suspension, motors and brakes are `scale` times what they are at a rover's
+/// density.
+pub(super) fn scaled_tank_spec(scale: f32) -> RoverSpec {
+    let rover = spacewars_rover_spec();
     RoverSpec {
+        chassis_density: rover.chassis_density * scale,
+        wheel_density: rover.wheel_density * scale,
+        suspension_stiffness: rover.suspension_stiffness * scale,
+        suspension_damping: rover.suspension_damping * scale,
+        suspension_max_force: rover.suspension_max_force * scale,
         wheel_target_speed: 2.5 / 0.75,
         // Force-based damping must resist the tangential component of planetary
         // gravity as well as accelerate the assembly. Torque caps alone do not
         // hold a wheel: the motor produces damping * relative speed error.
-        wheel_motor_damping: 100.0,
-        wheel_brake_damping: Some(1000.0),
-        wheel_motor_torque: 3000.0,
-        wheel_brake_torque: 5000.0,
+        wheel_motor_damping: 100.0 * scale,
+        wheel_brake_damping: Some(1000.0 * scale),
+        wheel_motor_torque: 3000.0 * scale,
+        wheel_brake_torque: 5000.0 * scale,
         collision_groups: CollisionGroups::new(
             GROUP_TANK,
             GROUP_MATERIAL
@@ -151,7 +173,7 @@ pub(super) fn tank_spec() -> RoverSpec {
                 | GROUP_SPACELING
                 | GROUP_BODY,
         ),
-        ..spacewars_rover_spec()
+        ..rover
     }
 }
 
