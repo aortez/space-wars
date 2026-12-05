@@ -139,14 +139,37 @@ pub struct MatchObservation {
 }
 
 impl SurfaceSortieScenario {
+    /// The normal match: the generated arena under the match's rules, with a
+    /// garrison on the first planet where no seat starts.
     pub fn init_material_match(seed: u64) -> SurfaceSortieState {
+        let mut state = Self::init_material_match_without_garrison(seed);
+        state.enable_garrisons();
+        state
+    }
+
+    /// The normal match without its garrison, for tests and development runs
+    /// that replay or compare with matches that had none, change the world
+    /// before they ask for one, or need every planet open to the bots.
+    pub fn init_material_match_without_garrison(seed: u64) -> SurfaceSortieState {
         let mut state = Self::init_material_arena(seed);
         state.enable_match_rules();
         state
     }
 
-    /// A lab layout under the match's rules, for training and evaluation.
+    /// A lab layout under the match's rules, with a garrison as the normal
+    /// match has.
     pub fn init_material_match_layout(
+        seed: u64,
+        layout: mission::ArenaLayout,
+    ) -> SurfaceSortieState {
+        let mut state = Self::init_material_match_layout_without_garrison(seed, layout);
+        state.enable_garrisons();
+        state
+    }
+
+    /// A lab layout under the match's rules without a garrison, for the frozen
+    /// training and evaluation worlds, which have none.
+    pub fn init_material_match_layout_without_garrison(
         seed: u64,
         layout: mission::ArenaLayout,
     ) -> SurfaceSortieState {

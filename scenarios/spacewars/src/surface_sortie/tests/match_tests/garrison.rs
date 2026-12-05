@@ -1,5 +1,5 @@
-//! A match's government garrison (#232): one tank of the initial government,
-//! placed early in the match on the planet where no seat starts.
+//! The normal match's government garrison (#232): one tank of the initial
+//! government, placed early in the match on the planet where no seat starts.
 use super::*;
 use crate::surface_sortie::garrison::{GARRISON_SITES, GarrisonRefusal, GarrisonStatus};
 use crate::{
@@ -9,13 +9,6 @@ use crate::{
 use engine_rapier::world::RayCastOptions;
 use engine_terrain::{Brush, EditMode, TerrainEdit};
 use std::f32::consts::{PI, TAU};
-
-/// A match on `seed` that asked for a garrison, before its first step.
-fn garrisoned(seed: u64) -> SurfaceSortieState {
-    let mut state = SurfaceSortieScenario::init_material_match(seed);
-    state.enable_garrisons();
-    state
-}
 
 /// The garrison's tank and the rank of its site, once it is admitted.
 fn admitted(state: &SurfaceSortieState) -> (TankId, usize) {
@@ -109,7 +102,7 @@ fn assert_seats_alike(plain: &SurfaceSortieState, state: &SurfaceSortieState, la
 /// garrison would stand, on the ground at the top-ranked site. Returns the
 /// match, the other tank and that site's way out from the planet.
 fn blocked(seed: u64) -> (SurfaceSortieState, TankId, Vec2) {
-    let mut state = garrisoned(seed);
+    let mut state = SurfaceSortieScenario::init_material_match(seed);
     let mut unblocked = state.clone();
     idle(&mut unblocked, 2);
     let (tank, site) = admitted(&unblocked);
@@ -137,17 +130,17 @@ fn ground(state: &SurfaceSortieState, index: usize, up: Vec2) -> Option<Vec2> {
     Some(hit.point)
 }
 
-/// A match that asks for a garrison places one government tank in its second
-/// step, the first after its queries settle, on the planet where no seat
-/// starts, on the ground that lies farthest from both seats' ships. The tank
-/// is braked and guarded, and once its wheels touch the ground, a few steps
-/// on, the planet's claim counts it against both seats. Seeds 17 and 57 give
-/// that planet a radius under 16, where placing a tank off the world's axes
-/// takes the most work.
+/// The normal match places one government tank in its second step, the
+/// first after its queries settle, on the planet where no seat starts, on the
+/// ground that lies farthest from both seats' ships. The tank is braked and
+/// guarded, and once its wheels touch the ground, a few steps on, the
+/// planet's claim counts it against both seats. Seeds 17 and 57 give that
+/// planet a radius under 16, where placing a tank off the world's axes takes
+/// the most work.
 #[test]
 fn a_garrison_takes_the_free_planet_in_the_second_step_and_opposes_both_seats() {
     for seed in [0, 1, 2, 3, 4, 5, 17, 57] {
-        let mut state = garrisoned(seed);
+        let mut state = SurfaceSortieScenario::init_material_match(seed);
         let start = state.clone();
         let garrison = state.garrison().unwrap();
         assert_eq!(garrison.planet, Some(1), "{seed}");
@@ -188,8 +181,9 @@ fn a_garrison_takes_the_free_planet_in_the_second_step_and_opposes_both_seats() 
 #[test]
 fn a_garrison_leaves_both_seats_as_they_would_be_without_it() {
     for seed in 0..8 {
-        let mut plain = SurfaceSortieScenario::init_material_match(seed);
-        let mut state = garrisoned(seed);
+        let mut plain = SurfaceSortieScenario::init_material_match_without_garrison(seed);
+        assert!(plain.garrison().is_none(), "{seed}");
+        let mut state = SurfaceSortieScenario::init_material_match(seed);
         for tick in 1..=300 {
             idle(&mut plain, 1);
             idle(&mut state, 1);
@@ -213,8 +207,9 @@ fn a_garrison_waits_while_a_seats_wings_move() {
         ..SurfaceSortieAction::default()
     };
     for seed in [0, 1, 2] {
-        let mut plain = SurfaceSortieScenario::init_material_match(seed);
-        let mut state = garrisoned(seed);
+        let mut plain = SurfaceSortieScenario::init_material_match_without_garrison(seed);
+        assert!(plain.garrison().is_none(), "{seed}");
+        let mut state = SurfaceSortieScenario::init_material_match(seed);
         let vehicle = state.pilots[0].vehicle.0;
         let mut placed = None;
         for tick in 1..=300u64 {
@@ -260,7 +255,7 @@ fn a_garrison_waits_while_a_seats_wings_move() {
 #[test]
 fn a_turned_planet_takes_its_garrison_on_the_side_away_from_both_seats() {
     for seed in 0..3 {
-        let mut state = SurfaceSortieScenario::init_material_match(seed);
+        let mut state = SurfaceSortieScenario::init_material_match_without_garrison(seed);
         let planet = &mut state.world.planets[1];
         let turn = TAU / 3.0;
         planet.wrapper_angle = turn;
@@ -335,7 +330,7 @@ fn a_garrison_shares_its_work_among_the_sites_it_tries() {
 /// the garrison, and the next one does.
 #[test]
 fn a_garrison_waits_out_a_step_that_changes_the_ground() {
-    let mut state = garrisoned(5);
+    let mut state = SurfaceSortieScenario::init_material_match(5);
     idle(&mut state, 1);
     // A hole in the core of the first seat's planet, far from anything on it.
     let field = state.world.planet_terrain(0).unwrap();
@@ -358,7 +353,7 @@ fn a_garrison_waits_out_a_step_that_changes_the_ground() {
 /// and the planet's claim no longer counts it.
 #[test]
 fn a_lost_garrison_is_never_replaced() {
-    let mut state = garrisoned(3);
+    let mut state = SurfaceSortieScenario::init_material_match(3);
     idle(&mut state, 2);
     let (tank, _) = admitted(&state);
     let status = state.garrison().unwrap().status;
@@ -382,7 +377,7 @@ fn a_lost_garrison_is_never_replaced() {
 #[test]
 fn a_seed_places_its_garrison_alike_in_every_run() {
     let run = || {
-        let mut state = garrisoned(11);
+        let mut state = SurfaceSortieScenario::init_material_match(11);
         idle(&mut state, 60);
         let (tank, site) = admitted(&state);
         let chassis = state.world.tank_snapshot(tank).unwrap().assembly.chassis;
@@ -395,7 +390,7 @@ fn a_seed_places_its_garrison_alike_in_every_run() {
 #[test]
 #[should_panic(expected = "select garrisons before stepping")]
 fn a_garrison_is_selected_before_the_match_steps() {
-    let mut state = SurfaceSortieScenario::init_material_match(5);
+    let mut state = SurfaceSortieScenario::init_material_match_without_garrison(5);
     idle(&mut state, 1);
     state.enable_garrisons();
 }
@@ -408,7 +403,6 @@ fn a_garrison_holds_the_first_planet_where_no_seat_starts() {
         ..mission::ArenaLayout::STANDARD
     };
     let mut state = SurfaceSortieScenario::init_material_match_layout(5, layout);
-    state.enable_garrisons();
     assert_eq!(state.garrison().unwrap().planet, Some(1));
     idle(&mut state, 15);
     admitted(&state);
@@ -425,7 +419,6 @@ fn a_match_where_seats_start_on_every_planet_has_no_garrison() {
         ..mission::ArenaLayout::STANDARD
     };
     let mut state = SurfaceSortieScenario::init_material_match_layout(5, layout);
-    state.enable_garrisons();
     assert_eq!(state.garrison().unwrap().planet, None);
     assert_eq!(refusal(&state), Some(GarrisonRefusal::NoFreePlanet));
     idle(&mut state, 2);
@@ -436,7 +429,7 @@ fn a_match_where_seats_start_on_every_planet_has_no_garrison() {
 /// and says so.
 #[test]
 fn a_planet_without_ground_for_a_tank_has_no_garrison() {
-    let mut state = garrisoned(5);
+    let mut state = SurfaceSortieScenario::init_material_match(5);
     let field = state.world.planet_terrain(1).unwrap();
     let center = field.local_to_cell(Vec2::ZERO).unwrap();
     let radius = field.width().max(field.height());
@@ -454,7 +447,7 @@ fn a_planet_without_ground_for_a_tank_has_no_garrison() {
 /// so, rather than that its planet has no ground for a tank.
 #[test]
 fn a_garrison_whose_placements_run_out_of_work_says_so() {
-    let mut state = garrisoned(5);
+    let mut state = SurfaceSortieScenario::init_material_match(5);
     state.garrison.as_mut().unwrap().work = 256;
     idle(&mut state, 2);
     assert_eq!(refusal(&state), Some(GarrisonRefusal::WorkLimit));
@@ -465,7 +458,7 @@ fn a_garrison_whose_placements_run_out_of_work_says_so() {
 /// says so.
 #[test]
 fn a_world_full_of_tanks_has_no_garrison() {
-    let mut state = garrisoned(5);
+    let mut state = SurfaceSortieScenario::init_material_match(5);
     // The world alone steps between placements, as each needs, so the
     // garrison has no chance before the world is full.
     let dt = Duration::from_secs_f32(1.0 / 60.0);
@@ -517,7 +510,7 @@ fn a_world_full_of_tanks_has_no_garrison() {
 /// them, and the step after places the tank.
 #[test]
 fn a_garrison_waits_however_long_the_queries_stay_stale() {
-    let mut state = garrisoned(5);
+    let mut state = SurfaceSortieScenario::init_material_match(5);
     idle(&mut state, 1);
     for _ in 0..3600 {
         state.world.physics.material_queries_dirty = true;
@@ -530,4 +523,81 @@ fn a_garrison_waits_however_long_the_queries_stay_stale() {
     idle(&mut state, 1);
     let (tank, _) = admitted(&state);
     assert_eq!(state.world.tank_ids().collect::<Vec<_>>(), [tank]);
+}
+
+/// A garrison's tank knocked off its planet is still a tank. Thrown hard into
+/// space, it is never removed, its planet's claim stops counting it, and the
+/// world's edge turns it back as it does every other body.
+#[test]
+fn a_garrison_thrown_into_space_stays_a_tank_inside_the_world() {
+    let mut state = SurfaceSortieScenario::init_material_match(4);
+    idle(&mut state, 120);
+    let (tank, _) = admitted(&state);
+    let planet = state.garrison().unwrap().planet.unwrap();
+    assert_eq!(ground_units(&state, planet, 0), 1);
+    let chassis = state.world.tank_snapshot(tank).unwrap().assembly.chassis;
+    let out = (chassis.position - state.world.planets[planet].position).normalized();
+    let body = state.world.physics.planet_body(planet);
+    let ground = state
+        .world
+        .physics
+        .world
+        .motion(body)
+        .unwrap()
+        .linear_velocity;
+    for body in state.world.tank_bodies(tank).unwrap() {
+        let world = &mut state.world.physics.world;
+        assert!(world.set_velocity(body, ground + out * 250.0, 0.0, true));
+    }
+    let radius = state.world.config.universe_radius as f32;
+    let middle = Vec2::splat(radius);
+    let mut farthest = 0.0f32;
+    for tick in 1..=600 {
+        idle(&mut state, 1);
+        let chassis = state.world.tank_snapshot(tank).unwrap().assembly.chassis;
+        farthest = farthest.max(chassis.position.distance_to(middle));
+        assert!(farthest < radius, "{tick}: {farthest} of {radius}");
+        if tick > 60 {
+            assert_eq!(ground_units(&state, planet, 0), 0, "{tick}");
+        }
+    }
+    assert!(
+        farthest > radius - 5.0,
+        "it reached the edge: {farthest} of {radius}"
+    );
+    assert!(matches!(
+        state.garrison().unwrap().status,
+        GarrisonStatus::Admitted { .. }
+    ));
+}
+
+/// A garrison's tank thrown at the sun strikes it as a ship does, rather than
+/// passing through, and the blow destroys it.
+#[test]
+fn a_garrison_thrown_at_the_sun_strikes_it() {
+    // Seed 6's garrison stands on the side of its planet that faces the sun.
+    let mut state = SurfaceSortieScenario::init_material_match(6);
+    idle(&mut state, 120);
+    let (tank, _) = admitted(&state);
+    let planet = state.garrison().unwrap().planet.unwrap();
+    let sun = state.world.sun.unwrap();
+    let chassis = state.world.tank_snapshot(tank).unwrap().assembly.chassis;
+    let toward = (sun.position - chassis.position).normalized();
+    let out = (chassis.position - state.world.planets[planet].position).normalized();
+    assert!(out.dot(toward) > 0.3, "its planet stands in the way");
+    for body in state.world.tank_bodies(tank).unwrap() {
+        let world = &mut state.world.physics.world;
+        assert!(world.set_velocity(body, toward * 250.0, 0.0, true));
+    }
+    let mut nearest = f32::INFINITY;
+    for _ in 0..240 {
+        idle(&mut state, 1);
+        let Some(tank) = state.world.tank_snapshot(tank) else {
+            break;
+        };
+        let distance = tank.assembly.chassis.position.distance_to(sun.position);
+        nearest = nearest.min(distance);
+    }
+    assert!(nearest > sun.radius - 10.0, "{nearest} of {}", sun.radius);
+    assert!(state.world.tank_snapshot(tank).is_none(), "it survived");
 }

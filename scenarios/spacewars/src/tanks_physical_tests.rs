@@ -1411,6 +1411,28 @@ fn edited_moving_planet_slopes_steps_and_steep_refusal_for_both_dirt_modes() {
     }
 }
 
+/// A tank that isn't driving checks no route, which nothing would read, and
+/// one that drives does.
+#[test]
+fn only_a_driving_tank_checks_its_route() {
+    let (mut world, mut tanks, id) = course(0.0);
+    tanks.prepare_controls(&mut world, false);
+    assert_eq!((tanks.work.queries, tanks.work.spatial_traversal), (0, 0));
+    assert!(!tanks.snapshot(&world, id).unwrap().drive_blocked);
+    tanks.command(
+        &mut world,
+        id,
+        TankCommand {
+            drive: 1.0,
+            ..Default::default()
+        },
+    );
+    tanks.prepare_controls(&mut world, false);
+    assert_eq!(tanks.work.queries, 6);
+    assert!(tanks.work.spatial_traversal > 0);
+    assert!(!tanks.snapshot(&world, id).unwrap().drive_blocked);
+}
+
 /// A step sights and fires before its controls, and the controls keep those
 /// casts counted while they count their own work afresh.
 #[test]

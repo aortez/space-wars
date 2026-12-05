@@ -54,9 +54,12 @@ first and must beat native control on the second.
 
 ### Worlds
 
-A lab builder, `SurfaceSortieScenario::init_material_match_layout`, builds a
-world from a seed and an `ArenaLayout`. Matches and the launcher are unchanged,
-and the standard layout is today's match world exactly.
+A lab builder,
+`SurfaceSortieScenario::init_material_match_layout_without_garrison`, builds a
+world from a seed and an `ArenaLayout`. Matches and the launcher are unchanged.
+The standard layout is today's match world but for the normal match's
+government garrison, which these worlds predate and lack;
+`init_material_match_layout` builds a layout with one.
 
 - **Sun.** Present, with radius 200 as today, or absent. Without a sun the
   planets keep their generated places and spin where they are, so destinations
@@ -348,10 +351,12 @@ Reviewed 2026-10-18:
 
 - **Worlds.** `ArenaLayout` and the builder are in
   [`surface_sortie/mission.rs`](../scenarios/spacewars/src/surface_sortie/mission.rs),
-  with `init_material_match_layout` in
+  with `init_material_match_layout_without_garrison` and
+  `init_material_match_layout` in
   [`match_rules.rs`](../scenarios/spacewars/src/surface_sortie/match_rules.rs).
-  The match arena now calls the same builder with the standard layout. The
-  client's `create_layout_match` sits beside `create_match` in
+  The match arena calls the same builder with the standard layout, and the
+  normal match then adds its garrison. The client's `create_layout_match` sits
+  beside `create_match` in
   [`mission.rs`](../crates/engine-client/src/client_scenarios/surface_sortie/mission.rs).
 - **Experiment.** [`guidance_worlds.rs`](../crates/engine-client/src/client_scenarios/surface_sortie/mission/guidance_worlds.rs)
   holds the cells, discovery, the rebuild, the census and the frozen stages.

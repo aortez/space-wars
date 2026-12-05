@@ -79,7 +79,7 @@ impl Case {
             "angular" => DirtMode::WeakAngular,
             _ => panic!("shape must be round or angular"),
         };
-        let mut state = SurfaceSortieScenario::init_material_match(self.seed);
+        let mut state = SurfaceSortieScenario::init_material_match_without_garrison(self.seed);
         state.set_match_time_limit(Some(Duration::from_secs(600)));
         let mut config = scenario_spacewars::surface_sortie::dirt_config(mode);
         if !self.slumping {

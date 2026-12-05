@@ -573,7 +573,10 @@ impl Tanks {
                 support
             });
             self.work.contact_traversal += CONTACT_BUDGET - remaining.get();
-            let safe = !dirty
+            // Only a tank that drives needs its route checked, and the check
+            // scans every collider in the world.
+            let safe = tank.command.drive != 0.0
+                && !dirty
                 && remaining.get() > 0
                 && support.is_some_and(|support| {
                     if support.normal.dot(-tank.gravity[0].normalized()) < 0.7 {
@@ -618,7 +621,7 @@ impl Tanks {
                             chassis.angle - std::f32::consts::FRAC_PI_2,
                             (spec.chassis_half_width - radius).max(0.0),
                             radius,
-                            spec.collision_groups,
+                            super::physics::tank_clearance_groups(),
                             &mut budget,
                         );
                         match result {
@@ -1489,7 +1492,7 @@ impl super::SpacewarsState {
                     rotation,
                     segment,
                     radius,
-                    spec.collision_groups,
+                    super::physics::tank_clearance_groups(),
                     remaining,
                 )
                 .is_ok_and(|(_, clear)| clear)
