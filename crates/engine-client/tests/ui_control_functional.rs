@@ -79,6 +79,9 @@ mod autostart;
 #[path = "ui_control_functional/spacewars_match.rs"]
 mod spacewars_match;
 
+#[path = "ui_control_functional/chess.rs"]
+mod chess;
+
 #[test]
 #[ignore = "requires an explicit display; CI runs this test under Xvfb"]
 fn kiosk_health_challenges_run_on_the_live_ui_thread() {

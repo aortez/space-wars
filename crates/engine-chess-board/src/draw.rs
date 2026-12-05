@@ -144,9 +144,11 @@ pub(crate) fn placements(
     outcome: Option<Outcome>,
 ) -> (Vec<Placed>, Vec<Placed>) {
     let loser = match outcome {
-        Some(Outcome::Checkmate { winner } | Outcome::Resignation { winner }) => {
-            Some(winner.opposite())
-        }
+        Some(
+            Outcome::Checkmate { winner }
+            | Outcome::Resignation { winner }
+            | Outcome::Timeout { winner },
+        ) => Some(winner.opposite()),
         _ => None,
     };
     let carried = motion.map_or_else(Vec::new, |transition| {
@@ -227,7 +229,11 @@ fn square_colors(
         tints[index(square)].get_or_insert(color);
     };
     match outcome {
-        Some(Outcome::Checkmate { winner } | Outcome::Resignation { winner }) => {
+        Some(
+            Outcome::Checkmate { winner }
+            | Outcome::Resignation { winner }
+            | Outcome::Timeout { winner },
+        ) => {
             tint(shown.king(winner.opposite()), LOST);
         }
         Some(Outcome::Draw(_)) => {

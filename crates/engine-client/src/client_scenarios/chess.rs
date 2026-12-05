@@ -6,14 +6,17 @@
 //! that they can come back to it after leaving chess or restarting the
 //! client. The adapter opens the file as chess opens, gives it each newer
 //! checkpoint of the kept game after a step, and waits a little for the
-//! game to reach the disk as play pauses and as chess closes.
+//! game to reach the disk as play pauses and as chess closes. A timed game
+//! is given its clocks as they stand then, too.
+
+mod controls;
 
 use std::cell::Cell;
 use std::path::Path;
 use std::time::Duration;
 
 use engine_chess::{Color, DrawReason, Outcome};
-use engine_chess_save::{Found, GameId, Slot};
+use engine_chess_save::{Clocks, Found, GameId, Slot, TimeControl};
 use engine_common::{
     Action, ClockChessColor, ClockChessDecider, ClockChessResult, RenderFrame, Scenario, Settings,
     StepResult, TickModel,
@@ -29,6 +32,7 @@ use super::{
 };
 use crate::input::ClientInput;
 use crate::render::{FrameLayout, Viewport};
+pub(crate) use controls::ChessControls;
 
 pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     id: "chess",
@@ -43,7 +47,7 @@ pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
         captures_gamepad_start: false,
         captures_gamepad_select: false,
     },
-    controls_help: "Chess: the menu starts a game for one player against the computer at Easy, Normal or Hard, or for two players sharing the screen and one cursor, or a game between two computers to watch. Chess keeps the last game that people played, and the menu offers to continue it while it is unfinished, even after the client restarts. Whoever is to move plays with the keyboard, either controller or a tap. Arrows, d-pad or left stick move the cursor, and Left and Right change a choice on the menu. Enter, Space, Z or the bottom/South face button picks up a piece, then plays it on a square it may reach. X, Esc or the right/East face button puts the piece down, closes a choice or goes back a page of the menu. A tap on a square or a button does what moving there and confirming would. Claim draw, Resign and Menu wait beside or below the board. Esc pauses when there is nothing to put down, close or go back from; P or Start always pauses.",
+    controls_help: "Chess: the menu starts a game for one player against the computer at Easy, Normal or Hard, or for two players sharing the screen and one cursor, or a game between two computers to watch. A game for people may be timed, with 3 to 15 minutes a side and a few seconds more for each move. Chess keeps the last game that people played, and the menu offers to continue it while it is unfinished, even after the client restarts. Whoever is to move plays with the keyboard, either controller or a tap. Arrows, d-pad or left stick move the cursor, and Left and Right change a choice on the menu. Enter, Space, Z or the bottom/South face button picks up a piece, then plays it on a square it may reach. X, Esc or the right/East face button puts the piece down, closes a choice or goes back a page of the menu. A tap on a square or a button does what moving there and confirming would. Claim draw, Resign and Menu wait beside or below the board. Esc pauses when there is nothing to put down, close or go back from; P or Start always pauses.",
     create,
 };
 
@@ -72,10 +76,12 @@ const FLUSH_TIME: Duration = Duration::from_secs(1);
 /// The file that keeps chess's game, and what the adapter has given it.
 struct Saving {
     slot: Slot,
-    /// The game and the number of actions of the newest checkpoint in the
-    /// slot, as found or as given.
-    given: Option<(GameId, u32)>,
+    /// The newest checkpoint in the slot, as found or as given.
+    given: Cell<Option<Mark>>,
 }
+
+/// A checkpoint's game, its number of actions and its clocks.
+type Mark = (GameId, u32, Option<Clocks>);
 
 impl Saving {
     /// Opens the file in `directory`, and says what it holds. Chess plays on
@@ -98,36 +104,39 @@ impl Saving {
                 let game = checkpoint.id().0;
                 let actions = checkpoint.actions();
                 let finished = checkpoint.outcome().is_some();
-                tracing::info!(game, actions, finished, "chess found its game kept.");
-                Some((checkpoint.id(), actions))
+                let timed = checkpoint.clocks().is_some();
+                tracing::info!(game, actions, finished, timed, "chess found its game kept.");
+                Some((checkpoint.id(), actions, checkpoint.clocks()))
             }
             Found::Unreadable(reason) => {
                 tracing::warn!(reason, "chess cannot read the game it kept.");
                 None
             }
         };
+        let given = Cell::new(given);
         (Some(Self { slot, given }), found)
     }
 
-    /// Gives the slot `kept` if it is newer than the checkpoint there: the
+    /// Gives the slot `kept` if it differs from the checkpoint there: the
     /// first checkpoint of another game takes the slot, and a later one of
-    /// the same game is saved.
-    fn give(&mut self, kept: &Found) {
+    /// the same game, or the same with its clocks as they stand, is saved.
+    fn give(&self, kept: &Found) {
         let Found::Kept(checkpoint) = kept else {
             return;
         };
-        let mark = (checkpoint.id(), checkpoint.actions());
-        if self.given == Some(mark) {
+        let mark = (checkpoint.id(), checkpoint.actions(), checkpoint.clocks());
+        let given = self.given.get();
+        if given == Some(mark) {
             return;
         }
-        if self.given.is_some_and(|(id, _)| id == mark.0) {
+        if given.is_some_and(|(id, ..)| id == mark.0) {
             if let Err(refused) = self.slot.save(checkpoint.clone()) {
                 tracing::warn!(%refused, game = mark.0.0, "chess did not save its game.");
             }
         } else {
             self.slot.begin(checkpoint.clone());
         }
-        self.given = Some(mark);
+        self.given.set(Some(mark));
     }
 
     /// Waits up to [`FLUSH_TIME`] for the kept game to reach the disk.
@@ -167,6 +176,8 @@ pub(crate) struct ChessStatus {
     /// Where the computer's turn stands, while the computer is to move:
     /// `thinking`, or `chosen` once its action waits only for the interval.
     pub search: Option<&'static str>,
+    /// A timed game's clocks.
+    pub clock: Option<ClockStatus>,
     /// How the game ended, once it has.
     pub result: Option<ClockChessResult>,
     /// How long before two computers play again, while their result shows.
@@ -197,8 +208,23 @@ pub(crate) struct SideStatus {
     pub level: Option<&'static str>,
 }
 
-/// What the menu's pages have chosen.
+/// A timed game's clocks, in milliseconds.
 #[derive(Debug, Clone, Copy, serde::Serialize)]
+pub(crate) struct ClockStatus {
+    /// The time control: the time each side began with, and what each of
+    /// their moves adds.
+    pub base_ms: u64,
+    pub increment_ms: u64,
+    /// The time each side has left.
+    pub white_ms: u64,
+    pub black_ms: u64,
+    /// The side whose clock runs while the game is played, unless the game
+    /// is over or chess's menu is open.
+    pub running: Option<ClockChessColor>,
+}
+
+/// What the menu's pages have chosen.
+#[derive(Debug, Clone, serde::Serialize)]
 pub(crate) struct SetupStatus {
     /// `one-player` or `two-players`.
     pub mode: &'static str,
@@ -206,6 +232,9 @@ pub(crate) struct SetupStatus {
     pub side: ClockChessColor,
     /// The computer's level against a person.
     pub level: &'static str,
+    /// How a new game for people is timed: `off`, or its minutes and the
+    /// seconds each move adds, as `5+3`.
+    pub time: String,
     /// The computers' levels in a game to watch.
     pub white: &'static str,
     pub black: &'static str,
@@ -255,10 +284,15 @@ impl ChessStatus {
                 Search::Thinking => "thinking",
                 Search::Chosen => "chosen",
             }),
+            clock: state.clocks().map(|clocks| ClockStatus {
+                base_ms: millis(clocks.control.base),
+                increment_ms: millis(clocks.control.increment),
+                white_ms: millis(clocks.white),
+                black_ms: millis(clocks.black),
+                running: state.running().map(color),
+            }),
             result: game.outcome().map(result),
-            next_game_in_ms: state
-                .next_game_in()
-                .map(|left| u64::try_from(left.as_millis()).unwrap_or(u64::MAX)),
+            next_game_in_ms: state.next_game_in().map(millis),
             menu: state.menu().page().map(|page| match page {
                 Page::Entry => "entry",
                 Page::NewGame => "new-game",
@@ -272,6 +306,7 @@ impl ChessStatus {
                 },
                 side: color(setup.side),
                 level: level(setup.level),
+                time: time(setup.time),
                 white: level(setup.white),
                 black: level(setup.black),
             },
@@ -310,6 +345,7 @@ fn result(outcome: Outcome) -> ClockChessResult {
     let (winner, by) = match outcome {
         Outcome::Checkmate { winner } => (Some(winner), ClockChessDecider::Checkmate),
         Outcome::Resignation { winner } => (Some(winner), ClockChessDecider::Resignation),
+        Outcome::Timeout { winner } => (Some(winner), ClockChessDecider::Timeout),
         Outcome::Draw(reason) => (
             None,
             match reason {
@@ -319,6 +355,9 @@ fn result(outcome: Outcome) -> ClockChessResult {
                 DrawReason::SeventyFiveMoves => ClockChessDecider::SeventyFiveMoves,
                 DrawReason::ThreefoldClaim => ClockChessDecider::ThreefoldClaim,
                 DrawReason::FiftyMoveClaim => ClockChessDecider::FiftyMoveClaim,
+                DrawReason::TimeoutVsInsufficientMaterial => {
+                    ClockChessDecider::TimeoutVsInsufficientMaterial
+                }
             },
         ),
     };
@@ -334,6 +373,22 @@ fn level(level: Level) -> &'static str {
         Level::Normal => "normal",
         Level::Hard => "hard",
     }
+}
+
+fn time(time: Option<TimeControl>) -> String {
+    match time {
+        None => "off".to_owned(),
+        Some(control) => format!(
+            "{}+{}",
+            control.base.as_secs() / 60,
+            control.increment.as_secs()
+        ),
+    }
+}
+
+/// `time` in whole milliseconds.
+fn millis(time: Duration) -> u64 {
+    u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
 }
 
 fn create(
@@ -411,7 +466,7 @@ impl ChessClientScenario {
     /// person's request to try a failed write again, and tells the scenario
     /// whether the kept game is saved.
     fn save(&mut self) {
-        let Some(saving) = &mut self.saving else {
+        let Some(saving) = &self.saving else {
             return;
         };
         saving.give(self.state.kept());
@@ -424,9 +479,12 @@ impl ChessClientScenario {
 }
 
 impl Drop for ChessClientScenario {
-    /// Waits a little, as chess closes, for the kept game to reach the disk.
+    /// Waits a little, as chess closes, for the kept game to reach the disk,
+    /// with its clocks as they stand.
     fn drop(&mut self) {
+        self.state.keep_clocks();
         if let Some(saving) = &self.saving {
+            saving.give(self.state.kept());
             saving.flush();
         }
     }
@@ -444,6 +502,9 @@ impl ClientScenario for ChessClientScenario {
     fn step(&mut self, actions: &[Action], dt: Duration) -> StepResult {
         let mut taken = Vec::with_capacity(actions.len() + 2);
         if self.interrupted.take() {
+            // The pause gave the file the kept game's clocks as they stood,
+            // which they still do, and chess keeps them too.
+            self.state.keep_clocks();
             taken.push(ChessAction::Interrupt.encode());
         }
         if std::mem::take(&mut self.back) {
@@ -477,20 +538,28 @@ impl ClientScenario for ChessClientScenario {
         if paused {
             self.interrupted.set(true);
         }
-        // The kept game reaches the disk as play pauses, before anything
-        // the pause leads to. Restart opens chess anew, which reads the
-        // file, before this chess closes.
+        // The kept game reaches the disk as play pauses, with its clocks as
+        // they stand, before anything the pause leads to. Restart opens
+        // chess anew, which reads the file, before this chess closes, and
+        // the host pauses this chess first, even for R in play.
         let was_paused = self.paused.replace(paused);
         if paused
             && !was_paused
             && let Some(saving) = &self.saving
         {
+            if let Some(checkpoint) = self.state.kept_with_clocks() {
+                saving.give(&Found::Kept(checkpoint));
+            }
             saving.flush();
         }
     }
 
     fn chess_status(&self) -> Option<ChessStatus> {
         Some(ChessStatus::of(&self.state, self.saving.as_ref()))
+    }
+
+    fn chess_controls(&self) -> Option<ChessControls> {
+        Some(ChessControls::of(&self.state))
     }
 
     fn set_viewport(&mut self, viewport: Viewport) {

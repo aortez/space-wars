@@ -43,7 +43,7 @@ pub(crate) const MATCH_REGISTRATION: ScenarioRegistration = ScenarioRegistration
         "P2: num4/6 move, 8 thrust/jump, 5 brake, 2 transfer;\n",
         "PageDown cruise/size, End laser/mine, Home missile.\n",
         "Land on both feet, exit, stand 3s to claim; owned ground 8s rebuild.\n",
-        "Clear opposing surface forces to claim. Nearby flying ships do not block.\n",
+        "Opposing surface forces, like the government tank, block claims; flying ships do not.\n",
         "Ship and pod hulls fully protect the pilot. On foot is most fragile.\n",
         "A broken pod releases the pilot. Boarding never repairs hull or health.\n",
         "Ship ejection grants 3s protection. Pilot death ends the round."
@@ -71,7 +71,7 @@ pub(crate) const ARENA_REGISTRATION: ScenarioRegistration = ScenarioRegistration
         game_over: true,
         ..TRAVEL_REGISTRATION.capabilities
     },
-    controls_help: "Generated three-planet arena: P1 human, P2 mission bot. The launch seed reproduces planet sizes, spacing and motion. Land, exit and raise a flag where you stand; destroying its footing returns ownership to neutral. The bot chooses destinations, captures on foot, boards and travels onward. A/Space thrusts or jumps; left/right turns or walks; Down/S brakes; B/X exits or boards. Hold RB/J for swept cruise. RT/LB or E fires the laser aboard and mines on foot; gamepad X or K launches a missile. On foot, right stick aims, Y/T changes cut size, and holding A in the air uses the jetpack. Stand still on owned ground to rebuild after losing your ship. Hold A+B+Down for three seconds to scuttle a stranded full ship. Settings adjust asteroid arrivals and strength across all three planets. Start/Esc pauses; R restarts the same seed. Ship and pod hulls absorb damage without harming the occupant. The pod is weaker than a full ship; losing it releases the pilot with their existing health and motion. Pilot health persists through boarding, ejection and rebuilding without healing, and boarding never repairs a pod. Ship loss ejects you with 3 seconds of protection; pod loss does not renew it. On foot, laser, missile, hard-impact and solar heat damage can kill the fragile pilot. Pilot death ends the round even with owned planets; simultaneous deaths draw. Losing your ship and flags alone does not eliminate you. Use Play again to restart the same seed. Select spacewars-terrain-arena-duel to watch two mission bots.",
+    controls_help: "Generated three-planet arena: P1 human, P2 mission bot. The launch seed reproduces planet sizes, spacing and motion. Land, exit and raise a flag where you stand; destroying its footing returns ownership to neutral. A government tank guards the planet where no one starts, fires at both players and blocks claims there. The bot chooses destinations, captures on foot, boards and travels onward. A/Space thrusts or jumps; left/right turns or walks; Down/S brakes; B/X exits or boards. Hold RB/J for swept cruise. RT/LB or E fires the laser aboard and mines on foot; gamepad X or K launches a missile. On foot, right stick aims, Y/T changes cut size, and holding A in the air uses the jetpack. Stand still on owned ground to rebuild after losing your ship. Hold A+B+Down for three seconds to scuttle a stranded full ship. Settings adjust asteroid arrivals and strength across all three planets. Start/Esc pauses; R restarts the same seed. Ship and pod hulls absorb damage without harming the occupant. The pod is weaker than a full ship; losing it releases the pilot with their existing health and motion. Pilot health persists through boarding, ejection and rebuilding without healing, and boarding never repairs a pod. Ship loss ejects you with 3 seconds of protection; pod loss does not renew it. On foot, laser, missile, hard-impact and solar heat damage can kill the fragile pilot. Pilot death ends the round even with owned planets; simultaneous deaths draw. Losing your ship and flags alone does not eliminate you. Use Play again to restart the same seed. Select spacewars-terrain-arena-duel to watch two mission bots.",
     create: create_arena_human,
     ..TRAVEL_REGISTRATION
 };
@@ -136,6 +136,15 @@ fn create(seed: u64, settings: &Settings, duel: bool, arena: bool) -> Box<dyn Cl
     create_with_seats(seed, settings, [duel, true], arena, registration)
 }
 
+/// The seats that the settings give to bots.
+fn bot_seats(settings: &Settings) -> [bool; 2] {
+    [
+        settings.spacewars.player_1_controller,
+        settings.spacewars.player_2_controller,
+    ]
+    .map(|controller| controller != engine_common::SpacewarsController::Human)
+}
+
 fn create_with_seats(
     seed: u64,
     settings: &Settings,
@@ -151,8 +160,9 @@ fn create_with_seats(
     Box::new(with_seats(state, seed, settings, bots, arena, registration))
 }
 
-/// A lab layout with the match's rules and controllers, for training and
-/// evaluation worlds. The launcher offers only the standard layout.
+/// A lab layout with the match's rules and controllers but no garrison, for
+/// training and evaluation worlds, whose frozen sets have none. The launcher
+/// offers only the standard layout.
 #[cfg(test)]
 fn create_layout_match(
     seed: u64,
@@ -160,14 +170,10 @@ fn create_layout_match(
     layout: scenario_spacewars::surface_sortie::mission::ArenaLayout,
 ) -> MaterialMissionClientScenario {
     with_seats(
-        SurfaceSortieScenario::init_material_match_layout(seed, layout),
+        SurfaceSortieScenario::init_material_match_layout_without_garrison(seed, layout),
         seed,
         settings,
-        [
-            settings.spacewars.player_1_controller,
-            settings.spacewars.player_2_controller,
-        ]
-        .map(|controller| controller != engine_common::SpacewarsController::Human),
+        bot_seats(settings),
         true,
         &MATCH_REGISTRATION,
     )
@@ -279,14 +285,29 @@ fn create_match(
     Ok(create_with_seats(
         seed,
         settings,
-        [
-            settings.spacewars.player_1_controller,
-            settings.spacewars.player_2_controller,
-        ]
-        .map(|controller| controller != engine_common::SpacewarsController::Human),
+        bot_seats(settings),
         true,
         &MATCH_REGISTRATION,
     ))
+}
+/// The normal match without its garrison, for tests that replay or compare
+/// with matches that had none, or need every planet open to the bots.
+#[cfg(test)]
+fn create_match_without_garrison(
+    seed: u64,
+    settings: &Settings,
+    _: Viewport,
+    _: ScenarioStartMode,
+    _: &ScenarioAsset,
+) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
+    Ok(Box::new(with_seats(
+        SurfaceSortieScenario::init_material_match_without_garrison(seed),
+        seed,
+        settings,
+        bot_seats(settings),
+        true,
+        &MATCH_REGISTRATION,
+    )))
 }
 fn create_human(
     seed: u64,
@@ -1338,59 +1359,72 @@ fn flag_surveys_preserve_v13_controls_evaluation_and_physics() {
     settings.spacewars.player_1_controller = engine_common::SpacewarsController::ValueBot;
     settings.spacewars.player_2_controller = engine_common::SpacewarsController::ValueBot;
     settings.material_combat.asteroids.interval_seconds = 0;
-    let create = || {
-        create_match(
-            3491156488288037499,
-            &settings,
-            Viewport::new(800.0, 480.0),
-            ScenarioStartMode::Normal,
-            &ScenarioAsset::None,
-        )
-        .unwrap()
-    };
-    let mut baseline = create();
-    let mut surveyed = create();
-    let baseline = baseline
-        .as_any_mut()
-        .downcast_mut::<MaterialMissionClientScenario>()
-        .unwrap();
-    let surveyed = surveyed
-        .as_any_mut()
-        .downcast_mut::<MaterialMissionClientScenario>()
-        .unwrap();
-    baseline.flag_surveys = None;
+    // Whether a match's shadow uses a survey depends on how the match goes,
+    // so matches run seed by seed until one's does. Surveys change nothing in
+    // any of them. The bots survey no planet they keep off, as they keep off
+    // one a garrison holds, so these matches have none.
     let mut shadow_used_survey = false;
-    for _ in 0..180 * 60 {
-        let dt = Duration::from_nanos(16_666_667);
-        baseline.step(&[], dt);
-        surveyed.step(&[], dt);
-        for seat in 0..2 {
-            let owner = PlayerId::from_index(seat).unwrap();
-            assert_eq!(
-                baseline.pilots[seat].telemetry(),
-                surveyed.pilots[seat].telemetry()
-            );
-            assert_eq!(
-                baseline.evaluation.latest(owner),
-                surveyed.evaluation.latest(owner)
-            );
-            assert_eq!(
-                baseline.sortie.state.observation(seat),
-                surveyed.sortie.state.observation(seat)
-            );
-            shadow_used_survey |= surveyed
-                .flag_value_shadow
-                .latest(owner)
-                .is_some_and(|r| r.admissions.iter().any(|a| a.used));
+    for seed in [1, 99, 0] {
+        let create = || {
+            create_match_without_garrison(
+                seed,
+                &settings,
+                Viewport::new(800.0, 480.0),
+                ScenarioStartMode::Normal,
+                &ScenarioAsset::None,
+            )
+            .unwrap()
+        };
+        let mut baseline = create();
+        let mut surveyed = create();
+        let baseline = baseline
+            .as_any_mut()
+            .downcast_mut::<MaterialMissionClientScenario>()
+            .unwrap();
+        let surveyed = surveyed
+            .as_any_mut()
+            .downcast_mut::<MaterialMissionClientScenario>()
+            .unwrap();
+        baseline.flag_surveys = None;
+        for _ in 0..180 * 60 {
+            let dt = Duration::from_nanos(16_666_667);
+            baseline.step(&[], dt);
+            surveyed.step(&[], dt);
+            for seat in 0..2 {
+                let owner = PlayerId::from_index(seat).unwrap();
+                assert_eq!(
+                    baseline.pilots[seat].telemetry(),
+                    surveyed.pilots[seat].telemetry(),
+                    "seed {seed}"
+                );
+                assert_eq!(
+                    baseline.evaluation.latest(owner),
+                    surveyed.evaluation.latest(owner),
+                    "seed {seed}"
+                );
+                assert_eq!(
+                    baseline.sortie.state.observation(seat),
+                    surveyed.sortie.state.observation(seat),
+                    "seed {seed}"
+                );
+                shadow_used_survey |= surveyed
+                    .flag_value_shadow
+                    .latest(owner)
+                    .is_some_and(|r| r.admissions.iter().any(|a| a.used));
+            }
+            if baseline.is_game_over() {
+                break;
+            }
         }
-        if baseline.is_game_over() {
+        assert_eq!(
+            baseline.sortie.state.match_observation(),
+            surveyed.sortie.state.match_observation(),
+            "seed {seed}"
+        );
+        if shadow_used_survey {
+            assert!(surveyed.flag_surveys.as_ref().unwrap().telemetry().started > 0);
             break;
         }
     }
-    assert!(surveyed.flag_surveys.as_ref().unwrap().telemetry().started > 0);
     assert!(shadow_used_survey);
-    assert_eq!(
-        baseline.sortie.state.match_observation(),
-        surveyed.sortie.state.match_observation()
-    );
 }

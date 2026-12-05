@@ -97,7 +97,7 @@ fn main() {
     fs::write(output.join("config.json"), serde_json::to_vec_pretty(&json!({
         "seed": seed, "requested_ticks": ticks, "dt_nanos": STEP.as_nanos(), "match_seconds": 900,
         "policies": ["material_mission_v9", "material_mission_v10"], "experimental_recovery": false,
-        "dirt_mode": "round", "loose_dirt": true, "asteroid_interval_seconds": 1, "asteroid_severity": "heavy",
+        "dirt_mode": "round", "loose_dirt": true, "asteroid_interval_seconds": 1, "asteroid_severity": "heavy", "garrison": true,
         "combat_break_seconds": [15,4], "landing_survey_hz": 4, "work": {"graph": WORK.graph, "physics_queries": WORK.physics_queries},
         "scope": "headless recreation from seed/config; original live inputs and solver snapshot were not captured"
     })).unwrap()).unwrap();

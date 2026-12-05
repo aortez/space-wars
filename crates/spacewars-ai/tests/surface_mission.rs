@@ -943,7 +943,11 @@ fn visible_opponent_does_not_cancel_a_committed_capture() {
 
 #[test]
 fn generated_match_captures_and_engages() {
-    let mut state = SurfaceSortieScenario::init_material_match(42);
+    // Every planet is open to the bots here. With a garrison closing one,
+    // whether seed 42's bots meet within three minutes depends on how the
+    // host's C math library rounds; under CI's they don't.
+    // `bots_keep_off_a_garrisoned_planet` covers bots claiming beside one.
+    let mut state = SurfaceSortieScenario::init_material_match_without_garrison(42);
     let initial = state.terrain_diagnostics().occupied_cells;
     let mut brains =
         [0, 1].map(|seat| MaterialMissionPilot::new(context(seat), CombatBreakSettings::default()));
@@ -1007,7 +1011,6 @@ fn generated_match_captures_and_engages() {
 fn bots_keep_off_a_garrisoned_planet() {
     for seed in GARRISON_SEEDS {
         let mut state = SurfaceSortieScenario::init_material_match(seed);
-        state.enable_garrisons();
         let garrison = state.garrison().unwrap().planet.unwrap();
         let mut brains = [0, 1]
             .map(|seat| MaterialMissionPilot::new(context(seat), CombatBreakSettings::default()));
@@ -1087,7 +1090,6 @@ fn a_pod_over_a_garrisoned_planet_leaves_for_one_it_can_take() {
     use scenario_spacewars::surface_sortie::impact::RecoveryHazard;
     for seed in POD_SEEDS {
         let mut state = SurfaceSortieScenario::init_material_match(seed);
-        state.enable_garrisons();
         let garrison = state.garrison().unwrap().planet.unwrap();
         let mut brain = MaterialMissionPilot::new(context(0), CombatBreakSettings::default());
         let mut struck = false;

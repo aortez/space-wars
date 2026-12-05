@@ -1,10 +1,11 @@
 //! Learned transfer legs against the native transfer law in whole matches:
 //! the recovery bot in both seats, then the learned flight bot in one seat
 //! against the recovery bot in the other, in both seat orders, on seeded
-//! arenas under the match rules. The host is the client's own match step, so
-//! the legs are flown exactly as a player sees them. The learned flight bot
-//! is the recovery bot with its transfer legs flown by the stack, so the
-//! seat's other numbers isolate the flying. Run in release:
+//! arenas under the match rules. The client's own match step hosts them, so
+//! the legs are flown as a player sees them, but without the normal match's
+//! garrison, so that the matches compare with those measured before it. The
+//! learned flight bot is the recovery bot with its transfer legs flown by the
+//! stack, so the seat's other numbers isolate the flying. Run in release:
 //! `SPACEWARS_MATCH_ARTIFACTS=<dir> cargo test --release -p engine-client --
 //! --ignored --nocapture learned_transfer_matches`. With
 //! `SPACEWARS_LEARNED_NAVIGATION=<export>` or `SPACEWARS_LEARNED_MOTOR=<export>`
@@ -136,7 +137,7 @@ fn contact_handback(host: &mut MaterialMissionClientScenario) {
 }
 
 fn run(seed: u64, controllers: [SpacewarsController; 2]) -> MatchReport {
-    let mut client = create_match(
+    let mut client = create_match_without_garrison(
         seed,
         &settings(controllers),
         Viewport::new(800.0, 480.0),
@@ -301,7 +302,7 @@ fn trace_learned_transfer_seat() {
         .unwrap_or(0);
     let mut controllers = [RecoveryBot; 2];
     controllers[seat] = LearnedFlightBot;
-    let mut client = create_match(
+    let mut client = create_match_without_garrison(
         seed,
         &settings(controllers),
         Viewport::new(800.0, 480.0),

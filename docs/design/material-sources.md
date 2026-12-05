@@ -305,7 +305,8 @@ around its collision shape's perimeter.
 | Ship hull | ship hull | plate around the open-winged hull's 28.35 perimeter, 2 deep into the screen | 88,455, for 100 health | 884.6 |
 | Escape pod hull, in a match | pod hull | plate around the pod's 7.39 perimeter, 1 deep | 17,724, for 100 health | 177.2 |
 | Pilot on foot | pilot tissue | the pilot's capsule, 0.3 deep | 2,632, for 100 health | 26.3 |
-| Asteroid, chip or breakup fragment | asteroid rock | what the body weighed when made, giving way 1 deep behind a struck face | 4,398 per unit of radius | 1,400 |
+| Asteroid, or a breakup piece weighed by its size, such as a ship's or a rover's | asteroid rock | what the body weighed when made, giving way 1 deep behind a struck face | 4,398 per unit of radius | 1,400 |
+| Asteroid's chip or breakup piece | asteroid rock | its share of what the asteroid weighed, giving way 1 deep behind a struck face | 700 per unit of that share | 56 to 654 |
 | Cannon shell | shell | what the shell weighed when fired | 375 for a round, or 4,712 for a classic shell, for 1 health | 375 or 4,712 |
 | Tank's round | shell | the shared cannon's casing, 0.025 | 75, for 1 health | 75 |
 | Rover hull | hull | plate around the chassis's 11.2 perimeter, 2 deep | 8,960, for 25 health | 358.4 |
@@ -323,10 +324,16 @@ energy would need ([#246](https://github.com/aortez/space-wars/issues/246)).
   its region never fails.
 - **Work per point.** A ship or a rover built with more health has more hull,
   not tougher hull, so a point of its health stands for the same work however
-  it was built. Rock takes the same work per point at any size, because its
-  health and its weight both grow with its radius. Two kinds of debris
-  differ: a supplied round's breakup pieces weigh what the round did, and
-  each shell's 1 health stands for what that shell weighs.
+  it was built. An asteroid takes the same work per point at any size,
+  because its health and its weight both grow with its radius, and so does
+  a breakup piece weighed by its size. An asteroid's chip weighs what the
+  asteroid lost in shedding it, and an asteroid's or a supplied round's
+  breakup pieces share what it weighed, while their health follows their
+  own sizes. So a point of health stands for less work in an asteroid's
+  chips and pieces than in the asteroid: 56 in the smallest grit's chip, 534
+  in the pieces of an asteroid that dies at radius 1.15 or more, down to 215
+  in a smaller one's, and up to 654 in the largest boulder's last chip.
+  Each shell's 1 health stands for what that shell weighs.
 - **Region mass.** A hull region is the plate a weapon can harm, which can
   weigh more than its body. A hit takes the body's mass from the physics, not
   from the region.
@@ -356,17 +363,24 @@ toughness raised, for the laser, as [Lasers as beams](#lasers-as-beams) says.
 - **Tank armor.** A tank's armor is plate 0.2 deep around its chassis, as a
   hull's is, in the reference armor with only its toughness raised
   ([#238](https://github.com/aortez/space-wars/issues/238)). A round shoves a
-  tank about 40 u/s, so the fixture holds the tank still before each round.
-  There each round costs a fresh tank 13.19, and the 8th fails it, twice a
-  ship's 4. At the reference armor's toughness a round costs 17.14, and the
+  tank about 13 u/s, so the fixture holds the tank still before each round.
+  There each round costs a fresh tank 14.14, and the 8th fails it, twice a
+  ship's 4. At the reference armor's toughness a round costs 18.38, and the
   6th fails it. A round's work grows with the depth of plate behind the face
   it strikes, and a beam's does not, so the laser fails a tank in 9.33 seconds
   from 40 units off, sooner than a ship's 13.87. Armor is twice as strong as
   planet rock, so the rock gives way first. A tank's settling, driving and
   braking cost it nothing, and neither does a bump from another tank or a hop
   that lands at up to 16 u/s. Thrown down onto the planet at 50 u/s, a tank
-  loses 1.99. A tank whose armor fails breaks into six breakup fragments,
-  which share its bodies' mass and so carry its momentum.
+  loses 12.89. A tank weighs about what a ship does, four times what it
+  weighed at a rover's weight, when a round cost it 13.19 and that landing
+  1.99: it lands with four times the energy, and a round moves it less, which
+  leaves more of the round's energy to wear its armor. A tank's shell costs it
+  a little less, since the shell's burst pays for its push on a heavier tank
+  with more of that tank's share and leaves less to wear its armor: the tank
+  fixture's lobs cost 22.07 and 21.75 where they cost 22.30 and 21.98. A tank
+  whose armor fails breaks into six breakup fragments, which share its bodies'
+  mass and so carry its momentum.
 
 ### Cannon shells as shots
 

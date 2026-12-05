@@ -286,6 +286,7 @@ impl Match {
         let result = self.game.outcome().map(|outcome| match outcome {
             Outcome::Checkmate { winner } => won(winner, ClockChessDecider::Checkmate),
             Outcome::Resignation { winner } => won(winner, ClockChessDecider::Resignation),
+            Outcome::Timeout { winner } => won(winner, ClockChessDecider::Timeout),
             Outcome::Draw(reason) => drawn(match reason {
                 DrawReason::Stalemate => ClockChessDecider::Stalemate,
                 DrawReason::DeadPosition => ClockChessDecider::DeadPosition,
@@ -293,6 +294,9 @@ impl Match {
                 DrawReason::SeventyFiveMoves => ClockChessDecider::SeventyFiveMoves,
                 DrawReason::ThreefoldClaim => ClockChessDecider::ThreefoldClaim,
                 DrawReason::FiftyMoveClaim => ClockChessDecider::FiftyMoveClaim,
+                DrawReason::TimeoutVsInsufficientMaterial => {
+                    ClockChessDecider::TimeoutVsInsufficientMaterial
+                }
             }),
         });
         let position = self.game.position();

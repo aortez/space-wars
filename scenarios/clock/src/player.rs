@@ -151,23 +151,9 @@ impl ClockState {
                 .map(|notice| (notice, self.schedule.tick + 2 * u64::from(FIXED_HZ)));
             return;
         }
-        let session = self.player_duck_sequence + 1;
-        if let Some(duck) = &mut self.duck_visit {
-            if duck
-                .player_session()
-                .is_some_and(|(_, owner)| owner == player)
-            {
-                duck.dismiss_player(self.arena.held_mut(Owner::Visit));
-            }
-            if duck.take_control(self.arena.held_mut(Owner::Visit), session, player) {
-                self.player_duck_sequence = session;
-                self.schedule.retire(ClockEventKind::Duck);
-                self.announce_player(player);
-                return;
-            }
-            if duck.player_session().is_some() {
-                return;
-            }
+        self.stop_playing(player);
+        if self.take_over_duck(player) || self.player_duck_session().is_some() {
+            return;
         }
         // A new animal waits for the spider, as the spider waits for a duck.
         if self.spider_visit.is_some() {
@@ -179,13 +165,7 @@ impl ClockState {
         }
         // A joining player's visit claims the arena, and brings a standalone
         // event it joins into it. The arena refuses before anything changes.
-        let mut owners = self.arena_owners();
-        owners.push(Owner::Visit);
-        if let Some(event) = &self.active_event
-            && event.joins_into_arena()
-        {
-            owners.push(Owner::Event(event.kind()));
-        }
+        let owners = self.player_visit_owners();
         if let Err(unavailable) = self.arena.admit(&owners) {
             self.event_notice = Some((
                 unavailable.notice(),
@@ -193,27 +173,180 @@ impl ClockState {
             ));
             return;
         }
+        self.bring_player_duck(player);
+    }
+
+    /// What playing as the duck from `seat` would do now, or why it can't
+    /// happen. Unlike the toggle, it never sends the chess birds home nor
+    /// dismisses the seat's own duck. It changes nothing.
+    pub(crate) fn play_duck_outlook(&self, seat: u8) -> ActivityOutlook {
+        use crate::{ActivityOutcome as Outcome, ActivityRefusal as Refusal};
+        if !self.heard_the_time() {
+            return ActivityOutlook::Refused(Refusal::NoTime);
+        }
+        if self.event_kind() == Some(ClockEventKind::Tanks) {
+            return ActivityOutlook::Refused(Refusal::Tanks);
+        }
+        if let Some(visit) = &self.chess_visit {
+            return ActivityOutlook::Refused(Refusal::ChessVisit {
+                packing: visit.packing(),
+            });
+        }
+        if let Some(duck) = &self.duck_visit {
+            match duck.player_session() {
+                Some((_, owner)) if owner != seat => {
+                    return ActivityOutlook::Refused(Refusal::PlayerDuck(owner));
+                }
+                Some(_) if duck.phase == EventPhase::Resetting => {
+                    return ActivityOutlook::Refused(Refusal::Leaving);
+                }
+                Some(_) => return ActivityOutlook::Ready(Outcome::Current),
+                None if duck.can_take_control() => {
+                    return ActivityOutlook::Ready(Outcome::TakeControl);
+                }
+                // An automatic duck already fading out goes, and the seat's
+                // own comes in.
+                None => {}
+            }
+        }
+        if self.spider_visit.is_some() {
+            return ActivityOutlook::Refused(Refusal::SpiderVisiting);
+        }
+        if let Err(unavailable) = self.arena.admissible(&self.player_visit_owners()) {
+            return ActivityOutlook::Refused(Refusal::Arena(unavailable));
+        }
+        let Some(event) = &self.active_event else {
+            return ActivityOutlook::Ready(Outcome::Start);
+        };
+        // A fading automatic duck leaves its terrain to an event that shares
+        // the arena, and the player's duck takes it up.
+        let vacant = self.arena.vacant.is_some()
+            || (self.duck_visit.is_some() && event.shares_visit_arena());
+        let kind = event.kind();
+        ActivityOutlook::Ready(
+            if vacant || event.joins_into_arena() || kind == ClockEventKind::Rain {
+                Outcome::Join(kind)
+            } else if EVENT_CATALOG[kind as usize].uses_floor() {
+                Outcome::Replace(kind)
+            } else {
+                Outcome::Start
+            },
+        )
+    }
+
+    /// What stopping play from `seat` would do now, or why it can't happen.
+    pub(crate) fn stop_playing_outlook(&self, seat: u8) -> ActivityOutlook {
+        use crate::{ActivityOutcome as Outcome, ActivityRefusal as Refusal};
+        match &self.duck_visit {
+            Some(duck)
+                if duck
+                    .player_session()
+                    .is_some_and(|(_, owner)| owner == seat) =>
+            {
+                if duck.phase == EventPhase::Resetting {
+                    ActivityOutlook::Refused(Refusal::Leaving)
+                } else {
+                    ActivityOutlook::Ready(Outcome::Release)
+                }
+            }
+            _ => ActivityOutlook::Refused(Refusal::NotPlaying(seat)),
+        }
+    }
+
+    /// Plays as the duck from `seat`, doing what its outlook said: nothing
+    /// for the seat's own duck, or taking over the visiting duck, or
+    /// bringing one in.
+    pub(crate) fn play_duck(&mut self, seat: u8, outcome: crate::ActivityOutcome) {
+        use crate::ActivityOutcome as Outcome;
+        match outcome {
+            Outcome::Current => {}
+            Outcome::TakeControl => {
+                let taken = self.take_over_duck(seat);
+                debug_assert!(taken, "the outlook found a duck to take over");
+            }
+            _ => {
+                debug_assert!(
+                    self.arena.admissible(&self.player_visit_owners()).is_ok(),
+                    "the outlook asked the arena"
+                );
+                let done = self.bring_player_duck(seat);
+                debug_assert_eq!(done, outcome, "the outlook said what the duck would do");
+            }
+        }
+    }
+
+    /// The seat's duck leaves, as a dismissed duck does, if the seat plays
+    /// it.
+    pub(crate) fn stop_playing(&mut self, seat: u8) {
+        if let Some(duck) = &mut self.duck_visit
+            && duck
+                .player_session()
+                .is_some_and(|(_, owner)| owner == seat)
+        {
+            duck.dismiss_player(self.arena.held_mut(Owner::Visit));
+        }
+    }
+
+    /// `seat` takes over the visiting automatic duck, if there is one it
+    /// can: the same duck, on the same course.
+    fn take_over_duck(&mut self, seat: u8) -> bool {
+        let session = self.player_duck_sequence + 1;
+        let Some(duck) = &mut self.duck_visit else {
+            return false;
+        };
+        if !duck.take_control(self.arena.held_mut(Owner::Visit), session, seat) {
+            return false;
+        }
+        self.player_duck_sequence = session;
+        self.schedule.retire(ClockEventKind::Duck);
+        self.announce_player(seat);
+        true
+    }
+
+    /// The arena's owners once a player's visit comes in: the visit, and a
+    /// standalone event it joins, which it brings into the arena.
+    fn player_visit_owners(&self) -> Vec<Owner> {
+        let mut owners = self.arena_owners();
+        owners.push(Owner::Visit);
+        if let Some(event) = &self.active_event
+            && event.joins_into_arena()
+        {
+            owners.push(Owner::Event(event.kind()));
+        }
+        owners
+    }
+
+    /// Brings in a duck for `seat`, once the arena has admitted it: into
+    /// the event under way where it can join, or in place of a floor event
+    /// it can't, or beside the rest. Says which it did.
+    fn bring_player_duck(&mut self, player: u8) -> crate::ActivityOutcome {
+        use crate::ActivityOutcome as Outcome;
         // An automatic actor already fading out is gone. Retain an event's
         // leased arena, then let the usual join path create a fresh visit.
         self.finish_duck_visit();
+        let session = self.player_duck_sequence + 1;
         let layout = Layout::new(self.aspect_ratio());
         let seed = self.player_seed.wrapping_add(session);
         if let Some(event) = &mut self.active_event
             && let Some(duck) = event.join_arena(&mut self.arena, layout, seed, session, player)
         {
+            let joined = Outcome::Join(event.kind());
             self.player_duck_sequence += 1;
             self.floor.acquire_visit();
             self.duck_visit = Some(duck);
             self.sync_event_schedule();
-            return;
+            return joined;
         }
+        let mut outcome = Outcome::Start;
         let is_rain = matches!(self.active_event, Some(ActiveEvent::Rain(_)));
-        if !is_rain
-            && self
-                .event_kind()
-                .is_some_and(|kind| EVENT_CATALOG[kind as usize].uses_floor())
+        if is_rain {
+            outcome = Outcome::Join(ClockEventKind::Rain);
+        } else if let Some(kind) = self
+            .event_kind()
+            .filter(|kind| EVENT_CATALOG[*kind as usize].uses_floor())
         {
             self.finish_event();
+            outcome = Outcome::Replace(kind);
         }
         self.player_duck_sequence += 1;
         self.floor.acquire_visit();
@@ -255,6 +388,7 @@ impl ClockState {
         self.duck_visit = Some(Box::new(duck));
         self.sync_event_schedule();
         self.announce_player(player);
+        outcome
     }
 
     fn announce_player(&mut self, player: u8) {

@@ -781,22 +781,23 @@ fn crow_trigger_pause_settings_and_restart_preserve_the_resident_contract() {
         let configured = harness.clock_state();
         assert!(configured.settings.events.crow);
         assert_eq!(configured.crow, paused.crow);
-        // A second preview resumes, but does not replace/extend the resident.
+        // A second preview is turned away. Clock Controls say why and stay,
+        // and the resident is neither replaced nor extended.
         harness.capture_screenshot("clock-crow-controls.png");
         harness.activate_guarded("pause.clock.crow.play", &page);
-        let gameplay = harness.wait_clock_screen(UiScreen::Gameplay, page.revision);
-        let resumed = harness.clock_state();
-        assert_eq!(resumed.crow.unwrap().visit_id, visit_id);
+        let page = harness.clock_play_refused("Crow is already visiting");
+        let refused = harness.clock_state();
+        assert!(refused.paused);
+        assert_eq!(refused.crow.unwrap().visit_id, visit_id);
         assert!(
-            resumed
+            refused
                 .crows
                 .iter()
                 .all(|crow| crow.visit_id == visit_id && members.contains(&crow.member)),
             "{:?}",
-            resumed.crows
+            refused.crows
         );
-        harness.pause_guarded(&gameplay);
-        let menu = harness.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
+        let menu = harness.leave_clock_controls(&page);
         harness.activate_guarded("pause.restart", &menu);
         harness.wait_clock_screen(UiScreen::Gameplay, menu.revision);
         let restarted = harness.clock_state();
@@ -1361,6 +1362,12 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
         page = harness.change_clock_setting("pause.clock.show-date", "On", &page);
         assert_eq!(control_value(&page, "pause.clock.theme.next"), Some("Auto"));
         page = harness.change_clock_setting("pause.clock.theme.next", "Normal", &page);
+        // Normal is saved before the next save is made to fail, or its own
+        // save could fail too, and its error change the page.
+        harness.clock_settings_settled();
+        page = harness.state();
+        assert_eq!(page.screen, UiScreen::PauseClockLook);
+        assert_eq!(page.error, None);
         // A theme whose save fails still reaches the face, and the page says
         // the save failed. An owned, empty directory at the destination forces
         // the failure. Christmas turns the face whatever the date: paused, it
@@ -1591,6 +1598,24 @@ impl FunctionalHarness {
             }
         }
         self.activate_guarded(id, &state)
+    }
+
+    /// Waits for Clock Controls to say `why` the Play just pressed was
+    /// turned away, and returns the page that says it.
+    fn clock_play_refused(&mut self, why: &str) -> UiState {
+        let deadline = Instant::now() + TRANSITION_TIMEOUT;
+        loop {
+            let page = self.state();
+            if page.error.as_deref() == Some(why) {
+                return page;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Clock Controls never said {why:?}: {:?}",
+                page.error
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Backs out of Clock Controls, from whichever page shows, to the pause
@@ -2375,9 +2400,14 @@ fn duck_runs_jumps_exits_and_supports_live_controls_and_cleanup() {
         assert_eq!(harness.clock_state().duck, paused.duck);
         let page = harness.activate_guarded("pause.clock.events", &page);
         harness.capture_screenshot("clock-duck-controls.png");
+        // A second Duck is turned away. Clock Controls say why and stay, and
+        // the resident duck goes on once play resumes.
         harness.activate_guarded("pause.clock.duck.play", &page);
-        let gameplay = harness.wait_clock_screen(UiScreen::Gameplay, page.revision);
-        // Duplicate Duck preview resumes without evicting the resident actor.
+        let page = harness.clock_play_refused("The duck is visiting");
+        assert_eq!(harness.clock_state().duck, paused.duck);
+        let menu = harness.leave_clock_controls(&page);
+        harness.activate_guarded("pause.resume", &menu);
+        let gameplay = harness.wait_clock_screen(UiScreen::Gameplay, menu.revision);
         let resetting = harness.clock_wait(&initial, "resetting", 1, 5);
         assert_eq!(resetting.scenario_revision, initial.scenario_revision);
         assert!(!resetting.settings.events.duck);
@@ -3226,23 +3256,23 @@ fn chess_play_pause_refusals_and_next_through_the_real_client() {
         h.capture_screenshot("clock-chess-visit.png");
 
         // Clock Controls hold the visit still. Play on the Chess row again is
-        // turned away, and the same visit goes on.
+        // turned away and recorded, Clock Controls say why and stay, and the
+        // same visit goes on once play resumes.
         h.activate_guarded("gameplay.clock-controls", &gameplay);
         let page = h.wait_clock_screen(UiScreen::PauseClockEvents, gameplay.revision);
         let paused = h.clock_state();
         h.assert_clock_stays_paused(&paused);
         h.activate_guarded("pause.clock.chess.play", &page);
-        h.wait_clock_screen(UiScreen::Gameplay, page.revision);
-        let refused = h.clock_until("the refused Play", TRANSITION_TIMEOUT, |state| {
-            state
-                .chess_run
-                .as_ref()
-                .is_some_and(|run| run.last_refusal.is_some())
-        });
+        let page = h.clock_play_refused("The birds are playing chess");
+        let refused = h.clock_state();
         let refusal = refused.chess_run.as_ref().unwrap().last_refusal.unwrap();
         assert_eq!(refusal.refusal, ClockChessRefusal::Busy);
-        assert!(refusal.tick >= paused.simulation_tick);
+        assert_eq!(refusal.tick, paused.simulation_tick);
+        assert!(refused.paused);
         assert_eq!(refused.chess.as_ref().map(|chess| chess.visit_id), Some(1));
+        let menu = h.leave_clock_controls(&page);
+        h.activate_guarded("pause.resume", &menu);
+        h.wait_clock_screen(UiScreen::Gameplay, menu.revision);
 
         // Next, a controller's right shoulder, has the birds pack up, and a
         // second Next while they do starts nothing.

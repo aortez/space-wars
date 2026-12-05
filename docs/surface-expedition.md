@@ -863,13 +863,18 @@ are pruned automatically. Reset starts with an empty registry; cloning
 preserves its state. A restart builds a new world from its seed, and a new
 match builds one from a fresh seed, so no tank, wreck or loss carries over.
 
-A match may ask for a garrison as it begins, with
-`SurfaceSortieState::enable_garrisons`. The first planet where no seat starts
-then takes one tank of the initial government. A tank can be placed only while
-the world's material queries are settled, and placing one leaves them stale
-until the next physics, so the world step places the garrison's tank after the
-seats' controls and shots have made their queries and just before its physics.
-Placing it there changes nothing either seat's controls or observations read.
+The normal match has a garrison: `SurfaceSortieScenario::init_material_match`
+asks for one as the match begins, with `SurfaceSortieState::enable_garrisons`,
+and the first planet where no seat starts then takes one tank of the initial
+government. `init_material_match_without_garrison` and
+`init_material_match_layout_without_garrison` build the match and a lab layout
+without one, for tests and development runs that replay or compare with
+matches that had none, among them the frozen training and evaluation worlds.
+A tank can be placed only while the world's material queries are settled, and
+placing one leaves them stale until the next physics, so the world step places
+the garrison's tank after the seats' controls and shots have made their queries
+and just before its physics. Placing it there changes nothing either seat's
+controls or observations read.
 The garrison waits for the first step whose queries are still settled at that
 point: the match's second, unless something earlier in a step leaves them stale
 anywhere in the world, as a ship's hull does while its wings move or the ground
@@ -890,7 +895,58 @@ placed once: nothing replaces it once it is lost. A match where a seat starts on
 every planet, whose planet takes the tank at no site, or whose world already
 holds as many tanks as it may has no garrison, and
 `SurfaceSortieState::garrison` says why, telling ground that can't take a tank
-from admission that ran out of work. No match asks for a garrison yet.
+from admission that ran out of work.
+
+A garrison's tank knocked off its planet is still a tank, and nothing removes it
+but its armor failing. It floats in space or comes down where it lands. The
+world's edge turns it back and the sun stops it, as they do a ship, and a blow
+against the sun costs it what one against rock would. The planet's claim stops
+counting it once it has been off the ground for a second or has moved 8 units
+from where it last touched it, so a seat may then claim the planet. Its guard
+fires only once the tank has stood still against the turning ground of the
+planet nearest it for half a second, so it holds its fire while it flies loose,
+and it drives the tank only on the planet of its post. On another planet's
+ground it counts against both seats there, as any government tank does. A tank's
+routes and placements keep clear of everything its bodies meet but the world's
+edge, which lies far beyond any ground a tank stands on.
+
+A tank runs on a rover's chassis and wheels at four times a rover's density and
+weighs about 32, about what a ship does. Its suspension, motors and brakes are
+four times what they would be at a rover's weight, so on fixed ground it
+settles, drives and brakes exactly as it would at that weight, but an asteroid
+moves it far less and so wears it more. In 200 five-minute matches with a
+garrison, seeds 0 to 199, under mixed asteroids every 3 seconds, the
+garrison's tank left its planet for good in 5, none into space, where one of a
+rover's weight left in 14, 5 into space. In 3 of each, a planet passing close
+by lifted the tank off, as it does without asteroids. The tanks left on their
+planets kept 97.7 health on average, where those of a rover's weight kept
+99.4, and none failed. Under heavy asteroids every second, in 80 matches,
+seeds 0 to 79, the tank left its planet for good in 8, 4 into space, where one
+of a rover's weight left in 21, 17 into space, and in 1 of each a planet
+passing close by lifted it off. The 72 tanks left on their planets kept 83.0
+health on average, against 95.7, and 5 kept less than half, one of them
+failing.
+
+Those matches predate the rule that an asteroid's chips and breakup pieces
+share its mass. Before it, a breakup's pieces together weighed 2.6 times the
+asteroid or more. Under that rule, with the same seeds, the garrison's tank
+left its planet for good in 4 of 200 matches under mixed asteroids, 1 into
+space, and in 4 of 80 under heavy ones, 2 into space. The tanks left on their
+planets kept 97.7 and 82.9 health on average. Under heavy asteroids 4 kept
+less than half, and the one tank that failed had left its planet first. These
+counts are within chance of those before the rule.
+
+Under the later rule that a chip or a piece also loses its share as it wears,
+the tank left its planet for good in 3 of the same 200 matches under mixed
+asteroids, none into space, each time lifted off by a planet passing close by,
+and in 7 of the 80 under heavy ones, 1 into space. The tanks left on their
+planets kept 97.7 and 83.6 health on average. Under heavy asteroids 5 kept
+less than half, and none failed. These counts too are within chance of those
+before the rule.
+
+All three surveys predate the rules that the world's edge turns a tank back
+and the sun stops it. A tank that went into space could then fly on out of the
+world or through the sun.
 
 ## Observations and verification
 
@@ -1021,7 +1077,7 @@ the script. The script fires:
 
 - a 45° lob at power 13.2 onto player 1's tank, 14 units clockwise along the
   surface, and one at power 18.3 onto player 2's, 26.5 units clockwise. They
-  land after 94 and 139 steps and cost the tanks 22.3 and 22.0 health, which
+  land after 94 and 139 steps and cost the tanks 22.1 and 21.8 health, which
   name the government as their source.
 - its flattest shot, 5° at power 20, at seat 0's ship, which has come down 52
   units the other way and stands there on its tail, held by nothing but the

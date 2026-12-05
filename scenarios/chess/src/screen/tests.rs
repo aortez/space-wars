@@ -5,11 +5,12 @@ use engine_common::{Fill, Scenario};
 use super::*;
 use crate::controls::Notice;
 use crate::layout::{DialogButton, Toward, View};
+use crate::menu::TIMES;
 use crate::tests::{
-    COMPUTER_PLAYS_BLACK, DANCE, START, VIEWS, found, game, hot_seat, mv, opened, press, square,
-    table, tap_action, tap_dialog, tap_row, tap_square, ticks, wait,
+    COMPUTER_PLAYS_BLACK, DANCE, START, TICK, VIEWS, found, game, hold, hot_seat, mv, opened,
+    press, square, table, tap_action, tap_dialog, tap_row, tap_square, ticks, timed, wait,
 };
-use crate::{Button, ChessConfig, ChessScenario, Layout, MOVE_TIME, Players};
+use crate::{Button, ChessConfig, ChessScenario, Clocks, Layout, MOVE_TIME, Players};
 
 /// More views than the game must serve: a wide desktop window and a square
 /// one.
@@ -129,7 +130,7 @@ fn button(toward: Toward) -> Button {
     }
 }
 
-fn every_draw_reason() -> [DrawReason; 6] {
+fn every_draw_reason() -> [DrawReason; 7] {
     [
         DrawReason::Stalemate,
         DrawReason::DeadPosition,
@@ -137,6 +138,7 @@ fn every_draw_reason() -> [DrawReason; 6] {
         DrawReason::SeventyFiveMoves,
         DrawReason::ThreefoldClaim,
         DrawReason::FiftyMoveClaim,
+        DrawReason::TimeoutVsInsufficientMaterial,
     ]
 }
 
@@ -154,7 +156,12 @@ fn every_line_and_label_fits_the_narrowest_panel() {
     ];
     shown.extend(NEXT_GAME);
     for color in [Color::White, Color::Black] {
-        shown.extend([to_move(color), wins(color), resigned(color)]);
+        shown.extend([
+            to_move(color),
+            wins(color),
+            resigned(color),
+            out_of_time(color),
+        ]);
     }
     shown.extend(every_draw_reason().map(drawn_by));
     for notice in [
@@ -180,6 +187,87 @@ fn every_line_and_label_fits_the_narrowest_panel() {
     }
     for color in [Color::White, Color::Black] {
         assert!(question(color).iter().all(|words| words.is_ascii()));
+    }
+}
+
+#[test]
+fn a_clock_shows_minutes_and_seconds_and_tenths_under_ten_seconds() {
+    let shown = |millis: u64| clock(Duration::from_millis(millis));
+    assert_eq!(shown(300_000), "5:00");
+    assert_eq!(shown(299_999), "4:59");
+    assert_eq!(shown(61_000), "1:01");
+    assert_eq!(shown(10_000), "0:10");
+    assert_eq!(shown(9_999), "0:09.9");
+    assert_eq!(shown(9_050), "0:09.0");
+    assert_eq!(shown(99), "0:00.0");
+    assert_eq!(shown(0), "0:00.0");
+    assert_eq!(shown(75 * 60_000), "75:00");
+    // No clock shows more than six letters, which its place holds.
+    assert_eq!(shown(1_000 * 60_000), "999:59");
+    assert_eq!(clock(Duration::MAX), "999:59");
+}
+
+#[test]
+fn a_timed_game_shows_both_clocks_and_points_at_the_one_that_runs() {
+    let ground = |frame: &RenderFrame, area: RenderRect, color: RenderColor| {
+        polygons(frame, MARK_LAYER).into_iter().any(|polygon| {
+            polygon.fill == Some(Fill::new(color)) && near(bounds(&polygon.points), area)
+        })
+    };
+    let pointers = |frame: &RenderFrame| -> Vec<RenderRect> {
+        polygons(frame, MARK_LAYER)
+            .into_iter()
+            .filter(|polygon| polygon.points.len() == 3 && polygon.fill == Some(Fill::new(TEXT)))
+            .map(|polygon| bounds(&polygon.points))
+            .collect()
+    };
+    let clocks = Clocks {
+        control: TIMES[2].unwrap(),
+        white: Duration::from_millis(245_300),
+        black: Duration::from_millis(7_250),
+    };
+    for view in VIEWS.into_iter().chain(MORE_VIEWS) {
+        let layout = Layout::new(view);
+        let (white, black) = (layout.clock(Color::White), layout.clock(Color::Black));
+        // An untimed game has none.
+        let frame = draw(&table(START, "e2e4", Players::HOT_SEAT, view));
+        assert!(!ground(&frame, white, WHITE_CLOCK));
+        assert!(!ground(&frame, black, BLACK_CLOCK));
+        assert!(pointers(&frame).is_empty());
+
+        // Black is to move, with under ten seconds left.
+        let state = &mut timed(START, "e2e4", Players::HOT_SEAT, view, clocks);
+        let frame = draw(state);
+        for (area, words, color) in [(white, "4:05", WHITE_CLOCK), (black, "0:07.2", BLACK_CLOCK)] {
+            assert!(ground(&frame, area, color), "{words} in {view:?}");
+            let shown = text(&frame, words);
+            assert_eq!(shown.position, centre(area));
+            assert_eq!(shown.anchor, TextAnchor::Center);
+        }
+        let pointed = pointers(&frame);
+        assert_eq!(pointed.len(), 1);
+        assert!(near(pointed[0], layout.pointer(Color::Black)), "{view:?}");
+        // The pointer follows the clock that runs.
+        tap_square(state, square("e7"));
+        tap_square(state, square("e5"));
+        let pointed = pointers(&draw(state));
+        assert_eq!(pointed.len(), 1);
+        assert!(near(pointed[0], layout.pointer(Color::White)), "{view:?}");
+
+        // Once Black's time has run out, the clocks stand, and none runs.
+        let out_of_time = Clocks {
+            black: TICK,
+            ..clocks
+        };
+        let state = &mut timed(START, "e2e4", Players::HOT_SEAT, view, out_of_time);
+        hold(state, &[]);
+        let frame = draw(state);
+        assert_eq!(text(&frame, "0:00.0").position, centre(black));
+        assert!(pointers(&frame).is_empty());
+        assert_eq!(
+            lines(state),
+            [Some("White wins"), Some("Black timed out"), None]
+        );
     }
 }
 
@@ -574,6 +662,7 @@ fn the_menu_says_what_each_page_and_row_is() {
         "One player",
         "Play as White",
         "Computer: Normal",
+        "Time: Off",
         "Start",
         "Back",
     ];
@@ -586,14 +675,31 @@ fn the_menu_says_what_each_page_and_row_is() {
         "One player",
         "Play as Black",
         "Computer: Hard",
+        "Time: Off",
         "Start",
         "Back",
     ];
     assert_eq!(words(state), changed);
-    for button in [Button::Up, Button::Up, Button::Right] {
+    // The Time row offers each time control in turn, and then none again.
+    press(state, Button::Down);
+    let mut times = Vec::new();
+    for _ in 0..TIMES.len() {
+        press(state, Button::Right);
+        times.push(words(state)[4].clone());
+    }
+    let offered = [
+        "Time: 3m + 2s",
+        "Time: 5m + 3s",
+        "Time: 10m + 5s",
+        "Time: 15m + 10s",
+        "Time: Off",
+    ];
+    assert_eq!(times, offered);
+    for button in [Button::Up, Button::Up, Button::Up, Button::Right] {
         press(state, button);
     }
-    assert_eq!(words(state), ["New Game", "Two players", "Start", "Back"]);
+    let two_players = ["New Game", "Two players", "Time: Off", "Start", "Back"];
+    assert_eq!(words(state), two_players);
     for button in [Button::Back, Button::Down, Button::Confirm, Button::Left] {
         press(state, button);
     }
@@ -662,6 +768,7 @@ fn every_title_and_row_of_the_menu_fits_its_card() {
         Row::Mode,
         Row::Side,
         Row::Level,
+        Row::Time,
         Row::White,
         Row::Black,
         Row::Start,
@@ -673,13 +780,16 @@ fn every_title_and_row_of_the_menu_fits_its_card() {
     for mode in Mode::ALL {
         for side in [Color::White, Color::Black] {
             for level in Level::ALL {
-                setups.push(Setup {
-                    mode,
-                    side,
-                    level,
-                    white: level,
-                    black: level,
-                });
+                for time in TIMES {
+                    setups.push(Setup {
+                        mode,
+                        side,
+                        level,
+                        time,
+                        white: level,
+                        black: level,
+                    });
+                }
             }
         }
     }
@@ -824,6 +934,13 @@ fn everything_drawn_lies_in_the_view() {
         let mut over_game = table(START, "", Players::HOT_SEAT, view);
         tap_action(&mut over_game, ActionKind::Menu);
         states.push(over_game);
+        // A timed game, with the most that a clock shows.
+        let clocks = Clocks {
+            control: TIMES[4].unwrap(),
+            white: Duration::MAX,
+            black: Duration::from_millis(9_999),
+        };
+        states.push(timed(START, "", Players::HOT_SEAT, view, clocks));
         for state in &states {
             let frame = draw(state);
             let inside = |point: RenderPoint| {

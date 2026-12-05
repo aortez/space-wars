@@ -1,13 +1,15 @@
 //! The kept game, through the scenario as the client drives it.
 
+use std::time::Duration;
+
 use engine_chess::{Color, Outcome};
-use engine_chess_save::{Checkpoint, Found, GameId};
+use engine_chess_save::{Checkpoint, Clocks, Found, GameId};
 
 use crate::layout::{ActionKind, DialogButton};
-use crate::menu::{Page, Replaced, Row};
+use crate::menu::{Page, Replaced, Row, TIMES};
 use crate::tests::{
-    SEED, START, found, game, hold, page, press, reach_row, square, table, tap_action, tap_dialog,
-    tap_row, tap_square, ticks, ticks_to_act, wait,
+    SEED, START, TICK, found, game, hold, page, press, reach_row, square, table, tap_action,
+    tap_dialog, tap_row, tap_square, ticks, ticks_to_act, wait,
 };
 use crate::{Button, ChessState, Level, Player, Players, RESULT_HOLD, View};
 
@@ -43,6 +45,16 @@ fn tap_move(state: &mut ChessState, text: &str) {
 fn start_new_game(state: &mut ChessState) {
     tap_row(state, Row::NewGame);
     tap_row(state, Row::Start);
+}
+
+/// `clocks` to the whole millisecond below, as a checkpoint holds them.
+fn in_millis(clocks: Clocks) -> Clocks {
+    let millis = |time: Duration| Duration::from_millis(time.as_millis() as u64);
+    Clocks {
+        white: millis(clocks.white),
+        black: millis(clocks.black),
+        ..clocks
+    }
 }
 
 #[test]
@@ -113,6 +125,57 @@ fn continue_puts_the_saved_game_back_as_it_was() {
     tap_move(state, "d2d4");
     assert_eq!(kept(state).id(), GameId(7));
     assert_eq!(kept(state).actions(), 3);
+}
+
+#[test]
+fn a_timed_game_is_kept_with_its_clocks_and_continues_with_them() {
+    // A new game for people, timed at the fastest.
+    let state = &mut found(Found::Empty);
+    tap_row(state, Row::NewGame);
+    reach_row(state, Row::Time);
+    press(state, Button::Right);
+    reach_row(state, Row::Start);
+    press(state, Button::Confirm);
+    let control = TIMES[1].expect("the fastest time control");
+    assert_eq!(kept(state).clocks(), Some(Clocks::new(control)));
+    // Each action is kept with the clocks as they stood after it: the
+    // person's two ticks to pick the pawn up, and the increment.
+    let before = state.clocks().unwrap();
+    tap_move(state, "e2e4");
+    let white = before.white - TICK * 2 + control.increment;
+    let moved = in_millis(Clocks { white, ..before });
+    assert_eq!(kept(state).clocks(), Some(moved));
+
+    // The clocks run on, but the kept game waits for the next action, or
+    // for the host to ask for the clocks as they stand.
+    wait(state, 20);
+    let at_move = kept(state).clone();
+    let now = state.kept_with_clocks().unwrap();
+    assert_eq!(now.clocks(), Some(in_millis(state.clocks().unwrap())));
+    assert_ne!(now.clocks(), at_move.clocks());
+    assert_eq!(now.actions(), at_move.actions());
+    assert_eq!(kept(state), &at_move);
+    state.keep_clocks();
+    assert_eq!(kept(state), &now);
+
+    // Continue puts the game back with those clocks, and the clock of the
+    // side to move, the computer's, runs from there: through the tap's
+    // press and release.
+    let state = &mut found(Found::Kept(now.clone()));
+    tap_row(state, Row::Continue);
+    let saved = now.clocks().unwrap();
+    let black = saved.black - TICK * 2;
+    assert_eq!(state.clocks(), Some(Clocks { black, ..saved }));
+    assert_eq!(state.running(), Some(Color::Black));
+
+    // An untimed game has no clocks for the host to ask for.
+    let state = &mut found(Found::Empty);
+    start_new_game(state);
+    assert_eq!(state.kept_with_clocks(), None);
+    let untimed = kept(state).clone();
+    wait(state, 20);
+    state.keep_clocks();
+    assert_eq!(kept(state), &untimed);
 }
 
 #[test]

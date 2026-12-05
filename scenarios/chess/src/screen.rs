@@ -1,8 +1,8 @@
 //! What the screen shows: the board with the cursor on it, the panel of
-//! status and actions, and any choice open over the board, or else the
-//! board alone with the menu's page over it. Drawing only reads the state,
-//! so the same state always gives the same frame, whichever renderer draws
-//! it.
+//! status and actions, a timed game's clocks, and any choice open over the
+//! board, or else the board alone with the menu's page over it. Drawing only
+//! reads the state, so the same state always gives the same frame, whichever
+//! renderer draws it.
 //!
 //! The client draws text in pixels over every shape, so no shape here can
 //! cover text. Text goes only where nothing is drawn over it.
@@ -17,7 +17,7 @@ use engine_common::{
 };
 
 use crate::controls::{Focus, Modal, Notice};
-use crate::layout::{ActionKind, LINE, Layout, centre, promotion_squares};
+use crate::layout::{ActionKind, DialogButton, LINE, Layout, centre, promotion_squares};
 use crate::menu::{Menu, Mode, Page, Replaced, Row, Saved, Setup};
 use crate::{ChessState, Level, PROMOTIONS, Player, RESULT_HOLD};
 
@@ -43,7 +43,12 @@ const BUTTON_ON: RenderColor = RenderColor::rgb(0.19, 0.43, 0.26);
 /// The dialog's button that resigns.
 const BUTTON_GRAVE: RenderColor = RenderColor::rgb(0.55, 0.17, 0.14);
 const DIALOG: RenderColor = RenderColor::rgb(0.14, 0.15, 0.18);
-/// The edge of the dialog and of the pieces offered to a promoting pawn.
+/// The grounds of White's clock and of Black's, which hold the time in the
+/// other's colour.
+const WHITE_CLOCK: RenderColor = RenderColor::rgb(0.92, 0.92, 0.89);
+const BLACK_CLOCK: RenderColor = RenderColor::rgb(0.02, 0.02, 0.03);
+/// The edge of the dialog, of the pieces offered to a promoting pawn and of
+/// the clocks.
 const EDGE: RenderColor = RenderColor::rgb(0.55, 0.58, 0.64);
 /// The ground of the piece chosen among those offered to a promoting pawn.
 /// The others stand on the board's light colour, as on its light squares.
@@ -141,6 +146,24 @@ pub fn next_game(left: Duration) -> &'static str {
     NEXT_GAME[(seconds as usize).clamp(1, NEXT_GAME.len()) - 1]
 }
 
+/// The most that a clock shows, so that its time always fits: 999 minutes
+/// and 59 seconds. Only a game of some 6,000 moves could give a player more.
+const LONGEST_SHOWN: Duration = Duration::from_secs(999 * 60 + 59);
+
+/// What a clock shows for the time `left`: minutes and seconds, as `4:59`,
+/// and under ten seconds tenths too, as `0:09.5`. It never shows more time
+/// than is left.
+pub fn clock(left: Duration) -> String {
+    let left = left.min(LONGEST_SHOWN);
+    let seconds = left.as_secs();
+    if seconds < 10 {
+        let tenths = left.subsec_millis() / 100;
+        format!("0:0{seconds}.{tenths}")
+    } else {
+        format!("{}:{:02}", seconds / 60, seconds % 60)
+    }
+}
+
 /// The lines of status: the turn or the result, what explains it, and a
 /// notice, what to do next, when two computers play again, or that the
 /// kept game is not saved. The screen shows those there are from the top,
@@ -158,6 +181,7 @@ pub fn status(state: &ChessState) -> [Option<Line>; 3] {
         let (result, how) = match outcome {
             Outcome::Checkmate { winner } => (wins(winner), "Checkmate"),
             Outcome::Resignation { winner } => (wins(winner), resigned(winner.opposite())),
+            Outcome::Timeout { winner } => (wins(winner), out_of_time(winner.opposite())),
             Outcome::Draw(reason) => ("Draw", drawn_by(reason)),
         };
         let next = state.next_game_in().map(|left| Line::soft(next_game(left)));
@@ -197,6 +221,14 @@ pub fn label(kind: ActionKind, claiming: bool) -> &'static str {
         ActionKind::ClaimDraw => "Claim draw",
         ActionKind::Resign => "Resign",
         ActionKind::Menu => "Menu",
+    }
+}
+
+/// The label of a button of the dialog that asks before a player resigns.
+pub fn dialog_label(button: DialogButton) -> &'static str {
+    match button {
+        DialogButton::Resign => "Resign",
+        DialogButton::Cancel => "Cancel",
     }
 }
 
@@ -241,6 +273,14 @@ pub fn row_label(row: Row, setup: Setup) -> String {
         }
         .into(),
         Row::Level => format!("Computer: {}", level_name(setup.level)),
+        Row::Time => match setup.time {
+            None => "Time: Off".into(),
+            Some(control) => format!(
+                "Time: {}m + {}s",
+                control.base.as_secs() / 60,
+                control.increment.as_secs()
+            ),
+        },
         Row::White => format!("White: {}", level_name(setup.white)),
         Row::Black => format!("Black: {}", level_name(setup.black)),
         Row::Start => "Start".into(),
@@ -288,6 +328,13 @@ fn resigned(color: Color) -> &'static str {
     }
 }
 
+fn out_of_time(color: Color) -> &'static str {
+    match color {
+        Color::White => "White timed out",
+        Color::Black => "Black timed out",
+    }
+}
+
 fn drawn_by(reason: DrawReason) -> &'static str {
     match reason {
         DrawReason::Stalemate => "Stalemate",
@@ -296,6 +343,7 @@ fn drawn_by(reason: DrawReason) -> &'static str {
         DrawReason::SeventyFiveMoves => "75-move rule",
         DrawReason::ThreefoldClaim => "Threefold claim",
         DrawReason::FiftyMoveClaim => "50-move claim",
+        DrawReason::TimeoutVsInsufficientMaterial => "Too few to mate",
     }
 }
 
@@ -347,6 +395,23 @@ pub fn frame(state: &ChessState) -> RenderFrame {
         let at = RenderPoint::new(panel.min.x, top);
         painter.text(at, shown.text, shown.color(), TextAnchor::TopLeft);
     }
+    if let Some(clocks) = state.clocks() {
+        let edge = (ring / 2.0).max(1.0);
+        for color in [Color::White, Color::Black] {
+            let area = layout.clock(color);
+            let (ground, words) = match color {
+                Color::White => (WHITE_CLOCK, BACKGROUND),
+                Color::Black => (BLACK_CLOCK, TEXT),
+            };
+            painter.fill(MARK_LAYER, expand(area, edge), EDGE);
+            painter.fill(MARK_LAYER, area, ground);
+            let shown = clock(clocks.left(color));
+            painter.text(centre(area), &shown, words, TextAnchor::Center);
+        }
+        if let Some(color) = state.running() {
+            painter.pointer(MARK_LAYER, layout.pointer(color), TEXT);
+        }
+    }
     for kind in controls.offers().kinds() {
         let on = kind == ActionKind::ClaimDraw && controls.claiming();
         let color = if on { BUTTON_ON } else { BUTTON };
@@ -390,8 +455,10 @@ pub fn frame(state: &ChessState) -> RenderFrame {
                 let y = question_area.max.y - (index as f32 + 0.5) * line;
                 painter.text(RenderPoint::new(middle, y), text, color, TextAnchor::Center);
             }
-            painter.button(CHOICE_LAYER, dialog.resign, "Resign", BUTTON_GRAVE);
-            painter.button(CHOICE_LAYER, dialog.cancel, "Cancel", BUTTON);
+            for (button, color) in DialogButton::ALL.into_iter().zip([BUTTON_GRAVE, BUTTON]) {
+                let area = dialog.button(button);
+                painter.button(CHOICE_LAYER, area, dialog_label(button), color);
+            }
             painter.ring_around(CHOICE_LAYER, dialog.button(choice), ring, CURSOR);
         }
     }
@@ -514,6 +581,15 @@ impl Painter {
             ],
             color,
         );
+    }
+
+    /// A triangle that fills the height of `area` and points right, at
+    /// what stands to its right.
+    fn pointer(&mut self, z: i32, area: RenderRect, color: RenderColor) {
+        let RenderRect { min, max } = area;
+        let tip = RenderPoint::new(max.x, centre(area).y);
+        let points = vec![min, tip, RenderPoint::new(min.x, max.y)];
+        self.shape(z, points, color);
     }
 
     /// A ring `width` wide just inside `area`. Its sides overlap at the

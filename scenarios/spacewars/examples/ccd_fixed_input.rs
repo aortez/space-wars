@@ -45,7 +45,16 @@ fn main() {
     let last: u64 = argument("--last").parse().unwrap();
     let count_queries = std::env::args().any(|arg| arg == "--counts");
     assert!(first > 0 && last >= first && last <= 54_000);
-    let inputs: Vec<Input> = BufReader::new(File::open(argument("--actions")).unwrap())
+    let actions = PathBuf::from(argument("--actions"));
+    // A capture's config.json, beside its actions, says whether its match had
+    // a garrison. Captures from before garrisons say nothing, and their
+    // matches had none.
+    let garrison = fs::read(actions.with_file_name("config.json"))
+        .ok()
+        .map(|config| serde_json::from_slice::<Value>(&config).expect("the capture's config"))
+        .and_then(|config| config["garrison"].as_bool())
+        .unwrap_or(false);
+    let inputs: Vec<Input> = BufReader::new(File::open(&actions).unwrap())
         .lines()
         .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
         .collect();
@@ -60,7 +69,11 @@ fn main() {
     fs::create_dir(&output).expect("use a fresh output directory");
     let mut costs = BufWriter::new(File::create(output.join("costs.jsonl")).unwrap());
     let mut audits = BufWriter::new(File::create(output.join("audits.jsonl")).unwrap());
-    let mut state = SurfaceSortieScenario::init_material_match(seed);
+    let mut state = if garrison {
+        SurfaceSortieScenario::init_material_match(seed)
+    } else {
+        SurfaceSortieScenario::init_material_match_without_garrison(seed)
+    };
     state.set_match_time_limit(Some(Duration::from_secs(900)));
     state.set_asteroid_pressure(MaterialAsteroidSettings {
         interval_seconds: 1,
@@ -174,7 +187,8 @@ fn main() {
     fs::write(
         output.join("summary.json"),
         serde_json::to_vec_pretty(&json!({
-            "seed":seed,"first":first,"last":last,"checked":checked,"mismatches":mismatches,
+            "seed":seed,"garrison":garrison,"first":first,"last":last,"checked":checked,
+            "mismatches":mismatches,
         "count_queries":count_queries,
         "timing_scope":"opt-in diagnostic binary; query clocks and counters active only with --counts",
             "completed":true,
