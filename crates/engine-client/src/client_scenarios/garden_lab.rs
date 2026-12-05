@@ -216,8 +216,11 @@ impl ClientScenario for GardenLabClientScenario {
             // radians and how far its wood's end hangs below its cell, the
             // snow, the dead wood against its cap with each of its tangles'
             // pieces, segments and how high above the dirt its lowest segment
-            // lies, what keeping the bodies in step with growth has done, and
-            // the bodies and colliders the world holds.
+            // lies, the wood among it that fell from a living tree and lives
+            // on, each with its organism, segments, tissues, how many of them
+            // live and the stores they have left, what keeping the bodies in
+            // step with growth has done, and the bodies and colliders the
+            // world holds.
             let hinges: Vec<_> = bed
                 .hinges()
                 .iter()
@@ -240,6 +243,16 @@ impl ClientScenario for GardenLabClientScenario {
                 .map(|t| {
                     serde_json::json!({
                         "tangle":t.tangle,"pieces":t.pieces,"segments":t.segments,"lowest":t.lowest,
+                    })
+                })
+                .collect();
+            let fallen: Vec<_> = bed
+                .fallen()
+                .iter()
+                .map(|f| {
+                    serde_json::json!({
+                        "organism":f.organism,"segments":f.segments,"tissues":f.tissues,
+                        "living":f.living,"stores":f.stores,
                     })
                 })
                 .collect();
@@ -293,6 +306,7 @@ impl ClientScenario for GardenLabClientScenario {
                 "physical":bed.wood.physical,"hinges":hinges,"snow":snow,
                 "dead":bed.wood.dead.len(),"max_dead":bed.wood.max_dead,"breaks":bed.wood.breaks,
                 "parting":bed.wood.dead.iter().filter(|d| d.parting).count(),"tangles":tangles,
+                "fallen":fallen,
                 "work":work,"bodies":bed.world().body_count(),"colliders":bed.world().collider_count(),
                 "summary":bed.wood_summary(),"roots":roots,"wind":wind,
             });
@@ -840,6 +854,20 @@ mod tests {
         run(&mut s, 600);
         capture("sapling-in-grass", &s);
     }
+    /// The pixels set in `after` with none set in `before` within `r` pixels
+    /// of them, in images `width` pixels wide.
+    fn far_from(after: &[bool], before: &[bool], width: usize, r: usize) -> usize {
+        let height = after.len() / width;
+        (0..after.len())
+            .filter(|&i| {
+                let (x, y) = (i % width, i / width);
+                after[i]
+                    && !(y.saturating_sub(r)..(y + r + 1).min(height)).any(|v| {
+                        (x.saturating_sub(r)..(x + r + 1).min(width)).any(|u| before[v * width + u])
+                    })
+            })
+            .count()
+    }
     #[test]
     fn garden_render_contract_tree_bed_physical_wood_bends_breaks_falls_and_dies_standing() {
         let output =
@@ -909,7 +937,12 @@ mod tests {
         assert_eq!(s.shown_tree_bed().unwrap().wood.breaks, 0);
         let laden = capture("wood-heavy-snow", &s);
         step(&mut s, 3.0);
-        assert_eq!(s.shown_tree_bed().unwrap().wood.breaks, 1);
+        let bed = s.shown_tree_bed().unwrap();
+        assert_eq!(bed.wood.breaks, 1);
+        // The branch lies on the dirt and lives on what it took with it.
+        let lying = bed.fallen();
+        assert_eq!(lying.len(), 1);
+        assert_eq!((lying[0].segments, lying[0].living), (6, lying[0].tissues));
         let fallen = capture("wood-fallen", &s);
         // Without water, the conifer dies at the bed's fastest and stands as
         // dead wood.
@@ -940,9 +973,8 @@ mod tests {
             let [wood, dead, _] = settled;
             assert!(laden[2] > 50, "snow invisible: {laden:?}");
             assert!(fallen[2] > 50, "snow lost: {fallen:?}");
-            // The tree grows on, so its living wood is drawn larger after the
-            // break; the branch is grey on the dirt.
-            assert!(fallen[1] > dead + 100, "fallen wood invisible: {fallen:?}");
+            // The branch on the dirt is drawn living, not grey.
+            assert!(fallen[1] < dead + 100, "fallen wood grey: {fallen:?}");
             assert!(died[1] > 4 * fallen[1], "the dead tree invisible: {died:?}");
             assert!(died[0] < wood / 10, "living wood left: {died:?}");
         }
@@ -959,29 +991,30 @@ mod tests {
                 && (i16::from(p.g) - i16::from(c[1])).abs() < 12
                 && (i16::from(p.b) - i16::from(c[2])).abs() < 12
         };
-        // Grey dead wood, at both viewports.
-        let capture = |name: &str, s: &GardenLabState| -> Vec<usize> {
+        // The pixels that show living tissue, wood or needles or either
+        // stressed, at both viewports, with each viewport's width. A name
+        // saves the pictures.
+        let capture = |name: Option<&str>, s: &GardenLabState| -> Vec<(usize, Vec<bool>)> {
             let frame = GardenLabScenario::render_frame(s);
             let mut found = Vec::new();
             for (w, h) in [(1280u32, 720u32), (800, 480)] {
                 let viewport = Viewport::new(w as f32, h as f32);
                 let pixels = raster(&frame, viewport);
-                found.push(
-                    pixels
-                        .as_slice()
+                let living = pixels.as_slice().iter().map(|p| {
+                    [[140, 92, 51], [26, 179, 89], [255, 166, 31]]
                         .iter()
-                        .filter(|p| near(p, [128, 102, 102]))
-                        .count(),
-                );
+                        .any(|&c| near(p, c))
+                });
+                found.push((w as usize, living.collect()));
                 let export = svg(&frame, viewport);
                 assert!(!export.contains("NaN"));
-                if let Some(dir) = &output {
+                if let (Some(dir), Some(name)) = (&output, name) {
                     let stem = format!("tree-{name}-{w}x{h}");
                     write_png(&dir.join(format!("{stem}-raster.png")), &pixels);
                     std::fs::write(dir.join(format!("{stem}-vector.svg")), &export).unwrap();
                 }
             }
-            if let Some(dir) = &output {
+            if let (Some(dir), Some(name)) = (&output, name) {
                 let bed = s.shown_tree_bed().unwrap();
                 let state = serde_json::json!({"simulation_seconds":bed.plants.observe().tick,
                     "tree":bed.tree_summary(),"wood":bed.wood_summary(),"preview_only":true});
@@ -1000,7 +1033,8 @@ mod tests {
             bed.tick();
         }
         // With the bed paused, each step moves the bodies and holds the
-        // trees' clock, so the cut branches do not grow back meanwhile.
+        // trees' clock, so the cut branches do not grow back meanwhile, and
+        // the wood cut away lives on where it lies.
         s.command(Command::PhysicalWood);
         s.command(Command::Pause);
         let step = |s: &mut GardenLabState, seconds: f32| {
@@ -1019,14 +1053,22 @@ mod tests {
                 .unwrap();
             s.command(Command::CutBranch);
         };
+        // The segments of each branch that lives on after it was cut or broke.
+        let lying = |s: &GardenLabState| {
+            let fallen = s.shown_tree_bed().unwrap().fallen();
+            assert!(fallen.iter().all(|f| f.living == f.tissues), "{fallen:?}");
+            fallen.iter().map(|f| f.segments).collect::<Vec<_>>()
+        };
         step(&mut s, 6.0);
+        let whole = capture(None, &s);
         // The third tier's branch on the grass's side, cut away, lands on
         // the second tier's and lies there.
         cut(&mut s, [13, 14]);
         step(&mut s, 8.0);
         let bed = s.shown_tree_bed().unwrap();
         assert_eq!((bed.wood.dead.len(), bed.wood.breaks), (4, 0));
-        let caught = capture("wood-caught", &s);
+        assert_eq!(lying(&s), [4]);
+        let caught = capture(Some("wood-caught"), &s);
         // The second tier's branch, cut away in turn, drops with it onto
         // the lowest branch, which breaks, and all three lie on the dirt.
         cut(&mut s, [13, 12]);
@@ -1034,11 +1076,16 @@ mod tests {
         let bed = s.shown_tree_bed().unwrap();
         assert_eq!((bed.wood.dead.len(), bed.wood.breaks), (15, 1));
         assert_eq!(bed.plants.observe().tick, 600);
-        let broken = capture("wood-broke-under", &s);
-        for (caught, broken) in caught.into_iter().zip(broken) {
-            assert!(caught > 500, "caught wood invisible: {caught}");
-            // The three branches lie over one another, so they show less
-            // grey than three times one.
+        assert_eq!(lying(&s), [4, 5, 6]);
+        let broken = capture(Some("wood-broke-under"), &s);
+        // Living tissue shows where the cut wood lies, away from all that
+        // was drawn before the cuts.
+        for (((width, whole), (_, caught)), (_, broken)) in whole.iter().zip(&caught).zip(&broken) {
+            let caught = far_from(caught, whole, *width, 3);
+            let broken = far_from(broken, whole, *width, 3);
+            assert!(caught > 150, "caught wood invisible: {caught}");
+            // Three branches on the dirt show more than one caught on the
+            // branch below it.
             assert!(broken > caught + 500, "{broken} after {caught}");
         }
     }

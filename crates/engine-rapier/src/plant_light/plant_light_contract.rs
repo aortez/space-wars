@@ -689,6 +689,7 @@ fn plant_light_contract_translucent_tissue_passes_the_product_of_its_shares() {
                 },
                 &[],
                 transmits,
+                &|_| None,
             )
         };
     let shares = |t: &Tissue| match t.id {
@@ -747,6 +748,7 @@ fn plant_light_contract_probes_measure_empty_cells_and_shade_nothing() {
             },
             probes,
             &|_| 0.0,
+            &|_| None,
         )
     };
     let mut publisher = LightingPublisher::default();
@@ -803,6 +805,7 @@ fn plant_light_contract_a_solid_named_transparent_passes_light() {
             },
             &[above],
             &|_| 0.0,
+            &|_| None,
         )
     };
     let mut publisher = LightingPublisher::default();
@@ -821,5 +824,68 @@ fn plant_light_contract_a_solid_named_transparent_passes_light() {
     assert_eq!(
         publish(&mut publisher, 2, &many).err(),
         Some(LightingError::Capacity)
+    );
+}
+
+#[test]
+fn plant_light_contract_a_placed_tissue_shades_and_samples_where_it_lies() {
+    let (mut w, t, g, a) = fixture();
+    let at = |x: i32, y: i32| t.cell_center(engine_terrain::CellCoord::new(x, y));
+    // A needle over one blade, beside another, and a solid over a cell
+    // to the side.
+    let (under, beside) = (shoot(&a, 1, [5, 2]), shoot(&a, 2, [3, 2]));
+    let needle = shoot(&a, 3, [5, 4]);
+    solid(&mut w, at(7, 4) + Vec2::Y * 2.0, false);
+    let r = roots(&w, &t, &g, &a);
+    let tissues = [under.clone(), beside.clone(), needle.clone()];
+    let publish =
+        |publisher: &mut LightingPublisher, tick: u64, placed: &dyn Fn(&Tissue) -> Option<Vec2>| {
+            PlantLight::publish_with_probes(
+                publisher,
+                tick,
+                tick,
+                full_sun(Vec2::Y),
+                &r,
+                &tissues,
+                u64::MAX,
+                WorldOccluders {
+                    tick,
+                    geometry_generation: tick,
+                    footprints: &[],
+                    transparent: &[],
+                },
+                &[],
+                &|_| 0.0,
+                placed,
+            )
+        };
+    let light = |published: &PlantLight<'_, '_>, tick: u64, t: &Tissue| {
+        published.environment(tick).unwrap().exposure(t).light
+    };
+    let mut publisher = LightingPublisher::default();
+    let at_cell = publish(&mut publisher, 0, &|_| None).unwrap();
+    assert_eq!(
+        [&under, &beside, &needle].map(|t| light(&at_cell, 0, t)),
+        [0, 1000, 1000]
+    );
+    // Placed over the other blade, the needle shades it and not the one
+    // under its cell.
+    let over = move |t: &Tissue| (t.id == 3).then(|| at(3, 4));
+    let moved = publish(&mut publisher, 1, &over).unwrap();
+    assert_eq!(
+        [&under, &beside, &needle].map(|t| light(&moved, 1, t)),
+        [1000, 0, 1000]
+    );
+    let shade = moved.diagnostic(&beside, 1).unwrap();
+    assert_eq!(shade.first_blocker, Some(LightId(u64::MAX, 3)));
+    // Placed under the solid, it samples the light there.
+    let covered = move |t: &Tissue| (t.id == 3).then(|| at(7, 4));
+    let dark = publish(&mut publisher, 2, &covered).unwrap();
+    assert_eq!(light(&dark, 2, &needle), 0);
+    assert_eq!(light(&dark, 2, &under), 1000);
+    let lost = move |t: &Tissue| (t.id == 3).then(|| Vec2::new(f32::NAN, 0.0));
+    assert_eq!(
+        publish(&mut publisher, 3, &lost).err(),
+        Some(LightingError::InvalidInput)
     );
 }

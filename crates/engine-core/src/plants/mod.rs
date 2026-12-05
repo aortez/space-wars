@@ -1071,6 +1071,44 @@ impl Plants {
         self.normalize();
         Ok(())
     }
+    /// Severs `a` from `b`, as `sever` does, and makes the tissue still
+    /// connected to `b` an organism of its own: a fragment of the same policy
+    /// with no lineage. It keeps its share of the stores and pays its upkeep
+    /// from them, and no brain that keeps to its own organism grows it.
+    /// Returns the new organism.
+    pub fn detach(&mut self, a: TissueId, b: TissueId) -> Result<OrganismId, Rejection> {
+        if !self.edges.contains(&edge(a, b)) {
+            return Err(Rejection::Invalid);
+        }
+        if self.organism_count() >= self.config.max_organisms {
+            return Err(Rejection::OrganismLimit);
+        }
+        let organism = self.next_organism;
+        self.next_organism = organism.checked_add(1).ok_or(Rejection::Invalid)?;
+        self.sever(a, b)?;
+        let mut fragment = vec![b];
+        let mut cursor = 0;
+        while cursor < fragment.len() {
+            let id = fragment[cursor];
+            cursor += 1;
+            for &(x, y) in &self.edges {
+                let next = if x == id {
+                    y
+                } else if y == id {
+                    x
+                } else {
+                    continue;
+                };
+                if !fragment.contains(&next) {
+                    fragment.push(next);
+                }
+            }
+        }
+        for id in fragment {
+            self.tissues.get_mut(&id).unwrap().organism = organism;
+        }
+        Ok(organism)
+    }
     pub fn remove(&mut self, id: u64) -> Result<(), Rejection> {
         self.remove_many(&[id])
     }

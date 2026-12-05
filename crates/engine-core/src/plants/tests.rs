@@ -305,6 +305,53 @@ fn severing_partitions_by_capacity_and_disconnects_intake_without_identity_chang
     assert_eq!(p.tissues[&2].health, 0); // no root water/nutrients
 }
 
+/// A root, wood grown from it and a shoot grown from the wood, whose wood and
+/// shoot are then detached from the root.
+#[test]
+fn a_detached_fragment_is_an_organism_of_its_own_that_lives_on_its_share() {
+    let env = Env::default();
+    let grown = |config: Config| {
+        let mut p = Plants::new(config, 123).unwrap();
+        let root = seed(&mut p, Role::Root, [0, 0], [20; 3]);
+        step(&mut p, &env, &[grow(root, Role::Wood, [0, 1])]);
+        step(&mut p, &env, &[grow(2, Role::Shoot, [0, 2])]);
+        assert_eq!(p.ledger.results, vec![Ok(())]);
+        p
+    };
+    let mut p = grown(Config::default());
+    let before = p.clone();
+    let stores = sum(&p);
+    let organism = p.detach(1, 2).unwrap();
+    assert_ne!(organism, 1);
+    assert_eq!(sum(&p), stores);
+    assert_eq!(p.ledger.loss, before.ledger.loss);
+    assert_eq!(p.tissues[&1].organism, 1);
+    for id in [2, 3] {
+        let (t, was) = (&p.tissues[&id], &before.tissues[&id]);
+        assert_eq!((t.organism, t.policy, t.stores), (organism, 42, was.stores));
+    }
+    assert!(p.observe().parents.is_empty());
+    assert_eq!(p.observe().connections, vec![(2, 3)]);
+    let again = p.clone();
+    assert_eq!(p.detach(1, 2), Err(Rejection::Invalid));
+    assert_eq!(p, again);
+    // The fragment pays its upkeep from its own share, with no root to take
+    // in water and nutrients, and the root from its own, with no shoot to
+    // take in energy, so both die.
+    for _ in 0..100 {
+        step(&mut p, &env, &[]);
+    }
+    assert!(p.tissues.values().all(|t| t.health == 0));
+    // A fragment needs room for another organism.
+    let mut p = grown(Config {
+        max_organisms: 1,
+        ..Config::default()
+    });
+    let before = p.clone();
+    assert_eq!(p.detach(1, 2), Err(Rejection::OrganismLimit));
+    assert_eq!(p, before);
+}
+
 #[test]
 fn unequal_capacity_partition_removal_and_capacity_loss_are_conservative() {
     let mut p = pair();

@@ -1184,7 +1184,7 @@ fn garden_lab_tree_bed_grows_cuts_and_returns_in_both_renderers() {
             // The bed's run ends at tick 2000. At 64x the rest of the case
             // outlasts it unless the machine is too busy to keep up, so the
             // bed slows to 16x while it waits. After the cut it runs on for
-            // two seconds, 32 ticks, while the dead wood falls.
+            // two seconds, 32 ticks, while the cut wood falls.
             choose_tree(
                 h,
                 &mut s,
@@ -1207,6 +1207,15 @@ fn garden_lab_tree_bed_grows_cuts_and_returns_in_both_renderers() {
             let tangles = cut["tree_bed"]["wood"]["tangles"].as_array().unwrap();
             let segments = tangles.iter().map(|t| t["segments"].as_u64().unwrap());
             assert_eq!(segments.sum::<u64>() as usize, dead(&cut), "{tangles:?}");
+            // The cut branch lies among the dead wood and lives on as fallen
+            // wood, every tissue of it.
+            let living = cut["tree_bed"]["wood"]["fallen"].as_array().unwrap();
+            let lying = living.iter().map(|f| f["segments"].as_u64().unwrap());
+            assert_eq!(lying.sum::<u64>() as usize, dead(&cut) - dead(&held));
+            assert!(
+                living.iter().all(|f| f["living"] == f["tissues"]),
+                "{living:?}"
+            );
             assert_eq!(
                 cut["tree_bed"]["wood"]["snow"]["fastened"] == true,
                 hinge(&cut).is_some()

@@ -8,9 +8,10 @@
 //! reshaped where it hangs;
 //! wood they shed comes away with the motion it had, a tree that dies stands
 //! as dead wood and holds the dead wood on it, the oldest dead wood is cleared
-//! past the cap, and nothing of the bodies outlives replanting. Cut branches
-//! land on one another on the dirt. A bare tip under another plant waits for
-//! it to give way, and drops no dead wood.
+//! past the cap, and nothing of the bodies outlives replanting. A branch cut
+//! away lives on its share of the stores where it lies until it dies. Cut
+//! branches land on one another on the dirt. A bare tip under another plant
+//! waits for it to give way, and drops no dead wood.
 use super::*;
 
 /// The grown conifer, its wood made physical.
@@ -258,7 +259,7 @@ fn the_same_snow_bends_a_thicker_branch_and_one_nearer_the_trunk_less() {
 }
 
 #[test]
-fn heavy_snow_breaks_a_branch_that_falls_to_the_dirt_as_dead_wood() {
+fn heavy_snow_breaks_a_branch_that_falls_to_the_dirt() {
     let mut bed = grown();
     bed.command(Command::PhysicalWood);
     hold(&mut bed, 8.0);
@@ -292,12 +293,17 @@ fn heavy_snow_breaks_a_branch_that_falls_to_the_dirt_as_dead_wood() {
     // the bed's text, and later in a run that line's numbers have up to 16
     // more digits.
     assert!(longest <= 192, "a line of {longest} characters");
-    // The branch's root broke, and all of it left the tree.
+    // The branch's root broke, and all of it left the tree to live on as
+    // fallen wood.
     assert_eq!(bed.wood.breaks, 1);
     assert_eq!(bed.wood.dead.len(), branch.len());
     assert_eq!(bed.wood.living.len(), living - branch.len());
     let o = bed.plants.observe();
-    assert!(!o.tissues.iter().any(|t| branch.contains(&t.cell)));
+    let tree = bed.grove.trees[0].organism(&o).unwrap();
+    let own = o.tissues.iter().filter(|t| t.organism == tree);
+    assert!(!own.into_iter().any(|t| branch.contains(&t.cell)));
+    let fallen = bed.fallen();
+    assert_eq!((fallen.len(), fallen[0].segments), (1, branch.len()));
     assert!(!bed.wood.snow.unwrap().fastened);
     assert!(bed.wood_summary().contains("snow heavy slid off |"));
 
@@ -323,8 +329,9 @@ fn heavy_snow_breaks_a_branch_that_falls_to_the_dirt_as_dead_wood() {
         snow.linear_velocity.length() < 0.05,
         "the snow moves: {snow:?}"
     );
-    // Fallen, it is drawn grey where it lies.
-    assert!(grey(&frame(&bed)) > dead + 6);
+    // Fallen, it lives on while the trees' clock is held, so none of it is
+    // drawn grey.
+    assert_eq!(grey(&frame(&bed)), dead);
     assert_eq!(bed.wood.breaks, 1);
 }
 
@@ -381,12 +388,13 @@ fn under_light_snow_the_branch_thickens_near_the_trunk_and_heavy_snow_breaks_it_
         assert!(seconds < 2.0, "heavy snow broke nothing in 2 s");
     }
     let o = bed.plants.observe();
+    let tree = bed.grove.trees[0].organism(&o).unwrap();
     let standing: Vec<[i32; 2]> = (13..=18)
         .map(|x| [x, 10])
         .filter(|&c| {
             o.tissues
                 .iter()
-                .any(|t| t.cell == c && t.role == Role::Wood)
+                .any(|t| t.organism == tree && t.cell == c && t.role == Role::Wood)
         })
         .collect();
     assert_eq!(standing, [RIGHT_ROOT, [14, 10]]);
@@ -431,6 +439,88 @@ fn a_cut_drops_physical_wood_and_resting_wood_grows_again_without_leftovers() {
     assert!(!bed.wood.physical && bed.wood.snow.is_none());
     assert!(bed.wood.living.is_empty() && bed.wood.dead.is_empty());
     assert_eq!(bed.world.body_count(), bodies);
+}
+
+/// Every tissue's stores together, or the stores of one organism's.
+fn stores(o: &plants::Observation, organism: Option<u64>) -> [u64; 3] {
+    let mut total = [0; 3];
+    for t in (o.tissues.iter()).filter(|t| organism.is_none_or(|o| t.organism == o)) {
+        for (sum, store) in total.iter_mut().zip(t.stores) {
+            *sum += store;
+        }
+    }
+    total
+}
+
+#[test]
+fn a_branch_cut_away_lives_on_its_share_of_the_stores_until_it_dies() {
+    let mut bed = grown();
+    bed.command(Command::PhysicalWood);
+    hold(&mut bed, 2.0);
+    let o = bed.plants.observe();
+    let (total, loss) = (stores(&o, None), o.ledger.loss);
+    // The branch's two needles, and the light they take in on it.
+    let needles = [[17, 11], [18, 11]];
+    let light = |bed: &TreeBed| {
+        let o = bed.plants.observe();
+        needles.map(|cell| {
+            let t = o.tissues.iter().find(|t| t.cell == cell).unwrap();
+            bed.exposure[&t.id].light
+        })
+    };
+    assert_eq!(light(&bed), [450, 1000]);
+    let grey_before = grey(&bed);
+
+    // Cut, it leaves the tree as an organism of its own, with its share of
+    // the stores: none is lost or made.
+    bed.command(Command::CutBranch);
+    let o = bed.plants.observe();
+    assert_eq!((stores(&o, None), o.ledger.loss), (total, loss));
+    let fallen = bed.fallen();
+    assert_eq!(fallen.len(), 1);
+    let f = fallen[0].clone();
+    assert_eq!((f.segments, f.tissues, f.living), (6, 9, 9));
+    assert_eq!(f.stores, [332, 324, 324]);
+    assert!(!bed.grove.owners(&o).contains_key(&f.organism));
+    assert!(!o.parents.contains_key(&f.organism));
+    // It lands, and each of its tissues lies where its body lies.
+    hold(&mut bed, 3.0);
+    let surface = bed.at([0, TOP_DIRT]).y + 0.5;
+    let places = bed.fallen_places(&bed.plants.observe());
+    assert_eq!(places.len(), 9);
+    assert!(places.values().all(|p| p.y < surface + 1.5), "{places:?}");
+    assert_eq!(grey(&bed), grey_before);
+
+    // With the clock running, it pays its upkeep from its share, and no
+    // brain grows it. With no roots, it runs out of water in 14 ticks, its
+    // needles take in less light where they lie, and 160 ticks later, short
+    // all that time, it has all died.
+    let start = bed.plants.observe().tick;
+    let (mut dry, mut lying) = (None, None);
+    let died = loop {
+        run(&mut bed, WOOD_DT);
+        let tick = bed.plants.observe().tick - start;
+        let Some(f) = bed.fallen().first().cloned() else {
+            break tick;
+        };
+        assert!(tick < 174, "it lives past tick {tick}");
+        assert!(f.tissues == 9 && f.segments == 6, "{f:?}");
+        if dry.is_none() && f.stores[1] == 0 {
+            dry = Some(tick);
+        }
+        if tick == 20 {
+            lying.get_or_insert_with(|| light(&bed));
+        }
+    };
+    assert_eq!((dry, lying, died), (Some(14), Some([72, 270]), 174));
+    // Dead, its tissue leaves the plants, and it is dead wood where it lies,
+    // drawn grey.
+    let o = bed.plants.observe();
+    assert!(!o.tissues.iter().any(|t| t.organism == f.organism));
+    assert_eq!(bed.wood.dead.len(), 6);
+    assert!(bed.wood.dead.iter().all(|d| d.fallen.is_none()));
+    assert!(bed.wood.fallen.is_empty());
+    assert!(grey(&bed) > grey_before + 6);
 }
 
 /// Where a segment's ends are, as its body now lies: the end it grew from,
@@ -841,6 +931,7 @@ fn past_the_cap_the_wood_that_died_first_is_cleared() {
     bed.command(Command::CutBranch);
     let first: Vec<PhysicsId> = bed.wood.dead.iter().map(|d| d.segment.entity).collect();
     assert_eq!(first.len(), 6);
+    let fell = bed.fallen()[0].organism;
     let o = bed.plants.observe();
     bed.selected = o.tissues.iter().position(|t| t.cell == [11, 10]).unwrap();
     bed.command(Command::CutBranch);
@@ -861,7 +952,13 @@ fn past_the_cap_the_wood_that_died_first_is_cleared() {
     // five within it, with nothing it named left behind.
     assert_eq!(bed.world.joint_count(), joints - 7);
     assert_eq!(bed.world.identity_fault(), None);
-    assert!(bed.wood_summary().contains("| dead 6/10 |"));
+    // The cleared branch's tissues left the plants with it, and the second
+    // branch lives on.
+    let o = bed.plants.observe();
+    assert!(!o.tissues.iter().any(|t| t.organism == fell));
+    let fallen = bed.fallen();
+    assert_eq!((fallen.len(), fallen[0].segments), (1, 6));
+    assert!(bed.wood_summary().contains("| dead 6/10 (6 living) |"));
 }
 
 #[test]

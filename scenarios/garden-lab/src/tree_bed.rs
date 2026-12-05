@@ -25,7 +25,7 @@ pub use wood::{
     CONE_MASS, DRAG, Dead, GRAVITY, HEAVY_SNOW, Hinge, LIGHT_SNOW, MAX_DEAD, NEEDLE_MASS,
     SNOW_SECONDS, Segment, Snow, WOOD_DT, Wood, Work,
 };
-use wood::{Moved, beyond};
+use wood::{Fallen, Moved, beyond};
 #[cfg(test)]
 mod balance_tests;
 #[cfg(test)]
@@ -282,14 +282,16 @@ impl TreeBed {
         &self.world
     }
 
-    /// One boundary: the bed grows, and then, while the wood is physical, its
-    /// bodies take in what growth did before the next step.
+    /// One boundary: the bed grows, fallen wood whose tissue has all died
+    /// turns to dead wood, and then, while the wood is physical, its bodies
+    /// take in what growth did before the next step.
     pub fn tick(&mut self) {
         let before = self.plants.observe();
         if before.tick >= TREE_MAX_TICKS {
             return;
         }
         self.grow(&before);
+        self.wither();
         if self.wood.physical {
             self.sync_wood(&before);
         }
@@ -320,6 +322,8 @@ impl TreeBed {
         self.probes = probes.len();
         let owners = self.grove.owners(before);
         let living = self.living_colliders();
+        let placed = self.fallen_places(before);
+        let fallen = &self.wood.fallen;
         let light = PlantLight::publish_with_probes(
             &mut self.publisher,
             before.tick,
@@ -336,10 +340,11 @@ impl TreeBed {
             },
             &probes,
             &|t| {
-                owners
-                    .get(&t.organism)
-                    .map_or(0.0, |tree| tree.transmits(t))
+                let fell = || fallen.get(&t.organism).map(|f| &f.tree);
+                let tree = owners.get(&t.organism).copied().or_else(fell);
+                tree.map_or(0.0, |tree| tree.transmits(t))
             },
+            &|t| placed.get(&t.id).copied(),
         )
         .expect("bounded tree bed light");
         self.work = light.work;
@@ -570,8 +575,8 @@ impl TreeBed {
 
     /// Cut the selected branch or root, or else the eldest tree's lowest
     /// branch, with everything that grew beyond the cut. As in cutting grass,
-    /// their shares are lost. Physical wood falls where it was cut, and a cut
-    /// root no longer holds its tree.
+    /// their shares are lost, but physical wood falls where it was cut and
+    /// lives on with its share. A cut root no longer holds its tree.
     fn cut_branch(&mut self) {
         let o = self.plants.observe();
         let owners = self.grove.owners(&o);
@@ -761,6 +766,7 @@ impl TreeBed {
             seeds,
             tissues: o.tissues.iter().map(|t| (t.id, t)).collect(),
             parents: o.connections.iter().map(|&(p, c)| (c, p)).collect(),
+            fallen: &self.wood.fallen,
         }
     }
 
@@ -781,7 +787,6 @@ impl TreeBed {
         color: RenderColor,
     ) -> Vec<(i32, RenderPrimitive)> {
         let o = scene.o;
-        let owners = &scene.owners;
         let bed = self.frame();
         let p = |cell: [i32; 2]| bed.point(cell, Vec2::ZERO);
         let parent = |id: u64| scene.parent(id);
@@ -807,10 +812,12 @@ impl TreeBed {
                 ),
             )),
             // Wood runs from the tissue it grew from, as wide as the
-            // disk it shades with, with a round joint at its end.
+            // disk it shades with, with a round joint at its end. Fallen
+            // wood runs from where it grew on its tree.
             (_, Role::Wood) => {
                 let width = 0.5 * f32::from(t.size).sqrt();
-                let from = parent(t.id).map_or(center, |q| p(q.cell));
+                let grew = parent(t.id).map(|q| q.cell).or_else(|| scene.grew_from(t));
+                let from = grew.map_or(center, p);
                 if from != center {
                     drawn.push((2, garden_segment(from, center, width, color)));
                 }
@@ -832,7 +839,7 @@ impl TreeBed {
                 } else {
                     (center.x - from.x, center.y - from.y)
                 };
-                let trunk = owners.get(&t.organism).map_or(t.cell, |tree| tree.origin);
+                let trunk = scene.tree(t.organism).map_or(t.cell, |tree| tree.origin);
                 let out = (t.cell[0] - trunk[0]).signum() as f32;
                 // Turned toward the trunk's outside, or up beside it.
                 let (lx, ly, spray) = match (out == 0.0, gy == 0.0) {
@@ -1199,11 +1206,24 @@ struct Scene<'a> {
     seeds: BTreeSet<u64>,
     tissues: BTreeMap<u64, &'a Tissue>,
     parents: BTreeMap<u64, u64>,
+    fallen: &'a BTreeMap<u64, Fallen>,
 }
 
 impl<'a> Scene<'a> {
     fn parent(&self, id: u64) -> Option<&'a Tissue> {
         self.parents.get(&id).map(|p| self.tissues[p])
+    }
+
+    /// The tree an organism is, or fell from.
+    fn tree(&self, organism: u64) -> Option<&'a Tree> {
+        let fallen = || self.fallen.get(&organism).map(|f| &f.tree);
+        self.owners.get(&organism).copied().or_else(fallen)
+    }
+
+    /// The cell a fallen wood tissue grew from, though what it grew on broke
+    /// away or was cleared.
+    fn grew_from(&self, t: &Tissue) -> Option<[i32; 2]> {
+        self.fallen.get(&t.organism)?.grew_from.get(&t.id).copied()
     }
 
     /// The wood whose body carries a tissue: a wood tissue's own, or the wood
