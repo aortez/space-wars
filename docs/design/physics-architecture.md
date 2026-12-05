@@ -152,10 +152,13 @@ is never simultaneously integrated by Rapier and a lightweight system.
 
 ## Scale and performance
 
-Each physical scenario declares a consistent world-unit scale used to tune
-Rapier's tolerances. Scenarios should keep ordinary dynamic collider sizes near
-that scale rather than mixing astronomical and microscopic coordinates in one
-world.
+Every physical scenario is made at the one [world scale](world-scale.md):
+meters, tonnes, seconds, and 18 m/s² at the ground. That page lists the
+scenarios still moving to it. A world's Rapier length unit tunes its solver's
+tolerances to the sizes of its ordinary dynamic bodies. It is not a scale of
+its own, and it changes no body's size or gravity. Scenarios should keep those
+sizes near it rather than mixing astronomical and microscopic coordinates in
+one world.
 
 The hot API supports reserved capacity, batch lifecycle changes, allocation-free
 motion access, collision filtering, sleeping, and selective CCD. Profiling

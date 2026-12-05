@@ -23,3 +23,20 @@ there is no private repository for it.
   deleted file stays in git history, and the document that cited it says so.
 - OTA run records (`ota-<subject>-<date>.json`) live outside the repository.
   The OTA documents name them so the owner can find them locally.
+
+## One world scale
+
+Every scenario is a facet of Spacewars, so everything physical is made at
+Spacewars' scale: a unit is a meter, mass is in tonnes, time is in seconds,
+and the ground pulls `engine_rapier::SURFACE_GRAVITY`, 18 m/s².
+`docs/design/world-scale.md` describes it.
+
+- A scenario chooses its camera, not its scale or gravity. Size a new thing
+  in meters and tonnes, as it would be in Spacewars.
+- Another scale is a deliberate exception, named with its reason in
+  `docs/design/world-scale.md`, never a default. Raise a new one with the
+  owner first.
+- The page lists the scenarios still moving to the scale. Until one has
+  moved, don't add to its own scale: no new gravity of its own, no gravity
+  scale that makes up for another's, and no conversion of units at a
+  boundary.
