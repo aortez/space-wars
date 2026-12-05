@@ -12,9 +12,10 @@ export enum SettingsRowKind { choice, switch, page, heading, action }
 // row says how many come before it.
 export struct SettingsListRow { id: string, label: string, value: string, help: string, kind: SettingsRowKind, playable: bool, enabled: bool, headings-before: int }
 // A menu's pages of the Clock. The pause menu opens on the Clock's own page,
-// which leads to More and to the settings: the top page, Look and Events. The
-// launcher's Scenario Settings show the settings alone.
-export struct ClockMenuPages { activities: [SettingsListRow], more: [SettingsListRow], top: [SettingsListRow], look: [SettingsListRow], events: [SettingsListRow] }
+// which leads to the activities, Play as, Invite and Events to start one now,
+// to More and to the settings: the top page, Look and Events. The launcher's
+// Scenario Settings show the settings alone.
+export struct ClockMenuPages { activities: [SettingsListRow], play: [SettingsListRow], invite: [SettingsListRow], start: [SettingsListRow], more: [SettingsListRow], top: [SettingsListRow], look: [SettingsListRow], events: [SettingsListRow] }
 export struct ScoreboardRow { player: string, controller: string, wins: string, losses: string, draws: string, won: bool }
 export struct DuckOutput { value: float, applied: float }
 export struct DuckScoreTerm { name: string, value: string, fraction: float }
@@ -1135,20 +1136,26 @@ export component MainWindow inherits Window {
     callback launcher-quit();
     callback ingame-resume();
     callback ingame-clock-open();
-    // The Clock's pages: which one shows, "activities", "more", "top", "look"
-    // or "events", each menu's pages, the pause menu's and the launcher's, and
-    // what a row's ‹ ›, a tap on it, its Play button, and Back ask for.
+    // The Clock's pages: which one shows, "activities", "play", "invite",
+    // "start", "more", "top", "look" or "events", each menu's pages, the pause
+    // menu's and the launcher's, and what a row's ‹ ›, a tap on it, its Play
+    // button, and Back ask for.
     in property <string> clock-menu-page: "top";
     in property <ClockMenuPages> clock-menu-pause;
     in property <ClockMenuPages> clock-menu-launcher;
     property <ClockMenuPages> clock-menu-pages: root.launcher-visible ? root.clock-menu-launcher : root.clock-menu-pause;
     out property <[SettingsListRow]> clock-menu-rows: root.clock-menu-page == "activities" ? root.clock-menu-pages.activities
+        : root.clock-menu-page == "play" ? root.clock-menu-pages.play
+        : root.clock-menu-page == "invite" ? root.clock-menu-pages.invite
+        : root.clock-menu-page == "start" ? root.clock-menu-pages.start
         : root.clock-menu-page == "more" ? root.clock-menu-pages.more
         : root.clock-menu-page == "look" ? root.clock-menu-pages.look
         : root.clock-menu-page == "events" ? root.clock-menu-pages.events
         : root.clock-menu-pages.top;
     // The time now, as the Clock tells it, for the header of its pause menu.
     in property <string> clock-menu-time;
+    // The seat that Play as is for, 1 or 2: Player 1 each time the menu opens.
+    in property <int> clock-play-seat: 1;
     // Where the pause menu's Settings were left, to reopen there: the page's
     // name and the focused row, or "" for their top page.
     in property <string> clock-settings-left-page;
@@ -1522,10 +1529,10 @@ export component MainWindow inherits Window {
     if root.ingame-menu-visible: Rectangle {
         width: parent.width;
         height: parent.height;
-        // The Clock's first page and More tell the time now in their header,
-        // so the paused face, which stands still, all but disappears behind
-        // them. Behind Settings it stays in view, to show what Look changes.
-        background: root.ingame-clock-visible && (root.clock-menu-page == "activities" || root.clock-menu-page == "more") ? #050514f4 : #050514cc;
+        // The Clock's own pages tell the time now in their header, so the
+        // paused face, which stands still, all but disappears behind them.
+        // Behind Settings it stays in view, to show what Look changes.
+        background: root.ingame-clock-visible && root.clock-menu-page != "top" && root.clock-menu-page != "look" && root.clock-menu-page != "events" ? #050514f4 : #050514cc;
 
         Rectangle {
             x: (parent.width - self.width) / 2;
@@ -1546,6 +1553,9 @@ export component MainWindow inherits Window {
                 text: root.ingame-controls-visible ? "Controls"
                     : !root.ingame-clock-visible ? "Paused"
                     : root.clock-menu-page == "activities" ? "Clock"
+                    : root.clock-menu-page == "play" ? "Play as"
+                    : root.clock-menu-page == "invite" ? "Invite"
+                    : root.clock-menu-page == "start" ? "Events"
                     : root.clock-menu-page == "more" ? "More"
                     : root.clock-menu-page == "look" ? "Settings › Look"
                     : root.clock-menu-page == "events" ? "Settings › Events"
@@ -1793,7 +1803,9 @@ export component MainWindow inherits Window {
                 height: parent.height - 80px;
                 background: transparent;
                 property <bool> first: root.clock-menu-page == "activities";
-                property <bool> settings: root.clock-menu-page == "top";
+                // Back from Look and from the settings' Events goes to the
+                // settings' top page, and from every other page to the first.
+                property <bool> under-settings: root.clock-menu-page == "look" || root.clock-menu-page == "events";
                 property <int> rows: root.clock-menu-rows.length;
                 property <int> focused: root.ingame-clock-focus-index;
                 property <length> footer: self.first ? 44px : 96px;
@@ -1821,7 +1833,7 @@ export component MainWindow inherits Window {
                         : root.clock-settings-error != "" ? root.clock-settings-error
                         : root.clock-activity-refusal != "" ? root.clock-activity-refusal
                         : clock-page.focused < clock-page.rows ? root.clock-menu-rows[clock-page.focused].help
-                        : clock-page.settings || root.clock-menu-page == "more" ? "Back to the Clock's menu." : "Back to Settings.";
+                        : clock-page.under-settings ? "Back to Settings." : "Back to the Clock's menu.";
                     color: root.clock-settings-error != "" || root.clock-activity-refusal != "" ? #ffb0a0 : #80d8ff;
                     font-size: 13px;
                     wrap: word-wrap;

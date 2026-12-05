@@ -3124,6 +3124,10 @@ mod tests {
         use crate::SettingsRowKind;
         use crate::clock_menu::{self, Menu, Page};
         use engine_common::{ClockEventKind, ClockSettings};
+        use scenario_clock::{
+            ActivityChoice, ActivityGroup, ActivityOutcome, ActivityOutlook, ActivityRefusal,
+            ClockActivity,
+        };
         use slint::Model;
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         use slint::platform::{Platform, PlatformError, WindowAdapter};
@@ -3140,6 +3144,23 @@ mod tests {
         let window = MainWindow::new().unwrap();
         window.set_launcher_scenario("clock".into());
         clock_menu::publish(&window, &ClockSettings::default());
+        // Every activity can happen, and Player 1 plays the duck, so Play as
+        // lists Stop playing too.
+        let activities = ClockActivity::all()
+            .map(|activity| ActivityChoice {
+                activity,
+                outlook: match activity {
+                    ClockActivity::StopPlaying(1) => {
+                        ActivityOutlook::Ready(ActivityOutcome::Release)
+                    }
+                    ClockActivity::StopPlaying(seat) => {
+                        ActivityOutlook::Refused(ActivityRefusal::NotPlaying(seat))
+                    }
+                    _ => ActivityOutlook::Ready(ActivityOutcome::Start),
+                },
+            })
+            .collect::<Vec<_>>();
+        clock_menu::publish_activities(&window, &activities);
         let pressed = Rc::new(RefCell::new(Vec::new()));
         let log = Rc::clone(&pressed);
         window.on_clock_menu_adjust(move |index, delta| {
@@ -3180,6 +3201,9 @@ mod tests {
             let pages = match menu {
                 Menu::Pause => &[
                     Page::Activities,
+                    Page::Play,
+                    Page::Invite,
+                    Page::Start,
                     Page::More,
                     Page::Top,
                     Page::Look,
@@ -3224,13 +3248,17 @@ mod tests {
                     assert!(crate::ui_activation::activate(&window, &id), "{id}");
                     listed.push(id.clone());
                     // The pause menu's first page and More keep the names the
-                    // pause menu's controls have in every scenario, and
-                    // Renderer, Raster Scale, Back and Start the names they
-                    // have in every scenario's settings.
+                    // pause menu's controls have in every scenario, the
+                    // activities are named after their pages, and Renderer,
+                    // Raster Scale, Back and Start keep the names they have in
+                    // every scenario's settings.
                     let name = match (page, id.as_str()) {
                         (Page::Activities, "pause.clock") => "settings",
                         (Page::More, "pause.more.back") => "back",
                         (Page::Activities | Page::More, id) => id.strip_prefix("pause.").unwrap(),
+                        (Page::Play, id) => id.strip_prefix("pause.play.").unwrap(),
+                        (Page::Invite, id) => id.strip_prefix("pause.invite.").unwrap(),
+                        (Page::Start, id) => id.strip_prefix("pause.events.").unwrap(),
                         (_, id) => id
                             .strip_prefix(prefix)
                             .or_else(|| id.strip_prefix("launcher.settings."))
@@ -3251,6 +3279,11 @@ mod tests {
                                 continue;
                             }
                             (Menu::Pause, Page::Top) => (Page::Activities, "pause.clock".into()),
+                            (Menu::Pause, Page::Play) => (Page::Activities, "pause.play".into()),
+                            (Menu::Pause, Page::Invite) => {
+                                (Page::Activities, "pause.invite".into())
+                            }
+                            (Menu::Pause, Page::Start) => (Page::Activities, "pause.events".into()),
                             (Menu::Pause, Page::More) => (Page::Activities, "pause.more".into()),
                             _ => (Page::Top, format!("{prefix}{}", page.name())),
                         };
@@ -3266,12 +3299,20 @@ mod tests {
                         ("play", _) => vec![format!("play {row}")],
                         ("", SettingsRowKind::Page) if base == "fonts" => vec!["fonts".to_owned()],
                         ("", SettingsRowKind::Page) => {
-                            let opened = match base {
-                                "settings" => Page::Top,
-                                base => Page::named(base),
+                            let opened = match (page, base) {
+                                (_, "settings") => Page::Top,
+                                (Page::Activities, "events") => Page::Start,
+                                (_, base) => Page::named(base),
                             };
                             assert_eq!(clock_menu::page(&window), opened, "{id}");
                             Vec::new()
+                        }
+                        // An activity asks the Clock for its choice, as Play
+                        // does.
+                        ("", SettingsRowKind::Action)
+                            if matches!(page, Page::Play | Page::Invite | Page::Start) =>
+                        {
+                            vec![format!("play {row}")]
                         }
                         // Controls shows the help over the pause menu.
                         ("", SettingsRowKind::Action) if base == "controls" => {
@@ -3301,6 +3342,16 @@ mod tests {
                 .iter()
                 .any(|id| id.starts_with("launcher.") && id.ends_with(".play"))
         );
+        // Every event can be chosen from Invite, if it is a visitor, or from
+        // Events.
+        for kind in ClockEventKind::ALL {
+            let page = match ClockActivity::Event(kind).group() {
+                ActivityGroup::Invite => "invite",
+                _ => "events",
+            };
+            let id = format!("pause.{page}.{}", kind.as_str());
+            assert!(listed.contains(&id), "{id}");
+        }
         for id in [
             "launcher.settings.back",
             "launcher.settings.clock.crow.next",
@@ -3331,8 +3382,21 @@ mod tests {
             "pause.clock.theme.next",
             "pause.clock.time-format.next",
             "pause.controls",
+            "pause.events",
+            "pause.events.back",
+            "pause.events.rain",
+            "pause.invite",
+            "pause.invite.back",
+            "pause.invite.chess",
+            "pause.invite.crow",
             "pause.more",
             "pause.more.back",
+            "pause.play",
+            "pause.play.back",
+            "pause.play.duck",
+            "pause.play.seat.next",
+            "pause.play.seat.previous",
+            "pause.play.stop",
             "pause.restart",
             "pause.resume",
             "pause.return-to-launcher",

@@ -57,6 +57,12 @@ pub(crate) fn install(
             adjust_launcher_row(&window, &row.id, delta);
             return;
         }
+        // Play as has a seat for each player, and either way steps to the
+        // other.
+        if clock_menu::page(&window) == clock_menu::Page::Play && row.id == "seat" {
+            clock_menu::choose_seat(&window, 3 - clock_menu::seat(&window));
+            return;
+        }
         let Some(setting) = clock_settings_table::find(&row.id) else {
             return;
         };
@@ -78,14 +84,13 @@ pub(crate) fn install(
             return;
         }
         Menu::Pause.set_focus(&window, index);
-        let Some(event) =
-            clock_menu::row(&window, Menu::Pause, index).and_then(|row| clock_menu::event(&row.id))
+        let Some(activity) = clock_menu::row(&window, Menu::Pause, index)
+            .and_then(|row| clock_menu::activity(&window, &row.id))
         else {
             return;
         };
-        // The Clock starts the event, and play resumes, or it says why not,
+        // The Clock makes the choice, and play resumes, or it says why not,
         // and the menu stays open.
-        let activity = scenario_clock::ClockActivity::Event(event);
         if play_controls.borrow_mut().request_clock_activity(activity) {
             window.set_clock_activity_refusal("".into());
             window.set_clock_controls_pending(true);
@@ -99,7 +104,7 @@ pub(crate) fn install(
             menu.set_focus(&window, index);
             match clock_menu::row(&window, menu, index) {
                 Some(row) if row.kind == SettingsRowKind::Action => {
-                    clock_menu::press(&window, &row.id)
+                    clock_menu::press(&window, index)
                 }
                 _ => clock_menu::open_row(&window, menu, index),
             }
@@ -189,12 +194,13 @@ fn takes_input(window: &MainWindow) -> Option<Menu> {
 }
 
 /// A press on the pages in `menu`. Up and Down move between the rows and
-/// Back. Left and Right change a row's setting, and Right opens a page. A /
-/// Enter does what an action row names, plays an event's row in the pause
-/// menu, opens a page, steps a setting on, or presses Back. Back goes up a
-/// page, and from the pause menu's first page resumes. Controls shows the help
-/// over the pause menu, or turns Scenario Settings to the launcher's Controls.
-/// Start resumes the Clock, or starts it.
+/// Back. Left and Right change a row's setting or Play as's seat, and Right
+/// opens a page. A / Enter does what an action row names, asks the Clock for
+/// an activity, plays an event's row in the pause menu, opens a page, steps a
+/// setting on, or presses Back. Back goes up a page, and from the pause menu's
+/// first page resumes. Controls shows the help over the pause menu, or turns
+/// Scenario Settings to the launcher's Controls. Start resumes the Clock, or
+/// starts it.
 pub(crate) fn handle_action(window: &MainWindow, menu: Menu, action: UiAction) {
     if window.get_clock_controls_pending() {
         return;
@@ -219,7 +225,7 @@ pub(crate) fn handle_action(window: &MainWindow, menu: Menu, action: UiAction) {
         },
         UiAction::Confirm => match row {
             None => clock_menu::back(window, menu),
-            Some(row) if row.kind == SettingsRowKind::Action => clock_menu::press(window, &row.id),
+            Some(row) if row.kind == SettingsRowKind::Action => clock_menu::press(window, index),
             Some(row) if row.playable => window.invoke_clock_menu_play(index),
             Some(row) if row.kind == SettingsRowKind::Page => {
                 clock_menu::open_row(window, menu, index)

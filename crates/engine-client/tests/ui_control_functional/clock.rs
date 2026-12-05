@@ -1444,12 +1444,14 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
         );
         harness.capture_screenshot("clock-live-preview.png");
 
-        // Controller-style navigation reaches Settings on the pause menu's
-        // first page, which reopen where they were left: on Events, at the
-        // event just played. Three rows down, A plays Falling.
+        // Controller-style navigation reaches Settings, four rows down the
+        // pause menu's first page. They reopen where they were left: on
+        // Events, at the event just played. Three rows down, A plays Falling.
         harness.pause_guarded(&gameplay);
-        let menu = harness.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
-        let menu = harness.press_guarded(UiAction::Down, &menu);
+        let mut menu = harness.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
+        for _ in 0..4 {
+            menu = harness.press_guarded(UiAction::Down, &menu);
+        }
         assert_eq!(menu.selected_control.as_deref(), Some("pause.clock"));
         let mut page = harness.press_guarded(UiAction::Confirm, &menu);
         assert_eq!(page.screen, UiScreen::PauseClockEvents);

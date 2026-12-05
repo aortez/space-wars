@@ -86,9 +86,11 @@ The local launcher includes the following scenarios and presets:
   per-letter spins using clock digits or short bitmap text, without physics.
   Digit Slide rolls changed digits on minute boundaries without physics.
   Save custom text through `clock message` in the CLI or the Clock settings file.
-  Tap the clock face or press Start/P/Esc to pause. The pause menu's
-  **Settings** change live settings, and each event's **Play** shows it now;
-  **More…** holds Controls, Restart, Return to Launcher and App Settings.
+  Tap the clock face or press Start/P/Esc to pause. In the pause menu,
+  **Play as…** plays the duck from either seat, **Invite…** brings in a
+  visitor and **Events…** starts an event, each saying first what it would
+  do. **Settings** change live settings, and each event's **Play** shows it
+  now; **More…** holds Controls, Restart, Return to Launcher and App Settings.
   Clock's **Scenario Settings** in the launcher show the same pages before a
   run.
   See [Clock](docs/clock.md) for

@@ -354,7 +354,10 @@ pub(crate) fn inventory_for_screen(screen: UiScreen, context: &UiInventoryContex
             pause_clock_inventory(context)
         }
         UiScreen::PauseMain => pause_main_inventory(context),
-        UiScreen::PauseMore
+        UiScreen::PausePlay
+        | UiScreen::PauseInvite
+        | UiScreen::PauseEvents
+        | UiScreen::PauseMore
         | UiScreen::PauseClock
         | UiScreen::PauseClockLook
         | UiScreen::PauseClockEvents => pause_clock_inventory(context),

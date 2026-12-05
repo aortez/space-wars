@@ -92,6 +92,15 @@ pub enum UiScreen {
     /// Settings.
     #[serde(rename = "pause.more")]
     PauseMore,
+    /// The Clock's Play as page: the seat, and the characters it can play.
+    #[serde(rename = "pause.play")]
+    PausePlay,
+    /// The Clock's Invite page: the visitors that come in by themselves.
+    #[serde(rename = "pause.invite")]
+    PauseInvite,
+    /// The Clock's Events page: every other event, to start now.
+    #[serde(rename = "pause.events")]
+    PauseEvents,
     #[serde(rename = "pause.clock")]
     PauseClock,
     #[serde(rename = "pause.clock-look")]
@@ -133,6 +142,9 @@ impl UiScreen {
             Self::PauseNetwork => "pause.network",
             Self::PauseControls => "pause.controls",
             Self::PauseMore => "pause.more",
+            Self::PausePlay => "pause.play",
+            Self::PauseInvite => "pause.invite",
+            Self::PauseEvents => "pause.events",
             Self::PauseClock => "pause.clock",
             Self::PauseClockLook => "pause.clock-look",
             Self::PauseClockEvents => "pause.clock-events",
@@ -656,6 +668,9 @@ mod tests {
             (UiScreen::PauseInfo, "pause.info"),
             (UiScreen::PauseControls, "pause.controls"),
             (UiScreen::PauseMore, "pause.more"),
+            (UiScreen::PausePlay, "pause.play"),
+            (UiScreen::PauseInvite, "pause.invite"),
+            (UiScreen::PauseEvents, "pause.events"),
             (UiScreen::PauseClock, "pause.clock"),
             (UiScreen::PauseClockLook, "pause.clock-look"),
             (UiScreen::PauseClockEvents, "pause.clock-events"),
