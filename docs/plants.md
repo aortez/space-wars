@@ -701,6 +701,34 @@ tree's stores less exactly the seed's, with nothing lost; and the lineage,
 which outlives no tissue, while the seed itself cannot be shed. A cone with
 tissue grown from it does not drop, and a tick with a release balances.
 
+## Established organisms (#229)
+
+A host that cannot wait for a seed to grow takes in an organism another host
+grew. `Established::of` takes an organism from an observation as it is: its
+policy, the runtime's tick as its age, and each tissue with its role, size,
+paid development, lifetime investment, health, counters and share of the
+stores, at its cell relative to its seed's. It keeps the connections by each
+tissue's place in the list. It takes only an organism of one policy, joined as
+one plant grows: each tissue but the seed grown from exactly one that grew
+before it.
+
+`Plants::admit` takes it in whole as a new organism with no lineage, its seed
+at the cell the host names and every tissue on the host's support. Each tissue
+must be valid where it lands, as a new organism's seed must be: free of other
+tissue, with space and support from the host's environment. Each must hold no
+more than its capacity in stores and no more development than its next size
+takes. The organism must fit the runtime's tissue and organism limits. If any
+check fails it admits nothing and returns the first refusal. It touches no
+tissue already in the runtime, and the tick's ledger does not change: the
+organism is paid for nothing, since its material comes with it. `Admitted`
+reports the new organism, its tissues' IDs in the established order, the
+reserves it brought and its tissues' summed sizes by role, apart from intake
+and paid growth.
+
+Garden Lab saves the tree bed's conifer, grown from seed 42 to tick 600, in
+`scenarios/garden-lab/assets/grown-conifer.json`. `grown_conifer` reads it;
+see [Garden Lab](garden-lab.md#the-saved-conifer-229).
+
 ## Tree (#743)
 
 `engine_core::plants::tree` grows a conifer in the shared runtime, under the

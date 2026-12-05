@@ -13,10 +13,12 @@ use std::{cmp::Reverse, collections::BTreeSet};
 
 mod balance;
 mod dirt;
+mod grown;
 mod roots;
 mod wood;
 use dirt::LooseDirt;
 pub use dirt::{Block, Dirt};
+pub use grown::{GROWN_SEED, GROWN_TICK, grow_conifer, grown_conifer, saved};
 pub use roots::{
     Anchor, CONE_SAIL, DeadPlate, FALLEN, GRIP, GRIP_SECONDS, Grip, Hold, NEEDLE_SAIL, Plate,
     ROOT_MASS, WIND_RISE, WIND_SECONDS, WINDS, Wind,

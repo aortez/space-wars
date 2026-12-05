@@ -5351,6 +5351,7 @@ dependencies = [
  "engine-material",
  "engine-rapier",
  "engine-terrain",
+ "serde_json",
 ]
 
 [[package]]
