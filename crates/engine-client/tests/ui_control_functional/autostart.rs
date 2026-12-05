@@ -243,9 +243,17 @@ fn autostart_bot_matches_use_match_results_repeat_fresh_worlds_and_preserve_huma
             }
         }
         let root = h.state();
-        let p = preferences(h, &root);
-        h.activate_guarded("autostart.activity.next", &p);
-        let p = wait_saved(h);
+        let mut p = preferences(h, &root);
+        assert_eq!(
+            control_value(&p, "autostart.activity.next"),
+            Some("Spacewars bots")
+        );
+        // Off is two steps back from Spacewars bots, past Clock.
+        for _ in 0..2 {
+            h.activate_guarded("autostart.activity.previous", &p);
+            p = wait_saved(h);
+        }
+        assert_eq!(control_value(&p, "autostart.activity.next"), Some("Off"));
         back(h, &p);
         assert_stays(h, UiScreen::LauncherMain, Duration::from_secs(6));
         assert!(!saved(h).autostart.enabled);

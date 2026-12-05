@@ -2,8 +2,8 @@
 
 Open **App Settings → Auto-start** from the launcher or a paused scenario.
 Auto-start is below Device Info in the scrolling list; D-pad/arrow navigation
-reveals the selected row. Choose **Off**, **Clock**, or **Spacewars bots**, then
-choose the idle delay.
+reveals the selected row. Choose **Off**, **Clock**, **Spacewars bots**, or
+**Clock training**, then choose the idle delay.
 The default is Off with a 30-second delay. Controller stops are 5, 10, 30,
 60, 120, 300, and 600 seconds. **Start now** previews an enabled activity
 from the launcher after its settings have saved.
@@ -21,6 +21,11 @@ world to save them. Each result remains
 visible for eight seconds before another fresh world starts. The match's own
 time-limit rule applies; automatic play adds no separate deadline. Unlimited
 matches can therefore continue indefinitely until a pilot dies.
+
+Clock training opens the Training view and resumes the saved Clock duck
+training, or starts a new run when none is saved. [Training on a machine with
+its own display](design/general-trainer.md#training-on-a-machine-with-its-own-display)
+describes it.
 
 Press a key/gamepad button or touch a running automatic activity to return to
 the launcher. That input is consumed before the menu is exposed. The idle
@@ -44,7 +49,7 @@ unavailable activities never launch silently.
 ```toml
 [autostart]
 enabled = true
-activity = "clock" # or "spacewars-bots"
+activity = "clock" # or "spacewars-bots" or "clock-training"
 delay_seconds = 30
 
 [spacewars_match]
