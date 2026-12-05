@@ -34,15 +34,16 @@ use super::*;
 use engine_material::{Beam, Connection, FailureMode, Material};
 use std::f32::consts::FRAC_PI_2;
 
-/// Gravity on the bed's bodies, in cells per second squared, a cell being a
-/// meter.
-pub const GRAVITY: f32 = 9.81;
+/// The solver's iterations in each step. With the world's usual four, three
+/// cut branches piled on the dirt jolt now and then and never sleep, and a
+/// branch droops nearly a third further than with 16 iterations. With eight
+/// the pile rests, and a minute of the bed costs about as much as with four,
+/// since its wood sleeps once it rests.
+pub(super) const SOLVER_ITERATIONS: usize = 8;
 /// The solver's passes without bias in each of its iterations, which take out
 /// the speed it gives overlapping bodies to push them apart. With the world's
-/// usual one, three cut branches piled on the dirt jolt now and then and never
-/// sleep, and a branch droops over half as far again as with 16 iterations
-/// and four passes. With four passes the pile rests at once, and the branch
-/// droops about a twentieth further than with 16 iterations.
+/// usual one, a branch droops nearly a third further than with 16 iterations
+/// and four passes. With four it droops about as far.
 pub(super) const STABILIZATION_ITERATIONS: usize = 4;
 /// The mass a needle or cone tissue adds, per size, to the wood it grows on.
 /// A segment of the thinnest wood is 0.15.

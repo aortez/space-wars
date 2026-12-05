@@ -37,8 +37,8 @@ const CONTROLS: [&str; 9] = [
     "Save",
     "Load",
     "Release load (0)",
-    "Apply light load (1000)",
-    "Apply heavy load (8000)",
+    "Apply light load (1850)",
+    "Apply heavy load (14800)",
 ];
 pub(crate) struct MaterialLabClientScenario {
     state: MaterialLabState,
@@ -305,7 +305,7 @@ mod tests {
         }
         let summary = s.state.summary();
         let steps = s.state.steps;
-        for (control, weight) in [(6, 0.0), (7, 1000.0), (8, 8000.0), (6, 0.0)] {
+        for (control, weight) in [(6, 0.0), (7, 1850.0), (8, 14800.0), (6, 0.0)] {
             s.selected = control;
             tick(s, true);
             assert!(s.state.paused);
@@ -520,7 +520,7 @@ mod tests {
         assert_eq!(s.state.steps, scenario_material_lab::BRANCH_CHECKPOINT_STEP);
         s.selected = 8;
         tick(s, true);
-        assert!(s.message.starts_with("Load set to 8000"));
+        assert!(s.message.starts_with("Load set to 14800"));
         // The save reports the run's own time, with the heavy load applied.
         s.selected = 4;
         tick(s, true);
@@ -584,7 +584,7 @@ mod tests {
         // The light load, then a save mid-swing.
         s.selected = 7;
         tick(s, true);
-        assert!(s.message.starts_with("Load set to 1000"), "{}", s.message);
+        assert!(s.message.starts_with("Load set to 1850"), "{}", s.message);
         s.selected = 1;
         for _ in 0..5 {
             tick(s, true);

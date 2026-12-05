@@ -496,7 +496,15 @@ fn fixture_with_masses(
         world
             .register_loading_material(
                 token,
-                Region::new(if n == parts.len() as u64 { WOOD } else { ARMOR }, 20.0).unwrap(),
+                Region::new(
+                    if n == parts.len() as u64 {
+                        TEST_WOOD
+                    } else {
+                        ARMOR
+                    },
+                    20.0,
+                )
+                .unwrap(),
                 Section::new(1.0, 1.0),
             )
             .unwrap();

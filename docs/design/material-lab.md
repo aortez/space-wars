@@ -18,8 +18,8 @@ cargo run -p engine-client --profile ci -- --scenario material-lab
 
 The lab starts paused. Up/down selects a control; Space or the gamepad bottom
 face activates it. The controls are Run/Pause, Single step, Restart case, Next
-case, Save, Load, Release load (0), Apply light load (1000) and Apply heavy load
-(8000). Esc/Start opens the ordinary host pause menu. R restarts
+case, Save, Load, Release load (0), Apply light load (1850) and Apply heavy load
+(14800). Esc/Start opens the ordinary host pause menu. R restarts
 the lab with its default case. The scene renders through both vector and raster
 paths. It uses a labelled schematic with normal displacement magnified 20x;
 the displayed time, velocity, work, remaining capacity and permanent indentation
@@ -35,19 +35,25 @@ Next case walks the five load-controlled platen cases, the two
 
 ## Platen cases and playback
 
-The five load-controlled cases use a mass-20 ideal rigid platen, a fixed full-face wood layer,
+The five load-controlled cases use a mass-37 ideal rigid platen, a fixed full-face wood layer,
 section/deformation depth 1, represented volume 20 and initial remaining capacity
-1200. The physical frame is turned exactly 270 degrees so gravity points down.
-This is the full capacity of the reference wood material (`toughness 60 * volume 20`).
+2200. The physical frame is turned exactly 270 degrees so gravity points down.
+This is the full capacity of the reference wood material (`toughness 110 * volume 20`).
 No prior damage or plastic indentation is imported.
+
+The platen, the bodies and the loads of every wood case are 1.85 times what
+they were before wood was made 1.85 times as stiff and about 1.83 times as
+strong for trees at the world's gravity (#894), so each case moves and yields
+as it did. The armor in Wood meets armor is unchanged, so that case keeps its
+masses.
 
 | Case | Initial weight | Initial gap | Observation window |
 | --- | ---: | ---: | ---: |
-| Elastic bounce | 1000 | 1/64 | 512 steps (0.125 s) |
-| Yield, rebound & return (default) | 1000 | 1/16 | 716 steps (0.1748046875 s) |
-| Yield & continuing support | 4000 | 1/64 | 512 steps (0.125 s) |
-| Overloaded support | 8000 | 1/64 | 272 steps (0.06640625 s) |
-| Load, release & return | 8000 | 1/64 | First return, or at most 768 steps (0.1875 s) |
+| Elastic bounce | 1850 | 1/64 | 512 steps (0.125 s) |
+| Yield, rebound & return (default) | 1850 | 1/16 | 716 steps (0.1748046875 s) |
+| Yield & continuing support | 7400 | 1/64 | 512 steps (0.125 s) |
+| Overloaded support | 14800 | 1/64 | 272 steps (0.06640625 s) |
+| Load, release & return | 14800 | 1/64 | First return, or at most 768 steps (0.1875 s) |
 
 In **Load, release & return**, choose Run. At step 128 (0.03125 s), the lab pauses
 with yielded wood. Choose Release load, then Run to watch elastic recovery.
@@ -88,22 +94,22 @@ Two cases put finite material on both bodies. Both bodies are free and
 rotation-locked, meet along a horizontal normal with no external force, and
 start 1/16 apart. Each carries its own full-face layer with section/deformation
 depth 1 and represented volume 20, at the full capacity of its reference material
-(`toughness * 20`: 1200 for wood, 200000 for armor).
+(`toughness * 20`: 2200 for wood, 200000 for armor).
 
 | Case | Body A | Body B | Observation window |
 | --- | --- | --- | ---: |
-| Wood strikes wood | wood, mass 20, velocity +6 | wood, mass 40, at rest | 352 steps (0.0859375 s) |
+| Wood strikes wood | wood, mass 37, velocity +6 | wood, mass 74, at rest | 352 steps (0.0859375 s) |
 | Wood meets armor | wood, mass 80, velocity +2 | armor, mass 80, velocity -2 | 512 steps (0.125 s) |
 
 In **Wood strikes wood** the bodies touch from step 43 to step 152. Body A is
-thrown back at 0.450 and body B leaves at 3.225. The two equal layers yield
-equally although the masses differ: each keeps a permanent set of 0.00906 and
-has 1145.67 of its 1200 capacity left, after 54.33 of damage work and 20.66 of
+thrown back at 0.427 and body B leaves at 3.214. The two equal layers yield
+equally although the masses differ: each keeps a permanent set of 0.00922 and
+has 2098.54 of its 2200 capacity left, after 101.46 of damage work and 38.78 of
 viscous loss.
 
-In **Wood meets armor** the bodies touch from step 64 to step 220, and both
-reverse to 0.787. Only the wood yields: it keeps a set of 0.02878 and has 1027.34
-capacity left, after 172.66 of damage work and 97.78 of viscous loss. The armor
+In **Wood meets armor** the bodies touch from step 64 to step 171, and both
+reverse to 1.105. Only the wood yields: it keeps a set of 0.01364 and has 2049.96
+capacity left, after 150.04 of damage work and 72.28 of viscous loss. The armor
 flexes, returns its elastic energy and keeps all of its capacity.
 
 The schematic draws both bodies. Each block shortens at its contact face by its
@@ -133,8 +139,8 @@ internal time step, and every internal solve spends part of fixed error
 allowances that nothing renews. Lighter pairs need more solves per displayed
 step and run out soon after separation; some unequal masses run out before it.
 Mass 80, the largest the solver admits, needs two solves per displayed step, and
-the run ends with under half of any allowance used. The wood pair uses about a
-third.
+the run ends with under a third of any allowance used. The wood pair uses two
+thirds of one.
 If a free pair reaches a numerical allowance, playback stops with “Numerical
 accuracy limit reached” and retains the last valid state.
 
@@ -142,8 +148,8 @@ accuracy limit reached” and retains the last valid state.
 
 **Support gives way** demonstrates the opt-in
 [support-failure path](material-support-failure.md). Its wood layer has represented
-volume 2 and starts with its full capacity of 120. The mass-20 platen falls from
-a gap of 1/64 under a fixed load of 8000. The case completes after 144 steps
+volume 2 and starts with its full capacity of 220. The mass-37 platen falls from
+a gap of 1/64 under a fixed load of 14800. The case completes after 144 steps
 (0.03515625 s), within the original motion and numerical limits.
 
 Run pauses automatically when the layer collapses. Capacity is zero, the phase
@@ -161,26 +167,26 @@ load controls refuse with a message because this mode uses constant gravity.
 ## Paired collapse
 
 **Wood pair gives way** uses the same initial motion as Wood strikes wood:
-mass-20 body A approaches mass-40 body B at speed 6 from a gap of 1/16. Both
-layers start undamaged. A has represented volume 0.5 and capacity 30; B retains
-volume 20 and capacity 1200. Both keep section/deformation depth 1. The case
+mass-37 body A approaches mass-74 body B at speed 6 from a gap of 1/16. Both
+layers start undamaged. A has represented volume 0.5 and capacity 55; B retains
+volume 20 and capacity 2200. Both keep section/deformation depth 1. The case
 uses the native [paired-collapse policy](material-support-failure.md#two-finite-material-layers).
 
-The lab pauses at step 76 (0.0185546875 s), when A exhausts its capacity.
+The lab pauses at step 75 (0.018310546875 s), when A exhausts its capacity.
 The phase reads Collapsed, A is dimmed and labelled failed, and contact history
-records Contact ended and Collapse. B retains 1168.54 capacity after 31.46 of
+records Contact ended and Collapse. B retains 2144.95 capacity after 55.05 of
 damage work. Both layers keep their boundary deformation and permanent set;
 neither takes further damage. B remains intact even though the shared contact
 path no longer carries force.
 
-The shared energy ledger adds **Collapse loss**: 45 of released elastic storage
-from each layer, plus about 1.46 of plastic work beyond A's final charge. The
-total is about 91.46. B's elastic release counts even though B does not fail.
+The shared energy ledger adds **Collapse loss**: 81.76 of released elastic storage
+from each layer, plus about 0.05 of plastic work beyond A's final charge. The
+total is about 163.57. B's elastic release counts even though B does not fail.
 This dissipation adds no impulse and consumes no further surviving capacity.
 
-Run resumes with A coasting at about +3.942 and B at +1.029. Their schematic
+Run resumes with A coasting at about +4.043 and B at +0.978. Their schematic
 envelopes overlap as they move through the failed contact. The run completes at
-step 192 (0.046875 s), after about 28 ms of coasting, inside the native motion
+step 192 (0.046875 s), after about 29 ms of coasting, inside the native motion
 window and numerical allowances. It does not extend those limits or demonstrate
 fragment motion. Save/Load and Single step preserve the failure, both materials
 and exact continuation before and after collapse. The load controls remain
@@ -193,20 +199,20 @@ body and striking it again all keep its damage. A split or transfer ends a
 bounded run for good, like [other external edits](material-region-split.md#refusals-and-runs),
 so this case steps the world normally with the opt-in native response.
 
-A free armor striker of mass 2 approaches a fixed wood block, volume 20 and
-capacity 1200, at speed 16 from 1/16 away. Each step moves it 1/256, farther
+A free armor striker of mass 3.7 approaches a fixed wood block, volume 20 and
+capacity 2200, at speed 16 from 1/16 away. Each step moves it 1/256, farther
 than the solver's contact prediction distance, so it touches the wood exactly
 at step 16. A slower striker would meet a speculative contact first, which the
 response refuses while the solver brakes the striker. The strike is one impulse
-at first touch: it charges the wood 251.29, and the striker leaves at 2.058.
+at first touch: it charges the wood 457.78, and the striker leaves at 2.774.
 The contact ends after capture's 1/60 s separation grace, and the lab pauses at
-step 86 (0.02099609375 s) with 948.71 left.
+step 86 (0.02099609375 s) with 1742.22 left.
 
 Each Run then makes one edit at the start of the next step and pauses again:
 
 1. **Split.** The back quarter of the volume goes to a fragment, a new fixed
-   body set 0.25 behind the wood. The wood keeps 711.53 of its new capacity of
-   900 and the fragment holds 237.18 of 300, together exactly the 948.71: both
+   body set 0.25 behind the wood. The wood keeps 1306.67 of its new capacity of
+   1650 and the fragment holds 435.56 of 550, together exactly the 1742.22: both
    parts keep the integrity the strike left. The wood's collider shrinks to its
    front three quarters, so its struck face stays where it was. Each part's
    section deforms only as deep as the part reaches behind that face: 0.75 and
@@ -214,11 +220,11 @@ Each Run then makes one edit at the start of the next step and pauses again:
 2. **Rebuild.** The kept wood moves to a replacement body of the same shape,
    body 4. The lab binds the new collider and only then removes body 2, whose
    removal would otherwise retire the region with its balance. The balance stays
-   711.53.
+   1306.67.
 3. **Strike again.** The striker returns to its start and is launched again.
-   The second strike charges the damaged wood 251.21 and leaves 460.32. The run
+   The second strike charges the damaged wood 457.50 and leaves 849.17. The run
    completes at step 174 (0.04248046875 s), when that contact ends. The fragment
-   keeps its 237.18 throughout.
+   keeps its 435.56 throughout.
 
 The schematic magnifies the striker's motion 20x and draws the wood and the
 fragment to scale. One column per block gives its body, velocity, volume,
@@ -239,28 +245,28 @@ native response while any joint exists, so this world has no loading regions;
 its material is the weld's.
 
 A fixed trunk holds a wood branch welded by its end to the trunk's side. The
-branch is four units long and half a unit high, with mass 20. A 20-mass weight
+branch is four units long and half a unit high, with mass 37. A 37-mass weight
 rests on it with its center 3.5 out. The load controls set the weight's gravity
 scale, so Release load, Apply light load and Apply heavy load give it a weight
-of 0, 1000 and 8000 without changing its mass or contacts. The weld's beam is
+of 0, 1850 and 14800 without changing its mass or contacts. The weld's beam is
 wood with the branch's height and length and a represented depth of 256. That
-puts its safe moment at 32000, twice the moment of the branch's own weight,
-and its capacity at 30720 (`toughness 60 * volume 512`).
+puts its safe moment at 58667, just under twice the moment of the branch's
+own weight, and its capacity at 56320 (`toughness 110 * volume 512`).
 
 The case starts under the light load. The root carries the branch's weight at
-its center and the weight's at its reach, a moment of 19500 and a utilization
-of 0.61. From the eighth step the weld reads that moment within 0.06% and the
-shear within 0.17%, and it charges exactly nothing. The lab pauses at step 128
+its center and the weight's at its reach, a moment of 36075 and a utilization
+of 0.62. From the eighth step the weld reads that moment within 0.06% and the
+shear within 0.16%, and it charges exactly nothing. The lab pauses at step 128
 (0.03125 s).
 
-Choose Apply heavy load, then Run. The moment rises to 44000 and the
-utilization to 1.375. The weight takes a few steps to settle onto the branch;
-from the seventh step after the change, each step charges the law's 187.5
-within 0.35%. The weld severs at step 293 (0.071533203125 s), 165 steps later:
-163.84 steps of the steady charge, plus the settling. The lab pauses with no
+Choose Apply heavy load, then Run. The moment rises to 81400 and the
+utilization to 1.388. The weight takes a few steps to settle onto the branch;
+from the seventh step after the change, each step charges the law's 355.21
+within 0.34%. The weld severs at step 288 (0.0703125 s), 160 steps later:
+158.55 steps of the steady charge, plus the settling. The lab pauses with no
 capacity left, the phase reads Falling, and the history records Severed. Run
 then lets the branch fall with the weight. The run completes 384 steps later,
-at step 677 (0.165283203125 s), when the branch has dropped 1.76, as in free
+at step 672 (0.1640625 s), when the branch has dropped 1.76, as in free
 fall.
 
 The schematic draws the trunk, the branch and the weight to scale. The weld
@@ -271,12 +277,12 @@ the capacity left, the work charged, the last step's charge, the time to
 failure and the branch's drop. Bars show the moment against the safe moment
 and the capacity left. Time to failure is the capacity left over the last
 step's charge, in seconds. Once the weight has settled it names the severing
-step to within 0.55 of a step, and while the load is safe it reads "never at
+step to within 0.84 of a step, and while the load is safe it reads "never at
 this load".
 
 Lifting the load partway through an overload stops the drain. The capacity
 spent stays spent, and the heavy load resumes the drain where it stopped. A
-weld relieved after 60 overloaded steps severs after 166 in all, one more than
+weld relieved after 60 overloaded steps severs after 161 in all, one more than
 an unbroken overload, because the weight settles again. The load controls work
 after the first step, with up to 32 changes, as in the platen cases. A severed
 weld takes no more load. Pause, Single step and Save/Load work throughout, and
@@ -300,31 +306,31 @@ leaves each joint a steady give of about the gravity times a substep squared.
 Stepped in real time, at 1/60 s, the fastened weight sat 0.006 below where it
 was fastened and the branch hung about 1% past its balance. At 1/240 s the
 weight sits 0.0004 low, and once the swing has died down the branch hangs
-within 0.05% of its balance.
+within 0.02% of its balance.
 
 The hinge's beam is the weld's with a represented depth of 320 rather than
-256. That puts its safe moment at 40000, two and a half times the moment of
-the branch's own weight, its capacity at 38400 (`toughness 60 * volume 640`)
-and its stiffness at 166667 per radian. Released level, a branch swings down
+256. That puts its safe moment at 73333, just under two and a half times the
+moment of the branch's own weight, its capacity at 70400 (`toughness 110 *
+volume 640`) and its stiffness at 308333 per radian. Released level, a branch swings down
 to nearly twice the bend it comes to rest at, so on the weld's beam it would
-swing to 96% of its safe moment. The weight is fastened to the branch's top
+swing to 97% of its safe moment. The weight is fastened to the branch's top
 face by a joint far stronger than any load in the case, so it rides each
 swing. Resting loose, it leaves the branch as the branch first drops, faster
 than it falls, and a released weight is thrown off as the branch springs back.
 
 The case starts level with its load released. Run swings the branch down
 under its own weight. Its first swing reaches 10.6 degrees, 1.93 times the
-bend it rests at, and 0.77 of the safe moment. It then rings about that bend
+bend it rests at, and 0.78 of the safe moment. It then rings about that bend
 for many seconds: wood's damping counts only the branch's own inertia, so the
 fastened weight's lets it ring longer. The lab pauses at step 480 (2 s). Over
 the next six seconds, while the swing is still dying away, the bend averages
-5.46 degrees, within 0.4% of the 5.48 at which the spring holds the branch's
+5.46 degrees, within 0.32% of the 5.48 at which the spring holds the branch's
 weight at its lever arm as it lies, and the hinge's moment averages that
-weight's within 0.4%. Nothing charges the hinge.
+weight's within 0.33%. Nothing charges the hinge.
 
-Apply light load bends it to an average of 6.69 degrees, within 0.05% of its
+Apply light load bends it to an average of 6.69 degrees, within 0.03% of its
 balance under that load, and Release load lets it spring back to an average of
-5.48, within 0.05% of its balance. Apply heavy load swings it past its safe
+5.48, within 0.02% of its balance. Apply heavy load swings it past its safe
 moment. 27 steps (0.11 s) later, at 22.0 degrees and 1.6 times the safe
 moment, the overload has drained the hinge and it severs. The lab pauses, the
 phase reads Falling and the history records Severed. Run then lets the branch

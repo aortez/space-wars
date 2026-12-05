@@ -1,4 +1,4 @@
-use crate::{Case, MaterialLabState};
+use crate::{Case, Load, MaterialLabState};
 use engine_common::{
     Camera2, RenderColor as C, RenderFrame, RenderLine, RenderPoint as P, RenderPolygon,
     RenderPrimitive as R, RenderText, Stroke,
@@ -131,7 +131,14 @@ fn platen(f: &mut RenderFrame, s: &MaterialLabState, a: &DynamicCompressionSumma
     );
     if s.weight() > 0.0 {
         let tip = platen + 1.5;
-        line(f, -8.5, tip + 0.5 + s.weight() / 8000.0, -8.5, tip, AMBER);
+        line(
+            f,
+            -8.5,
+            tip + 0.5 + s.weight() / Load::Heavy.weight(),
+            -8.5,
+            tip,
+            AMBER,
+        );
         line(f, -8.8, tip + 0.3, -8.5, tip, AMBER);
         line(f, -8.2, tip + 0.3, -8.5, tip, AMBER);
     }
@@ -157,7 +164,7 @@ fn platen(f: &mut RenderFrame, s: &MaterialLabState, a: &DynamicCompressionSumma
     line_on(f, 1, -14.5, permanent, -2.5, permanent, AMBER);
     rect(f, -14.0, platen, 11.0, 1.3, C::rgb(0.16, 0.55, 0.69));
     line(f, -14.0, platen, -3.0, platen, CYAN);
-    text(f, -13.6, platen + 1.1, "20 mass units", 14.0, C::WHITE);
+    text(f, -13.6, platen + 1.1, "37 mass units", 14.0, C::WHITE);
     text(
         f,
         -14.0,

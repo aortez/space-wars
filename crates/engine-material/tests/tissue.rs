@@ -203,7 +203,7 @@ fn simultaneous_failures_come_back_once_in_identity_order() {
     let mut plants = pair();
     let mut integrity = TissueIntegrity::new(table(), &plants).unwrap();
     // The #326 tissue-against-wood rows: one 10 wu/s stone fails the soft
-    // shoot outright and leaves the woody root about 0.70 of its integrity.
+    // shoot outright and leaves the woody root about 0.84 of its integrity.
     hit(&mut integrity, SHOOT, &spaceling(), 10.0);
     hit(&mut integrity, ROOT, &branch(), 10.0);
     let (mut soft, mut wood) = (spaceling().region(), branch().region());
@@ -212,7 +212,7 @@ fn simultaneous_failures_come_back_once_in_identity_order() {
     assert_eq!(integrity.region(SHOOT), Some(&soft));
     assert_eq!(integrity.region(ROOT), Some(&wood));
     assert!(soft.failed());
-    assert!((wood.integrity() - 0.703).abs() < 5.0e-4);
+    assert!((wood.integrity() - 0.838).abs() < 5.0e-4);
 
     // The root then fails at the same boundary; both come back in identity
     // order, once.
@@ -330,7 +330,7 @@ fn dead_wood_bears_its_rest_for_nothing_and_fails_an_overload_on_schedule() {
 
     // A 1.05x overload fails it on the tick it fails the reference plank.
     let overload = SustainedLoad {
-        force: 6300.0,
+        force: 11550.0,
         ..rest()
     };
     let mut reference = branch().region();

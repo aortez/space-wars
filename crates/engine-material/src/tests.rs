@@ -353,7 +353,7 @@ fn doubling_thickness_can_make_a_hit_safe() {
 #[test]
 fn wood_breaks_on_armor_without_armor_loss() {
     let (a, b) = (fixtures::branch(), fixtures::tank());
-    for speed in [15.0, 40.0] {
+    for speed in [15.0, 30.0] {
         let (mut region_a, mut region_b) = fresh(&a, &b);
         let outcome = strike(
             &mut region_a,
@@ -455,7 +455,7 @@ fn exhausted_regions_stay_finite_without_repeated_failure() {
     let pressed = sustained(
         &target,
         SustainedLoad {
-            force: 4000.0,
+            force: 8000.0,
             width: 1.0,
             section: branch.section(1.0),
             duration: TICK,
@@ -468,7 +468,7 @@ fn exhausted_regions_stay_finite_without_repeated_failure() {
     let bent = connection(
         &joint,
         ConnectionLoad {
-            moment: 600.0,
+            moment: 1100.0,
             axial: 50.0,
             duration: TICK,
             measured_plastic_rotation: None,
@@ -793,7 +793,7 @@ fn sustained_overloads_fail_in_bounded_time_and_safe_loads_never_charge() {
 
     // A mild overload: five percent past the safe stress.
     let overload = SustainedLoad {
-        force: 6300.0,
+        force: 11550.0,
         ..rest
     };
     let one = sustained(&region, overload).unwrap();
@@ -833,7 +833,7 @@ fn sustained_overloads_fail_in_bounded_time_and_safe_loads_never_charge() {
 
     // A much larger overload fails sooner.
     let strong = SustainedLoad {
-        force: 9000.0,
+        force: 16500.0,
         ..rest
     };
     let mut crushed_fast = region;
@@ -902,13 +902,13 @@ fn the_fallback_progression_does_not_depend_on_the_step() {
     let (expected, failure) = exact_fallback(
         WOOD,
         plank.region().capacity(),
-        6300.0 / area,
+        11550.0 / area,
         area * plank.section(2.0).depth,
         fixtures::COMMON_TIME,
     );
     for rate in fixtures::STEP_RATES {
         let load = SustainedLoad {
-            force: 6300.0,
+            force: 11550.0,
             width: 2.0,
             section: plank.section(2.0),
             duration: 1.0 / rate,
@@ -935,13 +935,13 @@ fn the_fallback_progression_does_not_depend_on_the_step() {
     let (expected, failure) = exact_fallback(
         WOOD,
         joint.region().capacity(),
-        540.0 / beam.section_modulus(),
+        990.0 / beam.section_modulus(),
         beam.volume() / 3.0,
         fixtures::COMMON_TIME,
     );
     for rate in fixtures::STEP_RATES {
         let load = ConnectionLoad {
-            moment: 540.0,
+            moment: 990.0,
             axial: 0.0,
             duration: 1.0 / rate,
             measured_plastic_rotation: None,
@@ -965,7 +965,7 @@ fn the_fallback_progression_does_not_depend_on_the_step() {
     // One long call charges the work of the ticks it spans, also across the
     // tick that exhausts the plank.
     let tick_load = SustainedLoad {
-        force: 6300.0,
+        force: 11550.0,
         width: 2.0,
         section: plank.section(2.0),
         duration: TICK,
@@ -996,7 +996,7 @@ fn only_the_overloaded_connection_fails() {
             let outcome = bend(
                 joint,
                 ConnectionLoad {
-                    moment: 100.0 * arm,
+                    moment: 200.0 * arm,
                     axial: 0.0,
                     duration: TICK,
                     measured_plastic_rotation: None,
@@ -1146,7 +1146,7 @@ fn markdown_render_lists_every_case_and_material() {
 fn energetic_wood_can_damage_armor_without_a_pair_exception() {
     let (a, b) = (fixtures::branch(), fixtures::tank());
     let mut previous = 0.0;
-    for speed in [15.0, 40.0, 80.0, 120.0, 240.0] {
+    for speed in [15.0, 30.0, 80.0, 120.0, 240.0] {
         let hit = impact(
             &a.region(),
             &b.region(),
@@ -1155,7 +1155,7 @@ fn energetic_wood_can_damage_armor_without_a_pair_exception() {
         )
         .unwrap();
         assert!(hit.failed[0]);
-        if speed <= 40.0 {
+        if speed <= 30.0 {
             assert_eq!(hit.consumed[1], 0.0);
         } else {
             assert!(hit.consumed[1] > previous && hit.yielded[1]);
@@ -1461,7 +1461,7 @@ fn small_sustained_charges_accumulate_at_every_tick_rate() {
 #[test]
 fn pure_axial_fallback_does_not_report_bending_rotation() {
     let joint = Connection::new(WOOD, Beam::new(1.0, 1.0, 2.0)).unwrap();
-    for axial in [-3100.0, 3100.0] {
+    for axial in [-5600.0, 5600.0] {
         let load = ConnectionLoad {
             moment: 0.0,
             axial,
@@ -1576,7 +1576,7 @@ fn bending_and_axial_work_stay_separate_with_measured_or_inferred_motion() {
     let joint = Connection::new(WOOD, beam).unwrap();
     // Pure bending, then combined loading: the latter must still use the
     // combined stress, without axial work contaminating reported rotation.
-    for (moment, axial) in [(550.0, 0.0), (300.0, 1500.0)] {
+    for (moment, axial) in [(1000.0, 0.0), (500.0, 3000.0)] {
         for measured_rotation in [None, Some(0.01)] {
             for measured_extension in [None, Some(0.02)] {
                 let duration = 1.0 / 60.0;

@@ -381,9 +381,9 @@ A closure test recomputes each displayed event's balance from those values.
 
 Representative v2 results:
 
-- A 5 mu branch against the 200 mu tank at 15 or 40 wu/s exhausts its own
-  240 capacity and charges exactly zero to armor. At 80, 120 and 240 wu/s the
-  armor consumes about 881, 2,476 and 11,089 of its 200,000 capacity.
+- A 5 mu branch against the 200 mu tank at 15 or 30 wu/s exhausts its own
+  440 capacity and charges exactly zero to armor. At 80, 120 and 240 wu/s the
+  armor consumes about 1,856, 4,613 and 19,502 of its 200,000 capacity.
 - Fresh shells at 300 wu/s charge about 11,124 to a fresh plate and exhaust it
   on hit 18. Projectiles have their own finite capacity and are fresh for each
   shot; the plate's strength does not decay.

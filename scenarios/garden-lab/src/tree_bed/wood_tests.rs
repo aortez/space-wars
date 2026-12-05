@@ -223,12 +223,15 @@ fn light_snow_bends_a_branch_that_springs_back_when_it_clears() {
     let root = hinge(&bed, RIGHT_ROOT).utilization;
     assert!((0.5..0.8).contains(&root), "the root carries {root}");
     assert!(bed.wood_summary().contains("snow light at [18, 10] |"));
-    // Again clears it, and the branch springs back.
+    // Again clears it, and the branch springs back. Bodies sleep once they
+    // have moved slower than 0.4 cells a second for 2 s, and the branch, its
+    // swing all but spent, falls asleep at the end of one: it hangs within
+    // 0.03 cells of where it hung bare.
     bed.command(Command::LightSnow);
     assert!(bed.wood.snow.is_none());
     let (least, most) = settle(&mut bed, 10.0, RIGHT_TIP);
     assert!(
-        (least - bare).abs() < 0.01 && (most - bare).abs() < 0.01,
+        (least - bare).abs() < 0.03 && (most - bare).abs() < 0.03,
         "cleared, the tip droops {least}..{most}, bare {bare}"
     );
     assert_eq!(bed.wood.breaks, 0);
@@ -1061,12 +1064,13 @@ fn dead_wood_passes_through_the_living_wood_it_lies_in_until_it_is_clear() {
 
     // A cut branch lies in the trunk it grew from. The next step finds all
     // but its first segment clear of living wood, and none is thrown: they
-    // start to fall.
+    // start to fall, none faster than twice what a step of falling gives it.
     cut(&mut bed, [13, 12]);
     assert_eq!(parting(&bed), [true; 5]);
     bed.step_wood(WOOD_DT);
     assert_eq!(parting(&bed), [true, false, false, false, false]);
-    assert!(fastest(&bed) < 0.5, "thrown at {}", fastest(&bed));
+    let falling = engine_rapier::SURFACE_GRAVITY * WOOD_DT;
+    assert!(fastest(&bed) < 2.0 * falling, "thrown at {}", fastest(&bed));
     // The lowest branch catches the rest, and the first hangs on in the
     // trunk.
     hold(&mut bed, 8.0);

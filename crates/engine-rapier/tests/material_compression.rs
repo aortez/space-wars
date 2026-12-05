@@ -1,6 +1,6 @@
 //! Independent driven-platen fixture and downstream public compression contract.
 use engine_core::Vec2;
-use engine_material::{Region, Section, WOOD};
+use engine_material::{Region, Section, fixtures::TEST_WOOD};
 use engine_rapier::world::{
     BodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec, PhysicsId,
     PhysicsWorld, PhysicsWorldConfig, QuarterTurn,
@@ -69,7 +69,7 @@ fn scene(
             world
                 .register_loading_material(
                     token,
-                    Region::new(WOOD, 20.0).unwrap(),
+                    Region::new(TEST_WOOD, 20.0).unwrap(),
                     Section::new(1.0, 1.0),
                 )
                 .unwrap();
@@ -91,7 +91,7 @@ fn scene(
 }
 
 /// Numerical force-displacement integration, independent of the native segment
-/// energy calculation. WOOD/full-face constants are written out deliberately.
+/// energy calculation. TEST_WOOD/full-face constants are written out deliberately.
 #[derive(Default)]
 struct Reference {
     x: f64,

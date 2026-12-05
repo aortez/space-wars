@@ -1,6 +1,6 @@
 //! Dynamic physical-history witnesses, malformed saves and atomic limits.
 use super::*;
-use engine_material::WOOD;
+use engine_material::fixtures::TEST_WOOD;
 
 pub(super) fn body(n: u64) -> BodyId {
     BodyId::new(PhysicsId::new(n), BodyRole::PRIMARY)
@@ -60,7 +60,7 @@ pub(super) fn world() -> PhysicsWorld {
         if role == 1 {
             w.register_loading_material(
                 token,
-                Region::new(WOOD, 20.0).unwrap(),
+                Region::new(TEST_WOOD, 20.0).unwrap(),
                 Section::new(1.0, 1.0),
             )
             .unwrap();

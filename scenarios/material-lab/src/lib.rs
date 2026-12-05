@@ -133,8 +133,8 @@ impl Case {
         match self {
             // A light body strikes a heavier one at rest and rebounds from it.
             Self::WoodWood => Some([
-                body(WOOD, 20.0, -0.5 - 1.0 / 16.0, 6.0),
-                body(WOOD, 40.0, 0.5, 0.0),
+                body(WOOD, 37.0, -0.5 - 1.0 / 16.0, 6.0),
+                body(WOOD, 74.0, 0.5, 0.0),
             ]),
             // Equal masses meet head-on. Armor forces small solver steps; mass
             // 80, the solver's largest, needs the fewest and so stays inside the
@@ -146,23 +146,23 @@ impl Case {
             Self::PairFailure => Some([
                 BodySetup {
                     volume: 0.5,
-                    ..body(WOOD, 20.0, -0.5 - 1.0 / 16.0, 6.0)
+                    ..body(WOOD, 37.0, -0.5 - 1.0 / 16.0, 6.0)
                 },
-                body(WOOD, 40.0, 0.5, 0.0),
+                body(WOOD, 74.0, 0.5, 0.0),
             ]),
             _ => None,
         }
     }
     fn parameters(self) -> (f32, f32, u32) {
         match self {
-            Self::Elastic => (1000.0, 1.0 / 64.0, 512),
-            Self::PlasticReturn => (1000.0, 1.0 / 16.0, 716),
-            Self::Support => (4000.0, 1.0 / 64.0, 512),
-            Self::Overload => (8000.0, 1.0 / 64.0, 272),
-            Self::LoadRelease => (8000.0, 1.0 / 64.0, 768),
+            Self::Elastic => (1850.0, 1.0 / 64.0, 512),
+            Self::PlasticReturn => (1850.0, 1.0 / 16.0, 716),
+            Self::Support => (7400.0, 1.0 / 64.0, 512),
+            Self::Overload => (14800.0, 1.0 / 64.0, 272),
+            Self::LoadRelease => (14800.0, 1.0 / 64.0, 768),
             Self::WoodWood => (0.0, 1.0 / 16.0, 352),
             Self::WoodArmor => (0.0, 1.0 / 16.0, 512),
-            Self::SupportFailure => (8000.0, 1.0 / 64.0, 144),
+            Self::SupportFailure => (14800.0, 1.0 / 64.0, 144),
             Self::PairFailure => (0.0, 1.0 / 16.0, 192),
             Self::RegionSplit => (0.0, split::GAP, 174),
             Self::BranchFailure => (Load::Light.weight(), 0.0, 1024),
@@ -185,8 +185,8 @@ impl Load {
     pub fn weight(self) -> f32 {
         match self {
             Self::Released => 0.0,
-            Self::Light => 1000.0,
-            Self::Heavy => 8000.0,
+            Self::Light => 1850.0,
+            Self::Heavy => 14800.0,
         }
     }
 }
@@ -343,7 +343,7 @@ impl MaterialLabState {
         if self.case.is_branch() {
             return self.branch_weight();
         }
-        -self.world.gravity().y * 20.0
+        -self.world.gravity().y * scene::PLATEN_MASS
     }
     pub fn gravity_impulse(&self) -> f64 {
         self.world
@@ -375,7 +375,7 @@ impl MaterialLabState {
         }
         let changed = self.weight() != load.weight();
         self.world
-            .set_material_dynamic_compression_acceleration(load.weight() / 20.0)
+            .set_material_dynamic_compression_acceleration(load.weight() / scene::PLATEN_MASS)
             .map_err(|reason| {
                 if reason == CompressionRejection::Limit {
                     "Load-change limit reached. Restart the case for a new run.".into()

@@ -1,6 +1,6 @@
 //! Shared public-API rectangle fixture, independent of native history internals.
 use engine_core::Vec2;
-use engine_material::{Region, Section, WOOD};
+use engine_material::{Region, Section, fixtures::TEST_WOOD};
 use engine_rapier::world::{
     BodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderMassProperties, ColliderRole,
     ColliderSpec, PhysicsId, PhysicsWorld, PhysicsWorldConfig, QuarterTurn,
@@ -152,7 +152,7 @@ fn bodies_fixture(
             )
             .unwrap();
         if role == 1 || materials.is_some() {
-            let material = materials.map_or(WOOD, |m| m[role as usize]);
+            let material = materials.map_or(TEST_WOOD, |m| m[role as usize]);
             w.register_loading_material(
                 t,
                 Region::with_remaining(material, 20.0, remaining[role as usize]).unwrap(),

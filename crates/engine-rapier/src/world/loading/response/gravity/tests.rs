@@ -1,5 +1,5 @@
 use super::*;
-use engine_material::{ARMOR, WOOD};
+use engine_material::{ARMOR, fixtures::TEST_WOOD};
 
 pub(super) mod masses;
 mod orientations;
@@ -64,7 +64,7 @@ pub(super) fn world() -> PhysicsWorld {
         world
             .register_loading_material(
                 token,
-                Region::new(if i == 0 { ARMOR } else { WOOD }, 20.0).unwrap(),
+                Region::new(if i == 0 { ARMOR } else { TEST_WOOD }, 20.0).unwrap(),
                 Section::new(1.0, 1.0),
             )
             .unwrap();
