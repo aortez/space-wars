@@ -305,7 +305,8 @@ around its collision shape's perimeter.
 | Ship hull | ship hull | plate around the open-winged hull's 28.35 perimeter, 2 deep into the screen | 88,455, for 100 health | 884.6 |
 | Escape pod hull, in a match | pod hull | plate around the pod's 7.39 perimeter, 1 deep | 17,724, for 100 health | 177.2 |
 | Pilot on foot | pilot tissue | the pilot's capsule, 0.3 deep | 2,632, for 100 health | 26.3 |
-| Asteroid, chip or breakup fragment | asteroid rock | what the body weighed when made, giving way 1 deep behind a struck face | 4,398 per unit of radius | 1,400 |
+| Asteroid, or a breakup piece weighed by its size, such as a ship's or a rover's | asteroid rock | what the body weighed when made, giving way 1 deep behind a struck face | 4,398 per unit of radius | 1,400 |
+| Asteroid's chip or breakup piece | asteroid rock | its share of what the asteroid weighed, giving way 1 deep behind a struck face | 700 per unit of that share | 56 to 654 |
 | Cannon shell | shell | what the shell weighed when fired | 375 for a round, or 4,712 for a classic shell, for 1 health | 375 or 4,712 |
 | Tank's round | shell | the shared cannon's casing, 0.025 | 75, for 1 health | 75 |
 | Rover hull | hull | plate around the chassis's 11.2 perimeter, 2 deep | 8,960, for 25 health | 358.4 |
@@ -323,10 +324,16 @@ energy would need ([#246](https://github.com/aortez/space-wars/issues/246)).
   its region never fails.
 - **Work per point.** A ship or a rover built with more health has more hull,
   not tougher hull, so a point of its health stands for the same work however
-  it was built. Rock takes the same work per point at any size, because its
-  health and its weight both grow with its radius. Two kinds of debris
-  differ: a supplied round's breakup pieces weigh what the round did, and
-  each shell's 1 health stands for what that shell weighs.
+  it was built. An asteroid takes the same work per point at any size,
+  because its health and its weight both grow with its radius, and so does
+  a breakup piece weighed by its size. An asteroid's chip weighs what the
+  asteroid lost in shedding it, and an asteroid's or a supplied round's
+  breakup pieces share what it weighed, while their health follows their
+  own sizes. So a point of health stands for less work in an asteroid's
+  chips and pieces than in the asteroid: 56 in the smallest grit's chip, 534
+  in the pieces of an asteroid that dies at radius 1.15 or more, down to 215
+  in a smaller one's, and up to 654 in the largest boulder's last chip.
+  Each shell's 1 health stands for what that shell weighs.
 - **Region mass.** A hull region is the plate a weapon can harm, which can
   weigh more than its body. A hit takes the body's mass from the physics, not
   from the region.

@@ -626,8 +626,11 @@ pub struct DebrisState {
     pub owner_id: Option<usize>,
     pub spawn_tick: u64,
     rail_launched: bool,
-    /// Explicit projectile inertia, inherited by its breakup pieces. Ordinary
-    /// asteroids and historical shells retain their radius-based mass model.
+    /// A mass apart from the body's size, which it keeps as it shrinks: a
+    /// supplied round's, or the share of a round, an asteroid or a tank that
+    /// one of its chips or breakup pieces carries. Without one, a body weighs
+    /// what its radius gives, as an asteroid and a shell without a set mass
+    /// do.
     inertial_mass: Option<f32>,
     physics_id: u64,
     /// Whether a material weapon shot carries this shell (#330).
@@ -2651,6 +2654,9 @@ fn asteroid_chip_fragments(
             color,
         );
         fragment.spawn_tick = tick;
+        // A chip weighs what its asteroid lost in shrinking as it shed it. Its
+        // size alone would give it the mass of a whole body its size.
+        fragment.inertial_mass = Some(debris_mass(source.base_radius * ASTEROID_CHIP_RADIUS_STEP));
         fragments.push(fragment);
     }
 
@@ -3996,8 +4002,16 @@ fn debris_breakup_fragments(
         tick,
         0xDEB2_0000 ^ debris_index as u64 ^ salt,
     );
-    if let Some(mass) = debris.inertial_mass {
-        // Breaking a light round must not recreate a full asteroid-mass body.
+    // A round's or an asteroid's fragments share what it weighed before it
+    // broke, by their sizes, so that a light round's stay light and an
+    // asteroid's together weigh what it did before its death shrank it. Their
+    // sizes alone would give each the mass of a whole body its size. A shell
+    // without a set mass breaks into pieces weighed by their own sizes.
+    let mass = debris.inertial_mass.or_else(|| {
+        (debris.kind == DebrisKind::Asteroid)
+            .then(|| debris_mass(debris.breakup_radius.max(debris.radius)))
+    });
+    if let Some(mass) = mass {
         let total: f32 = fragments.iter().map(|f| f.mass()).sum();
         for fragment in &mut fragments {
             fragment.inertial_mass = Some(mass * fragment.mass() / total);
@@ -11064,6 +11078,50 @@ mod tests {
                 .iter()
                 .all(|debris| debris.kind == DebrisKind::Fragment)
         );
+    }
+
+    /// An asteroid makes no mass as it chips and breaks up: each chip weighs
+    /// what the asteroid lost in shrinking as it shed it, and its breakup's
+    /// fragments share what it weighed before its death shrank it. By their
+    /// sizes alone, the largest grit's two chips would together weigh 1.6
+    /// times what it did, and the smallest grit's fragments, which are never
+    /// sized below radius 1, 6 times.
+    #[test]
+    fn an_asteroids_chips_and_fragments_together_weigh_what_it_did() {
+        for (radius, chips) in [
+            (DEBRIS_GRIT_RADIUS.0, 0),
+            (DEBRIS_GRIT_RADIUS.0, 1),
+            (DEBRIS_GRIT_RADIUS.1, 2),
+            (DEBRIS_BOULDER_RADIUS.1, 2),
+        ] {
+            let mut state = init_deathmatch_no_asteroids();
+            state.debris.push(DebrisState::new(
+                DebrisKind::Asteroid,
+                Vec2::new(100.0, 100.0),
+                Vec2::ZERO,
+                radius,
+                ASTEROID_DAMAGE_SCALAR,
+                Color::DIM_GREY,
+            ));
+            let mass = state.debris[0].mass();
+            let close = |weight: f32| (weight - mass).abs() < mass * 1.0e-5;
+            let threshold = state.debris[0].asteroid_chip_damage_threshold();
+            let chipping = threshold * (chips as f32 + 0.1);
+            damage_debris(&mut state, 0, chipping, Vec2::X, 0x1234);
+            assert_eq!(state.debris.len(), 1 + chips, "{radius}");
+            let shed: f32 = state.debris[1..].iter().map(|chip| chip.mass()).sum();
+            assert!(close(state.debris[0].mass() + shed), "{radius} {chips}");
+            let fatal = state.debris[0].life_max * (1.0 - DEBRIS_DEATH_LIFE_FACTOR);
+            damage_debris(&mut state, 0, fatal, Vec2::X, 0x1234);
+            assert!(state.debris[0].dead, "{radius} {chips}");
+            spawn_debris_breakup_fragments(&mut state);
+            assert_eq!(state.debris.len(), 4 + chips, "{radius}");
+            let pieces: f32 = state.debris[1 + chips..]
+                .iter()
+                .map(|piece| piece.mass())
+                .sum();
+            assert!(close(shed + pieces), "{radius} {chips} {shed} {pieces}");
+        }
     }
 
     #[test]

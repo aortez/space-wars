@@ -909,6 +909,15 @@ passing close by lifted it off. The 72 tanks left on their planets kept 83.0
 health on average, against 95.7, and 5 kept less than half, one of them
 failing.
 
+Those matches predate the rule that an asteroid's chips and breakup pieces
+share its mass. Before it, a breakup's pieces together weighed 2.6 times the
+asteroid or more. Under that rule, with the same seeds, the garrison's tank
+left its planet for good in 4 of 200 matches under mixed asteroids, 1 into
+space, and in 4 of 80 under heavy ones, 2 into space. The tanks left on their
+planets kept 97.7 and 82.9 health on average. Under heavy asteroids 4 kept
+less than half, and the one tank that failed had left its planet first. These
+counts are within chance of those before the rule.
+
 ## Observations and verification
 
 Claim-enabled scenario observations are version **12**, with a top-level `version` and
