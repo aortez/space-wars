@@ -48,7 +48,13 @@ impl Menu {
 
     pub(crate) fn set_focus(self, window: &MainWindow, index: i32) {
         match self {
-            Self::Pause => window.set_ingame_clock_focus_index(index),
+            Self::Pause => {
+                // A refusal is about the row it was asked of.
+                if index != window.get_ingame_clock_focus_index() {
+                    window.set_clock_activity_refusal("".into());
+                }
+                window.set_ingame_clock_focus_index(index);
+            }
             Self::Launcher => window.set_launcher_settings_focus_index(index),
         }
     }
@@ -258,6 +264,9 @@ pub(crate) fn row(window: &MainWindow, menu: Menu, index: i32) -> Option<Setting
 /// Shows `page` in `menu`, focused on its row named `focus`, or on its first
 /// row.
 pub(crate) fn show(window: &MainWindow, menu: Menu, page: Page, focus: Option<&str>) {
+    if menu == Menu::Pause {
+        window.set_clock_activity_refusal("".into());
+    }
     window.set_clock_menu_page(page.name().into());
     let index = focus
         .and_then(|id| page_rows(window, menu).iter().position(|row| row.id == id))

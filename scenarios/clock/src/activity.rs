@@ -251,8 +251,10 @@ pub struct ActivityRequest {
     /// already answered is not answered again, nor is a number below it.
     pub serial: u64,
     pub activity: ClockActivity,
-    /// What the menu showed the choice would do.
-    pub expected: Outcome,
+    /// What the menu showed the choice would do, or `None` if it showed the
+    /// choice refused. A refused choice is still asked of the Clock, which
+    /// says why and keeps the record of a refused preview.
+    pub expected: Option<Outcome>,
 }
 
 impl ActivityRequest {
@@ -267,7 +269,10 @@ impl ActivityRequest {
         Some(Self {
             serial,
             activity: ClockActivity::decode([bytes[8], bytes[9]])?,
-            expected: Outcome::decode([bytes[10], bytes[11]])?,
+            expected: match [bytes[10], bytes[11]] {
+                [0, 0] => None,
+                outcome => Some(Outcome::decode(outcome)?),
+            },
         })
     }
 }
@@ -283,8 +288,20 @@ pub enum ActivityResult {
     /// The scene is unchanged.
     Unavailable(Refusal),
     /// The choice would now do something other than what its menu showed,
-    /// or a later request has been answered already. Nothing changed.
+    /// or could now happen although its menu showed it refused, or a later
+    /// request has been answered already. Nothing changed.
     Stale,
+}
+
+impl ActivityResult {
+    /// What a person who made the choice is told when it was not made.
+    pub const fn refusal_text(self) -> Option<&'static str> {
+        match self {
+            Self::Accepted(_) => None,
+            Self::Busy(refusal) | Self::Unavailable(refusal) => Some(refusal.text()),
+            Self::Stale => Some("The scene has changed; choose again"),
+        }
+    }
 }
 
 /// The answer to the latest request the run has taken.
@@ -300,7 +317,7 @@ impl crate::ClockAction {
         payload.extend_from_slice(&CLOCK_ACTION_VERSION.to_le_bytes());
         payload.extend_from_slice(&request.serial.to_le_bytes());
         payload.extend_from_slice(&request.activity.encode());
-        payload.extend_from_slice(&request.expected.encode());
+        payload.extend_from_slice(&request.expected.map_or([0, 0], Outcome::encode));
         Action::scenario(CLOCK_ACTION_ACTIVITY, payload)
     }
 
@@ -383,7 +400,7 @@ impl ClockState {
                     ActivityResult::Unavailable(refusal)
                 }
             }
-            Outlook::Ready(outcome) if outcome != request.expected => ActivityResult::Stale,
+            Outlook::Ready(outcome) if request.expected != Some(outcome) => ActivityResult::Stale,
             Outlook::Ready(outcome) => {
                 match request.activity {
                     ClockActivity::PlayDuck(seat) => self.play_duck(seat, outcome),

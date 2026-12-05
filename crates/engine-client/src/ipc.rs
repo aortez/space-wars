@@ -1734,6 +1734,7 @@ fn ui_state(
             clock_selected: clock_menu.map(|menu| crate::clock_menu::selected(window, menu)),
             clock_controls_pending: window.get_clock_controls_pending(),
             clock_settings_error: non_empty(window.get_clock_settings_error().as_str()),
+            clock_activity_refusal: non_empty(window.get_clock_activity_refusal().as_str()),
             game_over_focus_index: window.get_game_over_focus_index(),
             chess_controls,
             chess_selected,
