@@ -540,7 +540,8 @@ impl ClientScenario for ChessClientScenario {
         }
         // The kept game reaches the disk as play pauses, with its clocks as
         // they stand, before anything the pause leads to. Restart opens
-        // chess anew, which reads the file, before this chess closes.
+        // chess anew, which reads the file, before this chess closes, and
+        // the host pauses this chess first, even for R in play.
         let was_paused = self.paused.replace(paused);
         if paused
             && !was_paused

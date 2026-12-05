@@ -769,6 +769,33 @@ fn a_timed_game_keeps_its_clocks_through_a_pause_and_a_restart() {
 }
 
 #[test]
+fn r_restarts_a_timed_game_with_its_clocks_as_they_stood() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join(engine_chess_save::FILE_NAME);
+    let saved = || Checkpoint::decode(&std::fs::read(&file).unwrap()).unwrap();
+    let mut session = Session::keeping_in(directory.path());
+    session.choose(Device::Keyboard, Row::NewGame);
+    session.change(Device::Keyboard, Row::Mode, true);
+    session.change(Device::Keyboard, Row::Time, true);
+    session.choose(Device::Keyboard, Row::Start);
+    session.play(Device::Keyboard, "e2e4");
+    for _ in 0..60 {
+        session.tick();
+    }
+    // R restarts chess in play, with no pause. Black's second of thought
+    // reaches the file before the new chess reads it.
+    let stood = session.chess().clocks().unwrap();
+    session.key(GameKey::Reset);
+    assert_eq!(saved().clocks(), Some(in_millis(stood)));
+    assert_eq!(saved().actions(), 1);
+    session.choose(Device::Keyboard, Row::Continue);
+    let resumed = session.chess().clocks().unwrap();
+    assert_eq!(resumed.white, in_millis(stood).white);
+    assert!(resumed.black < in_millis(stood).black);
+    assert_eq!(session.chess().running(), Some(Color::Black));
+}
+
+#[test]
 fn chess_publishes_a_timed_games_clocks_for_the_control_api() {
     let mut session = Session::new();
     session.tick();

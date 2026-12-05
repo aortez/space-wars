@@ -1681,8 +1681,14 @@ fn replace_scenario(
     current: &mut HostedScenario,
     create: impl FnOnce() -> Result<HostedScenario, HostError>,
 ) -> Result<(), HostError> {
-    // Construction completes before assignment so failure leaves the current
-    // live scenario available for resume, another restart, or launcher return.
+    // The current scenario pauses first, as the pause menu would pause it, so
+    // that what it keeps reaches the disk before its replacement reads it.
+    // R restarts without the pause menu, and chess would otherwise reopen its
+    // timed game with the clocks of its last action. Construction completes
+    // before assignment so failure leaves the current live scenario
+    // available for resume, another restart, or launcher return. The host
+    // pauses play when construction fails.
+    current.set_realtime_paused(true);
     let replacement = create()?;
     current.shutdown_realtime();
     *current = replacement;
