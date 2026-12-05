@@ -318,7 +318,7 @@ fn circled(bodies: &[Body], origin: Vec2) -> [Option<(Vec2, f32)>; 16] {
 /// One guidance training match world: a 600-second round, loose dirt in the
 /// given shape and no asteroid stream, as in the engine client's harness.
 fn match_world(seed: u64, shape: DirtMode) -> SurfaceSortieState {
-    let mut state = SurfaceSortieScenario::init_material_match(seed);
+    let mut state = SurfaceSortieScenario::init_material_match_without_garrison(seed);
     state.set_match_time_limit(Some(Duration::from_secs(600)));
     state.set_asteroid_pressure(MaterialAsteroidSettings::default());
     state.enable_dirt_mode(shape);

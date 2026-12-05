@@ -552,6 +552,11 @@ The next experiment should retain the fixed-input/state-equality checks while
 reducing that packing work; contact/solver cost and rendering remain distinct
 contributors, not effects this cache change claims to eliminate.
 
+The normal match now has a government garrison, which the retained cases
+predate. `picade_physics_probe` records in its capture's `config.json` that the
+match had one, and `ccd_fixed_input` builds the match with a garrison when the
+`config.json` beside the actions it replays says so.
+
 The [live receipt](data/picade-ccd-step-cache-live-v1.json) records the build,
 scope and measurements. Raw statuses, process/thermal samples, logs, deployment
 output, screenshot, client binary and collector/report scripts are retained at

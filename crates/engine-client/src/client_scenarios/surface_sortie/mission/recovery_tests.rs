@@ -72,7 +72,7 @@ fn replay_retained(directory: PathBuf, handoff: bool) {
     if !case["slumping"].as_bool().unwrap() {
         config.slumping = None;
     }
-    let mut host = create_match(
+    let mut host = create_match_without_garrison(
         seed,
         &settings,
         Viewport::new(1024.0, 768.0),

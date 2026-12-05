@@ -863,13 +863,18 @@ are pruned automatically. Reset starts with an empty registry; cloning
 preserves its state. A restart builds a new world from its seed, and a new
 match builds one from a fresh seed, so no tank, wreck or loss carries over.
 
-A match may ask for a garrison as it begins, with
-`SurfaceSortieState::enable_garrisons`. The first planet where no seat starts
-then takes one tank of the initial government. A tank can be placed only while
-the world's material queries are settled, and placing one leaves them stale
-until the next physics, so the world step places the garrison's tank after the
-seats' controls and shots have made their queries and just before its physics.
-Placing it there changes nothing either seat's controls or observations read.
+The normal match has a garrison: `SurfaceSortieScenario::init_material_match`
+asks for one as the match begins, with `SurfaceSortieState::enable_garrisons`,
+and the first planet where no seat starts then takes one tank of the initial
+government. `init_material_match_without_garrison` and
+`init_material_match_layout_without_garrison` build the match and a lab layout
+without one, for tests and development runs that replay or compare with
+matches that had none, among them the frozen training and evaluation worlds.
+A tank can be placed only while the world's material queries are settled, and
+placing one leaves them stale until the next physics, so the world step places
+the garrison's tank after the seats' controls and shots have made their queries
+and just before its physics. Placing it there changes nothing either seat's
+controls or observations read.
 The garrison waits for the first step whose queries are still settled at that
 point: the match's second, unless something earlier in a step leaves them stale
 anywhere in the world, as a ship's hull does while its wings move or the ground
@@ -890,7 +895,20 @@ placed once: nothing replaces it once it is lost. A match where a seat starts on
 every planet, whose planet takes the tank at no site, or whose world already
 holds as many tanks as it may has no garrison, and
 `SurfaceSortieState::garrison` says why, telling ground that can't take a tank
-from admission that ran out of work. No match asks for a garrison yet.
+from admission that ran out of work.
+
+A garrison's tank knocked off its planet is still a tank, and nothing removes it
+but its armor failing. It floats in space or comes down where it lands. The
+world's edge turns it back and the sun stops it, as they do a ship, and a blow
+against the sun costs it what one against rock would. The planet's claim stops
+counting it once it has been off the ground for a second or has moved 8 units
+from where it last touched it, so a seat may then claim the planet. Its guard
+fires only once the tank has stood still against the turning ground of the
+planet nearest it for half a second, so it holds its fire while it flies loose,
+and it drives the tank only on the planet of its post. On another planet's
+ground it counts against both seats there, as any government tank does. A tank's
+routes and placements keep clear of everything its bodies meet but the world's
+edge, which lies far beyond any ground a tank stands on.
 
 A tank runs on a rover's chassis and wheels at four times a rover's density and
 weighs about 32, about what a ship does. Its suspension, motors and brakes are
@@ -925,6 +943,10 @@ and in 7 of the 80 under heavy ones, 1 into space. The tanks left on their
 planets kept 97.7 and 83.6 health on average. Under heavy asteroids 5 kept
 less than half, and none failed. These counts too are within chance of those
 before the rule.
+
+All three surveys predate the rules that the world's edge turns a tank back
+and the sun stops it. A tank that went into space could then fly on out of the
+world or through the sun.
 
 ## Observations and verification
 

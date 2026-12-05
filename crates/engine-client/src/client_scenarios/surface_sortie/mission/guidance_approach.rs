@@ -203,7 +203,7 @@ fn start_match(seed: u64, shape: DirtMode) -> MaterialMissionClientScenario {
     settings.material_combat.loose_dirt = true;
     settings.material_combat.dirt_mode = shape;
     settings.material_combat.asteroids.interval_seconds = 0;
-    let mut boxed = create_match(
+    let mut boxed = create_match_without_garrison(
         seed,
         &settings,
         Viewport::new(800.0, 480.0),

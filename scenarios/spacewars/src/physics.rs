@@ -181,6 +181,14 @@ pub(super) fn tank_material_groups() -> CollisionGroups {
     CollisionGroups::new(GROUP_TANK, GROUP_MATERIAL)
 }
 
+/// What a tank's routes and placements keep clear of: everything its bodies
+/// meet but the world's edge, a polyline the route query can't test, which
+/// lies far beyond any ground a tank stands on.
+pub(super) fn tank_clearance_groups() -> CollisionGroups {
+    let groups = tank_spec().collision_groups;
+    CollisionGroups::new(groups.memberships, groups.filter & !GROUP_WORLD)
+}
+
 /// What a tank's round meets: every solid, from launch.
 pub(super) fn tank_round_groups() -> CollisionGroups {
     debris_collision_groups(None, true)
@@ -1556,7 +1564,12 @@ impl SpacewarsPhysics {
         collider.friction = 0.0;
         collider.collision_groups = CollisionGroups::new(
             GROUP_WORLD,
-            GROUP_ALL_SHIPS | GROUP_DEBRIS | GROUP_ROVER | GROUP_BODY | GROUP_SPACELING,
+            GROUP_ALL_SHIPS
+                | GROUP_DEBRIS
+                | GROUP_ROVER
+                | GROUP_TANK
+                | GROUP_BODY
+                | GROUP_SPACELING,
         );
         collider.solver_groups = collider.collision_groups;
         let inserted = self.world.insert_body(
@@ -1581,7 +1594,7 @@ impl SpacewarsPhysics {
         collider.restitution = PLANET_ELASTICITY;
         collider.collision_groups = CollisionGroups::new(
             GROUP_BODY | GROUP_SUN,
-            GROUP_ALL_SHIPS | GROUP_DEBRIS | GROUP_BODY | GROUP_SPACELING,
+            GROUP_ALL_SHIPS | GROUP_DEBRIS | GROUP_BODY | GROUP_SPACELING | GROUP_TANK,
         );
         collider.solver_groups = collider.collision_groups;
         let inserted = self.world.insert_body(
