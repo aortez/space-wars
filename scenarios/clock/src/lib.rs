@@ -1,5 +1,8 @@
 //! Deterministic low-resolution clock scenario.
 
+mod activity;
+#[cfg(test)]
+mod activity_tests;
 mod arena;
 #[cfg(test)]
 mod arena_contract;
@@ -72,6 +75,10 @@ pub mod water_fixture;
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use std::time::Duration;
 
+pub use activity::{
+    ActivityAnswer, ActivityChoice, ActivityGroup, ActivityRequest, ActivityResult, ClockActivity,
+    Outcome as ActivityOutcome, Outlook as ActivityOutlook, Refusal as ActivityRefusal,
+};
 pub use arena::{
     ARENA_CAPACITY, ArenaAccounting, MAX_ARENA_CLAIMS, MAX_RESIDENT_CLAIMS, Population, Remap,
     Unavailable,
@@ -126,6 +133,7 @@ pub const CLOCK_ACTION_PLAYER_DUCK_INPUT: u32 = 8;
 pub const CLOCK_ACTION_SET_TIME_UNKNOWN: u32 = 9;
 // Kind 10 carried a theme on its own (#457) until the theme became a setting
 // (#458). It is not reused.
+pub const CLOCK_ACTION_ACTIVITY: u32 = 11;
 pub use player::ClockDuckInput;
 pub const CLOCK_OBSERVATION_VERSION: u16 = 2;
 
@@ -190,6 +198,8 @@ pub enum ClockAction {
     NextEvent,
     TogglePlayerDuck(u8),
     PlayerDuckInput(ClockDuckInput),
+    /// A numbered choice from a menu of activities (#409).
+    Activity(ActivityRequest),
 }
 
 impl ClockAction {
@@ -276,6 +286,7 @@ impl ClockAction {
             (CLOCK_ACTION_PLAYER_DUCK_INPUT, 16) => {
                 ClockDuckInput::decode(&payload[2..]).map(Self::PlayerDuckInput)
             }
+            (CLOCK_ACTION_ACTIVITY, 14) => Self::decode_activity(&payload[2..]),
             (CLOCK_ACTION_NEXT_EVENT, 2) => Some(Self::NextEvent),
             (CLOCK_ACTION_SET_TIME_UNKNOWN, 2) => Some(Self::SetTimeUnknown),
             (CLOCK_ACTION_SET_READING, 5) => {
@@ -624,6 +635,8 @@ pub struct ClockState {
     floor_light: Vec<lamps::light::FloorSample>,
     player_duck_sequence: u64,
     player_seed: u64,
+    /// The answer to the latest activity request the run has taken.
+    activity_answer: Option<ActivityAnswer>,
     font_rng: StdRng,
     font_change_pending: bool,
     font_rotation_pending: bool,
@@ -1550,11 +1563,10 @@ impl ClockState {
     /// there.
     fn chess_notice(&self) -> Option<&'static str> {
         self.chess_visit.as_ref().map(|visit| {
-            if visit.packing() {
-                "The birds are packing up their chess board"
-            } else {
-                "The birds are playing chess"
+            ActivityRefusal::ChessVisit {
+                packing: visit.packing(),
             }
+            .text()
         })
     }
 
@@ -2157,93 +2169,113 @@ impl ClockState {
     }
 
     fn preview_event(&mut self, kind: ClockEventKind) {
-        if self.event_blocked_by_unknown_time(kind) {
-            self.refuse_while_time_unknown();
-        } else if self.heard_the_time() {
-            // A visit to the board that is turned away leaves a record of
-            // why, for the same reason the notice below gives.
-            if kind == ClockEventKind::Chess
-                && let Err(refusal) = self.chess_admission()
-            {
-                self.note_chess_refusal(refusal);
-            }
-            // The birds at the chess board have the scene to themselves, and
-            // no preview takes it from them.
-            if let Some(notice) = self.chess_notice() {
-                self.event_notice = Some((notice, self.schedule.tick + 2 * u64::from(FIXED_HZ)));
-                return;
-            }
-            // Chess waits for everyone else to go, the event under way
-            // among them: a preview of it replaces nothing.
-            if kind == ClockEventKind::Chess
-                && let Some(refusal) = self.chess_refusal()
-            {
-                self.event_notice = Some((
-                    refusal.notice(),
-                    self.schedule.tick + 2 * u64::from(FIXED_HZ),
-                ));
-                return;
-            }
-            if self.event_blocked_by_tanks(kind) {
-                self.event_notice = Some(("Tanks is using the arena", self.schedule.tick + 120));
-                return;
-            }
-            if kind == ClockEventKind::Grass && !self.config.events.grass {
-                self.grass_refusal = Some("Future grass seeding is disabled");
-                return;
-            }
-            if kind == ClockEventKind::Grass && self.ceiling.phase != ceiling::Phase::Closed {
-                self.grass_refusal = Some("Ceiling opening is already active");
-                return;
-            }
-            if self.event_blocked_by_crow(kind) {
-                self.event_notice = Some(("Crow is already visiting", self.schedule.tick + 120));
-                return;
-            }
-            if self.event_blocked_by_spider(kind) {
-                let notice = if self.spider_visit.is_none() {
-                    "The spider waits for the visitor or event to finish"
-                } else if kind == ClockEventKind::Spider {
-                    "Spider is already visiting"
-                } else {
-                    "Spider is visiting"
-                };
-                self.event_notice = Some((notice, self.schedule.tick + 2 * u64::from(FIXED_HZ)));
-                return;
-            }
-            if self.event_blocked_by_duck(kind) {
-                self.event_notice = Some((
-                    if self.player_duck_session().is_some() {
-                        "Dismiss your duck to preview this event"
-                    } else {
-                        "Wait for the duck, or take control and dismiss it"
-                    },
-                    self.schedule.tick + 2 * u64::from(FIXED_HZ),
-                ));
-                return;
-            }
-            // The arena refuses before anything changes, the event this one
-            // would replace included.
-            if let Some(unavailable) = self.event_blocked_by_arena(kind) {
-                self.arena.count_refusal();
-                self.event_notice = Some((
-                    unavailable.notice(),
-                    self.schedule.tick + 2 * u64::from(FIXED_HZ),
-                ));
-                return;
-            }
-            // A deliberate preview replaces an event, including its temporary
-            // physics/appearance, but keeps the instance, clock and event IDs.
-            // A visitor comes in beside whatever is running, and the birds
-            // come to the board only when nothing is.
-            if !matches!(
-                kind,
-                ClockEventKind::Crow | ClockEventKind::Spider | ClockEventKind::Chess
-            ) {
-                self.finish_event();
-            }
-            self.start_preview(kind);
+        // A visit to the board that is turned away leaves a record of why,
+        // for the same reason the notice gives.
+        if kind == ClockEventKind::Chess
+            && self.heard_the_time()
+            && !self.event_blocked_by_unknown_time(kind)
+            && let Err(refusal) = self.chess_admission()
+        {
+            self.note_chess_refusal(refusal);
         }
+        match self.event_refusal(kind) {
+            None => self.begin_preview(kind),
+            Some(refusal) => self.refuse_preview(kind, refusal),
+        }
+    }
+
+    /// Why the deliberate preview of `kind` cannot start now, if it cannot.
+    /// It changes nothing, so a menu can ask it of every event.
+    pub(crate) fn event_refusal(&self, kind: ClockEventKind) -> Option<ActivityRefusal> {
+        if self.event_blocked_by_unknown_time(kind) {
+            return Some(ActivityRefusal::TimeUnknown);
+        }
+        if !self.heard_the_time() {
+            return Some(ActivityRefusal::NoTime);
+        }
+        // The birds at the chess board have the scene to themselves, and no
+        // preview takes it from them.
+        if let Some(visit) = &self.chess_visit {
+            return Some(ActivityRefusal::ChessVisit {
+                packing: visit.packing(),
+            });
+        }
+        // Chess waits for everyone else to go, the event under way among
+        // them: a preview of it replaces nothing.
+        if kind == ClockEventKind::Chess
+            && let Some(refusal) = self.chess_refusal()
+        {
+            return Some(ActivityRefusal::Chess(refusal));
+        }
+        if self.event_blocked_by_tanks(kind) {
+            return Some(ActivityRefusal::Tanks);
+        }
+        if kind == ClockEventKind::Grass && !self.config.events.grass {
+            return Some(ActivityRefusal::GrassOff);
+        }
+        if kind == ClockEventKind::Grass && self.ceiling.phase != ceiling::Phase::Closed {
+            return Some(ActivityRefusal::CeilingOpen);
+        }
+        if self.event_blocked_by_crow(kind) {
+            return Some(ActivityRefusal::Crow);
+        }
+        if self.event_blocked_by_spider(kind) {
+            return Some(if self.spider_visit.is_some() {
+                ActivityRefusal::SpiderVisiting
+            } else {
+                ActivityRefusal::SpiderWaits
+            });
+        }
+        if self.event_blocked_by_duck(kind) {
+            return Some(match self.player_duck_session() {
+                Some((_, seat)) => ActivityRefusal::PlayerDuck(seat),
+                None => ActivityRefusal::Duck,
+            });
+        }
+        // The arena refuses before anything changes, the event this one
+        // would replace included.
+        self.event_blocked_by_arena(kind)
+            .map(ActivityRefusal::Arena)
+    }
+
+    /// Says over the scene why the preview of `kind` did not start.
+    fn refuse_preview(&mut self, kind: ClockEventKind, refusal: ActivityRefusal) {
+        let soon = self.schedule.tick + 2 * u64::from(FIXED_HZ);
+        let notice = match refusal {
+            // Nothing is said before the clock has word on the time.
+            ActivityRefusal::NoTime => return,
+            ActivityRefusal::TimeUnknown => return self.refuse_while_time_unknown(),
+            ActivityRefusal::GrassOff | ActivityRefusal::CeilingOpen => {
+                self.grass_refusal = Some(refusal.text());
+                return;
+            }
+            ActivityRefusal::Tanks | ActivityRefusal::Crow => {
+                (refusal.text(), self.schedule.tick + 120)
+            }
+            ActivityRefusal::SpiderVisiting if kind == ClockEventKind::Spider => {
+                ("Spider is already visiting", soon)
+            }
+            ActivityRefusal::Duck => ("Wait for the duck, or take control and dismiss it", soon),
+            ActivityRefusal::PlayerDuck(_) => ("Dismiss your duck to preview this event", soon),
+            ActivityRefusal::Arena(_) => {
+                self.arena.count_refusal();
+                (refusal.text(), soon)
+            }
+            _ => (refusal.text(), soon),
+        };
+        self.event_notice = Some(notice);
+    }
+
+    /// Starts the deliberate preview of `kind`, which nothing refuses. It
+    /// replaces the event under way, including its temporary physics and
+    /// appearance, but keeps the instance, clock and event IDs. A visitor
+    /// comes in beside whatever is running, and the birds come to the board
+    /// only when nothing is.
+    fn begin_preview(&mut self, kind: ClockEventKind) {
+        if !Self::comes_beside(kind) {
+            self.finish_event();
+        }
+        self.start_preview(kind);
     }
 
     fn next_event(&mut self) {
@@ -3169,6 +3201,7 @@ impl Scenario for ClockScenario {
             floor_light: Vec::new(),
             player_duck_sequence: 0,
             player_seed: seed ^ 0x504c_4159_4455_434b,
+            activity_answer: None,
             font_rng: StdRng::seed_from_u64(seed ^ 0x464f_4e54),
             font_change_pending: true,
             font_rotation_pending: false,
@@ -3194,6 +3227,7 @@ impl Scenario for ClockScenario {
                 ClockAction::NextEvent => state.next_event(),
                 ClockAction::TogglePlayerDuck(player) => state.toggle_player_duck(player),
                 ClockAction::PlayerDuckInput(input) => state.apply_player_duck_input(input),
+                ClockAction::Activity(request) => state.apply_activity(request),
             }
         }
         // A reading or the settings may have changed the theme. Before the
