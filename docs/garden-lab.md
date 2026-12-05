@@ -450,7 +450,12 @@ sway could catch a young tree's load on the low swing, and the tree would grow
 more wood than its hinges hold. So 4 s of the lab's updates at 16x, or 1 s at
 64x, leave the bed as 8 s at 8x do, body for body. An air drag of 1 per second
 settles a branch within seconds, rather than the most of a minute wood's own
-damping would take. Living wood is solid to all but living wood: dead wood and
+damping would take. The world's solver takes four passes without bias in each of
+its four iterations, where engine-rapier's default is one. They take out the
+speed it gives overlapping bodies to push them apart, so a pile of dead wood
+comes to rest at once rather than jolting now and then, and wood bends about a
+twentieth further than it would with four times the iterations. Living wood is
+solid to all but living wood: dead wood and
 loose snow land on it, and it lands on the dirt. Living wood passes living
 wood, since its segments overlap where they join, and the two bodies of a hinge
 never touch. A trunk's foot stands half in the dirt, and passes through it.
@@ -527,37 +532,37 @@ wood that dies or falls slides off. Resting the wood clears the snow.
 
 With seed 42 at tick 600, held there, the grown conifer's most loaded hinge is
 the root of its lowest branch toward the grass, six cells of wood, five of size
-two and a tip of size one. Its own weight holds that hinge at 0.31 of its safe
-load, after a first swing to 0.55, and its tip droops 0.28 cells, after a first
-swing to 0.51. The tip settles within 0.01 cells in 6 s, and without the air's
-drag it would take 42 s. The thicker lowest branch on the other side droops
-0.15. Each droop includes the 0.015 cells the whole tree sinks on its roots.
-Light snow on the first branch's tip doubles its droop to 0.60 cells, at 0.61
-of the root's safe load, after swinging it to 0.67; laid at its full weight at
-once, it would swing it to 0.81. Cleared, the branch springs back to within
-0.01 of where it hung. Heavy snow bends it to 1.23 cells at its tip and breaks
-its root 1.00 s after it is laid, at 1.2 times the safe load. The broken branch
-first touches the dirt a third of a second later, and the snow lands by its
-tip. The same light snow adds 0.17 cells to the thicker branch's tip against
-0.32 to the thinner one's, and laid by the trunk on the thinner branch's first
-segment, it adds 0.01, a thirtieth as much, to that branch's tip. With the
+two and a tip of size one. Its own weight holds that hinge at 0.30 of its safe
+load, after a first swing to 0.58, and its tip droops 0.18 cells, after a first
+swing to 0.35. The tip settles within 0.01 cells in 4.5 s, and without the air's
+drag it would take 23 s. The thicker lowest branch on the other side droops
+0.11. Each droop includes the 0.015 cells the whole tree sinks on its roots.
+Light snow on the first branch's tip doubles its droop to 0.39 cells, at 0.61 of
+the root's safe load, after swinging it to 0.41; laid at its full weight at
+once, it would swing it a third further. Cleared, the branch springs back to
+within 0.01 of where it hung. Heavy snow bends it to 0.80 cells at its tip and
+breaks its root 0.87 s after it is laid, at 1.2 times the safe load. The broken
+branch first touches the dirt half a second later, and the snow lands by its
+tip. The same light snow adds 0.12 cells to the thicker branch's tip against
+0.21 to the thinner one's, and laid by the trunk on the thinner branch's first
+segment, it adds 0.01, a fifteenth as much, to that branch's tip. With the
 clock running, the conifer answers the light snow on the tip ([Wood and roots
 that answer strain](#wood-and-roots-that-answer-strain-214)).
 
 A branch that falls lands on the branch below. On the grass's side the second
 tier's branch, five cells of wood, hangs two cells above the lowest. Cut away,
-it lands on the lowest branch with a blow that loads its root to 0.90 of its
-safe load, and then lies on it, 3 cells above the dirt: the root carries 0.52
-where it carried 0.30, and its tip droops 0.42 cells where it drooped 0.27. The
-third tier's branch, four cells of wood, cut away instead, lands on the
-second's, whose root then carries 0.36 where it carried 0.20. Cut away in turn,
-the second tier's branch drops with what it carried onto the lowest, which
-breaks 0.8 s later at 1.31 of its safe load, and the three branches lie on the
-dirt. Under light snow on its tip the lowest branch carries 0.61, and the
-second tier's branch alone, cut onto it, breaks it 1.1 s later. Light snow on
-the tip of the third tier's branch away from the grass slides off when that
-branch is cut, and comes to rest with it on the second's, which holds both at
-0.31. On the grass's side, the second tier's branch breaks under them.
+it lands on the lowest branch with a blow that loads its root past its safe
+load, to 1.09, without breaking it, and then lies on it, 3 cells above the dirt:
+the root carries 0.52 where it carried 0.30, and its tip droops 0.28 cells where
+it drooped 0.18. The third tier's branch, four cells of wood, cut away instead,
+lands on the second's, whose root then carries 0.35 where it carried 0.20. Cut
+away in turn, the second tier's branch drops with what it carried onto the
+lowest, which breaks 0.75 s later at 1.59 of its safe load, and the three
+branches lie on the dirt. Under light snow on its tip the lowest branch carries
+0.61, and the second tier's branch alone, cut onto it, breaks it 0.85 s later.
+Light snow on the tip of the third tier's branch away from the grass slides off
+when that branch is cut, and comes to rest with it on the second's, which holds
+both at 0.32. On the grass's side, the second tier's branch breaks under them.
 
 Cut away at tick 600, the lowest branch toward the grass, six segments with two
 needles and a cone, takes 332 nutrients and 324 each of water and energy with
@@ -571,22 +576,23 @@ at 16x. It then lies grey, and its tissue leaves the plants.
 Made physical at tick 600 and held there 8 s while it settles, then growing on
 at 16x, the conifer and the young trees from its seeds gain 25 segments in a
 minute, to tick 1560, and segments are reshaped 129 times. No hinge is refused
-or breaks. Checked every 5 s, none carries more than 0.29 of its safe load, and
-no segment lies more than 0.006 cells from the wood it hangs from. No hinge is
+or breaks. Checked every 5 s, none carries more than 0.31 of its safe load, and
+no segment lies more than 0.004 cells from the wood it hangs from. No hinge is
 strained, so through the minute the trees grow exactly as at rest: a bed whose
 wood rests reaches the same tissues, stores and ledger at the same tick. The
-minute of the lab's updates takes 19% more processor time than at rest, 5.45 s
-against 4.56 s at the best of five runs each on a busy machine; the wood alone,
+minute of the lab's updates takes 12% more processor time than at rest, 5.17 s
+against 4.61 s at the best of five runs each on a busy machine, where with one
+pass without bias it took 19% more; the wood alone,
 before it stood on roots or moved faster above 8x, took 9% more. It ends with
 110 bodies, four of them the trees' roots. The light's work counts each living
 segment and root plate it passes as a collider record, 14,740 against 134 at
 rest, with the same rays and footprints. Growing on at once instead, the trees
 decide during the first swing, which strains the lowest branch's root, and from
-tick 603 they grow otherwise ([Wood and roots that answer
+tick 602 they grow otherwise ([Wood and roots that answer
 strain](#wood-and-roots-that-answer-strain-214)), though in the minute the bed
 gains the same 25 segments and ends with the same 110 bodies. Heavy snow laid
-after 8 s of that growth breaks the whole lowest branch from the trunk half a
-second later, at tick 735, as the snow's weight finishes building up. Made
+after 8 s of that growth breaks the whole lowest branch from the trunk 0.43 s
+later, at tick 734, before the snow's weight has built up. Made
 physical at tick 30 and run at 64x, the grove reaches 102 segments by tick 2000
 without a break. Without water at 64x from tick 600, the conifer dies at tick
 777, and its 54 segments stand as dead wood without a break.
@@ -613,7 +619,7 @@ next tick. Physical, the only dead wood by then is that top, two segments.
 
 The pictures are from the window-free renderer without the text. The first four
 have the trees growing at 16x: 8 s after the wood became physical at tick 600,
-0.45 s after heavy snow was laid, 3 s after that, and at tick 1103, 2 s after
+0.4 s after heavy snow was laid, 3 s after that, and at tick 1103, 2 s after
 the conifer died of the drought that turning the water off at 64x began. The
 last two hold the trees' clock at tick 600, so the branches cut away live on as
 they lie: 8 s after the third tier's branch
@@ -675,17 +681,18 @@ second's, which carries more for it, and that the second's, cut in turn, breaks
 the lowest under the two, leaving all three on the dirt as one tangle, since
 each lay in the next where it died, with one hinge gone for each cut and the
 break; that the three lowest branches toward the grass, cut from the lowest up,
-land on one another on the dirt, each a piece and a tangle of its own, and hold
-their place; that a cut branch's first segment alone goes on passing through
-living wood, that none is thrown, that at rest all of it falls to the dirt,
-and that physical again the segment lying in the rebuilt trunk passes through
-it without moving; and that snow on the tip of the third tier's branch away
-from the grass slides off when the branch is cut and comes to rest on it, on
-the branch below. With a young tree planted at x 26 at tick 550, the cut at
-tick 650 and the seed in the grass, at rest and physical, it checks that the
-young tree's bare tip under the seedling grows into its cell once and waits
-there, that it grows a needle above it once the seedling's top is gone, and
-that physical, only that top, two segments, falls as dead wood. The window-free
+land on one another on the dirt, each a piece and a tangle of its own, and rest
+there, none of their segments moving in 20 s; that a cut branch's first segment
+alone goes on passing through living wood, that none is thrown, that at rest all
+of it falls to the dirt, and that physical again the segment lying in the
+rebuilt trunk passes through it without moving; and that snow on the tip of the
+third tier's branch away from the grass slides off when the branch is cut and
+comes to rest on it, on the branch below. With a young tree planted at x 26 at
+tick 550, the cut at tick 650 and the seed in the grass, at rest and physical,
+it checks that the young tree's bare tip under the seedling grows into its cell
+once and waits there, that it grows a needle above it once the seedling's top is
+gone, and that physical, only that top, two segments, falls as dead wood. The
+window-free
 `garden_render_contract_tree_bed_physical_wood_bends_breaks_falls_and_dies_standing`
 counts living wood, grey wood and snow pixels at both viewports, and checks that
 the broken branch, living on, is not drawn grey, and
@@ -757,17 +764,18 @@ it can rest away from where it grew ([Trenches and loose
 dirt](#trenches-and-loose-dirt-225)).
 
 With its root toward the grass cut away, and the six beyond it, the conifer at
-tick 600 leans 0.50 degrees in the breeze on the 21 anchors left, the most
-loaded at 0.41. Its clock running at 1x, it grows four roots back at tick 601,
+tick 600 leans 0.46 degrees in the breeze on the 21 anchors left, the most
+loaded at 0.39. Its clock running at 1x, it grows four roots back at tick 601,
 the most loaded of them carrying 0.01 at its first step. Once they hold, the
-most loaded of them carries 0.30, the old anchors 0.22 at most, and the tree
-leans 0.26 degrees. In the calm again it stands at 0.036 degrees, every anchor
-within 0.0003 of what it carries in the tree that grew the same four roots back
-in the calm. Had the roots held where they joined, they would have carried 0.01
-at most in the breeze, and in the calm they would have held the tree more than
-seven times as far over, toward the lean they grew under. Had they taken hold
-in a single step, the most loaded would have carried 0.43 at once before it
-settled to the same 0.30.
+most loaded of them carries 0.29, the old anchors 0.22 at most, and the tree
+leans 0.25 degrees. In the calm again it stands at 0.044 degrees, where the tree
+that grew the same four roots back in the calm stands at 0.036, and every anchor
+carries within 0.006 of what it carries in that tree: the bodies come to rest
+and sleep a little short of where that tree's do. Had the roots held where they
+joined, they would have carried 0.01 at most in the breeze, and in the calm they
+would have held the tree 0.26 degrees over, nearly six times as far, toward the
+lean they grew under. Had they taken hold in a single step, the most loaded
+would have carried 0.42 at once before it settled to 0.30.
 
 **Wind** is the bed's sideways load, toward the grass: calm, a breeze and a
 gale in turn, of 2 and 6 per unit of sail. It makes the wood physical if it is
@@ -783,14 +791,16 @@ Fallen wood lies where it fell. Resting the wood drops the wind.
 With seed 42 at tick 600, held there, the grown conifer's wood weighs 29.4 and
 its 28 roots 8.4. Its anchors carry that weight between them, the most loaded
 at 0.12 of its safe load, and the tree sinks 0.015 cells on them. The breeze
-pushes it with 69, a fifth of its weight: it leans 0.30 degrees on its roots,
-its top moves 0.7 cells toward the grass, and the most loaded anchor carries
+pushes it with 85, under a quarter of its weight, and its anchors carry 78 of
+that toward the grass: it leans 0.28 degrees on its roots, its top moves 0.4
+cells toward the grass, and the most loaded anchor carries
 0.25. That anchor is the root that reaches farthest toward the grass and
-deepest, at [14, 1]. The gale pushes the tree with 222, three fifths of its
-weight: it leans 0.94 degrees and its top moves 2.1 cells. The root beside its
-foot to lee, at [13, 7], now carries the most, 0.60, and the one at [14, 1]
-0.58; the trunk's foot carries 0.49 and its most loaded hinge, on the thin
-trunk at [12, 17], 0.57. The dirt holds its windward roots down and its lee
+deepest, at [14, 1]. The gale pushes the tree with 267, nearly three quarters of
+its weight, and its anchors carry 244 of that: it leans 0.85 degrees and its top
+moves 1.2 cells. The root beside its foot to lee, at [13, 7], now carries the
+most, 0.58, and the one at [14, 1] 0.55; the trunk's foot carries 0.46 and its
+most loaded hinge, on the thin trunk at [12, 17], 0.54. The dirt holds its
+windward roots down and its lee
 roots up: the column of roots farthest to windward, which pressed on the dirt
 in the calm, now pulls up on it. Nothing lets go, and in the calm again the
 tree stands as it stood.
@@ -798,18 +808,18 @@ tree stands as it stood.
 Roots cut away leave the rest to carry more. The root that leaves the seed
 toward the grass has six more beyond it, and the one on the other side five.
 With either cut, the conifer still stands in the gale, its most loaded anchor
-carrying up to 0.96 or 0.95 of its safe load. With both cut, 15 anchors hold it
-in the calm, at 0.20 at most. The same gale then pulls them out: the first lets
-go 2.5 s after the wind begins to rise, as the gale's push nears its full
-strength, with the tree leaning 1.8 degrees, and the other 14 follow within 0.8
-s. Uprooted, the tree goes over toward the grass and comes to rest within 10 s
-of the wind beginning to rise. It lies on its branches, reaching 15.0 cells
-from where it stood, with its root plate turned 90 degrees out of the dirt. Ten
+carrying up to 0.91 of its safe load either way. With both cut, 15 anchors hold
+it in the calm, at 0.20 at most. The same gale then pulls them out: the first
+lets go 2.45 s after the wind begins to rise, as the gale's push nears its full
+strength, with the tree leaning 1.7 degrees, and the other 14 follow within 0.82
+s. Uprooted, the tree goes over toward the grass and comes to rest within 10.4 s
+of the wind beginning to rise. It lies on its branches, reaching 16.3 cells from
+where it stood, with its root plate turned 90 degrees out of the dirt. Eleven
 of its dead hinges break in the fall, and all 54 segments stay in the bed.
 
 At tick 1200 the conifer, on 28 roots, and the three young trees from its
 seeds, on 12, 4 and 11, stand in the gale with their most loaded anchors at
-0.60, 0.69, 0.05 and 0.34. Made physical at tick 600 and held 8 s, then growing
+0.58, 0.64, 0.05 and 0.33. Made physical at tick 600 and held 8 s, then growing
 on at 16x for a minute, the trees end on 55 anchors with none above 0.12 when
 checked every 5 s, none let go, and they grow exactly as at rest. The conifer
 killed by drought stands on its dead roots' 28 anchors, and leans in the gale
@@ -865,11 +875,12 @@ drought stands on the anchors its roots had and leans in the gale; that from
 tick 300 every root the trees grow is anchored before the next step, with the
 plate as heavy as its roots; and that with its root toward the grass cut in the
 breeze, the four roots the conifer grows back carry less than 0.05 at their
-first step, where taking hold at once would load them to 0.43, are still taking
+first step, where taking hold at once would load them to 0.42, are still taking
 hold 3.5 s after they join and hold by 4 s, carry over 0.25 while the old
 anchors carry less and the tree leans less, and leave it in the calm as the
-tree that grew them back in the calm stands, within 0.001 of each anchor's
-load. It checks that an anchor that gives way in the step that moving the shade
+tree that grew them back in the calm stands, within 0.01 of each anchor's load
+and a hundredth of a degree of its lean. It checks that an anchor that gives way
+in the step that moving the shade
 takes lets go there, even one whose root is still taking hold. It checks that
 resting takes the living roots' bodies and the wind, and that roots and a
 trunk's foot cut loose by hand fall out of the bed and are cleared.
@@ -921,7 +932,7 @@ roots that reach past the trench to lee still grip the bed. The block lies
 where it was, and the tree leans 0.1 degrees toward the trench. Dug from
 windward a column at a time instead, each through the column's lowest root,
 trenches through columns 10, 11 and 12 leave 23, 16 and 9 anchors, and the tree
-leans 0.05, 0.21 and 0.68 degrees toward them. The next, through column 13,
+leans 0.06, 0.24 and 0.64 degrees toward them. The next, through column 13,
 leaves only the two roots past it. The tree's weight pulls them out within a
 second, at up to 1.4 times their safe load, and the tree is uprooted.
 
@@ -930,23 +941,25 @@ loose the 72 cells beyond it, with the anchors of the young trees' 13 roots and
 none of the conifer's. The second goes to lee, through column 15, and cuts
 loose the conifer's root ball: the five columns its roots fill, 40 cells, with
 all 28 anchors. In the calm the tree stands on it as it stood on fixed ground.
-On fixed ground the gale leans the conifer 0.94 degrees. Here it tips the root
-ball into the trench to lee, until 3.1 s after the wind begins to rise the
+On fixed ground the gale leans the conifer 0.85 degrees. Here it tips the root
+ball into the trench to lee, until 3.2 s after the wind begins to rise the
 ball's top corner meets the trench's far wall, one cell across and eight deep,
-with the ball turned 7.2 degrees and the tree leaning 7.8. Every root holds
-until then. The wall stops the ball short, and the tree lurches on to 9.0
-degrees, loading its anchors to up to 1.13 of their safe load. The first lets
-go at 3.45 s and the rest follow, and at 4.0 s the tree is uprooted and goes
-over dead toward the grass. Nine of its hinges break, the first at 3.5 s and
-the last by 5.6 s, and its wood comes to rest 2.5 to 12.2 cells past where its
+with the ball turned 7.1 degrees and the tree leaning 7.7. Every root holds
+until then. The wall stops the ball short, and the tree lurches on to 9.2
+degrees, loading its anchors to up to 1.30 of their safe load. The first lets go
+at 3.38 s and the rest follow, and at 3.85 s the tree is uprooted and goes over
+dead toward the grass. Eight of its hinges break, the first at 3.5 s and the
+last by 5.5 s, and its wood comes to rest 0.7 to 13.6 cells past where its
 trunk stood. The two pieces that broke from it before it was uprooted, nine
-segments and two, live on as plants of their own. Its weight off it, the ball
-rights itself by 6.1 s, back where it
-came loose, as the gale blows on. With the gale starting up to eleven steps
-later, all 28 roots pull out and nine hinges break each time; with the trees'
+segments and five, live on as plants of their own. Its weight off it, the ball
+rights itself by 6.6 s, back where it came loose, as the gale blows on, until
+the foot of the fallen trunk comes to rest on its top and turns it 0.17 degrees.
+With the gale starting up to eleven steps later, all 28 roots pull out and eight
+hinges break each time; with the trees'
 clock held at tick 598 or 599 instead, nine or ten break. Filling then closes
-both trenches but for the top cell of the one to lee, which the dead tree lies
-across.
+both trenches but for four cells: the top cell of the one to lee, which the dead
+tree lies across, and three that the turned ball reaches into, the top two of
+the one to windward and the bottom cell of the one to lee.
 
 A tree that loose dirt holds can rest away from where it grew, so no root of it
 takes hold toward where its cell lies in the bed; each holds where it joins.
@@ -986,8 +999,8 @@ that has none is as it was, in its bodies and its pictures.
 
 | | Root ball cut loose | Tipped in the gale | Uprooted |
 | --- | --- | --- | --- |
-| 1280×720 | ![The conifer standing on a block of dirt between two open trenches, its roots inside the block](screenshots/garden-lab/tree-dirt-loose-1280x720-raster.png) | ![The root ball tipped into the trench toward the grass and wedged against its far wall, the conifer leaning with it and farther, every branch still on it](screenshots/garden-lab/tree-dirt-tipped-1280x720-raster.png) | ![The conifer lying grey across the grass, its roots pulled up out of the root ball, which stands upright again between the open trenches, and under it, still brown with green needles, the branches that broke from it before it was uprooted](screenshots/garden-lab/tree-dirt-uprooted-1280x720-raster.png) |
-| 800×480 | ![The conifer standing on a block of dirt between two open trenches, its roots inside the block](screenshots/garden-lab/tree-dirt-loose-800x480-raster.png) | ![The root ball tipped into the trench toward the grass and wedged against its far wall, the conifer leaning with it and farther, every branch still on it](screenshots/garden-lab/tree-dirt-tipped-800x480-raster.png) | ![The conifer lying grey across the grass, its roots pulled up out of the root ball, which stands upright again between the open trenches, and under it, still brown with green needles, the branches that broke from it before it was uprooted](screenshots/garden-lab/tree-dirt-uprooted-800x480-raster.png) |
+| 1280×720 | ![The conifer standing on a block of dirt between two open trenches, its roots inside the block](screenshots/garden-lab/tree-dirt-loose-1280x720-raster.png) | ![The root ball tipped into the trench toward the grass and wedged against its far wall, the conifer leaning with it and farther, every branch still on it](screenshots/garden-lab/tree-dirt-tipped-1280x720-raster.png) | ![The conifer lying grey at a slant across the grass, the foot of its trunk on the root ball between the open trenches and its roots, pulled out of the ball, lying across it into the trench beyond, and under it, still brown with green needles, the branches that broke from it before it was uprooted](screenshots/garden-lab/tree-dirt-uprooted-1280x720-raster.png) |
+| 800×480 | ![The conifer standing on a block of dirt between two open trenches, its roots inside the block](screenshots/garden-lab/tree-dirt-loose-800x480-raster.png) | ![The root ball tipped into the trench toward the grass and wedged against its far wall, the conifer leaning with it and farther, every branch still on it](screenshots/garden-lab/tree-dirt-tipped-800x480-raster.png) | ![The conifer lying grey at a slant across the grass, the foot of its trunk on the root ball between the open trenches and its roots, pulled out of the ball, lying across it into the trench beyond, and under it, still brown with green needles, the branches that broke from it before it was uprooted](screenshots/garden-lab/tree-dirt-uprooted-800x480-raster.png) |
 
 The pictures are from the window-free renderer without the text, with the
 trees' clock held at tick 600: 4 s after the two trenches beside the conifer's
@@ -1019,13 +1032,15 @@ roots left. It checks that trenches to windward and then to lee cut the root
 ball loose with all 28 anchors, and that the gale tips the ball into the trench
 until it wedges against the far wall, every root holding, then pulls all 28 out
 of it, so that the tree is uprooted and its 54 segments fall, while the ball,
-its weight off it, rights itself back where it came loose. Two pieces, nine
-segments and two, broke from it before its last root let go and live on; the
+its weight off it, rights itself back where it came loose, until the foot of the
+fallen trunk turns it 0.17 degrees. Two pieces, nine segments and five, broke
+from it before its last root let go and live on; the
 rest dies as it is uprooted. The tree
-breaks into ten pieces as it lands: eight still lie in one another as one
-tangle, two come clear of the rest, and none lies in another tangle. Filling
+breaks into nine pieces as it lands: five still lie in one another as one
+tangle, four come clear of the rest, and none lies in another tangle. Filling
 then closes both trenches but for the top cell to lee, which the dead tree lies
-across. With the clock running, the ball cut loose and the trenches filled, the
+across, and the three cells the turned ball reaches into. With the clock
+running, the ball cut loose and the trenches filled, the
 12 roots the conifer grows into the bed's dirt, short of water in dirt that
 supplies three quarters of it, hold where they join: none pulls out. It checks
 that filling puts back every cell but those the trunk's foot lies across, and
@@ -1073,37 +1088,37 @@ rules read what the hinges and anchors carry ([Wood and roots that answer
 strain](#wood-and-roots-that-answer-strain-214)), and a decision moves no body.
 
 With seed 42 at tick 600, held there, the grown conifer stands straight in the
-calm. Its weight, 29.4, lies 4.80 cells over its foot and 0.06 to the left, on
+calm. Its weight, 29.4, lies 4.80 cells over its foot and 0.05 to the left, on
 28 anchors with all their capacity. The most loaded anchor carries 0.12 of its
-safe load, and the most loaded hinge 0.31. Twelve seconds into the gale it
-leans 0.9 degrees toward the grass, its weight lies 0.31 cells that way, the
-most loaded anchor carries 0.60 and the most loaded hinge 0.57. Light snow on
+safe load, and the most loaded hinge 0.30. Twelve seconds into the gale it leans
+0.9 degrees toward the grass, its weight lies 0.16 cells that way, the most
+loaded anchor carries 0.58 and the most loaded hinge 0.54. Light snow on
 the tip of the lowest branch toward the grass adds its 1.0 to the weight as it
 builds up, draws the weight 0.19 cells toward it, and the most loaded hinge
-carries 0.62. Cleared, the weight lies where it did. A trench through column 13
+carries 0.61. Cleared, the weight lies where it did. A trench through column 13
 leaves 21 anchors, and the seven roots it laid bare count as lost.
 
 With both side roots cut, 15 anchors hold the conifer in the calm, the most
 loaded at 0.20. In the gale that follows, the first anchor reaches its safe
 load 2.2 s after the wind begins to rise, with the tree leaning 1.5 degrees and
-its weight 0.26 cells toward the grass. The anchors past their safe load spend
-their capacity, and at 2.5 s the first lets go, at a lean of 1.8 degrees. The
-rest follow within 0.8 s while the lean grows to 9.6 degrees and the weight to
+its weight 0.17 cells toward the grass. The anchors past their safe load spend
+their capacity, and at 2.45 s the first lets go, at a lean of 1.7 degrees. The
+rest follow within 0.82 s while the lean grows to 9.5 degrees and the weight to
 0.74 cells past the foot, until the last lets go and the tree is uprooted.
 
 Those times are with the trees' clock held. With it running, the conifer grows
 back the roots it lost, four at a decision: cut in the calm, it has 27 anchors
 again within three decisions, so a gale that rises from calm finds them
-regrown. Cut while the gale blows, it goes over within 1.4 s at 2x or slower,
+regrown. Cut while the gale blows, it goes over within 1.6 s at 2x or slower,
 before the roots it grows back can hold it: at 1x before it makes a decision.
 At 4x, with the next decision a quarter of one away, it grows them back four at
 a decision, but as it leans they carry past their safe load and let go one
-after another, and after 27 decisions, 6.6 s, the gale uproots it. At 8x the
+after another, and after 31 decisions, 7.7 s, the gale uproots it. At 8x the
 roots it grows back take hold, each its share of the load by where it holds.
-Four let go before they have, and it stands through half a minute of the gale,
-ending on 34 anchors with the most loaded at 0.46 of its safe load. Faster, it
+Three let go before they have, and it stands through half a minute of the gale,
+ending on 34 anchors with the most loaded at 0.47 of its safe load. Faster, it
 does the same, since the bodies then move faster too. A conifer that no load
-strains does the same, though at 4x it stands 0.7 s longer.
+strains does the same, though at 4x it stands 0.15 s longer.
 
 While the wood is physical, the tree's line ends with what its brain saw at the
 last decision: its lean and where its weight lies, right toward the grass or
@@ -1129,7 +1144,7 @@ and that a trench's bared roots count as lost. With the clock running a frame
 at a time, as the lab runs it, it checks that the conifer grows cut roots back
 four at a decision to 27 anchors, and that cut while the gale blows, it goes
 over within two seconds at 1x and at 4x once more than 15 roots have let go,
-while at 8x the roots it grows back hold it: four roots past their safe load
+while at 8x the roots it grows back hold it: three roots past their safe load
 let go before they take hold, and through half a minute of the gale the rest
 hold and the tree leans less and less. It checks that in the gale, 8 s of the
 lab's updates at 8x, 4 s at 16x and 1 s at 64x leave the trees deciding the
@@ -1158,19 +1173,19 @@ of its width, so wood of size 2 thickened to 3 holds 1.8 times the load. At rest
 nothing is measured and nothing is strained, so the resting bed grows as it did.
 
 With seed 42 at tick 600, made physical and held 8 s, light snow on the lowest
-branch's tip holds the branch's root at 0.62 of its safe load. Growing on at
+branch's tip holds the branch's root at 0.61 of its safe load. Growing on at
 16x, the conifer thickens the segment by the trunk to size 3 at tick 606, six
-decisions later, and the next at tick 617. At tick 680, 5 s in, the root
+decisions later, and the next at tick 621. At tick 680, 5 s in, the root
 carries 0.33 and no hinge in the tree is strained. With the light snow cleared
-and heavy snow laid in its place, the clock held, the branch breaks 1.2 s later
+and heavy snow laid in its place, the clock held, the branch breaks 1.07 s later
 beyond the two segments that thickened, and four segments fall. A conifer that
 no load strains leaves the branch as it grew: after the same 5 s its root
-carries 0.60, and heavy snow breaks the whole branch at its root a second after
+carries 0.61, and heavy snow breaks the whole branch at its root 0.88 s after
 it is laid.
 
 Made physical while the bed runs, the wood swings as it first takes its weight,
-and the lowest branch's root carries up to 0.57 at the decisions of ticks 603
-and 604. The conifer bids to thicken it at each, so from tick 603 the bed grows
+and the lowest branch's root carries up to 0.58 at the decisions of ticks 602
+and 603. The conifer bids to thicken it at each, so from tick 602 the bed grows
 otherwise than one whose wood rests, though in the minute to tick 1560 it gains
 the same 25 segments and ends with the same 110 bodies. The physical wood
 pictures show it: under heavy snow laid at tick 728, the three segments of the
@@ -1178,41 +1193,40 @@ lowest branch nearest the trunk bid to thicken, and the snow breaks the whole
 branch from the trunk, which grows a new first segment.
 
 Twelve seconds into the gale, the conifer's most loaded hinge is on the thin
-trunk at [12, 17], at 0.57, and its most loaded anchor, beside its foot at [13,
-7], carries 0.60. Growing on at 16x, the conifer thickens that segment to size
-3, where after 30 s it carries 0.31, and its strained roots grow four more
-beside them, 32 in all. After 30 s no hinge or anchor of it carries half its
+trunk at [12, 17], at 0.54, and its most loaded anchor, beside its foot at [13,
+7], carries 0.58. Growing on at 16x, the conifer thickens that segment to size
+3, where after 30 s it carries 0.29, and its strained roots grow three more
+beside them, 31 in all. After 30 s no hinge or anchor of it carries half its
 safe load: the trunk's foot, already as thick as wood grows, size 16, still
-carries 0.49, and the most loaded anchor 0.49. A conifer whose wood answers no
-strain carries 0.53 at its foot by then.
+carries 0.46, and the most loaded anchor 0.49. A conifer whose wood answers no
+strain still carries 0.54 at that segment by then.
 
-Across twelve bed seeds, the 12 s of the gale before the minute broke 13
+Across twelve bed seeds, the 12 s of the gale before the minute broke 16
 hinges, in the beds of seeds 8 and 34. Then a minute at 16x from tick 600 broke
-29 more without the response. With the canopy held but no root grown for strain
-it broke one, and with roots grown for strain but the canopy not held, 29. With
-both it broke none. Each way, the gales of seeds 8 and 34 uprooted a young
-tree, pulling out its 12 roots, and with roots grown for strain alone, seed 2's
-uprooted the young tree at the bed's left edge. The conifer planted at the
-start kept all 28 of its roots without roots grown for strain, and with them
-grew three to nine more, or three to seven with the canopy held too: at the end
-of the minute its most loaded anchor carried 0.46 to 0.53 of its safe load,
-against 0.60 to 0.64 without them. A young tree's anchors can be strained in
-the gale while none of its hinges is, and then its canopy spreads no further.
+31 more without the response. With the canopy held but no root grown for strain
+it broke one, and with roots grown for strain but the canopy not held, 25. With
+both it broke two, one each in the beds of seeds 21 and 89. Each way, the gales
+of seeds 8 and 34 uprooted a young tree, pulling out its 12 roots. The conifer
+planted at the start lost none of its 28 roots. Without roots grown for strain
+it grew no more, but for four in the bed of seed 42 with the canopy not held
+either, and with them it grew three to five more, with the canopy held or not:
+at the end of the minute its most loaded anchor carried 0.45 to 0.54 of its safe
+load, against 0.55 to 0.655 without them. A young tree's anchors can be strained
+in the gale while none of its hinges is, and then its canopy spreads no further.
 Which young trees grow depends on where each seed lands, and the response
-changes when cones drop, so a seed's minute can go either way. With seed 42, 12
-hinges break without the response, six with roots grown for strain alone, and
-none with the canopy held, alone or with roots grown for strain. Twelve seconds
-after the wind drops, every tree still standing in the 48 beds leans less than
-0.3 degrees.
+changes when cones drop, so a seed's minute can go either way. With seed 42,
+nine hinges break without the response, five with roots grown for strain alone,
+and none with the canopy held, alone or with roots grown for strain. Twelve
+seconds after the wind drops, every tree still standing in the 48 beds leans
+less than 0.2 degrees.
 
-With seed 42, the conifer grows four roots beside its strained anchors in the
-minute, 32 in all, and ends it with its most loaded anchor under half its safe
-load, where without them it grows none and ends at 0.60. The young tree at the
+With seed 42, the conifer grows three roots beside its strained anchors in the
+minute, 31 in all, and ends it with its most loaded anchor under half its safe
+load, where without them it grows none and ends at 0.58. The young tree at the
 bed's left edge, grown from its seed before the gale, grows six beside its own,
-15 in all, and one that sprouts beyond the grass at tick 1229 grows one. No
-root lets go and no wood breaks either way. With seed 42, then, roots grown for
-strain hold up no tree that would fall without them: they leave its anchors
-more to spare.
+15 in all. No root lets go and no wood breaks either way. With seed 42, then,
+roots grown for strain hold up no tree that would fall without them: they leave
+its anchors more to spare.
 
 Losing two of its roots leaves the conifer short of water. At tick 600 its 28
 roots take up 448, 16 each, against a water upkeep of 383, and two roots fewer
@@ -1226,23 +1240,22 @@ once its store of what runs short is under half ([Roots from less than the
 margin](#roots-from-less-than-the-margin-214)). So a root grows for strain
 whether or not the tree is short. In the gale with seed 42, a trench at column
 10 lays bare the five roots there and leaves the conifer taking up 368 water
-against an upkeep of 383. In a minute at 16x, two of its roots grow roots
-beside their strained anchors at its first decision, while it takes up less
+against an upkeep of 383. In a minute at 16x, one of its roots grows a root
+beside its strained anchor at its first decision, while it takes up less
 water than its upkeep, and two more at its third. It drops the five bared roots
-in ticks 607 to 611 and grows six short of water, and its most loaded anchor
-ends the minute at 0.45 of its safe load, on 33 roots. Without roots grown for
-strain it grows eight short of water and ends at 0.50, on 31. At 4x it ends the
+in ticks 607 to 611 and grows seven short of water, and its most loaded anchor
+ends the minute at 0.41 of its safe load, on 33 roots. Without roots grown for
+strain it grows eight short of water and ends at 0.46, on 31. At 4x it ends the
 same way. The two young trees left of the trench stand in the dirt it cuts
 loose, where no root grows, and stand through the minute. With a side root cut,
 both cut, or a trench at column 11, 13 or 14, at 10 and 11 or at 13 and 14, at
-16x and at 4x, the conifer grows up to 15 roots for strain in the minute, fewer
-after trenches farther to lee. Its most loaded anchor ends the minute as loaded
-as without them or less, by up to 0.20. Both side roots cut, or trenches at
-columns 13 and 14, leave it too few roots at 4x: the gale uproots it within 1.5
-s, with roots grown for strain or without. At 16x, after the trenches, it
-stands through the minute either way. With both side roots cut it goes over
-within a second without them, and with them it stands, though seven of its 40
-roots pull out.
+16x and at 4x, the conifer grows up to 22 roots for strain in the minute, the
+most after both side roots are cut. Its most loaded anchor ends the minute as
+loaded as without them or less, by up to 0.30. Both side roots cut, or trenches
+at columns 13 and 14, leave it too few roots at 4x: the gale uproots it within 6
+s, with roots grown for strain or without. At 16x it stands through the minute
+either way. With both side roots cut, seven of its 31 roots pull out without
+roots grown for strain, and six of its 40 with them.
 
 A new root takes hold of the dirt over 4 s and carries little of the load until
 it has, so it grows no root for strain of its own while it takes hold. When
@@ -1287,30 +1300,29 @@ held at tick 600, lay bare all 12 of the conifer's roots on the side the gale
 blows from, and leave it short of water and nutrients, with 172 to spare
 against a margin of 101. In a minute at 16x it drops the 12 bared roots from
 the tips in, from tick 607 to 612, under a second after the trenches, each once
-it has lain out of the dirt more than five ticks. It grows 18 roots, short of
+it has lain out of the dirt more than five ticks. It grows 19 roots, short of
 water and beside its strained anchors, and its water store never falls under
-half. The gale pulls two of its roots out, and it stands through the minute on
-the other 32, its most loaded anchor at 0.46 of its safe load, though in the
-minute it carries up to 1.07. Without roots grown for strain it ends on 30 of
-its 32 roots at 0.49. At 4x it drops the 12 by tick 612 as well and ends the
-minute at 0.47 with roots grown for strain and 0.63 without, six of its anchors
-pulled out either way. The two young trees left of the trenches, which stand in
-the dirt they cut loose, stand through the minute. The minute starts as a tick
-of the bed's clock begins. Started at any of 32 points through a tick, it
-leaves the young trees standing through its first 15 s, and the gale pulls two
-roots out in those 15 s only when it starts within an eighth of a tick, one
-when it starts within a fifth, and none later. When the gale rose instead for
+half. The gale pulls none of its roots out, and it stands through the minute on
+all 35, its most loaded anchor at 0.35 of its safe load, though in the minute it
+carries up to 1.04. Without roots grown for strain it ends on all 32 of its
+roots at 0.39. At 4x it drops the 12 by tick 612 as well and ends the minute at
+0.47 with roots grown for strain and just over half its safe load without, four
+of its anchors pulled out either way. The two young trees left of the trenches,
+which stand in the dirt they cut loose, stand through the minute. The minute
+starts as a tick of the bed's clock begins. Started at any of 32 points through
+a tick, it leaves every tree standing through its first 15 s, and the gale pulls
+no root out in them. When the gale rose instead for
 13 ticks at 1x, the trees' clock running, and the trenches came at tick 613, it
-uprooted both young trees within 15 s of the minute when the rise began 3 or 4
-sixtieths of a second into a tick, and at none of the other 58.
+uprooted no tree within 15 s of the minute, wherever the rise began in a tick,
+at any of 60 points a sixtieth of a second apart.
 
 Kept, with `root_bare_ticks` at its most, the 12 bared roots stay out of the
 dirt through the minute, holding nothing and taking nothing up, and cost their
 upkeep: at its end the conifer pays more of each resource than when it drops
 them. In full light it has energy to spare all the same, so it grows the same
-18 roots and stands on the same 32 in the dirt, its most loaded anchor at 0.43.
-Without roots grown for strain it ends on 30 in the dirt at 0.47, and at 4x,
-six of its anchors pulled out, at 0.47 with them and 0.60 without. With
+19 roots and stands on the same 35 in the dirt, its most loaded anchor at 0.33.
+Without roots grown for strain it ends on 32 in the dirt at 0.37, and at 4x,
+four of its anchors pulled out, at 0.48 with them and 0.50 without. With
 `root_soil` at its most too, so that it grows no root from less than the
 margin, nothing changes: in full light it never has less.
 
@@ -1325,8 +1337,8 @@ takes no damage from them, `tree_policy_contract` the rule
 ([Verification](plants.md#verification)), and `balance_tests` that after
 trenches at columns 10 and 11 the conifer drops the 12 bared roots from the
 tips in within a second, grows roots short of water and beside its strained
-anchors, and stands through the minute, though the gale pulls two of its roots
-out, and that kept, they cost it more upkeep, while it grows the same roots and
+anchors, and stands through the minute on all of them, and that kept, they cost
+it more upkeep, while it grows the same roots and
 stands on the same.
 
 ### Roots from less than the margin (#214)
@@ -1353,8 +1365,8 @@ falls under half by tick 626, to 3026 of 6710, and from then it grows 12 roots
 from less than the margin into the bed's dirt, which supplies water. Its store
 holds 2852 of 6580 at the least, it never runs dry, none of its tissue is
 damaged, and it stands through the minute on all 28 of its roots, its most
-loaded anchor at 0.27 of its safe load at most and 0.22 at the end. At 4x it
-carries up to 0.28.
+loaded anchor at 0.29 of its safe load at most and 0.22 at the end. At 4x it
+carries as much.
 
 Growing none from less than the margin, with `root_soil` at its most, the
 conifer grows no root short of water. At 16x its water store is empty within 4
@@ -1370,10 +1382,11 @@ past the trench to it, and grows eight, the store keeping at least 3319. With
 `root_soil` at its most it grows none, runs dry within 11 s or 9 s, and dies
 standing at 51 s either way. In the gale, after trenches at columns 10 and 11,
 the conifer's strained roots grow others beside them first ([Wood and roots
-that answer strain](#wood-and-roots-that-answer-strain-214)): it grows 18 for
+that answer strain](#wood-and-roots-that-answer-strain-214)): it grows 12 for
 strain at 16x and none from less, and growing roots from less changes nothing.
-In full light, in the twelve bed seeds' minute of the gale, it changes none of
-the 48 beds.
+In full light, in the twelve bed seeds' minute of the gale, it changes four of
+the 48 beds: those of seeds 3 and 13 with the canopy held, with roots grown for
+strain or without.
 
 Trenches at columns 13 and 14 lay bare nine roots and leave the conifer's other
 roots in the dirt they cut loose to windward, into which no root grows. In that
@@ -1413,72 +1426,76 @@ controls, by the tick they are pressed at:
 Made physical at tick 0, the bed grows as a resting bed does, tissue for
 tissue, until tick 186, when the hinge where the conifer's lowest branch away
 from the grass meets the trunk, at [11, 10], carries half its safe load. The
-conifer thickens that segment at tick 187, as a conifer at rest, which no load
-strains, does not, and from then on the two beds differ. To tick 480 no hinge
-carries more than 0.66 of its safe load and no anchor more than 0.15. By then
-it has grown as much wood as the resting bed's conifer, and 24 roots to its 28,
-since the resting conifer grew its last four at tick 477: each of its 54
+conifer bids to thicken that segment that same tick, as a conifer at rest, which
+no load strains, does not, and from then on the two beds differ. To tick 480 no
+hinge carries more than 0.57 of its safe load and no anchor more than 0.15. By
+then it has grown as much wood as the resting bed's conifer, and 24 roots to its
+28, since the resting conifer grew its last four at tick 477: each of its 54
 segments of wood is a body hinged to what it grew from, and each of its roots
 anchors its roots' body in the dirt.
 
 The gale rises at tick 480, once the conifer has grown its wood. It grows its
 next four roots at tick 489. Its most loaded anchor first carries half its safe
-load at tick 501, and roots whose own anchors carry half grow more beside them:
+load at tick 502, and roots whose own anchors carry half grow more beside them:
 by tick 608 it has 33 roots to the resting bed's conifer's 28. Its anchors
 carry at most 0.56 of their safe load. None of its wood grows, and no wood
 breaks and no root pulls out, the young trees' either. By tick 704 it has 36
 needles, as many as the resting bed's conifer.
 
-Trenches beside its roots, to windward at column 8 and then to lee at column
-16, cut its root ball loose: 56 cells of dirt holding all 33 of its anchors.
-The dirt cut loose to windward holds the 13 roots of the young tree at column
-2. In the calm the conifer stands on the ball as it stood on fixed ground.
+Trenches beside its roots, to windward at column 9 and then to lee at column 17,
+cut its root ball loose: 56 cells of dirt holding all 33 of its anchors. The
+dirt cut loose to windward holds the 12 roots of the young tree at column 2 and
+the two of a seedling at column 8. In the calm the conifer stands on the ball as
+it stood on fixed ground.
 
 Light snow on the lowest branch's tip on the grass's side bends the branch, and
-the tip droops 0.46 cells where it drooped 0.26. The branch's two segments
+the tip droops 0.28 cells where it drooped 0.20. The branch's three segments
 nearest the trunk carry more than half their safe load, and no other hinge
-does. The conifer thickens the one by the trunk from size 2 to 3, the only wood
-that grows in those 5 s. Cleared, the thicker branch springs back to 0.24
+does. The conifer thickens the two by the trunk from size 2 to 3, the only wood
+that grows in those 5 s. Cleared, the thicker branch springs back to 0.13
 cells, higher than it hung before the snow. Heavy snow in its place breaks the
-branch at tick 969 beyond its two segments nearest the trunk, and its four
-outer segments fall, to live on what they took with them. By tick 1040, 2 s
-after the snow is cleared, the conifer has grown none of them back, and it has
-50 segments in all.
+branch at tick 968 beyond its two segments nearest the trunk, and its four outer
+segments fall, to live on what they took with them. Two ticks later the conifer
+drops the bare tip left at [14, 10], dark above and with nowhere to reach, back
+to the stub beside its trunk: three young trees have grown from its seeds, the
+most it may have, so the tip has no cone to hang. It grows the tip back from the
+stub four times, and drops it each time, the last at tick 1275. By tick 1040, 2
+s after the snow is cleared, the conifer has grown none of the fallen segments
+back, and it has 49 segments in all.
 
 Then 140 ticks without water. A tissue short of water for 60 ticks loses a
 point of health a tick, and the conifer's lowest falls to 37. Watered, each
 recovers 10 points a tick, and 7 ticks later all are whole and none is short.
 The fallen branch, with no roots, has long since used the water it took, and the
-last of its tissue dies at tick 1142. It then lies grey, and its cells are free.
+last of its tissue dies at tick 1141. It then lies grey, and its cells are free.
 
 Shade over the crown's grass side kills the seven needles under it in 40 ticks,
-though the lit needles feed the tree. The fallen branch's cells came free in the
-drought, when nothing grew, and the bed was full again two ticks after the water
-came back, so the conifer has not grown its broken branch back. The room the
-dead needles leave goes to it: four segments, out to [17, 10]. The bare tips the
-needles leave bid for the conifer's second cone until one hangs at tick 1231,
-and of the three it then sheds, two grow straight back. It ends the shade with
-52 segments. The 20 needles on the other side live, and so do its 33 roots,
-which need no light. Unshaded, it wins three bids to grow before the bed is full
-at tick 1284, each a needle of the seven grown back. From then on the bed holds
-all the tissue it can, much of it the young trees', and in the 40 ticks it
-refuses the 239 more bids the conifer makes to grow.
+though the lit needles feed the tree. The conifer then drops the nine segments
+of wood they leave bare, a tip at a time, back to the stubs beside its trunk,
+and with them the tip it has grown again at [14, 10]. It ends the shade with 40
+segments. The 20 needles on the other side live, and so do its 33 roots, which
+need no light. Unshaded, it wins four bids to grow before the bed is full at
+tick 1277: two needles of the seven grow back, with a segment of wood to carry
+one of them, and the tip at [14, 10] grows back once more. From then on the bed
+holds all the tissue it can, much of it the young trees', and in the 40 ticks it
+refuses the 99 more bids the conifer makes to grow.
 
 Without water again, the conifer dies. Its tissues start to lose health 78
 ticks after the water stops, and the last of them dies 100 ticks later, at
-tick 1478. It dies standing: its roots' body has turned 0.02 degrees. All 52
-segments of its wood stay, as dead bodies hinged where they grew, and the root
-ball holds the dead roots at all 33 anchors. The young trees die with it, and
-the bed then holds 122 segments of dead wood. The plants hold none of the
-conifer's tissue, so it pays no upkeep, and watered again, neither it nor the
-young trees grow.
+tick 1478. Six ticks before, it drops the needle on the tip of its lowest branch
+away from the grass, which lies in shade, and the next tick the bare tip, which
+falls. The rest of it dies standing: its roots' body has turned 0.05 degrees.
+The other 40 segments of its wood stay, as dead bodies hinged where they grew,
+and the root ball holds the dead roots at all 33 anchors. The young trees die
+with it, and the bed then holds 121 segments of dead wood. The plants hold none
+of the conifer's tissue, so it pays no upkeep, and watered again, neither it nor
+the young trees grow.
 
-The gale then blows against the dead tree. It tips the root ball into the
-trench to lee until the ball's top corner meets the trench's far wall, 7.2
-degrees over: one cell across, eight deep. All 33 of the dead roots' anchors
-hold the ball, its wood stays hinged where it grew, and the dead tree stands on
-the tipped ball through the gale, leaning 8.0 degrees, and no dead wood breaks.
-In the calm the root ball rights itself, and the dead tree stands up with it. A
+The gale then blows against the dead tree. The root ball, seven cells across and
+eight deep, stands: it turns less than a tenth of a degree. All 33 of the dead
+roots' anchors hold it, its wood stays hinged where it grew, and the dead tree
+leans just over half a degree on them through the gale, and no dead wood breaks.
+In the calm the dead tree stands up again. A
 fresh tree and grass leave the world with the dirt's body alone, and no joint.
 
 The snow controls load only living wood, and snow slides off wood that dies,
