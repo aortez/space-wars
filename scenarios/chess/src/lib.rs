@@ -24,6 +24,14 @@
 //! it is open. Each game the menu starts takes a new number and a new seed,
 //! drawn in turn from the number that the scenario starts with.
 //!
+//! A game with people in it may be timed. Each side then has a clock, which
+//! runs while that side is to move, and gains the time control's increment
+//! as the game accepts each of that side's moves. The clocks count only time
+//! in play, as the sum of the scenario's steps, so they stop while the game
+//! waits under the menu, while the host pauses play and once the game is
+//! over. A side whose time runs out has run out of time, which the rules
+//! judge. A game between two computers is never timed.
+//!
 //! The scenario keeps one game with people in it for them to come back to
 //! ([`kept`]), and the menu offers to continue it while it is unfinished.
 //! The host saves the kept game: the scenario itself reads and writes
@@ -54,7 +62,8 @@ use engine_chess::{
     Transition,
 };
 use engine_chess_board::Presentation;
-use engine_chess_save::{Found, GameId};
+use engine_chess_save::{Checkpoint, Found, GameId};
+pub use engine_chess_save::{Clocks, TimeControl};
 use engine_common::{
     Action, Observation, PointerPhase, RenderFrame, Scenario, StepResult, TickModel,
 };
@@ -197,6 +206,8 @@ pub struct ChessState {
     seed: u64,
     /// The turn of the side to move, while the computer plays it.
     turn: Option<Turn>,
+    /// The time each side has left, in a timed game.
+    clocks: Option<Clocks>,
     /// How long a game between two computers has shown its result.
     result_shown: Duration,
     menu: Menu,
@@ -226,6 +237,7 @@ impl ChessState {
             moving: None,
             seed: session,
             turn: None,
+            clocks: None,
             result_shown: Duration::ZERO,
             menu: Menu::new(config.menu, kept.saved()),
             draws: session,
@@ -256,6 +268,19 @@ impl ChessState {
                 Search::Thinking
             }
         })
+    }
+
+    /// The clocks as they stand, in a timed game.
+    pub fn clocks(&self) -> Option<Clocks> {
+        self.clocks
+    }
+
+    /// The side whose clock runs while the game is played: the side to move
+    /// in a timed game that is not over, unless the menu is open. A pause
+    /// of the host's also stops it, though the scenario never sees one.
+    pub fn running(&self) -> Option<Color> {
+        let runs = self.clocks.is_some() && self.game.outcome().is_none() && !self.menu.is_open();
+        runs.then(|| self.game.position().side_to_move())
     }
 
     /// How long the result of a game between two computers will still be
@@ -351,6 +376,24 @@ impl ChessState {
         self.kept.take_retry()
     }
 
+    /// The kept game with its clocks as they stand, rather than as they
+    /// stood at its last action, while it is the timed game on the board.
+    /// The host saves it as play pauses, so that the game goes on with the
+    /// time its players had left.
+    pub fn kept_with_clocks(&self) -> Option<Checkpoint> {
+        self.kept
+            .with_clocks(&self.game, self.players, self.seed, self.clocks)
+    }
+
+    /// Has the kept game hold its clocks as they stand, as
+    /// [`kept_with_clocks`](Self::kept_with_clocks) gives it. The host
+    /// calls this as play resumes after a pause, and as chess closes before
+    /// it saves the kept game.
+    pub fn keep_clocks(&mut self) {
+        self.kept
+            .take_clocks(&self.game, self.players, self.seed, self.clocks);
+    }
+
     /// Lays the screen out again for `view`.
     pub fn set_view(&mut self, view: View) {
         self.layout = Layout::new(view);
@@ -363,11 +406,22 @@ impl ChessState {
     /// go before they act. The computer's turn in the game replaced ends
     /// with it, and its turn in the new game begins with the next tick. The
     /// game is not kept: only the games that the menu starts or continues
-    /// are.
+    /// are. It is not timed.
     pub fn start(&mut self, game: Game, players: Players, seed: u64) {
+        self.put(game, players, seed, None);
+    }
+
+    /// Puts `game` on the board as [`start`](Self::start) does, timed with
+    /// `clocks`, which stand as the game has left them.
+    pub fn start_timed(&mut self, game: Game, players: Players, seed: u64, clocks: Clocks) {
+        self.put(game, players, seed, Some(clocks));
+    }
+
+    fn put(&mut self, game: Game, players: Players, seed: u64, clocks: Option<Clocks>) {
         self.game = game;
         self.players = players;
         self.seed = seed;
+        self.clocks = clocks;
         self.controls = Controls::new(&Context {
             game: &self.game,
             players,
@@ -391,9 +445,25 @@ impl ChessState {
         player: Color,
         action: GameAction,
     ) -> Result<Transition, ActionError> {
-        let transition = self.game.apply(revision, player, action)?;
+        self.accept(revision, player, action)
+    }
+
+    /// Carries out an action by the game's rules, and catches up with the
+    /// game. The mover's clock gains the increment as the game accepts a
+    /// move.
+    fn accept(
+        &mut self,
+        revision: Revision,
+        player: Color,
+        action: GameAction,
+    ) -> Result<Transition, ActionError> {
+        let accepted = self.game.apply(revision, player, action);
+        if let (Ok(_), Some(clocks), GameAction::Move(_)) = (accepted, &mut self.clocks, action) {
+            let increment = clocks.control.increment;
+            *clocks.left_mut(player) += increment;
+        }
         self.sync();
-        Ok(transition)
+        accepted
     }
 
     /// Whether Back would close a choice, stop a claim or put a piece down,
@@ -452,7 +522,8 @@ impl ChessState {
             layout,
         });
         self.think();
-        self.kept.take(&self.game, self.players, self.seed);
+        self.kept
+            .take(&self.game, self.players, self.seed, self.clocks);
     }
 
     /// Begins the computer's turn once it is to move, and drops a turn that
@@ -535,11 +606,9 @@ impl ChessState {
                 // The controls offer only what the rules allow in this
                 // revision, so the game accepts it.
                 let accepted = self
-                    .game
-                    .apply(self.controls.revision(), player, action)
+                    .accept(self.controls.revision(), player, action)
                     .is_ok();
                 debug_assert!(accepted, "the game refused {action:?} by {player:?}");
-                self.sync();
             }
             Some(Chosen::Menu) => self.menu.open(self.controls.keys(), self.kept.saved()),
             None => {}
@@ -549,19 +618,20 @@ impl ChessState {
     /// Carries out what the menu chose. A new game takes the next number
     /// and seed drawn, and a game for people is kept in place of the game
     /// kept before, under that number. The kept game continues under the
-    /// next number drawn, with the seed it had. The controls take the
-    /// buttons over from the menu, so a button held as the menu closes acts
-    /// only once let go.
+    /// next number drawn, with the seed and the clocks it had. The controls
+    /// take the buttons over from the menu, so a button held as the menu
+    /// closes acts only once let go.
     fn pick(&mut self, pick: Pick) {
         match pick {
             Pick::Close => self.menu.close(),
-            Pick::Play(players) => self.new_game(players),
+            Pick::Play(players, time) => self.new_game(players, time),
             Pick::Continue => {
                 if let Found::Kept(kept) = self.kept.found().clone() {
                     let session = self.draw();
-                    self.start(kept.restore(session), kept.players(), kept.seed());
+                    let (players, seed) = (kept.players(), kept.seed());
+                    self.put(kept.restore(session), players, seed, kept.clocks());
                     self.kept
-                        .keep(kept.id(), &self.game, kept.players(), kept.seed());
+                        .keep(kept.id(), &self.game, players, seed, self.clocks);
                 }
             }
             Pick::Retry => {
@@ -573,13 +643,22 @@ impl ChessState {
     }
 
     /// Starts a new game from the standard position between `players`, with
-    /// a number and a seed of its own. A game with a person in it is kept.
-    fn new_game(&mut self, players: Players) {
+    /// a number and a seed of its own. A game with a person in it is kept,
+    /// and timed by `time` if it is given. Two computers play untimed.
+    fn new_game(&mut self, players: Players, time: Option<TimeControl>) {
         let session = self.draw();
         let seed = self.draw();
-        self.start(Game::new(session, Position::initial()), players, seed);
-        if players.include_a_human() {
-            self.kept.keep(GameId(session), &self.game, players, seed);
+        let people = players.include_a_human();
+        let clocks = time.filter(|_| people).map(Clocks::new);
+        self.put(
+            Game::new(session, Position::initial()),
+            players,
+            seed,
+            clocks,
+        );
+        if people {
+            self.kept
+                .keep(GameId(session), &self.game, players, seed, clocks);
         }
     }
 
@@ -601,11 +680,13 @@ impl ChessState {
             }
         }
         if self.menu.is_open() {
-            // The game waits while the menu is open: the computer's turn
-            // takes no more time, and its search no more quotas.
+            // The game waits while the menu is open: the clocks stop, the
+            // computer's turn takes no more time, and its search no more
+            // quotas.
             self.menu.tick(elapsed);
             return;
         }
+        self.run_clock(elapsed);
         let Self {
             game,
             players,
@@ -626,7 +707,7 @@ impl ChessState {
         if self.next_game_in().is_some() {
             self.result_shown += elapsed;
             if self.result_shown >= RESULT_HOLD {
-                self.new_game(self.players);
+                self.new_game(self.players, None);
             }
         }
         let Some(decision) = self.turn.as_mut().and_then(|turn| turn.tick(elapsed)) else {
@@ -638,6 +719,29 @@ impl ChessState {
         let mover = self.game.position().side_to_move();
         let accepted = self.play(decision.revision, mover, decision.action).is_ok();
         debug_assert!(accepted, "the game refused the computer's {decision:?}");
+    }
+
+    /// Runs the clock of the side to move for `elapsed`, in a timed game
+    /// that is not over. A side whose time runs out has run out of time,
+    /// and the rules judge the result. The computer's turn ends with it.
+    fn run_clock(&mut self, elapsed: Duration) {
+        let Some(clocks) = &mut self.clocks else {
+            return;
+        };
+        if self.game.outcome().is_some() {
+            return;
+        }
+        let side = self.game.position().side_to_move();
+        let left = clocks.left_mut(side);
+        *left = left.saturating_sub(elapsed);
+        if left.is_zero() {
+            let ran_out = self
+                .game
+                .run_out_of_time(self.game.revision(), side)
+                .is_ok();
+            debug_assert!(ran_out, "the game refused {side:?}'s time running out");
+            self.sync();
+        }
     }
 }
 

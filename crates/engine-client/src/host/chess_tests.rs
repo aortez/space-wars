@@ -14,7 +14,7 @@ use crate::input::{GameKey, GamepadInput, GamepadSeatInput, ScreenPointerEvent};
 use engine_chess::{
     Action as GameAction, Color, DrawReason, Game, Move, Outcome, Position, Square,
 };
-use engine_chess_save::Checkpoint;
+use engine_chess_save::{Checkpoint, Clocks, TimeControl};
 use engine_common::{PointerPhase, RenderPoint, RenderRect};
 use scenario_chess::controls::{Focus, Modal};
 use scenario_chess::layout::{ActionKind, DialogButton, Toward, centre, promotion_squares};
@@ -714,6 +714,153 @@ fn a_restart_from_the_pause_menu_finds_the_game_as_play_paused() {
     assert_eq!(session.chess().game().moves().len(), 2);
 }
 
+/// The clocks that a checkpoint of `clocks` holds, to the whole
+/// millisecond below.
+fn in_millis(clocks: Clocks) -> Clocks {
+    let millis = |time: Duration| Duration::from_millis(time.as_millis() as u64);
+    Clocks {
+        white: millis(clocks.white),
+        black: millis(clocks.black),
+        ..clocks
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_timed_game_keeps_its_clocks_through_a_pause_and_a_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join(engine_chess_save::FILE_NAME);
+    let saved = || Checkpoint::decode(&std::fs::read(&file).unwrap()).unwrap();
+    // Two players, at three minutes and two seconds a move.
+    let mut session = Session::keeping_in(directory.path());
+    session.choose(Device::Keyboard, Row::NewGame);
+    session.change(Device::Keyboard, Row::Mode, true);
+    session.change(Device::Keyboard, Row::Time, true);
+    session.choose(Device::Keyboard, Row::Start);
+    session.play(Device::Keyboard, "e2e4");
+    for _ in 0..60 {
+        session.tick();
+    }
+    // A pause writes the clocks as they stand, and they stand still.
+    session.key(GameKey::Pause);
+    let paused = session.chess().clocks().unwrap();
+    assert_eq!(saved().clocks(), Some(in_millis(paused)));
+    assert_eq!(saved().actions(), 1);
+    let written = last_written(&file);
+    for _ in 0..120 {
+        session.tick();
+    }
+    assert_eq!(session.chess().clocks(), Some(paused));
+    // Restart opens chess anew, which reads the file, before this chess
+    // closes, which writes nothing more: its clocks have not moved.
+    session.controls.request_restart();
+    session.tick();
+    assert_eq!(last_written(&file), written);
+    session.tick();
+    session.choose(Device::Keyboard, Row::Continue);
+    let resumed = session.chess().clocks().unwrap();
+    assert_eq!(resumed.white, in_millis(paused).white);
+    assert!(resumed.black < in_millis(paused).black);
+    assert_eq!(session.chess().running(), Some(Color::Black));
+    // Closing writes the clocks as they stand.
+    let closed = session.chess().clocks().unwrap();
+    drop(session);
+    assert_eq!(saved().clocks(), Some(in_millis(closed)));
+}
+
+#[test]
+fn r_restarts_a_timed_game_with_its_clocks_as_they_stood() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join(engine_chess_save::FILE_NAME);
+    let saved = || Checkpoint::decode(&std::fs::read(&file).unwrap()).unwrap();
+    let mut session = Session::keeping_in(directory.path());
+    session.choose(Device::Keyboard, Row::NewGame);
+    session.change(Device::Keyboard, Row::Mode, true);
+    session.change(Device::Keyboard, Row::Time, true);
+    session.choose(Device::Keyboard, Row::Start);
+    session.play(Device::Keyboard, "e2e4");
+    for _ in 0..60 {
+        session.tick();
+    }
+    // R restarts chess in play, with no pause. Black's second of thought
+    // reaches the file before the new chess reads it.
+    let stood = session.chess().clocks().unwrap();
+    session.key(GameKey::Reset);
+    assert_eq!(saved().clocks(), Some(in_millis(stood)));
+    assert_eq!(saved().actions(), 1);
+    session.choose(Device::Keyboard, Row::Continue);
+    let resumed = session.chess().clocks().unwrap();
+    assert_eq!(resumed.white, in_millis(stood).white);
+    assert!(resumed.black < in_millis(stood).black);
+    assert_eq!(session.chess().running(), Some(Color::Black));
+}
+
+#[test]
+fn chess_publishes_a_timed_games_clocks_for_the_control_api() {
+    let mut session = Session::new();
+    session.tick();
+    session.choose(Device::Api, Row::NewGame);
+    session.change(Device::Api, Row::Mode, true);
+    session.change(Device::Api, Row::Time, true);
+    session.change(Device::Api, Row::Time, true);
+    assert_eq!(session.status()["setup"]["time"], "5+3");
+    session.change(Device::Api, Row::Time, false);
+    assert_eq!(session.status()["setup"]["time"], "3+2");
+    session.change(Device::Api, Row::Time, true);
+    session.choose(Device::Api, Row::Start);
+    session.tick();
+    let clock = session.status()["clock"].clone();
+    assert_eq!(clock["base_ms"], 300_000);
+    assert_eq!(clock["increment_ms"], 3_000);
+    assert!(clock["white_ms"].as_u64().unwrap() < 300_000, "{clock}");
+    assert_eq!(clock["black_ms"], 300_000);
+    assert_eq!(clock["running"], "white");
+    // The move's increment, then Black's clock runs.
+    let white = clock["white_ms"].as_u64().unwrap();
+    session.play(Device::Api, "e2e4");
+    let clock = session.status()["clock"].clone();
+    assert!(clock["white_ms"].as_u64().unwrap() > white, "{clock}");
+    assert_eq!(clock["running"], "black");
+    // No clock runs under chess's menu.
+    session.act(Device::Api, ActionKind::Menu);
+    assert_eq!(session.status()["clock"]["running"], json!(null));
+
+    // A loss on time, and the draw against a side that could never mate.
+    let five_plus_three = TimeControl {
+        base: Duration::from_secs(300),
+        increment: Duration::from_secs(3),
+    };
+    let almost_out = Clocks {
+        control: five_plus_three,
+        white: Duration::from_millis(10),
+        black: Duration::from_secs(300),
+    };
+    for (fen, result) in [
+        (START, json!({"winner": "black", "by": "timeout"})),
+        (
+            "4k3/8/8/8/8/8/8/3QK3 w - - 0 1",
+            json!({"winner": null, "by": "timeout-vs-insufficient-material"}),
+        ),
+    ] {
+        session
+            .chess_mut()
+            .start_timed(game(fen, ""), Players::HOT_SEAT, 1, almost_out);
+        session.tick();
+        let status = session.status();
+        assert_eq!(status["result"], result);
+        assert_eq!(
+            status["clock"],
+            json!({
+                "base_ms": 300_000,
+                "increment_ms": 3_000,
+                "white_ms": 0,
+                "black_ms": 300_000,
+                "running": null,
+            })
+        );
+    }
+}
+
 #[test]
 fn a_game_that_cannot_be_written_says_so_until_a_retry_writes_it() {
     let root = tempfile::tempdir().unwrap();
@@ -816,6 +963,7 @@ fn chess_names_its_screens_controls_for_the_control_api() {
     expected.extend(choice("mode", "One player"));
     expected.extend(choice("side", "Play as White"));
     expected.extend(choice("level", "Computer: Easy"));
+    expected.extend(choice("time", "Time: Off"));
     expected.extend([control("start", "Start"), control("back", "Back")]);
     assert_eq!(controls, expected);
     assert_eq!(selected, "gameplay.chess.level");
@@ -989,6 +1137,7 @@ fn chess_publishes_its_game_and_its_menu_for_the_control_api() {
             "check": false,
             "last_move": null,
             "search": null,
+            "clock": null,
             "result": null,
             "next_game_in_ms": null,
             "menu": "entry",
@@ -996,6 +1145,7 @@ fn chess_publishes_its_game_and_its_menu_for_the_control_api() {
                 "mode": "one-player",
                 "side": "white",
                 "level": "normal",
+                "time": "off",
                 "white": "normal",
                 "black": "normal",
             },
@@ -1036,6 +1186,7 @@ fn chess_publishes_its_game_and_its_menu_for_the_control_api() {
             "mode": "one-player",
             "side": "black",
             "level": "easy",
+            "time": "off",
             "white": "hard",
             "black": "easy",
         })

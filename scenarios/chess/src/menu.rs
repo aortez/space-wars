@@ -15,6 +15,8 @@
 //! holds a choice, such as the computer's level, and Confirm or a tap on it
 //! takes the next choice, or the one before for a tap on its left third.
 //! Back goes back a page, and so does a tap off the card.
+//!
+//! A new game for people may be timed. A game to watch never is.
 
 #[cfg(test)]
 mod tests;
@@ -22,6 +24,7 @@ mod tests;
 use std::time::Duration;
 
 use engine_chess::Color;
+use engine_chess_save::TimeControl;
 use engine_common::RenderPoint;
 
 use crate::keys::{Button, Buttons, Keys};
@@ -77,6 +80,24 @@ impl Mode {
     pub const ALL: [Self; 2] = [Self::OnePlayer, Self::TwoPlayers];
 }
 
+/// The time controls of a new game for people, in the order that its Time
+/// row offers them: none, then from the fastest.
+pub const TIMES: [Option<TimeControl>; 5] = [
+    None,
+    Some(timed(3, 2)),
+    Some(timed(5, 3)),
+    Some(timed(10, 5)),
+    Some(timed(15, 10)),
+];
+
+/// `minutes` for each player, and `seconds` more with each of their moves.
+const fn timed(minutes: u64, seconds: u64) -> TimeControl {
+    TimeControl {
+        base: Duration::from_secs(minutes * 60),
+        increment: Duration::from_secs(seconds),
+    }
+}
+
 /// What the menu's pages have chosen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Setup {
@@ -85,6 +106,8 @@ pub struct Setup {
     pub side: Color,
     /// The computer's level against a person.
     pub level: Level,
+    /// How a new game for people is timed, if it is.
+    pub time: Option<TimeControl>,
     /// The computers' levels in a game to watch.
     pub white: Level,
     pub black: Level,
@@ -96,6 +119,7 @@ impl Default for Setup {
             mode: Mode::OnePlayer,
             side: Color::White,
             level: Level::Normal,
+            time: None,
             white: Level::Normal,
             black: Level::Normal,
         }
@@ -145,6 +169,8 @@ pub enum Row {
     Side,
     /// Chooses [`Setup::level`].
     Level,
+    /// Chooses [`Setup::time`].
+    Time,
     /// Chooses [`Setup::white`].
     White,
     /// Chooses [`Setup::black`].
@@ -161,7 +187,7 @@ pub enum Row {
 
 impl Row {
     /// Every row, in the order of the enum.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Continue,
         Self::NewGame,
         Self::Watch,
@@ -169,6 +195,7 @@ impl Row {
         Self::Mode,
         Self::Side,
         Self::Level,
+        Self::Time,
         Self::White,
         Self::Black,
         Self::Start,
@@ -181,7 +208,7 @@ impl Row {
     pub fn is_choice(self) -> bool {
         matches!(
             self,
-            Self::Mode | Self::Side | Self::Level | Self::White | Self::Black
+            Self::Mode | Self::Side | Self::Level | Self::Time | Self::White | Self::Black
         )
     }
 }
@@ -191,8 +218,8 @@ impl Row {
 pub(crate) enum Pick {
     /// The game under the menu, to go back to.
     Close,
-    /// A new game, played by these players.
-    Play(Players),
+    /// A new game, played by these players and timed so, if it is.
+    Play(Players, Option<TimeControl>),
     /// The saved game, back on the board.
     Continue,
     /// Another try at writing the saved game, and back to the game.
@@ -272,8 +299,15 @@ impl Menu {
                     .collect()
             }
             Some(Page::NewGame) => match self.setup.mode {
-                Mode::OnePlayer => vec![Row::Mode, Row::Side, Row::Level, Row::Start, Row::Back],
-                Mode::TwoPlayers => vec![Row::Mode, Row::Start, Row::Back],
+                Mode::OnePlayer => vec![
+                    Row::Mode,
+                    Row::Side,
+                    Row::Level,
+                    Row::Time,
+                    Row::Start,
+                    Row::Back,
+                ],
+                Mode::TwoPlayers => vec![Row::Mode, Row::Time, Row::Start, Row::Back],
             },
             Some(Page::Watch) => vec![Row::White, Row::Black, Row::Start, Row::Back],
             Some(Page::Replace) => vec![Row::Replace, Row::Back],
@@ -405,14 +439,16 @@ impl Menu {
             Row::BackToGame => return Some(Pick::Close),
             Row::Retry => return Some(Pick::Retry),
             Row::Start if self.page == Some(Page::Watch) => {
-                return Some(Pick::Play(self.setup.watched()));
+                return Some(Pick::Play(self.setup.watched(), None));
             }
             // The question opens on Back, so that a second press keeps the
             // saved game.
             Row::Start if self.saved.replaces.is_some() => {
                 self.show(Page::Replace, Some(Row::Back));
             }
-            Row::Start | Row::Replace => return Some(Pick::Play(self.setup.players())),
+            Row::Start | Row::Replace => {
+                return Some(Pick::Play(self.setup.players(), self.setup.time));
+            }
             Row::Back => return self.back(),
             choice => self.change(choice, true),
         }
@@ -453,6 +489,7 @@ impl Menu {
             Row::Mode => setup.mode = turn(&Mode::ALL, setup.mode, forward),
             Row::Side => setup.side = setup.side.opposite(),
             Row::Level => setup.level = turn(&Level::ALL, setup.level, forward),
+            Row::Time => setup.time = turn(&TIMES, setup.time, forward),
             Row::White => setup.white = turn(&Level::ALL, setup.white, forward),
             Row::Black => setup.black = turn(&Level::ALL, setup.black, forward),
             _ => {}

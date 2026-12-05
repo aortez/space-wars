@@ -1,4 +1,4 @@
-use engine_chess::Square;
+use engine_chess::{Color, Square};
 use engine_chess_board::Detail;
 use engine_common::{RenderPoint, RenderRect};
 
@@ -82,13 +82,60 @@ fn everything_fits_in_the_view_without_overlapping() {
 }
 
 #[test]
+fn the_clocks_stand_under_the_status_or_beside_its_words() {
+    for (width, height) in VIEWS {
+        let view = View::new(width, height);
+        let layout = Layout::new(view);
+        let text = layout.text_size();
+        let status = layout.status();
+        let name = format!("{width}x{height}");
+        let (white, black) = (layout.clock(Color::White), layout.clock(Color::Black));
+        // Black's clock stands over White's, as on the board.
+        assert!(black.min.y > white.max.y, "{name}");
+        let mut others = vec![layout.board().unwrap().bounds()];
+        others.extend(ActionKind::ALL.map(|kind| layout.action(kind)));
+        for color in [Color::White, Color::Black] {
+            let clock = layout.clock(color);
+            let pointer = layout.pointer(color);
+            // Room for the widest time at the widest the client's font
+            // draws its letters, as tall as its words.
+            assert!(clock.width() > "0:09.9".len() as f32 * 0.6 * text, "{name}");
+            assert!(clock.height() >= text, "{name}");
+            assert!(pointer.max.x < clock.min.x, "{name}");
+            assert!((centre(pointer).y - centre(clock).y).abs() < 0.01, "{name}");
+            for area in [clock, pointer] {
+                assert!(inside(area, whole(view)), "{name}");
+                for other in &others {
+                    assert!(!overlap(area, *other), "{name}");
+                }
+            }
+            match layout.arrangement() {
+                Arrangement::Beside => {
+                    assert!(clock.max.y < status.min.y, "{name}");
+                    assert!(pointer.min.x > status.min.x - 0.01, "{name}");
+                    assert!(clock.max.x <= status.max.x, "{name}");
+                }
+                // At the right of the status's first two lines, clear of
+                // their longest words.
+                Arrangement::Below => {
+                    assert!(inside(clock, status), "{name}");
+                    let words = crate::screen::LONGEST_LINE as f32 * 0.6 * text;
+                    assert!(pointer.min.x > status.min.x + words, "{name}");
+                    assert!(clock.min.y > status.max.y - 2.0 * LINE * text, "{name}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_card_of_the_menu_stands_over_the_board_and_in_the_view() {
     for (width, height) in VIEWS {
         let view = View::new(width, height);
         let layout = Layout::new(view);
         let board = layout.board().unwrap().bounds();
         let button = layout.action(ActionKind::Resign).height();
-        for rows in 1..=5 {
+        for rows in 1..=6 {
             let card = layout.card(1, rows);
             let name = format!("{rows} rows in {width}x{height}");
             assert!(inside(card.frame, whole(view)), "{name}");
