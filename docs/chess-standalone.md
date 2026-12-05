@@ -193,12 +193,14 @@ the write again too.
 
 The launcher offers Chess after its six earlier main scenarios, without Show
 all, and `engine-client --scenario chess` starts it by name. Either way,
-chess opens on its menu. Each time chess opens, the client draws a new
-number for the games that its menu starts, so that the computers play other
-games each time, and logs it with "opened chess on its menu". Each game put
-on the board after that, by the menu or as two computers play again, is
-logged with "chess put a game on the board": its number, the seed that plays
-it the same way again, its players and the actions it has.
+chess opens on its menu. Chess is not one of auto-start's activities, which
+are still the Clock, Spacewars bots and Clock training. Each time chess
+opens, the client draws a new number for the games that its menu starts,
+whatever `--seed` says, so that the computers play other games each time,
+and logs it with "opened chess on its menu". Each game put on the board
+after that, by the menu or as two computers play again, is logged with
+"chess put a game on the board": its number, the seed that plays it the same
+way again, its players and the actions it has.
 
 The client saves the kept game in `chess-game.json` in its config
 directory, beside the settings: `$SPACEWARS_CONFIG_DIR`, or else
@@ -218,6 +220,14 @@ disk" if the game has not. The wait on pausing serves Restart on the pause
 menu, which opens chess anew, reading the file, before the old chess
 closes. Without a config directory, chess plays without keeping its
 game.
+
+A test or a demonstration can start from a game written by hand. In a
+config directory of its own, `chess-game.json` may hold any game that the
+rules allow, from any position, with a person on at least one side, as
+[`engine-chess-save`](../crates/engine-chess-save/src/lib.rs) describes the
+document. Chess offers to continue it as it opens, with the players and the
+seed it names, and from then on keeps it as it keeps any game. A document
+whose moves do not lead where it says is a save that cannot be read.
 
 | | Keyboard | Controller |
 | --- | --- | --- |
@@ -291,9 +301,11 @@ waits for that. Each control is named after `gameplay.chess.`:
 `selected_control` is the control the cursor is on. On a row that holds a
 choice, it is the row as a whole, such as `gameplay.chess.level`, as it is
 for the Clock's rows. A view too small for the board lists no controls.
-One activation waits at a time. It fails if play pauses before chess takes
-it, or after 2 seconds if the host has not given it to chess, which then
-never does.
+While a promotion's choice is open, its four pieces are the only controls,
+so the control API closes the choice only by choosing one. Back, or a tap
+away, closes it and leaves the pawn picked up. One activation waits at a
+time. It fails if play pauses before chess takes it, or after 2 seconds if
+the host has not given it to chess, which then never does.
 
 From the menu that chess opens on, with no unfinished game kept, these
 start a game against the computer at Easy and play e2e4:
@@ -331,17 +343,19 @@ people at the board follow each move. A search that takes longer makes the
 move later still. The interval never cuts a search short, and the search's
 budget does not depend on it.
 
-The search looks at 16,000 positions, `SEARCH_QUOTA`, for each tick of
-play. A Raspberry Pi 4 searches 0.9 to 1.4 million positions a second, so a
-quota is about a tick's work there. Easy's and Normal's searches end within
-the first quota. Hard's million positions take 63 quotas, a little over a
-second, on any machine that keeps up. A Pi 4 falls behind in its slowest
-positions, and its moves come later there. The computer plays only a search
-that has finished, so a slow machine plays the same moves, only later. Each
-game has a seed that varies the computer's play, and each search is seeded
-by it and by the number of actions the game has accepted. A game put back
-on the board with its seed is played the same way again, whatever its
-number.
+The search looks at 16,000 positions, `SEARCH_QUOTA`, for each tick of play.
+A Raspberry Pi 4 searches 0.9 to 1.4 million positions a second, so a quota
+is about a tick's work there: in the client on the Picade, Hard's search was
+busy for 89 to 98% of the time it took
+([On a Raspberry Pi 4](#on-a-raspberry-pi-4)). Easy's and Normal's searches
+end within the first quota. Hard's million positions take 63 quotas, a
+little over a second, on any machine that keeps up. A Pi 4 falls behind in
+its slowest positions, and its moves come later there. The computer plays
+only a search that has finished, so a slow machine plays the same moves,
+only later. Each game has a seed that varies the computer's play, and each
+search is seeded by it and by the number of actions the game has accepted. A
+game put back on the board with its seed is played the same way again,
+whatever its number.
 
 A pause, or chess's menu, holds the search once it has taken the quotas
 already set going, and the interval counts only time in play. The search
@@ -365,6 +379,81 @@ play counts toward the 10 seconds: neither a pause nor the menu does, so
 nothing catches up afterwards. The people watching move no piece, and the
 games between computers leave the kept game alone. A game with a person in
 it stays on its result until someone acts.
+
+## On a Raspberry Pi 4
+
+On 2026-12-04, chess was measured in the client on the Picade,
+`sw-picade-2`, a Raspberry Pi 4 with four cores, on its 1024×768 screen at
+60 Hz, through the raster renderer that its kiosk runs. The client and
+`spacewars-cli` were built from 5e417282 for `aarch64` by
+`./update.sh --fast`, which the Picade's older image would not install. So
+they ran from a scratch directory under the kiosk's service, in place of
+its own client, with a config directory of their own and auto-start off.
+The libraries were the older image's, which matters for the frames but not
+for the search. The kiosk then went back to its own client and the Clock,
+with its binaries and settings as they had been.
+
+A script on the Picade asked for `status` every 50 ms, and noted the
+client's memory and CPU time with each answer. A move was timed to within
+the 70 ms or so between the samples before and after it. Chess stood on its
+menu for 20 s. Two computers then played at Easy for 150 s, at Normal for
+150 s and at Hard for 14 minutes, through five games to their ends and the
+start of a sixth. Another script followed Hard's search threads for a
+minute, and `status` was then asked for every 5 s only, for two minutes.
+Five times each, during Hard's search, play was paused, chess was left for
+the launcher from the pause menu, and the menu started a new game to watch.
+Last, a client started afresh watched each level in turn, for the memory
+that each takes.
+
+| | Easy | Normal | Hard |
+| --- | --- | --- | --- |
+| Moves timed | 140 | 140 | 750 |
+| From one move to the next, median | 1.000 s | 1.000 s | 1.050 s |
+| The longest | 1.038 s | 1.049 s | 1.417 s |
+| Moves more than 1.15 s apart | none | none | 15 |
+| The client's CPU, of one core | 32% | 34% | 100 to 120% |
+| Two-second spans with a frame over 25 ms | 2 of 75 | 2 of 75 | 3 of 417 |
+| The slowest update in a span, median | 0.4 ms | 0.8 ms | 8.3 to 8.7 ms |
+
+- **The search.** The 56 of Hard's searches followed each lived 1.01 to
+  1.04 s, and ran for 0.91 to 1.01 s of it, 89 to 98%. A quota is about a
+  tick's work on a Pi 4, as `SEARCH_QUOTA` means it to be, and Hard moves
+  every 63 quotas, 1.05 s, while the Pi 4 keeps up. Fourteen of the fifteen
+  slow moves came one after another, in one game's attack on a king with
+  both queens on the board, where the Pi 4 did not keep up.
+- **Memory.** A fresh client held 49 MiB on chess's menu, and 49 and 51 MiB
+  after games at Easy and at Normal. Hard's 16 MiB tables took it to 61 to
+  67 MiB in its first 90 s of Hard against Hard. A client that had played
+  Hard for longer held 82 MiB, and stayed there through the 22 minutes of
+  games at every level that followed.
+- **Frames.** The client drew 60 frames a second at every level. A frame
+  that took two refreshes was as rare at Hard as at Easy, and with `status`
+  asked for every 5 s only, none of the 24 spans sampled had one. Each of
+  Hard's turns begins on the UI thread by making its 16 MiB table, which
+  clears whatever memory it reuses, 4 to 8 ms on a Pi 4 by
+  [the engine's measurements](../crates/engine-chess/REFERENCE.md#the-levels-and-a-players-settings).
+  The slowest update of each span was 8 to 12 ms at Hard, which fits in a
+  frame's 16.7 ms.
+- **Interruptions.** The times run from the start of `spacewars-cli`, so
+  they include its own start and the client's turn to read the socket. A
+  pause held the search within 87 to 97 ms, before its answer came at 113
+  to 137 ms. Leaving for the launcher from the pause menu ended the
+  search's thread within 19 to 58 ms, and the launcher showed within 66 to
+  104 ms. A new game to watch, by Menu, Watch Computers and Start, held the
+  old search within 30 to 84 ms, as the menu opened, and its thread was
+  gone within 239 to 265 ms, as Start took the board.
+
+The budgets stay as they were. Easy and Normal keep `MOVE_INTERVAL`, as near
+as the samples tell. A smaller `SEARCH_QUOTA` would slow Hard on every
+machine, and a larger one would leave a Pi 4 further behind. Hard's table
+costs the Picade no frames, so it is still made as each turn begins.
+
+Not measured: the Pi 5 with the HyperPixel, `spacewars`, which was offline.
+What [the engine's reference](../crates/engine-chess/REFERENCE.md#on-the-kiosks)
+says of the Pi 5 was measured outside the client. Nor was the vector
+renderer measured on a kiosk, nor 800×480 or 480×800 on a kiosk. The run's
+records stay on the workstation, under
+`target/chess-benchmarks/picade-400-20261204/`.
 
 ## Tests
 
@@ -503,4 +592,77 @@ SPACEWARS_CHESS_SCREEN_ARTIFACTS=target/chess-screen \
 ```
 
 The images on this page are vector captures, the closest the tests come to
-the cabinets' GPU scene.
+the cabinets' GPU scene, but for the one under
+[Qualification](#qualification), which a real client took.
+
+## Qualification
+
+On 2026-12-04, scripts outside the repository played chess in real clients
+built from 5e417282 with `--profile ci`, on the workstation under Xvfb, each
+in a window set to its size. Keys went in through the X server's test
+extension, as a keyboard's do, a controller's buttons through
+`spacewars-cli input press`, taps as clicks on the window, and the control
+API's activations through `spacewars-cli ui activate`. The scripts read what
+came of them from `status`, `ui state` and the kept game's file. Chess draws
+new games each time it opens, whatever the client's seed, so the reports
+name the number and seed of each game that the computer played to its end.
+All 134 checks passed.
+
+- **Every route, both renderers, three sizes.** At 800×480, 1024×768 and
+  480×800, through the raster and the vector renderer, the menu set up a
+  game for two people. Each of the four routes, taps, the control API, keys
+  and a controller, picked up a piece and put it down, and played two moves
+  of a line to a promotion. Another route then closed the promotion's
+  choice, which kept the pawn picked up, and promoted it. The control API
+  promoted at once, since it offers only the four pieces while the choice is
+  open. Another route opened the menu over the game and went back to it, and
+  another cancelled a resignation and then resigned. Over the six runs, each
+  route set up the game, promoted, opened the menu and resigned at least
+  once, and the pawn became each of the four pieces.
+- **Each mode to its end.** In an 800×480 window, a person played each side
+  against each level, by the four routes in turn, choosing each move as
+  Normal would, to checkmate in 41 to 209 half-moves. Each game stayed on
+  its result, kept as finished. Two people played to fool's mate and to a
+  stalemate, and each route claimed a draw by repetition: two as the
+  position stood, and two by naming the knight's move home after cancelling
+  a claim. Two computers at Easy played two games to their results and began
+  a third, each new game at the same levels with a seed of its own. A pause
+  stopped the countdown to the next game, and neither a tap on the board nor
+  the control API's activation picked up a piece.
+- **The kept game.** A person's game against Normal was kept through the
+  Clock, through two games between computers, and through a restart of the
+  client. Each time, chess offered Continue first and put the game back as
+  it was, under a new number with the same seed. With the config directory
+  made read-only, a write failed, `status` said so and play went on. The
+  menu then offered Retry saving, which wrote the game once the directory
+  could be written again. Start asked before replacing the game, on Back,
+  which left it as it was, and Replace put the new game in the file. A game
+  that the person resigned was kept as finished, and chess offered it
+  neither after leaving nor after a restart.
+- **Interruptions.** In 45 rounds against Hard, five of each kind, the
+  script paused during the search and just after a move, and opened the menu
+  during the search. It started a new game over the search, and from the
+  menu as the computer's move began to slide. It restarted chess with R and
+  left for the launcher during the search, and it killed the client just
+  after a move, then continued the game in a new one. Two computers at Hard
+  were interrupted three times in each of their rounds, by a pause, the menu
+  or R. All the while, another thread read `status` every 25 ms and the kept
+  game's file every 10 ms. Each move shown was one step by the side to move,
+  every move of the person's side was one the script played, and every write
+  of the file could be read. The file never went back to a game it had left,
+  nor lost a move it had written, and each game continued after a kill was
+  the game in the file.
+- **Launching.** `--scenario chess`, `--scenario clock` and the hidden
+  `--scenario null` each started their scenario at once. The launcher's main
+  list was Clock, Space-Wars, Scorched Earth, Pizza, Falling, NES Library
+  and Chess. Auto-start offered Off, Clock, Spacewars bots and Clock
+  training, and with its delay at 5 s it still started the Clock from the
+  launcher after 5 s. A game written by hand, from a position of its own
+  with a pawn about to promote, was offered, continued and kept as it went
+  on.
+
+![A promotion's choice in a real client at 800×480, 1024×768 and 480×800, through the raster renderer above and the vector renderer below, scaled to the same height](screenshots/chess-standalone/two-renderers.png)
+
+The records and the scripts stay on the workstation, under
+`target/chess-benchmarks/workstation-400-20261204/` and
+`target/chess-benchmarks/tools-400-20261204/`.
