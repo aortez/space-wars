@@ -1286,6 +1286,330 @@ fn marquee_message_guards_validation_and_save_failure_retry() {
     });
 }
 
+/// The pause menu's activity pages, through the real client: Invite, Play as
+/// for each seat, and Events, by control ID, by the menu's keys and by each
+/// player's controller. A choice the Clock makes closes the menu; one it
+/// refuses leaves the menu open with the Clock's reason, however often it's
+/// asked, and the scene as it was. No choice changes the saved settings.
+#[test]
+#[ignore = "requires an explicit display; CI runs this test under Xvfb"]
+fn activity_pages_invite_play_and_start_events_through_the_real_client() {
+    use spacewars_control::InputButton::{Down, Right, South, Up};
+    // With the events off, so that only the menu brings anything in.
+    let mut settings = engine_common::Settings::default();
+    settings.launch.scenario = "clock".into();
+    settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+    run_functional_test_with_settings(
+        "clock-activity-pages",
+        "winit-software",
+        4242,
+        Some(settings),
+        |h| {
+            let initial = start_clock(h);
+            assert!(initial.crow.is_none() && initial.player_duck.is_none());
+
+            // Invite › Crow: the crow comes, and play resumes.
+            let gameplay = h.state();
+            let requested = h.pause_guarded(&gameplay);
+            let menu = h.wait_clock_screen(UiScreen::PauseMain, requested.revision);
+            let invite = h.activate_guarded("pause.invite", &menu);
+            assert_eq!(invite.screen, UiScreen::PauseInvite);
+            assert_eq!(
+                control_ids(&invite),
+                [
+                    "pause.invite.duck",
+                    "pause.invite.crow",
+                    "pause.invite.spider",
+                    "pause.invite.chess",
+                    "pause.invite.back"
+                ]
+            );
+            assert_eq!(control_value(&invite, "pause.invite.crow"), Some("Invite"));
+            h.activate_guarded("pause.invite.crow", &invite);
+            h.wait_clock_screen(UiScreen::Gameplay, invite.revision);
+            let visited =
+                h.clock_until("the crow", TRANSITION_TIMEOUT, |state| state.crow.is_some());
+
+            // The crow's row now says it can't come, and each ask leaves
+            // the menu open with the Clock's reason and the crow as it was.
+            let gameplay = h.state();
+            h.activate_guarded("gameplay.clock-controls", &gameplay);
+            let menu = h.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
+            let mut invite = h.activate_guarded("pause.invite", &menu);
+            assert_eq!(control_value(&invite, "pause.invite.crow"), Some("Busy"));
+            for _ in 0..2 {
+                h.activate_guarded("pause.invite.crow", &invite);
+                invite = h.clock_play_refused("Crow is already visiting");
+                assert_eq!(
+                    (invite.screen, invite.paused),
+                    (UiScreen::PauseInvite, true)
+                );
+            }
+            let paused = h.clock_state();
+            assert_eq!(
+                paused.crow.as_ref().unwrap().visit_id,
+                visited.crow.as_ref().unwrap().visit_id
+            );
+            assert!(!paused.trigger_pending);
+
+            // By the menu's keys, Back and up a row to Play as, which is for
+            // Player 1. Player 2's controller turns it to Player 2's seat, and
+            // their duck comes in beside the crow.
+            let menu = h.press_guarded(UiAction::Back, &invite);
+            assert_eq!(menu.selected_control.as_deref(), Some("pause.invite"));
+            let menu = h.press_guarded(UiAction::Up, &menu);
+            let play = h.press_guarded(UiAction::Confirm, &menu);
+            assert_eq!(play.screen, UiScreen::PausePlay);
+            assert_eq!(
+                control_ids(&play),
+                [
+                    "pause.play.seat.previous",
+                    "pause.play.seat.next",
+                    "pause.play.duck",
+                    "pause.play.back"
+                ]
+            );
+            assert_eq!(
+                control_value(&play, "pause.play.seat.next"),
+                Some("Player 1")
+            );
+            let play = seat_press(h, 2, Right, &play);
+            assert_eq!(
+                control_value(&play, "pause.play.seat.next"),
+                Some("Player 2")
+            );
+            assert_eq!(control_value(&play, "pause.play.duck"), Some("Join"));
+            let play = seat_press(h, 2, Down, &play);
+            assert_eq!(play.selected_control.as_deref(), Some("pause.play.duck"));
+            seat_press(h, 2, South, &play);
+            h.wait_clock_screen(UiScreen::Gameplay, play.revision);
+            h.clock_until("Player 2's duck", TRANSITION_TIMEOUT, |state| {
+                state
+                    .player_duck
+                    .as_ref()
+                    .is_some_and(|duck| duck.player == 2)
+            });
+
+            // The next pause opens Play as for Player 1, whose duck the
+            // Clock refuses while Player 2 plays it, with no Stop playing.
+            let gameplay = h.state();
+            let requested = h.pause_guarded(&gameplay);
+            let menu = h.wait_clock_screen(UiScreen::PauseMain, requested.revision);
+            let play = h.activate_guarded("pause.play", &menu);
+            assert_eq!(
+                control_value(&play, "pause.play.seat.next"),
+                Some("Player 1")
+            );
+            assert_eq!(control_value(&play, "pause.play.duck"), Some("Busy"));
+            assert!(!control_ids(&play).contains(&"pause.play.stop"));
+            h.activate_guarded("pause.play.duck", &play);
+            let play = h.clock_play_refused("Player 2 is playing the duck");
+            assert_eq!(h.clock_state().player_duck.unwrap().player, 2);
+
+            // Player 1's controller turns to Player 2's seat, which plays the
+            // duck and can stop, and stops it.
+            let play = seat_press(h, 1, Up, &play);
+            let play = seat_press(h, 1, Right, &play);
+            assert_eq!(
+                control_value(&play, "pause.play.seat.next"),
+                Some("Player 2")
+            );
+            assert_eq!(control_value(&play, "pause.play.duck"), Some("Playing"));
+            assert_eq!(control_value(&play, "pause.play.stop"), Some("Duck"));
+            let play = seat_press(h, 1, Down, &play);
+            let play = seat_press(h, 1, Down, &play);
+            assert_eq!(play.selected_control.as_deref(), Some("pause.play.stop"));
+            seat_press(h, 1, South, &play);
+            h.wait_clock_screen(UiScreen::Gameplay, play.revision);
+            h.clock_until("the duck's departure", Duration::from_secs(45), |state| {
+                state.player_duck.is_none()
+            });
+
+            // On a fresh scene, Events › Rain: the rain falls, and then its
+            // row starts it over, and the others would replace it.
+            let gameplay = h.state();
+            let requested = h.pause_guarded(&gameplay);
+            let menu = h.wait_clock_screen(UiScreen::PauseMain, requested.revision);
+            h.clock_more("pause.restart", &menu);
+            h.wait_clock_screen(UiScreen::Gameplay, menu.revision);
+            let restarted = h.clock_state();
+            assert_ne!(restarted.scenario_revision, initial.scenario_revision);
+            let gameplay = h.state();
+            let requested = h.pause_guarded(&gameplay);
+            let menu = h.wait_clock_screen(UiScreen::PauseMain, requested.revision);
+            let events = h.activate_guarded("pause.events", &menu);
+            assert_eq!(events.screen, UiScreen::PauseEvents);
+            let ids = control_ids(&events);
+            assert_eq!(ids.len(), 14);
+            assert_eq!(ids.last(), Some(&"pause.events.back"));
+            assert!(ids.contains(&"pause.events.rain") && !ids.contains(&"pause.events.crow"));
+            assert_eq!(control_value(&events, "pause.events.rain"), Some("Start"));
+            h.activate_guarded("pause.events.rain", &events);
+            h.wait_clock_screen(UiScreen::Gameplay, events.revision);
+            h.clock_until("the rain", TRANSITION_TIMEOUT, |state| {
+                state.event_kind == Some(ClockEventKind::Rain)
+            });
+            let gameplay = h.state();
+            let requested = h.pause_guarded(&gameplay);
+            let menu = h.wait_clock_screen(UiScreen::PauseMain, requested.revision);
+            let events = h.activate_guarded("pause.events", &menu);
+            assert_eq!(
+                control_value(&events, "pause.events.rain"),
+                Some("Starts over")
+            );
+            assert_eq!(
+                control_value(&events, "pause.events.falling"),
+                Some("Replaces Rain")
+            );
+            let menu = h.activate_guarded("pause.events.back", &events);
+            assert_eq!(menu.selected_control.as_deref(), Some("pause.events"));
+            h.activate_guarded("pause.resume", &menu);
+            h.wait_clock_screen(UiScreen::Gameplay, menu.revision);
+            let resumed = h.clock_state();
+            assert_eq!(resumed.event_kind, Some(ClockEventKind::Rain));
+            assert_eq!(resumed.settings, initial.settings);
+        },
+    );
+}
+
+/// Presses `button` on `player`'s controller for a moment, from `state`, and
+/// returns the state once it is let go.
+fn seat_press(
+    h: &mut FunctionalHarness,
+    player: u8,
+    button: spacewars_control::InputButton,
+    state: &UiState,
+) -> UiState {
+    let mut request = spacewars_control::InputPressRequest::new(state, button);
+    request.player = player;
+    request.hold_ms = 100;
+    let result = h
+        .client
+        .input_press_before(&request, request_deadline())
+        .unwrap();
+    h.history
+        .push(json!({"command":"input press","request":request,"result":result}));
+    result.state
+}
+
+/// The Clock's pause menu through the real client, drawn by the software
+/// renderer and by the GPU's. On the first page and each page it opens but
+/// Settings, Down steps the focus through the rows in the order the control
+/// API lists them, and round to the first again. The row the control API
+/// selects is drawn lit, in the same place through both backends. The window
+/// opens at the desktop's size: the cabinets' sizes are drawn and tapped in
+/// `ui_render_tests::clock_pause_rows_take_taps_where_they_are_drawn_at_each_size`.
+#[test]
+#[ignore = "requires an explicit display; CI runs this test under Xvfb"]
+fn activity_menu_draws_what_it_lists_through_both_backends() {
+    let mut drawn = BTreeMap::new();
+    for (name, backend) in [
+        ("clock-menu-software", "winit-software"),
+        ("clock-menu-gpu", "winit-femtovg"),
+    ] {
+        let mut settings = engine_common::Settings::default();
+        settings.launch.scenario = "clock".into();
+        settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+        settings.audio.muted = true;
+        run_functional_test_with_settings(name, backend, 4242, Some(settings), |h| {
+            start_clock(h);
+            let gameplay = h.state();
+            let requested = h.pause_guarded(&gameplay);
+            let mut menu = h.wait_clock_screen(UiScreen::PauseMain, requested.revision);
+            for open in [
+                None,
+                Some("pause.play"),
+                Some("pause.invite"),
+                Some("pause.events"),
+                Some("pause.more"),
+            ] {
+                let mut state = match open {
+                    Some(id) => h.activate_guarded(id, &menu),
+                    None => menu.clone(),
+                };
+                let screen = state.screen;
+                // Each row once: a choice's ‹ and › are one row.
+                let mut rows: Vec<String> = Vec::new();
+                for control in &state.controls {
+                    let row = control
+                        .id
+                        .strip_suffix(".previous")
+                        .or_else(|| control.id.strip_suffix(".next"))
+                        .unwrap_or(&control.id);
+                    if rows.last().map(String::as_str) != Some(row) {
+                        rows.push(row.to_owned());
+                    }
+                }
+                for (step, row) in rows.iter().enumerate() {
+                    assert_eq!(
+                        state.selected_control.as_deref(),
+                        Some(row.as_str()),
+                        "{name}: {screen}, step {step}"
+                    );
+                    let shot = h.capture_screenshot(&format!("{screen}-{step}.png"));
+                    let lit =
+                        lit_rows(&shot).unwrap_or_else(|| panic!("{name}: {row} isn't drawn lit"));
+                    let first = *drawn.entry(row.clone()).or_insert(lit);
+                    assert!(
+                        first.0.abs_diff(lit.0) <= 3 && first.1.abs_diff(lit.1) <= 3,
+                        "{name}: {row} is lit from line {} to {}, and through the software renderer from {} to {}",
+                        lit.0,
+                        lit.1,
+                        first.0,
+                        first.1
+                    );
+                    state = h.press_guarded(UiAction::Down, &state);
+                }
+                assert_eq!(
+                    state.selected_control.as_deref(),
+                    Some(rows[0].as_str()),
+                    "{name}: {screen} goes round"
+                );
+                menu = match open {
+                    Some(id) => {
+                        let back = h.press_guarded(UiAction::Back, &state);
+                        assert_eq!(back.screen, UiScreen::PauseMain);
+                        assert_eq!(back.selected_control.as_deref(), Some(id));
+                        back
+                    }
+                    None => state,
+                };
+            }
+        });
+    }
+}
+
+/// The lines that the focused row's lit border spans in the picture at
+/// `path`: its only long straight runs of that color, give or take the little
+/// that a GPU's blending changes it.
+fn lit_rows(path: &Path) -> Option<(usize, usize)> {
+    let mut reader = png::Decoder::new(File::open(path).unwrap())
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut pixels).unwrap();
+    let lit = |pixel: &[u8]| {
+        pixel[0].abs_diff(0x80) <= 12
+            && pixel[1].abs_diff(0xd8) <= 12
+            && pixel[2].abs_diff(0xff) <= 12
+    };
+    let mut rows = None;
+    for (y, line) in pixels[..info.buffer_size()]
+        .chunks_exact(info.width as usize * 4)
+        .enumerate()
+    {
+        let (mut run, mut longest) = (0, 0);
+        for pixel in line.chunks_exact(4) {
+            run = if lit(pixel) { run + 1 } else { 0 };
+            longest = longest.max(run);
+        }
+        if longest >= 200 {
+            rows = Some(rows.map_or((y, y), |(top, _)| (top, y)));
+        }
+    }
+    rows
+}
+
 #[test]
 #[ignore = "requires an explicit display; CI runs this test under Xvfb"]
 fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_relaunch() {

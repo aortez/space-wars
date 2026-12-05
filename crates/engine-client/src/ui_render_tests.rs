@@ -1315,6 +1315,135 @@ fn clock_settings_pages_render_at_each_size() {
     }
 }
 
+/// At each size, every row of every page of the Clock's pause menu takes a tap
+/// where it is drawn, scrolled into view or not. Focused, a row draws its lit
+/// border, and a tap inside that border presses the row the control API
+/// selects, which it lists at that row. Back takes a tap the same way.
+#[test]
+fn clock_pause_rows_take_taps_where_they_are_drawn_at_each_size() {
+    use crate::SettingsRowKind;
+    use crate::clock_menu::{Menu, Page};
+    use engine_common::{ClockEventKind, ClockSettings, Scenario};
+    use scenario_clock::{ClockAction, ClockConfig, ClockScenario};
+    use slint::Model;
+    use slint::platform::{PointerEventButton, WindowEvent};
+    use std::cell::Cell;
+    use std::time::Duration;
+    let windows = Rc::new(RefCell::new(Vec::new()));
+    slint::platform::set_platform(Box::new(TestPlatform(windows.clone()))).unwrap();
+    let ui = MainWindow::new().unwrap();
+    ui.show().unwrap();
+    let windows = windows.borrow();
+    let activated = Rc::new(Cell::new(None));
+    ui.on_clock_menu_activate({
+        let activated = Rc::clone(&activated);
+        move |index| activated.set(Some(index))
+    });
+    let backs = Rc::new(Cell::new(0));
+    ui.on_clock_menu_back({
+        let backs = Rc::clone(&backs);
+        move || backs.set(backs.get() + 1)
+    });
+    let tap = |x: f32, y: f32| {
+        let position = slint::LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        ui.window()
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        ui.window()
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+    };
+    // With rain falling, every activity page has rows, and Events has its
+    // most.
+    let mut state = ClockScenario::init(ClockConfig::default(), 42);
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::preview_event(ClockEventKind::Rain)],
+        Duration::ZERO,
+    );
+    let activities = state.activities();
+    for (width, height) in [(800, 480), (1024, 768), (480, 800)] {
+        windows[0].set_size(PhysicalSize::new(width, height));
+        // The window repaints only what changes, into the frame before.
+        let mut shot = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
+        for page in [
+            Page::Activities,
+            Page::Play,
+            Page::Invite,
+            Page::Start,
+            Page::More,
+            Page::Top,
+            Page::Look,
+            Page::Events,
+        ] {
+            reset_panels(&ui);
+            ui.set_launcher_scenario("clock".into());
+            crate::apply_scenario_metadata(&ui, "clock");
+            crate::clock_controls::publish_settings(&ui, ClockSettings::default());
+            crate::clock_menu::publish_activities(&ui, &activities);
+            ui.set_ingame_menu_visible(true);
+            ui.set_ingame_clock_visible(true);
+            crate::clock_menu::show(&ui, Menu::Pause, page, None);
+            let rows = crate::clock_menu::page_rows(&ui, Menu::Pause);
+            let targets = crate::clock_menu::targets(&ui, Menu::Pause);
+            let last = rows.row_count() as i32 + i32::from(page.has_back());
+            for index in 0..last {
+                let row = rows.row_data(index as usize);
+                if row
+                    .as_ref()
+                    .is_some_and(|row| row.kind == SettingsRowKind::Heading)
+                {
+                    continue;
+                }
+                let name = row.map_or_else(|| "Back".into(), |row| row.id.to_string());
+                let at = format!("{} › {name} at {width}×{height}", page.name());
+                Menu::Pause.set_focus(&ui, index);
+                // The list scrolls to the focused row in a change handler,
+                // which runs with the timers.
+                slint::platform::update_timers_and_animations();
+                windows[0].request_redraw();
+                windows[0].draw_if_needed(|renderer| {
+                    renderer.render(shot.make_mut_slice(), width as usize);
+                });
+                let (left, top, bottom) =
+                    lit_border(&shot).unwrap_or_else(|| panic!("{at}: the row is out of view"));
+                // Left of the row's ‹ and ›, its switch and its Play.
+                activated.set(None);
+                let before = backs.get();
+                tap(left as f32 + 24.0, (top + bottom) as f32 / 2.0);
+                if index < rows.row_count() as i32 {
+                    assert_eq!(activated.get(), Some(index), "{at}");
+                } else {
+                    assert_eq!(backs.get(), before + 1, "{at}");
+                }
+                let selected = crate::clock_menu::selected(&ui, Menu::Pause);
+                assert!(
+                    targets.iter().any(|(control, row, _)| *row == index
+                        && (control.id == selected
+                            || control.id.starts_with(&format!("{selected}.")))),
+                    "{at}: the control API lists {selected} elsewhere"
+                );
+            }
+        }
+    }
+}
+
+/// The left edge, top and bottom of the focused row's border in `shot`: the
+/// only long straight runs of its lit color.
+fn lit_border(shot: &SharedPixelBuffer<Rgb8Pixel>) -> Option<(usize, usize, usize)> {
+    let lit = Rgb8Pixel::new(0x80, 0xd8, 0xff);
+    let mut border: Option<(usize, usize, usize)> = None;
+    for (y, line) in shot.as_slice().chunks(shot.width() as usize).enumerate() {
+        let mut x = 0;
+        for run in line.split(|pixel| *pixel != lit) {
+            if run.len() >= 200 {
+                border = Some(border.map_or((x, y, y), |(left, top, _)| (left.min(x), top, y)));
+            }
+            x += run.len() + 1;
+        }
+    }
+    border
+}
+
 #[test]
 fn the_theme_control_and_what_auto_does_show_on_both_settings_pages() {
     use crate::clock_menu::Menu;

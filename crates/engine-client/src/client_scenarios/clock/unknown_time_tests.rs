@@ -95,6 +95,41 @@ fn a_clock_without_a_trusted_time_starts_on_dashes_and_reports_no_time() {
     assert!(scenario.actions_for_now().is_empty());
 }
 
+/// The pause menu tells the time now as the face does: in its format, from
+/// its own source, and as `--:--` while nobody vouches for the time (#410).
+#[test]
+fn the_menu_tells_the_time_its_source_vouches_for_in_the_faces_format() {
+    for (format, hour, minute, told) in [
+        (ClockTimeFormat::TwentyFourHour, 14, 5, "14:05"),
+        (ClockTimeFormat::TwentyFourHour, 0, 0, "00:00"),
+        (ClockTimeFormat::TwelveHour, 14, 5, "2:05 PM"),
+        (ClockTimeFormat::TwelveHour, 0, 30, "12:30 AM"),
+        (ClockTimeFormat::TwelveHour, 12, 0, "12:00 PM"),
+    ] {
+        let reading = ClockReading::new(hour, minute, 0).unwrap();
+        assert_eq!(menu_time(reading, format), told);
+    }
+    let settings = settings(ClockFont::Classic, ClockTimeFormat::TwelveHour);
+    let mut scenario = live(
+        17,
+        &settings,
+        Viewport::new(800.0, 480.0),
+        TimeSource::Unknown,
+    );
+    assert_eq!(scenario.clock_menu_time().as_deref(), Some("--:--"));
+    // Once the host's time is vouched for, the menu tells it, as 2:05 PM.
+    scenario.time = TimeSource::Host;
+    let told = scenario.clock_menu_time().unwrap();
+    let (time, meridiem) = told.split_once(' ').unwrap();
+    let (hour, minute) = time.split_once(':').unwrap();
+    assert!(["AM", "PM"].contains(&meridiem), "{told}");
+    assert!((1..=12).contains(&hour.parse::<u8>().unwrap()), "{told}");
+    assert!(
+        minute.len() == 2 && minute.parse::<u8>().unwrap() < 60,
+        "{told}"
+    );
+}
+
 #[test]
 fn every_face_draws_its_dashes_in_the_rasters_pixels() {
     for viewport in VIEWPORTS {
