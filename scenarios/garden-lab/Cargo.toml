@@ -12,3 +12,4 @@ engine-core.workspace = true
 engine-material.workspace = true
 engine-rapier.workspace = true
 engine-terrain.workspace = true
+serde_json.workspace = true

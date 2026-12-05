@@ -1080,3 +1080,137 @@ fn a_cone_with_tissue_grown_from_it_does_not_drop_and_drops_balance_a_tick() {
         std::array::from_fn(|i| after[i] + l.maintenance[i] + l.growth[i] + l.loss[i]);
     assert_eq!(spent, std::array::from_fn(|i| before[i] + l.intake[i]));
 }
+
+#[test]
+fn an_established_organism_is_admitted_whole_where_it_fits_and_lives_on_its_reserves() {
+    // A root with a shoot grown from it, and a runner from the root, grown
+    // here and then taken.
+    let mut grown = pair();
+    let env = Env::default();
+    step(&mut grown, &env, &[grow(1, Role::Runner, [0, -1])]);
+    step(&mut grown, &env, &[]);
+    let o = grown.observe();
+    let established = Established::of(&o, 1).unwrap();
+    assert_eq!(established.age, o.tick);
+    assert_eq!(
+        established
+            .tissues
+            .iter()
+            .map(|t| (t.role, t.cell))
+            .collect::<Vec<_>>(),
+        [
+            (Role::Root, [0, 0]),
+            (Role::Shoot, [1, 0]),
+            (Role::Runner, [0, -1])
+        ]
+    );
+    assert_eq!(established.connections, [[1, 0], [2, 0]]);
+
+    // Another runtime, with a tissue of its own beside where it lands.
+    let mut p = plant();
+    seed(&mut p, Role::Root, [10, 1], [5; 3]);
+    let before = p.observe();
+    // A cell it would take is held, or the host has no room or support
+    // there: nothing is admitted.
+    for (origin, env) in [
+        ([10, 1], Env::default()),
+        ([10, 2], Env::default()),
+        (
+            [20, 0],
+            Env {
+                space: false,
+                ..Env::default()
+            },
+        ),
+        (
+            [20, 0],
+            Env {
+                support: false,
+                ..Env::default()
+            },
+        ),
+    ] {
+        let refused = p.admit(&established, origin, None, &env).unwrap_err();
+        assert!(matches!(refused, Rejection::Space | Rejection::Support));
+        assert_eq!(p.observe(), before);
+    }
+    // Stores beyond capacity, development past the next size, tissue not
+    // grown from one before it, tissue grown from two, and a seed away from
+    // the cell the others are placed from are invalid.
+    let mut over = established.clone();
+    over.tissues[1].stores[2] = 1_000_000;
+    let mut developed = established.clone();
+    developed.tissues[0].development = [1; 3];
+    let mut orphan = established.clone();
+    orphan.connections = vec![[2, 0]];
+    let mut twice = established.clone();
+    twice.connections = vec![[1, 0], [2, 0], [2, 1]];
+    let mut moved = established.clone();
+    for t in &mut moved.tissues {
+        t.cell[0] += 1;
+    }
+    for bad in [over, developed, orphan, twice, moved] {
+        assert_eq!(p.admit(&bad, [20, 0], None, &env), Err(Rejection::Invalid));
+        assert_eq!(p.observe(), before);
+    }
+
+    let admitted = p.admit(&established, [20, 0], None, &env).unwrap();
+    assert_eq!(admitted.organism, 2);
+    assert_eq!(admitted.tissues, [2, 3, 4]);
+    let reserves = established.tissues.iter().fold([0; 3], |mut sum, t| {
+        add(&mut sum, t.stores);
+        sum
+    });
+    assert_eq!(admitted.reserves, reserves);
+    assert_eq!(admitted.sizes, [1, 1, 1, 0, 0, 0]);
+    // It is the organism it was, at its new cells, with new IDs and no
+    // lineage, and nothing was taken in or paid for it.
+    let o = p.observe();
+    assert_eq!(
+        Established::of(&o, 2).unwrap(),
+        Established {
+            age: o.tick,
+            ..established.clone()
+        }
+    );
+    assert_eq!(o.connections, [(2, 3), (2, 4)]);
+    assert!(o.parents.is_empty());
+    assert_eq!(o.ledger, before.ledger);
+    // It lives on as it did where it grew.
+    let mut there = grown;
+    for _ in 0..20 {
+        step(&mut p, &env, &[]);
+        step(&mut there, &env, &[]);
+    }
+    let (here, there) = (p.observe(), there.observe());
+    for (a, b) in here.tissues[1..].iter().zip(&there.tissues) {
+        assert_eq!((a.health, a.stores), (b.health, b.stores));
+    }
+    // A full runtime refuses it.
+    let mut full = Plants::new(
+        Config {
+            max_tissues: 2,
+            max_organisms: 2,
+            ..Config::default()
+        },
+        1,
+    )
+    .unwrap();
+    assert_eq!(
+        full.admit(&established, [0, 0], None, &env),
+        Err(Rejection::TissueLimit)
+    );
+    let mut one = Plants::new(
+        Config {
+            max_organisms: 1,
+            ..Config::default()
+        },
+        1,
+    )
+    .unwrap();
+    seed(&mut one, Role::Root, [10, 1], [5; 3]);
+    assert_eq!(
+        one.admit(&established, [0, 0], None, &env),
+        Err(Rejection::OrganismLimit)
+    );
+}

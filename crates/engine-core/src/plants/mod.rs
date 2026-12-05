@@ -1,16 +1,19 @@
 //! Shared, headless plant physiology. See `docs/plants.md` for units and order.
 use std::collections::{BTreeMap, BTreeSet};
 
+mod established;
 pub mod grass;
 pub mod moss;
 pub mod tree;
+
+pub use established::{Admitted, Established, EstablishedTissue};
 
 pub type TissueId = u64;
 pub type OrganismId = u64;
 /// Nutrients, water, chemical energy, in abstract integer resource units.
 pub type Resources = [u64; 3];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Role {
     Root,
     Runner,

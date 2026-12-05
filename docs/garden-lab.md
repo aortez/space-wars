@@ -1502,3 +1502,27 @@ The snow controls load only living wood, and snow slides off wood that dies,
 so the dead tree bears the gale rather than snow. A trench beside the roots
 goes by a living tree's roots, so the trenches are dug while the conifer
 lives.
+
+### The saved conifer (#229)
+
+A host that cannot wait for a tree to grow takes in one that grew here. The
+bed's conifer, grown at rest from seed 42 to tick 600, the tree in the
+pictures above, is saved in `scenarios/garden-lab/assets/grown-conifer.json`
+as an [established organism](plants.md#established-organisms-229): each of its
+tissues on a line of its own, at its cell relative to its seed's, then each
+tissue's link to the one it grew from. It has 119 tissues, all at full health:
+54 segments of wood with sizes summing to 183, 36 needles summing to 96, 28
+roots summing to 56, and a cone of size one. It stands 15 cells above its seed
+and spans 13 columns, and its roots reach 6 cells below the seed and 2 to
+either side. It brings reserves of 6,422 nutrients, 6,326 water and 6,326
+energy.
+
+`grown_conifer` reads the file, and `grow_conifer` grows the conifer again in
+a fresh bed. A test checks that the two agree, line for line. A change to the
+plants or the bed that grows a different conifer fails it. To save the new one,
+run the test with `SPACEWARS_SAVE_GROWN_CONIFER` naming the file:
+
+```sh
+SPACEWARS_SAVE_GROWN_CONIFER=$PWD/scenarios/garden-lab/assets/grown-conifer.json \
+  cargo test --locked --profile ci -p scenario-garden-lab --lib -- the_saved_conifer
+```
