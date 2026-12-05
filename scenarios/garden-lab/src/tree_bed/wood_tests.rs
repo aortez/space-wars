@@ -7,9 +7,10 @@
 //! rest while new wood is hinged where its parent hangs and old wood is
 //! reshaped where it hangs;
 //! wood they shed comes away with the motion it had, a tree that dies stands
-//! as dead wood, the oldest dead wood is cleared past the cap, and nothing of
-//! the bodies outlives replanting. A bare tip under another plant waits for it
-//! to give way, and drops no dead wood.
+//! as dead wood and holds the dead wood on it, the oldest dead wood is cleared
+//! past the cap, and nothing of the bodies outlives replanting. Cut branches
+//! land on one another on the dirt. A bare tip under another plant waits for
+//! it to give way, and drops no dead wood.
 use super::*;
 
 /// The grown conifer, its wood made physical.
@@ -76,6 +77,24 @@ fn fastest(bed: &TreeBed) -> f32 {
                 .length()
         })
         .fold(0.0, f32::max)
+}
+
+/// The dead wood's tangles, each with its pieces.
+pub(super) fn tangles(bed: &TreeBed) -> Vec<Vec<u64>> {
+    bed.tangles().into_iter().map(|t| t.pieces).collect()
+}
+
+/// Whether any dead wood lies in the dead wood of another tangle.
+pub(super) fn crossed(bed: &TreeBed) -> bool {
+    let dead = &bed.wood.dead;
+    let lying: Vec<wood::Lying> = dead
+        .iter()
+        .map(|d| bed.lying(&d.segment).unwrap())
+        .collect();
+    (0..dead.len()).any(|i| {
+        (i + 1..dead.len())
+            .any(|j| dead[i].tangle != dead[j].tangle && lying[i].overlaps(&lying[j]))
+    })
 }
 
 fn hinge(bed: &TreeBed, cell: [i32; 2]) -> Hinge {
@@ -779,6 +798,36 @@ fn a_tree_that_dies_stands_as_dead_wood_until_its_wood_is_cleared() {
 }
 
 #[test]
+fn a_tree_that_dies_holds_the_dead_wood_on_it() {
+    let mut bed = grown();
+    bed.command(Command::PhysicalWood);
+    hold(&mut bed, 6.0);
+    // The second tier's branch toward the grass, cut away beyond its first
+    // two segments, lands on the lowest branch, two cells below, clear of
+    // all living wood.
+    cut(&mut bed, [15, 12]);
+    hold(&mut bed, 8.0);
+    assert_eq!(parting(&bed), [false; 3]);
+    let held = heights(&bed);
+    assert!(held.iter().all(|h| (2.5..3.6).contains(h)), "{held:?}");
+    // Without water the grove dies standing. The cut wood lies on the dead
+    // branch as it lay on the living one, since dead wood is solid to dead
+    // wood it does not lie in.
+    bed.command(Command::Water);
+    bed.speed = MAX_SPEED;
+    while bed.grove.trees.iter().any(|t| t.origin == TREE_ORIGIN) {
+        run(&mut bed, 1.0);
+    }
+    hold(&mut bed, 5.0);
+    assert!(bed.wood.living.is_empty());
+    for (now, was) in heights(&bed).into_iter().zip(held) {
+        assert!((now - was).abs() < 0.1, "cut wood {was} up moved to {now}");
+    }
+    assert!(tangles(&bed).iter().all(|pieces| pieces.len() == 1));
+    assert!(!crossed(&bed));
+}
+
+#[test]
 fn past_the_cap_the_wood_that_died_first_is_cleared() {
     let mut bed = grown();
     let bodies = bed.world.body_count();
@@ -843,9 +892,12 @@ fn living_wood_stops_what_falls_on_it_and_holds_it_or_breaks() {
 
     // Cut away in turn, the second tier's branch drops with what it carried
     // onto the lowest, which breaks under them, and all of it lies on the
-    // dirt.
+    // dirt. The third tier's first segment hangs in the trunk, where it lies
+    // in the second tier's first two, and the two pieces lie in the lowest
+    // where it breaks, so the three pass through one another as one tangle.
     cut(&mut bed, [13, 12]);
     assert_eq!(bed.wood.dead.len(), 9);
+    assert_eq!(tangles(&bed), [[0, 1]]);
     let mut peak: f32 = 0.0;
     for _ in 0..(10.0 / WOOD_DT) as u32 {
         bed.step_wood(WOOD_DT);
@@ -857,6 +909,7 @@ fn living_wood_stops_what_falls_on_it_and_holds_it_or_breaks() {
     assert_eq!(bed.wood.breaks, 1);
     assert_eq!(bed.wood.dead.len(), 15);
     assert_eq!(bed.wood.living.len(), living - 15);
+    assert_eq!(tangles(&bed), [[0, 1, 2]]);
     for height in heights(&bed) {
         assert!(height < 0.7, "dead wood {height} up");
     }
@@ -864,6 +917,47 @@ fn living_wood_stops_what_falls_on_it_and_holds_it_or_breaks() {
     // Each cut and the break took one hinge, with nothing left behind.
     assert_eq!(bed.world.joint_count(), joints - 3);
     assert_eq!(bed.world.identity_fault(), None);
+}
+
+#[test]
+fn cut_branches_land_on_one_another_on_the_dirt() {
+    let mut bed = grown();
+    bed.command(Command::PhysicalWood);
+    hold(&mut bed, 6.0);
+    // The three lowest branches toward the grass, cut away from the lowest
+    // up. The lowest lands on the dirt, and each after it on the one before,
+    // which it does not lie in, a segment's width higher. Each is a piece and
+    // a tangle of its own, and none lies in another.
+    for (cell, segments) in [([13, 10], 6), ([13, 12], 5), ([13, 14], 4)] {
+        let first = bed.wood.dead.len();
+        cut(&mut bed, cell);
+        assert_eq!(bed.wood.dead.len() - first, segments);
+        hold(&mut bed, 8.0);
+    }
+    let tangles = bed.tangles();
+    let pieces: Vec<_> = tangles
+        .iter()
+        .map(|t| (t.pieces.clone(), t.segments))
+        .collect();
+    assert_eq!(pieces, [(vec![0], 6), (vec![1], 5), (vec![2], 4)]);
+    let lowest: Vec<f32> = tangles.iter().map(|t| t.lowest).collect();
+    assert!(lowest[0] < 0.4, "{lowest:?}");
+    assert!(lowest.windows(2).all(|w| w[1] > w[0] + 0.6), "{lowest:?}");
+    assert!(!crossed(&bed));
+    // The pile holds its place. At the bed's four solver iterations it never
+    // quite sleeps: a segment jolts now and then, and the pile drifts by
+    // hundredths of a cell a minute.
+    let lying = |bed: &TreeBed| -> Vec<Vec2> {
+        let dead = bed.wood.dead.iter();
+        dead.map(|d| bed.world.motion(d.segment.body()).unwrap().position)
+            .collect()
+    };
+    let settled = lying(&bed);
+    hold(&mut bed, 10.0);
+    for (now, was) in lying(&bed).into_iter().zip(settled) {
+        assert!((now - was).length() < 0.05, "moved from {was:?} to {now:?}");
+    }
+    assert_eq!(bed.wood.breaks, 0);
 }
 
 #[test]
@@ -934,8 +1028,8 @@ fn snow_that_slides_off_cut_wood_lands_on_the_branch_below() {
     assert!(bed.wood.snow.is_some_and(|s| s.fastened && !s.parting));
 
     // The branch is cut away. Its snow slides off, passing through wood
-    // until it is clear, and comes to rest with the branch on the second
-    // tier's, which holds both.
+    // until it is clear, and comes to rest on the branch's tip, which lies on
+    // the second tier's branch. That holds both.
     cut(&mut bed, [11, 14]);
     assert!(bed.wood.snow.is_some_and(|s| !s.fastened && s.parting));
     hold(&mut bed, 8.0);
@@ -943,7 +1037,7 @@ fn snow_that_slides_off_cut_wood_lands_on_the_branch_below() {
     assert!(!snow.fastened && !snow.parting);
     let m = bed.world.motion(snow.body()).unwrap();
     let up = m.position.y - (bed.at([0, TOP_DIRT]).y + 0.5);
-    assert!((4.6..5.4).contains(&up), "snow {up} up");
+    assert!((5.2..5.8).contains(&up), "snow {up} up");
     assert!(m.linear_velocity.length() < 0.1, "still moving: {m:?}");
     assert_eq!(bed.wood.breaks, 0);
     let carrying = hinge(&bed, [11, 12]).utilization;

@@ -1204,6 +1204,9 @@ fn garden_lab_tree_bed_grows_cuts_and_returns_in_both_renderers() {
             let dead = |v: &Value| v["tree_bed"]["wood"]["dead"].as_u64().unwrap() as usize;
             assert!(dead(&cut) > dead(&held), "{cut}");
             assert_eq!(hinges(&held) - hinges(&cut), dead(&cut) - dead(&held));
+            let tangles = cut["tree_bed"]["wood"]["tangles"].as_array().unwrap();
+            let segments = tangles.iter().map(|t| t["segments"].as_u64().unwrap());
+            assert_eq!(segments.sum::<u64>() as usize, dead(&cut), "{tangles:?}");
             assert_eq!(
                 cut["tree_bed"]["wood"]["snow"]["fastened"] == true,
                 hinge(&cut).is_some()

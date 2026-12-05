@@ -214,9 +214,10 @@ impl ClientScenario for GardenLabClientScenario {
             // The wood as bodies: whether it is physical, each living wood
             // tissue's hinge with its load over its safe limit, its turn in
             // radians and how far its wood's end hangs below its cell, the
-            // snow, the dead wood against its cap, what keeping the bodies in
-            // step with growth has done, and the bodies and colliders the
-            // world holds.
+            // snow, the dead wood against its cap with each of its tangles'
+            // pieces, segments and how high above the dirt its lowest segment
+            // lies, what keeping the bodies in step with growth has done, and
+            // the bodies and colliders the world holds.
             let hinges: Vec<_> = bed
                 .hinges()
                 .iter()
@@ -233,6 +234,15 @@ impl ClientScenario for GardenLabClientScenario {
                     "parting":s.parting,
                 })
             });
+            let tangles: Vec<_> = bed
+                .tangles()
+                .iter()
+                .map(|t| {
+                    serde_json::json!({
+                        "tangle":t.tangle,"pieces":t.pieces,"segments":t.segments,"lowest":t.lowest,
+                    })
+                })
+                .collect();
             // The roots that hold: each gripping root's anchor with its load
             // over its safe limit and the force it carries along its root and
             // across it, how far each living tree's root plate has turned in
@@ -282,7 +292,7 @@ impl ClientScenario for GardenLabClientScenario {
             let wood = serde_json::json!({
                 "physical":bed.wood.physical,"hinges":hinges,"snow":snow,
                 "dead":bed.wood.dead.len(),"max_dead":bed.wood.max_dead,"breaks":bed.wood.breaks,
-                "parting":bed.wood.dead.iter().filter(|d| d.parting).count(),
+                "parting":bed.wood.dead.iter().filter(|d| d.parting).count(),"tangles":tangles,
                 "work":work,"bodies":bed.world().body_count(),"colliders":bed.world().collider_count(),
                 "summary":bed.wood_summary(),"roots":roots,"wind":wind,
             });

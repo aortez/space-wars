@@ -93,7 +93,10 @@ impl Scene {
             // Admission proved zero other forces/constraints. No general guard
             // is bypassed: this raw solve now has zero gravity and zero duration.
             external_constraints: false,
-            passes: crate::world::PassThrough(&world.passes),
+            passes: crate::world::PassThrough {
+                passes: &world.passes,
+                pieces: &world.pieces,
+            },
         };
         let started = Instant::now();
         if world.collect_events {

@@ -18,9 +18,14 @@
 //!
 //! Living wood is solid: dead wood and loose snow land on it, and it lands
 //! on the dirt. Living wood passes living wood, since its segments overlap
-//! where they join. Wood that dies lies in the living wood it came away
-//! from, so it passes living wood until it is clear of it, as dead wood does
-//! that living wood grows into. Light passes living wood's bodies, since its
+//! where they join. Dead wood is solid to all but the dead wood it lies in:
+//! its own piece, the wood that died together and still hangs together on
+//! its hinges, which overlaps where it joins as living wood does; dead wood it
+//! died in; and the piece it broke from, until the two are clear of each
+//! other. So a dead tree catches what falls on it, and fallen branches land on
+//! one another. Wood that dies lies in the living wood it came away from, so
+//! it passes living wood until it is clear of it, as dead wood does that
+//! living wood grows into. Light passes living wood's bodies, since its
 //! tissues shade at their cells; dead wood shades where it lies.
 use super::*;
 use engine_material::{Beam, Connection, FailureMode, Material};
@@ -60,24 +65,32 @@ const FIRST_ENTITY: u64 = 16;
 const WOOD_GROUP: u32 = 1 << 8;
 const LIVING_GROUP: u32 = 1 << 9;
 const PARTING_GROUP: u32 = 1 << 10;
+const SLIDING_GROUP: u32 = 1 << 11;
 /// Living wood stops all but living wood, whose segments overlap where they
-/// join, and wood that is parting from it. A hinge's two bodies never touch,
-/// so a trunk's foot stands in the dirt it is hinged to.
+/// join, and what is parting from it or sliding off it. A hinge's two bodies
+/// never touch, so a trunk's foot stands in the dirt it is hinged to.
 const LIVING: CollisionGroups = CollisionGroups {
     memberships: LIVING_GROUP,
-    filter: !(LIVING_GROUP | PARTING_GROUP),
+    filter: !(LIVING_GROUP | PARTING_GROUP | SLIDING_GROUP),
 };
-/// Dead wood, and snow that slid off it, lands on the dirt and on living
-/// wood, and passes through dead wood.
+/// Dead wood, and snow that slid off it, lands on the dirt, on living wood
+/// and on dead wood. Dead wood passes through the dead wood of its tangle,
+/// since the world knows them as parts of one piece.
 const DEAD_WOOD: CollisionGroups = CollisionGroups {
     memberships: WOOD_GROUP,
-    filter: !(WOOD_GROUP | PARTING_GROUP),
+    filter: !SLIDING_GROUP,
 };
-/// Dead wood or loose snow that lies in living wood passes through all wood
-/// until it is clear, and lands on the dirt.
+/// Dead wood that lies in living wood passes through living wood until it is
+/// clear, and lands on the dirt and on dead wood.
 const PARTING: CollisionGroups = CollisionGroups {
     memberships: PARTING_GROUP,
-    filter: !(WOOD_GROUP | LIVING_GROUP | PARTING_GROUP),
+    filter: !(LIVING_GROUP | SLIDING_GROUP),
+};
+/// Snow that slid off wood lies in wood, so it passes through all wood until
+/// it is clear, and lands on the dirt.
+const SLIDING: CollisionGroups = CollisionGroups {
+    memberships: SLIDING_GROUP,
+    filter: !(WOOD_GROUP | LIVING_GROUP | PARTING_GROUP | SLIDING_GROUP),
 };
 /// Snow fastened to wood touches nothing: its fastening holds it.
 const FASTENED: CollisionGroups = CollisionGroups::NONE;
@@ -128,6 +141,7 @@ pub struct Wood {
     pub work: Work,
     entities: u64,
     deaths: u32,
+    pieces: u64,
 }
 
 impl Default for Wood {
@@ -148,6 +162,7 @@ impl Default for Wood {
             work: Work::default(),
             entities: 0,
             deaths: 0,
+            pieces: 0,
         }
     }
 }
@@ -156,6 +171,12 @@ impl Wood {
     pub(super) fn entity(&mut self) -> PhysicsId {
         self.entities += 1;
         PhysicsId::new(FIRST_ENTITY + self.entities - 1)
+    }
+
+    /// A piece of dead wood never named before.
+    fn piece(&mut self) -> u64 {
+        self.pieces += 1;
+        self.pieces - 1
     }
 }
 
@@ -251,8 +272,18 @@ impl Segment {
 #[derive(Clone, Debug)]
 pub struct Dead {
     pub segment: Segment,
-    /// Whether it lies in living wood, and so passes through all wood.
+    /// The wood tissue it was.
+    pub tissue: u64,
+    /// Whether it lies in living wood, and so passes through living wood.
     pub parting: bool,
+    /// Wood that died together and still hangs together on its hinges is one
+    /// piece.
+    pub piece: u64,
+    /// Pieces that lie in one another pass through one another as one
+    /// tangle, until none of them lies in another: a piece passes through
+    /// itself, which overlaps where it joins, the dead wood it died in, and
+    /// the piece it broke from. A tangle is named for one of its pieces.
+    pub tangle: u64,
     drawing: Vec<(i32, RenderPrimitive)>,
     /// Wood that died together shares a death, and is cleared together.
     death: u32,
@@ -311,6 +342,19 @@ pub struct Hinge {
     pub turn: f32,
     /// How far the wood's end hangs below its cell, in cells.
     pub droop: f32,
+}
+
+/// A tangle of dead wood, as the last step left it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tangle {
+    /// Its name, one of its pieces.
+    pub tangle: u64,
+    /// Its pieces, in order.
+    pub pieces: Vec<u64>,
+    pub segments: usize,
+    /// How high above the dirt its lowest segment lies, at its middle, in
+    /// cells.
+    pub lowest: f32,
 }
 
 /// How a body has moved from where it lies at rest, to move a drawing with
@@ -373,9 +417,13 @@ pub(super) struct Lying {
 
 impl Lying {
     /// Whether the boxes overlap by more than `CLEAR`: no side of either
-    /// separates them.
+    /// separates them. Boxes whose bounds do not meet are clear at once.
     pub(super) fn overlaps(&self, other: &Lying) -> bool {
         let between = other.center - self.center;
+        let (a, b) = (self.bounds(), other.bounds());
+        if between.x.abs() >= a.x + b.x || between.y.abs() >= a.y + b.y {
+            return false;
+        }
         [self.angle, other.angle].into_iter().all(|angle| {
             [Vec2::X, Vec2::Y].into_iter().all(|side| {
                 let axis = side.rotate_radians(angle);
@@ -384,11 +432,76 @@ impl Lying {
         })
     }
 
+    /// How far the box reaches from its center across and up: the half
+    /// extents of its bounds.
+    fn bounds(&self) -> Vec2 {
+        let (sin, cos) = self.angle.sin_cos();
+        let (sin, cos) = (sin.abs(), cos.abs());
+        Vec2::new(
+            cos * self.half.x + sin * self.half.y,
+            sin * self.half.x + cos * self.half.y,
+        )
+    }
+
     /// How far the box reaches from its center along the unit `axis`.
     fn reach(&self, axis: Vec2) -> f32 {
         Vec2::X.rotate_radians(self.angle).dot(axis).abs() * self.half.x
             + Vec2::Y.rotate_radians(self.angle).dot(axis).abs() * self.half.y
     }
+}
+
+/// Whether boxes `a` and `b` both lie in the world and overlap.
+fn overlapping(a: Option<Lying>, b: Option<Lying>) -> bool {
+    a.zip(b).is_some_and(|(a, b)| a.overlaps(&b))
+}
+
+/// The tangles of more than one piece.
+fn tangled(dead: &[Dead]) -> BTreeSet<u64> {
+    let mut first: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut tangled = BTreeSet::new();
+    for d in dead {
+        if *first.entry(d.tangle).or_insert(d.piece) != d.piece {
+            tangled.insert(d.tangle);
+        }
+    }
+    tangled
+}
+
+/// The dead wood of `tangle`, lying as `lying`, in the tangles it comes apart
+/// into: the pieces that lie in one another, or that lie in pieces that do,
+/// each named for the first of its pieces. None while all its pieces still lie
+/// in one another.
+fn untangle(dead: &[Dead], lying: &[Option<Lying>], tangle: u64) -> Vec<(usize, u64)> {
+    let wood: Vec<usize> = (0..dead.len())
+        .filter(|&i| dead[i].tangle == tangle)
+        .collect();
+    // Each piece leads to the first piece it is known to lie with.
+    let mut with: BTreeMap<u64, u64> = wood
+        .iter()
+        .map(|&i| (dead[i].piece, dead[i].piece))
+        .collect();
+    let first = |with: &BTreeMap<u64, u64>, mut piece: u64| {
+        while with[&piece] != piece {
+            piece = with[&piece];
+        }
+        piece
+    };
+    let mut apart = with.len();
+    for (k, &a) in wood.iter().enumerate() {
+        for &b in &wood[k + 1..] {
+            let (p, q) = (first(&with, dead[a].piece), first(&with, dead[b].piece));
+            if p != q && overlapping(lying[a], lying[b]) {
+                with.insert(p.max(q), p.min(q));
+                apart -= 1;
+                if apart == 1 {
+                    return Vec::new();
+                }
+            }
+        }
+    }
+    wood.into_iter()
+        .map(|i| (i, first(&with, dead[i].piece)))
+        .collect()
 }
 
 /// A wood tissue's segment as its cells and what grows on it shape it.
@@ -680,8 +793,8 @@ impl TreeBed {
 
     /// What the last step exhausted lets go: the wood beyond a living hinge
     /// falls away, a hinge of dead wood that breaks lets the wood beyond it
-    /// fall from the rest, and a root whose anchor gave way grips nothing
-    /// again.
+    /// fall from the rest as a piece of its own, and a root whose anchor gave
+    /// way grips nothing again.
     pub(super) fn let_go(&mut self) {
         let severed = self.world.severed_connections().to_vec();
         for joint in severed {
@@ -694,12 +807,49 @@ impl TreeBed {
             if let Some(id) = living {
                 self.wood.breaks += 1;
                 self.fall(id);
-            } else if self.wood.dead.iter().any(|d| d.segment.hinge() == joint) {
+            } else if let Some(i) = self
+                .wood
+                .dead
+                .iter()
+                .position(|d| d.segment.hinge() == joint)
+            {
                 self.wood.breaks += 1;
                 self.world.remove_connection(joint);
+                self.split(i);
             } else {
                 self.pull(joint);
             }
+        }
+    }
+
+    /// Dead wood `i`, whose hinge broke, and the dead wood still hinged
+    /// beyond it become a piece of their own. They lie in the rest of their
+    /// piece at the break, so the two stay one tangle until they are clear.
+    fn split(&mut self, i: usize) {
+        let from = self.wood.dead[i].piece;
+        let mut part = vec![i];
+        let mut k = 0;
+        while k < part.len() {
+            let tissue = self.wood.dead[part[k]].tissue;
+            k += 1;
+            for (j, d) in self.wood.dead.iter().enumerate() {
+                if d.piece == from
+                    && d.segment.parent == Some(tissue)
+                    && self.world.connection(d.segment.hinge()).is_some()
+                    && !part.contains(&j)
+                {
+                    part.push(j);
+                }
+            }
+        }
+        let rest = self.wood.dead.iter().filter(|d| d.piece == from).count();
+        if rest == part.len() {
+            // It was the whole piece: a dead tree's foot let go of its roots.
+            return;
+        }
+        let piece = self.wood.piece();
+        for j in part {
+            self.wood.dead[j].piece = piece;
         }
     }
 
@@ -723,9 +873,9 @@ impl TreeBed {
         })
     }
 
-    /// Dead wood and loose snow that the living `segment` lies in pass
-    /// through wood until they are clear of it: living wood has grown into
-    /// them, or was built where they lie.
+    /// Dead wood that the living `segment` lies in passes through living
+    /// wood, and loose snow through all wood, until they are clear of it:
+    /// living wood has grown into them, or was built where they lie.
     fn part(&mut self, segment: &Segment) {
         let Some(grown) = self.lying(segment) else {
             return;
@@ -742,7 +892,7 @@ impl TreeBed {
             && !snow.parting
             && self.snow_lying(&snow).is_some_and(|l| l.overlaps(&grown))
         {
-            self.world.set_collision_groups(snow.collider(), PARTING);
+            self.world.set_collision_groups(snow.collider(), SLIDING);
             self.wood.snow = Some(Snow {
                 parting: true,
                 ..snow
@@ -750,11 +900,16 @@ impl TreeBed {
         }
     }
 
-    /// Dead wood and loose snow that have come clear of the living wood no
-    /// longer pass through wood.
+    /// Dead wood and loose snow that have come clear no longer pass through
+    /// what they lay in: a parting segment once it is clear of the living
+    /// wood, and snow once it is clear of all wood. A tangle comes apart into
+    /// the pieces that still lie in one another, so that no piece ever lies
+    /// half in another and pushes against it.
     fn settle(&mut self) {
         let snow = self.wood.snow.filter(|s| s.parting);
-        if snow.is_none() && !self.wood.dead.iter().any(|d| d.parting) {
+        let dead = &self.wood.dead;
+        let tangled = tangled(dead);
+        if snow.is_none() && tangled.is_empty() && !dead.iter().any(|d| d.parting) {
             return;
         }
         let living: Vec<Lying> = self
@@ -763,17 +918,33 @@ impl TreeBed {
             .values()
             .filter_map(|s| self.lying(s))
             .collect();
-        let clear =
+        let lying: Vec<Option<Lying>> = dead.iter().map(|d| self.lying(&d.segment)).collect();
+        let clear_of_living =
             |own: Option<Lying>| own.is_some_and(|o| !living.iter().any(|l| l.overlaps(&o)));
-        for i in 0..self.wood.dead.len() {
-            let dead = self.wood.dead[i].segment;
-            if self.wood.dead[i].parting && clear(self.lying(&dead)) {
-                self.world.set_collision_groups(dead.collider(), DEAD_WOOD);
-                self.wood.dead[i].parting = false;
-            }
+        let settled: Vec<usize> = (0..dead.len())
+            .filter(|&i| dead[i].parting && clear_of_living(lying[i]))
+            .collect();
+        let untangled: Vec<(usize, u64)> = tangled
+            .into_iter()
+            .flat_map(|tangle| untangle(dead, &lying, tangle))
+            .collect();
+        let snow_clear = snow.is_some_and(|s| {
+            let own = self.snow_lying(&s);
+            clear_of_living(own) && !lying.iter().any(|&l| overlapping(l, own))
+        });
+        for i in settled {
+            let d = &mut self.wood.dead[i];
+            self.world
+                .set_collision_groups(d.segment.collider(), DEAD_WOOD);
+            d.parting = false;
+        }
+        for (i, tangle) in untangled {
+            let d = &mut self.wood.dead[i];
+            d.tangle = tangle;
+            self.world.join_piece(d.segment.entity, tangle);
         }
         if let Some(snow) = snow
-            && clear(self.snow_lying(&snow))
+            && snow_clear
         {
             self.world.set_collision_groups(snow.collider(), DEAD_WOOD);
             self.wood.snow = Some(Snow {
@@ -803,8 +974,9 @@ impl TreeBed {
     /// has them. Wood hinged to wood or roots that live on comes away from
     /// them; the rest keeps its hinges, to one another and to its roots,
     /// which die with their tree and hold on, so a tree that died stands
-    /// until it breaks or is uprooted. Snow on it slides off. Past the cap,
-    /// the wood that died first is cleared away.
+    /// until it breaks or is uprooted. Wood still hinged together is one
+    /// piece. Snow on it slides off. Past the cap, the wood that died first is
+    /// cleared away.
     pub(super) fn kill(&mut self, o: &plants::Observation, gone: &[u64]) {
         let mut drawings: BTreeMap<u64, Vec<(i32, RenderPrimitive)>> = BTreeMap::new();
         let mut roots: BTreeMap<u64, Vec<(i32, RenderPrimitive)>> = BTreeMap::new();
@@ -827,6 +999,7 @@ impl TreeBed {
         let death = self.wood.deaths;
         self.wood.deaths += 1;
         let standing = self.standing_plates(gone);
+        let first = self.wood.dead.len();
         for id in gone {
             let Some(segment) = self.wood.living.remove(id) else {
                 continue;
@@ -855,19 +1028,23 @@ impl TreeBed {
             ));
             self.wood.dead.push(Dead {
                 segment,
+                tissue: *id,
                 parting: true,
+                piece: 0,
+                tangle: 0,
                 drawing: drawings.remove(id).unwrap_or_default(),
                 death,
             });
             self.wood.work.died += 1;
         }
+        self.join_pieces(first);
         if let Some(snow) = &mut self.wood.snow
             && snow.fastened
             && gone.contains(&snow.on)
         {
             // It slides off, and falls with its full weight.
             self.world.remove_connection(snow.fastening());
-            self.world.set_collision_groups(snow.collider(), PARTING);
+            self.world.set_collision_groups(snow.collider(), SLIDING);
             self.world.set_gravity_scale(snow.body(), 1.0, true);
             snow.from = 1.0;
             snow.fastened = false;
@@ -894,6 +1071,48 @@ impl TreeBed {
                 d.death != first
             });
             self.wood.work.cleared += cleared as u32;
+        }
+    }
+
+    /// The dead wood from `first` on, which has just died, in pieces: wood
+    /// still hinged to wood that died with it is a part of that wood's piece,
+    /// and the rest each starts a piece. Wood grows from wood older than
+    /// itself, so in the order the tissues grew, the wood each is hinged to
+    /// comes before it. A piece that lies in other dead wood tangles with it.
+    fn join_pieces(&mut self, first: usize) {
+        let mut order: Vec<usize> = (first..self.wood.dead.len()).collect();
+        order.sort_by_key(|&i| self.wood.dead[i].tissue);
+        let mut pieces: BTreeMap<u64, u64> = BTreeMap::new();
+        for i in order {
+            let segment = self.wood.dead[i].segment;
+            let joined = segment
+                .parent
+                .filter(|_| self.world.connection(segment.hinge()).is_some())
+                .and_then(|p| pieces.get(&p).copied());
+            let piece = joined.unwrap_or_else(|| self.wood.piece());
+            pieces.insert(self.wood.dead[i].tissue, piece);
+            let dead = &mut self.wood.dead[i];
+            (dead.piece, dead.tangle) = (piece, piece);
+        }
+        let lying: Vec<Option<Lying>> = (self.wood.dead.iter())
+            .map(|d| self.lying(&d.segment))
+            .collect();
+        let dead = &mut self.wood.dead;
+        let was: Vec<u64> = dead.iter().map(|d| d.tangle).collect();
+        for i in first..dead.len() {
+            for j in 0..dead.len() {
+                let (a, b) = (dead[i].tangle, dead[j].tangle);
+                if a != b && overlapping(lying[i], lying[j]) {
+                    for d in dead.iter_mut().filter(|d| d.tangle == a.max(b)) {
+                        d.tangle = a.min(b);
+                    }
+                }
+            }
+        }
+        for (i, d) in dead.iter().enumerate() {
+            if i >= first || d.tangle != was[i] {
+                self.world.join_piece(d.segment.entity, d.tangle);
+            }
         }
     }
 
@@ -1076,6 +1295,29 @@ impl TreeBed {
                 })
             })
             .collect()
+    }
+
+    /// The dead wood's tangles as the last step left them, in the order of
+    /// their names.
+    pub fn tangles(&self) -> Vec<Tangle> {
+        let surface = self.at([0, TOP_DIRT]).y + 0.5;
+        let mut tangles: BTreeMap<u64, Tangle> = BTreeMap::new();
+        for d in &self.wood.dead {
+            let t = tangles.entry(d.tangle).or_insert_with(|| Tangle {
+                tangle: d.tangle,
+                pieces: Vec::new(),
+                segments: 0,
+                lowest: f32::INFINITY,
+            });
+            if let Err(at) = t.pieces.binary_search(&d.piece) {
+                t.pieces.insert(at, d.piece);
+            }
+            t.segments += 1;
+            if let Some(motion) = self.world.motion(d.segment.body()) {
+                t.lowest = t.lowest.min(motion.position.y - surface);
+            }
+        }
+        tangles.into_values().collect()
     }
 
     /// The wood: at rest, or on its hinges with the most loaded one and the
