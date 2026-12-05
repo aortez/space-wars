@@ -117,6 +117,20 @@ impl Session {
     }
 }
 
+/// The host gives chess's activations to chess alone.
+#[test]
+fn another_scenario_takes_no_activation_of_chess() {
+    let mut session = Session::new();
+    let serial = session
+        .controls
+        .request_chess(scenario_chess::Target::Row(
+            scenario_chess::menu::Row::NewGame,
+        ))
+        .unwrap();
+    session.step(Duration::from_secs_f64(1.0 / 60.0));
+    assert_eq!(session.controls.chess_answer(serial), Some(false));
+}
+
 #[test]
 fn pizza_capacity_host_pause_resize_restart_and_teardown() {
     use crate::client_scenarios::PizzaClientScenario;

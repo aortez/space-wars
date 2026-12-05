@@ -13,6 +13,8 @@ use crate::layout::{ActionKind, Arrangement, DialogButton, centre, promotion_squ
 use crate::menu::{Page, Row};
 use crate::*;
 
+mod clocks;
+
 /// One tick of the scenario's sixty a second.
 pub(crate) const TICK: Duration = Duration::from_micros(16_667);
 
@@ -73,6 +75,25 @@ pub(crate) fn table(fen: &str, moves: &str, players: Players, view: View) -> Che
 
 pub(crate) fn hot_seat(fen: &str, moves: &str) -> ChessState {
     table(fen, moves, Players::HOT_SEAT, View::default())
+}
+
+/// That game on a screen of `view`, played by `players` and timed with
+/// `clocks`, as it stands before its first tick.
+pub(crate) fn timed(
+    fen: &str,
+    moves: &str,
+    players: Players,
+    view: View,
+    clocks: Clocks,
+) -> ChessState {
+    let config = ChessConfig {
+        players,
+        view,
+        ..ChessConfig::default()
+    };
+    let mut state = ChessState::new(config, 1);
+    state.start_timed(game(fen, moves), players, SEED, clocks);
+    state
 }
 
 /// Chess as the client opens it, on its menu, with a game of `players`

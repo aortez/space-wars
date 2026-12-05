@@ -838,6 +838,8 @@ mod tests {
             ClockChessDecider::SeventyFiveMoves,
             ClockChessDecider::ThreefoldClaim,
             ClockChessDecider::FiftyMoveClaim,
+            ClockChessDecider::Timeout,
+            ClockChessDecider::TimeoutVsInsufficientMaterial,
         ] {
             let name = serde_json::to_value(decider).unwrap();
             assert_eq!(name.as_str(), Some(decider.as_str()));

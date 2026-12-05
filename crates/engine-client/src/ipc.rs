@@ -32,9 +32,13 @@ use crate::ui_inventory::{
 use crate::{MainWindow, host};
 
 #[cfg(unix)]
+mod chess;
+#[cfg(unix)]
 mod input;
 #[cfg(unix)]
 mod screenshot;
+#[cfg(unix)]
+use chess::ChessActivation;
 #[cfg(unix)]
 use input::InputAutomation;
 #[cfg(unix)]
@@ -212,12 +216,14 @@ pub fn start_control_server(
     let weak_window = window.as_weak();
     let mut ui_state_tracker = UiStateTracker::default();
     let mut input_automation = InputAutomation::new(input, gamepads);
+    let mut chess_activation = ChessActivation::default();
     timer.start(TimerMode::Repeated, Duration::from_millis(50), move || {
         let Some(window) = weak_window.upgrade() else {
             return;
         };
 
-        input_automation.tick(&window, &mut ui_state_tracker);
+        input_automation.tick(&window, &scenario_controls, &mut ui_state_tracker);
+        chess_activation.tick(&window, &scenario_controls, &mut ui_state_tracker);
         while let Ok(request) = rx.try_recv() {
             handle_request(
                 &window,
@@ -225,6 +231,7 @@ pub fn start_control_server(
                 &mut ui_state_tracker,
                 &scenario_controls,
                 &mut input_automation,
+                &mut chess_activation,
             );
         }
     });
@@ -699,6 +706,7 @@ fn handle_request(
     ui_state_tracker: &mut UiStateTracker,
     scenario_controls: &host::SharedScenarioControls,
     input_automation: &mut InputAutomation,
+    chess_activation: &mut ChessActivation,
 ) {
     if (window.get_install_fenced() || window.get_updates_visible())
         && !matches!(
@@ -717,9 +725,13 @@ fn handle_request(
         return;
     }
     match request.command {
-        ControlCommand::InputPress(press) => {
-            input_automation.press(window, press, request.response, ui_state_tracker)
-        }
+        ControlCommand::InputPress(press) => input_automation.press(
+            window,
+            press,
+            request.response,
+            scenario_controls,
+            ui_state_tracker,
+        ),
         ControlCommand::ClockState => handle_clock_request(
             window,
             None,
@@ -805,16 +817,31 @@ fn handle_request(
             }
         }
         ControlCommand::UiState => {
-            match ui_state(window, ui_state_tracker).and_then(|state| state.to_json()) {
+            match ui_state(window, scenario_controls, ui_state_tracker)
+                .and_then(|state| state.to_json())
+            {
                 Ok(json) => request.response.ok(json),
                 Err(error) => request.response.error(error.to_string()),
             }
         }
         ControlCommand::UiPress(press) => {
-            handle_ui_press(window, press, request.response, ui_state_tracker);
+            handle_ui_press(
+                window,
+                press,
+                request.response,
+                scenario_controls,
+                ui_state_tracker,
+            );
         }
         ControlCommand::UiActivate(activation) => {
-            handle_ui_activate(window, activation, request.response, ui_state_tracker);
+            handle_ui_activate(
+                window,
+                activation,
+                request.response,
+                scenario_controls,
+                ui_state_tracker,
+                chess_activation,
+            );
         }
         ControlCommand::HostPause(pause) => {
             handle_host_pause(
@@ -1135,7 +1162,7 @@ fn handle_clock_request(
     tracker: &mut UiStateTracker,
     controls: &host::SharedScenarioControls,
 ) {
-    let ui = match ui_state(window, tracker) {
+    let ui = match ui_state(window, controls, tracker) {
         Ok(state) => state,
         Err(error) => {
             response.error(error.to_string());
@@ -1348,9 +1375,10 @@ fn handle_ui_press(
     window: &MainWindow,
     request: UiPressRequest,
     response: ResponseWriter,
+    scenario_controls: &host::SharedScenarioControls,
     ui_state_tracker: &mut UiStateTracker,
 ) {
-    let state = match ui_state(window, ui_state_tracker) {
+    let state = match ui_state(window, scenario_controls, ui_state_tracker) {
         Ok(state) => state,
         Err(error) => {
             response.error(error.to_string());
@@ -1364,7 +1392,7 @@ fn handle_ui_press(
     }
 
     window.invoke_ui_action(request.action.code());
-    match ui_state(window, ui_state_tracker).and_then(|state| state.to_json()) {
+    match ui_state(window, scenario_controls, ui_state_tracker).and_then(|state| state.to_json()) {
         Ok(json) => response.ok(json),
         Err(error) => response.error(error.to_string()),
     }
@@ -1375,9 +1403,11 @@ fn handle_ui_activate(
     window: &MainWindow,
     request: UiActivateRequest,
     response: ResponseWriter,
+    scenario_controls: &host::SharedScenarioControls,
     ui_state_tracker: &mut UiStateTracker,
+    chess_activation: &mut ChessActivation,
 ) {
-    let state = match ui_state(window, ui_state_tracker) {
+    let state = match ui_state(window, scenario_controls, ui_state_tracker) {
         Ok(state) => state,
         Err(error) => {
             response.error(error.to_string());
@@ -1387,6 +1417,23 @@ fn handle_ui_activate(
 
     if let Err(failure) = validate_ui_activate(&request, &state) {
         response.control_failure(*failure);
+        return;
+    }
+
+    // Chess takes its controls at the host's next update, so the answer
+    // waits for it.
+    let chess_target = scenario_controls
+        .borrow()
+        .chess_controls()
+        .and_then(|controls| controls.target(&request.control_id));
+    if let Some(target) = chess_target {
+        chess_activation.ask(
+            request.control_id,
+            target,
+            response,
+            state,
+            scenario_controls,
+        );
         return;
     }
 
@@ -1402,7 +1449,7 @@ fn handle_ui_activate(
         return;
     }
 
-    match ui_state(window, ui_state_tracker).and_then(|state| state.to_json()) {
+    match ui_state(window, scenario_controls, ui_state_tracker).and_then(|state| state.to_json()) {
         Ok(json) => response.ok(json),
         Err(error) => response.error(error.to_string()),
     }
@@ -1416,7 +1463,7 @@ fn handle_host_pause(
     ui_state_tracker: &mut UiStateTracker,
     scenario_controls: &host::SharedScenarioControls,
 ) {
-    let state = match ui_state(window, ui_state_tracker) {
+    let state = match ui_state(window, scenario_controls, ui_state_tracker) {
         Ok(state) => state,
         Err(error) => {
             response.error(error.to_string());
@@ -1567,7 +1614,11 @@ fn validate_ui_preconditions(
 }
 
 #[cfg(unix)]
-fn ui_state(window: &MainWindow, tracker: &mut UiStateTracker) -> Result<UiState, ProtocolError> {
+fn ui_state(
+    window: &MainWindow,
+    scenario_controls: &host::SharedScenarioControls,
+    tracker: &mut UiStateTracker,
+) -> Result<UiState, ProtocolError> {
     let screen = classify_screen(ScreenVisibility {
         updates: window.get_updates_visible() || window.get_install_fenced(),
         launcher_busy: window.get_launcher_busy(),
@@ -1596,6 +1647,13 @@ fn ui_state(window: &MainWindow, tracker: &mut UiStateTracker) -> Result<UiState
     let runtime = runtime_status_for_screen(screen, window.get_runtime_diagnostics().as_str())?;
     let selected_scenario = window.get_launcher_scenario().to_string();
     let clock_menu = crate::clock_menu::Menu::showing(window);
+    let (chess_controls, chess_selected) = match scenario_controls.borrow().chess_controls() {
+        Some(chess) if screen == UiScreen::Gameplay => {
+            let (controls, selected) = chess.inventory();
+            (controls, Some(selected))
+        }
+        _ => (Vec::new(), None),
+    };
     let inventory = inventory_for_screen(
         screen,
         &UiInventoryContext {
@@ -1676,7 +1734,10 @@ fn ui_state(window: &MainWindow, tracker: &mut UiStateTracker) -> Result<UiState
             clock_selected: clock_menu.map(|menu| crate::clock_menu::selected(window, menu)),
             clock_controls_pending: window.get_clock_controls_pending(),
             clock_settings_error: non_empty(window.get_clock_settings_error().as_str()),
+            clock_activity_refusal: non_empty(window.get_clock_activity_refusal().as_str()),
             game_over_focus_index: window.get_game_over_focus_index(),
+            chess_controls,
+            chess_selected,
             benchmark_available: window.get_scenario_benchmark_available(),
             launch_available: selected_scenario != "nes" || window.get_launcher_nes_rom_supported(),
             launcher_error: non_empty(window.get_launcher_error_text().as_str()),
@@ -2069,6 +2130,7 @@ mod tests {
         let controls = host::new_scenario_controls();
         let (input, gamepads) = crate::input::new_shared_input();
         let mut input_automation = InputAutomation::new(input, gamepads);
+        let mut chess_activation = ChessActivation::default();
         let mut tracker = UiStateTracker::default();
         let mut request = |command| {
             let (mut reader, stream) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -2084,6 +2146,7 @@ mod tests {
                 &mut tracker,
                 &controls,
                 &mut input_automation,
+                &mut chess_activation,
             );
             let mut reply = String::new();
             reader.read_to_string(&mut reply).unwrap();
@@ -2865,15 +2928,18 @@ mod tests {
         let mut tracker = UiStateTracker::default();
         let mut snapshot = JobSnapshot::default();
         crate::training_controls::publish(&window, &snapshot);
-        let loading = ui_state(&window, &mut tracker).unwrap();
+        let loading = ui_state(&window, &host::new_scenario_controls(), &mut tracker).unwrap();
         snapshot.state = JobState::Ready;
         crate::training_controls::publish(&window, &snapshot);
-        assert_eq!(ui_state(&window, &mut tracker).unwrap(), loading);
+        assert_eq!(
+            ui_state(&window, &host::new_scenario_controls(), &mut tracker).unwrap(),
+            loading
+        );
 
         snapshot.state = JobState::Running;
         snapshot.run_id = Some("run-1-1".into());
         crate::training_controls::publish(&window, &snapshot);
-        let active = ui_state(&window, &mut tracker).unwrap();
+        let active = ui_state(&window, &host::new_scenario_controls(), &mut tracker).unwrap();
         assert_eq!(active.revision, loading.revision + 1);
         assert_eq!(
             active
@@ -2887,12 +2953,15 @@ mod tests {
         for state in [JobState::Saving, JobState::Validating, JobState::Running] {
             snapshot.state = state;
             crate::training_controls::publish(&window, &snapshot);
-            assert_eq!(ui_state(&window, &mut tracker).unwrap(), active);
+            assert_eq!(
+                ui_state(&window, &host::new_scenario_controls(), &mut tracker).unwrap(),
+                active
+            );
         }
         snapshot.state = JobState::Paused;
         snapshot.can_resume = true;
         crate::training_controls::publish(&window, &snapshot);
-        let paused = ui_state(&window, &mut tracker).unwrap();
+        let paused = ui_state(&window, &host::new_scenario_controls(), &mut tracker).unwrap();
         assert_eq!(paused.revision, active.revision + 1);
         assert_eq!(
             paused
@@ -3103,7 +3172,8 @@ mod tests {
                     .iter()
                     .collect::<Vec<_>>();
                 let screen = page.screen(menu);
-                let state = ui_state(&window, &mut tracker).unwrap();
+                let state =
+                    ui_state(&window, &host::new_scenario_controls(), &mut tracker).unwrap();
                 assert_eq!(state.screen, screen);
                 let ids = state
                     .controls
@@ -3120,7 +3190,8 @@ mod tests {
                 assert_eq!(ids, targets);
                 for id in ids {
                     open(menu, page);
-                    let state = ui_state(&window, &mut tracker).unwrap();
+                    let state =
+                        ui_state(&window, &host::new_scenario_controls(), &mut tracker).unwrap();
                     let request = UiActivateRequest {
                         schema_version: UI_STATE_SCHEMA_VERSION,
                         control_id: id.clone(),
@@ -3226,7 +3297,7 @@ mod tests {
         window.set_raster_only(true);
         clock_menu::publish(&window, &ClockSettings::default());
         open(Menu::Launcher, Page::Top);
-        let state = ui_state(&window, &mut tracker).unwrap();
+        let state = ui_state(&window, &host::new_scenario_controls(), &mut tracker).unwrap();
         for control in &state.controls {
             assert_eq!(
                 control.enabled,

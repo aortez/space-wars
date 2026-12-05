@@ -16,7 +16,7 @@ use crate::{
 };
 use engine_rapier::cannon;
 
-pub const FIXTURE_VERSION: &str = "planetary-tank-237-v4";
+pub const FIXTURE_VERSION: &str = "planetary-tank-237-v6";
 pub const WARMUP_STEPS: usize = 120;
 pub const MEASURED_STEPS: usize = 600;
 /// How fast the script carries the planet along world +X during the

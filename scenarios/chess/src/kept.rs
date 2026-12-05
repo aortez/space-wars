@@ -10,14 +10,19 @@
 //! what the host found could not be read. A game to watch is never kept, and
 //! leaves the kept game as it was.
 //!
+//! A timed game is kept with its clocks as they stood at its last action,
+//! or as they stood when the host last asked for them
+//! ([`ChessState::keep_clocks`]).
+//!
 //! [`ChessConfig::kept`]: crate::ChessConfig::kept
 //! [`ChessState::kept`]: crate::ChessState::kept
+//! [`ChessState::keep_clocks`]: crate::ChessState::keep_clocks
 
 #[cfg(test)]
 mod tests;
 
 use engine_chess::{Game, Revision};
-use engine_chess_save::{Checkpoint, Found, GameId};
+use engine_chess_save::{Checkpoint, Clocks, Found, GameId};
 
 use crate::Players;
 use crate::menu::{Replaced, Saved};
@@ -86,14 +91,27 @@ impl Kept {
 
     /// Keeps `game`, the game on the board, as game `id`: a new game in
     /// place of the game kept before, or the kept game put back.
-    pub(crate) fn keep(&mut self, id: GameId, game: &Game, players: Players, seed: u64) {
+    pub(crate) fn keep(
+        &mut self,
+        id: GameId,
+        game: &Game,
+        players: Players,
+        seed: u64,
+        clocks: Option<Clocks>,
+    ) {
         self.on_board = Some(OnBoard { id, taken_at: None });
-        self.take(game, players, seed);
+        self.take(game, players, seed, clocks);
     }
 
-    /// Takes a checkpoint of `game`, the game on the board, if it is the
-    /// kept game and has moved on since the last.
-    pub(crate) fn take(&mut self, game: &Game, players: Players, seed: u64) {
+    /// Takes a checkpoint of `game`, the game on the board, with its
+    /// `clocks`, if it is the kept game and has moved on since the last.
+    pub(crate) fn take(
+        &mut self,
+        game: &Game,
+        players: Players,
+        seed: u64,
+        clocks: Option<Clocks>,
+    ) {
         let Some(on_board) = &mut self.on_board else {
             return;
         };
@@ -102,9 +120,54 @@ impl Kept {
             return;
         }
         on_board.taken_at = Some(game.revision());
-        // Only a game with a person in it is kept.
-        if let Ok(checkpoint) = Checkpoint::new(on_board.id, players, seed, game) {
+        let id = on_board.id;
+        self.checkpoint(id, game, players, seed, clocks);
+    }
+
+    /// A checkpoint of `game` with its `clocks` as they stand, if it is
+    /// the kept game and timed.
+    pub(crate) fn with_clocks(
+        &self,
+        game: &Game,
+        players: Players,
+        seed: u64,
+        clocks: Option<Clocks>,
+    ) -> Option<Checkpoint> {
+        let (Some(on_board), Some(clocks)) = (&self.on_board, clocks) else {
+            return None;
+        };
+        let checkpoint = Checkpoint::new(on_board.id, players, seed, game).ok()?;
+        Some(checkpoint.with_clocks(clocks))
+    }
+
+    /// Takes a checkpoint of `game` again with its `clocks` as they stand,
+    /// if it is the kept game and timed.
+    pub(crate) fn take_clocks(
+        &mut self,
+        game: &Game,
+        players: Players,
+        seed: u64,
+        clocks: Option<Clocks>,
+    ) {
+        if let Some(checkpoint) = self.with_clocks(game, players, seed, clocks) {
             self.found = Found::Kept(checkpoint);
+        }
+    }
+
+    fn checkpoint(
+        &mut self,
+        id: GameId,
+        game: &Game,
+        players: Players,
+        seed: u64,
+        clocks: Option<Clocks>,
+    ) {
+        // Only a game with a person in it is kept.
+        if let Ok(checkpoint) = Checkpoint::new(id, players, seed, game) {
+            self.found = Found::Kept(match clocks {
+                Some(clocks) => checkpoint.with_clocks(clocks),
+                None => checkpoint,
+            });
         }
     }
 

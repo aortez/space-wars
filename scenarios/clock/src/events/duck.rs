@@ -157,6 +157,13 @@ impl DuckEvent {
         scene
     }
 
+    /// Whether a player could take this visit over now: it is an automatic
+    /// visit, and it has not begun to reset. A resetting visit has already
+    /// removed its actor.
+    pub fn can_take_control(&self) -> bool {
+        self.player.is_none() && self.phase != EventPhase::Resetting
+    }
+
     /// Change the command source, never the actor, course or physics clock.
     /// A resetting visit has already removed its actor and cannot be taken over.
     pub fn take_control(
@@ -165,7 +172,7 @@ impl DuckEvent {
         session_id: u64,
         seat: u8,
     ) -> bool {
-        if self.player.is_some() || self.phase == EventPhase::Resetting {
+        if !self.can_take_control() {
             return false;
         }
         self.clear_ledge_command();

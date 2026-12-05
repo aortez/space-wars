@@ -30,6 +30,11 @@ fn game_after(moves: &str) -> Game {
     game
 }
 
+fn from(fen: &str) -> Game {
+    let start = Position::from_fen(fen).unwrap_or_else(|error| panic!("{fen}: {error}"));
+    Game::new(1, start)
+}
+
 fn claim(claim: DrawClaim, intended: Option<&str>) -> Action {
     Action::ClaimDraw {
         claim,
@@ -295,6 +300,99 @@ fn the_fifty_move_claim_needs_a_hundredth_quiet_half_move() {
 }
 
 #[test]
+fn running_out_of_time_loses_the_game() {
+    let mut game = game_after("e2e4");
+
+    let transition = game.run_out_of_time(game.revision(), Color::Black).unwrap();
+
+    let lost = Some(Outcome::Timeout {
+        winner: Color::White,
+    });
+    assert_eq!(transition.outcome, lost);
+    assert_eq!(game.outcome(), lost);
+    assert_eq!(
+        transition.revision,
+        Revision {
+            session: 1,
+            actions: 2
+        }
+    );
+    assert_eq!(game.revision(), transition.revision);
+    assert!(game.legal_moves().is_empty());
+    assert_eq!(
+        game.apply(game.revision(), Color::Black, Action::Move(mv("e7e5"))),
+        Err(ActionError::GameOver)
+    );
+}
+
+#[test]
+fn only_the_player_to_move_runs_out_of_time() {
+    let mut game = game_after("e2e4");
+    let unchanged = game.clone();
+    let earlier = Revision {
+        session: 1,
+        actions: 0,
+    };
+    let refused = [
+        (game.revision(), Color::White, ActionError::OutOfTurn),
+        (earlier, Color::Black, ActionError::Stale),
+    ];
+    for (revision, player, error) in refused {
+        assert_eq!(game.run_out_of_time(revision, player), Err(error));
+        assert_eq!(game, unchanged);
+    }
+
+    let mut mated = game_after(FOOLS_MATE);
+    let over = mated.clone();
+    assert_eq!(
+        mated.run_out_of_time(mated.revision(), Color::White),
+        Err(ActionError::GameOver)
+    );
+    assert_eq!(mated, over);
+}
+
+#[test]
+fn running_out_of_time_is_a_draw_if_the_opponent_could_never_mate() {
+    // White is to move in each position and runs out of time. Black wins if
+    // Black could still give checkmate, with White's pieces hemming in
+    // White's own king.
+    let cases = [
+        // A lone king could not.
+        ("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1", None),
+        // A pawn could.
+        ("4k3/4p3/8/8/8/8/8/4K3 w - - 0 1", Some(Color::Black)),
+        // One knight could not against nothing but queens,
+        ("4k3/8/5n2/8/8/8/8/3QK3 w - - 0 1", None),
+        // but could against a pawn.
+        ("4k3/8/5n2/8/8/8/4P3/4K3 w - - 0 1", Some(Color::Black)),
+        // A bishop could not against rooks and queens,
+        ("2b1k3/8/8/8/8/8/8/R2QK3 w - - 0 1", None),
+        // or against a bishop on its own colour,
+        ("2b1k3/8/8/8/8/8/8/R3KB2 w - - 0 1", None),
+        // but could against a bishop on the other colour, or a knight.
+        ("2b1k3/8/8/8/8/8/8/2B1K3 w - - 0 1", Some(Color::Black)),
+        ("2b1k3/8/8/8/8/8/8/1N2K3 w - - 0 1", Some(Color::Black)),
+        // Two knights, a knight and a bishop, and bishops on both colours
+        // could, even against a lone king.
+        ("1n2k1n1/8/8/8/8/8/8/4K3 w - - 0 1", Some(Color::Black)),
+        ("2b1k1n1/8/8/8/8/8/8/4K3 w - - 0 1", Some(Color::Black)),
+        ("2b1kb2/8/8/8/8/8/8/4K3 w - - 0 1", Some(Color::Black)),
+    ];
+    for (fen, winner) in cases {
+        let mut game = from(fen);
+        assert_eq!(game.outcome(), None, "{fen}");
+
+        game.run_out_of_time(game.revision(), Color::White).unwrap();
+
+        let expected = match winner {
+            Some(winner) => Outcome::Timeout { winner },
+            None => Outcome::Draw(DrawReason::TimeoutVsInsufficientMaterial),
+        };
+        assert_eq!(game.outcome(), Some(expected), "{fen}");
+    }
+}
+
+#[test]
 fn a_snapshot_restores_the_game_with_its_history() {
     let game = game_after(&[SHUFFLE, "g1f3 g8f6 f3g1"].join(" "));
     let snapshot = game.snapshot();
@@ -334,13 +432,21 @@ fn a_snapshot_keeps_how_the_game_ended() {
         )
         .unwrap();
     let mated = game_after(FOOLS_MATE);
+    let mut timed_out = game_after("e2e4");
+    timed_out
+        .run_out_of_time(timed_out.revision(), Color::Black)
+        .unwrap();
 
     assert_eq!(
         resigned.snapshot().ending,
         Some(Ending::Resigned(Color::White))
     );
     assert_eq!(mated.snapshot().ending, None);
-    for game in [resigned, claimed, mated] {
+    assert_eq!(
+        timed_out.snapshot().ending,
+        Some(Ending::TimedOut(Color::Black))
+    );
+    for game in [resigned, claimed, mated, timed_out] {
         let restored = Game::restore(1, &game.snapshot()).unwrap();
         assert_eq!(restored, game);
     }
@@ -357,6 +463,30 @@ fn a_snapshot_that_could_not_have_happened_is_refused() {
                 ..good.clone()
             },
             SnapshotError::Version(SNAPSHOT_VERSION + 1),
+        ),
+        (
+            Snapshot {
+                version: 0,
+                ..good.clone()
+            },
+            SnapshotError::Version(0),
+        ),
+        (
+            // Only the player to move runs out of time.
+            Snapshot {
+                ending: Some(Ending::TimedOut(Color::Black)),
+                ..good.clone()
+            },
+            SnapshotError::Ending,
+        ),
+        (
+            // Version 1 could not record running out of time.
+            Snapshot {
+                version: 1,
+                ending: Some(Ending::TimedOut(Color::White)),
+                ..good.clone()
+            },
+            SnapshotError::Ending,
         ),
         (
             Snapshot {
@@ -393,6 +523,16 @@ fn a_snapshot_that_could_not_have_happened_is_refused() {
     for (snapshot, error) in refused {
         assert_eq!(Game::restore(1, &snapshot), Err(error), "{snapshot:?}");
     }
+
+    // A game that did not run out of time is the same in version 1.
+    let first = Snapshot {
+        version: 1,
+        ..good.clone()
+    };
+    assert_eq!(
+        Game::restore(1, &first).unwrap(),
+        Game::restore(1, &good).unwrap()
+    );
 
     let bad_start = Snapshot {
         start: "8/8/8/8/8/8/8/8 w - - 0 1".to_string(),

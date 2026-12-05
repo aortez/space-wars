@@ -63,16 +63,24 @@ fn new_game_sets_up_a_game_against_the_computer_or_for_two() {
     let state = &mut opened(Players::HOT_SEAT, View::default());
     press(state, Button::Confirm);
     assert_eq!(page(state), Some(Page::NewGame));
-    assert_eq!(
-        state.menu().rows(),
-        [Row::Mode, Row::Side, Row::Level, Row::Start, Row::Back]
-    );
+    let one_player = [
+        Row::Mode,
+        Row::Side,
+        Row::Level,
+        Row::Time,
+        Row::Start,
+        Row::Back,
+    ];
+    assert_eq!(state.menu().rows(), one_player);
     assert_eq!(state.menu().focus(), Row::Mode);
     assert_eq!(state.menu().setup(), Setup::default());
     // Two people need neither a side nor a level.
     press(state, Button::Right);
     assert_eq!(state.menu().setup().mode, Mode::TwoPlayers);
-    assert_eq!(state.menu().rows(), [Row::Mode, Row::Start, Row::Back]);
+    assert_eq!(
+        state.menu().rows(),
+        [Row::Mode, Row::Time, Row::Start, Row::Back]
+    );
     press(state, Button::Left);
     assert_eq!(state.menu().setup().mode, Mode::OnePlayer);
     press(state, Button::Down);
@@ -92,7 +100,7 @@ fn new_game_sets_up_a_game_against_the_computer_or_for_two() {
     assert_eq!(state.menu().focus(), Row::Level);
     // The person plays Black against Easy, from the start, and Easy moves
     // once its turn has lasted the interval.
-    press(state, Button::Down);
+    reach_row(state, Row::Start);
     press(state, Button::Confirm);
     assert_eq!(page(state), None);
     assert_eq!(
@@ -279,7 +287,14 @@ fn the_menu_keeps_its_choices_from_one_game_to_the_next() {
     assert_eq!(state.menu().setup(), chosen);
     assert_eq!(
         state.menu().rows(),
-        [Row::Mode, Row::Side, Row::Level, Row::Start, Row::Back]
+        [
+            Row::Mode,
+            Row::Side,
+            Row::Level,
+            Row::Time,
+            Row::Start,
+            Row::Back
+        ]
     );
 }
 

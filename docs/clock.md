@@ -3521,10 +3521,10 @@ controls, and a fourth follows a match through it
 runs on every pull request. With the events off, it presses **Play** on the
 Chess row of Clock Controls, and checks that the visit holds the arena alone
 and that `clock trigger` is turned away for Rain and for Chess. Clock
-Controls hold the visit still, and **Play** on the Chess row again is turned
-away and recorded as `busy`. Next, pressed as a controller's right shoulder,
-has the birds pack up, and a second Next while they do starts nothing. Once
-they have gone, the run has recorded the visit's departure, and the match
+Controls hold the visit still. **Play** on the Chess row again is turned away
+and recorded as `busy`, and Clock Controls say why and stay open. Back in
+play, Next, pressed as a controller's right shoulder, has the birds pack up,
+and a second Next while they do starts nothing. Once they have gone, the run has recorded the visit's departure, and the match
 stays in hand. `clock::chess_schedule_switch_trigger_and_restart_through_the_real_client`
 waits about 30 seconds, so it runs only in the full UI suite. It starts Demo
 with Chess the only event switched on, and waits for the visit the schedule
@@ -3753,11 +3753,11 @@ narrower than about 0.56 to 1 ([Where the board stands](#where-the-board-stands)
 turns the birds away, and says so. The Clock publishes Chess as having no
 safe place, so `clock trigger chess` is turned away with "No safe space for
 this event", and the schedule leaves Chess out. **Play** on the Chess row of
-Clock Controls shows the same notice in place of the date line for two
-seconds, and the run records the visit as turned away for `too-small`.
+Clock Controls is turned away with the same words, which Clock Controls show
+under the rows, and the run records the visit as turned away for `too-small`.
 `client_scenarios::clock::chess_tests::a_view_with_no_room_for_a_legible_board_turns_chess_away_and_says_so`
-checks this at 2560×1080 and 1080×2340, and that nothing of a board or its
-birds is drawn.
+checks this at 2560×1080 and 1080×2340, and that nothing of a board, its
+birds or a notice is drawn.
 
 **A window less than 480 pixels high**, smaller than any cabinet's, still
 has the birds. A board's legibility is judged in the view's own units, 480 of
@@ -5012,6 +5012,11 @@ inputs: pressing action buttons does not return to the launcher.
 D-pad/left stick or arrow keys move selection; A/Enter
 selects. Left/right changes a choice row or moves between side-by-side buttons.
 B/Esc goes back; Start resumes without previewing. C/F1 still opens controls help.
+**Play** on the Events page asks the Clock for that event, and play resumes
+once the event has begun. When it cannot begin now, the scene stays as it was,
+and Clock Controls stay open and say why under the rows until the selection
+moves. The Clock still records the refusal, so a chess visit turned away
+shows in `clock state`.
 Menu and host keyboard shortcuts use Slint's backend-neutral input path on both
 desktop and LinuxKMS; physical gameplay key bindings for other scenarios are
 unchanged.
@@ -5300,9 +5305,10 @@ width is excessive even at both end faces; transport and water accounting are un
 
 Another Duck admission and developer **water-lab** Meltdown previews are excluded
 from automatic selection and Next Event while any duck owns the course.
-An incompatible Play preserves both the duck and
-current event, resumes, and shows a dismissal hint; `clock trigger` rejects it
-with an explicit `action-unavailable` reason. Disabled events can still be manually
+An incompatible Play preserves both the duck and the current event, and Clock
+Controls say why, as "The duck is visiting" or "Player 1 is playing the duck",
+and stay open; `clock trigger` rejects it with an explicit
+`action-unavailable` reason. Disabled events can still be manually
 previewed if compatible. The Off profile and disabled Duck event do not disable
 player visits, and playing never changes saved event preferences. Availability
 changes use the existing cadence/cooldowns rather than queuing deferred events.

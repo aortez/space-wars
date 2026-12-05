@@ -37,7 +37,7 @@ fn recovery_guidance_approach_census() {
             settings.material_combat.dirt_mode = shape;
             settings.material_combat.asteroids.interval_seconds = 0;
             let create = || {
-                create_match(
+                create_match_without_garrison(
                     seed,
                     &settings,
                     Viewport::new(800.0, 480.0),

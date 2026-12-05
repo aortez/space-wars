@@ -1,6 +1,13 @@
 use super::*;
 use engine_common::{ClockEventKind, ClockEventProfile, ClockFloorMode};
 
+/// Previews `event` at the host's time.
+fn preview(scenario: &mut ClockClientScenario, event: ClockEventKind) {
+    let mut actions = scenario.actions_for_now();
+    actions.push(ClockAction::preview_event(event));
+    ClockScenario::step(&mut scenario.state, &actions, Duration::ZERO);
+}
+
 #[test]
 fn managed_floor_is_visible_in_renderer_inputs_and_reported_in_clock_state() {
     for viewport in [
@@ -37,7 +44,7 @@ fn managed_floor_is_visible_in_renderer_inputs_and_reported_in_clock_state() {
             (Some(ClockEventKind::Meltdown), ClockFloorMode::EventOwned),
         ] {
             if let Some(event) = event {
-                scenario.preview_clock_event(event);
+                preview(&mut scenario, event);
             }
             assert_eq!(scenario.clock_state().unwrap().floor, mode);
             let frames = scenario.render_frames(RenderBackend::Raster, viewport);
@@ -84,7 +91,7 @@ fn managed_floor_is_visible_in_renderer_inputs_and_reported_in_clock_state() {
                 );
             }
         }
-        scenario.preview_clock_event(ClockEventKind::Duck);
+        preview(&mut scenario, ClockEventKind::Duck);
         assert_eq!(
             scenario.clock_state().unwrap().floor,
             ClockFloorMode::EventOwned

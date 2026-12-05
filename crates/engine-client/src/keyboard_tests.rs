@@ -1714,6 +1714,84 @@ fn pump_worker_for(window: &MainWindow, budget: Duration, predicate: impl Fn() -
 }
 
 #[track_caller]
+#[test]
+fn clock_menu_play_resumes_once_an_event_starts_and_says_why_one_cannot() {
+    use crate::clock_menu::{Menu, Page};
+    slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+    let window = MainWindow::new().unwrap();
+    window
+        .window()
+        .set_size(slint::LogicalSize::new(800.0, 480.0));
+    window.set_launcher_visible(false);
+    window.set_launcher_scenario("clock".into());
+    let directory = tempfile::tempdir().unwrap();
+    let mut initial = Settings::default();
+    initial.clock.event_profile = engine_common::ClockEventProfile::Off;
+    let settings = Arc::new(RwLock::new(initial.clone()));
+    let writer =
+        settings_writer::SettingsWriter::new(directory.path().join("settings.toml")).unwrap();
+    let controls = host::new_scenario_controls();
+    clock_controls::publish_settings(&window, initial.clock);
+    clock_controls::install(&window, Rc::clone(&controls), settings, writer);
+    window.show().unwrap();
+    let timer = host::start_scenario_loop(
+        &window,
+        "clock",
+        4242,
+        host::ScenarioLoopOptions {
+            renderer: host::RenderBackend::Raster,
+            controls: Some(Rc::clone(&controls)),
+            settings: initial,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let paused = || {
+        controls
+            .borrow()
+            .clock_state()
+            .is_some_and(|state| state.paused)
+    };
+    let open_on_the_crow = || {
+        window.invoke_ingame_clock_open();
+        pump_until(paused);
+        crate::clock_menu::show(&window, Menu::Pause, Page::Events, Some("crow"));
+        window.get_ingame_clock_focus_index()
+    };
+
+    // Play the crow: it comes, and play resumes.
+    let crow = open_on_the_crow();
+    window.invoke_clock_menu_play(crow);
+    pump_until(|| {
+        controls
+            .borrow()
+            .clock_state()
+            .is_some_and(|state| !state.paused && state.crow.is_some())
+    });
+    assert!(!window.get_ingame_clock_visible());
+
+    // Play it again: the menu says why it can't, and stays open.
+    let crow = open_on_the_crow();
+    window.invoke_clock_menu_play(crow);
+    pump_until(|| !window.get_clock_controls_pending());
+    assert_eq!(
+        window.get_clock_activity_refusal().as_str(),
+        "Crow is already visiting"
+    );
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        slint::platform::update_timers_and_animations();
+    }
+    assert!(paused());
+    assert!(window.get_ingame_clock_visible());
+    assert!(!window.get_clock_controls_pending());
+
+    // The reason is about its row: moving on clears it.
+    Menu::Pause.set_focus(&window, crow + 1);
+    assert_eq!(window.get_clock_activity_refusal().as_str(), "");
+    timer.stop();
+}
+
 fn pump_until(predicate: impl Fn() -> bool) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     while !predicate() {

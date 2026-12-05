@@ -14,13 +14,16 @@ use crate::input::{GameKey, GamepadInput, GamepadSeatInput, ScreenPointerEvent};
 use engine_chess::{
     Action as GameAction, Color, DrawReason, Game, Move, Outcome, Position, Square,
 };
-use engine_chess_save::Checkpoint;
+use engine_chess_save::{Checkpoint, Clocks, TimeControl};
 use engine_common::{PointerPhase, RenderPoint, RenderRect};
 use scenario_chess::controls::{Focus, Modal};
 use scenario_chess::layout::{ActionKind, DialogButton, Toward, centre, promotion_squares};
 use scenario_chess::menu::{Page, Row};
-use scenario_chess::{Button, Buttons, ChessState, Level, PROMOTIONS, Player, Players, View};
+use scenario_chess::{
+    Button, Buttons, ChessState, Level, PROMOTIONS, Player, Players, Target, View,
+};
 use serde_json::json;
+use spacewars_control::UiControl;
 
 /// The HyperPixel, the Picade and the HyperPixel upright.
 const SCREENS: [Viewport; 3] = [
@@ -54,6 +57,8 @@ enum Device {
     /// A controller's left stick, by its seat.
     Stick(usize),
     Taps,
+    /// The control API's `ui activate`, by the controls that chess names.
+    Api,
 }
 
 fn square(name: &str) -> Square {
@@ -155,8 +160,7 @@ impl Session {
     /// Chess's line of the control API's `status`, as the host publishes
     /// it after each update.
     fn status(&mut self) -> serde_json::Value {
-        self.controls
-            .publish_chess_status(&self.scenario, 1, self.paused);
+        self.controls.publish_chess(&self.scenario, 1, self.paused);
         serde_json::to_value(self.controls.chess_status().unwrap()).unwrap()
     }
 
@@ -237,6 +241,24 @@ impl Session {
         }
     }
 
+    /// Activates the control that chess names for `target`, as the control
+    /// API does: the host gives chess the target at its next update.
+    fn activate(&mut self, target: Target) {
+        self.controls.publish_chess(&self.scenario, 1, self.paused);
+        let offered = self.controls.chess_controls().unwrap();
+        let (controls, _) = offered.inventory();
+        let Some(control) = controls
+            .iter()
+            .find(|control| offered.target(&control.id) == Some(target))
+        else {
+            panic!("chess names no control for {target:?}");
+        };
+        let target = offered.target(&control.id).unwrap();
+        let serial = self.controls.request_chess(target).unwrap();
+        self.tick();
+        assert_eq!(self.controls.chess_answer(serial), Some(true), "{target:?}");
+    }
+
     /// One step of the cursor toward `toward` on the screen.
     fn go(&mut self, device: Device, toward: Toward) {
         match device {
@@ -258,7 +280,7 @@ impl Session {
                 Toward::Left => pad.left_stick_x = -1.0,
                 Toward::Right => pad.left_stick_x = 1.0,
             }),
-            Device::Taps => unreachable!("a tap goes straight to its place"),
+            Device::Taps | Device::Api => unreachable!("{device:?} goes straight to its place"),
         }
     }
 
@@ -268,17 +290,20 @@ impl Session {
             Device::DPad(seat) | Device::Stick(seat) => {
                 self.pad_press(seat, |pad| pad.south = true)
             }
-            Device::Taps => unreachable!("a tap confirms where it lands"),
+            Device::Taps | Device::Api => unreachable!("{device:?} confirms where it lands"),
         }
     }
 
     /// Confirms `to`'s square: the cursor walks there and confirms, or a tap
     /// lands on it.
     fn pick(&mut self, device: Device, to: Square) {
-        if let Device::Taps = device {
-            let board = self.chess().layout().board().unwrap();
-            self.tap(centre(board.square_rect(to)));
-            return;
+        match device {
+            Device::Taps => {
+                let board = self.chess().layout().board().unwrap();
+                return self.tap(centre(board.square_rect(to)));
+            }
+            Device::Api => return self.activate(Target::Square(to)),
+            _ => {}
         }
         // White is at the bottom.
         for _ in 0..15 {
@@ -303,10 +328,13 @@ impl Session {
         let Some(Modal::Promotion { to, .. }) = self.chess().controls().modal() else {
             panic!("no promotion is open");
         };
-        if let Device::Taps = device {
-            let board = self.chess().layout().board().unwrap();
-            self.tap(centre(board.square_rect(promotion_squares(to)[index])));
-            return;
+        match device {
+            Device::Taps => {
+                let board = self.chess().layout().board().unwrap();
+                return self.tap(centre(board.square_rect(promotion_squares(to)[index])));
+            }
+            Device::Api => return self.activate(Target::Promotion(index)),
+            _ => {}
         }
         let along = self.chess().layout().along_promotions(to).unwrap();
         for _ in 0..index {
@@ -331,10 +359,10 @@ impl Session {
     /// Takes the panel's action `kind`: the cursor leaves the board for it
     /// and confirms, or a tap lands on it.
     fn act(&mut self, device: Device, kind: ActionKind) {
-        if let Device::Taps = device {
-            let area = self.chess().layout().action(kind);
-            self.tap(centre(area));
-            return;
+        match device {
+            Device::Taps => return self.tap(centre(self.chess().layout().action(kind))),
+            Device::Api => return self.activate(Target::Action(kind)),
+            _ => {}
         }
         let toward_panel = self.chess().layout().toward_panel();
         let along_panel = self.chess().layout().along_panel();
@@ -376,9 +404,10 @@ impl Session {
     /// Uses the menu's `row`: the cursor goes there and confirms, or a tap
     /// lands in its middle.
     fn choose(&mut self, device: Device, row: Row) {
-        if let Device::Taps = device {
-            self.tap(centre(self.row_area(row)));
-            return;
+        match device {
+            Device::Taps => return self.tap(centre(self.row_area(row))),
+            Device::Api => return self.activate(Target::Row(row)),
+            _ => {}
         }
         self.to_row(device, row);
         self.confirm(device);
@@ -388,15 +417,19 @@ impl Session {
     /// one before: Right or Left on it, or a tap in its middle or on its
     /// left third.
     fn change(&mut self, device: Device, row: Row, forward: bool) {
-        if let Device::Taps = device {
-            let area = self.row_area(row);
-            let x = if forward {
-                centre(area).x
-            } else {
-                area.min.x + area.width() / 6.0
-            };
-            self.tap(RenderPoint::new(x, centre(area).y));
-            return;
+        match device {
+            Device::Taps => {
+                let area = self.row_area(row);
+                let x = if forward {
+                    centre(area).x
+                } else {
+                    area.min.x + area.width() / 6.0
+                };
+                return self.tap(RenderPoint::new(x, centre(area).y));
+            }
+            Device::Api if forward => return self.activate(Target::Row(row)),
+            Device::Api => return self.activate(Target::Previous(row)),
+            _ => {}
         }
         self.to_row(device, row);
         self.go(device, if forward { Toward::Right } else { Toward::Left });
@@ -404,10 +437,10 @@ impl Session {
 
     /// Answers the dialog that asks before a player resigns.
     fn answer(&mut self, device: Device, button: DialogButton) {
-        if let Device::Taps = device {
-            let area = self.chess().layout().dialog().button(button);
-            self.tap(centre(area));
-            return;
+        match device {
+            Device::Taps => return self.tap(centre(self.chess().layout().dialog().button(button))),
+            Device::Api => return self.activate(Target::Dialog(button)),
+            _ => {}
         }
         let toward = match button {
             DialogButton::Resign => Toward::Left,
@@ -444,7 +477,7 @@ fn chess_starts_by_name_or_from_the_launcher_after_the_first_six() {
 }
 
 #[test]
-fn the_menu_chooses_games_with_the_keyboard_each_controller_and_taps() {
+fn the_menu_chooses_games_with_the_keyboard_each_controller_taps_and_the_api() {
     let against = |white, black| Players { white, black };
     let (human, easy, normal, hard) = (
         Player::Human,
@@ -454,7 +487,7 @@ fn the_menu_chooses_games_with_the_keyboard_each_controller_and_taps() {
     );
     // Each way of playing sets up a game of its own.
     type Setup = fn(&mut Session, Device);
-    let cases: [(Device, Setup, Players); 4] = [
+    let cases: [(Device, Setup, Players); 5] = [
         (
             Device::Keyboard,
             |session, device| {
@@ -492,6 +525,16 @@ fn the_menu_chooses_games_with_the_keyboard_each_controller_and_taps() {
                 session.choose(device, Row::Start);
             },
             against(human, easy),
+        ),
+        (
+            Device::Api,
+            |session, device| {
+                session.choose(device, Row::Watch);
+                session.change(device, Row::White, true);
+                session.change(device, Row::Black, false);
+                session.choose(device, Row::Start);
+            },
+            against(hard, easy),
         ),
     ];
     for (device, set_up, players) in cases {
@@ -671,6 +714,153 @@ fn a_restart_from_the_pause_menu_finds_the_game_as_play_paused() {
     assert_eq!(session.chess().game().moves().len(), 2);
 }
 
+/// The clocks that a checkpoint of `clocks` holds, to the whole
+/// millisecond below.
+fn in_millis(clocks: Clocks) -> Clocks {
+    let millis = |time: Duration| Duration::from_millis(time.as_millis() as u64);
+    Clocks {
+        white: millis(clocks.white),
+        black: millis(clocks.black),
+        ..clocks
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_timed_game_keeps_its_clocks_through_a_pause_and_a_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join(engine_chess_save::FILE_NAME);
+    let saved = || Checkpoint::decode(&std::fs::read(&file).unwrap()).unwrap();
+    // Two players, at three minutes and two seconds a move.
+    let mut session = Session::keeping_in(directory.path());
+    session.choose(Device::Keyboard, Row::NewGame);
+    session.change(Device::Keyboard, Row::Mode, true);
+    session.change(Device::Keyboard, Row::Time, true);
+    session.choose(Device::Keyboard, Row::Start);
+    session.play(Device::Keyboard, "e2e4");
+    for _ in 0..60 {
+        session.tick();
+    }
+    // A pause writes the clocks as they stand, and they stand still.
+    session.key(GameKey::Pause);
+    let paused = session.chess().clocks().unwrap();
+    assert_eq!(saved().clocks(), Some(in_millis(paused)));
+    assert_eq!(saved().actions(), 1);
+    let written = last_written(&file);
+    for _ in 0..120 {
+        session.tick();
+    }
+    assert_eq!(session.chess().clocks(), Some(paused));
+    // Restart opens chess anew, which reads the file, before this chess
+    // closes, which writes nothing more: its clocks have not moved.
+    session.controls.request_restart();
+    session.tick();
+    assert_eq!(last_written(&file), written);
+    session.tick();
+    session.choose(Device::Keyboard, Row::Continue);
+    let resumed = session.chess().clocks().unwrap();
+    assert_eq!(resumed.white, in_millis(paused).white);
+    assert!(resumed.black < in_millis(paused).black);
+    assert_eq!(session.chess().running(), Some(Color::Black));
+    // Closing writes the clocks as they stand.
+    let closed = session.chess().clocks().unwrap();
+    drop(session);
+    assert_eq!(saved().clocks(), Some(in_millis(closed)));
+}
+
+#[test]
+fn r_restarts_a_timed_game_with_its_clocks_as_they_stood() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join(engine_chess_save::FILE_NAME);
+    let saved = || Checkpoint::decode(&std::fs::read(&file).unwrap()).unwrap();
+    let mut session = Session::keeping_in(directory.path());
+    session.choose(Device::Keyboard, Row::NewGame);
+    session.change(Device::Keyboard, Row::Mode, true);
+    session.change(Device::Keyboard, Row::Time, true);
+    session.choose(Device::Keyboard, Row::Start);
+    session.play(Device::Keyboard, "e2e4");
+    for _ in 0..60 {
+        session.tick();
+    }
+    // R restarts chess in play, with no pause. Black's second of thought
+    // reaches the file before the new chess reads it.
+    let stood = session.chess().clocks().unwrap();
+    session.key(GameKey::Reset);
+    assert_eq!(saved().clocks(), Some(in_millis(stood)));
+    assert_eq!(saved().actions(), 1);
+    session.choose(Device::Keyboard, Row::Continue);
+    let resumed = session.chess().clocks().unwrap();
+    assert_eq!(resumed.white, in_millis(stood).white);
+    assert!(resumed.black < in_millis(stood).black);
+    assert_eq!(session.chess().running(), Some(Color::Black));
+}
+
+#[test]
+fn chess_publishes_a_timed_games_clocks_for_the_control_api() {
+    let mut session = Session::new();
+    session.tick();
+    session.choose(Device::Api, Row::NewGame);
+    session.change(Device::Api, Row::Mode, true);
+    session.change(Device::Api, Row::Time, true);
+    session.change(Device::Api, Row::Time, true);
+    assert_eq!(session.status()["setup"]["time"], "5+3");
+    session.change(Device::Api, Row::Time, false);
+    assert_eq!(session.status()["setup"]["time"], "3+2");
+    session.change(Device::Api, Row::Time, true);
+    session.choose(Device::Api, Row::Start);
+    session.tick();
+    let clock = session.status()["clock"].clone();
+    assert_eq!(clock["base_ms"], 300_000);
+    assert_eq!(clock["increment_ms"], 3_000);
+    assert!(clock["white_ms"].as_u64().unwrap() < 300_000, "{clock}");
+    assert_eq!(clock["black_ms"], 300_000);
+    assert_eq!(clock["running"], "white");
+    // The move's increment, then Black's clock runs.
+    let white = clock["white_ms"].as_u64().unwrap();
+    session.play(Device::Api, "e2e4");
+    let clock = session.status()["clock"].clone();
+    assert!(clock["white_ms"].as_u64().unwrap() > white, "{clock}");
+    assert_eq!(clock["running"], "black");
+    // No clock runs under chess's menu.
+    session.act(Device::Api, ActionKind::Menu);
+    assert_eq!(session.status()["clock"]["running"], json!(null));
+
+    // A loss on time, and the draw against a side that could never mate.
+    let five_plus_three = TimeControl {
+        base: Duration::from_secs(300),
+        increment: Duration::from_secs(3),
+    };
+    let almost_out = Clocks {
+        control: five_plus_three,
+        white: Duration::from_millis(10),
+        black: Duration::from_secs(300),
+    };
+    for (fen, result) in [
+        (START, json!({"winner": "black", "by": "timeout"})),
+        (
+            "4k3/8/8/8/8/8/8/3QK3 w - - 0 1",
+            json!({"winner": null, "by": "timeout-vs-insufficient-material"}),
+        ),
+    ] {
+        session
+            .chess_mut()
+            .start_timed(game(fen, ""), Players::HOT_SEAT, 1, almost_out);
+        session.tick();
+        let status = session.status();
+        assert_eq!(status["result"], result);
+        assert_eq!(
+            status["clock"],
+            json!({
+                "base_ms": 300_000,
+                "increment_ms": 3_000,
+                "white_ms": 0,
+                "black_ms": 300_000,
+                "running": null,
+            })
+        );
+    }
+}
+
 #[test]
 fn a_game_that_cannot_be_written_says_so_until_a_retry_writes_it() {
     let root = tempfile::tempdir().unwrap();
@@ -710,6 +900,221 @@ fn a_game_that_cannot_be_written_says_so_until_a_retry_writes_it() {
     assert_eq!(session.status()["save"], "saved");
 }
 
+/// The controls that chess names for the control API's `ui state`, and
+/// the control the cursor is on. Each control names one target.
+fn named(session: &mut Session) -> (Vec<UiControl>, String) {
+    session
+        .controls
+        .publish_chess(&session.scenario, 1, session.paused);
+    let offered = session.controls.chess_controls().unwrap();
+    let (controls, selected) = offered.inventory();
+    let mut targets = Vec::new();
+    for control in &controls {
+        let target = offered.target(&control.id);
+        assert!(target.is_some(), "{}", control.id);
+        assert!(!targets.contains(&target), "{}", control.id);
+        targets.push(target);
+    }
+    (controls, selected)
+}
+
+/// One of chess's controls, by its name after `gameplay.chess.`.
+fn control(name: &str, label: &str) -> UiControl {
+    UiControl::new(format!("gameplay.chess.{name}"), label, true)
+}
+
+/// A row that holds a choice: the choice before and the next.
+fn choice(name: &str, value: &str) -> [UiControl; 2] {
+    [
+        control(&format!("{name}.previous"), "‹").with_value(value),
+        control(&format!("{name}.next"), "›").with_value(value),
+    ]
+}
+
+#[test]
+fn chess_names_its_screens_controls_for_the_control_api() {
+    let mut session = Session::new();
+    session.tick();
+    let (controls, selected) = named(&mut session);
+    assert_eq!(
+        controls,
+        [
+            control("new-game", "New Game"),
+            control("watch", "Watch Computers")
+        ]
+    );
+    assert_eq!(selected, "gameplay.chess.new-game");
+    let offered = session.controls.chess_controls().unwrap();
+    for unknown in [
+        "gameplay.chess.mode",
+        "gameplay.chess.start",
+        "gameplay.chess.square.e9",
+        "chess.new-game",
+    ] {
+        assert_eq!(offered.target(unknown), None, "{unknown}");
+    }
+
+    // A row that holds a choice offers the choice before and the next, and
+    // the row is selected as a whole.
+    session.choose(Device::Api, Row::NewGame);
+    session.change(Device::Api, Row::Level, false);
+    let (controls, selected) = named(&mut session);
+    let mut expected = Vec::new();
+    expected.extend(choice("mode", "One player"));
+    expected.extend(choice("side", "Play as White"));
+    expected.extend(choice("level", "Computer: Easy"));
+    expected.extend(choice("time", "Time: Off"));
+    expected.extend([control("start", "Start"), control("back", "Back")]);
+    assert_eq!(controls, expected);
+    assert_eq!(selected, "gameplay.chess.level");
+    session.choose(Device::Api, Row::Back);
+    session.choose(Device::Api, Row::Watch);
+    let (controls, _) = named(&mut session);
+    assert_eq!(
+        controls[..4],
+        choice("white", "White: Normal")
+            .into_iter()
+            .chain(choice("black", "Black: Normal"))
+            .collect::<Vec<_>>()
+    );
+
+    // The squares from a1 to h8 name the pieces on them, and the panel's
+    // actions follow them.
+    session.start(START, "e2e4");
+    let (controls, selected) = named(&mut session);
+    assert_eq!(controls.len(), 66);
+    assert_eq!(
+        controls[0],
+        control("square.a1", "a1").with_value("White rook")
+    );
+    assert_eq!(controls[12], control("square.e2", "e2"));
+    assert_eq!(
+        controls[28],
+        control("square.e4", "e4").with_value("White pawn")
+    );
+    assert_eq!(
+        controls[60],
+        control("square.e8", "e8").with_value("Black king")
+    );
+    assert_eq!(
+        controls[63],
+        control("square.h8", "h8").with_value("Black rook")
+    );
+    assert_eq!(
+        controls[64..],
+        [control("resign", "Resign"), control("menu", "Menu")]
+    );
+    let cursor = session.chess().controls().cursor();
+    assert_eq!(selected, format!("gameplay.chess.square.{cursor}"));
+    session.pick(Device::Api, square("g8"));
+    assert_eq!(
+        named(&mut session).0[62],
+        control("square.g8", "g8").with_value("Black knight, picked up")
+    );
+    session.pick(Device::Api, square("g8"));
+    assert_eq!(
+        named(&mut session).0[62],
+        control("square.g8", "g8").with_value("Black knight")
+    );
+
+    // The dialog's buttons, with the cursor on Cancel, and the panel's
+    // action that opened it once it closes.
+    session.act(Device::Api, ActionKind::Resign);
+    let (controls, selected) = named(&mut session);
+    assert_eq!(
+        controls,
+        [
+            control("dialog.resign", "Resign"),
+            control("dialog.cancel", "Cancel")
+        ]
+    );
+    assert_eq!(selected, "gameplay.chess.dialog.cancel");
+    session.answer(Device::Api, DialogButton::Cancel);
+    assert_eq!(named(&mut session).1, "gameplay.chess.resign");
+
+    // A claim that waits for its move, and the pieces a pawn may become.
+    let mut session = Session::at(START, ALMOST_DANCE);
+    assert_eq!(
+        named(&mut session).0[64],
+        control("claim-draw", "Claim draw")
+    );
+    session.act(Device::Api, ActionKind::ClaimDraw);
+    assert_eq!(
+        named(&mut session).0[64],
+        control("claim-draw", "Cancel claim")
+    );
+    let mut session = Session::at(EVERY_KIND, "");
+    session.play(Device::Api, "b7a8");
+    let (controls, selected) = named(&mut session);
+    assert_eq!(
+        controls,
+        [
+            control("promotion.queen", "Queen"),
+            control("promotion.rook", "Rook"),
+            control("promotion.bishop", "Bishop"),
+            control("promotion.knight", "Knight")
+        ]
+    );
+    assert_eq!(selected, "gameplay.chess.promotion.queen");
+}
+
+#[test]
+fn an_activation_waits_for_the_next_update_and_a_pause_or_another_request_drops_it() {
+    let mut session = Session::new();
+    session.tick();
+    let watching = |session: &Session| session.chess().menu().page() == Some(Page::Watch);
+
+    // The host gives chess the target at its next update, and takes no
+    // other request meanwhile.
+    let serial = session
+        .controls
+        .request_chess(Target::Row(Row::Watch))
+        .unwrap();
+    assert_eq!(
+        session.controls.request_chess(Target::Row(Row::NewGame)),
+        None
+    );
+    assert_eq!(session.controls.chess_answer(serial), None);
+    assert!(!watching(&session));
+    session.tick();
+    assert_eq!(session.controls.chess_answer(serial), Some(true));
+    assert!(watching(&session));
+    assert_eq!(session.controls.chess_answer(serial + 1), None);
+
+    // A pause holds chess where it stands, as it holds taps.
+    session.paused = true;
+    let paused = session
+        .controls
+        .request_chess(Target::Row(Row::Back))
+        .unwrap();
+    session.tick();
+    assert_eq!(session.controls.chess_answer(paused), Some(false));
+    assert!(watching(&session));
+
+    // A request put in its place drops it, and so does chess closing, which
+    // clears the host's requests and forgets chess's controls.
+    session.paused = false;
+    let displaced = session
+        .controls
+        .request_chess(Target::Row(Row::Back))
+        .unwrap();
+    session.controls.request_pause();
+    assert_eq!(session.controls.chess_answer(displaced), Some(false));
+    session.tick();
+    assert!(session.paused);
+    session.paused = false;
+    assert!(!named(&mut session).0.is_empty());
+    let cleared = session
+        .controls
+        .request_chess(Target::Row(Row::Back))
+        .unwrap();
+    session.controls.clear();
+    assert_eq!(session.controls.chess_answer(cleared), Some(false));
+    assert!(session.controls.chess_controls().is_none());
+    session.tick();
+    assert!(watching(&session));
+}
+
 #[test]
 fn chess_publishes_its_game_and_its_menu_for_the_control_api() {
     // Chess opens on its menu, over a game for two at the start.
@@ -732,6 +1137,7 @@ fn chess_publishes_its_game_and_its_menu_for_the_control_api() {
             "check": false,
             "last_move": null,
             "search": null,
+            "clock": null,
             "result": null,
             "next_game_in_ms": null,
             "menu": "entry",
@@ -739,6 +1145,7 @@ fn chess_publishes_its_game_and_its_menu_for_the_control_api() {
                 "mode": "one-player",
                 "side": "white",
                 "level": "normal",
+                "time": "off",
                 "white": "normal",
                 "black": "normal",
             },
@@ -779,6 +1186,7 @@ fn chess_publishes_its_game_and_its_menu_for_the_control_api() {
             "mode": "one-player",
             "side": "black",
             "level": "easy",
+            "time": "off",
             "white": "hard",
             "black": "easy",
         })
@@ -942,7 +1350,7 @@ fn keys_and_both_controllers_map_onto_the_chess_buttons() {
 }
 
 #[test]
-fn the_keyboard_each_controller_and_taps_play_every_kind_of_move() {
+fn the_keyboard_each_controller_taps_and_the_api_play_every_kind_of_move() {
     let expected = game(EVERY_KIND, EVERY_KIND_MOVES);
     for (device, backend) in [
         (Device::Keyboard, RenderBackend::Vector),
@@ -950,6 +1358,7 @@ fn the_keyboard_each_controller_and_taps_play_every_kind_of_move() {
         (Device::Stick(1), RenderBackend::Vector),
         (Device::Taps, RenderBackend::Vector),
         (Device::Taps, RenderBackend::Raster),
+        (Device::Api, RenderBackend::Vector),
     ] {
         let mut session = Session::new();
         session.backend = backend;
@@ -961,7 +1370,7 @@ fn the_keyboard_each_controller_and_taps_play_every_kind_of_move() {
 }
 
 #[test]
-fn claims_and_resignations_answer_keys_controllers_and_taps() {
+fn claims_and_resignations_answer_keys_controllers_taps_and_the_api() {
     // The keys claim the threefold repetition as it stands.
     let mut session = Session::at(START, DANCE);
     session.act(Device::Keyboard, ActionKind::ClaimDraw);
@@ -977,6 +1386,25 @@ fn claims_and_resignations_answer_keys_controllers_and_taps() {
     assert_eq!(
         session.chess().game().position(),
         game(START, ALMOST_DANCE).position()
+    );
+
+    // The control API claims the same way, and cancels a resignation before
+    // it resigns.
+    let mut session = Session::at(START, ALMOST_DANCE);
+    session.act(Device::Api, ActionKind::ClaimDraw);
+    session.play(Device::Api, "f6g8");
+    assert_eq!(session.chess().game().outcome(), claimed);
+    let mut session = Session::at(START, "e2e4");
+    session.act(Device::Api, ActionKind::Resign);
+    session.answer(Device::Api, DialogButton::Cancel);
+    assert_eq!(session.chess().game().outcome(), None);
+    session.act(Device::Api, ActionKind::Resign);
+    session.answer(Device::Api, DialogButton::Resign);
+    assert_eq!(
+        session.chess().game().outcome(),
+        Some(Outcome::Resignation {
+            winner: Color::White
+        })
     );
 
     // White resigns with the other controller's stick, past the dialog's

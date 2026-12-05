@@ -7,24 +7,27 @@ use super::*;
 use crate::gpu_scene::{mesh::MeshBuilder, plan};
 use crate::render::{FrameLayout, Viewport};
 use crate::thruster_visual_tests::write_png;
-use engine_chess::{Action as GameAction, Game, Move, Position, Square};
+use engine_chess::{Action as GameAction, Color, Game, Move, Position, Square};
 use engine_common::{Action, PointerAction, PointerPhase, RenderPoint, RenderRect, Scenario};
 use scenario_chess::controls::Focus;
-use scenario_chess::layout::{ActionKind, Toward};
-use scenario_chess::menu::Row;
+use scenario_chess::layout::{ActionKind, Toward, centre};
+use scenario_chess::menu::{Row, TIMES};
 use scenario_chess::{
-    Button, Buttons, ChessAction, ChessConfig, ChessScenario, ChessState, Level, Player, Players,
-    View,
+    Button, Buttons, ChessAction, ChessConfig, ChessScenario, ChessState, Clocks, Level, Player,
+    Players, View,
 };
 use std::time::Duration;
 
 const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 const TICK: Duration = Duration::from_micros(16_667);
 
-/// The screen's background and the cursor's colour, as the adapters paint
-/// them.
+/// The screen's background, the cursor's colour, the status's words and
+/// the grounds of White's clock and Black's, as the adapters paint them.
 const BACKGROUND: [u8; 3] = [20, 23, 28];
 const CURSOR: [u8; 3] = [64, 179, 255];
+const TEXT: [u8; 3] = [242, 242, 235];
+const WHITE_CLOCK: [u8; 3] = [235, 235, 227];
+const BLACK_CLOCK: [u8; 3] = [5, 5, 8];
 
 fn mv(text: &str) -> Move {
     Move::parse(text).unwrap()
@@ -56,6 +59,20 @@ fn table(fen: &str, moves: &str, players: Players, view: View) -> ChessState {
 
 fn hot_seat(fen: &str, moves: &str, view: View) -> ChessState {
     table(fen, moves, Players::HOT_SEAT, view)
+}
+
+/// That game for two, timed with `clocks`, after a tick with nothing held.
+fn timed(fen: &str, moves: &str, view: View, clocks: Clocks) -> ChessState {
+    let mut state = hot_seat(fen, "", view);
+    let mut game = Game::new(1, Position::from_fen(fen).unwrap());
+    for text in moves.split_whitespace() {
+        let player = game.position().side_to_move();
+        game.apply(game.revision(), player, GameAction::Move(mv(text)))
+            .unwrap();
+    }
+    state.start_timed(game, Players::HOT_SEAT, 1, clocks);
+    step(&mut state, &[ChessAction::Hold(Buttons::NONE).encode()]);
+    state
 }
 
 fn step(state: &mut ChessState, actions: &[Action]) {
@@ -178,6 +195,20 @@ fn screens(view: View) -> Vec<(&'static str, ChessState)> {
         black: Player::Computer(Level::Normal),
     };
     screens.push(("computer", table(START, "e2e4", computer, view)));
+
+    // A timed game with Black to move under ten seconds, and one that Black
+    // has run out of time in.
+    let clocks = Clocks {
+        control: TIMES[2].unwrap(),
+        white: Duration::from_millis(245_300),
+        black: Duration::from_millis(7_250),
+    };
+    screens.push(("timed", timed(START, "e2e4", view, clocks)));
+    let out = Clocks {
+        black: Duration::from_millis(10),
+        ..clocks
+    };
+    screens.push(("timed-out", timed(START, "e2e4", view, out)));
 
     // Chess's menu as chess opens on it, then the setup of a new game
     // against the computer with the cursor on its level, and the setup of
@@ -313,7 +344,7 @@ fn the_chess_screen_reads_at_every_size_through_both_adapters() {
                     if !close(shown, CURSOR) {
                         failures.push(format!("{case}: the menu's ring shows {shown:?}"));
                     }
-                    if menu.focus() == Row::Level && rows.len() != 5 {
+                    if menu.focus() == Row::Level && rows.len() != 6 {
                         failures.push(format!("{case}: the setup shows {rows:?}"));
                     }
                 }
@@ -335,6 +366,33 @@ fn the_chess_screen_reads_at_every_size_through_both_adapters() {
                     let shown = pixel(&pixels, x, y);
                     if !close(shown, CURSOR) {
                         failures.push(format!("{case}: the ring shows {shown:?}"));
+                    }
+                }
+                // A timed game's clocks show on their grounds with their
+                // times, and the pointer at the clock that runs.
+                if state.clocks().is_some() && !menu.is_open() {
+                    let grounds = [(Color::White, WHITE_CLOCK), (Color::Black, BLACK_CLOCK)];
+                    for (color, ground) in grounds {
+                        let area = layout.clock(color);
+                        let x = area.min.x + 0.2 * layout.text_size();
+                        let shown = pixel(&pixels, x, view.height - centre(area).y);
+                        if !close(shown, ground) {
+                            failures.push(format!("{case}: {color:?}'s clock shows {shown:?}"));
+                        }
+                        let written = pixels_in(&pixels, area, view.height)
+                            .filter(|&at| !close(at, ground))
+                            .count();
+                        if written < 30 {
+                            failures.push(format!("{case}: {written} pixels of {color:?}'s time"));
+                        }
+                    }
+                    if let Some(color) = state.running() {
+                        let pointer = layout.pointer(color);
+                        let x = pointer.min.x + 0.3 * pointer.width();
+                        let shown = pixel(&pixels, x, view.height - centre(pointer).y);
+                        if !close(shown, TEXT) {
+                            failures.push(format!("{case}: the pointer shows {shown:?}"));
+                        }
                     }
                 }
                 if let Some(directory) = &output {

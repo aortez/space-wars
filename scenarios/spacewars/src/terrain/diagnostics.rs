@@ -215,9 +215,13 @@ impl SpacewarsState {
                 ));
             }
         }
+        // A tank's ids lie above every terrain fragment's, so ask the physics
+        // what an id names rather than comparing it with the fragments' base.
         let is_terrain = |id: PhysicsId| {
-            id.value() >= FRAGMENT_ID_BASE
-                || physics::planet_index(id).is_some_and(|i| self.terrain.planets.contains_key(&i))
+            matches!(
+                physics::classify_entity(id),
+                Some(physics::MechanicalEntity::TerrainFragment(_))
+            ) || physics::planet_index(id).is_some_and(|i| self.terrain.planets.contains_key(&i))
         };
         let motions = world
             .motions()
@@ -369,6 +373,25 @@ mod tests {
                 .iter()
                 .any(|s| s.contains("collider identities differ"))
         );
+    }
+
+    #[test]
+    fn audit_counts_no_tank_as_terrain() {
+        let mut state = SpacewarsScenario::init_tank_proving_ground(42);
+        let step = |state: &mut SpacewarsState| {
+            SpacewarsScenario::step(state, &[], std::time::Duration::from_secs_f32(1.0 / 60.0));
+        };
+        step(&mut state);
+        let planet = state.planets[0];
+        let tank = state.place_tank(
+            planet.position + Vec2::Y * (planet.radius + 5.0),
+            -Vec2::Y,
+            Allegiance::INITIAL_GOVERNMENT,
+        );
+        assert!(tank.is_some());
+        step(&mut state);
+        let issues = state.terrain_diagnostics().issues;
+        assert!(issues.is_empty(), "{issues:?}");
     }
 
     #[test]
