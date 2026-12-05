@@ -1,0 +1,52 @@
+# World scale
+
+Every scenario is a facet of Spacewars, so everything physical in the game is
+made at Spacewars' scale. A tank, a spaceling, a tree or a duck is made once,
+at this scale, and any scenario can take it in as it is, with no conversion.
+
+A scenario chooses its camera: how much of the world it shows, and where. It
+doesn't choose its own units or gravity. Another scale is a deliberate
+exception, named below with its reason, never a default.
+[#894](https://github.com/aortez/space-wars/issues/894) tracks the scenarios
+still moving to the scale.
+
+## The scale
+
+| Quantity | Unit | For example |
+| --- | --- | --- |
+| Length | meter | Spacewars' spaceling stands 0.9 m tall, Scorched Earth's tank is 3.7 m long over its wheels, and a Garden Lab cell is a meter. |
+| Mass | tonne | The material library's densities are near the real materials' in tonnes per cubic meter: armor 8.0, a hull 2.7, rock 2.5, soft tissue 1.0 and wood 0.6. |
+| Time | second | |
+| Gravity | 18 m/s² at the ground | `engine_rapier::SURFACE_GRAVITY`. A tank's cannon is tuned to it. |
+
+Each thing has one size. Spacewars' pilot is the spaceling, and a scenario
+doesn't shrink or grow it, or anything else, to suit its camera. Spacewars,
+Scorched Earth and Clock are to share one tank, at Scorched Earth's size, so
+Spacewars' own tank, 4.4 m long, moves to it.
+[#899](https://github.com/aortez/space-wars/issues/899) tracks it.
+
+In space, a planet pulls by Newton's law, with Spacewars' own constant,
+`engine_core::constants::GRAVITY`. A planet's weight for gravity isn't its
+material's mass: Spacewars' surface games weight each planet so that its
+surface pulls 18 m/s².
+
+## Named exceptions
+
+- **Spacewars' arcade game.** Its units are the world's, but its planets pull
+  about 39 times as hard at their surfaces, and its flight is tuned to that.
+
+## Where each scenario stands
+
+| Scenario | Today | Status |
+| --- | --- | --- |
+| Spacewars' surface games and the tanks' proving ground | Meters, 18 | At the scale. |
+| Spacewars' arcade game | Meters, with planets about 39 times as heavy | Named exception. |
+| Scorched Earth | Meters, 18 | At the scale. |
+| Rover Lab | Meters, 18 | At the scale. |
+| Terrain Lab and Spaceling Lab | Meters, 18, but their spaceling is the engine's own, 1.8 m tall, twice Spacewars' pilot | Moving, to Spacewars' spaceling. |
+| Garden Lab | Meters, 9.81 | Moving. |
+| Clock | Its own units: the room is 480 tall and pulls 400. The duck, Explosion's debris and the Tanks it hosts each pull a gravity of their own. Its spaceling is the engine's at 0.55 of its size, 0.99 m tall. | Moving, its camera first. |
+| Material Lab | Its own units, 400 | Moving. |
+| The material library's fixtures | 10 | Moving. |
+| Pizza | Its balls attract each other with a constant of their own. | To decide. |
+| Chess, Line Mover, the NES games and Null | No physics | |

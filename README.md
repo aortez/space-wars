@@ -190,6 +190,8 @@ The deterministic Classic/Rapier Pizza benchmark is documented in
 [`docs/pizza-performance-lab.md`](docs/pizza-performance-lab.md).
 The accepted physics ownership and lifecycle design is documented in
 [`docs/design/physics-architecture.md`](docs/design/physics-architecture.md).
+Every scenario is made at Spacewars' scale, as
+[`docs/design/world-scale.md`](docs/design/world-scale.md) describes.
 
 A Rust-native NES engine is also under development. Its
 NROM/MMC1/UxROM/CNROM/MMC3/AxROM cartridge, cycle-oriented RP2A03 CPU, scalar
