@@ -8,6 +8,8 @@
 //! checkpoint of the kept game after a step, and waits a little for the
 //! game to reach the disk as play pauses and as chess closes.
 
+mod controls;
+
 use std::cell::Cell;
 use std::path::Path;
 use std::time::Duration;
@@ -29,6 +31,7 @@ use super::{
 };
 use crate::input::ClientInput;
 use crate::render::{FrameLayout, Viewport};
+pub(crate) use controls::ChessControls;
 
 pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     id: "chess",
@@ -491,6 +494,10 @@ impl ClientScenario for ChessClientScenario {
 
     fn chess_status(&self) -> Option<ChessStatus> {
         Some(ChessStatus::of(&self.state, self.saving.as_ref()))
+    }
+
+    fn chess_controls(&self) -> Option<ChessControls> {
+        Some(ChessControls::of(&self.state))
     }
 
     fn set_viewport(&mut self, viewport: Viewport) {

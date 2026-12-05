@@ -84,11 +84,26 @@ pub struct ScenarioControls {
     clock_state: Option<spacewars_control::ClockState>,
     pizza_status: Option<PizzaStatus>,
     chess_status: Option<client_scenarios::ChessStatus>,
+    chess_controls: Option<client_scenarios::ChessControls>,
+    /// The number of the last activation of chess's controls asked for.
+    chess_asked: u64,
+    /// The last activation of chess's controls that the host has answered.
+    chess_answer: Option<ChessAnswer>,
+}
+
+/// What became of an activation of chess's controls: whether chess took
+/// it, or play paused or another request came first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ChessAnswer {
+    serial: u64,
+    taken: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScenarioControlRequest {
-    PizzaGravity { revision: u64 },
+    PizzaGravity {
+        revision: u64,
+    },
     Pause,
     Resume,
     Restart,
@@ -98,8 +113,17 @@ enum ScenarioControlRequest {
     ClockEvent(engine_common::ClockEventKind),
     ClockSettings(engine_common::ClockSettings),
     ClockPreview(engine_common::ClockEventKind),
-    ZoomIn { player: usize },
-    ZoomOut { player: usize },
+    ZoomIn {
+        player: usize,
+    },
+    ZoomOut {
+        player: usize,
+    },
+    /// What a tap on `target` would do, from the control API.
+    Chess {
+        serial: u64,
+        target: scenario_chess::Target,
+    },
 }
 
 pub fn new_scenario_controls() -> SharedScenarioControls {
@@ -140,12 +164,68 @@ impl ScenarioControls {
         self.chess_status.as_ref()
     }
 
-    fn publish_chess_status(&mut self, scenario: &HostedScenario, revision: u64, paused: bool) {
+    pub(crate) fn chess_controls(&self) -> Option<&client_scenarios::ChessControls> {
+        self.chess_controls.as_ref()
+    }
+
+    fn publish_chess(&mut self, scenario: &HostedScenario, revision: u64, paused: bool) {
         self.chess_status = scenario.inner.chess_status().map(|mut status| {
             status.scenario_revision = revision;
             status.paused = paused;
             status
         });
+        self.chess_controls = scenario.inner.chess_controls();
+    }
+
+    /// Asks the host to give chess `target` at its next update, as a tap on
+    /// the target would, and returns the request's number. While the host
+    /// has another request waiting, it asks nothing and returns `None`.
+    pub(crate) fn request_chess(&mut self, target: scenario_chess::Target) -> Option<u64> {
+        if self.request.is_some() {
+            return None;
+        }
+        self.chess_asked += 1;
+        self.request = Some(ScenarioControlRequest::Chess {
+            serial: self.chess_asked,
+            target,
+        });
+        Some(self.chess_asked)
+    }
+
+    /// Whether chess took the activation numbered `serial`, once the host
+    /// has answered it.
+    pub(crate) fn chess_answer(&self, serial: u64) -> Option<bool> {
+        self.chess_answer
+            .filter(|answer| answer.serial == serial)
+            .map(|answer| answer.taken)
+    }
+
+    /// Withdraws the activation numbered `serial` while it waits for the
+    /// host, so that chess never takes it.
+    pub(crate) fn withdraw_chess(&mut self, serial: u64) {
+        if matches!(
+            self.request,
+            Some(ScenarioControlRequest::Chess { serial: waiting, .. }) if waiting == serial
+        ) {
+            self.request = None;
+        }
+    }
+
+    /// Answers an activation of chess's controls that is still waiting: chess
+    /// will not take it.
+    fn drop_chess_request(&mut self) {
+        if let Some(ScenarioControlRequest::Chess { serial, .. }) = self.request {
+            self.chess_answer = Some(ChessAnswer {
+                serial,
+                taken: false,
+            });
+        }
+    }
+
+    /// Puts `request` in place of any request waiting.
+    fn replace_request(&mut self, request: ScenarioControlRequest) {
+        self.drop_chess_request();
+        self.request = Some(request);
     }
 
     pub(crate) fn request_pizza_gravity(&mut self) -> bool {
@@ -291,41 +371,64 @@ impl ScenarioControls {
     }
 
     pub fn request_pause(&mut self) {
-        self.request = Some(ScenarioControlRequest::Pause);
+        self.replace_request(ScenarioControlRequest::Pause);
     }
 
     pub fn request_resume(&mut self) {
-        self.request = Some(ScenarioControlRequest::Resume);
+        self.replace_request(ScenarioControlRequest::Resume);
     }
 
     pub fn request_restart(&mut self) {
-        self.request = Some(ScenarioControlRequest::Restart);
+        self.replace_request(ScenarioControlRequest::Restart);
     }
 
     pub fn request_new_match(&mut self) {
-        self.request = Some(ScenarioControlRequest::NewMatch);
+        self.replace_request(ScenarioControlRequest::NewMatch);
     }
 
     pub fn request_benchmark(&mut self) {
-        self.request = Some(ScenarioControlRequest::Benchmark);
+        self.replace_request(ScenarioControlRequest::Benchmark);
     }
 
     pub fn request_zoom_in(&mut self, player: usize) {
-        self.request = Some(ScenarioControlRequest::ZoomIn { player });
+        self.replace_request(ScenarioControlRequest::ZoomIn { player });
     }
 
     pub fn request_zoom_out(&mut self, player: usize) {
-        self.request = Some(ScenarioControlRequest::ZoomOut { player });
+        self.replace_request(ScenarioControlRequest::ZoomOut { player });
     }
 
     pub fn clear(&mut self) {
+        self.drop_chess_request();
         self.request = None;
         self.pizza_status = None;
         self.chess_status = None;
+        self.chess_controls = None;
     }
 
     fn take_request(&mut self) -> Option<ScenarioControlRequest> {
         self.request.take()
+    }
+}
+
+/// Chess's side of the host, for the control API's tests, which have no
+/// host loop.
+#[cfg(test)]
+impl ScenarioControls {
+    /// Publishes what `state` offers, as the host does after each update.
+    pub(crate) fn offer_chess(&mut self, state: &scenario_chess::ChessState) {
+        self.chess_controls = Some(client_scenarios::ChessControls::of(state));
+    }
+
+    /// Answers the activation of chess's controls that waits, as the host's
+    /// next update would, and returns its target.
+    pub(crate) fn answer_chess(&mut self, taken: bool) -> Option<scenario_chess::Target> {
+        let Some(ScenarioControlRequest::Chess { serial, target }) = self.request else {
+            return None;
+        };
+        self.request = None;
+        self.chess_answer = Some(ChessAnswer { serial, taken });
+        Some(target)
     }
 }
 
@@ -677,7 +780,7 @@ pub fn start_scenario_loop(
         .publish_pizza_status(&scenario, scenario_revision, paused, window);
     controls
         .borrow_mut()
-        .publish_chess_status(&scenario, scenario_revision, paused);
+        .publish_chess(&scenario, scenario_revision, paused);
     if scenario_name == "clock" {
         crate::clock_controls::publish_settings(window, settings.clock);
         crate::clock_menu::reset(window, crate::clock_menu::Menu::Pause);
@@ -901,7 +1004,7 @@ pub fn start_scenario_loop(
 
         controls.borrow_mut().publish_clock_state(&scenario, scenario_revision, paused);
         controls.borrow_mut().publish_pizza_status(&scenario, scenario_revision, paused, &window);
-        controls.borrow_mut().publish_chess_status(&scenario, scenario_revision, paused);
+        controls.borrow_mut().publish_chess(&scenario, scenario_revision, paused);
         let clock_settings = controls.borrow().clock_state.as_ref().map(|clock| clock.settings);
         publish_runtime_clock_settings(
             &window,
@@ -1343,6 +1446,18 @@ fn step_scenario_inner(
             }
             ScenarioControlRequest::ZoomOut { player } => {
                 scenario.zoom_player_out(player);
+                return HostStepResult::default();
+            }
+            ScenarioControlRequest::Chess { serial, target } => {
+                // A pause holds chess where it stands, as it holds taps.
+                let taken = !*paused && scenario_name == "chess";
+                if taken {
+                    scenario.step(
+                        &[scenario_chess::ChessAction::Activate(target).encode()],
+                        Duration::ZERO,
+                    );
+                }
+                controls.chess_answer = Some(ChessAnswer { serial, taken });
                 return HostStepResult::default();
             }
         }

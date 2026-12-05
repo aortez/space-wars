@@ -17,7 +17,7 @@ use engine_common::{
 };
 
 use crate::controls::{Focus, Modal, Notice};
-use crate::layout::{ActionKind, LINE, Layout, centre, promotion_squares};
+use crate::layout::{ActionKind, DialogButton, LINE, Layout, centre, promotion_squares};
 use crate::menu::{Menu, Mode, Page, Replaced, Row, Saved, Setup};
 use crate::{ChessState, Level, PROMOTIONS, Player, RESULT_HOLD};
 
@@ -197,6 +197,14 @@ pub fn label(kind: ActionKind, claiming: bool) -> &'static str {
         ActionKind::ClaimDraw => "Claim draw",
         ActionKind::Resign => "Resign",
         ActionKind::Menu => "Menu",
+    }
+}
+
+/// The label of a button of the dialog that asks before a player resigns.
+pub fn dialog_label(button: DialogButton) -> &'static str {
+    match button {
+        DialogButton::Resign => "Resign",
+        DialogButton::Cancel => "Cancel",
     }
 }
 
@@ -390,8 +398,10 @@ pub fn frame(state: &ChessState) -> RenderFrame {
                 let y = question_area.max.y - (index as f32 + 0.5) * line;
                 painter.text(RenderPoint::new(middle, y), text, color, TextAnchor::Center);
             }
-            painter.button(CHOICE_LAYER, dialog.resign, "Resign", BUTTON_GRAVE);
-            painter.button(CHOICE_LAYER, dialog.cancel, "Cancel", BUTTON);
+            for (button, color) in DialogButton::ALL.into_iter().zip([BUTTON_GRAVE, BUTTON]) {
+                let area = dialog.button(button);
+                painter.button(CHOICE_LAYER, area, dialog_label(button), color);
+            }
             painter.ring_around(CHOICE_LAYER, dialog.button(choice), ring, CURSOR);
         }
     }

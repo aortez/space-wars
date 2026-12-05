@@ -26,6 +26,7 @@ use engine_common::RenderPoint;
 
 use crate::keys::{Button, Buttons, Keys};
 use crate::layout::{Card, Layout, Toward, contains};
+use crate::targets::Target;
 use crate::{Level, Player, Players};
 
 /// A page of the menu.
@@ -159,6 +160,23 @@ pub enum Row {
 }
 
 impl Row {
+    /// Every row, in the order of the enum.
+    pub const ALL: [Self; 13] = [
+        Self::Continue,
+        Self::NewGame,
+        Self::Watch,
+        Self::BackToGame,
+        Self::Mode,
+        Self::Side,
+        Self::Level,
+        Self::White,
+        Self::Black,
+        Self::Start,
+        Self::Replace,
+        Self::Retry,
+        Self::Back,
+    ];
+
     /// Whether the row holds a choice, which Left and Right change.
     pub fn is_choice(self) -> bool {
         matches!(
@@ -329,9 +347,9 @@ impl Menu {
         }
     }
 
-    /// Takes a tap at `point`: on a row it is the cursor moving there and
-    /// Confirm, but for a tap on the left third of a choice, which takes the
-    /// choice before. A tap off the card goes back.
+    /// Takes a tap at `point`: on a row it reaches the row, but for a tap on
+    /// the left third of a choice, which reaches the choice before. A tap
+    /// off the card goes back.
     pub(crate) fn tap(&mut self, layout: &Layout, point: RenderPoint) -> Option<Pick> {
         let card = self.card(layout);
         if !contains(card.frame, point) {
@@ -339,13 +357,31 @@ impl Menu {
         }
         let index = card.row_at(point)?;
         let row = self.rows()[index];
-        self.focus = row;
         let area = card.rows[index];
         if row.is_choice() && point.x < area.min.x + area.width() / 3.0 {
-            self.change(row, false);
-            return None;
+            self.reach(Target::Previous(row))
+        } else {
+            self.reach(Target::Row(row))
         }
-        self.confirm()
+    }
+
+    /// Reaches `target`, as a tap on it does: a row is the cursor moving
+    /// there and Confirm, and the choice before on a row is the cursor
+    /// moving there and that choice. A target that the page does not show
+    /// does nothing.
+    pub(crate) fn reach(&mut self, target: Target) -> Option<Pick> {
+        match target {
+            Target::Row(row) if self.rows().contains(&row) => {
+                self.focus = row;
+                self.confirm()
+            }
+            Target::Previous(row) if row.is_choice() && self.rows().contains(&row) => {
+                self.focus = row;
+                self.change(row, false);
+                None
+            }
+            _ => None,
+        }
     }
 
     /// Takes an interruption, such as a pause or the window losing focus:

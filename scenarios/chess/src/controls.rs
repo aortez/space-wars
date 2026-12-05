@@ -5,7 +5,8 @@
 //!
 //! Presses of buttons and taps take the same paths. A tap on a square or an
 //! action moves the cursor there and confirms it, so the two cannot disagree
-//! about what a square means.
+//! about what a square means. A tap reaches the [`Target`] under it, and the
+//! control API reaches a target by the same path.
 
 use std::time::Duration;
 
@@ -15,6 +16,7 @@ use engine_common::RenderPoint;
 
 use crate::keys::{Button, Buttons, Keys};
 use crate::layout::{ActionKind, DialogButton, Layout, Toward, promotion_squares};
+use crate::targets::Target;
 use crate::{PROMOTIONS, Player, Players};
 
 /// How long a notice stays up unless something replaces it first.
@@ -307,54 +309,60 @@ impl Controls {
         }
     }
 
-    /// Takes a tap at `point`: on a square or an action it is the cursor
-    /// moving there and Confirm. While a choice is open, a tap on one of its
-    /// options chooses it, and a tap anywhere else closes it.
+    /// Takes a tap at `point`, which reaches the square or the action under
+    /// it. While a choice is open, a tap on one of its options reaches it,
+    /// and a tap anywhere else closes the choice.
     pub(crate) fn tap(&mut self, context: &Context, point: RenderPoint) -> Option<Chosen> {
         let layout = context.layout;
-        match self.modal {
-            Some(Modal::Promotion { from, to, .. }) => {
-                let chosen = layout.square_at(point).and_then(|square| {
-                    promotion_squares(to)
-                        .into_iter()
-                        .position(|option| option == square)
-                });
-                match chosen {
-                    Some(choice) => {
-                        self.modal = Some(Modal::Promotion { from, to, choice });
-                        self.confirm(context)
-                    }
-                    None => {
-                        self.back();
-                        None
-                    }
-                }
-            }
-            Some(Modal::Resign { player, .. }) => match layout.dialog_button_at(point) {
-                Some(choice) => {
-                    self.modal = Some(Modal::Resign { player, choice });
-                    self.confirm(context)
-                }
-                None => {
-                    self.back();
-                    None
-                }
-            },
+        let target = match self.modal {
+            Some(Modal::Promotion { to, .. }) => layout.square_at(point).and_then(|square| {
+                promotion_squares(to)
+                    .into_iter()
+                    .position(|option| option == square)
+                    .map(Target::Promotion)
+            }),
+            Some(Modal::Resign { .. }) => layout.dialog_button_at(point).map(Target::Dialog),
+            None => layout
+                .square_at(point)
+                .map(Target::Square)
+                .or_else(|| layout.action_at(point).map(Target::Action)),
+        };
+        match target {
+            Some(target) => self.reach(context, target),
             None => {
-                if let Some(square) = layout.square_at(point) {
-                    self.cursor = square;
-                    self.focus = Focus::Board;
-                    self.confirm(context)
-                } else if let Some(kind) = layout
-                    .action_at(point)
-                    .filter(|&kind| self.offers.has(kind))
-                {
-                    self.focus = Focus::Action(kind);
-                    self.confirm(context)
-                } else {
-                    None
+                if self.modal.is_some() {
+                    self.back();
                 }
+                None
             }
+        }
+    }
+
+    /// Reaches `target`, as a tap on it does: a square or an action is the
+    /// cursor moving there and Confirm, and an option of the choice open
+    /// chooses it. A target that the screen does not offer does nothing.
+    pub(crate) fn reach(&mut self, context: &Context, target: Target) -> Option<Chosen> {
+        match (self.modal, target) {
+            (Some(Modal::Promotion { from, to, .. }), Target::Promotion(choice))
+                if choice < PROMOTIONS.len() =>
+            {
+                self.modal = Some(Modal::Promotion { from, to, choice });
+                self.confirm(context)
+            }
+            (Some(Modal::Resign { player, .. }), Target::Dialog(choice)) => {
+                self.modal = Some(Modal::Resign { player, choice });
+                self.confirm(context)
+            }
+            (None, Target::Square(square)) if context.layout.board().is_some() => {
+                self.cursor = square;
+                self.focus = Focus::Board;
+                self.confirm(context)
+            }
+            (None, Target::Action(kind)) if self.offers.has(kind) => {
+                self.focus = Focus::Action(kind);
+                self.confirm(context)
+            }
+            _ => None,
         }
     }
 

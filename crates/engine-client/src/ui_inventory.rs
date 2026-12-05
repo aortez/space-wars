@@ -135,6 +135,10 @@ pub(crate) struct UiInventoryContext {
     pub(crate) clock_controls_pending: bool,
     pub(crate) clock_settings_error: Option<String>,
     pub(crate) game_over_focus_index: i32,
+    /// What chess's screen offers, and the control the cursor is on, while
+    /// chess is played.
+    pub(crate) chess_controls: Vec<UiControl>,
+    pub(crate) chess_selected: Option<String>,
     pub(crate) benchmark_available: bool,
     pub(crate) launch_available: bool,
     pub(crate) launcher_error: Option<String>,
@@ -324,7 +328,7 @@ pub(crate) fn inventory_for_screen(screen: UiScreen, context: &UiInventoryContex
             error: None,
         },
         UiScreen::Gameplay => UiInventory {
-            selected_control: None,
+            selected_control: context.chess_selected.clone(),
             controls: if context.selected_scenario == "clock" {
                 vec![UiControl::new(
                     "gameplay.clock-controls",
@@ -332,7 +336,7 @@ pub(crate) fn inventory_for_screen(screen: UiScreen, context: &UiInventoryContex
                     true,
                 )]
             } else {
-                Vec::new()
+                context.chess_controls.clone()
             },
             actions: if context.selected_scenario == "clock" {
                 vec![UiAction::Controls]
