@@ -2191,7 +2191,7 @@ The expected input digest comes from
 [`ota_image_policy.py`](../.github/ci/ota_image_policy.py), reading an independently
 selected clean source checkout and its pinned configuration. This helper never
 reads the candidate's qualification report or runs that checkout's build code.
-The policy explicitly selects Rust/Cargo 1.94.0 and target GCC 13.5.0. A source
+The policy explicitly selects Rust/Cargo 1.89.0 and target GCC 13.5.0. A source
 configuration with includes, overrides or expanded environment values requires
 policy review. The caller must admit the source through GitHub/CI policy first;
 creating a local policy file is not source approval.

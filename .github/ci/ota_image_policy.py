@@ -43,7 +43,7 @@ def from_source(repo, source):
     # compiler update needs a reviewed change here as well as in the recipe.
     return dict(schema=1, source_commit=source,
                 build_inputs_sha256=hashlib.sha256(raw_inputs).hexdigest(),
-                rust_version='1.94.0', cargo_version='1.94.0',
+                rust_version='1.89.0', cargo_version='1.89.0',
                 cc_version_line='aarch64-poky-linux-gcc (GCC) 13.5.0')
 
 
