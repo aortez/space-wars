@@ -61,6 +61,12 @@ const SHADE_ROW: i32 = 24;
 const TREE_LIGHT: u64 = u64::MAX;
 const START_SPEED: u64 = 16;
 const MAX_SPEED: u64 = 64;
+/// The fastest speed at which the bodies move in real time. Faster, they
+/// move faster too, so that the trees decide at most this many times in each
+/// second of motion. A decision that saw less of the wood's sway could catch
+/// a young tree's load on the low swing, and the tree would grow more wood
+/// than its hinges hold.
+const REAL_TIME_SPEED: u64 = 8;
 const WOOD: RenderColor = RenderColor::rgb(0.55, 0.36, 0.2);
 const NEEDLE: RenderColor = RenderColor::rgb(0.1, 0.7, 0.35);
 const BLADE: RenderColor = RenderColor::rgb(0.25, 1.0, 0.3);
@@ -374,14 +380,13 @@ impl TreeBed {
         self.cleared += tending.cleared.len();
     }
 
-    /// Bodies move in real time while there are any, and physiology runs at
-    /// the bed's speed.
+    /// Physiology runs at the bed's speed. Bodies move while there are any,
+    /// in real time up to `REAL_TIME_SPEED` and faster above it: at 16x they
+    /// take two steps in each update, and the boundaries fall between the
+    /// steps as the time they take comes due.
     pub fn advance(&mut self, dt: Duration) {
         if self.paused || dt.is_zero() {
             return;
-        }
-        if self.wood.physical || !self.wood.dead.is_empty() || !self.dirt.loose.is_empty() {
-            self.step_wood(dt.as_secs_f32().min(WOOD_DT));
         }
         let incoming = dt.as_nanos().min(u128::from(u64::MAX / MAX_SPEED)) as u64 * self.speed;
         let total = self.pending_ns.saturating_add(incoming);
@@ -389,10 +394,23 @@ impl TreeBed {
         self.dropped_ms = self
             .dropped_ms
             .saturating_add((total - admitted) / 1_000_000);
-        self.pending_ns = admitted;
-        while self.pending_ns >= TICK_MS * 1_000_000 {
-            self.pending_ns -= TICK_MS * 1_000_000;
-            self.tick();
+        let moving =
+            self.wood.physical || !self.wood.dead.is_empty() || !self.dirt.loose.is_empty();
+        let steps = if moving {
+            self.speed.div_ceil(REAL_TIME_SPEED).max(1)
+        } else {
+            1
+        };
+        let gained = admitted - self.pending_ns;
+        for step in 0..steps {
+            if moving {
+                self.step_wood(dt.as_secs_f32().min(WOOD_DT));
+            }
+            self.pending_ns += gained * (step + 1) / steps - gained * step / steps;
+            while self.pending_ns >= TICK_MS * 1_000_000 {
+                self.pending_ns -= TICK_MS * 1_000_000;
+                self.tick();
+            }
         }
     }
 
