@@ -1338,59 +1338,71 @@ fn flag_surveys_preserve_v13_controls_evaluation_and_physics() {
     settings.spacewars.player_1_controller = engine_common::SpacewarsController::ValueBot;
     settings.spacewars.player_2_controller = engine_common::SpacewarsController::ValueBot;
     settings.material_combat.asteroids.interval_seconds = 0;
-    let create = || {
-        create_match(
-            3491156488288037499,
-            &settings,
-            Viewport::new(800.0, 480.0),
-            ScenarioStartMode::Normal,
-            &ScenarioAsset::None,
-        )
-        .unwrap()
-    };
-    let mut baseline = create();
-    let mut surveyed = create();
-    let baseline = baseline
-        .as_any_mut()
-        .downcast_mut::<MaterialMissionClientScenario>()
-        .unwrap();
-    let surveyed = surveyed
-        .as_any_mut()
-        .downcast_mut::<MaterialMissionClientScenario>()
-        .unwrap();
-    baseline.flag_surveys = None;
+    // Whether a match's shadow uses a survey depends on how the match goes,
+    // so matches run seed by seed until one's does. Surveys change nothing in
+    // any of them.
     let mut shadow_used_survey = false;
-    for _ in 0..180 * 60 {
-        let dt = Duration::from_nanos(16_666_667);
-        baseline.step(&[], dt);
-        surveyed.step(&[], dt);
-        for seat in 0..2 {
-            let owner = PlayerId::from_index(seat).unwrap();
-            assert_eq!(
-                baseline.pilots[seat].telemetry(),
-                surveyed.pilots[seat].telemetry()
-            );
-            assert_eq!(
-                baseline.evaluation.latest(owner),
-                surveyed.evaluation.latest(owner)
-            );
-            assert_eq!(
-                baseline.sortie.state.observation(seat),
-                surveyed.sortie.state.observation(seat)
-            );
-            shadow_used_survey |= surveyed
-                .flag_value_shadow
-                .latest(owner)
-                .is_some_and(|r| r.admissions.iter().any(|a| a.used));
+    for seed in [1, 99, 0] {
+        let create = || {
+            create_match(
+                seed,
+                &settings,
+                Viewport::new(800.0, 480.0),
+                ScenarioStartMode::Normal,
+                &ScenarioAsset::None,
+            )
+            .unwrap()
+        };
+        let mut baseline = create();
+        let mut surveyed = create();
+        let baseline = baseline
+            .as_any_mut()
+            .downcast_mut::<MaterialMissionClientScenario>()
+            .unwrap();
+        let surveyed = surveyed
+            .as_any_mut()
+            .downcast_mut::<MaterialMissionClientScenario>()
+            .unwrap();
+        baseline.flag_surveys = None;
+        for _ in 0..180 * 60 {
+            let dt = Duration::from_nanos(16_666_667);
+            baseline.step(&[], dt);
+            surveyed.step(&[], dt);
+            for seat in 0..2 {
+                let owner = PlayerId::from_index(seat).unwrap();
+                assert_eq!(
+                    baseline.pilots[seat].telemetry(),
+                    surveyed.pilots[seat].telemetry(),
+                    "seed {seed}"
+                );
+                assert_eq!(
+                    baseline.evaluation.latest(owner),
+                    surveyed.evaluation.latest(owner),
+                    "seed {seed}"
+                );
+                assert_eq!(
+                    baseline.sortie.state.observation(seat),
+                    surveyed.sortie.state.observation(seat),
+                    "seed {seed}"
+                );
+                shadow_used_survey |= surveyed
+                    .flag_value_shadow
+                    .latest(owner)
+                    .is_some_and(|r| r.admissions.iter().any(|a| a.used));
+            }
+            if baseline.is_game_over() {
+                break;
+            }
         }
-        if baseline.is_game_over() {
+        assert_eq!(
+            baseline.sortie.state.match_observation(),
+            surveyed.sortie.state.match_observation(),
+            "seed {seed}"
+        );
+        if shadow_used_survey {
+            assert!(surveyed.flag_surveys.as_ref().unwrap().telemetry().started > 0);
             break;
         }
     }
-    assert!(surveyed.flag_surveys.as_ref().unwrap().telemetry().started > 0);
     assert!(shadow_used_survey);
-    assert_eq!(
-        baseline.sortie.state.match_observation(),
-        surveyed.sortie.state.match_observation()
-    );
 }

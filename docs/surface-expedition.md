@@ -918,6 +918,14 @@ planets kept 97.7 and 82.9 health on average. Under heavy asteroids 4 kept
 less than half, and the one tank that failed had left its planet first. These
 counts are within chance of those before the rule.
 
+Under the later rule that a chip or a piece also loses its share as it wears,
+the tank left its planet for good in 3 of the same 200 matches under mixed
+asteroids, none into space, each time lifted off by a planet passing close by,
+and in 7 of the 80 under heavy ones, 1 into space. The tanks left on their
+planets kept 97.7 and 83.6 health on average. Under heavy asteroids 5 kept
+less than half, and none failed. These counts too are within chance of those
+before the rule.
+
 ## Observations and verification
 
 Claim-enabled scenario observations are version **12**, with a top-level `version` and
