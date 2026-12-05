@@ -31,8 +31,9 @@ Spacewars' scale: a unit is a meter, mass is in tonnes, time is in seconds,
 and the ground pulls `engine_rapier::SURFACE_GRAVITY`, 18 m/s².
 `docs/design/world-scale.md` describes it.
 
-- A scenario chooses its camera, not its scale or gravity. Size a new thing
-  in meters and tonnes, as it would be in Spacewars.
+- A scenario chooses its camera, not its scale or gravity, and it doesn't
+  shrink or grow anything to suit its camera. Size a new thing in meters and
+  tonnes, as it would be in Spacewars.
 - Another scale is a deliberate exception, named with its reason in
   `docs/design/world-scale.md`, never a default. Raise a new one with the
   owner first.

@@ -14,10 +14,14 @@ still moving to the scale.
 
 | Quantity | Unit | For example |
 | --- | --- | --- |
-| Length | meter | A spaceling stands 1.8 m tall, a tank's hull is 3.8 m long, and a Garden Lab cell is a meter. |
+| Length | meter | Spacewars' spaceling stands 0.9 m tall and its tank is 4.4 m long. Scorched Earth's tank is 3.8 m long, and a Garden Lab cell is a meter. |
 | Mass | tonne | The material library's densities are near the real materials' in tonnes per cubic meter: armor 8.0, a hull 2.7, rock 2.5, soft tissue 1.0 and wood 0.6. |
 | Time | second | |
 | Gravity | 18 m/s² at the ground | `engine_rapier::SURFACE_GRAVITY`. A tank's cannon is tuned to it. |
+
+Each thing has one size. Spacewars' pilot is the spaceling, and a scenario
+doesn't shrink or grow it, or anything else, to suit its camera. Spacewars'
+tank and Scorched Earth's are two vehicles, each with its own size.
 
 In space, a planet pulls by Newton's law, with Spacewars' own constant,
 `engine_core::constants::GRAVITY`. A planet's weight for gravity isn't its
@@ -36,9 +40,10 @@ surface pulls 18 m/s².
 | Spacewars' surface games and the tanks' proving ground | Meters, 18 | At the scale. |
 | Spacewars' arcade game | Meters, with planets about 39 times as heavy | Named exception. |
 | Scorched Earth | Meters, 18 | At the scale. |
-| Terrain Lab, Rover Lab and Spaceling Lab | Meters, 18 | At the scale. |
+| Rover Lab | Meters, 18 | At the scale. |
+| Terrain Lab and Spaceling Lab | Meters, 18, but their spaceling is the engine's own, 1.8 m tall, twice Spacewars' pilot | Moving, to Spacewars' spaceling. |
 | Garden Lab | Meters, 9.81 | Moving. |
-| Clock | Its own units: the room is 480 tall and pulls 400. The duck, Explosion's debris and the Tanks it hosts each pull a gravity of their own. | Moving, its camera first. |
+| Clock | Its own units: the room is 480 tall and pulls 400. The duck, Explosion's debris and the Tanks it hosts each pull a gravity of their own. Its spaceling is the engine's at 0.55 of its size, 0.99 m tall. | Moving, its camera first. |
 | Material Lab | Its own units, 400 | Moving. |
 | The material library's fixtures | 10 | Moving. |
 | Pizza | Its balls attract each other with a constant of their own. | To decide. |
