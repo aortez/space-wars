@@ -97,6 +97,9 @@ const CARRIED_WEIGHT_SNAPSHOT_TAG: u64 = 0x4341_5252_4945_4457;
 /// Marks the entities that pass through others, each with the other, which
 /// follow the carried weights and only when there are any.
 const PASS_THROUGH_SNAPSHOT_TAG: u64 = 0x5041_5353_5448_5255;
+/// Marks the entities that are parts of pieces, each with its piece, which
+/// follow the pass-throughs and only when there are any.
+const PIECE_SNAPSHOT_TAG: u64 = 0x5049_4543_4553_4554;
 /// Marks a capture that admits speculative arrivals. The tag carries nothing
 /// else and comes first among a snapshot's tagged sections.
 const SPECULATIVE_ARRIVALS_SNAPSHOT_TAG: u64 = 0x5350_4543_4152_5256;
@@ -740,18 +743,23 @@ struct EntityRecord {
 }
 
 /// Which entities' colliders pass through each other's, as
-/// [`PhysicsWorld::pass_through`] lets them. The step's hooks ask it about each
-/// contact pair with a collider marked for filtering.
+/// [`PhysicsWorld::pass_through`] and [`PhysicsWorld::join_piece`] let them.
+/// The step's hooks ask it about each contact pair with a collider marked for
+/// filtering.
 #[derive(Clone, Copy)]
-struct PassThrough<'a>(&'a BTreeMap<PhysicsId, PhysicsId>);
+struct PassThrough<'a> {
+    passes: &'a BTreeMap<PhysicsId, PhysicsId>,
+    pieces: &'a BTreeMap<PhysicsId, u64>,
+}
 
 impl PassThrough<'_> {
     /// Whether any entity passes through another.
     fn any(self) -> bool {
-        !self.0.is_empty()
+        !self.passes.is_empty() || !self.pieces.is_empty()
     }
 
-    /// Whether the colliders `a` and `b` pass through each other.
+    /// Whether the colliders `a` and `b` pass through each other: one passes
+    /// through the other, or the two are parts of one piece.
     fn between(self, colliders: &ColliderSet, a: ColliderHandle, b: ColliderHandle) -> bool {
         let entity = |handle| {
             colliders
@@ -762,8 +770,12 @@ impl PassThrough<'_> {
         let (Some(a), Some(b)) = (entity(a), entity(b)) else {
             return false;
         };
-        let passes = |from: PhysicsId, to: PhysicsId| self.0.get(&from) == Some(&to);
-        passes(a, b) || passes(b, a)
+        let passes = |from: PhysicsId, to: PhysicsId| self.passes.get(&from) == Some(&to);
+        let one_piece = self
+            .pieces
+            .get(&a)
+            .is_some_and(|piece| self.pieces.get(&b) == Some(piece));
+        passes(a, b) || passes(b, a) || one_piece
     }
 }
 
@@ -787,6 +799,9 @@ pub struct PhysicsWorld {
     /// The entities whose colliders pass through another's, each with the
     /// other; see [`Self::pass_through`].
     passes: BTreeMap<PhysicsId, PhysicsId>,
+    /// The entities that are parts of pieces, each with its piece; see
+    /// [`Self::join_piece`].
+    pieces: BTreeMap<PhysicsId, u64>,
     /// Structural connections by identity, live or severed.
     connections: BTreeMap<JointId, connection::ConnectionRecord>,
     /// The connections the last step severed; see [`Self::severed_connections`].
@@ -835,6 +850,7 @@ impl Clone for PhysicsWorld {
                 loading: None,
                 carried_weights: self.carried_weights.clone(),
                 passes: self.passes.clone(),
+                pieces: self.pieces.clone(),
                 connections: self.connections.clone(),
                 // Transient, like the contact events: a snapshot drops it too.
                 severed_connections: Vec::new(),
@@ -977,6 +993,7 @@ impl PhysicsWorld {
             loading: None,
             carried_weights: Vec::new(),
             passes: BTreeMap::new(),
+            pieces: BTreeMap::new(),
             connections: BTreeMap::new(),
             severed_connections: Vec::new(),
         }
@@ -1359,14 +1376,57 @@ impl PhysicsWorld {
         if self.passes.remove(&entity).is_none() {
             return false;
         }
+        self.refilter(entity);
+        true
+    }
+
+    /// Makes `entity` a part of `piece`: from the next step its colliders pass
+    /// through those of every other part of the piece, as the parts of one
+    /// jointed structure overlap where they join, while each still meets
+    /// everything else that its collision groups let it. Only contacts stop:
+    /// sensors and queries still see every part. That step wakes `entity`'s
+    /// bodies and any near them. An entity is a part of one piece at a time,
+    /// the last named here, and a piece is any number its caller chooses.
+    /// False when the world lacks the entity.
+    pub fn join_piece(&mut self, entity: PhysicsId, piece: u64) -> bool {
+        if !self.entities.contains_key(&entity) {
+            return false;
+        }
+        if self.pieces.insert(entity, piece) != Some(piece) {
+            self.refilter(entity);
+        }
+        true
+    }
+
+    /// Ends what [`Self::join_piece`] began for `entity`: from the next step
+    /// its colliders meet the piece's other parts again, and that step wakes
+    /// `entity`'s bodies and any near them. False for an entity that is a part
+    /// of no piece.
+    pub fn leave_piece(&mut self, entity: PhysicsId) -> bool {
+        if self.pieces.remove(&entity).is_none() {
+            return false;
+        }
+        self.refilter(entity);
+        true
+    }
+
+    /// The piece `entity` is a part of, if any.
+    pub fn piece_of(&self, entity: PhysicsId) -> Option<u64> {
+        self.pieces.get(&entity).copied()
+    }
+
+    /// Marks `entity`'s colliders for the step's hooks to filter their contact
+    /// pairs while it passes through another or is a part of a piece, and
+    /// unmarks them otherwise. Either way the step looks at their pairs again.
+    fn refilter(&mut self, entity: PhysicsId) {
+        let filter = self.passes.contains_key(&entity) || self.pieces.contains_key(&entity);
         let colliders = self
             .entities
             .get(&entity)
             .map_or_else(Vec::new, |record| record.colliders.clone());
         for id in colliders {
-            self.filter_contact_pairs(id, false);
+            self.filter_contact_pairs(id, filter);
         }
-        true
     }
 
     /// Ends every pass-through that names `entity` as the one passed through.
@@ -1431,9 +1491,11 @@ impl PhysicsWorld {
             self.remove_collider_mapping(collider);
         }
         self.entities.remove(&entity);
-        // It passes through nothing now, and nothing passes through it.
+        // It passes through nothing now, nothing passes through it, and it is
+        // a part of no piece.
         self.end_pass_through(entity);
         self.end_passes_naming(entity);
+        self.pieces.remove(&entity);
         true
     }
 
@@ -1441,7 +1503,8 @@ impl PhysicsWorld {
     /// velocity, mass, sleep state and gravity scale, its colliders keep every
     /// property, and all of them keep their identities. It passes through
     /// what it passed through here, if anything, and what passed through it
-    /// here no longer does. Only contact history
+    /// here no longer does. It is a part of the same piece there, if it was
+    /// one here. Only contact history
     /// stays behind, as it would for a body inserted there. Refused, changing
     /// neither world, when the entity has joints or connections, severed ones
     /// included, when `target` already has it, or when the two worlds differ
@@ -1460,6 +1523,9 @@ impl PhysicsWorld {
         let record = self.entities.remove(&entity).expect("a checked entity");
         if let Some(other) = self.passes.remove(&entity) {
             target.passes.insert(entity, other);
+        }
+        if let Some(piece) = self.pieces.remove(&entity) {
+            target.pieces.insert(entity, piece);
         }
         self.end_passes_naming(entity);
         self.invalidate_gravity(GravityInvalidation::ExternalEdit);
@@ -2125,7 +2191,10 @@ impl PhysicsWorld {
             external_constraints: self.raw.gravity != Vector::ZERO
                 || !self.raw.impulse_joints.is_empty()
                 || self.raw.multibody_joints.iter().next().is_some(),
-            passes: PassThrough(&self.passes),
+            passes: PassThrough {
+                passes: &self.passes,
+                pieces: &self.pieces,
+            },
         };
         let restored_hooks =
             hooks
@@ -3278,6 +3347,12 @@ impl PhysicsWorld {
             bincode::serialize_into(&mut bytes, &self.passes)
                 .map_err(|error| PhysicsWorldError(error.to_string()))?;
         }
+        if !self.pieces.is_empty() {
+            bincode::serialize_into(&mut bytes, &PIECE_SNAPSHOT_TAG)
+                .map_err(|error| PhysicsWorldError(error.to_string()))?;
+            bincode::serialize_into(&mut bytes, &self.pieces)
+                .map_err(|error| PhysicsWorldError(error.to_string()))?;
+        }
         self.serialize_connections(&mut bytes)?;
         Ok(bytes)
     }
@@ -3491,6 +3566,12 @@ impl PhysicsWorld {
                 .map_err(|error| PhysicsWorldError(error.to_string()))?;
             tag = next_tag(&mut reader)?;
         }
+        let mut pieces = BTreeMap::new();
+        if tag == Some(PIECE_SNAPSHOT_TAG) {
+            pieces = bincode::deserialize_from(&mut reader)
+                .map_err(|error| PhysicsWorldError(error.to_string()))?;
+            tag = next_tag(&mut reader)?;
+        }
         let mut connections = BTreeMap::new();
         if tag == Some(connection::CONNECTION_SNAPSHOT_TAG) {
             connections = connection::restore_connections(
@@ -3557,6 +3638,7 @@ impl PhysicsWorld {
             loading,
             carried_weights,
             passes,
+            pieces,
             connections,
             severed_connections: Vec::new(),
         };
@@ -3637,7 +3719,7 @@ impl PhysicsWorld {
             .or_default()
             .colliders
             .push(id);
-        if self.passes.contains_key(&id.entity) {
+        if self.passes.contains_key(&id.entity) || self.pieces.contains_key(&id.entity) {
             self.filter_contact_pairs(id, true);
         }
     }
@@ -4151,6 +4233,7 @@ mod tests {
     mod connection;
     mod contact_impulses;
     mod pass_through;
+    mod pieces;
     mod proximity;
     mod tether;
 

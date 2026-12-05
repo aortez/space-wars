@@ -477,16 +477,26 @@ loses those tissues and their shares of the stores, as in any cut. Wood hinged
 to living wood comes away from it, and keeps its other hinges, so a tree that
 dies stands on them, its foot still on its roots, which die with it and hold
 on, until it breaks or is uprooted. Dead wood, and snow that slid off it, lands
-on the dirt and on living wood, passes through dead wood and shades where it
-lies. Wood that dies lies in the living wood it came away from, as a branch's
-first segment starts inside its trunk. So it passes through all wood until a
-step finds it clear of the living wood, and is never thrown out of it. Dead
-wood that living wood grows into, or is built over when the wood is made
-physical again, passes through it the same way. What rests on a branch falls
-through it when that branch dies, since dead wood passes through dead wood. A
-box ends at the cells its wood spans, so a thick trunk's lowest segments, which
-a capsule's rounded ends would push into the soil, stand clear of it. The bed
-keeps at most 256 segments of dead wood, as many as it has tissues, and past
+on the dirt, on living wood and on dead wood, and shades where it lies. So cut
+branches land on one another, and a tree that dies holds what lay on it. Dead
+wood passes only through the dead wood it lies in: its own piece, the wood that
+died together and still hangs together on its hinges, which overlaps where it
+joins as living wood does; dead wood it died in; and the piece it broke from.
+Pieces that lie in one another pass through one another as one tangle, and the
+tangle comes apart into the pieces that still lie in one another as soon as a
+step finds any clear of the rest, so no piece lies half in another and pushes
+against it. The world knows a tangle's segments as parts of one piece
+(`join_piece` in engine-rapier), whose colliders pass through one another's and
+meet everything else. Wood that dies lies in the living wood it came away from,
+as a branch's first segment starts inside its trunk. So it passes through
+living wood until a step finds it clear, and is never thrown out of it, and a
+cut branch whose first segment hangs in the trunk lies in the next branch's
+first segment there too. Snow that slid off passes through all wood until it is
+clear. Dead wood that living wood grows into, or is built over when the wood is
+made physical again, passes through living wood the same way. A box ends at
+the cells its wood spans, so a thick trunk's lowest segments, which a capsule's
+rounded ends would push into the soil, stand clear of it. The bed keeps at most
+256 segments of dead wood, as many as it has tissues, and past
 that clears away the wood that died first, with all that died with it, its
 roots among it. Dead wood and roots that fall out of the bed are cleared away
 too. Resting the wood leaves dead wood where it is, and replanting the bed
@@ -595,9 +605,11 @@ was joined at and how far its wood's end hangs below its cell, in `droop`; the
 `snow`, with its `mass`, the wood it is `on`, whether it is still `fastened`
 there, whether, slid off, it is `parting` from living wood it lies in, and the
 `share` of its weight built up; the `dead` segments and the cap, `max_dead`,
-with how many of them are `parting`; the `breaks`; the `work` of keeping the
-bodies in step with growth, in segments `grown`, `reshaped`, `died` and
-`cleared`, with the hinges `refused` a new beam and the last `refusal`; the
+with how many of them are `parting`; the dead wood's `tangles`, each with its
+name, `tangle`, its `pieces`, its `segments` and how high above the dirt its
+`lowest` segment lies at its middle, in cells; the `breaks`; the `work` of
+keeping the bodies in step with growth, in segments `grown`, `reshaped`, `died`
+and `cleared`, with the hinges `refused` a new beam and the last `refusal`; the
 world's `bodies` and `colliders`; and the `summary`.
 
 `wood_tests` checks, with the trees' clock held, that the grown tree made
@@ -623,16 +635,21 @@ branch beyond them. It checks that thickened wood keeps its hinge's turn and
 settles no lower; that wood shed at a boundary comes away from the trunk with
 the motion it had, drawn grey with its needles, and lands on the lowest branch,
 which holds it; that the trees killed by drought stand as dead wood on their
-hinges for 5 s, and replanting removes them; and that past a cap of ten, the
+hinges for 5 s, and replanting removes them; that the second tier's branch
+toward the grass, cut beyond its first two segments, lies on the lowest branch
+and stays there when the grove dies standing; and that past a cap of ten, the
 first branch cut is cleared with its hinges when the second falls. With the
 clock held again, it checks that the third tier's branch, cut away, lies on the
 second's, which carries more for it, and that the second's, cut in turn, breaks
-the lowest under the two, leaving all three on the dirt with one hinge gone for
-each cut and the break; that a cut branch's first segment alone goes on passing
-through wood, that none is thrown, that at rest all of it falls to the dirt,
+the lowest under the two, leaving all three on the dirt as one tangle, since
+each lay in the next where it died, with one hinge gone for each cut and the
+break; that the three lowest branches toward the grass, cut from the lowest up,
+land on one another on the dirt, each a piece and a tangle of its own, and hold
+their place; that a cut branch's first segment alone goes on passing through
+living wood, that none is thrown, that at rest all of it falls to the dirt,
 and that physical again the segment lying in the rebuilt trunk passes through
 it without moving; and that snow on the tip of the third tier's branch away
-from the grass slides off when the branch is cut and comes to rest with it on
+from the grass slides off when the branch is cut and comes to rest on it, on
 the branch below. With a young tree planted at x 26 at tick 550, the cut at
 tick 650 and the seed in the grass, at rest and physical, it checks that the
 young tree's bare tip under the seedling grows into its cell once and waits
@@ -965,8 +982,10 @@ roots left. It checks that trenches to windward and then to lee cut the root
 ball loose with all 28 anchors, and that the gale tips the ball into the trench
 until it wedges against the far wall, every root holding, then pulls all 28 out
 of it, so that the tree is uprooted and its 54 segments fall dead, while the
-ball, its weight off it, rights itself back where it came loose. Filling then
-closes both trenches but for the top cell to lee, which the dead tree lies
+ball, its weight off it, rights itself back where it came loose. The dead tree
+breaks into ten pieces as it lands: eight still lie in one another as one
+tangle, two come clear of the rest, and none lies in another tangle. Filling
+then closes both trenches but for the top cell to lee, which the dead tree lies
 across. With the clock running, the ball cut loose and the trenches filled, the
 12 roots the conifer grows into the bed's dirt, short of water in dirt that
 supplies three quarters of it, hold where they join: none pulls out. It checks
@@ -1404,17 +1423,20 @@ ticks after the water stops, and the last of them dies 100 ticks later, at
 tick 1478. It dies standing: its roots' body has turned 0.03 degrees. All 42
 segments of its wood stay, as dead bodies hinged where they grew, and the root
 ball holds the dead roots at all 33 anchors. The young trees die with it, and
-the bed then holds 140 pieces of dead wood. The plants hold none of the
+the bed then holds 140 segments of dead wood. The plants hold none of the
 conifer's tissue, so it pays no upkeep, and watered again, neither it nor the
 young trees grow.
 
 The gale then blows against the dead tree. It tips the root ball into the
-trench to lee until the ball's top corner meets the trench's far wall, 7.3
-degrees over: one cell across, eight deep. All 33 of the dead roots' anchors
-hold the ball, its wood stays hinged where it grew, and the dead tree stands on
-the tipped ball through the gale, leaning 8.0 degrees, and no dead wood breaks.
-In the calm the root ball rights itself, and the dead tree stands up with it. A
-fresh tree and grass leave the world with the dirt's body alone, and no joint.
+trench to lee, and the dead tree leans with it onto the wood heaped beside it,
+which fell before it died. That holds the ball at 3.7 degrees. With the 41
+segments of wood that fell before the grove died taken away, the ball tips on
+until its top corner meets the trench's far wall, 7.3 degrees over: one cell
+across, eight deep. All 33 of the dead roots' anchors hold the ball, its wood
+stays hinged where it grew, and the dead tree stands on the tipped ball through
+the gale, leaning 4.0 degrees, and no dead wood breaks. In the calm the root
+ball rights itself, and the dead tree stands up with it. A fresh tree and grass
+leave the world with the dirt's body alone, and no joint.
 
 The snow controls load only living wood, and snow slides off wood that dies,
 so the dead tree bears the gale rather than snow. A trench beside the roots

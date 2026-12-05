@@ -14,6 +14,7 @@
 //! the bed's dirt did, and the tree lives on. A root laid bare takes nothing
 //! until its trench is filled.
 use super::roots_tests::{cut, gale, grown, held, hold, longest_line, standing};
+use super::wood_tests::{crossed, tangles};
 use super::*;
 use plants::UptakeZero;
 
@@ -273,11 +274,16 @@ fn a_root_ball_cut_loose_tips_into_its_trench_in_a_gale_and_the_stop_pulls_the_t
     // The wall stops the root ball short, and the tree lurches on and pulls
     // its roots out of it one after another, until none holds it and it is
     // uprooted.
-    // Its wood falls dead, all 54 segments of it.
+    // Its wood falls dead, all 54 segments of it, and breaks into ten pieces
+    // as it lands. Eight still lie in one another, and pass through one
+    // another as one tangle; two came clear of the rest.
     hold(&mut bed, 12.0);
     assert_eq!((bed.wood.pulls, bed.wood.uprooted), (28, 1));
     assert!(!bed.wood.plates.contains_key(&1));
     assert_eq!(bed.wood.dead.len(), 54);
+    let tangled: Vec<usize> = tangles(&bed).iter().map(Vec::len).collect();
+    assert_eq!(tangled, [8, 1, 1]);
+    assert!(!crossed(&bed));
     // Its weight off it, the ball rights itself back where it came loose as
     // the gale blows on.
     let ball = bed.blocks()[1];

@@ -421,7 +421,7 @@ fn a_conifer_grows_bears_its_loads_recovers_dies_standing_and_bears_a_gale_as_de
     // after the water stops, and the last of them dies 100 ticks later. It
     // dies whole and standing: its wood stays, as dead bodies hinged where
     // they grew, and its roots' body stays anchored in the root ball at all
-    // 33 anchors. The bed then holds 140 pieces of dead wood, the young
+    // 33 anchors. The bed then holds 140 segments of dead wood, the young
     // trees' with its own. The plants hold none of its tissue, so it pays no
     // upkeep.
     bed.command(Command::Water);
@@ -468,10 +468,11 @@ fn a_conifer_grows_bears_its_loads_recovers_dies_standing_and_bears_a_gale_as_de
     assert!(o.tissues.iter().all(|t| t.organism != organism));
 
     // A gale against the dead tree. It tips the root ball into the trench to
-    // lee until the ball's top corner meets the trench's far wall, one cell
-    // across, eight deep. All 33 of the dead roots' anchors hold the ball,
-    // and the dead tree leans with it, a little farther. Its wood stays
-    // hinged where it grew, and no dead wood breaks.
+    // lee, and the dead tree leans with it, a little farther, onto the wood
+    // that fell before it died, heaped beside it. That holds it at about half
+    // the tilt that takes the ball's top corner to the trench's far wall, one
+    // cell across, eight deep. All 33 of the dead roots' anchors hold the
+    // ball. Its wood stays hinged where it grew, and no dead wood breaks.
     let breaks = bed.wood.breaks;
     wind(&mut bed, "gale");
     let wedged = (1.0f32 / 8.0).asin();
@@ -480,10 +481,14 @@ fn a_conifer_grows_bears_its_loads_recovers_dies_standing_and_bears_a_gale_as_de
         frame(&mut bed);
         tipped = tipped.max(bed.blocks()[1].angle.abs());
     }
-    assert!((tipped - wedged).abs() < 0.002, "{}", tipped.to_degrees());
+    assert!(
+        tipped > 0.4 * wedged && tipped < 0.6 * wedged,
+        "{}",
+        tipped.to_degrees()
+    );
     assert_eq!((bed.wood.pulls, bed.blocks()[1].anchors), (0, 33));
     let leaned = dead_turn(&bed, seed).abs();
-    assert!(leaned > wedged + 0.005 && leaned < FALLEN, "{leaned}");
+    assert!(leaned > tipped + 0.002 && leaned < FALLEN, "{leaned}");
     assert_eq!(wood.iter().filter(|b| hinged(&bed, b)).count(), 42);
     assert_eq!(bed.wood.breaks - breaks, 0);
     assert_eq!(bed.wood.dead.len(), 140);
