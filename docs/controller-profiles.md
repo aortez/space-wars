@@ -203,7 +203,8 @@ spacewars-cli ui activate controllers.back
 spacewars-cli ui activate controllers.back
 ```
 
-Use `pause.sound` from a paused game. Screen IDs are `launcher.controllers` and
+Use `pause.sound` from a paused game, or in the Clock from its pause menu's
+More (`pause.more`, then `pause.sound`). Screen IDs are `launcher.controllers` and
 `pause.controllers`. Enumerated `controllers.device.<id>` IDs are valid only for
 the current connection. `controllers.players`, `controllers.detail`, and
 `controllers.status` expose player names/assignments and diagnostic text.

@@ -66,7 +66,8 @@ spacewars-cli ui activate info.back
 spacewars-cli ui activate sound.back
 ```
 
-Use `pause.sound` from the pause menu. Screen IDs are `launcher.info` and
+Use `pause.sound` from the pause menu, or in the Clock from its More
+(`pause.more`, then `pause.sound`). Screen IDs are `launcher.info` and
 `pause.info`. `info.status` is `loading` until the first sample is ready, then
 `ready`. Read-only `info.*` controls contain the same values as the display;
 `info.scroll-up`, `info.scroll-down`, and `info.back` are the only activatable
