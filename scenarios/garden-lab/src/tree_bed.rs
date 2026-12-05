@@ -25,7 +25,7 @@ pub use wood::{
     CONE_MASS, DRAG, Dead, GRAVITY, HEAVY_SNOW, Hinge, LIGHT_SNOW, MAX_DEAD, NEEDLE_MASS,
     SNOW_SECONDS, Segment, Snow, WOOD_DT, Wood, Work,
 };
-use wood::{Fallen, Moved, beyond};
+use wood::{Fallen, Moved, STABILIZATION_ITERATIONS, beyond};
 #[cfg(test)]
 mod balance_tests;
 #[cfg(test)]
@@ -184,6 +184,7 @@ impl TreeBed {
     pub fn new(seed: u64) -> Self {
         let mut world = PhysicsWorld::new(PhysicsWorldConfig {
             gravity: Vec2::new(0.0, -GRAVITY),
+            internal_stabilization_iterations: STABILIZATION_ITERATIONS,
             ..Default::default()
         });
         let terrain = Terrain::generate(

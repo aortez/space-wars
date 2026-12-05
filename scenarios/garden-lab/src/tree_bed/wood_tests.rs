@@ -180,7 +180,7 @@ fn physical_wood_sags_under_its_own_weight_and_settles() {
 
     let (least, most) = settle(&mut bed, 8.0, RIGHT_TIP);
     assert!(
-        (0.2..0.4).contains(&least) && most - least < 0.01,
+        (0.15..0.3).contains(&least) && most - least < 0.01,
         "the lowest branch's tip droops {least}..{most}"
     );
     let root = hinge(&bed, RIGHT_ROOT);
@@ -1041,19 +1041,15 @@ fn cut_branches_land_on_one_another_on_the_dirt() {
     assert!(lowest[0] < 0.4, "{lowest:?}");
     assert!(lowest.windows(2).all(|w| w[1] > w[0] + 0.6), "{lowest:?}");
     assert!(!crossed(&bed));
-    // The pile holds its place. At the bed's four solver iterations it never
-    // quite sleeps: a segment jolts now and then, and the pile drifts by
-    // hundredths of a cell a minute.
+    // The pile rests: in 20 s none of its segments moves at all.
     let lying = |bed: &TreeBed| -> Vec<Vec2> {
         let dead = bed.wood.dead.iter();
         dead.map(|d| bed.world.motion(d.segment.body()).unwrap().position)
             .collect()
     };
     let settled = lying(&bed);
-    hold(&mut bed, 10.0);
-    for (now, was) in lying(&bed).into_iter().zip(settled) {
-        assert!((now - was).length() < 0.05, "moved from {was:?} to {now:?}");
-    }
+    hold(&mut bed, 20.0);
+    assert_eq!(lying(&bed), settled);
     assert_eq!(bed.wood.breaks, 0);
 }
 

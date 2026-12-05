@@ -37,6 +37,13 @@ use std::f32::consts::FRAC_PI_2;
 /// Gravity on the bed's bodies, in cells per second squared, a cell being a
 /// meter.
 pub const GRAVITY: f32 = 9.81;
+/// The solver's passes without bias in each of its iterations, which take out
+/// the speed it gives overlapping bodies to push them apart. With the world's
+/// usual one, three cut branches piled on the dirt jolt now and then and never
+/// sleep, and a branch droops over half as far again as with 16 iterations
+/// and four passes. With four passes the pile rests at once, and the branch
+/// droops about a twentieth further than with 16 iterations.
+pub(super) const STABILIZATION_ITERATIONS: usize = 4;
 /// The mass a needle or cone tissue adds, per size, to the wood it grows on.
 /// A segment of the thinnest wood is 0.15.
 pub const NEEDLE_MASS: f32 = 0.02;

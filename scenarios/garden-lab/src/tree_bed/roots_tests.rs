@@ -674,7 +674,7 @@ fn a_root_grown_while_its_tree_leans_takes_hold_where_its_cell_lies() {
     // It leans further on the rest, and grows four roots back. Each is
     // anchored where the plate has carried it, so at its first step it
     // carries next to nothing, 0.01 at most, where taking hold at once would
-    // load it to 0.43. It takes hold of the dirt where its cell lies over
+    // load it to 0.42. It takes hold of the dirt where its cell lies over
     // `GRIP_SECONDS`.
     while bed.anchors().len() == old.len() {
         bed.advance(Duration::from_secs_f32(WOOD_DT));
@@ -711,7 +711,9 @@ fn a_root_grown_while_its_tree_leans_takes_hold_where_its_cell_lies() {
     let less = bed.leans()[&1];
     assert!(less.abs() < 0.75 * lean.abs(), "{less} after {lean}");
     // In the calm again, it stands as the tree that grew the same roots back
-    // in the calm.
+    // in the calm: each anchor carries within a hundredth of its safe load of
+    // what it carries there, and the tree leans within a hundredth of a
+    // degree of how that tree leans.
     while bed.wood.wind.level != 0 {
         bed.command(Command::Wind);
     }
@@ -731,12 +733,12 @@ fn a_root_grown_while_its_tree_leans_takes_hold_where_its_cell_lies() {
     let (windy, still) = (loads(&bed), loads(&calm));
     assert!(windy.keys().eq(still.keys()));
     assert!(
-        windy.iter().all(|(id, l)| (l - still[id]).abs() < 1.0e-3),
+        windy.iter().all(|(id, l)| (l - still[id]).abs() < 0.01),
         "{windy:?} against {still:?}"
     );
     let (upright, calm_lean) = (bed.leans()[&1], calm.leans()[&1]);
     assert!(
-        (upright - calm_lean).abs() < 1.0e-5,
+        (upright - calm_lean).abs().to_degrees() < 0.01,
         "{upright} against {calm_lean}"
     );
     assert_eq!((bed.wood.pulls, calm.wood.pulls), (0, 0));

@@ -274,45 +274,49 @@ fn a_root_ball_cut_loose_tips_into_its_trench_in_a_gale_and_the_stop_pulls_the_t
     // The wall stops the root ball short, and the tree lurches on and pulls
     // its roots out of it one after another, until none holds it and it is
     // uprooted.
-    // Its wood falls, all 54 segments of it, and breaks into ten pieces as it
-    // lands. Eight still lie in one another, and pass through one another as
-    // one tangle; two came clear of the rest. Two pieces, nine segments and
-    // two, broke from it before its last root let go, and live on as plants
+    // Its wood falls, all 54 segments of it, and breaks into nine pieces as it
+    // lands. Five still lie in one another, and pass through one another as
+    // one tangle; four came clear of the rest. Two pieces, nine segments and
+    // five, broke from it before its last root let go, and live on as plants
     // of their own; the rest dies as it is uprooted.
     hold(&mut bed, 12.0);
     assert_eq!((bed.wood.pulls, bed.wood.uprooted), (28, 1));
     assert!(!bed.wood.plates.contains_key(&1));
     assert_eq!(bed.wood.dead.len(), 54);
     let living: Vec<usize> = bed.fallen().iter().map(|f| f.segments).collect();
-    assert_eq!(living, [9, 2]);
+    assert_eq!(living, [9, 5]);
     let tangled: Vec<usize> = tangles(&bed).iter().map(Vec::len).collect();
-    assert_eq!(tangled, [8, 1, 1]);
+    assert_eq!(tangled, [5, 1, 1, 1, 1]);
     assert!(!crossed(&bed));
     // Its weight off it, the ball rights itself back where it came loose as
-    // the gale blows on.
+    // the gale blows on, until the foot of the fallen trunk comes to rest on
+    // its top and turns it 0.17 degrees.
     let ball = bed.blocks()[1];
-    assert!(ball.angle.abs() < 0.001, "{ball:?}");
+    assert!((ball.angle.to_degrees() - 0.17).abs() < 0.01, "{ball:?}");
     assert!((ball.position - cut_loose).length() < 0.01, "{ball:?}");
     let summary = bed.dirt_summary();
-    assert!(summary.ends_with("most turned 0.0°"), "{summary}");
+    assert!(summary.ends_with("most turned 0.2°"), "{summary}");
     owned(&bed);
     assert_eq!(conserved(&bed), CELLS);
     // Filled, the trenches close but for the top cell to lee, which the dead
-    // tree lies across.
+    // tree lies across, and the three that the turned ball's corners reach
+    // into: the top two to windward and the bottom one to lee.
     bed.command(Command::Fill);
     let open: Vec<[i32; 2]> = bed.dirt.dug.keys().copied().collect();
-    assert_eq!((bed.dirt.filled, open.clone()), (15, vec![[15, 7]]));
-    let cell = wood::Lying {
-        center: bed.at(open[0]),
-        angle: 0.0,
-        half: Vec2::splat(0.5),
-    };
-    assert!(
-        bed.wood
-            .dead
-            .iter()
-            .any(|d| bed.lying(&d.segment).is_some_and(|l| l.overlaps(&cell)))
+    assert_eq!(
+        (bed.dirt.filled, open.clone()),
+        (12, vec![[9, 6], [9, 7], [15, 0], [15, 7]])
     );
+    let lies_across = |c: &[i32; 2]| {
+        let cell = wood::Lying {
+            center: bed.at(*c),
+            angle: 0.0,
+            half: Vec2::splat(0.5),
+        };
+        (bed.wood.dead.iter()).any(|d| bed.lying(&d.segment).is_some_and(|l| l.overlaps(&cell)))
+    };
+    let across: Vec<bool> = open.iter().map(lies_across).collect();
+    assert_eq!(across, [false, false, false, true]);
     assert_eq!(bed.blocks().len(), 2);
     owned(&bed);
     assert_eq!(conserved(&bed), CELLS);
