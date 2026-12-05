@@ -846,6 +846,7 @@ fn show_launcher(
     window.set_ingame_controls_visible(false);
     window.set_ingame_clock_visible(false);
     window.set_clock_controls_pending(false);
+    window.set_clock_activity_refusal(SharedString::from(""));
     window.set_game_over_visible(false);
     window.set_scoreboard_visible(false);
     window.set_scenario_error_text(SharedString::from(""));

@@ -331,7 +331,20 @@ pub trait ClientScenario {
 
     fn configure_clock(&mut self, _settings: engine_common::ClockSettings) {}
 
-    fn preview_clock_event(&mut self, _event: engine_common::ClockEventKind) {}
+    /// What each of the Clock's activities would do now, for its menu.
+    fn clock_activities(&self) -> Vec<scenario_clock::ActivityChoice> {
+        Vec::new()
+    }
+
+    /// Makes the Clock activity `request` names, at the time the host has
+    /// now, if it would still do what its menu showed, and says how the
+    /// Clock answered.
+    fn clock_activity(
+        &mut self,
+        _request: scenario_clock::ActivityRequest,
+    ) -> Option<scenario_clock::ActivityResult> {
+        None
+    }
 
     fn native_video_frame(&self) -> Option<NativeVideoFrame<'_>> {
         None

@@ -134,6 +134,8 @@ pub(crate) struct UiInventoryContext {
     pub(crate) clock_selected: Option<String>,
     pub(crate) clock_controls_pending: bool,
     pub(crate) clock_settings_error: Option<String>,
+    /// Why the event last chosen with Play on Clock Controls did not start.
+    pub(crate) clock_activity_refusal: Option<String>,
     pub(crate) game_over_focus_index: i32,
     /// What chess's screen offers, and the control the cursor is on, while
     /// chess is played.
@@ -1041,6 +1043,7 @@ fn pause_clock_inventory(context: &UiInventoryContext) -> UiInventory {
         error: context
             .clock_settings_error
             .clone()
+            .or_else(|| context.clock_activity_refusal.clone())
             .or_else(|| context.scenario_error.clone()),
     }
 }
@@ -1640,6 +1643,12 @@ mod tests {
         let pending = inventory_for_screen(UiScreen::PauseClockEvents, &pause);
         assert!(pending.controls.iter().all(|control| !control.enabled));
         assert!(pending.actions.is_empty());
+        // A refused Play says why, as the page does.
+        pause.clock_controls_pending = false;
+        pause.clock_activity_refusal = Some("Crow is already visiting".into());
+        let refused = inventory_for_screen(UiScreen::PauseClockEvents, &pause);
+        assert_eq!(refused.error.as_deref(), Some("Crow is already visiting"));
+        pause.clock_activity_refusal = None;
 
         let mut launcher = context("clock");
         launcher.clock_controls = vec![

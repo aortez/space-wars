@@ -935,6 +935,8 @@ export component MainWindow inherits Window {
     in-out property <int> ingame-clock-focus-index: 0;
     in-out property <bool> clock-controls-pending: false;
     in property <string> clock-settings-error: "";
+    // Why the event chosen with Play in the pause menu did not start.
+    in property <string> clock-activity-refusal: "";
     in-out property <string> launcher-match-length: "10 min";
     in-out property <bool> autostart-settings-visible: false;
     in-out property <int> autostart-focus-index: 0;
@@ -1787,9 +1789,10 @@ export component MainWindow inherits Window {
                     text: root.clock-controls-pending ? "Applying…"
                         : root.settings-save-pending ? "Saving settings…"
                         : root.clock-settings-error != "" ? root.clock-settings-error
+                        : root.clock-activity-refusal != "" ? root.clock-activity-refusal
                         : clock-page.focused < clock-page.rows ? root.clock-menu-rows[clock-page.focused].help
                         : clock-page.top ? "Back to the pause menu." : "Back to Clock Controls.";
-                    color: root.clock-settings-error != "" ? #ffb0a0 : #80d8ff;
+                    color: root.clock-settings-error != "" || root.clock-activity-refusal != "" ? #ffb0a0 : #80d8ff;
                     font-size: 13px;
                     wrap: word-wrap;
                     overflow: elide;

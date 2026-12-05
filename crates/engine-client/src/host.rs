@@ -89,6 +89,11 @@ pub struct ScenarioControls {
     chess_asked: u64,
     /// The last activation of chess's controls that the host has answered.
     chess_answer: Option<ChessAnswer>,
+    /// What each of the Clock's activities would do now, while the Clock
+    /// is paused.
+    clock_activities: Vec<scenario_clock::ActivityChoice>,
+    /// The number of the last Clock activity asked for.
+    clock_activity_asked: u64,
 }
 
 /// What became of an activation of chess's controls: whether chess took
@@ -112,7 +117,11 @@ enum ScenarioControlRequest {
     ClockBenchmark(client_scenarios::ClockBenchmarkConfig),
     ClockEvent(engine_common::ClockEventKind),
     ClockSettings(engine_common::ClockSettings),
-    ClockPreview(engine_common::ClockEventKind),
+    /// A Clock activity chosen while the run numbered `revision` was paused.
+    ClockActivity {
+        revision: u64,
+        request: scenario_clock::ActivityRequest,
+    },
     ZoomIn {
         player: usize,
     },
@@ -228,6 +237,48 @@ impl ScenarioControls {
         self.request = Some(request);
     }
 
+    /// What `activity` would do now, as the paused Clock last said.
+    pub(crate) fn clock_activity_outlook(
+        &self,
+        activity: scenario_clock::ClockActivity,
+    ) -> Option<scenario_clock::ActivityOutlook> {
+        self.clock_activities
+            .iter()
+            .find(|choice| choice.activity == activity)
+            .map(|choice| choice.outlook)
+    }
+
+    /// Asks the paused Clock to make `activity`'s choice at the host's next
+    /// update, as its outlook shows it now. A choice shown refused is asked
+    /// too, so that the Clock says why and keeps its record. It asks nothing
+    /// while another request waits.
+    pub(crate) fn request_clock_activity(
+        &mut self,
+        activity: scenario_clock::ClockActivity,
+    ) -> bool {
+        let Some(state) = self.clock_state.as_ref() else {
+            return false;
+        };
+        if self.request.is_some() || !state.paused {
+            return false;
+        }
+        let expected = match self.clock_activity_outlook(activity) {
+            Some(scenario_clock::ActivityOutlook::Ready(outcome)) => Some(outcome),
+            Some(scenario_clock::ActivityOutlook::Refused(_)) => None,
+            None => return false,
+        };
+        self.clock_activity_asked += 1;
+        self.request = Some(ScenarioControlRequest::ClockActivity {
+            revision: state.scenario_revision,
+            request: scenario_clock::ActivityRequest {
+                serial: self.clock_activity_asked,
+                activity,
+                expected,
+            },
+        });
+        true
+    }
+
     pub(crate) fn request_pizza_gravity(&mut self) -> bool {
         let Some(status) = self.pizza_status.as_ref() else {
             return false;
@@ -300,7 +351,8 @@ impl ScenarioControls {
             state.trigger_pending = matches!(
                 self.request,
                 Some(
-                    ScenarioControlRequest::ClockEvent(_) | ScenarioControlRequest::ClockPreview(_)
+                    ScenarioControlRequest::ClockEvent(_)
+                        | ScenarioControlRequest::ClockActivity { .. }
                 )
             );
             state.can_trigger &= self.request.is_none();
@@ -334,7 +386,8 @@ impl ScenarioControls {
         matches!(
             self.request,
             Some(
-                ScenarioControlRequest::ClockSettings(_) | ScenarioControlRequest::ClockPreview(_)
+                ScenarioControlRequest::ClockSettings(_)
+                    | ScenarioControlRequest::ClockActivity { .. }
             )
         )
     }
@@ -347,21 +400,14 @@ impl ScenarioControls {
         true
     }
 
-    pub fn request_clock_preview(&mut self, event: engine_common::ClockEventKind) -> bool {
-        // While the time is unknown the scenario decides, and says why an
-        // event on the digits has to wait.
-        if self.request.is_some()
-            || !self.clock_state.as_ref().is_some_and(|state| {
-                state.paused && (state.reading.is_some() || state.time_unknown)
-            })
-        {
-            return false;
-        }
-        self.request = Some(ScenarioControlRequest::ClockPreview(event));
-        true
-    }
-
     fn publish_clock_state(&mut self, scenario: &HostedScenario, revision: u64, paused: bool) {
+        // The activities are chosen only while the Clock is paused, and a
+        // look at them changes nothing.
+        self.clock_activities = if paused {
+            scenario.inner.clock_activities()
+        } else {
+            Vec::new()
+        };
         self.clock_state = scenario.inner.clock_state().map(|mut state| {
             state.scenario_revision = revision;
             state.paused = paused;
@@ -401,6 +447,7 @@ impl ScenarioControls {
     pub fn clear(&mut self) {
         self.drop_chess_request();
         self.request = None;
+        self.clock_activities.clear();
         self.pizza_status = None;
         self.chess_status = None;
         self.chess_controls = None;
@@ -1013,6 +1060,12 @@ pub fn start_scenario_loop(
             benchmark_active,
             step_result.clock_settings_applied,
         );
+        if let Some(refusal) = step_result
+            .clock_activity
+            .and_then(scenario_clock::ActivityResult::refusal_text)
+        {
+            window.set_clock_activity_refusal(refusal.into());
+        }
         window.set_clock_controls_pending(controls.borrow().clock_controls_pending());
         scenario.record_realtime_displayed_loop_iteration();
         let (updates, mut submitted_frames) = if let Some(telemetry) = scenario.realtime_telemetry() {
@@ -1179,6 +1232,8 @@ struct HostStepResult {
     scenario_error_text: Option<String>,
     new_seed: Option<u64>,
     clock_settings_applied: bool,
+    /// How the Clock answered the activity chosen in its menu.
+    clock_activity: Option<scenario_clock::ActivityResult>,
 }
 
 impl HostStepResult {
@@ -1191,6 +1246,7 @@ impl HostStepResult {
             scenario_error_text: None,
             new_seed: None,
             clock_settings_applied: false,
+            clock_activity: None,
         }
     }
 
@@ -1203,6 +1259,7 @@ impl HostStepResult {
             scenario_error_text: None,
             new_seed: None,
             clock_settings_applied: false,
+            clock_activity: None,
         }
     }
 
@@ -1215,6 +1272,7 @@ impl HostStepResult {
             scenario_error_text: None,
             new_seed: None,
             clock_settings_applied: false,
+            clock_activity: None,
         }
     }
 
@@ -1339,15 +1397,36 @@ fn step_scenario_inner(
                     ..HostStepResult::default()
                 };
             }
-            ScenarioControlRequest::ClockPreview(event) => {
-                if *paused {
-                    tracing::info!(?event, "previewing Clock event and resuming.");
-                    scenario.inner.preview_clock_event(event);
+            ScenarioControlRequest::ClockActivity { revision, request } => {
+                // A choice made in another run, or once play has resumed, is
+                // stale: the scene its menu showed is gone.
+                let current = controls
+                    .clock_state
+                    .as_ref()
+                    .is_some_and(|state| state.scenario_revision == revision);
+                let result = if *paused && current {
+                    scenario
+                        .inner
+                        .clock_activity(request)
+                        .unwrap_or(scenario_clock::ActivityResult::Stale)
+                } else {
+                    scenario_clock::ActivityResult::Stale
+                };
+                // Play resumes once the choice is made, as from Resume. A
+                // refusal leaves the menu open, to say why.
+                if let scenario_clock::ActivityResult::Accepted(outcome) = result {
+                    tracing::info!(?request, ?outcome, "made a Clock activity and resuming.");
                     *paused = false;
                     *accumulator = Duration::ZERO;
+                    deliver_pointer_cancellation(scenario, input, input_projections);
                     input.clear();
+                } else {
+                    tracing::info!(?request, ?result, "a Clock activity was not made.");
                 }
-                return HostStepResult::default();
+                return HostStepResult {
+                    clock_activity: Some(result),
+                    ..HostStepResult::default()
+                };
             }
             ScenarioControlRequest::ClockEvent(event) => {
                 if !*paused {
@@ -1769,6 +1848,7 @@ fn set_ingame_menu(window: &MainWindow, paused: bool) {
     if !visible {
         window.set_ingame_controls_visible(false);
         window.set_ingame_clock_visible(false);
+        window.set_clock_activity_refusal("".into());
         // Launcher Sound is independent of the paused-scenario menu.
         if !window.get_launcher_visible() {
             window.set_sound_visible(false);
@@ -3075,7 +3155,11 @@ mod tests {
         }
         controls.publish_clock_state(&scenario, 7, true);
         assert!(!controls.request_clock_event(ClockEventKind::Marquee));
-        assert!(controls.request_clock_preview(ClockEventKind::Marquee));
+        assert!(
+            controls.request_clock_activity(scenario_clock::ClockActivity::Event(
+                ClockEventKind::Marquee
+            ))
+        );
     }
 
     #[test]
@@ -3090,10 +3174,131 @@ mod tests {
         assert!(!controls.request_clock_event(ClockEventKind::Falling));
         assert!(controls.request_clock_event(ClockEventKind::Rain));
         controls.request = None;
-        // The pause menu's preview reaches the clock, which says why an event
-        // on the digits has to wait.
+        // The pause menu's Play still reaches the Clock, which says why an
+        // event on the digits has to wait.
+        use scenario_clock::{ActivityOutlook, ActivityRefusal, ClockActivity};
         controls.publish_clock_state(&scenario, 7, true);
-        assert!(controls.request_clock_preview(ClockEventKind::Falling));
+        let falling = ClockActivity::Event(ClockEventKind::Falling);
+        assert_eq!(
+            controls.clock_activity_outlook(falling),
+            Some(ActivityOutlook::Refused(ActivityRefusal::TimeUnknown))
+        );
+        assert!(controls.request_clock_activity(falling));
+    }
+
+    /// Steps `scenario`, the Clock, once, as the host loop does.
+    fn step_clock(
+        scenario: &mut HostedScenario,
+        input: &mut ClientInput,
+        controls: &mut ScenarioControls,
+        paused: &mut bool,
+    ) -> HostStepResult {
+        let tick_model = scenario.tick_model();
+        let mut accumulator = Duration::ZERO;
+        let mut benchmark_active = false;
+        step_scenario(
+            scenario,
+            "clock",
+            42,
+            tick_model,
+            fixed_step_duration(tick_model),
+            Duration::from_millis(16),
+            &mut accumulator,
+            input,
+            controls,
+            paused,
+            &mut benchmark_active,
+            false,
+            &Settings::default(),
+            TEST_VIEWPORT,
+            &[],
+        )
+    }
+
+    #[test]
+    fn a_clock_activity_resumes_play_only_once_the_clock_has_made_it() {
+        use engine_common::ClockEventKind;
+        use scenario_clock::{
+            ActivityOutcome, ActivityRefusal, ActivityResult, ClockAction, ClockActivity,
+            ClockReading,
+        };
+        let mut scenario = hosted_scenario("clock", 42).unwrap();
+        scenario.step(
+            &[ClockAction::set_reading(
+                ClockReading::new(12, 34, 0).unwrap(),
+            )],
+            Duration::ZERO,
+        );
+        let mut input = ClientInput::default();
+        let mut controls = ScenarioControls::default();
+        let crow = ClockActivity::Event(ClockEventKind::Crow);
+        let rain = ClockActivity::Event(ClockEventKind::Rain);
+        let event_kind =
+            |scenario: &HostedScenario| scenario.inner.clock_state().unwrap().event_kind;
+        let busy = Some(ActivityResult::Busy(ActivityRefusal::Crow));
+
+        // Activities are chosen only while the Clock is paused.
+        let mut paused = false;
+        controls.publish_clock_state(&scenario, 7, paused);
+        assert_eq!(controls.clock_activity_outlook(crow), None);
+        assert!(!controls.request_clock_activity(crow));
+
+        // The crow comes in after the menu showed it would. The Clock
+        // refuses, and play stays paused for the menu to say why. Asked
+        // again from the menu that now shows it refused, it says so again.
+        paused = true;
+        controls.publish_clock_state(&scenario, 7, paused);
+        assert!(controls.request_clock_activity(crow));
+        assert!(!controls.request_clock_activity(rain), "one at a time");
+        assert!(controls.clock_controls_pending());
+        scenario.step(
+            &[ClockAction::preview_event(ClockEventKind::Crow)],
+            Duration::ZERO,
+        );
+        let result = step_clock(&mut scenario, &mut input, &mut controls, &mut paused);
+        assert_eq!(result.clock_activity, busy);
+        assert!(paused);
+        assert!(!controls.clock_controls_pending());
+        controls.publish_clock_state(&scenario, 7, paused);
+        assert!(controls.request_clock_activity(crow));
+        let result = step_clock(&mut scenario, &mut input, &mut controls, &mut paused);
+        assert_eq!(result.clock_activity, busy);
+        assert!(paused);
+
+        // A choice the Clock makes resumes play, without the input held
+        // across the menu.
+        controls.publish_clock_state(&scenario, 7, paused);
+        assert!(controls.request_clock_activity(rain));
+        input.press(input::GameKey::ClockRunRight);
+        let result = step_clock(&mut scenario, &mut input, &mut controls, &mut paused);
+        assert_eq!(
+            result.clock_activity,
+            Some(ActivityResult::Accepted(ActivityOutcome::Start))
+        );
+        assert!(!paused);
+        assert!(!input.is_pressed(input::GameKey::ClockRunRight));
+        assert_eq!(event_kind(&scenario), Some(ClockEventKind::Rain));
+
+        // A choice made in a run that has since been replaced is stale.
+        paused = true;
+        controls.publish_clock_state(&scenario, 7, paused);
+        let falling = ClockActivity::Event(ClockEventKind::Falling);
+        assert!(controls.request_clock_activity(falling));
+        controls.publish_clock_state(&scenario, 8, paused);
+        let result = step_clock(&mut scenario, &mut input, &mut controls, &mut paused);
+        assert_eq!(result.clock_activity, Some(ActivityResult::Stale));
+        assert!(paused);
+        assert_eq!(event_kind(&scenario), Some(ClockEventKind::Rain));
+
+        // One that a pause or a resume from elsewhere overtakes never
+        // reaches the Clock.
+        controls.publish_clock_state(&scenario, 8, paused);
+        assert!(controls.request_clock_activity(falling));
+        controls.request_resume();
+        let result = step_clock(&mut scenario, &mut input, &mut controls, &mut paused);
+        assert_eq!(result.clock_activity, None);
+        assert!(!paused);
+        assert_eq!(event_kind(&scenario), Some(ClockEventKind::Rain));
     }
 
     fn render_test_window() -> MainWindow {

@@ -77,13 +77,17 @@ pub(crate) fn install(
         if takes_input(&window) != Some(Menu::Pause) {
             return;
         }
-        window.set_ingame_clock_focus_index(index);
+        Menu::Pause.set_focus(&window, index);
         let Some(event) =
             clock_menu::row(&window, Menu::Pause, index).and_then(|row| clock_menu::event(&row.id))
         else {
             return;
         };
-        if play_controls.borrow_mut().request_clock_preview(event) {
+        // The Clock starts the event, and play resumes, or it says why not,
+        // and the menu stays open.
+        let activity = scenario_clock::ClockActivity::Event(event);
+        if play_controls.borrow_mut().request_clock_activity(activity) {
+            window.set_clock_activity_refusal("".into());
             window.set_clock_controls_pending(true);
         }
     });

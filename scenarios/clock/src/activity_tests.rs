@@ -32,6 +32,17 @@ fn choose(
     activity: ClockActivity,
     expected: Outcome,
 ) -> ActivityResult {
+    ask(state, serial, activity, Some(expected))
+}
+
+/// Asks for `activity` as request `serial`, from a menu that showed
+/// `expected`, or showed it refused, and returns the answer.
+fn ask(
+    state: &mut ClockState,
+    serial: u64,
+    activity: ClockActivity,
+    expected: Option<Outcome>,
+) -> ActivityResult {
     let request = ActivityRequest {
         serial,
         activity,
@@ -70,6 +81,8 @@ fn requests_round_trip_and_malformed_ones_are_refused() {
             .into_iter()
             .flat_map(|kind| [Outcome::Join(kind), Outcome::Replace(kind)]),
     )
+    .map(Some)
+    .chain([None])
     .collect();
     for activity in ClockActivity::all() {
         for &expected in &outcomes {
@@ -89,7 +102,7 @@ fn requests_round_trip_and_malformed_ones_are_refused() {
     let request = ActivityRequest {
         serial: 7,
         activity: PlayDuck(1),
-        expected: Outcome::Start,
+        expected: Some(Outcome::Start),
     };
     let Action::Scenario { kind, payload } = ClockAction::activity(request) else {
         unreachable!("a scenario action");
@@ -111,6 +124,11 @@ fn requests_round_trip_and_malformed_ones_are_refused() {
         "no such event"
     );
     assert_eq!(decode(&|bytes| bytes[13] = 1), None, "Start names no event");
+    assert_eq!(
+        decode(&|bytes| bytes[12..14].copy_from_slice(&[0, 1])),
+        None,
+        "refused names nothing"
+    );
     assert_eq!(decode(&|bytes| bytes.push(0)), None, "too long");
     assert_eq!(
         decode(&|bytes| {
@@ -197,7 +215,7 @@ fn a_request_is_made_once_and_an_overtaken_one_not_at_all() {
     let rain = ActivityRequest {
         serial: 5,
         activity: Event(Kind::Rain),
-        expected: Outcome::Start,
+        expected: Some(Outcome::Start),
     };
     ClockScenario::step(&mut state, &[ClockAction::activity(rain)], STILL);
     let id = state.event_id();
@@ -215,7 +233,7 @@ fn a_request_is_made_once_and_an_overtaken_one_not_at_all() {
     let overtaken = ActivityRequest {
         serial: 4,
         activity: Event(Kind::Falling),
-        expected: Outcome::Replace(Kind::Rain),
+        expected: Some(Outcome::Replace(Kind::Rain)),
     };
     ClockScenario::step(&mut state, &[ClockAction::activity(overtaken)], STILL);
     assert_eq!(state.activity_result(4), Some(ActivityResult::Stale));
@@ -402,7 +420,7 @@ fn tanks_and_a_players_duck_keep_what_they_hold() {
     );
     assert_eq!(state.chess_refused, None);
     assert_eq!(
-        choose(&mut state, 2, Event(Kind::Chess), Outcome::Start),
+        ask(&mut state, 2, Event(Kind::Chess), None),
         ActivityResult::Busy(refusal)
     );
     assert_eq!(
@@ -493,4 +511,25 @@ fn a_seat_brings_its_own_duck_in_as_the_automatic_one_fades_out() {
     // Too late to take it over, so the seat's own duck comes in.
     assert_eq!(choose_now(&mut state, 2, PlayDuck(1)), Outcome::Start);
     assert_eq!(state.player_duck_state().unwrap().player, 1);
+}
+
+#[test]
+fn a_choice_its_menu_showed_refused_is_told_why_or_is_stale_once_it_can_happen() {
+    let mut state = ready(27);
+    choose_now(&mut state, 1, Event(Kind::Crow));
+    assert_eq!(
+        state.activity_outlook(Event(Kind::Crow)),
+        Outlook::Refused(Refusal::Crow)
+    );
+    assert_eq!(
+        ask(&mut state, 2, Event(Kind::Crow), None),
+        ActivityResult::Busy(Refusal::Crow)
+    );
+    // Rain could start, though the menu showed it refused: the person who
+    // chose it never saw what it would do.
+    assert_eq!(
+        ask(&mut state, 3, Event(Kind::Rain), None),
+        ActivityResult::Stale
+    );
+    assert_eq!(state.event_kind(), None);
 }

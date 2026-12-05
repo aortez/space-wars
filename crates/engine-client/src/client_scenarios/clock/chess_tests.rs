@@ -1003,42 +1003,50 @@ fn a_chess_visit_to_a_crowded_board_a_mate_and_a_draw_draws_on_both_render_paths
 
 /// A view with no room below the face for a board whose pieces can be read,
 /// one wider than 16:9 or narrower than 9:16, turns every visit to the board
-/// away, and says so. The Clock publishes Chess as having no safe place, so
-/// the client turns `clock trigger chess` away and the schedule leaves Chess
-/// out. **Play** on the Chess row of Clock Controls shows that there is no
-/// safe space for it, in place of the date line, and the run records the
-/// visit as turned away for the view. Nothing of a board or its birds is
+/// away. The Clock publishes Chess as having no safe place, so the client
+/// turns `clock trigger chess` away and the schedule leaves Chess out.
+/// **Play** on the Chess row of Clock Controls is turned away with the
+/// reason for Clock Controls to show, and the run records the visit as
+/// turned away for the view. Nothing of a board, its birds or a notice is
 /// drawn.
 #[test]
 fn a_view_with_no_room_for_a_legible_board_turns_chess_away_and_says_so() {
+    use scenario_clock::{ActivityOutlook, ActivityRequest, ActivityResult, ClockActivity};
+    let chess = ClockActivity::Event(engine_common::ClockEventKind::Chess);
     for viewport in [Viewport::new(2560.0, 1080.0), Viewport::new(1080.0, 2340.0)] {
         let name = format!("{}x{}", viewport.width, viewport.height);
         let mut plain = clock(viewport);
         let mut refused = clock(viewport);
         let published = refused.clock_state().unwrap();
-        let chess = published
+        let entry = published
             .events
             .iter()
             .find(|entry| entry.kind == engine_common::ClockEventKind::Chess)
             .unwrap();
         assert_eq!(
-            chess.blocked_by_arena,
+            entry.blocked_by_arena,
             Some(engine_common::ClockArenaUnavailable::Placement),
             "{name}"
         );
 
-        // Play on the Chess row asks for a preview.
-        refused.step(
-            &[ClockAction::preview_event(
-                engine_common::ClockEventKind::Chess,
-            )],
-            TICK,
-        );
+        // Clock Controls show Play on the Chess row as refused, and Play
+        // still asks, to be told why.
+        let ActivityOutlook::Refused(refusal) = refused.state.activity_outlook(chess) else {
+            panic!("{name}: Chess is offered");
+        };
+        assert_eq!(refusal.text(), "No safe space for this event", "{name}");
+        let request = ActivityRequest {
+            serial: 1,
+            activity: chess,
+            expected: None,
+        };
+        refused.step(&[ClockAction::activity(request)], TICK);
         plain.step(&[], TICK);
-        let frames = refused.render_frames(RenderBackend::Raster, viewport);
-        let texts = crate::render::raster_text_overlay(&frames, viewport, refused.frame_layout());
-        assert_eq!(texts.len(), 1, "{name}: {texts:?}");
-        assert_eq!(texts[0].text, "No safe space for this event", "{name}");
+        assert_eq!(
+            refused.state.activity_result(1),
+            Some(ActivityResult::Unavailable(refusal)),
+            "{name}"
+        );
         let run = refused.clock_state().unwrap().chess_run.unwrap();
         assert_eq!(run.visits, 0, "{name}");
         assert_eq!(
@@ -1046,22 +1054,6 @@ fn a_view_with_no_room_for_a_legible_board_turns_chess_away_and_says_so() {
             Some(engine_common::ClockChessRefusal::TooSmall),
             "{name}"
         );
-        let background = plain.render_frames(RenderBackend::Raster, viewport);
-        for ((path, pixels), (_, before)) in captures(&frames[0], viewport)
-            .iter()
-            .zip(&captures(&background[0], viewport))
-        {
-            assert!(
-                pixels.as_slice() == before.as_slice(),
-                "{name} {path}: drew more than the notice"
-            );
-        }
-
-        // Once the notice has gone, the view is as it would have been.
-        for _ in 0..150 {
-            plain.step(&[], TICK);
-            refused.step(&[], TICK);
-        }
         assert!(refused.state.chess_visit().is_none(), "{name}");
         assert_eq!(
             refused.render_frames(RenderBackend::Raster, viewport),

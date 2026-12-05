@@ -415,10 +415,18 @@ impl ClientScenario for ClockClientScenario {
         ClockScenario::step(&mut self.state, &actions, Duration::ZERO);
     }
 
-    fn preview_clock_event(&mut self, event: engine_common::ClockEventKind) {
+    fn clock_activities(&self) -> Vec<scenario_clock::ActivityChoice> {
+        self.state.activities()
+    }
+
+    fn clock_activity(
+        &mut self,
+        request: scenario_clock::ActivityRequest,
+    ) -> Option<scenario_clock::ActivityResult> {
         let mut actions = self.actions_for_now();
-        actions.push(ClockAction::preview_event(event));
+        actions.push(ClockAction::activity(request));
         ClockScenario::step(&mut self.state, &actions, Duration::ZERO);
+        self.state.activity_result(request.serial)
     }
 
     #[cfg(test)]
