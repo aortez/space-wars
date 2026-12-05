@@ -14,14 +14,16 @@ still moving to the scale.
 
 | Quantity | Unit | For example |
 | --- | --- | --- |
-| Length | meter | Spacewars' spaceling stands 0.9 m tall and its tank is 4.4 m long. Scorched Earth's tank is 3.8 m long, and a Garden Lab cell is a meter. |
+| Length | meter | Spacewars' spaceling stands 0.9 m tall, Scorched Earth's tank is 3.7 m long over its wheels, and a Garden Lab cell is a meter. |
 | Mass | tonne | The material library's densities are near the real materials' in tonnes per cubic meter: armor 8.0, a hull 2.7, rock 2.5, soft tissue 1.0 and wood 0.6. |
 | Time | second | |
 | Gravity | 18 m/s² at the ground | `engine_rapier::SURFACE_GRAVITY`. A tank's cannon is tuned to it. |
 
 Each thing has one size. Spacewars' pilot is the spaceling, and a scenario
-doesn't shrink or grow it, or anything else, to suit its camera. Spacewars'
-tank and Scorched Earth's are two vehicles, each with its own size.
+doesn't shrink or grow it, or anything else, to suit its camera. Spacewars,
+Scorched Earth and Clock are to share one tank, at Scorched Earth's size, so
+Spacewars' own tank, 4.4 m long, moves to it.
+[#899](https://github.com/aortez/space-wars/issues/899) tracks it.
 
 In space, a planet pulls by Newton's law, with Spacewars' own constant,
 `engine_core::constants::GRAVITY`. A planet's weight for gravity isn't its
