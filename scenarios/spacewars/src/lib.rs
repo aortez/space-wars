@@ -626,11 +626,12 @@ pub struct DebrisState {
     pub owner_id: Option<usize>,
     pub spawn_tick: u64,
     rail_launched: bool,
-    /// A mass apart from the body's size, which it keeps as it shrinks: a
-    /// supplied round's, or the share of a round, an asteroid or a tank that
-    /// one of its chips or breakup pieces carries. Without one, a body weighs
-    /// what its radius gives, as an asteroid and a shell without a set mass
-    /// do.
+    /// A mass apart from the body's size, as the body was made: a supplied
+    /// round's, which it keeps, or the share of a round, an asteroid or a tank
+    /// that one of its chips or breakup pieces carries. A chip or a piece
+    /// loses that share in step with its radius as it wears, while its
+    /// material region keeps the whole of it. Without one, a body weighs what
+    /// its radius gives, as an asteroid and a shell without a set mass do.
     inertial_mass: Option<f32>,
     physics_id: u64,
     /// Whether a material weapon shot carries this shell (#330).
@@ -5596,9 +5597,19 @@ impl DebrisState {
         fragment
     }
 
+    /// What the body weighs now. A body weighed by its size wears away with
+    /// it, and so does the share a chip or a piece broke off with. A round
+    /// keeps its set mass.
     pub fn mass(self) -> f32 {
-        self.inertial_mass
-            .unwrap_or_else(|| debris_mass(self.radius))
+        match self.inertial_mass {
+            // The ratio first, so that a piece that hasn't worn weighs
+            // exactly its share.
+            Some(mass) if self.kind == DebrisKind::Fragment => {
+                mass * (self.radius / self.base_radius)
+            }
+            Some(mass) => mass,
+            None => debris_mass(self.radius),
+        }
     }
 
     #[cfg(test)]
@@ -11121,6 +11132,82 @@ mod tests {
                 .map(|piece| piece.mass())
                 .sum();
             assert!(close(shed + pieces), "{radius} {chips} {shed} {pieces}");
+        }
+    }
+
+    /// A chip or a breakup piece loses the share it broke off with in step
+    /// with its radius as it wears, as a body weighed by its size does, and
+    /// its body in the physics loses it too, while its material region keeps
+    /// the whole share. A round keeps its whole mass until it breaks up.
+    #[test]
+    fn a_chip_or_a_piece_wears_its_share_away_with_its_size() {
+        let mut state = init_deathmatch_no_asteroids();
+        state.debris.push(DebrisState::new(
+            DebrisKind::Asteroid,
+            Vec2::new(100.0, 100.0),
+            Vec2::ZERO,
+            DEBRIS_BOULDER_RADIUS.1,
+            ASTEROID_DAMAGE_SCALAR,
+            Color::DIM_GREY,
+        ));
+        let threshold = state.debris[0].asteroid_chip_damage_threshold();
+        damage_debris(&mut state, 0, threshold * 1.1, Vec2::X, 0x1234);
+        let fatal = state.debris[0].life_max * (1.0 - DEBRIS_DEATH_LIFE_FACTOR);
+        damage_debris(&mut state, 0, fatal, Vec2::X, 0x1234);
+        spawn_debris_breakup_fragments(&mut state);
+        assert_eq!(state.debris.len(), 5);
+        let mut round = DebrisState::new_shell(0, 0, Vec2::ZERO, Vec2::X * 300.0, 0.0);
+        round.inertial_mass = Some(weapons::ROUND_MASS);
+        state
+            .debris
+            .push(debris_breakup_fragments(&round, 42, 1, 0, 0)[0]);
+        reconcile_physics(&mut state, 1.0 / 60.0);
+        // The asteroid's chip, one of its pieces and the round's piece.
+        for index in [1, 4, 5] {
+            let fragment = state.debris[index];
+            assert_eq!(fragment.kind, DebrisKind::Fragment, "{index}");
+            let (share, radius, map) = (fragment.mass(), fragment.radius, fragment.health_map());
+            for _ in 0..3 {
+                let wear = -0.05 * state.debris[index].life_max;
+                state.debris[index].translate_life(wear);
+            }
+            reconcile_physics(&mut state, 1.0 / 60.0);
+            let fragment = state.debris[index];
+            assert!(!fragment.dead && fragment.radius < 0.8 * radius, "{index}");
+            let worn = share * fragment.radius / radius;
+            assert!((fragment.mass() - worn).abs() < share * 1.0e-5, "{index}");
+            let id = engine_rapier::world::PhysicsId::new(fragment.physics_id);
+            let body = state.physics.world.body_mass(physics::primary_body(id));
+            assert!((body.unwrap() - worn).abs() < share * 1.0e-4, "{index}");
+            assert_eq!(fragment.health_map(), map, "{index}");
+        }
+        // A chip or a piece that hasn't worn weighs exactly its share, though
+        // for some, the share times the radius, over the radius, rounds away
+        // from the share.
+        for quarters in 2..=24 {
+            for chips in 0..=2 {
+                let mut state = init_deathmatch_no_asteroids();
+                state.debris.push(DebrisState::new(
+                    DebrisKind::Asteroid,
+                    Vec2::new(100.0, 100.0),
+                    Vec2::ZERO,
+                    quarters as f32 * 0.25,
+                    ASTEROID_DAMAGE_SCALAR,
+                    Color::DIM_GREY,
+                ));
+                for salt in 0..chips {
+                    let threshold = state.debris[0].asteroid_chip_damage_threshold();
+                    damage_debris(&mut state, 0, threshold * 1.1, Vec2::X, salt);
+                }
+                let fatal = state.debris[0].life_max * (1.0 - DEBRIS_DEATH_LIFE_FACTOR);
+                damage_debris(&mut state, 0, fatal, Vec2::X, chips);
+                spawn_debris_breakup_fragments(&mut state);
+                assert!(state.debris.len() > 1, "{quarters} {chips}");
+                for piece in &state.debris[1..] {
+                    let share = piece.inertial_mass.unwrap();
+                    assert_eq!(piece.mass(), share, "{quarters} {chips}");
+                }
+            }
         }
     }
 

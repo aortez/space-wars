@@ -45,13 +45,13 @@ but left five boundary deaths in eight desktop combat cases and did not address
 external spacelings. That experiment is archived and is not the selected code.
 
 Supplied missiles now have explicit mass **1**, about 3% of a full ship. Their
-breakup pieces divide and retain that mass instead of becoming asteroid-mass
-bodies again. The collider density and existing impact calculation both use the
-same mass. The actual projectile, collision geometry, explosion motion and
-physical wreckage remain present. Pod/spaceling mass, braking and turn limits,
-asteroids, detached terrain and historical unsupplied shells keep their prior
-settings. The controlled recovery hazard uses the new missile profile when it
-runs in the material combat mode.
+breakup pieces divide that mass instead of becoming asteroid-mass bodies again,
+and each loses its share as it wears. The collider density and existing impact
+calculation both use the same mass. The actual projectile, collision geometry,
+explosion motion and physical wreckage remain present. Pod/spaceling mass,
+braking and turn limits, asteroids, detached terrain and historical unsupplied
+shells keep their prior settings. The controlled recovery hazard uses the new
+missile profile when it runs in the material combat mode.
 
 Pilot missiles still remove 40 health; the impact threshold remains 12 units/s.
 There is no extra protection window, healing or velocity clamp. Altering the
