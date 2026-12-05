@@ -1,12 +1,13 @@
 //! Where things go on the screen: the board, the panel of status and actions
-//! beside or below it, the pieces offered to a promoting pawn, the dialog
-//! that asks before a player resigns and the cards of chess's menu.
+//! beside or below it, a timed game's clocks, the pieces offered to a
+//! promoting pawn, the dialog that asks before a player resigns and the
+//! cards of chess's menu.
 //!
 //! The world's units are the view's pixels, with the origin at the view's
 //! bottom left and y up. The client draws text in pixels, so text sized here
 //! keeps its size against the board.
 
-use engine_chess::Square;
+use engine_chess::{Color, Square};
 use engine_chess_board::{Board, Orientation, TooSmall};
 use engine_common::{RenderPoint, RenderRect};
 
@@ -45,6 +46,16 @@ const PANEL: f32 = 9.0;
 /// The width of the dialog and of the menu's cards, as a share of the
 /// board's side.
 const DIALOG: f32 = 0.84;
+
+/// The size of a clock, in text sizes: room for its longest time, such as
+/// `0:09.9`, with a little to spare around it. Clocks stand a line apart.
+const CLOCK_WIDTH: f32 = 4.4;
+const CLOCK_HEIGHT: f32 = 1.2;
+
+/// The pointer at the clock that runs, on the clock's left: its width, and
+/// the gap between it and the clock, in text sizes.
+const POINTER: f32 = 0.5;
+const POINTER_GAP: f32 = 0.3;
 
 /// The size of the view the screen is laid out for, in pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -198,6 +209,8 @@ pub struct Layout {
     area: RenderRect,
     board: Result<Board, TooSmall>,
     status: RenderRect,
+    /// White's clock, then Black's.
+    clocks: [RenderRect; 2],
     actions: [RenderRect; ActionKind::ALL.len()],
     dialog: Dialog,
     margin: f32,
@@ -269,12 +282,31 @@ impl Layout {
             });
             (Arrangement::Below, area, status, actions)
         };
+        // Black's clock stands over White's, as Black's side of the board is
+        // the top. Beside the board, the clocks stand under the status, with
+        // room on their left for the pointer. Below it, they stand at the
+        // right of the status's first two lines, whose words leave room for
+        // them and the pointer.
+        let (width, height) = (CLOCK_WIDTH * text, CLOCK_HEIGHT * text);
+        let (left, top) = match arrangement {
+            Arrangement::Beside => (
+                status.min.x + (POINTER + POINTER_GAP) * text,
+                status.min.y - margin,
+            ),
+            Arrangement::Below => (
+                status.max.x - width,
+                status.max.y - (LINE - CLOCK_HEIGHT) / 2.0 * text,
+            ),
+        };
+        let black = rect(left, top - height, width, height);
+        let white = rect(left, top - LINE * text - height, width, height);
         Self {
             view,
             arrangement,
             area,
             board: Board::fit(area, view.height, Orientation::WhiteAtBottom),
             status,
+            clocks: [white, black],
             actions,
             dialog: dialog(area, margin, text, button),
             margin,
@@ -304,6 +336,24 @@ impl Layout {
     /// Where the lines of status go.
     pub fn status(&self) -> RenderRect {
         self.status
+    }
+
+    /// Where `color`'s clock goes, in a timed game.
+    pub fn clock(&self, color: Color) -> RenderRect {
+        match color {
+            Color::White => self.clocks[0],
+            Color::Black => self.clocks[1],
+        }
+    }
+
+    /// Where the pointer at `color`'s clock goes, while the clock runs: on
+    /// its left, as tall as its words.
+    pub fn pointer(&self, color: Color) -> RenderRect {
+        let clock = self.clock(color);
+        let middle = centre(clock).y;
+        let right = clock.min.x - POINTER_GAP * self.text;
+        let width = POINTER * self.text;
+        rect(right - width, middle - width, width, 2.0 * width)
     }
 
     /// Where the panel shows `kind`, when it is offered.

@@ -165,6 +165,14 @@ impl Clocks {
         }
     }
 
+    /// The time `color` has left, to change.
+    pub fn left_mut(&mut self, color: Color) -> &mut Duration {
+        match color {
+            Color::White => &mut self.white,
+            Color::Black => &mut self.black,
+        }
+    }
+
     /// The clocks to the whole millisecond below, as a document holds them.
     fn in_millis(self) -> Self {
         let millis = |time: Duration| Duration::from_millis(time.as_millis() as u64);

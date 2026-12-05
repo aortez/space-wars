@@ -116,6 +116,7 @@ fn row_name(row: Row) -> &'static str {
         Row::Mode => "mode",
         Row::Side => "side",
         Row::Level => "level",
+        Row::Time => "time",
         Row::White => "white",
         Row::Black => "black",
         Row::Start => "start",

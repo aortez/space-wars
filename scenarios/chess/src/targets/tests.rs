@@ -39,7 +39,7 @@ fn every_target() -> Vec<Target> {
 #[test]
 fn an_activation_carries_its_target_in_two_bytes() {
     let every = every_target();
-    assert_eq!(every.len(), 13 + 5 + 64 + 3 + 2 + 4);
+    assert_eq!(every.len(), 14 + 6 + 64 + 3 + 2 + 4);
     for target in every {
         let action = ChessAction::Activate(target).encode();
         assert_eq!(
@@ -53,7 +53,7 @@ fn an_activation_carries_its_target_in_two_bytes() {
     for (kind, index) in [
         (0, 0),
         (7, 0),
-        (1, 13),
+        (1, 14),
         (2, start),
         (3, 64),
         (4, 3),
@@ -267,6 +267,8 @@ fn the_targets_are_what_the_screen_shows_and_the_cursor_is_on_one() {
             Target::Row(Row::Side),
             Target::Previous(Row::Level),
             Target::Row(Row::Level),
+            Target::Previous(Row::Time),
+            Target::Row(Row::Time),
             Target::Row(Row::Start),
             Target::Row(Row::Back),
         ]
