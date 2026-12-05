@@ -7,8 +7,9 @@ the controls: a cursor, the piece picked up and any choice that is open. The
 rules stay with `engine-chess`, which decides what is legal, and
 `engine-chess-board` draws the board
 ([Chess board drawing](chess-board.md)). Chess's menu starts the games, for
-people to play or for two computers to watch ([The menu](#the-menu)). Chess
-keeps the last game that people played, for them to continue later
+people to play or for two computers to watch ([The menu](#the-menu)). A game
+for people may be timed ([Timed games](#timed-games)). Chess keeps the last
+game that people played, for them to continue later
 ([The kept game](#the-kept-game)). The launcher offers chess, and the client
 saves the kept game ([In the client](#in-the-client)).
 
@@ -39,7 +40,7 @@ the lines there are stand one under another:
 | Line | What it says |
 | --- | --- |
 | The turn or the result | White to move, Black to move, White wins, Black wins, Draw |
-| What explains it | Check, Claiming a draw, Computer's turn, Checkmate, White resigned, Black resigned, Stalemate, Too few pieces, Repetition, 75-move rule, Threefold claim, 50-move claim |
+| What explains it | Check, Claiming a draw, Computer's turn, Checkmate, White resigned, Black resigned, White timed out, Black timed out, Stalemate, Too few pieces, Repetition, 75-move rule, Threefold claim, 50-move claim, Too few to mate |
 | A notice, in amber | Not your piece, Can't go there, No legal moves, No claim moves, Not your turn, Game is over |
 | Or what to do next | Pick a piece, Pick the move |
 | Or, as two computers show their result, when they play again | Next game in 10, down to Next game in 1 |
@@ -54,6 +55,16 @@ player to move may claim a draw, Resign, while a person plays, and Menu,
 which opens chess's menu. When the game allows neither a claim nor a
 resignation, as after it ends, the panel offers only Menu. Below the board,
 the buttons run across the view, which may be wider than the board.
+
+A timed game's panel also shows both clocks, Black's over White's, as
+Black's side of the board is the top. Beside the board, they stand under
+the status. Below the board, they stand at the right of the status's first
+two lines, whose words leave room for them. Each shows its side's time on
+its side's colour, in minutes and seconds, as `4:59`, and under ten seconds
+in tenths too, as `0:09.5`. A pointer at its left marks the clock that
+runs. An untimed game shows no clocks, and its screen is as it was.
+
+![A timed game with Black's clock running under ten seconds, and the same game once Black's time has run out, on an 800×480 screen](screenshots/chess-standalone/clocks-800x480.png)
 
 The board shows its own marks: the last move, the piece picked up and the
 squares it may reach, a check and the result. The screen adds these:
@@ -132,7 +143,7 @@ the menu closes.
 | Page | Rows |
 | --- | --- |
 | Chess | Continue Game while the kept game is unfinished and not in play, New Game, Watch Computers, Retry saving while the kept game cannot be written, and Back to game when the menu was opened over a game |
-| New Game | One player or Two players. For one player, Play as White or Black, and Computer: Easy, Normal or Hard. Then Start and Back |
+| New Game | One player or Two players. For one player, Play as White or Black, and Computer: Easy, Normal or Hard. Then Time: Off, 3m + 2s, 5m + 3s, 10m + 5s or 15m + 10s, and Start and Back |
 | Watch Computers | White and Black, each Easy, Normal or Hard. Then Start and Back |
 | Replace saved game? | Under the title, why it asks: It is not finished, or It cannot be read. Then Replace and Back |
 
@@ -172,9 +183,9 @@ nothing.
 
 While the kept game is unfinished and is not the game in play, the menu's
 first page offers Continue Game above New Game, with the cursor on it.
-Continue puts the game back as it was kept, with its players and the seed
-of the computer's play, so the computer plays on as it would have. A
-finished game, won, drawn or resigned, is not offered.
+Continue puts the game back as it was kept, with its players, the seed of
+the computer's play and a timed game's clocks, so the computer plays on as
+it would have. A finished game, won, drawn or resigned, is not offered.
 
 A new game for people takes the kept game's place. While that game is
 unfinished, or the save that the client found cannot be read, Start asks
@@ -188,6 +199,60 @@ saved" in amber, once no notice and nothing to do next needs the line. The
 menu's first page then offers Retry saving, which tries the write again and
 goes back to the game. Play goes on meanwhile, and each later action tries
 the write again too.
+
+## Timed games
+
+A game for people may be timed (#401). The New Game page's Time row offers
+Off, the default, then 3m + 2s, 5m + 3s, 10m + 5s and 15m + 10s: minutes
+for each side, and seconds more for each of their moves, the increment.
+There are no other time controls. Like the page's other choices, the row
+lasts from one game to the next. A game to watch is never timed, whatever
+the row says, and two computers still show their result for 10 seconds.
+An untimed game plays as it always has.
+
+Each side has a clock, the computer's included. The clocks count time in
+play, the sum of the scenario's steps, 60 a second, so a change to the wall
+clock neither adds nor takes time. The clock of the side to move runs while
+the game is played, from its first step, so White's clock starts as the
+game begins. The clocks stop while chess's menu is open, while play is
+paused, while chess is left or closed, and once the game is over.
+
+The mover's clock gains the increment as the game accepts the move, and the
+other clock runs from then, while the move still slides across the board.
+A claim or a resignation adds nothing, and ends the game, which stops both
+clocks. The mover's clock keeps running while a promotion's choice, a claim
+waiting for its move or the question before a resignation is open.
+
+When the clock of the side to move runs out, the game ends at once, and
+the rules judge the result (`Game::run_out_of_time`). The side whose time
+ran out loses, and the status says "White timed out" or "Black timed out".
+The game is drawn instead, "Too few to mate", when the other side could
+never checkmate with what it has left. Such a side has no pawns, rooks or
+queens, and has its king alone, or one knight while the side whose time ran
+out has nothing but queens beside its king, or only bishops, all on squares
+of one colour, while the side whose time ran out has no pawns, no knights
+and no bishops on the other colour. A piece picked up is put down, and the
+computer's turn ends.
+
+The computer's turns count on its clock as a person's do. Its levels, its
+search's budget and its least pace, `MOVE_INTERVAL`, are as they were, so
+what it plays never depends on its clock. A turn takes a second from its
+clock at Easy and Normal, and 1.05 s at Hard on a machine that keeps up
+([The computer](#the-computer)). On the Picade, the slowest of 750 Hard
+moves took 1.42 s ([On a Raspberry Pi 4](#on-a-raspberry-pi-4)). Every
+preset adds at least 2 s a move, so the computer's clock gains on each of
+its moves, and could run out only on a machine whose moves at Hard took
+more than 2 s.
+
+The kept game holds its time control and both clocks: as they stood after
+each action, and as they stand when play pauses and when chess closes.
+Continue resumes them, after leaving chess or a restart of the client, and
+the time between counts for nobody. A client that is killed loses only the
+time since the file was last written, which the player whose clock ran
+keeps. A pause holds the computer's turn, which goes on as play resumes.
+A turn cut short by leaving chess or by a restart begins again when the
+game goes on, as it always has, so the computer's clock keeps what the cut
+turn took and pays for a whole turn again.
 
 ## In the client
 
@@ -206,28 +271,32 @@ The client saves the kept game in `chess-game.json` in its config
 directory, beside the settings: `$SPACEWARS_CONFIG_DIR`, or else
 `~/.config/spacewars/` on Linux. It reads the file as chess opens and logs
 what it found: "chess has no game kept", "chess found its game kept" with
-the game's number, its actions and whether it is finished, or "chess
-cannot read the game it kept" with the reason. After each update, it gives
-`engine-chess-save`'s slot each newer checkpoint of the kept game. The
-slot's own thread writes it, so play never waits for the disk. Each write
-replaces the whole file through a temporary file beside it, so the file
-always holds a whole game. A file that cannot be read is copied aside, to
-`chess-game.json.bad`, before a new game replaces it.
+the game's number, its actions, whether it is finished and whether it is
+timed, or "chess cannot read the game it kept" with the reason. After each
+update, it gives `engine-chess-save`'s slot each newer checkpoint of the
+kept game. The slot's own thread writes it, so play never waits for the
+disk. Each write replaces the whole file through a temporary file beside
+it, so the file always holds a whole game. A file that cannot be read is
+copied aside, to `chess-game.json.bad`, before a new game replaces it.
 
 When play pauses, and as chess closes, the client waits up to a second for
-the kept game to reach the disk. It logs "chess's game did not reach the
-disk" if the game has not. The wait on pausing serves Restart on the pause
-menu, which opens chess anew, reading the file, before the old chess
-closes. Without a config directory, chess plays without keeping its
-game.
+the kept game to reach the disk, a timed game with its clocks as they stand
+then. It logs "chess's game did not reach the disk" if the game has not.
+The wait on pausing serves Restart on the pause menu, which opens chess
+anew, reading the file, before the old chess closes. R restarts chess in
+play the same way, and the host pauses the old chess before it opens the
+new one, so its clocks reach the file first. Without a config directory,
+chess plays without keeping its game.
 
 A test or a demonstration can start from a game written by hand. In a
 config directory of its own, `chess-game.json` may hold any game that the
 rules allow, from any position, with a person on at least one side, as
 [`engine-chess-save`](../crates/engine-chess-save/src/lib.rs) describes the
-document. Chess offers to continue it as it opens, with the players and the
-seed it names, and from then on keeps it as it keeps any game. A document
-whose moves do not lead where it says is a save that cannot be read.
+document. An untimed game's document is of version 1, and a timed game's of
+version 2, with its clocks. Chess offers to continue it as it opens, with
+the players, the seed and the clocks it names, and from then on keeps it as
+it keeps any game. A document whose moves do not lead where it says is a
+save that cannot be read.
 
 | | Keyboard | Controller |
 | --- | --- | --- |
@@ -270,10 +339,11 @@ JSON object, as of the host's last update, paused or not. Its `version` is
 | `position`, `side_to_move`, `move_number`, `check` | The position as FEN, the side to move, the number of the move to come, and whether the side to move is in check |
 | `last_move` | The last move played, as `e2e4` or `e7e8q` |
 | `search` | While the computer is to move, `thinking`, or `chosen` once its move waits only for the interval |
-| `result` | How the game ended, in the words of the Clock's chess: `{"winner": "white", "by": "checkmate"}`, with no winner for a draw |
+| `clock` | A timed game's clocks, or null for an untimed game: the time control as `base_ms` and `increment_ms`, the time each side has left as `white_ms` and `black_ms`, and `running`, the side whose clock runs, which is null once the game is over and while chess's menu is open |
+| `result` | How the game ended, in the words of the Clock's chess: `{"winner": "white", "by": "checkmate"}`, with no winner for a draw. A loss on time is `timeout`, and the draw against a side that could never checkmate is `timeout-vs-insufficient-material` |
 | `next_game_in_ms` | While two computers show their result, the time before they play again |
 | `menu` | The menu's page while it is open: `entry`, `new-game`, `watch` or `replace` |
-| `setup` | What the menu's pages have chosen: `mode`, `one-player` or `two-players`, the person's `side`, the computer's `level`, and the levels of `white` and `black` in a game to watch |
+| `setup` | What the menu's pages have chosen: `mode`, `one-player` or `two-players`, the person's `side`, the computer's `level`, the `time`, `off` or a preset as `5+3`, and the levels of `white` and `black` in a game to watch |
 | `kept`, `kept_on_board` | The game kept for people, `none`, `unfinished`, `finished` or `unreadable`, and whether it is the game on the board |
 | `save` | The kept game's file: `off` without a config directory, `saved`, `saving` while a write is under way, or `failed` until a write succeeds |
 
@@ -292,7 +362,7 @@ waits for that. Each control is named after `gameplay.chess.`:
 | Where | Controls |
 | --- | --- |
 | The menu's rows | `continue`, `new-game`, `watch`, `retry`, `back-to-game`, `start`, `replace` and `back`, as the page shows them |
-| The menu's choices | `mode`, `side`, `level`, `white` and `black`, each as `.previous` and `.next`, with the choice as their value |
+| The menu's choices | `mode`, `side`, `level`, `time`, `white` and `black`, each as `.previous` and `.next`, with the choice as their value |
 | The board | `square.a1` to `square.h8`, with the piece on the square as the value, such as `White pawn`, or `White pawn, picked up` |
 | The panel | `claim-draw`, `resign` and `menu`, while the panel offers them |
 | The question before a resignation | `dialog.resign` and `dialog.cancel` |
@@ -341,7 +411,8 @@ chose once the search has finished and a second has passed since the move
 before, or since the game began. That second, `MOVE_INTERVAL`, lets the
 people at the board follow each move. A search that takes longer makes the
 move later still. The interval never cuts a search short, and the search's
-budget does not depend on it.
+budget does not depend on it. In a timed game, each turn counts on the
+computer's clock ([Timed games](#timed-games)).
 
 The search looks at 16,000 positions, `SEARCH_QUOTA`, for each tick of play.
 A Raspberry Pi 4 searches 0.9 to 1.4 million positions a second, so a quota
@@ -481,7 +552,14 @@ The scenario's own tests cover:
   before a new game replaces an unfinished game or a save that cannot be
   read, for its own reason; and Retry saving, offered only while a write has
   failed;
-- the layout at five sizes, with the menu's card;
+- timed games: only the clock of the side to move runs, from the game's
+  start; the increment as the game accepts a move, by the controls or the
+  computer; the clocks stopped under the menu and once the game is over; a
+  loss on time, which puts down a piece picked up, and the draw against a
+  lone king; the computer's clock gaining on each of six moves at Hard and
+  3m + 2s; the Time row, with games to watch never timed; a timed game kept
+  with its clocks, and Continue; and what a clock shows;
+- the layout at five sizes, with the menu's card and a timed game's clocks;
 - every line of status, with Not saved after a notice and what to do next,
   and the countdown to two computers' next game, rounded up, the panel, the
   cursor's ring, the veil, the picker, the dialog and the menu's card in the
@@ -502,7 +580,7 @@ The scenario's own tests cover:
   levels, with a number and a seed of its own. A game with a person in it
   stays as it ended.
 
-`ui_render_tests::chess` in `engine-client` draws sixteen screens at
+`ui_render_tests::chess` in `engine-client` draws eighteen screens at
 800×480, 1024×768 and 480×800. It draws them through the CPU raster and the vector
 adapters, with the client's text overlay. The screens are these:
 
@@ -516,16 +594,20 @@ adapters, with the client's text overlay. The screens are these:
 - checkmate and stalemate;
 - a knight halfway across;
 - the computer's turn;
+- a timed game with Black's clock running, and the same game once Black's
+  time has run out;
 - the menu as chess opens on it, the setup of a new game, the setup of a
   game to watch, and the menu over a game.
 
 The test checks three things in each capture. Nothing is drawn along the
 view's edges, so no line of status runs out of its panel. The status, or
 the menu's title, is written. The cursor's ring shows in its colour, around
-the menu's row it is on while the menu is open. The GPU scene must also plan
-and tessellate each frame. The two adapters differ only where a piece's edge
-falls between pixels: the CPU raster draws the pieces' cells crisp, and the
-vector adapter blends their edges.
+the menu's row it is on while the menu is open. In the timed screens, it
+also checks each clock's ground and time, and the pointer at the clock that
+runs. The GPU scene must also plan and tessellate each frame. The two
+adapters differ only where a piece's edge falls between pixels: the CPU
+raster draws the pieces' cells crisp, and the vector adapter blends their
+edges.
 
 `host::chess_tests` in `engine-client` plays through the host as the
 window feeds it: keys, both controllers' seats, clicks on the window and
@@ -563,12 +645,17 @@ the control API's activations.
   the person resigns, it is offered no more.
 - A game that cannot be written says Not saved, and play goes on, until
   Retry saving writes it.
+- A timed game's clocks reach the file as play pauses, once, and stand
+  still through the pause. Restart from the pause menu and R in play each
+  open chess anew on the clocks as they stood, and Continue resumes them.
+  Closing chess writes them as they stand.
 - A pause, however long, stops the time before two computers play again.
 - Chess's line of `status`, whole as chess opens, then through the menu's
   pages and choices, a game against the computer while its search thinks
   and chooses, a resignation, a check, a stalemate, and two computers'
   checkmate with the time before they play again. The file's state follows
-  a failed write and the retry that succeeds.
+  a failed write and the retry that succeeds. A timed game's line gives its
+  clocks and the Time row's choice, and names a loss on time and the draw.
 
 `host::pizza_tests` checks that the host gives chess's activations to
 chess alone. `ipc::chess` checks the control socket's side: `ui state`
@@ -592,8 +679,8 @@ SPACEWARS_CHESS_SCREEN_ARTIFACTS=target/chess-screen \
 ```
 
 The images on this page are vector captures, the closest the tests come to
-the cabinets' GPU scene, but for the one under
-[Qualification](#qualification), which a real client took.
+the cabinets' GPU scene, but for the two under
+[Qualification](#qualification), which real clients took.
 
 ## Qualification
 
@@ -666,3 +753,64 @@ All 134 checks passed.
 The records and the scripts stay on the workstation, under
 `target/chess-benchmarks/workstation-400-20261204/` and
 `target/chess-benchmarks/tools-400-20261204/`.
+
+### Timed games
+
+On 2026-12-05, for #401, scripts of the same kind played timed chess in
+real clients built with `--profile ci` from 4114a688, the last commit of
+#868, which main took unchanged as e4726302. They ran on the workstation
+under Xvfb. Of 251 checks, 250 passed.
+The one that failed expected Black's clock to stand still just after the
+computer's first move. The clock had rightly run for a moment, and that
+session passed in full when run again with the expectation corrected.
+
+- **Every route, both renderers, three sizes.** At 800×480, 1024×768 and
+  480×800, through the raster and the vector renderer, one route set up
+  games for two people on the menu, each route at least once. An untimed
+  game showed no clocks, `status` gave it none, and its file was of
+  version 1. The route turned the Time row through each preset, round to
+  Off and back, and started a game at one of them, each preset at least
+  once. White's clock ran from the start. Taps, the control API, keys and
+  a controller each played a move for each side, and each of the 48 moves
+  gave the mover the preset's increment as it was played, less the 0 to
+  117 ms between reading the clock and playing the move. Both clocks
+  showed on their grounds, with the pointer at the one that ran. A pause
+  and chess's menu each stopped both clocks, which ran again after, and
+  the pause wrote them to the file as they stood. Last, each session
+  continued a timed game written by hand, with 12 s left for the side to
+  move. Its clock showed tenths for its last ten seconds, and it lost on
+  time, or drew where the other side had too little to mate, as the file
+  then said.
+- **A whole preset.** A controller set up a game as Black against Easy at
+  3m + 2s. The computer moved and the person never did, and Black's three
+  minutes ran out in 180 s of real time, both times the session ran: a
+  loss on time.
+- **The computer's clock.** A person played the computer at each level and
+  each preset, as White and as Black in turn, choosing each move at once
+  as Normal would, to the game's end or to 40 of the computer's moves. Of
+  the computer's 385 moves, each took 1.000 to 1.001 s from its clock at
+  Easy and Normal, and 1.000 to 1.051 s at Hard. Its clock gained on every
+  move, and never ran out. Easy lost its four games, Normal won one and
+  Hard two, and five reached 40 moves unfinished.
+- **The kept game.** A person's game against Normal at 5m + 3s kept its
+  clocks through a pause, a visit to the Clock, chess's menu, R in play, a
+  restart of the client and a kill. Continue resumed the clocks as they
+  stood each time, but for the kill, after which the person had back the
+  3 s since the last write. A computer's turn cut short by leaving began
+  again on Continue, and took a whole second from its clock as it stood.
+- **R in play.** A first probe found that R, which restarts chess without
+  the pause menu, brought a timed game back with its clocks as of its last
+  action, as the host opened the new chess before the old one wrote its
+  clocks. #868 fixed that before it merged, and the run above is of the
+  fixed client.
+
+No device was measured again: the clocks add no search work, and the
+computer's pace on a Pi 4 is above
+([On a Raspberry Pi 4](#on-a-raspberry-pi-4)). The Pi 5 was left out, as
+it was for #400.
+
+![A timed game's last ten seconds in real clients at 800×480, 1024×768 and 480×800, through the raster renderer above and the vector renderer below, scaled to the same height](screenshots/chess-standalone/clocks-two-renderers.png)
+
+The records and the scripts stay on the workstation, under
+`target/chess-benchmarks/workstation-401-20261205/` and
+`target/chess-benchmarks/tools-401-20261205/`.
