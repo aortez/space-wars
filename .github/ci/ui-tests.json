@@ -3,6 +3,7 @@
     "attached::attached_workflows_preserve_automatic_clock_and_recover_failed_checks",
     "attached::attached_workflows_preserve_launcher_running_and_paused_sessions",
     "autostart::autostart_clock_launch_and_disable_smoke",
+    "chess::chess_starts_plays_and_resigns_through_its_controls_smoke",
     "clock::aquarium_preview_pause_enablement_and_restart_use_the_public_ui",
     "clock::arena_residents_share_a_visit_refuse_what_has_no_room_and_end_with_the_run",
     "clock::cell_swap_preview_and_saved_switch_use_the_public_controls",

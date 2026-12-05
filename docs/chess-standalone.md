@@ -270,6 +270,40 @@ JSON object, as of the host's last update, paused or not. Its `version` is
 The screen shows people only what they need to play. The seed, the search
 and the file are the line's alone.
 
+### Chess's controls
+
+While chess is played, the control socket's `ui state` lists what a tap
+may reach on chess's screen as the `gameplay` screen's controls, in the
+order the screen shows them. `ui activate` reaches one as a tap on it
+would: the host gives chess the control's target at its next update, and
+chess takes it by the path its taps take. The answer, the new `ui state`,
+waits for that. Each control is named after `gameplay.chess.`:
+
+| Where | Controls |
+| --- | --- |
+| The menu's rows | `continue`, `new-game`, `watch`, `retry`, `back-to-game`, `start`, `replace` and `back`, as the page shows them |
+| The menu's choices | `mode`, `side`, `level`, `white` and `black`, each as `.previous` and `.next`, with the choice as their value |
+| The board | `square.a1` to `square.h8`, with the piece on the square as the value, such as `White pawn`, or `White pawn, picked up` |
+| The panel | `claim-draw`, `resign` and `menu`, while the panel offers them |
+| The question before a resignation | `dialog.resign` and `dialog.cancel` |
+| A promotion | `promotion.queen`, `promotion.rook`, `promotion.bishop` and `promotion.knight` |
+
+`selected_control` is the control the cursor is on. On a row that holds a
+choice, it is the row as a whole, such as `gameplay.chess.level`, as it is
+for the Clock's rows. A view too small for the board lists no controls.
+One activation waits at a time. It fails if play pauses before chess takes
+it, or after 2 seconds if the host has not given it to chess, which then
+never does.
+
+From the menu that chess opens on, with no unfinished game kept, these
+start a game against the computer at Easy and play e2e4:
+
+```sh
+for control in new-game level.previous start square.e2 square.e4; do
+    spacewars-cli ui activate "gameplay.chess.$control" --expect-screen gameplay
+done
+```
+
 ## Moves in motion
 
 A move slides across the board in 250 ms, half the time the Clock's birds
@@ -342,6 +376,10 @@ The scenario's own tests cover:
 - claims, resignation, the computer's turn and finished games;
 - the cursor's way to the panel and back, and its timing;
 - buttons held through a choice, an interruption or a new game;
+- reaching each target that each kind of screen shows, in all three
+  screens, as the control API does, which does what a tap on the target
+  does; the targets each screen shows, the one the cursor is on, the
+  actions that carry them, and targets off the screen doing nothing;
 - the menu: each page and its rows, choices by buttons and by taps, Back and
   taps off the card, the game waiting under the menu, the choices kept from
   one game to the next, the number and seed of each game it starts, buttons
@@ -401,20 +439,27 @@ falls between pixels: the CPU raster draws the pieces' cells crisp, and the
 vector adapter blends their edges.
 
 `host::chess_tests` in `engine-client` plays through the host as the
-window feeds it: keys, both controllers' seats and clicks on the window.
+window feeds it: keys, both controllers' seats, clicks on the window and
+the control API's activations.
 
-- The keyboard, the first controller's D-pad, the second controller's stick
-  and taps on each backend's frame each play en passant, castling both
-  ways, a capture that promotes to a knight and a plain move. Each gives
-  the game that playing the moves directly gives.
+- The keyboard, the first controller's D-pad, the second controller's
+  stick, taps on each backend's frame and the control API each play en
+  passant, castling both ways, a capture that promotes to a knight and a
+  plain move. Each gives the game that playing the moves directly gives.
 - The keys claim a draw as the position stands, a controller claims one by
   naming its move, the other resigns through the dialog, and taps resign
-  as the window takes each of the three sizes.
-- The keyboard, the first controller's D-pad, the second controller's stick
-  and taps each set up a game on the menu in each of the three sizes: one
-  player as Black against Hard, two computers at Easy and Hard, two players,
-  and one player against Easy. Each then opens the menu from the panel and
-  goes back to its game. A person plays the computer through the menu.
+  as the window takes each of the three sizes. The control API claims by
+  naming a move, and resigns after cancelling once.
+- The keyboard, the first controller's D-pad, the second controller's
+  stick, taps and the control API each set up a game on the menu in each
+  of the three sizes: one player as Black against Hard, two computers at
+  Easy and Hard, two players, one player against Easy, and two computers
+  at Hard and Easy. Each then opens the menu from the panel and goes back
+  to its game. A person plays the computer through the menu.
+- Chess's controls for the control API on each kind of screen: their
+  names, labels and values, a piece picked up and put down, the one the
+  cursor is on, and each naming one target. An activation waits for the host's next update, one at a time;
+  a pause, another request or chess closing drops it.
 - Escape goes back from each of the six things it closes, the menu and its
   pages among them, before it pauses, and each opens again after the pause.
   On the menu that chess opens on, Escape pauses at once.
@@ -435,6 +480,19 @@ window feeds it: keys, both controllers' seats and clicks on the window.
   and chooses, a resignation, a check, a stalemate, and two computers'
   checkmate with the time before they play again. The file's state follows
   a failed write and the retry that succeeds.
+
+`host::pizza_tests` checks that the host gives chess's activations to
+chess alone. `ipc::chess` checks the control socket's side: `ui state`
+lists chess's controls, and `ui activate` answers once the host has given
+chess the control, or fails when chess did not take it, when it waited too
+long, or while another activation waits.
+
+`ui_control_functional`'s `chess` smoke test, which runs on every pull
+request, drives a real client through the control socket alone. It starts
+chess from the launcher, sets up a game against the computer at Easy on the
+menu, plays e2e4 by its squares and waits for the computer's answer. It
+then resigns through the dialog, and finds chess's controls gone once play
+pauses.
 
 To keep every capture, with an `index.html` that shows them, set
 `SPACEWARS_CHESS_SCREEN_ARTIFACTS` to a directory:

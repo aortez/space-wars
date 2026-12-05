@@ -29,7 +29,7 @@ mod surface_sortie;
 mod terrain_grains;
 mod terrain_lab;
 
-pub(crate) use chess::ChessStatus;
+pub(crate) use chess::{ChessControls, ChessStatus};
 pub use clock::benchmark::{ClockBenchmarkCase, ClockBenchmarkConfig, ClockBenchmarkTheme};
 pub use spacewars::SpacewarsBenchmarkCase;
 
@@ -316,6 +316,11 @@ pub trait ClientScenario {
 
     /// Chess's state for the control API's `status`.
     fn chess_status(&self) -> Option<ChessStatus> {
+        None
+    }
+
+    /// What chess's screen offers the control API's `ui state`.
+    fn chess_controls(&self) -> Option<ChessControls> {
         None
     }
 

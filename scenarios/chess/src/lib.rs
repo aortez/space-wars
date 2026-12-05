@@ -6,7 +6,9 @@
 //! screen. The game alone decides what is legal. The controls only choose
 //! actions for it, from presses of [`Button`]s, which keyboards and
 //! controllers map onto, and from taps. A tap on a square does what moving
-//! the cursor there and pressing Confirm would.
+//! the cursor there and pressing Confirm would. A tap reaches the
+//! [`Target`] under it, and the control API reaches targets by the same
+//! path ([`targets`]).
 //!
 //! The controls act for a person only on that person's turn, in a game that
 //! is still on, and only in the position they were used in: once the game
@@ -41,13 +43,15 @@ pub mod keys;
 pub mod layout;
 pub mod menu;
 pub mod screen;
+pub mod targets;
 #[cfg(test)]
 mod tests;
 
 use std::time::Duration;
 
 use engine_chess::{
-    Action as GameAction, ActionError, Color, Game, PieceKind, Position, Revision, Transition,
+    Action as GameAction, ActionError, Color, Game, PieceKind, Position, Revision, Square,
+    Transition,
 };
 use engine_chess_board::Presentation;
 use engine_chess_save::{Found, GameId};
@@ -57,13 +61,15 @@ use engine_common::{
 
 use computer::Turn;
 pub use computer::{MOVE_INTERVAL, SEARCH_QUOTA};
-use controls::{Chosen, Context, Controls};
+use controls::{Chosen, Context, Controls, Focus, Modal};
 pub use engine_chess::search::Level;
 pub use engine_chess_save::{Player, Players};
 use kept::Kept;
 pub use keys::{Button, Buttons};
+use layout::DialogButton;
 pub use layout::{Layout, View};
 use menu::{Menu, Pick};
+pub use targets::Target;
 
 /// The pieces a pawn may become, in the order they are offered.
 pub const PROMOTIONS: [PieceKind; 4] = [
@@ -127,6 +133,8 @@ pub enum ChessAction {
     /// Play was interrupted, by a pause, a menu or the window losing focus.
     /// Whatever is held now must be let go before it acts.
     Interrupt,
+    /// What a tap on the target would do, as from the control API.
+    Activate(Target),
 }
 
 /// The version of the actions' payloads, their first byte.
@@ -134,6 +142,7 @@ const ACTION_VERSION: u8 = 1;
 const ACTION_HOLD: u32 = 1;
 const ACTION_PRESS: u32 = 2;
 const ACTION_INTERRUPT: u32 = 3;
+const ACTION_ACTIVATE: u32 = 4;
 
 impl ChessAction {
     pub fn encode(self) -> Action {
@@ -143,6 +152,10 @@ impl ChessAction {
                 Action::scenario(ACTION_PRESS, vec![ACTION_VERSION, button.index()])
             }
             Self::Interrupt => Action::scenario(ACTION_INTERRUPT, vec![ACTION_VERSION]),
+            Self::Activate(target) => {
+                let [kind, index] = target.to_bytes();
+                Action::scenario(ACTION_ACTIVATE, vec![ACTION_VERSION, kind, index])
+            }
         }
     }
 
@@ -155,6 +168,9 @@ impl ChessAction {
             (ACTION_HOLD, &[ACTION_VERSION, bits]) => Buttons::from_bits(bits).map(Self::Hold),
             (ACTION_PRESS, &[ACTION_VERSION, index]) => Button::from_index(index).map(Self::Press),
             (ACTION_INTERRUPT, &[ACTION_VERSION]) => Some(Self::Interrupt),
+            (ACTION_ACTIVATE, &[ACTION_VERSION, kind, index]) => {
+                Target::from_bytes(kind, index).map(Self::Activate)
+            }
             _ => None,
         }
     }
@@ -251,6 +267,52 @@ impl ChessState {
 
     pub fn layout(&self) -> &Layout {
         &self.layout
+    }
+
+    /// What a tap may reach on the screen now, in the order the screen
+    /// shows them: the menu's rows, with the choice before ahead of each row
+    /// that holds a choice; the options of a choice open; or the squares,
+    /// from a1 to h8, and then the panel's actions. A view too small for
+    /// the board shows none.
+    pub fn targets(&self) -> Vec<Target> {
+        if self.layout.board().is_none() {
+            return Vec::new();
+        }
+        if self.menu.is_open() {
+            return self
+                .menu
+                .rows()
+                .into_iter()
+                .flat_map(|row| {
+                    let previous = row.is_choice().then_some(Target::Previous(row));
+                    previous.into_iter().chain([Target::Row(row)])
+                })
+                .collect();
+        }
+        match self.controls.modal() {
+            Some(Modal::Promotion { .. }) => (0..PROMOTIONS.len()).map(Target::Promotion).collect(),
+            Some(Modal::Resign { .. }) => DialogButton::ALL.map(Target::Dialog).to_vec(),
+            None => (0..8)
+                .flat_map(|rank| (0..8).filter_map(move |file| Square::new(file, rank)))
+                .map(Target::Square)
+                .chain(self.controls.offers().kinds().map(Target::Action))
+                .collect(),
+        }
+    }
+
+    /// The target that the cursor is on, which Confirm reaches.
+    pub fn focused(&self) -> Target {
+        if self.menu.is_open() {
+            return Target::Row(self.menu.focus());
+        }
+        match self.controls.modal() {
+            Some(Modal::Promotion { choice, .. }) => Target::Promotion(choice),
+            Some(Modal::Resign { choice, .. }) => Target::Dialog(choice),
+            None => match self.controls.focus() {
+                Focus::Board => Target::Square(self.controls.cursor()),
+                Focus::Action(kind) => Target::Action(kind),
+            },
+        }
     }
 
     pub fn controls(&self) -> &Controls {
@@ -440,6 +502,7 @@ impl ChessState {
             let pick = match (chess, tapped) {
                 (Some(ChessAction::Hold(held)), _) => self.menu.hold(held),
                 (Some(ChessAction::Press(button)), _) => self.menu.press(button),
+                (Some(ChessAction::Activate(target)), _) => self.menu.reach(target),
                 (_, Some(point)) => self.menu.tap(&self.layout, point),
                 _ => None,
             };
@@ -463,6 +526,7 @@ impl ChessState {
         let chosen = match (chess, tapped) {
             (Some(ChessAction::Hold(held)), _) => controls.hold(&context, held),
             (Some(ChessAction::Press(button)), _) => controls.press(&context, button),
+            (Some(ChessAction::Activate(target)), _) => controls.reach(&context, target),
             (_, Some(point)) => controls.tap(&context, point),
             _ => None,
         };

@@ -22,9 +22,10 @@ impl InputAutomation {
         window: &MainWindow,
         request: InputPressRequest,
         response: ResponseWriter,
+        scenario_controls: &host::SharedScenarioControls,
         tracker: &mut UiStateTracker,
     ) {
-        let state = match ui_state(window, tracker) {
+        let state = match ui_state(window, scenario_controls, tracker) {
             Ok(state) => state,
             Err(error) => {
                 response.error(error.to_string());
@@ -57,12 +58,17 @@ impl InputAutomation {
         }
     }
 
-    pub(super) fn tick(&mut self, window: &MainWindow, tracker: &mut UiStateTracker) {
+    pub(super) fn tick(
+        &mut self,
+        window: &MainWindow,
+        scenario_controls: &host::SharedScenarioControls,
+        tracker: &mut UiStateTracker,
+    ) {
         if !self.driver.active() {
             return;
         }
         // Build the UI inventory only while a bounded input request is active.
-        let state = match ui_state(window, tracker) {
+        let state = match ui_state(window, scenario_controls, tracker) {
             Ok(state) => state,
             Err(error) => {
                 self.driver.cancel();

@@ -143,6 +143,11 @@ pub enum DialogButton {
     Cancel,
 }
 
+impl DialogButton {
+    /// Both buttons, from the left.
+    pub const ALL: [Self; 2] = [Self::Resign, Self::Cancel];
+}
+
 /// The dialog that asks before a player resigns, over the middle of the
 /// board.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -364,7 +369,7 @@ impl Layout {
 
     /// The dialog's button under `point`.
     pub fn dialog_button_at(&self, point: RenderPoint) -> Option<DialogButton> {
-        [DialogButton::Resign, DialogButton::Cancel]
+        DialogButton::ALL
             .into_iter()
             .find(|&button| contains(self.dialog.button(button), point))
     }
