@@ -295,9 +295,9 @@ event profile, Off included, where they follow a player's duck. The setting is
 saved with the others. In both it is on the Look page, between Theme and
 Fonts, and Left and Right switch it, as they change every setting there.
 
-| Clock Controls | Scenario Settings | Portrait |
+| Pause menu | Scenario Settings | Portrait |
 | --- | --- | --- |
-| ![Lamps Lively, selected, between Theme and Fonts on the Look page of Clock Controls, with what it does under the rows](screenshots/clock/lamps-800x480-live-controls.png) | ![Lamps Lively, selected, between Theme and Fonts on the Look page of the launcher's Clock settings](screenshots/clock/lamps-800x480-launcher-controls.png) | ![The Look page in the 480×800 view](screenshots/clock/lamps-480x800-live-controls.png) |
+| ![Lamps Lively, selected, between Theme and Fonts on the Look page of the pause menu's Settings, with what it does under the rows](screenshots/clock/lamps-800x480-live-controls.png) | ![Lamps Lively, selected, between Theme and Fonts on the Look page of the launcher's Clock settings](screenshots/clock/lamps-800x480-launcher-controls.png) | ![The Look page in the 480×800 view](screenshots/clock/lamps-480x800-live-controls.png) |
 
 **Isolation.** The lamps draw from a seeded stream of their own, never the
 event schedule's, and only read the scene, so they never change it: the same
@@ -660,7 +660,7 @@ shadow in four steps, and no two of its shapes meeting edge to edge. The core
 
 ## Clock fonts
 
-Open **Fonts** from Clock settings or the live Clock controls. The picker has
+Open **Fonts** from Clock settings, in the launcher or the pause menu. The picker has
 rendered previews for **Classic** (the original seven-segment face), **Matrix**
 (pixel digits), **Sans** and **Serif**. The latter two sample bundled DejaVu
 outline fonts into the same 6×9 cell grid at build time. The device renders the
@@ -738,7 +738,7 @@ rotation off, Demo events and the date visible.
 
 ## Optional weekday and date
 
-Enable **Clock → Scenario Settings → Look → Date**, or **Pause → Clock Controls →
+Enable **Clock → Scenario Settings → Look → Date**, or **Pause → Settings →
 Look → Date**, to display a quiet line such as `FRIDAY · SEPTEMBER 25` in the upper band.
 It defaults to **Off**, including when loading older settings. The saved
 `clock.show_date` boolean is independent of 12/24-hour format and event cadence.
@@ -997,13 +997,13 @@ Normal and Christmas hold all year, and a chosen Christmas dresses the `--:--`
 face. Halloween's look (#456) and its October nights wait until next year, and
 until then no Halloween choice is offered.
 
-In both Scenario Settings and Clock Controls, Theme is on the Look page,
+In both Scenario Settings and the pause menu's Settings, Theme is on the Look page,
 between Date and Lamps. Left and Right, or a tap on its ‹ or ›, step it, and A
 or Enter moves it on. While Theme is selected, the line under the rows, where
 each row says what it does, says what Auto does: "Auto: Christmas on December
 nights, 6 pm to 6 am."
 
-| Clock Controls | Scenario Settings |
+| Pause menu | Scenario Settings |
 | --- | --- |
 | ![Theme Christmas, selected, on the paused Clock's Look page, with "Auto: Christmas on December nights, 6 pm to 6 am." under the rows](screenshots/clock/theme-800x480-live-controls.png) | ![Theme Christmas, selected, on the Look page of the launcher's Clock settings, with the same line under the rows](screenshots/clock/theme-800x480-launcher-controls.png) |
 
@@ -1139,7 +1139,7 @@ Choose **Clock → Settings → Event Profile** using touch, keyboard, or gamepa
 The **Falling**, **Color Cycle**, **Meltdown**, **Duck**, **Crow**, **Marquee**, **Rain**, **Explosion**, **Aquarium**, **Cell Swap**, **Grass**, **Slot Machine**, **Spider**, **Coins**, **Tanks**, and **Chess** controls select the periodic event mix.
 **Digit Slide** enables minute-change transitions. All switches
 default to On and are saved with the other Clock settings. These values
-can also be changed live through **Pause → Clock Controls → Events**, without relaunching.
+can also be changed live through **Pause → Settings → Events**, without relaunching.
 
 | Profile | Idle wait before selecting an event |
 | --- | --- |
@@ -1183,8 +1183,8 @@ the Off profile still disables every automatic event.
 
 Tanks uses the shared Scorched duel in Clock's existing physics world, and its
 tanks ride sprung wheels, as Scorched Earth's own duels do. Enable
-**Tanks** in scenario settings or Clock Controls; press its **Play** in Clock
-Controls, or run `spacewars-cli clock trigger tanks`. It participates in Calm and Demo's
+**Tanks** in scenario settings or the pause menu's Settings; press its **Play**
+there, or run `spacewars-cli clock trigger tanks`. It participates in Calm and Demo's
 ordinary periodic selection. Off permits manual requests only. Completion and
 cancellation start its 120-second reuse delay and the ordinary two-second event
 cooldown; deliberate previews may bypass reuse delays.
@@ -2396,7 +2396,7 @@ phase. Pause freezes progress while accepting the latest reading. Font changes
 follow the existing deferral until completion. Cancellation and resize restore
 the latest reading using the existing event cleanup path.
 
-Use **Cell Swap** in launcher settings or live Clock Controls, press its
+Use **Cell Swap** in launcher settings or the pause menu's Settings, press its
 **Play** on the Events page, or run
 `spacewars-cli clock trigger cell-swap`. The saved `clock.events.cell_swap`
 switch defaults to On when missing; an existing Off profile remains Off. Manual
@@ -2679,9 +2679,9 @@ below it:
 ![The pile under the face in the 480×800 view](screenshots/clock/coins-480x800-piled.png)
 
 The switch sits on the Events page of both menus under Digits, between Cell
-Swap and Color Cycle, with its Play in Clock Controls:
+Swap and Color Cycle, with its Play in the pause menu:
 
-| Clock Controls | Scenario Settings | Portrait |
+| Pause menu | Scenario Settings | Portrait |
 | --- | --- | --- |
 | ![Coins On, selected, between Cell Swap and Color Cycle on the pause Events page, its Play lit](screenshots/clock/coins-800x480-live-controls.png) | ![Coins On, selected, between Cell Swap and Color Cycle on the Events page of the launcher's Clock settings](screenshots/clock/coins-800x480-launcher-controls.png) | ![The Events page in the 480×800 view](screenshots/clock/coins-480x800-live-controls.png) |
 
@@ -2707,7 +2707,7 @@ second.
 ### Crow visitor
 
 Set **Crow** to **Varied**, **Shy**, or **Hardy** in Clock settings, or press Crow's **Play** in
-**Clock Controls → Events**. Next Event includes it in the normal enabled-event cycle.
+**Pause → Settings → Events**. Next Event includes it in the normal enabled-event cycle.
 Previewing a crow adds a visit, of one crow or now and then a flock, without
 cancelling an active animation; previewing it again leaves the existing visit
 and its deadline unchanged.
@@ -2891,7 +2891,7 @@ Actual device captures: [flight](screenshots/clock/picade-crow-flight-device.png
 ### Spider visitor
 
 Set **Spider** on or off in Clock settings, or press Spider's **Play** in
-**Clock Controls → Events**. Next Event includes it in the normal enabled-event
+**Pause → Settings → Events**. Next Event includes it in the normal enabled-event
 cycle. Previewing a spider adds one visitor; previewing it again, or asking
 for one while a duck, a crow or an event the spider would not keep live is
 running, reports why and changes nothing. Choosing **Off** prevents future
@@ -3519,16 +3519,16 @@ controls, and a fourth follows a match through it
 ([A match through the real client](#a-match-through-the-real-client-407)).
 `clock::chess_play_pause_refusals_and_next_through_the_real_client`
 runs on every pull request. With the events off, it presses **Play** on the
-Chess row of Clock Controls, and checks that the visit holds the arena alone
+Chess row of the pause menu's Settings, and checks that the visit holds the arena alone
 and that `clock trigger` is turned away for Rain and for Chess. Clock
 Controls hold the visit still. **Play** on the Chess row again is turned away
-and recorded as `busy`, and Clock Controls say why and stay open. Back in
+and recorded as `busy`, and the menu says why and stays open. Back in
 play, Next, pressed as a controller's right shoulder, has the birds pack up,
 and a second Next while they do starts nothing. Once they have gone, the run has recorded the visit's departure, and the match
 stays in hand. `clock::chess_schedule_switch_trigger_and_restart_through_the_real_client`
 waits about 30 seconds, so it runs only in the full UI suite. It starts Demo
 with Chess the only event switched on, and waits for the visit the schedule
-brings to make its first move. Switching Chess off in Clock Controls has the
+brings to make its first move. Switching Chess off in Settings has the
 birds pack up, and they leave once the Clock goes on. `clock trigger chess`
 still brings a second visit, which sets out the match where the first left
 it, and a restart clears the match and keeps Chess off.
@@ -3753,8 +3753,8 @@ narrower than about 0.56 to 1 ([Where the board stands](#where-the-board-stands)
 turns the birds away, and says so. The Clock publishes Chess as having no
 safe place, so `clock trigger chess` is turned away with "No safe space for
 this event", and the schedule leaves Chess out. **Play** on the Chess row of
-Clock Controls is turned away with the same words, which Clock Controls show
-under the rows, and the run records the visit as turned away for `too-small`.
+the pause menu's Settings is turned away with the same words, which the menu
+shows under the rows, and the run records the visit as turned away for `too-small`.
 `client_scenarios::clock::chess_tests::a_view_with_no_room_for_a_legible_board_turns_chess_away_and_says_so`
 checks this at 2560×1080 and 1080×2340, and that nothing of a board, its
 birds or a notice is drawn.
@@ -4255,11 +4255,11 @@ recovery while allowing the intended drain closure below it.
 ### Rain and the rubber duck
 
 Choose **Rain: Off / Varied / Light / Medium / Heavy** in the launcher settings
-or live **Clock Controls**. Varied chooses a seeded amount for each visit;
+or the pause menu's **Settings**. Varied chooses a seeded amount for each visit;
 changing the setting affects the next event, not water already falling. Rain's
 amount is separate from the global Calm/Demo event frequency. Older settings
 default to Varied with Rain enabled, preserving all existing choices.
-Press Rain's **Play** in **Clock Controls → Events** to run it immediately,
+Press Rain's **Play** in **Pause → Settings → Events** to run it immediately,
 including when Off.
 
 Rain ramps up and down over 20 simulated seconds. Stratified, jittered drops
@@ -4414,8 +4414,8 @@ tetras share a loose school, four striped zebra danios make faster runs, and
 two corydoras pause over submerged floor and digit ledges. Fish enter and leave
 through the visible water-filled passage in the left rail.
 
-Aquarium is event ID **9**, available in the catalog, launcher enablement, live
-Clock controls, manual cycling and its **Play**. Older settings enable
+Aquarium is event ID **9**, available in the catalog, launcher enablement, the pause
+menu's Settings, manual cycling and its **Play**. Older settings enable
 it by default and retain previous choices. An explicit preview works when its
 automatic switch or the event profile is Off. Automatic reuse has a 45-second
 per-event cooldown within the existing global scheduler.
@@ -4729,7 +4729,7 @@ depend on destructible terrain. See [the water design](design/water.md) for mode
 limits, performance measurements, and the optional buoyancy/displacement experiments.
 
 To inspect a stepped basin spilling into a closed collecting pool, use the
-development-only override below, then select **Clock Controls → Events →
+development-only override below, then select **Pause → Settings → Events →
 Meltdown → Play**. It replaces Meltdown's material source for that process;
 normal startup is unchanged, and no extra launcher scenario or setting is added.
 The optional preview also includes an orange floating box, yellow floating ball,
@@ -4910,7 +4910,7 @@ values use the seeded mix. It is not a persistent menu setting. Changing the
 override requires relaunching the process. Standard benchmark mode remains
 pinned to Careful on the original Platforms pattern. The course override accepts
 `platforms`, `terraces`, `two-jump`, or `shortcut`; unset, `mixed`, and unknown
-values select a seeded pattern. Play Duck from Clock Controls → Events after
+values select a seeded pattern. Play Duck from Pause → Settings → Events after
 launching. Use `shortcut` in the last command to watch platform skipping, or
 switch the personality to `careful` to watch the adjacent route on the same course.
 These overrides are independent and do not change event scheduling.
@@ -4991,7 +4991,7 @@ For an optional planning overlay, start the client with:
 SPACEWARS_CLOCK_DUCK_DEBUG=1 cargo run --release -p engine-client -- --scenario clock
 ```
 
-Use **Clock Controls → Events → Duck → Play**. Cyan marks the planned takeoff,
+Use **Pause → Settings → Events → Duck → Play**. Cyan marks the planned takeoff,
 purple dots show the estimated body-center arc, and green marks the landing.
 This environment-only diagnostic is off by default, is not saved in settings,
 and does not alter the simulation. Normal benchmarks leave it off.
@@ -5004,17 +5004,31 @@ the selected profile.
 
 ## Live controls
 
-Press **Start** on the controller or **P/Esc** on the keyboard, then choose
-**Clock Controls**. Tapping anywhere on the running clock face opens the same
-pause menu, on release; the opening tap cannot select a menu item. No permanent
-button is drawn over the clock. Automatic and manual launches use the same
-inputs: pressing action buttons does not return to the launcher.
-D-pad/left stick or arrow keys move selection; A/Enter
-selects. Left/right changes a choice row or moves between side-by-side buttons.
-B/Esc goes back; Start resumes without previewing. C/F1 still opens controls help.
-**Play** on the Events page asks the Clock for that event, and play resumes
-once the event has begun. When it cannot begin now, the scene stays as it was,
-and Clock Controls stay open and say why under the rows until the selection
+Press **Start** on the controller, **P/Esc** or **C/F1** on the keyboard, or tap
+anywhere on the running clock face to pause the Clock and open its pause menu.
+A tap opens it on release; the opening tap cannot select a menu item. No
+permanent button is drawn over the clock. Automatic and manual launches use the
+same inputs: pressing action buttons does not return to the launcher.
+
+The menu opens on its first page each time. Its header tells the time now, from
+the source the face takes it from and in the face's format, since the paused
+face stands still. The page holds **Resume**, **Settings** and **More…**.
+Settings holds the Clock's settings pages (see
+[Clock settings pages](#clock-settings-pages)), and More holds **Controls**,
+**Restart**, **Return to Launcher** and **App Settings**. D-pad/left stick or
+arrow keys move selection; A/Enter selects. Left/right changes a setting's row.
+B/Esc goes back a page, and from the first page resumes. Start resumes from any
+page without previewing. C/F1 shows the controls help over any page, and closes
+it again.
+
+| Page | 800×480 | 1024×768 | 480×800 |
+| --- | --- | --- | --- |
+| First | ![The Clock's pause menu, with the time in its header, 9:34 PM: Resume, selected, then Settings with Look · Events and More… with what it holds, at 800 by 480](screenshots/clock/pages-800x480-pause.png) | ![The Clock's pause menu, with the time in its header, 9:34 PM: Resume, selected, then Settings with Look · Events and More… with what it holds, at 1024 by 768](screenshots/clock/pages-1024x768-pause.png) | ![The Clock's pause menu, with the time in its header, 9:34 PM: Resume, selected, then Settings with Look · Events and More… with what it holds, at 480 by 800](screenshots/clock/pages-480x800-pause.png) |
+| More | ![More, with Controls selected, then Restart, Return to Launcher and App Settings, and Back, at 800 by 480](screenshots/clock/pages-800x480-more.png) | ![More, with Controls selected, then Restart, Return to Launcher and App Settings, and Back, at 1024 by 768](screenshots/clock/pages-1024x768-more.png) | ![More, with Controls selected, then Restart, Return to Launcher and App Settings, and Back, at 480 by 800](screenshots/clock/pages-480x800-more.png) |
+
+**Play** on the Events page of Settings asks the Clock for that event, and play
+resumes once the event has begun. When it cannot begin now, the scene stays as
+it was, and the menu stays open and says why under the rows until the selection
 moves. The Clock still records the refusal, so a chess visit turned away
 shows in `clock state`.
 Menu and host keyboard shortcuts use Slint's backend-neutral input path on both
@@ -5025,7 +5039,7 @@ Press **N**, the gamepad's **right shoulder**, or Picade's **upper-right blue
 button** (HAT Button 3 / West) for **Next Event**. Each fresh
 press cycles forward through enabled, currently compatible events in catalog order
 (including Digit Slide), starting after the last event that ran. It uses the same clean replacement
-path as Play in Clock Controls, including recovery of the current event's physics and
+path as Play in the pause menu, including recovery of the current event's physics and
 floor. Holding does not repeat; menu/launch handoffs require released controls.
 The event name appears for two seconds of simulation time. Off disables automatic
 scheduling, not this manual action. Individual disabled events are skipped;
@@ -5744,20 +5758,20 @@ caption are gone; the optional performance overlay remains enabled here.
 
 ### Clock settings pages
 
-Clock's settings show as the same pages in two menus: **Clock Controls**, over
-the paused Clock, and the launcher's **Scenario Settings** for Clock. Each
-opens on a short top page: **Look** and **Events**, each with a summary of what
-it holds, then **Back**. Scenario Settings add **Renderer** and **Raster
-Scale** after Events, as every scenario's settings have them, and **Start
-Game** beside Back. **Look** holds Time, Date, Theme and Lamps, then **Fonts**,
+Clock's settings show as the same pages in two menus: **Settings** in the
+Clock's pause menu, over the paused Clock, and the launcher's **Scenario
+Settings** for Clock. Each opens on a short top page: **Look** and **Events**,
+each with a summary of what it holds, then **Back**. Scenario Settings add
+**Renderer** and **Raster Scale** after Events, as every scenario's settings
+have them, and **Start Game** beside Back. **Look** holds Time, Date, Theme and Lamps, then **Fonts**,
 which opens the font picker. **Events** holds How often, then the events under
 **Digits**, **Visitors** and **Room**. Each event's row has its switch, or for
-Crow, Marquee and Rain a choice of Off or one of their values, and in Clock
-Controls a **Play** button. The line under the rows says what the focused row
+Crow, Marquee and Rain a choice of Off or one of their values, and in the
+pause menu a **Play** button. The line under the rows says what the focused row
 does. The rows come from the client's Clock settings table, so a setting added
 there appears on its page in both menus.
 
-Clock Controls:
+Pause menu:
 
 | Page | 800×480 | 1024×768 | 480×800 |
 | --- | --- | --- | --- |
@@ -5775,21 +5789,28 @@ Scenario Settings:
 
 Up and Down move between rows, skip the headings, and wrap around through Back.
 Left and Right change the focused row's value: a switch flips and a choice
-steps. Right also opens a page's row. In Clock Controls, A or Enter plays an
+steps. Right also opens a page's row. In the pause menu, A or Enter plays an
 event's row, whose **Play** is lit while the row is focused. On a page's row A
 or Enter opens the page, on any other setting it steps forward, and on Back it
 goes back. A tap on a row's ‹, › or switch changes it, a tap on Play plays it,
-and a tap on a page's row opens the page. B/Esc goes up one page, and from the
-top page leaves the menu. C/F1 closes Clock Controls from any page; from
-Scenario Settings it shows the launcher's Controls. Start resumes the Clock,
-or starts it from Scenario Settings. Clock Controls reopen where they were left,
-even after Restart; each launch of the Clock starts them on the top page.
-Scenario Settings start on their top page each time the launcher shows or its
-scenario changes.
+and a tap on a page's row opens the page. B/Esc goes up one page: from the top
+page of Settings to the pause menu's first page, and from the top page of
+Scenario Settings out of them. C/F1 shows the controls help over the pause
+menu; from Scenario Settings it shows the launcher's Controls. Start resumes
+the Clock, or starts it from Scenario Settings. The pause menu opens on its
+first page each time, and its Settings reopen where they were left, even after
+Restart, until Back leaves them; each launch of the Clock starts them on their
+top page. Scenario Settings start on their top page each time the launcher
+shows or its scenario changes.
 Holding Left or Right never repeats on these pages.
 
-The control API names the pages' screens `pause.clock` (the top page),
-`pause.clock-events` and `pause.clock-look` in Clock Controls, and
+The control API calls the first page of the Clock's pause menu `pause.main`, as
+it calls every scenario's pause menu, and the page holds `pause.resume`,
+`pause.clock` (Settings) and `pause.more`. More is `pause.more`, with
+`pause.controls`, `pause.restart`, `pause.return-to-launcher`, `pause.sound`
+and `pause.more.back`, the names those controls have in every scenario's pause
+menu. The settings pages' screens are `pause.clock` (the top page),
+`pause.clock-events` and `pause.clock-look` in the pause menu, and
 `launcher.settings` (the top page), `launcher.clock-events` and
 `launcher.clock-look` in Scenario Settings. The font pickers stay
 `pause.clock-fonts` and `launcher.clock-fonts`. `pause.clock.events` and
@@ -5804,7 +5825,7 @@ the names they have in every scenario's settings:
 `launcher.settings.start`.
 
 Scenario Settings keep their changes on the pages until the Clock starts, which
-saves them. Changes in Clock Controls apply at the next host tick, even while
+saves them. Changes in the pause menu apply at the next host tick, even while
 paused, and are saved for restart/relaunch. A save failure is shown on the page; settings then remain
 active for the current session. Setting changes do not interrupt the current
 animation or reset its physics, event ID, or cooldown. A format change during a
@@ -5817,12 +5838,13 @@ event IDs, synchronizes the latest time, and resumes. It is deliberately
 different from the strict, non-replacing `clock trigger`.
 
 These are ordinary guarded UI controls, also available to CLI automation.
-`gameplay.clock-controls` remains a semantic settings shortcut for existing CLI
-scripts; it no longer represents a permanent button on the clock face:
+`gameplay.clock-controls` pauses the Clock and opens its pause menu, as C/F1
+does; it isn't a button on the clock face:
 
 ```sh
 spacewars-cli ui activate gameplay.clock-controls --expect-screen gameplay
-spacewars-cli ui wait --screen pause.clock --scenario clock --timeout 3s
+spacewars-cli ui wait --screen pause.main --scenario clock --timeout 3s
+spacewars-cli ui activate pause.clock --expect-screen pause.main
 spacewars-cli ui state --json
 spacewars-cli ui activate pause.clock.events --expect-screen pause.clock
 spacewars-cli ui activate pause.clock.event-profile.next --expect-screen pause.clock-events
@@ -5830,8 +5852,17 @@ spacewars-cli ui activate pause.clock.falling.play --expect-screen pause.clock-e
 spacewars-cli ui wait --screen gameplay --scenario clock --timeout 3s
 ```
 
-Clock Controls reopen where they were left, so a second pass in the same run
-finds `pause.clock-events`; `pause.clock.back` returns to the top page.
+Settings reopen where they were left, so a second pass in the same run finds
+`pause.clock-events` after `pause.clock`; `pause.clock.back` returns to their
+top page, and from there to the first page. To leave the Clock, `pause.more`
+opens More, and `pause.return-to-launcher` there returns to the launcher:
+
+```sh
+spacewars-cli host pause --timeout 3s
+spacewars-cli ui activate pause.more --expect-screen pause.main
+spacewars-cli ui activate pause.return-to-launcher --expect-screen pause.more
+spacewars-cli ui wait --screen launcher.main --timeout 15s
+```
 
 Before a run, the launcher's pages take the same steps:
 
@@ -5876,7 +5907,7 @@ The table says once what the setting's values are (Off and On, or Off and a
 choice, as Rain, Crow and Marquee have) and how it changes `ClockSettings`.
 Both menus build their pages' rows from the table, in `clock_menu.rs`, so the
 setting appears on its page in each, in its section, with its controls, focus
-and moves, and an event's row gets its Play in Clock Controls, with nothing
+and moves, and an event's row gets its Play in the pause menu, with nothing
 else to change. A test checks that each menu offers every setting in the table
 once. Finishing or
 resizing drops the active event and restores the latest face and base palette;
@@ -6371,7 +6402,7 @@ ffmpeg -framerate 30 -i frame-%04d.png -vf "split[a][b];[a]palettegen=max_colors
 ### Composed Marquee effects
 
 Choose **Marquee**'s recipe on the **Events** page of Clock's Scenario
-Settings or of the live **Clock Controls**. In Clock Controls, its **Play**
+Settings or of the pause menu's **Settings**. In the pause menu, its **Play**
 shows the recipe now. Marquee is Off or one of the recipes below, and the
 default is **Random**.
 Play works even with Marquee or the profile Off: Off keeps the recipe it was
@@ -6428,7 +6459,7 @@ spacewars-cli clock message "Hello, pi!"
 spacewars-cli clock state                 # shows saved and active content separately
 ```
 
-Open **Clock Controls → Events** and press Marquee's **Play** to see the
+Open **Pause → Settings → Events** and press Marquee's **Play** to see the
 new message immediately. Simply resuming an existing text event keeps its old
 message until that event finishes. The command does not change the recipe,
 automatic-event switches, profile, or pause state. Clock-digit recipes ignore
@@ -6827,7 +6858,7 @@ restart/relaunch and persistence. It waits for the durable completion state,
 not for a busy CI runner to catch an animation shorter than a second; exact phase
 and pause behavior are deterministic tests.
 
-On a running client, use **Clock Controls → Events → Digit Slide → Play**,
+On a running client, use **Pause → Settings → Events → Digit Slide → Play**,
 or `spacewars-cli clock trigger digit-slide` from idle.
 `clock wait --event digit-slide --phase sliding` is useful interactively, but
 may miss the short phase; use its event ID and `--lifecycle idle` to confirm
@@ -6895,7 +6926,7 @@ SPACEWARS_CLOCK_ARTIFACTS=/tmp/clock-meridiem-captures \
   cargo test --locked -p engine-client --bin engine-client meridiem_events_reach
 ```
 
-For manual testing, choose **12-hour** for Time on **Clock Controls → Look**,
+For manual testing, choose **12-hour** for Time on **Pause → Settings → Look**,
 then play **Falling** and **Meltdown** from **Events**. Change time format
 during the event to check its recovery.
 

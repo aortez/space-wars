@@ -260,8 +260,8 @@ fn lamps_render_rest_track_present_and_outage_and_come_back_at_target_sizes() {
         }
         // The ball handed over: the right lamp followed it too.
         assert_eq!(state.lamps_state().handoffs, 1, "{width}x{height}");
-        // The Lamps row, selected, on the Look page of Clock Controls and of
-        // the launcher's Clock settings.
+        // The Lamps row, selected, on the Look page of the pause menu's
+        // Settings and of the launcher's Clock settings.
         for live in [false, true] {
             reset_panels(&ui);
             ui.set_launcher_scenario("clock".into());

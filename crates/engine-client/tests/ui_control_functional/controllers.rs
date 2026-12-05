@@ -51,7 +51,7 @@ fn controllers_are_reachable_from_launcher_and_pause_without_resuming() {
             },
             TRANSITION_TIMEOUT,
         );
-        let settings = h.activate_guarded("pause.sound", &paused);
+        let settings = h.clock_more("pause.sound", &paused);
         let controllers = h.activate_guarded("settings.controllers", &settings);
         assert_eq!(controllers.screen, UiScreen::PauseControllers);
         assert!(controllers.paused);

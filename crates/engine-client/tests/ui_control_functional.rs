@@ -355,17 +355,26 @@ fn launcher_can_run_the_clock_menu_lifecycle() {
             TRANSITION_TIMEOUT,
         );
         assert!(state.paused);
+        // The Clock's pause menu is its own, and keeps the pause menu's
+        // other controls on More.
+        assert_eq!(
+            control_ids(&state),
+            ["pause.resume", "pause.clock", "pause.more"]
+        );
+        harness.capture_screenshot("clock-pause.png");
+        state = harness.activate_guarded("pause.more", &state);
+        assert_eq!(state.screen, UiScreen::PauseMore);
         assert_eq!(
             control_ids(&state),
             [
-                "pause.resume",
-                "pause.restart",
                 "pause.controls",
+                "pause.restart",
                 "pause.return-to-launcher",
-                "pause.clock",
                 "pause.sound",
+                "pause.more.back",
             ]
         );
+        harness.capture_screenshot("clock-pause-more.png");
 
         let return_revision = state.revision;
         harness.activate_guarded("pause.return-to-launcher", &state);
@@ -1017,6 +1026,16 @@ impl FunctionalHarness {
         );
         let result = self.client.host_pause_before(&request, request_deadline());
         self.require_state_result(&command, result)
+    }
+
+    /// Presses `id` on the More page of the Clock's pause menu, from the
+    /// menu's first page: Controls, Restart, Return to Launcher or App
+    /// Settings.
+    fn clock_more(&mut self, id: &str, menu: &UiState) -> UiState {
+        assert_eq!(menu.screen, UiScreen::PauseMain);
+        let more = self.activate_guarded("pause.more", menu);
+        assert_eq!(more.screen, UiScreen::PauseMore);
+        self.activate_guarded(id, &more)
     }
 
     fn expect_pause_failure(&mut self, state: &UiState) -> ControlFailure {

@@ -67,7 +67,7 @@ fn device_info_is_shared_read_only_scrollable_and_returns_to_its_parent() {
             },
             TRANSITION_TIMEOUT,
         );
-        let settings = harness.activate_guarded("pause.sound", &pause);
+        let settings = harness.clock_more("pause.sound", &pause);
         let info = harness.activate_guarded("settings.device-info", &settings);
         assert_eq!(info.screen, UiScreen::PauseInfo);
         let info = harness.wait_info_ready();
@@ -82,8 +82,9 @@ fn device_info_is_shared_read_only_scrollable_and_returns_to_its_parent() {
         assert_eq!(settings.screen, UiScreen::PauseSound);
         assert!(settings.paused);
         assert_eq!(selected_control(&settings), "settings.device-info");
+        // App Settings goes back to the Clock's More, where it opened.
         let pause = harness.press_guarded(UiAction::Back, &settings);
-        assert_eq!(pause.screen, UiScreen::PauseMain);
+        assert_eq!(pause.screen, UiScreen::PauseMore);
         assert_eq!(selected_control(&pause), "pause.sound");
         assert!(pause.paused);
         // Start remains the explicit shortcut out of all paused menu levels.

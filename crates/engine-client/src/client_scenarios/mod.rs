@@ -336,6 +336,13 @@ pub trait ClientScenario {
         Vec::new()
     }
 
+    /// The time now, for the header of the Clock's pause menu: from the
+    /// source the Clock's face takes it from, in the face's format, or dashes
+    /// while the source can't vouch for the time.
+    fn clock_menu_time(&self) -> Option<String> {
+        None
+    }
+
     /// Makes the Clock activity `request` names, at the time the host has
     /// now, if it would still do what its menu showed, and says how the
     /// Clock answered.

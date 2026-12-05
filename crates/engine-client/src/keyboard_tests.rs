@@ -1082,12 +1082,19 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     let page = || clock_menu::page(&window);
     let focus = || window.get_ingame_clock_focus_index();
     clock_menu::publish(&window, &engine_common::ClockSettings::default());
+    // The host opens the Clock's pause menu on its first page: Resume,
+    // Settings and More, with no Back, and around from either end. A on
+    // Settings opens its top page.
+    clock_menu::reset(&window, Menu::Pause);
+    window.set_ingame_clock_visible(true);
     window.set_ingame_menu_visible(true);
+    assert_eq!((page(), focus()), (Page::Activities, 0));
+    key(&window, Key::UpArrow);
+    assert_eq!(focus(), 2);
     key(&window, Key::DownArrow);
+    assert_eq!(focus(), 0);
     key(&window, Key::DownArrow);
-    assert_eq!(window.get_ingame_menu_focus_index(), 4);
     key(&window, Key::Return);
-    assert!(window.get_ingame_clock_visible());
     let adjusted = Rc::new(Cell::new(None));
     let adjustment = Rc::clone(&adjusted);
     window.on_clock_menu_adjust(move |index, delta| adjustment.set(Some((index, delta))));
@@ -1159,9 +1166,45 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     let resumes = Rc::new(Cell::new(0));
     let resumed = Rc::clone(&resumes);
     window.on_ingame_resume(move || resumed.set(resumed.get() + 1));
+    // Back from Settings returns to the first page, on Settings.
     key(&window, Key::Escape);
-    assert!(!window.get_ingame_clock_visible());
+    assert_eq!((page(), focus()), (Page::Activities, 1));
+    assert!(window.get_ingame_clock_visible());
     assert_eq!(resumes.get(), 0);
+    // More holds Controls, Restart, Return to Launcher and App Settings, then
+    // Back. A on Controls shows the help, as F1 does, and either closes it.
+    key(&window, Key::DownArrow);
+    key(&window, Key::Return);
+    assert_eq!((page(), focus()), (Page::More, 0));
+    key(&window, Key::Return);
+    assert!(window.get_ingame_controls_visible());
+    key(&window, Key::F1);
+    assert!(!window.get_ingame_controls_visible());
+    key(&window, Key::F1);
+    assert!(window.get_ingame_controls_visible());
+    key(&window, Key::Escape);
+    assert!(!window.get_ingame_controls_visible());
+    assert_eq!((page(), focus()), (Page::More, 0));
+    let pressed = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&pressed);
+    window.on_ingame_restart(move || log.borrow_mut().push("restart"));
+    let log = Rc::clone(&pressed);
+    window.on_ingame_return_launcher(move || log.borrow_mut().push("launcher"));
+    let log = Rc::clone(&pressed);
+    window.on_sound_open(move || log.borrow_mut().push("sound"));
+    for _ in 0..3 {
+        key(&window, Key::DownArrow);
+        key(&window, Key::Return);
+    }
+    assert_eq!(*pressed.borrow(), ["restart", "launcher", "sound"]);
+    key(&window, Key::DownArrow);
+    assert_eq!(focus(), 4);
+    key(&window, Key::DownArrow);
+    assert_eq!(focus(), 0);
+    key(&window, Key::UpArrow);
+    key(&window, Key::Return);
+    assert_eq!((page(), focus()), (Page::Activities, 2));
+    // Back on the first page resumes, once however long it is held.
     key(&window, Key::Escape);
     assert_eq!(resumes.get(), 1);
     window
@@ -1181,13 +1224,20 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     assert!(input.borrow_mut().take_pause_requested());
     window.set_ingame_menu_visible(true);
     window.set_ingame_clock_visible(true);
-    // At 800×480 the top page's rows open their pages when tapped.
+    // At 800×480 the first page's rows take taps, as Settings' top page's do,
+    // which open their pages.
     let activated = Rc::new(Cell::new(None));
     let activation = Rc::clone(&activated);
     window.on_clock_menu_activate(move |index| activation.set(Some(index)));
     let backs = Rc::new(Cell::new(0));
     let backed = Rc::clone(&backs);
     window.on_clock_menu_back(move || backed.set(backed.get() + 1));
+    clock_menu::reset(&window, Menu::Pause);
+    click(&window, 300.0, 192.0);
+    assert_eq!(activated.get(), Some(0));
+    click(&window, 300.0, 288.0);
+    assert_eq!(activated.get(), Some(2));
+    clock_menu::show(&window, Menu::Pause, Page::Top, None);
     click(&window, 300.0, 238.0);
     assert_eq!(activated.get(), Some(1));
     click(&window, 400.0, 332.0);

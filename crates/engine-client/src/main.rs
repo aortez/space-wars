@@ -1589,10 +1589,8 @@ fn handle_game_over_ui_action(window: &MainWindow, action: UiAction) {
 }
 
 fn handle_ingame_menu_ui_action(window: &MainWindow, action: UiAction) {
-    if window.get_ingame_clock_visible() {
-        clock_controls::handle_action(window, clock_menu::Menu::Pause, action);
-        return;
-    }
+    // The help covers the pause menu, the Clock's pages included, and closes
+    // back to it.
     if window.get_ingame_controls_visible() {
         match action {
             UiAction::Back | UiAction::Confirm | UiAction::Controls => {
@@ -1601,6 +1599,10 @@ fn handle_ingame_menu_ui_action(window: &MainWindow, action: UiAction) {
             UiAction::Start => window.invoke_ingame_resume(),
             _ => {}
         }
+        return;
+    }
+    if window.get_ingame_clock_visible() {
+        clock_controls::handle_action(window, clock_menu::Menu::Pause, action);
         return;
     }
 
@@ -1616,11 +1618,7 @@ fn handle_ingame_menu_ui_action(window: &MainWindow, action: UiAction) {
             }
             window.set_ingame_menu_focus_index(ui_navigation::moved_ingame_selection(
                 window.get_ingame_menu_focus_index(),
-                benchmark_offset == 1
-                    || matches!(
-                        window.get_launcher_scenario().as_str(),
-                        "clock" | "spacewars"
-                    ),
+                benchmark_offset == 1 || window.get_launcher_scenario() == "spacewars",
                 action,
             ));
         }
@@ -1640,17 +1638,11 @@ fn handle_ingame_menu_ui_action(window: &MainWindow, action: UiAction) {
                 window.set_ingame_controls_visible(true);
             } else if selected == 3 + benchmark_offset {
                 window.invoke_ingame_return_launcher();
-            } else if selected == 4 && window.get_launcher_scenario() == "clock" {
-                clock_controls::open(window);
             } else if selected == 4 && window.get_launcher_scenario() == "spacewars" {
                 window.invoke_ingame_new_match();
             } else if selected
                 == 4 + i32::from(
-                    benchmark_offset == 1
-                        || matches!(
-                            window.get_launcher_scenario().as_str(),
-                            "clock" | "spacewars"
-                        ),
+                    benchmark_offset == 1 || window.get_launcher_scenario() == "spacewars",
                 )
             {
                 window.invoke_sound_open();

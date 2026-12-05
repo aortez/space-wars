@@ -1005,8 +1005,8 @@ fn a_chess_visit_to_a_crowded_board_a_mate_and_a_draw_draws_on_both_render_paths
 /// one wider than 16:9 or narrower than 9:16, turns every visit to the board
 /// away. The Clock publishes Chess as having no safe place, so the client
 /// turns `clock trigger chess` away and the schedule leaves Chess out.
-/// **Play** on the Chess row of Clock Controls is turned away with the
-/// reason for Clock Controls to show, and the run records the visit as
+/// **Play** on the Chess row of the pause menu's Settings is turned away
+/// with the reason for the menu to show, and the run records the visit as
 /// turned away for the view. Nothing of a board, its birds or a notice is
 /// drawn.
 #[test]
@@ -1029,7 +1029,7 @@ fn a_view_with_no_room_for_a_legible_board_turns_chess_away_and_says_so() {
             "{name}"
         );
 
-        // Clock Controls show Play on the Chess row as refused, and Play
+        // Settings show Play on the Chess row as refused, and Play
         // still asks, to be told why.
         let ActivityOutlook::Refused(refusal) = refused.state.activity_outlook(chess) else {
             panic!("{name}: Chess is offered");

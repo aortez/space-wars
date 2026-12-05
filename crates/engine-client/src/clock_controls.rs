@@ -1,7 +1,7 @@
-//! The Clock's settings pages in both menus: Clock Controls over the paused
-//! Clock, where the host applies a change at a simulation boundary, and the
-//! launcher's Scenario Settings, which keep their changes on the pages until
-//! Start saves them. Touch, keyboard, gamepad and guarded UI control all
+//! The Clock's pages in both menus: its pause menu over the paused Clock,
+//! where the host applies a change to a setting at a simulation boundary, and
+//! the launcher's Scenario Settings, which keep their changes on the pages
+//! until Start saves them. Touch, keyboard, gamepad and guarded UI control all
 //! enter here.
 
 use std::rc::Rc;
@@ -29,6 +29,8 @@ pub(crate) fn install(
     crate::clock_fonts::install(window, Rc::clone(&controls));
     let weak = window.as_weak();
     let open_controls = Rc::clone(&controls);
+    // C/F1 in play pauses the Clock, and the host shows its pause menu, on its
+    // first page, as for any pause.
     window.on_ingame_clock_open(move || {
         let Some(window) = weak.upgrade() else { return };
         if window.get_install_fenced() {
@@ -38,8 +40,6 @@ pub(crate) fn install(
             return;
         }
         open_controls.borrow_mut().request_pause();
-        window.set_ingame_controls_visible(false);
-        window.set_ingame_clock_visible(true);
     });
 
     let weak = window.as_weak();
@@ -97,7 +97,12 @@ pub(crate) fn install(
         let Some(window) = weak.upgrade() else { return };
         if let Some(menu) = takes_input(&window) {
             menu.set_focus(&window, index);
-            clock_menu::open_row(&window, menu, index);
+            match clock_menu::row(&window, menu, index) {
+                Some(row) if row.kind == SettingsRowKind::Action => {
+                    clock_menu::press(&window, &row.id)
+                }
+                _ => clock_menu::open_row(&window, menu, index),
+            }
         }
     });
 
@@ -175,7 +180,7 @@ pub(crate) fn log_settings_change(previous: ClockSettings, next: ClockSettings, 
 }
 
 /// The menu showing the pages, if it takes a tap or a press now: not while
-/// the host applies a change to Clock Controls.
+/// the host applies a change from the pause menu.
 fn takes_input(window: &MainWindow) -> Option<Menu> {
     if window.get_install_fenced() || window.get_clock_controls_pending() {
         return None;
@@ -183,21 +188,13 @@ fn takes_input(window: &MainWindow) -> Option<Menu> {
     Menu::showing(window)
 }
 
-/// Shows Clock Controls from the pause menu, on the page and row they were
-/// left on.
-pub(crate) fn open(window: &MainWindow) {
-    if window.get_ingame_menu_visible() && window.get_launcher_scenario() == "clock" {
-        window.set_ingame_controls_visible(false);
-        window.set_ingame_clock_visible(true);
-    }
-}
-
 /// A press on the pages in `menu`. Up and Down move between the rows and
 /// Back. Left and Right change a row's setting, and Right opens a page. A /
-/// Enter plays an event's row in Clock Controls, opens a page, steps a setting
-/// on, or presses Back. Back goes up a page. Controls closes Clock Controls,
-/// or turns Scenario Settings to the launcher's Controls. Start resumes the
-/// Clock, or starts it.
+/// Enter does what an action row names, plays an event's row in the pause
+/// menu, opens a page, steps a setting on, or presses Back. Back goes up a
+/// page, and from the pause menu's first page resumes. Controls shows the help
+/// over the pause menu, or turns Scenario Settings to the launcher's Controls.
+/// Start resumes the Clock, or starts it.
 pub(crate) fn handle_action(window: &MainWindow, menu: Menu, action: UiAction) {
     if window.get_clock_controls_pending() {
         return;
@@ -209,7 +206,8 @@ pub(crate) fn handle_action(window: &MainWindow, menu: Menu, action: UiAction) {
             let rows = clock_menu::page_rows(window, menu)
                 .iter()
                 .collect::<Vec<_>>();
-            menu.set_focus(window, clock_menu::moved_focus(&rows, index, action));
+            let back = clock_menu::page(window).has_back();
+            menu.set_focus(window, clock_menu::moved_focus(&rows, back, index, action));
         }
         UiAction::Left | UiAction::Right => match row.map(|row| row.kind) {
             Some(SettingsRowKind::Choice | SettingsRowKind::Switch) => window
@@ -221,6 +219,7 @@ pub(crate) fn handle_action(window: &MainWindow, menu: Menu, action: UiAction) {
         },
         UiAction::Confirm => match row {
             None => clock_menu::back(window, menu),
+            Some(row) if row.kind == SettingsRowKind::Action => clock_menu::press(window, &row.id),
             Some(row) if row.playable => window.invoke_clock_menu_play(index),
             Some(row) if row.kind == SettingsRowKind::Page => {
                 clock_menu::open_row(window, menu, index)
@@ -229,7 +228,7 @@ pub(crate) fn handle_action(window: &MainWindow, menu: Menu, action: UiAction) {
         },
         UiAction::Back => clock_menu::back(window, menu),
         UiAction::Controls => match menu {
-            Menu::Pause => window.set_ingame_clock_visible(false),
+            Menu::Pause => window.set_ingame_controls_visible(true),
             Menu::Launcher => {
                 window.set_launcher_settings_visible(false);
                 window.set_launcher_controls_visible(true);

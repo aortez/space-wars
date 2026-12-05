@@ -87,7 +87,7 @@ fn autostart_clock_launch_and_disable_smoke() {
         assert_eq!(game.active_scenario.as_deref(), Some("clock"));
         h.pause_guarded(&game);
         let pause = wait_screen(h, UiScreen::PauseMain);
-        let root = h.activate_guarded("pause.return-to-launcher", &pause);
+        let root = h.clock_more("pause.return-to-launcher", &pause);
         let preferences = preferences(h, &root);
         assert_eq!(
             control_value(&preferences, "autostart.activity.next"),
@@ -142,7 +142,7 @@ fn autostart_clock_is_sticky_and_preserves_preferences_on_explicit_exit() {
         h.pause_guarded(&game);
         let pause = wait_screen(h, UiScreen::PauseMain);
         assert_stays(h, UiScreen::PauseMain, Duration::from_secs(6));
-        let root = h.activate_guarded("pause.return-to-launcher", &pause);
+        let root = h.clock_more("pause.return-to-launcher", &pause);
         assert_eq!(root.screen, UiScreen::LauncherMain);
         assert!(saved(h).autostart.enabled);
         assert_eq!(saved(h).spacewars, before.spacewars);
@@ -175,7 +175,7 @@ fn autostart_clock_is_sticky_and_preserves_preferences_on_explicit_exit() {
         assert_eq!(game.active_scenario.as_deref(), Some("clock"));
         h.pause_guarded(&game);
         let pause = wait_screen(h, UiScreen::PauseMain);
-        let root = h.activate_guarded("pause.return-to-launcher", &pause);
+        let root = h.clock_more("pause.return-to-launcher", &pause);
         let mut p = preferences(h, &root);
         h.activate_guarded("autostart.activity.previous", &p);
         p = wait_saved(h);
