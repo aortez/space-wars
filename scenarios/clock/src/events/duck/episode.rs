@@ -49,9 +49,9 @@ pub const VISIT_TICKS: u64 = DUCK_TICKS - RESET_TICKS;
 /// A crossing starts and ends within this many radii of the course's edges.
 const WALL_ZONE_RADII: f32 = 3.3;
 
-/// What DirtSim's duck evaluator tracks on a visit. Crossings run from the
-/// wall zone touched last to the opposite one; the duck enters from the
-/// entrance, which counts as touched.
+/// What a visit's score counts. Crossings run from the wall zone touched last
+/// to the opposite one; the duck enters from the entrance, which counts as
+/// touched.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DuckProgress {
     pub tick: u64,
@@ -63,10 +63,9 @@ pub struct DuckProgress {
     /// Gaps cleared. A landing on a course surface clears the gaps between it
     /// and the furthest surface reached on this crossing.
     pub cleared: u32,
-    /// The course's gaps, counted each time the duck sets out on a crossing.
-    pub opportunities: u32,
-    /// The duck's closest approach to the open exit, in thousandths of a duck width.
-    pub exit_distance_milli: Option<u32>,
+    /// The crossing under way has brought the duck's front to the edge of the
+    /// gap ahead.
+    pub gap_reached: bool,
     pub landings: u32,
     pub outcome: Option<ClockDuckOutcome>,
 }
@@ -89,8 +88,6 @@ pub struct DuckEpisode {
     progress: DuckProgress,
     controls: DuckControls,
     last_wall: Wall,
-    /// The crossing under way has counted its gaps.
-    set_out: bool,
     last_surface: Option<usize>,
     furthest_surface: usize,
     on_floor: bool,
@@ -143,7 +140,6 @@ impl DuckEpisode {
             progress: DuckProgress::default(),
             controls: DuckControls::default(),
             last_wall: Wall::Entrance,
-            set_out: false,
             last_surface: None,
             furthest_surface: 0,
             on_floor: false,
@@ -183,19 +179,23 @@ impl DuckEpisode {
         self.state.duck_polar_sensor()
     }
 
-    /// The goal is the wall opposite the one touched last, or the exit when
-    /// that wall is the far one and the exit is open. A duck heading back
-    /// when the exit opens finishes its crossing first, as its score counts it.
-    pub fn observation(&self, sensor: &PolarSensor) -> Result<CreatureObservation, &'static str> {
-        let duck = self.state.duck_visit.as_ref().ok_or("duck visit ended")?;
+    /// The goal is the wall opposite the one touched last until the exit
+    /// opens, and then the exit, even for a duck heading back. A duck that
+    /// finished its crossing first could run out of time to leave.
+    fn goal(&self) -> Option<Vec2> {
+        let duck = self.state.duck_visit.as_ref()?;
         let (walls, exit) = self.goals();
-        let toward_far = self.last_wall == Wall::Entrance;
-        let right = toward_far == (duck.direction > 0.);
-        let goal = if toward_far && duck.exit_visible() {
+        let right = (self.last_wall == Wall::Entrance) == (duck.direction > 0.);
+        Some(if duck.exit_visible() {
             exit
         } else {
             walls[usize::from(right)]
-        };
+        })
+    }
+
+    pub fn observation(&self, sensor: &PolarSensor) -> Result<CreatureObservation, &'static str> {
+        let duck = self.state.duck_visit.as_ref().ok_or("duck visit ended")?;
+        let goal = self.goal().ok_or("duck visit ended")?;
         self.state.duck_polar_observation(
             sensor,
             CreatureContext {
@@ -234,9 +234,6 @@ impl DuckEpisode {
             .expect("episode stops on outcome before reset ends");
         self.progress.tick = duck.tick;
         self.progress.outcome = duck.outcome;
-        if duck.outcome == Some(ClockDuckOutcome::Exited) {
-            self.progress.exit_distance_milli = Some(0);
-        }
         if let Some(world) = self.state.arena.held(Owner::Visit)
             && let Some(position) = duck.position(world)
         {
@@ -253,7 +250,7 @@ impl DuckEpisode {
             if reached {
                 self.progress.crossings += 1;
                 self.progress.crossing_milli = 0;
-                self.set_out = false;
+                self.progress.gap_reached = false;
                 (self.last_wall, self.furthest_surface) = match self.last_wall {
                     Wall::Entrance => (Wall::Far, gaps),
                     Wall::Far => (Wall::Entrance, 0),
@@ -265,10 +262,6 @@ impl DuckEpisode {
                     Wall::Far => duck.width - zone - position.x,
                 } / span;
                 let milli = (fraction.clamp(0., 1.) * 1000.) as u32;
-                if milli > 0 && !self.set_out {
-                    self.set_out = true;
-                    self.progress.opportunities += gaps as u32;
-                }
                 self.progress.crossing_milli = self.progress.crossing_milli.max(milli);
             }
             let support = course_surface(duck, world);
@@ -283,22 +276,23 @@ impl DuckEpisode {
                 };
                 if passed > 0 {
                     self.progress.cleared += passed as u32;
+                    self.progress.gap_reached = false;
                     self.furthest_surface = index;
                 }
             }
             self.on_floor = support.is_some();
-            if duck.exit_visible() {
-                let exit = Vec2::new(
-                    duck.width + 2. * duck.radius,
-                    duck.layout.floor_y + duck.radius,
-                );
-                let widths = position.distance_to(exit) / (2. * duck.radius);
-                let milli = (widths * 1000.).min(u32::MAX as f32) as u32;
-                self.progress.exit_distance_milli = Some(
-                    self.progress
-                        .exit_distance_milli
-                        .map_or(milli, |d| d.min(milli)),
-                );
+            let gap_ahead = match self.last_wall {
+                Wall::Entrance => self.furthest_surface < gaps,
+                Wall::Far => self.furthest_surface > 0,
+            };
+            if gap_ahead
+                && let Some(surface) = (duck.terrain.course.as_ref())
+                    .and_then(|course| course.surfaces.get(self.furthest_surface))
+            {
+                self.progress.gap_reached |= match self.last_wall {
+                    Wall::Entrance => position.x + duck.radius >= surface.end,
+                    Wall::Far => position.x - duck.radius <= surface.start,
+                };
             }
         }
         self.progress
@@ -331,8 +325,10 @@ mod tests {
     /// A Platforms course that `lap` crosses from both entrances.
     const LAP_SEED: u64 = 4;
 
-    /// Run and hop to the far wall, back to the entrance wall, then on until
-    /// the exit takes the duck. `forward` is the move toward the far end.
+    /// Run and hop to the far wall, back to the entrance wall and to the far
+    /// wall again, then press on along the ground until the exit opens and
+    /// takes the duck. A duck in the air at the door when it opens is lifted
+    /// onto the flap. `forward` is the move toward the far end.
     fn lap(progress: DuckProgress, forward: i16) -> DuckControls {
         DuckControls {
             move_milli: if progress.crossings == 1 {
@@ -341,7 +337,7 @@ mod tests {
                 forward
             },
             run: true,
-            jump: progress.tick.is_multiple_of(15),
+            jump: progress.crossings < 3 && progress.tick.is_multiple_of(15),
             dive: false,
         }
     }
@@ -380,19 +376,23 @@ mod tests {
             assert!(progress.crossing_milli < 50, "{progress:?}");
 
             // Pressing on at the far end, the duck stays in view until the
-            // timer opens the exit, then leaves after one crossing.
+            // timer opens the exit, then leaves after one crossing. The far
+            // wall turned its goal back toward the entrance, and the open exit
+            // takes its place.
             let mut episode = DuckEpisode::new(case, DuckDriver::External).unwrap();
+            let goal_exit = episode.goals().1;
             let progress = loop {
-                let tick = episode.progress().tick;
+                let before = episode.progress();
                 let progress = episode.step(DuckControls {
                     move_milli: direction,
                     run: true,
-                    jump: tick.is_multiple_of(15),
+                    jump: before.crossings == 0 && before.tick.is_multiple_of(15),
                     dive: false,
                 });
                 if let Some((x, width, exit)) = duck_x(&episode) {
                     assert_eq!(exit, progress.tick >= timer);
                     assert!(exit || x < width, "the duck passed the closed far end");
+                    assert_eq!(episode.goal() == Some(goal_exit), exit);
                 }
                 if progress.outcome.is_some() {
                     break progress;
@@ -401,7 +401,66 @@ mod tests {
             assert_eq!(progress.outcome, Some(ClockDuckOutcome::Exited));
             assert!(progress.tick > timer);
             assert_eq!(progress.crossings, 1);
-            assert_eq!(progress.exit_distance_milli, Some(0));
+        }
+    }
+
+    #[test]
+    fn a_brain_driven_duck_leaves_through_its_door_and_not_over_the_open_flap() {
+        for entrance_right in [false, true] {
+            let case = DuckCase {
+                entrance_right,
+                pattern: ClockDuckCoursePattern::Platforms,
+                ..DuckCase::seeded(0)
+            };
+            let direction = if entrance_right { -1000 } else { 1000 };
+            let mut episode = DuckEpisode::new(case, DuckDriver::External).unwrap();
+            // Wait at the entrance until the exit's flap lies open and level.
+            let open = |episode: &DuckEpisode| {
+                let duck = episode.state.duck_visit.as_ref();
+                duck.is_some_and(|duck| duck.door_openness().1 >= 1.0)
+            };
+            while !open(&episode) {
+                assert_eq!(episode.step(DuckControls::default()).outcome, None);
+            }
+            // Stand the duck on the flap, above the doorway.
+            let duck = episode.state.duck_visit.as_ref().unwrap();
+            let (width, radius) = (duck.width, duck.radius);
+            let lintel = duck.doorway_top(width);
+            let perch = duck.physics_position(Vec2::new(
+                width - radius * 2.0,
+                lintel + duck.layout.frame_width + radius * 1.05,
+            ));
+            let world = episode.state.arena.held_mut(Owner::Visit).unwrap();
+            assert!(world.set_pose(DUCK_BODY, perch, 0.0, true));
+            assert!(world.set_velocity(DUCK_BODY, Vec2::ZERO, 0.0, true));
+            let position = |episode: &DuckEpisode| {
+                let duck = episode.state.duck_visit.as_ref().unwrap();
+                duck.position(episode.state.arena.held(Owner::Visit).unwrap())
+            };
+            // Pressing on toward the exit, it stays on the flap and in view.
+            for _ in 0..180 {
+                let progress = episode.step(DuckControls {
+                    move_milli: direction,
+                    run: true,
+                    ..Default::default()
+                });
+                assert_eq!(progress.outcome, None, "the duck left over its door");
+                let at = position(&episode).unwrap();
+                assert!(at.x < width && at.y > lintel, "{at:?}");
+            }
+            // Back off the flap's end and under it, the doorway lets it out.
+            let progress = loop {
+                let above = position(&episode).is_some_and(|at| at.y > lintel - radius);
+                let progress = episode.step(DuckControls {
+                    move_milli: if above { -direction } else { direction },
+                    run: true,
+                    ..Default::default()
+                });
+                if progress.outcome.is_some() {
+                    break progress;
+                }
+            };
+            assert_eq!(progress.outcome, Some(ClockDuckOutcome::Exited));
         }
     }
 
@@ -426,9 +485,13 @@ mod tests {
                     // Each finished crossing cleared every gap once.
                     assert_eq!(progress.cleared, gaps * progress.crossings, "{case:?}");
                     assert_eq!(progress.crossing_milli, 0);
+                    assert!(!progress.gap_reached);
                 } else {
                     assert!(progress.crossing_milli >= previous.crossing_milli);
                     assert!(progress.cleared <= gaps * (progress.crossings + 1));
+                    if progress.cleared > previous.cleared {
+                        assert!(previous.gap_reached, "{case:?}: cleared an unreached gap");
+                    }
                 }
                 previous = progress;
                 if progress.outcome.is_some() {
@@ -437,9 +500,7 @@ mod tests {
             };
             assert_eq!(progress.outcome, Some(ClockDuckOutcome::Exited), "{case:?}");
             assert_eq!(progress.crossings, 3, "{case:?}: {progress:?}");
-            // The exit took the duck at the end of a crossing, before it set out again.
-            assert_eq!(progress.opportunities, gaps * progress.crossings);
-            assert_eq!(progress.cleared, progress.opportunities);
+            assert_eq!(progress.cleared, gaps * progress.crossings);
         }
     }
 
@@ -479,9 +540,10 @@ mod tests {
                         } else if actual == ClockDuckOutcome::TimedOut {
                             assert_eq!(progress.tick, VISIT_TICKS);
                             assert_eq!(progress.crossings, 0);
+                            assert!(!progress.gap_reached);
                         } else {
                             assert_eq!((progress.crossings, progress.cleared), (0, 0));
-                            assert!(progress.crossing_milli > 0);
+                            assert!(progress.crossing_milli > 0 && progress.gap_reached);
                         }
                         assert_eq!(first.step(controls), progress);
                         break;

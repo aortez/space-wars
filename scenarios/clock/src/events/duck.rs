@@ -459,6 +459,20 @@ impl DuckEvent {
         ));
     }
 
+    /// Open a brain's far wall at its doorway. The wall above the door stays,
+    /// so the only way out is through the door, under its open flap.
+    fn open_far_doorway(&self, world: &mut PhysicsWorld) {
+        let entity = PhysicsId::new(canonical::FAR_WALL.start);
+        let top = self.layout.bounds_max.y;
+        let lintel = self.doorway_top(self.width);
+        let middle = (self.layout.bounds_min.y + top) * 0.5;
+        assert!(world.set_cuboid(
+            ColliderId::new(entity, ColliderRole::PRIMARY, 0),
+            Vec2::new(self.radius, (top - lintel) * 0.5),
+            Vec2::new(0.0, (top + lintel) * 0.5 - middle),
+        ));
+    }
+
     fn spawn(&mut self, arena: &mut ClockArena) {
         let world = self.ensure_world(arena);
         let floor = self.layout.floor_y;
@@ -796,11 +810,12 @@ impl DuckEvent {
         }
         if self.phase == EventPhase::Running && self.exit_visible() {
             self.enter(EventPhase::Exiting);
-            // A player's far end is always open. A brain's opens with the exit.
+            // A player's far end is always open. A brain's opens with the
+            // exit, and only at its door.
             if self.brain_driven()
                 && let Some(world) = arena.held_mut(Owner::Visit)
             {
-                world.remove_entity(PhysicsId::new(canonical::FAR_WALL.start));
+                self.open_far_doorway(world);
             }
         }
         if let Some(world) = arena.held_mut(Owner::Visit) {

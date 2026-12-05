@@ -30,7 +30,14 @@ use std::{
 };
 
 pub(super) const RECIPE: i32 = 2;
-const TERM_NAMES: [&str; 5] = ["Fitness", "Survival", "Crossings", "Gaps", "Exit"];
+const TERM_NAMES: [&str; 6] = [
+    "Exits",
+    "Crossings",
+    "Gaps",
+    "Gap reached",
+    "Progress",
+    "Ticks alive",
+];
 const FIELDS: [&str; 5] = ["population", "perturbations", "sigma", "tournament", "mix"];
 
 pub(super) struct Job {
@@ -118,8 +125,8 @@ impl State {
 
 struct Trend {
     generation: u32,
-    best: [f64; 5],
-    mean: [f64; 5],
+    best: [f64; 6],
+    mean: [f64; 6],
     cases: usize,
     mix: Vec<Pattern>,
     /// A robust check made the generation's leader champion.
@@ -156,7 +163,7 @@ struct View {
     generation: u32,
     completed: u32,
     history: Vec<Trend>,
-    best_terms: Option<[f64; 5]>,
+    best_terms: Option<[f64; 6]>,
     rate: f64,
     latest: [Option<Arc<Replay>>; 2],
     live_visits: Option<LatestVisit>,
@@ -283,7 +290,9 @@ impl Client {
             return Ok(());
         }
         match id {
-            "training.duck.term" => w.set_duck_term((w.get_duck_term() + 1) % 5),
+            "training.duck.term" => {
+                w.set_duck_term((w.get_duck_term() + 1) % TERM_NAMES.len() as i32)
+            }
             "training.duck.steer" => {
                 view.close_inspector(w);
                 w.set_duck_steering(!w.get_duck_steering());
@@ -582,7 +591,7 @@ impl View {
     }
 
     fn chart(&self, w: &MainWindow) {
-        let index = w.get_duck_term().clamp(0, 4) as usize;
+        let index = w.get_duck_term().clamp(0, TERM_NAMES.len() as i32 - 1) as usize;
         let (width, height) = self.plot_size.get();
         let plot = plot::plot(&self.history, index, width);
         let fraction = |v: f64| {
@@ -630,7 +639,7 @@ impl View {
             .map_or(self.config.cases_per_generation, |g| g.cases);
         w.set_duck_score_label(
             format!(
-                "Best score by term · {scored_cases} {}",
+                "Leader's worse door · {scored_cases} {}",
                 if scored_cases == 1 {
                     "course"
                 } else {
@@ -679,17 +688,14 @@ impl View {
     }
 }
 
-/// The generation leader's exits by door, and the champion's robust fitness.
+/// The generation leader's exits by door, and the worse door of the
+/// champion's robust check.
 fn door_caption(record: &GenerationSummary) -> String {
     let [left, right] = record.door_exits;
+    let worse = record.champion.fitness.worse;
     format!(
-        "Exits by door   L {}/{} · R {}/{}   ·   Champion of G{}: {} robust",
-        left[0],
-        left[1],
-        right[0],
-        right[1],
-        record.champion.generation,
-        number(record.champion.fitness)
+        "Exits by door   L {}/{} · R {}/{}   ·   Champion of G{}: worse door {} exits, {} gaps",
+        left[0], left[1], right[0], right[1], record.champion.generation, worse.exits, worse.gaps
     )
 }
 
@@ -737,7 +743,7 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32) {
         2 => {
             config.sigma = next(
                 config.sigma,
-                &[0.01, 0.025, 0.05, 0.08, 0.1, 0.2, 0.5],
+                &[0.01, 0.02, 0.05, 0.08, 0.1, 0.2, 0.5],
                 direction,
             )
         }

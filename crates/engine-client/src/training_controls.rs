@@ -8,6 +8,9 @@ use std::{path::PathBuf, time::Duration};
 
 use crate::{MainWindow, TrainingPoint};
 
+/// Genomes a new Clock duck run keeps, whether Auto-start or a person starts it.
+const DUCK_POPULATION: i32 = 50;
+
 pub(crate) struct Training {
     // Stop refreshing before joining the worker at application shutdown.
     _timer: Timer,
@@ -28,7 +31,7 @@ pub(crate) fn autostart_clock(window: &MainWindow) {
         return;
     }
     window.set_training_recipe(crate::duck_training::RECIPE);
-    window.set_training_population(50);
+    window.set_training_population(DUCK_POPULATION);
     window.set_training_generations(9999);
     publish_setup(window);
     window.invoke_training_command("training.start".into());
@@ -373,12 +376,12 @@ fn adjust(window: &MainWindow, id: &str) {
         window.set_training_recipe(recipe);
         window.set_training_generations([48, 32, 8][recipe as usize]);
         if recipe == crate::duck_training::RECIPE {
-            window.set_training_population(8);
+            window.set_training_population(DUCK_POPULATION);
         }
     } else if id.starts_with("training.population.") {
         window.set_training_population(cycle(
             window.get_training_population(),
-            &[8, 16, 32, 64],
+            &[8, 16, 32, DUCK_POPULATION, 64],
             direction,
         ));
     } else if id.starts_with("training.generations.") {

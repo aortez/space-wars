@@ -1,5 +1,5 @@
 //! Arrival on the Clock's duck courses. Every policy uses the same visit and
-//! DirtSim's duck score.
+//! score.
 use crate::{evolution::EvolutionError, training_workers::EpisodePool};
 use engine_common::{
     ClockDuckCoursePattern, ClockDuckOutcome,
@@ -13,11 +13,12 @@ use spacewars_ai::{
     c3::{C3Genome, DECISION_TICKS},
     evolution_draws::EvolutionDraws,
 };
-use std::ops::Add;
+use std::{cmp::Ordering, ops::Add};
 
-/// Version 3 opens the exit on its timer, as the live Clock does.
-pub const RECIPE: &str = "clock_duck_arrival_v3";
-pub const SCORE: &str = "dirtsim_duck_clock_v1";
+/// Version 4 keeps the far wall above the exit's doorway, so a brain leaves
+/// through the door.
+pub const RECIPE: &str = "clock_duck_arrival_v4";
+pub const SCORE: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v1";
 pub const PATTERNS: [ClockDuckCoursePattern; 4] = [
     ClockDuckCoursePattern::Platforms,
     ClockDuckCoursePattern::Terraces,
@@ -25,137 +26,130 @@ pub const PATTERNS: [ClockDuckCoursePattern; 4] = [
     ClockDuckCoursePattern::Shortcut,
 ];
 
-const TICKS_PER_SECOND: f64 = 60.;
-
-/// The points of DirtSim's duck score (its DuckEvaluator) for one visit. A
-/// visit that ends in a fall keeps survival² of each.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+/// A visit's score, compared term by term in field order. The first four
+/// terms count what the duck achieved, and the last two measure how far it got
+/// toward the next and how long it lived. Progress, including the part of a
+/// crossing under way, comes before survival. Every gap on a
+/// course is there from the first tick, and if a duck that walks toward the
+/// goal and falls ranked below one that stands still, standing still would
+/// win. A fall only ends the visit: the duck keeps what it earned and loses
+/// the time it had left. DirtSim can multiply a dead duck's points by the
+/// square of the share of the visit it lived, because its floor starts empty
+/// and any obstacles arrive one at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Score {
-    /// Up to 500 for the share of the visit survived. An exit survives all of it.
-    pub survival: f64,
-    /// 500 per crossing per 100 seconds alive, counting the furthest point of
-    /// the crossing under way.
-    pub crossing: f64,
-    /// 100 per gap cleared per 100 seconds alive.
-    pub clear_rate: f64,
-    /// Up to 100 for the share of gaps cleared, discounted while there have
-    /// been few of them.
-    pub competence: f64,
-    /// Up to 100 for coming within 10 duck widths of the open exit.
-    pub exit_proximity: f64,
-    /// 150 for leaving by the exit.
-    pub exit_completion: f64,
+    pub exits: u32,
+    /// Arrivals at the wall opposite the one last touched.
+    pub crossings: u32,
+    /// Gaps cleared, each at most once per crossing.
+    pub gaps: u32,
+    /// 1 once the crossing under way has brought the duck to the edge of the
+    /// gap ahead.
+    pub gap_reached: u32,
+    /// The furthest point of the crossing under way, in thousandths of the
+    /// way across.
+    pub progress: u32,
+    /// Ticks alive. Only a fall cuts them short: an exit counts as the whole
+    /// visit.
+    pub ticks: u64,
 }
 
 impl Score {
     pub fn of(progress: DuckProgress) -> Self {
         let exited = progress.outcome == Some(ClockDuckOutcome::Exited);
-        let seconds = progress.tick as f64 / TICKS_PER_SECOND;
-        let survival = if exited {
-            1.
-        } else {
-            (progress.tick as f64 / VISIT_TICKS as f64).clamp(0., 1.)
-        };
-        let per_100_seconds = |total: f64| {
-            if seconds > 0. {
-                100. * total / seconds
-            } else {
-                0.
-            }
-        };
-        let crossings = f64::from(progress.crossings) + f64::from(progress.crossing_milli) / 1000.;
-        let opportunities = f64::from(progress.opportunities);
-        let cleared = f64::from(progress.cleared.min(progress.opportunities));
-        let competence = if progress.opportunities > 0 {
-            cleared / opportunities * (1. - (-opportunities / 3.).exp())
-        } else {
-            0.
-        };
-        let proximity = if exited {
-            1.
-        } else {
-            progress.exit_distance_milli.map_or(0., |milli| {
-                ((10. - f64::from(milli) / 1000.) / 10.).clamp(0., 1.)
-            })
-        };
-        let score = Self {
-            survival: 500. * survival,
-            crossing: 500. * per_100_seconds(crossings),
-            clear_rate: 100. * per_100_seconds(cleared),
-            competence: 100. * competence,
-            exit_proximity: 100. * proximity,
-            exit_completion: if exited { 150. } else { 0. },
-        };
-        if progress.outcome == Some(ClockDuckOutcome::Fell) {
-            score.scaled(survival * survival)
-        } else {
-            score
+        Self {
+            exits: u32::from(exited),
+            crossings: progress.crossings,
+            gaps: progress.cleared,
+            gap_reached: u32::from(progress.gap_reached),
+            progress: progress.crossing_milli,
+            ticks: if exited { VISIT_TICKS } else { progress.tick },
         }
     }
 
-    pub fn fitness(self) -> f64 {
-        self.survival
-            + self.crossing
-            + self.clear_rate
-            + self.competence
-            + self.exit_proximity
-            + self.exit_completion
-    }
-
-    /// The fitness, then its points for survival, crossings, gaps and the exit.
-    pub fn terms(self) -> [f64; 5] {
+    /// The terms in order, for reports and plots.
+    pub fn terms(self) -> [f64; 6] {
         [
-            self.fitness(),
-            self.survival,
-            self.crossing,
-            self.clear_rate + self.competence,
-            self.exit_proximity + self.exit_completion,
+            f64::from(self.exits),
+            f64::from(self.crossings),
+            f64::from(self.gaps),
+            f64::from(self.gap_reached),
+            f64::from(self.progress),
+            self.ticks as f64,
         ]
     }
 
-    fn scaled(self, factor: f64) -> Self {
-        Self {
-            survival: self.survival * factor,
-            crossing: self.crossing * factor,
-            clear_rate: self.clear_rate * factor,
-            competence: self.competence * factor,
-            exit_proximity: self.exit_proximity * factor,
-            exit_completion: self.exit_completion * factor,
-        }
+    /// What the visit achieved.
+    fn milestones(self) -> [u32; 4] {
+        [self.exits, self.crossings, self.gaps, self.gap_reached]
+    }
+
+    /// How far the duck got toward its next milestone, and how long it lived.
+    fn measures(self) -> (u32, u64) {
+        (self.progress, self.ticks)
     }
 }
 impl Add for Score {
     type Output = Self;
     fn add(self, rhs: Self) -> Self {
         Self {
-            survival: self.survival + rhs.survival,
-            crossing: self.crossing + rhs.crossing,
-            clear_rate: self.clear_rate + rhs.clear_rate,
-            competence: self.competence + rhs.competence,
-            exit_proximity: self.exit_proximity + rhs.exit_proximity,
-            exit_completion: self.exit_completion + rhs.exit_completion,
+            exits: self.exits + rhs.exits,
+            crossings: self.crossings + rhs.crossings,
+            gaps: self.gaps + rhs.gaps,
+            gap_reached: self.gap_reached + rhs.gap_reached,
+            progress: self.progress + rhs.progress,
+            ticks: self.ticks + rhs.ticks,
         }
     }
 }
 
-/// A genome's score on courses that it visits from both doors: the average
-/// of its visits from each door, then the worse door, as DirtSim merges a
-/// duck's runs from its two sides.
-pub fn merged(pairs: impl IntoIterator<Item = [Score; 2]>) -> Score {
-    let mut doors = [Score::default(); 2];
-    let mut courses = 0;
-    for pair in pairs {
-        for (door, score) in doors.iter_mut().zip(pair) {
-            *door = *door + score;
-        }
-        courses += 1;
+/// A genome's fitness on courses that it visits from both doors, from each
+/// door's total. The worse door's milestones decide, as DirtSim keeps the
+/// worse of a duck's two sides. The better door's milestones come next, and
+/// then each door's measures. The two doors meet their gaps from opposite
+/// sides, and a duck learns to clear them from one door first. If the worse
+/// door's progress came before the better door's milestones, a duck that
+/// clears a gap from one door would lose to one that clears none and walks a
+/// little further from the other, and a jump would survive only by chance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fitness {
+    /// The door whose total ranks lower, term by term.
+    pub worse: Score,
+    pub better: Score,
+}
+
+impl Ord for Fitness {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let key = |f: &Self| {
+            (
+                f.worse.milestones(),
+                f.better.milestones(),
+                f.worse.measures(),
+                f.better.measures(),
+            )
+        };
+        key(self).cmp(&key(other))
     }
-    let [left, right] = doors.map(|door| door.scaled(1. / f64::from(courses.max(1))));
-    if right.fitness() < left.fitness() {
-        right
-    } else {
-        left
+}
+
+impl PartialOrd for Fitness {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Totals each door's visits. Each pair is one course, left door first.
+pub fn merged(pairs: impl IntoIterator<Item = [Score; 2]>) -> Fitness {
+    let [left, right] = pairs
+        .into_iter()
+        .fold([Score::default(); 2], |[left, right], [a, b]| {
+            [left + a, right + b]
+        });
+    Fitness {
+        worse: left.min(right),
+        better: left.max(right),
     }
 }
 
@@ -396,8 +390,8 @@ pub struct SuiteResult {
     pub exits: usize,
     pub falls: usize,
     pub both_doors_exited: usize,
-    /// Each door's average, then the worse door.
-    pub score: Score,
+    /// The total from the worse door, then from the better door.
+    pub fitness: Fitness,
     /// Each course's visits from the left and right doors.
     pub pairs: Vec<[Visit; 2]>,
 }
@@ -447,7 +441,7 @@ fn suite(
                     .all(|v| v.progress.outcome == Some(ClockDuckOutcome::Exited))
             })
             .count(),
-        score: merged(pairs.iter().map(|pair| pair.each_ref().map(|v| v.score))),
+        fitness: merged(pairs.iter().map(|pair| pair.each_ref().map(|v| v.score))),
         pairs,
     })
 }

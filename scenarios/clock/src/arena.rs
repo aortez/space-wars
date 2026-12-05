@@ -1479,8 +1479,8 @@ pub(crate) mod ids {
         pub(crate) const RESPONSIVE_PANELS: Range<u64> = 1900..1902;
         /// The boundary a player or brain needs behind the entrance.
         pub(crate) const ENTRANCE_WALL: Range<u64> = 2000..2001;
-        /// The boundary a brain-driven visit keeps at the far end until its
-        /// exit opens. Drain-joined visits have players, never brains.
+        /// The boundary a brain-driven visit keeps at the far end. Its doorway
+        /// opens with the exit. Drain-joined visits have players, never brains.
         pub(crate) const FAR_WALL: Range<u64> = 2001..2002;
         /// Falling's standalone side walls. Deliberately overlaps
         /// `ENTRANCE_WALL` and `FAR_WALL`: a drain-joined player inherits

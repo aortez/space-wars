@@ -67,7 +67,7 @@ pub(super) struct Checkpoint {
     /// starting genomes.
     pub population: Vec<String>,
     /// The kept genomes' fitness in their last generation.
-    pub fitness: Vec<f64>,
+    pub fitness: Vec<duck_recipe::Fitness>,
     pub phase: PhaseTracker,
     /// The mutation that bred the last generation's children.
     pub mutation: Mutation,
@@ -184,7 +184,7 @@ impl Checkpoint {
         let scored = if s.completed == 0 {
             s.fitness.is_empty()
         } else {
-            s.fitness.len() == s.population.len() && s.fitness.iter().all(|f| f.is_finite())
+            s.fitness.len() == s.population.len()
         };
         if s.version != 1
             || s.contract != Contract::default()
@@ -280,7 +280,7 @@ impl Checkpoint {
         dir: &Path,
         record: &Generation,
         kept: &[Arc<C3Genome>],
-        fitness: Vec<f64>,
+        fitness: Vec<duck_recipe::Fitness>,
         phase: PhaseTracker,
         edit: Option<&Edit>,
     ) -> Result<Self, String> {

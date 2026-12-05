@@ -97,6 +97,9 @@ pub(super) struct Settings {
     resets: Option<usize>,
     #[arg(long)]
     sigma: Option<f32>,
+    /// Raise the mutation while the champion goes without improving.
+    #[arg(long)]
+    adaptive_mutation: Option<bool>,
     #[arg(long)]
     tournament: Option<usize>,
     #[arg(long)]
@@ -119,6 +122,9 @@ impl Settings {
         }
         if let Some(sigma) = self.sigma {
             config.sigma = sigma;
+        }
+        if let Some(adaptive) = self.adaptive_mutation {
+            config.adaptive_mutation = adaptive;
         }
         if let Some(n) = self.tournament {
             config.tournament = n;
@@ -279,14 +285,22 @@ mod tests {
                 ClockDuckCoursePattern::Platforms
             ]
         );
-        let parsed =
-            crate::Args::try_parse_from(["engine-agent", "edit", "/tmp/duck", "--sigma", "0.2"])
-                .unwrap();
+        let parsed = crate::Args::try_parse_from([
+            "engine-agent",
+            "edit",
+            "/tmp/duck",
+            "--sigma",
+            "0.2",
+            "--adaptive-mutation",
+            "true",
+        ])
+        .unwrap();
         let Some(Command::Edit { settings, .. }) = parsed.command else {
             panic!("edit")
         };
         let expected = TrainerConfig {
             sigma: 0.2,
+            adaptive_mutation: true,
             ..config.clone()
         };
         settings.apply(&mut config);

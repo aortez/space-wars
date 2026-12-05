@@ -42,7 +42,7 @@ genome. Setup displays its ID and the number of random slots. The **Initial
 genomes** arrows restore the recipe default. A selected seed starts a fresh
 evaluation; it does not inherit the original run’s fitness or resume state.
 
-The UI offers populations 8/16/32/64, generation budgets 1/4/8/16/32/48/64,
+The UI offers populations 8/16/32/50/64, generation budgets 1/4/8/16/32/48/64,
 and seeds 1–99. These finite starting presets reproduce the earlier experiments;
 they are not a claim that every selected seed or smaller budget will learn a
 successful controller. Changing curriculum restores its initial generation

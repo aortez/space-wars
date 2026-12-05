@@ -233,6 +233,14 @@ fn clock_generation_selector_wraps_and_starts_a_long_run() {
     assert_eq!(window.get_training_generations(), 1);
     activate("training.recipe.previous");
     assert_eq!(window.get_training_generations(), 8);
+    // A Clock run starts from Auto-start's population, and the arrows step from it.
+    assert_eq!(window.get_training_population(), 50);
+    activate("training.population.next");
+    assert_eq!(window.get_training_population(), 64);
+    activate("training.population.previous");
+    assert_eq!(window.get_training_population(), 50);
+    // Eight genomes keep the generation that this test waits for short.
+    window.set_training_population(8);
 
     window.set_training_focus(2);
     training_controls::handle_action(&window, UiAction::Left);

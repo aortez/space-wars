@@ -26,9 +26,12 @@ choice of input source independent of those rules.
 
 The floor runs on past both edges of the view, and the scripted duck turns
 back by rule. Any other driver gets physical walls instead: a wall behind the
-entrance, and for a brain one at the far end until the exit opens. Without
-them a brain walked back out of the view and fell, or waited off screen for
-the exit to open.
+entrance, and for a brain one at the far end. Without them a brain walked
+back out of the view and fell, or waited off screen for the exit to open.
+When the exit opens, the far wall opens at its doorway only. The opening
+flap pushes a duck that stands at the wall aside, and it walks out under the
+flap. A duck in the air above the doorway is lifted onto the flap, and has
+to come back down to leave through the door.
 
 The exit opens on the live Clock's timer for every driver. For a while
 training kept it shut until the duck had touched the far wall and then the
@@ -147,33 +150,89 @@ the time each candidate stays alive. [Clock C3 benchmark](../../crates/spacewars
 ## Duck arrival recipe
 
 The duck starts with the far wall as its goal, and each arrival turns it
-toward the opposite wall. When the exit opens it becomes the goal, even
-halfway through a crossing. Leaving through the exit ends the visit as a
+toward the opposite wall. When the exit opens it becomes the goal wherever
+the duck is, even halfway back across the course. A duck that had just
+turned back at the far wall would otherwise need two more crossings to reach
+it, about 15 seconds for the best ducks so far, and the exit opens 14
+seconds before the visit ends. Leaving through the exit ends the visit as a
 success. Falling into a gap ends it as a failure, since no duck has climbed
 out of one.
 
-Each visit earns DirtSim's duck fitness, the sum of these terms:
+Each visit scores six whole numbers, compared in this order. The first four
+are milestones, which count what the duck achieved. The last two are
+measures of how far it got toward the next milestone and how long it lived.
 
-- **Survival:** 500 times the fraction of the visit's 34.5 seconds that the
-  duck lived. An exit counts as the whole visit.
-- **Crossings:** 500 times the crossings per 100 seconds alive. A crossing
-  counts from the wall the duck last touched, and a partial crossing counts
-  its fraction of the way.
-- **Gaps:** 100 times the gaps cleared per 100 seconds alive, plus up to 100
-  for the share of gaps cleared, discounted while the duck has faced few.
-  Each gap counts once per crossing.
-- **Exit:** up to 100 for coming within ten duck widths of the open exit, and
-  250 for leaving through it.
+1. **Exits:** 1 for leaving through the exit.
+2. **Crossings:** arrivals at the wall opposite the one the duck last
+   touched.
+3. **Gaps:** gaps cleared, each once per crossing.
+4. **Gap reached:** 1 once the crossing under way has brought the duck's
+   front to the edge of the gap ahead.
+5. **Progress:** the furthest point of the crossing under way, in
+   thousandths of the way across.
+6. **Ticks alive:** only a fall cuts them short. An exit counts as the whole
+   visit.
 
-A fall multiplies every term by the square of the fraction of the visit
-survived, so an early fall scores almost nothing. Rates per second alive pay
-for speed, and an exit stops the clock.
+Progress comes before survival, and moving toward the goal is progress.
+Every gap on a Clock course is there from the first tick, so a duck that
+walks toward the goal and falls into a gap must outrank one that stands
+still, or standing still wins. A fall only ends the visit: the duck keeps
+what it earned and loses the time it had left.
+
+Without the progress term, networks that run one way from both doors learned
+one door and pressed against the wall at the other. Setting out from that
+door lost to standing there unless the same change also cleared a gap, and
+in three runs of 100 generations no leader cleared a gap from its second
+door. The score before #837 ranked exits, wall arrivals, clears, falls and
+time alive in the same order, without progress.
+
+DirtSim's duck fitness adds points for survival, crossings, cleared
+obstacles and the exit, and when the duck dies it multiplies them all by the
+square of the fraction of the visit it lived. DirtSim's floor starts empty
+and, with its obstacle course on, gains a pit or hurdle every 3 seconds, so
+running pays before jumping has to. On Clock courses that fitness paid more
+for stopping at the first gap than for clearing it and falling at the next.
+In six runs of about 100 generations, the leaders stood still or stopped at
+the first gap, and five of the runs never cleared one.
 [DirtSim duck fitness](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/DuckEvaluator.cpp#L11-L168) ·
-[crossing progress](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/DuckClockEvaluationTracker.cpp#L86-L103)
+[obstacle spawning](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/scenarios/ClockScenario.cpp#L1455-L1481)
 
-Each genome visits every course of its generation from both doors. Its
-fitness is the worse door's average over the courses, as in DirtSim, so a
-genome that exits by one door scores as its other door does.
+Each genome visits every course of its generation from both doors, and
+each door totals its visits. Fitness compares the worse door's milestones,
+then the better door's milestones, then the worse door's measures, then the
+better door's. The worse door decides, as in DirtSim, so a genome that exits
+by one door ranks below one that does better from both. The doors meet their
+gaps from opposite sides, and a duck learns to clear them from one door
+first. When the worse door's progress came before the better door's
+milestones, in three runs of 100 generations, champions that cleared gaps
+from one door were replaced three times by ones that cleared fewer and
+walked a little further from the other door. With milestones first, one of
+three runs kept its one-door jumps and went on to clear gaps from both doors.
+In the other two, the first lineage to walk or exit decided the run. One
+exited by a single door from its second generation and never left the other
+door's wall, and the other walked from both doors but almost never pressed
+jump. Those runs kept 8 genomes. With 50, as in DirtSim and the automatic
+Clock training, the first of the two cleared gaps from both doors as well.
+The second still never cleared a gap: its lineage held the jump button from
+its first step, and a held button jumps only once, though one release and
+press anywhere in the 0.7 seconds before the gap would have cleared it. Its
+jump output stayed above 0.36 along the whole walk from both doors, whatever
+its previous-jump input, so the button was not held through that input. The
+stuck phase's larger mutations, up to 500 weights with a spread of 0.08, ran
+for 31 of its 100 generations without bringing it down.
+
+After 300 generations with 50 genomes, the better of those two runs crossed
+about twice per visit from each door but never left. The build it trained
+with made the exit the goal only while the duck headed for the far wall, so
+reaching that wall after the exit opened turned it back toward the
+entrance, and it followed its goal. With the exit as the goal from the
+moment it opens, the same champion left on 97 of 200 held-out visits, and
+by both doors on 28 of 100 courses.
+
+Gap reached keeps a duck that walks to a gap from both doors above one that
+exits by one door and stands at the other's wall. Such a network ignores its
+goal at that door: in a run where setting out from it paid, the leader
+stayed at the wall for 98 generations.
 [DirtSim side merge](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/evolution/FitnessModelBundle.cpp#L225-L244)
 
 Training, robust checks and qualification draw courses from separate seed
@@ -214,17 +273,47 @@ courses. Seeded courses repeat exactly, so the samples here use new seeds.
 [DirtSim candidate](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L1152-L1162) ·
 [promotion](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L1477-L1515)
 
-The robust checks also set the mutation. Five generations without a gain of
-0.001 in robust fitness is a plateau, where children get 300 perturbations, 2
-resets and σ 0.0625. Ten is stuck: 500, 4 and 0.08. When fitness improves
-again, three generations ease the mutation back to the baseline. A generation
-without a robust check counts as no gain.
+The robust checks also set the mutation, as in DirtSim. Five generations
+without a gain in robust fitness is a plateau, where children get 300
+perturbations, 2 resets and σ 0.0625. Ten is stuck: 500, 4 and 0.08. When
+fitness improves again, three generations ease the mutation back to the
+baseline. A generation without a robust check counts as no gain.
+`--adaptive-mutation false` keeps a run at its baseline.
 [DirtSim training phase](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/TrainingPhaseTracker.cpp#L67-L110) ·
 [adaptive mutation](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/AdaptiveMutation.cpp#L36-L154)
 
-With 8 kept genomes on two courses, as the app's new-run form sets, a
-generation is 64 visits, plus 12 for a robust check. The idle autostart keeps
-50: 400 visits, plus 12. `--cases-per-generation 1` halves both.
+A population of random genomes needs steps this large. The duck jumps on a
+new press of the button, and this network has no memory, so most starting
+genomes hold their jump output on one side of zero for a whole visit. In 169
+of 200 visits by one run's 50 starting genomes the duck never jumped, and
+one genome cleared a gap, from one door. With DirtSim's budget, three
+Platforms runs had a leader clear its first gap from both doors in
+generations 15, 27 and 110. With 50 weights at 0.02 and no raising, the same
+three seeds had none after 125, 53 and 77 generations. By generation 63 of
+the first, all 50 kept genomes descended from one starting genome that walks
+into the first gap from both doors, and each held its jump output above 0.5
+on every decision.
+
+A population that clears gaps does better with the smaller steps. One
+champion cleared 9.6 gaps per course from its worse door and exited from it
+on 10 of 16 courses. Fifty children bred from it with DirtSim's budget
+averaged 4.9 gaps and exited on 14% of courses, and at the stuck mutation
+they averaged 1.2 gaps. Fifty bred with 50 weights at 0.02 averaged 8.1 gaps
+and exited on 49%. A champion's robust fitness seldom rises once it is good,
+so the run that has learned the most reads as stuck: the three runs spent
+237 to 269 of their 400 generations at the stuck mutation. The 50 genomes
+that each run kept then trained 40 more generations two ways on the same
+courses: with DirtSim's budget and raising, and with a fixed 50 weights at
+0.02. In the run that already exited, the average kept genome's exits from
+its worse door went from 10% of courses to 14% and 38%. In the second run
+its gaps cleared went from 7.4 to 8.4 and 11.1. In the third, which never
+crossed the course from its worse door, they went from 2.0 to 2.3 and 2.4.
+`engine-agent edit` with `--perturbations 50 --resets 0 --sigma 0.02
+--adaptive-mutation false` gives a running population the smaller steps.
+
+With 50 kept genomes on two courses, as the app's new-run form and the idle
+autostart set, a generation is 400 visits, plus 12 for a robust check.
+`--cases-per-generation 1` halves both.
 
 ## Lessons from DirtSim
 
@@ -237,11 +326,12 @@ DirtSim arrived at, rather than learning its lessons again:
 - **Robust promotion.** DirtSim replaced single-evaluation fitness with the
   median of fresh samples for promotion
   ([#72](https://github.com/aortez/dirtsim/pull/72)).
-- **Shaped progress.** DirtSim pays for crossing, clearing obstacles and
-  nearing the exit, with a fixed bonus for leaving
-  ([#118](https://github.com/aortez/dirtsim/pull/118)). Part of a crossing
-  counts, and repeated clean crossings score better than one perfect lap
-  ([#131](https://github.com/aortez/dirtsim/pull/131)).
+- **Part of a crossing counts.** DirtSim pays for the part of a crossing
+  under way ([#131](https://github.com/aortez/dirtsim/pull/131)). Here it
+  is the first measure, after the milestones and before time alive, so a duck
+  that sets out toward the goal from a door it has not learned outranks one
+  that stays at the wall.
+  [DirtSim crossing progress](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/DuckClockEvaluationTracker.cpp#L86-L103)
 - **No credit for camping.** DirtSim's exit is its entrance door, reopened
   only after the duck reaches the opposite wall, so crossing the middle and
   waiting earns nothing ([#128](https://github.com/aortez/dirtsim/pull/128)).
@@ -256,13 +346,15 @@ DirtSim arrived at, rather than learning its lessons again:
   that another build wrote, and [AGENTS.md](../../AGENTS.md) rules out
   compatibility code for training data.
 
-Space Wars departs from DirtSim where its own needs differ. Seeded courses
-let every visit replay and a run resume exactly. An exit counts as surviving
-the whole visit, where DirtSim counts survival only until the exit, so
-leaving early costs nothing. A gap counts as a chance when the duck sets out
-on a crossing, rather than once per lap, so a duck that exits is not charged
-for a crossing it never makes. A fall ends the visit, so there is no health
-drain. DirtSim has no held-out suite. Here, qualification compares a champion with scripted and
+Space Wars departs from DirtSim where its own needs differ. Its score compares
+whole-number terms in order, progress before survival, for the reasons in the
+recipe above, where DirtSim adds shaped points
+([#118](https://github.com/aortez/dirtsim/pull/118)) and scales them by
+survival when the duck dies. It ranks the better door's milestones before
+the worse door's measures, where DirtSim keeps only the worse side's
+fitness, because a Clock duck meets each door's gaps from one side.
+Seeded courses let every visit replay and a run resume exactly. A fall ends
+the visit, so there is no health drain. DirtSim has no held-out suite. Here, qualification compares a champion with scripted and
 random play on courses that no run trains or checks on.
 
 ## Headless runner and live edits
@@ -279,8 +371,8 @@ Raw runs, checkpoints and replays live on the owner's machine.
 
 Fix the trainee, model and control contracts, recipe and scoring versions
 and run seed when creating the run. Expose population size, perturbations,
-resets, sigma, tournament size, the training case mix and the courses per
-generation as generation-boundary edits. Validate a proposed edit against the
+resets, sigma, adaptive mutation, tournament size, the training case mix and
+the courses per generation as generation-boundary edits. Validate a proposed edit against the
 complete pending settings, including storage limits. Acknowledge the
 generation where it will take effect. A change accepted during generation G
 applies when breeding and scheduling G+1. All G candidates finish under G's
@@ -300,10 +392,12 @@ Measure time per generation on the Pi with the same command as on desktop.
 
 ### Running the Clock trainer
 
-Build the runner with `cargo build --locked --profile ci -p engine-agent`.
-Choose a new directory on the workstation or Pi for each run. These commands
-start a population, change settings during a run, explicitly resume a stopped
-run, and compare its champion against scripted and random play.
+Build the runner with
+`cargo +1.89.0 build --locked --profile ci -p engine-agent`, the toolchain
+that CI uses. Train on garden or a Pi and choose a new directory for each
+run. These commands start a population, change settings during a run,
+explicitly resume a stopped run, and compare its champion against scripted
+and random play.
 
 ```sh
 target/ci/engine-agent train duck-clock --population 50 --generations 100 --seed 1 --out "$run_dir"
@@ -386,10 +480,10 @@ The desktop view shows the entrances side by side. At 800×480 the left column
 switches between the synchronized visits.
 [#756](https://github.com/aortez/space-wars/issues/756)
 
-The fitness plot shows one score term: fitness, survival, crossings, gaps or
-exit. The button beside its title moves to the next term. After DirtSim's
-plot, the gray **Best** line is the generation leader's score, the blue
-**Mean** line is the population's mean, and a pink marker shows each
+The fitness plot shows one term of each genome's worse-door total: exits,
+crossings, gaps, gap reached, progress or ticks alive. The button beside its
+title moves to the next term. After DirtSim's plot, the gray **Best** line is
+the generation leader's total, the blue **Mean** line is the population's mean, and a pink marker shows each
 generation that promoted a new champion. The scale runs from zero to the run's largest value.
 The plot has at most one point per two pixels of its width and at most 200
 points, and a longer run merges neighboring generations into one point, so
@@ -417,9 +511,10 @@ target/ci/engine-client --training-replay "$run_dir" --training-generation 56
 
 The run header counts completed visits in the batch in progress, the
 generation's training visits or its robust check, and workers currently
-evaluating a visit. The score panel reports the generation leader's score by
-term. Below it are the leader's exits and visits from each entrance, and the
-champion's generation and robust fitness.
+evaluating a visit. The score panel reports the generation leader's
+worse-door total by term. Below it are the leader's exits and visits from
+each entrance, and the champion's generation and the exits and gaps of its
+robust check's worse door.
 
 Each replay shows Move, Jump, Run and Dive. The bars show the network's
 signed outputs, with zero at the center. The labels show the movement or
@@ -490,14 +585,25 @@ must permit this account to launch Xorg. Enable the service with
 `systemctl enable --now spacewars-x11`. Settings and runs live under
 `/var/lib/spacewars`. The app's Auto-start choice persists in `settings.toml`.
 
-Build on the target when its system libraries differ from the workstation:
-`cargo build --locked --release -p engine-client -p spacewars-cli`.
+Build on the target when its system libraries differ from the workstation,
+with the toolchain that `rust-toolchain.toml` pins and CI uses:
+`cargo +1.89.0 build --locked --release -p engine-client -p spacewars-cli -p engine-agent`.
+Rust 1.94.0 and 1.94.1 miscompile this recipe's score in optimized builds and
+count some exits as none. To train with a new build, stop `spacewars-x11`,
+install `engine-client`, `spacewars-cli` and `engine-agent` over the old ones
+and start the service.
 A run resumes only under the executable that wrote it, so a service restart
 with the same build resumes the run through the ordinary Training view.
 Training rolls forward: when the app opens, it deletes the Clock runs that
 another build wrote, genomes included, and the autostart begins a new run.
 The command-line `resume` refuses a run from another build. No host address
 is part of these application settings.
+
+`engine-agent edit` also changes the run on the screen, including the resets
+and the raising that Steer does not offer. Run the `engine-agent` of the
+app's build as the `spacewars` account on the run's directory under
+`/var/lib/spacewars/training/duck-clock`, and the app takes the settings at
+its next generation.
 
 The first Garden run, `clock-platforms-20261129`, scored 20,000 visits across
 100 generations under `clock_duck_arrival_v1`, whose exit opened on its timer
@@ -517,7 +623,25 @@ exited 65 times from the left and 86 from the right, and from both doors in
 57 pairs. On 100 mixed pairs (seed 112705) it exited 58, 71 and 41. It fell
 in 22% and 30% of those visits, and tagged 0.4 walls per visit to the
 scripted duck's 2.4. It never tagged more than one wall in a visit. The
-reports are in that run's `qualification/` directory.
+reports are in that run's `qualification/` directory. The app deleted the
+run when a newer build opened, and a copy of its runs from before that is in
+`~/duck-experiments/app-training-20261204` on garden.
+
+Under `clock_duck_arrival_v3`, three Platforms runs of 50 genomes trained 400
+generations each with DirtSim's budget and adaptive mutation. On the same 100
+Platforms pairs their champions exited 151, 5 and 1 of 200 visits, and from
+both doors in 67, 0 and 0 pairs. An exit now follows about twelve cleared
+gaps, where the champion above crossed once and waited. A genome that clears
+nine gaps in ten is alive when the exit opens on about one visit in four.
+The best champion fell on all 28 visits to the 14 two-platform courses, whose
+gaps are wider, and the scripted duck exited all 28. The open exit flap
+reaches 4.25 duck radii into the course with 4.25 radii of headroom, and a
+duck in mid-jump stops against its edge. One champion ran out of time there
+on 17 visits. The best one left over the top of the flap on at least 39 of
+its 151 exits, which that version counted: its far wall went away whole when
+the exit opened. `clock_duck_arrival_v4` keeps the wall above the doorway.
+The runs are `exit50-seed1` to `exit50-seed3` in `~/duck-experiments/runs`
+on garden.
 
 ## Falling
 

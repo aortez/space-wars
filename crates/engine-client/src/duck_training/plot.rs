@@ -237,8 +237,8 @@ mod tests {
     fn trend(generation: u32, best: f64, mean: f64, promoted: bool) -> Trend {
         Trend {
             generation,
-            best: [best, 0., 0., 0., 0.],
-            mean: [mean, 0., 0., 0., 0.],
+            best: [best, 0., 0., 0., 0., 0.],
+            mean: [mean, 0., 0., 0., 0., 0.],
             cases: 2,
             mix: vec![Pattern::Platforms],
             promoted,

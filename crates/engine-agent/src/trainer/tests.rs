@@ -15,8 +15,8 @@ fn small(population: usize, generations: u32) -> TrainerConfig {
     }
 }
 
-/// A genome's score on courses that it visits from both doors.
-fn score(courses: &[[DuckCase; 2]], genome: &C3Genome) -> Score {
+/// A genome's fitness on courses that it visits from both doors.
+fn fitness_on(courses: &[[DuckCase; 2]], genome: &C3Genome) -> Fitness {
     duck_recipe::merged(
         courses.iter().map(|pair| {
             pair.map(|case| duck_recipe::run_model(case, genome, false).unwrap().score)
@@ -78,22 +78,22 @@ fn kept_genomes_play_the_childrens_courses_and_the_fittest_stay() {
         let courses =
             duck_recipe::training_cases(config.seed, u64::from(generation), &config.case_mix, 1)
                 .unwrap();
-        let fitness: Vec<f64> = job
+        let fitness: Vec<Fitness> = job
             .population
             .iter()
-            .map(|genome| score(&courses, genome).fitness())
+            .map(|genome| fitness_on(&courses, genome))
             .collect();
         assert_eq!(fitness, job.state.fitness, "generation {generation}");
-        assert_eq!(fitness[0], record.best_terms[0]);
+        assert_eq!(fitness[0].worse.terms(), record.best_terms);
         assert!(fitness.iter().all(|&f| f <= fitness[0]));
         // Children replace kept genomes only by beating them.
-        let lowest = fitness.iter().copied().fold(f64::INFINITY, f64::min);
+        let lowest = *fitness.iter().min().unwrap();
         for genome in previous
             .iter()
             .filter(|genome| !job.state.population.iter().any(|id| id == genome.id()))
         {
             assert!(generation > 1);
-            assert!(score(&courses, genome).fitness() <= lowest);
+            assert!(fitness_on(&courses, genome) <= lowest);
         }
     }
 }
@@ -110,7 +110,8 @@ fn a_leader_becomes_champion_only_when_its_robust_median_beats_the_champions() {
     let (mut unchecked, mut lost, mut promoted) = (0, 0, 0);
     for generation in 1..=config.generations {
         let record = job.run_generation().unwrap();
-        let leader = record.best_terms[0];
+        // The leader is the first genome kept.
+        let leader = job.state.fitness[0];
         match (&record.robust, &champion) {
             (None, Some(held)) => {
                 unchecked += 1;
@@ -120,7 +121,7 @@ fn a_leader_becomes_champion_only_when_its_robust_median_beats_the_champions() {
             (Some(check), held) => {
                 assert!(held.as_ref().is_none_or(|held| leader > held.fitness));
                 let genome = Trainer::read_genome(root.path(), &check.genome).unwrap();
-                let samples: Vec<f64> = (0..ROBUST_SAMPLES)
+                let samples: Vec<Fitness> = (0..ROBUST_SAMPLES)
                     .map(|sample| {
                         let courses = duck_recipe::robust_cases(
                             config.seed,
@@ -130,7 +131,7 @@ fn a_leader_becomes_champion_only_when_its_robust_median_beats_the_champions() {
                             1,
                         )
                         .unwrap();
-                        score(&courses, &genome).fitness()
+                        fitness_on(&courses, &genome)
                     })
                     .collect();
                 assert_eq!(check.samples, samples);
@@ -160,6 +161,27 @@ fn a_leader_becomes_champion_only_when_its_robust_median_beats_the_champions() {
          {lost}, promoted {promoted}",
         config.seed
     );
+}
+
+#[test]
+fn a_stuck_run_raises_its_mutation_only_when_it_adapts() {
+    let mut phase = selection::PhaseTracker::default();
+    for _ in 0..10 {
+        phase.update(None);
+    }
+    assert_eq!(phase.phase(), Phase::Stuck);
+    let adaptive = TrainerConfig::default();
+    assert!(adaptive.adaptive_mutation);
+    let fixed = TrainerConfig {
+        adaptive_mutation: false,
+        ..adaptive.clone()
+    };
+    assert_eq!(
+        fixed.next_mutation(&phase, fixed.mutation()),
+        fixed.mutation()
+    );
+    let raised = adaptive.next_mutation(&phase, adaptive.mutation());
+    assert!(raised.perturbations > fixed.perturbations && raised.sigma > fixed.sigma);
 }
 
 #[test]
@@ -466,7 +488,7 @@ fn the_leaders_terms_and_door_exits_match_its_visits() {
         .collect();
     assert_eq!(record.door_exits, exits_by_entrance(&visits));
     assert_eq!([record.door_exits[0][1], record.door_exits[1][1]], [3, 3]);
-    assert_eq!(record.best_terms, merged(&visits).terms());
+    assert_eq!(record.best_terms, merged(&visits).worse.terms());
     let saved = Trainer::read_replay(root.path(), Some(1)).unwrap().0;
     assert_eq!(saved.summary(), record.summary());
 }

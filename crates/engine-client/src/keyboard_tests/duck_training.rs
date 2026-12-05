@@ -187,7 +187,7 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
     wait(&|| window.get_duck_best_details() != terminal);
     assert_eq!(window.get_training_status_code(), "completed");
     assert_eq!(window.get_training_points().row_count(), 2);
-    assert_eq!(window.get_duck_terms().row_count(), 5);
+    assert_eq!(window.get_duck_terms().row_count(), 6);
     let output = std::env::var_os("SPACEWARS_PREVIEW_ARTIFACTS").map(std::path::PathBuf::from);
     if let Some(path) = &output {
         std::fs::create_dir_all(path).unwrap();

@@ -10,11 +10,7 @@ pub(super) fn valid(archive: &[Champion], completed: u32) -> bool {
     let mut ids = HashSet::new();
     archive.len() <= CHAMPIONS
         && archive.iter().all(|c| {
-            valid_id(&c.genome)
-                && ids.insert(&c.genome)
-                && (1..=completed).contains(&c.generation)
-                && c.fitness.is_finite()
-                && c.fitness >= 0.
+            valid_id(&c.genome) && ids.insert(&c.genome) && (1..=completed).contains(&c.generation)
         })
 }
 
@@ -24,7 +20,7 @@ pub(super) fn remember(archive: &mut Vec<Champion>, champion: &Champion) {
     archive.push(champion.clone());
     archive.sort_by(|a, b| {
         b.fitness
-            .total_cmp(&a.fitness)
+            .cmp(&a.fitness)
             .then_with(|| b.generation.cmp(&a.generation))
             .then_with(|| a.genome.cmp(&b.genome))
     });
@@ -79,23 +75,32 @@ mod tests {
 
     #[test]
     fn the_archive_keeps_each_champion_once_and_evicts_the_lowest_robust_fitness() {
-        let champion = |n: usize, fitness: f64| Champion {
-            genome: format!("{n:064x}"),
-            generation: n as u32,
-            fitness,
+        let champion = |n: usize, gaps: usize| {
+            let score = duck_recipe::Score {
+                gaps: gaps as u32,
+                ..Default::default()
+            };
+            Champion {
+                genome: format!("{n:064x}"),
+                generation: n as u32,
+                fitness: duck_recipe::Fitness {
+                    worse: score,
+                    better: score,
+                },
+            }
         };
         let mut archive = Vec::new();
         for n in 1..=CHAMPIONS {
-            remember(&mut archive, &champion(n, n as f64));
+            remember(&mut archive, &champion(n, n));
         }
-        remember(&mut archive, &champion(CHAMPIONS + 1, 500.5));
+        remember(&mut archive, &champion(CHAMPIONS + 1, 500));
         assert_eq!(archive.len(), CHAMPIONS);
-        assert!(!archive.iter().any(|c| c.genome == champion(1, 0.).genome));
-        assert_eq!(archive[0], champion(CHAMPIONS, CHAMPIONS as f64));
+        assert!(!archive.iter().any(|c| c.genome == champion(1, 0).genome));
+        assert_eq!(archive[0], champion(CHAMPIONS, CHAMPIONS));
         // A champion promoted again keeps one entry, at its new fitness.
-        remember(&mut archive, &champion(CHAMPIONS + 1, 2000.));
+        remember(&mut archive, &champion(CHAMPIONS + 1, 2000));
         assert_eq!(archive.len(), CHAMPIONS);
-        assert_eq!(archive[0].fitness, 2000.);
+        assert_eq!(archive[0], champion(CHAMPIONS + 1, 2000));
         assert!(valid(&archive, CHAMPIONS as u32 + 1));
         assert!(!valid(&archive, CHAMPIONS as u32));
     }

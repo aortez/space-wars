@@ -3215,12 +3215,12 @@ export component MainWindow inherits Window {
                 background: #101e2b; border-radius: 6px;
                 Text {
                     x: 10px; y: 4px; width: parent.width - 102px; height: 24px;
-                    text: "Fitness per course"; color: #eef4f6; font-size: root.duck-wide ? 17px : 14px;
+                    text: "Worse door by generation"; color: #eef4f6; font-size: root.duck-wide ? 17px : 14px;
                     font-weight: 600; vertical-alignment: center;
                 }
                 MenuButton {
                     x: parent.width - 91px; y: 3px; width: 85px; height: 27px;
-                    text: ["Fitness", "Survival", "Crossings", "Gaps", "Exit"][root.duck-term] + " ›";
+                    text: ["Exits", "Crossings", "Gaps", "Gap reached", "Progress", "Ticks"][root.duck-term] + " ›";
                     selected: root.training-focus == 6; text-size: 12px; text-padding: 3px;
                     activated => { root.training-command("training.duck.term"); }
                 }

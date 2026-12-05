@@ -1,7 +1,7 @@
 //! The Clock trainer runs DirtSim's evolution on a deterministic population
 //! and commits one scored generation at a time.
 use crate::{
-    duck_recipe::{self, DuckCase, DuckControls, Score, Visit},
+    duck_recipe::{self, DuckCase, DuckControls, Fitness, Score, Visit},
     evolution::runtime_id,
     training_workers::{EpisodePool, WorkerConfig, WorkerControl},
 };
@@ -38,6 +38,9 @@ pub struct TrainerConfig {
     /// Weights each child redraws from N(0, 2 sigma).
     pub resets: usize,
     pub sigma: f32,
+    /// Raises the mutation while the champion goes without improving, as
+    /// DirtSim does.
+    pub adaptive_mutation: bool,
     pub tournament: usize,
     pub case_mix: Vec<ClockDuckCoursePattern>,
     /// Training courses per generation, each visited from both doors.
@@ -51,9 +54,14 @@ impl Default for TrainerConfig {
             population: 50,
             seed: 1,
             generations: 100,
+            // DirtSim's budget and its raising. Random genomes need steps
+            // this large to find their first jump: with 50 weights at 0.02
+            // the kept genomes became one family that walks into the first
+            // gap.
             perturbations: 200,
             resets: 1,
             sigma: 0.05,
+            adaptive_mutation: true,
             tournament: 3,
             case_mix: duck_recipe::PATTERNS.to_vec(),
             cases_per_generation: 2,
@@ -87,12 +95,22 @@ impl TrainerConfig {
         Ok(())
     }
 
-    /// The mutation children get while training improves.
+    /// The mutation these settings give each child.
     pub fn mutation(&self) -> Mutation {
         Mutation {
             perturbations: self.perturbations,
             resets: self.resets,
             sigma: self.sigma,
+        }
+    }
+
+    /// The mutation that breeds the next children. An adaptive run raises it
+    /// in a plateau or stuck `phase` and eases it back from `previous`.
+    fn next_mutation(&self, phase: &selection::PhaseTracker, previous: Mutation) -> Mutation {
+        if self.adaptive_mutation {
+            phase.mutation(self.mutation(), previous)
+        } else {
+            self.mutation()
         }
     }
 
@@ -167,10 +185,10 @@ pub struct GenerationSummary {
     pub run_id: String,
     pub generation: u32,
     pub config: TrainerConfig,
-    /// The generation's leader on its training courses: its fitness, then
-    /// its points for survival, crossings, gaps and the exit. They are the
-    /// average of its visits from its worse door.
-    pub best_terms: [f64; 5],
+    /// The generation's leader on its training courses: its exits,
+    /// crossings, gaps, progress and ticks alive, totaled over the visits
+    /// from its worse door.
+    pub best_terms: [f64; 6],
     /// The leader's visits in entrance order (left, right), each [exits, visits].
     pub door_exits: [[u32; 2]; 2],
     /// The leader's robust check, when its fitness beat the champion's.
@@ -179,11 +197,12 @@ pub struct GenerationSummary {
     pub champion: Champion,
     /// The mutation that bred this generation's children.
     pub mutation: Mutation,
-    /// The training phase after this generation, which sets the next mutation.
+    /// The training phase after this generation, which sets the next mutation
+    /// in an adaptive run.
     pub phase: Phase,
     /// The mean and standard deviation over every genome scored.
-    pub mean_terms: [f64; 5],
-    pub spread_terms: [f64; 5],
+    pub mean_terms: [f64; 6],
+    pub spread_terms: [f64; 6],
     pub elapsed_seconds: f64,
     pub episodes_per_second: f64,
 }
@@ -196,7 +215,7 @@ pub struct Champion {
     /// The generation whose robust check promoted it.
     pub generation: u32,
     /// The median fitness of that check.
-    pub fitness: f64,
+    pub fitness: Fitness,
 }
 
 /// A leader's fitness on fresh sets of courses.
@@ -204,9 +223,9 @@ pub struct Champion {
 #[serde(deny_unknown_fields)]
 pub struct RobustCheck {
     pub genome: String,
-    pub samples: Vec<f64>,
+    pub samples: Vec<Fitness>,
     /// The median sample.
-    pub fitness: f64,
+    pub fitness: Fitness,
     /// The median beat the champion's, so the leader became champion.
     pub promoted: bool,
 }
@@ -252,8 +271,8 @@ fn exits_by_entrance<'a>(visits: impl IntoIterator<Item = &'a Visit>) -> [[u32; 
     doors
 }
 
-/// A genome's score on courses whose visits come in pairs, left door first.
-fn merged<'a>(visits: impl IntoIterator<Item = &'a Visit>) -> Score {
+/// A genome's fitness on courses whose visits come in pairs, left door first.
+fn merged<'a>(visits: impl IntoIterator<Item = &'a Visit>) -> Fitness {
     let scores: Vec<Score> = visits.into_iter().map(|visit| visit.score).collect();
     duck_recipe::merged(scores.chunks(2).map(|pair| [pair[0], pair[1]]))
 }
@@ -472,10 +491,7 @@ impl Trainer {
             .control()
             .configure(config.worker_config())
             .map_err(reason)?;
-        let mutation = self
-            .state
-            .phase
-            .mutation(config.mutation(), self.state.mutation);
+        let mutation = config.next_mutation(&self.state.phase, self.state.mutation);
         let (population, first_child) = self.breed(&config, generation, mutation)?;
         // Each course's two visits sit next to each other, left door first.
         let cases: Vec<DuckCase> = duck_recipe::training_cases(
@@ -530,11 +546,10 @@ impl Trainer {
             )
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?;
-        let scores: Vec<Score> = results
+        let fitness: Vec<Fitness> = results
             .chunks(cases.len())
             .map(|visits| merged(visits.iter().map(|replay| &replay.visit)))
             .collect();
-        let fitness: Vec<f64> = scores.iter().map(|s| s.fitness()).collect();
         let ranked = selection::rank(&fitness, first_child);
         let leader = ranked[0];
         let (robust, checked) =
@@ -551,7 +566,7 @@ impl Trainer {
                 },
                 leader_visits
                     .iter()
-                    .max_by(|a, b| a.score.fitness().total_cmp(&b.score.fitness()))
+                    .max_by_key(|replay| replay.visit.score)
                     .unwrap()
                     .as_ref()
                     .clone(),
@@ -566,19 +581,19 @@ impl Trainer {
         let last_index = latest.0.lock().unwrap().index;
         let last_finished = results[last_index].as_ref().clone();
         let mean_terms = std::array::from_fn(|i| {
-            scores.iter().map(|s| s.terms()[i]).sum::<f64>() / scores.len() as f64
+            fitness.iter().map(|f| f.worse.terms()[i]).sum::<f64>() / fitness.len() as f64
         });
         let spread_terms = std::array::from_fn(|i| {
-            (scores
+            (fitness
                 .iter()
-                .map(|s| (s.terms()[i] - mean_terms[i]).powi(2))
+                .map(|f| (f.worse.terms()[i] - mean_terms[i]).powi(2))
                 .sum::<f64>()
-                / scores.len() as f64)
+                / fitness.len() as f64)
                 .sqrt()
         });
         let kept = selection::keep(&ranked, &fitness, &population, config.population);
         let survivors: Vec<_> = kept.iter().map(|&i| population[i].clone()).collect();
-        let survivor_fitness: Vec<f64> = kept.iter().map(|&i| fitness[i]).collect();
+        let survivor_fitness: Vec<Fitness> = kept.iter().map(|&i| fitness[i]).collect();
         // The kept genomes, and the children that the record replays.
         let replayed = [sample_slot, last_index / cases.len()].map(|i| population[i].clone());
         store::save_population(&self.dir, &[survivors.as_slice(), &replayed].concat())?;
@@ -588,7 +603,7 @@ impl Trainer {
                 run_id: self.state.run_id.clone(),
                 generation,
                 config: config.clone(),
-                best_terms: scores[leader].terms(),
+                best_terms: fitness[leader].worse.terms(),
                 door_exits: exits_by_entrance(leader_visits.iter().map(|r| &r.visit)),
                 robust,
                 champion,
@@ -628,7 +643,7 @@ impl Trainer {
         config: &TrainerConfig,
         generation: u32,
         leader: &Arc<C3Genome>,
-        fitness: f64,
+        fitness: Fitness,
     ) -> Result<(Option<RobustCheck>, usize), String> {
         let champion = self.latest.as_ref().map(|last| &last.champion);
         if champion.is_some_and(|c| fitness <= c.fitness) {
@@ -657,13 +672,12 @@ impl Trainer {
             })
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?;
-        let samples: Vec<f64> = visits
+        let samples: Vec<Fitness> = visits
             .chunks(cases.len() / ROBUST_SAMPLES)
-            .map(|sample| merged(sample).fitness())
+            .map(merged)
             .collect();
         let median = selection::median(&samples);
-        let promoted =
-            champion.is_none_or(|c| median > c.fitness && !selection::ties(median, c.fitness));
+        let promoted = champion.is_none_or(|c| median > c.fitness);
         Ok((
             Some(RobustCheck {
                 genome: leader.id().into(),

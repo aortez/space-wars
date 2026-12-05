@@ -1,66 +1,88 @@
 use super::*;
 
-fn close(a: f64, b: f64) -> bool {
-    (a - b).abs() < 1e-9 * b.abs().max(1.)
-}
-
 #[test]
-fn a_visit_scores_dirtsims_points_and_a_fall_keeps_survival_squared_of_them() {
-    // 2.5 crossings and 6 of 8 gaps, at best 4 duck widths from the open exit.
-    let progress = |tick, outcome| DuckProgress {
-        tick,
-        crossings: 2,
-        crossing_milli: 500,
-        cleared: 6,
-        opportunities: 8,
-        exit_distance_milli: Some(4000),
-        landings: 7,
-        outcome,
+fn progress_outranks_survival_and_a_fall_keeps_what_it_earned() {
+    use ClockDuckOutcome::*;
+    let visit = |crossings, cleared, gap_reached, crossing_milli, tick, outcome| {
+        Score::of(DuckProgress {
+            tick,
+            crossings,
+            crossing_milli,
+            cleared,
+            gap_reached,
+            outcome: Some(outcome),
+            ..Default::default()
+        })
     };
-    let seconds = VISIT_TICKS as f64 / 60.;
-    let full = Score::of(progress(VISIT_TICKS, Some(ClockDuckOutcome::TimedOut)));
-    assert_eq!(full.survival, 500.);
-    assert!(close(full.crossing, 500. * 100. * 2.5 / seconds));
-    assert!(close(full.clear_rate, 100. * 100. * 6. / seconds));
-    assert!(close(
-        full.competence,
-        100. * 0.75 * (1. - (-8_f64 / 3.).exp())
-    ));
-    assert!(close(full.exit_proximity, 60.));
-    assert_eq!(full.exit_completion, 0.);
-    assert!(close(full.terms()[0], full.fitness()));
-
-    // Rates count the time alive. A fall halfway keeps a quarter of each point.
-    let half = VISIT_TICKS / 2;
-    let alive = Score::of(progress(half, None));
-    assert!(close(alive.survival, 250.));
-    assert!(close(alive.crossing, 2. * full.crossing));
-    let fell = Score::of(progress(half, Some(ClockDuckOutcome::Fell)));
-    assert_eq!(fell.terms().map(|t| t * 4.), alive.terms());
-
-    // An exit survives the whole visit, and completes and reaches the exit.
-    let exited = Score::of(progress(half, Some(ClockDuckOutcome::Exited)));
-    assert_eq!(exited.survival, 500.);
-    assert_eq!(exited.crossing, alive.crossing);
+    // Walking toward the goal and into the first gap outranks standing still.
+    let fell_in_the_first_gap = visit(0, 0, true, 200, 300, Fell);
+    assert!(fell_in_the_first_gap > visit(0, 0, false, 28, VISIT_TICKS, TimedOut));
+    // A cleared gap outranks getting further without landing beyond one.
+    let fell_after_a_gap = visit(0, 1, true, 300, 400, Fell);
     assert_eq!(
-        [exited.exit_proximity, exited.exit_completion],
-        [100., 150.]
+        fell_after_a_gap,
+        Score {
+            gaps: 1,
+            gap_reached: 1,
+            progress: 300,
+            ticks: 400,
+            ..Default::default()
+        }
     );
-    assert_eq!(Score::of(DuckProgress::default()), Score::default());
+    assert!(fell_after_a_gap > visit(0, 0, true, 900, VISIT_TICKS, TimedOut));
+    assert!(visit(1, 1, false, 0, 900, Fell) > visit(0, 3, true, 990, VISIT_TICKS, TimedOut));
+    // An exit counts as the whole visit.
+    let exited = visit(1, 3, false, 0, 1500, Exited);
+    assert_eq!((exited.exits, exited.ticks), (1, VISIT_TICKS));
+    assert!(exited > visit(4, 9, true, 500, VISIT_TICKS, TimedOut));
 }
 
 #[test]
-fn a_genome_scores_the_average_of_its_worse_door() {
-    let points = |survival| Score {
-        survival,
+fn milestones_from_both_doors_come_before_either_doors_measures() {
+    let gaps = |gaps| Score {
+        gaps,
         ..Default::default()
     };
-    // The left door averages 300 and the right door 250.
-    let pairs = [[points(100.), points(300.)], [points(500.), points(200.)]];
-    assert_eq!(merged(pairs), points(250.));
+    // Learning one door outranks learning neither, from either door.
+    let one_door = merged([[gaps(3), gaps(0)]]);
+    assert!(one_door > merged([[gaps(0), gaps(0)]]));
+    assert_eq!(one_door, merged([[gaps(0), gaps(3)]]));
+    // Doing better from both doors outranks doing well from one.
+    assert!(merged([[gaps(1), gaps(1)]]) > merged([[gaps(9), gaps(0)]]));
+    // A gap cleared from one door outranks walking further from the other.
+    let walked = |progress| Score {
+        gap_reached: 1,
+        progress,
+        ticks: 300,
+        ..Default::default()
+    };
+    let cleared = Score {
+        gaps: 1,
+        ..walked(400)
+    };
+    assert!(merged([[walked(250), cleared]]) > merged([[walked(260), walked(260)]]));
+    // Walking to a gap from both doors outranks exiting by one door while
+    // standing at the other's wall.
+    let stood = Score {
+        progress: 28,
+        ticks: VISIT_TICKS,
+        ..Default::default()
+    };
+    let exited = Score {
+        exits: 1,
+        crossings: 1,
+        gaps: 3,
+        ticks: VISIT_TICKS,
+        ..Default::default()
+    };
+    assert!(merged([[walked(250), walked(250)]]) > merged([[stood, exited]]));
+    // Each door totals its visits.
     assert_eq!(
-        merged(pairs.map(|[left, right]| [right, left])),
-        points(250.)
+        merged([[gaps(1), gaps(0)], [gaps(1), gaps(4)]]),
+        Fitness {
+            worse: gaps(1) + gaps(1),
+            better: gaps(0) + gaps(4),
+        }
     );
 }
 
@@ -131,7 +153,7 @@ fn random_controls_replay_and_the_scripted_baseline_repeats_from_both_doors() {
         (2, 2, 0, 1)
     );
     let [left, right] = &result.pairs[0];
-    assert_eq!(result.score, merged([[left.score, right.score]]));
+    assert_eq!(result.fitness, merged([[left.score, right.score]]));
     for case in pairs[0] {
         let visit = run_reference(case, Reference::Random, true).unwrap();
         visit.validate_replay().unwrap();
