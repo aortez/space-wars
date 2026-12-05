@@ -1362,6 +1362,12 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
         page = harness.change_clock_setting("pause.clock.show-date", "On", &page);
         assert_eq!(control_value(&page, "pause.clock.theme.next"), Some("Auto"));
         page = harness.change_clock_setting("pause.clock.theme.next", "Normal", &page);
+        // Normal is saved before the next save is made to fail, or its own
+        // save could fail too, and its error change the page.
+        harness.clock_settings_settled();
+        page = harness.state();
+        assert_eq!(page.screen, UiScreen::PauseClockLook);
+        assert_eq!(page.error, None);
         // A theme whose save fails still reaches the face, and the page says
         // the save failed. An owned, empty directory at the destination forces
         // the failure. Christmas turns the face whatever the date: paused, it
