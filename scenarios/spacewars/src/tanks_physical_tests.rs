@@ -57,6 +57,11 @@ fn course(angle: f32) -> (PhysicsWorld, Tanks, TankId) {
 }
 
 fn unsettled_course(angle: f32) -> (PhysicsWorld, Tanks, TankId) {
+    unsettled_course_built(angle, crate::physics::tank_spec())
+}
+
+/// The course `unsettled_course` gives, with a tank built to `spec`.
+fn unsettled_course_built(angle: f32, spec: RoverSpec) -> (PhysicsWorld, Tanks, TankId) {
     let mut world = PhysicsWorld::new(PhysicsWorldConfig {
         gravity: Vec2::new(0.0, -engine_rapier::SURFACE_GRAVITY),
         ..Default::default()
@@ -77,7 +82,7 @@ fn unsettled_course(angle: f32) -> (PhysicsWorld, Tanks, TankId) {
                 wheel_center: Vec2::Y.rotate_radians(angle) * (0.5 + 0.75 + 0.08),
                 up_angle: std::f32::consts::FRAC_PI_2 + angle,
             },
-            crate::physics::tank_spec(),
+            spec,
             Allegiance::INITIAL_GOVERNMENT,
         )
         .unwrap();
@@ -139,6 +144,64 @@ fn real_slopes_drive_and_brake_in_the_contact_frame() {
         assert!(relative.abs() < 0.8);
     }
 }
+/// A tank's bodies are four times as dense as a rover's, and its suspension,
+/// motors and brakes four times what they would be at a rover's weight, so on
+/// fixed ground it moves exactly as a tank of a rover's weight does, step for
+/// step. Here, on a slope, it settles, drives up the slope, brakes, drives down
+/// it and brakes, and is thrown up off the slope and lands braked. Then, its
+/// brakes released, it rolls back down the slope, and its drive is turned up
+/// the slope against the roll. The landing loads its suspension and its brakes,
+/// and the turn its drive, harder than driving does.
+#[test]
+fn a_tank_moves_as_one_of_a_rovers_weight_does() {
+    let up = Vec2::Y.rotate_radians(0.35);
+    let along = Vec2::X.rotate_radians(0.35);
+    let drive = |spec| {
+        let (mut world, mut tanks, id) = unsettled_course_built(0.35, spec);
+        let mut path = Vec::new();
+        // Each part's drive, whether it brakes, a shove at its start and how
+        // many steps it lasts.
+        let script = [
+            (0.0, true, Vec2::ZERO, 120),
+            (1.0, false, Vec2::ZERO, 180),
+            (0.0, true, Vec2::ZERO, 120),
+            (-1.0, false, Vec2::ZERO, 180),
+            (0.0, true, Vec2::ZERO, 120),
+            (0.0, true, up * 8.0, 180),
+            (0.0, false, Vec2::ZERO, 90),
+            (1.0, false, Vec2::ZERO, 180),
+        ];
+        for (drive, brake, shove, ticks) in script {
+            let command = TankCommand {
+                drive,
+                brake,
+                ..Default::default()
+            };
+            tanks.command(&mut world, id, command);
+            for body in tanks.bodies() {
+                let motion = world.motion(body).unwrap();
+                let velocity = motion.linear_velocity + shove;
+                assert!(world.set_velocity(body, velocity, motion.angular_velocity, true));
+            }
+            for _ in 0..ticks {
+                step(&mut tanks, &mut world);
+                let tank = tanks.snapshot(&world, id).unwrap().assembly;
+                path.push((tank.chassis, tank.wheels, tank.suspension_lengths));
+            }
+        }
+        path
+    };
+    let path = drive(crate::physics::tank_spec());
+    assert_eq!(path, drive(crate::physics::scaled_tank_spec(1.0)));
+    // It drove up the slope and back down it.
+    let at = |step: usize| path[step].0.position.dot(along);
+    assert!(at(299) - at(119) > 3.0);
+    assert!(at(599) - at(419) < -3.0);
+    // It rolled back down the slope upright.
+    assert!(at(989) - at(899) < -3.0);
+    assert!(Vec2::Y.rotate_radians(path[989].0.angle).dot(up) > 0.9);
+}
+
 #[test]
 fn ordinary_obstacle_and_step_refusal_preserve_support_without_pose_correction() {
     for (material, height) in [(false, 1.0), (true, 1.0), (true, 0.1)] {
@@ -742,7 +805,9 @@ fn genuinely_detached_fragment_support_tracks_motion_and_disappears_after_cut() 
         world.motion(body).unwrap()
     );
     assert!(contacts > 5);
-    assert!(world.motion(body).unwrap().position.x > initial_fragment.position.x + 0.1);
+    // Friction on the slab's support, with the tank's weight on the slab,
+    // stops it within a few steps.
+    assert!(world.motion(body).unwrap().position.x > initial_fragment.position.x + 0.05);
     let mut free_world = world.clone();
     let mut free_tanks = tanks.clone();
     free_world.remove_entity(PhysicsId::new(301));

@@ -3079,8 +3079,9 @@ fn a_guard_strikes_a_tank_clear_of_the_reach_of_a_turning_ship() {
 /// one that met something, which raises the barrel. The guard's next round
 /// there would come within the ship's reach beside its tank, though one from
 /// where it began passes clear of it, and the guard strikes a tank 23 along
-/// the other way instead. A guard that judged the round it would begin with
-/// would keep the nearer tank as its target and hold its fire at it for good.
+/// the other way instead, firing no other round at the nearer tank while that
+/// one stands. A guard that judged the round it would begin with would keep
+/// the nearer tank as its target and hold its fire at it for good.
 #[test]
 fn a_guard_turns_from_a_target_whose_raised_round_meets_a_ship_beside_its_tank() {
     let mut state = planet();
@@ -3090,7 +3091,14 @@ fn a_guard_turns_from_a_target_whose_raised_round_meets_a_ship_beside_its_tank()
     idle(&mut state, 60);
     hold_post(&mut state, guard);
     let mut rewritten = None;
+    // How many rounds the guard had fired while the far tank stood. Its
+    // rounds can fail the far tank, and it then begins again at the nearer
+    // one, where a round from where it begins passes clear of the ship.
+    let mut standing = 0;
     let hanging = |state: &mut SpacewarsState, _| {
+        if state.tank_snapshot(far).is_some() {
+            standing = state.tank_guard(guard).unwrap().fired;
+        }
         if rewritten.is_none() {
             let at_near = |target| target == Some(ShotBody::Tank(near));
             meet_something(state, guard, at_near, &mut rewritten);
@@ -3102,8 +3110,9 @@ fn a_guard_turns_from_a_target_whose_raised_round_meets_a_ship_beside_its_tank()
     let blocked = Some(GuardLesson::Learned(Outcome::Blocked));
     assert!(seen.iter().any(|seen| seen.last == blocked), "{rounds:?}");
     let at_near = Some(ShotBody::Tank(near));
-    let at_near = rounds.iter().filter(|&&(at, _)| at == at_near).count();
-    assert_eq!(at_near, 1, "{rounds:?}");
+    let fired = rounds.iter().take(standing as usize);
+    let at_near = fired.filter(|&&(at, _)| at == at_near).count();
+    assert_eq!(at_near, 1, "{standing} {rounds:?}");
     let health = |tank| state.tank_snapshot(tank).map_or(0.0, |tank| tank.health);
     assert!(health(far) < TANK_HEALTH, "{rounds:?}");
     assert_eq!(health(guard), TANK_HEALTH, "{rounds:?}");

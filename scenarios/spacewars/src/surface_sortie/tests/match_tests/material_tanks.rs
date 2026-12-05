@@ -6,7 +6,10 @@ use crate::{
     Allegiance,
     tanks::{TANK_HEALTH, TankCommand, TankDamage, TankDamageCause, TankId, TankLoss},
 };
-use engine_rapier::{rover::RoverSpawnPose, world::RayCastOptions};
+use engine_rapier::{
+    rover::{RoverSpawnPose, RoverSpec},
+    world::RayCastOptions,
+};
 
 const GOVERNMENT: Allegiance = Allegiance::INITIAL_GOVERNMENT;
 const FIRST_SEAT: Allegiance = Allegiance::Player(PlayerId::PLAYER_1);
@@ -102,16 +105,16 @@ fn shine(state: &mut SurfaceSortieState) {
     SurfaceSortieScenario::step(state, &[action], Duration::from_nanos(16_666_667));
 }
 
-/// A round costs a fresh tank 13.19 and fails it on the eighth hit, which
+/// A round costs a fresh tank 14.14 and fails it on the eighth hit, which
 /// destroys it. Each hit names the seat whose round it was, or no side for a
 /// round no seat fired.
 #[test]
 fn rounds_fail_a_tank_on_the_eighth_hit_and_name_the_seat_that_fired() {
     let (mut state, tank) = fixture();
     let target = MechanicalEntity::Tank(tank.entity());
-    // A round shoves a tank about 40 u/s, which would carry it out of the
-    // universe before it failed. So the tank is held where it was put, at
-    // rest, before each round.
+    // A round shoves a tank about 13 u/s. So the tank is held where it was
+    // put, at rest, before each round, for each round to meet it as the
+    // first did.
     let poses: Vec<_> = state
         .world
         .physics
@@ -164,7 +167,7 @@ fn rounds_fail_a_tank_on_the_eighth_hit_and_name_the_seat_that_fired() {
     assert_eq!(hits.len(), 8, "{hits:?}");
     let full = &hits[..7];
     assert!(
-        full.iter().all(|hit| (hit - 13.19).abs() < 0.01),
+        full.iter().all(|hit| (hit - 14.14).abs() < 0.01),
         "{hits:?}"
     );
     assert!(state.world.tank_snapshot(tank).is_none());
@@ -535,7 +538,7 @@ fn settling_driving_braking_bumps_and_hops_cost_a_tank_nothing() {
     }
 }
 
-/// A tank thrown down onto the planet at 50 u/s loses 1.99, what its charges
+/// A tank thrown down onto the planet at 50 u/s loses 12.89, what its charges
 /// priced, and its last hit names a contact and no side.
 #[test]
 fn a_hard_landing_wears_a_tank_by_what_its_charges_priced() {
@@ -554,9 +557,79 @@ fn a_hard_landing_wears_a_tank_by_what_its_charges_priced() {
             .sum::<f32>();
     }
     let lost = TANK_HEALTH - health(&state, tank);
-    assert!((lost - 1.99).abs() < 0.01, "{lost}");
+    assert!((lost - 12.89).abs() < 0.01, "{lost}");
     assert!((lost - charged).abs() < 1.0e-3, "{lost} {charged}");
     let last = last_damage(&state, tank).unwrap();
     assert_eq!(last.cause, TankDamageCause::Contact);
     assert_eq!(last.source, None);
+}
+
+/// Puts a tank built to `spec` on the material under `up`, where `place` puts
+/// a tank, and completes the step that the next placement needs.
+fn place_built(state: &mut SurfaceSortieState, up: Vec2, spec: RoverSpec) -> TankId {
+    let planet = state.world.planets[0];
+    let origin = planet.position + up * (planet.radius + 6.0);
+    // Where a placed tank's wheels' midpoint is, and its up.
+    let mut placed = state.clone();
+    let tank = placed.world.place_tank(origin, -up, GOVERNMENT).unwrap();
+    let world = &placed.world.physics.world;
+    let [chassis, wheel, other] = placed.world.tank_bodies(tank).unwrap();
+    let at = |body| world.motion(body).unwrap().position;
+    let wheel_center = (at(wheel) + at(other)) * 0.5;
+    let rise = at(chassis) - wheel_center;
+    let pose = RoverSpawnPose {
+        wheel_center,
+        up_angle: rise.y.atan2(rise.x),
+    };
+    let physics = &mut state.world.physics;
+    let tank = physics
+        .tanks
+        .insert(&mut physics.world, pose, spec, GOVERNMENT);
+    physics.material_queries_dirty = true;
+    idle(state, 1);
+    tank.expect("room for the tank")
+}
+
+/// A tank weighs about what a ship does, four times a tank of a rover's
+/// weight, so an asteroid that throws one of a rover's weight high off the
+/// planet leaves a tank on the ground. Here a pebble of radius 1.5 closing at
+/// 80 u/s strikes a settled tank 60° from straight down. It throws a tank of a
+/// rover's weight more than 20 units up within ten seconds, and a tank rises
+/// less than 5.
+#[test]
+fn an_asteroid_that_throws_a_tank_of_a_rovers_weight_off_leaves_a_tank_on_the_ground() {
+    let rover_weight = physics::scaled_tank_spec(1.0);
+    for (spec, thrown) in [(rover_weight, true), (physics::tank_spec(), false)] {
+        let mut state = ground();
+        let tank = place_built(&mut state, Vec2::X, spec);
+        idle(&mut state, 120);
+        let planet = state.world.planets[0];
+        let altitude = |state: &SurfaceSortieState| {
+            let chassis = state.world.tank_snapshot(tank).unwrap().assembly.chassis;
+            chassis.position.distance_to(planet.position) - planet.radius
+        };
+        let chassis = state.world.tank_snapshot(tank).unwrap().assembly.chassis;
+        let down = (planet.position - chassis.position).normalized();
+        let travel = down.rotate_radians(-60_f32.to_radians());
+        state.world.debris.push(DebrisState::new(
+            DebrisKind::Asteroid,
+            chassis.position - travel * 9.5,
+            travel * 80.0,
+            1.5,
+            crate::ASTEROID_DAMAGE_SCALAR,
+            Color::WHITE,
+        ));
+        let mut peak = altitude(&state);
+        for _ in 0..600 {
+            idle(&mut state, 1);
+            peak = peak.max(altitude(&state));
+        }
+        // The pebble struck the tank.
+        assert!(health(&state, tank) < TANK_HEALTH, "{thrown}");
+        if thrown {
+            assert!(peak > 20.0, "{peak}");
+        } else {
+            assert!(peak < 5.0, "{peak}");
+        }
+    }
 }
