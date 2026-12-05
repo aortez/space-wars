@@ -202,6 +202,41 @@ impl Position {
         }
     }
 
+    /// Whether `color` could give checkmate by some series of legal moves,
+    /// as the rule for running out of time judges it. A side with a pawn, a
+    /// rook or a queen could. A side with none of those could not with its
+    /// king alone; with one knight, against nothing but queens; or with
+    /// bishops all on squares of one colour, against no pawns, no knights
+    /// and no bishops on the other colour. Any other side could, given the
+    /// opponent's help.
+    pub fn has_mating_material(&self, color: Color) -> bool {
+        let [pawns, knights, bishops, rooks, queens, _] = self.by_kind;
+        let own = self.by_color[color.index()];
+        let theirs = self.by_color[color.opposite().index()];
+        if own & (pawns | rooks | queens) != 0 {
+            return true;
+        }
+        let (own_knights, own_bishops) = (own & knights, own & bishops);
+        if own_bishops == 0 {
+            return match own_knights.count_ones() {
+                0 => false,
+                1 => theirs & (pawns | knights | bishops | rooks) != 0,
+                _ => true,
+            };
+        }
+        if own_knights != 0 {
+            return true;
+        }
+        let other_colour = if own_bishops & LIGHT_SQUARES == 0 {
+            LIGHT_SQUARES
+        } else if own_bishops & !LIGHT_SQUARES == 0 {
+            !LIGHT_SQUARES
+        } else {
+            return true;
+        };
+        theirs & (pawns | knights | (bishops & other_colour)) != 0
+    }
+
     /// Whether the two are the same position for the repetition rules: the
     /// same pieces on the same squares, the same player to move, and the same
     /// castling and en passant rights.

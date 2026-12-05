@@ -860,7 +860,9 @@ impl Visit {
                     Some((_, Outcome::Draw(_))) => Pose::Drawn,
                     Some((
                         current,
-                        Outcome::Checkmate { winner } | Outcome::Resignation { winner },
+                        Outcome::Checkmate { winner }
+                        | Outcome::Resignation { winner }
+                        | Outcome::Timeout { winner },
                     )) => {
                         if current.bird(winner) == bird {
                             Pose::Won

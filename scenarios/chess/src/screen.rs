@@ -158,6 +158,7 @@ pub fn status(state: &ChessState) -> [Option<Line>; 3] {
         let (result, how) = match outcome {
             Outcome::Checkmate { winner } => (wins(winner), "Checkmate"),
             Outcome::Resignation { winner } => (wins(winner), resigned(winner.opposite())),
+            Outcome::Timeout { winner } => (wins(winner), out_of_time(winner.opposite())),
             Outcome::Draw(reason) => ("Draw", drawn_by(reason)),
         };
         let next = state.next_game_in().map(|left| Line::soft(next_game(left)));
@@ -296,6 +297,13 @@ fn resigned(color: Color) -> &'static str {
     }
 }
 
+fn out_of_time(color: Color) -> &'static str {
+    match color {
+        Color::White => "White timed out",
+        Color::Black => "Black timed out",
+    }
+}
+
 fn drawn_by(reason: DrawReason) -> &'static str {
     match reason {
         DrawReason::Stalemate => "Stalemate",
@@ -304,6 +312,7 @@ fn drawn_by(reason: DrawReason) -> &'static str {
         DrawReason::SeventyFiveMoves => "75-move rule",
         DrawReason::ThreefoldClaim => "Threefold claim",
         DrawReason::FiftyMoveClaim => "50-move claim",
+        DrawReason::TimeoutVsInsufficientMaterial => "Too few to mate",
     }
 }
 

@@ -182,6 +182,12 @@ pub enum ClockChessDecider {
     /// The bird to move claimed a draw after fifty moves of each side with
     /// no capture and no pawn move.
     FiftyMoveClaim,
+    /// The side to move ran out of time, in a timed game of standalone
+    /// chess.
+    Timeout,
+    /// The side to move ran out of time, but the other side could never
+    /// have given checkmate with the pieces left.
+    TimeoutVsInsufficientMaterial,
 }
 
 impl ClockChessDecider {
@@ -195,6 +201,8 @@ impl ClockChessDecider {
             Self::SeventyFiveMoves => "seventy-five-moves",
             Self::ThreefoldClaim => "threefold-claim",
             Self::FiftyMoveClaim => "fifty-move-claim",
+            Self::Timeout => "timeout",
+            Self::TimeoutVsInsufficientMaterial => "timeout-vs-insufficient-material",
         }
     }
 }

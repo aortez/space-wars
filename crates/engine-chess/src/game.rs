@@ -7,8 +7,9 @@ use crate::fen::FenError;
 use crate::moves::Move;
 use crate::position::Position;
 
-/// The version written into every [`Snapshot`].
-pub const SNAPSHOT_VERSION: u32 = 1;
+/// The version written into every [`Snapshot`]. Version 2 added running
+/// out of time, and [`Game::restore`] still reads version 1.
+pub const SNAPSHOT_VERSION: u32 = 2;
 
 /// Identifies one state of one game. An action names the revision it was
 /// chosen for, so one chosen for an earlier state or another game is refused.
@@ -38,13 +39,17 @@ pub enum DrawReason {
     SeventyFiveMoves,
     ThreefoldClaim,
     FiftyMoveClaim,
+    /// The player to move ran out of time, but the opponent could never
+    /// give checkmate with the pieces they have left.
+    TimeoutVsInsufficientMaterial,
 }
 
-/// How a game ended.
+/// How a game ended. A timeout is the player to move running out of time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Checkmate { winner: Color },
     Resignation { winner: Color },
+    Timeout { winner: Color },
     Draw(DrawReason),
 }
 
@@ -96,7 +101,7 @@ pub struct Transition {
     pub outcome: Option<Outcome>,
 }
 
-/// An action other than a move that ended a game.
+/// Something other than a move that ended a game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ending {
     Resigned(Color),
@@ -104,6 +109,8 @@ pub enum Ending {
         claim: DrawClaim,
         intended: Option<Move>,
     },
+    /// The player ran out of time on their turn.
+    TimedOut(Color),
 }
 
 /// Everything needed to rebuild a game, repetition history included. A
@@ -125,7 +132,8 @@ pub enum SnapshotError {
     Start(FenError),
     /// The move at this place in the list could not be played.
     Move(usize),
-    /// The recorded ending could not have happened in the final position.
+    /// The recorded ending could not have happened in the final position,
+    /// or the snapshot's version could not record it.
     Ending,
 }
 
@@ -233,6 +241,33 @@ impl Game {
         automatic_outcome(&next, times).is_none() && claim_holds(claim, &next, times)
     }
 
+    /// Ends the game because `player`, who is to move, has run out of time.
+    /// The player loses, unless the opponent could never give checkmate
+    /// with the pieces left ([`Position::has_mating_material`]), which is a
+    /// draw. The game keeps no time itself: whoever keeps the players'
+    /// clocks calls this, for the revision whose turn the time ran out in.
+    pub fn run_out_of_time(
+        &mut self,
+        revision: Revision,
+        player: Color,
+    ) -> Result<Transition, ActionError> {
+        if revision != self.revision() {
+            return Err(ActionError::Stale);
+        }
+        if self.outcome.is_some() {
+            return Err(ActionError::GameOver);
+        }
+        if player != self.position().side_to_move() {
+            return Err(ActionError::OutOfTurn);
+        }
+        self.end(Ending::TimedOut(player));
+        self.actions += 1;
+        Ok(Transition {
+            revision: self.revision(),
+            outcome: self.outcome,
+        })
+    }
+
     /// Carries out `action` for `player`, if it was chosen for the current
     /// revision and the rules allow it.
     pub fn apply(
@@ -287,9 +322,11 @@ impl Game {
     }
 
     /// Rebuilds a game by playing the snapshot through the same rules as a
-    /// live game, so a snapshot that could not have happened is refused.
+    /// live game, so a snapshot that could not have happened is refused. A
+    /// snapshot of version 1, which could not record running out of time,
+    /// is refused if it says that a player did.
     pub fn restore(session: u64, snapshot: &Snapshot) -> Result<Self, SnapshotError> {
-        if snapshot.version != SNAPSHOT_VERSION {
+        if !(1..=SNAPSHOT_VERSION).contains(&snapshot.version) {
             return Err(SnapshotError::Version(snapshot.version));
         }
         let start = Position::from_fen(&snapshot.start).map_err(SnapshotError::Start)?;
@@ -301,14 +338,20 @@ impl Game {
         }
         let ending = match snapshot.ending {
             None => return Ok(game),
-            Some(Ending::Resigned(player)) => (player, Action::Resign),
-            Some(Ending::DrawClaimed { claim, intended }) => (
+            Some(Ending::TimedOut(player)) => {
+                if snapshot.version < 2 {
+                    return Err(SnapshotError::Ending);
+                }
+                game.run_out_of_time(game.revision(), player)
+            }
+            Some(Ending::Resigned(player)) => game.apply(game.revision(), player, Action::Resign),
+            Some(Ending::DrawClaimed { claim, intended }) => game.apply(
+                game.revision(),
                 game.position().side_to_move(),
                 Action::ClaimDraw { claim, intended },
             ),
         };
-        game.apply(game.revision(), ending.0, ending.1)
-            .map_err(|_| SnapshotError::Ending)?;
+        ending.map_err(|_| SnapshotError::Ending)?;
         Ok(game)
     }
 
@@ -322,6 +365,14 @@ impl Game {
                 DrawClaim::Threefold => DrawReason::ThreefoldClaim,
                 DrawClaim::FiftyMoves => DrawReason::FiftyMoveClaim,
             }),
+            Ending::TimedOut(player) => {
+                let opponent = player.opposite();
+                if self.position().has_mating_material(opponent) {
+                    Outcome::Timeout { winner: opponent }
+                } else {
+                    Outcome::Draw(DrawReason::TimeoutVsInsufficientMaterial)
+                }
+            }
         });
     }
 }

@@ -129,7 +129,7 @@ fn button(toward: Toward) -> Button {
     }
 }
 
-fn every_draw_reason() -> [DrawReason; 6] {
+fn every_draw_reason() -> [DrawReason; 7] {
     [
         DrawReason::Stalemate,
         DrawReason::DeadPosition,
@@ -137,6 +137,7 @@ fn every_draw_reason() -> [DrawReason; 6] {
         DrawReason::SeventyFiveMoves,
         DrawReason::ThreefoldClaim,
         DrawReason::FiftyMoveClaim,
+        DrawReason::TimeoutVsInsufficientMaterial,
     ]
 }
 
@@ -154,7 +155,12 @@ fn every_line_and_label_fits_the_narrowest_panel() {
     ];
     shown.extend(NEXT_GAME);
     for color in [Color::White, Color::Black] {
-        shown.extend([to_move(color), wins(color), resigned(color)]);
+        shown.extend([
+            to_move(color),
+            wins(color),
+            resigned(color),
+            out_of_time(color),
+        ]);
     }
     shown.extend(every_draw_reason().map(drawn_by));
     for notice in [

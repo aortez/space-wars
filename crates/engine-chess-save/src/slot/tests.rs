@@ -228,13 +228,13 @@ fn only_the_game_that_owns_the_slot_saves_and_only_forwards() {
 fn an_unreadable_file_stays_until_a_new_game_copies_it_aside() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join(FILE_NAME);
-    let newer = r#"{"version": 2, "board": "wooden"}"#;
+    let newer = r#"{"version": 3, "board": "wooden"}"#;
     fs::write(&path, newer).unwrap();
     // A copy from before has the first name.
     let earlier = directory.path().join("chess-game.json.bad");
     fs::write(&earlier, "earlier").unwrap();
     let (slot, found) = Slot::open(directory.path()).unwrap();
-    let reason = "the saved game is of version 2, which this version cannot read";
+    let reason = "the saved game is of version 3, which this version cannot read";
     assert_eq!(found, Found::Unreadable(reason.into()));
     assert_eq!(slot.save(checkpoint(0xa, 0)), Err(Refused::NotOwner));
     assert_eq!(slot.kept(), Found::Unreadable(reason.into()));
