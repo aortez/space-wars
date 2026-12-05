@@ -1,5 +1,5 @@
 use super::*;
-use engine_material::{ARMOR, WOOD};
+use engine_material::{ARMOR, fixtures::TEST_WOOD};
 
 mod arrival;
 mod flat_arrival;
@@ -74,7 +74,7 @@ fn scene(parts: u16, reverse: bool, shift: f32, chain: bool) -> (PhysicsWorld, V
                 body(n),
             )
             .unwrap();
-        let material = if n == count { WOOD } else { ARMOR };
+        let material = if n == count { TEST_WOOD } else { ARMOR };
         world
             .register_loading_material(
                 token,
@@ -363,7 +363,7 @@ fn flat_scene(
         world
             .register_loading_material(
                 token,
-                Region::new(if n == 1 { ARMOR } else { WOOD }, 20.0).unwrap(),
+                Region::new(if n == 1 { ARMOR } else { TEST_WOOD }, 20.0).unwrap(),
                 Section::new(1.0, 1.0),
             )
             .unwrap();
@@ -465,7 +465,8 @@ fn partial_face_overlap_and_snapshot_replay_use_the_actual_width() {
             expected = Some(response.impacts.clone());
         }
         assert!(
-            balances(&world, &tokens)[1] < Region::new(WOOD, 20.0).unwrap().remaining_precise()
+            balances(&world, &tokens)[1]
+                < Region::new(TEST_WOOD, 20.0).unwrap().remaining_precise()
         );
     }
 }

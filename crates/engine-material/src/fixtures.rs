@@ -24,6 +24,16 @@ pub const STEP_RATES: [f32; 4] = [30.0, 60.0, 120.0, 240.0];
 /// When the fixed-step case compares state, seconds: a whole number of ticks
 /// at every rate in `STEP_RATES`.
 pub const COMMON_TIME: f32 = 1.0 / 30.0;
+/// The wood the world's response tests are tuned to: the reference wood as it
+/// was before it was made stiff and strong enough for trees at the world's
+/// gravity. Their loads, steps and tolerances were chosen for its stiffness,
+/// strength and toughness, which those tests are not about.
+pub const TEST_WOOD: Material = Material {
+    stiffness: 2.0e5,
+    strength: 3.0e3,
+    toughness: 60.0,
+    ..WOOD
+};
 
 /// A reference body: one material region with its contact geometry. Size,
 /// mass and region are separate quantities, but the region never weighs more
@@ -693,7 +703,7 @@ fn quantity_and_thickness() -> Case {
 
 fn wood_vs_armor() -> Case {
     let (a, b) = (branch(), tank());
-    let rows = [15.0, 40.0, 80.0, 120.0, 240.0]
+    let rows = [15.0, 30.0, 80.0, 120.0, 240.0]
         .iter()
         .map(|&speed| {
             one_strike(
@@ -872,7 +882,7 @@ fn resting_support() -> Case {
         row.cumulative_consumed = Some([total, 0.0]);
         rows.push(row);
     }
-    for (force, ratio) in [(6300.0, "1.05x"), (9000.0, "1.5x")] {
+    for (force, ratio) in [(11550.0, "1.05x"), (16500.0, "1.5x")] {
         let overload = SustainedLoad { force, ..rest };
         let mut region = plank.region();
         let mut ticks = 0;
@@ -899,7 +909,7 @@ fn resting_support() -> Case {
     {
         let mut region = plank.region();
         let load = SustainedLoad {
-            force: 9000.0,
+            force: 16500.0,
             measured_plastic_displacement: Some(0.02),
             ..rest
         };
@@ -925,7 +935,7 @@ fn beam_connections() -> Case {
     let beam = Beam::new(1.0, 1.0, 2.0);
     let mut joints = [Connection::new(WOOD, beam).expect("reference beam"); 3];
     let arms = [6.0_f32, 4.0, 2.0];
-    let tip_load = 100.0;
+    let tip_load = 200.0;
     let load = |index: usize| ConnectionLoad {
         moment: tip_load * arms[index],
         axial: 0.0,
@@ -1075,7 +1085,7 @@ fn fixed_step() -> Case {
     let mut rows = Vec::new();
     for rate in STEP_RATES {
         let load = SustainedLoad {
-            force: 6300.0,
+            force: 11550.0,
             width: 2.0,
             section: plank.section(2.0),
             duration: 1.0 / rate,
@@ -1093,7 +1103,7 @@ fn fixed_step() -> Case {
     }
     for rate in STEP_RATES {
         let load = ConnectionLoad {
-            moment: 540.0,
+            moment: 990.0,
             axial: 0.0,
             duration: 1.0 / rate,
             measured_plastic_rotation: None,

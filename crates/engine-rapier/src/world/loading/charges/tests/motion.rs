@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::rover::{RoverAssembly, RoverSpawnPose, RoverSpec};
-use engine_material::WOOD;
+use engine_material::fixtures::TEST_WOOD;
 
 /// Steps once, and prices the step's impacts and then its supports.
 fn step(world: &mut PhysicsWorld, host: &mut Host) -> (Vec<ContactCharge>, Vec<SupportCharge>) {
@@ -391,8 +391,13 @@ fn each_bounce_is_priced_on_the_floor_the_bounces_before_it_left() {
     // floor fails.
     let mut world = world(-Vec2::Y * GRAVITY);
     let mut host = Host::default();
-    let ground = floor(&mut world, &mut host, WOOD, Depth::Fixed(SECTION.depth));
-    host.surfaces.get_mut(&ground).unwrap().region = Region::new(WOOD, 9.4).unwrap();
+    let ground = floor(
+        &mut world,
+        &mut host,
+        TEST_WOOD,
+        Depth::Fixed(SECTION.depth),
+    );
+    host.surfaces.get_mut(&ground).unwrap().region = Region::new(TEST_WOOD, 9.4).unwrap();
     let mut heavy = ball(2, 0.5, 8.0);
     heavy.restitution = 0.9;
     let falling = BodySpec {

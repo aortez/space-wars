@@ -1,6 +1,6 @@
 //! Independent continuous references, shared work, persistence and frame tests.
 use engine_core::Vec2;
-use engine_material::{ARMOR, Material, WOOD};
+use engine_material::{ARMOR, Material, fixtures::TEST_WOOD};
 use engine_rapier::world::{PhysicsWorld, QuarterTurn, loading::EpisodeTransition};
 #[allow(dead_code)]
 #[path = "support/compression.rs"]
@@ -38,7 +38,11 @@ fn pair(
 
 #[test]
 fn paired_materials_follow_continuous_series_laws_and_share_one_work_budget() {
-    for materials in [[WOOD, WOOD], [WOOD, ARMOR], [ARMOR, WOOD]] {
+    for materials in [
+        [TEST_WOOD, TEST_WOOD],
+        [TEST_WOOD, ARMOR],
+        [ARMOR, TEST_WOOD],
+    ] {
         for speed in [0.5, 6.0] {
             let mut w = pair(
                 materials,
@@ -118,7 +122,7 @@ fn paired_materials_follow_continuous_series_laws_and_share_one_work_budget() {
                         );
                     }
                 }
-                if materials == [WOOD, WOOD] {
+                if materials == [TEST_WOOD, TEST_WOOD] {
                     // Each layer sees half the relative speed/displacement,
                     // equivalent to a single layer at twice the reduced mass.
                     let r = identical::reference(20.0, 0.0, 0.0, f64::from(speed) / 2.0, s.elapsed);
@@ -142,7 +146,7 @@ fn paired_materials_follow_continuous_series_laws_and_share_one_work_budget() {
                     for (i, layer) in layers.iter().enumerate() {
                         assert_eq!(
                             layer.damage_work > 0.0,
-                            speed == 6.0 && materials[i] == WOOD
+                            speed == 6.0 && materials[i] == TEST_WOOD
                         );
                     }
                     let before = layers.map(|l| (l.plastic_indentation, l.remaining));
@@ -171,7 +175,7 @@ fn paired_materials_follow_continuous_series_laws_and_share_one_work_budget() {
 
 #[test]
 fn paired_histories_preserve_replay_partitions_and_common_motion() {
-    for materials in [[WOOD, WOOD], [WOOD, ARMOR]] {
+    for materials in [[TEST_WOOD, TEST_WOOD], [TEST_WOOD, ARMOR]] {
         let mut reference = None;
         for turn in [
             QuarterTurn::Deg0,
@@ -253,13 +257,13 @@ fn unequal_strengths_can_damage_both_materials_and_unequal_masses_recoil() {
     let stronger = Material {
         stiffness: 400_000.0,
         strength: 3600.0,
-        ..WOOD
+        ..TEST_WOOD
     };
     for (materials, masses, speed) in [
-        ([WOOD, stronger], [20.0, 20.0], 6.0),
-        ([WOOD, WOOD], [5.0, 80.0], 0.5),
-        ([WOOD, WOOD], [80.0, 5.0], 0.5),
-        ([WOOD, WOOD], [80.0, 80.0], 3.0),
+        ([TEST_WOOD, stronger], [20.0, 20.0], 6.0),
+        ([TEST_WOOD, TEST_WOOD], [5.0, 80.0], 0.5),
+        ([TEST_WOOD, TEST_WOOD], [80.0, 5.0], 0.5),
+        ([TEST_WOOD, TEST_WOOD], [80.0, 80.0], 3.0),
     ] {
         let mut w = pair(
             materials,

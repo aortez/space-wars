@@ -153,7 +153,7 @@ An over-limit call rolls back both bodies, both materials and the boundary.
 ## Demonstration and evidence
 
 Material Lab's **Support gives way** uses an undamaged wood layer of represented
-volume 2 and capacity 120, a mass-20 platen, initial gap 1/64 and load 8000.
+volume 2 and capacity 220, a mass-37 platen, initial gap 1/64 and load 14800.
 It pauses at collapse, then Run continues the fall through a short observation
 window. The display retains the failure, zero capacity and collapse dissipation.
 See [Material Lab](material-lab.md#collapsing-support).

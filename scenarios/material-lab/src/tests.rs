@@ -5,7 +5,7 @@ fn paired_collapse_pauses_then_coasts_with_surviving_capacity_and_one_energy_led
     let mut s = MaterialLabState::new(Case::PairFailure);
     s.paused = false;
     let start = s.pair().unwrap();
-    assert_eq!(start.bodies.each_ref().map(|b| b.capacity), [30.0, 1200.0]);
+    assert_eq!(start.bodies.each_ref().map(|b| b.capacity), [55.0, 2200.0]);
     assert!(
         start
             .bodies
@@ -26,8 +26,8 @@ fn paired_collapse_pauses_then_coasts_with_surviving_capacity_and_one_energy_led
                 assert_eq!(s.phase(), Phase::Collapsed);
                 assert_eq!(pair.bodies.each_ref().map(|b| b.failed), [true, false]);
                 assert_eq!(pair.bodies[0].remaining, 0.0);
-                assert_eq!(pair.bodies[0].damage_work, 30.0);
-                assert!(pair.bodies[1].remaining > 1100.0 && pair.bodies[1].damage_work > 0.0);
+                assert_eq!(pair.bodies[0].damage_work, 55.0);
+                assert!(pair.bodies[1].remaining > 2000.0 && pair.bodies[1].damage_work > 0.0);
                 assert!(failure.layers.iter().all(|l| l.released_elastic > 0.0));
                 assert_eq!(pair.collapse_loss, failure.dissipated());
                 let bytes = s.snapshot_bytes().unwrap();
@@ -151,7 +151,7 @@ fn paired_collapse_saves_require_their_own_case_envelope_and_complete_history() 
 fn collapsed_support_keeps_its_failure_and_damage_while_the_platen_falls() {
     let mut s = MaterialLabState::new(Case::SupportFailure);
     s.paused = false;
-    assert_eq!(s.capacity(), 120.0);
+    assert_eq!(s.capacity(), 220.0);
     assert_eq!(s.remaining(), s.capacity());
     let mut first = None;
     while s.stopped.is_none() {
@@ -168,7 +168,7 @@ fn collapsed_support_keeps_its_failure_and_damage_while_the_platen_falls() {
             }
             assert_eq!(s.failure(), first.as_ref().map(|(e, _)| e.clone()));
             assert_eq!(s.remaining(), 0.0);
-            assert_eq!(s.summary().damage_work, 120.0);
+            assert_eq!(s.summary().damage_work, 220.0);
             assert_eq!(s.summary().elastic_energy, 0.0);
             assert_eq!(s.phase(), Phase::Collapsed);
             let a = s.summary();
@@ -618,8 +618,8 @@ fn free_pair_saves_keep_their_own_layout_and_refuse_load_commands() {
 fn split_case_divides_the_damaged_wood_and_keeps_its_balance_through_the_rebuild() {
     let mut s = MaterialLabState::new(Case::RegionSplit);
     let start = s.split().unwrap();
-    assert_eq!(start.wood.remaining, 1200.0);
-    assert_eq!(start.wood.capacity, 1200.0);
+    assert_eq!(start.wood.remaining, 2200.0);
+    assert_eq!(start.wood.capacity, 2200.0);
     assert!(start.fragment.is_none());
     let mut pauses = Vec::new();
     let mut reference = None;
@@ -637,21 +637,21 @@ fn split_case_divides_the_damaged_wood_and_keeps_its_balance_through_the_rebuild
             Stage::Struck => {
                 assert_eq!(s.phase(), Phase::Separated);
                 assert_eq!(split.charges.len(), 1);
-                assert_eq!(split.wood.remaining, 1200.0 - split.charges[0]);
+                assert_eq!(split.wood.remaining, 2200.0 - split.charges[0]);
                 // About a fifth of the whole wood.
-                assert!((240.0..260.0).contains(&split.charges[0]), "{split:?}");
+                assert!((440.0..477.0).contains(&split.charges[0]), "{split:?}");
             }
             Stage::Split => {
                 let before = split.before_split.unwrap();
                 let [kept, piece] = split.parts.unwrap();
                 let fragment = split.fragment.as_ref().unwrap();
-                assert_eq!((split.wood.volume, split.wood.capacity), (15.0, 900.0));
-                assert_eq!((fragment.volume, fragment.capacity), (5.0, 300.0));
+                assert_eq!((split.wood.volume, split.wood.capacity), (15.0, 1650.0));
+                assert_eq!((fragment.volume, fragment.capacity), (5.0, 550.0));
                 assert_eq!((kept, piece), (split.wood.remaining, fragment.remaining));
                 // The parts share the balance at its integrity and never hold more.
                 assert!(kept + piece <= before && before - (kept + piece) < 1e-9);
-                for integrity in [kept / 900.0, piece / 300.0] {
-                    assert!((integrity - before / 1200.0).abs() < 1e-6);
+                for integrity in [kept / 1650.0, piece / 550.0] {
+                    assert!((integrity - before / 2200.0).abs() < 1e-6);
                 }
                 assert_eq!((split.wood.left, split.wood.right), (0.0, 0.75));
                 assert_eq!((fragment.left, fragment.right), (1.0, 1.25));
@@ -809,7 +809,7 @@ fn split_case_stops_at_a_refused_response_and_keeps_its_last_valid_world() {
     );
     assert!(s.paused);
     assert_eq!(s.world.snapshot_bytes().unwrap(), last);
-    assert_eq!(s.split().unwrap().wood.remaining, 1200.0);
+    assert_eq!(s.split().unwrap().wood.remaining, 2200.0);
     assert_eq!(s.impacts, 0);
 }
 
@@ -837,6 +837,9 @@ fn weld_charge_per_step(moment: f32) -> f32 {
     .consumed[0]
 }
 
+/// Wood's safe moment at the weld.
+const SAFE_MOMENT: f32 = 58666.668;
+
 /// The root moment of the branch's own weight at its center and of the
 /// weight at its reach.
 fn root_moment(load: Load) -> f32 {
@@ -859,8 +862,12 @@ fn branch_case_holds_its_light_load_for_nothing_then_severs_on_the_laws_schedule
     let capacity = f64::from(branch::weld().region().capacity());
     let start = s.branch().unwrap();
     assert_eq!((start.remaining, start.spent), (capacity, 0.0));
-    assert_eq!((start.safe_moment, start.tip_load), (32000.0, 1000.0));
-    assert_eq!(start.safe_moment, 2.0 * root_moment(Load::Released));
+    assert_eq!((start.safe_moment, start.tip_load), (SAFE_MOMENT, 1850.0));
+    // Wood is 11/6 times as strong as the weld's depth was chosen for, and
+    // the branch 1.85 times as heavy, so its safe moment is just under twice
+    // the moment of the branch's own weight.
+    let twice = start.safe_moment / root_moment(Load::Released);
+    assert!((twice - 1.982).abs() < 1e-3, "{twice}");
     assert_eq!(s.phase(), Phase::Holding);
     assert!(
         s.set_load(Load::Heavy)
@@ -878,7 +885,7 @@ fn branch_case_holds_its_light_load_for_nothing_then_severs_on_the_laws_schedule
         assert_eq!((b.load.charged, b.remaining), (0.0, capacity));
         assert_eq!(b.time_to_failure, None);
         if s.steps >= 8 {
-            let weights = branch::BRANCH_MASS * branch::GRAVITY + 1000.0;
+            let weights = branch::BRANCH_MASS * branch::GRAVITY + Load::Light.weight();
             let moment = (b.load.moment + root_moment(Load::Light)) / root_moment(Load::Light);
             errors[0] = errors[0].max(moment.abs());
             errors[1] = errors[1].max(((b.load.shear + weights) / weights).abs());
@@ -892,11 +899,11 @@ fn branch_case_holds_its_light_load_for_nothing_then_severs_on_the_laws_schedule
         Some("Apply heavy load, then Run until the weld gives way.")
     );
     let held = s.branch().unwrap();
-    assert!((held.load.utilization - root_moment(Load::Light) / 32000.0).abs() < 1e-3);
+    assert!((held.load.utilization - root_moment(Load::Light) / SAFE_MOMENT).abs() < 1e-3);
     // The heavy load drains the weld at the law's rate until it severs, and
     // the lab pauses with the branch still in place.
     s.set_load(Load::Heavy).unwrap();
-    assert_eq!(s.weight(), 8000.0);
+    assert_eq!(s.weight(), 14800.0);
     let per_step = weld_charge_per_step(root_moment(Load::Heavy));
     let schedule = capacity / f64::from(per_step);
     run_until_paused(&mut s);
@@ -909,7 +916,7 @@ fn branch_case_holds_its_light_load_for_nothing_then_severs_on_the_laws_schedule
     let severed = s.branch().unwrap();
     assert_eq!((severed.remaining, severed.spent), (0.0, capacity));
     assert!(severed.excess.unwrap() >= 0.0 && severed.load.charged > 0.0);
-    assert!((severed.load.utilization - 1.375).abs() < 1e-3);
+    assert!((severed.load.utilization - 1.3875).abs() < 1e-3);
     // The weld held the branch in place, to its own slight give.
     assert!(severed.drop.abs() < 1e-4, "{severed:?}");
     assert_eq!((severed.time_to_failure, s.phase()), (None, Phase::Falling));
@@ -1005,7 +1012,7 @@ fn branch_case_keeps_the_capacity_an_overload_spent_after_the_load_is_lifted() {
             assert_eq!((b.spent, b.load.charged), (spent, 0.0));
         }
         let b = s.branch().unwrap();
-        assert!((b.load.utilization - root_moment(load) / 32000.0).abs() < 1e-3);
+        assert!((b.load.utilization - root_moment(load) / SAFE_MOMENT).abs() < 1e-3);
         assert_eq!(s.phase(), Phase::Holding);
     }
     assert_eq!(
@@ -1218,7 +1225,7 @@ fn bending_branch_sags_springs_back_and_breaks_under_the_heavy_load() {
     let mut s = MaterialLabState::new(Case::BranchBends);
     let start = s.branch().unwrap();
     assert_eq!((start.tip_load, start.deflection), (0.0, Some(0.0)));
-    assert_eq!((start.safe_moment, s.phase()), (40000.0, Phase::Holding));
+    assert_eq!((start.safe_moment, s.phase()), (73333.33, Phase::Holding));
     assert_eq!(
         s.guidance(),
         Some("Run to watch the branch sag and swing; the lab will pause.")

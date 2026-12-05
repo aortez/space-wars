@@ -116,7 +116,7 @@ the [#326 cases'](../data/material-model-v2.md).
   regions identical. The failure is reported on the sixth hit only. A
   spaceling striking the root is charged as side `a`.
 - **Tissue against wood:** one 10 wu/s stone fails the shoot outright and
-  leaves the root 0.703 of its integrity, as in the #326 table.
+  leaves the root 0.838 of its integrity, as in the #326 table.
 - **Simultaneous failures:** the shoot and then the root fail at one boundary
   and come back once, in identity order. Later hits, presses and charges
   charge nothing and report nothing. Retiring both through

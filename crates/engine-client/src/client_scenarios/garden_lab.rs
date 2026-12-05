@@ -933,7 +933,7 @@ mod tests {
         // breaking as it builds up, which at 16x takes half a second, and
         // breaks it away at the trunk before it has.
         s.command(Command::HeavySnow);
-        step(&mut s, 0.4);
+        step(&mut s, 0.3);
         assert_eq!(s.shown_tree_bed().unwrap().wood.breaks, 0);
         let laden = capture("wood-heavy-snow", &s);
         step(&mut s, 3.0);
@@ -1283,7 +1283,7 @@ mod tests {
         // wall, and the conifer leans on past it, every root still holding.
         s.command(Command::Wind);
         s.command(Command::Wind);
-        step(&mut s, 3.3);
+        step(&mut s, 2.95);
         let bed = s.shown_tree_bed().unwrap();
         let ball = bed.blocks()[1];
         assert!(
@@ -1294,13 +1294,12 @@ mod tests {
         let tipped = capture("dirt-tipped", &s);
         // The wall stops the ball so short that the conifer pulls its roots
         // out of it and falls dead toward the grass. Its weight off it, the
-        // ball rights itself, until the foot of the fallen trunk comes to rest
-        // on its top and turns it 0.17 degrees.
-        step(&mut s, 8.7);
+        // ball rights itself as the gale blows on.
+        step(&mut s, 9.05);
         let bed = s.shown_tree_bed().unwrap();
         assert_eq!((bed.wood.pulls, bed.wood.uprooted), (28, 1));
         let ball = bed.blocks()[1];
-        assert!((ball.angle.to_degrees() - 0.17).abs() < 0.01, "{ball:?}");
+        assert!(ball.angle.to_degrees().abs() < 0.01, "{ball:?}");
         assert_eq!(bed.plants.observe().tick, 600);
         let uprooted = capture("dirt-uprooted", &s);
         for (((whole, loose), tipped), uprooted) in

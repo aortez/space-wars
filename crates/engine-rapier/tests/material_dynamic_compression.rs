@@ -15,7 +15,7 @@ struct Reference {
     viscous: f64,
 }
 // Continuous Newton solution, independent of the native discrete reaction solve.
-// Full-face WOOD: k=400000, Y=6000, eta=1500, ey=.015.
+// Full-face TEST_WOOD: k=400000, Y=6000, eta=1500, ey=.015.
 fn reference(mass: f64, weight: f64, t: f64) -> Reference {
     let omega = libm::sqrt(400_000.0 / mass);
     let yield_time = libm::acos(1.0 - 6000.0 / weight) / omega;

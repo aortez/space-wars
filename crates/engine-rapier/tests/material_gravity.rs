@@ -1,6 +1,6 @@
 //! Downstream use of the public gravity API: no raw handles or private state.
 use engine_core::Vec2;
-use engine_material::{ARMOR, Material, Region, Section, WOOD};
+use engine_material::{ARMOR, Material, Region, Section, fixtures::TEST_WOOD};
 use engine_rapier::world::{
     BodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderMassProperties, ColliderRole,
     ColliderSpec, PhysicsId, PhysicsWorld, PhysicsWorldConfig, QuarterTurn,
@@ -151,7 +151,7 @@ fn scene_with_roles<const N: usize>(spec: Scene<N>) -> (PhysicsWorld, [RegionTok
                 body(role),
             )
             .unwrap();
-        let base = if role == 0 { ARMOR } else { WOOD };
+        let base = if role == 0 { ARMOR } else { TEST_WOOD };
         let material = Material {
             damping: spec.damping.unwrap_or(base.damping),
             ..base

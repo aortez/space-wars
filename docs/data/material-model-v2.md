@@ -13,7 +13,7 @@ Lengths are in `wu`, masses in `mu` and times in seconds, so energy is in `mu wu
 | rock | Brittle | 2.500 | 5.000e6 | 10000 | 15 | 1.500 | 0.950 | `79fca58d13414368` |
 | shell | Ductile | 8 | 2.000e6 | 30000 | 3000 | 13.333 | 0.100 | `5ac27cd5aab7921e` |
 | soft_tissue | Ductile | 1 | 2000 | 200 | 60 | 6 | 0.500 | `1358cf7485e6d7e7` |
-| wood | Brittle | 0.600 | 2.000e5 | 3000 | 60 | 2.667 | 0.200 | `70015ff20430b02e` |
+| wood | Brittle | 0.600 | 3.700e5 | 5500 | 110 | 2.691 | 0.200 | `1aebc3dc053b1131` |
 
 ## Reference bodies
 
@@ -38,9 +38,9 @@ Repeated contacts below the safe limit. Every bump is fully recoverable: the sum
 
 | case | available | peak force | stress a | stress b | consumed a | consumed b | integrity a | integrity b | failed | excess | failure motion | failure dissipation | rebound | cumulative work a / b | closes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | --- | --- |
-| branch vs tank: 1000 bumps at 0.352 wu/s, half the safe-limit speed | 0.303 | 333.333 | 1500 | 1500 | 0 | 0 | 1 | 1 | - | 0 | 0 | 0 | 0.899 | 0 / 0 | yes |
+| branch vs tank: 1000 bumps at 0.491 wu/s, half the safe-limit speed | 0.589 | 611.111 | 2750 | 2750 | 0 | 0 | 1 | 1 | - | 0 | 0 | 0 | 0.902 | 0 / 0 | yes |
 | stone vs ship: 1000 bumps at 0.437 wu/s, half the safe-limit speed | 0.179 | 642.857 | 3000 | 3000 | 0 | 0 | 1 | 1 | - | 0 | 0 | 0 | 0.107 | 0 / 0 | yes |
-| spaceling vs branch: 1000 bumps at 0.182 wu/s, half the safe-limit speed | 0.024 | 7.500 | 100 | 100 | 0 | 0 | 1 | 1 | - | 0 | 0 | 0 | 0.709 | 0 / 0 | yes |
+| spaceling vs branch: 1000 bumps at 0.182 wu/s, half the safe-limit speed | 0.024 | 7.500 | 100.000 | 100.000 | 0 | 0 | 1 | 1 | - | 0 | 0 | 0 | 0.708 | 0 / 0 | yes |
 | shell vs tank: 1000 bumps at 0.691 wu/s, half the safe-limit speed | 0.119 | 487.805 | 10000 | 10000 | 0 | 0 | 1 | 1 | - | 0 | 0 | 0 | 0.949 | 0 / 0 | yes |
 | ship vs planet: 1000 bumps at 0.437 wu/s, half the safe-limit speed | 2.989 | 4500 | 3000 | 3000 | 0 | 0 | 1 | 1 | - | 0 | 0 | 0 | 0.184 | 0 / 0 | yes |
 
@@ -48,7 +48,7 @@ Inputs:
 
 | case | bodies a / b | volume a / b | mass a / b | inertia a / b | lever a / b | patch width | thickness a / b | depth a / b | closing speed | effective mass |
 | --- | --- | --- | --- | --- | --- | ---: | --- | --- | ---: | ---: |
-| branch vs tank: 1000 bumps at 0.352 wu/s, half the safe-limit speed | branch / tank | 4 / 20 | 5 / 200 | - / - | 0 / 0 | 0.222 | 1 / 1 | 0.222 / 0.200 | 0.352 | 4.878 |
+| branch vs tank: 1000 bumps at 0.491 wu/s, half the safe-limit speed | branch / tank | 4 / 20 | 5 / 200 | - / - | 0 / 0 | 0.222 | 1 / 1 | 0.222 / 0.200 | 0.491 | 4.878 |
 | stone vs ship: 1000 bumps at 0.437 wu/s, half the safe-limit speed | stone / ship | 0.800 / 6 | 2 / 31.250 | - / - | 0 / 0 | 0.214 | 1 / 1 | 0.214 / 0.100 | 0.437 | 1.880 |
 | spaceling vs branch: 1000 bumps at 0.182 wu/s, half the safe-limit speed | spaceling / branch | 0.180 / 4 | 2 / 5 | - / - | 0 / 0 | 0.125 | 0.600 / 1 | 0.125 / 0.125 | 0.182 | 1.429 |
 | shell vs tank: 1000 bumps at 0.691 wu/s, half the safe-limit speed | shell / tank | 0.062 / 20 | 0.500 / 200 | - / - | 0 / 0 | 0.049 | 2 / 1 | 0.049 / 0.049 | 0.691 | 0.499 |
@@ -84,9 +84,9 @@ Explicit allocations of one failed branch impact: carry none, half or all of the
 
 | case | available | peak force | stress a | stress b | consumed a | consumed b | integrity a | integrity b | failed | excess | failure motion | failure dissipation | rebound | cumulative work a / b | closes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | --- | --- |
-| 0% of excess assigned to motion | 35121.949 | 11441.426 | 51486.418 | 51486.418 | 240 | 2475.936 | 0 | 0.988 | a | 0 | 0 | 32376.559 | 0.027 | - | yes |
-| 50% of excess assigned to motion | 35121.949 | 11441.426 | 51486.418 | 51486.418 | 240 | 2475.936 | 0 | 0.988 | a | 0 | 16188.279 | 16188.279 | 0.027 | - | yes |
-| 100% of excess assigned to motion | 35121.949 | 11441.426 | 51486.418 | 51486.418 | 240 | 2475.936 | 0 | 0.988 | a | 0 | 32376.559 | 0 | 0.027 | - | yes |
+| 0% of excess assigned to motion | 35121.949 | 15062.019 | 67779.086 | 67779.086 | 440 | 4613.405 | 0 | 0.977 | a | 0 | 0 | 30017.500 | 0.036 | - | yes |
+| 50% of excess assigned to motion | 35121.949 | 15062.019 | 67779.086 | 67779.086 | 440 | 4613.405 | 0 | 0.977 | a | 0 | 15008.750 | 15008.750 | 0.036 | - | yes |
+| 100% of excess assigned to motion | 35121.949 | 15062.019 | 67779.086 | 67779.086 | 440 | 4613.405 | 0 | 0.977 | a | 0 | 30017.500 | 0 | 0.036 | - | yes |
 
 Inputs:
 
@@ -170,18 +170,18 @@ A branch at ordinary speeds breaks without damaging armor. At high speed its ris
 
 | case | available | peak force | stress a | stress b | consumed a | consumed b | integrity a | integrity b | failed | excess | failure motion | failure dissipation | rebound | cumulative work a / b | closes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | --- | --- |
-| branch vs tank at 15 wu/s | 548.780 | 1622.576 | 7301.591 | 7301.591 | 240 | 0 | 0 | 1 | a | 308.188 | 0 | 0 | - | - | yes |
-| branch vs tank at 40 wu/s | 3902.439 | 4004.413 | 18019.859 | 18019.859 | 240 | 0 | 0 | 1 | a | 3658.831 | 0 | 0 | - | - | yes |
-| branch vs tank at 80 wu/s | 15609.756 | 7700.770 | 34653.465 | 34653.465 | 240 | 880.949 | 0 | 0.996 | a | 14475.464 | 0 | 0 | - | - | yes |
-| branch vs tank at 120 wu/s | 35121.949 | 11441.426 | 51486.418 | 51486.418 | 240 | 2475.936 | 0 | 0.988 | a | 32376.559 | 0 | 0 | - | - | yes |
-| branch vs tank at 240 wu/s | 1.405e5 | 22750.162 | 1.024e5 | 1.024e5 | 240 | 11088.869 | 0 | 0.945 | a | 1.290e5 | 0 | 0 | - | - | yes |
+| branch vs tank at 15 wu/s | 548.780 | 2351.735 | 10582.806 | 10582.806 | 440 | 0 | 0 | 1 | a | 107.536 | 0 | 0 | - | - | yes |
+| branch vs tank at 30 wu/s | 2195.122 | 4206.344 | 18928.549 | 18928.549 | 440 | 0 | 0 | 1 | a | 1751.141 | 0 | 0 | - | - | yes |
+| branch vs tank at 80 wu/s | 15609.756 | 10153.013 | 45688.555 | 45688.555 | 440 | 1856.189 | 0 | 0.991 | a | 13290.373 | 0 | 0 | - | - | yes |
+| branch vs tank at 120 wu/s | 35121.949 | 15062.019 | 67779.086 | 67779.086 | 440 | 4613.405 | 0 | 0.977 | a | 30017.500 | 0 | 0 | - | - | yes |
+| branch vs tank at 240 wu/s | 1.405e5 | 29921.238 | 1.346e5 | 1.346e5 | 440 | 19502.373 | 0 | 0.902 | a | 1.203e5 | 0 | 0 | - | - | yes |
 
 Inputs:
 
 | case | bodies a / b | volume a / b | mass a / b | inertia a / b | lever a / b | patch width | thickness a / b | depth a / b | closing speed | effective mass |
 | --- | --- | --- | --- | --- | --- | ---: | --- | --- | ---: | ---: |
 | branch vs tank at 15 wu/s | branch / tank | 4 / 20 | 5 / 200 | - / - | 0 / 0 | 0.222 | 1 / 1 | 0.222 / 0.200 | 15 | 4.878 |
-| branch vs tank at 40 wu/s | branch / tank | 4 / 20 | 5 / 200 | - / - | 0 / 0 | 0.222 | 1 / 1 | 0.222 / 0.200 | 40 | 4.878 |
+| branch vs tank at 30 wu/s | branch / tank | 4 / 20 | 5 / 200 | - / - | 0 / 0 | 0.222 | 1 / 1 | 0.222 / 0.200 | 30 | 4.878 |
 | branch vs tank at 80 wu/s | branch / tank | 4 / 20 | 5 / 200 | - / - | 0 / 0 | 0.222 | 1 / 1 | 0.222 / 0.200 | 80 | 4.878 |
 | branch vs tank at 120 wu/s | branch / tank | 4 / 20 | 5 / 200 | - / - | 0 / 0 | 0.222 | 1 / 1 | 0.222 / 0.200 | 120 | 4.878 |
 | branch vs tank at 240 wu/s | branch / tank | 4 / 20 | 5 / 200 | - / - | 0 / 0 | 0.222 | 1 / 1 | 0.222 / 0.200 | 240 | 4.878 |
@@ -193,7 +193,7 @@ The same stone at the same speed against soft tissue and against wood. Both are 
 | case | available | peak force | stress a | stress b | consumed a | consumed b | integrity a | integrity b | failed | excess | failure motion | failure dissipation | rebound | cumulative work a / b | closes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | --- | --- |
 | stone vs spaceling at 10 wu/s | 50 | 37.719 | 502.924 | 502.924 | 0 | 10.800 | 1 | 0 | b | 38.607 | 0 | 0 | - | - | yes |
-| stone vs branch at 10 wu/s | 71.429 | 651.739 | 5213.908 | 5213.908 | 0 | 71.386 | 1 | 0.703 | - | 0 | 0 | 0 | 5.453e-3 | - | yes |
+| stone vs branch at 10 wu/s | 71.429 | 997.880 | 7983.039 | 7983.039 | 0 | 71.329 | 1 | 0.838 | - | 0 | 0 | 0 | 8.349e-3 | - | yes |
 
 Inputs:
 
@@ -280,19 +280,19 @@ A safe resting load charges nothing however long it rests. An overload yields an
 
 | case | available | peak force | stress a | stress b | consumed a | consumed b | integrity a | integrity b | failed | excess | failure motion | failure dissipation | rebound | cumulative work a / b | closes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | --- | --- |
-| tank resting on a wood plank: force 2000 over 2 wu^2 for 1000 ticks | 5 | 2000 | 1000 | - | 0 | - | 1 | - | - | 0 | 0 | 0 | - | 0 / - | yes |
-| press of force 6300, 1.05x the safe stress, fallback progression: fails after 12 ticks (0.200 s) | 65 | 6300 | 3150 | - | 20.000 | - | 0 | - | a | 2.289e-5 | 0 | 0 | - | - | yes |
-| press of force 9000, 1.5x the safe stress, fallback progression: fails after 2 ticks (0.033 s) | 245.000 | 9000 | 4500 | - | 40.000 | - | 0 | - | a | 160.000 | 0 | 0 | - | - | yes |
-| the 1.5x press with a measured 0.02 wu plastic displacement in one tick | 165 | 9000 | 4500 | - | 120 | - | 0.500 | - | - | 0 | 0 | 0 | - | - | yes |
+| tank resting on a wood plank: force 2000 over 2 wu^2 for 1000 ticks | 2.703 | 2000 | 1000 | - | 0 | - | 1 | - | - | 0 | 0 | 0 | - | 0 / - | yes |
+| press of force 11550, 1.05x the safe stress, fallback progression: fails after 12 ticks (0.200 s) | 118.423 | 11550 | 5775 | - | 36.667 | - | 0 | - | a | 1.526e-5 | 0 | 0 | - | - | yes |
+| press of force 16500, 1.5x the safe stress, fallback progression: fails after 2 ticks (0.033 s) | 448.423 | 16500 | 8250 | - | 73.333 | - | 0 | - | a | 293.333 | 0 | 0 | - | - | yes |
+| the 1.5x press with a measured 0.02 wu plastic displacement in one tick | 301.757 | 16500 | 8250 | - | 220 | - | 0.500 | - | - | 0 | 0 | 0 | - | - | yes |
 
 Inputs:
 
 | case | region | volume | force | patch width | thickness | depth | duration | measured plastic displacement |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | tank resting on a wood plank: force 2000 over 2 wu^2 for 1000 ticks | branch | 4 | 2000 | 2 | 1 | 1 | 0.017 | - |
-| press of force 6300, 1.05x the safe stress, fallback progression: fails after 12 ticks (0.200 s) | branch | 4 | 6300 | 2 | 1 | 1 | 0.017 | - |
-| press of force 9000, 1.5x the safe stress, fallback progression: fails after 2 ticks (0.033 s) | branch | 4 | 9000 | 2 | 1 | 1 | 0.017 | - |
-| the 1.5x press with a measured 0.02 wu plastic displacement in one tick | branch | 4 | 9000 | 2 | 1 | 1 | 0.017 | 0.020 |
+| press of force 11550, 1.05x the safe stress, fallback progression: fails after 12 ticks (0.200 s) | branch | 4 | 11550 | 2 | 1 | 1 | 0.017 | - |
+| press of force 16500, 1.5x the safe stress, fallback progression: fails after 2 ticks (0.033 s) | branch | 4 | 16500 | 2 | 1 | 1 | 0.017 | - |
+| the 1.5x press with a measured 0.02 wu plastic displacement in one tick | branch | 4 | 16500 | 2 | 1 | 1 | 0.017 | 0.020 |
 
 ### beam_connections
 
@@ -300,17 +300,17 @@ Three wood connections along a cantilever under one tip load. Only the root conn
 
 | case | available | peak force | stress a | stress b | consumed a | consumed b | integrity a | integrity b | failed | excess | failure motion | failure dissipation | rebound | cumulative work a / b | closes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | --- | --- |
-| connection 1 at 6 wu from the tip, moment 600: fails after 5 ticks | 41.667 | 0 | 3600 | - | 13.333 | - | 0 | - | a | 13.333 | 0 | 0 | - | - | yes |
-| connection 2 at 4 wu from the tip, moment 400: intact after 400 ticks | 9.600 | 0 | 2400 | - | 0 | - | 1 | - | - | 0 | 0 | 0 | - | - | yes |
-| connection 3 at 2 wu from the tip, moment 200: intact after 400 ticks | 2.400 | 0 | 1200 | - | 0 | - | 1 | - | - | 0 | 0 | 0 | - | - | yes |
+| connection 1 at 6 wu from the tip, moment 1200: fails after 3 ticks | 102.808 | 0 | 7200 | - | 68.889 | - | 0 | - | a | 6.667 | 0 | 0 | - | - | yes |
+| connection 2 at 4 wu from the tip, moment 800: intact after 400 ticks | 20.757 | 0 | 4800 | - | 0 | - | 1 | - | - | 0 | 0 | 0 | - | - | yes |
+| connection 3 at 2 wu from the tip, moment 400: intact after 400 ticks | 5.189 | 0 | 2400 | - | 0 | - | 1 | - | - | 0 | 0 | 0 | - | - | yes |
 
 Inputs:
 
 | case | material | beam thickness x height x length | moment | axial | duration | measured plastic rotation / extension |
 | --- | --- | --- | ---: | ---: | ---: | --- |
-| connection 1 at 6 wu from the tip, moment 600: fails after 5 ticks | wood | 1 x 1 x 2 | 600 | 0 | 0.017 | - / - |
-| connection 2 at 4 wu from the tip, moment 400: intact after 400 ticks | wood | 1 x 1 x 2 | 400 | 0 | 0.017 | - / - |
-| connection 3 at 2 wu from the tip, moment 200: intact after 400 ticks | wood | 1 x 1 x 2 | 200 | 0 | 0.017 | - / - |
+| connection 1 at 6 wu from the tip, moment 1200: fails after 3 ticks | wood | 1 x 1 x 2 | 1200 | 0 | 0.017 | - / - |
+| connection 2 at 4 wu from the tip, moment 800: intact after 400 ticks | wood | 1 x 1 x 2 | 800 | 0 | 0.017 | - / - |
+| connection 3 at 2 wu from the tip, moment 400: intact after 400 ticks | wood | 1 x 1 x 2 | 400 | 0 | 0.017 | - / - |
 
 ### partition
 
@@ -336,30 +336,30 @@ The plank press and a connection moment just past their safe limits, stepped at 
 
 | case | available | peak force | stress a | stress b | consumed a | consumed b | integrity a | integrity b | failed | excess | failure motion | failure dissipation | rebound | cumulative work a / b | closes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | --- | --- |
-| 1.05x press on the plank at 30 Hz: fails after 6 ticks (0.200 s) | 85 | 6300 | 3150 | - | 40.000 | - | 0.833 | - | - | 0 | 0 | 0 | - | 40.000 / - | yes |
-| 1.05x press on the plank at 60 Hz: fails after 12 ticks (0.200 s) | 65 | 6300 | 3150 | - | 20.000 | - | 0.833 | - | - | 0 | 0 | 0 | - | 40.000 / - | yes |
-| 1.05x press on the plank at 120 Hz: fails after 24 ticks (0.200 s) | 55 | 6300 | 3150 | - | 10.000 | - | 0.833 | - | - | 0 | 0 | 0 | - | 40.000 / - | yes |
-| 1.05x press on the plank at 240 Hz: fails after 48 ticks (0.200 s) | 50 | 6300 | 3150 | - | 5.000 | - | 0.833 | - | - | 0 | 0 | 0 | - | 40.000 / - | yes |
-| 1.08x moment on a connection at 30 Hz: fails after 6 ticks (0.200 s) | 36.333 | 0 | 3240 | - | 21.333 | - | 0.822 | - | - | 0 | 0 | 0 | - | 21.333 / - | yes |
-| 1.08x moment on a connection at 60 Hz: fails after 12 ticks (0.200 s) | 25.667 | 0 | 3240 | - | 10.667 | - | 0.822 | - | - | 0 | 0 | 0 | - | 21.333 / - | yes |
-| 1.08x moment on a connection at 120 Hz: fails after 23 ticks (0.192 s) | 20.333 | 0 | 3240 | - | 5.333 | - | 0.822 | - | - | 0 | 0 | 0 | - | 21.333 / - | yes |
-| 1.08x moment on a connection at 240 Hz: fails after 45 ticks (0.188 s) | 17.667 | 0 | 3240 | - | 2.667 | - | 0.822 | - | - | 0 | 0 | 0 | - | 21.333 / - | yes |
+| 1.05x press on the plank at 30 Hz: fails after 6 ticks (0.200 s) | 155.090 | 11550 | 5775 | - | 73.333 | - | 0.833 | - | - | 0 | 0 | 0 | - | 73.333 / - | yes |
+| 1.05x press on the plank at 60 Hz: fails after 12 ticks (0.200 s) | 118.423 | 11550 | 5775 | - | 36.667 | - | 0.833 | - | - | 0 | 0 | 0 | - | 73.333 / - | yes |
+| 1.05x press on the plank at 120 Hz: fails after 24 ticks (0.200 s) | 100.090 | 11550 | 5775 | - | 18.333 | - | 0.833 | - | - | 0 | 0 | 0 | - | 73.333 / - | yes |
+| 1.05x press on the plank at 240 Hz: fails after 48 ticks (0.200 s) | 90.923 | 11550 | 5775 | - | 9.167 | - | 0.833 | - | - | 0 | 0 | 0 | - | 73.333 / - | yes |
+| 1.08x moment on a connection at 30 Hz: fails after 6 ticks (0.200 s) | 66.363 | 0 | 5940 | - | 39.111 | - | 0.822 | - | - | 0 | 0 | 0 | - | 39.111 / - | yes |
+| 1.08x moment on a connection at 60 Hz: fails after 12 ticks (0.200 s) | 46.808 | 0 | 5940 | - | 19.556 | - | 0.822 | - | - | 0 | 0 | 0 | - | 39.111 / - | yes |
+| 1.08x moment on a connection at 120 Hz: fails after 23 ticks (0.192 s) | 37.030 | 0 | 5940 | - | 9.778 | - | 0.822 | - | - | 0 | 0 | 0 | - | 39.111 / - | yes |
+| 1.08x moment on a connection at 240 Hz: fails after 45 ticks (0.188 s) | 32.141 | 0 | 5940 | - | 4.889 | - | 0.822 | - | - | 0 | 0 | 0 | - | 39.111 / - | yes |
 
 Inputs:
 
 | case | region | volume | force | patch width | thickness | depth | duration | measured plastic displacement |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1.05x press on the plank at 30 Hz: fails after 6 ticks (0.200 s) | branch | 4 | 6300 | 2 | 1 | 1 | 0.033 | - |
-| 1.05x press on the plank at 60 Hz: fails after 12 ticks (0.200 s) | branch | 4 | 6300 | 2 | 1 | 1 | 0.017 | - |
-| 1.05x press on the plank at 120 Hz: fails after 24 ticks (0.200 s) | branch | 4 | 6300 | 2 | 1 | 1 | 8.333e-3 | - |
-| 1.05x press on the plank at 240 Hz: fails after 48 ticks (0.200 s) | branch | 4 | 6300 | 2 | 1 | 1 | 4.167e-3 | - |
+| 1.05x press on the plank at 30 Hz: fails after 6 ticks (0.200 s) | branch | 4 | 11550 | 2 | 1 | 1 | 0.033 | - |
+| 1.05x press on the plank at 60 Hz: fails after 12 ticks (0.200 s) | branch | 4 | 11550 | 2 | 1 | 1 | 0.017 | - |
+| 1.05x press on the plank at 120 Hz: fails after 24 ticks (0.200 s) | branch | 4 | 11550 | 2 | 1 | 1 | 8.333e-3 | - |
+| 1.05x press on the plank at 240 Hz: fails after 48 ticks (0.200 s) | branch | 4 | 11550 | 2 | 1 | 1 | 4.167e-3 | - |
 
 | case | material | beam thickness x height x length | moment | axial | duration | measured plastic rotation / extension |
 | --- | --- | --- | ---: | ---: | ---: | --- |
-| 1.08x moment on a connection at 30 Hz: fails after 6 ticks (0.200 s) | wood | 1 x 1 x 2 | 540 | 0 | 0.033 | - / - |
-| 1.08x moment on a connection at 60 Hz: fails after 12 ticks (0.200 s) | wood | 1 x 1 x 2 | 540 | 0 | 0.017 | - / - |
-| 1.08x moment on a connection at 120 Hz: fails after 23 ticks (0.192 s) | wood | 1 x 1 x 2 | 540 | 0 | 8.333e-3 | - / - |
-| 1.08x moment on a connection at 240 Hz: fails after 45 ticks (0.188 s) | wood | 1 x 1 x 2 | 540 | 0 | 4.167e-3 | - / - |
+| 1.08x moment on a connection at 30 Hz: fails after 6 ticks (0.200 s) | wood | 1 x 1 x 2 | 990 | 0 | 0.033 | - / - |
+| 1.08x moment on a connection at 60 Hz: fails after 12 ticks (0.200 s) | wood | 1 x 1 x 2 | 990 | 0 | 0.017 | - / - |
+| 1.08x moment on a connection at 120 Hz: fails after 23 ticks (0.192 s) | wood | 1 x 1 x 2 | 990 | 0 | 8.333e-3 | - / - |
+| 1.08x moment on a connection at 240 Hz: fails after 45 ticks (0.188 s) | wood | 1 x 1 x 2 | 990 | 0 | 4.167e-3 | - / - |
 
 ## Parameter sweeps
 
