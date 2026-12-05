@@ -1,9 +1,13 @@
+use std::time::Duration;
+
 use engine_chess::search::Level;
 use engine_chess::{
     Action, Color, DrawClaim, DrawReason, Game, Move, Outcome, Position, SnapshotError,
 };
 
-use crate::{Checkpoint, GameId, MAX_BYTES, NoHuman, Player, Players, Unreadable};
+use crate::{
+    Checkpoint, Clocks, GameId, MAX_BYTES, NoHuman, Player, Players, TimeControl, Unreadable,
+};
 
 const HUMAN_AND_COMPUTER: Players = Players {
     white: Player::Human,
@@ -56,6 +60,47 @@ fn kept_and_restored(players: Players, game: &Game) -> Game {
     restored
 }
 
+/// Five minutes each, and three seconds more for each move.
+const FIVE_PLUS_THREE: TimeControl = TimeControl {
+    base: Duration::from_secs(300),
+    increment: Duration::from_secs(3),
+};
+
+/// `game` between a person and the normal computer, timed by
+/// [`FIVE_PLUS_THREE`], with these milliseconds left.
+fn timed(game: &Game, white: u64, black: u64) -> Checkpoint {
+    Checkpoint::new(
+        GameId(0x1a4),
+        HUMAN_AND_COMPUTER,
+        0x0123_4567_89ab_cdef,
+        game,
+    )
+    .unwrap()
+    .with_clocks(Clocks {
+        control: FIVE_PLUS_THREE,
+        white: Duration::from_millis(white),
+        black: Duration::from_millis(black),
+    })
+}
+
+fn ran_out(mut game: Game) -> Game {
+    let player = game.position().side_to_move();
+    game.run_out_of_time(game.revision(), player).unwrap();
+    game
+}
+
+/// The JSON that the crate's documentation shows in its `index`th example.
+fn documented(index: usize) -> String {
+    let docs: Vec<&str> = include_str!("lib.rs")
+        .lines()
+        .filter_map(|line| line.strip_prefix("//!"))
+        .map(|line| line.strip_prefix(' ').unwrap_or(line))
+        .collect();
+    let docs = docs.join("\n");
+    let example = docs.split("```json\n").nth(index + 1).unwrap();
+    example.split("```").next().unwrap().to_string()
+}
+
 /// The document of 1. e4 e5 between a person and the normal computer.
 fn example() -> String {
     let game = played("e2e4 e7e5");
@@ -69,24 +114,32 @@ fn example() -> String {
     .encode()
 }
 
+/// The example's game timed, with 4:56.514 left for White and 5:01.250
+/// for Black.
+fn timed_example() -> String {
+    timed(&played("e2e4 e7e5"), 296_514, 301_250).encode()
+}
+
 /// The example with `from`, which it holds once, changed to `to`.
 fn edited(from: &str, to: &str) -> Vec<u8> {
-    let text = example();
+    edit(example(), from, to)
+}
+
+fn edit(text: String, from: &str, to: &str) -> Vec<u8> {
     assert_eq!(text.matches(from).count(), 1, "{from}");
     text.replace(from, to).into_bytes()
 }
 
 #[test]
 fn the_document_is_written_as_the_crate_documents_it() {
-    let docs: Vec<&str> = include_str!("lib.rs")
-        .lines()
-        .filter_map(|line| line.strip_prefix("//!"))
-        .map(|line| line.strip_prefix(' ').unwrap_or(line))
-        .collect();
-    let docs = docs.join("\n");
-    let documented = docs.split("```json\n").nth(1).unwrap();
-    let documented = documented.split("```").next().unwrap();
-    assert_eq!(example(), documented);
+    assert_eq!(example(), documented(0));
+}
+
+#[test]
+fn a_timed_game_is_written_as_the_crate_documents_it() {
+    let text = timed_example();
+    assert!(text.starts_with("{\n  \"version\": 2,\n"), "{text}");
+    assert!(text.contains(&documented(1)), "{text}");
 }
 
 #[test]
@@ -173,6 +226,109 @@ fn finished_games_come_back_finished() {
 }
 
 #[test]
+fn timed_games_come_back_with_their_clocks() {
+    let games = [
+        (played("e2e4 e7e5"), None),
+        (
+            ran_out(played("e2e4")),
+            Some(Outcome::Timeout {
+                winner: Color::White,
+            }),
+        ),
+        // Black's lone king could never give checkmate.
+        (
+            ran_out(played_from("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1", "")),
+            Some(Outcome::Draw(DrawReason::TimeoutVsInsufficientMaterial)),
+        ),
+    ];
+    for (game, outcome) in games {
+        let mover = game.position().side_to_move();
+        let (white, black) = match (outcome.is_some(), mover) {
+            (false, _) => (296_514, 301_250),
+            (true, Color::White) => (0, 12_000),
+            (true, Color::Black) => (8_500, 0),
+        };
+        let checkpoint = timed(&game, white, black);
+        let read = Checkpoint::decode(checkpoint.encode().as_bytes()).unwrap();
+        assert_eq!(read, checkpoint);
+        assert_eq!(read.clocks(), checkpoint.clocks());
+        assert_eq!(read.restore(3), game);
+        assert_eq!(read.outcome(), outcome);
+    }
+}
+
+#[test]
+fn clocks_are_kept_to_the_whole_millisecond() {
+    let clocks = Clocks {
+        control: FIVE_PLUS_THREE,
+        white: Duration::from_micros(296_514_999),
+        black: Duration::from_millis(301_250),
+    };
+    let kept = timed(&played("e2e4"), 0, 0).with_clocks(clocks);
+    assert_eq!(
+        kept.clocks().map(|clocks| clocks.white),
+        Some(Duration::from_millis(296_514))
+    );
+    assert_eq!(Checkpoint::decode(kept.encode().as_bytes()).unwrap(), kept);
+}
+
+#[test]
+fn a_timed_document_that_does_not_hold_together_is_refused() {
+    let lost = timed(&ran_out(played("e2e4")), 296_514, 0).encode();
+    let refusals = [
+        // A timed game has a clock, and an untimed one has none.
+        (
+            edit(timed_example(), r#""version": 2,"#, r#""version": 1,"#),
+            "malformed",
+        ),
+        (
+            edit(
+                timed_example(),
+                r#""base": 300000,"#,
+                r#""base": 300000, "delay": 2000,"#,
+            ),
+            "malformed",
+        ),
+        (
+            edit(
+                lost.clone(),
+                r#""timed out": "black""#,
+                r#""timed out": "black", "resigned": "black""#,
+            ),
+            "malformed",
+        ),
+        // Version 1 could not record running out of time.
+        (
+            edited(r#""ending": null"#, r#""ending": {"timed out": "white"}"#),
+            "replay",
+        ),
+        // The player who ran out of time has none left.
+        (edit(lost, r#""black": 0"#, r#""black": 1"#), "inconsistent"),
+    ];
+    for (bytes, refusal) in refusals {
+        let read = Checkpoint::decode(&bytes);
+        let refused = match refusal {
+            "malformed" => matches!(read, Err(Unreadable::Malformed(_))),
+            "replay" => read == Err(Unreadable::Replay(SnapshotError::Ending)),
+            _ => read == Err(Unreadable::Inconsistent),
+        };
+        assert!(
+            refused,
+            "{refusal}: {read:?}\n{}",
+            String::from_utf8_lossy(&bytes)
+        );
+    }
+    let untimed = edited(
+        r#""seed": "0123456789abcdef","#,
+        r#""seed": "0123456789abcdef", "clock": {"base": 1, "increment": 0, "white": 1, "black": 1},"#,
+    );
+    assert!(matches!(
+        Checkpoint::decode(&untimed),
+        Err(Unreadable::Malformed(_))
+    ));
+}
+
+#[test]
 fn a_game_between_two_computers_is_never_kept() {
     let computers = Players {
         white: Player::Computer(Level::Easy),
@@ -202,8 +358,8 @@ fn a_document_cut_short_anywhere_is_refused() {
 
 #[test]
 fn a_document_of_another_version_is_refused_for_its_version() {
-    let newer = edited(r#""version": 1,"#, r#""version": 2, "board": "wooden","#);
-    assert_eq!(Checkpoint::decode(&newer), Err(Unreadable::Version(2)));
+    let newer = edited(r#""version": 1,"#, r#""version": 3, "board": "wooden","#);
+    assert_eq!(Checkpoint::decode(&newer), Err(Unreadable::Version(3)));
     let older = edited(r#""version": 1,"#, r#""version": 0,"#);
     assert_eq!(Checkpoint::decode(&older), Err(Unreadable::Version(0)));
 }

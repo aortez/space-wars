@@ -1,14 +1,18 @@
 //! The JSON document that holds a checkpoint.
 
 use std::fmt;
+use std::time::Duration;
 
 use engine_chess::search::Level;
-use engine_chess::{
-    Color, DrawClaim, DrawReason, Ending, Game, Move, Outcome, SNAPSHOT_VERSION, Snapshot,
-};
+use engine_chess::{Color, DrawClaim, DrawReason, Ending, Game, Move, Outcome, Snapshot};
 use serde::{Deserialize, Serialize};
 
-use crate::{Checkpoint, GameId, MAX_BYTES, Player, Players, Unreadable, VERSION};
+use crate::{
+    Checkpoint, Clocks, GameId, MAX_BYTES, Player, Players, TimeControl, Unreadable, VERSION,
+};
+
+/// The version of an untimed game's document, which has no clock.
+const UNTIMED: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -18,6 +22,9 @@ struct Document {
     white: PlayerName,
     black: PlayerName,
     seed: String,
+    /// The clocks of a timed game, in a document of version 2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    clock: Option<ClockFields>,
     start: String,
     moves: String,
     ending: Option<EndingFields>,
@@ -59,7 +66,19 @@ enum ClaimName {
     FiftyMoves,
 }
 
-/// Either `resigned`, or `claimed` with `intended` if the claim named a move.
+/// Milliseconds: the time each side began with, the time each of their
+/// moves adds, and the time each has left.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClockFields {
+    base: u64,
+    increment: u64,
+    white: u64,
+    black: u64,
+}
+
+/// One of `resigned`; `claimed`, with `intended` if the claim named a move;
+/// or `timed out`.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EndingFields {
@@ -69,17 +88,29 @@ struct EndingFields {
     claimed: Option<ClaimName>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     intended: Option<String>,
+    #[serde(rename = "timed out", default, skip_serializing_if = "Option::is_none")]
+    timed_out: Option<ColorName>,
 }
 
 pub(crate) fn encode(checkpoint: &Checkpoint) -> String {
     let snapshot = &checkpoint.snapshot;
     let moves: Vec<String> = snapshot.moves.iter().map(Move::to_string).collect();
     let document = Document {
-        version: VERSION,
+        version: if checkpoint.clocks.is_some() {
+            VERSION
+        } else {
+            UNTIMED
+        },
         game: hex(checkpoint.id.0),
         white: checkpoint.players.white.into(),
         black: checkpoint.players.black.into(),
         seed: hex(checkpoint.seed),
+        clock: checkpoint.clocks.map(|clocks| ClockFields {
+            base: millis(clocks.control.base),
+            increment: millis(clocks.control.increment),
+            white: millis(clocks.white),
+            black: millis(clocks.black),
+        }),
         start: snapshot.start.clone(),
         moves: moves.join(" "),
         ending: snapshot.ending.map(ending_fields),
@@ -96,10 +127,23 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Checkpoint, Unreadable> {
         return Err(Unreadable::TooLarge(bytes.len()));
     }
     let header: Header = serde_json::from_slice(bytes).map_err(malformed)?;
-    if header.version != VERSION {
+    if !(UNTIMED..=VERSION).contains(&header.version) {
         return Err(Unreadable::Version(header.version));
     }
     let document: Document = serde_json::from_slice(bytes).map_err(malformed)?;
+    let clocks = match (document.version, document.clock) {
+        (UNTIMED, None) => None,
+        (UNTIMED, Some(_)) => return Err(malformed("an untimed game has no clock")),
+        (_, None) => return Err(malformed("a timed game has a clock")),
+        (_, Some(clock)) => Some(Clocks {
+            control: TimeControl {
+                base: Duration::from_millis(clock.base),
+                increment: Duration::from_millis(clock.increment),
+            },
+            white: Duration::from_millis(clock.white),
+            black: Duration::from_millis(clock.black),
+        }),
+    };
     let id = unhex(&document.game).ok_or_else(|| malformed("game is not 16 hexadecimal digits"))?;
     let seed =
         unhex(&document.seed).ok_or_else(|| malformed("seed is not 16 hexadecimal digits"))?;
@@ -120,16 +164,25 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Checkpoint, Unreadable> {
             .map(|(index, text)| Move::parse(text).ok_or(Unreadable::MoveText(index)))
             .collect::<Result<_, _>>()?
     };
+    // A document's version is the version of the snapshot it holds.
     let snapshot = Snapshot {
-        version: SNAPSHOT_VERSION,
+        version: document.version,
         start: document.start,
         moves,
         ending: document.ending.map(ending).transpose()?,
     };
     let game = Game::restore(0, &snapshot).map_err(Unreadable::Replay)?;
-    let checkpoint =
+    let mut checkpoint =
         Checkpoint::new(GameId(id), players, seed, &game).expect("a human plays a side");
-    if checkpoint.position != document.position || result(checkpoint.outcome) != document.result {
+    checkpoint.clocks = clocks;
+    let timed_out_with_time = match (snapshot.ending, clocks) {
+        (Some(Ending::TimedOut(player)), Some(clocks)) => !clocks.left(player).is_zero(),
+        _ => false,
+    };
+    if checkpoint.position != document.position
+        || result(checkpoint.outcome) != document.result
+        || timed_out_with_time
+    {
         return Err(Unreadable::Inconsistent);
     }
     Ok(checkpoint)
@@ -137,6 +190,10 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Checkpoint, Unreadable> {
 
 fn malformed(reason: impl fmt::Display) -> Unreadable {
     Unreadable::Malformed(reason.to_string())
+}
+
+fn millis(time: Duration) -> u64 {
+    u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
 }
 
 fn hex(value: u64) -> String {
@@ -157,11 +214,19 @@ fn ending_fields(ending: Ending) -> EndingFields {
             resigned: Some(player.into()),
             claimed: None,
             intended: None,
+            timed_out: None,
         },
         Ending::DrawClaimed { claim, intended } => EndingFields {
             resigned: None,
             claimed: Some(claim.into()),
             intended: intended.map(|mv| mv.to_string()),
+            timed_out: None,
+        },
+        Ending::TimedOut(player) => EndingFields {
+            resigned: None,
+            claimed: None,
+            intended: None,
+            timed_out: Some(player.into()),
         },
     }
 }
@@ -172,11 +237,13 @@ fn ending(fields: EndingFields) -> Result<Ending, Unreadable> {
             resigned: Some(player),
             claimed: None,
             intended: None,
+            timed_out: None,
         } => Ok(Ending::Resigned(player.into())),
         EndingFields {
             resigned: None,
             claimed: Some(claim),
             intended,
+            timed_out: None,
         } => {
             let intended = intended
                 .map(|text| Move::parse(&text).ok_or_else(|| malformed("intended is not a move")))
@@ -186,7 +253,15 @@ fn ending(fields: EndingFields) -> Result<Ending, Unreadable> {
                 intended,
             })
         }
-        _ => Err(malformed("an ending is either resigned or claimed")),
+        EndingFields {
+            resigned: None,
+            claimed: None,
+            intended: None,
+            timed_out: Some(player),
+        } => Ok(Ending::TimedOut(player.into())),
+        _ => Err(malformed(
+            "an ending is one of resigned, claimed or timed out",
+        )),
     }
 }
 
@@ -202,6 +277,7 @@ fn result(outcome: Option<Outcome>) -> String {
     match outcome {
         Outcome::Checkmate { winner } => format!("{} won by checkmate", color(winner)),
         Outcome::Resignation { winner } => format!("{} won by resignation", color(winner)),
+        Outcome::Timeout { winner } => format!("{} won on time", color(winner)),
         Outcome::Draw(reason) => match reason {
             DrawReason::Stalemate => "drawn by stalemate",
             DrawReason::DeadPosition => "drawn, as neither side can checkmate",
@@ -209,6 +285,9 @@ fn result(outcome: Option<Outcome>) -> String {
             DrawReason::SeventyFiveMoves => "drawn under the seventy-five-move rule",
             DrawReason::ThreefoldClaim => "drawn by a claim of threefold repetition",
             DrawReason::FiftyMoveClaim => "drawn by a claim under the fifty-move rule",
+            DrawReason::TimeoutVsInsufficientMaterial => {
+                "drawn on time, as the side with time left cannot checkmate"
+            }
         }
         .into(),
     }

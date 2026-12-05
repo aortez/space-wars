@@ -313,6 +313,7 @@ fn result(outcome: Outcome) -> ClockChessResult {
     let (winner, by) = match outcome {
         Outcome::Checkmate { winner } => (Some(winner), ClockChessDecider::Checkmate),
         Outcome::Resignation { winner } => (Some(winner), ClockChessDecider::Resignation),
+        Outcome::Timeout { winner } => (Some(winner), ClockChessDecider::Timeout),
         Outcome::Draw(reason) => (
             None,
             match reason {
@@ -322,6 +323,9 @@ fn result(outcome: Outcome) -> ClockChessResult {
                 DrawReason::SeventyFiveMoves => ClockChessDecider::SeventyFiveMoves,
                 DrawReason::ThreefoldClaim => ClockChessDecider::ThreefoldClaim,
                 DrawReason::FiftyMoveClaim => ClockChessDecider::FiftyMoveClaim,
+                DrawReason::TimeoutVsInsufficientMaterial => {
+                    ClockChessDecider::TimeoutVsInsufficientMaterial
+                }
             },
         ),
     };
