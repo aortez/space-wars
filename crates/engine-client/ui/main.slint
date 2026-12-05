@@ -4,14 +4,17 @@ import { DuckBrainPanel } from "duck-brain.slint";
 export struct DeviceInfoRow { id: string, label: string, value: string }
 export struct ControllerRow { id: string, label: string }
 export struct NetworkRow { id: string, label: string, detail: string, badge: string, enabled: bool }
-export enum SettingsRowKind { choice, switch, page, heading }
+export enum SettingsRowKind { choice, switch, page, heading, action }
 // One row of a SettingsList. A choice shows its value between ‹ and ›, a
-// switch shows On or Off, a page shows a summary of what it opens, and a
-// heading names the rows below it. A playable row ends in a Play button.
-// Headings are shorter than rows, so each row says how many come before it.
+// switch shows On or Off, a page shows a summary of what it opens, a heading
+// names the rows below it, and an action does what it names when pressed. A
+// playable row ends in a Play button. Headings are shorter than rows, so each
+// row says how many come before it.
 export struct SettingsListRow { id: string, label: string, value: string, help: string, kind: SettingsRowKind, playable: bool, enabled: bool, headings-before: int }
-// A menu's pages of the Clock's settings: the top page, Look and Events.
-export struct ClockMenuPages { top: [SettingsListRow], look: [SettingsListRow], events: [SettingsListRow] }
+// A menu's pages of the Clock. The pause menu opens on the Clock's own page,
+// which leads to More and to the settings: the top page, Look and Events. The
+// launcher's Scenario Settings show the settings alone.
+export struct ClockMenuPages { activities: [SettingsListRow], more: [SettingsListRow], top: [SettingsListRow], look: [SettingsListRow], events: [SettingsListRow] }
 export struct ScoreboardRow { player: string, controller: string, wins: string, losses: string, draws: string, won: bool }
 export struct DuckOutput { value: float, applied: float }
 export struct DuckScoreTerm { name: string, value: string, fraction: float }
@@ -511,9 +514,9 @@ component ChoiceRow inherits Rectangle {
     }
 }
 
-// One row of a SettingsList: a choice between ‹ and ›, a switch, or a page
-// that opens with ›, and on a playable row a Play button at the end. A tap on
-// the row itself goes to `activated`.
+// One row of a SettingsList: a choice between ‹ and ›, a switch, a page that
+// opens with ›, or an action, and on a playable row a Play button at the end.
+// A tap on the row itself goes to `activated`.
 component SettingsListItem inherits Rectangle {
     in property <SettingsListRow> item;
     in property <bool> selected: false;
@@ -604,6 +607,11 @@ component SettingsListItem inherits Rectangle {
                 if (!UserActivity.notify()) { root.next(); }
             }
         }
+    }
+    if root.item.kind == SettingsRowKind.action: Text {
+        x: root.label-width; width: root.value-end - root.label-width - 14px; height: parent.height;
+        text: root.item.value; color: #9fb4cc; font-size: 13px;
+        horizontal-alignment: right; vertical-alignment: center; overflow: elide;
     }
     if root.item.kind == SettingsRowKind.page: Text {
         x: root.label-width; width: parent.width - root.label-width - 44px; height: parent.height;
@@ -1127,16 +1135,24 @@ export component MainWindow inherits Window {
     callback launcher-quit();
     callback ingame-resume();
     callback ingame-clock-open();
-    // The Clock's settings pages: which one shows, "top", "look" or "events",
-    // each menu's pages, Clock Controls' and the launcher's, and what a row's
-    // ‹ ›, a tap on it, its Play button, and Back ask for.
+    // The Clock's pages: which one shows, "activities", "more", "top", "look"
+    // or "events", each menu's pages, the pause menu's and the launcher's, and
+    // what a row's ‹ ›, a tap on it, its Play button, and Back ask for.
     in property <string> clock-menu-page: "top";
     in property <ClockMenuPages> clock-menu-pause;
     in property <ClockMenuPages> clock-menu-launcher;
     property <ClockMenuPages> clock-menu-pages: root.launcher-visible ? root.clock-menu-launcher : root.clock-menu-pause;
-    out property <[SettingsListRow]> clock-menu-rows: root.clock-menu-page == "look" ? root.clock-menu-pages.look
+    out property <[SettingsListRow]> clock-menu-rows: root.clock-menu-page == "activities" ? root.clock-menu-pages.activities
+        : root.clock-menu-page == "more" ? root.clock-menu-pages.more
+        : root.clock-menu-page == "look" ? root.clock-menu-pages.look
         : root.clock-menu-page == "events" ? root.clock-menu-pages.events
         : root.clock-menu-pages.top;
+    // The time now, as the Clock tells it, for the header of its pause menu.
+    in property <string> clock-menu-time;
+    // Where the pause menu's Settings were left, to reopen there: the page's
+    // name and the focused row, or "" for their top page.
+    in property <string> clock-settings-left-page;
+    in property <int> clock-settings-left-focus;
     // What the launcher's Clock card says of its settings.
     in property <string> clock-menu-summary;
     callback clock-menu-adjust(int, int);
@@ -1506,7 +1522,10 @@ export component MainWindow inherits Window {
     if root.ingame-menu-visible: Rectangle {
         width: parent.width;
         height: parent.height;
-        background: #050514cc;
+        // The Clock's first page and More tell the time now in their header,
+        // so the paused face, which stands still, all but disappears behind
+        // them. Behind Settings it stays in view, to show what Look changes.
+        background: root.ingame-clock-visible && (root.clock-menu-page == "activities" || root.clock-menu-page == "more") ? #050514f4 : #050514cc;
 
         Rectangle {
             x: (parent.width - self.width) / 2;
@@ -1514,8 +1533,8 @@ export component MainWindow inherits Window {
             width: root.width < 632px ? root.width - 32px : 600px;
             // A Clock page's panel fits its rows, up to the full height in
             // portrait, where a long list has room for most of them, and
-            // 520 px in landscape.
-            height: root.ingame-clock-visible ? Math.min(root.height > root.width ? root.height - 24px : Math.min(root.height - 24px, 520px), 176px + root.clock-menu-list-height) : root.ingame-controls-visible ? (root.height < 456px ? root.height - 24px : 432px) : root.pizza-event-available ? 390px : 326px;
+            // 520 px in landscape. The Clock's first page has no Back.
+            height: root.ingame-controls-visible ? (root.height < 456px ? root.height - 24px : 432px) : root.ingame-clock-visible ? Math.min(root.height > root.width ? root.height - 24px : Math.min(root.height - 24px, 520px), (root.clock-menu-page == "activities" ? 124px : 176px) + root.clock-menu-list-height) : root.pizza-event-available ? 390px : 326px;
             background: #080a12f7;
             border-color: #596273;
             border-width: 1px;
@@ -1524,10 +1543,29 @@ export component MainWindow inherits Window {
             Text {
                 x: 24px;
                 y: 18px;
-                text: !root.ingame-clock-visible ? (root.ingame-controls-visible ? "Controls" : "Paused") : root.clock-menu-page == "look" ? "Clock Controls › Look" : root.clock-menu-page == "events" ? "Clock Controls › Events" : "Clock Controls";
+                text: root.ingame-controls-visible ? "Controls"
+                    : !root.ingame-clock-visible ? "Paused"
+                    : root.clock-menu-page == "activities" ? "Clock"
+                    : root.clock-menu-page == "more" ? "More"
+                    : root.clock-menu-page == "look" ? "Settings › Look"
+                    : root.clock-menu-page == "events" ? "Settings › Events"
+                    : "Settings";
                 color: #ffffff;
                 font-size: 26px;
                 font-weight: 700;
+            }
+
+            // The time now, over the Clock's pages: the paused face under them
+            // stands still.
+            if root.ingame-clock-visible && !root.ingame-controls-visible: Text {
+                x: parent.width - 204px;
+                y: 22px;
+                width: 180px;
+                text: root.clock-menu-time;
+                color: #ffffff;
+                font-size: 22px;
+                font-weight: 600;
+                horizontal-alignment: right;
             }
 
             Text {
@@ -1706,26 +1744,15 @@ export component MainWindow inherits Window {
             }
 
             MenuButton {
-                visible: !root.ingame-controls-visible && !root.ingame-clock-visible && root.launcher-scenario == "clock";
-                x: 24px;
-                y: 212px;
-                width: (parent.width - 58px) / 2;
-                height: 54px;
-                text: "Clock Controls";
-                selected: root.ingame-menu-focus-index == 4;
-                activated => { root.ingame-clock-open(); }
-            }
-
-            MenuButton {
                 visible: !root.ingame-controls-visible && !root.ingame-clock-visible;
-                x: root.scenario-benchmark-available || root.launcher-scenario == "clock" || root.launcher-material-match ? parent.width / 2 + 5px : 24px;
+                x: root.scenario-benchmark-available || root.launcher-material-match ? parent.width / 2 + 5px : 24px;
                 y: 212px;
-                width: root.scenario-benchmark-available || root.launcher-scenario == "clock" || root.launcher-material-match ? (parent.width - 58px) / 2 : parent.width - 48px;
+                width: root.scenario-benchmark-available || root.launcher-material-match ? (parent.width - 58px) / 2 : parent.width - 48px;
                 height: 54px;
                 text: "App Settings";
-                selected: root.ingame-menu-focus-index == (root.scenario-benchmark-available || root.launcher-scenario == "clock" || root.launcher-material-match ? 5 : 4);
+                selected: root.ingame-menu-focus-index == (root.scenario-benchmark-available || root.launcher-material-match ? 5 : 4);
                 activated => {
-                    root.ingame-menu-focus-index = root.scenario-benchmark-available || root.launcher-scenario == "clock" || root.launcher-material-match ? 5 : 4;
+                    root.ingame-menu-focus-index = root.scenario-benchmark-available || root.launcher-material-match ? 5 : 4;
                     root.sound-open();
                 }
             }
@@ -1755,24 +1782,27 @@ export component MainWindow inherits Window {
                 horizontal-alignment: center;
             }
 
-            // The Clock's settings, one page at a time, with Back after the
-            // page's rows in the focus order. A conditional item tree keeps
-            // these controls out of the large root initializer.
-            if root.ingame-clock-visible: clock-page := Rectangle {
+            // The Clock's pages, one at a time, with Back after the page's
+            // rows in the focus order, but on the first page, which Resume
+            // leaves. The help covers them while it shows. A conditional item
+            // tree keeps these controls out of the large root initializer.
+            if root.ingame-clock-visible && !root.ingame-controls-visible: clock-page := Rectangle {
                 x: 24px;
                 y: 62px;
                 width: parent.width - 48px;
                 height: parent.height - 80px;
                 background: transparent;
-                property <bool> top: root.clock-menu-page == "top";
+                property <bool> first: root.clock-menu-page == "activities";
+                property <bool> settings: root.clock-menu-page == "top";
                 property <int> rows: root.clock-menu-rows.length;
                 property <int> focused: root.ingame-clock-focus-index;
+                property <length> footer: self.first ? 44px : 96px;
 
                 SettingsList {
                     x: 0px;
                     y: 0px;
                     width: parent.width;
-                    height: parent.height - 96px;
+                    height: parent.height - clock-page.footer;
                     rows: root.clock-menu-rows;
                     focus-index: clock-page.focused;
                     enabled: !root.clock-controls-pending;
@@ -1783,7 +1813,7 @@ export component MainWindow inherits Window {
                 }
                 Text {
                     x: 0px;
-                    y: parent.height - 90px;
+                    y: parent.height - clock-page.footer + 6px;
                     width: parent.width;
                     height: 36px;
                     text: root.clock-controls-pending ? "Applying…"
@@ -1791,14 +1821,14 @@ export component MainWindow inherits Window {
                         : root.clock-settings-error != "" ? root.clock-settings-error
                         : root.clock-activity-refusal != "" ? root.clock-activity-refusal
                         : clock-page.focused < clock-page.rows ? root.clock-menu-rows[clock-page.focused].help
-                        : clock-page.top ? "Back to the pause menu." : "Back to Clock Controls.";
+                        : clock-page.settings || root.clock-menu-page == "more" ? "Back to the Clock's menu." : "Back to Settings.";
                     color: root.clock-settings-error != "" || root.clock-activity-refusal != "" ? #ffb0a0 : #80d8ff;
                     font-size: 13px;
                     wrap: word-wrap;
                     overflow: elide;
                     vertical-alignment: center;
                 }
-                MenuButton {
+                if !clock-page.first: MenuButton {
                     x: 0px;
                     y: parent.height - 48px;
                     width: parent.width;
@@ -2086,7 +2116,7 @@ export component MainWindow inherits Window {
             MenuPage {
                 available-width: parent.width; available-height: parent.height;
                 private property <bool> show-save-error: root.settings-save-error != "" && !root.launcher-controls-visible && !root.launcher-settings-visible;
-                // The Clock's pages fit their rows, as Clock Controls do: up to
+                // The Clock's pages fit their rows, as in its pause menu: up to
                 // the full height in portrait and 520 px in landscape. Other
                 // scenarios' forms keep their own geometry.
                 private property <bool> clock-settings: root.launcher-settings-visible && root.launcher-scenario == "clock";

@@ -3118,7 +3118,7 @@ mod tests {
 
     /// Every control on each page of both menus is listed, validates and
     /// presses as its row's input does. The press is logged where it would
-    /// reach the host, the Fonts page or the launch.
+    /// reach the host, the Fonts page, App Settings or the launch.
     #[test]
     fn every_clock_control_is_listed_on_its_page_and_activates_as_its_input_does() {
         use crate::SettingsRowKind;
@@ -3151,12 +3151,23 @@ mod tests {
         window.on_clock_fonts_open(move || log.borrow_mut().push("fonts".to_owned()));
         let log = Rc::clone(&pressed);
         window.on_launcher_start_game(move || log.borrow_mut().push("start".to_owned()));
+        let log = Rc::clone(&pressed);
+        window.on_ingame_resume(move || log.borrow_mut().push("resume".to_owned()));
+        let log = Rc::clone(&pressed);
+        window.on_ingame_restart(move || log.borrow_mut().push("restart".to_owned()));
+        let log = Rc::clone(&pressed);
+        window.on_ingame_return_launcher(move || {
+            log.borrow_mut().push("return-to-launcher".to_owned());
+        });
+        let log = Rc::clone(&pressed);
+        window.on_sound_open(move || log.borrow_mut().push("sound".to_owned()));
         // Shows `page` in `menu`, as a script would find it.
         let open = |menu, page| {
             window.set_launcher_visible(menu == Menu::Launcher);
             window.set_launcher_settings_visible(menu == Menu::Launcher);
             window.set_ingame_menu_visible(menu == Menu::Pause);
             window.set_ingame_clock_visible(menu == Menu::Pause);
+            window.set_ingame_controls_visible(false);
             clock_menu::show(&window, menu, page, None);
         };
         let mut tracker = UiStateTracker::default();
@@ -3166,7 +3177,17 @@ mod tests {
                 Menu::Pause => "pause.clock.",
                 Menu::Launcher => "launcher.settings.clock.",
             };
-            for page in [Page::Top, Page::Look, Page::Events] {
+            let pages = match menu {
+                Menu::Pause => &[
+                    Page::Activities,
+                    Page::More,
+                    Page::Top,
+                    Page::Look,
+                    Page::Events,
+                ][..],
+                Menu::Launcher => &[Page::Top, Page::Look, Page::Events],
+            };
+            for &page in pages {
                 open(menu, page);
                 let rows = clock_menu::page_rows(&window, menu)
                     .iter()
@@ -3202,12 +3223,19 @@ mod tests {
                     pressed.borrow_mut().clear();
                     assert!(crate::ui_activation::activate(&window, &id), "{id}");
                     listed.push(id.clone());
-                    // Renderer, Raster Scale, Back and Start keep the names
-                    // they have in every scenario's settings.
-                    let name = id
-                        .strip_prefix(prefix)
-                        .or_else(|| id.strip_prefix("launcher.settings."))
-                        .unwrap();
+                    // The pause menu's first page and More keep the names the
+                    // pause menu's controls have in every scenario, and
+                    // Renderer, Raster Scale, Back and Start the names they
+                    // have in every scenario's settings.
+                    let name = match (page, id.as_str()) {
+                        (Page::Activities, "pause.clock") => "settings",
+                        (Page::More, "pause.more.back") => "back",
+                        (Page::Activities | Page::More, id) => id.strip_prefix("pause.").unwrap(),
+                        (_, id) => id
+                            .strip_prefix(prefix)
+                            .or_else(|| id.strip_prefix("launcher.settings."))
+                            .unwrap(),
+                    };
                     let (base, end) = name.split_once('.').unwrap_or((name, ""));
                     if base == "start" {
                         assert_eq!(*pressed.borrow(), ["start"]);
@@ -3215,17 +3243,19 @@ mod tests {
                     }
                     let Some(row) = rows.iter().position(|row| row.id == base) else {
                         // Back goes up a page, onto the row that opened it, or
-                        // from the top page out of the menu.
+                        // from the launcher's top page out of the menu.
                         assert_eq!(base, "back", "{id}");
-                        if page == Page::Top {
-                            assert_eq!(Menu::showing(&window), None, "{id}");
-                        } else {
-                            assert_eq!(clock_menu::page(&window), Page::Top);
-                            assert_eq!(
-                                clock_menu::selected(&window, menu),
-                                format!("{prefix}{}", page.name())
-                            );
-                        }
+                        let (parent, opener) = match (menu, page) {
+                            (Menu::Launcher, Page::Top) => {
+                                assert_eq!(Menu::showing(&window), None, "{id}");
+                                continue;
+                            }
+                            (Menu::Pause, Page::Top) => (Page::Activities, "pause.clock".into()),
+                            (Menu::Pause, Page::More) => (Page::Activities, "pause.more".into()),
+                            _ => (Page::Top, format!("{prefix}{}", page.name())),
+                        };
+                        assert_eq!(clock_menu::page(&window), parent, "{id}");
+                        assert_eq!(clock_menu::selected(&window, menu), opener, "{id}");
                         continue;
                     };
                     let expected = match (end, rows[row].kind) {
@@ -3236,9 +3266,20 @@ mod tests {
                         ("play", _) => vec![format!("play {row}")],
                         ("", SettingsRowKind::Page) if base == "fonts" => vec!["fonts".to_owned()],
                         ("", SettingsRowKind::Page) => {
-                            assert_eq!(clock_menu::page(&window), Page::named(base), "{id}");
+                            let opened = match base {
+                                "settings" => Page::Top,
+                                base => Page::named(base),
+                            };
+                            assert_eq!(clock_menu::page(&window), opened, "{id}");
                             Vec::new()
                         }
+                        // Controls shows the help over the pause menu.
+                        ("", SettingsRowKind::Action) if base == "controls" => {
+                            assert!(window.get_ingame_controls_visible(), "{id}");
+                            assert_eq!(Menu::showing(&window), None, "{id}");
+                            Vec::new()
+                        }
+                        ("", SettingsRowKind::Action) => vec![base.to_owned()],
                         other => panic!("{id} names no press on its row: {other:?}"),
                     };
                     assert_eq!(*pressed.borrow(), expected, "{id}");
@@ -3248,9 +3289,9 @@ mod tests {
                 }
             }
         }
-        // Every event can be played from Clock Controls, but not from the
-        // launcher, and these IDs, which scripts and the docs use, keep their
-        // names.
+        // Every event can be played from the pause menu's Settings, but not
+        // from the launcher, and these IDs, which scripts and the docs use,
+        // keep their names.
         for kind in ClockEventKind::ALL {
             let play = format!("pause.clock.{}.play", kind.as_str());
             assert!(listed.contains(&play), "{play}");
@@ -3276,6 +3317,7 @@ mod tests {
             "launcher.settings.raster-scale.next",
             "launcher.settings.renderer.next",
             "launcher.settings.start",
+            "pause.clock",
             "pause.clock.crow.next",
             "pause.clock.event-profile.next",
             "pause.clock.events",
@@ -3288,6 +3330,13 @@ mod tests {
             "pause.clock.show-date",
             "pause.clock.theme.next",
             "pause.clock.time-format.next",
+            "pause.controls",
+            "pause.more",
+            "pause.more.back",
+            "pause.restart",
+            "pause.resume",
+            "pause.return-to-launcher",
+            "pause.sound",
         ] {
             assert!(listed.iter().any(|listed| listed == id), "{id}");
         }

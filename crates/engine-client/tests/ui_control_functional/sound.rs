@@ -121,14 +121,11 @@ fn sound_controls_persist_across_scenarios_restart_and_process_restart() {
             },
             TRANSITION_TIMEOUT,
         );
-        let sound = harness.activate_guarded("pause.sound", &pause);
-        assert_eq!(
-            sound.screen,
-            UiScreen::PauseSound,
-            "Clock has a different pause menu layout"
-        );
+        let sound = harness.clock_more("pause.sound", &pause);
+        assert_eq!(sound.screen, UiScreen::PauseSound);
         assert_eq!(control_value(&sound, "sound.mute"), Some("on"));
         assert_eq!(control_value(&sound, "sound.volume.next"), Some("10%"));
+        // App Settings goes back to the Clock's More, where it opened.
         let pause = harness.activate_guarded("sound.back", &sound);
         harness.activate_guarded("pause.return-to-launcher", &pause);
         let launcher = harness.wait_for(

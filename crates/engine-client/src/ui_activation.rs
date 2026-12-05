@@ -63,7 +63,7 @@ pub(crate) fn activate(window: &MainWindow, control_id: &str) -> bool {
         window.invoke_controllers_command(control_id.into());
         return true;
     }
-    // The Clock's pages, in Clock Controls and in its Scenario Settings, name
+    // The Clock's pages, in its pause menu and in its Scenario Settings, name
     // their controls from the page's rows: focus the row, then press there as
     // a key would.
     if !window.get_clock_fonts_visible()
@@ -102,10 +102,7 @@ pub(crate) fn activate(window: &MainWindow, control_id: &str) -> bool {
         ActivationFocus::PauseSound => window.set_ingame_menu_focus_index(
             4 + i32::from(
                 window.get_scenario_benchmark_available()
-                    || matches!(
-                        window.get_launcher_scenario().as_str(),
-                        "clock" | "spacewars"
-                    ),
+                    || window.get_launcher_scenario() == "spacewars",
             ),
         ),
         ActivationFocus::Sound(index) => window.set_sound_focus_index(index),
@@ -229,7 +226,6 @@ fn activation_target(
         "pause.new-match" => pause_main(4),
         "pause.benchmark" => pause_main(2),
         "pause.controls" => pause_main(2 + i32::from(benchmark_available)),
-        "pause.clock" => pause_main(4),
         "pause.return-to-launcher" => pause_main(3 + i32::from(benchmark_available)),
         "pause.controls.back" => ActivationTarget {
             focus: ActivationFocus::PauseControls,

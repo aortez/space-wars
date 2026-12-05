@@ -56,7 +56,7 @@ pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
         captures_gamepad_start: false,
         captures_gamepad_select: false,
     },
-    controls_help: "Pause: tap / Start / P/Esc. Clock Controls: settings.\nNext Event: N / R shoulder / Picade top-right blue.\nDuck join/dismiss: D / North / Picade bottom-right blue.\nMove/paddle: arrows / joystick. Run: Shift / South (bottom).\nJump/swim: Space/Z / East (right). Down: dive up to 4s; release at surface to recover.\nPicade 2: bottom-left pink runs; middle yellow jumps/swims.\nJoining pad owns duck; keys=P1. Neutral floats/drifts.\nHold Jump to swim/catch ledges; fresh press to jump on land.\nHanging: release Jump, press again to climb; Down drops.\nOff stops automatic events only. Pause freezes motion.",
+    controls_help: "Pause: tap / Start / P/Esc. Settings are in its menu.\nNext Event: N / R shoulder / Picade top-right blue.\nDuck join/dismiss: D / North / Picade bottom-right blue.\nMove/paddle: arrows / joystick. Run: Shift / South (bottom).\nJump/swim: Space/Z / East (right). Down: dive up to 4s; release at surface to recover.\nPicade 2: bottom-left pink runs; middle yellow jumps/swims.\nJoining pad owns duck; keys=P1. Neutral floats/drifts.\nHold Jump to swim/catch ledges; fresh press to jump on land.\nHanging: release Jump, press again to climb; Down drops.\nOff stops automatic events only. Pause freezes motion.",
     create,
 };
 
@@ -419,6 +419,13 @@ impl ClientScenario for ClockClientScenario {
         self.state.activities()
     }
 
+    fn clock_menu_time(&self) -> Option<String> {
+        Some(match ClockTime::now(&self.time) {
+            ClockTime::Reading(reading) => menu_time(reading, self.state.time_format()),
+            ClockTime::Unknown => "--:--".into(),
+        })
+    }
+
     fn clock_activity(
         &mut self,
         request: scenario_clock::ActivityRequest,
@@ -437,6 +444,24 @@ impl ClientScenario for ClockClientScenario {
     #[cfg(test)]
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+}
+
+/// The time `reading` tells, as the face shows it in `format`: 14:05, or
+/// 2:05 PM.
+fn menu_time(reading: ClockReading, format: engine_common::ClockTimeFormat) -> String {
+    match format {
+        engine_common::ClockTimeFormat::TwentyFourHour => {
+            format!("{:02}:{:02}", reading.hour(), reading.minute())
+        }
+        engine_common::ClockTimeFormat::TwelveHour => {
+            let hour = match reading.hour() % 12 {
+                0 => 12,
+                hour => hour,
+            };
+            let meridiem = if reading.hour() < 12 { "AM" } else { "PM" };
+            format!("{hour}:{:02} {meridiem}", reading.minute())
+        }
     }
 }
 

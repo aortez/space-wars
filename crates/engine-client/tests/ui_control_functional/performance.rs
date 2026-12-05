@@ -77,7 +77,7 @@ fn fps_counter_is_shared_by_scene_and_native_video_lifecycles() {
                         .is_some_and(String::is_empty)
             });
 
-            let preferences = harness.activate_guarded("pause.sound", &pause);
+            let preferences = pause_press(harness, scenario, "pause.sound", &pause);
             assert_eq!(
                 control_value(&preferences, "settings.fps-counter"),
                 Some("on")
@@ -92,6 +92,8 @@ fn fps_counter_is_shared_by_scene_and_native_video_lifecycles() {
             });
             harness.activate_guarded("settings.fps-counter", &preferences);
             let preferences = harness.wait_sound_save("saved");
+            // App Settings goes back where it opened, the Clock's More
+            // included, which has Restart too.
             let pause = harness.activate_guarded("sound.back", &preferences);
             harness.activate_guarded("pause.restart", &pause);
             let restarted = harness.wait_for(
@@ -115,7 +117,7 @@ fn fps_counter_is_shared_by_scene_and_native_video_lifecycles() {
                 },
                 TRANSITION_TIMEOUT,
             );
-            harness.activate_guarded("pause.return-to-launcher", &pause);
+            pause_press(harness, scenario, "pause.return-to-launcher", &pause);
             launcher = harness.wait_for(
                 UiStatePredicate {
                     screen: Some(UiScreen::LauncherMain),
@@ -163,5 +165,20 @@ pub(super) fn wait_status(
             "status did not reach expected state: {status:?}"
         );
         thread::sleep(POLL_INTERVAL);
+    }
+}
+
+/// Presses `id` in `scenario`'s pause menu, `pause`: the Clock keeps it on
+/// More.
+fn pause_press(
+    harness: &mut FunctionalHarness,
+    scenario: &str,
+    id: &str,
+    pause: &UiState,
+) -> UiState {
+    if scenario == "clock" {
+        harness.clock_more(id, pause)
+    } else {
+        harness.activate_guarded(id, pause)
     }
 }

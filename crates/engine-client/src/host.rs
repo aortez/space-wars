@@ -831,6 +831,7 @@ pub fn start_scenario_loop(
     if scenario_name == "clock" {
         crate::clock_controls::publish_settings(window, settings.clock);
         crate::clock_menu::reset(window, crate::clock_menu::Menu::Pause);
+        crate::clock_menu::forget_settings(window);
     }
     window.set_clock_controls_pending(false);
     let mut performance = PerformanceStats::new(tick_model, last_tick);
@@ -1065,6 +1066,14 @@ pub fn start_scenario_loop(
             .and_then(scenario_clock::ActivityResult::refusal_text)
         {
             window.set_clock_activity_refusal(refusal.into());
+        }
+        // The Clock's pause menu tells the time now, from the face's own
+        // source, while the paused face stands still.
+        if window.get_ingame_clock_visible()
+            && let Some(time) = scenario.inner.clock_menu_time()
+            && window.get_clock_menu_time() != time.as_str()
+        {
+            window.set_clock_menu_time(time.into());
         }
         window.set_clock_controls_pending(controls.borrow().clock_controls_pending());
         scenario.record_realtime_displayed_loop_iteration();
@@ -1843,10 +1852,18 @@ fn set_ingame_menu(window: &MainWindow, paused: bool) {
         // Reset focus before exposing the menu so external state observers do
         // not see a transient selection carried over from the previous pause.
         window.set_ingame_menu_focus_index(0);
+        // The Clock's pause menu is its own first page, every time it opens.
+        if window.get_launcher_scenario() == "clock" {
+            crate::clock_menu::reset(window, crate::clock_menu::Menu::Pause);
+            window.set_ingame_clock_visible(true);
+        }
     }
     window.set_ingame_menu_visible(visible);
     if !visible {
         window.set_ingame_controls_visible(false);
+        if window.get_ingame_clock_visible() {
+            crate::clock_menu::leave_settings(window);
+        }
         window.set_ingame_clock_visible(false);
         window.set_clock_activity_refusal("".into());
         // Launcher Sound is independent of the paused-scenario menu.

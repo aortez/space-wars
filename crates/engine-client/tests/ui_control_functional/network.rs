@@ -60,7 +60,7 @@ fn network_settings_handle_missing_service_and_preserve_paused_session() {
             },
             TRANSITION_TIMEOUT,
         );
-        let settings = h.activate_guarded("pause.sound", &pause);
+        let settings = h.clock_more("pause.sound", &pause);
         let network = h.activate_guarded("settings.network", &settings);
         assert_eq!(network.screen, UiScreen::PauseNetwork);
         assert!(network.paused);

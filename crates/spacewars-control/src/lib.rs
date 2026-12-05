@@ -88,6 +88,10 @@ pub enum UiScreen {
     PauseNetwork,
     #[serde(rename = "pause.controls")]
     PauseControls,
+    /// The Clock's More page: Controls, Restart, Return to Launcher and App
+    /// Settings.
+    #[serde(rename = "pause.more")]
+    PauseMore,
     #[serde(rename = "pause.clock")]
     PauseClock,
     #[serde(rename = "pause.clock-look")]
@@ -128,6 +132,7 @@ impl UiScreen {
             Self::PauseControllers => "pause.controllers",
             Self::PauseNetwork => "pause.network",
             Self::PauseControls => "pause.controls",
+            Self::PauseMore => "pause.more",
             Self::PauseClock => "pause.clock",
             Self::PauseClockLook => "pause.clock-look",
             Self::PauseClockEvents => "pause.clock-events",
@@ -650,6 +655,7 @@ mod tests {
             (UiScreen::PauseSound, "pause.sound"),
             (UiScreen::PauseInfo, "pause.info"),
             (UiScreen::PauseControls, "pause.controls"),
+            (UiScreen::PauseMore, "pause.more"),
             (UiScreen::PauseClock, "pause.clock"),
             (UiScreen::PauseClockLook, "pause.clock-look"),
             (UiScreen::PauseClockEvents, "pause.clock-events"),

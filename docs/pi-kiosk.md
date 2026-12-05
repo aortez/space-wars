@@ -299,6 +299,9 @@ spacewars-cli ui activate pause.return-to-launcher --expect-screen pause.main
 spacewars-cli ui wait --screen launcher.main --timeout 3s
 ```
 
+The Clock's pause menu keeps Restart and Return to Launcher on More: activate
+`pause.more` from `pause.main` first, then expect `pause.more`.
+
 Synchronize a sampler or screenshot with the start of a fresh visual benchmark:
 
 ```sh

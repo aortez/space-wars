@@ -165,6 +165,7 @@ pub fn restore(
             UiScreen::LauncherInfo | UiScreen::PauseInfo => "info.back",
             UiScreen::LauncherNetwork | UiScreen::PauseNetwork => "network.back",
             UiScreen::LauncherSound | UiScreen::PauseSound => "sound.back",
+            UiScreen::PauseMore => "pause.more.back",
             UiScreen::PauseMain if session.initial.screen == UiScreen::Gameplay => "pause.resume",
             _ => {
                 return Err(format!(
@@ -298,6 +299,31 @@ impl<F: Observer> Runner<'_, F> {
         self.wait(UiScreen::PauseMain, |state| state.paused)
     }
 
+    /// Opens App Settings from the pause menu's first page, or from its More,
+    /// where the Clock's pause menu keeps it, and says which.
+    fn open_pause_sound(&mut self, menu: &UiState) -> Result<bool, String> {
+        let more = menu.controls.iter().any(|c| c.id == "pause.more");
+        if more {
+            self.activate("pause.more", UiScreen::PauseMain)?;
+            self.wait(UiScreen::PauseMore, |_| true)?;
+            self.activate("pause.sound", UiScreen::PauseMore)?;
+        } else {
+            self.activate("pause.sound", UiScreen::PauseMain)?;
+        }
+        Ok(more)
+    }
+
+    /// Leaves App Settings for the pause menu's first page, through More if
+    /// it was opened from there.
+    fn close_pause_sound(&mut self, more: bool) -> Result<(), String> {
+        self.activate("sound.back", UiScreen::PauseSound)?;
+        if more {
+            self.wait(UiScreen::PauseMore, |_| true)?;
+            self.activate("pause.more.back", UiScreen::PauseMore)?;
+        }
+        Ok(())
+    }
+
     fn settings(&mut self) -> Result<UiState, String> {
         let launcher = self.session.initial.screen == UiScreen::LauncherMain;
         let (root, settings, info, network) = if launcher {
@@ -308,7 +334,6 @@ impl<F: Observer> Runner<'_, F> {
                 UiScreen::LauncherNetwork,
             )
         } else {
-            self.pause()?;
             (
                 UiScreen::PauseMain,
                 UiScreen::PauseSound,
@@ -316,14 +341,13 @@ impl<F: Observer> Runner<'_, F> {
                 UiScreen::PauseNetwork,
             )
         };
-        self.activate(
-            if launcher {
-                "launcher.sound"
-            } else {
-                "pause.sound"
-            },
-            root,
-        )?;
+        let more = if launcher {
+            self.activate("launcher.sound", root)?;
+            false
+        } else {
+            let menu = self.pause()?;
+            self.open_pause_sound(&menu)?
+        };
         self.wait(settings, |_| true)?;
         self.checkpoint("settings")?;
         self.inspect_info(settings, info)?;
@@ -343,7 +367,11 @@ impl<F: Observer> Runner<'_, F> {
         self.activate("network.back", network)?;
         self.activate("network.back", network)?;
         self.wait(settings, |_| true)?;
-        self.activate("sound.back", settings)?;
+        if launcher {
+            self.activate("sound.back", settings)?;
+        } else {
+            self.close_pause_sound(more)?;
+        }
         self.wait(root, |_| true)
     }
 
@@ -379,11 +407,11 @@ impl<F: Observer> Runner<'_, F> {
             return Err("clock-pause requires an already running or paused Clock".into());
         }
         let initial = self.clock()?;
-        self.pause()?;
-        self.activate("pause.sound", UiScreen::PauseMain)?;
+        let menu = self.pause()?;
+        let more = self.open_pause_sound(&menu)?;
         self.wait(UiScreen::PauseSound, |_| true)?;
         self.inspect_info(UiScreen::PauseSound, UiScreen::PauseInfo)?;
-        self.activate("sound.back", UiScreen::PauseSound)?;
+        self.close_pause_sound(more)?;
         self.wait(UiScreen::PauseMain, |s| s.paused)?;
         self.checkpoint("paused")?;
         let paused = self.clock()?;

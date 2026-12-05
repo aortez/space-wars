@@ -160,7 +160,8 @@ spacewars-cli ui activate network.refresh --expect-screen launcher.network
 spacewars-cli ui activate network.back --expect-screen launcher.network
 ```
 
-Use `pause.sound` from a paused scenario. Screen IDs are `launcher.network` and
+Use `pause.sound` from a paused scenario, or in the Clock from its pause menu's
+More (`pause.more`, then `pause.sound`). Screen IDs are `launcher.network` and
 `pause.network`. `network.status` and `network.summary` are read-only; credentials
 are never exposed. Character keys and Connect/Keep/Cancel go through the same
 callbacks as the hardware controls. No separate privileged CLI API is added.

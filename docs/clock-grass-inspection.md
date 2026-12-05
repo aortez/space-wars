@@ -1,7 +1,7 @@
 # Inspecting Clock grass
 
-Start the client with the read-only cutaway enabled, then use Clock Controls to
-preview Grass (or let the periodic event plant it):
+Start the client with the read-only cutaway enabled, then use **Pause →
+Settings → Events** to preview Grass (or let the periodic event plant it):
 
 ```sh
 SPACEWARS_CLOCK_GRASS_INSPECT=1 cargo run -p engine-client -- --scenario clock

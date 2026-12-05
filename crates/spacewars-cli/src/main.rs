@@ -221,6 +221,8 @@ enum UiScreenArg {
     PauseNetwork,
     #[value(name = "pause.controls")]
     PauseControls,
+    #[value(name = "pause.more")]
+    PauseMore,
     #[value(name = "pause.clock")]
     PauseClock,
     #[value(name = "pause.clock-look")]
@@ -261,6 +263,7 @@ impl From<UiScreenArg> for UiScreen {
             UiScreenArg::PauseControllers => Self::PauseControllers,
             UiScreenArg::PauseNetwork => Self::PauseNetwork,
             UiScreenArg::PauseControls => Self::PauseControls,
+            UiScreenArg::PauseMore => Self::PauseMore,
             UiScreenArg::PauseClock => Self::PauseClock,
             UiScreenArg::PauseClockLook => Self::PauseClockLook,
             UiScreenArg::PauseClockEvents => Self::PauseClockEvents,

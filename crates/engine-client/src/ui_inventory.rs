@@ -78,10 +78,11 @@ pub(crate) fn classify_screen(visibility: ScreenVisibility) -> UiScreen {
         UiScreen::PauseInfo
     } else if visibility.ingame_menu && visibility.sound {
         UiScreen::PauseSound
+    } else if visibility.ingame_controls {
+        // The help covers the pause menu, the Clock's pages included.
+        UiScreen::PauseControls
     } else if visibility.ingame_menu && visibility.ingame_clock {
         visibility.clock_page.screen(crate::clock_menu::Menu::Pause)
-    } else if visibility.ingame_controls {
-        UiScreen::PauseControls
     } else if visibility.ingame_menu {
         UiScreen::PauseMain
     } else {
@@ -134,7 +135,8 @@ pub(crate) struct UiInventoryContext {
     pub(crate) clock_selected: Option<String>,
     pub(crate) clock_controls_pending: bool,
     pub(crate) clock_settings_error: Option<String>,
-    /// Why the event last chosen with Play on Clock Controls did not start.
+    /// Why the event last chosen with Play in the Clock's pause menu did
+    /// not start.
     pub(crate) clock_activity_refusal: Option<String>,
     pub(crate) game_over_focus_index: i32,
     /// What chess's screen offers, and the control the cursor is on, while
@@ -334,7 +336,7 @@ pub(crate) fn inventory_for_screen(screen: UiScreen, context: &UiInventoryContex
             controls: if context.selected_scenario == "clock" {
                 vec![UiControl::new(
                     "gameplay.clock-controls",
-                    "Clock Controls",
+                    "Pause Menu",
                     true,
                 )]
             } else {
@@ -347,10 +349,15 @@ pub(crate) fn inventory_for_screen(screen: UiScreen, context: &UiInventoryContex
             },
             error: context.scenario_error.clone(),
         },
-        UiScreen::PauseMain => pause_main_inventory(context),
-        UiScreen::PauseClock | UiScreen::PauseClockLook | UiScreen::PauseClockEvents => {
+        // The Clock's pause menu is its own first page.
+        UiScreen::PauseMain if context.selected_scenario == "clock" => {
             pause_clock_inventory(context)
         }
+        UiScreen::PauseMain => pause_main_inventory(context),
+        UiScreen::PauseMore
+        | UiScreen::PauseClock
+        | UiScreen::PauseClockLook
+        | UiScreen::PauseClockEvents => pause_clock_inventory(context),
         UiScreen::LauncherClockFonts | UiScreen::PauseClockFonts => UiInventory {
             selected_control: context
                 .font_controls
@@ -907,11 +914,6 @@ fn pause_main_inventory(context: &UiInventoryContext) -> UiInventory {
         ));
     }
 
-    if context.selected_scenario == "clock" {
-        ids.push("pause.clock");
-        controls.push(UiControl::new("pause.clock", "Clock Controls", true));
-    }
-
     ids.push("pause.sound");
     controls.push(UiControl::new("pause.sound", "App Settings", true));
     if context.selected_scenario == "pizza" && context.pizza_event_available {
@@ -1025,8 +1027,9 @@ fn launcher_clock_inventory(context: &UiInventoryContext) -> UiInventory {
     }
 }
 
-/// The Clock Controls page showing: its rows' controls, with the focused row
-/// selected. None of them take a press while the host applies a change.
+/// The Clock's page showing in its pause menu: its rows' controls, with the
+/// focused row selected. None of them take a press while the host applies a
+/// change.
 fn pause_clock_inventory(context: &UiInventoryContext) -> UiInventory {
     let mut controls = context.clock_controls.clone();
     for control in &mut controls {
@@ -1620,8 +1623,9 @@ mod tests {
     }
 
     /// Each menu's Clock pages list the page's controls, with Back among
-    /// them, and report the page's screen. Clock Controls take no press while
-    /// the host applies a change, and Scenario Settings add Start Game.
+    /// them, and report the page's screen. The pause menu's pages take no
+    /// press while the host applies a change, and Scenario Settings add Start
+    /// Game.
     #[test]
     fn clock_pages_report_their_controls_selection_and_screen_in_both_menus() {
         use crate::clock_menu::{Menu, Page};

@@ -61,8 +61,7 @@ fn grass_admission_smoke(name: &'static str, renderer: &'static str) {
         h.capture_screenshot(&format!("grass-{renderer}-normal-early.png"));
         write_json(&h.run_path().join("normal-early.json"), &early);
         let gameplay = h.state();
-        h.activate_guarded("gameplay.clock-controls", &gameplay);
-        let page = h.wait_clock_screen(UiScreen::PauseClock, gameplay.revision);
+        let page = h.open_clock_settings(&gameplay, UiScreen::PauseClock);
         let page = h.activate_guarded("pause.clock.events", &page);
         let page = h.change_clock_setting("pause.clock.grass", "Off", &page);
         let deadline = Instant::now() + TRANSITION_TIMEOUT;
@@ -85,7 +84,7 @@ fn grass_admission_smoke(name: &'static str, renderer: &'static str) {
         h.assert_clock_ceiling_stays_paused(&paused);
         write_json(&h.run_path().join("disabled-paused.json"), &paused);
         let page = h.leave_clock_controls(&page);
-        h.activate_guarded("pause.restart", &page);
+        h.clock_more("pause.restart", &page);
         h.wait_clock_screen(UiScreen::Gameplay, page.revision);
         let restarted = h.clock_state();
         let clean = restarted.grass.as_ref().unwrap();
@@ -281,11 +280,10 @@ fn grass_progress(name: &'static str, renderer: &'static str) {
         let retained = before.grass.as_ref().unwrap().soil_retained;
         h.clock_trigger_event(&before, ClockEventKind::ColorCycle);
         // A pause that lands before the host admits the trigger drops it, so
-        // the cycle must be running before Clock Controls pause the clock.
+        // the cycle must be running before the pause menu pauses the clock.
         h.clock_wait(&before, "cycling", before.event_id + 1, 0);
         let gameplay = h.state();
-        h.activate_guarded("gameplay.clock-controls", &gameplay);
-        let page = h.wait_clock_screen(UiScreen::PauseClock, gameplay.revision);
+        let page = h.open_clock_settings(&gameplay, UiScreen::PauseClock);
         let page = h.activate_guarded("pause.clock.events", &page);
         let page = h.change_clock_setting("pause.clock.grass", "Off", &page);
         // UI enablement acknowledges the simulation setting, while its disk
@@ -316,7 +314,7 @@ fn grass_progress(name: &'static str, renderer: &'static str) {
         assert_eq!(paused.grass.as_ref().unwrap().soil_retained, retained);
         h.assert_clock_stays_paused(&paused);
         let page = h.leave_clock_controls(&page);
-        h.activate_guarded("pause.restart", &page);
+        h.clock_more("pause.restart", &page);
         h.wait_clock_screen(UiScreen::Gameplay, page.revision);
         let restarted = h.clock_state();
         assert_eq!(restarted.grass.as_ref().unwrap().soil_retained, 0);
@@ -415,8 +413,7 @@ fn cell_swap_preview_and_saved_switch_use_the_public_controls() {
         );
         h.activate_guarded("launcher.settings.start", &page);
         let gameplay = h.wait_clock_screen(UiScreen::Gameplay, page.revision);
-        h.activate_guarded("gameplay.clock-controls", &gameplay);
-        let page = h.wait_clock_screen(UiScreen::PauseClock, gameplay.revision);
+        let page = h.open_clock_settings(&gameplay, UiScreen::PauseClock);
         let page = h.activate_guarded("pause.clock.events", &page);
         assert_eq!(control_value(&page, "pause.clock.cell-swap"), Some("Off"));
         let initial = h.clock_state();
@@ -429,9 +426,8 @@ fn cell_swap_preview_and_saved_switch_use_the_public_controls() {
         assert!(!recovered.settings.events.cell_swap);
         assert_eq!((recovered.body_count, recovered.collider_count), (0, 0));
         assert_eq!(recovered.next_event_tick, None);
-        // Clock Controls open where they were left: on Cell Swap, just played.
-        h.activate_guarded("gameplay.clock-controls", &gameplay);
-        let page = h.wait_clock_screen(UiScreen::PauseClockEvents, gameplay.revision);
+        // Settings reopen where they were left: on Cell Swap, just played.
+        let page = h.open_clock_settings(&gameplay, UiScreen::PauseClockEvents);
         assert_eq!(
             page.selected_control.as_deref(),
             Some("pause.clock.cell-swap")
@@ -445,10 +441,9 @@ fn cell_swap_preview_and_saved_switch_use_the_public_controls() {
         h.activate_guarded("pause.resume", &page);
         h.wait_clock_screen(UiScreen::Gameplay, page.revision);
         let gameplay = h.state();
-        h.activate_guarded("gameplay.clock-controls", &gameplay);
-        let page = h.wait_clock_screen(UiScreen::PauseClock, gameplay.revision);
+        let page = h.open_clock_settings(&gameplay, UiScreen::PauseClock);
         let page = h.leave_clock_controls(&page);
-        h.activate_guarded("pause.restart", &page);
+        h.clock_more("pause.restart", &page);
         h.wait_clock_screen(UiScreen::Gameplay, page.revision);
         let restarted = h.clock_state();
         assert_ne!(restarted.scenario_revision, initial.scenario_revision);
@@ -486,8 +481,7 @@ fn aquarium_preview_pause_enablement_and_restart_use_the_public_ui() {
         harness.capture_screenshot("aquarium-launcher-controls.png");
         harness.activate_guarded("launcher.settings.start", &page);
         let gameplay = harness.wait_clock_screen(UiScreen::Gameplay, page.revision);
-        harness.activate_guarded("gameplay.clock-controls", &gameplay);
-        let page = harness.wait_clock_screen(UiScreen::PauseClock, gameplay.revision);
+        let page = harness.open_clock_settings(&gameplay, UiScreen::PauseClock);
         let page = harness.activate_guarded("pause.clock.events", &page);
         harness.capture_screenshot("aquarium-pause-controls.png");
         let initial = harness.clock_state();
@@ -500,8 +494,7 @@ fn aquarium_preview_pause_enablement_and_restart_use_the_public_ui() {
         assert!(!swimming.settings.events.aquarium);
         assert_eq!((swimming.body_count, swimming.collider_count), (0, 0));
         harness.capture_screenshot("aquarium-swimming.png");
-        harness.activate_guarded("gameplay.clock-controls", &gameplay);
-        let page = harness.wait_clock_screen(UiScreen::PauseClockEvents, gameplay.revision);
+        let page = harness.open_clock_settings(&gameplay, UiScreen::PauseClockEvents);
         let paused = harness.clock_state();
         harness.assert_clock_stays_paused(&paused);
         let page = harness.change_clock_setting("pause.clock.aquarium", "On", &page);
@@ -520,7 +513,7 @@ fn aquarium_preview_pause_enablement_and_restart_use_the_public_ui() {
         }
         assert_eq!(configured.aquarium, expected);
         let page = harness.leave_clock_controls(&page);
-        harness.activate_guarded("pause.restart", &page);
+        harness.clock_more("pause.restart", &page);
         harness.wait_clock_screen(UiScreen::Gameplay, page.revision);
         let restarted = harness.clock_state();
         assert_ne!(restarted.scenario_revision, initial.scenario_revision);
@@ -574,8 +567,7 @@ fn clock_fonts_save_live_choices_and_survive_restart() {
             initial.settings.fonts.pool.fonts().collect::<Vec<_>>(),
             vec![ClockFont::Sans, ClockFont::Serif]
         );
-        harness.activate_guarded("gameplay.clock-controls", &gameplay);
-        let page = harness.wait_clock_screen(UiScreen::PauseClock, gameplay.revision);
+        let page = harness.open_clock_settings(&gameplay, UiScreen::PauseClock);
         let page = harness.activate_guarded("pause.clock.look", &page);
         let page = harness.activate_guarded("pause.clock.fonts", &page);
         assert_eq!(page.screen, UiScreen::PauseClockFonts);
@@ -613,7 +605,7 @@ fn clock_fonts_save_live_choices_and_survive_restart() {
         assert!(!expected.settings.fonts.rotate);
         let page = harness.activate_guarded("clock.fonts.back", &page);
         let page = harness.leave_clock_controls(&page);
-        harness.activate_guarded("pause.restart", &page);
+        harness.clock_more("pause.restart", &page);
         harness.wait_clock_screen(UiScreen::Gameplay, page.revision);
         let restarted = harness.clock_state();
         assert_ne!(restarted.scenario_revision, initial.scenario_revision);
@@ -655,8 +647,7 @@ fn explosion_controls_pause_recovery_and_restart_preserve_settings() {
         assert_eq!(debris.live_cells, debris.cells);
         assert!(debris.cells > 0 && debris.cells <= debris.max_cells);
         assert_eq!(exploding.body_count, debris.cells as usize + 4);
-        harness.activate_guarded("gameplay.clock-controls", &gameplay);
-        let page = harness.wait_clock_screen(UiScreen::PauseClock, gameplay.revision);
+        let page = harness.open_clock_settings(&gameplay, UiScreen::PauseClock);
         let page = harness.activate_guarded("pause.clock.events", &page);
         let paused = harness.clock_state();
         harness.assert_clock_stays_paused(&paused);
@@ -679,7 +670,7 @@ fn explosion_controls_pause_recovery_and_restart_preserve_settings() {
         harness.clock_wait(&initial, "exploding", 2, 0);
         harness.pause_guarded(&gameplay);
         let menu = harness.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
-        harness.activate_guarded("pause.restart", &menu);
+        harness.clock_more("pause.restart", &menu);
         harness.wait_clock_screen(UiScreen::Gameplay, menu.revision);
         let restarted = harness.clock_state();
         assert_ne!(restarted.scenario_revision, initial.scenario_revision);
@@ -772,8 +763,7 @@ fn crow_trigger_pause_settings_and_restart_preserve_the_resident_contract() {
             "{:?}",
             refused.crows
         );
-        harness.activate_guarded("gameplay.clock-controls", &gameplay);
-        let page = harness.wait_clock_screen(UiScreen::PauseClock, gameplay.revision);
+        let page = harness.open_clock_settings(&gameplay, UiScreen::PauseClock);
         let page = harness.activate_guarded("pause.clock.events", &page);
         let paused = harness.clock_state();
         harness.assert_clock_stays_paused(&paused);
@@ -781,8 +771,8 @@ fn crow_trigger_pause_settings_and_restart_preserve_the_resident_contract() {
         let configured = harness.clock_state();
         assert!(configured.settings.events.crow);
         assert_eq!(configured.crow, paused.crow);
-        // A second preview is turned away. Clock Controls say why and stay,
-        // and the resident is neither replaced nor extended.
+        // A second preview is turned away. Settings say why and stay, and
+        // the resident is neither replaced nor extended.
         harness.capture_screenshot("clock-crow-controls.png");
         harness.activate_guarded("pause.clock.crow.play", &page);
         let page = harness.clock_play_refused("Crow is already visiting");
@@ -798,7 +788,7 @@ fn crow_trigger_pause_settings_and_restart_preserve_the_resident_contract() {
             refused.crows
         );
         let menu = harness.leave_clock_controls(&page);
-        harness.activate_guarded("pause.restart", &menu);
+        harness.clock_more("pause.restart", &menu);
         harness.wait_clock_screen(UiScreen::Gameplay, menu.revision);
         let restarted = harness.clock_state();
         assert_ne!(restarted.scenario_revision, initial.scenario_revision);
@@ -884,8 +874,7 @@ fn digit_slide_controls_preview_cleanup_and_persistence() {
         }
         assert_eq!((recovered.body_count, recovered.collider_count), (0, 0));
         assert_eq!(recovered.next_event_tick, None);
-        harness.activate_guarded("gameplay.clock-controls", &gameplay);
-        let page = harness.wait_clock_screen(UiScreen::PauseClock, gameplay.revision);
+        let page = harness.open_clock_settings(&gameplay, UiScreen::PauseClock);
         let page = harness.activate_guarded("pause.clock.events", &page);
         let page = harness.change_clock_setting("pause.clock.digit-slide", "On", &page);
         let configured = harness.clock_state();
@@ -899,7 +888,7 @@ fn digit_slide_controls_preview_cleanup_and_persistence() {
         harness.capture_screenshot("clock-digit-slide-recovered.png");
         harness.pause_guarded(&gameplay);
         let menu = harness.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
-        harness.activate_guarded("pause.restart", &menu);
+        harness.clock_more("pause.restart", &menu);
         let gameplay = harness.wait_clock_screen(UiScreen::Gameplay, menu.revision);
         let restarted = harness.clock_state();
         assert_eq!(restarted.event_id, 0);
@@ -909,7 +898,7 @@ fn digit_slide_controls_preview_cleanup_and_persistence() {
         assert!(fresh.admitted < digit_surfaces_at_rest(&recovered).admitted);
         harness.pause_guarded(&gameplay);
         let menu = harness.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
-        harness.activate_guarded("pause.return-to-launcher", &menu);
+        harness.clock_more("pause.return-to-launcher", &menu);
         let launcher = harness.wait_clock_screen(UiScreen::LauncherMain, menu.revision);
         harness.activate_guarded("launcher.start", &launcher);
         harness.wait_clock_screen(UiScreen::Gameplay, launcher.revision);
@@ -931,8 +920,7 @@ fn marquee_preview_settings_and_recovery_smoke() {
         let launcher = h.activate_until_scenario("clock", ready);
         h.activate_guarded("launcher.start", &launcher);
         let game = h.wait_clock_screen(UiScreen::Gameplay, launcher.revision);
-        h.activate_guarded("gameplay.clock-controls", &game);
-        let page = h.wait_clock_screen(UiScreen::PauseClock, game.revision);
+        let page = h.open_clock_settings(&game, UiScreen::PauseClock);
         let page = h.activate_guarded("pause.clock.events", &page);
         let page = h.change_clock_setting("pause.clock.event-profile.previous", "Off", &page);
         // Before Random come Off and then Text spin, the last recipe.
@@ -1008,8 +996,7 @@ fn marquee_recipes_preview_pause_persist_and_restore_live_clock() {
         assert!(marquee.scrolling && marquee.waving);
         assert_eq!(marquee.content, "SPACE WARS");
         harness.capture_screenshot("clock-marquee-ribbon.png");
-        harness.activate_guarded("gameplay.clock-controls", &gameplay);
-        harness.wait_clock_screen(UiScreen::PauseClock, gameplay.revision);
+        harness.open_clock_settings(&gameplay, UiScreen::PauseClock);
         let paused = harness.clock_state();
         harness.assert_clock_stays_paused(&paused);
         assert_eq!(harness.clock_state().marquee, paused.marquee);
@@ -1046,8 +1033,7 @@ fn marquee_recipes_preview_pause_persist_and_restore_live_clock() {
         assert_eq!(idle.next_event_tick, None);
         assert_eq!((idle.body_count, idle.collider_count), (0, 0));
         harness.capture_screenshot("clock-marquee-recovered.png");
-        harness.activate_guarded("gameplay.clock-controls", &gameplay);
-        let page = harness.wait_clock_screen(UiScreen::PauseClockEvents, gameplay.revision);
+        let page = harness.open_clock_settings(&gameplay, UiScreen::PauseClockEvents);
         // After Text spin come Off and Random. The live helper advances once
         // and waits for the settings acknowledgement before returning.
         let page = harness.change_clock_setting("pause.clock.marquee.next", "Off", &page);
@@ -1093,14 +1079,14 @@ fn marquee_recipes_preview_pause_persist_and_restore_live_clock() {
 
         harness.pause_guarded(&gameplay);
         let menu = harness.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
-        harness.activate_guarded("pause.restart", &menu);
+        harness.clock_more("pause.restart", &menu);
         let gameplay = harness.wait_clock_screen(UiScreen::Gameplay, menu.revision);
         let restarted = harness.clock_state();
         assert_eq!(restarted.settings, configured.settings);
         assert!(restarted.marquee.is_none());
         harness.pause_guarded(&gameplay);
         let menu = harness.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
-        harness.activate_guarded("pause.return-to-launcher", &menu);
+        harness.clock_more("pause.return-to-launcher", &menu);
         let launcher = harness.wait_clock_screen(UiScreen::LauncherMain, menu.revision);
         harness.activate_guarded("launcher.start", &launcher);
         harness.wait_clock_screen(UiScreen::Gameplay, launcher.revision);
@@ -1149,8 +1135,7 @@ fn rain_settings_preview_pause_cleanup_and_persistence() {
         assert_eq!(raining.floor, ClockFloorMode::EventOwned);
         assert!(raining.rain.unwrap().injected_microunits > 0);
         harness.capture_screenshot("clock-rain-shower.png");
-        harness.activate_guarded("gameplay.clock-controls", &gameplay);
-        let page = harness.wait_clock_screen(UiScreen::PauseClock, gameplay.revision);
+        let page = harness.open_clock_settings(&gameplay, UiScreen::PauseClock);
         let page = harness.activate_guarded("pause.clock.events", &page);
         let paused = harness.clock_state();
         harness.assert_clock_stays_paused(&paused);
@@ -1170,8 +1155,7 @@ fn rain_settings_preview_pause_cleanup_and_persistence() {
         assert_eq!(recovered.floor, ClockFloorMode::Closed);
         assert_eq!((recovered.body_count, recovered.collider_count), (0, 0));
         assert_eq!(recovered.next_event_tick, None);
-        harness.activate_guarded("gameplay.clock-controls", &gameplay);
-        let page = harness.wait_clock_screen(UiScreen::PauseClockEvents, gameplay.revision);
+        let page = harness.open_clock_settings(&gameplay, UiScreen::PauseClockEvents);
         // Explicit preview still works when Rain is disabled.
         harness.activate_guarded("pause.clock.rain.play", &page);
         let gameplay = harness.wait_clock_screen(UiScreen::Gameplay, page.revision);
@@ -1180,19 +1164,18 @@ fn rain_settings_preview_pause_cleanup_and_persistence() {
         assert_eq!(preview.floor, ClockFloorMode::EventOwned);
         harness.pause_guarded(&gameplay);
         let menu = harness.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
-        harness.activate_guarded("pause.restart", &menu);
+        harness.clock_more("pause.restart", &menu);
         let gameplay = harness.wait_clock_screen(UiScreen::Gameplay, menu.revision);
         let restarted = harness.clock_state();
         assert!(restarted.rain.is_none());
         assert_eq!(restarted.floor, ClockFloorMode::Closed);
         assert_eq!(restarted.settings, configured.settings);
         assert_eq!((restarted.body_count, restarted.collider_count), (0, 0));
-        // Restart keeps Clock Controls where Rain's Play left them.
-        harness.activate_guarded("gameplay.clock-controls", &gameplay);
-        let page = harness.wait_clock_screen(UiScreen::PauseClockEvents, gameplay.revision);
+        // Restart keeps Settings where Rain's Play left them.
+        let page = harness.open_clock_settings(&gameplay, UiScreen::PauseClockEvents);
         assert_eq!(page.selected_control.as_deref(), Some("pause.clock.rain"));
         let menu = harness.leave_clock_controls(&page);
-        harness.activate_guarded("pause.return-to-launcher", &menu);
+        harness.clock_more("pause.return-to-launcher", &menu);
         let launcher = harness.wait_clock_screen(UiScreen::LauncherMain, menu.revision);
         harness.activate_guarded("launcher.start", &launcher);
         let gameplay = harness.wait_clock_screen(UiScreen::Gameplay, launcher.revision);
@@ -1202,9 +1185,8 @@ fn rain_settings_preview_pause_cleanup_and_persistence() {
         )
         .unwrap();
         assert_eq!(saved.clock, configured.settings);
-        // A new launch starts Clock Controls on the top page.
-        harness.activate_guarded("gameplay.clock-controls", &gameplay);
-        harness.wait_clock_screen(UiScreen::PauseClock, gameplay.revision);
+        // A new launch starts Settings on their top page.
+        harness.open_clock_settings(&gameplay, UiScreen::PauseClock);
     });
 }
 
@@ -1292,7 +1274,7 @@ fn marquee_message_guards_validation_and_save_failure_retry() {
         assert_eq!(persisted.clock, saved.settings);
         let menu = harness.state();
         assert_eq!(menu.screen, UiScreen::PauseMain);
-        harness.activate_guarded("pause.return-to-launcher", &menu);
+        harness.clock_more("pause.return-to-launcher", &menu);
         harness.wait_clock_screen(UiScreen::LauncherMain, menu.revision);
         let Err(ControlClientError::Failure(failure)) = harness
             .client
@@ -1319,8 +1301,7 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
         harness.clock_trigger(&initial);
         harness.clock_wait(&initial, "falling", 1, 30);
         // The same operation as the on-face touchscreen affordance.
-        harness.activate_guarded("gameplay.clock-controls", &gameplay);
-        let page = harness.wait_clock_screen(UiScreen::PauseClock, gameplay.revision);
+        let page = harness.open_clock_settings(&gameplay, UiScreen::PauseClock);
         let paused = harness.clock_state();
         assert!(paused.paused && paused.body_count > 4);
         // Events: how often, and every event switched off.
@@ -1361,7 +1342,7 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
         page = harness.change_clock_setting("pause.clock.time-format.next", "12-hour", &page);
         page = harness.change_clock_setting("pause.clock.show-date", "On", &page);
         assert_eq!(control_value(&page, "pause.clock.theme.next"), Some("Auto"));
-        page = harness.change_clock_setting("pause.clock.theme.next", "Normal", &page);
+        harness.change_clock_setting("pause.clock.theme.next", "Normal", &page);
         // Normal is saved before the next save is made to fail, or its own
         // save could fail too, and its error change the page.
         harness.clock_settings_settled();
@@ -1463,12 +1444,11 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
         );
         harness.capture_screenshot("clock-live-preview.png");
 
-        // Controller-style navigation reaches the full-width Clock button,
-        // which opens Clock Controls where they were left: on Events, at the
+        // Controller-style navigation reaches Settings on the pause menu's
+        // first page, which reopen where they were left: on Events, at the
         // event just played. Three rows down, A plays Falling.
         harness.pause_guarded(&gameplay);
         let menu = harness.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
-        let menu = harness.press_guarded(UiAction::Down, &menu);
         let menu = harness.press_guarded(UiAction::Down, &menu);
         assert_eq!(menu.selected_control.as_deref(), Some("pause.clock"));
         let mut page = harness.press_guarded(UiAction::Confirm, &menu);
@@ -1491,7 +1471,7 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
 
         harness.pause_guarded(&gameplay);
         let menu = harness.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
-        harness.activate_guarded("pause.restart", &menu);
+        harness.clock_more("pause.restart", &menu);
         let gameplay = harness.wait_clock_screen(UiScreen::Gameplay, menu.revision);
         let restarted = harness.clock_state();
         assert_ne!(restarted.scenario_revision, initial.scenario_revision);
@@ -1500,7 +1480,7 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
         assert_eq!((restarted.body_count, restarted.collider_count), (0, 0));
         harness.pause_guarded(&gameplay);
         let menu = harness.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
-        harness.activate_guarded("pause.return-to-launcher", &menu);
+        harness.clock_more("pause.return-to-launcher", &menu);
         let launcher = harness.wait_clock_screen(UiScreen::LauncherMain, menu.revision);
         // The launcher's pages show what was saved.
         let page = harness.activate_guarded("launcher.settings", &launcher);
@@ -1567,8 +1547,8 @@ impl FunctionalHarness {
         }
     }
 
-    /// Changes a setting on the Clock Controls page showing, and waits for
-    /// the host to apply it there.
+    /// Changes a setting on the page of Settings showing, and waits for the
+    /// host to apply it there.
     fn change_clock_setting(&mut self, id: &str, value: &str, state: &UiState) -> UiState {
         let pending = self.activate_guarded(id, state);
         let applied = self.wait_clock_screen(pending.screen, pending.revision);
@@ -1600,8 +1580,8 @@ impl FunctionalHarness {
         self.activate_guarded(id, &state)
     }
 
-    /// Waits for Clock Controls to say `why` the Play just pressed was
-    /// turned away, and returns the page that says it.
+    /// Waits for Settings to say `why` the Play just pressed was turned
+    /// away, and returns the page that says it.
     fn clock_play_refused(&mut self, why: &str) -> UiState {
         let deadline = Instant::now() + TRANSITION_TIMEOUT;
         loop {
@@ -1611,15 +1591,27 @@ impl FunctionalHarness {
             }
             assert!(
                 Instant::now() < deadline,
-                "Clock Controls never said {why:?}: {:?}",
+                "Settings never said {why:?}: {:?}",
                 page.error
             );
             std::thread::sleep(Duration::from_millis(20));
         }
     }
 
-    /// Backs out of Clock Controls, from whichever page shows, to the pause
-    /// menu.
+    /// Opens the Clock's pause menu from play, as C/F1 does, and then its
+    /// Settings, which open on `screen`: where they were left, or their top
+    /// page.
+    fn open_clock_settings(&mut self, gameplay: &UiState, screen: UiScreen) -> UiState {
+        self.activate_guarded("gameplay.clock-controls", gameplay);
+        let menu = self.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
+        assert_eq!(menu.selected_control.as_deref(), Some("pause.resume"));
+        let page = self.activate_guarded("pause.clock", &menu);
+        assert_eq!(page.screen, screen);
+        page
+    }
+
+    /// Backs out of the Clock's settings, from whichever page shows, to the
+    /// pause menu's first page.
     fn leave_clock_controls(&mut self, state: &UiState) -> UiState {
         let mut state = state.clone();
         for _ in 0..2 {
@@ -1713,7 +1705,7 @@ fn falling_digits_recover_and_survive_pause_restart_and_relaunch() {
         let gameplay = harness.state();
         harness.pause_guarded(&gameplay);
         let paused_ui = harness.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
-        harness.activate_guarded("pause.restart", &paused_ui);
+        harness.clock_more("pause.restart", &paused_ui);
         let restarted_ui = harness.wait_clock_screen(UiScreen::Gameplay, paused_ui.revision);
         let restarted = harness.clock_state();
         assert_ne!(restarted.scenario_revision, second.scenario_revision);
@@ -1742,7 +1734,7 @@ fn falling_digits_recover_and_survive_pause_restart_and_relaunch() {
 
         harness.pause_guarded(&restarted_ui);
         let paused_ui = harness.wait_clock_screen(UiScreen::PauseMain, restarted_ui.revision);
-        harness.activate_guarded("pause.return-to-launcher", &paused_ui);
+        harness.clock_more("pause.return-to-launcher", &paused_ui);
         let launcher = harness.wait_for(
             UiStatePredicate {
                 screen: Some(UiScreen::LauncherMain),
@@ -1997,7 +1989,7 @@ fn color_cycle_preview_preserves_time_and_resets_after_pause_restart_and_relaunc
         let gameplay = harness.state();
         harness.pause_guarded(&gameplay);
         let pause_ui = harness.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
-        harness.activate_guarded("pause.restart", &pause_ui);
+        harness.clock_more("pause.restart", &pause_ui);
         let gameplay = harness.wait_clock_screen(UiScreen::Gameplay, pause_ui.revision);
         let restarted = harness.clock_state();
         assert_ne!(restarted.scenario_revision, second.scenario_revision);
@@ -2008,7 +2000,7 @@ fn color_cycle_preview_preserves_time_and_resets_after_pause_restart_and_relaunc
 
         harness.pause_guarded(&gameplay);
         let pause_ui = harness.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
-        harness.activate_guarded("pause.return-to-launcher", &pause_ui);
+        harness.clock_more("pause.return-to-launcher", &pause_ui);
         let launcher = harness.wait_for(
             UiStatePredicate {
                 screen: Some(UiScreen::LauncherMain),
@@ -2281,8 +2273,7 @@ fn meltdown_pools_drains_previews_and_cleans_up_through_the_real_client() {
             assert_eq!((melting.body_count, melting.collider_count), (0, 0));
         }
         harness.capture_screenshot("clock-melting.png");
-        harness.activate_guarded("gameplay.clock-controls", &gameplay);
-        let page = harness.wait_clock_screen(UiScreen::PauseClock, gameplay.revision);
+        let page = harness.open_clock_settings(&gameplay, UiScreen::PauseClock);
         let page = harness.activate_guarded("pause.clock.events", &page);
         let paused = harness.clock_state();
         harness.assert_clock_stays_paused(&paused);
@@ -2330,7 +2321,7 @@ fn meltdown_pools_drains_previews_and_cleans_up_through_the_real_client() {
         let gameplay = harness.state();
         harness.pause_guarded(&gameplay);
         let menu = harness.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
-        harness.activate_guarded("pause.restart", &menu);
+        harness.clock_more("pause.restart", &menu);
         let gameplay = harness.wait_clock_screen(UiScreen::Gameplay, menu.revision);
         let restarted = harness.clock_state();
         assert_ne!(restarted.scenario_revision, idle.scenario_revision);
@@ -2339,7 +2330,7 @@ fn meltdown_pools_drains_previews_and_cleans_up_through_the_real_client() {
         assert!(!restarted.settings.events.meltdown);
         harness.pause_guarded(&gameplay);
         let menu = harness.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
-        harness.activate_guarded("pause.return-to-launcher", &menu);
+        harness.clock_more("pause.return-to-launcher", &menu);
         let launcher = harness.wait_clock_screen(UiScreen::LauncherMain, menu.revision);
         harness.activate_guarded("launcher.start", &launcher);
         harness.wait_clock_screen(UiScreen::Gameplay, launcher.revision);
@@ -2393,15 +2384,14 @@ fn duck_runs_jumps_exits_and_supports_live_controls_and_cleanup() {
         );
         assert!(running.duck.unwrap().jumps >= 1);
         harness.capture_screenshot("clock-duck-running.png");
-        harness.activate_guarded("gameplay.clock-controls", &gameplay);
-        let page = harness.wait_clock_screen(UiScreen::PauseClock, gameplay.revision);
+        let page = harness.open_clock_settings(&gameplay, UiScreen::PauseClock);
         let paused = harness.clock_state();
         harness.assert_clock_stays_paused(&paused);
         assert_eq!(harness.clock_state().duck, paused.duck);
         let page = harness.activate_guarded("pause.clock.events", &page);
         harness.capture_screenshot("clock-duck-controls.png");
-        // A second Duck is turned away. Clock Controls say why and stay, and
-        // the resident duck goes on once play resumes.
+        // A second Duck is turned away. Settings say why and stay, and the
+        // resident duck goes on once play resumes.
         harness.activate_guarded("pause.clock.duck.play", &page);
         let page = harness.clock_play_refused("The duck is visiting");
         assert_eq!(harness.clock_state().duck, paused.duck);
@@ -2473,7 +2463,7 @@ fn duck_runs_jumps_exits_and_supports_live_controls_and_cleanup() {
         harness.clock_wait(&idle, "running", 2, 60);
         harness.pause_guarded(&gameplay);
         let menu = harness.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
-        harness.activate_guarded("pause.restart", &menu);
+        harness.clock_more("pause.restart", &menu);
         let gameplay = harness.wait_clock_screen(UiScreen::Gameplay, menu.revision);
         let restarted = harness.clock_state();
         assert_ne!(restarted.scenario_revision, initial.scenario_revision);
@@ -2482,7 +2472,7 @@ fn duck_runs_jumps_exits_and_supports_live_controls_and_cleanup() {
         assert!(!restarted.settings.events.duck);
         harness.pause_guarded(&gameplay);
         let menu = harness.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
-        harness.activate_guarded("pause.return-to-launcher", &menu);
+        harness.clock_more("pause.return-to-launcher", &menu);
         let launcher = harness.wait_clock_screen(UiScreen::LauncherMain, menu.revision);
         harness.activate_guarded("launcher.start", &launcher);
         harness.wait_clock_screen(UiScreen::Gameplay, launcher.revision);
@@ -2635,7 +2625,7 @@ fn arena_residents_share_a_visit_refuse_what_has_no_room_and_end_with_the_run() 
         let gameplay = harness.state();
         harness.pause_guarded(&gameplay);
         let menu = harness.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
-        harness.activate_guarded("pause.restart", &menu);
+        harness.clock_more("pause.restart", &menu);
         let gameplay = harness.wait_clock_screen(UiScreen::Gameplay, menu.revision);
         let restarted = harness.clock_state();
         assert_ne!(restarted.scenario_revision, initial.scenario_revision);
@@ -2643,7 +2633,7 @@ fn arena_residents_share_a_visit_refuse_what_has_no_room_and_end_with_the_run() 
         fresh(&restarted);
         harness.pause_guarded(&gameplay);
         let menu = harness.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
-        harness.activate_guarded("pause.return-to-launcher", &menu);
+        harness.clock_more("pause.return-to-launcher", &menu);
         let launcher = harness.wait_clock_screen(UiScreen::LauncherMain, menu.revision);
         harness.activate_guarded("launcher.start", &launcher);
         harness.wait_clock_screen(UiScreen::Gameplay, launcher.revision);
@@ -2853,10 +2843,9 @@ fn ceiling_sequence(name: &'static str, renderer: &'static str) {
         }
         let before = h.clock_state();
         let gameplay = h.state();
-        h.activate_guarded("gameplay.clock-controls", &gameplay);
-        let page = h.wait_clock_screen(UiScreen::PauseClock, gameplay.revision);
+        let page = h.open_clock_settings(&gameplay, UiScreen::PauseClock);
         let page = h.leave_clock_controls(&page);
-        h.activate_guarded("pause.restart", &page);
+        h.clock_more("pause.restart", &page);
         h.wait_clock_screen(UiScreen::Gameplay, page.revision);
         let restarted = h.clock_state();
         assert!(restarted.scenario_revision > before.scenario_revision);
@@ -3221,8 +3210,7 @@ fn chess_play_pause_refusals_and_next_through_the_real_client() {
 
         // Play on the Chess row brings the birds, and their visit holds the
         // event slot.
-        h.activate_guarded("gameplay.clock-controls", &gameplay);
-        let page = h.wait_clock_screen(UiScreen::PauseClock, gameplay.revision);
+        let page = h.open_clock_settings(&gameplay, UiScreen::PauseClock);
         let page = h.activate_guarded("pause.clock.events", &page);
         assert_eq!(control_value(&page, "pause.clock.chess"), Some("On"));
         h.activate_guarded("pause.clock.chess.play", &page);
@@ -3255,11 +3243,10 @@ fn chess_play_pause_refusals_and_next_through_the_real_client() {
         }
         h.capture_screenshot("clock-chess-visit.png");
 
-        // Clock Controls hold the visit still. Play on the Chess row again is
-        // turned away and recorded, Clock Controls say why and stay, and the
+        // The pause menu holds the visit still. Play on the Chess row again
+        // is turned away and recorded, Settings say why and stay, and the
         // same visit goes on once play resumes.
-        h.activate_guarded("gameplay.clock-controls", &gameplay);
-        let page = h.wait_clock_screen(UiScreen::PauseClockEvents, gameplay.revision);
+        let page = h.open_clock_settings(&gameplay, UiScreen::PauseClockEvents);
         let paused = h.clock_state();
         h.assert_clock_stays_paused(&paused);
         h.activate_guarded("pause.clock.chess.play", &page);
@@ -3387,10 +3374,9 @@ fn chess_schedule_switch_trigger_and_restart_through_the_real_client() {
             assert!(game.last_move.is_some());
             h.capture_screenshot("clock-chess-playing.png");
 
-            // Switched off in Clock Controls, Chess has the birds pack up at
-            // once, before the Clock goes on.
-            h.activate_guarded("gameplay.clock-controls", &gameplay);
-            let page = h.wait_clock_screen(UiScreen::PauseClock, gameplay.revision);
+            // Switched off in Settings, Chess has the birds pack up at once,
+            // before the Clock goes on.
+            let page = h.open_clock_settings(&gameplay, UiScreen::PauseClock);
             let page = h.activate_guarded("pause.clock.events", &page);
             let page = h.change_clock_setting("pause.clock.chess", "Off", &page);
             let configured = h.clock_state();
@@ -3426,10 +3412,9 @@ fn chess_schedule_switch_trigger_and_restart_through_the_real_client() {
 
             // A restart ends the visit and the match, and Chess stays off.
             let gameplay = h.state();
-            h.activate_guarded("gameplay.clock-controls", &gameplay);
-            let page = h.wait_clock_screen(UiScreen::PauseClock, gameplay.revision);
+            let page = h.open_clock_settings(&gameplay, UiScreen::PauseClock);
             let page = h.leave_clock_controls(&page);
-            h.activate_guarded("pause.restart", &page);
+            h.clock_more("pause.restart", &page);
             h.wait_clock_screen(UiScreen::Gameplay, page.revision);
             let restarted = h.clock_state();
             assert_ne!(restarted.scenario_revision, initial.scenario_revision);
@@ -3567,7 +3552,7 @@ fn chess_a_match_over_visits_ends_with_its_run_and_saves_nothing_through_the_rea
             let gameplay = h.state();
             h.pause_guarded(&gameplay);
             let menu = h.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
-            h.activate_guarded("pause.return-to-launcher", &menu);
+            h.clock_more("pause.return-to-launcher", &menu);
             h.wait_for(
                 UiStatePredicate {
                     screen: Some(UiScreen::LauncherMain),
