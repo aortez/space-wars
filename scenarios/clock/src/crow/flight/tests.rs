@@ -1,5 +1,11 @@
 use super::*;
 
+/// A wingbeat's raise, downstroke and recovery for a bird of the room's
+/// pitch, in ticks.
+const RAISE_TICKS: u32 = ticks(STROKE[0]) as u32;
+const DOWN_TICKS: u32 = ticks(STROKE[1]) as u32;
+const RECOVER_TICKS: u32 = ticks(STROKE[2]) as u32;
+
 /// Free flight with nothing in the way: the body moves by the velocity the
 /// controller gives it, as the world's step moves it.
 fn fly(

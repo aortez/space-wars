@@ -2880,8 +2880,10 @@ slowed as a fall is, by sqrt(40 / 18), 1.49: its speeds and rates go as
 Its soaking and drying are the rain's, and keep the world's time. Over seeds
 0 to 11 on the cabinet, the HyperPixel and portrait, a crow first perches 3.2
 to 6.1 s into its visit, starts home at 25.4 s unless it has pecked on the
-ground, and has gone 27.2 to 31.5 s in, cruising at 50 m/s. The crow at the
-chess board and the magpie fly on the same controller at the same pace.
+ground, and has gone 27.2 to 31.5 s in, cruising at 50 m/s. The magpie flies
+on the same controller at the same pace. The crow at the chess board, drawn
+at a pitch of the board's, flies on it at the pace of its size ([The crow at
+the board](#the-crow-at-the-board)).
 
 `clock state` exposes the visit's crows separately from the timed
 `event_kind`. `crows` lists each crow that has not left, in order of its
@@ -3422,8 +3424,19 @@ started or started again to keep it there.
   way and its room, short of the board, in every view a board fits.
 - **Pushed from its seat, it steps back to it.** Knocked off its feet, it
   takes to the air and comes down at its seat again.
-- **Each flight has six seconds to be done in**, about twice what it takes
-  with nothing in the way. A crow that is late to its seat flies out again,
+- **It flies at the pace of its size.** A crow's moves were made against 10
+  of its pitches a second squared. Against the room's 18 m/s² a crow of the
+  face's pitch makes them 1.49 times as slowly ([Crow
+  visitor](#crow-visitor)). This one keeps their shape as a fall of its size
+  does: its pace goes as the square root of the face's pitch over its own,
+  so its flights take 1.35 times as long as they were made to at 800×480,
+  1.69 at 1024×768, 2.28 at 480×800 and 1.27 at 1280×720, as the chess duck
+  walks at the pace of its size. Its nods, the winner's hops and its lean
+  keep the world's time.
+- **Each flight has six seconds to be done in at the old pull**, about twice
+  what it takes with nothing in the way, and as much longer as the crow is
+  slower: 8.13 s at 800×480, 10.15 at 1024×768, 13.67 at 480×800 and 7.65
+  at 1280×720. A crow that is late to its seat flies out again,
   and the visit packs up. So it does when the crow's body has left the scene
   some other way than the crow flies out. The duck takes the board away in
   both cases. A crow that is late on its way out leaves the arena where it
@@ -3434,10 +3447,10 @@ started or started again to keep it there.
 
 | View | The crow's pitch | A visiting crow's | A pixel of its art on screen | It flies in for | It flies out for |
 | --- | --- | --- | --- | --- | --- |
-| 800×480 | 19.4 units | 23.5 units | 2.0 pixels | 4.02 s | 3.73 s |
-| 1024×768 | 24.2 units | 18.8 units | 4.1 pixels | 3.52 s | 3.52 s |
-| 480×800 | 19.7 units | 8.4 units | 3.5 pixels | 3.40 s | 3.12 s |
-| 1280×720 | 18.3 units | 25.0 units | 2.9 pixels | 4.02 s | 3.78 s |
+| 800×480 | 19.4 units | 23.5 units | 2.0 pixels | 3.65 s | 3.70 s |
+| 1024×768 | 24.2 units | 18.8 units | 4.1 pixels | 3.95 s | 4.35 s |
+| 480×800 | 19.7 units | 8.4 units | 3.5 pixels | 5.17 s | 5.25 s |
+| 1280×720 | 18.3 units | 25.0 units | 2.9 pixels | 3.43 s | 3.57 s |
 
 #### What the birds do
 

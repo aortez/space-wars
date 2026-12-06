@@ -585,7 +585,7 @@ impl Crow {
             self.position = position;
             self.flight.velocity = velocity;
         }
-        let footing = self.body.footing(world, self.layout);
+        let footing = self.body.footing(world, self.flight.gravity(self.layout));
         self.synchronize(segments, event, environment);
         self.age += 1;
         if self.age >= CROW_TICKS {

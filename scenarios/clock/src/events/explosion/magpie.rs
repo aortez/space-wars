@@ -482,7 +482,7 @@ impl Magpie {
             self.position = position;
             self.flight.velocity = velocity;
         }
-        let footing = MAGPIE.footing(world, self.layout);
+        let footing = MAGPIE.footing(world, self.flight.gravity(self.layout));
         let taken = self.act(cells, remaining, support, footing);
         if self.phase == Phase::Away {
             MAGPIE.remove(world);
