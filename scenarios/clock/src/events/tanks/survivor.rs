@@ -168,11 +168,11 @@ pub const TAKE_TICKS: u64 = 2 * FIXED_HZ as u64;
 /// duel's units: out from the side of the winner's hull, and up from its
 /// middle.
 const BESIDE: Vec2 = Vec2::new(1.0, 0.6);
-/// How high the winner's beam lifts a spaceling on its way to the winner's
-/// side, in the duel's units: at least this, and at most enough for its
-/// feet to clear the hills and the dirt between, within the highest.
+/// How high the winner's beam lifts a spaceling over the straight way to
+/// the winner's side, in the duel's units, where its head stays under the
+/// line where Tanks stops drawing. Where its feet must clear the hills, the
+/// dirt or anything else between, it lifts it higher.
 const TAKE_ARC: f32 = 1.5;
-const TAKE_ARC_MOST: f32 = 5.0;
 /// How far from the winner's middle a spaceling must stand, in the duel's
 /// units, for the winner to take its parting shot at it: far enough that
 /// the shell's burst cannot reach the winner.
@@ -484,52 +484,102 @@ fn climbing(path: [Vec2; 4], ticks: u64, duration: u64) -> Vec2 {
     path[3]
 }
 
+/// What the winner's beam draws a spaceling over: the highest thing under
+/// it at even steps along its way, in the world, a quarter of a unit
+/// apart, and how high its middle may go for its head to stay under the
+/// line where Tanks stops drawing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Way {
+    pub ground: Vec<Vec2>,
+    pub ceiling: f32,
+}
+
+/// How far past the winner's side, in the duel's units, the beam looks
+/// over the way, for a winner still rolling as it draws a spaceling in.
+const TAKE_BEYOND: f32 = 10.0;
+
 /// Where a spaceling the winner's beam takes is `ticks` into it: where it
-/// stood, `from`, while the beam comes down on it, then drawn over an `arc`
-/// that high to `beside` the winner.
-fn taking(from: Vec2, beside: Vec2, ticks: u64, arc: f32) -> Vec2 {
+/// stood, `from`, while the beam comes down on it, then drawn across to
+/// `beside` the winner and lifted over `way` as [`take_lift`] answers.
+fn taking(from: Vec2, beside: Vec2, ticks: u64, way: &Way, scale: f32) -> Vec2 {
     let ease = |u: f32| u * u * (3.0 - 2.0 * u);
     let u = (ticks.saturating_sub(TAKE_DESCENT_TICKS) as f32
         / (TAKE_TICKS - TAKE_DESCENT_TICKS) as f32)
         .min(1.0);
-    from + (beside - from) * ease(u) + Vec2::Y * (arc * (PI * u).sin())
+    let across = ease(u);
+    from + (beside - from) * across + Vec2::Y * take_lift(from, beside, way, across, scale)
 }
 
-/// How high the winner's beam lifts a spaceling on its way from `from` to
-/// `to`, for its feet to clear the hills and the dirt between, every
-/// quarter of a unit across. A ray that starts inside the face never
-/// answers.
-fn take_arc(world: &PhysicsWorld, from: Vec2, to: Vec2, scale: f32) -> f32 {
+/// How high the winner's beam lifts a spaceling over the straight way from
+/// `from` to `to`, `across` it. Each step of `way` between needs the
+/// spaceling's feet to clear what stands there, and an arc [`TAKE_ARC`]
+/// high where its head stays under the line. The lift is the least concave
+/// one over every step's need, so the beam draws it over the hills in one
+/// sweep, no higher than the highest need. It looks again each tick, as a
+/// winner still rolling moves the way's end.
+fn take_lift(from: Vec2, to: Vec2, way: &Way, across: f32, scale: f32) -> f32 {
     let clear = spec(scale).half_height() + 0.2 * scale;
-    let most = TAKE_ARC_MOST * scale;
-    let steps = ((to.x - from.x).abs() / (0.25 * scale)).ceil().max(1.0) as usize;
-    let mut arc = TAKE_ARC * scale;
-    for step in 1..steps {
-        // How far across, and how far into the draw it is there, undoing
-        // the ease in [`taking`].
-        let across = step as f32 / steps as f32;
-        let u = 0.5 - ((1.0 - 2.0 * across).asin() / 3.0).sin();
-        let lift = (PI * u).sin();
-        if lift < 0.25 {
+    let span = to.x - from.x;
+    // The upper hull of the needs, across the way and over the straight
+    // way: each step it keeps lies over the chord between its neighbors.
+    let mut hull: Vec<Vec2> = Vec::with_capacity(way.ground.len() + 2);
+    let mut keep = |need: Vec2| {
+        while let [.., a, b] = hull[..] {
+            if (b.y - a.y) * (need.x - a.x) <= (need.y - a.y) * (b.x - a.x) {
+                hull.pop();
+            } else {
+                break;
+            }
+        }
+        hull.push(need);
+    };
+    keep(Vec2::ZERO);
+    for ground in &way.ground {
+        let at = (ground.x - from.x) / span;
+        if !(at > 0.0 && at < 1.0) {
             continue;
         }
-        let line = from + (to - from) * across;
-        let hit = world.cast_ray(
-            line + Vec2::Y * most,
-            Vec2::new(0.0, -1.0),
-            RayCastOptions {
-                max_distance: most + clear + to.y.max(from.y) - to.y.min(from.y),
-                collision_groups: wreck::GROUPS,
-                ..Default::default()
-            },
-        );
-        if let Some(hit) = hit
-            && hit.distance > 1e-3 * scale
-        {
-            arc = arc.max((hit.point.y + clear - line.y) / lift);
-        }
+        let line = from.y + (to.y - from.y) * at;
+        let arc = (TAKE_ARC * scale * (PI * at).sin())
+            .min(way.ceiling - line)
+            .max(0.0);
+        keep(Vec2::new(at, arc.max(ground.y + clear - line)));
     }
-    arc.min(most)
+    keep(Vec2::new(1.0, 0.0));
+    hull.windows(2)
+        .find(|pair| across <= pair[1].x)
+        .map_or(0.0, |pair| {
+            let [a, b] = [pair[0], pair[1]];
+            a.y + (b.y - a.y) * ((across - a.x) / (b.x - a.x)).clamp(0.0, 1.0)
+        })
+}
+
+/// What the winner's beam draws a spaceling over from `from` to `to`, and
+/// on past it for a winner still rolling: what a ray down from `top`, the
+/// line where Tanks stops drawing, meets at each step.
+fn take_way(world: &PhysicsWorld, from: Vec2, to: Vec2, top: f32, scale: f32) -> Way {
+    let step = 0.25 * scale;
+    let toward = (to.x - from.x).signum();
+    let steps = (((to.x - from.x).abs() + TAKE_BEYOND * scale) / step).ceil() as usize;
+    let ground = (1..=steps)
+        .filter_map(|index| {
+            let x = from.x + toward * step * index as f32;
+            world
+                .cast_ray(
+                    Vec2::new(x, top),
+                    Vec2::new(0.0, -1.0),
+                    RayCastOptions {
+                        collision_groups: wreck::GROUPS,
+                        ..Default::default()
+                    },
+                )
+                .map(|hit| hit.point)
+        })
+        .collect();
+    Way {
+        ground,
+        ceiling: top - spec(scale).half_height(),
+    }
 }
 
 /// Where a spaceling is `ticks` into a jetpack hop from `from`, drifting
@@ -706,8 +756,8 @@ pub struct Survivor {
     pub lifted: Option<(BodyId, BodyMotion)>,
     /// For a spaceling the winner's beam takes: where it stood as the beam
     /// came, where the beam holds it, from the middle of the winner's hull,
-    /// and how high it lifts it on the way.
-    pub taken: Option<(BodyMotion, Vec2, f32)>,
+    /// and what it draws it over.
+    pub taken: Option<(BodyMotion, Vec2, Way)>,
     /// For a stowaway: its climb onto the winner's roof, in the frame of the
     /// winner's hull, from where it climbs on to where it rides. For a
     /// spaceling climbing into its rebuilt tank: its climb in, in the frame
@@ -1143,10 +1193,14 @@ impl Survivors {
                     continue;
                 }
                 Phase::Taken => {
-                    if let (Some(winner), Some((from, beside, arc))) = (winner, survivor.taken) {
+                    if let (Some(winner), Some((from, beside, way))) = (winner, &survivor.taken) {
+                        // Where the winner will be once the arena has
+                        // stepped, should it still be rolling.
+                        let hull =
+                            winner.hull.position + winner.hull.linear_velocity / FIXED_HZ as f32;
                         world.set_next_kinematic_pose(
                             spaceling.body(),
-                            taking(from.position, winner.hull.position + beside, ticks, arc),
+                            taking(from.position, hull + *beside, ticks, way, scale),
                             from.angle,
                         );
                     }
@@ -1568,7 +1622,13 @@ impl Survivors {
             } else if climb {
                 self.climb_on(world, index, winner.expect("a winner to climb"), tick);
             } else if take {
-                self.take(world, index, winner.expect("a winner to take it"), tick);
+                self.take(
+                    world,
+                    index,
+                    layout,
+                    winner.expect("a winner to take it"),
+                    tick,
+                );
             }
             // The winner's shot at a tank's dirt goes on whatever its
             // spaceling is doing.
@@ -1861,9 +1921,17 @@ impl Survivors {
     }
 
     /// The `winner`'s beam takes the spaceling of survivor `index`, which
-    /// surrendered to it, at `tick`, to draw it to the winner's side. From
-    /// here the beam carries it, and it pushes nothing.
-    fn take(&mut self, world: &mut PhysicsWorld, index: usize, winner: Winner, tick: u64) {
+    /// surrendered to it, at `tick`, to draw it to the winner's side under
+    /// the face of `layout`. From here the beam carries it, and it pushes
+    /// nothing.
+    fn take(
+        &mut self,
+        world: &mut PhysicsWorld,
+        index: usize,
+        layout: Layout,
+        winner: Winner,
+        tick: u64,
+    ) {
         let scale = self.scale;
         let survivor = &mut self.out[index];
         let spaceling = survivor
@@ -1876,8 +1944,14 @@ impl Survivors {
         world.set_body_kind(body, BodyKind::KinematicPosition, true);
         world.set_collision_groups(spaceling.collider(), CollisionGroups::NONE);
         let beside = Vec2::new(side * (winner.half.x + BESIDE.x * scale), BESIDE.y * scale);
-        let arc = take_arc(world, from.position, winner.hull.position + beside, scale);
-        survivor.taken = Some((from, beside, arc));
+        let way = take_way(
+            world,
+            from.position,
+            winner.hull.position + beside,
+            super::field_top(layout),
+            scale,
+        );
+        survivor.taken = Some((from, beside, way));
         survivor.enter(Phase::Taken, tick);
     }
 

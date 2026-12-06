@@ -2125,7 +2125,7 @@ fn a_stowaway_with_no_way_to_the_winner_waves_for_the_rescue_beam() {
 #[test]
 fn a_spaceling_that_surrenders_raises_a_white_flag_and_goes_up_beside_the_winner() {
     use survivor::{Ending, Phase};
-    let (mut state, loser) = survival(5.0 / 3.0, 21, survivor::Ejection::Thrown, Ending::Surrender);
+    let (mut state, loser) = survival(5.0 / 3.0, 42, survivor::Ejection::Thrown, Ending::Surrender);
     let scale = tanks(&state).duel.placement().scale;
     assert_eq!(
         tanks(&state).survivors.aftermath_ticks(),
@@ -2168,7 +2168,7 @@ fn a_spaceling_that_surrenders_raises_a_white_flag_and_goes_up_beside_the_winner
     assert_eq!(taken.phase, Phase::Taken);
     let [pivot, _] = winner(&state).barrel;
     assert!(aim.dot((taken.position - pivot).normalized()) > 0.05_f32.cos());
-    let (from, beside, _) = taken.taken.expect("taken by the winner's beam");
+    let &(from, beside, _) = taken.taken.as_ref().expect("taken by the winner's beam");
     assert_eq!(beside.x.signum(), -toward);
     assert!((beside.x.abs() - winner(&state).half.x - scale).abs() < 1e-3 * scale);
     let body = taken.spaceling.as_ref().unwrap().body();
@@ -2237,7 +2237,7 @@ fn a_spaceling_that_surrenders_raises_a_white_flag_and_goes_up_beside_the_winner
 #[test]
 fn the_winners_beam_lifts_a_spaceling_it_takes_over_what_stands_between() {
     use survivor::{Ending, Phase};
-    let (mut state, loser) = survival(5.0 / 3.0, 69, survivor::Ejection::Thrown, Ending::Surrender);
+    let (mut state, loser) = survival(5.0 / 3.0, 42, survivor::Ejection::Thrown, Ending::Surrender);
     let scale = tanks(&state).duel.placement().scale;
     until_phase(&mut state, loser, Phase::LookingAround, 5 * 60);
     until_phase(

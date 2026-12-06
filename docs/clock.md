@@ -1363,7 +1363,11 @@ no room on the clock.
   second and the turret is on it, a narrow beam in the winner's color comes
   down on it over half a second, then draws it over 1.5 s to the winner's
   side, its flag still up and the turret following it. The beam lifts it in
-  an arc high enough to clear the hills and the dirt between, up to 5 units.
+  an arc 1.5 units over the straight way, where its head stays under the line
+  where Tanks stops drawing, and higher where its feet must clear the hills
+  and the dirt between: the least concave lift over all of it, so it sweeps
+  over the hills no higher than they need. It looks again each tick, should
+  the winner still be rolling.
   In the beam-up, the winner's beam widens to take it, and it rises beside
   the winner.
 - **Parting shot.** Once up, the spaceling looks one way and the other, then
