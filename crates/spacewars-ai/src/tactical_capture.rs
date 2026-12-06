@@ -188,6 +188,21 @@ impl TacticalCapturePilot {
         self.telemetry.sortie = self.base.telemetry().clone();
         self.telemetry.sortie.policy = Self::policy(self.planning);
     }
+    /// Names the landing sites within the reach of a tank that opposes the
+    /// seat, which the capture neither chooses nor goes on toward.
+    pub(crate) fn set_guarded_sites(&mut self, sites: impl IntoIterator<Item = LandingSiteId>) {
+        self.base.set_guarded_sites(sites);
+    }
+    /// Starts again the times in which the landing must make progress, for
+    /// a capture the mission has flown elsewhere for a while.
+    pub(crate) fn restart_progress(&mut self) {
+        self.base.restart_progress();
+    }
+    /// The sortie pilot under the capture, for tests to reach its timers.
+    #[cfg(test)]
+    pub(crate) fn base_mut(&mut self) -> &mut TacticalSortiePilot {
+        &mut self.base
+    }
     pub fn label(&self) -> &'static str {
         if let Some(ground) = &self.telemetry.ground
             && ground.goal != GroundGoal::Arrived

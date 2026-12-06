@@ -3,6 +3,7 @@
 //! post above the nearest hostile tank, out of the tank's reach, holds there
 //! on its brake, and burns the tank with its laser until its armor fails. The
 //! planet is then open, and the bot claims it as it claims any other.
+use super::keep_out::KEEP_OUT;
 use super::*;
 use scenario_spacewars::{
     surface_sortie::{
@@ -20,10 +21,9 @@ const POST_RANGE: f32 = 160.0;
 /// through it, a ship's post may lie. A ship holds on the side it comes from,
 /// so that one arriving from the side need not work round above the tank.
 const POST_SWING: f32 = 0.6;
-/// The nearest a ship comes to a tank's barrel on its way to its post, and
-/// the nearest it lets the barrel come while it holds there. Nearer, it
-/// flies straight away before anything else.
-const KEEP_OUT: f32 = GUARD_RANGE + 20.0;
+/// The nearest a ship lets the barrel come while it holds at its post. On
+/// its way there it keeps `KEEP_OUT`, and nearer, it flies straight away
+/// before anything else.
 const HOLD_KEEP_OUT: f32 = GUARD_RANGE + 8.0;
 /// A ship starts to hold once it is this near its post and this slow against
 /// the planet's turning ground, and flies back to the post once it has
@@ -38,13 +38,11 @@ const ARC_SLACK: f32 = 15.0;
 /// Farther out, it travels toward the post as to any destination.
 const ARC_REACH: f32 = 120.0;
 /// Speeds against the planet's turning ground: closing on the post, rising
-/// to its height, working round the planet, travelling from afar, and
-/// leaving the tank's reach.
+/// to its height, working round the planet, and traveling from afar.
 const CLOSING_SPEED: f32 = 40.0;
 const RISING_SPEED: f32 = 20.0;
 const ARC_SPEED: f32 = 50.0;
 const TRAVEL_SPEED: f32 = 55.0;
-const LEAVING_SPEED: f32 = 25.0;
 /// How far from the sun a ship working round a planet keeps, beyond where its
 /// heat turns the ship away.
 const SUN_MARGIN: f32 = 60.0;
@@ -325,12 +323,7 @@ impl MaterialMissionPilot {
         let away = (ship - tank.mount).normalized();
         if reach < KEEP_OUT {
             self.telemetry.reason = Some("leaving the defender's reach");
-            // Low over a planet, the ship slides round it rather than fly into
-            // the ground. Over the defender's planet, it brakes while it closes
-            // on the tank.
-            let below = low.then(|| (lift, p.planet.velocity_at(ship)));
-            let brake = over && relative.dot(away) < 0.0 || plunging;
-            return self.steer(o, leaving_velocity(away, frame, below), brake);
+            return self.leave_reach(o, tank, planet);
         }
         let radial = ship - center;
         let outward = radial.normalized();
@@ -420,36 +413,6 @@ impl MaterialMissionPilot {
         }
         self.guide_with_brake(o, desired, brake)
     }
-}
-
-/// The velocity at which a ship leaves a tank's reach: straight `away` from
-/// the barrel, against the defender's planet's turning ground, `frame`. Low
-/// over a planet, `below`, given as the ship's up from that planet and that
-/// planet's ground velocity at the ship, it slides round that planet where
-/// leaving straight would take it into the ground, and lifts as it goes. It
-/// never closes on the defender, and rises from the planet below as far as
-/// it can without doing so, should that be another planet closing on the
-/// defender's.
-fn leaving_velocity(away: Vec2, frame: Vec2, below: Option<(Vec2, Vec2)>) -> Vec2 {
-    let Some((lift, ground)) = below else {
-        return frame + away * LEAVING_SPEED;
-    };
-    let slide = away - lift * away.dot(lift).min(0.0);
-    let slide = if slide.length() > 0.2 {
-        slide.normalized()
-    } else {
-        Vec2::new(-lift.y, lift.x)
-    };
-    let mut desired = frame + (slide + lift * 0.3).normalized() * LEAVING_SPEED;
-    let sinking = -(desired - ground).dot(lift);
-    if sinking > 0.0 {
-        desired += lift * sinking;
-    }
-    let closing = -(desired - frame).dot(away);
-    if closing > 0.0 {
-        desired += away * closing;
-    }
-    desired
 }
 
 /// Whether a ship working round a planet's center `center` at `height`, from
