@@ -13,6 +13,10 @@ use crate::{
     meridiem::{LetterState, PIXEL_SIZE},
 };
 
+/// How fast Falling's bars fall, in world units a second squared, whoever
+/// set the world's gravity.
+pub(crate) const FALLING_GRAVITY: f32 = 400.0;
+
 pub(crate) struct FallingWorld {
     world: PhysicsWorld,
     bodies: FallingBodies,
@@ -138,7 +142,7 @@ pub(crate) fn insert_walls(world: &mut PhysicsWorld, layout: Layout, first: u64)
 
 impl FallingBodies {
     pub fn match_gravity(&self, world: &mut PhysicsWorld) {
-        let scale = 400.0 / -world.gravity().y;
+        let scale = FALLING_GRAVITY / -world.gravity().y;
         for entity in &self.entities {
             assert!(world.set_gravity_scale(BodyId::new(*entity, BodyRole::PRIMARY), scale, false));
         }
@@ -161,7 +165,7 @@ impl FallingBodies {
         world.reserve(lit.count() + letters.len(), collider_count, 0);
         // Preserve Falling's established acceleration without changing the
         // smaller duck's calibrated gravity/jump on narrow displays.
-        let gravity_scale = 400.0 / -world.gravity().y;
+        let gravity_scale = FALLING_GRAVITY / -world.gravity().y;
         for segment in segments.iter_mut().filter(|segment| segment.lit) {
             let id = body_id(segment.id);
             let position = layout.segment_center(segment.id);

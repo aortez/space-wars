@@ -636,11 +636,13 @@ fn climb_swing_and_ride_out(aspect: f32, font: ClockFont, residents: FixtureStar
     );
 
     // Letting go of the cell, it swings on the line, still tied to the cell
-    // it came up to.
+    // it came up to, until it slows at the end of a swing. The line draws it
+    // up from there: reeled in mid-swing, the shortening line swings it up
+    // past the face, and a cell comes between it and its anchor.
     phase("swings on the line");
     let mut swung = false;
     let mut lowest = f32::MAX;
-    for _ in 0..90 {
+    for tick in 1.. {
         let fixture = drive(&mut state, idle());
         lowest = lowest.min(fixture.spider.position.y);
         if fixture.spider.mode == SpiderMode::Hanging
@@ -657,6 +659,13 @@ fn climb_swing_and_ride_out(aspect: f32, font: ClockFont, residents: FixtureStar
             Some(target.id),
             "{context}"
         );
+        let slow = fixture.spider.mode == SpiderMode::Hanging
+            && fixture.spider.line.is_some_and(|line| line.taut)
+            && fixture.spider.velocity.length() < 2.0 * r;
+        if tick > 90 && slow {
+            break;
+        }
+        assert!(tick < 600, "{context}: comes to the end of a swing");
     }
     assert!(swung, "{context}: swings");
     assert!(
@@ -1411,7 +1420,7 @@ fn the_arenas_own_settings_return_when_a_visit_leaves_beside_the_spider() {
     }
     assert_eq!(state.admit_spider(on_floor_clear_of_balls(layout)), Ok(()));
     drive_until(&mut state, 60, grip(), on_floor_still, "lands");
-    let own = (-crate::arena::MECHANICS_GRAVITY, layout.meter());
+    let own = (-crate::arena::gravity(layout), layout.meter());
     let settings = |state: &ClockState| {
         let world = state.arena.world().expect("the fixture keeps the world");
         (world.gravity().y, world.length_unit())

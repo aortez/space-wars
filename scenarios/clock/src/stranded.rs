@@ -197,7 +197,7 @@ const BAR_REST: f32 = 2.0;
 /// seconds.
 const SLIDE_AHEAD: f32 = 0.4;
 /// How fast Falling's bars fall, in world units a second squared.
-const BAR_FALL: f32 = crate::arena::MECHANICS_GRAVITY;
+const BAR_FALL: f32 = crate::physics::FALLING_GRAVITY;
 /// A blow that changes its velocity by this many times what knocks it down
 /// kills it: about what a bar falling from the face onto it squarely gives,
 /// where one that bounced, slid or glanced off it knocks it down.

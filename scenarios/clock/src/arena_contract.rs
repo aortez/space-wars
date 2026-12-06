@@ -62,8 +62,10 @@ const ASPECT: f32 = 800.0 / 480.0;
 const SEED: u64 = 7;
 const FRAME: Duration = Duration::from_nanos(16_666_667);
 const DT: f32 = 1.0 / 60.0;
-/// Clock's own downward acceleration, which residents keep.
-const GRAVITY: f32 = 400.0;
+/// The room's downward acceleration at `aspect_ratio`, which residents keep.
+fn room_gravity(aspect_ratio: f32) -> f32 {
+    crate::arena::gravity(Layout::new(aspect_ratio))
+}
 
 fn plain() -> ClockState {
     plain_at(ASPECT)
@@ -277,7 +279,10 @@ fn settings(state: &ClockState) -> Option<(Vec2, f32)> {
 
 /// The settings residents build the arena's world with at `aspect_ratio`.
 fn residents_settings(aspect_ratio: f32) -> Option<(Vec2, f32)> {
-    Some((Vec2::new(0.0, -GRAVITY), Layout::new(aspect_ratio).meter()))
+    Some((
+        Vec2::new(0.0, -room_gravity(aspect_ratio)),
+        Layout::new(aspect_ratio).meter(),
+    ))
 }
 
 /// One frame with `actions`, in which every fixture's every ball keeps its
@@ -359,13 +364,14 @@ fn arena_contract_fixture_falls_rests_and_keeps_rolling_while_the_face_changes()
         "a resident of its own, and no floor until time moves"
     );
 
-    // Gravity: Clock's own, one tick at a time. The step integrates the
+    // Gravity: the room's, one tick at a time. The step integrates the
     // drop in substeps, so it lies between the two one-step bounds.
     keep(&mut state, 10, "free fall");
     let dropped = balls(&state)[0];
-    assert!((dropped.velocity.y + GRAVITY * 10.0 * DT).abs() < 1e-3);
+    let gravity = room_gravity(ASPECT);
+    assert!((dropped.velocity.y + gravity * 10.0 * DT).abs() < 1e-3);
     let drop = resting(250.0).y + 60.0 - dropped.position.y;
-    let unit = GRAVITY * DT * DT;
+    let unit = gravity * DT * DT;
     assert!((45.0 * unit..=55.0 * unit).contains(&drop), "fell {drop}");
     assert_eq!(own_floor(&state), 1, "the closed floor");
     assert_eq!(state.arena_accounting().bodies, 3);
@@ -528,7 +534,7 @@ fn arena_contract_fixture_stands_on_a_visits_course_and_stays_when_it_departs() 
     let over_ground = |x: f32| course.iter().any(|(min, max)| (min.x..max.x).contains(&x));
     assert!(over_ground(landed[0].position.x) && over_ground(landed[2].position.x));
     assert!(!over_ground(landed[1].position.x));
-    assert_eq!(keep(&mut state, 35, "the doors opening"), [(0, 1)]);
+    assert_eq!(keep(&mut state, 90, "the doors opening"), [(0, 1)]);
     for ball in balls(&state) {
         assert!(ball.position.distance_to(landed[ball.slot].position) < 0.1);
     }
@@ -650,16 +656,18 @@ fn arena_contract_fixture_admitted_while_paused_waits_for_time_to_move() {
     }
     assert_eq!(balls(&state), falling);
     keep(&mut state, 1, "time moving again");
+    let gravity = room_gravity(ASPECT);
     for (ball, before) in balls(&state).iter().zip(&falling) {
-        assert!((ball.velocity.y - (before.velocity.y - GRAVITY * DT)).abs() < 1e-3);
+        assert!((ball.velocity.y - (before.velocity.y - gravity * DT)).abs() < 1e-3);
     }
 }
 
 #[test]
-fn arena_contract_fixture_falls_at_clocks_gravity_in_a_visits_world() {
-    // At this width a duck's world falls slower than Clock's mechanics do.
+fn arena_contract_fixture_falls_at_the_rooms_gravity_in_a_visits_world() {
+    // A duck's world falls faster than the room does.
     let mut state = plain_at(1.0);
     let layout = Layout::new(1.0);
+    let room = room_gravity(1.0);
     assert_eq!(
         state.admit_arena_fixture(&[at_rest(Vec2::new(0.0, layout.floor_y + 300.0))]),
         Ok(0)
@@ -667,17 +675,14 @@ fn arena_contract_fixture_falls_at_clocks_gravity_in_a_visits_world() {
     toggle(&mut state, 1);
     keep(&mut state, 10, "a player's world");
     let gravity = state.arena.world().expect("the arena").gravity().y;
-    assert!(
-        gravity > -GRAVITY + 1.0,
-        "the duck's own gravity, {gravity}"
-    );
+    assert!(gravity < -room - 1.0, "the duck's own gravity, {gravity}");
     let [ball] = balls(&state)[..] else {
         panic!("one ball");
     };
-    assert!((ball.velocity.y + GRAVITY * 10.0 * DT).abs() < 1e-3);
+    assert!((ball.velocity.y + room * 10.0 * DT).abs() < 1e-3);
 
     // The player leaves, and the visit's settings go with it. The ball falls
-    // on at Clock's gravity throughout.
+    // on at the room's gravity throughout.
     toggle(&mut state, 1);
     let mut falling = 10;
     while state.duck_visit.is_some() {
@@ -691,7 +696,7 @@ fn arena_contract_fixture_falls_at_clocks_gravity_in_a_visits_world() {
         panic!("one ball");
     };
     assert!(
-        (ball.velocity.y + GRAVITY * falling as f32 * DT).abs() < 1e-3,
+        (ball.velocity.y + room * falling as f32 * DT).abs() < 1e-3,
         "{:?} after {falling} ticks",
         ball.velocity
     );
@@ -705,7 +710,7 @@ fn arena_contract_fixture_takes_its_floor_with_its_last_ball() {
     keep(&mut state, 30, "a ball beside soil");
     assert_eq!(own_floor(&state), 1);
     state.preview_event(ClockEventKind::Falling);
-    assert_eq!(keep(&mut state, 60, "the drain opening"), [(0, 0)]);
+    assert_eq!(keep(&mut state, 90, "the drain opening"), [(0, 0)]);
     assert!(state.arena_fixture(0).is_none(), "its last ball gone");
     assert!(state.arena.holds(Owner::Soil), "the soil keeps the arena");
     assert_eq!(own_floor(&state), 0, "with no floor of its own");

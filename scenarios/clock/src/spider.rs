@@ -39,13 +39,14 @@ use engine_rapier::{
 };
 
 use crate::{
-    arena::{ClockArena, MECHANICS_GRAVITY, Owner, Unavailable, ids::canonical},
+    arena::{ClockArena, Owner, Unavailable, ids::canonical},
     digit_surfaces::{DigitSurface, Footprint, SurfaceId, SurfaceSource},
     layout::Layout,
 };
 
-/// The spider's radius in pitches: a little smaller than a lit cell's 0.8.
-pub const RADIUS_PITCH: f32 = 0.3;
+/// The spider's radius in meters: it is a little narrower than a lit cell's
+/// 3.2 m.
+pub const RADIUS: f32 = 1.2;
 /// The width of the hatch in the ceiling, in pitches.
 pub const HATCH_WIDTH_PITCH: f32 = 4.0;
 /// How far above the view the beam over the hatch starts, in pitches.
@@ -345,7 +346,7 @@ pub(crate) struct SpiderFixture {
 impl SpiderFixture {
     /// The spider's radius at `layout`.
     pub(crate) fn radius(layout: Layout) -> f32 {
-        RADIUS_PITCH * layout.pitch
+        RADIUS * layout.meter()
     }
 
     /// The spider's limits at `layout`: the mechanic's own, with silk that
@@ -357,7 +358,7 @@ impl SpiderFixture {
         let radius = Self::radius(layout);
         let (_, beam_top) = FramePart::Beam.rect(layout);
         let reach = (beam_top.y - layout.floor_y) / radius + 2.0;
-        let spec = SpiderSpec::new(radius, MECHANICS_GRAVITY);
+        let spec = SpiderSpec::new(radius, crate::arena::gravity(layout));
         SpiderSpec {
             silk_range: spec.silk_range.max(reach),
             max_line: spec.max_line.max(reach),

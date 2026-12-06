@@ -551,7 +551,9 @@ fn a_followed_ball_is_lit_and_nothing_outside_the_pool_changes() {
     let mut state = clock(ClockEventProfile::Off, ClockLampMode::Lively, 7);
     let aspect = state.aspect_ratio();
     let steady = ClockScenario::render_frame(&state);
-    roll(&mut state, 3.0, 15.0);
+    // Slower than the other tests' ball, so the left lamp follows it for
+    // well over half a second.
+    roll(&mut state, 3.0, 12.0);
     let mut followed = 0;
     for _ in 0..3 * FIXED_HZ {
         ClockScenario::step(&mut state, &[], TICK);

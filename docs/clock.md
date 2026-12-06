@@ -6175,8 +6175,9 @@ Its module comment states the rules, and `arena_contract.rs` holds them:
   run: retained soil, and the development arena fixtures. The first claim
   builds the world and the last to let go takes it away. Each owner's bodies
   take identities from its own ranges in `arena::ids::canonical`, and an owner
-  that lets go takes only those. A visit brings its own gravity while it
-  holds the arena, and the residents' own returns once it has gone. The
+  that lets go takes only those. The residents' world pulls at the world
+  scale's 18 m/s² in the room's meters. A visit brings its own gravity while
+  it holds the arena, and the residents' own returns once it has gone. The
   solver's length unit is a meter of the room, whoever holds it.
 - **Claims are bounded.** Each owner declares a budget of bodies, colliders
   and joints. The arena holds at most **289 bodies / 321 colliders** and one
@@ -6364,9 +6365,15 @@ visit, admits a spider, sets its intent each tick and reads it back.
   closed or open at the drain. A visit's course is not a support in this
   release.
 - **Lifecycle.** The spider rides a departing cell until the cell is retired
-  as it leaves its slot, or until it is carried off the cell's drawn part on
-  the way, and then falls, or catches a cell of the new glyph within reach,
-  which is another surface. A glyph replaced by a reading, font or format
+  as it leaves its slot, until it is carried off the cell's drawn part on
+  the way, or until the glyph slides out from under its legs, and then falls,
+  or catches a cell of the new glyph within reach, which is another surface.
+  A slide drops the glyph nine cells in 0.8 s, at up to 340 m/s², faster than
+  legs measured in weights of the room's 18 m/s² can follow. A spider beside
+  a cell slips along it and parts from it as `overloaded` within a fifth of a
+  second. One beneath a cell is carried down: from a bottom cell to the
+  band's edge, and from a higher one until the glyph slows, when it parts as
+  `overloaded`. A glyph replaced by a reading, font or format
   change is retired under it the same way. A glyph that comes between the
   spider and its anchor cuts the line, as `obstructed`. Seconds and the colon
   change nothing. A reading or setting applied while paused is published at
@@ -6381,16 +6388,17 @@ visit, admits a spider, sets its intent each tick and reads it back.
   admitted beside soil and one fixture, or a visit, and refused beside two
   fixtures and a visit, as Meltdown is. A start inside the frame, the floor,
   a drawn cell or anything else solid, or outside the room, is refused as
-  `blocked` before anything is claimed. Once a visit has gone, Clock's own
-  gravity returns while the spider holds the arena, as it does for
+  `blocked` before anything is claimed. Once a visit has gone, the room's
+  own gravity returns while the spider holds the arena, as it does for
   residents alone.
-- **Size and pace.** The spider's radius is 0.3 pitch, a little under a
-  cell's 0.8, and its weights are measured under Clock's 400 units/s². The
-  arena rescales its gravity with the other resting owners' whenever a visit
-  changes the world's. Its silk reaches across the room from the floor to
-  the beam, and is let out and taken in at whatever pace crosses the room in
-  three and four seconds, so a small spider in a tall view still comes in
-  and goes out within a visit; it crawls at seven radii per second.
+- **Size and pace.** The spider's radius is 1.2 m, a little narrower than a
+  lit cell's 3.2 m. It falls at the room's 18 m/s², and its weights are
+  measured under it. The arena rescales its gravity with the other resting
+  owners' whenever a visit changes the world's. Its silk reaches across the
+  room from the floor to the beam, and is let out and taken in at whatever
+  pace crosses the room in three and four seconds, so a small spider in a
+  tall view still comes in and goes out within a visit; it crawls at seven
+  radii per second.
 
 `ClockState` takes `admit_spider(position)`, `set_spider_intent(intent)`,
 which is refused while a visit drives the spider, `spider_fixture_state()`

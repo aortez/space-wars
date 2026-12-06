@@ -901,7 +901,7 @@ fn surface_contract_falling_pieces_ride_their_bodies_and_come_home_as_themselves
     for font in FONTS {
         for aspect in ASPECTS {
             let context = format!("{font:?} at {aspect}");
-            let at = reading(12, 35, 10);
+            let at = reading(12, 36, 10);
             let mut state = clock(aspect, font, ClockTimeFormat::TwentyFourHour, at);
             let local = Vec2::new(0.25, 0.1);
             let mut markers = Markers::attach(&state, |_| Some(local));

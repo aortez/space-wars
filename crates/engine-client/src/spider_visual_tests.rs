@@ -27,7 +27,8 @@ fn spider_visit_renders_in_every_view_and_exports_frames() {
                 event_profile: ClockEventProfile::Off,
                 ..Default::default()
             },
-            7,
+            // A visit that swings in every view.
+            124,
         );
         ClockScenario::step(
             &mut state,

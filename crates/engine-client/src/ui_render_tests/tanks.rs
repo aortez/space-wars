@@ -485,7 +485,7 @@ fn tanks_blow_apart_and_turn_to_dirt() {
     // turret, both wheels and three pieces of hull. On the HyperPixel's 5:3,
     // in five, with two of hull.
     for (size, seed, patch, pieces) in
-        [((1024, 768), 3, (96, 72), 6), ((800, 480), 21, (64, 48), 5)]
+        [((1024, 768), 3, (96, 72), 6), ((800, 480), 50, (64, 48), 5)]
     {
         let viewport = Viewport::new(size.0 as f32, size.1 as f32);
         let end = record(face_fight(viewport, seed), |_| ()).len();
@@ -845,7 +845,7 @@ fn tanks_a_spaceling_rebuilds_its_tank_for_a_sudden_death() {
         ClockTanksSurvivorPhase as Phase,
     };
     let camera = Camera::new();
-    let seed = 18495;
+    let seed = 30849;
     // The left side of this fight is thrown clear and draws the rebuild, and
     // the winner lets the dirt be. The left tank loses at both sizes, so its
     // spaceling runs back to the tank's dirt, sees it crawl home and climbs
