@@ -35,7 +35,7 @@ fn live_clock_drain_splashes_render_and_clean_up() {
                 Duration::ZERO,
             );
             let end = if kind == ClockEventKind::Rain {
-                2520
+                scenario_clock::EVENT_CATALOG[ClockEventKind::Rain as usize].duration_ticks
             } else {
                 scenario_clock::MELTING_TICKS
                     + scenario_clock::DRAINING_TICKS

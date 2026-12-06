@@ -32,19 +32,6 @@ pub(crate) fn drain_splash(seed: u64) -> SplashConfig {
     }
 }
 
-/// The drain splash for water that still falls at the room's old pull, Rain's
-/// and the drain testbed's.
-pub(crate) fn old_drain_splash(seed: u64) -> SplashConfig {
-    SplashConfig {
-        interval: 0.25,
-        variation: Some(SplashVariation {
-            seed,
-            max_interval: 0.55,
-        }),
-        ..SplashConfig::default()
-    }
-}
-
 /// Water that falls at the room's pull. The engine's damping and speed limit
 /// were set for the room's old pull of 400 units a second squared, 85 m/s² on
 /// the cabinet; they are 0.8 and 1000 slowed by sqrt(85 / 18), 2.17, so that
@@ -353,9 +340,15 @@ impl ResponsiveFloor {
             }
         }
         let speed = if target > self.opening { 0.16 } else { 0.06 };
-        self.opening
-            + (target - self.opening)
-                .clamp(-(speed * dt).min(safe_step), (speed * dt).min(safe_step))
+        let limit = (speed * dt).min(safe_step);
+        let next = self.opening + (target - self.opening).clamp(-limit, limit);
+        // The panels move only by more than 1e-9: land on the target rather
+        // than stop a rounding residue short of it, which they then keep.
+        if (target - next).abs() <= 1e-9 {
+            target
+        } else {
+            next
+        }
     }
 
     /// The passive and player duck use identical panel poses and persistent IDs.

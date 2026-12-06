@@ -195,7 +195,7 @@ fn automatic_wet_visits_replay_and_cleanup_without_restarting_rain() {
                 if let Some(rain) = a.rain_state() {
                     assert!(rain.duck_course && rain.duck_joined);
                     assert_eq!(rain.duck_spawns, 0);
-                    assert!(rain.parcels <= 512);
+                    assert!(rain.parcels <= 1100);
                     let accounted = rain.pooled_microunits
                         + rain.in_flight_microunits
                         + rain.drained_microunits

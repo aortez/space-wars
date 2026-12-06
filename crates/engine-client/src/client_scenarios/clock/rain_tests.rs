@@ -102,8 +102,10 @@ fn rain_is_visible_in_both_render_paths_and_leaves_the_clock_face_readable() {
                 .state
                 .rain_state()
                 .is_some_and(|r| r.duck_position_milli.is_some());
+            // The rain's moments, then the drain's, 2.17 times as far in as at
+            // the room's old pull, and the cleanup's.
             if ![
-                60, 360, 480, 540, 660, 900, 1100, 1230, 2400, 2470, duration,
+                60, 360, 480, 540, 660, 900, 1100, 1265, 3804, 3874, duration,
             ]
             .contains(&tick)
             {
@@ -126,10 +128,10 @@ fn rain_is_visible_in_both_render_paths_and_leaves_the_clock_face_readable() {
                     .iter()
                     .map(|l| l.primitives.len())
                     .sum::<usize>()
-                    // 320 columns × fill/edge, 512 parcels × at most four
+                    // 320 columns × fill/edge, 1100 parcels × at most four
                     // ribbon primitives, plus the face, duck and arena.
                     // Plus the wooden surround and bounded cell halos.
-                    <= 3600,
+                    <= 6000,
                 "unbounded Rain scene: {viewport:?}, tick={tick}"
             );
             assert!(

@@ -15,7 +15,7 @@ fn catalog_covers_every_kind_once_and_has_bounded_timing() {
             ClockEventKind::Duck => 68 * 60,
             ClockEventKind::Crow => 22 * 60,
             ClockEventKind::Tanks => tanks::MAX_TICKS,
-            ClockEventKind::Rain => 42 * 60,
+            ClockEventKind::Rain => 66 * 60,
             ClockEventKind::Meltdown => 19 * 60,
             ClockEventKind::Aquarium => 81 * 60,
             ClockEventKind::Spider => 65 * 60,

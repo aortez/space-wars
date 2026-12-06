@@ -1,6 +1,6 @@
 //! Deterministic land, pool, and low-bank fixtures using the production actor.
 use super::*;
-use engine_water::{Boundary, PoolSpec, WaterConfig};
+use engine_water::{Boundary, PoolSpec};
 use planner::Surface;
 
 fn flat_player(aspect: f32, direction: f32) -> TestDuck {
@@ -30,7 +30,7 @@ fn pool(duck: &TestDuck, depth: f32) -> WaterWorld {
     let half = duck.width * 0.5;
     let columns = 64;
     let mut water = WaterWorld::new(
-        WaterConfig::default(),
+        crate::floor::responsive::water_config(duck.layout),
         vec![PoolSpec {
             left: f64::from(-half),
             column_width: f64::from(duck.width) / columns as f64,
@@ -304,8 +304,11 @@ fn swim_can_clear_a_low_bank_that_paddling_alone_cannot() {
                 Vec2::ZERO,
             ));
             let geometry = arena::CourseGeometry::from_terrain(&duck.terrain);
-            let mut water =
-                WaterWorld::new(WaterConfig::default(), geometry.water_pools()).unwrap();
+            let mut water = WaterWorld::new(
+                crate::floor::responsive::water_config(duck.layout),
+                geometry.water_pools(),
+            )
+            .unwrap();
             let wet_pool = usize::from(direction < 0.0);
             let columns = water.pools()[wet_pool]
                 .columns()

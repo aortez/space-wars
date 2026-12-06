@@ -211,10 +211,12 @@ const CROW_VISIT_TICKS: u64 =
 const CROW_RETARGET_TICK: u64 = 10 * 60;
 
 /// How far into a rain fixture's shower its crows come: its 20 seconds of
-/// rain are over and its last drops have landed. Crows that came while drops
-/// fell would leave soaked within seconds, and shy ones would turn back as
-/// they came, so they would share the water for no window worth timing.
-const RAIN_CROWS_COME_TICK: u64 = 24 * 60;
+/// rain are over, and its last drops and the runoff from the digits have
+/// come down, nine seconds later at the world's pull. Crows that came while
+/// drops fell would leave soaked within seconds, and shy ones would turn
+/// back as they came, so they would share the water for no window worth
+/// timing.
+const RAIN_CROWS_COME_TICK: u64 = 29 * 60;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClockBenchmarkConfig {

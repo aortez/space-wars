@@ -75,7 +75,10 @@ fn hardy_crows_finish_hops_through_rain_puddles_on_digit_tops() {
     let mut wet_hops_by_layout = Vec::new();
     for aspect_ratio in [4.0 / 3.0, 5.0 / 3.0, 0.6] {
         let mut layout_hops = 0;
-        for seed in 0..8 {
+        // At the world's pull the puddles on digit tops are deeper, 1.05 cells
+        // at the 95th percentile where they were 0.65, and more are beyond a
+        // Hardy crow's 0.85. On portrait the first wet landing is seed 11's.
+        for seed in 0..16 {
             let mut state = ClockScenario::init(
                 ClockConfig {
                     aspect_ratio,

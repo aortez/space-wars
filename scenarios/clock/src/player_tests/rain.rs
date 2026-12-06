@@ -28,7 +28,7 @@ fn ledger(state: &ClockState) {
     let water = &rain(state).water;
     let s = water.stats();
     assert!((s.injected - s.pooled - s.in_flight - s.drained - s.reclaimed).abs() < 1e-6);
-    assert!(s.parcels <= 512);
+    assert!(s.parcels <= 1100);
     assert!(water.pools().len() <= 103);
     assert!(
         water

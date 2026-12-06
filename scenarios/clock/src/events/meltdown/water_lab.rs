@@ -5,7 +5,7 @@ use engine_rapier::{
     buoyancy::{BuoyancyConfig, BuoyancyReport, BuoyantBody},
     world::{
         BodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec, PhysicsId,
-        PhysicsWorld, PhysicsWorldConfig,
+        PhysicsWorld,
     },
 };
 use engine_water::{
@@ -100,13 +100,7 @@ impl WaterLab {
                 }
             }
         }
-        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
-            gravity: Vec2::new(0.0, -400.0),
-            length_unit: layout.meter(),
-            max_ccd_substeps: 2,
-            collect_events: false,
-            ..PhysicsWorldConfig::default()
-        });
+        let mut world = PhysicsWorld::new(crate::arena::mechanics_config(layout));
         world.reserve(4, 10, 0);
         let entity = PhysicsId::new(1000);
         let colliders: Vec<_> = supports
@@ -339,11 +333,15 @@ impl WaterLab {
         let Some(piston) = &self.piston else {
             return;
         };
+        // The piston waits, lowers, holds and rises over 1, 1.5, 1.5 and 1.5 s
+        // at the room's old pull, 2.17 times as long at the world's.
+        const WAIT: u64 = 130;
+        const MOVE: u64 = 195;
         let t = match tick {
-            0..=60 => 0.0,
-            61..=150 => (tick - 60) as f32 / 90.0,
-            151..=240 => 1.0,
-            241..=330 => 1.0 - (tick - 240) as f32 / 90.0,
+            0..=WAIT => 0.0,
+            _ if tick <= WAIT + MOVE => (tick - WAIT) as f32 / MOVE as f32,
+            _ if tick <= WAIT + 2 * MOVE => 1.0,
+            _ if tick <= WAIT + 3 * MOVE => 1.0 - (tick - WAIT - 2 * MOVE) as f32 / MOVE as f32,
             _ => 0.0,
         };
         let t = t * t * (3.0 - 2.0 * t);

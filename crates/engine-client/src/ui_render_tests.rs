@@ -795,7 +795,16 @@ fn clock_crow_renders_visible_perches_hops_and_shared_events_on_device_layouts()
                     _ => ClockAction::preview_event(ClockEventKind::Falling),
                 };
                 ClockScenario::step(&mut state, &[action], Duration::ZERO);
-                for _ in 0..if name == "leaving" { 20 } else { 180 } {
+                // Under a heavy shower at the world's pull more drops are in
+                // the air at once, and a shy crow gives up its perches sooner:
+                // it leaves about 1.6 s in on the Picade, where at the room's
+                // old pull it kept trying past 3.
+                let steps = match name {
+                    "leaving" => 20,
+                    "rain" => 60,
+                    _ => 180,
+                };
+                for _ in 0..steps {
                     ClockScenario::step(&mut state, &[], Duration::from_millis(16));
                 }
             } else {

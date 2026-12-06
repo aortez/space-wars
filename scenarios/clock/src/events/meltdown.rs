@@ -26,12 +26,13 @@ use crate::{
 pub const MAX_MELTDOWN_CELLS: usize = crate::fonts::MAX_DIGIT_CELLS + crate::meridiem::MAX_CELLS;
 pub const WATER_COLUMNS: usize = 128;
 // Moving banks release uncovered strips as well as ordinary overflow. Keep a
-// fixed ceiling with room for both; stationary development labs stay at 128.
+// fixed ceiling with room for both; stationary development labs need less.
 // Water leaves an edge a parcel a tick, and a parcel falls 2.17 times as long
 // at the world's pull as at the room's old one, so the ceiling is 2.17 times
 // the old 192.
 pub const MAX_SPILL_PARCELS: usize = 417;
-const LAB_SPILL_PARCELS: usize = 128;
+/// The water labs' ceiling, 2.17 times the old 128 for the same reason.
+const LAB_SPILL_PARCELS: usize = 278;
 /// How long the blocks fall and melt. It, the drain and the refill were 3 s,
 /// 4 s and 1.5 s at the room's old pull of 85 m/s² on the cabinet, and are
 /// 2.17 times as long at the world's 18 m/s², sqrt(85 / 18), so each keeps its
@@ -325,7 +326,7 @@ impl MeltdownEvent {
             WaterConfig {
                 exit_y: layout.bounds_min.y as f64,
                 max_parcels: LAB_SPILL_PARCELS,
-                ..WaterConfig::default()
+                ..crate::floor::responsive::water_config(layout)
             },
             specs,
         )

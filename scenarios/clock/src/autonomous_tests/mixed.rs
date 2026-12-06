@@ -233,7 +233,7 @@ fn check_state(state: &ClockState, case: Case, tick: u64) {
     if let Some(rain) = state.rain_state() {
         assert!(rain.duck_course && rain.duck_joined);
         assert_eq!(rain.duck_spawns, 0);
-        assert!(rain.parcels <= 512);
+        assert!(rain.parcels <= 1100);
         let accounted = rain.pooled_microunits
             + rain.in_flight_microunits
             + rain.drained_microunits
@@ -572,17 +572,9 @@ fn mixed_event_smoke() {
                 // Retain the strong recovery/landing/exit checks using known
                 // recovery fixtures for this geometry, not weaker assertions.
                 // Every old seed-42 case remains in the full 240-visit matrix.
-                // At the world's pace a falling digit knocks portrait's seed-42
-                // Careful duck into a gap before it lands again; seed 11 is the
-                // first at which both portrait ducks recover, land and exit.
-                // Under Falling's slower bars the Picade's seed-0 ducks stand
-                // 675 ticks on a warm-up jump a bar blocked; seed 1 is the
-                // first at which both pass.
-                seed: match layout {
-                    "portrait" => 11,
-                    "picade" => 1,
-                    _ => 0,
-                },
+                // At the world's pace both ducks of seed 0 recover, land and
+                // exit on every layout.
+                seed: 0,
                 profile,
                 amount: ClockRainAmount::Heavy,
                 sequence: Sequence::Mixed,
@@ -680,14 +672,15 @@ fn mixed_event_sweep() {
 fn opening_exit_flap_recovers_real_footing_after_rain_clears() {
     for (layout, aspect) in LAYOUTS {
         // At the world's pace the duck reaches the exit at another moment of
-        // the panel's swing. No Flowing duck of seeds 0 to 15 touches it as it
-        // leaves, and the seed-2 Careful duck walks into it on the last bank.
+        // the panel's swing. Of the Careful and Flowing ducks of seeds 0 to 15,
+        // in light and heavy showers, only the seed-4 Flowing duck in a heavy
+        // one walks into it and recovers on all three layouts.
         let row = run(Case {
             layout,
             aspect,
-            profile: ClockDuckJumpProfile::Careful,
-            seed: 2,
-            amount: ClockRainAmount::Light,
+            profile: ClockDuckJumpProfile::Flowing,
+            seed: 4,
+            amount: ClockRainAmount::Heavy,
             sequence: Sequence::RainCleared,
         });
         assert!(

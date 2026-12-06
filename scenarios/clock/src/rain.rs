@@ -27,7 +27,10 @@ use surfaces::{DigitSurfaces, PARCELS};
 const SOURCE_LIMIT: usize = PARCELS - RELEASE_SLOTS - 2;
 
 pub const RAINING_TICKS: u64 = 20 * 60;
-pub const DRAIN_TICKS: u64 = 20 * 60;
+/// The drain waits on falling water: it was 20 s at the room's old pull and is
+/// 2.17 times as long at the world's. The rain and the cleanup are the
+/// event's own times.
+pub const DRAIN_TICKS: u64 = 2604;
 pub const CLEAR_TICKS: u64 = 120;
 pub const RAIN_TICKS: u64 = RAINING_TICKS + DRAIN_TICKS + CLEAR_TICKS;
 // Floor pools step first. Leave their two new outfalls room even when a wet
@@ -36,8 +39,11 @@ pub const RAIN_TICKS: u64 = RAINING_TICKS + DRAIN_TICKS + CLEAR_TICKS;
 const OPEN_TICKS: u64 = 36;
 const CLOSE_TICKS: u64 = 24;
 const DEPTH_TICKS: u64 = 30;
-const DROP_SPEED: f32 = 220.0;
-const DROP_DURATION: f64 = 0.06;
+/// The speed a drop leaves the canopy at, and how long its streak lasts: 220
+/// units a second and 0.06 s at the room's old pull, slowed by 2.17 as the
+/// fall is.
+const DROP_SPEED: f32 = 101.4;
+const DROP_DURATION: f64 = 0.13;
 
 pub(crate) enum RainArena {
     Responsive(ResponsiveFloor),

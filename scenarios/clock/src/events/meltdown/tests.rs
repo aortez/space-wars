@@ -119,7 +119,7 @@ fn dynamic_tank_previews_float_sink_replay_and_clean_up() {
                 if !mode.has_displacement() {
                     assert_eq!(stats.displaced, 0.0);
                 }
-                if elapsed == 360 {
+                if elapsed == 781 {
                     if mode.is_rotating_tank() {
                         assert!(peak_tilt > 0.5);
                         assert!(
@@ -179,7 +179,7 @@ fn dynamic_tank_previews_float_sink_replay_and_clean_up() {
             assert_eq!((a.body_count(), a.collider_count()), (0, 0));
             for resize in [false, true] {
                 a = make();
-                for _ in 0..210 {
+                for _ in 0..456 {
                     tick(&mut a);
                 }
                 if resize {
@@ -252,7 +252,7 @@ fn mixed_tank_previews_contact_replay_pause_and_release_all_bodies() {
                     let pose = lab.world.motion(body.body.body()).unwrap();
                     assert!(pose.position.x.is_finite() && pose.position.y.is_finite());
                 }
-                if elapsed == 360 && mode.has_displacement() {
+                if elapsed == 781 && mode.has_displacement() {
                     assert!(stats.displaced > 0.0);
                 }
                 if elapsed % 30 == 0 {
@@ -278,7 +278,7 @@ fn mixed_tank_previews_contact_replay_pause_and_release_all_bodies() {
             assert_eq!((a.body_count(), a.collider_count()), (0, 0));
             for resize in [false, true] {
                 a = make();
-                for _ in 0..210 {
+                for _ in 0..456 {
                     tick(&mut a);
                 }
                 if resize {
@@ -409,13 +409,14 @@ fn displacement_preview_replays_and_drives_the_observer_without_changing_liquid(
                 .map(|c| c.surface)
                 .sum::<f64>()
                 / spec.bed.len() as f64;
-            if elapsed == 210 {
+            // The piston is down from tick 325 to 520 and back up by 715.
+            if elapsed == 456 {
                 let p = lab.piston.as_ref().unwrap();
                 let area = 4.0 * p.half_extents.x as f64 * p.half_extents.y as f64;
                 assert!((s.displaced - area).abs() < 1e-6);
                 assert!((mean - reference - area / width).abs() < 1e-4);
             }
-            if elapsed == 360 {
+            if elapsed == 781 {
                 assert_eq!(s.displaced, 0.0);
                 assert!((mean - reference).abs() < 1e-4);
             }
@@ -454,7 +455,7 @@ fn displacement_preview_replays_and_drives_the_observer_without_changing_liquid(
         assert!(ripples > 1.0);
         assert!(a.meltdown_state().is_none());
         assert_eq!((a.body_count(), a.collider_count()), (0, 0));
-        for elapsed in [90, 210, REFILL_AT + 65] {
+        for elapsed in [195, 456, REFILL_AT + 65] {
             a = make(ClockWaterLab::Displacement);
             for _ in 0..elapsed {
                 tick(&mut a);
@@ -464,7 +465,7 @@ fn displacement_preview_replays_and_drives_the_observer_without_changing_liquid(
             assert_eq!((a.body_count(), a.collider_count()), (0, 0));
         }
         a = make(ClockWaterLab::Displacement);
-        for _ in 0..210 {
+        for _ in 0..456 {
             tick(&mut a);
         }
         ClockScenario::step(
@@ -763,7 +764,7 @@ fn pool_passes_are_symmetric_nonnegative_and_conservative() {
         WaterConfig {
             max_parcels: MAX_SPILL_PARCELS,
             exit_y: f64::from(Layout::new(800.0 / 480.0).bounds_min.y),
-            ..WaterConfig::default()
+            ..crate::floor::responsive::water_config(Layout::new(800.0 / 480.0))
         },
         floor.shape.pools_at(floor.opening).into(),
     )

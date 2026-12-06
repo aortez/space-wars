@@ -29,9 +29,11 @@ pub use spill::{SpillRibbon, SpillSource};
 // 128 full-sized water grids. Scratch is sized to actual pools at construction.
 // A sampled Clock face can expose 216 small ledges plus its floor. Allocation
 // still follows actual specs; these are validation ceilings, not preallocation.
+// Clock's Rain keeps 1100 parcels: its drops fall 2.17 times as long at the
+// world's 18 m/s² as at the room's old pull, so more are in flight at once.
 pub const MAX_POOLS: usize = 256;
 pub const MAX_COLUMNS: usize = 1024;
-pub const MAX_PARCELS: usize = 512;
+pub const MAX_PARCELS: usize = 2048;
 pub const MAX_STEP: f64 = 1.0 / 30.0;
 const SUBSTEP: f64 = 1.0 / 240.0;
 const MAX_AMOUNT: f64 = 1.0e12;

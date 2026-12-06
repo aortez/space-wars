@@ -684,7 +684,7 @@ All digit effects, collision shapes, collecting rain ledges and marquee time
 content consume the same glyph masks. Falling retains seven stable pieces per
 digit; Explosion and Meltdown have room for all 216 grid cells plus AM/PM.
 Denser rain faces reserve space for their maximum lit-cell release and batch
-runoff proportionally, retaining the 512-parcel ceiling. Heavy-rain tests cover
+runoff proportionally, retaining the 1100-parcel ceiling. Heavy-rain tests cover
 all faces, three layouts and three seeds through a wet time change, checking
 full delivery, water conservation and bounded source backpressure.
 
@@ -1171,7 +1171,7 @@ the Off profile still disables every automatic event.
 | `marquee` | Composed content motion and lighting, no physics | 12 s, including 0.75 s fades | 20 s |
 | `digit-slide` | Changed digits roll down inside clipped slots, no physics | 1.73 s | 2 s |
 | `cell-swap` | Occupied cells shuffle or exchange mirrored positions, no physics | 1 s, plus up to 0.25 s to reconcile a changed time | 20 s |
-| `rain` | Variable showers, pools and a passive rubber duck | 20 s rain + 20 s drain + 2 s cleanup | 45 s |
+| `rain` | Variable showers, pools and a passive rubber duck | 20 s rain + 43.4 s drain + 2 s cleanup | 45 s |
 | `crow` | One visitor with wingbeat flight, perching and hopping on lit digit tops | At most 22 s, including departure | 30 s after departure |
 | `explosion` | Individual digit/AM-PM blocks scatter and bounce | 0.6 s warning + 6.2 s burst + 2.6 s reform | 45 s |
 | `spider` | One visitor on a silk line, climbing and swinging on the digits in the run's arena | At most 65 s including departure, with up to 22 s more to finish leaving | 30 s after departure |
@@ -4326,6 +4326,18 @@ reach that threshold, so no duck appears. The entrance door closes and disappear
 release. With an existing automatic/player visit, Rain instead shares its
 course and suppresses this extra passive actor (see automatic visits below).
 
+Rain falls at the world's 18 m/s², as Meltdown's and the Aquarium's water does.
+The 20 seconds of rain and the 2 seconds of cleanup are the event's own; only
+the drain is paced by the water's fall. It took 20 seconds at the room's old
+pull and is 2.17 times as long at the world's, sqrt(85 / 18) on the cabinet:
+43.4 seconds. A drop leaves the canopy at 101.4 units a second with a
+0.13-second streak, 220 and 0.06 at the old pull. The floor's panels open no
+faster than the water can follow them, so at the world's pull they open more
+slowly. On the cabinet a heavy shower opens the floor fully at 14.5 seconds and
+releases the duck at 9.4 to 10.2 seconds; 90% has drained 25.5 seconds into
+the drain and 94.8% by its end. A light shower has drained 58.6% by the drain's
+end, and the cleanup reclaims the rest.
+
 The rubber duck is a passive dynamic Rapier box with density 0.45 relative to
 water. Existing `BuoyantBody` integration applies buoyancy, flow-relative drag
 and torque to its actual pose. There is no swimming AI, surface snapping or
@@ -4335,9 +4347,13 @@ This is one-way coupling: the duck does not displace water yet, and falling
 parcels do not directly push it. Future player/bot forces can be applied at the
 same physical-body boundary without replacing the flotation model.
 
-With Classic, the event uses **320 columns, at most 512 water parcels, and one dynamic body**:
+With Classic, the event uses **320 columns, at most 1100 water parcels, and one dynamic body**:
 128 floor columns plus 192 digit columns; 192 parcel slots are protected for
-atomic digit retirement. With a duck there are four bodies/five colliders: one
+atomic digit retirement. A drop falls 2.17 times as long at the world's pull as
+at the room's old one, 3.24 times on a portrait display, so more are in flight:
+at most 769 at once, on a portrait display, where there were at most 283. With
+its release slots, Sans on a portrait display needs 979 of the 1100; at the old
+pull Classic needed at most 477 of 512. With a duck there are four bodies/five colliders: one
 duck, two persistent moving panels and a fixed pair of side walls. The rigid
 world is the run's arena, which the visit claims and lets go when it exits; the
 world goes with it unless residents keep the arena.
@@ -4571,11 +4587,13 @@ rounding of diagnostic micro-units.
 
 `RetainedDrainFixture` isolates full (355-unit), half-full (177.5-unit), and
 shallow (10-unit) loads using the actual actuator, without fish or cleanup.
-Eight seconds at 60 Hz drains 91.49%, 84.63%, and 35.13%; 30 Hz controls are
-within 0.11 percentage points. Both avoid capacity stalls. At 120 Hz, the
-production 128-slot budget limits drainage to 77.00%, 74.96%, and 33.14%; the
-floor defers conservatively. A 256-slot diagnostic control at 120 Hz avoids
-stalls and drains 91.48%, 84.62%, and 35.11%. Production remains 60 Hz/128 slots.
+At the world's pull sixteen seconds at 60 Hz drain 92.35%, 86.10%, and 37.47%,
+where eight seconds drained 91.49%, 84.63%, and 35.13% at the room's old one;
+30 Hz controls are within 0.06 percentage points. Both avoid capacity stalls. At
+120 Hz, the production 278-slot budget limits drainage to 88.45%, 85.54%, and
+36.71%; the floor defers conservatively. A 556-slot diagnostic control at 120 Hz
+avoids stalls and drains 92.35%, 86.10%, and 37.47%. Production remains 60
+Hz/278 slots.
 
 #### Diagnostics and reproduction
 
@@ -4761,13 +4779,16 @@ their live, anchored face and fixed source volume.
 
 The standalone Meltdown ceiling is **239 cells** (216 digit-grid cells plus at most 23
 AM/PM pixels; Classic uses at most 119), **128 columns and 417 spill parcels**, with no Rapier bodies.
-The slots beyond the labs' 128 accommodate water released by retracting floor
+The slots beyond the labs' 278 accommodate water released by retracting floor
 edges as well as ordinary overflow. Water leaves an edge a parcel a tick, and a
 parcel falls 2.17 times as long at the world's pull as at the room's old one,
 so the ceiling is 2.17 times the old 192. Optional impact spray is reduced once
 69 parcels are live, 2.17 times the old 32; its volume goes to the bank/gap
 rather than being deleted.
-Stationary development water labs retain their 128-parcel ceiling.
+Stationary development water labs have 278 parcels, 2.17 times their old 128,
+for the same reason, and their water falls at the world's pull as Meltdown's
+does; the displacement lab's piston waits 2.17 seconds and lowers, holds and
+rises over 3.25 seconds each, where it took 1 and 1.5 at the old pull.
 Each 60 Hz tick uses four bounded pool substeps. Overflow travels as ballistic
 parcels: the renderer stretches/thins their ribbons with falling speed, and the
 model can collect them in a lower basin. Water is counted as drained only after
@@ -5271,7 +5292,7 @@ pressure, parcel/duck collision, or a second fluid simulation. Water and renderi
 derive from the same immutable course slabs; geometry is copied only at visit/event
 boundaries. No per-tick geometry allocations or second Rapier world are added.
 At most seven course pools plus 216 digit pools use at most 567 water columns and
-the existing 512-parcel budget. Starting/replacing/ending Rain preserves a live
+the existing 1100-parcel budget. Starting/replacing/ending Rain preserves a live
 duck; dismissing/falling/exiting preserves Rain and its course. A new visit can
 reuse that wet course. Rain finishing with no player releases the last floor claim.
 **Joining ordinary Rain:** Starting a visit during an existing shower uses its
@@ -5644,7 +5665,7 @@ Baseline (2026-09-23, unchanged controller and 35-second visit limit):
 All 33 mixed falls occurred during Falling/Meltdown; a terminal snapshot is not
 proof of the precise collision that caused a fall. All 12 mixed timeouts had
 recovered and were still navigating. Among the Rain timeouts, 18 were paddling,
-28 were in water recovery, and 14 were navigating again. Rain lasts **42 seconds**
+28 were in water recovery, and 14 were navigating again. Rain lasts **65.4 seconds**
 including drainage/clearing, longer than an AI visit; timeout alone does not show
 a broken controller. The longest stationary dry stretch in this sweep was 211
 ticks (3.52 seconds). All dry/clear-weather controls exited, so this pass adds
@@ -5782,7 +5803,7 @@ movement tuning was changed. Re-running the same 240 cases against #112 gives:
 
 Every dry and clear-weather control still exits; all cases retain replay,
 resource bounds, material accounting and cleanup checks. Rain-only visits still
-have the existing 35-second duck deadline inside a 42-second shower. This visual
+have the existing 35-second duck deadline inside a 65-second shower. This visual
 change is **not an AI improvement**: some mixed encounters improve, others now
 fall, and more rain-only visits time out. No cases were removed from the matrix.
 

@@ -96,12 +96,14 @@ fn responsive_floor_lab_captures_load_opening_and_passive_hull_exit() {
     let mut fixture = ResponsiveFloorFixture::new(7.0, true);
     let viewport = Viewport::new(1200.0, 660.0);
     let mut peak = 0.0_f64;
-    for tick in 0..=2400 {
+    // The floor recloses within 5200 ticks at the world's pull; 2400 were
+    // enough at the room's old one.
+    for tick in 0..=5200 {
         if tick > 0 {
             fixture.step(if tick < 600 { 1.0 } else { 0.0 });
         }
         peak = peak.max(fixture.opening);
-        if ![0, 60, 120, 240, 480, 600, 900, 1500, 2400].contains(&tick) {
+        if ![0, 60, 120, 240, 260, 480, 600, 900, 1500, 5200].contains(&tick) {
             continue;
         }
         let mut frame = fixture.frame();
@@ -117,9 +119,10 @@ fn responsive_floor_lab_captures_load_opening_and_passive_hull_exit() {
         if tick <= 240 {
             assert!(pixels.as_slice().iter().filter(|p| is_water(**p)).count() > 100);
         }
-        if tick == 120 {
+        if tick == 260 {
             // Central merged jet, world y=-15..-50. A previously detached
             // collision slice left several completely dry pixel rows here.
+            // 2 s in at the room's old pull, 2.17 times as far at the world's.
             for row in 360..=570 {
                 assert!(
                     (594..=606).any(|x| is_water(pixels.as_slice()[row * 1200 + x])),
@@ -328,12 +331,18 @@ fn digit_rain_lab_captures_production_renderers() {
         cascade_pixels(&raster(&DigitRainFixture::new(1, 7).frame(), viewport)),
         0
     );
+    // At the world's pull the drips come down in pulses: look for water
+    // between the bars in the half second up to each moment, not in one frame.
+    let mut last_wet = 0;
     for tick in 1..=600 {
         if tick >= 360 && fixture.digit() != 1 {
             // A valid digit can only be deferred by release-capacity pressure.
             let _ = fixture.set_digit(1);
         }
         fixture.step(tick < 480);
+        if tick < 480 && cascade_pixels(&raster(&fixture.frame(), viewport)) > 0 {
+            last_wet = tick;
+        }
         if ![120, 240, 359, 361, 420, 600].contains(&tick) {
             continue;
         }
@@ -348,9 +357,11 @@ fn digit_rain_lab_captures_production_renderers() {
         assert!(vector.len() <= 2400);
         // Water in the otherwise empty vertical interval between the middle
         // and bottom bars. This runs in CI, not only during artifact export.
-        let wet = cascade_pixels(&pixels);
         if tick < 480 {
-            assert!(wet > 0, "no visible cascading water at tick {tick}");
+            assert!(
+                tick - last_wet <= 30,
+                "no visible cascading water in the half second to tick {tick}"
+            );
         } else {
             // Two seconds after rain stops there needn't be a drop between
             // these bars. Unlike the unbatched control, thin residual films
@@ -476,7 +487,10 @@ fn live_clock_rain_captures_wet_digits_and_a_time_correction_on_both_layouts() {
         );
         let viewport = Viewport::new(w as f32, h as f32);
         let mut dry = ClockScenario::init(config, 7);
-        for tick in 1..=2520 {
+        let end = scenario_clock::EVENT_CATALOG[ClockEventKind::Rain as usize].duration_ticks;
+        // The 20 s of rain keep their moments; the drain's are 2.17 times as
+        // far in as at the room's old pull, and it ends at 3804, was 2400.
+        for tick in 1..=end {
             let reading = ClockReading::new(
                 if tick < 600 { 8 } else { 11 },
                 if tick < 600 { 8 } else { 11 },
@@ -488,7 +502,7 @@ fn live_clock_rain_captures_wet_digits_and_a_time_correction_on_both_layouts() {
                 &[ClockAction::set_reading(reading)],
                 Duration::from_nanos(16_666_667),
             );
-            if tick == 2520 {
+            if tick == end {
                 assert!(state.rain_state().is_none());
                 assert_eq!(state.floor_mode(), engine_common::ClockFloorMode::Closed);
                 assert_eq!((state.body_count(), state.collider_count()), (0, 0));
@@ -498,7 +512,7 @@ fn live_clock_rain_captures_wet_digits_and_a_time_correction_on_both_layouts() {
                 );
                 continue;
             }
-            if ![300, 599, 601, 660, 1200, 1600, 2399, 2519].contains(&tick) {
+            if ![300, 599, 601, 660, 1200, 2068, 3803, end - 1].contains(&tick) {
                 continue;
             }
             let rain = state.rain_state().unwrap();
@@ -538,7 +552,7 @@ fn live_clock_rain_captures_wet_digits_and_a_time_correction_on_both_layouts() {
                 .zip(dry_pixels.as_slice())
                 .filter(|(p, dry)| is_water(**p) && !is_water(**dry))
                 .count();
-            if tick <= 1600 {
+            if tick <= 2068 {
                 assert!(
                     wet > 20,
                     "missing live water: {w}x{h} tick={tick} wet={wet}"

@@ -28,7 +28,7 @@ fn rain_emits_below_the_canopy_and_above_the_centered_digits_without_extra_physi
                     .max((drop.volume as f32).sqrt());
                 assert!(drop.position.y + half_height <= layout.canopy_y + 1e-4);
                 assert!(drop.position.y - half_height > -layout.face_origin.y);
-                assert_eq!(drop.velocity, Vec2::new(0.0, -220.0));
+                assert_eq!(drop.velocity, Vec2::new(0.0, -101.4));
             }
             assert_eq!(event.physics_counts(), (0, 0));
             let stats = event.water.stats();
