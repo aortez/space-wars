@@ -2690,7 +2690,7 @@ impl ClockState {
         }
         // So does the floor under resting residents, which keeps the layout
         // they last fitted while they do not fit the view, and so do the
-        // world's settings once a visit has gone.
+        // world's settings.
         let fitted = self.arena.floor_layout(layout);
         self.arena
             .bind_floor(self.active_event.as_ref(), self.floor.geometry(fitted));

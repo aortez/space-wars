@@ -192,7 +192,6 @@ impl Damage {
         layout: Layout,
         segments: &mut [SegmentState],
         surfaces: &mut SurfaceLedger,
-        gravity_scale: f32,
         burst: Vec2,
         velocity: Vec2,
     ) {
@@ -277,7 +276,6 @@ impl Damage {
                     position: center,
                     linear_velocity: launch,
                     angular_velocity: self.rng.random_range(-4.0..4.0),
-                    gravity_scale,
                     linear_damping: 0.2,
                     angular_damping: 2.0,
                     ccd_enabled: true,

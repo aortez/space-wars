@@ -9,8 +9,7 @@
 //! takes it over.
 //!
 //! Its body is a disc in the arena, in the chess visit's claim. Like the
-//! crow's it feels none of the world's gravity, so that whoever sets the
-//! world's does not change how it walks. Over the floor its controller
+//! crow's it feels none of the world's gravity. Over the floor its controller
 //! brings the room's pull, and the floor holds it up. Beyond the edge of the
 //! view, where there is no floor, it brings none and the duck walks level.
 //! Before each step the controller steers the body toward where the duck is

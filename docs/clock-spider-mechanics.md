@@ -62,8 +62,8 @@ step applies the whole weight as one impulse before it solves and keeps gravity
 off the body while it does. Their impulses then meet the weight at once,
 instead of across the solver's substeps, which would let a spider climbing
 against gravity outrun its speed limit. The spider never sets its own gravity
-scale. It weighs, and falls, under whatever scale the host gives its body, as
-Clock's arena does for its residents. A step taken without a drive before it
+scale. It weighs, and falls, under whatever scale the host gives its body,
+which in Clock's arena is the default. A step taken without a drive before it
 finds the spider unheld, and it falls.
 
 ## One silk line

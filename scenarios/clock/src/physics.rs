@@ -13,8 +13,7 @@ use crate::{
     meridiem::{LetterState, PIXEL_SIZE},
 };
 
-/// How fast Falling's bars fall, in world units a second squared, whoever
-/// set the world's gravity.
+/// How fast Falling's bars fall, in world units a second squared.
 pub(crate) const FALLING_GRAVITY: f32 = 400.0;
 
 pub(crate) struct FallingWorld {
@@ -141,13 +140,6 @@ pub(crate) fn insert_walls(world: &mut PhysicsWorld, layout: Layout, first: u64)
 }
 
 impl FallingBodies {
-    pub fn match_gravity(&self, world: &mut PhysicsWorld) {
-        let scale = FALLING_GRAVITY / -world.gravity().y;
-        for entity in &self.entities {
-            assert!(world.set_gravity_scale(BodyId::new(*entity, BodyRole::PRIMARY), scale, false));
-        }
-    }
-
     pub fn insert(
         world: &mut PhysicsWorld,
         layout: Layout,
@@ -163,8 +155,7 @@ impl FallingBodies {
                 .map(|l| l.glyph.cells().count())
                 .sum::<usize>();
         world.reserve(lit.count() + letters.len(), collider_count, 0);
-        // Preserve Falling's established acceleration without changing the
-        // smaller duck's calibrated gravity/jump on narrow displays.
+        // Falling's bars fall at its own pull, not the room's.
         let gravity_scale = FALLING_GRAVITY / -world.gravity().y;
         for segment in segments.iter_mut().filter(|segment| segment.lit) {
             let id = body_id(segment.id);
@@ -286,7 +277,7 @@ mod handoff_tests {
     use rand::SeedableRng;
 
     #[test]
-    fn moving_the_falling_world_preserves_every_body_motion_and_mass() {
+    fn moving_the_falling_world_preserves_every_body_motion_mass_and_fall() {
         for aspect in [4.0 / 3.0, 0.6] {
             let layout = Layout::new(aspect);
             let drain = crate::floor::test_drain(layout);
@@ -304,11 +295,15 @@ mod handoff_tests {
                 .iter()
                 .map(|r| falling.world.body_mass(r.id))
                 .collect::<Vec<_>>();
+            let pull = falling.world.gravity();
+            let falls = motions
+                .iter()
+                .map(|r| falling.world.gravity_scale(r.id))
+                .collect::<Vec<_>>();
             let collider_count = falling.world.collider_count();
-            let (world, bodies) = falling.into_parts();
+            let (world, _) = falling.into_parts();
             let mut arena = crate::arena::ClockArena::default();
             DuckEvent::new_drain_player(drain, 42, 1, 1, &mut arena, world);
-            bodies.match_gravity(arena.world_mut().unwrap());
             let world = arena.world().unwrap();
             assert_eq!(world.motions().collect::<Vec<_>>(), motions);
             assert_eq!(world.collider_count(), collider_count);
@@ -318,6 +313,15 @@ mod handoff_tests {
                     .map(|r| world.body_mass(r.id))
                     .collect::<Vec<_>>(),
                 masses
+            );
+            // The bars fall as they did, in a world that pulls as it did.
+            assert_eq!(world.gravity(), pull);
+            assert_eq!(
+                motions
+                    .iter()
+                    .map(|r| world.gravity_scale(r.id))
+                    .collect::<Vec<_>>(),
+                falls
             );
         }
     }

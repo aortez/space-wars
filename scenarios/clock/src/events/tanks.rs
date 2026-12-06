@@ -440,7 +440,7 @@ impl TanksEvent {
         }
         match self.phase {
             EventPhase::BlowingUp | EventPhase::Aftermath => {
-                let gravity = world.gravity() * self.duel.gravity_scale(world);
+                let gravity = world.gravity();
                 let winner = self.winner(world);
                 self.survivors.control(world, gravity, self.tick, winner);
                 // The winner's turret turns onto a spaceling that
@@ -459,7 +459,7 @@ impl TanksEvent {
             }
             EventPhase::BeamUp => {
                 self.survivors.lift(world, self.phase_tick);
-                let gravity = world.gravity() * self.duel.gravity_scale(world);
+                let gravity = world.gravity();
                 self.survivors.stand(world, gravity);
             }
             _ => (),
@@ -488,8 +488,6 @@ impl TanksEvent {
                 .finish_step(world)
                 .expect("one completion per Clock tick");
             self.contact_times = self.duel.contact_times();
-            // Loose cells fall as the dirt does.
-            let gravity = self.duel.gravity_scale(world);
             for impact in self.duel.impacts() {
                 // A parting shell's burst throws what the duel does not own.
                 // One that bursts by where a tank's dirt is crawling home
@@ -515,7 +513,6 @@ impl TanksEvent {
                         self.layout,
                         segments,
                         surfaces,
-                        gravity,
                         impact.point,
                         impact.velocity,
                     );
@@ -689,7 +686,6 @@ impl TanksEvent {
         // The rebuilt tank took its dirt's cells, so a second blow-up's
         // dirt takes them again, whichever tank it is.
         let mut ids = self.duel.conversion_ids();
-        let gravity_scale = self.duel.gravity_scale(world);
         for (slot, tank) in tanks
             .into_iter()
             .enumerate()
@@ -709,11 +705,10 @@ impl TanksEvent {
                 continue;
             }
             let loser = wreck::Loser { slot, tank, gear };
-            self.wreck
-                .blow_up(world, loser, gravity_scale, self.tick, &mut ids);
+            self.wreck.blow_up(world, loser, self.tick, &mut ids);
             if !second {
                 self.survivors
-                    .eject(world, slot, &tank, winner_in_view, gravity_scale, self.tick);
+                    .eject(world, slot, &tank, winner_in_view, self.tick);
             }
         }
         if self.wreck.pieces.is_empty() {
@@ -933,7 +928,7 @@ impl TanksEvent {
         // The survivors have gone up their beams, but for one no beam came
         // for, which the hills leave behind. Their empty pods go with the
         // hills.
-        let fall = -world.gravity().y * self.duel.gravity_scale(world);
+        let fall = -world.gravity().y;
         self.strand = self.survivors.strand(world, fall, self.seed);
         let pods = self.survivors.withdraw(world);
         self.departure = self

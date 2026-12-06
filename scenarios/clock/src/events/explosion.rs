@@ -418,15 +418,6 @@ impl ExplosionEvent {
         let mut duck = Box::new(DuckEvent::new_drain_player(
             drain, seed, session, seat, arena, world,
         ));
-        if self.live_bodies {
-            let world = arena.world_mut().unwrap();
-            let scale = self.gravity / -world.gravity().y;
-            for (i, cell) in self.cells.iter().enumerate() {
-                if !cell.taken {
-                    assert!(world.set_gravity_scale(body_id(self.debris, i), scale, false));
-                }
-            }
-        }
         duck.claim_arena(arena, self.debris.kind());
         self.mechanics = Mechanics::Shared;
         Some(duck)

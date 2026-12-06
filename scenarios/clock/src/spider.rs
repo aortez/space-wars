@@ -453,7 +453,6 @@ impl SpiderFixture {
             return Err(SpiderRefusal::Blocked);
         }
         arena.claim_resident(Owner::Spider, layout);
-        let gravity_scale = arena.resident_gravity_scale();
         let world = arena
             .held_mut(Owner::Spider)
             .expect("the spider's claim keeps a world");
@@ -500,7 +499,6 @@ impl SpiderFixture {
         let world = arena
             .held_mut(Owner::Spider)
             .expect("the spider's claim keeps a world");
-        assert!(world.set_gravity_scale(fixture.spider.body(), gravity_scale, false));
         fixture.sync(world, published);
         Ok(fixture)
     }

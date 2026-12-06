@@ -201,7 +201,6 @@ fn warmup_measures_real_jump_and_running_motion_instead_of_assuming_tuning() {
             let mut event = TestDuck::new(Layout::new(aspect), 42);
             event.movement.run_speed *= scale;
             event.movement.jump_height *= scale;
-            event.movement.gravity *= 1.1;
             let expected_speed = event.movement.run_speed;
             let expected_height = event.movement.jump_height;
             let expected_flight =

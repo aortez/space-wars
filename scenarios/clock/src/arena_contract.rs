@@ -520,9 +520,9 @@ fn arena_contract_fixture_stands_on_a_visits_course_and_stays_when_it_departs() 
     assert_eq!(own_floor(&state), 0, "the course is the floor");
     assert!(state.duck_visit.is_some(), "a player's visit");
     assert_eq!(
-        settings(&state).map(|(_, unit)| unit),
-        Some(Layout::new(state.aspect_ratio()).meter()),
-        "the room's meter, whoever holds the world"
+        settings(&state),
+        residents_settings(ASPECT),
+        "the room's settings, whoever holds the world"
     );
     toggle(&mut state, 1);
     while state.duck_visit.is_some() {
@@ -533,7 +533,7 @@ fn arena_contract_fixture_stands_on_a_visits_course_and_stays_when_it_departs() 
     assert_eq!(
         settings(&state),
         residents_settings(ASPECT),
-        "the visit's settings went with it"
+        "the room's settings still"
     );
     for ball in balls(&state) {
         assert!(ball.position.distance_to(landed[ball.slot].position) < 0.1);
@@ -696,8 +696,8 @@ fn arena_contract_fixture_falls_at_the_rooms_gravity_in_a_visits_world() {
     };
     assert!((ball.velocity.y + room * 10.0 * DT).abs() < 1e-3);
 
-    // The player leaves, and the visit's settings go with it. The ball falls
-    // on at the room's gravity throughout.
+    // The player leaves. The ball falls on at the room's gravity throughout,
+    // and the world keeps the room's settings.
     toggle(&mut state, 1);
     let mut falling = 10;
     while state.duck_visit.is_some() {

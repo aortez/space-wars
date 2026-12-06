@@ -149,14 +149,12 @@ impl ArenaFixture {
     }
 
     /// Claims the arena as fixture `index` and puts `balls` in it. They fall
-    /// at the room's gravity, whoever set the world's. The arena admitted
-    /// the claim first.
+    /// at the room's gravity. The arena admitted the claim first.
     pub fn admit(arena: &mut ClockArena, layout: Layout, index: u8, balls: &[FixtureBall]) -> Self {
         assert!(!balls.is_empty() && balls.len() <= MAX_FIXTURE_BALLS);
         let radius = Self::radius(layout);
         let owner = Owner::Fixture(index);
         arena.claim_resident(owner, layout);
-        let gravity_scale = arena.resident_gravity_scale();
         let world = arena
             .held_mut(owner)
             .expect("the fixture's claim keeps a world");
@@ -166,7 +164,6 @@ impl ArenaFixture {
                 BodySpec {
                     position: ball.position,
                     linear_velocity: ball.velocity,
-                    gravity_scale,
                     ..BodySpec::default()
                 },
                 &[ColliderSpec {

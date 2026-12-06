@@ -379,8 +379,7 @@ fn a_crow_at_the_left_of_the_board_is_the_mirror_of_one_at_the_right() {
 fn whoever_sets_the_worlds_gravity_the_crow_flies_the_same() {
     let mut ours = Bench::new(800.0 / 480.0, Side::Left);
     let mut theirs = Bench::new(800.0 / 480.0, Side::Left);
-    // A visiting duck's world on the portrait view pulls a third as hard as
-    // the Clock's own.
+    // A world that pulls harder than the room's.
     assert!(theirs.world.set_gravity(Vec2::new(0.0, -144.0)));
     while ours.crow.task() == Task::Coming {
         ours.tick();

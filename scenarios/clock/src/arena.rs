@@ -121,15 +121,6 @@ impl Owner {
         )
     }
 
-    /// An owner whose bodies fall at the room's gravity, whoever set the
-    /// world's. The crow is not one: its wings and legs carry its weight, and
-    /// its controller brings the pull it flies against. Nor is a stranded
-    /// spaceling, which keeps the fall of the fight that left it behind, nor
-    /// the chess duck, which brings its own pull as the crow does.
-    fn weighed(self) -> bool {
-        matches!(self, Self::Fixture(_) | Self::Spider)
-    }
-
     /// An owner that brings no world of its own, so the world keeps the
     /// settings it would be built with while only such owners hold it.
     fn worldless(self) -> bool {
@@ -485,32 +476,25 @@ impl PanelAuthority {
     }
 }
 
-/// The settings every arena world is built with. Whoever builds it chooses its
-/// gravity, and a visit that enters it later sets its own until it leaves. The
-/// solver's length unit is a meter of `layout`, whoever holds the world.
-pub(crate) fn world_config(gravity: Vec2, layout: Layout) -> PhysicsWorldConfig {
+/// How hard the ground pulls in the room at `layout`, in its units a second
+/// squared: the world scale's [`engine_rapier::SURFACE_GRAVITY`] at a meter of
+/// `layout`. Every arena world pulls at it, whoever holds it.
+pub(crate) fn gravity(layout: Layout) -> f32 {
+    engine_rapier::SURFACE_GRAVITY * layout.meter()
+}
+
+/// The settings every arena world is built with, whoever builds it: the
+/// room's gravity, and a meter of `layout` as the solver's length unit. The
+/// world keeps them, whoever holds it, until resting residents fit a new
+/// layout.
+pub(crate) fn mechanics_config(layout: Layout) -> PhysicsWorldConfig {
     PhysicsWorldConfig {
-        gravity,
+        gravity: Vec2::new(0.0, -gravity(layout)),
         length_unit: layout.meter(),
         max_ccd_substeps: 2,
         collect_events: false,
         ..PhysicsWorldConfig::default()
     }
-}
-
-/// How hard the ground pulls in the room at `layout`, in its units a second
-/// squared: the world scale's [`engine_rapier::SURFACE_GRAVITY`] at a meter of
-/// `layout`. The residents and the spider fall at it. A visit brings its
-/// character's own, and the bodies of others that share its world scale
-/// theirs to keep this one.
-pub(crate) fn gravity(layout: Layout) -> f32 {
-    engine_rapier::SURFACE_GRAVITY * layout.meter()
-}
-
-/// The settings of a world no visit holds: a standalone Falling or Explosion
-/// world, or the residents' own.
-pub(crate) fn mechanics_config(layout: Layout) -> PhysicsWorldConfig {
-    world_config(Vec2::new(0.0, -gravity(layout)), layout)
 }
 
 /// The collision group of a visit's first crow. The magpie shares it: it
@@ -597,8 +581,6 @@ pub(crate) struct ClockArena {
     pub vacant: Option<ArenaTerrain>,
     /// The floor kept under resting residents, as last built.
     floor: KeptFloor,
-    /// The world gravity resting residents' bodies were last scaled against.
-    resident_gravity: Option<f32>,
     /// While the resting residents have not fitted the view since a resize,
     /// the layout they last fitted, whose floor the arena keeps under them.
     fitted: Option<Layout>,
@@ -692,7 +674,6 @@ impl ClockArena {
         assert!(self.idle(), "the arena has one world");
         self.debug_assert_admitted(owner);
         self.floor = KeptFloor::None;
-        self.resident_gravity = None;
         self.owners.push(owner);
         self.granted += 1;
         self.worlds += 1;
@@ -758,7 +739,6 @@ impl ClockArena {
             }
         }
         self.floor = KeptFloor::None;
-        self.resident_gravity = None;
         self.owners.push(owner);
         self.granted += 1;
         self.worlds += 1;
@@ -786,7 +766,6 @@ impl ClockArena {
             );
             self.world = None;
             self.floor = KeptFloor::None;
-            self.resident_gravity = None;
             self.fitted = None;
         } else if held {
             let world = self.world.as_mut().expect("a held arena");
@@ -977,9 +956,7 @@ impl ClockArena {
     /// While only residents, the spider and the crow hold the arena, its
     /// world has the settings they would build it with: the room's gravity
     /// and a meter as its length unit, both of `layout`, the one they last
-    /// fitted.
-    /// A visit that entered set its own gravity for as long as it held the
-    /// arena. The run calls this once per tick that moves time, just before
+    /// fitted. The run calls this once per tick that moves time, just before
     /// the arena's step.
     pub fn bind_settings(&mut self, layout: Layout) {
         let Some(world) = &mut self.world else {
@@ -991,44 +968,17 @@ impl ClockArena {
         }
     }
 
-    /// How much a resting resident scales the world's gravity by to fall at
-    /// the room's, whoever set the world's. The world's length unit is the
-    /// room's meter, whoever holds it.
-    pub fn resident_gravity_scale(&self) -> f32 {
-        self.world.as_ref().map_or(1.0, |world| {
-            engine_rapier::SURFACE_GRAVITY * world.length_unit() / -world.gravity().y
-        })
-    }
-
-    /// The arena's one rigid step this tick, whoever holds it, residents with
-    /// nobody else included. Nothing else steps the arena's world. A visit
-    /// brings its own gravity for as long as it holds the arena, so the
-    /// bodies of weighed owners first rescale theirs whenever the world's has
-    /// changed, and fall at the room's throughout.
+    /// Surface drives for this tick's step, which applies them once.
     pub fn queue_drives(&mut self, drives: Vec<engine_rapier::world::SurfaceDrive>) {
         self.surface_drives.extend(drives);
     }
 
+    /// The arena's one rigid step this tick, whoever holds it, residents with
+    /// nobody else included. Nothing else steps the arena's world.
     pub fn step(&mut self, dt: f32) {
         self.metrics = PhysicsStepMetrics::default();
-        let scale = self.resident_gravity_scale();
-        let Some(world) = &mut self.world else {
+        if self.world.is_none() {
             return;
-        };
-        let gravity = world.gravity().y;
-        if self.resident_gravity != Some(gravity) {
-            let bodies: Vec<BodyId> = world
-                .body_ids()
-                .filter(|body| {
-                    self.owners
-                        .iter()
-                        .any(|owner| owner.weighed() && owner.declares(body.entity.value()))
-                })
-                .collect();
-            for body in bodies {
-                assert!(world.set_gravity_scale(body, scale, false));
-            }
-            self.resident_gravity = Some(gravity);
         }
         #[cfg(debug_assertions)]
         self.audit();

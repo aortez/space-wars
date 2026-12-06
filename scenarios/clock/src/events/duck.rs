@@ -405,7 +405,6 @@ impl DuckEvent {
         if arena.holds(Owner::Visit) {
             return arena.world_mut().unwrap();
         }
-        let gravity = Vec2::new(0.0, -self.movement.gravity);
         debug_assert_eq!(
             (self.width, self.radius, self.direction),
             (
@@ -427,16 +426,13 @@ impl DuckEvent {
             count + usize::from(self.player.is_some()) + usize::from(self.brain_driven())
         };
         let world = if arena.idle() {
-            let config = crate::arena::world_config(gravity, self.layout);
+            let config = crate::arena::mechanics_config(self.layout);
             arena.build(Owner::Visit, PhysicsWorld::new(config))
         } else {
-            // The visit's movement is calibrated for its own gravity, as in a
-            // world it built. The solver's length unit stays the room's meter.
-            // Residents take their gravity back once it has gone.
-            let world = arena.claim(Owner::Visit);
-            assert!(world.set_gravity(gravity));
-            world
+            arena.claim(Owner::Visit)
         };
+        // The duck moves at the room's pull, which every arena world has.
+        debug_assert_eq!(world.gravity().y, -self.movement.gravity);
         world.reserve(count + 2, count + 2, 0);
         self.terrain.insert_bodies(world);
         if self.player.is_some() {

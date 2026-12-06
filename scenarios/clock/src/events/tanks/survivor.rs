@@ -919,7 +919,6 @@ pub struct Survivors {
     pub puffs: Vec<Puff>,
     /// Host units per duel unit.
     scale: f32,
-    gravity_scale: f32,
     /// The launches' own stream, so they never move a roll.
     rng: StdRng,
     /// The spacelings knocked down since they got out, kept for the
@@ -936,7 +935,6 @@ impl Survivors {
             out: Vec::new(),
             puffs: Vec::new(),
             scale,
-            gravity_scale: 1.0,
             rng: StdRng::seed_from_u64(seed ^ 0x4c41_554e_4348_4553),
             knockdowns: [0; 2],
         }
@@ -951,21 +949,18 @@ impl Survivors {
     /// last stood, gets out if its roll says so, and draws its ending from
     /// those that fit, whether or not there is a winner in view. The clock
     /// has room for one stranded spaceling, so only one of a fight's two may
-    /// draw that. It leaves toward the middle of the view, and falls as the
-    /// duel's dirt does, by `gravity_scale`.
+    /// draw that. It leaves toward the middle of the view.
     pub fn eject(
         &mut self,
         world: &mut PhysicsWorld,
         slot: usize,
         tank: &TankState,
         winner_in_view: bool,
-        gravity_scale: f32,
         tick: u64,
     ) {
         let Some(ejection) = self.rolls[slot] else {
             return;
         };
-        self.gravity_scale = gravity_scale;
         let scale = self.scale;
         let room = !self
             .out
@@ -1079,7 +1074,6 @@ impl Survivors {
             motion.angular_velocity,
             true,
         );
-        world.set_gravity_scale(spaceling.body(), self.gravity_scale, true);
         spaceling
     }
 
@@ -1111,7 +1105,6 @@ impl Survivors {
                     angle: motion.angle,
                     linear_velocity: motion.linear_velocity,
                     angular_velocity: motion.angular_velocity,
-                    gravity_scale: self.gravity_scale,
                     linear_damping: 0.1,
                     // A pod that lands on its base soon stops rocking.
                     angular_damping: 1.5,

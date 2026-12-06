@@ -404,7 +404,7 @@ fn a_duck_on_its_way_out_waits_for_its_door() {
 fn whoever_sets_the_worlds_gravity_the_duck_walks_the_same() {
     let mut ours = Bench::new(800.0 / 480.0, Side::Left);
     let mut theirs = Bench::new(800.0 / 480.0, Side::Left);
-    // Another owner's world, which pulls harder than the room's.
+    // A world that pulls harder than the room's.
     assert!(theirs.world.set_gravity(Vec2::new(0.0, -144.0)));
     while !ours.duck.arrived() {
         ours.tick();

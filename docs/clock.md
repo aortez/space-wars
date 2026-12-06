@@ -2057,8 +2057,8 @@ paths rasterized through Slint's SVG loader; it is not a live GPU/device test.
 A spaceling that a [Tanks](#tanks) fight's hills leave behind stays on the
 clock for a while as a tiny visitor, one at a time. It comes no other way. It
 is the fight's spaceling still: the physics crate's body at the fight's size,
-a quarter of a lit block tall, in its team's color, and it falls as
-the fight's bodies fell, whatever the arena's own gravity.
+a quarter of a lit block tall, in its team's color, and it falls at the
+room's pull, as the fight's bodies did.
 
 **Where it stands.** It stands on lit digit blocks and walks the floor. A
 block holds it when its cell rests whole at a place in the face, as the
@@ -2832,7 +2832,7 @@ for the behavior rules, paired simulation checks, and native preview.
 While it visits, each crow is a body in the run's arena (#633): a disc as
 wide as a lit cell whose bottom is its feet, held upright. Its visit holds the
 arena's `crow` claim. Its controller brings the pull it flies against, so
-neither the world's gravity nor a visit's acts on it. The visit brings a
+the world's gravity does not act on it. The visit brings a
 fixed perch on top of each of the at most 24 exposed digit columns, placed
 where the face draws that column's top lit cell before each step and solid
 for whatever meets it, as that cell would be, though it holds a crow only
@@ -3335,11 +3335,10 @@ visit comes with it: no course, no doors in the arena and no player.
   the board's frame. From its seat its bill reaches the inner edge of the
   frame when it leans all the way, so it never covers a square.
 - **Its body is a disc in the arena**, in the visit's claim. Like a crow's it
-  feels none of the world's gravity, so a visit that sets the world's does
-  not change how it walks. Over the floor its controller brings the room's pull,
-  and the floor holds it up. Beyond the edge of the view there is no floor,
-  and there it walks level. Whatever it meets stops it, pushes it or is
-  pushed by it, except on its way out with the case, where the visit ends
+  feels none of the world's gravity. Over the floor its controller brings the
+  room's pull, and the floor holds it up. Beyond the edge of the view there is
+  no floor, and there it walks level. Whatever it meets stops it, pushes it or
+  is pushed by it, except on its way out with the case, where the visit ends
   before it meets anything. It is one of the arena's birds (`arena::BIRD`),
   so the walls at the edges of the view let it through.
 - **Its door is drawn, and is no body.** It is the frame's wall on the
@@ -3384,9 +3383,8 @@ started or started again to keep it there.
   edge of the frame when it leans all the way, so it never covers a square.
 - **Its body is a visiting crow's disc in the arena**, in the visit's claim,
   with its bottom at the crow's feet. It feels none of the world's gravity:
-  the controller brings the pull the crow flies against, so a visit that
-  sets the world's does not change how it flies. Whatever it meets stops it,
-  pushes it or is pushed by it. It is one of the arena's birds
+  the controller brings the pull the crow flies against. Whatever it meets stops
+  it, pushes it or is pushed by it. It is one of the arena's birds
   (`arena::BIRD`), so the walls at the edges of the view let it through.
 - **It flies in along its way and comes down at its seat.** To leave it
   takes off, climbs back into its way and flies out as it came. Along the
@@ -5286,11 +5284,11 @@ movement/jumps inherit the supporting body's point velocity. No damage, crushing
 or invincibility rules are introduced. A knock into a gap can still end the visit.
 
 The shared world steps **once** per fixed tick, including entry, reset and the
-event's first/final ticks. The duck keeps its calibrated gravity and jump; a
-per-body gravity scale preserves Falling's existing 400-unit acceleration across
-display sizes. The batch adds at most **30 bodies / 239 colliders**, for a total
-of at most **39 / 248** with the largest course. Classic retains its 119-collider
-batch limit. IDs occupy separate bounded
+event's first/final ticks. The duck falls at the room's pull, which the world
+keeps; a per-body gravity scale gives Falling's bars their own 400-unit
+acceleration across display sizes. The batch adds at most **30 bodies / 239
+colliders**, for a total of at most **39 / 248** with the largest course.
+Classic retains its 119-collider batch limit. IDs occupy separate bounded
 namespaces; geometry and the body-ID list are allocated at event boundaries,
 not rebuilt each tick. Rendering reads the same body poses used for contacts.
 
@@ -5309,8 +5307,8 @@ residents keep the arena.
 **Joining standalone Falling:** The existing Rapier world moves into the player
 arena intact, retaining every body, collider, contact, mass, pose and velocity.
 The two original floor banks and side walls remain; no obstacle course appears.
-World gravity adopts the duck's calibrated acceleration, and the existing bars'
-per-body scales compensate to retain their 400-unit acceleration. This is a
+World gravity stays the room's, which the duck falls at, and the bars keep
+their 400-unit acceleration through their per-body scales. The move is a
 bounded, one-time change, not a second simulation or per-tick reconstruction.
 The duck exits at the visible far door's threshold, before its backing wall;
 both walls remain physical for the falling bars. Joining during reformation
@@ -6221,10 +6219,9 @@ Its module comment states the rules, and `arena_contract.rs` holds them:
   run: retained soil, and the development arena fixtures. The first claim
   builds the world and the last to let go takes it away. Each owner's bodies
   take identities from its own ranges in `arena::ids::canonical`, and an owner
-  that lets go takes only those. The residents' world pulls at the world
-  scale's 18 m/s² in the room's meters. A visit brings its own gravity while
-  it holds the arena, and the residents' own returns once it has gone. The
-  solver's length unit is a meter of the room, whoever holds it.
+  that lets go takes only those. The world pulls at the world scale's
+  18 m/s² in the room's meters, and the solver's length unit is a meter of
+  the room, whoever holds it.
 - **Claims are bounded.** Each owner declares a budget of bodies, colliders
   and joints. The arena holds at most **289 bodies / 321 colliders** and one
   joint, the spider's line: a visit, the largest event, a crow visit, a
@@ -6432,21 +6429,17 @@ visit, admits a spider, sets its intent each tick and reads it back.
   admitted beside soil and one fixture, or a visit, and refused beside two
   fixtures and a visit, as Meltdown is. A start inside the frame, the floor,
   a drawn cell or anything else solid, or outside the room, is refused as
-  `blocked` before anything is claimed. Once a visit has gone, the room's
-  own gravity returns while the spider holds the arena, as it does for
-  residents alone.
+  `blocked` before anything is claimed.
 - **Size and pace.** The spider's radius is 1.2 m, a little narrower than a
   lit cell's 3.2 m. It falls at the room's 18 m/s², and its weights are
-  measured under it. The arena rescales its gravity with the other resting
-  owners' whenever a visit changes the world's. It moves at a pace its legs
-  keep up with at that pull, slower than the mechanic's defaults: it crawls
-  at 3.2 radii per second and shoots its silk at 74. Its silk reaches across
-  the room from the floor to the beam, and is let out at 4.6 radii per
-  second and taken in at 2.8, or at whatever pace crosses the room in 6.5
-  and 8.7 seconds where that is quicker, so a small spider in a tall view
-  still comes in and goes out within a visit. Its legs close with a surface
-  within reach over 0.22 s, and after losing a hold it waits 0.33 s before
-  catching again.
+  measured under it. It moves at a pace its legs keep up with at that pull,
+  slower than the mechanic's defaults: it crawls at 3.2 radii per second and
+  shoots its silk at 74. Its silk reaches across the room from the floor to the
+  beam, and is let out at 4.6 radii per second and taken in at 2.8, or at
+  whatever pace crosses the room in 6.5 and 8.7 seconds where that is quicker,
+  so a small spider in a tall view still comes in and goes out within a visit.
+  Its legs close with a surface within reach over 0.22 s, and after losing a
+  hold it waits 0.33 s before catching again.
 
 `ClockState` takes `admit_spider(position)`, `set_spider_intent(intent)`,
 which is refused while a visit drives the spider, `spider_fixture_state()`

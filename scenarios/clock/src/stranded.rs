@@ -515,8 +515,6 @@ pub(crate) struct Stranded {
     /// Its body, which stands and walks as the physics crate's spaceling
     /// does, and which its jetpack and its beam carry past everything.
     spaceling: SpacelingAssembly,
-    /// The world's pull its body's fall was last scaled against.
-    pull: Option<f32>,
     /// What its body is told at the next step.
     control: SpacelingControl,
     /// Where its feet are, and its angle from upright.
@@ -602,7 +600,6 @@ impl Stranded {
             phase: Phase::Standing,
             since: 0,
             spaceling,
-            pull: None,
             control: SpacelingControl::default(),
             feet,
             angle,
@@ -774,7 +771,6 @@ impl Stranded {
             let middle = self.feet + Vec2::Y * (spec.half_height() + LANDING_GAP * self.scale);
             self.spaceling = SpacelingAssembly::insert(world, entity, middle, 0.0, spec)
                 .expect("the room kept for a stranded spaceling");
-            self.pull = None;
         }
         self.settle(raining, flagged);
     }
@@ -1077,12 +1073,8 @@ impl Stranded {
                 world.set_next_kinematic_pose(body, self.middle(feet, 0.0), 0.0);
             }
             _ => {
-                // It keeps its fight's fall, whoever set the world's.
-                let pull = -world.gravity().y;
-                if self.pull != Some(pull) {
-                    assert!(world.set_gravity_scale(body, self.fall / pull, true));
-                    self.pull = Some(pull);
-                }
+                // The world pulls as its fight fell.
+                debug_assert_eq!(-world.gravity().y, self.fall);
                 // Dead, nothing holds it up or rights it.
                 if self.phase != Phase::Dead {
                     self.spaceling.apply_control(

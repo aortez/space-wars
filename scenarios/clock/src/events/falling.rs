@@ -212,9 +212,6 @@ impl FallingEvent {
         let mut duck = Box::new(DuckEvent::new_drain_player(
             drain, seed, session, seat, arena, world,
         ));
-        if let Some(bodies) = &bodies {
-            bodies.match_gravity(arena.world_mut().unwrap());
-        }
         duck.claim_arena(arena, ClockEventKind::Falling);
         self.mechanics = Mechanics::Shared { bodies };
         Some(duck)
