@@ -545,6 +545,11 @@ impl WaterWorld {
         })
     }
 
+    /// How hard the pools and parcels are pulled down.
+    pub fn gravity(&self) -> f64 {
+        self.config.gravity
+    }
+
     pub fn pools(&self) -> &[Pool] {
         &self.pools
     }

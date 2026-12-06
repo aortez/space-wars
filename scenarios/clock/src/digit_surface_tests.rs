@@ -1905,7 +1905,7 @@ fn surface_contract_meltdown_with_a_player_rides_the_arenas_bodies() {
 #[test]
 fn surface_contract_a_meltdown_cut_short_gives_back_what_never_left_and_the_refill() {
     let start = MELTING_TICKS + DRAINING_TICKS;
-    for stop in [30, start + 40] {
+    for stop in [65, start + 87] {
         let context = format!("stopped at {stop}");
         let mut state = clock(
             800.0 / 480.0,
@@ -1976,7 +1976,7 @@ fn surface_contract_a_reading_changed_during_the_refill_replaces_only_the_change
             &mut state,
             &[ClockAction::preview_event(ClockEventKind::Meltdown)],
         );
-        while state.event_phase() != Some(EventPhase::Reforming) || state.phase_tick() < 45 {
+        while state.event_phase() != Some(EventPhase::Reforming) || state.phase_tick() < 98 {
             tick(&mut state, &[]);
         }
         let before = state.digit_surfaces();

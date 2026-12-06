@@ -46,11 +46,14 @@ impl ResponsiveFloor {
         let bulk = ((self.load - film_depth) / (full_depth - film_depth)).clamp(0.0, 1.0);
         let target = s.opening_for_angle(FILM_ANGLE * film + (FULL_ANGLE - FILM_ANGLE) * bulk);
         let difference = target - self.opening;
-        let desired_speed = (difference / dt).clamp(-1.4, 1.4);
+        // The panels follow the load at up to 0.645 of their travel a second:
+        // 1.4 at the room's old pull, slowed by 2.17 as the water is.
+        let desired_speed = (difference / dt).clamp(-0.645, 0.645);
         // Bound acceleration of the moving lip, including the slope change
         // from horizontal retraction. A steady speed need not restart from
         // rest every frame, as the old quasi-static movement bound required.
-        let acceleration = 400.0 * 0.35 * (1.0 - s.max_gap / s.half_width).powi(2) / s.max_drop;
+        let acceleration =
+            water.gravity() * 0.35 * (1.0 - s.max_gap / s.half_width).powi(2) / s.max_drop;
         let speed = self.opening_speed
             + (desired_speed - self.opening_speed).clamp(-acceleration * dt, acceleration * dt);
         let next = self.opening + (speed * dt).clamp(difference.min(0.0), difference.max(0.0));

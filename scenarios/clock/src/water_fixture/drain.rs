@@ -47,7 +47,7 @@ impl SplashTreatment {
         if let Some(seed) = seed
             && self == Self::Lively
         {
-            return Some(crate::floor::responsive::drain_splash(seed));
+            return Some(crate::floor::responsive::old_drain_splash(seed));
         }
         self.config().map(|mut config| {
             if let Some(seed) = seed {

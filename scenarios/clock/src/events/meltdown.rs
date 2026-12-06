@@ -27,12 +27,30 @@ pub const MAX_MELTDOWN_CELLS: usize = crate::fonts::MAX_DIGIT_CELLS + crate::mer
 pub const WATER_COLUMNS: usize = 128;
 // Moving banks release uncovered strips as well as ordinary overflow. Keep a
 // fixed ceiling with room for both; stationary development labs stay at 128.
-pub const MAX_SPILL_PARCELS: usize = 192;
+// Water leaves an edge a parcel a tick, and a parcel falls 2.17 times as long
+// at the world's pull as at the room's old one, so the ceiling is 2.17 times
+// the old 192.
+pub const MAX_SPILL_PARCELS: usize = 417;
 const LAB_SPILL_PARCELS: usize = 128;
-pub const MELTING_TICKS: u64 = 180;
-pub const DRAINING_TICKS: u64 = 240;
+/// How long the blocks fall and melt. It, the drain and the refill were 3 s,
+/// 4 s and 1.5 s at the room's old pull of 85 m/s² on the cabinet, and are
+/// 2.17 times as long at the world's 18 m/s², sqrt(85 / 18), so each keeps its
+/// shape.
+pub const MELTING_TICKS: u64 = 391;
+/// How long the puddle drains.
+pub const DRAINING_TICKS: u64 = 521;
 /// How long the drained digits take to fill back in.
-pub const REFILLING_TICKS: u64 = 90;
+pub const REFILLING_TICKS: u64 = 195;
+/// How a block lets go: after a wait, row by row from the bottom, 9 ticks a
+/// row, with up to a wait more of seeded variation, drifting up to this many
+/// pitches a second sideways and turning up to this many radians a second.
+/// The refill grows the rows back as far apart. They were 24 ticks, 4 a row,
+/// 0.25 and 0.4 at the room's old pull, and are slowed by 2.17 as the times
+/// are.
+const RELEASE_WAIT: u64 = 52;
+const ROW_TICKS: u64 = 9;
+const DRIFT: f32 = 0.115;
+const SPIN: f32 = 0.184;
 const SIDE_COLUMNS: usize = WATER_COLUMNS / 2;
 const LAB_INITIAL_CELLS: usize = 24;
 const DT: f32 = 1.0 / 60.0;
@@ -56,8 +74,13 @@ pub(crate) struct Piece {
 /// How far the refill has grown a cell in row `row`, which the face and its
 /// surfaces both read. Each row starts a little after the one below it.
 pub(crate) fn reform_progress(phase_tick: u64, row: i8) -> f32 {
-    let delay = row.max(0) as u64 * 4;
-    soften(phase_tick.saturating_sub(delay) as f32 / (REFILLING_TICKS - 1 - 32) as f32)
+    let delay = row.max(0) as u64 * ROW_TICKS;
+    soften(phase_tick.saturating_sub(delay) as f32 / (REFILLING_TICKS - 1 - 8 * ROW_TICKS) as f32)
+}
+
+/// The tick a block in row `row` lets go.
+fn release_tick(row: i8, rng: &mut StdRng) -> u64 {
+    RELEASE_WAIT + row as u64 * ROW_TICKS + rng.random_range(0..RELEASE_WAIT)
 }
 
 pub(crate) struct MeltdownEvent {
@@ -122,13 +145,13 @@ impl MeltdownEvent {
                         cells.push(MeltCell {
                             position: context.layout.cell_center(segment.id, cell),
                             meridiem: false,
-                            velocity: Vec2::new(rng.random_range(-0.25..0.25), 0.0)
+                            velocity: Vec2::new(rng.random_range(-DRIFT..DRIFT), 0.0)
                                 * context.layout.pitch,
                             angle: 0.0,
-                            spin: rng.random_range(-0.4..0.4),
+                            spin: rng.random_range(-SPIN..SPIN),
                             // Release solid blocks bottom-up with small seeded
                             // variation. Only floor contact changes the material.
-                            release_tick: 24 + cell.y as u64 * 4 + rng.random_range(0..24),
+                            release_tick: release_tick(cell.y, &mut rng),
                             piece: Some(Piece {
                                 id: faces[usize::from(slot)][bit(cell)]
                                     .expect("every lit cell has a surface"),
@@ -147,11 +170,11 @@ impl MeltdownEvent {
                         cells.push(MeltCell {
                             position: glyph.cell_center(context.layout, cell),
                             meridiem: true,
-                            velocity: Vec2::new(rng.random_range(-0.25..0.25), 0.0)
+                            velocity: Vec2::new(rng.random_range(-DRIFT..DRIFT), 0.0)
                                 * context.layout.pitch,
                             angle: 0.0,
-                            spin: rng.random_range(-0.4..0.4),
-                            release_tick: 24 + cell.y as u64 * 4 + rng.random_range(0..24),
+                            spin: rng.random_range(-SPIN..SPIN),
+                            release_tick: release_tick(cell.y, &mut rng),
                             piece: None,
                         });
                     }
@@ -175,14 +198,14 @@ impl MeltdownEvent {
             };
             let mut water = WaterWorld::new(
                 WaterConfig {
-                    // Share the selected preset with Rain and the testbed.
-                    // Multi-gap courses retain their existing water behavior.
+                    // The drain testbed's preset, at the world's pace. Multi-gap
+                    // courses retain their existing water behavior.
                     splash: floor
                         .as_ref()
                         .map(|_| crate::floor::responsive::drain_splash(seed)),
                     max_parcels: MAX_SPILL_PARCELS,
                     exit_y: f64::from(context.layout.bounds_min.y),
-                    ..WaterConfig::default()
+                    ..crate::floor::responsive::water_config(context.layout)
                 },
                 pools,
             )
@@ -550,7 +573,7 @@ impl MeltdownEvent {
             if self.tick <= cell.release_tick {
                 return true;
             }
-            cell.velocity.y -= 400.0 * DT;
+            cell.velocity.y -= crate::arena::gravity(layout) * DT;
             cell.position += cell.velocity * DT;
             cell.angle += cell.spin * DT;
             let extent = cell.extent(layout.pitch);

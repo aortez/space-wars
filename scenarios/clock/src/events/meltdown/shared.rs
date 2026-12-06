@@ -197,7 +197,6 @@ impl CellBodies {
         tick: u64,
     ) {
         assert_eq!(cells.len(), self.cells.len());
-        let gravity_scale = 400.0 / -world.gravity().y;
         for (body, cell) in self.cells.iter_mut().zip(cells) {
             if body.released || tick <= cell.release_tick {
                 continue;
@@ -217,7 +216,6 @@ impl CellBodies {
                     angle: cell.angle,
                     linear_velocity: cell.velocity,
                     angular_velocity: cell.spin,
-                    gravity_scale,
                     ccd_enabled: true,
                     ..BodySpec::default()
                 },

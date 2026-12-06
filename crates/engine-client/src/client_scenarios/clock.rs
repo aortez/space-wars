@@ -1345,13 +1345,19 @@ mod tests {
             };
             let mut renderer = crate::raster::RasterRenderer::new();
             let mut final_reforming_pixels = None;
-            for tick in 0..=510 {
+            // The moments of the event at the room's old pull, 2.17 times as
+            // late at the world's.
+            let end = scenario_clock::MELTING_TICKS
+                + scenario_clock::DRAINING_TICKS
+                + scenario_clock::REFILLING_TICKS;
+            for tick in 0..=end {
                 if tick > 0 {
                     scenario.step(&[], Duration::from_nanos(16_666_667));
                 }
-                let capture_tick = [0, 30, 75, 125, 210, 360, 450, 510].contains(&tick)
+                let capture_tick = [0, 65, 163, 271, 456, 781, 977, end].contains(&tick)
                     || (water_lab == scenario_clock::ClockWaterLab::Off
-                        && [12, 45, 90, 150, 300, 420, 435, 465, 480, 495, 509].contains(&tick));
+                        && [26, 98, 195, 326, 651, 912, 944, 1009, 1042, 1074, end - 1]
+                            .contains(&tick));
                 if !capture_tick {
                     continue;
                 }
@@ -1369,7 +1375,10 @@ mod tests {
                         // Inclined columns need two area-preserving pieces,
                         // each with a highlight: 256 more than flat columns.
                         // The surround and bounded cell halos add up to 600.
-                        <= if water_lab == scenario_clock::ClockWaterLab::Off { 1656 } else { 1400 },
+                        // A spill parcel falls 2.17 times as long at the
+                        // world's pull as at the room's old one, so more share
+                        // a frame: at most 1935, in portrait late in the refill.
+                        <= if water_lab == scenario_clock::ClockWaterLab::Off { 2000 } else { 1400 },
                     "bounded cells, columns, spill parcels and reforming face at tick {tick} {viewport:?}"
                 );
                 let presentation = crate::render::scene_presentation_from_frames_with_layout(
@@ -1386,9 +1395,9 @@ mod tests {
                 );
                 let pixels = image.to_rgb8().unwrap();
                 if water_lab == scenario_clock::ClockWaterLab::Off {
-                    if tick == 509 {
+                    if tick == end - 1 {
                         final_reforming_pixels = Some(pixels.as_bytes().to_vec());
-                    } else if tick == 510 {
+                    } else if tick == end {
                         assert!(
                             pixels.as_bytes() == final_reforming_pixels.as_deref().unwrap(),
                             "cleanup must not pop to a different face or floor at {viewport:?}"
@@ -1400,10 +1409,10 @@ mod tests {
                     .iter()
                     .filter(|p| p.r < 50 && p.g > 100 && p.b > 180)
                     .count();
-                if tick == 125 || tick == 210 {
+                if tick == 271 || tick == 456 {
                     assert!(blue > 100, "missing water at tick {tick} {viewport:?}");
                 }
-                if (tick == 0 && water_lab == scenario_clock::ClockWaterLab::Off) || tick == 510 {
+                if (tick == 0 && water_lab == scenario_clock::ClockWaterLab::Off) || tick == end {
                     assert_eq!(blue, 0);
                 }
                 if let Some(directory) = std::env::var_os("SPACEWARS_CLOCK_ARTIFACTS") {

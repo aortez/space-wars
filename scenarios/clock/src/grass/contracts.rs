@@ -806,7 +806,7 @@ fn clock_grass_contract_floor_transitions_cover_entire_events_and_lab_modes() {
         let mut s = fixture();
         let identity = s.soil().unwrap().material_support();
         ClockScenario::step(&mut s, &[ClockAction::preview_event(kind)], Duration::ZERO);
-        for tick in 0..4000 {
+        for tick in 0..4900 {
             ClockScenario::step(&mut s, &[], Duration::from_nanos(16_666_667));
             if tick % 120 == 0 {
                 let soil = s.soil().unwrap();

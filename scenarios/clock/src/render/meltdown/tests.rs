@@ -203,6 +203,6 @@ fn reformation_is_bottom_up_monotone_and_complete_before_cleanup() {
             previous = p;
         }
     }
-    assert!(reform_progress(30, 0) > 0.5);
-    assert_eq!(reform_progress(30, 8), 0.0);
+    assert!(reform_progress(65, 0) > 0.5);
+    assert_eq!(reform_progress(65, 8), 0.0);
 }

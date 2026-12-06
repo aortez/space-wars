@@ -110,7 +110,7 @@ fn shared_meltdown_replays_conserves_material_and_cleans_up_in_both_arenas() {
             assert_eq!(a.body_count(), base, "unreleased cells aren't rigid bodies");
             let mut saw_solid = false;
             let mut saw_liquid = false;
-            for elapsed in 0..510 {
+            for elapsed in 0..LENGTH {
                 conserved(&a);
                 assert_eq!(a.meltdown_state(), b.meltdown_state());
                 assert_eq!(a.player_duck_state(), b.player_duck_state());
@@ -119,7 +119,7 @@ fn shared_meltdown_replays_conserves_material_and_cleans_up_in_both_arenas() {
                 floated |= a
                     .player_duck_state()
                     .is_some_and(|p| p.submerged_milli > 100 && !p.duck.grounded);
-                if elapsed >= 420 {
+                if elapsed >= REFILL_AT {
                     assert!(
                         !world(&a).motions().any(|r| r.id.entity.value() >= 4001),
                         "no ghost cells"
@@ -183,15 +183,16 @@ fn block_block_contacts_do_not_trigger_the_material_change() {
 #[test]
 fn shared_meltdown_final_owner_cleans_up_from_every_material_phase() {
     for panels in [false, true] {
-        for stop_at in [0, 70, 250, 440] {
+        // In the melt, the drain and the refill.
+        for stop_at in [0, 152, MELTING_TICKS + 152, REFILL_AT + 43] {
             let mut state = player(4.0 / 3.0, 42, panels);
             state.preview_event(ClockEventKind::Meltdown);
-            ticks(&mut state, stop_at);
+            ticks(&mut state, stop_at as usize);
             toggle(&mut state, 1);
             ticks(&mut state, 30);
             assert!(state.player_duck_session().is_none());
             assert!(state.arena.vacant.is_some());
-            for _ in stop_at + 30..510 {
+            for _ in stop_at + 30..LENGTH {
                 conserved(&state);
                 tick(&mut state);
             }
@@ -266,7 +267,7 @@ fn impact_driven_course_outfalls_do_not_draw_compressed_water_as_long_spikes() {
     toggle(&mut state, 1);
     ticks(&mut state, 90);
     state.preview_event(ClockEventKind::Meltdown);
-    for elapsed in 0..180 {
+    for elapsed in 0..MELTING_TICKS {
         tick(&mut state);
         let water = &event(&state).water;
         for i in 0..water.parcels().len() {

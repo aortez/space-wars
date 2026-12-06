@@ -504,20 +504,21 @@ fn changes_of_theme_leave_the_world_as_it_would_have_been() {
     // The twins see the same evening, a player joining and leaving, and the
     // same pauses. Only the themed one changes its theme, outright and by
     // Auto, which picks the Christmas it already wears, in quick succession,
-    // and both during this seed's Meltdowns, Explosion and Slot Machine and
-    // between them.
+    // and both during this seed's Meltdown, Cell Swap and Digit Slide and
+    // between them. The Meltdown runs from tick 362 to 1475 and refills over
+    // its last 195, the Cell Swap starts at 2472 and the Digit Slide at 3600.
     let changes = [
         (90, ClockThemeChoice::Christmas),
         (600, ClockThemeChoice::Auto),
         (700, ClockThemeChoice::Normal),
         (1200, ClockThemeChoice::Christmas),
-        (1600, ClockThemeChoice::Normal),
-        (1605, ClockThemeChoice::Christmas),
-        (1612, ClockThemeChoice::Auto),
+        (1300, ClockThemeChoice::Normal),
+        (1305, ClockThemeChoice::Christmas),
+        (1312, ClockThemeChoice::Auto),
         (2200, ClockThemeChoice::Normal),
         (2500, ClockThemeChoice::Christmas),
         (3400, ClockThemeChoice::Normal),
-        (3500, ClockThemeChoice::Auto),
+        (3650, ClockThemeChoice::Auto),
         (4400, ClockThemeChoice::Normal),
     ];
     let mut kinds = Vec::new();

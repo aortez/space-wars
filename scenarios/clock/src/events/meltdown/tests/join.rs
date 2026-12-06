@@ -16,7 +16,20 @@ fn join(state: &mut ClockState) {
 fn promotion_preserves_every_solid_pose_velocity_release_time_and_water_sample() {
     use engine_rapier::world::{BodyId, BodyRole, PhysicsId};
     for aspect in [4.0 / 3.0, 5.0 / 3.0, 0.6] {
-        for elapsed in [0, 24, 70, 120, 230, 419, 420, 480, 509] {
+        // The start, the first block's release, early and late in the melt,
+        // early in the drain, either side of the refill's start, within it and
+        // its last tick.
+        for elapsed in [
+            0,
+            RELEASE_WAIT,
+            152,
+            260,
+            MELTING_TICKS + 108,
+            REFILL_AT - 1,
+            REFILL_AT,
+            REFILL_AT + 130,
+            LENGTH - 1,
+        ] {
             let mut state = ready(aspect, 42);
             for _ in 0..elapsed {
                 tick(&mut state);
@@ -75,10 +88,10 @@ fn promotion_preserves_every_solid_pose_velocity_release_time_and_water_sample()
 #[test]
 fn promoted_meltdown_replays_and_conserves_through_deadline_and_cleanup() {
     for aspect in [4.0 / 3.0, 0.6] {
-        for at in [0, 70, 150, 419, 480, 509] {
+        for at in [0, 152, 326, REFILL_AT - 1, REFILL_AT + 130, LENGTH - 1] {
             let mut a = ready(aspect, 42);
             let mut b = ready(aspect, 42);
-            for elapsed in 0..510 {
+            for elapsed in 0..LENGTH {
                 if elapsed == at {
                     join(&mut a);
                     join(&mut b);

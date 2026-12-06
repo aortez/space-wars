@@ -35,7 +35,7 @@ impl DigitSurfaces {
             layout,
             display,
             floor.pools().into(),
-            Some(crate::floor::responsive::drain_splash(seed)),
+            Some(crate::floor::responsive::old_drain_splash(seed)),
         );
         floor.configure(&mut water);
         (surfaces, water)
@@ -51,7 +51,7 @@ impl DigitSurfaces {
             layout,
             display,
             floor.shape.pools_at(floor.opening).into(),
-            Some(crate::floor::responsive::drain_splash(seed)),
+            Some(crate::floor::responsive::old_drain_splash(seed)),
         );
         floor.shape.configure_at(&mut water, floor.opening);
         (surfaces, water)

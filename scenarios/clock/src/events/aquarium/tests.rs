@@ -68,7 +68,7 @@ fn fish_complete_real_exits_and_water_balances_in_every_font_and_layout() {
                 }
                 let s = e.water.stats();
                 assert!(e.diagnostics().peak_water_parcels >= s.parcels);
-                assert!(e.diagnostics().peak_water_parcels <= 128);
+                assert!(e.diagnostics().peak_water_parcels <= MAX_WATER_PARCELS);
                 assert!(
                     (s.injected - s.pooled - s.in_flight - s.drained - s.reclaimed).abs()
                         < s.injected.max(1.0) * 1e-8
@@ -288,7 +288,23 @@ fn joining_leaving_and_rejoining_keep_the_same_water_fish_and_native_world() {
     assert_ne!(state.player_duck_session().unwrap(), session);
     assert_eq!(physics_activity().worlds, worlds);
     let next_session = state.player_duck_session();
+    // The draining water carries a floating duck toward the gap in the
+    // middle. The drain takes 26 s at the world's pull, and an idle duck from
+    // this bank reaches the gap just before it ends, so the player swims back
+    // toward its wall, as a player would.
+    let drain = FILL_TICKS + SWIM_TICKS + EXIT_TICKS;
     while event(&state).tick < AQUARIUM_TICKS - 1 {
+        if event(&state).tick >= drain {
+            let (session_id, player) = state.player_duck_session().unwrap();
+            state.apply_player_duck_input(crate::ClockDuckInput {
+                session_id,
+                player,
+                move_milli: -1000,
+                jump: false,
+                run: false,
+                dive: false,
+            });
+        }
         let before = state.player_duck_state();
         state.advance_tick();
         assert!(

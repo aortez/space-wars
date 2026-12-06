@@ -46,12 +46,15 @@ fn meltdown_shares_player_blocks_water_and_floor_in_production_adapters() {
                 &[ClockAction::preview_event(ClockEventKind::Meltdown)],
                 Duration::ZERO,
             );
-            for elapsed in 0..=510 {
-                if [0, 65, 120, 180, 300, 450, 510].contains(&elapsed) {
+            // The start, the melt, its end, the drain, the refill and the end.
+            let refill = scenario_clock::MELTING_TICKS + scenario_clock::DRAINING_TICKS;
+            let end = refill + scenario_clock::REFILLING_TICKS;
+            for elapsed in 0..=end {
+                if [0, 141, 260, scenario_clock::MELTING_TICKS, 651, 977, end].contains(&elapsed) {
                     assert_eq!(scene.state.player_duck_session(), session);
                     assert_eq!(scene.state.floor_mode(), ClockFloorMode::EventOwned);
                     assert!(scene.state.body_count() <= 128 && scene.state.collider_count() <= 128);
-                    if elapsed >= 420 {
+                    if elapsed >= refill {
                         assert_eq!(scene.state.body_count(), base);
                     }
                     let frames = scene.render_frames(RenderBackend::Raster, viewport);
@@ -74,7 +77,7 @@ fn meltdown_shares_player_blocks_water_and_floor_in_production_adapters() {
                         "visible duck: {arena} {name} tick {elapsed}"
                     );
                 }
-                if elapsed < 510 {
+                if elapsed < end {
                     scene.step(&[], Duration::from_nanos(16_666_667));
                 }
             }

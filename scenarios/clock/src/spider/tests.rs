@@ -928,8 +928,8 @@ fn proxies_follow_every_event_and_rigid_pieces_keep_their_own_bodies() {
         assert!(running(&state), "{context}: starts beside the spider");
         let mut ticks = 0;
         let mut rigid_seen = 0;
-        // Longer than any of them; the duck's visit is the longest.
-        while running(&state) && ticks < crate::DUCK_TICKS + 40 {
+        // Longer than any of them; Aquarium is the longest.
+        while running(&state) && ticks < crate::events::aquarium::AQUARIUM_TICKS + 40 {
             let intent = if ticks % 120 < 60 { crawl(1.0) } else { grip() };
             let fixture = drive(&mut state, intent);
             ticks += 1;

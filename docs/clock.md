@@ -1166,7 +1166,7 @@ the Off profile still disables every automatic event.
 | --- | --- | --- | --- |
 | `falling` | Digit geometry / rigid bodies | 7.6 s fall + 3.25 s reform | 30 s |
 | `color-cycle` | Appearance only | 6 s | 15 s |
-| `meltdown` | Individual cells, pooling water and drain | 3 s melt + 4 s drain + 1.5 s reform | 40 s |
+| `meltdown` | Individual cells, pooling water and drain | 6.5 s melt + 8.7 s drain + 3.25 s reform | 40 s |
 | `duck` | Admit one independent floor-course runner | 68 s visit, exit appears 39 s after spawn | 30 s after departure |
 | `marquee` | Composed content motion and lighting, no physics | 12 s, including 0.75 s fades | 20 s |
 | `digit-slide` | Changed digits roll down inside clipped slots, no physics | 1.73 s | 2 s |
@@ -4474,12 +4474,14 @@ it by default and retain previous choices. An explicit preview works when its
 automatic switch or the event profile is Off. Automatic reuse has a 45-second
 per-event cooldown within the existing global scheduler.
 
-The 66-second sequence comprises **6 seconds filling, 40 swimming, 5 departure,
-12 draining, and 3 residual recovery**. The inlet finishes after 5.5 seconds;
-fish admission is staggered. Fish gather near the passage during the last eight
-seconds of swimming and count as exited only after their complete silhouette
-crosses offscreen. Deadline removals count as `failed_exits`, never as successful
-departures.
+The 80-second sequence comprises **6 seconds filling, 40 swimming, 5 departure,
+26 draining, and 3 residual recovery**. Only the drain is paced by the water's
+fall: it took 12 seconds at the room's old pull and is 2.17 times as long at the
+world's 18 m/s², sqrt(85 / 18) on the cabinet. The inlet finishes after 5.5
+seconds; fish admission is staggered. Fish gather near the passage during the
+last eight seconds of swimming and count as exited only after their complete
+silhouette crosses offscreen. Deadline removals count as `failed_exits`, never
+as successful departures.
 
 The target water level is 85% of the floor-to-canopy height, raised if needed
 for a clear route above the digits and capped below the canopy. The floor
@@ -4490,9 +4492,9 @@ longer loads the floor. The maximum gap is 18% of the screen width. Speed and
 downward acceleration are bounded, and closing yields to an occupied duck hull.
 
 The floor can begin closing as water leaves; its peak angle need not reach the
-full-load target. In the 66-second, 800×480, seed-177 fixture, 95.08% of the water
-has physically drained after the 12-second drain (at 63 seconds). By the
-penultimate tick, 95.75% has drained, 4.23% has been reclaimed, and 0.02% remains.
+full-load target. In the 80-second, 800×480, seed-177 fixture, 96.1% of the water
+has physically drained after the 26-second drain (at 77 seconds). By the
+penultimate tick, 96.39% has drained, 3.60% has been reclaimed, and 0.02% remains.
 The final three seconds explicitly recover residual water, rather than treating
 all cleanup as drainage.
 
@@ -4534,7 +4536,9 @@ other water events; this allowance does not introduce drowning or damage.
 
 #### Water model and shared changes
 
-Two retained pools have 64 columns each, with at most 128 airborne parcels.
+Two retained pools have 64 columns each, with at most 278 airborne parcels. A
+parcel is in flight 2.17 times as long at the world's pull as at the room's old
+one, so the ceiling is 2.17 times the old 128.
 This remains a height-column approximation: interior glyphs and courses obstruct
 actors without creating pressure cavities or displacing water. Fish do not
 displace water. No glyph consumes the pools' eight-displacer budget. Seaweed and
@@ -4612,7 +4616,7 @@ For CPU-only full-cycle benchmarks:
 
 ```sh
 ./benchmark-clock.sh --client target/ci/engine-client \
-  --cases aquarium,rain,meltdown --seconds 69 --repeats 3 \
+  --cases aquarium,rain,meltdown --seconds 83 --repeats 3 \
   --scales 1 --renderer raster
 ```
 
@@ -4737,12 +4741,15 @@ uses the rotated square, not its bounding box; blocks that fit through the open
 gap stay solid and count as drained material only after leaving the screen.
 Water accumulates on the initially closed panels and makes them slope/open,
 using Rain's load filtering and slow movement limits. The colon and dim
-face outline stay visible. After seven seconds, the latest time rebuilds bottom-up
-over 1.5 seconds while remaining water is explicitly reclaimed with eased timing.
+face outline stay visible. After 15.2 seconds, the latest time rebuilds bottom-up
+over 3.25 seconds while remaining water is explicitly reclaimed with eased timing.
 The reusable `engine-water` model drives flow from surface-level differences,
 with damping and conservative donor limits. There is no forced inward current.
-The eight-and-a-half-second event envelope is unchanged; not all material drains
-physically before its explicit final cleanup.
+The event lasts 18.45 seconds. Its blocks and water fall at the world's 18 m/s²,
+and its times are those it had at the room's old pull, 8.5 seconds in all,
+slowed by 2.17, sqrt(85 / 18) on the cabinet, so that each keeps its shape: the
+blocks' release waits, drift and spin, the melt, the drain and the refill. Not
+all material drains physically before its explicit final cleanup.
 
 In 12-hour mode, AM/PM also breaks into its individual pixels. These retain
 their smaller size and label color until floor impact; each supplies 0.0324 of
@@ -4753,10 +4760,13 @@ an event take effect at recovery too: 12→24 fades/removes the old label, while
 their live, anchored face and fixed source volume.
 
 The standalone Meltdown ceiling is **239 cells** (216 digit-grid cells plus at most 23
-AM/PM pixels; Classic uses at most 119), **128 columns and 192 spill parcels**, with no Rapier bodies.
-The additional 64 parcel slots accommodate water released by retracting floor
-edges as well as ordinary overflow. Optional impact spray is reduced once 32
-parcels are live; its volume goes to the bank/gap rather than being deleted.
+AM/PM pixels; Classic uses at most 119), **128 columns and 417 spill parcels**, with no Rapier bodies.
+The slots beyond the labs' 128 accommodate water released by retracting floor
+edges as well as ordinary overflow. Water leaves an edge a parcel a tick, and a
+parcel falls 2.17 times as long at the world's pull as at the room's old one,
+so the ceiling is 2.17 times the old 192. Optional impact spray is reduced once
+69 parcels are live, 2.17 times the old 32; its volume goes to the bank/gap
+rather than being deleted.
 Stationary development water labs retain their 128-parcel ceiling.
 Each 60 Hz tick uses four bounded pool substeps. Overflow travels as ballistic
 parcels: the renderer stretches/thins their ribbons with falling speed, and the
@@ -5361,12 +5371,12 @@ or liquid/block collision model.
 The event adds at most **239 bodies/colliders**, for a shared maximum of
 **248 / 248** on a course, or **243 / 243** on responsive panels. Classic retains
 its 119-cell limit. Water uses
-at most **135 course columns** (128 on panels) and **192 parcels**. Metadata is
+at most **135 course columns** (128 on panels) and **417 parcels**. Metadata is
 bounded and compacted in place; local contact queries allocate no history or
 world-wide contact list. Each world steps once per fixed tick, including entry,
-empty-arena simulation and cleanup. At tick 420 all remaining solid bodies are
+empty-arena simulation and cleanup. At tick 912 all remaining solid bodies are
 removed and explicitly reclaimed before visual reformation; water reclamation
-and the latest-time recovery retain the normal 510-tick envelope.
+and the latest-time recovery retain the normal 1107-tick envelope.
 
 **Joining standalone Meltdown:** Keep the actual water world, its pools/parcels,
 material ledger, floor actuator and event tick. Promote only surviving released
@@ -6086,21 +6096,22 @@ treatment owes the same thing: a physical account of where the matter went and a
 return coupled to it, not an alpha ramp standing in for one.
 
 The measurements behind that table, at a 800x480 face with seed 7. Meltdown's
-solid cells are all gone by tick 180, which is 240 ticks before the reform starts
-at 420, so none is ever discarded on screen when the reform begins; across the 90
-reform ticks the reading's ink climbs from 2.14 to 96.10 while the puddle drains
-from 97 parcels to none, and the ink is 96.12 on both the last reform tick and
-the first anchored tick, so the hand back is seamless. The marquee used to drop
-the reading's ink from 95.40 to 0.00 by tick 45 with its geometry never moving at
-all, and Clock spin and Digit spin compounded that by drawing their copy at a
-rotation-fitted scale that landed on none of the face's 88 lit cells and on one
-of them respectively. All four clock recipes now open on 88 of 88 cells with a
-cell side equal to the face's own 18.77 px. Through a clock recipe's handover the
-two copies of the reading sum to the face's full ink: Clock wave and Clock spin
-hold 90.00 of 90 for the whole visit, while Clock chase and Digit spin floor at
-49.93 and 48.26, which is their own chase and sweep patterns dimming cells to
-half rather than anything being put out. `render::face_handover_contract` holds
-all of this, with the floor set at 45% of the face's ink.
+solid cells are all gone by tick 309, which is 603 ticks before the reform starts
+at 912, so none is ever discarded on screen when the reform begins; across the
+195 reform ticks the reading's ink, in whole cells, climbs from 2.00 to 90.00
+while the puddle drains from 83 parcels to none, and the ink is 90.00 on both the
+last reform tick and the first anchored tick, so the hand back is seamless. The
+marquee used to drop the reading's ink from 95.40 to 0.00 by tick 45 with its
+geometry never moving at all, and Clock spin and Digit spin compounded that by
+drawing their copy at a rotation-fitted scale that landed on none of the face's
+88 lit cells and on one of them respectively. All four clock recipes now open on
+88 of 88 cells with a cell side equal to the face's own 18.77 px. Through a clock
+recipe's handover the two copies of the reading sum to the face's full ink: Clock
+wave and Clock spin hold 90.00 of 90 for the whole visit, while Clock chase and
+Digit spin floor at 49.93 and 48.26, which is their own chase and sweep patterns
+dimming cells to half rather than anything being put out.
+`render::face_handover_contract` holds all of this, with the floor set at 45% of
+the face's ink.
 
 ### Following the digits: surfaces
 
@@ -6650,9 +6661,9 @@ spacewars-cli clock wait --event color-cycle --phase cycling --event-id 2 --min-
 spacewars-cli screenshot /tmp/clock-color-cycle.png
 spacewars-cli clock wait --lifecycle idle --event-id 2
 spacewars-cli clock trigger meltdown --json
-spacewars-cli clock wait --event meltdown --phase melting --event-id 3 --min-phase-tick 75
+spacewars-cli clock wait --event meltdown --phase melting --event-id 3 --min-phase-tick 163
 spacewars-cli screenshot /tmp/clock-melting.png
-spacewars-cli clock wait --event meltdown --phase draining --event-id 3 --min-phase-tick 10
+spacewars-cli clock wait --event meltdown --phase draining --event-id 3 --min-phase-tick 22
 spacewars-cli screenshot /tmp/clock-draining.png
 spacewars-cli clock wait --lifecycle idle --event-id 3
 spacewars-cli clock trigger duck --json

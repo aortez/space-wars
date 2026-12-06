@@ -132,7 +132,7 @@ fn raster_frames_put_markers_on_the_lit_cells_they_ride() {
             [87, 326, scenario_clock::FALLING_TICKS + 130],
         ),
         (ClockEventKind::Explosion, [78, 289, 501]),
-        (ClockEventKind::Meltdown, [30, 70, 110]),
+        (ClockEventKind::Meltdown, [65, 152, 239]),
         (ClockEventKind::Marquee, [90, 300, 600]),
         (ClockEventKind::CellSwap, [15, 30, 50]),
         (ClockEventKind::SlotMachine, [4, 10, 18]),

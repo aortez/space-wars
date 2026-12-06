@@ -37,14 +37,16 @@ fn live_clock_drain_splashes_render_and_clean_up() {
             let end = if kind == ClockEventKind::Rain {
                 2520
             } else {
-                510
+                scenario_clock::MELTING_TICKS
+                    + scenario_clock::DRAINING_TICKS
+                    + scenario_clock::REFILLING_TICKS
             };
             let mut first_burst = None;
             let mut captured_burst = None;
             let capture_after = if kind == ClockEventKind::Rain {
                 600
             } else {
-                180
+                scenario_clock::MELTING_TICKS
             };
             let mut bursts = 0;
             let mut redirected = 0;

@@ -30,12 +30,18 @@ use rand::{Rng, SeedableRng, rngs::StdRng};
 pub const FILL_TICKS: u64 = 6 * 60;
 pub const SWIM_TICKS: u64 = 40 * 60;
 pub const EXIT_TICKS: u64 = 5 * 60;
-pub const DRAIN_TICKS: u64 = 12 * 60;
+/// How long the water drains: 12 s at the room's old pull of 85 m/s² on the
+/// cabinet, and 2.17 times as long at the world's 18 m/s², sqrt(85 / 18), so
+/// that the drain keeps its shape.
+pub const DRAIN_TICKS: u64 = 1562;
 pub const CLEAR_TICKS: u64 = 3 * 60;
 pub const AQUARIUM_TICKS: u64 = FILL_TICKS + SWIM_TICKS + EXIT_TICKS + DRAIN_TICKS + CLEAR_TICKS;
 const DRAIN_AT: u64 = FILL_TICKS + SWIM_TICKS + EXIT_TICKS;
 const DT: f32 = 1.0 / 60.0;
 const LINER_ID: u64 = crate::arena::ids::canonical::AQUARIUM_LINER.start;
+/// The most parcels of water in flight: 128 at the room's old pull, and 2.17
+/// times as many at the world's, where each falls 2.17 times as long.
+pub(crate) const MAX_WATER_PARCELS: usize = 278;
 /// The colon's two cells, in face rows.
 const COLON_ROWS: [f32; 2] = [2.75, 6.25];
 /// The most cells Aquarium's solid digits hold: every digit cell, the
@@ -85,9 +91,9 @@ impl AquariumEvent {
         let water = WaterWorld::new(
             WaterConfig {
                 exit_y: f64::from(layout.bounds_min.y - layout.pitch * 2.0) - shape.max_drop,
-                max_parcels: 128,
+                max_parcels: MAX_WATER_PARCELS,
                 retain_spill_shapes: true,
-                ..WaterConfig::default()
+                ..crate::floor::responsive::water_config(layout)
             },
             shape.pools().to_vec(),
         )
