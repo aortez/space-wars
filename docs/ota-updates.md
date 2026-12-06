@@ -880,7 +880,14 @@ can finish reconciliation after a temporarily unavailable readback. Observed
 external radio/profile changes or a changed NetworkManager owner suspend further
 automatic toggles until explicit resume. On a new boot, matching radio state
 establishes a fresh revision baseline; this does not prove profiles were unchanged
-while the service was absent.
+while the service was absent. With partial offline Off, the service changes the
+radio only to restore its own shutdown, so a suspension for a change it only
+observed (profiles, radio, NetworkManager owner or a lost observation) no longer
+refuses setup, time-check or download holds, or stops the time and update
+workers. They use the radio as the owner left it
+([#908](https://github.com/aortez/space-wars/issues/908)). A suspension from the
+service's own radio command, a pending command or a radio its shutdown still
+holds off refuses them as before; with partial offline on, every suspension does.
 
 `network_radio::set_wireless` rechecks the observed unique owner, settings revision
 and actual radio/checkpoint state, then sets only `WirelessEnabled`, with a bounded
