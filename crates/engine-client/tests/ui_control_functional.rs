@@ -355,11 +355,18 @@ fn launcher_can_run_the_clock_menu_lifecycle() {
             TRANSITION_TIMEOUT,
         );
         assert!(state.paused);
-        // The Clock's pause menu is its own, and keeps the pause menu's
-        // other controls on More.
+        // The Clock's pause menu is its own, with its activities, and keeps
+        // the pause menu's other controls on More.
         assert_eq!(
             control_ids(&state),
-            ["pause.resume", "pause.clock", "pause.more"]
+            [
+                "pause.resume",
+                "pause.play",
+                "pause.invite",
+                "pause.events",
+                "pause.clock",
+                "pause.more",
+            ]
         );
         harness.capture_screenshot("clock-pause.png");
         state = harness.activate_guarded("pause.more", &state);

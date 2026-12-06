@@ -1082,18 +1082,20 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     let page = || clock_menu::page(&window);
     let focus = || window.get_ingame_clock_focus_index();
     clock_menu::publish(&window, &engine_common::ClockSettings::default());
-    // The host opens the Clock's pause menu on its first page: Resume,
-    // Settings and More, with no Back, and around from either end. A on
-    // Settings opens its top page.
+    // The host opens the Clock's pause menu on its first page: Resume, Play
+    // as, Invite, Events, Settings and More, with no Back, and around from
+    // either end. A on Settings opens its top page.
     clock_menu::reset(&window, Menu::Pause);
     window.set_ingame_clock_visible(true);
     window.set_ingame_menu_visible(true);
     assert_eq!((page(), focus()), (Page::Activities, 0));
     key(&window, Key::UpArrow);
-    assert_eq!(focus(), 2);
+    assert_eq!(focus(), 5);
     key(&window, Key::DownArrow);
     assert_eq!(focus(), 0);
-    key(&window, Key::DownArrow);
+    for _ in 0..4 {
+        key(&window, Key::DownArrow);
+    }
     key(&window, Key::Return);
     let adjusted = Rc::new(Cell::new(None));
     let adjustment = Rc::clone(&adjusted);
@@ -1168,11 +1170,50 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     window.on_ingame_resume(move || resumed.set(resumed.get() + 1));
     // Back from Settings returns to the first page, on Settings.
     key(&window, Key::Escape);
-    assert_eq!((page(), focus()), (Page::Activities, 1));
+    assert_eq!((page(), focus()), (Page::Activities, 4));
     assert!(window.get_ingame_clock_visible());
     assert_eq!(resumes.get(), 0);
+    // Play as, Invite and Events list what the host says each activity would
+    // do. On Play as, ‹ and › step the seat, and A on a choice asks for it, as
+    // Play does. Back returns to the first page, on the row that opened the
+    // page.
+    let activities = scenario_clock::ClockActivity::all()
+        .map(|activity| scenario_clock::ActivityChoice {
+            activity,
+            outlook: scenario_clock::ActivityOutlook::Ready(scenario_clock::ActivityOutcome::Start),
+        })
+        .collect::<Vec<_>>();
+    clock_menu::publish_activities(&window, &activities);
+    adjusted.set(None);
+    played.set(None);
+    for _ in 0..3 {
+        key(&window, Key::UpArrow);
+    }
+    key(&window, Key::Return);
+    assert_eq!((page(), focus()), (Page::Play, 0));
+    key(&window, Key::RightArrow);
+    assert_eq!(adjusted.get(), Some((0, 1)));
+    key(&window, Key::DownArrow);
+    key(&window, Key::Return);
+    assert_eq!(played.get(), Some(1));
+    key(&window, Key::Escape);
+    assert_eq!((page(), focus()), (Page::Activities, 1));
+    key(&window, Key::DownArrow);
+    key(&window, Key::RightArrow);
+    assert_eq!((page(), focus()), (Page::Invite, 0));
+    key(&window, Key::Return);
+    assert_eq!(played.get(), Some(0));
+    key(&window, Key::Escape);
+    key(&window, Key::DownArrow);
+    key(&window, Key::Return);
+    assert_eq!((page(), focus()), (Page::Start, 0));
+    key(&window, Key::UpArrow);
+    assert_eq!(focus(), 13);
+    key(&window, Key::Return);
+    assert_eq!((page(), focus()), (Page::Activities, 3));
     // More holds Controls, Restart, Return to Launcher and App Settings, then
     // Back. A on Controls shows the help, as F1 does, and either closes it.
+    key(&window, Key::DownArrow);
     key(&window, Key::DownArrow);
     key(&window, Key::Return);
     assert_eq!((page(), focus()), (Page::More, 0));
@@ -1203,7 +1244,7 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     assert_eq!(focus(), 0);
     key(&window, Key::UpArrow);
     key(&window, Key::Return);
-    assert_eq!((page(), focus()), (Page::Activities, 2));
+    assert_eq!((page(), focus()), (Page::Activities, 5));
     // Back on the first page resumes, once however long it is held.
     key(&window, Key::Escape);
     assert_eq!(resumes.get(), 1);
@@ -1233,9 +1274,9 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     let backed = Rc::clone(&backs);
     window.on_clock_menu_back(move || backed.set(backed.get() + 1));
     clock_menu::reset(&window, Menu::Pause);
-    click(&window, 300.0, 192.0);
+    click(&window, 300.0, 120.0);
     assert_eq!(activated.get(), Some(0));
-    click(&window, 300.0, 288.0);
+    click(&window, 300.0, 216.0);
     assert_eq!(activated.get(), Some(2));
     clock_menu::show(&window, Menu::Pause, Page::Top, None);
     click(&window, 300.0, 238.0);
@@ -1839,6 +1880,111 @@ fn clock_menu_play_resumes_once_an_event_starts_and_says_why_one_cannot() {
     // The reason is about its row: moving on clears it.
     Menu::Pause.set_focus(&window, crow + 1);
     assert_eq!(window.get_clock_activity_refusal().as_str(), "");
+    timer.stop();
+}
+
+/// The activity pages through the real host, at 800×480. A tap on Invite's
+/// Crow brings the crow in, and play resumes. Asked again with A, the row
+/// says the crow is busy, the Clock says why, and the menu stays open. On
+/// Play as, › steps the seat to Player 2, and the next pause opens it for
+/// Player 1 again.
+#[test]
+fn clock_activity_pages_choose_by_tap_and_key_through_the_host() {
+    use crate::clock_menu::{self, Menu, Page};
+    use slint::Model;
+    slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+    let window = MainWindow::new().unwrap();
+    window
+        .window()
+        .set_size(slint::LogicalSize::new(800.0, 480.0));
+    window.set_launcher_visible(false);
+    window.set_launcher_scenario("clock".into());
+    let input = Rc::new(RefCell::new(input::ClientInput::default()));
+    install_ui_navigation(&window);
+    install_keyboard_navigation(&window, Rc::clone(&input));
+    let directory = tempfile::tempdir().unwrap();
+    let mut initial = Settings::default();
+    initial.clock.event_profile = engine_common::ClockEventProfile::Off;
+    let settings = Arc::new(RwLock::new(initial.clone()));
+    let writer =
+        settings_writer::SettingsWriter::new(directory.path().join("settings.toml")).unwrap();
+    let controls = host::new_scenario_controls();
+    clock_controls::publish_settings(&window, initial.clock);
+    clock_controls::install(&window, Rc::clone(&controls), settings, writer);
+    let resume = Rc::clone(&controls);
+    window.on_ingame_resume(move || resume.borrow_mut().request_resume());
+    window.show().unwrap();
+    let timer = host::start_scenario_loop(
+        &window,
+        "clock",
+        4242,
+        host::ScenarioLoopOptions {
+            renderer: host::RenderBackend::Raster,
+            controls: Some(Rc::clone(&controls)),
+            settings: initial,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let paused = || {
+        controls
+            .borrow()
+            .clock_state()
+            .is_some_and(|state| state.paused)
+    };
+    // C pauses, and the host opens the menu on its first page. A on its row
+    // at `row` opens that page.
+    let open = |row: i32| {
+        window.invoke_ingame_clock_open();
+        pump_until(paused);
+        assert_eq!(clock_menu::page(&window), Page::Activities);
+        for _ in 0..row {
+            key(&window, Key::DownArrow);
+        }
+        key(&window, Key::Return);
+    };
+    let value = |id: &str| {
+        clock_menu::page_rows(&window, Menu::Pause)
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| row.value.to_string())
+    };
+
+    open(2);
+    assert_eq!(clock_menu::page(&window), Page::Invite);
+    assert_eq!(value("crow").as_deref(), Some("Invite"));
+    click(&window, 300.0, 190.0);
+    pump_until(|| {
+        controls
+            .borrow()
+            .clock_state()
+            .is_some_and(|state| !state.paused && state.crow.is_some())
+    });
+    assert!(!window.get_ingame_clock_visible());
+
+    open(2);
+    key(&window, Key::DownArrow);
+    assert_eq!(value("crow").as_deref(), Some("Busy"));
+    key(&window, Key::Return);
+    pump_until(|| !window.get_clock_controls_pending());
+    assert_eq!(
+        window.get_clock_activity_refusal().as_str(),
+        "Crow is already visiting"
+    );
+    assert!(paused());
+    assert_eq!(clock_menu::page(&window), Page::Invite);
+
+    key(&window, Key::Escape);
+    key(&window, Key::UpArrow);
+    key(&window, Key::Return);
+    assert_eq!(clock_menu::page(&window), Page::Play);
+    key(&window, Key::RightArrow);
+    assert_eq!(value("seat").as_deref(), Some("Player 2"));
+    key(&window, Key::Escape);
+    key(&window, Key::Escape);
+    pump_until(|| !paused());
+    open(1);
+    assert_eq!(value("seat").as_deref(), Some("Player 1"));
     timer.stop();
 }
 

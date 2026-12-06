@@ -237,6 +237,12 @@ impl ScenarioControls {
         self.request = Some(request);
     }
 
+    /// Every activity and what it would do now, as the paused Clock last
+    /// said, or none while it runs.
+    pub(crate) fn clock_activities(&self) -> &[scenario_clock::ActivityChoice] {
+        &self.clock_activities
+    }
+
     /// What `activity` would do now, as the paused Clock last said.
     pub(crate) fn clock_activity_outlook(
         &self,
@@ -830,6 +836,7 @@ pub fn start_scenario_loop(
         .publish_chess(&scenario, scenario_revision, paused);
     if scenario_name == "clock" {
         crate::clock_controls::publish_settings(window, settings.clock);
+        crate::clock_menu::publish_activities(window, controls.borrow().clock_activities());
         crate::clock_menu::reset(window, crate::clock_menu::Menu::Pause);
         crate::clock_menu::forget_settings(window);
     }
@@ -1051,6 +1058,8 @@ pub fn start_scenario_loop(
         }
 
         controls.borrow_mut().publish_clock_state(&scenario, scenario_revision, paused);
+        // The activity pages say what each choice would do now.
+        crate::clock_menu::publish_activities(&window, controls.borrow().clock_activities());
         controls.borrow_mut().publish_pizza_status(&scenario, scenario_revision, paused, &window);
         controls.borrow_mut().publish_chess(&scenario, scenario_revision, paused);
         let clock_settings = controls.borrow().clock_state.as_ref().map(|clock| clock.settings);
@@ -3316,6 +3325,137 @@ mod tests {
         assert_eq!(result.clock_activity, None);
         assert!(!paused);
         assert_eq!(event_kind(&scenario), Some(ClockEventKind::Rain));
+    }
+
+    /// The pause menu's activity pages list what the paused Clock says of
+    /// each choice, and a row asks the Clock for the choice it shows. Play as
+    /// is for Player 1 each time the menu opens, and lists Stop playing only
+    /// while its seat plays.
+    #[test]
+    fn the_activity_pages_ask_the_clock_for_the_choices_their_rows_show() {
+        use crate::clock_menu::{self, Menu, Page};
+        use engine_common::ClockEventKind;
+        use scenario_clock::{
+            ActivityGroup, ActivityOutcome, ActivityRefusal, ActivityResult, ClockAction,
+            ClockActivity, ClockReading,
+        };
+        use slint::Model;
+        let window = render_test_window();
+        window.set_launcher_scenario("clock".into());
+        window.set_ingame_menu_visible(true);
+        window.set_ingame_clock_visible(true);
+        let clock = || {
+            let mut scenario = hosted_scenario("clock", 42).unwrap();
+            scenario.step(
+                &[ClockAction::set_reading(
+                    ClockReading::new(12, 34, 0).unwrap(),
+                )],
+                Duration::ZERO,
+            );
+            scenario
+        };
+        let mut input = ClientInput::default();
+        let mut controls = ScenarioControls::default();
+        let mut paused = true;
+        // The menu opens over the paused Clock, as the host shows it.
+        let open = |controls: &mut ScenarioControls, scenario: &HostedScenario, revision| {
+            controls.publish_clock_state(scenario, revision, true);
+            clock_menu::publish_activities(&window, controls.clock_activities());
+            clock_menu::reset(&window, Menu::Pause);
+        };
+        let rows = |page| {
+            clock_menu::show(&window, Menu::Pause, page, None);
+            clock_menu::page_rows(&window, Menu::Pause)
+                .iter()
+                .map(|row| format!("{} {}", row.id, row.value))
+                .collect::<Vec<_>>()
+        };
+        let help = |id: &str| {
+            clock_menu::page_rows(&window, Menu::Pause)
+                .iter()
+                .find(|row| row.id == id)
+                .map(|row| row.help.to_string())
+        };
+
+        // A crow is visiting. Invite lists the visitors and Events every
+        // other event, in the Clock's order. Invite says the crow is here,
+        // and asked again, the Clock says so, and the menu stays open.
+        let mut visited = clock();
+        visited.step(
+            &[ClockAction::preview_event(ClockEventKind::Crow)],
+            Duration::ZERO,
+        );
+        open(&mut controls, &visited, 7);
+        for (page, group) in [
+            (Page::Invite, ActivityGroup::Invite),
+            (Page::Start, ActivityGroup::Events),
+        ] {
+            let ids = rows(page)
+                .into_iter()
+                .map(|row| row.split(' ').next().unwrap().to_owned())
+                .collect::<Vec<_>>();
+            let kinds = ClockEventKind::ALL
+                .into_iter()
+                .filter(|kind| ClockActivity::Event(*kind).group() == group)
+                .map(|kind| kind.as_str().to_owned())
+                .collect::<Vec<_>>();
+            assert_eq!(ids, kinds, "{page:?}");
+        }
+        assert!(rows(Page::Invite).contains(&"crow Busy".to_owned()));
+        assert_eq!(help("crow").as_deref(), Some("Crow is already visiting."));
+        let crow = clock_menu::activity(&window, "crow").unwrap();
+        assert_eq!(crow, ClockActivity::Event(ClockEventKind::Crow));
+        assert!(controls.request_clock_activity(crow));
+        let result = step_clock(&mut visited, &mut input, &mut controls, &mut paused);
+        assert_eq!(
+            result.clock_activity,
+            Some(ActivityResult::Busy(ActivityRefusal::Crow))
+        );
+        assert!(paused);
+
+        // With nothing here, Player 1's duck would come in. A on it asks for
+        // that, and play resumes once the Clock has made it.
+        let mut scenario = clock();
+        open(&mut controls, &scenario, 8);
+        assert_eq!(rows(Page::Play), ["seat Player 1", "duck Join"]);
+        let duck = clock_menu::activity(&window, "duck").unwrap();
+        assert_eq!(duck, ClockActivity::PlayDuck(1));
+        assert!(controls.request_clock_activity(duck));
+        let result = step_clock(&mut scenario, &mut input, &mut controls, &mut paused);
+        assert_eq!(
+            result.clock_activity,
+            Some(ActivityResult::Accepted(ActivityOutcome::Start))
+        );
+        assert!(!paused);
+
+        // Paused again, Player 1 plays the duck, and can stop. Player 2 can't
+        // play it, and has nothing to stop.
+        paused = true;
+        open(&mut controls, &scenario, 8);
+        assert_eq!(
+            rows(Page::Play),
+            ["seat Player 1", "duck Playing", "stop Duck"]
+        );
+        clock_menu::choose_seat(&window, 2);
+        assert_eq!(rows(Page::Play), ["seat Player 2", "duck Busy"]);
+        assert_eq!(
+            help("duck").as_deref(),
+            Some("Player 1 is playing the duck.")
+        );
+
+        // The menu opens for Player 1 again, who stops playing.
+        open(&mut controls, &scenario, 8);
+        assert_eq!(clock_menu::seat(&window), 1);
+        rows(Page::Play);
+        let stop = clock_menu::activity(&window, "stop").unwrap();
+        assert_eq!(stop, ClockActivity::StopPlaying(1));
+        assert!(controls.request_clock_activity(stop));
+        let result = step_clock(&mut scenario, &mut input, &mut controls, &mut paused);
+        assert_eq!(
+            result.clock_activity,
+            Some(ActivityResult::Accepted(ActivityOutcome::Release))
+        );
+        assert!(!paused);
     }
 
     fn render_test_window() -> MainWindow {

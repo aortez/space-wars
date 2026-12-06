@@ -5012,18 +5012,33 @@ same inputs: pressing action buttons does not return to the launcher.
 
 The menu opens on its first page each time. Its header tells the time now, from
 the source the face takes it from and in the face's format, since the paused
-face stands still. The page holds **Resume**, **Settings** and **More…**.
-Settings holds the Clock's settings pages (see
-[Clock settings pages](#clock-settings-pages)), and More holds **Controls**,
-**Restart**, **Return to Launcher** and **App Settings**. D-pad/left stick or
-arrow keys move selection; A/Enter selects. Left/right changes a setting's row.
-B/Esc goes back a page, and from the first page resumes. Start resumes from any
-page without previewing. C/F1 shows the controls help over any page, and closes
-it again.
+face stands still. The page holds **Resume**, **Play as…**, **Invite…**,
+**Events…**, **Settings** and **More…**. Settings holds the Clock's settings
+pages (see [Clock settings pages](#clock-settings-pages)), and More holds
+**Controls**, **Restart**, **Return to Launcher** and **App Settings**.
+D-pad/left stick or arrow keys move selection; A/Enter selects. Left/right
+changes a setting's row. B/Esc goes back a page, and from the first page
+resumes. Start resumes from any page without previewing. C/F1 shows the
+controls help over any page, and closes it again.
+
+Play as, Invite and Events choose what happens next. **Play as** is for
+Player 1 each time the menu opens, and left/right on its **Seat** row choose
+Player 2. It lists the duck, and **Stop playing** while that seat plays it.
+**Invite** lists the visitors that come in by themselves: the duck, the crow,
+the spider and the chess birds. **Events** lists every other event. Each row
+says what its choice would do now: Join or Take control for the seat's duck,
+Invite or Start, Replaces and the event under way when it would end that
+event, or Busy or Unavailable when it can't happen, with the reason under the
+rows. A or a tap asks the Clock, and play resumes once the Clock has made the
+choice. Otherwise the scene stays as it was, and the menu stays open and says
+why.
 
 | Page | 800×480 | 1024×768 | 480×800 |
 | --- | --- | --- | --- |
-| First | ![The Clock's pause menu, with the time in its header, 9:34 PM: Resume, selected, then Settings with Look · Events and More… with what it holds, at 800 by 480](screenshots/clock/pages-800x480-pause.png) | ![The Clock's pause menu, with the time in its header, 9:34 PM: Resume, selected, then Settings with Look · Events and More… with what it holds, at 1024 by 768](screenshots/clock/pages-1024x768-pause.png) | ![The Clock's pause menu, with the time in its header, 9:34 PM: Resume, selected, then Settings with Look · Events and More… with what it holds, at 480 by 800](screenshots/clock/pages-480x800-pause.png) |
+| First | ![The Clock's pause menu, with the time in its header, 9:34 PM: Resume, selected, then Play as…, Invite…, Events…, Settings and More…, each with what it holds, at 800 by 480](screenshots/clock/pages-800x480-pause.png) | ![The Clock's pause menu, with the time in its header, 9:34 PM: Resume, selected, then Play as…, Invite…, Events…, Settings and More…, each with what it holds, at 1024 by 768](screenshots/clock/pages-1024x768-pause.png) | ![The Clock's pause menu, with the time in its header, 9:34 PM: Resume, selected, then Play as…, Invite…, Events…, Settings and More…, each with what it holds, at 480 by 800](screenshots/clock/pages-480x800-pause.png) |
+| Play as | ![Play as, for Player 1, while rain falls: the Seat row, then Duck, selected, which would join the rain, and Back, at 800 by 480](screenshots/clock/pages-800x480-play.png) | ![Play as, for Player 1, while rain falls: the Seat row, then Duck, selected, which would join the rain, and Back, at 1024 by 768](screenshots/clock/pages-1024x768-play.png) | ![Play as, for Player 1, while rain falls: the Seat row, then Duck, selected, which would join the rain, and Back, at 480 by 800](screenshots/clock/pages-480x800-play.png) |
+| Invite | ![Invite while rain falls: the duck, selected, would replace the rain, the crow would come, and the spider and the chess birds are busy, at 800 by 480](screenshots/clock/pages-800x480-invite.png) | ![Invite while rain falls: the duck, selected, would replace the rain, the crow would come, and the spider and the chess birds are busy, at 1024 by 768](screenshots/clock/pages-1024x768-invite.png) | ![Invite while rain falls: the duck, selected, would replace the rain, the crow would come, and the spider and the chess birds are busy, at 480 by 800](screenshots/clock/pages-480x800-invite.png) |
+| Events | ![Events while rain falls, Falling selected: each event would replace the rain, and Rain would start over, at 800 by 480](screenshots/clock/pages-800x480-start.png) | ![Events while rain falls, Falling selected: each event would replace the rain, and Rain would start over, at 1024 by 768](screenshots/clock/pages-1024x768-start.png) | ![Events while rain falls, Falling selected: each event would replace the rain, and Rain would start over, at 480 by 800](screenshots/clock/pages-480x800-start.png) |
 | More | ![More, with Controls selected, then Restart, Return to Launcher and App Settings, and Back, at 800 by 480](screenshots/clock/pages-800x480-more.png) | ![More, with Controls selected, then Restart, Return to Launcher and App Settings, and Back, at 1024 by 768](screenshots/clock/pages-1024x768-more.png) | ![More, with Controls selected, then Restart, Return to Launcher and App Settings, and Back, at 480 by 800](screenshots/clock/pages-480x800-more.png) |
 
 **Play** on the Events page of Settings asks the Clock for that event, and play
@@ -5806,7 +5821,14 @@ Holding Left or Right never repeats on these pages.
 
 The control API calls the first page of the Clock's pause menu `pause.main`, as
 it calls every scenario's pause menu, and the page holds `pause.resume`,
-`pause.clock` (Settings) and `pause.more`. More is `pause.more`, with
+`pause.play`, `pause.invite`, `pause.events`, `pause.clock` (Settings) and
+`pause.more`. Play as is the screen `pause.play`, with
+`pause.play.seat.previous` and `.next`, `pause.play.duck`, `pause.play.stop`
+while the seat plays, and `pause.play.back`. Invite is `pause.invite`, with
+`pause.invite.<event>` for each visitor, and Events is `pause.events`, with
+`pause.events.<event>` for each other event; each ends in `.back`. A choice's
+control carries what its row says, such as `Invite` or `Busy`, as its value.
+More is `pause.more`, with
 `pause.controls`, `pause.restart`, `pause.return-to-launcher`, `pause.sound`
 and `pause.more.back`, the names those controls have in every scenario's pause
 menu. The settings pages' screens are `pause.clock` (the top page),
@@ -5849,6 +5871,15 @@ spacewars-cli ui state --json
 spacewars-cli ui activate pause.clock.events --expect-screen pause.clock
 spacewars-cli ui activate pause.clock.event-profile.next --expect-screen pause.clock-events
 spacewars-cli ui activate pause.clock.falling.play --expect-screen pause.clock-events
+spacewars-cli ui wait --screen gameplay --scenario clock --timeout 3s
+```
+
+Invite the crow, and wait for play to resume:
+
+```sh
+spacewars-cli host pause --timeout 3s
+spacewars-cli ui activate pause.invite --expect-screen pause.main
+spacewars-cli ui activate pause.invite.crow --expect-screen pause.invite
 spacewars-cli ui wait --screen gameplay --scenario clock --timeout 3s
 ```
 

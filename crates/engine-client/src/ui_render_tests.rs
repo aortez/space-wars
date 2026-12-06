@@ -1159,16 +1159,17 @@ fn clock_events_and_a_change_of_theme_wear_the_theme_in_real_pixels() {
 }
 
 /// The Clock's settings pages at each device size, over the paused Clock and
-/// in the launcher, and the pause menu's first page and More. With
-/// `SPACEWARS_CLOCK_ARTIFACTS` set, each page is saved as
+/// in the launcher, and the pause menu's first page, its activity pages and
+/// More. With `SPACEWARS_CLOCK_ARTIFACTS` set, each page is saved as
 /// `pages-<W>x<H>-<page>.png`, or `pages-<W>x<H>-launcher-<page>.png`.
 #[test]
 fn clock_settings_pages_render_at_each_size() {
     use crate::clock_menu::{Menu, Page};
     use crate::render::{FrameLayout, Viewport};
     use engine_common::{
-        ClockCrowWaterTolerance, ClockEventProfile, ClockEvents, ClockMarqueePreset,
-        ClockRainAmount, ClockSettings, ClockThemeChoice, ClockTimeFormat, Scenario,
+        ClockCrowWaterTolerance, ClockEventKind, ClockEventProfile, ClockEvents,
+        ClockMarqueePreset, ClockRainAmount, ClockSettings, ClockThemeChoice, ClockTimeFormat,
+        Scenario,
     };
     use scenario_clock::{ClockAction, ClockConfig, ClockDate, ClockReading, ClockScenario};
     use slint::Model;
@@ -1217,11 +1218,21 @@ fn clock_settings_pages_render_at_each_size() {
         let overlay =
             crate::render::raster_text_overlay(&frames, viewport, FrameLayout::EqualHorizontal);
         let face = crate::thruster_visual_tests::raster(&frames[0], viewport);
+        // The activity pages say what each choice would do once rain has
+        // started: the duck joins it, and most events would replace it. The
+        // face behind them, which they all but hide, is the one before.
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::preview_event(ClockEventKind::Rain)],
+            Duration::ZERO,
+        );
+        let activities = state.activities();
         // Focus on Events, or the launcher's Renderer, on Theme, on Cell Swap
         // under its heading, on Crow under its own, and on Rain at the end of
-        // the Events page, and on the first row of the pause menu's first
-        // page and More, where they open. Each is found by its ID, so a row
-        // added above it moves the focus with it.
+        // the Events page, on the first row of the pause menu's first page
+        // and More, where they open, and on the first choice of each activity
+        // page. Each is found by its ID, so a row added above it moves the
+        // focus with it.
         for (menu, page, focus, name) in [Menu::Pause, Menu::Launcher]
             .into_iter()
             .flat_map(|menu| {
@@ -1240,6 +1251,9 @@ fn clock_settings_pages_render_at_each_size() {
             })
             .chain([
                 (Menu::Pause, Page::Activities, "resume", "pause"),
+                (Menu::Pause, Page::Play, "duck", "play"),
+                (Menu::Pause, Page::Invite, "duck", "invite"),
+                (Menu::Pause, Page::Start, "falling", "start"),
                 (Menu::Pause, Page::More, "controls", "more"),
             ])
         {
@@ -1247,6 +1261,7 @@ fn clock_settings_pages_render_at_each_size() {
             ui.set_launcher_scenario("clock".into());
             crate::apply_scenario_metadata(&ui, "clock");
             crate::clock_controls::publish_settings(&ui, settings);
+            crate::clock_menu::publish_activities(&ui, &activities);
             ui.set_clock_menu_page(page.name().into());
             // The time the face shows, in its format.
             ui.set_clock_menu_time("9:34 PM".into());
