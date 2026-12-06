@@ -99,9 +99,12 @@ manageable. Ordinary desktop builds continue to use OS-managed networking.
 
 This requires the matching kiosk image/service, not only a new client binary.
 The hold integration has not yet been deployed or physically qualified on either
-Pi. Profile changes currently leave automatic offline policy suspended until
-explicit resume, including changes made by setup; expected-profile coordination
-is still being integrated. See [OTA status](ota-updates.md).
+Pi. Profile changes, including those made by setup, still suspend partial
+offline's automatic radio changes until an explicit resume. With partial
+offline Off, that suspension no longer stops time checks, update checks or
+downloads, which use the radio as it is
+([#908](https://github.com/aortez/space-wars/issues/908)). Expected-profile
+coordination is still being integrated. See [OTA status](ota-updates.md).
 
 The protocol targets the kiosk's NetworkManager 1.46 API:
 

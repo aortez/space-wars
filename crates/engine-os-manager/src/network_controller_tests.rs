@@ -1412,6 +1412,94 @@ fn setup_can_repair_a_profile_conflict_without_resuming_automatic_radio_control(
 }
 
 #[test]
+fn mode_off_holds_use_the_radio_as_it_is_through_a_change_the_service_only_observed() {
+    for case in ["profiles", "manager", "radio", "lost"] {
+        let temp = tempfile::tempdir().unwrap();
+        let fake = Fake::new();
+        let mut controller = Controller::open(&temp.path().join("network"), fake.clone()).unwrap();
+        controller.tick().unwrap();
+        fake.edit(|w| match case {
+            "profiles" => w.radio.profile_revision = engine_ota::Sha256::digest(b"changed"),
+            "manager" => w.radio.bus_owner = ":1.8".into(),
+            "radio" => w.change = Some(Suspension::ExternalRadioChange),
+            "lost" => w.change = Some(Suspension::ObservationLost),
+            _ => unreachable!(),
+        });
+        let status = controller.tick().unwrap();
+        assert!(status.suspended.is_some_and(Suspension::observed), "{case}");
+        assert!(status.usable(), "{case}");
+        for kind in [HoldKind::Setup, HoldKind::TimeCheck, HoldKind::Download] {
+            let token = HoldToken::generate().unwrap();
+            let admission = controller.admit(&token, caller(), kind).unwrap();
+            assert_eq!(
+                admission.availability,
+                Availability::WirelessReady,
+                "{case}"
+            );
+            assert!(admission.status.suspended.is_some(), "{case}");
+            controller.release(&token, caller()).unwrap();
+        }
+        // Partial offline's automatic toggles stay suspended, so its holds wait
+        // for the owner's resume as before.
+        enable(&mut controller);
+        assert!(
+            controller
+                .admit(&token(), caller(), HoldKind::TimeCheck)
+                .is_err(),
+            "{case}"
+        );
+        let generation = controller.status().unwrap().policy.generation;
+        assert!(controller.resume(generation).unwrap().suspended.is_none());
+        assert_eq!(
+            controller.renew(&token(), caller()).unwrap().availability,
+            Availability::WirelessReady,
+            "{case}"
+        );
+        assert!(fake.calls().is_empty(), "{case}");
+    }
+}
+
+#[test]
+fn mode_off_still_refuses_holds_after_its_own_command_fails_or_while_its_shutdown_holds() {
+    let temp = tempfile::tempdir().unwrap();
+    let fake = Fake::new();
+    let mut controller = Controller::open(&temp.path().join("network"), fake.clone()).unwrap();
+    ready(&mut controller, &fake);
+    fake.edit(|w| w.behavior = Behavior::Reject);
+    let status = controller.tick().unwrap();
+    assert_eq!(status.suspended, Some(Suspension::CommandRejected));
+    let status = controller
+        .set_policy(status.policy.generation, Policy::default())
+        .unwrap();
+    assert!(!status.usable());
+    assert!(
+        controller
+            .admit(&token(), caller(), HoldKind::TimeCheck)
+            .is_err()
+    );
+    assert_eq!(fake.calls(), [false]);
+
+    let temp = tempfile::tempdir().unwrap();
+    let fake = Fake::new();
+    let mut controller = Controller::open(&temp.path().join("network"), fake.clone()).unwrap();
+    ready(&mut controller, &fake);
+    assert!(controller.tick().unwrap().owned_off);
+    fake.edit(|w| w.radio.profile_revision = engine_ota::Sha256::digest(b"changed"));
+    let status = controller.tick().unwrap();
+    assert_eq!(status.suspended, Some(Suspension::ProfilesChanged));
+    let status = controller
+        .set_policy(status.policy.generation, Policy::default())
+        .unwrap();
+    assert!(status.owned_off && !status.usable());
+    assert!(
+        controller
+            .admit(&token(), caller(), HoldKind::TimeCheck)
+            .is_err()
+    );
+    assert_eq!(fake.calls(), [false]);
+}
+
+#[test]
 fn unmanaged_deployments_preserve_ethernet_and_block_on_an_unresolved_radio_command() {
     for unknown in [false, true] {
         let temp = tempfile::tempdir().unwrap();

@@ -95,6 +95,24 @@ pub struct Status {
     pub deferred: Option<Deferred>,
 }
 
+impl Status {
+    /// Whether holds may use the radio as it is now. With partial offline off,
+    /// the service changes the radio only to undo its own shutdown, so a
+    /// suspension for a change it merely observed leaves nothing to protect.
+    pub fn usable(&self) -> bool {
+        if self.pending.is_some() {
+            return false;
+        }
+        match (self.suspended, self.deferred) {
+            (None, None) => true,
+            (Some(suspension), Some(Deferred::Suspended)) => {
+                suspension.observed() && !self.policy.policy.partial_offline && !self.owned_off
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Admission permits an operation to start, without asserting Internet access
 /// or a successful association with a particular access point.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -281,9 +299,7 @@ impl<B: Backend> Controller<B> {
         let setup_conflict = kind == HoldKind::Setup
             && status.suspended == Some(Suspension::ProfilesChanged)
             && status.deferred == Some(Deferred::Suspended);
-        if status.pending.is_some()
-            || (!setup_conflict && (status.suspended.is_some() || status.deferred.is_some()))
-        {
+        if status.pending.is_some() || !(setup_conflict || status.usable()) {
             return Err(invalid(
                 "network hold reserved but availability is not confirmed",
             ));
