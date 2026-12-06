@@ -372,7 +372,7 @@ mod tests {
                 DebrisState::new_shell(0, 0, Vec2::new(10.0, -20.0), velocity * 60.0, 1.7);
             shell.rail_launched = true;
             let mut frame = RenderFrame::default();
-            render_debris(&mut frame, &shell);
+            render_debris(&mut frame, &shell, None);
             let parts = polygons(&frame);
             let nose = &parts[1].points;
             let center = nose
@@ -404,7 +404,7 @@ mod tests {
                 assert_eq!(shell.damage_scalar, 0.0);
                 assert!((shell.velocity.length() - CANNON_SHELL_SPEED).abs() < 1e-4);
                 let mut launched = RenderFrame::default();
-                render_debris(&mut launched, &shell);
+                render_debris(&mut launched, &shell, None);
                 let loaded = polygons(&loaded);
                 let launched = polygons(&launched);
                 assert_eq!(loaded.len(), 6, "two rails, two bodies, two tips");

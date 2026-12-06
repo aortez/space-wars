@@ -313,6 +313,11 @@ pub trait ClientScenario {
     fn render_frames_reference(&self, _viewport: Viewport) -> Option<Vec<RenderFrame>> {
         None
     }
+    /// Takes back a picture the screen has drawn, as a simulation worker does
+    /// to reuse its storage. Returns the picture when the scenario keeps none.
+    fn recycle_frames(&self, frames: Vec<RenderFrame>) -> Option<Vec<RenderFrame>> {
+        Some(frames)
+    }
     fn frame_layout(&self) -> FrameLayout;
 
     fn pizza_status(&self) -> Option<crate::host::PizzaStatus> {
