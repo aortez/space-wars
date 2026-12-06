@@ -105,10 +105,29 @@ fn tanks_render_both_adapters_and_controls_without_covering_the_reading() {
                 let frame = ClockScenario::render_frame(&state);
                 for (index, vector) in [false, true].into_iter().enumerate() {
                     let pixels = draw(&ui, window, &frame, viewport, vector);
-                    for (actual, reference) in
-                        pixels.as_slice().iter().zip(reference[index].as_slice())
+                    let before = reference[index].as_slice();
+                    let lit = |pixel: &Rgb8Pixel| pixel.g > 160 && pixel.b > 160 && pixel.r < 150;
+                    // The battlefield is drawn behind the face. The vector
+                    // adapter blends a lit cell's antialiased edge with what
+                    // lies behind it, so there only the pixels inside the
+                    // edge, all of whose neighbors are lit, are the face's
+                    // alone.
+                    let (columns, rows) = (width as i64, height as i64);
+                    let inside = |at: usize| {
+                        let (x, y) = (at as i64 % columns, at as i64 / columns);
+                        (-1..=1).all(|dx| {
+                            (-1..=1).all(|dy| {
+                                let (x, y) = (x + dx, y + dy);
+                                (0..columns).contains(&x)
+                                    && (0..rows).contains(&y)
+                                    && lit(&before[(y * columns + x) as usize])
+                            })
+                        })
+                    };
+                    for (at, (actual, reference)) in
+                        pixels.as_slice().iter().zip(before).enumerate()
                     {
-                        if reference.g > 160 && reference.b > 160 && reference.r < 150 {
+                        if lit(reference) && (!vector || inside(at)) {
                             assert_eq!(
                                 actual, reference,
                                 "{width}x{height}: lit digits remain visible in {phase:?}"

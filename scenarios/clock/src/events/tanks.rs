@@ -87,8 +87,10 @@ const OPENING_TICKS: u64 = 12 * FIXED_HZ as u64;
 /// How long the cells a parting shell knocks loose lie before they go home.
 const LIE_TICKS: u64 = FIXED_HZ as u64;
 
-/// The line where Tanks stops drawing the hills and the tanks: 4 world units
-/// under the face's underside.
+/// The top of Tanks' field, 4 world units under the face's underside. The
+/// hills stand under it, and the winner's beam carries a spaceling that
+/// surrendered with its head under it. The battlefield is drawn above it
+/// too, behind the face.
 pub fn field_top(layout: Layout) -> f32 {
     layout.face_origin.y - 4.0
 }

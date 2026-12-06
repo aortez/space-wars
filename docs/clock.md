@@ -1192,13 +1192,15 @@ cooldown; deliberate previews may bypass reuse delays.
 The hills span the entire inner clock width, with a cell size independent of
 that width. The tanks are their own size on every display, at the camera's
 scale of a digit block to 4 m. Scorched Earth's hills crest at most 12.1 m over
-the floor, and Tanks needs them wholly under the line where it stops drawing, 4
-world units under the face's underside. The face's underside stands 25 m over
-the floor on the cabinet, 16.4 m on the HyperPixel, 14.2 m at 16:9 and 77.5 m in
-portrait. A display wider than about 1.86:1, such as 2:1 or 4:1, has no Tanks,
-nor does one of 1:4 or narrower, where a meter would come to under 0.75 world
-units. A tank on one of the higher crests can reach over the line on the
-HyperPixel and at 16:9, and the line cuts off its top. Entry lanes
+the floor, and Tanks needs them wholly under its field's top, 4 world units
+under the face's underside. The face's underside stands 25 m over the floor on
+the cabinet, 16.4 m on the HyperPixel, 14.2 m at 16:9 and 77.5 m in portrait. A
+display wider than about 1.86:1, such as 2:1 or 4:1, has no Tanks, nor does one
+of 1:4 or narrower, where a meter would come to under 0.75 world units. The
+battlefield is drawn behind the face, up to the canopy. A tank on one of the
+higher crests can reach over the field's top on the HyperPixel and at 16:9, and
+one that reaches the face passes behind the digits, hidden by their cells and
+seen through their gaps; the face's boxes push nothing. Entry lanes
 come from the current font's lit cells, with clearance for the whole hull and
 beam, the blinking colon, and the AM/PM label. Each tank prefers the gap
 through its half of the face nearest 40 units from the middle, half the middle
@@ -1365,9 +1367,9 @@ no room on the clock.
   second and the turret is on it, a narrow beam in the winner's color comes
   down on it over half a second, then draws it over 1.5 s to the winner's
   side, its flag still up and the turret following it. The beam lifts it in
-  an arc 1.5 units over the straight way, where its head stays under the line
-  where Tanks stops drawing, and higher where its feet must clear the hills
-  and the dirt between: the least concave lift over all of it, so it sweeps
+  an arc 1.5 units over the straight way, where its head stays under the
+  field's top, and higher where its feet must clear the hills and the dirt
+  between: the least concave lift over all of it, so it sweeps
   over the hills no higher than they need. It looks again each tick, should
   the winner still be rolling.
   In the beam-up, the winner's beam widens to take it, and it rises beside
@@ -1784,9 +1786,9 @@ crawling home. The duel steps again only while that shell flies, and its CPUs
 neither aim, drive nor fire; the shell digs its crater and throws the dirt as
 any does, from where its burst cannot reach the winner. A rebuilt tank's
 sudden death unlatches the result, and the duel steps as it does in the
-fight. Pausing freezes all phases. Reading updates continue throughout, and
-both render adapters clip the battlefield below the face; shells and their
-bursts are drawn in front of it. Entry hulls and beams use the full-height
+fight. Pausing freezes all phases. Reading updates continue throughout. Both
+render adapters draw the battlefield behind the face, and shells and their
+bursts in front of it. Entry hulls and beams use the full-height
 clear lanes. Layout changes cancel through the normal owned cleanup path.
 
 How often the face stops shells depends on the screen. A local survey, with

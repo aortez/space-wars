@@ -388,8 +388,8 @@ fn face_stops_shells(aspect: f32) {
             if face_hits[0] + face_hits[1] > 1 {
                 continue;
             }
-            // Before it did, it flew in front of the face, where combat
-            // drawing used to stop, and its burst is drawn there too.
+            // Before it did, it flew in front of the face, over the field's
+            // top, and its burst is drawn there too.
             let shell = shells
                 .iter()
                 .find(|shell| shell.source == impact.source)
@@ -1218,6 +1218,58 @@ fn the_fire_over_a_blast_stays_below_the_face() {
         tick(&mut state);
     }
     assert!(fire > 0, "the blast drew its fire");
+}
+
+#[test]
+fn a_tank_over_the_fields_top_is_drawn_behind_the_face() {
+    let mut state = ready(16.0 / 9.0, 42, ClockTimeFormat::TwentyFourHour);
+    start_fighting(&mut state);
+    let layout = tanks(&state).layout;
+    let world = state.arena.world().unwrap();
+    let tank = tanks(&state).duel.tanks(world)[0];
+    let half = tanks(&state)
+        .duel
+        .running_gear(world, 0)
+        .unwrap()
+        .hull_half_extents;
+    let bodies: Vec<_> = tanks(&state).duel.tank_bodies(0).collect();
+    // The tank stands as if on a crest, its hull's middle up among the face's
+    // bottom cells, far over the field's top.
+    let rise = layout.face_origin.y + layout.pitch - tank.motion.position.y;
+    assert!(tank.motion.position.y + rise - half.y > field_top(layout));
+    let world = state.arena.held_mut(OWNER).unwrap();
+    for body in bodies {
+        let motion = world.motion(body).unwrap();
+        assert!(world.set_pose(body, motion.position + Vec2::Y * rise, motion.angle, false));
+    }
+    let frame = ClockScenario::render_frame(&state);
+    let drawn: Vec<Vec2> = frame
+        .layers
+        .iter()
+        .filter(|drawn| drawn.z == crate::render::ARENA_LAYER)
+        .flat_map(|drawn| &drawn.primitives)
+        .filter_map(|primitive| match primitive {
+            engine_common::RenderPrimitive::Polygon(polygon) => Some(&polygon.points),
+            _ => None,
+        })
+        .flatten()
+        .map(|p| Vec2::new(p.x, p.y))
+        .collect();
+    // Its hull is drawn whole, under the face's cells, which hide it where
+    // they stand and show it through their gaps.
+    for corner in [
+        -half,
+        Vec2::new(half.x, -half.y),
+        half,
+        Vec2::new(-half.x, half.y),
+    ] {
+        let corner =
+            tank.motion.position + Vec2::Y * rise + corner.rotate_radians(tank.motion.angle);
+        assert!(
+            drawn.iter().any(|p| p.distance_to(corner) < 1e-3),
+            "{corner:?}"
+        );
+    }
 }
 
 #[test]

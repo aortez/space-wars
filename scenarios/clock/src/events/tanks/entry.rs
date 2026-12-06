@@ -105,8 +105,8 @@ const HILLS_TOP: f32 = ORIGIN + 0.1;
 
 /// Full-width terrain at the camera's scale, with two supported, unobstructed
 /// transport lanes. The tanks are their own size on every display, so a
-/// display whose hills would not stand wholly under the line where Tanks
-/// stops drawing has no Tanks.
+/// display whose hills would not stand wholly under the field's top, 4
+/// world units under the face's underside, has no Tanks.
 pub fn placement(
     layout: Layout,
     display: DisplaySnapshot,

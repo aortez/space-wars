@@ -170,7 +170,7 @@ pub const TAKE_TICKS: u64 = 2 * FIXED_HZ as u64;
 const BESIDE: Vec2 = Vec2::new(1.0, 0.6);
 /// How high the winner's beam lifts a spaceling over the straight way to
 /// the winner's side, in the duel's units, where its head stays under the
-/// line where Tanks stops drawing. Where its feet must clear the hills, the
+/// field's top, clear of the face. Where its feet must clear the hills, the
 /// dirt or anything else between, it lifts it higher.
 const TAKE_ARC: f32 = 1.5;
 /// How far from the winner's middle a spaceling must stand, in the duel's
@@ -487,7 +487,7 @@ fn climbing(path: [Vec2; 4], ticks: u64, duration: u64) -> Vec2 {
 /// What the winner's beam draws a spaceling over: the highest thing under
 /// it at even steps along its way, in the world, a quarter of a unit
 /// apart, and how high its middle may go for its head to stay under the
-/// line where Tanks stops drawing.
+/// field's top.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Way {
     pub ground: Vec<Vec2>,
@@ -513,10 +513,10 @@ fn taking(from: Vec2, beside: Vec2, ticks: u64, way: &Way, scale: f32) -> Vec2 {
 /// How high the winner's beam lifts a spaceling over the straight way from
 /// `from` to `to`, `across` it. Each step of `way` between needs the
 /// spaceling's feet to clear what stands there, and an arc [`TAKE_ARC`]
-/// high where its head stays under the line. The lift is the least concave
-/// one over every step's need, so the beam draws it over the hills in one
-/// sweep, no higher than the highest need. It looks again each tick, as a
-/// winner still rolling moves the way's end.
+/// high where its head stays under the field's top. The lift is the least
+/// concave one over every step's need, so the beam draws it over the hills
+/// in one sweep, no higher than the highest need. It looks again each tick,
+/// as a winner still rolling moves the way's end.
 fn take_lift(from: Vec2, to: Vec2, way: &Way, across: f32, scale: f32) -> f32 {
     let clear = spec(scale).half_height() + 0.2 * scale;
     let span = to.x - from.x;
@@ -556,7 +556,7 @@ fn take_lift(from: Vec2, to: Vec2, way: &Way, across: f32, scale: f32) -> f32 {
 
 /// What the winner's beam draws a spaceling over from `from` to `to`, and
 /// on past it for a winner still rolling: what a ray down from `top`, the
-/// line where Tanks stops drawing, meets at each step.
+/// field's top, meets at each step.
 fn take_way(world: &PhysicsWorld, from: Vec2, to: Vec2, top: f32, scale: f32) -> Way {
     let step = 0.25 * scale;
     let toward = (to.x - from.x).signum();

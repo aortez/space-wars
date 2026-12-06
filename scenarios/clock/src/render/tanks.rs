@@ -3,7 +3,7 @@ use crate::{
     events::{
         EventPhase, FIXED_HZ,
         tanks::{
-            self, BEAM_DOWN_TICKS, BEAM_UP_TICKS, TanksEvent,
+            BEAM_DOWN_TICKS, BEAM_UP_TICKS, TanksEvent,
             survivor::{self, Phase, Survivor},
             wreck::{BARREL_WIDTH, Blast, Puff, Shape, TURRET_RADIUS},
         },
@@ -211,12 +211,7 @@ fn wheel(
 /// The losers blown apart: the smoke rising from each blast and trailing
 /// each burning piece, the pieces themselves, glowing while they are hot,
 /// and the fire over each blast.
-fn wreck(
-    frame: &mut RenderFrame,
-    event: &TanksEvent,
-    world: &PhysicsWorld,
-    [bounds, sky]: [Bounds; 2],
-) {
+fn wreck(frame: &mut RenderFrame, event: &TanksEvent, world: &PhysicsWorld, bounds: Bounds) {
     let scale = event.duel.placement().scale;
     let wreck = &event.wreck;
     // The smoke first, so the pieces show through it.
@@ -260,7 +255,7 @@ fn wreck(
         }
     }
     for blast in &wreck.blasts {
-        fireball(frame, blast, event.tick, scale, sky);
+        fireball(frame, blast, event.tick, scale, bounds);
     }
 }
 
@@ -295,16 +290,18 @@ pub(super) fn trail(
 /// The losers' spacelings that got out: the smoke behind each pod in
 /// flight, the pods, the beams that come down for the spacelings, and the
 /// spacelings themselves, standing, tumbling or lying where they landed.
-fn survivors(
-    frame: &mut RenderFrame,
-    event: &TanksEvent,
-    world: &PhysicsWorld,
-    [bounds, sky]: [Bounds; 2],
-) {
+fn survivors(frame: &mut RenderFrame, event: &TanksEvent, world: &PhysicsWorld, bounds: Bounds) {
     let scale = event.duel.placement().scale;
     let survivors = &event.survivors;
     // A jetpack's smoke rises in front of the face, with the spaceling.
-    trail(frame, SHOT_LAYER, &survivors.puffs, event.tick, scale, sky);
+    trail(
+        frame,
+        SHOT_LAYER,
+        &survivors.puffs,
+        event.tick,
+        scale,
+        bounds,
+    );
     let beaming = event.phase == EventPhase::BeamUp;
     for survivor in &survivors.out {
         let color = TEAMS[survivor.slot];
@@ -379,11 +376,7 @@ fn survivors(
         };
         // Rising out of view, it passes in front of the face, as the shells
         // do.
-        let (layer, bounds) = if hopping {
-            (SHOT_LAYER, sky)
-        } else {
-            (ARENA_LAYER, bounds)
-        };
+        let layer = if hopping { SHOT_LAYER } else { ARENA_LAYER };
         pilot(
             frame,
             layer,
@@ -737,7 +730,7 @@ fn plume(frame: &mut RenderFrame, blast: &Blast, tick: u64, scale: f32, bounds: 
 
 /// The fire over a blast: a flash, lobes of burning fuel that swell and rise
 /// as they burn out, and the white-hot heart of it.
-fn fireball(frame: &mut RenderFrame, blast: &Blast, tick: u64, scale: f32, sky: Bounds) {
+fn fireball(frame: &mut RenderFrame, blast: &Blast, tick: u64, scale: f32, bounds: Bounds) {
     let age = tick - blast.tick;
     if age >= FIREBALL_TICKS {
         return;
@@ -751,7 +744,7 @@ fn fireball(frame: &mut RenderFrame, blast: &Blast, tick: u64, scale: f32, sky: 
             SHOT_LAYER,
             blast.point,
             (2.4 + 1.2 * flash) * scale,
-            sky,
+            bounds,
             RenderColor::rgba(1.0, 0.96, 0.82, 0.8 * (1.0 - flash)),
         );
     }
@@ -770,7 +763,7 @@ fn fireball(frame: &mut RenderFrame, blast: &Blast, tick: u64, scale: f32, sky: 
             SHOT_LAYER,
             blast.point + (direction * reach + Vec2::Y * (1.4 * seconds)) * scale,
             (0.6 + 1.3 * t.sqrt()) * size * scale,
-            sky,
+            bounds,
             faded(color, 0.85 * (1.0 - t).powi(2)),
         );
     }
@@ -781,7 +774,7 @@ fn fireball(frame: &mut RenderFrame, blast: &Blast, tick: u64, scale: f32, sky: 
             SHOT_LAYER,
             blast.point + Vec2::Y * (seconds * scale),
             (1.2 - 0.6 * heart) * scale,
-            sky,
+            bounds,
             RenderColor::rgba(1.0, 0.95, 0.7, 0.9 * (1.0 - heart)),
         );
     }
@@ -793,19 +786,13 @@ pub(super) fn render(
     world: &PhysicsWorld,
     layout: Layout,
 ) {
-    // The battlefield stays below the face, and transport uses a clear lane
-    // through it. Shells and their bursts fly in front of it, up to the
-    // canopy.
+    // The battlefield is drawn behind the face, up to the canopy: a tank on a
+    // crest passes behind the digits and shows through their gaps, and
+    // transport uses a clear lane through the face. Shells and their bursts
+    // fly in front of it.
     let bounds = Bounds {
         min: Vec2::new(layout.bounds_min.x + layout.frame_width, layout.floor_y),
-        max: Vec2::new(
-            layout.bounds_max.x - layout.frame_width,
-            tanks::field_top(layout),
-        ),
-    };
-    let sky = Bounds {
-        max: Vec2::new(bounds.max.x, layout.canopy_y),
-        ..bounds
+        max: Vec2::new(layout.bounds_max.x - layout.frame_width, layout.canopy_y),
     };
     let scale = event.duel.placement().scale;
     for field in event.duel.terrain() {
@@ -1018,15 +1005,15 @@ pub(super) fn render(
             );
         }
     }
-    wreck(frame, event, world, [bounds, sky]);
-    survivors(frame, event, world, [bounds, sky]);
+    wreck(frame, event, world, bounds);
+    survivors(frame, event, world, bounds);
     for shell in event.duel.shells() {
         disc(
             frame,
             SHOT_LAYER,
             shell.position,
             0.24 * scale,
-            sky,
+            bounds,
             RenderColor::rgb(1.0, 0.91, 0.62),
         );
     }
@@ -1049,7 +1036,7 @@ pub(super) fn render(
             SHOT_LAYER,
             point,
             (0.5 + 2.0 * t) * scale,
-            sky,
+            bounds,
             RenderColor::rgba(1.0, 0.65, 0.18, 0.6 * (1.0 - t)),
         );
     }
