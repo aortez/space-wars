@@ -1,0 +1,701 @@
+//! The Spacewars match on a simulation worker.
+//!
+//! The worker owns the whole match: its state, cameras, bots and timing
+//! profile. The UI thread sends the controls held now and the screen's size,
+//! and presents each picture the worker builds. After an update the worker
+//! builds a picture only when the screen has taken the one before, so it
+//! builds none that is never shown. When updates stop, at a pause or the
+//! round's end, it pictures the state they stopped at.
+
+#[cfg(test)]
+use std::any::Any;
+use std::cell::Cell;
+use std::io;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use engine_common::{Action, RenderFrame, StepResult, TickModel};
+
+use super::super::{SortieControls, human_seat_actions};
+use super::MaterialMissionClientScenario;
+use crate::client_scenarios::simulation_worker::{Boundary, Simulation, SimulationWorker, lock};
+use crate::client_scenarios::{ClientScenario, RenderBackend, ScenarioRegistration};
+use crate::host::fixed_step_duration;
+use crate::input::ClientInput;
+use crate::render::{FrameLayout, Viewport};
+use crate::scoreboard::RoundResult;
+
+/// The live match advances on a simulation worker unless
+/// SPACEWARS_MATCH_SIMULATION_WORKER=0. Unit tests step directly unless it is
+/// 1, so they can drive updates synchronously; the worker has its own tests.
+pub(super) fn requested() -> bool {
+    match std::env::var("SPACEWARS_MATCH_SIMULATION_WORKER").as_deref() {
+        Ok("0") => false,
+        Ok("1") => true,
+        _ => !cfg!(test),
+    }
+}
+
+type MatchWorker = SimulationWorker<MatchSimulation>;
+
+/// The match whose updates and pictures run on a `MatchWorker`.
+pub(super) struct MatchWorkerClientScenario {
+    worker: MatchWorker,
+    registration: &'static ScenarioRegistration,
+    tick_model: TickModel,
+    controls: SortieControls,
+    bots: [bool; 2],
+    /// Every human seat's controls released, as the host clears them when
+    /// play pauses or resumes.
+    released: Vec<Action>,
+    viewport: Viewport,
+    /// Whether the host last paused the worker.
+    paused: Cell<bool>,
+}
+
+impl MatchWorkerClientScenario {
+    pub(super) fn spawn(
+        scenario: MaterialMissionClientScenario,
+        viewport: Viewport,
+    ) -> io::Result<Self> {
+        let tick_model = scenario.tick_model();
+        let dt = fixed_step_duration(tick_model).expect("the match runs fixed updates");
+        let controls = scenario.sortie.controls();
+        let bots = scenario.bots;
+        Ok(Self {
+            registration: scenario.registration,
+            tick_model,
+            controls,
+            bots,
+            released: human_seat_actions(&controls.actions(&ClientInput::default()), bots),
+            viewport,
+            paused: Cell::new(true),
+            worker: MatchWorker::spawn(MatchSimulation::new(scenario, viewport), dt)?,
+        })
+    }
+
+    /// The picture last built, which the screen now takes.
+    fn take_frames(&self) -> Option<Vec<RenderFrame>> {
+        self.worker.published().frames.take()
+    }
+
+    #[cfg(test)]
+    fn worker(&self) -> &MatchWorker {
+        &self.worker
+    }
+}
+
+impl ClientScenario for MatchWorkerClientScenario {
+    fn registration(&self) -> &'static ScenarioRegistration {
+        self.registration
+    }
+
+    fn tick_model(&self) -> TickModel {
+        self.tick_model
+    }
+
+    /// The host steps a worker's scenario only to deliver pointer input or
+    /// Pizza's events, and the match takes neither.
+    fn step(&mut self, _actions: &[Action], _dt: Duration) -> StepResult {
+        StepResult::default()
+    }
+
+    fn map_input(&self, input: &mut ClientInput, _benchmark_active: bool) -> Vec<Action> {
+        human_seat_actions(&self.controls.actions(input), self.bots)
+    }
+
+    /// Takes the worker's latest picture. When the screen has already taken
+    /// it, such as when it is first shown or after a resize, the worker builds
+    /// another between updates, and this waits for it.
+    fn render_frames(&self, _renderer: RenderBackend, _viewport: Viewport) -> Vec<RenderFrame> {
+        if let Some(frames) = self.take_frames() {
+            return frames;
+        }
+        self.worker.submit(Command::Picture, true);
+        self.take_frames().unwrap_or_default()
+    }
+
+    fn frame_layout(&self) -> FrameLayout {
+        FrameLayout::PlayerViewsWithMinimaps
+    }
+
+    /// Controls are held state: every update gets the latest.
+    fn publish_realtime_actions(&self, actions: &[Action], _observed_at: Instant) {
+        self.worker
+            .submit(Command::Controls(actions.to_vec()), false);
+    }
+
+    fn has_simulation_worker(&self) -> bool {
+        true
+    }
+
+    fn simulation_worker_updates(&self) -> Option<u64> {
+        Some(self.worker.updates())
+    }
+
+    fn simulation_worker_frame(&self) -> Option<u64> {
+        Some(self.worker.published().generation)
+    }
+
+    fn set_realtime_paused(&self, paused: bool) {
+        self.worker.set_paused(paused);
+        if paused && !self.paused.get() {
+            // Waiting lets the host show and describe the paused match.
+            self.worker
+                .submit(Command::Paused(self.released.clone()), true);
+        }
+        self.paused.set(paused);
+    }
+
+    fn shutdown_realtime(&mut self) {
+        self.worker.stop();
+    }
+
+    fn set_viewport(&mut self, viewport: Viewport) {
+        if viewport != self.viewport {
+            self.viewport = viewport;
+            // Waiting lets the next picture fit the new screen.
+            self.worker.submit(Command::Viewport(viewport), true);
+        }
+    }
+
+    fn is_game_over(&self) -> bool {
+        self.worker.published().game_over
+    }
+
+    fn game_over_message(&self) -> Option<String> {
+        self.worker.published().message.clone()
+    }
+
+    fn round_result(&self) -> Option<RoundResult> {
+        self.worker.published().result.clone()
+    }
+
+    fn runtime_error(&self) -> Option<String> {
+        self.worker.error()
+    }
+
+    /// The match's description from the last request, and the worker's own
+    /// counts. The worker describes the match again between updates, without
+    /// this waiting for it; it also does so as the round ends and as the host
+    /// pauses.
+    fn runtime_diagnostics(&self) -> String {
+        let description = self.worker.published().description.clone();
+        self.worker.submit(Command::Describe, false);
+        let worker = format!(
+            "match_simulation_worker=1\nmatch_worker_updates={}\nmatch_worker_dropped_backlogs={}",
+            self.worker.updates(),
+            self.worker.dropped_backlogs()
+        );
+        if description.is_empty() {
+            worker
+        } else {
+            format!("{description}\n{worker}")
+        }
+    }
+
+    #[cfg(test)]
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    #[cfg(test)]
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+/// The match a worker owns, and what the screen last asked of it.
+struct MatchSimulation {
+    scenario: MaterialMissionClientScenario,
+    /// The controls held now.
+    controls: Vec<Action>,
+    viewport: Viewport,
+    /// The tick the latest picture shows.
+    pictured: u64,
+    /// The screen changed size, so the picture waiting for it is stale.
+    resized: bool,
+    /// The screen asked for a picture, if it has taken the last one.
+    picture_requested: bool,
+    /// The host paused, so the screen should show the latest tick.
+    paused: bool,
+    describe: bool,
+    /// The round had ended at the last publication.
+    ended: bool,
+}
+
+impl MatchSimulation {
+    fn new(scenario: MaterialMissionClientScenario, viewport: Viewport) -> Self {
+        Self {
+            ended: scenario.is_game_over(),
+            pictured: scenario.sortie.state.tick(),
+            scenario,
+            controls: Vec::new(),
+            viewport,
+            resized: false,
+            picture_requested: false,
+            paused: false,
+            describe: false,
+        }
+    }
+}
+
+impl Simulation for MatchSimulation {
+    type Command = Command;
+    type Published = Published;
+
+    const NAME: &'static str = "Match";
+
+    fn first_publication(&mut self) -> Published {
+        Published {
+            frames: Some(self.scenario.frames(self.viewport)),
+            generation: 1,
+            game_over: self.ended,
+            message: self.scenario.game_over_message(),
+            result: self.scenario.round_result(),
+            description: self.scenario.runtime_diagnostics(),
+        }
+    }
+
+    fn update(&mut self, dt: Duration) {
+        self.scenario.step(&self.controls, dt);
+    }
+
+    fn apply(&mut self, command: Command) {
+        match command {
+            Command::Controls(controls) => self.controls = controls,
+            Command::Viewport(viewport) => {
+                self.viewport = viewport;
+                self.resized = true;
+            }
+            Command::Picture => self.picture_requested = true,
+            Command::Describe => self.describe = true,
+            Command::Paused(released) => {
+                // The host clears the controls as it pauses, so the first
+                // update after it resumes finds them released, as stepping
+                // would.
+                self.controls = released;
+                self.paused = true;
+                self.describe = true;
+            }
+            #[cfg(test)]
+            Command::Panic => panic!("requested by test"),
+        }
+    }
+
+    fn publish(&mut self, published: &Mutex<Published>, after: Boundary) {
+        let taken = lock(published).frames.is_none();
+        let tick = self.scenario.sortie.state.tick();
+        let ended = self.scenario.is_game_over() && !self.ended;
+        self.ended |= ended;
+        // A picture of a tick the screen has not seen, which the host notices
+        // by its generation.
+        let new_tick = match after {
+            Boundary::Update => taken || ended,
+            Boundary::Commands => self.paused && self.pictured != tick,
+        };
+        self.paused = false;
+        // A picture of the same tick, which the screen takes as it asks.
+        let resized = std::mem::take(&mut self.resized);
+        let requested = std::mem::take(&mut self.picture_requested);
+        let again = resized || (requested && taken);
+        let frames = (new_tick || again).then(|| self.scenario.frames(self.viewport));
+        // A round ends once, so its result is read once.
+        let result = ended.then(|| {
+            (
+                self.scenario.game_over_message(),
+                self.scenario.round_result(),
+            )
+        });
+        let description = (std::mem::take(&mut self.describe) || ended)
+            .then(|| self.scenario.runtime_diagnostics());
+
+        let mut published = lock(published);
+        if let Some(frames) = frames {
+            published.frames = Some(frames);
+            self.pictured = tick;
+            if new_tick {
+                published.generation += 1;
+            }
+        }
+        if let Some((message, result)) = result {
+            published.game_over = true;
+            published.message = message;
+            published.result = result;
+        }
+        if let Some(description) = description {
+            published.description = description;
+        }
+    }
+
+    /// Like the host, the worker stops updating once the round ends.
+    fn finished(&self) -> bool {
+        self.ended
+    }
+}
+
+/// UI requests, applied in order between updates.
+enum Command {
+    Controls(Vec<Action>),
+    Viewport(Viewport),
+    Picture,
+    Describe,
+    /// The host paused; this holds every human seat's controls released.
+    Paused(Vec<Action>),
+    #[cfg(test)]
+    Panic,
+}
+
+struct Published {
+    /// The latest picture, until the screen takes it.
+    frames: Option<Vec<RenderFrame>>,
+    /// Counts the pictures of ticks the screen has not seen, so the host
+    /// presents each once.
+    generation: u64,
+    game_over: bool,
+    message: Option<String>,
+    result: Option<RoundResult>,
+    /// The match's own lines of the runtime diagnostics.
+    description: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_common::{Scenario, Settings, SpacewarsController};
+    use scenario_spacewars::PlayerId;
+    use scenario_spacewars::surface_sortie::{SurfaceSortieAction, SurfaceSortieScenario};
+
+    use super::super::{MATCH_REGISTRATION, with_seats};
+
+    const DT: Duration = Duration::from_nanos(16_666_667);
+    const VIEWPORT: Viewport = Viewport::new(1280.0, 720.0);
+
+    fn new_match(settings: &Settings) -> MaterialMissionClientScenario {
+        with_seats(
+            SurfaceSortieScenario::init_material_match(7),
+            7,
+            settings,
+            super::super::bot_seats(settings),
+            true,
+            &MATCH_REGISTRATION,
+        )
+    }
+
+    fn bot_settings() -> Settings {
+        let mut settings = Settings::default();
+        settings.spacewars.player_1_controller = SpacewarsController::RuleBot;
+        settings.spacewars.player_2_controller = SpacewarsController::ValueBot;
+        settings
+    }
+
+    fn manual_worker(scenario: MaterialMissionClientScenario) -> MatchWorker {
+        let worker = MatchWorker::spawn(MatchSimulation::new(scenario, VIEWPORT), DT).unwrap();
+        worker.use_manual_pacing();
+        worker.set_paused(false);
+        worker
+    }
+
+    /// The state an observer can tell apart, and the picture of it.
+    fn snapshot(scenario: &MaterialMissionClientScenario) -> (String, String, String) {
+        (
+            format!(
+                "{:?}",
+                SurfaceSortieScenario::observe(&scenario.sortie.state).payload
+            ),
+            format!("{:?}", scenario.pilots.each_ref().map(|p| p.telemetry())),
+            format!("{:?}", scenario.frames(VIEWPORT)),
+        )
+    }
+
+    fn held(horizontal: f32, primary_held: bool) -> Vec<Action> {
+        [PlayerId::PLAYER_1, PlayerId::PLAYER_2]
+            .map(|player| {
+                SurfaceSortieAction {
+                    horizontal,
+                    primary_held,
+                    interact_held: false,
+                    brake_held: false,
+                }
+                .encode(player)
+            })
+            .into()
+    }
+
+    #[test]
+    fn the_host_and_worker_share_one_update_length() {
+        let scenario = new_match(&Settings::default());
+        assert_eq!(fixed_step_duration(scenario.tick_model()), Some(DT));
+    }
+
+    #[test]
+    fn worker_updates_match_direct_stepping_with_bots() {
+        let mut direct = new_match(&bot_settings());
+        for _ in 0..240 {
+            direct.step(&[], DT);
+        }
+        let mut worker = manual_worker(new_match(&bot_settings()));
+        worker.advance(240);
+        assert_eq!(worker.updates(), 240);
+        // The worker's own picture of the state is the one the UI thread
+        // would have built.
+        worker.published().frames.take();
+        worker.submit(Command::Picture, true);
+        let built = worker.published().frames.take().unwrap();
+        assert_eq!(
+            format!("{built:?}"),
+            format!("{:?}", direct.frames(VIEWPORT))
+        );
+        let simulation = worker.stop().unwrap();
+        assert_eq!(simulation.scenario.sortie.state.tick(), 240);
+        assert_eq!(snapshot(&simulation.scenario), snapshot(&direct));
+    }
+
+    #[test]
+    fn held_controls_reach_every_update_as_the_host_gives_them() {
+        let script = [
+            (held(0.0, true), 60),
+            (held(0.0, false), 30),
+            (held(-1.0, true), 45),
+        ];
+        let mut direct = new_match(&Settings::default());
+        for (controls, updates) in &script {
+            for _ in 0..*updates {
+                direct.step(controls, DT);
+            }
+        }
+        let mut worker = manual_worker(new_match(&Settings::default()));
+        for (controls, updates) in script {
+            worker.submit(Command::Controls(controls), false);
+            worker.advance(updates);
+        }
+        let simulation = worker.stop().unwrap();
+        assert_eq!(snapshot(&simulation.scenario), snapshot(&direct));
+        let mut idle = new_match(&Settings::default());
+        for _ in 0..135 {
+            idle.step(&[], DT);
+        }
+        assert_ne!(
+            snapshot(&idle).0,
+            snapshot(&direct).0,
+            "the controls moved nothing"
+        );
+    }
+
+    #[test]
+    fn pictures_follow_the_screen_and_count_only_new_updates() {
+        let worker = manual_worker(new_match(&Settings::default()));
+        let take = || worker.published().frames.take();
+        let generation = || worker.published().generation;
+        assert_eq!(generation(), 1);
+        // The first picture is not yet taken, so updates build no other.
+        worker.advance(2);
+        assert_eq!(generation(), 1);
+        assert!(take().is_some());
+        worker.advance(1);
+        assert_eq!(generation(), 2);
+        worker.advance(3);
+        assert_eq!(generation(), 2);
+        // A resize replaces the waiting picture without counting an update.
+        worker.submit(Command::Viewport(Viewport::new(640.0, 480.0)), true);
+        assert_eq!(generation(), 2);
+        let resized = take().unwrap();
+        assert_ne!(format!("{resized:?}"), "[]");
+        // A request after the screen took the picture builds another.
+        assert!(take().is_none());
+        worker.submit(Command::Picture, true);
+        assert!(take().is_some());
+        worker.submit(Command::Picture, true);
+        worker.submit(Command::Picture, true);
+        assert_eq!(generation(), 2);
+        assert_eq!(worker.updates(), 6);
+    }
+
+    #[test]
+    fn a_resize_and_a_request_together_build_one_picture() {
+        let mut simulation = MatchSimulation::new(new_match(&Settings::default()), VIEWPORT);
+        let published = Mutex::new(simulation.first_publication());
+        lock(&published).frames = None;
+        simulation.apply(Command::Viewport(Viewport::new(640.0, 480.0)));
+        simulation.apply(Command::Picture);
+        simulation.publish(&published, Boundary::Commands);
+        assert!(lock(&published).frames.take().is_some());
+        // No request is left over for a later batch.
+        simulation.apply(Command::Describe);
+        simulation.publish(&published, Boundary::Commands);
+        assert!(lock(&published).frames.is_none());
+        assert_eq!(lock(&published).generation, 1);
+    }
+
+    #[test]
+    fn the_round_ends_once_and_stops_the_worker() {
+        let mut settings = Settings::default();
+        settings.spacewars_match.time_limit_seconds = 3;
+        let mut direct = new_match(&settings);
+        let mut updates = 0;
+        while !direct.is_game_over() {
+            direct.step(&[], DT);
+            updates += 1;
+        }
+        let mut worker = manual_worker(new_match(&settings));
+        worker.advance(updates + 60);
+        assert_eq!(worker.updates(), updates);
+        {
+            let mut published = worker.published();
+            assert!(published.game_over);
+            assert_eq!(published.message, direct.game_over_message());
+            assert_eq!(published.result, direct.round_result());
+            assert!(
+                published
+                    .description
+                    .contains("match_finish_reason=Some(TimeLimit)"),
+                "{}",
+                published.description
+            );
+            // The first picture was never taken, and the last update still
+            // replaced it with the state the round ended at.
+            assert_eq!(published.generation, 2);
+            let last = published.frames.take().unwrap();
+            assert_eq!(
+                format!("{last:?}"),
+                format!("{:?}", direct.frames(VIEWPORT))
+            );
+        }
+        // Controls and pictures still reach a finished match; time does not.
+        worker.submit(Command::Controls(held(1.0, true)), true);
+        worker.submit(Command::Viewport(Viewport::new(640.0, 480.0)), true);
+        worker.advance(10);
+        let simulation = worker.stop().unwrap();
+        assert_eq!(snapshot(&simulation.scenario).0, snapshot(&direct).0);
+    }
+
+    fn manual_adapter(settings: &Settings) -> MatchWorkerClientScenario {
+        let scenario = MatchWorkerClientScenario::spawn(new_match(settings), VIEWPORT).unwrap();
+        scenario.worker().use_manual_pacing();
+        scenario.set_realtime_paused(false);
+        scenario
+    }
+
+    fn line<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+        text.lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+    }
+
+    #[test]
+    fn pausing_shows_and_describes_the_match_as_it_stands() {
+        let scenario = manual_adapter(&Settings::default());
+        let started = scenario.runtime_diagnostics();
+        assert_eq!(line(&started, "match_tick"), Some("0"));
+        assert_eq!(line(&started, "match_simulation_worker"), Some("1"));
+        // The screen has not taken the first picture, so these updates build
+        // none.
+        scenario.worker().advance(30);
+        assert_eq!(scenario.simulation_worker_frame(), Some(1));
+        scenario.set_realtime_paused(true);
+        let paused = scenario.runtime_diagnostics();
+        assert_eq!(line(&paused, "match_tick"), Some("30"));
+        assert_eq!(line(&paused, "match_worker_updates"), Some("30"));
+        assert!(
+            paused.contains("\nmission_recovery_profile_p1="),
+            "{paused}"
+        );
+        assert_eq!(scenario.simulation_worker_frame(), Some(2));
+        let mut direct = new_match(&Settings::default());
+        for _ in 0..30 {
+            direct.step(&[], DT);
+        }
+        let shown = scenario.render_frames(RenderBackend::Raster, VIEWPORT);
+        assert_eq!(
+            format!("{shown:?}"),
+            format!("{:?}", direct.frames(VIEWPORT))
+        );
+        // Pausing again shows nothing new.
+        scenario.set_realtime_paused(false);
+        scenario.set_realtime_paused(true);
+        assert_eq!(scenario.simulation_worker_frame(), Some(2));
+    }
+
+    #[test]
+    fn pausing_releases_the_held_controls_as_the_host_clears_them() {
+        let settings = Settings::default();
+        let mut scenario = manual_adapter(&settings);
+        scenario.publish_realtime_actions(&held(0.0, true), Instant::now());
+        scenario.worker().advance(20);
+        scenario.set_realtime_paused(true);
+        scenario.set_realtime_paused(false);
+        scenario.worker().advance(20);
+        let simulation = scenario.worker.stop().unwrap();
+
+        let released = scenario.map_input(&mut ClientInput::default(), false);
+        let run = |second_half: &[Action]| {
+            let mut direct = new_match(&settings);
+            let first_half = held(0.0, true);
+            for tick in 0..40 {
+                direct.step(if tick < 20 { &first_half } else { second_half }, DT);
+            }
+            snapshot(&direct)
+        };
+        assert_eq!(snapshot(&simulation.scenario), run(&released));
+        assert_ne!(snapshot(&simulation.scenario).0, run(&held(0.0, true)).0);
+    }
+
+    #[test]
+    fn the_adapter_reads_controls_for_human_seats_and_shows_each_picture() {
+        let mut settings = Settings::default();
+        settings.spacewars.player_2_controller = SpacewarsController::ValueBot;
+        let mut scenario = manual_adapter(&settings);
+        let actions = scenario.map_input(&mut ClientInput::default(), false);
+        assert!(!actions.is_empty());
+        assert!(actions.iter().all(|action| {
+            SurfaceSortieAction::decode(action).is_none_or(|(owner, _)| owner == PlayerId::PLAYER_1)
+        }));
+        let first = scenario.simulation_worker_frame().unwrap();
+        assert!(
+            !scenario
+                .render_frames(RenderBackend::Raster, VIEWPORT)
+                .is_empty()
+        );
+        // A second request between updates waits for a fresh build.
+        assert!(
+            !scenario
+                .render_frames(RenderBackend::Raster, VIEWPORT)
+                .is_empty()
+        );
+        scenario.worker().advance(1);
+        assert_eq!(scenario.simulation_worker_frame(), Some(first + 1));
+        scenario.set_viewport(Viewport::new(640.0, 480.0));
+        assert_eq!(scenario.simulation_worker_frame(), Some(first + 1));
+        assert!(
+            !scenario
+                .render_frames(RenderBackend::Raster, VIEWPORT)
+                .is_empty()
+        );
+        assert!(!scenario.is_game_over());
+        assert_eq!(scenario.game_over_message(), None);
+        scenario.shutdown_realtime();
+    }
+
+    #[test]
+    fn a_failure_stops_the_worker_and_is_reported() {
+        let scenario = manual_adapter(&Settings::default());
+        scenario.worker().submit(Command::Panic, true);
+        assert_eq!(
+            scenario.runtime_error().as_deref(),
+            Some("Match simulation stopped: requested by test")
+        );
+        // A stopped worker still answers the host without waiting: first
+        // with the picture it built, then with none.
+        assert!(
+            !scenario
+                .render_frames(RenderBackend::Raster, VIEWPORT)
+                .is_empty()
+        );
+        assert!(
+            scenario
+                .render_frames(RenderBackend::Raster, VIEWPORT)
+                .is_empty()
+        );
+        scenario.set_realtime_paused(true);
+        assert!(scenario.runtime_diagnostics().contains("match_tick=0\n"));
+    }
+}

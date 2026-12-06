@@ -784,7 +784,7 @@ pub fn start_scenario_loop(
     let start_mode = if start_benchmark {
         ScenarioStartMode::Benchmark(benchmark_configuration)
     } else {
-        ScenarioStartMode::Normal
+        ScenarioStartMode::Live
     };
     let mut scenario = HostedScenario::new_with_asset(
         &scenario_name,
@@ -1761,7 +1761,7 @@ fn restart_scenario(
             seed,
             settings,
             viewport,
-            ScenarioStartMode::Normal,
+            ScenarioStartMode::Live,
             &asset,
         )
     })?;
