@@ -25,6 +25,12 @@ Scorched Earth and Clock are to share one tank, at Scorched Earth's size, so
 Spacewars' own tank, 4.4 m long, moves to it.
 [#766](https://github.com/aortez/space-wars/issues/766) tracks it.
 
+Clock's creatures, the spider and the duck among them, are magic beings.
+They grow giant in the clock, where they draw their power from, and outside
+it they might be small. Their size in the clock is that giant form, in
+meters at the world's scale like everything else there. A scenario that
+brings one in sizes it for its own story rather than converting a scale.
+
 In space, a planet pulls by Newton's law, with Spacewars' own constant,
 `engine_core::constants::GRAVITY`. A planet's weight for gravity isn't its
 material's mass: Spacewars' surface games weight each planet so that its
