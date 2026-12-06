@@ -166,6 +166,74 @@ hatches, fight and recover using the same action interface as humans. With no
 other planet to take for now, a bot burns the tanks that hold one with its
 laser from beyond their reach, and then claims the planet.
 
+### The government garrison
+
+The planet where neither player starts is held by a government tank, olive,
+with a health bar above it, which the minimap marks as it marks a flag
+([#232](https://github.com/aortez/space-wars/issues/232)). The tank appears in
+the match's second step, before either player can reach the planet, at the
+site farthest from both ships whose ground can take it. While it lives it is an
+opposing surface force to both players, wherever it is on the planet, upright
+or overturned, so neither can lower or raise a flag there. Either player can
+take the other two planets as before.
+
+The tank fires its cannon at either player's pilots, pods and ships, landed or
+flying, within 120 units of its barrel, one round at a time. It drives only for
+a shot it can't take from where it stands, at an opponent within 40 units of its
+barrel, and stops about 12 units from where it first settled, or after about 30
+units in all. It doesn't patrol or drive back. Eight cannon rounds closing at
+300 units a second, or about 9 seconds of laser from 40 units off, destroy a
+fresh tank. Once it is destroyed, its planet can be claimed like any other.
+Nothing replaces it, and its loss alone doesn't end the round: pilot death and
+the time limit decide the round as before. Breaking the ground under a flag
+still neutralizes that planet, and leaves the tank as it was. A tank knocked off
+its planet is still a tank. The planet stops counting it once it has been off
+the ground for a second or 8 units from where it last touched it, and it holds
+its fire while it flies loose. Pausing freezes the tank with the match, and
+Rematch places it afresh, whole, at the same site.
+
+To play a seed's match, give its seed on the command line. The launcher opens
+with that world seed. Choose Space-Wars, set **Dirt physics (trial)** in its
+Scenario Settings, and play:
+
+```sh
+cargo run --locked --release -p engine-client -- --seed 4
+```
+
+`--scenario spacewars` skips the launcher and plays the dirt saved in the
+settings file, which is `~/.config/spacewars/settings.toml` on Linux, or
+`settings.toml` in the directory that `--config-dir` names:
+
+```toml
+[material_combat]
+loose_dirt = true
+dirt_mode = "angular" # or "round"
+```
+
+Both players are human unless their controllers are set to bots. Seed 4's
+garrison holds a planet of radius 20, so small that its tank drives to fire on
+a ship landed 27 units round from it, past the planet's curve. Seed 2's holds
+one of radius 68. To play the
+[acceptance](surface-expedition.md#garrison-acceptance)'s sequence on seed 4
+by hand:
+
+1. With the second player, claim the planet where that player starts.
+2. Land the first player's ship on the far side of the tank's planet, and leave
+   it to claim on foot. The claim stays blocked, and the tank, which can't see
+   you, holds its fire.
+3. Board, take off and land about a fifth of the way round the planet from the
+   tank. The tank drives about 7 units and fires on your ship. Take off before
+   it fires again, and land on the far side once more.
+4. With the second player on foot, mine away the ground under that player's
+   flag. That planet goes neutral, and the tank holds its own as before.
+5. Fly the second player's ship over the tank, about 50 units above it. The
+   tank fires on it.
+6. Destroy the tank with the first player's laser from beyond its reach, which
+   takes about 23 seconds from 160 units off. Nothing replaces it, the round
+   goes on, and the first player can claim the tank's planet.
+7. Pause, then play on, or choose Rematch, which places a fresh tank at the
+   same site.
+
 ## Settings and historical comparisons
 
 Normal Spacewars exposes match length, both player choices, renderer/raster scale, bot combat
