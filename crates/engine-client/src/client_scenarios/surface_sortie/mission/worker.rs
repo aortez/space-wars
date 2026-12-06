@@ -6,6 +6,10 @@
 //! builds a picture only when the screen has taken the one before, so it
 //! builds none that is never shown. When updates stop, at a pause or the
 //! round's end, it pictures the state they stopped at.
+//!
+//! The GPU scene hands each picture back once it has drawn it. The worker
+//! frees it there and keeps its polygons' point vectors for the next picture,
+//! as the pooled sources do for a scenario that the UI thread steps.
 
 #[cfg(test)]
 use std::any::Any;
@@ -14,12 +18,13 @@ use std::io;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use engine_common::{Action, RenderFrame, StepResult, TickModel};
+use engine_common::{Action, RenderFrame, RenderPointPool, StepResult, TickModel};
 
 use super::super::{SortieControls, human_seat_actions};
 use super::MaterialMissionClientScenario;
 use crate::client_scenarios::simulation_worker::{Boundary, Simulation, SimulationWorker, lock};
 use crate::client_scenarios::{ClientScenario, RenderBackend, ScenarioRegistration};
+use crate::gpu_scene::source_control::LIMIT_BYTES;
 use crate::host::fixed_step_duration;
 use crate::input::ClientInput;
 use crate::render::{FrameLayout, Viewport};
@@ -37,6 +42,10 @@ pub(super) fn requested() -> bool {
 }
 
 type MatchWorker = SimulationWorker<MatchSimulation>;
+
+/// Spent pictures waiting for the worker's next build. The screen hands back
+/// at most one a build, so more wait only while the worker builds none.
+const SPENT_LIMIT: usize = 2;
 
 /// The match whose updates and pictures run on a `MatchWorker`.
 pub(super) struct MatchWorkerClientScenario {
@@ -117,6 +126,17 @@ impl ClientScenario for MatchWorkerClientScenario {
 
     fn frame_layout(&self) -> FrameLayout {
         FrameLayout::PlayerViewsWithMinimaps
+    }
+
+    /// Leaves the picture for the worker, which frees it and reuses its
+    /// storage when it next builds one.
+    fn recycle_frames(&self, frames: Vec<RenderFrame>) -> Option<Vec<RenderFrame>> {
+        let mut published = self.worker.published();
+        if published.spent.len() >= SPENT_LIMIT {
+            return Some(frames);
+        }
+        published.spent.push(frames);
+        None
     }
 
     /// Controls are held state: every update gets the latest.
@@ -222,6 +242,8 @@ struct MatchSimulation {
     describe: bool,
     /// The round had ended at the last publication.
     ended: bool,
+    /// Point vectors from spent pictures, for the next.
+    points: RenderPointPool,
 }
 
 impl MatchSimulation {
@@ -236,7 +258,19 @@ impl MatchSimulation {
             picture_requested: false,
             paused: false,
             describe: false,
+            points: RenderPointPool::new(LIMIT_BYTES),
         }
+    }
+
+    /// Builds a picture after taking back the spent ones. The pool keeps the
+    /// vectors of one picture: as many as a build used, which is what the next
+    /// needs. Any other spent picture is freed here.
+    fn picture(&mut self, published: &Mutex<Published>) -> Vec<RenderFrame> {
+        let spent = std::mem::take(&mut lock(published).spent);
+        if let Some(frames) = spent.into_iter().next() {
+            self.points.recycle(frames);
+        }
+        self.scenario.frames_pooled(self.viewport, &mut self.points)
     }
 }
 
@@ -248,7 +282,8 @@ impl Simulation for MatchSimulation {
 
     fn first_publication(&mut self) -> Published {
         Published {
-            frames: Some(self.scenario.frames(self.viewport)),
+            frames: Some(self.scenario.frames_pooled(self.viewport, &mut self.points)),
+            spent: Vec::new(),
             generation: 1,
             game_over: self.ended,
             message: self.scenario.game_over_message(),
@@ -299,7 +334,7 @@ impl Simulation for MatchSimulation {
         let resized = std::mem::take(&mut self.resized);
         let requested = std::mem::take(&mut self.picture_requested);
         let again = resized || (requested && taken);
-        let frames = (new_tick || again).then(|| self.scenario.frames(self.viewport));
+        let frames = (new_tick || again).then(|| self.picture(published));
         // A round ends once, so its result is read once.
         let result = ended.then(|| {
             (
@@ -349,6 +384,8 @@ enum Command {
 struct Published {
     /// The latest picture, until the screen takes it.
     frames: Option<Vec<RenderFrame>>,
+    /// Pictures the screen has drawn, until the worker takes them back.
+    spent: Vec<Vec<RenderFrame>>,
     /// Counts the pictures of ticks the screen has not seen, so the host
     /// presents each once.
     generation: u64,
@@ -673,6 +710,28 @@ mod tests {
         assert!(!scenario.is_game_over());
         assert_eq!(scenario.game_over_message(), None);
         scenario.shutdown_realtime();
+    }
+
+    #[test]
+    fn spent_pictures_return_to_the_worker_which_reuses_their_storage() {
+        let mut scenario = manual_adapter(&Settings::default());
+        let first = scenario.render_frames(RenderBackend::Raster, VIEWPORT);
+        assert!(scenario.recycle_frames(first).is_none());
+        scenario.worker().advance(1);
+        let second = scenario.render_frames(RenderBackend::Raster, VIEWPORT);
+        let mut direct = new_match(&Settings::default());
+        direct.step(&[], DT);
+        assert_eq!(
+            format!("{second:?}"),
+            format!("{:?}", direct.frames(VIEWPORT))
+        );
+        // While the worker builds nothing, it holds two spent pictures, and
+        // the screen keeps any more.
+        assert!(scenario.recycle_frames(second.clone()).is_none());
+        assert!(scenario.recycle_frames(second.clone()).is_none());
+        assert!(scenario.recycle_frames(second).is_some());
+        let simulation = scenario.worker.stop().unwrap();
+        assert!(simulation.points.reuses > 0);
     }
 
     #[test]
