@@ -1629,9 +1629,9 @@ fn surface_contract_an_explosion_cut_short_or_paused_neither_snaps_nor_moves_its
     // them; after it, none is carried home with what it holds.
     for (stop, phase) in [
         (10, EventPhase::Warning),
-        (80, EventPhase::Exploding),
+        (113, EventPhase::Exploding),
         (
-            crate::events::explosion::WARNING_TICKS + crate::events::explosion::BURST_TICKS + 30,
+            crate::events::explosion::WARNING_TICKS + crate::events::explosion::BURST_TICKS + 53,
             EventPhase::Reforming,
         ),
     ] {

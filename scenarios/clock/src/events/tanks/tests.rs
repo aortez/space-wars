@@ -4,7 +4,7 @@ use crate::{
     SegmentRepresentation,
     digit_surface_tests::{Loss, Markers, assert_face_agreement, lit_cells},
     digit_surfaces::{Retirement, SurfaceSource},
-    events::{ActiveEvent, explosion::REASSEMBLY_TICKS},
+    events::{ActiveEvent, tanks::damage::RETURN_TICKS},
     fonts::CellMask,
 };
 use engine_common::{ClockEventProfile, ClockTimeFormat, Scenario};
@@ -898,7 +898,7 @@ fn a_damaged_digit_re_forms_into_a_new_reading_from_where_its_cells_are() {
         );
     }
     assert_face_agreement(&state, "the return's start");
-    for step in 0..REASSEMBLY_TICKS {
+    for step in 0..RETURN_TICKS {
         tick(&mut state);
         assert_face_agreement(&state, &format!("{step} ticks into the return"));
     }

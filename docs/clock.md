@@ -1173,9 +1173,9 @@ the Off profile still disables every automatic event.
 | `cell-swap` | Occupied cells shuffle or exchange mirrored positions, no physics | 1 s, plus up to 0.25 s to reconcile a changed time | 20 s |
 | `rain` | Variable showers, pools and a passive rubber duck | 20 s rain + 20 s drain + 2 s cleanup | 45 s |
 | `crow` | One visitor with wingbeat flight, perching and hopping on lit digit tops | At most 22 s, including departure | 30 s after departure |
-| `explosion` | Individual digit/AM-PM blocks scatter and bounce | 0.6 s warning + 3.5 s burst + 1.5 s reform | 45 s |
+| `explosion` | Individual digit/AM-PM blocks scatter and bounce | 0.6 s warning + 6.2 s burst + 2.6 s reform | 45 s |
 | `spider` | One visitor on a silk line, climbing and swinging on the digits in the run's arena | At most 65 s including departure, with up to 22 s more to finish leaving | 30 s after departure |
-| `coins` | Lit cells turn into coins that drop, roll and pile; a magpie carries three or four off, and the rest fly home | 0.6 s minting + 4 s cascade + 23 s gathering + 1.5 s reform | 45 s |
+| `coins` | Lit cells turn into coins that drop, roll and pile; a magpie carries three or four off, and the rest fly home | 0.6 s minting + 7 s cascade + 23 s gathering + 2.6 s reform | 45 s |
 | `tanks` | Two CPU tanks duel on destructible hills below the reading, whose lit cells stop their shells | At most 131 s, including entry, one transport retry, a sudden death and departure | 120 s |
 | `chess` | A duck and a crow play a slow game of chess below the reading, in the run's arena | At most 10 min, including setting up and leaving | 120 s after departure |
 
@@ -2501,7 +2501,7 @@ Serif. Pending font changes keep the existing post-effect handoff; reassembly
 does not change the font-selection or rotation policy.
 
 Mid-return changes start redirected paths at the current poses and use the
-remaining portion of the original 1.5-second return window; they do not extend
+remaining portion of the original 2.6-second return window; they do not extend
 the event indefinitely. Consequently, a correction immediately before completion
 has a very short return. Pause freezes the blocks; changed readings are applied
 to their paths on the next simulation tick. Standalone physics is already released
@@ -2574,9 +2574,9 @@ them, and the coins it carries off are the return's shortfall.
 | Phase | Ticks | What happens |
 | --- | --- | --- |
 | `minting` | 36 | Each lit cell and AM/PM pixel turns about its vertical axis where it stands: the cell's face until it is edge-on, a gold coin from then on. The dim anchors stay put. |
-| `cascading` | 240 | The coins drop as round rigid bodies with a little seeded sideways jitter, so a column does not land as one stack, land dead and pile on the floor. |
+| `cascading` | 422 | The coins drop as round rigid bodies with a little seeded sideways jitter, so a column does not land as one stack, land dead and pile on the floor. |
 | `gathering` | 1380 | The coins lie where they landed, live bodies still, and the magpie makes its trips: in from its home side, down beside the heap or onto it, a hop toward the top coin while its beak reaches none, a coin into its beak and out of view with it. Three or four coins go this way. |
-| `reforming` | 90 | The pieces that remain fly home by Explosion's reassembly, squaring up from discs into cells on the way, a replacement for each coin the magpie kept grows from the nearest coin that remains, and the ordinary face takes over once they have arrived. |
+| `reforming` | 158 | The pieces that remain fly home by Explosion's reassembly, squaring up from discs into cells on the way, a replacement for each coin the magpie kept grows from the nearest coin that remains, and the ordinary face takes over once they have arrived. |
 
 The drain stays open, as it does for Falling and Explosion: a coin that rolls
 into it drops out of view and flies home from below at the return. Closing it
@@ -2594,13 +2594,14 @@ dead, with no bounce to speak of, all the sliding friction a contact can take,
 and its spin damped away within a few ticks of landing, and the cascade is as
 long as the slowest real layout needs. Measured with seeds 1 to 5 at 78 coins,
 nine in ten coins still in view are below half a pitch a second (under half a
-pixel a frame at the largest pitch) by tick **149** at 4:3, **180** at 800x480,
-**191** at the 480x800 portrait, where the face is 28 pitches up and the fall
-alone takes two seconds, and **150** at 4:1; between 3 and 8 coins roll into
-the drain. The 0.25 strip is the exception: its face is 73 pitches up, and
-its coins are still falling when the return begins, exactly as Explosion's
-debris is there. `coins_tests::coins_come_to_rest_before_they_fly_home` holds
-these with half a second to spare.
+pixel a frame at the largest pitch) again, after they leave the face slower
+than that and begin to fall, by tick **260** at 4:3, **231** at 800x480,
+**327** at the 480x800 portrait, where the face is 28 pitches up and the fall
+alone takes 3.5 s, and **237** at 4:1; up to 7 coins roll into the drain. The
+0.25 strip is the exception: its face is 73 pitches up, and its coins are still
+falling when the return begins, exactly as Explosion's debris is there.
+`coins_tests::coins_come_to_rest_before_they_fly_home` holds these with half a
+second to spare.
 
 The magpie is the crow's kind of visitor: a bird on the crow's flight
 controller (`events::explosion::magpie`) that reacts to the pile as it
@@ -2638,10 +2639,9 @@ room for it, estimated from the crossing distances at its cruising speed plus
 a measured overhead, and it carries off at most four coins; inside the last
 two and a half seconds it leaves whatever it was doing, and it would keep
 flying through the return if it had to. Measured with seeds 1 to 12 at 4:3,
-800×480, 480×800, 4:1 and 3:4, a trip takes **211 to 504 ticks**, the bird
-carries off **three or four coins**, giving up one trip of 224, where it
-stood on the coin it came for, and it is out of view **1.8 to 7.9 seconds**
-before the coins fly home.
+800×480, 480×800, 4:1 and 3:4, a trip takes **199 to 391 ticks**, the bird
+carries off **three or four coins** and gives up no trip, and it is out of
+view **1.1 to 7.5 seconds** before the coins fly home.
 
 A taken coin leaves the world the tick it leaves the pile, so nothing can
 kick it any more, and its surface retires as `taken`, a reason of its own in
@@ -2678,7 +2678,7 @@ ordinary event/phase/tick diagnostics. From idle:
 
 ```sh
 spacewars-cli clock trigger coins
-spacewars-cli clock wait --event coins --phase cascading --min-phase-tick 60
+spacewars-cli clock wait --event coins --phase cascading --min-phase-tick 106
 spacewars-cli screenshot /tmp/clock-coins.png
 spacewars-cli clock wait --event coins --phase gathering --min-phase-tick 240
 spacewars-cli screenshot /tmp/clock-magpie.png
@@ -2698,7 +2698,7 @@ cd /tmp/clock-coins/film
 ffmpeg -framerate 20 -i frame-%04d.png -vf "scale=400:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=64:stats_mode=full[p];[b][p]paletteuse=dither=none" -loop 0 ../coins-800x480.gif
 ```
 
-| Edge-on, half-way through the turn | Half a second into the cascade |
+| Edge-on, half-way through the turn | 0.9 s into the cascade |
 | --- | --- |
 | ![Every lit cell of 12:39 edge-on, a sliver of gold where each cell was](screenshots/clock/coins-800x480-minting.png) | ![The coins have left the digits and fall in the shapes they were lit in](screenshots/clock/coins-800x480-cascading.png) |
 

@@ -7,7 +7,7 @@
 //! Tanks' until its cells are home: the face draws only its dim anchors, and
 //! Tanks draws the cells that still stand and those that lie loose. When the
 //! digit's reading changes, and when the fight ends, its cells fly home by
-//! Explosion's return.
+//! Explosion's return, over a time of their own.
 use super::*;
 use crate::{
     DIGIT_SLOT_COUNT, GridCell, SegmentRepresentation, SegmentState,
@@ -17,7 +17,7 @@ use crate::{
     },
     digits::{self, DisplaySnapshot},
     events::explosion::{
-        Cell as Flying, Home, REASSEMBLY_TICKS,
+        Cell as Flying, Home,
         reassembly::{Destination, Piece, Reassembly, Scope},
     },
     fonts::CellMask,
@@ -25,6 +25,9 @@ use crate::{
 use engine_rapier::world::{BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use scenario_scorched_earth::host::SCENERY;
+
+/// How long a digit's cells take to fly home, 1.5 s.
+pub(super) const RETURN_TICKS: u64 = 90;
 
 /// The most cells loose at once, which is the room Tanks keeps for them in
 /// the arena.
@@ -412,7 +415,8 @@ impl Damage {
             *entry = None;
         }
         wreck.loose = CellMask(0);
-        let reassembly = Reassembly::within(Scope::slot(slot), &mut cells, display, layout);
+        let reassembly =
+            Reassembly::within(Scope::slot(slot), RETURN_TICKS, &mut cells, display, layout);
         reassembly.assign(&mut pieces, surfaces);
         wreck.way_home = Some(Return {
             reassembly,
@@ -434,7 +438,7 @@ impl Damage {
             };
             way.tick += 1;
             way.reassembly.sample(&mut way.cells, way.tick);
-            if way.tick < REASSEMBLY_TICKS {
+            if way.tick < RETURN_TICKS {
                 continue;
             }
             let way = self.wrecks[slot]

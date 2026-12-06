@@ -265,12 +265,14 @@ fn seeded_cascades_replay_and_finish_with_bounded_physics_at_every_aspect() {
 /// The cascade is long enough for the coins to come to rest before they fly
 /// home on every layout a device has: landscape, the Picade's 4:3 and the
 /// 480x800 portrait, where the face is 28 pitches up and the fall alone takes
-/// two seconds. "At rest" is under half a pitch a second, which is under half a
-/// pixel a frame at the largest pitch. Coins that found the drain keep falling
-/// out of view and are not counted; the return brings them home from wherever
-/// they are. The 0.25 strip is left out on purpose: its face is 73 pitches up,
-/// and its coins are still falling when the return begins, as Explosion's
-/// debris is there.
+/// 3.5 s. "At rest" is under half a pitch a second, which is under half a
+/// pixel a frame at the largest pitch. The coins leave the face slower than
+/// that, so they have come to rest when nine in ten are at rest again after
+/// they have begun to fall. Coins that found the drain keep falling out of
+/// view and are not counted; the return brings them home from wherever they
+/// are. The 0.25 strip is left out on purpose: its face is 73 pitches up, and
+/// its coins are still falling when the return begins, as Explosion's debris
+/// is there.
 #[test]
 fn coins_come_to_rest_before_they_fly_home() {
     for (aspect, seed) in [(4.0 / 3.0, 1), (800.0 / 480.0, 2), (0.6, 7), (4.0, 5)] {
@@ -280,6 +282,7 @@ fn coins_come_to_rest_before_they_fly_home() {
         ticks(&mut state, WARNING_TICKS);
         let count = cells(&state).len();
         let mut settled_at = None;
+        let mut falling = false;
         let mut drained = 0;
         for tick in 0..CASCADE_TICKS {
             let world = event(&state).own_world().unwrap();
@@ -296,7 +299,8 @@ fn coins_come_to_rest_before_they_fly_home() {
                     resting += 1;
                 }
             }
-            if settled_at.is_none() && resting * 10 >= in_view * 9 {
+            falling |= resting * 10 < in_view * 9;
+            if falling && settled_at.is_none() && resting * 10 >= in_view * 9 {
                 settled_at = Some(tick);
             }
             ticks(&mut state, 1);
@@ -535,7 +539,7 @@ fn the_magpie_takes_three_or_four_coins_and_is_gone_before_the_return() {
         (4.0, 5),
         (800.0 / 480.0, 7),
         (4.0 / 3.0, 11),
-        (0.75, 12),
+        (0.75, 8),
     ] {
         let context = format!("aspect={aspect} seed={seed}");
         let layout = Layout::new(aspect);

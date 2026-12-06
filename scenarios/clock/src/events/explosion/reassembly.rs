@@ -90,6 +90,8 @@ pub(crate) struct Reassembly {
     scope: Scope,
     display: DisplaySnapshot,
     flights: Vec<Flight>,
+    /// The tick at which every piece is home.
+    ticks: u64,
 }
 
 fn targets(scope: Scope, display: DisplaySnapshot, layout: Layout) -> Vec<Target> {
@@ -129,14 +131,15 @@ fn targets(scope: Scope, display: DisplaySnapshot, layout: Layout) -> Vec<Target
 }
 
 impl Reassembly {
-    /// The whole face's return.
+    /// The whole face's return, Explosion's or Coins'.
     pub(crate) fn new(cells: &mut Vec<Cell>, display: DisplaySnapshot, layout: Layout) -> Self {
-        Self::within(Scope::FACE, cells, display, layout)
+        Self::within(Scope::FACE, REASSEMBLY_TICKS, cells, display, layout)
     }
 
-    /// The return of the part of the face `scope` covers.
+    /// The return of the part of the face `scope` covers, home in `ticks`.
     pub(crate) fn within(
         scope: Scope,
+        ticks: u64,
         cells: &mut Vec<Cell>,
         display: DisplaySnapshot,
         layout: Layout,
@@ -144,6 +147,7 @@ impl Reassembly {
         let mut result = Self {
             scope,
             display,
+            ticks,
             flights: cells
                 .iter()
                 .map(|cell| Flight {
@@ -331,7 +335,7 @@ impl Reassembly {
     pub(crate) fn sample(&self, cells: &mut [Cell], tick: u64) {
         for (cell, flight) in cells.iter_mut().zip(&self.flights) {
             let t = (tick.saturating_sub(flight.started) as f32
-                / (REASSEMBLY_TICKS - flight.started).max(1) as f32)
+                / (self.ticks - flight.started).max(1) as f32)
                 .clamp(0.0, 1.0);
             let progress = t * t * (3.0 - 2.0 * t);
             if t == 1.0 {

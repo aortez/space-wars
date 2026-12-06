@@ -42,14 +42,17 @@ use magpie::{Magpie, Support};
 use reassembly::{Destination, Piece, Reassembly};
 
 pub const WARNING_TICKS: u64 = 36;
-pub const BURST_TICKS: u64 = 210;
-/// How long Explosion's blocks, Coins' coins and the cells a Tanks fight
-/// knocked loose take to fly home.
-pub const REASSEMBLY_TICKS: u64 = 90;
+/// How long the blocks fly and bounce. It, the return and the coins' cascade
+/// were 3.5 s, 1.5 s and 4 s when the batch fell at 14 pitches a second
+/// squared, 56 m/s², and are 1.76 times as long at the world's 18 m/s²,
+/// sqrt(56 / 18), so each keeps its shape.
+pub const BURST_TICKS: u64 = 370;
+/// How long Explosion's blocks and Coins' coins take to fly home.
+pub const REASSEMBLY_TICKS: u64 = 158;
 /// How long the coins are live bodies: time to drop from the face, which in a
 /// portrait layout is 28 pitches up, land and come to rest, measured in
 /// `coins_tests`.
-pub const CASCADE_TICKS: u64 = 240;
+pub const CASCADE_TICKS: u64 = 422;
 pub const EXPLOSION_TICKS: u64 = WARNING_TICKS + BURST_TICKS + REASSEMBLY_TICKS;
 pub const COINS_TICKS: u64 = WARNING_TICKS + CASCADE_TICKS + GATHERING_TICKS + REASSEMBLY_TICKS;
 pub const MAX_EXPLOSION_CELLS: usize = crate::fonts::MAX_DIGIT_CELLS + meridiem::MAX_CELLS;
@@ -128,7 +131,6 @@ pub(crate) struct ExplosionEvent {
     debris: Debris,
     phase: EventPhase,
     tick: u64,
-    gravity: f32,
     pub cells: Vec<Cell>,
     /// Each block's surface, by block. AM/PM pixels have none.
     pieces: Vec<Option<Piece>>,
@@ -229,7 +231,7 @@ impl ExplosionEvent {
         debris: Debris,
     ) -> Self {
         let layout = context.layout;
-        let gravity = layout.pitch * 14.0;
+        let gravity = crate::arena::gravity(layout);
         let mut rng = StdRng::seed_from_u64(seed);
         let mut cells = Vec::with_capacity(MAX_EXPLOSION_CELLS);
         let faces: [SlotIds; DIGIT_SLOT_COUNT] = std::array::from_fn(|slot| {
@@ -240,27 +242,30 @@ impl ExplosionEvent {
             )
         });
         let mut pieces = Vec::with_capacity(MAX_EXPLOSION_CELLS);
+        // The pieces leave at the speeds and spins of the batch's old pull, 14
+        // pitches a second squared, slowed by sqrt(56 / 18), 1.76, so that
+        // they keep their paths' shapes at the world's.
         let mut add = |origin: Vec2, center: Vec2, side: f32, home: Option<Home>| {
             let (velocity, spin) = match debris {
                 Debris::Blast => {
                     let delta = origin - center;
                     let direction = delta.normalized();
                     let mut velocity = direction.rotate_radians(rng.random_range(-0.18..0.18))
-                        * (layout.pitch * rng.random_range(5.0..9.0))
-                        + Vec2::new(0.0, layout.pitch * 2.0);
+                        * (layout.pitch * rng.random_range(2.84..5.11))
+                        + Vec2::new(0.0, layout.pitch * 1.14);
                     // Leave headroom for the warning/clock band without an
                     // invisible ceiling collider. Actual collisions can still
                     // redirect debris.
                     let rise = (layout.canopy_y - origin.y - side).max(0.0);
                     velocity.y = velocity.y.min((2.0 * gravity * rise).sqrt() * 0.9);
-                    (velocity, rng.random_range(-7.0..7.0))
+                    (velocity, rng.random_range(-3.98..3.98))
                 }
                 // A coin drops where it stands. The jitter keeps a column of
                 // cells from landing as one stack, and the spin is a flipped
                 // coin's rather than a blast's.
                 Debris::Coins => (
-                    Vec2::new(layout.pitch * rng.random_range(-0.8..0.8), 0.0),
-                    rng.random_range(-4.0..4.0),
+                    Vec2::new(layout.pitch * rng.random_range(-0.455..0.455), 0.0),
+                    rng.random_range(-2.27..2.27),
                 ),
             };
             cells.push(Cell {
@@ -311,7 +316,6 @@ impl ExplosionEvent {
             debris,
             phase: EventPhase::Warning,
             tick: 0,
-            gravity,
             cells,
             pieces,
             live_bodies: false,
@@ -512,11 +516,12 @@ impl ExplosionEvent {
                     // that bounced or kept their spin would roll off each other
                     // and off to the drain instead of piling, so the spin is
                     // damped away within a few ticks of landing and the
-                    // contact takes all the sliding it can.
+                    // contact takes all the sliding it can. The damping is
+                    // the old pull's slowed by 1.76, as the speeds are.
                     let (friction, restitution, density, linear_damping, angular_damping) =
                         match self.debris {
-                            Debris::Blast => (0.5, 0.5, 0.25, 0.08, 0.15),
-                            Debris::Coins => (1.0, 0.05, 0.5, 0.5, 6.0),
+                            Debris::Blast => (0.5, 0.5, 0.25, 0.0455, 0.0852),
+                            Debris::Coins => (1.0, 0.05, 0.5, 0.284, 3.41),
                         };
                     collider.friction = friction;
                     collider.restitution = restitution;
@@ -527,7 +532,6 @@ impl ExplosionEvent {
                             position: cell.origin,
                             linear_velocity: cell.velocity,
                             angular_velocity: cell.spin,
-                            gravity_scale: self.gravity / -world.gravity().y,
                             linear_damping,
                             angular_damping,
                             ccd_enabled: true,
