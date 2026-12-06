@@ -68,6 +68,7 @@ fn run_is_faster_but_does_not_raise_jump_height_on_any_target_layout() {
     for aspect in [4.0 / 3.0, 5.0 / 3.0, 0.6] {
         for direction in [-1.0, 1.0] {
             let mut jumps = Vec::new();
+            let mut speeds = Vec::new();
             for run in [false, true] {
                 let mut duck = flat_player(aspect, direction);
                 duck.set_player_input((direction * 1000.0) as i16, false, run, false);
@@ -83,8 +84,14 @@ fn run_is_faster_but_does_not_raise_jump_height_on_any_target_layout() {
                     .linear_velocity
                     .x
                     * direction;
+                // Half a second of a full push brings the duck within a
+                // twentieth of its gait's speed.
                 let expected = duck.movement.run_speed * if run { 1.5 } else { 1.0 };
-                assert!((speed - expected).abs() < 0.01, "{speed} vs {expected}");
+                assert!(
+                    speed > expected * 0.95 && speed < expected,
+                    "{speed} vs {expected}"
+                );
+                speeds.push(speed);
                 assert!(duck.feet_moving(), "both walking and running animate");
                 let start = duck.position().unwrap();
                 let mut peak = start.y;
@@ -114,6 +121,7 @@ fn run_is_faster_but_does_not_raise_jump_height_on_any_target_layout() {
                 );
                 assert!(!duck.feet_moving(), "stopping returns to resting feet");
             }
+            assert!((speeds[1] / speeds[0] - 1.5).abs() < 0.001, "{speeds:?}");
             assert!(jumps[1].0 > jumps[0].0 * 1.45, "{jumps:?}");
             assert!((jumps[1].1 - jumps[0].1).abs() < 0.01, "{jumps:?}");
         }
@@ -322,9 +330,12 @@ fn swim_can_clear_a_low_bank_that_paddling_alone_cannot() {
             for _ in 0..120 {
                 duck.step_with_water(Some(&water));
             }
-            duck.set_player_input((direction * 1000.0) as i16, swim, false, false);
             let mut ashore = false;
-            for _ in 0..360 {
+            for tick in 0..360 {
+                // A held swim catches the bank's edge and hangs from it, as a
+                // held jump catches a ledge. Pressing again climbs out.
+                let press = swim && tick % 30 < 15;
+                duck.set_player_input((direction * 1000.0) as i16, press, false, false);
                 duck.step_with_water(Some(&water));
                 if duck.grounded() && duck.position().unwrap().x > bank + duck.radius * 2.0 {
                     ashore = true;
@@ -418,6 +429,66 @@ fn run_boosts_paddling_without_removing_a_real_opposing_current() {
         speeds[0] < -1.0 && speeds[1] < speeds[0] * 1.25,
         "{speeds:?}"
     );
+}
+
+#[test]
+fn a_players_push_works_against_drag_and_the_floors_friction() {
+    for direction in [-1.0, 1.0] {
+        // The duck's speed along its push, in run speeds.
+        let speed = |duck: &TestDuck| {
+            let motion = duck.arena.world().unwrap().motion(DUCK_BODY).unwrap();
+            motion.linear_velocity.x * direction / duck.movement.run_speed
+        };
+        let push = |milli: f32, run: bool| {
+            let mut duck = flat_player(4.0 / 3.0, direction);
+            duck.set_player_input((direction * milli) as i16, false, run, false);
+            for _ in 0..60 {
+                duck.step();
+            }
+            duck
+        };
+
+        // A push weaker than the friction leaves the duck where it stands,
+        // facing the way it faced.
+        let rest = flat_player(4.0 / 3.0, direction).position().unwrap().x;
+        for weak in [80.0, -80.0] {
+            let duck = push(weak, false);
+            assert_eq!(duck.position().unwrap().x, rest);
+            assert!(!duck.feet_moving());
+            assert!(duck.facing() > 0.0, "{weak}");
+        }
+        // A push that moves the duck turns it, and in the air any push does.
+        assert!(push(-110.0, false).facing() < 0.0);
+        let mut duck = flat_player(4.0 / 3.0, direction);
+        duck.set_player_input(0, true, false, false);
+        for _ in 0..6 {
+            duck.step();
+        }
+        duck.set_player_input((direction * -80.0) as i16, true, false, false);
+        duck.step();
+        assert!(!duck.grounded() && duck.facing() < 0.0);
+
+        // A stronger push settles below its share of the gait's speed, and a
+        // full one at the gait's speed.
+        let part = speed(&push(600.0, false));
+        assert!((part - 0.56).abs() < 0.01, "{part}");
+        let walk = speed(&push(1000.0, false));
+        assert!((walk - 1.0).abs() < 0.01, "{walk}");
+        let mut duck = push(1000.0, true);
+        assert!((speed(&duck) - 1.5).abs() < 0.01, "{}", speed(&duck));
+
+        // With no push the duck stops within half a second and stays.
+        duck.set_player_input(0, false, false, false);
+        for _ in 0..30 {
+            duck.step();
+        }
+        let stop = duck.position().unwrap().x;
+        for _ in 0..30 {
+            duck.step();
+        }
+        assert_eq!(duck.position().unwrap().x, stop);
+        assert!(!duck.feet_moving());
+    }
 }
 
 #[test]

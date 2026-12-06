@@ -15,9 +15,13 @@ use spacewars_ai::{
 };
 use std::{cmp::Ordering, ops::Add};
 
-/// Version 4 keeps the far wall above the exit's doorway, so a brain leaves
-/// through the door.
-pub const RECIPE: &str = "clock_duck_arrival_v4";
+/// Version 5 moves a brain's duck by a push against drag and the floor's
+/// friction. A full push still settles at the gait's speed, a weak one does
+/// not move the duck, and it steers slowly in the air. Version 6 opens a
+/// brain's exit when its duck has been to the far wall and back, and no
+/// longer on a timer. Version 7 weakens the floor's friction from a quarter of
+/// the drag at run speed to a tenth.
+pub const RECIPE: &str = "clock_duck_arrival_v7";
 pub const SCORE: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v1";
 pub const PATTERNS: [ClockDuckCoursePattern; 4] = [
     ClockDuckCoursePattern::Platforms,

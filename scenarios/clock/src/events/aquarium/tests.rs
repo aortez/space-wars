@@ -288,8 +288,28 @@ fn joining_leaving_and_rejoining_keep_the_same_water_fish_and_native_world() {
     assert_ne!(state.player_duck_session().unwrap(), session);
     assert_eq!(physics_activity().worlds, worlds);
     let next_session = state.player_duck_session();
+    let (session_id, player) = next_session.unwrap();
     while event(&state).tick < AQUARIUM_TICKS - 1 {
         let before = state.player_duck_state();
+        // The draining water would carry a duck that its player leaves alone
+        // down the drain. This player paddles away from the drain, in the
+        // middle of the floor.
+        let x = before
+            .as_ref()
+            .and_then(|d| d.duck.position_milli)
+            .map(|[x, _]| x);
+        state.apply_player_duck_input(crate::ClockDuckInput {
+            session_id,
+            player,
+            move_milli: if x.is_some_and(|x| x < 0) {
+                -1000
+            } else {
+                1000
+            },
+            jump: false,
+            run: false,
+            dive: false,
+        });
         state.advance_tick();
         assert!(
             state.player_duck_session().is_some(),

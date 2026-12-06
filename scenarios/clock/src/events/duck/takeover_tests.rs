@@ -103,7 +103,7 @@ fn takeover_keeps_every_existing_body_mass_contact_and_clock_in_both_directions(
 }
 
 #[test]
-fn airborne_takeover_has_one_gravity_step_bounded_braking_and_no_extra_jump() {
+fn airborne_takeover_has_one_gravity_step_the_airs_drag_and_no_extra_jump() {
     for direction in [-1.0, 1.0] {
         for moment in [2, 3] {
             let mut duck = at_moment(4.0 / 3.0, direction, ClockDuckJumpProfile::Flowing, moment);
@@ -116,9 +116,9 @@ fn airborne_takeover_has_one_gravity_step_bounded_braking_and_no_extra_jump() {
             let after = duck.arena.world().unwrap().motion(DUCK_BODY).unwrap();
             assert_eq!(duck.tick, tick + 1);
             assert_eq!(duck.jumps, jumps, "an in-air press does not add a jump");
-            let acceleration = duck.movement.run_speed * DT * 6.0;
-            let expected_x = motion.linear_velocity.x
-                + (-motion.linear_velocity.x).clamp(-acceleration, acceleration);
+            // With no push, the air's drag is all that slows the duck.
+            let drag = controller::PUSH_RESPONSE * controller::AIR_PUSH * DT;
+            let expected_x = motion.linear_velocity.x * (1.0 - drag);
             assert!((after.linear_velocity.x - expected_x).abs() < 0.001);
             assert!(
                 (after.linear_velocity.y - (motion.linear_velocity.y - duck.movement.gravity * DT))

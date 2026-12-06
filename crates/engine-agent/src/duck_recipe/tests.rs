@@ -173,30 +173,32 @@ fn sampled_jump_inputs_reach_narrow_landings_from_both_doors() {
             entrance_right,
             ..DuckCase::seeded(0)
         };
+        // The first crossing, with the controls sampled every `cadence` ticks.
+        // The duck runs from the start, to have its speed before it jumps, and
+        // presses Jump from tick 60 on.
         let run = |cadence: u64, pulse: u64| {
             let mut visit = DuckEpisode::new(case, DuckDriver::External).unwrap();
             let mut held = DuckControls::default();
             loop {
                 let tick = visit.progress().tick;
-                // The jump rhythm follows the absolute tick, so this start
+                // The jump rhythm follows the absolute tick, so its start
                 // fixes where in the rhythm the duck meets the narrow landing.
-                if tick.is_multiple_of(cadence) && tick > 1250 {
+                if tick.is_multiple_of(cadence) {
                     held = DuckControls {
                         move_milli: if entrance_right { -1000 } else { 1000 },
-                        jump: tick % 15 < pulse,
+                        jump: tick >= 60 && tick % 15 < pulse,
                         run: true,
                         dive: false,
                     };
                 }
                 let progress = visit.step(held);
-                if progress.outcome.is_some() {
+                if progress.outcome.is_some() || progress.crossings == 1 {
                     return progress;
                 }
             }
         };
-        // The exit is open by then, so one crossing leaves by it.
-        let crossed =
-            |p: DuckProgress| p.outcome == Some(ClockDuckOutcome::Exited) && p.crossings == 1;
+        // At the far wall every gap of the crossing lies behind the duck.
+        let crossed = |p: DuckProgress| p.outcome.is_none() && p.crossings == 1;
         // A six-tick button hold on this narrow obstacle can reach the farther
         // platform when sampled every third tick. Rounding its edges to the
         // next sixth tick misses the landing.

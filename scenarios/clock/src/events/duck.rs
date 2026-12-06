@@ -425,6 +425,15 @@ impl DuckEvent {
         self.player.as_ref().is_some_and(|p| p.session.is_none())
     }
 
+    /// Opens a brain's exit from this tick on. It has no timer: its episode
+    /// opens it once the duck has been to the far wall and back.
+    pub(crate) fn open_exit(&mut self) {
+        let tick = self.tick;
+        if let Some(player) = self.player.as_mut().filter(|p| p.session.is_none()) {
+            player.exit_at_tick = player.exit_at_tick.min(tick);
+        }
+    }
+
     fn insert_entrance_wall(&self, world: &mut PhysicsWorld) {
         // A physical screen-edge wall replaces the bot's turnaround rule. The
         // floor runs on past the edge, so without it the duck walks off view.
@@ -693,15 +702,18 @@ impl DuckEvent {
         } else if let Some(player) = &mut self.player {
             // Translate screen input into the controller's entrance-relative convention.
             let axis = f32::from(player.move_milli) / 1000.0 * self.direction;
-            if axis != 0.0 {
+            let gait = if player.run_held {
+                Gait::Sprint(axis.abs())
+            } else {
+                Gait::Pace(axis.abs())
+            };
+            // The duck turns to face a push that moves it. On the floor, a
+            // push too weak to beat the friction leaves it facing as it was.
+            if axis != 0.0 && (!grounded || self.movement.push_beats_floor(gait)) {
                 player.facing = axis.signum();
             }
             Command {
-                gait: if player.run_held {
-                    Gait::Sprint(axis.abs())
-                } else {
-                    Gait::Pace(axis.abs())
-                },
+                gait,
                 direction: axis.signum(),
                 jump: std::mem::take(&mut player.jump_pending),
             }
@@ -720,7 +732,11 @@ impl DuckEvent {
             self.controller
                 .decide(observed, &self.terrain.obstacles, self.width, self.radius)
         };
-        let mut delta = self.movement.velocity_delta(observed, &command);
+        let mut delta = if self.player.is_some() {
+            self.movement.push_delta(observed, &command)
+        } else {
+            self.movement.velocity_delta(observed, &command)
+        };
         self.paddling = false;
         if self.water_report.submerged_fraction > 0.05 && !grounded {
             // In water, input supplies a bounded paddling acceleration instead

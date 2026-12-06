@@ -18,11 +18,12 @@ watch any of the three.
 A case fixes the seed, Platforms pattern, entrance side, clock reading and
 screen shape. Shape affects movement speed in body lengths, so a replay uses
 the case dimensions even on a differently sized display. Start a duck-only
-Clock and step its ordinary physics at 60 Hz. Use the automatic visit's opening,
-20-second exit delay and 35-second visit budget, including its reset ticks.
-The training duck takes move, jump, run and dive through the ordinary duck
-actuator. The player visit has an earlier exit and its own lifetime. Keep the
-choice of input source independent of those rules.
+Clock and step its ordinary physics at 60 Hz. Use the automatic visit's opening
+and 35-second visit budget, including its reset ticks. The training duck takes
+move, jump, run and dive as a person's duck does, so a brain and a person play
+by the same [push, jump and ledge rules](../clock.md#player-controlled-duck-visits).
+The player visit has an earlier exit and its own lifetime. Keep the choice of
+input source independent of those rules.
 
 The floor runs on past both edges of the view, and the scripted duck turns
 back by rule. Any other driver gets physical walls instead: a wall behind the
@@ -33,12 +34,15 @@ flap pushes a duck that stands at the wall aside, and it walks out under the
 flap. A duck in the air above the doorway is lifted onto the flap, and has
 to come back down to leave through the door.
 
-The exit opens on the live Clock's timer for every driver. For a while
-training kept it shut until the duck had touched the far wall and then the
-entrance wall ([#837](https://github.com/aortez/space-wars/pull/837)),
-because a brain crossed once and waited for the exit. The
-[duck arrival recipe](#duck-arrival-recipe) now pays for crossing quickly
-instead.
+A brain's exit opens once the duck has touched the far wall and then the
+entrance wall, with no timer, so the duck crosses the course both ways before
+it can leave by the far door.
+[#837](https://github.com/aortez/space-wars/pull/837) first asked for that
+lap, and also waited for the timer. When the exit opened on the live Clock's
+timer alone, every exit in a day of training runs came after a single
+crossing and a wait at the far wall, and no champion left by its worse door.
+A duck that pushes the same way from both doors makes that crossing from one
+of them.
 
 Export wall and exit positions in world coordinates. The episode counts
 crossings, cleared gaps and landings from the duck's position and support, the
@@ -150,12 +154,9 @@ the time each candidate stays alive. [Clock C3 benchmark](../../crates/spacewars
 ## Duck arrival recipe
 
 The duck starts with the far wall as its goal, and each arrival turns it
-toward the opposite wall. When the exit opens it becomes the goal wherever
-the duck is, even halfway back across the course. A duck that had just
-turned back at the far wall would otherwise need two more crossings to reach
-it, about 15 seconds for the best ducks so far, and the exit opens 14
-seconds before the visit ends. Leaving through the exit ends the visit as a
-success. Falling into a gap ends it as a failure, since no duck has climbed
+toward the opposite wall. Its exit opens when it is back at the entrance
+wall, and the exit then replaces the far wall as its goal. Leaving through
+the exit ends the visit as a success. Falling into a gap ends it as a failure, since no duck has climbed
 out of one.
 
 Each visit scores six whole numbers, compared in this order. The first four
@@ -335,7 +336,9 @@ DirtSim arrived at, rather than learning its lessons again:
 - **No credit for camping.** DirtSim's exit is its entrance door, reopened
   only after the duck reaches the opposite wall, so crossing the middle and
   waiting earns nothing ([#128](https://github.com/aortez/dirtsim/pull/128)).
-  The Clock's exit is at the far wall, which already demands the crossing.
+  It also makes every visit cross both ways. The Clock's exit is at the far
+  wall, so a brain's opens only after the duck has been to that wall and
+  back.
   [DirtSim exit door](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/TrainingRunner.cpp#L946-L969)
 - **Mutation by budget.** A fixed number of weight changes per child, spread
   over coarse segments, replaced per-weight probabilities. A tiny segment no
@@ -642,6 +645,23 @@ its 151 exits, which that version counted: its far wall went away whole when
 the exit opened. `clock_duck_arrival_v4` keeps the wall above the doorway.
 The runs are `exit50-seed1` to `exit50-seed3` in `~/duck-experiments/runs`
 on garden.
+
+`clock_duck_arrival_v7` moves the duck by a person's push, opens a brain's
+exit after a lap, and sets the floor's friction at a tenth of the drag at run
+speed. In Garden's screen run on seed 1, a generation's leader first exited
+by both doors in generation 117. The champion from generation 264 exited 76
+times from the left and 74 from the right on the same 100 Platforms pairs,
+and from both doors in 65 pairs, a median of 18.5 seconds into the visit.
+All but one of its other visits fell, 32 of them before the exit opened, and
+the last hung from the open flap's end until time ran out. Its fitness was
+already the most that two courses allow, two exits from each door, so no
+later leader could beat it, and the run read as stuck from generation 274
+on. The same build learned much less on other seeds. After 200 generations
+the seed-3 champion crossed no held-out course, and the seed-2 champion
+pushed screen-left from both doors, so from the left door it stood at the
+entrance wall. Raising the mutation helped: kept at DirtSim's baseline, the
+seed-1 and seed-3 populations cleared 2.0 and 0 gaps per course from their
+worse door in generations 141 to 150, against 3.2 and 1.9 with raising.
 
 ## Falling
 

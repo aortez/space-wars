@@ -938,9 +938,13 @@ fn the_magpie_lands_on_the_course_it_shares_with_a_duck() {
                 && feet.x > layout.bounds_min.x
                 && feet.x < layout.bounds_max.x
             {
+                // A touchdown can sink past the solver's allowed overlap, a
+                // thousandth of the pitch. As in the arena, ten times that is
+                // still a landing.
+                let allowed = layout.pitch * 0.01;
                 if let Some(top) = support.at(feet.x) {
                     assert!(
-                        feet.y >= top - 0.01,
+                        feet.y >= top - allowed,
                         "seed {seed}: feet at {feet:?} are inside the course, whose top is {top} there, while {:?}",
                         bird.phase
                     );
