@@ -52,6 +52,12 @@ impl Layout {
         }
     }
 
+    /// A meter, in room units. The camera makes a digit block 4 m on every
+    /// display, so the face is 120 m wide and 36 m tall.
+    pub fn meter(self) -> f32 {
+        self.pitch * 0.25
+    }
+
     pub fn digit_origin(self, slot: usize) -> RenderPoint {
         RenderPoint::new(
             self.face_origin.x + DIGIT_ORIGINS[slot] * self.pitch,
