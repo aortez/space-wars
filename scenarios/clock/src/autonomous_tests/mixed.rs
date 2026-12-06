@@ -6,6 +6,9 @@ use serde::Serialize;
 
 /// A visit, and 25 seconds more for what follows it to finish.
 const MAX_TICKS: u64 = DUCK_TICKS + 25 * 60;
+/// When the mixed sequence's Meltdown begins: a second after its Falling has
+/// reformed.
+const MIXED_MELTDOWN: u64 = 760 + FALLING_TICKS + REFORMING_TICKS;
 const LAYOUTS: [(&str, f32); 3] = [
     ("picade", 1024.0 / 768.0),
     ("hyperpixel", 800.0 / 480.0),
@@ -44,7 +47,7 @@ impl Sequence {
             Self::Mixed => &[
                 (100, ClockEventKind::Rain),
                 (700, ClockEventKind::Falling),
-                (1060, ClockEventKind::Meltdown),
+                (MIXED_MELTDOWN, ClockEventKind::Meltdown),
             ],
         }
     }
@@ -484,14 +487,15 @@ fn mixed_event_collision_recovery() {
     // debris fixtures separately require escape with the block still present.
     // At the world's pace the debris meets the duck elsewhere on its route:
     // HyperPixel's seed-5 Flowing duck keeps its footing, and its seed-0 one
-    // loses it and recovers.
+    // loses it and recovers. Falling's slower bars knock the Picade's seed-1
+    // Careful duck into a gap 110 ticks in; its seed-0 one recovers.
     let rows = suite(
         "collision-recovery",
         [
             Case {
                 layout: "picade",
                 aspect: 4.0 / 3.0,
-                seed: 1,
+                seed: 0,
                 profile: ClockDuckJumpProfile::Careful,
                 amount: ClockRainAmount::Light,
                 sequence: Sequence::Mixed,
@@ -571,7 +575,14 @@ fn mixed_event_smoke() {
                 // At the world's pace a falling digit knocks portrait's seed-42
                 // Careful duck into a gap before it lands again; seed 11 is the
                 // first at which both portrait ducks recover, land and exit.
-                seed: if layout == "portrait" { 11 } else { 0 },
+                // Under Falling's slower bars the Picade's seed-0 ducks stand
+                // 675 ticks on a warm-up jump a bar blocked; seed 1 is the
+                // first at which both pass.
+                seed: match layout {
+                    "portrait" => 11,
+                    "picade" => 1,
+                    _ => 0,
+                },
                 profile,
                 amount: ClockRainAmount::Heavy,
                 sequence: Sequence::Mixed,

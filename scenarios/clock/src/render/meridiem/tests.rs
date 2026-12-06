@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     ClockAction, ClockConfig, ClockReading, ClockScenario, DRAINING_TICKS, FALLING_TICKS,
-    MAX_MELTDOWN_CELLS, MAX_SPILL_PARCELS, MELTING_TICKS,
+    MAX_MELTDOWN_CELLS, MAX_SPILL_PARCELS, MELTING_TICKS, REFILLING_TICKS,
 };
 use engine_common::{ClockEventKind, ClockEventProfile, ClockTimeFormat, Scenario};
 use std::time::Duration;
@@ -164,7 +164,7 @@ fn melting_meridiem_uses_small_pixels_conserves_volume_and_reforms_the_same_labe
                 (m.initial_cells - count) as u64 * 1_000_000 + count as u64 * 32_400
             );
             let mut moved = false;
-            for tick in 0..MELTING_TICKS + DRAINING_TICKS + REFORMING_TICKS {
+            for tick in 0..MELTING_TICKS + DRAINING_TICKS + REFILLING_TICKS {
                 assert_volume(&state);
                 let Some(ActiveEvent::Meltdown(event)) = &state.active_event else {
                     panic!()
@@ -180,7 +180,7 @@ fn melting_meridiem_uses_small_pixels_conserves_volume_and_reforms_the_same_labe
                         "all letter pixels should have reached the floor"
                     );
                 }
-                if tick == MELTING_TICKS + DRAINING_TICKS + REFORMING_TICKS - 1 {
+                if tick == MELTING_TICKS + DRAINING_TICKS + REFILLING_TICKS - 1 {
                     assert_eq!(
                         label_pixels(&state),
                         original,
@@ -199,9 +199,13 @@ fn melting_meridiem_uses_small_pixels_conserves_volume_and_reforms_the_same_labe
 #[test]
 fn noon_midnight_and_format_changes_recover_the_latest_meridiem_without_advancing_paused_events() {
     use ClockTimeFormat::{TwelveHour, TwentyFourHour};
-    for (kind, recovery) in [
-        (ClockEventKind::Falling, FALLING_TICKS),
-        (ClockEventKind::Meltdown, MELTING_TICKS + DRAINING_TICKS),
+    for (kind, recovery, reforming) in [
+        (ClockEventKind::Falling, FALLING_TICKS, REFORMING_TICKS),
+        (
+            ClockEventKind::Meltdown,
+            MELTING_TICKS + DRAINING_TICKS,
+            REFILLING_TICKS,
+        ),
     ] {
         for (from_hour, from_format, to_hour, to_format) in [
             (11, TwelveHour, 12, TwelveHour),
@@ -235,7 +239,7 @@ fn noon_midnight_and_format_changes_recover_the_latest_meridiem_without_advancin
                 }
                 ClockScenario::step(&mut state, &[], Duration::ZERO);
                 assert_eq!(ClockScenario::render_frame(&state), corrected);
-                for _ in change_tick..recovery + REFORMING_TICKS {
+                for _ in change_tick..recovery + reforming {
                     if kind == ClockEventKind::Meltdown {
                         assert_volume(&state);
                     }

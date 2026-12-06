@@ -109,7 +109,8 @@ pub use events::digit_slide::DIGIT_SLIDE_TICKS;
 pub use events::duck::{DUCK_TICKS, episode as duck_training};
 pub use events::marquee::MARQUEE_TICKS;
 pub use events::meltdown::{
-    DRAINING_TICKS, MAX_MELTDOWN_CELLS, MAX_SPILL_PARCELS, MELTING_TICKS, WATER_COLUMNS,
+    DRAINING_TICKS, MAX_MELTDOWN_CELLS, MAX_SPILL_PARCELS, MELTING_TICKS, REFILLING_TICKS,
+    WATER_COLUMNS,
 };
 use events::{ActiveEvent, EventContext, EventSchedule};
 pub use events::{

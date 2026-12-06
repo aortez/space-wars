@@ -24,7 +24,7 @@ use explosion::ExplosionEvent;
 use falling::FallingEvent;
 pub use falling::{FALLING_TICKS, REFORMING_TICKS};
 use marquee::{MARQUEE_TICKS, MarqueeEvent};
-use meltdown::{DRAINING_TICKS, MELTING_TICKS, MeltdownEvent};
+use meltdown::{DRAINING_TICKS, MELTING_TICKS, MeltdownEvent, REFILLING_TICKS};
 use slot_machine::{SLOT_MACHINE_TICKS, SlotMachineEvent};
 
 pub const FIXED_HZ: u32 = 60;
@@ -220,7 +220,7 @@ pub const EVENT_CATALOG: [EventDefinition; ClockEventKind::ALL.len()] = [
         kind: ClockEventKind::Meltdown,
         trigger: ClockEventTrigger::Periodic,
         effect: EventEffect::DigitGeometry,
-        duration_ticks: MELTING_TICKS + DRAINING_TICKS + REFORMING_TICKS,
+        duration_ticks: MELTING_TICKS + DRAINING_TICKS + REFILLING_TICKS,
         cooldown_ticks: 40 * 60,
     },
     EventDefinition {

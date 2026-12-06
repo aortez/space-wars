@@ -175,7 +175,14 @@ fn falling_steps_the_player_once_even_at_entry_and_the_last_event_tick() {
 
 #[test]
 fn falling_pause_live_reading_and_replacement_release_only_the_event_batch() {
-    for elapsed in [0, 1, 35, 209, 210, 299] {
+    for elapsed in [
+        0,
+        1,
+        76,
+        FALLING_TICKS as usize - 1,
+        FALLING_TICKS as usize,
+        FALLING_TICKS as usize + REFORMING_TICKS as usize - 1,
+    ] {
         for leave in [false, true] {
             let mut state = player(4.0 / 3.0, false);
             let base = state.body_count();

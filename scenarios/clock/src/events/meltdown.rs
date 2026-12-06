@@ -10,7 +10,7 @@ use engine_rapier::world::PhysicsWorld;
 use engine_water::{Boundary, Parcel, PoolSpec, WaterConfig, WaterWorld};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
-use super::{EventContext, EventPhase, REFORMING_TICKS, duck::DuckEvent};
+use super::{EventContext, EventPhase, duck::DuckEvent};
 use crate::{
     ClockWaterLab, DIGIT_SLOT_COUNT, GridCell, SegmentRepresentation, SegmentState,
     arena::ClockArena,
@@ -31,6 +31,8 @@ pub const MAX_SPILL_PARCELS: usize = 192;
 const LAB_SPILL_PARCELS: usize = 128;
 pub const MELTING_TICKS: u64 = 180;
 pub const DRAINING_TICKS: u64 = 240;
+/// How long the drained digits take to fill back in.
+pub const REFILLING_TICKS: u64 = 90;
 const SIDE_COLUMNS: usize = WATER_COLUMNS / 2;
 const LAB_INITIAL_CELLS: usize = 24;
 const DT: f32 = 1.0 / 60.0;
@@ -55,7 +57,7 @@ pub(crate) struct Piece {
 /// surfaces both read. Each row starts a little after the one below it.
 pub(crate) fn reform_progress(phase_tick: u64, row: i8) -> f32 {
     let delay = row.max(0) as u64 * 4;
-    soften(phase_tick.saturating_sub(delay) as f32 / (REFORMING_TICKS - 1 - 32) as f32)
+    soften(phase_tick.saturating_sub(delay) as f32 / (REFILLING_TICKS - 1 - 32) as f32)
 }
 
 pub(crate) struct MeltdownEvent {
@@ -352,7 +354,7 @@ impl MeltdownEvent {
         if let Some(floats) = &mut self.floats {
             floats.step(&mut self.water);
         }
-        self.tick >= MELTING_TICKS + DRAINING_TICKS + REFORMING_TICKS
+        self.tick >= MELTING_TICKS + DRAINING_TICKS + REFILLING_TICKS
     }
 
     fn reform(&mut self, context: EventContext<'_>) {
@@ -378,7 +380,7 @@ impl MeltdownEvent {
             self.refill(context.segments, context.surfaces);
         }
         let remaining =
-            (MELTING_TICKS + DRAINING_TICKS + REFORMING_TICKS).saturating_sub(self.tick);
+            (MELTING_TICKS + DRAINING_TICKS + REFILLING_TICKS).saturating_sub(self.tick);
         if remaining > 0 {
             self.water.step(1.0 / 60.0).expect("fixed water step");
             self.water
@@ -387,8 +389,8 @@ impl MeltdownEvent {
                 } else {
                     // Ease the visible recovery, but keep it explicit
                     // reclamation rather than pretending this drained.
-                    let before = self.phase_tick() as f64 / REFORMING_TICKS as f64;
-                    let after = (self.phase_tick() + 1) as f64 / REFORMING_TICKS as f64;
+                    let before = self.phase_tick() as f64 / REFILLING_TICKS as f64;
+                    let after = (self.phase_tick() + 1) as f64 / REFILLING_TICKS as f64;
                     let ease = |t: f64| t * t * (3.0 - 2.0 * t);
                     ((ease(after) - ease(before)) / (1.0 - ease(before))).clamp(0.0, 1.0)
                 })
@@ -411,7 +413,7 @@ impl MeltdownEvent {
     /// motion; it is not snapped shut through residual water.
     pub fn floor_opacity(&self) -> f32 {
         if self.phase() == EventPhase::Reforming {
-            1.0 - soften(self.phase_tick() as f32 / (REFORMING_TICKS - 1) as f32)
+            1.0 - soften(self.phase_tick() as f32 / (REFILLING_TICKS - 1) as f32)
         } else {
             1.0
         }

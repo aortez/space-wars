@@ -127,7 +127,10 @@ fn raster_frames_put_markers_on_the_lit_cells_they_ride() {
     let local = engine_core::Vec2::new(0.2, 0.2);
     for (kind, samples) in [
         (ClockEventKind::DigitSlide, [8, 16, 30]),
-        (ClockEventKind::Falling, [40, 150, 270]),
+        (
+            ClockEventKind::Falling,
+            [87, 326, scenario_clock::FALLING_TICKS + 130],
+        ),
         (ClockEventKind::Explosion, [60, 180, 300]),
         (ClockEventKind::Meltdown, [30, 70, 110]),
         (ClockEventKind::Marquee, [90, 300, 600]),

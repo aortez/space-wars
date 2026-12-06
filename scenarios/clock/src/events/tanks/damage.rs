@@ -16,12 +16,9 @@ use crate::{
         SurfacePose, SurfaceSource, bit,
     },
     digits::{self, DisplaySnapshot},
-    events::{
-        REFORMING_TICKS,
-        explosion::{
-            Cell as Flying, Home,
-            reassembly::{Destination, Piece, Reassembly, Scope},
-        },
+    events::explosion::{
+        Cell as Flying, Home, REASSEMBLY_TICKS,
+        reassembly::{Destination, Piece, Reassembly, Scope},
     },
     fonts::CellMask,
 };
@@ -437,7 +434,7 @@ impl Damage {
             };
             way.tick += 1;
             way.reassembly.sample(&mut way.cells, way.tick);
-            if way.tick < REFORMING_TICKS {
+            if way.tick < REASSEMBLY_TICKS {
                 continue;
             }
             let way = self.wrecks[slot]

@@ -8,11 +8,16 @@ fn meridiem_events_reach_both_render_paths_and_recover_latest_time_pixels() {
         Viewport::new(1024.0, 768.0),
         Viewport::new(480.0, 800.0),
     ] {
-        for (kind, recovery) in [
-            (ClockEventKind::Falling, scenario_clock::FALLING_TICKS),
+        for (kind, recovery, reforming) in [
+            (
+                ClockEventKind::Falling,
+                scenario_clock::FALLING_TICKS,
+                scenario_clock::REFORMING_TICKS,
+            ),
             (
                 ClockEventKind::Meltdown,
                 scenario_clock::MELTING_TICKS + scenario_clock::DRAINING_TICKS,
+                scenario_clock::REFILLING_TICKS,
             ),
         ] {
             for (hour, next_hour) in [(11, 12), (23, 0)] {
@@ -57,7 +62,7 @@ fn meridiem_events_reach_both_render_paths_and_recover_latest_time_pixels() {
                     )
                     .to_rgb8()
                     .unwrap();
-                let duration = recovery + scenario_clock::REFORMING_TICKS;
+                let duration = recovery + reforming;
                 for tick in 0..=duration {
                     if tick > 0 {
                         scenario.step(&[], Duration::from_nanos(16_666_667));

@@ -4,7 +4,9 @@ use engine_core::Vec2;
 use engine_rapier::world::{
     BodyId, BodyRole, ColliderId, ColliderRole, PhysicsId, physics_activity,
 };
-use events::explosion::{BURST_TICKS, EXPLOSION_TICKS, MAX_EXPLOSION_CELLS, WARNING_TICKS};
+use events::explosion::{
+    BURST_TICKS, EXPLOSION_TICKS, MAX_EXPLOSION_CELLS, REASSEMBLY_TICKS, WARNING_TICKS,
+};
 
 fn ready(aspect: f32, seed: u64, format: ClockTimeFormat) -> ClockState {
     let mut state = ClockScenario::init(
@@ -74,7 +76,7 @@ fn returning_blocks_stay_opaque_instead_of_crossfading_to_a_second_face() {
         let count = cells(&state).len();
         ticks(
             &mut state,
-            WARNING_TICKS + BURST_TICKS + REFORMING_TICKS / 2,
+            WARNING_TICKS + BURST_TICKS + REASSEMBLY_TICKS / 2,
         );
         let frame = ClockScenario::render_frame(&state);
         let blocks = frame
@@ -135,7 +137,7 @@ fn changed_readings_reassemble_the_latest_face_before_the_final_handoff() {
                 assert_eq!(state.phase_tick(), phase_tick);
                 ticks(&mut state, EXPLOSION_TICKS - elapsed - 1);
                 assert_eq!(state.event_phase(), Some(EventPhase::Reforming));
-                assert_eq!(state.phase_tick(), REFORMING_TICKS - 1);
+                assert_eq!(state.phase_tick(), REASSEMBLY_TICKS - 1);
                 assert_eq!(state.body_count(), 0);
                 let layout = Layout::new(state.aspect_ratio());
                 let mut expected = Vec::new();
@@ -419,7 +421,7 @@ fn shared_burst_survives_departure_rejoin_and_removes_only_its_own_bodies() {
         }
         assert_eq!((state.body_count(), state.collider_count()), base);
         assert!(world(&state).motions().all(|m| m.id.entity.value() < 5000));
-        ticks(&mut state, REFORMING_TICKS);
+        ticks(&mut state, REASSEMBLY_TICKS);
         assert_eq!(state.player_duck_session().unwrap().1, 2);
         assert_eq!(state.floor_mode(), ClockFloorMode::EventOwned);
         toggle(&mut state, 2);

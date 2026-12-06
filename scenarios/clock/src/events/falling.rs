@@ -21,8 +21,12 @@ use crate::{
     physics::{self, FallingBodies, FallingWorld, body_id},
 };
 
-pub const FALLING_TICKS: u64 = 210;
-pub const REFORMING_TICKS: u64 = 90;
+/// How long the bars fall, and how long their pieces take to come home, in
+/// ticks. They were 3.5 s and 1.5 s at the room's old pull of 85 m/s² on the
+/// cabinet, and are 2.17 times as long at the world's 18 m/s², sqrt(85 / 18),
+/// so the fall and the return keep their shapes.
+pub const FALLING_TICKS: u64 = 456;
+pub const REFORMING_TICKS: u64 = 195;
 
 enum Mechanics {
     Standalone(Option<Box<FallingWorld>>),

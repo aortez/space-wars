@@ -14,8 +14,12 @@ fn seamless_player_entry_preserves_both_render_adapters_and_opens_into_the_live_
         ("portrait", Viewport::new(480.0, 800.0)),
     ] {
         for (name, kind, elapsed) in [
-            ("falling", ClockEventKind::Falling, 90),
-            ("falling", ClockEventKind::Falling, 299),
+            ("falling", ClockEventKind::Falling, 195),
+            (
+                "falling",
+                ClockEventKind::Falling,
+                scenario_clock::FALLING_TICKS + scenario_clock::REFORMING_TICKS - 1,
+            ),
             ("meltdown", ClockEventKind::Meltdown, 80),
             ("meltdown", ClockEventKind::Meltdown, 200),
             ("meltdown", ClockEventKind::Meltdown, 509),

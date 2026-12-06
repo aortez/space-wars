@@ -543,7 +543,7 @@ fn collecting_pool_fixture_cascades_conserves_and_cleans_up_at_device_aspects() 
         let paused = ClockScenario::render_frame(&state);
         ClockScenario::step(&mut state, &[], Duration::ZERO);
         assert_eq!(paused, ClockScenario::render_frame(&state));
-        for _ in 0..REFORMING_TICKS {
+        for _ in 0..REFILLING_TICKS {
             tick(&mut state);
             assert_volume(&state);
         }
@@ -719,7 +719,7 @@ fn cells_pool_drain_and_reform_with_conserved_bounded_material_at_every_aspect()
             assert!(stats.drained_microunits > 0);
             assert!(stats.pooled_microunits > 0);
             let mut reclaimed = stats.reclaimed_microunits;
-            for _ in 0..REFORMING_TICKS - 1 {
+            for _ in 0..REFILLING_TICKS - 1 {
                 tick(&mut state);
                 assert_volume(&state);
                 let stats = state.meltdown_state().unwrap();
@@ -819,7 +819,7 @@ fn pause_settings_time_corrections_and_resize_preserve_or_clean_the_right_state(
     assert_eq!(state.meltdown_state(), material);
     assert_eq!(state.phase_tick(), 100);
     assert_eq!(state.display().digits, [Some(1), Some(2), Some(0), Some(1)]);
-    for _ in 100..MELTING_TICKS + DRAINING_TICKS + REFORMING_TICKS {
+    for _ in 100..MELTING_TICKS + DRAINING_TICKS + REFILLING_TICKS {
         tick(&mut state);
     }
     let mut reference = ClockScenario::init(

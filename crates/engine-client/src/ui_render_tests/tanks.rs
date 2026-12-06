@@ -1100,8 +1100,8 @@ fn tanks_a_spaceling_left_on_the_clock_runs_from_fallings_bars() {
     // `fatal`th, a bar kills it.
     let seed = 9715;
     for (size, patch, scale, clear, fatal) in [
-        ((1024, 768), (72, 60), 5, 4, 5),
-        ((800, 480), (60, 48), 6, 8, 7),
+        ((1024, 768), (72, 60), 5, 6, 5),
+        ((800, 480), (60, 48), 6, 8, 3),
     ] {
         let viewport = Viewport::new(size.0 as f32, size.1 as f32);
         camera.window.set_size(PhysicalSize::new(size.0, size.1));
@@ -1188,7 +1188,9 @@ fn tanks_a_spaceling_left_on_the_clock_runs_from_fallings_bars() {
         steps(&mut state, 12);
         assert_eq!(spaceling(&state).unwrap().phase, Phase::Dodging, "{name}");
         strip.push(shot(&state, feet(&state)));
-        until(&mut state, Phase::Dead, 2 * 60);
+        // The bars take 2.17 times as long to come down as at the room's old
+        // pull, 2 s then.
+        until(&mut state, Phase::Dead, 260);
         let blow = shot(&state, feet(&state));
         camera.keep(&format!("{name}-stranded-clobbered"), &blow.0);
         strip.push(blow);

@@ -47,11 +47,13 @@ fn falling_shares_visible_course_and_moving_floor_in_production_adapters() {
                 Duration::ZERO,
             );
             assert!(scene.state.body_count() > base);
-            for elapsed in 0..=300 {
-                if [0, 120, 210, 270, 300].contains(&elapsed) {
+            let falling = scenario_clock::FALLING_TICKS;
+            let reformed = falling + scenario_clock::REFORMING_TICKS;
+            for elapsed in 0..=reformed {
+                if [0, 260, falling, falling + 130, reformed].contains(&elapsed) {
                     assert_eq!(scene.state.player_duck_session(), session);
                     assert_eq!(scene.state.floor_mode(), ClockFloorMode::EventOwned);
-                    if elapsed >= 210 {
+                    if elapsed >= falling {
                         assert_eq!(scene.state.body_count(), base);
                     }
                     let frames = scene.render_frames(RenderBackend::Raster, viewport);
@@ -77,7 +79,7 @@ fn falling_shares_visible_course_and_moving_floor_in_production_adapters() {
                         scene.state.player_duck_state()
                     );
                 }
-                if elapsed < 300 {
+                if elapsed < reformed {
                     scene.step(&[], Duration::from_nanos(16_666_667));
                 }
             }

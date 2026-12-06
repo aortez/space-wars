@@ -18,7 +18,7 @@ use engine_rapier::world::{
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
 use super::{
-    EventContext, EventPhase, REFORMING_TICKS,
+    EventContext, EventPhase,
     duck::{self, DuckEvent},
 };
 use crate::{
@@ -43,12 +43,15 @@ use reassembly::{Destination, Piece, Reassembly};
 
 pub const WARNING_TICKS: u64 = 36;
 pub const BURST_TICKS: u64 = 210;
+/// How long Explosion's blocks, Coins' coins and the cells a Tanks fight
+/// knocked loose take to fly home.
+pub const REASSEMBLY_TICKS: u64 = 90;
 /// How long the coins are live bodies: time to drop from the face, which in a
 /// portrait layout is 28 pitches up, land and come to rest, measured in
 /// `coins_tests`.
 pub const CASCADE_TICKS: u64 = 240;
-pub const EXPLOSION_TICKS: u64 = WARNING_TICKS + BURST_TICKS + REFORMING_TICKS;
-pub const COINS_TICKS: u64 = WARNING_TICKS + CASCADE_TICKS + GATHERING_TICKS + REFORMING_TICKS;
+pub const EXPLOSION_TICKS: u64 = WARNING_TICKS + BURST_TICKS + REASSEMBLY_TICKS;
+pub const COINS_TICKS: u64 = WARNING_TICKS + CASCADE_TICKS + GATHERING_TICKS + REASSEMBLY_TICKS;
 pub const MAX_EXPLOSION_CELLS: usize = crate::fonts::MAX_DIGIT_CELLS + meridiem::MAX_CELLS;
 
 /// What the batch is made of. Explosion blasts square blocks outward; Coins
@@ -355,7 +358,7 @@ impl ExplosionEvent {
             }
             (Debris::Coins, EventPhase::Exploding | EventPhase::Gathering) => (1.0, 1.0),
             (Debris::Coins, _) => {
-                let t = (self.tick as f32 / REFORMING_TICKS as f32).clamp(0.0, 1.0);
+                let t = (self.tick as f32 / REASSEMBLY_TICKS as f32).clamp(0.0, 1.0);
                 (1.0, 1.0 - t * t * (3.0 - 2.0 * t))
             }
         }
@@ -395,7 +398,7 @@ impl ExplosionEvent {
     /// reformation.
     pub fn arena_opacity(&self) -> f32 {
         if self.phase == EventPhase::Reforming {
-            ((REFORMING_TICKS - self.tick) as f32 / 30.0).min(1.0)
+            ((REASSEMBLY_TICKS - self.tick) as f32 / 30.0).min(1.0)
         } else {
             1.0
         }
@@ -574,7 +577,7 @@ impl ExplosionEvent {
         {
             *world = None;
         }
-        self.phase == EventPhase::Reforming && self.tick >= REFORMING_TICKS
+        self.phase == EventPhase::Reforming && self.tick >= REASSEMBLY_TICKS
     }
 
     /// The event's tick up to the arena's step. A standalone Explosion steps its
@@ -730,7 +733,7 @@ impl ExplosionEvent {
     fn resting(&self, index: usize) -> Option<Home> {
         match self.phase {
             EventPhase::Warning => self.cells[index].home,
-            EventPhase::Reforming if self.tick >= REFORMING_TICKS => {
+            EventPhase::Reforming if self.tick >= REASSEMBLY_TICKS => {
                 match self.reassembly.as_ref()?.destination(index) {
                     Destination::Cell(home) => Some(home),
                     Destination::Label | Destination::Merging => None,
@@ -746,7 +749,7 @@ impl ExplosionEvent {
     /// away either way.
     pub fn release_surfaces(&mut self, segments: &[SegmentState], surfaces: &mut SurfaceLedger) {
         let resting = self.phase == EventPhase::Warning
-            || self.phase == EventPhase::Reforming && self.tick >= REFORMING_TICKS;
+            || self.phase == EventPhase::Reforming && self.tick >= REASSEMBLY_TICKS;
         let mut ids: [SlotIds; DIGIT_SLOT_COUNT] =
             [[None; digit_surfaces::GRID_CELLS]; DIGIT_SLOT_COUNT];
         let mut glyphs = [digit_surfaces::Glyph::new(segments[0].font, None); DIGIT_SLOT_COUNT];

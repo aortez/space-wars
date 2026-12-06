@@ -3,7 +3,7 @@
 //! This is bounded choreography, not another physics world or a path planner.
 //! Explosion and Coins bring the whole face home; Tanks brings home one
 //! damaged digit at a time.
-use super::{Cell, Home, MAX_EXPLOSION_CELLS, REFORMING_TICKS};
+use super::{Cell, Home, MAX_EXPLOSION_CELLS, REASSEMBLY_TICKS};
 use crate::{
     DIGIT_SLOT_COUNT,
     digit_surfaces::{Retirement, SurfaceId, SurfaceLedger, SurfaceSource},
@@ -331,7 +331,7 @@ impl Reassembly {
     pub(crate) fn sample(&self, cells: &mut [Cell], tick: u64) {
         for (cell, flight) in cells.iter_mut().zip(&self.flights) {
             let t = (tick.saturating_sub(flight.started) as f32
-                / (REFORMING_TICKS - flight.started).max(1) as f32)
+                / (REASSEMBLY_TICKS - flight.started).max(1) as f32)
                 .clamp(0.0, 1.0);
             let progress = t * t * (3.0 - 2.0 * t);
             if t == 1.0 {

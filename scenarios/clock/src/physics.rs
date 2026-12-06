@@ -13,8 +13,17 @@ use crate::{
     meridiem::{LetterState, PIXEL_SIZE},
 };
 
-/// How fast Falling's bars fall, in world units a second squared.
-pub(crate) const FALLING_GRAVITY: f32 = 400.0;
+/// How Falling's bars and AM/PM letters leave the face to fall at the room's
+/// pull: up to this fast sideways and between these speeds upward, in room
+/// units a second, up to this fast spinning, in radians a second, and damped
+/// at these rates a second. They are those of the room's old pull, 85 m/s²
+/// on the cabinet, slowed by sqrt(85 / 18), 2.17, so the bars' paths keep
+/// their shapes there at the world's 18 m/s².
+const LAUNCH_SIDEWAYS: f32 = 20.7;
+const LAUNCH_UP: std::ops::Range<f32> = 6.9..32.3;
+const LAUNCH_SPIN: f32 = 1.29;
+const LINEAR_DAMPING: f32 = 0.046;
+const ANGULAR_DAMPING: f32 = 0.115;
 
 pub(crate) struct FallingWorld {
     world: PhysicsWorld,
@@ -155,8 +164,6 @@ impl FallingBodies {
                 .map(|l| l.glyph.cells().count())
                 .sum::<usize>();
         world.reserve(lit.count() + letters.len(), collider_count, 0);
-        // Falling's bars fall at its own pull, not the room's.
-        let gravity_scale = FALLING_GRAVITY / -world.gravity().y;
         for segment in segments.iter_mut().filter(|segment| segment.lit) {
             let id = body_id(segment.id);
             let position = layout.segment_center(segment.id);
@@ -179,14 +186,13 @@ impl FallingBodies {
                 id,
                 BodySpec {
                     position,
-                    gravity_scale,
                     linear_velocity: Vec2::new(
-                        rng.random_range(-45.0..45.0),
-                        rng.random_range(15.0..70.0)
+                        rng.random_range(-LAUNCH_SIDEWAYS..LAUNCH_SIDEWAYS),
+                        rng.random_range(LAUNCH_UP)
                     ),
-                    angular_velocity: rng.random_range(-2.8..2.8),
-                    linear_damping: 0.1,
-                    angular_damping: 0.25,
+                    angular_velocity: rng.random_range(-LAUNCH_SPIN..LAUNCH_SPIN),
+                    linear_damping: LINEAR_DAMPING,
+                    angular_damping: ANGULAR_DAMPING,
                     ccd_enabled: true,
                     ..BodySpec::default()
                 },
@@ -222,14 +228,13 @@ impl FallingBodies {
                 id,
                 BodySpec {
                     position: letter.position,
-                    gravity_scale,
                     linear_velocity: Vec2::new(
-                        rng.random_range(-45.0..45.0),
-                        rng.random_range(15.0..70.0)
+                        rng.random_range(-LAUNCH_SIDEWAYS..LAUNCH_SIDEWAYS),
+                        rng.random_range(LAUNCH_UP)
                     ),
-                    angular_velocity: rng.random_range(-2.8..2.8),
-                    linear_damping: 0.1,
-                    angular_damping: 0.25,
+                    angular_velocity: rng.random_range(-LAUNCH_SPIN..LAUNCH_SPIN),
+                    linear_damping: LINEAR_DAMPING,
+                    angular_damping: ANGULAR_DAMPING,
                     ccd_enabled: true,
                     ..BodySpec::default()
                 },

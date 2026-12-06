@@ -1164,7 +1164,7 @@ the Off profile still disables every automatic event.
 
 | Event ID | Effect | Duration | Automatic reuse delay after completion |
 | --- | --- | --- | --- |
-| `falling` | Digit geometry / rigid bodies | 3.5 s fall + 1.5 s reform | 30 s |
+| `falling` | Digit geometry / rigid bodies | 7.6 s fall + 3.25 s reform | 30 s |
 | `color-cycle` | Appearance only | 6 s | 15 s |
 | `meltdown` | Individual cells, pooling water and drain | 3 s melt + 4 s drain + 1.5 s reform | 40 s |
 | `duck` | Admit one independent floor-course runner | 68 s visit, exit appears 39 s after spawn | 30 s after departure |
@@ -2114,7 +2114,7 @@ Knocked down, it gets up as the physics crate's spaceling does. If it is not
 up within 2 s, or has no room to get up, its jetpack rights it and takes it
 back to where it stood, and one knocked off its block flies back onto it. A
 blow is the change in its velocity that nothing it does accounts for, as the
-physics crate's spaceling measures its own. One of five times what knocks it
+physics crate's spaceling measures its own. One of 2.3 times what knocks it
 down or more kills it, about what a bar falling from the face onto it
 squarely gives; the physics decides, not a roll.
 
@@ -2126,7 +2126,7 @@ of the bars as it does of everything in flight, until they have gone, when
 it lands where it next chooses. On either bank it stays on that bank: a walk
 stops as the bars begin to come down, and a fifth of a second later it looks
 up. It reckons where each lit cell of the bars will come down through its
-height within 1.5 s, from how the cell moves and Falling's fall, and runs,
+height within 3.3 s, from how the cell moves and the room's pull, and runs,
 at a spaceling's full walk rather than its stroll, for the nearest stretch
 of its bank that none will come down on, short of any bar lying on the floor
 in its way, past those coming down between before they do. It looks again
@@ -2155,7 +2155,8 @@ for alive starts it turning to dirt at once. Either way its stay ends as
 **Nowhere to stand.** While no digit is at rest and the floor is not the
 ordinary one, as when the reels turn over a duck's course, its jetpack lifts
 it 3 units above where it was and holds it there, bobbing, and it takes the
-first place that is there again. Its jetpack holds it so for at most 10 s.
+first place that is there again. Its jetpack holds it so for at most 22 s,
+about twice as long as Falling lasts.
 
 | While | The spaceling |
 | --- | --- |
@@ -2172,7 +2173,7 @@ first place that is there again. Its jetpack holds it so for at most 10 s.
 a narrow beam in its team's color comes down on it over half a second, then
 lifts it 10 units over 1.5 s as it fades. The beam comes when an event it
 does not stay for begins (`event`), when it has had nowhere to stand for the
-10 s its jetpack holds it aloft (`no-place`), and at the first change of the
+22 s its jetpack holds it aloft (`no-place`), and at the first change of the
 time once it has stayed 20 minutes (`time-up`), or 90 s after that if the
 time has not changed, as an unknown time does not. A resize ends its stay at
 once and takes the flag, and a restart begins with neither.
@@ -2306,21 +2307,36 @@ hills rose with its beam, loop CPU averaged 10.11 ms, against 9.99 ms for
 the first fight's, with one loop of 1,680 over 16.7 ms and no refresh
 skipped.
 
-A survey of Falling took 16 fights' spacelings at each shape, with Grass's
-switch on, and began Falling under each on its digit, and again on the floor
-at each of 7 places evenly spread across it, following it until 3 s after
-Falling ended:
+A survey of Falling took 40 fights' spacelings at each of 4:3, 5:3, 16:9
+and portrait, and began Falling under each on its digit, and again on the
+floor at 6 places evenly spread across the banks, following it until 3 s
+after Falling ended. In brackets, the same survey with the bars at the
+room's old pull, 2.17 times as quick on the cabinet:
 
-- On its digit, all 80 took off as their blocks dropped away and hovered,
-  and nothing struck them. So did the 80 at the middle place, over the
-  drain. All of them landed again once the bars had gone.
-- Of the 480 on a bank, 54 had no bar come down where they stood and 131 ran
-  and came through untouched. 175 were knocked down, 12 of them more than
-  once, and all got up. 120 were killed, 29 of them after a knockdown, from
-  0.7 to 2.7 s into Falling. The places nearest the walls were the safest,
-  with 8 and 13 deaths in 80, against 23–29 under the digits. At 4:1, whose
-  floor runs well beyond its digits, 46 of the 96 on a bank had no bar come
-  down where they stood and 13 died; at the other shapes 23–33 of 96 died.
+- On its digit, all 159 took off as their blocks dropped away and hovered,
+  for at most 10.4 s (4.5 s), and nothing struck them. All of them landed
+  again once the bars had gone.
+- Of the 954 on a bank, 26 had no bar come down where they stood (25) and
+  390 ran and came through untouched (259). 319 were knocked down, 52 of
+  them more than once, and got up (447 and 60). 219 were killed (222), from
+  1.2 to 6.2 s into Falling (0.7 to 3.1 s): 65, 51, 49 and 54 at 4:3, 5:3,
+  16:9 and portrait (55, 38, 35 and 94).
+- Fewer were knocked down at every shape because what knocks a spaceling
+  down, a change of 12 m/s in its velocity, is the world's and did not slow
+  with the bars. Of the survivors at 4:3, 44 took a blow of that much (104),
+  and at 5:3, 44 (109).
+- What kills it slowed with the bars by the cabinet's 2.17. Where the room's
+  old pull gave another factor, the bars strike harder or softer against it
+  than before: 1.12 times as hard at 5:3, where the factor is 1.95, 1.15
+  times at 16:9 and 0.67 times in portrait. With each shape's own factor, a
+  kill at 2.57, 2.65 and 1.54 knockdowns, the same cases gave 42, 32 and 86
+  deaths. At 4:3, where the ratio is the same as before, 10 more died: the
+  spaceling runs at its own pace, so each case plays out anew, and 19 of
+  the 55 killed before were killed again.
+
+An older survey, with the bars at the room's old pull, took 16 fights'
+spacelings at each of five shapes, 4:1 among them, with Grass's switch on:
+
 - Every one killed turned to dirt, 9 cells of it, and a grass seed took
   root in each.
 - The same fights' spacelings stood on either bank 0.1, 0.25, 0.5 and 1
@@ -2336,21 +2352,21 @@ Falling ended:
   against 13–20 µs on the idle clock as it stood on its digit. The slowest
   took 0.79 ms, as it ran, against 0.19 ms with no spaceling.
 
-On sw-picade-2, eight more Tanks fights were fought with a trial build that,
-as above, sends every loser's spaceling out, thrown clear, and draws it no
-beam, with Grass's switch on. In each stay, Falling began as the spaceling
-stood on its digit, and again once it stood on the floor, and each time it
-claimed the arena beside the spaceling. Each was traced for 4 s, as was
-Falling twice before the first fight, with no spaceling, and the idle clock
-twice. All eight on a digit took off as their blocks dropped away, and
-landed once the bars had gone. Of the eight on the floor, six ran, were
-knocked down once and got up, and two were killed. One turned to dirt, 9
-cells of it, where grass took root. The grass lost its shoots in the next
-round's first Falling, and the rest of it had died by the sixth round's.
-The other stood a third of a pitch from the open drain as Falling began
-and left no dirt, most likely gone down the drain. No loop ran over
-16.7 ms, and no refresh was skipped. Beside the spaceling, Falling's loops
-averaged 0.8–1.0 ms more than with none.
+On sw-picade-2, with the bars at the room's old pull, eight more Tanks
+fights were fought with a trial build that, as above, sends every loser's
+spaceling out, thrown clear, and draws it no beam, with Grass's switch on.
+In each stay, Falling began as the spaceling stood on its digit, and again
+once it stood on the floor, and each time it claimed the arena beside the
+spaceling. Each was traced for 4 s, as was Falling twice before the first
+fight, with no spaceling, and the idle clock twice. All eight on a digit
+took off as their blocks dropped away, and landed once the bars had gone. Of
+the eight on the floor, six ran, were knocked down once and got up, and two
+were killed. One turned to dirt, 9 cells of it, where grass took root. The
+grass lost its shoots in the next round's first Falling, and the rest of it
+had died by the sixth round's. The other stood a third of a pitch from the
+open drain as Falling began and left no dirt, most likely gone down the
+drain. No loop ran over 16.7 ms, and no refresh was skipped. Beside the
+spaceling, Falling's loops averaged 0.8–1.0 ms more than with none.
 
 | 4 s traces | Loop CPU mean (ms) | 95th percentile (ms) | 99th percentile (ms) | Slowest (ms) | Loops over 16.7 ms | Refreshes skipped |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -5284,9 +5300,8 @@ movement/jumps inherit the supporting body's point velocity. No damage, crushing
 or invincibility rules are introduced. A knock into a gap can still end the visit.
 
 The shared world steps **once** per fixed tick, including entry, reset and the
-event's first/final ticks. The duck falls at the room's pull, which the world
-keeps; a per-body gravity scale gives Falling's bars their own 400-unit
-acceleration across display sizes. The batch adds at most **30 bodies / 239
+event's first/final ticks. The duck and Falling's bars fall at the room's
+pull, which the world keeps. The batch adds at most **30 bodies / 239
 colliders**, for a total of at most **39 / 248** with the largest course.
 Classic retains its 119-collider batch limit. IDs occupy separate bounded
 namespaces; geometry and the body-ID list are allocated at event boundaries,
@@ -5297,7 +5312,7 @@ claim stays with its terrain while Falling holds the arena, so the remaining
 bars keep moving on the same ground until completion. A new visit takes that
 claim back with a fresh controller/session ID; it does not reset the bars, floor
 or event clock. An occupied arena stays opaque.
-After 210 falling ticks the event removes **only its batch** before the 90-tick
+After 456 falling ticks the event removes **only its batch** before the 195-tick
 visual reformation, so there are no invisible bars flying back through the duck.
 A duck formerly standing on a bar becomes airborne normally. Finishing or
 replacing Falling preserves a live player. If no character remains, the
@@ -5307,8 +5322,8 @@ residents keep the arena.
 **Joining standalone Falling:** The existing Rapier world moves into the player
 arena intact, retaining every body, collider, contact, mass, pose and velocity.
 The two original floor banks and side walls remain; no obstacle course appears.
-World gravity stays the room's, which the duck falls at, and the bars keep
-their 400-unit acceleration through their per-body scales. The move is a
+World gravity stays the room's, which the duck and the bars fall at. The
+move is a
 bounded, one-time change, not a second simulation or per-tick reconstruction.
 The duck exits at the visible far door's threshold, before its backing wall;
 both walls remain physical for the falling bars. Joining during reformation
@@ -5538,7 +5553,7 @@ All cases start with a Duck admission. Requests are normal scenario previews:
 | Dry | None |
 | Rain | Rain at 100; allow its full lifecycle to finish |
 | Rain cleared | Rain at 100, Color Cycle at 700 to deliberately remove water |
-| Mixed | Rain at 100, Falling at 700, Meltdown at 1060 |
+| Mixed | Rain at 100, Falling at 700, Meltdown at 1411, a second after Falling has reformed |
 
 These are authored interruption tests, not samples of the automatic scheduler.
 The sweep uses seeds 0, 1, 7 and 42, both personalities, all three layouts, and

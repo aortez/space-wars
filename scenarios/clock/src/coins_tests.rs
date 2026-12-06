@@ -11,8 +11,8 @@ use engine_common::{ClockFloorMode, ClockFont, ClockFontSettings, ClockMagpiePha
 use engine_core::Vec2;
 use engine_rapier::world::{BodyId, BodyRole, ColliderId, ColliderRole, PhysicsId};
 use events::explosion::{
-    CASCADE_TICKS, COINS_TICKS, GATHERING_TICKS, MAX_EXPLOSION_CELLS, WARNING_TICKS,
-    magpie::Support,
+    CASCADE_TICKS, COINS_TICKS, GATHERING_TICKS, MAX_EXPLOSION_CELLS, REASSEMBLY_TICKS,
+    WARNING_TICKS, magpie::Support,
 };
 
 /// The gathering, from the first tick the coins lie for the magpie.
@@ -369,7 +369,7 @@ fn pieces_fly_home_from_where_they_lie_and_square_up() {
             count - taken,
             "{font:?}: the return starts from the discs"
         );
-        ticks(&mut state, REFORMING_TICKS / 2);
+        ticks(&mut state, REASSEMBLY_TICKS / 2);
         let halfway = primitives(&state);
         assert!(
             !halfway
@@ -395,7 +395,7 @@ fn pieces_fly_home_from_where_they_lie_and_square_up() {
         );
         // The last tick the pieces exist on is one short of the snap home, so
         // they sit a fraction of a pixel out; the hand back lands them exactly.
-        ticks(&mut state, REFORMING_TICKS - REFORMING_TICKS / 2 - 1);
+        ticks(&mut state, REASSEMBLY_TICKS - REASSEMBLY_TICKS / 2 - 1);
         for cell in cells(&state) {
             assert!(
                 (cell.position - cell.origin).length() < pitch * 0.05,
@@ -458,7 +458,7 @@ fn shared_cascade_lives_in_the_arena_and_removes_only_its_own_bodies() {
             .all(|m| m.id.entity.value() < 5000),
         "the return took every coin out of the arena"
     );
-    ticks(&mut state, REFORMING_TICKS);
+    ticks(&mut state, REASSEMBLY_TICKS);
     assert!(state.coins_state().is_none());
     assert!(
         !state
@@ -672,7 +672,7 @@ fn the_magpie_takes_three_or_four_coins_and_is_gone_before_the_return() {
             coins.taken as usize,
             "{context}"
         );
-        ticks(&mut state, REFORMING_TICKS);
+        ticks(&mut state, REASSEMBLY_TICKS);
         assert!(state.coins_state().is_none(), "{context}");
         assert_eq!((state.body_count(), state.collider_count()), (0, 0));
         assert_eq!(ClockScenario::render_frame(&state), baseline, "{context}");
@@ -860,7 +860,7 @@ fn the_magpie_takes_coins_out_of_the_shared_arena() {
     let taken = state.coins_state().unwrap().taken;
     assert!((3..=4).contains(&taken), "{taken}");
     assert_eq!((state.body_count(), state.collider_count()), base);
-    ticks(&mut state, REFORMING_TICKS);
+    ticks(&mut state, REASSEMBLY_TICKS);
     assert!(state.coins_state().is_none());
     assert_eq!((state.body_count(), state.collider_count()), base);
     assert!(

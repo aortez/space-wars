@@ -1,4 +1,5 @@
 use super::*;
+use crate::events::meltdown::REFILLING_TICKS;
 
 mod edge_lab;
 
@@ -194,9 +195,9 @@ fn a_block_keeps_its_digit_color_and_square_outline_until_impact() {
 fn reformation_is_bottom_up_monotone_and_complete_before_cleanup() {
     for row in 0..=8 {
         assert_eq!(reform_progress(0, row), 0.0);
-        assert_eq!(reform_progress(REFORMING_TICKS - 1, row), 1.0);
+        assert_eq!(reform_progress(REFILLING_TICKS - 1, row), 1.0);
         let mut previous = 0.0;
-        for tick in 0..REFORMING_TICKS {
+        for tick in 0..REFILLING_TICKS {
             let p = reform_progress(tick, row);
             assert!(p >= previous && p <= 1.0);
             previous = p;

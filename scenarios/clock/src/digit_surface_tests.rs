@@ -1786,7 +1786,7 @@ fn surface_contract_meltdown_blocks_keep_their_surfaces_until_they_melt_leave_or
             }
             assert_eq!(
                 ticks as u64,
-                MELTING_TICKS + DRAINING_TICKS + REFORMING_TICKS,
+                MELTING_TICKS + DRAINING_TICKS + REFILLING_TICKS,
                 "{context}"
             );
             let after = markers.follow(&state);

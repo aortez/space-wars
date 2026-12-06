@@ -184,7 +184,7 @@ impl MeltdownEvent {
                 context.surfaces,
             );
         }
-        self.tick >= MELTING_TICKS + DRAINING_TICKS + REFORMING_TICKS
+        self.tick >= MELTING_TICKS + DRAINING_TICKS + REFILLING_TICKS
     }
 }
 

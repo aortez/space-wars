@@ -25,7 +25,14 @@ fn standalone_beside(kind: ClockEventKind, elapsed: usize, aspect: f32, soil: bo
 #[test]
 fn joining_standalone_falling_preserves_the_event_and_visible_segments() {
     for aspect in [4.0 / 3.0, 5.0 / 3.0, 0.6] {
-        for elapsed in [0, 60, 209, 210, 250, 299] {
+        for elapsed in [
+            0,
+            130,
+            FALLING_TICKS as usize - 1,
+            FALLING_TICKS as usize,
+            FALLING_TICKS as usize + 87,
+            FALLING_TICKS as usize + REFORMING_TICKS as usize - 1,
+        ] {
             let mut state = standalone(ClockEventKind::Falling, elapsed, aspect);
             let before = (state.event_id(), state.event_phase(), state.phase_tick());
             let segments = state.segments.clone();
@@ -85,7 +92,16 @@ pub(super) fn visible_polygons(state: &ClockState) -> Vec<(i32, engine_common::R
 #[test]
 fn joining_keeps_the_visible_scene_identical_before_time_advances_including_reformation() {
     for (kind, phases) in [
-        (ClockEventKind::Falling, [0, 100, 210, 270, 299]),
+        (
+            ClockEventKind::Falling,
+            [
+                0,
+                217,
+                FALLING_TICKS as usize,
+                FALLING_TICKS as usize + 130,
+                FALLING_TICKS as usize + REFORMING_TICKS as usize - 1,
+            ],
+        ),
         (ClockEventKind::Meltdown, [0, 100, 420, 470, 509]),
     ] {
         for aspect in [4.0 / 3.0, 5.0 / 3.0, 0.6] {
@@ -119,7 +135,13 @@ fn adopted_falling_preserves_trajectories_and_steps_once_during_door_opening() {
         .into_iter()
         .flat_map(|aspect| [(aspect, false), (aspect, true)])
     {
-        for elapsed in [0, 55, 150, 208, 260] {
+        for elapsed in [
+            0,
+            119,
+            326,
+            FALLING_TICKS as usize - 2,
+            FALLING_TICKS as usize + 109,
+        ] {
             let mut baseline = standalone_beside(ClockEventKind::Falling, elapsed, aspect, soil);
             let mut joined = standalone_beside(ClockEventKind::Falling, elapsed, aspect, soil);
             let bodies = baseline.body_count();
@@ -146,7 +168,7 @@ fn adopted_falling_preserves_trajectories_and_steps_once_during_door_opening() {
                     contacts_kept += touching;
                 }
             }
-            if elapsed < 210 {
+            if elapsed < FALLING_TICKS as usize {
                 assert_eq!(
                     joined.body_count(),
                     bodies,
@@ -341,7 +363,11 @@ fn joined_drain_remains_usable_by_subsequent_water_and_physical_events() {
         ClockEventKind::Meltdown,
         ClockEventKind::Falling,
     ] {
-        let mut state = standalone(ClockEventKind::Falling, 280, 4.0 / 3.0);
+        let mut state = standalone(
+            ClockEventKind::Falling,
+            FALLING_TICKS as usize + REFORMING_TICKS as usize - 20,
+            4.0 / 3.0,
+        );
         toggle(&mut state, 1);
         ticks(&mut state, 90);
         let session = state.player_duck_session();

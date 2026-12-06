@@ -102,11 +102,12 @@ const PUFF_TICKS: u64 = SECOND;
 /// How far above where it stood it hovers with nowhere to stand, and how far
 /// and how often it bobs there, in the fight's units and seconds, and the
 /// longest its jetpack holds it aloft with nowhere to go before its beam
-/// comes.
+/// comes: about twice as long as Falling lasts, which it hovers through when
+/// its block drops away.
 const HOVER_RISE: f32 = 3.0;
 const HOVER_BOB: f32 = 0.3;
 const HOVER_BOB_SECONDS: f32 = 1.2;
-const HOVER_TICKS: u64 = 10 * SECOND;
+const HOVER_TICKS: u64 = 22 * SECOND;
 /// How long it stands on a digit block before it moves on, and on the floor
 /// between its walks there.
 const BLOCK_STAY: RangeInclusive<u64> = 6 * SECOND..=14 * SECOND;
@@ -184,24 +185,25 @@ const PERCH_FRICTION: f32 = 0.65;
 /// down, and how often it looks again while it runs from them.
 const DODGE_REACTION: u64 = SECOND / 5;
 const DODGE_LOOK: u64 = SECOND / 20;
-/// How far ahead it reckons where the bars come down, in seconds.
-const DODGE_AHEAD: f32 = 1.5;
+/// How far ahead it reckons where the bars come down, in seconds. The bars'
+/// times here, and their speeds, are those they had at the room's old pull,
+/// 85 m/s² on the cabinet, slowed by sqrt(85 / 18), 2.17, as the bars are.
+const DODGE_AHEAD: f32 = 3.3;
 /// How far clear of a bar it means to be, in units of its fight.
 const DODGE_CLEAR: f32 = 0.5;
 /// The share of its walking speed it counts on running at.
 const DODGE_PACE: f32 = 0.85;
 /// A bar's cell on the floor slower than this, in units of the fight a
 /// second, lies in its way rather than coming at it.
-const BAR_REST: f32 = 2.0;
+const BAR_REST: f32 = 0.92;
 /// How far ahead a bar's cell along the floor is reckoned to slide, in
 /// seconds.
-const SLIDE_AHEAD: f32 = 0.4;
-/// How fast Falling's bars fall, in world units a second squared.
-const BAR_FALL: f32 = crate::physics::FALLING_GRAVITY;
+const SLIDE_AHEAD: f32 = 0.87;
 /// A blow that changes its velocity by this many times what knocks it down
-/// kills it: about what a bar falling from the face onto it squarely gives,
-/// where one that bounced, slid or glanced off it knocks it down.
-const LETHAL: f32 = 5.0;
+/// kills it: about what a bar falling from the face onto it squarely gives
+/// at the room's pull, where one that bounced, slid or glanced off it knocks
+/// it down.
+const LETHAL: f32 = 2.3;
 /// How long it lies still on the floor dead before it turns to dirt, how
 /// long that takes, and the longest it lies anywhere before it does.
 const LIE_TICKS: u32 = FIXED_HZ;
@@ -1409,6 +1411,8 @@ impl Stranded {
         // floor it sweeps, widened by its reach and the spaceling's, and the
         // seconds before it gets there.
         let mut threats: Vec<(f32, f32, f32)> = Vec::new();
+        // The bars fall at the world's pull, as it does.
+        let fall = -world.gravity().y;
         for (cell, velocity, reach) in bars(world, around.surfaces) {
             let low = cell.y - reach;
             if cell.y + reach < floor {
@@ -1430,7 +1434,7 @@ impl Stranded {
                     0.0
                 } else {
                     let up = velocity.y;
-                    (up + (up * up + 2.0 * BAR_FALL * above).sqrt()) / BAR_FALL
+                    (up + (up * up + 2.0 * fall * above).sqrt()) / fall
                 }
             };
             let (start, end) = if low <= head {
