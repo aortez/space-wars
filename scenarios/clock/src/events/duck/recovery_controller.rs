@@ -434,7 +434,8 @@ mod tests {
             observed.blocked = true;
             let command = controller.decide_recovery(observed, context, caps).unwrap();
             assert!(!command.jump);
-            let delta = Movement::new(800.0, context.radius).velocity_delta(observed, &command);
+            let delta = Movement::new(800.0, context.radius, context.radius * PACE_PULL)
+                .velocity_delta(observed, &command);
             assert!(delta.x > 0.0, "brake toward the source, not the old target");
             assert!(delta.x <= caps.acceleration * DT);
             assert_eq!(controller.recovery.stats.target_surface, Some(1));

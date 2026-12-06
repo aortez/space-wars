@@ -355,14 +355,17 @@ const MOMENTS: [Moment; 17] = [
         visit.ticks() >= 45
     }),
     ("12-closing", Phase::Closing, |visit, _| visit.ticks() >= 22),
-    ("13-picking-up", Phase::Leaving, |visit, _| {
+    // The crow takes off as the visit starts to leave. How far it has flown
+    // by the time the duck has the case differs from view to view, so it is
+    // drawn as it takes off.
+    ("13-taking-off", Phase::Leaving, |visit, _| {
+        visit.crow().task() == crow::Task::Going
+    }),
+    ("14-picking-up", Phase::Leaving, |visit, _| {
         visit.duck().task() == Task::Lifting && visit.duck().ticks() >= LOWER_TICKS / 2
     }),
-    ("14-turning", Phase::Leaving, |visit, _| {
+    ("15-turning", Phase::Leaving, |visit, _| {
         visit.duck().task() == Task::Turning && visit.duck().ticks() >= TURN_TICKS / 3
-    }),
-    ("15-flying-out", Phase::Leaving, |visit, _| {
-        visit.crow().task() == crow::Task::Going && along_the_crows_way(visit) <= 0.5
     }),
     ("16-going", Phase::Leaving, |visit, _| {
         visit.duck().task() == Task::Taking && along_its_way(visit) <= 0.5

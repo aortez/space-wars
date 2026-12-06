@@ -3087,7 +3087,7 @@ on.
   meanwhile, and `clock trigger` fails with `action-unavailable`. Then the
   2-second cooldown follows, as after any event, and Chess waits 120 s
   before the schedule picks it again.
-- **Next** has the birds pack up, as they do 9 minutes 50 seconds in, and
+- **Next** has the birds pack up, as they do 9 minutes 37 seconds in, and
   starts nothing until they have gone. A second Next while they pack up does
   no more. While another event is under way, Next goes past Chess, as it goes
   past the spider.
@@ -3165,32 +3165,36 @@ case the duck holds is no body.
 
 | Phase | Lasts | What happens |
 | --- | --- | --- |
-| Arriving | 5.2 to 6.0 s | The door on the duck's side opens, and the duck walks in with the case held before it. Meanwhile the crow flies in over the frame on the other side and comes down at its seat. The duck sets the case down where the board is to stand, and steps back toward its seat. |
+| Arriving | 8.2 to 16.0 s | The door on the duck's side opens, and the duck walks in with the case held before it. Meanwhile the crow flies in over the frame on the other side and comes down at its seat. The duck sets the case down where the board is to stand, and steps back toward its seat. |
 | Opening | 0.75 s | The case opens out into the board, as soon as the duck is clear of the board's place. |
 | Placing | 2 s | The pieces of the match in hand come out one at a time: each player's from its own back rank outward, the king first, the two players in turn. The birds nod over them by turns. |
-| Playing | Until the visit packs up, 9 min 50 s in at the latest | The board shows the birds' moves. A bird moves every three seconds, and its piece travels for half a second. Each bird leans over the board from a second before its own move until its piece has arrived. Once it leans all the way, the board marks the piece it reaches for and the square it goes to. |
+| Playing | Until the visit packs up, 9 min 37 s in at the latest | The board shows the birds' moves. A bird moves every three seconds, and its piece travels for half a second. Each bird leans over the board from a second before its own move until its piece has arrived. Once it leans all the way, the board marks the piece it reaches for and the square it goes to. |
 | Clearing | 1.5 s | The pieces go back, the last out first. The birds nod over them by turns. |
 | Closing | 0.75 s | The board folds back into its case. |
-| Leaving | 5.4 to 5.6 s | The crow takes off and flies out the way it came. The duck steps up to the case, picks it up, turns with it and walks out through its door, which closes behind it. Then the visit lets go of the arena. |
+| Leaving | 8.1 to 13.8 s | The crow takes off and flies out the way it came. The duck steps up to the case, picks it up, turns with it and walks out through its door, which closes behind it. Then the visit lets go of the arena. |
 
 A visit lasts ten minutes at most, from its admission until its board and
 both birds have gone. Only time the Clock runs counts. The client does not
 step a paused Clock, so a pause holds the visit as it is, a move on its way
 included.
 
-- **Ten seconds to set up.** The board is set up and both birds are at their
-  seats 8.0 to 8.7 s after the visit is admitted, in each of the four views
-  above. A visit that is not ready to play ten seconds in packs up and goes,
-  having played nothing.
-- **Packing up by 9 minutes 50 seconds.** A visit still playing then packs
-  up, which leaves ten seconds to put the board away and go. That takes 7.6
-  to 8.3 s in each of the four views, a move on its way included. By then the
-  birds have played 193 or 194 moves, if their game has gone on that long.
+- **23 seconds to set up.** The board is set up and both birds are at their
+  seats 10.9 to 18.8 s after the visit is admitted, in each of the four views
+  above. A visit that is not ready to play 23 seconds in packs up and goes,
+  having played nothing. The duck's walks take most of the time, and 23
+  seconds are the ten they were made to fit at a duck's full pace, at the
+  pace the duck keeps at the room's pull on the cabinet, 2.26 times as slow
+  ([The duck at the board](#the-duck-at-the-board)).
+- **Packing up by 9 minutes 37 seconds.** A visit still playing then packs
+  up, which leaves 23 seconds to put the board away and go, for the same
+  reason. That takes 10.4 to 16.1 s in each of the four views, a move on its
+  way included. By then the birds have played 186 to 188 moves, if their game
+  has gone on that long.
   No move is hurried for the time or begun after it, and no result is
   declared: the next visit goes on with the game.
 - **A game that ends.** Once its last move has arrived, the birds take the
   result in for five seconds ([What the birds do](#what-the-birds-do)), or
-  until 9 minutes 50 seconds if that comes first. Then they pack up and go
+  until 9 minutes 37 seconds if that comes first. Then they pack up and go
   early. The next visit starts a new match, in which the other bird plays
   White.
 - **The end of the ten minutes.** A visit still in the scene then is over
@@ -3315,8 +3319,15 @@ visit found: `Floor`, `CrowFloor` or `Taken`.
 #### The duck at the board
 
 `chess::duck` is the Clock's duck in another role. It has the visiting duck's
-round body and silhouette, and walks with the visiting duck's actuator at its
-walking pace, a seventh of the view's width a second. Nothing else of a duck's
+round body and silhouette, and walks with the visiting duck's actuator. A
+duck's moves were made for a pull of 50 of its radii a second squared, at
+which it walks at its full pace, a seventh of the view's width a second. At
+another pull they keep their shape and slow as a fall does: its speeds go as
+the square root of the pull, and its acceleration as the pull. At the room's
+pull the duck at the board walks at 0.44 of its full pace on the cabinet,
+0.55 on the HyperPixel, 0.33 in portrait and 0.59 at 1280×720, for its size
+in each, and its walk in takes 7.4 to 13.8 s with its door's opening, where
+it would take four to five seconds at its full pace. Nothing else of a duck's
 visit comes with it: no course, no doors in the arena and no player.
 
 - **Its size comes from the board.** Its body's radius is 0.077 of the
@@ -3325,7 +3336,7 @@ visit comes with it: no course, no doors in the arena and no player.
   frame when it leans all the way, so it never covers a square.
 - **Its body is a disc in the arena**, in the visit's claim. Like a crow's it
   feels none of the world's gravity, so a visit that sets the world's does
-  not change how it walks. Over the floor its controller brings its own pull,
+  not change how it walks. Over the floor its controller brings the room's pull,
   and the floor holds it up. Beyond the edge of the view there is no floor,
   and there it walks level. Whatever it meets stops it, pushes it or is
   pushed by it, except on its way out with the case, where the visit ends
@@ -3512,8 +3523,8 @@ in `chess_run`:
 | --- | --- | --- |
 | `game-over` | Its game has ended, and the birds have taken the result in | Packs up |
 | `play-stopped` | Play stopped before the game ended, or the match was no longer in hand | Packs up |
-| `time-up` | It is still playing 9 minutes 50 seconds in | Packs up |
-| `setup-late` | It is not ready to play ten seconds in | Packs up |
+| `time-up` | It is still playing 9 minutes 37 seconds in | Packs up |
+| `setup-late` | It is not ready to play 23 seconds in | Packs up |
 | `taken` | Something has come to stand where the board or a bird must be, or in the duck's way out | Packs up, or takes the case away unopened, or ends where it stands |
 | `crow-floor` | The floor has gone from under the crow's room | Packs up |
 | `crow` | The crow is late to its seat, or has left the scene some other way | Packs up |
@@ -3692,7 +3703,7 @@ controller's right shoulder, sends them home.
 The rest of what #407 asks of a match would take a UI test too long, so
 `scenario-clock`'s unit tests hold it:
 
-- **The ten minutes.** A whole visit packs up 9 minutes 50 seconds in
+- **The ten minutes.** A whole visit packs up 9 minutes 37 seconds in
   (`chess::tests::the_schedule_brings_the_birds_for_a_whole_visit_and_starts_nothing_else_until_they_have_gone`,
   which skips most of its play), and one still in the scene at ten minutes
   is over where it stands
@@ -3950,6 +3961,10 @@ and 6.6 and 24.3 µs on the Picade's. That is under half a percent of the
 Picade's idle loop, and under 0.2% of the 16.7 ms between two refreshes.
 
 #### Ten-minute visits on the cabinets (2026-11-29)
+
+This trial and the next predate #894's move of the chess duck to the room's
+pull, when a visit packed up 9 minutes 50 seconds in and had ten seconds to
+set up and ten to go.
 
 A trial build of the ten-minute visits ran on the same two cabinets, from
 `/tmp` in the raster renderer, with the 12-hour format and the date shown and

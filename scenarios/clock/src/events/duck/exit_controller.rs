@@ -137,7 +137,7 @@ mod tests {
         let command = controller.decide(grounded, &OBSTACLES, 800.0, 8.0);
         assert_eq!(command.direction, 1.0);
         assert!(!command.jump);
-        let delta = Movement::new(800.0, 8.0).velocity_delta(grounded, &command);
+        let delta = Movement::new(800.0, 8.0, 8.0 * PACE_PULL).velocity_delta(grounded, &command);
         assert!(delta.x > 0.0 && delta.x <= 16.0);
         assert!(grounded.velocity.x + delta.x < 0.0, "braking takes time");
         for tick in 101..160 {

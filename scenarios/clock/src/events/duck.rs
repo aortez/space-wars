@@ -49,7 +49,7 @@ mod water_tests;
 
 use controller::{Controller, CourseContext};
 // The actuator the chess duck walks with as well.
-pub(crate) use controller::{Command, Gait, Movement, Observation};
+pub(crate) use controller::{Command, Gait, Movement, Observation, PACE_PULL};
 use engine_common::{ClockDuckNavigationState, ClockDuckOutcome, ClockDuckState};
 use engine_core::Vec2;
 use engine_rapier::buoyancy::{BuoyancyConfig, BuoyancyReport, BuoyantBody, BuoyantMaterial};
@@ -216,7 +216,7 @@ impl DuckEvent {
         self.terrain.direction = geometry.direction;
         self.terrain.course = Some(geometry.course.clone());
         self.adopt_frame();
-        self.movement = Movement::new(self.width, self.radius);
+        self.movement = Movement::new(self.width, self.radius, self.radius * PACE_PULL);
     }
 
     #[cfg(test)]
@@ -321,7 +321,7 @@ impl DuckEvent {
             .radius
             .min((self.layout.face_origin.y - self.layout.floor_y - 4.0) / 10.5);
         self.adopt_frame();
-        self.movement = Movement::new(self.width, self.radius);
+        self.movement = Movement::new(self.width, self.radius, self.radius * PACE_PULL);
     }
 
     /// Copy the terrain's frame into the character's.
@@ -353,7 +353,7 @@ impl DuckEvent {
             width: terrain.width,
             radius: terrain.radius,
             direction: terrain.direction,
-            movement: Movement::new(terrain.width, terrain.radius),
+            movement: Movement::new(terrain.width, terrain.radius, terrain.radius * PACE_PULL),
             terrain,
             arena_claimed: false,
             entry_arena_opacity: None,

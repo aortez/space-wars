@@ -15,6 +15,7 @@ use crate::chess::Refusal;
 use crate::chess::crow;
 use crate::chess::duck::{self, Task};
 use crate::chess::stage::{self, Scene};
+use crate::events::duck::Movement;
 use crate::floor::FloorGeometry;
 use crate::layout::Layout;
 use crate::{ClockAction, ClockConfig, ClockReading, ClockScenario, ClockState};
@@ -346,9 +347,13 @@ fn the_duck_brings_the_case_sets_it_down_where_the_board_is_to_stand_and_takes_i
     assert!((at.y - (stage.ground() + radius)).abs() < radius * 0.05);
     assert!(at.y + radius * duck::TOP <= room.max.y);
 
-    // The board is set up well within the ten seconds a visit has for it.
+    // The board is set up well within the time a visit has for it.
     bench.until_play();
-    assert!(bench.ticked < 9 * 60, "{} ticks", bench.ticked);
+    assert!(
+        bench.ticked < SETUP_TICKS * 9 / 10,
+        "{} ticks",
+        bench.ticked
+    );
 }
 
 #[test]
@@ -529,7 +534,8 @@ fn packing_while_the_board_is_set_up_puts_it_away_from_where_it_got_to() {
     let lowering = full.to(Task::Lowering);
     let retiring = lowering + full.to(Task::Retiring);
     let opening = retiring + full.until("opening", |visit| visit.phase() == Phase::Opening);
-    let placing = opening + full.until("placing", |visit| visit.phase() == Phase::Placing);
+    let seated = opening + full.to(Task::Seated);
+    let placing = seated + full.until("placing", |visit| visit.phase() == Phase::Placing);
     let setup = placing + full.until_play();
     assert!(full.visit.pack(Ending::Next));
     let whole = setup + full.leave();
@@ -543,7 +549,10 @@ fn packing_while_the_board_is_set_up_puts_it_away_from_where_it_got_to() {
             Phase::Arriving,
         ),
         (retiring + 3, Task::Retiring, Phase::Arriving),
-        (opening + 20, Task::Seated, Phase::Opening),
+        // The case opens out as soon as the duck is clear of it, while the
+        // duck steps back to its seat.
+        (opening + 3, Task::Retiring, Phase::Opening),
+        (seated + 3, Task::Seated, Phase::Opening),
         (placing + 50, Task::Seated, Phase::Placing),
         (setup - 1, Task::Seated, Phase::Placing),
     ];
@@ -949,7 +958,9 @@ fn a_duck_that_is_late_gives_up_and_one_that_cannot_take_the_board_away_ends_the
     assert_eq!(stopped.task(), Task::Turning);
     assert!(stopped.position().x + stopped.radius() <= block.x - 4.0 + 0.5);
     // It has had half as long again as its walk takes, and a little more.
-    let walk = (stage.case().center().x - way.min.x) / (800.0 / 7.0) * 60.0;
+    let gravity = crate::arena::gravity(Layout::new(800.0 / 480.0));
+    let speed = Movement::new(800.0, stopped.radius(), gravity).walk_speed;
+    let walk = (stage.case().center().x - way.min.x) / speed * 60.0;
     assert!(
         (walk * 1.5..walk * 1.5 + 4.0 * 60.0).contains(&(late as f32)),
         "late after {late} ticks of a walk of {walk}"
@@ -1524,7 +1535,7 @@ fn a_crow_that_cannot_come_down_at_its_seat_flies_out_again_and_the_visit_packs_
     let seat = Bench::new(14).visit.crow().seat();
     // Something stands on the crow's seat, which its stage knew nothing
     // of. The crow comes down on it, which is not its seat, and tries
-    // again. Meanwhile the duck brings the board and sets it up.
+    // again. Meanwhile the duck brings the board.
     let block = seat + Vec2::new(0.0, 4.0);
     let mut bench = Bench::with(14, |world| stand_a_box(world, block, 8.0));
     let mut seated = false;
@@ -1532,7 +1543,7 @@ fn a_crow_that_cannot_come_down_at_its_seat_flies_out_again_and_the_visit_packs_
         visit.crow().task() == crow::Task::Going
     });
     // Once it is late it flies out, and the visit packs up from where it
-    // got to.
+    // got to: the duck, still on its way in, turns back with the case.
     assert!(
         (crow::FLIGHT_TICKS..crow::FLIGHT_TICKS + 3).contains(&late),
         "{late} ticks"
@@ -1540,10 +1551,9 @@ fn a_crow_that_cannot_come_down_at_its_seat_flies_out_again_and_the_visit_packs_
     assert!(!bench.visit.pack(Ending::Next), "it is packing up already");
     assert_eq!(bench.visit.ending(), Some(Ending::Crow));
     assert!(bench.visit.play().is_none());
-    let packing = bench.visit.phase();
-    assert!(
-        [Phase::Clearing, Phase::Closing].contains(&packing),
-        "{packing:?}"
+    assert_eq!(
+        (bench.visit.phase(), bench.visit.duck().task()),
+        (Phase::Leaving, Task::Turning)
     );
     let mut going = 0;
     while !bench.visit.done() {
@@ -1622,31 +1632,31 @@ fn a_crow_that_cannot_fly_out_leaves_the_arena_where_it_is_once_it_is_late() {
     bench.until("leaving", |visit| visit.phase() == Phase::Leaving);
     assert_eq!(bench.visit.crow().task(), crow::Task::Going);
 
-    // The duck takes the board away and its door closes behind it, and the
-    // visit is not over: its crow is still in the arena, short of the wall.
-    bench.to(Task::Gone);
-    bench.until("its door's closing", |visit| visit.duck().door_closed());
-    assert!(!bench.visit.done());
-    let crow = bench.visit.crow();
-    assert!(crow.present() && !crow.away() && !crow.late());
-    assert!(crow.position().x < wall, "{:?}", crow.position());
-    assert_eq!(bench.owned(), [CROW]);
-
-    // Once the crow is late it leaves the arena where it is, and the visit
-    // is over. Nothing was left behind, and the visit ended as any other.
+    // Once the crow is late it leaves the arena where it is, short of the
+    // wall, while the duck is still taking the board away, and the visit is
+    // not over.
     let mut going = bench.visit.crow().ticks();
-    while !bench.visit.done() {
+    while bench.visit.crow().present() {
         bench.tick();
         going += 1;
-        assert!(going < LONGEST, "the visit never left");
+        assert!(going < LONGEST, "the crow never left");
     }
     assert!(
         (crow::FLIGHT_TICKS..crow::FLIGHT_TICKS + 3).contains(&going),
         "{going} ticks"
     );
     let crow = bench.visit.crow();
-    assert!(!crow.present() && !crow.lost());
+    assert!(!crow.lost());
     assert!(crow.position().x < wall, "{:?}", crow.position());
+    assert!(!bench.visit.done());
+    assert!(bench.visit.duck().present());
+    assert!(!bench.owned().contains(&CROW));
+
+    // The duck takes the board away and its door closes behind it, and then
+    // the visit is over. Nothing was left behind, and the visit ended as any
+    // other.
+    bench.to(Task::Gone);
+    bench.leave();
     assert!(!bench.visit.abandoned());
     assert_eq!(bench.owned(), []);
     assert_eq!(bench.world.body_count(), 2, "the floor and the wall stay");

@@ -51,22 +51,38 @@ pub(super) struct CourseContext<'a> {
     pub floor: f32,
 }
 
+/// The pull a duck's moves were made for, in its radii a second squared. At
+/// any other its moves keep their shape, slower or quicker as a fall is.
+pub(crate) const PACE_PULL: f32 = 50.0;
+
 /// Actuator tuning lives separately from the controller's learned capabilities.
 pub(crate) struct Movement {
     pub walk_speed: f32,
     pub run_speed: f32,
+    /// How fast the duck moves for its pull, as a share of its full pace,
+    /// which it keeps at [`PACE_PULL`]. Its speeds go as this, and its
+    /// acceleration as the pull, its square.
+    pub pace: f32,
     pub gravity: f32,
     pub jump_height: f32,
 }
 
 impl Movement {
-    pub fn new(width: f32, radius: f32) -> Self {
+    /// A duck of `radius` on a course `width` wide, falling at `gravity`.
+    pub fn new(width: f32, radius: f32, gravity: f32) -> Self {
+        let pace = (gravity / (radius * PACE_PULL)).sqrt();
         Self {
-            walk_speed: width / 7.0,
-            run_speed: width / 5.0,
-            gravity: radius * 50.0,
+            walk_speed: width / 7.0 * pace,
+            run_speed: width / 5.0 * pace,
+            pace,
+            gravity,
             jump_height: radius * 4.5,
         }
+    }
+
+    /// The most the duck's horizontal speed changes in a tick.
+    pub fn speed_change(&self) -> f32 {
+        self.run_speed * DT * 6.0 * self.pace
     }
 
     pub fn speed(&self, gait: Gait) -> f32 {
@@ -82,8 +98,7 @@ impl Movement {
     pub fn velocity_delta(&self, observed: Observation, command: &Command) -> Vec2 {
         let target = command.direction * self.speed(command.gait);
         Vec2::new(
-            (target - observed.velocity.x)
-                .clamp(-self.run_speed * DT * 6.0, self.run_speed * DT * 6.0),
+            (target - observed.velocity.x).clamp(-self.speed_change(), self.speed_change()),
             if command.jump && observed.grounded {
                 (2.0 * self.gravity * self.jump_height).sqrt() - observed.velocity.y
             } else {

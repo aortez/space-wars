@@ -323,7 +323,7 @@ fn speed_measurement_excludes_airborne_blocked_and_accelerating_motion() {
 #[test]
 fn movement_accelerates_and_brakes_without_instantly_reversing_or_air_jumping() {
     use controller::{Command, Gait};
-    let movement = Movement::new(800.0, 8.0);
+    let movement = Movement::new(800.0, 8.0, 8.0 * PACE_PULL);
     let mut observed = Observation {
         support_velocity: Vec2::ZERO,
         debris: None,
