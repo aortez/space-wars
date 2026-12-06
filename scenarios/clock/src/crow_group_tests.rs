@@ -1,10 +1,7 @@
 //! Visits of several crows, through the Clock's own state and step (#370).
 use super::*;
-use crate::crow::{CROW_TICKS, MAX_CROWS};
+use crate::crow::{CROW_TICKS, DEADLINE, MAX_CROWS};
 use engine_rapier::world::physics_activity;
-
-/// By this age every crow of a visit has started for home.
-const DEADLINE: u64 = 17 * 60;
 
 fn tick(state: &mut ClockState) {
     ClockScenario::step(state, &[], Duration::from_millis(16));

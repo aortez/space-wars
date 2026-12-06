@@ -431,6 +431,7 @@ fn arena_contract_fixture_keeps_to_the_banks_through_falling_and_a_player_who_le
     // Falling's segments tumble among the balls by chance. With about a third
     // of seeds one slides off a ball at the end and leaves it rolling, and the
     // visit's timing decides which. With this seed they leave the balls still.
+    // See #917.
     let mut state = seeded(
         ClockConfig {
             aspect_ratio: ASPECT,

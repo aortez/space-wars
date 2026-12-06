@@ -210,7 +210,7 @@ across the floor is followed like the duck. A lamp does one thing at a time:
   back on and warms up. The glow, the bloom and the thrown light go with it,
   so its corner of the room goes dark. About half of outages give off a tiny
   flash and five golden sparks as the bulb goes dark; the sparks fall inward
-  and fade within 0.4 seconds.
+  at the room's pull and fade within 0.7 seconds.
 
 A knock **startles** a lamp over whatever it is doing, and `clock state`
 reports `startle` as its state for the 0.3 seconds it lasts. The knock must be
@@ -1172,10 +1172,10 @@ the Off profile still disables every automatic event.
 | `digit-slide` | Changed digits roll down inside clipped slots, no physics | 1.73 s | 2 s |
 | `cell-swap` | Occupied cells shuffle or exchange mirrored positions, no physics | 1 s, plus up to 0.25 s to reconcile a changed time | 20 s |
 | `rain` | Variable showers, pools and a passive rubber duck | 20 s rain + 43.4 s drain + 2 s cleanup | 45 s |
-| `crow` | One visitor with wingbeat flight, perching and hopping on lit digit tops | At most 22 s, including departure | 30 s after departure |
+| `crow` | One visitor with wingbeat flight, perching and hopping on lit digit tops | At most 32.8 s, including departure | 30 s after departure |
 | `explosion` | Individual digit/AM-PM blocks scatter and bounce | 0.6 s warning + 6.2 s burst + 2.6 s reform | 45 s |
 | `spider` | One visitor on a silk line, climbing and swinging on the digits in the run's arena | At most 65 s including departure, with up to 22 s more to finish leaving | 30 s after departure |
-| `coins` | Lit cells turn into coins that drop, roll and pile; a magpie carries three or four off, and the rest fly home | 0.6 s minting + 7 s cascade + 23 s gathering + 2.6 s reform | 45 s |
+| `coins` | Lit cells turn into coins that drop, roll and pile; a magpie carries three or four off, and the rest fly home | 0.6 s minting + 7 s cascade + 34.3 s gathering + 2.6 s reform | 45 s |
 | `tanks` | Two CPU tanks duel on destructible hills below the reading, whose lit cells stop their shells | At most 131 s, including entry, one transport retry, a sudden death and departure | 120 s |
 | `chess` | A duck and a crow play a slow game of chess below the reading, in the run's arena | At most 10 min, including setting up and leaving | 120 s after departure |
 
@@ -2575,7 +2575,7 @@ them, and the coins it carries off are the return's shortfall.
 | --- | --- | --- |
 | `minting` | 36 | Each lit cell and AM/PM pixel turns about its vertical axis where it stands: the cell's face until it is edge-on, a gold coin from then on. The dim anchors stay put. |
 | `cascading` | 422 | The coins drop as round rigid bodies with a little seeded sideways jitter, so a column does not land as one stack, land dead and pile on the floor. |
-| `gathering` | 1380 | The coins lie where they landed, live bodies still, and the magpie makes its trips: in from its home side, down beside the heap or onto it, a hop toward the top coin while its beak reaches none, a coin into its beak and out of view with it. Three or four coins go this way. |
+| `gathering` | 2057 | The coins lie where they landed, live bodies still, and the magpie makes its trips: in from its home side, down beside the heap or onto it, a hop toward the top coin while its beak reaches none, a coin into its beak and out of view with it. Three or four coins go this way. |
 | `reforming` | 158 | The pieces that remain fly home by Explosion's reassembly, squaring up from discs into cells on the way, a replacement for each coin the magpie kept grows from the nearest coin that remains, and the ordinary face takes over once they have arrived. |
 
 The drain stays open, as it does for Falling and Explosion: a coin that rolls
@@ -2621,11 +2621,11 @@ fell onto, the top of a platform or the floor between, never over its pit;
 the coin it has picked is one of the highest lying in view with such a
 stretch beside it; down onto whatever holds it up near there, the floor, a
 platform, the heap itself or the duck's door at the edge of the view; a
-seeded look of a quarter to three quarters of a second; up to three hops
+seeded look of 0.4 to 1.1 seconds; up to three hops
 toward the coin while its beak cannot reach one,
 each ending where something holds the bird up, or after twice a hop's time;
-forty ticks with its head down, the coin leaving the pile for its beak
-twenty-two ticks in; and out toward home with the coin, which is gone with
+sixty ticks with its head down, the coin leaving the pile for its beak
+thirty-three ticks in; and out toward home with the coin, which is gone with
 it once the bird is out of view. Standing up on a heap, the bird is often
 held higher than the coin it came for, so it takes that coin if its beak
 reaches it, and otherwise the nearest coin its beak does. A hop that
@@ -2637,11 +2637,14 @@ drain between being chosen and being reached is given up for another, from
 wherever the bird is. The bird starts a trip only while the gathering has
 room for it, estimated from the crossing distances at its cruising speed plus
 a measured overhead, and it carries off at most four coins; inside the last
-two and a half seconds it leaves whatever it was doing, and it would keep
-flying through the return if it had to. Measured with seeds 1 to 12 at 4:3,
-800×480, 480×800, 4:1 and 3:4, a trip takes **199 to 391 ticks**, the bird
-carries off **three or four coins** and gives up no trip, and it is out of
-view **1.1 to 7.5 seconds** before the coins fly home.
+3.7 seconds it leaves whatever it was doing, and it would keep flying
+through the return if it had to. It flies on the crow's controller at the
+crow's pace at the room's pull, half as quick again as a crow, and its own
+times are at that pace too (see [Crow visitor](#crow-visitor)). Measured with
+seeds 1 to 12 at 4:3, 800×480, 480×800, 4:1 and 3:4, a trip takes **291 to
+773 ticks**, the bird carries off **three or four coins** and gives up no
+trip, and it is out of view **2.8 to 12.4 seconds** before the coins fly
+home.
 
 A taken coin leaves the world the tick it leaves the pile, so nothing can
 kick it any more, and its surface retires as `taken`, a reason of its own in
@@ -2770,7 +2773,7 @@ whose water each crow reads for itself: a shy crow that comes into a downpour
 is soaked within seconds or turns back as it comes, and no crow stays once the
 Aquarium's water covers the perches. The spider and Tanks wait for a visit to
 end, and a visit waits for them. Resize/restart clears the visit. A hard
-22-second envelope and one admitted visit at a time prevent lingering or
+32.8-second envelope and one admitted visit at a time prevent lingering or
 accumulating birds.
 
 A visit holds up to four crows (#370). One admission in four brings a flock
@@ -2778,7 +2781,7 @@ A visit holds up to four crows (#370). One admission in four brings a flock
 Preview or Next Event admits it; the rest bring one crow. The size is drawn
 from the visit's seed by a stream of its own, so it changes nothing else the
 visit or the Clock draws. Its crows come with it and share its identity, its
-perches and its 22 seconds. Each has its member number, 0 to 3, which it
+perches and its 32.8 seconds. Each has its member number, 0 to 3, which it
 keeps when others leave, and its own body, flight, target, random stream,
 temperament and wetness. The first crow draws from the visit's seed as a crow
 alone always has, and each other crow from a seed of its own derived from it,
@@ -2809,7 +2812,7 @@ but none flies in another's shadow.
 
 A crow that is done leaves on its own, taking its body, and nothing replaces
 it. The others go on, and every crow still there starts for home by the
-17-second deadline. The visit ends when its last crow has gone: only then
+25.4-second deadline. The visit ends when its last crow has gone: only then
 does it let go of the arena and start the Crow cooldown, and until then it
 blocks what a crow blocks and refuses another crow. Tests bring visits of a
 known size with `ClockState::preview_crows`. The
@@ -2865,10 +2868,20 @@ it displaces no water. Its room in the arena is kept for it, so it comes
 beside a full arena and no other claim is refused because it is about. The
 duel refuses it, and like the spider it is refused while the residents do not
 fit the view ([arena](#sharing-the-runs-physics-arena)). Seeded choices and fixed-tick
-motion replay exactly, including wing phase. The 22-second visit includes up
-to five seconds for departure; a failed eight-second approach also prompts
+motion replay exactly, including wing phase. The 32.8-second visit includes
+up to 7.5 seconds for departure; a failed 11.9-second approach also prompts
 departure. Moving-obstacle avoidance and player control remain future work. See the [flight study](design/crow-flight.md) for the motion
 model, comparison gallery and reproduction steps.
+
+**At the room's pull.** A crow flies against the room's 18 m/s². Its flight
+was made against 10 pitches a second squared, 40 m/s², and keeps its shape,
+slowed as a fall is, by sqrt(40 / 18), 1.49: its speeds and rates go as
+`flight::PACE`, 0.67, and its times, its visit's among them, as one over it.
+Its soaking and drying are the rain's, and keep the world's time. Over seeds
+0 to 11 on the cabinet, the HyperPixel and portrait, a crow first perches 3.2
+to 6.1 s into its visit, starts home at 25.4 s unless it has pecked on the
+ground, and has gone 27.2 to 31.5 s in, cruising at 50 m/s. The crow at the
+chess board and the magpie fly on the same controller at the same pace.
 
 `clock state` exposes the visit's crows separately from the timed
 `event_kind`. `crows` lists each crow that has not left, in order of its
@@ -3387,8 +3400,8 @@ visit comes with it: no course, no doors in the arena and no player.
 `chess::crow` is the Clock's crow in another role. It has a visiting crow's
 body and silhouette, and the visiting crows' flight controller flies it.
 Nothing else of a crows' visit comes with it. It has no perch on the face and
-no errand there, and it is no member of a group. Neither the 17 seconds a
-visiting crow stays nor the 22 a visit of crows may last applies to it: it
+no errand there, and it is no member of a group. Neither the 25.4 seconds a
+visiting crow stays nor the 32.8 a visit of crows may last applies to it: it
 stays for as long as the visit to the board does, and no visit of crows is
 started or started again to keep it there.
 
@@ -3421,10 +3434,10 @@ started or started again to keep it there.
 
 | View | The crow's pitch | A visiting crow's | A pixel of its art on screen | It flies in for | It flies out for |
 | --- | --- | --- | --- | --- | --- |
-| 800×480 | 19.4 units | 23.5 units | 2.0 pixels | 2.70 s | 2.73 s |
-| 1024×768 | 24.2 units | 18.8 units | 4.1 pixels | 2.37 s | 2.60 s |
-| 480×800 | 19.7 units | 8.4 units | 3.5 pixels | 2.32 s | 2.32 s |
-| 1280×720 | 18.3 units | 25.0 units | 2.9 pixels | 2.70 s | 2.78 s |
+| 800×480 | 19.4 units | 23.5 units | 2.0 pixels | 4.02 s | 3.73 s |
+| 1024×768 | 24.2 units | 18.8 units | 4.1 pixels | 3.52 s | 3.52 s |
+| 480×800 | 19.7 units | 8.4 units | 3.5 pixels | 3.40 s | 3.12 s |
+| 1280×720 | 18.3 units | 25.0 units | 2.9 pixels | 4.02 s | 3.78 s |
 
 #### What the birds do
 
@@ -4422,7 +4435,7 @@ long bolt throws one to three forks, mostly away from where it goes on, which
 die out above the floor and above what it struck; a short bolt has fewer or
 none. A bolt comes down beside the duck, never on it. Where it strikes, seven
 to twelve sparks fly up and out, white-hot and cooling to orange, and fall
-back, gone within 0.6 seconds.
+back at the room's pull, gone within 1.3 seconds.
 
 The bolt draws over the face and its water and under the creatures, the frame
 and the lamps: a white core in a blue glow, a wider, fainter haze around them,

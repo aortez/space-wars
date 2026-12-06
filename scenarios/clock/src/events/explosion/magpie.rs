@@ -14,7 +14,11 @@ use rand::{Rng, SeedableRng, rngs::StdRng};
 
 use super::Cell;
 use crate::{
-    crow::{Flight, body::MAGPIE},
+    crow::{
+        Flight,
+        body::MAGPIE,
+        flight::{self, PACE},
+    },
     events::duck::ArenaTerrain,
     floor::DrainGeometry,
     layout::Layout,
@@ -45,34 +49,44 @@ impl Support<'_> {
 
 /// How long the coins lie in the arena for the magpie. Its trips fit in
 /// here, and the return starts when it is up whether it came back or not.
-pub const GATHERING_TICKS: u64 = 23 * 60;
-/// An approach that has not landed by now is given up.
-const APPROACH_TICKS: u64 = 6 * 60;
-/// Leaving takes at most this long before the bird is simply gone.
-const EXIT_TICKS: u64 = 4 * 60;
+/// The bird's times are its own, at its pace: 23 s at the old pull.
+pub const GATHERING_TICKS: u64 = flight::ticks(23 * 60);
+/// An approach that has not landed by now is given up: 6 s at the old pull.
+const APPROACH_TICKS: u64 = flight::ticks(6 * 60);
+/// Leaving takes at most this long before the bird is simply gone: 4 s at
+/// the old pull.
+const EXIT_TICKS: u64 = flight::ticks(4 * 60);
 /// A magpie is quicker than the crow: this much, on the crow's controller.
 const HASTE: f32 = 1.5;
 /// What a trip costs beyond crossing at cruising speed: braking and coming
 /// down at the coin, the look, any hops, the take and climbing out. Measured
-/// at 178 to 441 ticks over the crossings, 211 at the median, with seeds 1
-/// to 12 at five layouts. A trip that runs longer than this allows is cut
-/// short at `EXIT_RESERVE`.
-const TRIP_OVERHEAD_TICKS: u64 = 330;
-/// Inside this much of the end the bird leaves, whatever it was doing.
-const EXIT_RESERVE: u64 = 150;
-const HOP_TICKS: u64 = 28;
+/// at the old pull at 178 to 441 ticks over the crossings, 211 at the
+/// median, with seeds 1 to 12 at five layouts, and 330 ticks then. A trip
+/// that runs longer than this allows is cut short at `EXIT_RESERVE`.
+const TRIP_OVERHEAD_TICKS: u64 = flight::ticks(330);
+/// Inside this much of the end the bird leaves, whatever it was doing: 150
+/// ticks at the old pull.
+const EXIT_RESERVE: u64 = flight::ticks(150);
+const HOP_TICKS: u64 = flight::ticks(28);
 /// How long the bird finds its feet after a hop, before it reaches for the
-/// coin or hops again.
-const SETTLE_TICKS: u64 = 6;
-/// The fastest a hop comes down, in pitches a second.
-const HOP_DESCENT: f32 = 4.0;
+/// coin or hops again: 6 ticks at the old pull.
+const SETTLE_TICKS: u64 = flight::ticks(6);
+/// The fastest a hop comes down, in pitches a second: 4 at the old pull.
+const HOP_DESCENT: f32 = 4.0 * PACE;
 /// The hops a bird makes for one coin before it gives the trip up.
 const MAX_HOPS: u8 = 3;
 /// The most coins the bird carries off in one gathering.
 const MAX_TRIPS: u32 = 4;
-const TAKE_TICKS: u64 = 40;
-/// The tick of the take at which the coin leaves the pile for the beak.
-const TAKE_AT: u64 = 22;
+/// A take, 40 ticks at the old pull, and the tick of it at which the coin
+/// leaves the pile for the beak, 22.
+const TAKE_TICKS: u64 = flight::ticks(40);
+const TAKE_AT: u64 = flight::ticks(22);
+/// How fast across the bird flies, in pitches a second, for it to face the
+/// way it goes: 0.2 at the old pull.
+const TURNING: f32 = 0.2 * PACE;
+/// How long the bird looks about where it lands, 15 to 45 ticks at the old
+/// pull.
+const LOOK_TICKS: std::ops::RangeInclusive<u64> = flight::ticks(15)..=flight::ticks(45);
 /// Where the beak's tip is with the head down, in pitches from the feet,
 /// facing right, and how far beyond a coin's edge it reaches.
 const BEAK: Vec2 = Vec2::new(0.945, 0.105);
@@ -406,8 +420,7 @@ impl Magpie {
     /// leaves the bird the reserve and the return to fly out of view.
     fn trip_ticks(&self, target: Target, cell: &Cell, support: Support<'_>) -> u64 {
         let layout = self.layout;
-        let width = layout.bounds_max.x - layout.bounds_min.x;
-        let speed = (width * 0.55).max(layout.pitch * 9.0) * HASTE;
+        let speed = flight::cruising_speed(layout, HASTE);
         let edge = if self.home_right {
             layout.bounds_max.x
         } else {
@@ -425,7 +438,7 @@ impl Magpie {
         self.flight = Flight::hasty(HASTE);
         self.phase = Phase::Landed;
         self.phase_tick = 0;
-        self.duration = self.rng.random_range(15..=45);
+        self.duration = self.rng.random_range(LOOK_TICKS);
     }
 
     /// One tick before the step of the world the coins lie in, given the
@@ -530,7 +543,7 @@ impl Magpie {
                 let cruise = self.cruise();
                 self.flight
                     .steer(self.position, self.to, cruise, layout, false);
-                if self.flight.velocity.x.abs() > layout.pitch * 0.2 {
+                if self.flight.velocity.x.abs() > layout.pitch * TURNING {
                     self.facing_right = self.flight.velocity.x > 0.0;
                 }
                 if self.phase_tick >= self.duration {
@@ -614,7 +627,7 @@ impl Magpie {
                 let cruise = self.cruise();
                 self.flight
                     .steer(self.position, self.to, cruise, layout, true);
-                if self.flight.velocity.x.abs() > layout.pitch * 0.2 {
+                if self.flight.velocity.x.abs() > layout.pitch * TURNING {
                     self.facing_right = self.flight.velocity.x > 0.0;
                 }
                 let gone = self.position.x < layout.bounds_min.x - layout.pitch * 1.5

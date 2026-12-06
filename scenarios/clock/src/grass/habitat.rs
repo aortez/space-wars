@@ -431,6 +431,8 @@ pub struct SoilHabitat {
     pub(crate) surfaces: Vec<super::surfaces::Surface>,
     collision_cache: Vec<engine_rapier::world::ColliderSpec>,
     falling: std::collections::BTreeMap<i32, (super::surfaces::Surface, f32)>,
+    /// The room's pull, which soil that has lost its support falls at.
+    pull: f32,
 }
 
 impl SoilHabitat {
@@ -468,6 +470,7 @@ impl SoilHabitat {
             support: SoilSupportState::Ordinary,
             surfaces: super::surfaces::ordinary(crate::floor::FloorGeometry::closed(layout)),
             collision_cache: Vec::new(),
+            pull: crate::arena::gravity(layout),
             falling: Default::default(),
         }
     }
@@ -748,15 +751,17 @@ impl SoilHabitat {
         }
     }
 
-    /// Lightweight gravity uses real Clock time, independently of plant playback.
-    /// Work/storage is bounded by admitted columns; export occurs below the view.
+    /// Lightweight gravity at the room's pull uses real Clock time,
+    /// independently of plant playback. Work/storage is bounded by admitted
+    /// columns; export occurs below the view.
     pub(crate) fn advance_loss(&mut self, dt: std::time::Duration) {
         let seconds = dt.as_secs_f32().min(0.25);
+        let pull = self.pull;
         let mut lost = Vec::new();
         let mut retired = Vec::new();
         for (&x, (surface, velocity)) in &mut self.falling {
-            surface.position.y -= *velocity * seconds + 40.0 * seconds * seconds;
-            *velocity += 80.0 * seconds;
+            surface.position.y -= *velocity * seconds + 0.5 * pull * seconds * seconds;
+            *velocity += pull * seconds;
             let top = self.origin
                 + self
                     .terrain

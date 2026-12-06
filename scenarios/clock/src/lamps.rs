@@ -34,7 +34,10 @@ const SPOT_PEAK: f32 = 1.15;
 /// resting brightness.
 const WARM_UP_FROM: f32 = 0.55;
 const WARM_UP_TICKS: u32 = 24;
-pub(crate) const SPARK_TICKS: u32 = 24;
+/// How long a bulb's burst of sparks shows, in ticks: 24 at the pull its
+/// flecks were made for, slowed with them by sqrt(3), as `render::lamp`
+/// draws them.
+pub(crate) const SPARK_TICKS: u32 = 42;
 
 /// How a lamp looks this tick.
 #[derive(Debug, Clone, Copy, PartialEq)]

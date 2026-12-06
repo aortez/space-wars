@@ -207,8 +207,8 @@ const CROW_VISIT_TICKS: u64 =
     scenario_clock::EVENT_CATALOG[ClockEventKind::Crow as usize].duration_ticks;
 
 /// When, into each visit of a crow fixture, the face turns under the crows:
-/// ten seconds in, as they hop.
-const CROW_RETARGET_TICK: u64 = 10 * 60;
+/// fifteen seconds in, as they hop, ten at the crows' old pace.
+const CROW_RETARGET_TICK: u64 = 15 * 60;
 
 /// How far into a rain fixture's shower its crows come: its 20 seconds of
 /// rain are over, and its last drops and the runoff from the digits have

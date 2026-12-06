@@ -122,7 +122,11 @@ fn coins_render_the_turn_cascade_pile_return_and_controls_at_target_sizes() {
                 );
                 break;
             }
-            assert!(tick < 40 * 60, "{width}x{height}: the event never ended");
+            assert!(
+                tick < scenario_clock::EVENT_CATALOG[ClockEventKind::Coins as usize].duration_ticks
+                    + 2 * 60,
+                "{width}x{height}: the event never ended"
+            );
             // The magpie's stills are its first trip: just landed by the
             // pile, the coin in its beak with its head still down, and on
             // its way out with it.

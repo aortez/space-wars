@@ -239,10 +239,10 @@ const HOT_AFTER_SECONDS: u32 = 10;
 #[test]
 fn a_bulb_goes_out_after_long_bright_work_and_the_lamps_never_move_the_scene() {
     use ClockLampActivity::{Out, Track};
-    // Demo at this seed overheats a bulb during an event in its second
-    // minute. Its run holds no Tanks fight, so tuning the duel cannot move
+    // Demo at this seed overheats a bulb during an event twice in its three
+    // minutes. Its run holds no Tanks fight, so tuning the duel cannot move
     // it.
-    let seed = 23;
+    let seed = 1;
     let mut lively = clock(ClockEventProfile::Demo, ClockLampMode::Lively, seed);
     let mut again = clock(ClockEventProfile::Demo, ClockLampMode::Lively, seed);
     let mut steady = clock(ClockEventProfile::Demo, ClockLampMode::Steady, seed);

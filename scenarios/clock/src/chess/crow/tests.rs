@@ -209,7 +209,7 @@ fn the_crow_is_as_large_as_its_room_allows_and_flies_within_its_way() {
         // this view, with its feet no lower and no higher than its way has
         // room for, and comes down into its room at its seat.
         let width = bench.layout.bounds_max.x - bench.layout.bounds_min.x;
-        let pace = (width * 0.55).max(pitch * 9.0);
+        let pace = (width * 0.55).max(pitch * 9.0) * flight::PACE;
         let mut last = start.x;
         while bench.crow.task() == Task::Coming {
             bench.tick();

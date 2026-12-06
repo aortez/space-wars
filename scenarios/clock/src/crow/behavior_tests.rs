@@ -288,7 +288,7 @@ fn hardy_hops_between_puddled_digit_tops_while_shy_leaves() {
             assert_eq!(crow.phase, Phase::Hopping);
             let destination = crow.target.unwrap();
             assert_ne!(destination.key(), Some(start.key));
-            for _ in 0..28 {
+            for _ in 0..HOP_TICKS {
                 rig.step(&mut crow, &state.segments, wet);
             }
             assert_eq!(crow.phase, Phase::Perched);

@@ -1543,7 +1543,8 @@ fn a_crow_that_cannot_come_down_at_its_seat_flies_out_again_and_the_visit_packs_
         visit.crow().task() == crow::Task::Going
     });
     // Once it is late it flies out, and the visit packs up from where it
-    // got to: the duck, still on its way in, turns back with the case.
+    // got to: at the crow's pace the duck has set the case down by then and
+    // it is opening, so it closes again as the duck steps back from it.
     assert!(
         (crow::FLIGHT_TICKS..crow::FLIGHT_TICKS + 3).contains(&late),
         "{late} ticks"
@@ -1553,7 +1554,7 @@ fn a_crow_that_cannot_come_down_at_its_seat_flies_out_again_and_the_visit_packs_
     assert!(bench.visit.play().is_none());
     assert_eq!(
         (bench.visit.phase(), bench.visit.duck().task()),
-        (Phase::Leaving, Task::Turning)
+        (Phase::Closing, Task::Retiring)
     );
     let mut going = 0;
     while !bench.visit.done() {
@@ -1633,10 +1634,13 @@ fn a_crow_that_cannot_fly_out_leaves_the_arena_where_it_is_once_it_is_late() {
     assert_eq!(bench.visit.crow().task(), crow::Task::Going);
 
     // Once the crow is late it leaves the arena where it is, short of the
-    // wall, while the duck is still taking the board away, and the visit is
-    // not over.
+    // wall. At the crow's pace the duck has taken the board away a little
+    // before then, and its door has closed behind it, so the visit waits for
+    // the crow and is over as it goes. Nothing was left behind, and the
+    // visit ended as any other.
     let mut going = bench.visit.crow().ticks();
     while bench.visit.crow().present() {
+        assert!(!bench.visit.done(), "the visit waits for its crow");
         bench.tick();
         going += 1;
         assert!(going < LONGEST, "the crow never left");
@@ -1648,15 +1652,9 @@ fn a_crow_that_cannot_fly_out_leaves_the_arena_where_it_is_once_it_is_late() {
     let crow = bench.visit.crow();
     assert!(!crow.lost());
     assert!(crow.position().x < wall, "{:?}", crow.position());
-    assert!(!bench.visit.done());
-    assert!(bench.visit.duck().present());
+    assert!(!bench.visit.duck().present());
     assert!(!bench.owned().contains(&CROW));
-
-    // The duck takes the board away and its door closes behind it, and then
-    // the visit is over. Nothing was left behind, and the visit ended as any
-    // other.
-    bench.to(Task::Gone);
-    bench.leave();
+    assert!(bench.visit.done());
     assert!(!bench.visit.abandoned());
     assert_eq!(bench.owned(), []);
     assert_eq!(bench.world.body_count(), 2, "the floor and the wall stay");

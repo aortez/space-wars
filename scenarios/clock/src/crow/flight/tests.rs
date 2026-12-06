@@ -133,7 +133,7 @@ fn landing_brakes_with_a_smaller_visible_stroke_than_a_climb() {
     let mut landing_position = Vec2::new(0.0, layout.pitch * 0.5);
     let mut climbing_position = landing_position;
     let mut landing = Flight {
-        velocity: Vec2::new(0.0, -layout.pitch * 2.6),
+        velocity: Vec2::new(0.0, -layout.pitch * 2.6 * PACE),
         leg: Leg::Land,
         ..Default::default()
     };

@@ -83,15 +83,16 @@ const SPOT_DEPTH: f32 = 0.25;
 /// feet, in pitches, before it has been knocked off them.
 const KNOCKED_OFF: f32 = 0.5;
 /// How much of its way back to its seat a standing crow would cover in a
-/// second, and how fast it steps at most, in pitches a second.
-const APPROACH: f32 = 10.0;
-const STEP_SPEED: f32 = 2.0;
+/// second, and how fast it steps at most, in pitches a second, at the crow's
+/// pace: 10 and 2 at the old pull.
+const APPROACH: f32 = 10.0 * flight::PACE;
+const STEP_SPEED: f32 = 2.0 * flight::PACE;
 /// How long a flight in or out may take, in ticks: about twice as long as
-/// either takes with nothing in the way.
-pub const FLIGHT_TICKS: u64 = 6 * FIXED_HZ as u64;
+/// either takes with nothing in the way, 6 s at the old pull.
+pub const FLIGHT_TICKS: u64 = flight::ticks(6 * FIXED_HZ as u64);
 /// How fast across the crow flies, in pitches a second, for it to turn to
-/// face the way it goes.
-const TURNING: f32 = 0.2;
+/// face the way it goes, 0.2 at the old pull.
+const TURNING: f32 = 0.2 * flight::PACE;
 /// How far below the ground the crow's feet are, in pitches, for it to have
 /// fallen out of the scene.
 const FALLEN: f32 = 2.0;

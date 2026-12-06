@@ -317,6 +317,10 @@ pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout
     }
 }
 
+/// How much slower a lamp's flecks are on the cabinet at the room's pull
+/// than at the 54 m/s² they were made for: sqrt(54 / 18).
+const FLECK_SLOWING: f32 = 1.732_051;
+
 fn sparks(frame: &mut RenderFrame, light: &Light, layout: Layout, tick: u32) {
     let width = layout.frame_width;
     let origin = bulb(light, layout);
@@ -332,7 +336,12 @@ fn sparks(frame: &mut RenderFrame, light: &Light, layout: Layout, tick: u32) {
             )),
         );
     }
-    // A few hot flecks fall inward from the bulb, with short fading trails.
+    // A few hot flecks fall inward from the bulb, with short fading trails,
+    // at the room's pull. Their speeds, in frame widths a second, and times
+    // were made for 24 widths a second squared, 54 m/s² on the cabinet, and
+    // slow by sqrt(54 / 18) there, as a fall does, so that they keep their
+    // shape on the cabinet.
+    let pull = crate::arena::gravity(layout);
     for (index, (vx, vy)) in [
         (1.6, -0.5),
         (3.0, -1.7),
@@ -343,12 +352,14 @@ fn sparks(frame: &mut RenderFrame, light: &Light, layout: Layout, tick: u32) {
     .into_iter()
     .enumerate()
     {
-        let life = crate::lamps::SPARK_TICKS as f32 / crate::FIXED_HZ as f32 - index as f32 * 0.025;
+        let life = crate::lamps::SPARK_TICKS as f32 / crate::FIXED_HZ as f32
+            - index as f32 * 0.025 * FLECK_SLOWING;
         if time >= life {
             continue;
         }
         let position = |t: f32| {
-            let p = origin + Vec2::new(inward * vx * t, vy * t - 12.0 * t * t) * width;
+            let p = origin + Vec2::new(inward * vx, vy) * (t * width / FLECK_SLOWING)
+                - Vec2::new(0.0, 0.5 * pull * t * t);
             RenderPoint::new(p.x, p.y)
         };
         let alpha = (1.0 - time / life).sqrt();
@@ -359,7 +370,7 @@ fn sparks(frame: &mut RenderFrame, light: &Light, layout: Layout, tick: u32) {
             frame.push_primitive(
                 LAMP_LAYER,
                 RenderPrimitive::Line(engine_common::RenderLine::new(
-                    position((time - 0.045).max(0.0)),
+                    position((time - 0.045 * FLECK_SLOWING).max(0.0)),
                     position(time),
                     Stroke::new(color, (width * thickness).max(0.8)),
                 )),

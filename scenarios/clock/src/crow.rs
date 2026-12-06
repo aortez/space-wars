@@ -19,14 +19,29 @@ use rand::{Rng, SeedableRng, rngs::StdRng};
 
 use crate::{DIGIT_SLOT_COUNT, SegmentRepresentation, SegmentState, layout::Layout};
 
-pub const CROW_TICKS: u64 = 22 * 60;
+/// A visit's times are the crow's own, at its pace: a visit lasts 22 s at the
+/// old pull, a flight is given up after 8 s and the way out after 5, and a
+/// hop takes 28 ticks.
+pub const CROW_TICKS: u64 = flight::ticks(22 * 60);
 /// The most crows one visit holds.
 pub const MAX_CROWS: usize = engine_common::CLOCK_MAX_CROWS;
-const MAX_FLIGHT_TICKS: u64 = 8 * 60;
-const EXIT_TICKS: u64 = 5 * 60;
-const PECK_TICKS: u64 = 56;
+const MAX_FLIGHT_TICKS: u64 = flight::ticks(8 * 60);
+const EXIT_TICKS: u64 = flight::ticks(5 * 60);
+/// By this age every crow of a visit has started for home.
+pub(crate) const DEADLINE: u64 = CROW_TICKS - EXIT_TICKS;
+/// A peck, 28 ticks at the old pull, and the part of it the head is down
+/// for, 12 to 20 ticks in, as the crow is drawn. A crow on the ground pecks
+/// twice.
+pub(crate) const PECK_PERIOD: u64 = flight::ticks(28);
+pub(crate) const HEAD_DOWN: std::ops::Range<u64> = flight::ticks(12)..flight::ticks(20);
+const PECK_TICKS: u64 = 2 * PECK_PERIOD;
 const GROUND_VISIT_CHANCE: f64 = 0.2;
-const HOP_TICKS: u64 = 28;
+const HOP_TICKS: u64 = flight::ticks(28);
+/// How long a crow that has come down looks around before it moves on, 50 to
+/// 120 ticks at the old pull, and the least it has looked before it
+/// considers the ground, 30.
+const LOOK_TICKS: std::ops::RangeInclusive<u64> = flight::ticks(50)..=flight::ticks(120);
+const GROUND_LOOK_TICKS: u64 = flight::ticks(30);
 /// The columns a crow may perch on: six in each digit's grid.
 pub(crate) const PERCH_COLUMNS: usize = DIGIT_SLOT_COUNT * 6;
 /// How far the feet may be from the spot they come down to, across and up
@@ -57,13 +72,16 @@ const FOLLOW_RANGE: f32 = 3.0;
 /// The gap, in pitches, a crow keeps behind another it follows: more than its
 /// room across, since it is slow to brake and comes in closer than it aims.
 const FOLLOW_GAP: f32 = 2.0;
-/// How fast across, in pitches a second, a crow ahead flies while it cruises.
-/// One slower is slowing to come down or climbing out, and a crow behind
-/// passes it rather than wait at its back.
-const FOLLOW_SPEED: f32 = 4.0;
+/// How fast across, in pitches a second, a crow ahead flies while it cruises,
+/// 4 at the old pull. One slower is slowing to come down or climbing out, and
+/// a crow behind passes it rather than wait at its back.
+const FOLLOW_SPEED: f32 = 4.0 * flight::PACE;
 /// How quickly a crow closes on the gap it keeps behind another, per second
-/// of the distance it has still to close.
-const CLOSING_RATE: f32 = 4.0;
+/// of the distance it has still to close, 4 at the old pull.
+const CLOSING_RATE: f32 = 4.0 * flight::PACE;
+/// How fast across, in pitches a second, a crow flies for it to face the way
+/// it goes and to follow another, 0.2 at the old pull.
+const TURNING: f32 = 0.2 * flight::PACE;
 /// The most a flock's entry lanes rise above the cruising height, in
 /// pitches, where the canopy leaves room.
 const LANE_RISE: f32 = 0.9;
@@ -132,7 +150,7 @@ impl Claimed {
     /// slowing to come down or climbing out, or out of its lane, it passes.
     fn following(self, position: Vec2, velocity: Vec2, layout: Layout) -> f32 {
         let mut limit = f32::INFINITY;
-        if velocity.x.abs() < layout.pitch * 0.2 {
+        if velocity.x.abs() < layout.pitch * TURNING {
             return limit;
         }
         for (at, moving) in self.positions.iter().zip(self.velocities) {
@@ -497,13 +515,14 @@ impl Crow {
         }
         self.ground_attempted = true;
         // Allow the full approach timeout and two pecks before the ordinary
-        // departure deadline, which already reserves five seconds for the exit.
-        let available = (CROW_TICKS - EXIT_TICKS).saturating_sub(self.age);
-        // A tall layout must still allow a climb from the floor and a short
-        // crossing offscreen within that exit window.
+        // departure deadline, which already reserves the exit's time.
+        let available = DEADLINE.saturating_sub(self.age);
+        // A tall layout must still allow a climb from the floor, at 5 pitches
+        // a second at the old pull, and a short crossing offscreen, 1.5 s,
+        // within that exit window.
         let exit_seconds = (Self::cruise_height(self.layout) - self.layout.floor_y)
-            / (self.layout.pitch * 5.0)
-            + 1.5;
+            / (self.layout.pitch * 5.0 * flight::PACE)
+            + 1.5 / flight::PACE;
         if exit_seconds > EXIT_TICKS as f32 / 60.0
             || MAX_FLIGHT_TICKS + PECK_TICKS > available
             || !self.rng.random_bool(GROUND_VISIT_CHANCE)
@@ -572,7 +591,7 @@ impl Crow {
         if self.age >= CROW_TICKS {
             return true;
         }
-        if self.age >= CROW_TICKS - EXIT_TICKS && self.phase != Phase::Leaving {
+        if self.age >= DEADLINE && self.phase != Phase::Leaving {
             self.leave();
         }
         let spray = environment.spray(self.position, self.layout);
@@ -600,7 +619,7 @@ impl Crow {
             return false;
         }
         if self.phase == Phase::Pecking {
-            if self.phase_tick % 28 == 16 {
+            if self.phase_tick % PECK_PERIOD == flight::ticks(16) {
                 self.pecks += 1;
             }
             if self.phase_tick >= self.duration {
@@ -614,7 +633,7 @@ impl Crow {
         if self.phase == Phase::Perched {
             // Consider the one ground excursion after a short look around,
             // before spending the visit's time budget on additional hops.
-            if self.phase_tick >= 30 && self.try_ground(environment) {
+            if self.phase_tick >= GROUND_LOOK_TICKS && self.try_ground(environment) {
                 return false;
             }
             if self.phase_tick >= self.duration {
@@ -630,7 +649,7 @@ impl Crow {
                     // the visit for now. It looks around again before it
                     // tries once more, until the visit's deadline.
                     self.phase_tick = 0;
-                    self.duration = self.rng.random_range(50..=120);
+                    self.duration = self.rng.random_range(LOOK_TICKS);
                     self.stand();
                 } else {
                     self.leave();
@@ -677,7 +696,7 @@ impl Crow {
             leaving,
             limit,
         );
-        if self.flight.velocity.x.abs() > self.layout.pitch * 0.2 {
+        if self.flight.velocity.x.abs() > self.layout.pitch * TURNING {
             self.facing_right = self.flight.velocity.x > 0.0;
         }
         if leaving {
@@ -736,7 +755,7 @@ impl Crow {
             self.duration = PECK_TICKS;
         } else {
             self.phase = Phase::Perched;
-            self.duration = self.rng.random_range(50..=120);
+            self.duration = self.rng.random_range(LOOK_TICKS);
         }
     }
 
