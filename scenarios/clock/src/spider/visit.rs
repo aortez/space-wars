@@ -31,17 +31,17 @@ use crate::{
 };
 
 /// The whole visit, entrance and exit included.
-pub const SPIDER_TICKS: u64 = 30 * 60;
+pub const SPIDER_TICKS: u64 = 65 * 60;
 /// Kept for the way out: the visit starts leaving with this much left past
 /// what the way out is reckoned to take.
-pub const EXIT_RESERVE_TICKS: u64 = 5 * 60;
+pub const EXIT_RESERVE_TICKS: u64 = 11 * 60;
 /// How long past its budget a visit may still be on its way out before it is
 /// retired where it stands and reported as a failed exit.
-pub const EXIT_GRACE_TICKS: u64 = 10 * 60;
+pub const EXIT_GRACE_TICKS: u64 = 22 * 60;
 /// How long the spider hangs on its line after letting go of a digit.
-const SWING_TICKS: u64 = 90;
+const SWING_TICKS: u64 = 195;
 /// Line let out before a swing, so there is room to swing on it.
-const SLACK_TICKS: u64 = 24;
+const SLACK_TICKS: u64 = 52;
 /// The least a swing drops, in radii, and how far past the line's length
 /// the drop's bounce and the body reach, in radii, which keeps a swing off
 /// the floor.
@@ -50,12 +50,12 @@ const SWING_BOUNCE: f32 = 3.0;
 /// The most line a swing lets out, in pitches.
 const SWING_REACH_PITCH: f32 = 3.0;
 /// How long a climb, a crossing or a walk may take before it is given up.
-const STEP_LIMIT_TICKS: u64 = 6 * 60;
+const STEP_LIMIT_TICKS: u64 = 13 * 60;
 /// How long the way out crawls on after a shot up that came to nothing
 /// before another is tried.
-const SKY_SEARCH_TICKS: u64 = 3 * 60;
+const SKY_SEARCH_TICKS: u64 = 390;
 /// How long a crawl goes on before the spider decides what next.
-const CRAWL_TICKS: [u64; 2] = [90, 240];
+const CRAWL_TICKS: [u64; 2] = [195, 520];
 /// How far under the digits the spider comes in, in pitches: below their
 /// bottom row, where every cell above has a clear underside to tie to.
 const DROP_BELOW_PITCH: [f32; 2] = [0.5, 1.5];
@@ -310,7 +310,7 @@ impl SpiderVisit {
         let spec = SpiderFixture::spec(self.layout);
         let along = position.x.abs() / (spec.crawl_speed * radius);
         let up = (self.layout.canopy_y - position.y).max(0.0) / (spec.reel_speed * radius);
-        u64::from(FIXED_HZ) * 5 + ((along + up) * FIXED_HZ as f32) as u64
+        u64::from(FIXED_HZ) * 11 + ((along + up) * FIXED_HZ as f32) as u64
     }
 
     fn time_to_leave(&self, state: &SpiderFixtureState) -> bool {
@@ -801,7 +801,7 @@ impl SpiderVisit {
         let away = position.distance_to(self.climb_from) > 2.5 * radius;
         SpiderIntent {
             reel: (line.distance / (4.0 * radius)).clamp(0.25, 1.0),
-            grip: line.distance <= 1.6 * radius || (self.catch_all && self.phase_tick > 10 && away),
+            grip: line.distance <= 1.6 * radius || (self.catch_all && self.phase_tick > 22 && away),
             ..SpiderIntent::default()
         }
     }
@@ -1222,8 +1222,8 @@ impl SpiderVisit {
                 }
                 match state.spider.line {
                     Some(line) if Self::tied_to(state, &ceiling) => {
-                        let stalled = self.phase_tick > u64::from(FIXED_HZ)
-                            && state.spider.velocity.length() < 0.5 * r
+                        let stalled = self.phase_tick > 130
+                            && state.spider.velocity.length() < 0.23 * r
                             && line.distance > 2.0 * r;
                         if stalled || self.phase_tick > STEP_LIMIT_TICKS {
                             // Wedged under a digit the line runs past, or
@@ -1280,7 +1280,7 @@ impl SpiderVisit {
                 let gone = position.y - r >= layout.bounds_max.y
                     && ((Self::tied_to(state, &[FramePart::Beam])
                         && position.y >= beam.y - 2.0 * r)
-                        || self.phase_tick > 2 * u64::from(FIXED_HZ));
+                        || self.phase_tick > 260);
                 if gone {
                     self.done = true;
                     return idle;

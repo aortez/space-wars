@@ -54,7 +54,7 @@ support at the held point.
   predicate refuses it), `OutOfReach`, or `Overloaded`. Overloaded means either
   the static pull exceeds the grip, or the body parted while the legs pulled at
   their limit, as when rounding a corner too fast for a weak grip. A spider that
-  lost its hold waits 0.15 s before catching again.
+  lost its hold waits its re-catch delay before catching again.
 
 While the legs, the line's give or the reel carry the spider, it asks the world
 to carry its weight through the next step (`PhysicsWorld::carry_weight`). That
@@ -145,6 +145,7 @@ meaningful in a weightless world.
 | Crawl speed | 5 radii/s |
 | Reach past the body | 0.5 radii |
 | Steady press onto a held surface | 0.25 weights |
+| Closing with a held surface within reach | over 0.1 s |
 | Re-catch delay after a lost hold | 0.15 s |
 | Silk range | 40 radii |
 | Shot speed | 160 radii/s |

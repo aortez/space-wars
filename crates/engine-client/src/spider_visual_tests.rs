@@ -27,8 +27,7 @@ fn spider_visit_renders_in_every_view_and_exports_frames() {
                 event_profile: ClockEventProfile::Off,
                 ..Default::default()
             },
-            // A visit that swings in every view.
-            124,
+            7,
         );
         ClockScenario::step(
             &mut state,
@@ -39,7 +38,9 @@ fn spider_visit_renders_in_every_view_and_exports_frames() {
             Duration::ZERO,
         );
         let mut phases = BTreeSet::new();
-        for tick in 0..=40 * 60 {
+        let visit = scenario_clock::EVENT_CATALOG[ClockEventKind::Spider as usize].duration_ticks
+            + scenario_clock::SPIDER_EXIT_GRACE_TICKS;
+        for tick in 0..=visit {
             let Some(spider) = state.spider_state() else {
                 break;
             };

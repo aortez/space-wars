@@ -1174,7 +1174,7 @@ the Off profile still disables every automatic event.
 | `rain` | Variable showers, pools and a passive rubber duck | 20 s rain + 20 s drain + 2 s cleanup | 45 s |
 | `crow` | One visitor with wingbeat flight, perching and hopping on lit digit tops | At most 22 s, including departure | 30 s after departure |
 | `explosion` | Individual digit/AM-PM blocks scatter and bounce | 0.6 s warning + 3.5 s burst + 1.5 s reform | 45 s |
-| `spider` | One visitor on a silk line, climbing and swinging on the digits in the run's arena | At most 30 s including departure, with up to 10 s more to finish leaving | 30 s after departure |
+| `spider` | One visitor on a silk line, climbing and swinging on the digits in the run's arena | At most 65 s including departure, with up to 22 s more to finish leaving | 30 s after departure |
 | `coins` | Lit cells turn into coins that drop, roll and pile; a magpie carries three or four off, and the rest fly home | 0.6 s minting + 4 s cascade + 23 s gathering + 1.5 s reform | 45 s |
 | `tanks` | Two CPU tanks duel on destructible hills below the reading, whose lit cells stop their shells | At most 131 s, including entry, one transport retry, a sudden death and departure | 120 s |
 | `chess` | A duck and a crow play a slow game of chess below the reading, in the run's arena | At most 10 min, including setting up and leaving | 120 s after departure |
@@ -2959,11 +2959,11 @@ match, so a new event kind has to say whether it may run beside the spider
 before Clock compiles. The scheduler resumes after departure through the
 ordinary 30-second reuse delay, with no backlog.
 
-The visit's budget is **30 seconds**, entrance and exit included. It starts
-leaving when the time left, less a five-second reserve, is no more than its
-reckoning of the way out: five seconds for the way round the digit, the
+The visit's budget is **65 seconds**, entrance and exit included. It starts
+leaving when the time left, less an 11-second reserve, is no more than its
+reckoning of the way out: 11 seconds for the way round the digit, the
 climb to the ceiling at its reel's pace, and the crawl along the ceiling to
-the hatch at its crawl speed. A visit still inside ten seconds past its budget is reported as
+the hatch at its crawl speed. A visit still inside 22 seconds past its budget is reported as
 a **failed exit** for one tick and then taken away where it stands, which
 the accounting counts apart from departures; the reuse delay runs either
 way. Pause and zero-dt ticks freeze it. A resize cancels it, because its
@@ -6367,13 +6367,13 @@ visit, admits a spider, sets its intent each tick and reads it back.
   closed or open at the drain. A visit's course is not a support in this
   release.
 - **Lifecycle.** The spider rides a departing cell until the cell is retired
-  as it leaves its slot, until it is carried off the cell's drawn part on
-  the way, or until its legs slip, and then falls, or catches a cell of the
-  new glyph within reach, which is another surface. A slide drops the glyph
-  nine cells in 1.73 s, at up to 72 m/s², four weights of the room's pull.
-  The spider mostly rides a departing cell to the band's edge, but where the
-  glyph speeds up or slows faster than its legs follow, they slip and part
-  from the cell as `overloaded`. A glyph replaced by a reading, font or
+  as it leaves its slot, or until it is carried off the cell's drawn part on
+  the way, and then falls, or catches a cell of the new glyph within reach,
+  which is another surface. A slide drops the glyph nine cells in 1.73 s, at
+  up to 72 m/s², four weights of the room's pull, and the spider's legs keep
+  up with it, except on the HyperPixel beneath a cell above the bottom row:
+  that cell carries it furthest, more than 16 m, and as the glyph slows the
+  legs part from it as `overloaded`. A glyph replaced by a reading, font or
   format change is retired under it the same way. A glyph that comes between the
   spider and its anchor cuts the line, as `obstructed`. Seconds and the colon
   change nothing. A reading or setting applied while paused is published at
@@ -6394,11 +6394,15 @@ visit, admits a spider, sets its intent each tick and reads it back.
 - **Size and pace.** The spider's radius is 1.2 m, a little narrower than a
   lit cell's 3.2 m. It falls at the room's 18 m/s², and its weights are
   measured under it. The arena rescales its gravity with the other resting
-  owners' whenever a visit changes the world's. Its silk reaches across the
-  room from the floor to the beam, and is let out and taken in at whatever
-  pace crosses the room in three and four seconds, so a small spider in a
-  tall view still comes in and goes out within a visit; it crawls at seven
-  radii per second.
+  owners' whenever a visit changes the world's. It moves at a pace its legs
+  keep up with at that pull, slower than the mechanic's defaults: it crawls
+  at 3.2 radii per second and shoots its silk at 74. Its silk reaches across
+  the room from the floor to the beam, and is let out at 4.6 radii per
+  second and taken in at 2.8, or at whatever pace crosses the room in 6.5
+  and 8.7 seconds where that is quicker, so a small spider in a tall view
+  still comes in and goes out within a visit. Its legs close with a surface
+  within reach over 0.22 s, and after losing a hold it waits 0.33 s before
+  catching again.
 
 `ClockState` takes `admit_spider(position)`, `set_spider_intent(intent)`,
 which is refused while a visit drives the spider, `spider_fixture_state()`
@@ -7219,36 +7223,42 @@ visit's own tests, the route envelope below, the captures of the
 [Spider visitor](#spider-visitor) section, and the benchmarks.
 
 **Route envelope.** Every supported view and font over six seeds, from the
-ignored probe `spider::tests::qualify::probe_route_envelope` (the same visits
-`probe_visit_sweep` prints one line each for). A visit's length is from its
+ignored probe `spider::tests::qualify::probe_route_envelope` (the same
+visits `probe_visit_sweep` prints one line each for), measured again for
+[#894](https://github.com/aortez/space-wars/issues/894) at the world's
+18 m/s², with the spider at its pace there. A visit's length is from its
 admission to its departure, given as the median and the longest of the six;
 "left at" is the median age at which they started leaving. The budget is
-30 s with up to 10 s more for the way out; nothing failed to leave.
+65 s with up to 22 s more for the way out; nothing failed to leave.
 
 | View | Font | Departed | Swung | Fell | Visit (s) median / longest | Left at (s) |
 | --- | --- | --- | --- | --- | --- | --- |
-| 800×480 | Classic | 6/6 | 6/6 | 1/6 | 20.8 / 30.1 | 15.8 |
-| 800×480 | Matrix | 6/6 | 6/6 | 1/6 | 20.5 / 22.9 | 15.5 |
-| 800×480 | Sans | 6/6 | 6/6 | 1/6 | 20.5 / 23.4 | 15.6 |
-| 800×480 | Serif | 6/6 | 6/6 | 0/6 | 20.6 / 22.0 | 15.5 |
-| 1024×768 | Classic | 6/6 | 6/6 | 0/6 | 21.0 / 22.3 | 15.8 |
-| 1024×768 | Matrix | 6/6 | 6/6 | 2/6 | 22.4 / 28.4 | 15.3 |
-| 1024×768 | Sans | 6/6 | 6/6 | 1/6 | 22.1 / 25.5 | 15.6 |
-| 1024×768 | Serif | 6/6 | 6/6 | 1/6 | 22.4 / 28.1 | 15.9 |
-| 4:1 | Classic | 6/6 | 6/6 | 6/6 | 20.7 / 24.0 | 15.4 |
-| 4:1 | Matrix | 6/6 | 6/6 | 1/6 | 23.9 / 29.1 | 15.8 |
-| 4:1 | Sans | 6/6 | 6/6 | 1/6 | 23.5 / 30.2 | 15.5 |
-| 4:1 | Serif | 6/6 | 6/6 | 0/6 | 20.8 / 25.6 | 15.7 |
-| 480×800 | Classic | 6/6 | 6/6 | 0/6 | 22.4 / 30.3 | 15.2 |
-| 480×800 | Matrix | 6/6 | 6/6 | 0/6 | 22.2 / 24.0 | 13.4 |
-| 480×800 | Sans | 6/6 | 6/6 | 0/6 | 21.6 / 22.6 | 15.4 |
-| 480×800 | Serif | 6/6 | 6/6 | 0/6 | 21.4 / 22.7 | 16.2 |
+| 800×480 | Classic | 6/6 | 6/6 | 1/6 | 44.3 / 64.4 | 34.4 |
+| 800×480 | Matrix | 6/6 | 6/6 | 0/6 | 43.8 / 44.7 | 33.6 |
+| 800×480 | Sans | 6/6 | 6/6 | 0/6 | 43.8 / 44.5 | 34.3 |
+| 800×480 | Serif | 6/6 | 6/6 | 0/6 | 44.0 / 52.2 | 35.2 |
+| 1024×768 | Classic | 6/6 | 6/6 | 0/6 | 44.9 / 47.6 | 32.3 |
+| 1024×768 | Matrix | 6/6 | 6/6 | 1/6 | 46.4 / 48.7 | 32.7 |
+| 1024×768 | Sans | 6/6 | 6/6 | 1/6 | 47.3 / 55.0 | 32.7 |
+| 1024×768 | Serif | 6/6 | 6/6 | 0/6 | 46.6 / 49.2 | 33.7 |
+| 4:1 | Classic | 6/6 | 6/6 | 6/6 | 44.0 / 44.0 | 32.6 |
+| 4:1 | Matrix | 6/6 | 6/6 | 0/6 | 48.3 / 57.9 | 34.1 |
+| 4:1 | Sans | 6/6 | 6/6 | 0/6 | 44.7 / 55.2 | 34.0 |
+| 4:1 | Serif | 6/6 | 6/6 | 0/6 | 44.0 / 48.0 | 32.8 |
+| 480×800 | Classic | 6/6 | 6/6 | 0/6 | 48.8 / 57.8 | 32.5 |
+| 480×800 | Matrix | 6/6 | 6/6 | 0/6 | 44.2 / 44.5 | 36.4 |
+| 480×800 | Sans | 6/6 | 6/6 | 2/6 | 49.9 / 65.2 | 32.8 |
+| 480×800 | Serif | 6/6 | 5/6 | 2/6 | 48.2 / 66.3 | 26.3 |
 
-Every visit swung at least once. Falls are landings on the floor, every one
+Every visit swung at least once, but for one of the six in 480×800 in
+Serif: it lost two lines to cells coming between it and its anchor on the
+way up and its hold once at a corner while crawling, and set off for the
+way out before it swung. Falls are landings on the floor, every one
 recovered from: after a line cut by the silk crossing a cell on the way up,
-or, in the 4:1 view in Classic, when the entry's swing sets the spider down
-on the floor under the low digits, which ends that climb at once and sends
-it up by the floor's own route.
+after a hold lost at a corner while crawling, mostly in 480×800, or, in the
+4:1 view in Classic, when the entry's swing sets the spider down on the
+floor under the low digits, which ends that climb at once and sends it up
+by the floor's own route.
 
 **What the tests prove.**
 
@@ -7287,13 +7297,17 @@ it up by the floor's own route.
   taut swings, reeling, line replacement, release velocity, occlusion and
   anchor removal.
 
-**Caps and timing.** 30-second budget, five-second reserve, the way out
-reckoned at five seconds plus the climb to the ceiling at the reel's pace
-and the crawl along it, ten seconds of exit grace, 233 proxies, one line at
+**Caps and timing.** 65-second budget, 11-second reserve, the way out
+reckoned at 11 seconds plus the climb to the ceiling at the reel's pace
+and the crawl along it, 22 seconds of exit grace, 233 proxies, one line at
 a time, the spider's arena budget of 239 bodies, 239 colliders and one
-joint. Clock's silk crosses the room in three seconds down and four up, the
-spider crawls at seven radii a second, and a swing lets out at most three
-pitches of line.
+joint. Clock's silk crosses the room in at most 6.5 seconds down and 8.7
+up, the spider crawls at 3.2 radii a second, and a swing lets out at most
+three pitches of line.
+
+The benchmarks and the Picade's visits below predate #894's move of the
+visit to the world's pace, when a visit lasted about half as long, 20 to 29
+seconds.
 
 **Benchmarks.** `./benchmark-clock.sh --cases spider` runs one visit per
 cycle of the budget, the exit grace and the cooldown in the headless client,

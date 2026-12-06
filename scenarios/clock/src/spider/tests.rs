@@ -611,13 +611,13 @@ fn climb_swing_and_ride_out(aspect: f32, font: ClockFont, residents: FixtureStar
     // Some line let out, then along the underside, holding a drawn cell the
     // whole way and crossing to the next.
     phase("pays out line");
-    for _ in 0..24 {
+    for _ in 0..52 {
         let fixture = drive(&mut state, reel(-1.0));
         assert_held_on_the_face(&state, &fixture, &format!("{context}: paying out"));
     }
     let mut held: BTreeSet<SurfaceId> = BTreeSet::new();
     phase("crawls the underside");
-    for step in 0..45 {
+    for step in 0..98 {
         let fixture = drive(&mut state, crawl(1.0));
         assert_held_on_the_face(
             &state,
@@ -638,7 +638,8 @@ fn climb_swing_and_ride_out(aspect: f32, font: ClockFont, residents: FixtureStar
     // Letting go of the cell, it swings on the line, still tied to the cell
     // it came up to, until it slows at the end of a swing. The line draws it
     // up from there: reeled in mid-swing, the shortening line swings it up
-    // past the face, and a cell comes between it and its anchor.
+    // past the face, and a cell comes between it and its anchor, or it comes
+    // to the cell too fast to round its corner.
     phase("swings on the line");
     let mut swung = false;
     let mut lowest = f32::MAX;
@@ -662,10 +663,10 @@ fn climb_swing_and_ride_out(aspect: f32, font: ClockFont, residents: FixtureStar
         let slow = fixture.spider.mode == SpiderMode::Hanging
             && fixture.spider.line.is_some_and(|line| line.taut)
             && fixture.spider.velocity.length() < 2.0 * r;
-        if tick > 90 && slow {
+        if tick > 195 && slow {
             break;
         }
-        assert!(tick < 600, "{context}: comes to the end of a swing");
+        assert!(tick < 1300, "{context}: comes to the end of a swing");
     }
     assert!(swung, "{context}: swings");
     assert!(
