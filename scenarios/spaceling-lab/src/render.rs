@@ -14,11 +14,15 @@ const LIGHT: RenderColor = RenderColor::rgb(0.86, 0.93, 0.97);
 const CYAN: RenderColor = RenderColor::rgb(0.25, 0.93, 0.8);
 const RED: RenderColor = RenderColor::rgb(1.0, 0.3, 0.3);
 const YELLOW: RenderColor = RenderColor::rgb(1.0, 0.85, 0.3);
+/// World height in view, m: the spaceling is 0.9 m tall.
+const VIEW_HEIGHT: f32 = 12.0;
+/// The suit is drawn on a frame twice the spaceling's size.
+const SUIT_SCALE: f32 = 0.5;
 
 pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
     let spaceling = state.spaceling_snapshot();
     let center = spaceling.motion.position;
-    let mut frame = RenderFrame::new(Camera2::new(point(center), 24.0));
+    let mut frame = RenderFrame::new(Camera2::new(point(center), VIEW_HEIGHT));
     frame.push_primitive(
         -20,
         RenderPrimitive::Circle(RenderCircle {
@@ -52,14 +56,15 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
         line(
             &mut frame,
             -18,
-            state.planet.center + normal * (state.planet.radius - 0.7),
-            state.planet.center + normal * (state.planet.radius - 0.15),
+            state.planet.center + normal * (state.planet.radius - 0.35),
+            state.planet.center + normal * (state.planet.radius - 0.075),
             OUTLINE,
             1.0,
         );
     }
 
-    let local = |x, y| center + Vec2::new(x, y).rotate_radians(spaceling.motion.angle);
+    let local =
+        |x, y| center + (Vec2::new(x, y) * SUIT_SCALE).rotate_radians(spaceling.motion.angle);
     let suit = match spaceling.balance {
         SpacelingBalance::Balanced => SUIT,
         SpacelingBalance::KnockedDown => RED,
@@ -78,21 +83,21 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
         let hip = local(side * 0.1, -0.15);
         let knee = local(side * 0.12 + swing * 0.18, -0.48);
         let foot = local(side * 0.12 + swing * 0.3, -0.82 + swing.abs() * 0.1);
-        limb(&mut frame, hip, knee, suit, 0.13);
-        limb(&mut frame, knee, foot, LIGHT, 0.12);
+        limb(&mut frame, hip, knee, suit, 0.13 * SUIT_SCALE);
+        limb(&mut frame, knee, foot, LIGHT, 0.12 * SUIT_SCALE);
         limb(
             &mut frame,
             foot,
             foot + local(state.facing * 0.12, 0.0) - center,
             LIGHT,
-            0.13,
+            0.13 * SUIT_SCALE,
         );
         limb(
             &mut frame,
             local(side * 0.22, 0.32),
             local(side * 0.36 - swing * 0.12, -0.1),
             suit,
-            0.12,
+            0.12 * SUIT_SCALE,
         );
     }
     frame.push_primitive(
@@ -105,42 +110,42 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
             stroke: Some(Stroke::new(LIGHT, 1.2)),
         }),
     );
-    circle(&mut frame, 3, local(0.0, 0.63), 0.25, LIGHT);
+    circle(&mut frame, 3, local(0.0, 0.63), 0.25 * SUIT_SCALE, LIGHT);
     circle(
         &mut frame,
         4,
         local(state.facing * 0.1, 0.65),
-        0.14,
+        0.14 * SUIT_SCALE,
         TERRAIN,
     );
 
     if let Some(support) = spaceling.support {
-        circle(&mut frame, 5, support.position, 0.09, CYAN);
+        circle(&mut frame, 5, support.position, 0.045, CYAN);
         line(
             &mut frame,
             5,
             support.position,
-            support.position + support.normal * 0.8,
+            support.position + support.normal * 0.4,
             CYAN,
             1.5,
         );
     }
     if state.gravity.length_squared() > 0.001 {
-        let start = center + Vec2::new(1.3, 0.6);
-        let end = start + state.gravity.normalized() * 1.1;
+        let start = center + Vec2::new(0.65, 0.3);
+        let end = start + state.gravity.normalized() * 0.55;
         line(&mut frame, 5, start, end, SUIT, 1.5);
-        circle(&mut frame, 5, end, 0.07, SUIT);
+        circle(&mut frame, 5, end, 0.035, SUIT);
     }
     if let Some(shove) = state
         .last_shove
         .filter(|shove| state.tick.saturating_sub(shove.tick) < u64::from(FIXED_HZ) / 2)
     {
-        circle(&mut frame, 5, shove.point, 0.12, RED);
+        circle(&mut frame, 5, shove.point, 0.06, RED);
         line(
             &mut frame,
             5,
             shove.point,
-            shove.point + shove.velocity_delta * 0.25,
+            shove.point + shove.velocity_delta * 0.125,
             RED,
             3.0,
         );
@@ -148,21 +153,21 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
 
     text(
         &mut frame,
-        center + Vec2::new(0.0, 10.5),
+        center + Vec2::new(0.0, 5.25),
         "SPACELING LAB",
         LIGHT,
         20.0,
     );
     text(
         &mut frame,
-        center + Vec2::new(0.0, 9.6),
+        center + Vec2::new(0.0, 4.8),
         "D-pad / A,D / arrows: walk    A / Space: jump or get up",
         LIGHT,
         14.0,
     );
     text(
         &mut frame,
-        center + Vec2::new(0.0, 8.8),
+        center + Vec2::new(0.0, 4.4),
         "B / X: test shove    Start / Esc: pause    R: restart",
         LIGHT,
         14.0,
@@ -174,7 +179,7 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
     };
     text(
         &mut frame,
-        center + Vec2::new(0.0, -8.3),
+        center + Vec2::new(0.0, -4.15),
         format!(
             "{balance}    recovery {:.0}%    knockdowns {}    recoveries {}    shoves {}",
             spaceling.recovery_progress * 100.0,
@@ -202,7 +207,7 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
     );
     text(
         &mut frame,
-        center + Vec2::new(0.0, -9.3),
+        center + Vec2::new(0.0, -4.65),
         format!(
             "{status}    support {support}    contacts {}    relative speed {:+.2}",
             spaceling.contacts, spaceling.relative_speed,
@@ -217,7 +222,7 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
     };
     text(
         &mut frame,
-        center + Vec2::new(0.0, -10.3),
+        center + Vec2::new(0.0, -5.15),
         format!(
             "gravity {:.1}    jumps {}    landings {}    air {:.2}s    planet {:.3} rad/s",
             state.gravity.length(),

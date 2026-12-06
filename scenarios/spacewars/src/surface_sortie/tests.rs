@@ -295,9 +295,9 @@ fn resized_pilot_physically_fits_a_cockpit_sized_clearance() {
     disembark(&mut state);
     let collider = state.pilots[0].body.as_ref().unwrap().collider();
     let center = state.world.planets[0].position + Vec2::Y * 200.0;
-    // A one-unit-high passage admits the actual new actor but not the old
-    // engine-lab capsule. Querying the actor's collider catches a visual-only
-    // resize or a spawn path that still uses the old specification.
+    // A one-unit-high passage admits the pilot but not a capsule twice its
+    // size. Querying the actor's collider catches a visual-only resize or a
+    // spawn path that uses another specification.
     for (i, sign) in [-1.0, 1.0].into_iter().enumerate() {
         let entity = PhysicsId::new(45_200 + i as u64);
         state.world.physics.world.insert_body(
@@ -323,7 +323,11 @@ fn resized_pilot_physically_fits_a_cockpit_sized_clearance() {
             .collider_fits_at(collider, center, 0.0),
         Some(true)
     );
-    let old = SpacelingSpec::default();
+    let old = SpacelingSpec {
+        radius: 2.0 * engine_rapier::spaceling::RADIUS,
+        half_segment: 2.0 * engine_rapier::spaceling::HALF_SEGMENT,
+        ..SpacelingSpec::default()
+    };
     assert!(!state.world.physics.world.capsule_is_clear_except(
         center,
         0.0,

@@ -73,10 +73,9 @@ pub const REBUILD_BY_TICKS: u64 = 12 * FIXED_HZ as u64;
 /// How long a spaceling takes to climb into its rebuilt tank, up its side,
 /// over the hull and down through the turret's hatch.
 pub const BOARD_TICKS: u64 = 4 * FIXED_HZ as u64 / 5;
-/// Clock's spaceling beside the physics crate's 1.8-unit one: about 1 of the
-/// duel's units, a third of a tank's height from the bottom of its wheels to
-/// the top of its turret.
-pub const PILOT_SCALE: f32 = 0.55;
+/// The suit, its nozzle and its flag are drawn on a frame twice the
+/// spaceling's size.
+pub const SUIT_SCALE: f32 = 0.5;
 /// The pod's outline in the duel's units, around its body's origin: a flat
 /// base and a domed top. The dome above the hinge's height is the hatch.
 pub const POD: [Vec2; 7] = [
@@ -231,29 +230,26 @@ const ENDINGS: [Ending; 5] = [
     Ending::Rebuild,
 ];
 
-/// Clock's spaceling: the physics crate's, shrunk by [`PILOT_SCALE`], at
-/// the duel's `scale` and in its fall. In the duel's units it moves as Space
-/// Wars' smaller pilot does in the same fall, so its lengths, speeds and
-/// accelerations follow `scale`, and its turning follows its size.
+/// Clock's spaceling: the physics crate's, which is Spacewars' pilot, at the
+/// duel's `scale` and in its fall. In the duel's units it moves as the pilot
+/// does in the same fall, so its lengths, speeds and accelerations follow
+/// `scale`, and it turns as the pilot does.
 pub fn spec(scale: f32) -> SpacelingSpec {
-    let defaults = SpacelingSpec::default();
+    let pilot = SpacelingSpec::default();
     SpacelingSpec {
         collision_groups: wreck::GROUPS,
-        radius: defaults.radius * PILOT_SCALE * scale,
-        half_segment: defaults.half_segment * PILOT_SCALE * scale,
-        walk_speed: defaults.walk_speed * scale,
-        ground_acceleration: defaults.ground_acceleration * scale,
-        air_acceleration: defaults.air_acceleration * scale,
-        jump_speed: defaults.jump_speed * scale,
-        max_angular_speed: defaults.max_angular_speed / PILOT_SCALE,
-        angular_acceleration: defaults.angular_acceleration * 2.0 / PILOT_SCALE,
+        radius: pilot.radius * scale,
+        half_segment: pilot.half_segment * scale,
+        walk_speed: pilot.walk_speed * scale,
+        ground_acceleration: pilot.ground_acceleration * scale,
+        air_acceleration: pilot.air_acceleration * scale,
+        jump_speed: pilot.jump_speed * scale,
         balance: SpacelingBalanceSpec {
-            knockdown_velocity_change: defaults.balance.knockdown_velocity_change * scale,
-            knockdown_angular_speed: defaults.balance.knockdown_angular_speed / PILOT_SCALE,
-            settle_speed: defaults.balance.settle_speed * scale,
-            ..defaults.balance
+            knockdown_velocity_change: pilot.balance.knockdown_velocity_change * scale,
+            settle_speed: pilot.balance.settle_speed * scale,
+            ..pilot.balance
         },
-        ..defaults
+        ..pilot
     }
 }
 
@@ -1376,7 +1372,7 @@ impl Survivors {
                         survivor.enter(Phase::Fled, tick);
                     } else if (tick - survivor.since).is_multiple_of(JET_TRAIL_TICKS) {
                         let nozzle =
-                            Vec2::new(-survivor.facing * 0.33, -0.9) * (PILOT_SCALE * scale);
+                            Vec2::new(-survivor.facing * 0.33, -0.9) * (SUIT_SCALE * scale);
                         self.puffs.push(Puff {
                             point: at + nozzle,
                             tick,

@@ -1465,9 +1465,9 @@ fn a_thrown_spaceling_tumbles_clear_gets_up_waves_and_is_beamed_up() {
     );
     let scale = tanks(&state).duel.placement().scale;
     let spec = survivor::spec(scale);
-    // A third of the tank's height, thrown up and toward the middle,
-    // tumbling faster than it can keep its feet.
-    assert!((2.0 * spec.half_height() / scale - 1.0).abs() < 0.05);
+    // Spacewars' pilot, a little under a third of the tank's height, thrown
+    // up and toward the middle, tumbling faster than it can keep its feet.
+    assert!((2.0 * spec.half_height() / scale - 0.9).abs() < 1.0e-4);
     let motion = {
         let body = survivor(&state, loser).spaceling.as_ref().unwrap().body();
         state.arena.world().unwrap().motion(body).unwrap()
@@ -2457,7 +2457,7 @@ fn a_spaceling_the_parting_shell_knocks_over_gets_up_and_rises_out_of_view_on_it
     use survivor::{Ending, Phase};
     let (mut state, loser) = survival(
         16.0 / 9.0,
-        15,
+        40,
         survivor::Ejection::Thrown,
         Ending::PartingShot,
     );
@@ -2685,7 +2685,7 @@ fn a_parting_shell_still_in_the_air_holds_the_aftermath_until_it_lands() {
     use survivor::{Ending, Phase};
     let (mut state, loser) = survival(
         4.0 / 3.0,
-        42,
+        43,
         survivor::Ejection::Thrown,
         Ending::PartingShot,
     );

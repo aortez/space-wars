@@ -549,7 +549,7 @@ pub(super) fn pilot(
     scale: f32,
     bounds: Bounds,
 ) {
-    let size = survivor::PILOT_SCALE * scale;
+    let size = survivor::SUIT_SCALE * scale;
     let at =
         |x: f32, y: f32| motion.position + (Vec2::new(x, y) * size).rotate_radians(motion.angle);
     let legs = faded(SUIT, color.a);

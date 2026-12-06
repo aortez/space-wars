@@ -44,8 +44,8 @@ surface pulls 18 m/s².
 | Scorched Earth | Meters, 18 | At the scale. |
 | Rover Lab | Meters, 18 | At the scale. |
 | Garden Lab | Meters, 18 | At the scale. |
-| Terrain Lab and Spaceling Lab | Meters, 18, but their spaceling is the engine's own, 1.8 m tall, twice Spacewars' pilot | Moving, to Spacewars' spaceling. |
-| Clock | Its own units: the room is 480 tall and pulls 400. The duck, Explosion's debris and the Tanks it hosts each pull a gravity of their own. Its spaceling is the engine's at 0.55 of its size, 0.99 m tall. | Moving, its camera first. |
+| Terrain Lab and Spaceling Lab | Meters, 18, with Spacewars' spaceling | At the scale. |
+| Clock | Its own units: the room is 480 tall and pulls 400. The duck, Explosion's debris and the Tanks it hosts each pull a gravity of their own. Its spaceling is Spacewars', at the Tanks' scale. | Moving, its camera first. |
 | Material Lab | Its own units, 400 | Moving. |
 | The material library's fixtures | 10 | Moving. |
 | Pizza | Its balls attract each other with a constant of their own. | To decide. |

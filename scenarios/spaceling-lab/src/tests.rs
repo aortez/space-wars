@@ -125,7 +125,7 @@ fn spaceling_can_walk_around_both_bumps_and_whole_planet() {
                 - std::f32::consts::PI;
             previous_angle = angle;
             assert!(
-                position.length() > PLANET_RADIUS + 0.65,
+                position.length() > PLANET_RADIUS + 0.3,
                 "inside terrain: {snapshot:?}"
             );
             assert!(
@@ -220,7 +220,8 @@ fn holding_jump_lands_once_and_diagnostics_match_physical_support() {
         peak = peak.max(state.spaceling_snapshot().motion.position.length());
     }
     let snapshot = state.spaceling_snapshot();
-    assert!(peak > PLANET_RADIUS + 2.4);
+    // Its center stands 0.45 m up and it jumps 1.78 m.
+    assert!(peak > PLANET_RADIUS + 1.95);
     assert!(snapshot.grounded());
     assert_eq!(snapshot.jumps, 1);
     assert_eq!(state.landings, initial_landings + 1);
