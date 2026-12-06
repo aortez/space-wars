@@ -96,28 +96,21 @@ pub fn lanes(
     Some([candidates[0]?, candidates[1]?])
 }
 
-/// Full-width terrain, with two supported, unobstructed transport lanes.
+/// How high over the floor the hills and a tank on top of them reach, in the
+/// duel's meters. The face's underside must stand above it.
+const HILLS_REACH: f32 = 16.0;
+
+/// Full-width terrain at the camera's scale, with two supported, unobstructed
+/// transport lanes. The tanks are their own size on every display, so a
+/// display with too little room under the face has no Tanks.
 pub fn placement(
     layout: Layout,
     display: DisplaySnapshot,
     world: Option<&PhysicsWorld>,
 ) -> Option<Placement> {
+    let scale = layout.meter();
     let width = layout.bounds_max.x - layout.bounds_min.x - 2.0 * layout.frame_width;
-    let height = layout.face_origin.y - layout.floor_y - 8.0;
-    let fit = (width / 108.0).min(height / 24.0).min(5.0);
-    [fit, fit * 0.8]
-        .into_iter()
-        .find_map(|scale| fit_placement(layout, display, world, scale))
-}
-
-fn fit_placement(
-    layout: Layout,
-    display: DisplaySnapshot,
-    world: Option<&PhysicsWorld>,
-    scale: f32,
-) -> Option<Placement> {
-    let width = layout.bounds_max.x - layout.bounds_min.x - 2.0 * layout.frame_width;
-    if scale < 0.75 {
+    if scale < 0.75 || layout.face_origin.y < layout.floor_y + HILLS_REACH * scale {
         return None;
     }
     let terrain_width = (width / (0.5 * scale)).ceil() as u32 + 2;
@@ -125,7 +118,7 @@ fn fit_placement(
         return None;
     }
     let low = Vec2::new(-width * 0.5, layout.floor_y + 0.5);
-    let high = Vec2::new(width * 0.5, layout.floor_y + 16.0 * scale);
+    let high = Vec2::new(width * 0.5, layout.floor_y + HILLS_REACH * scale);
     if world.is_some_and(|w| {
         !w.current_cuboid_is_clear(
             (low + high) * 0.5,

@@ -1190,7 +1190,12 @@ cancellation start its 120-second reuse delay and the ordinary two-second event
 cooldown; deliberate previews may bypass reuse delays.
 
 The hills span the entire inner clock width, with a cell size independent of
-that width. Two tank scales are tried against the available space. Entry lanes
+that width. The tanks are their own size on every display, at the camera's
+scale of a digit block to 4 m. The hills and a tank on top of them reach 16 m
+over the floor, so Tanks needs the face's underside above that. It stands 25 m
+over the floor on the cabinet, 16.4 m on the HyperPixel and 77.5 m in portrait.
+A display wider than about 1.68:1, such as 16:9, has no Tanks, nor does one of
+1:4 or narrower, where a meter would come to under 0.75 world units. Entry lanes
 come from the current font's lit cells, with clearance for the whole hull and
 beam, the blinking colon, and the AM/PM label. Each tank prefers the gap
 through its half of the face nearest 40 units from the middle, half the middle
@@ -1206,6 +1211,13 @@ reservation is separate from the existing visitor combinations; inspection
 reports the capacity for the current composition. Residents keep their bodies
 and world, and cleanup removes only identities in the Tanks namespace.
 
+The surveys and pictures in this section and under
+[Stranded spaceling](#stranded-spaceling) predate the tanks' one size on every
+display ([#894](https://github.com/aortez/space-wars/issues/894)), when the
+HyperPixel's tanks were five-eighths of their size now and 16:9 and 4:1 had
+Tanks. The tests that take the pictures now catch some of their moments at
+other seeds and walks.
+
 Each fight's seed sends in two of Scorched Earth's CPUs: Plotting against
 itself, or against Learning on either side
 ([Plotted aim](scorched-earth.md#plotted-aim)). Every three seeds, the other
@@ -1215,8 +1227,9 @@ rest, as Plotting + move or Learning + move
 ([CPU dodging](scorched-earth.md#cpu-dodging)). Every 24 seeds, each pairing
 opens from either side with neither tank, either one or both dodging. The CPUs
 hold 72–88 units apart, where Scorched Earth's own range is 18–32: a learning
-CPU's 50° arc rises about 0.3 of the range, and the face starts about 17 units
-over the hills, so closer arcs pass under it. Fire is held while the tanks
+CPU's 50° arc rises about 0.3 of the range, and on the cabinet the face starts
+about 16 units over the hills, so closer arcs pass under it. On the HyperPixel
+it starts about 7 units over them. Fire is held while the tanks
 drive to that range, for at most 12 s. The face stops shells. One
 fixed body holds a box for every lit digit cell, both colon cells, even while
 the colon blinks off, and each AM/PM pixel, and the body is rebuilt when the
@@ -2032,7 +2045,7 @@ paths rasterized through Slint's SVG loader; it is not a live GPU/device test.
 A spaceling that a [Tanks](#tanks) fight's hills leave behind stays on the
 clock for a while as a tiny visitor, one at a time. It comes no other way. It
 is the fight's spaceling still: the physics crate's body at the fight's size,
-a fifth to a third of a lit block tall, in its team's color, and it falls as
+a quarter of a lit block tall, in its team's color, and it falls as
 the fight's bodies fell, whatever the arena's own gravity.
 
 **Where it stands.** It stands on lit digit blocks and walks the floor. A

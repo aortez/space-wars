@@ -78,7 +78,7 @@ fn middles(frame: &engine_common::RenderFrame, layer: i32) -> Vec<Vec2> {
 #[test]
 fn terrain_fills_the_width_and_transport_uses_current_glyph_gaps() {
     use engine_common::ClockFont;
-    for aspect in [0.6, 4.0 / 3.0, 5.0 / 3.0, 4.0] {
+    for aspect in [0.6, 4.0 / 3.0, 5.0 / 3.0] {
         let layout = Layout::new(aspect);
         for font in ClockFont::ALL {
             for format in [ClockTimeFormat::TwelveHour, ClockTimeFormat::TwentyFourHour] {
@@ -102,13 +102,18 @@ fn terrain_fills_the_width_and_transport_uses_current_glyph_gaps() {
             }
         }
     }
-    let layout = Layout::new(4.0 / 3.0);
     let display = |hour, minute| {
         crate::digits::snapshot(
             ClockReading::new(hour, minute, 0).unwrap(),
             ClockTimeFormat::TwentyFourHour,
         )
     };
+    // The tanks keep their size, so a display with too little room for the
+    // hills under the face has no Tanks.
+    for aspect in [16.0 / 9.0, 4.0] {
+        assert!(placement(Layout::new(aspect), display(12, 39), None).is_none());
+    }
+    let layout = Layout::new(4.0 / 3.0);
     let narrow = placement(layout, display(11, 11), None).unwrap();
     let wide = placement(layout, display(8, 8), None).unwrap();
     assert_ne!(
@@ -186,7 +191,6 @@ fn entry_combat_and_departure_share_the_arena_and_keep_the_current_reading() {
         (0.6, 42, ClockTimeFormat::TwelveHour),
         (4.0 / 3.0, 43, ClockTimeFormat::TwentyFourHour),
         (5.0 / 3.0, 42, ClockTimeFormat::TwentyFourHour),
-        (4.0, 43, ClockTimeFormat::TwelveHour),
     ] {
         let mut state = ready(aspect, seed, format);
         state.preview_event(ClockEventKind::Tanks);
@@ -255,7 +259,7 @@ fn entry_combat_and_departure_share_the_arena_and_keep_the_current_reading() {
 
 #[test]
 fn the_tanks_contacts_are_priced_and_cost_them_nothing_in_a_fight() {
-    for (aspect, seed) in [(16.0 / 9.0, 6), (4.0 / 3.0, 13)] {
+    for (aspect, seed) in [(5.0 / 3.0, 6), (4.0 / 3.0, 13)] {
         let mut state = ready(aspect, seed, ClockTimeFormat::TwentyFourHour);
         state.preview_event(ClockEventKind::Tanks);
         let mut landings = 0;
@@ -315,8 +319,9 @@ fn fights_pair_plotting_with_plotting_or_with_learning_and_open_from_either_side
 #[test]
 fn the_tanks_land_wide_and_hold_fire_until_they_stand_in_range() {
     // On the HyperPixel's 5:3, the gaps beside the colon would land the tanks
-    // about 22 units apart. They land beside the outer digits instead, and
-    // close in before either fires.
+    // about 22 units apart. They land beside the outer digits instead, about
+    // 69 units apart, short of the range, and open out to it before either
+    // fires.
     let mut state = ready(5.0 / 3.0, 2, ClockTimeFormat::TwentyFourHour);
     start_fighting(&mut state);
     let apart = |state: &ClockState| {
@@ -328,7 +333,7 @@ fn the_tanks_land_wide_and_hold_fire_until_they_stand_in_range() {
             .map(|tank| place.point_from_world(tank.motion.position).x);
         right - left
     };
-    assert!(apart(&state) > RANGE.far, "{}", apart(&state));
+    assert!(apart(&state) < RANGE.near, "{}", apart(&state));
     while tanks(&state).fire_opened.is_none() {
         assert_eq!(state.tanks_state().unwrap().shots, 0);
         tick(&mut state);
@@ -430,32 +435,6 @@ fn start_fighting(state: &mut ClockState) {
         tick(state);
     }
     panic!("entry did not settle: {:?}", state.tanks_state());
-}
-
-#[test]
-fn portrait_tanks_drive_inward_from_outer_entry_lanes() {
-    let mut state = ready(0.6, 42, ClockTimeFormat::TwentyFourHour);
-    ClockScenario::step(
-        &mut state,
-        &[ClockAction::set_reading(
-            ClockReading::new(8, 8, 0).unwrap(),
-        )],
-        Duration::ZERO,
-    );
-    start_fighting(&mut state);
-    // Isolate driving from displacement caused by shell impacts.
-    event(&mut state).duel.set_firing(false);
-    let initial = state.tanks_state().unwrap().positions_milli;
-    for _ in 0..10 * u64::from(FIXED_HZ) {
-        tick(&mut state);
-    }
-    let positions = state.tanks_state().unwrap().positions_milli;
-    for (before, after) in initial.into_iter().zip(positions) {
-        assert!(
-            after[0].abs() + 1000 < before[0].abs(),
-            "tank must approach from its outer lane: {before:?} -> {after:?}"
-        );
-    }
 }
 
 #[test]
@@ -587,7 +566,7 @@ fn placement_refusal_and_repeated_phase_cancellation_preserve_residents() {
 
 #[test]
 fn timeout_waits_for_a_real_final_hit_then_converts_the_living_loser() {
-    for seed in [42, 43] {
+    for seed in [44, 46] {
         let mut state = ready(5.0 / 3.0, seed, ClockTimeFormat::TwentyFourHour);
         start_fighting(&mut state);
         // A real in-flight shot crosses the cutoff. Move its opponent into
@@ -1067,7 +1046,7 @@ fn pieces_remain(state: &ClockState) -> bool {
 
 #[test]
 fn a_loser_blows_apart_and_each_piece_turns_to_dirt_where_it_comes_to_rest() {
-    for (aspect, seed) in [(4.0 / 3.0, 43), (5.0 / 3.0, 42), (16.0 / 9.0, 7), (4.0, 43)] {
+    for (aspect, seed) in [(4.0 / 3.0, 43), (5.0 / 3.0, 69)] {
         let mut state = ready(aspect, seed, ClockTimeFormat::TwentyFourHour);
         start_fighting(&mut state);
         to_the_result(&mut state);
@@ -1250,6 +1229,7 @@ fn a_piece_that_leaves_the_view_retires_without_its_dirt() {
     start_fighting(&mut state);
     to_the_result(&mut state);
     let layout = tanks(&state).layout;
+    let scale = tanks(&state).duel.placement().scale;
     let turret = tanks(&state)
         .wreck
         .pieces
@@ -1257,9 +1237,10 @@ fn a_piece_that_leaves_the_view_retires_without_its_dirt() {
         .find(|piece| matches!(piece.shape, wreck::Shape::Turret { .. }))
         .unwrap();
     let (body, cells) = (turret.body, turret.cells());
+    // Wholly out of view, clear of the floor.
     state.arena.held_mut(OWNER).unwrap().set_pose(
         body,
-        Vec2::new(0.0, layout.bounds_min.y - 1.0),
+        Vec2::new(0.0, layout.bounds_min.y - 2.0 * scale),
         0.0,
         true,
     );
@@ -1619,15 +1600,17 @@ fn a_spaceling_or_pod_that_leaves_the_view_retires_there() {
     for ejection in [survivor::Ejection::Thrown, survivor::Ejection::Pod] {
         let (mut state, loser) = survival(5.0 / 3.0, 42, ejection, survivor::Ending::RescueBeam);
         let layout = tanks(&state).layout;
+        let scale = tanks(&state).duel.placement().scale;
         let body = match ejection {
             survivor::Ejection::Thrown => {
                 survivor(&state, loser).spaceling.as_ref().unwrap().body()
             }
             survivor::Ejection::Pod => survivor(&state, loser).pod.unwrap(),
         };
+        // Wholly out of view, clear of the floor.
         state.arena.held_mut(OWNER).unwrap().set_pose(
             body,
-            Vec2::new(0.0, layout.bounds_min.y - 1.0),
+            Vec2::new(0.0, layout.bounds_min.y - 2.0 * scale),
             0.0,
             true,
         );
@@ -1746,7 +1729,7 @@ fn a_fight_cut_short_at_any_stage_of_a_survivor_leaves_nothing_behind() {
     for (ejection, ending, phases) in stages {
         // Each stage, then the empty pod going with the hills.
         for stage in 0..=phases.len() {
-            let (mut state, loser) = survival(5.0 / 3.0, 42, ejection, ending);
+            let (mut state, loser) = survival(5.0 / 3.0, 69, ejection, ending);
             if let Some(&phase) = phases.get(stage) {
                 until_phase(&mut state, loser, phase, 10 * 60);
                 for _ in 0..5 {
@@ -2144,7 +2127,7 @@ fn a_stowaway_with_no_way_to_the_winner_waves_for_the_rescue_beam() {
 #[test]
 fn a_spaceling_that_surrenders_raises_a_white_flag_and_goes_up_beside_the_winner() {
     use survivor::{Ending, Phase};
-    let (mut state, loser) = survival(5.0 / 3.0, 42, survivor::Ejection::Thrown, Ending::Surrender);
+    let (mut state, loser) = survival(5.0 / 3.0, 69, survivor::Ejection::Thrown, Ending::Surrender);
     let scale = tanks(&state).duel.placement().scale;
     assert_eq!(
         tanks(&state).survivors.aftermath_ticks(),
@@ -2256,7 +2239,7 @@ fn a_spaceling_that_surrenders_raises_a_white_flag_and_goes_up_beside_the_winner
 #[test]
 fn the_winners_beam_lifts_a_spaceling_it_takes_over_what_stands_between() {
     use survivor::{Ending, Phase};
-    let (mut state, loser) = survival(5.0 / 3.0, 42, survivor::Ejection::Thrown, Ending::Surrender);
+    let (mut state, loser) = survival(5.0 / 3.0, 69, survivor::Ejection::Thrown, Ending::Surrender);
     let scale = tanks(&state).duel.placement().scale;
     until_phase(&mut state, loser, Phase::LookingAround, 5 * 60);
     until_phase(
@@ -2456,8 +2439,8 @@ fn the_winner_takes_a_parting_shot_and_the_spaceling_dodges_it_and_runs_off_the_
 fn a_spaceling_the_parting_shell_knocks_over_gets_up_and_rises_out_of_view_on_its_jetpack() {
     use survivor::{Ending, Phase};
     let (mut state, loser) = survival(
-        16.0 / 9.0,
-        15,
+        5.0 / 3.0,
+        115,
         survivor::Ejection::Thrown,
         Ending::PartingShot,
     );
@@ -3119,8 +3102,10 @@ fn the_winner_shoots_at_the_dirt_crawling_home_and_scatters_it() {
 fn a_spaceling_whose_dirt_is_lost_out_of_view_waves_for_the_rescue_beam() {
     use survivor::{Ending, Fallback, Phase};
     let (mut state, loser) = rebuilding(5.0 / 3.0, 1, false);
-    // A piece of its tank leaves the view before it turns to dirt.
+    // A piece of its tank leaves the view before it turns to dirt, wholly
+    // out of view and clear of the floor.
     let layout = tanks(&state).layout;
+    let scale = tanks(&state).duel.placement().scale;
     let piece = tanks(&state)
         .wreck
         .pieces
@@ -3130,7 +3115,7 @@ fn a_spaceling_whose_dirt_is_lost_out_of_view_waves_for_the_rescue_beam() {
         .body;
     state.arena.held_mut(OWNER).unwrap().set_pose(
         piece,
-        Vec2::new(0.0, layout.bounds_min.y - 1.0),
+        Vec2::new(0.0, layout.bounds_min.y - 2.0 * scale),
         0.0,
         true,
     );

@@ -70,9 +70,10 @@ pub const POPULATION: Population = Population {
 };
 
 /// How far apart the CPUs fight, in the duel's units. A learning CPU's 50°
-/// arc rises about 0.3 of the range, and the face starts about 17 units over
-/// the hills, so at Scorched Earth's own 18 to 32 units every shell passes
-/// below it. From about 72 units apart, the arcs meet the digits beside the
+/// arc rises about 0.3 of the range, and on the cabinet the face starts about
+/// 16 units over the hills, so at Scorched Earth's own 18 to 32 units every
+/// shell passes below it there. On the HyperPixel it starts about 7 units
+/// over them. From about 72 units apart, the arcs meet the digits beside the
 /// colon.
 const RANGE: FiringRange = FiringRange {
     near: 72.0,

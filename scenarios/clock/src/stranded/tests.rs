@@ -691,8 +691,8 @@ fn on_the_floor_it_runs_out_from_under_the_bars_it_can_get_clear_of() {
 
 #[test]
 fn a_bar_that_knocks_it_down_on_the_floor_leaves_it_to_get_up() {
-    // A bar seed 2 brings down beside it catches it a glancing blow.
-    let mut state = falling_on_the_floor(2, 218.4);
+    // A bar seed 23 brings down beside it catches it a glancing blow.
+    let mut state = falling_on_the_floor(23, 218.4);
     assert!(through_falling(&mut state));
     let visitor = spaceling(&state);
     let knockdown = spec(visitor.scale).balance.knockdown_velocity_change;
@@ -704,8 +704,8 @@ fn a_bar_that_knocks_it_down_on_the_floor_leaves_it_to_get_up() {
 
 #[test]
 fn a_bar_that_comes_down_on_it_kills_it_and_it_turns_to_dirt_where_grass_takes_root() {
-    // Seed 2 brings a bar down on it squarely.
-    let mut state = falling_on_the_floor(2, 109.2);
+    // Seed 23 brings a bar down on it squarely.
+    let mut state = falling_on_the_floor(23, 109.2);
     state.config.events.grass = true;
     let added = state
         .soil
