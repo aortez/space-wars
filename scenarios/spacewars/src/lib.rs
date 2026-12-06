@@ -6584,13 +6584,13 @@ fn render_state_with_camera(
 
     for debris in &state.debris {
         match options.debris_style {
-            DebrisRenderStyle::Full => render_debris(&mut frame, debris),
+            DebrisRenderStyle::Full => render_debris(&mut frame, debris, None),
             DebrisRenderStyle::SimpleMarks => render_debris_mark(&mut frame, debris),
         }
     }
 
     if options.show_particles {
-        render_particles(&mut frame, state);
+        render_particles(&mut frame, state, None);
     }
 
     if options.show_ship_labels {
@@ -6803,7 +6803,85 @@ fn exhaust_color(color: Color) -> RenderColor {
     )
 }
 
-fn render_debris(frame: &mut RenderFrame, debris: &DebrisState) {
+/// Draws a piece of debris, and leaves it out when all of it lies outside
+/// `view`. Its shape depends on its kind, so the test is on what it drew.
+fn render_debris(
+    frame: &mut RenderFrame,
+    debris: &DebrisState,
+    view: Option<engine_common::RenderRect>,
+) {
+    let Some(view) = view else {
+        draw_debris(frame, debris);
+        return;
+    };
+    let layers = frame.layers.len();
+    let first = frame
+        .layers
+        .iter()
+        .find(|layer| layer.z == DEBRIS_LAYER)
+        .map_or(0, |layer| layer.primitives.len());
+    draw_debris(frame, debris);
+    let Some(layer) = frame.layers.iter_mut().find(|l| l.z == DEBRIS_LAYER) else {
+        return;
+    };
+    if layer.primitives[first..]
+        .iter()
+        .all(|primitive| primitive_outside(primitive, view))
+    {
+        layer.primitives.truncate(first);
+        // Debris draws only on its own layer. If that layer is new, it is
+        // the last one and now empty.
+        frame.layers.truncate(layers);
+    }
+}
+
+/// Whether a filled or outlined shape lies wholly outside `view`. An
+/// outline's joins can reach well past its width, so an outlined polygon is
+/// given the wide margin the GPU scene's stroke culling gives it. Lines and
+/// text are never left out here.
+fn primitive_outside(primitive: &RenderPrimitive, view: engine_common::RenderRect) -> bool {
+    match primitive {
+        RenderPrimitive::Polygon(polygon) => {
+            let Some((min, max)) = point_bounds(&polygon.points) else {
+                return false;
+            };
+            let margin = polygon.stroke.map_or(0.0, |stroke| {
+                4.0 * (max.x - min.x + max.y - min.y + stroke.width)
+            });
+            bounds_outside(min, max, margin, view)
+        }
+        RenderPrimitive::Circle(circle) => {
+            let reach = circle.radius + circle.stroke.map_or(0.0, |stroke| stroke.width);
+            bounds_outside(circle.center, circle.center, reach, view)
+        }
+        RenderPrimitive::Line(_) | RenderPrimitive::Text(_) => false,
+    }
+}
+
+fn point_bounds(points: &[RenderPoint]) -> Option<(RenderPoint, RenderPoint)> {
+    let first = *points.first()?;
+    Some(points.iter().fold((first, first), |(min, max), p| {
+        (
+            RenderPoint::new(min.x.min(p.x), min.y.min(p.y)),
+            RenderPoint::new(max.x.max(p.x), max.y.max(p.y)),
+        )
+    }))
+}
+
+/// Whether the box from `min` to `max`, grown by `margin`, misses `view`.
+fn bounds_outside(
+    min: RenderPoint,
+    max: RenderPoint,
+    margin: f32,
+    view: engine_common::RenderRect,
+) -> bool {
+    max.x + margin < view.min.x
+        || min.x - margin > view.max.x
+        || max.y + margin < view.min.y
+        || min.y - margin > view.max.y
+}
+
+fn draw_debris(frame: &mut RenderFrame, debris: &DebrisState) {
     if debris.dead || debris.radius <= 0.0 {
         return;
     }
@@ -6916,8 +6994,22 @@ fn render_debris_mark(frame: &mut RenderFrame, debris: &DebrisState) {
     );
 }
 
-fn render_particles(frame: &mut RenderFrame, state: &SpacewarsState) {
+/// Draws the particles, leaving out those wholly outside `view`. A particle is
+/// a filled triangle with no outline, so its corners bound it.
+fn render_particles(
+    frame: &mut RenderFrame,
+    state: &SpacewarsState,
+    view: Option<engine_common::RenderRect>,
+) {
     for particle in &state.particles {
+        if let Some(view) = view {
+            let [a, b, c] = particle.points.map(render_point);
+            let min = RenderPoint::new(a.x.min(b.x).min(c.x), a.y.min(b.y).min(c.y));
+            let max = RenderPoint::new(a.x.max(b.x).max(c.x), a.y.max(b.y).max(c.y));
+            if bounds_outside(min, max, 0.0, view) {
+                continue;
+            }
+        }
         frame.push_primitive(
             PARTICLE_LAYER,
             RenderPrimitive::Polygon(RenderPolygon {
@@ -10761,6 +10853,120 @@ mod tests {
         step(&mut state, &[]);
 
         assert_vec_close(state.particles[0].velocity, expected_velocity);
+    }
+
+    #[test]
+    fn a_view_leaves_out_only_particles_and_debris_wholly_outside_it() {
+        let mut state = init_deathmatch_no_asteroids();
+        state.particles.clear();
+        state.debris.clear();
+        let view = engine_common::RenderRect {
+            min: RenderPoint::new(-100.0, -50.0),
+            max: RenderPoint::new(100.0, 50.0),
+        };
+        // Inside, across an edge, just beyond an edge and far away.
+        for center in [
+            Vec2::ZERO,
+            Vec2::new(100.5, 0.0),
+            Vec2::new(-30.0, 50.9),
+            Vec2::new(101.2, 10.0),
+            Vec2::new(0.0, -52.5),
+            Vec2::new(400.0, -300.0),
+        ] {
+            state.particles.push(ParticleState::new(
+                test_particle_points(center),
+                Vec2::ZERO,
+                Color::WHITE,
+            ));
+            let debris = |kind, radius| {
+                DebrisState::new(
+                    kind,
+                    center,
+                    Vec2::new(10.0, 0.0),
+                    radius,
+                    1.0,
+                    Color::WHITE,
+                )
+            };
+            let mut fragment = debris(DebrisKind::Fragment, 1.5);
+            fragment.fragment_shape = Some([
+                Vec2::new(-1.5, 0.0),
+                Vec2::new(1.0, -1.0),
+                Vec2::new(1.0, 1.2),
+            ]);
+            let shell = debris(DebrisKind::Shell, CANNON_SHELL_RADIUS);
+            let mut rail = shell;
+            rail.rail_launched = true;
+            state
+                .debris
+                .extend([debris(DebrisKind::Asteroid, 2.0), fragment, shell, rail]);
+        }
+        let draw = |view| {
+            let mut frame = RenderFrame::default();
+            for debris in &state.debris {
+                render_debris(&mut frame, debris, view);
+            }
+            render_particles(&mut frame, &state, view);
+            frame
+        };
+        let (full, culled) = (draw(None), draw(Some(view)));
+        for z in [DEBRIS_LAYER, PARTICLE_LAYER] {
+            let primitives = |frame: &RenderFrame| -> Vec<RenderPrimitive> {
+                frame
+                    .layers
+                    .iter()
+                    .filter(|layer| layer.z == z)
+                    .flat_map(|layer| layer.primitives.clone())
+                    .collect()
+            };
+            let (all, kept) = (primitives(&full), primitives(&culled));
+            assert!(!kept.is_empty() && kept.len() < all.len(), "layer {z}");
+            let mut kept = kept.iter().peekable();
+            for primitive in &all {
+                if kept.peek() == Some(&primitive) {
+                    kept.next();
+                    continue;
+                }
+                // Left out, so no part of it reaches the view, its outline
+                // included.
+                let (points, width) = match primitive {
+                    RenderPrimitive::Polygon(polygon) => (
+                        polygon.points.clone(),
+                        polygon.stroke.map_or(0.0, |stroke| stroke.width),
+                    ),
+                    RenderPrimitive::Circle(circle) => {
+                        let r = circle.radius;
+                        let c = circle.center;
+                        (
+                            vec![
+                                RenderPoint::new(c.x - r, c.y - r),
+                                RenderPoint::new(c.x + r, c.y + r),
+                            ],
+                            circle.stroke.map_or(0.0, |stroke| stroke.width),
+                        )
+                    }
+                    other => panic!("unexpected {other:?}"),
+                };
+                let below = |f: fn(&RenderPoint) -> f32, edge: f32| {
+                    points.iter().all(|p| f(p) < edge - width)
+                };
+                let above = |f: fn(&RenderPoint) -> f32, edge: f32| {
+                    points.iter().all(|p| f(p) > edge + width)
+                };
+                assert!(
+                    below(|p| p.x, view.min.x)
+                        || above(|p| p.x, view.max.x)
+                        || below(|p| p.y, view.min.y)
+                        || above(|p| p.y, view.max.y),
+                    "{primitive:?}"
+                );
+            }
+            assert!(kept.next().is_none(), "drawing order changed in layer {z}");
+        }
+        // Debris that is all outside the view leaves no empty layer behind.
+        let mut frame = RenderFrame::default();
+        render_debris(&mut frame, state.debris.last().unwrap(), Some(view));
+        assert!(frame.layers.is_empty());
     }
 
     #[test]

@@ -597,6 +597,19 @@ impl MaterialMissionClientScenario {
         frames
     }
 
+    /// The same picture, with its polygons' points in vectors from `points`.
+    fn frames_pooled(
+        &self,
+        viewport: Viewport,
+        points: &mut engine_common::RenderPointPool,
+    ) -> Vec<RenderFrame> {
+        let mut frames = self
+            .sortie
+            .frames_with_storage(viewport, true, Some(points));
+        self.append_controller_hud(&mut frames, viewport);
+        frames
+    }
+
     fn learned_diagnostic(&self, seat: usize) -> String {
         match &self.learned {
             Some(host) if self.pilots[seat].learned_transfer() => {
