@@ -442,6 +442,76 @@ fn the_minimap_marks_each_tank_above_where_it_stands_until_it_is_destroyed() {
     assert_eq!(lines(&leaders, colors[1]).len(), 1);
 }
 
+/// A seat sees each live tank, in id order, as the minimap and the tank's
+/// health bar show it to a player: whether the tank opposes the seat, the
+/// planet whose claim counts it, where its chassis and its barrel's pivot are,
+/// and what its armor has left. It has a tank in sight only while it is
+/// aboard a ship whose queries are ready, within `MISSION_TANK_SIGHT` of the
+/// tank, and the first solid on the line from the ship to the tank is that
+/// tank.
+#[test]
+fn a_seat_sees_each_tank_as_its_minimap_and_health_bar_show_it() {
+    let mut state = garrison(2);
+    let east = place(&mut state, Vec2::X, GOVERNMENT);
+    let west = place(&mut state, -Vec2::X, FIRST);
+    idle(&mut state, 60);
+    let laser = TankDamage {
+        tick: state.world.tick + 1,
+        cause: TankDamageCause::Laser,
+        amount: 25.0,
+        source: Some(SECOND),
+    };
+    state.world.physics.tanks.damage(east, laser);
+    // The first seat's ship hangs over the eastern tank, beyond its guard's
+    // reach and too far from the western one to look for it. The second
+    // seat's ship, landed between them, is near enough to look for both, but
+    // the planet stands in the way.
+    let planet = state.world.planets[0];
+    let over = planet.position + Vec2::X * (planet.radius + 200.0);
+    let ship = &mut state.world.ships[0];
+    ship.position = over - crate::SHIP_PIVOT;
+    ship.velocity = Vec2::ZERO;
+    ship.rotation_radians = 0.0;
+    ship.direction = Vec2::Y;
+    let body = state.world.physics.ship_body(0);
+    let world = &mut state.world.physics.world;
+    assert!(world.set_pose(body, over, 0.0, true));
+    assert!(world.set_velocity(body, Vec2::ZERO, 0.0, true));
+    idle(&mut state, 1);
+    for seat in 0..2 {
+        let o = state.mission_observation(seat, None);
+        assert!(o.tanks.len() == 2 && o.tanks.is_sorted_by_key(|tank| tank.id));
+        for seen in &o.tanks {
+            let tank = state.world.tank_snapshot(seen.id).unwrap();
+            let chassis = tank.assembly.chassis;
+            assert_eq!(seen.motion.position, chassis.position);
+            assert_eq!(seen.motion.velocity, chassis.linear_velocity);
+            assert_eq!(seen.mount, tank.mount_position);
+            assert_eq!(seen.planet, Some(0));
+        }
+        let seen = |id| *o.tanks.iter().find(|tank| tank.id == id).unwrap();
+        let [eastern, western] = [seen(east), seen(west)];
+        let ship = o.local.combat.recovery.flight.pilot.ship.position;
+        let near = |position: Vec2| {
+            ship.distance_to(position) < crate::surface_sortie::mission::MISSION_TANK_SIGHT
+        };
+        let looks = [near(eastern.motion.position), near(western.motion.position)];
+        assert_eq!(looks, [true, seat == 1], "{seat}");
+        assert!(eastern.hostile);
+        assert_eq!(western.hostile, seat == 1);
+        assert_eq!(eastern.health_fraction, 0.75);
+        assert_eq!(western.health_fraction, 1.0);
+        assert_eq!(eastern.visible, seat == 0, "{seat}");
+        assert!(!western.visible, "{seat}");
+    }
+    // Until the world's queries are rebuilt, no seat has a tank in sight.
+    state.world.physics.material_queries_dirty = true;
+    for seat in 0..2 {
+        let o = state.mission_observation(seat, None);
+        assert!(o.tanks.iter().all(|tank| !tank.visible), "{seat}");
+    }
+}
+
 #[test]
 fn clearing_the_last_hostile_tank_lets_the_claim_finish_beside_a_flying_ship() {
     let mut state = garrison(2);

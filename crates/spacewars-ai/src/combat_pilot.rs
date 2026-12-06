@@ -437,7 +437,7 @@ impl RulePilotV4 {
         }
     }
 }
-fn turn(o: &CombatObservationV2, direction: Vec2) -> f32 {
+pub(crate) fn turn(o: &CombatObservationV2, direction: Vec2) -> f32 {
     let f = &o.recovery.flight;
     let p = &f.pilot;
     let error = shortest_heading_error(direction.rotate_radians(-p.ship.angle));

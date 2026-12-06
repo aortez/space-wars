@@ -120,6 +120,37 @@ pub struct MissionObservationV1 {
     /// Actual opponent motion, including during on-foot or pod recovery.
     /// Weapon eligibility remains in the local combat observation.
     pub opponent: Option<MissionOpponent>,
+    /// Every live tank, in id order, as the minimap and each tank's health bar
+    /// show it to a player. Absent when there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tanks: Vec<MissionTank>,
+}
+
+/// How far from a seat's ship a tank's line of sight is asked, a little
+/// beyond the laser's reach of 250.
+pub const MISSION_TANK_SIGHT: f32 = 260.0;
+
+/// A live tank as a seat sees it: where its chassis is and how it moves, the
+/// planet whose claim counts it, what its armor has left, and whether the
+/// seat's ship has a clear line to it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct MissionTank {
+    pub id: crate::tanks::TankId,
+    /// Whether the tank opposes the seat. A government's tanks oppose both
+    /// seats.
+    pub hostile: bool,
+    /// The planet whose claim counts the tank as a ground unit, if one does.
+    pub planet: Option<usize>,
+    /// The chassis.
+    pub motion: PilotMotion,
+    /// The barrel's pivot, which the tank's guard measures its range from.
+    pub mount: Vec2,
+    /// Out of a full tank's health.
+    pub health_fraction: f32,
+    /// Whether the first solid along the line from the seat's ship to the
+    /// chassis is the tank. Asked only while the seat is aboard a ship whose
+    /// queries are ready, within [`MISSION_TANK_SIGHT`] of the tank.
+    pub visible: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -608,6 +639,7 @@ impl SurfaceSortieState {
                 .unwrap()
                 .vehicle_continuation = Some(continuation);
         }
+        let tanks = self.mission_tanks(player, &local.combat.recovery.flight.pilot);
         MissionObservationV1 {
             destination_cover: request
                 .destination_cover
@@ -650,7 +682,61 @@ impl SurfaceSortieState {
                     },
                 })
             }),
+            tanks,
         }
+    }
+
+    /// The live tanks as seat `player`, observed as `pilot`, sees them.
+    fn mission_tanks(&self, player: usize, pilot: &pilot::PilotObservationV1) -> Vec<MissionTank> {
+        let forces = self.surface_force_observations();
+        let owner = self.pilots[player].owner;
+        let aboard = pilot.queries_ready
+            && pilot.ship_available
+            && matches!(pilot.location, PilotLocation::Aboard(_));
+        self.world
+            .tank_ids()
+            .filter_map(|id| {
+                let tank = self.world.tank_snapshot(id)?;
+                let chassis = tank.assembly.chassis;
+                let delta = chassis.position - pilot.ship.position;
+                let visible = aboard
+                    && delta.length() > 0.01
+                    && delta.length() <= MISSION_TANK_SIGHT
+                    && self
+                        .world
+                        .physics
+                        .cast_laser(
+                            pilot.vehicle.0,
+                            pilot.ship.position,
+                            delta.normalized(),
+                            delta.length(),
+                        )
+                        .is_some_and(|hit| {
+                            matches!(
+                                hit.target,
+                                Some(physics::MechanicalEntity::Tank(entity))
+                                    if crate::tanks::TankId::of_entity(entity) == Some(id)
+                            )
+                        });
+                let force = surface_forces::SurfaceForceId::Ground(
+                    engine_rapier::world::PhysicsId::new(id.entity()),
+                );
+                Some(MissionTank {
+                    id,
+                    hostile: tank.allegiance.opposes(owner),
+                    planet: forces.iter().find(|f| f.id == force).map(|f| f.planet),
+                    motion: PilotMotion {
+                        position: chassis.position,
+                        velocity: chassis.linear_velocity,
+                        angle: chassis.angle,
+                        spin: chassis.angular_velocity,
+                    },
+                    mount: tank.mount_position,
+                    health_fraction: tank.health / crate::tanks::TANK_HEALTH,
+                    visible,
+                })
+            })
+            .collect()
     }
 }
 

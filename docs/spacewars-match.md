@@ -162,7 +162,9 @@ for three seconds scuttles a stranded full ship and allows ordinary recovery.
 Each physical pad retains its assigned seat; choosing a bot does not reassign
 the other pad. Human controls for a bot seat are ignored. A bot's view shows
 its current task. Mission bots select planets, land, walk or fly to flags and
-hatches, fight and recover using the same action interface as humans.
+hatches, fight and recover using the same action interface as humans. With no
+other planet to take for now, a bot burns the tanks that hold one with its
+laser from beyond their reach, and then claims the planet.
 
 ## Settings and historical comparisons
 
