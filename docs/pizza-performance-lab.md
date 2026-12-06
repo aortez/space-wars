@@ -98,13 +98,14 @@ then fades for 120 (2 seconds). Both ramps use smoothstep, `t²(3−2t)`, with
 zero strength at time 0 and 15 seconds. The existing scheduler counts unpaused
 60 Hz updates; the field uses that same phase and selected screen edge.
 
-Full strength is **0.30 world units per physics-second squared**, independent
-of ball mass. The longest playfield dimension is one world unit. The existing
-Rapier acceleration binding applies force proportional to each body's actual
-mass, alongside unchanged mutual attraction. Rapier integrates it over the
-existing `dt * WORLD_TIME_SCALE` step (0.9), including solver substeps. Thus a
-full-strength 60 Hz update contributes 0.0045 world units per physics-second
-of velocity before contacts. There is no additional time-scale multiplier.
+Full strength is **the ground's pull, 18 m/s² of physics time**
+(`engine_rapier::SURFACE_GRAVITY`), independent of ball mass. The playfield is
+60 m across its longest dimension, so that is 0.3 of it per physics-second
+squared. The existing Rapier acceleration binding applies force proportional to
+each body's actual mass, alongside unchanged mutual attraction. Rapier
+integrates it over the existing `dt * WORLD_TIME_SCALE` step (0.9), including
+solver substeps. Thus a full-strength 60 Hz update contributes 0.27 m/s of
+velocity before contacts. There is no additional time-scale multiplier.
 
 Held kinematic balls receive no field force. A released or cancelled ball
 responds on its first dynamic update, including during fade-out. Spawned balls

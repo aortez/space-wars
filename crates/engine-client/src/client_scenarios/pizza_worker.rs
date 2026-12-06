@@ -559,7 +559,7 @@ mod tests {
 
     fn pointer(phase: PointerPhase) -> Action {
         Action::Pointer(PointerAction {
-            position: RenderPoint::new(0.5, 0.28125),
+            position: RenderPoint::new(30.0, 16.875),
             phase,
         })
     }

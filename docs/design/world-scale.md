@@ -48,5 +48,5 @@ surface pulls 18 m/s².
 | Clock | Its own units: the room is 480 tall and pulls 400. The duck, Explosion's debris and the Tanks it hosts each pull a gravity of their own. Its spaceling is the engine's at 0.55 of its size, 0.99 m tall. | Moving, its camera first. |
 | Material Lab | Its own units, 400 | Moving. |
 | The material library's fixtures | 10 | Moving. |
-| Pizza | Its balls attract each other with a constant of their own. | To decide. |
+| Pizza | Meters, 18. Its balls are discs of wood 3.54 m deep, a depth at which Spacewars' constant pulls them as Pizza's own did. | At the scale. |
 | Chess, Line Mover, the NES games and Null | No physics | |

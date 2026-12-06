@@ -1,7 +1,9 @@
 //! Explicit, seeded normal-mode stress fixtures. Never selected by ordinary play.
 use super::*;
 
-pub const FIXTURE_VERSION: u32 = 1;
+/// Version 2 is in meters, 60 across the field's longest side. Version 1 was in
+/// the one-unit field.
+pub const FIXTURE_VERSION: u32 = 2;
 
 /// Healthy mixed-size bodies, separated initially into small, medium and large
 /// bands. Counter-moving larger bodies start real impact/fragment cascades.
@@ -28,9 +30,9 @@ pub fn mixed_size_fixture(
     let large = (population / 150).clamp(8, 32);
     let medium = (population / 40).clamp(16, 128);
     let small = population - large - medium;
-    add_band(&mut state, small, 0.02, 0.60, 0.002..=0.0035, 0.08)?;
-    add_band(&mut state, medium, 0.64, 0.78, 0.005..=0.008, 0.6)?;
-    add_band(&mut state, large, 0.82, 0.98, 0.012..=0.020, 3.0)?;
+    add_band(&mut state, small, 0.02, 0.60, 0.12..=0.21, 4.8)?;
+    add_band(&mut state, medium, 0.64, 0.78, 0.3..=0.48, 36.0)?;
+    add_band(&mut state, large, 0.82, 0.98, 0.72..=1.2, 180.0)?;
     Ok(state)
 }
 
@@ -64,7 +66,7 @@ fn add_band(
         let mut ball = state.allocate_ball(position, radius, color);
         ball.velocity = Vec2::new(
             if col % 2 == 0 { speed } else { -speed },
-            state.rng.random_range(-0.02..=0.02),
+            state.rng.random_range(-1.2..=1.2),
         );
         state.push_ball(ball);
     }
