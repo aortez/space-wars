@@ -23,7 +23,7 @@ Each thing has one size. Spacewars' pilot is the spaceling, and a scenario
 doesn't shrink or grow it, or anything else, to suit its camera. Spacewars,
 Scorched Earth and Clock are to share one tank, at Scorched Earth's size, so
 Spacewars' own tank, 4.4 m long, moves to it.
-[#899](https://github.com/aortez/space-wars/issues/899) tracks it.
+[#766](https://github.com/aortez/space-wars/issues/766) tracks it.
 
 In space, a planet pulls by Newton's law, with Spacewars' own constant,
 `engine_core::constants::GRAVITY`. A planet's weight for gravity isn't its
