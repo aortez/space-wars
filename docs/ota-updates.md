@@ -894,6 +894,26 @@ and actual radio/checkpoint state, then sets only `WirelessEnabled`, with a boun
 deadline. It does not invoke global networking control or change profiles. The
 controller requires a shutdown guard across its final activity check, command and
 readback; an unavailable guard or incomplete live-activity observation defers off.
+
+When an association fails, NetworkManager asks a secret agent for a new
+password. A kiosk has none, so the activation ends `no-secrets`, and
+NetworkManager stops auto-activating that profile until something activates it
+explicitly ([#908](https://github.com/aortez/space-wars/issues/908)). Every ten
+seconds the coordinator reads the Wi-Fi device with
+`network_observation::wifi`: its state, its own autoconnect setting and the
+saved profiles NetworkManager lists as available on it, without secrets. When
+Wi-Fi has stayed disconnected for a minute with a saved automatic
+infrastructure profile in range, `network_radio::activate` rechecks the radio,
+the device and the profile, then asks NetworkManager to activate only that
+profile on that device. The first attempt takes the profile NetworkManager's
+autoconnect would rank first; later attempts take turns. Retries back off from
+two minutes to every ten, and a connection resets them. Nothing is activated
+while Settings → Network holds setup or a checkpoint exists, while the radio is
+off, blocked or starting, after someone disconnects the device by hand, with
+more than one Wi-Fi device, or while a radio command is pending or has faulted.
+It works in both modes, including through a suspension for a change the
+service only observed. It never changes a profile, the radio or the device's
+autoconnect setting.
 The private policy record is schema 3; older schemas are rejected rather than
 silently reset. These records were unpublished and not installed on either
 kiosk during the initial policy fixtures described below.
