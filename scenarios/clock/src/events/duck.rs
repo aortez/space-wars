@@ -400,14 +400,14 @@ impl DuckEvent {
             count + usize::from(self.player.is_some()) + usize::from(self.brain_driven())
         };
         let world = if arena.idle() {
-            let config = crate::arena::world_config(gravity, self.radius);
+            let config = crate::arena::world_config(gravity, self.layout);
             arena.build(Owner::Visit, PhysicsWorld::new(config))
         } else {
-            // The visit's movement is calibrated for its own gravity, and the
-            // solver's tolerances for its character's size, as in a world it
-            // built. Residents take their own back once it has gone.
+            // The visit's movement is calibrated for its own gravity, as in a
+            // world it built. The solver's length unit stays the room's meter.
+            // Residents take their gravity back once it has gone.
             let world = arena.claim(Owner::Visit);
-            assert!(world.set_gravity(gravity) && world.set_length_unit(self.radius));
+            assert!(world.set_gravity(gravity));
             world
         };
         world.reserve(count + 2, count + 2, 0);

@@ -34,7 +34,7 @@ impl FloatWorld {
         let layout = drain.layout();
         let mut world = PhysicsWorld::new(PhysicsWorldConfig {
             gravity: Vec2::new(0.0, -400.0),
-            length_unit: layout.pitch,
+            length_unit: layout.meter(),
             max_ccd_substeps: 2,
             collect_events: false,
             ..PhysicsWorldConfig::default()
@@ -85,7 +85,7 @@ impl FloatWorld {
     pub fn responsive(layout: Layout, floor: &ResponsiveFloor) -> Self {
         let mut world = PhysicsWorld::new(PhysicsWorldConfig {
             gravity: Vec2::new(0.0, -400.0),
-            length_unit: layout.pitch,
+            length_unit: layout.meter(),
             max_ccd_substeps: 2,
             collect_events: false,
             ..PhysicsWorldConfig::default()

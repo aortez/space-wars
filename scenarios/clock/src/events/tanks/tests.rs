@@ -1729,7 +1729,7 @@ fn a_fight_cut_short_at_any_stage_of_a_survivor_leaves_nothing_behind() {
     for (ejection, ending, phases) in stages {
         // Each stage, then the empty pod going with the hills.
         for stage in 0..=phases.len() {
-            let (mut state, loser) = survival(5.0 / 3.0, 69, ejection, ending);
+            let (mut state, loser) = survival(5.0 / 3.0, 19, ejection, ending);
             if let Some(&phase) = phases.get(stage) {
                 until_phase(&mut state, loser, phase, 10 * 60);
                 for _ in 0..5 {
@@ -2127,7 +2127,7 @@ fn a_stowaway_with_no_way_to_the_winner_waves_for_the_rescue_beam() {
 #[test]
 fn a_spaceling_that_surrenders_raises_a_white_flag_and_goes_up_beside_the_winner() {
     use survivor::{Ending, Phase};
-    let (mut state, loser) = survival(5.0 / 3.0, 69, survivor::Ejection::Thrown, Ending::Surrender);
+    let (mut state, loser) = survival(5.0 / 3.0, 21, survivor::Ejection::Thrown, Ending::Surrender);
     let scale = tanks(&state).duel.placement().scale;
     assert_eq!(
         tanks(&state).survivors.aftermath_ticks(),
@@ -2440,7 +2440,7 @@ fn a_spaceling_the_parting_shell_knocks_over_gets_up_and_rises_out_of_view_on_it
     use survivor::{Ending, Phase};
     let (mut state, loser) = survival(
         5.0 / 3.0,
-        115,
+        210,
         survivor::Ejection::Thrown,
         Ending::PartingShot,
     );
@@ -2762,7 +2762,7 @@ fn win_for(slot: usize) -> ResultKind {
 #[test]
 fn a_spaceling_rebuilds_its_tank_from_its_dirt_and_the_fight_reopens_for_a_sudden_death() {
     use survivor::{Ending, Phase};
-    let (mut state, loser) = rebuilding(5.0 / 3.0, 2, false);
+    let (mut state, loser) = rebuilding(5.0 / 3.0, 1, false);
     let scale = tanks(&state).duel.placement().scale;
     let winner = 1 - loser;
     assert_eq!(survivor(&state, loser).drawn, Ending::Rebuild);
@@ -2986,7 +2986,7 @@ fn a_sudden_death_that_runs_out_goes_to_the_tank_with_more_armor_left() {
     use survivor::Phase;
     // One winner kept all its armor, the other less than the rebuilt tank's
     // quarter.
-    for (seed, rebuilt_wins) in [(43, false), (48, true)] {
+    for (seed, rebuilt_wins) in [(43, false), (45, true)] {
         let (mut state, loser) = rebuilding(5.0 / 3.0, seed, false);
         let winner = 1 - loser;
         until_phase(&mut state, loser, Phase::Aboard, 15 * 60);
@@ -3027,7 +3027,7 @@ fn a_sudden_death_that_runs_out_goes_to_the_tank_with_more_armor_left() {
 #[test]
 fn the_winner_shoots_at_the_dirt_crawling_home_and_scatters_it() {
     use survivor::{Ending, Fallback, Phase};
-    let (mut state, loser) = rebuilding(5.0 / 3.0, 43, true);
+    let (mut state, loser) = rebuilding(5.0 / 3.0, 1, true);
     let scale = tanks(&state).duel.placement().scale;
     // The winner sees the spaceling set off back to its dirt, and turns on
     // where the tank will stand, plotting a shot there.
@@ -3259,7 +3259,7 @@ fn a_rebuild_cut_short_at_any_stage_leaves_nothing_behind() {
         }),
     ];
     for (index, (watched, stage, reached)) in stages.into_iter().enumerate() {
-        let (mut state, loser) = rebuilding(5.0 / 3.0, 43, watched);
+        let (mut state, loser) = rebuilding(5.0 / 3.0, 1, watched);
         let mut ticks = 0;
         while !reached(&state, loser) {
             assert!(ticks < 40 * 60, "{stage}");

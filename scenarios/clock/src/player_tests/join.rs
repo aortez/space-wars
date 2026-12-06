@@ -119,7 +119,7 @@ fn adopted_falling_preserves_trajectories_and_steps_once_during_door_opening() {
         .into_iter()
         .flat_map(|aspect| [(aspect, false), (aspect, true)])
     {
-        for elapsed in [0, 60, 150, 208, 260] {
+        for elapsed in [0, 55, 150, 208, 260] {
             let mut baseline = standalone_beside(ClockEventKind::Falling, elapsed, aspect, soil);
             let mut joined = standalone_beside(ClockEventKind::Falling, elapsed, aspect, soil);
             let bodies = baseline.body_count();

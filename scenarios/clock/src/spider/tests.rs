@@ -1396,8 +1396,8 @@ fn a_text_marquee_sweeps_the_face_past_the_rails_and_the_spider_stays_in_the_roo
 
 #[test]
 fn the_arenas_own_settings_return_when_a_visit_leaves_beside_the_spider() {
-    // At this width the duck's gravity differs from Clock's, so both the
-    // gravity and the solver's length scale show the visit.
+    // At this width the duck's gravity differs from Clock's, so the gravity
+    // shows the visit. The solver's length unit stays the room's meter.
     let aspect = 4.0;
     let mut state = clock_with(
         aspect,
@@ -1411,7 +1411,7 @@ fn the_arenas_own_settings_return_when_a_visit_leaves_beside_the_spider() {
     }
     assert_eq!(state.admit_spider(on_floor_clear_of_balls(layout)), Ok(()));
     drive_until(&mut state, 60, grip(), on_floor_still, "lands");
-    let own = (-crate::arena::MECHANICS_GRAVITY, layout.pitch);
+    let own = (-crate::arena::MECHANICS_GRAVITY, layout.meter());
     let settings = |state: &ClockState| {
         let world = state.arena.world().expect("the fixture keeps the world");
         (world.gravity().y, world.length_unit())
@@ -1428,7 +1428,7 @@ fn the_arenas_own_settings_return_when_a_visit_leaves_beside_the_spider() {
         ticks += 1;
         assert!(ticks < 6000, "the visit ends");
         if state.arena.holds(Owner::Visit) {
-            assert_ne!(settings(&state), own, "the visit brings its own");
+            assert_ne!(settings(&state), own, "the visit brings its own gravity");
             visited = true;
         }
     }

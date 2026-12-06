@@ -486,12 +486,12 @@ impl PanelAuthority {
 }
 
 /// The settings every arena world is built with. Whoever builds it chooses its
-/// gravity and the solver's length scale, and a visit that enters it later
-/// sets its own until it leaves.
-pub(crate) fn world_config(gravity: Vec2, length_unit: f32) -> PhysicsWorldConfig {
+/// gravity, and a visit that enters it later sets its own until it leaves. The
+/// solver's length unit is a meter of `layout`, whoever holds the world.
+pub(crate) fn world_config(gravity: Vec2, layout: Layout) -> PhysicsWorldConfig {
     PhysicsWorldConfig {
         gravity,
-        length_unit,
+        length_unit: layout.meter(),
         max_ccd_substeps: 2,
         collect_events: false,
         ..PhysicsWorldConfig::default()
@@ -506,7 +506,7 @@ pub(crate) const MECHANICS_GRAVITY: f32 = 400.0;
 /// The settings of a world no visit holds: a standalone Falling or Explosion
 /// world, or the residents' own.
 pub(crate) fn mechanics_config(layout: Layout) -> PhysicsWorldConfig {
-    world_config(Vec2::new(0.0, -MECHANICS_GRAVITY), layout.pitch)
+    world_config(Vec2::new(0.0, -MECHANICS_GRAVITY), layout)
 }
 
 /// The collision group of a visit's first crow. The magpie shares it: it
@@ -828,8 +828,8 @@ impl ClockArena {
     /// visits and events have finished and only residents hold it. A resting
     /// resident that lies beyond the new view's edges moves in just far
     /// enough to lie within them, keeping its height, angle and motion, so
-    /// the world creates, heals and resets nothing. The solver's length scale
-    /// becomes the new layout's, as a world built for it would have. Soil
+    /// the world creates, heals and resets nothing. The solver's length unit
+    /// becomes the new layout's meter, as a world built for it would have. Soil
     /// keeps its own coordinates and accounts what a narrower view loses.
     ///
     /// A resident that could only come in by landing in another resident or
@@ -905,7 +905,7 @@ impl ClockArena {
                 ));
                 moved += 1;
             }
-            assert!(world.set_length_unit(layout.pitch));
+            assert!(world.set_length_unit(layout.meter()));
             self.fitted = None;
             if moved == 0 {
                 Remap::Exact
@@ -970,10 +970,10 @@ impl ClockArena {
 
     /// While only residents, the spider and the crow hold the arena, its
     /// world has the settings they would build it with: Clock's own gravity,
-    /// and the length scale of `layout`, the one they last fitted. A visit
-    /// that entered set its own for as long as it held the arena. The run
-    /// calls this once per tick that moves time, just before the arena's
-    /// step.
+    /// and a meter of `layout`, the one they last fitted, as its length unit.
+    /// A visit that entered set its own gravity for as long as it held the
+    /// arena. The run calls this once per tick that moves time, just before
+    /// the arena's step.
     pub fn bind_settings(&mut self, layout: Layout) {
         let Some(world) = &mut self.world else {
             return;

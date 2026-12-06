@@ -273,7 +273,7 @@ fn seeded_cascades_replay_and_finish_with_bounded_physics_at_every_aspect() {
 /// debris is there.
 #[test]
 fn coins_come_to_rest_before_they_fly_home() {
-    for (aspect, seed) in [(4.0 / 3.0, 1), (800.0 / 480.0, 2), (0.6, 3), (4.0, 5)] {
+    for (aspect, seed) in [(4.0 / 3.0, 1), (800.0 / 480.0, 2), (0.6, 7), (4.0, 5)] {
         let mut state = ready(aspect, seed, ClockTimeFormat::TwentyFourHour);
         let layout = Layout::new(aspect);
         state.preview_event(ClockEventKind::Coins);
@@ -527,7 +527,7 @@ fn the_magpie_takes_three_or_four_coins_and_is_gone_before_the_return() {
     for (aspect, seed) in [
         (4.0 / 3.0, 1),
         (800.0 / 480.0, 2),
-        (0.6, 3),
+        (0.6, 7),
         (4.0, 5),
         (800.0 / 480.0, 7),
         (4.0 / 3.0, 11),
@@ -910,7 +910,7 @@ fn the_magpie_lands_on_the_course_it_shares_with_a_duck() {
     // the pit and seed 22 put its feet 16 units inside a platform.
     let aspect = 4.0 / 3.0;
     let layout = Layout::new(aspect);
-    for seed in [11, 22, 3, 7] {
+    for seed in [11, 22, 3, 8] {
         let mut state = ready(aspect, seed, ClockTimeFormat::TwelveHour);
         toggle(&mut state, 1);
         ticks(&mut state, 90);

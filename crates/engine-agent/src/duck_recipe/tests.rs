@@ -87,7 +87,7 @@ fn random_controls_replay_and_the_scripted_baseline_repeats_from_both_doors() {
     let result = scripted();
     assert_eq!(result, scripted());
     assert_eq!(result.episodes, 2);
-    assert_eq!(result.score.terms(), [1, 2, 12, 1, 1378]);
+    assert_eq!(result.score.terms(), [1, 2, 12, 1, 1371]);
     let pair = &result.pairs[0];
     assert_eq!(result.score, pair.left.score.min(pair.right.score));
     for case in pairs[0] {

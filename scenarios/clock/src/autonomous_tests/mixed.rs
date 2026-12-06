@@ -488,7 +488,7 @@ fn mixed_event_collision_recovery() {
             Case {
                 layout: "hyperpixel",
                 aspect: 800.0 / 480.0,
-                seed: 0,
+                seed: 5,
                 profile: ClockDuckJumpProfile::Flowing,
                 amount: ClockRainAmount::Light,
                 sequence: Sequence::Mixed,

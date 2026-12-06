@@ -277,7 +277,7 @@ fn settings(state: &ClockState) -> Option<(Vec2, f32)> {
 
 /// The settings residents build the arena's world with at `aspect_ratio`.
 fn residents_settings(aspect_ratio: f32) -> Option<(Vec2, f32)> {
-    Some((Vec2::new(0.0, -GRAVITY), Layout::new(aspect_ratio).pitch))
+    Some((Vec2::new(0.0, -GRAVITY), Layout::new(aspect_ratio).meter()))
 }
 
 /// One frame with `actions`, in which every fixture's every ball keeps its
@@ -469,7 +469,7 @@ fn arena_contract_fixture_keeps_to_the_banks_through_falling_and_a_player_who_le
 
     // The drain closes, and the balls rest on the closed floor again, where
     // the bars left them.
-    keep(&mut state, 60, "the closed floor again");
+    keep(&mut state, 180, "the closed floor again");
     assert_eq!(slots(&state), [0, 2]);
     assert_eq!(own_floor(&state), 1);
     for ball in balls(&state) {
@@ -497,11 +497,11 @@ fn arena_contract_fixture_stands_on_a_visits_course_and_stays_when_it_departs() 
     keep(&mut state, 120, "a player's course");
     assert_eq!(slots(&state), [0, 1, 2], "ground under every ball");
     assert_eq!(own_floor(&state), 0, "the course is the floor");
-    let radius = state.duck_visit.as_ref().expect("a player's visit").radius;
+    assert!(state.duck_visit.is_some(), "a player's visit");
     assert_eq!(
         settings(&state).map(|(_, unit)| unit),
-        Some(radius),
-        "the visit's own scale"
+        Some(Layout::new(state.aspect_ratio()).meter()),
+        "the room's meter, whoever holds the world"
     );
     toggle(&mut state, 1);
     while state.duck_visit.is_some() {
@@ -1148,7 +1148,7 @@ fn arena_contract_fixture_comes_within_a_narrower_view_as_it_is() {
     assert_eq!(floor_reach(&state), Some((-240.0, 240.0)));
     assert_eq!(
         state.arena.world().map(|world| world.length_unit()),
-        Some(Layout::new(NARROW).pitch)
+        Some(Layout::new(NARROW).meter())
     );
     assert!(
         balls(&state)

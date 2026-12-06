@@ -6165,9 +6165,9 @@ Its module comment states the rules, and `arena_contract.rs` holds them:
   run: retained soil, and the development arena fixtures. The first claim
   builds the world and the last to let go takes it away. Each owner's bodies
   take identities from its own ranges in `arena::ids::canonical`, and an owner
-  that lets go takes only those. A visit brings its own gravity and solver
-  scale while it holds the arena, and the residents' own return once it has
-  gone.
+  that lets go takes only those. A visit brings its own gravity while it
+  holds the arena, and the residents' own returns once it has gone. The
+  solver's length unit is a meter of the room, whoever holds it.
 - **Claims are bounded.** Each owner declares a budget of bodies, colliders
   and joints. The arena holds at most **289 bodies / 321 colliders** and one
   joint, the spider's line: a visit, the largest event, a crow visit, a
@@ -6372,8 +6372,8 @@ visit, admits a spider, sets its intent each tick and reads it back.
   fixtures and a visit, as Meltdown is. A start inside the frame, the floor,
   a drawn cell or anything else solid, or outside the room, is refused as
   `blocked` before anything is claimed. Once a visit has gone, Clock's own
-  gravity and solver scale return while the spider holds the arena, as they
-  do for residents alone.
+  gravity returns while the spider holds the arena, as it does for
+  residents alone.
 - **Size and pace.** The spider's radius is 0.3 pitch, a little under a
   cell's 0.8, and its weights are measured under Clock's 400 units/s². The
   arena rescales its gravity with the other resting owners' whenever a visit
