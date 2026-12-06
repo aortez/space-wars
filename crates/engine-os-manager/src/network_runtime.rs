@@ -1,8 +1,9 @@
 //! Native adapters and startup for the independent network coordinator.
 use crate::network_controller::{Backend, Controller, Snapshot, WriteResult};
 use crate::network_monitor::Monitor;
-use crate::network_observation::Observation;
+use crate::network_observation::{self, Observation};
 use crate::network_policy::{Activity, Clock};
+use crate::network_reconnect::Wifi;
 use crate::network_service::{NetworkServer, SOCKET_PATH, STATE_DIRECTORY};
 use crate::network_watch::Watch;
 use crate::{Error, Result, linux, network_radio, network_sessions};
@@ -198,6 +199,19 @@ impl Backend for Native {
         // explicit resume calls this, never a periodic observation retry.
         self.monitor = Some(Monitor::system()?);
         Ok(())
+    }
+
+    fn wifi(&mut self) -> Result<Option<Wifi>> {
+        network_observation::wifi()
+    }
+
+    fn activate(
+        &mut self,
+        expected: &Observation,
+        wifi: &Wifi,
+        profile: &str,
+    ) -> Result<WriteResult> {
+        network_radio::activate(expected, wifi, profile)
     }
 }
 

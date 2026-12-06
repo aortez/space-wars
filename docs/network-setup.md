@@ -106,6 +106,13 @@ downloads, which use the radio as it is
 ([#908](https://github.com/aortez/space-wars/issues/908)). Expected-profile
 coordination is still being integrated. See [OTA status](ota-updates.md).
 
+The device service also reconnects Wi-Fi by itself when NetworkManager stops
+trying, as it does after a failed association on a kiosk
+([#908](https://github.com/aortez/space-wars/issues/908)). After a minute
+disconnected with a saved network that connects automatically in range, it
+activates that network, retrying with backoff. It leaves Wi-Fi alone while
+Network is open and after the adapter is disconnected by hand.
+
 The protocol targets the kiosk's NetworkManager 1.46 API:
 
 - A checkpoint covers **only the selected Wi-Fi adapter**, not wired interfaces.
