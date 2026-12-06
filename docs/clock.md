@@ -5140,8 +5140,11 @@ pixel-for-pixel on Picade, HyperPixel and portrait layouts.
 
 **Ledges:** Hold Jump to catch a reachable course edge or door-flap tip. Release
 Jump to keep hanging, then press it again to pull up. Down drops and takes priority
-over Jump while attached; release Jump before trying another catch. There is no
-hang stamina timer or sideways shimmy. Real support loss or disruption still
+over Jump while attached; release Jump before trying another catch. A full grip
+holds on for four seconds, and the duck lets go when it runs out; climbing spends
+none. Two seconds of standing refill a spent grip, and a yellow meter above the
+duck shows what is left, above the dive's when both show. A spent grip cannot
+catch. There is no sideways shimmy. Real support loss or disruption still
 releases the duck. A held catch/climb input never becomes an automatic ground jump.
 Taking over a hanging duck retains its anchor; a committed safe climb can finish.
 Pause, disconnect and takeover retain the usual neutral-input gate.

@@ -94,8 +94,20 @@ fn render_actor(frame: &mut RenderFrame, event: &DuckView<'_>, debug: bool, opac
     };
     let place = |point: Vec2| event.render_position(point);
     let pixel = radius * PIXEL;
-    if let Some((remaining, recovering)) = event.dive_meter() {
-        let min = position + Vec2::new(-radius * 1.5, radius * 2.5);
+    // A spent dive or grip shows a bar, the grip's above the dive's when both do.
+    let meters = [
+        event.dive_meter().map(|(remaining, recovering)| {
+            let color = if recovering {
+                ORANGE
+            } else {
+                RenderColor::rgb(0.25, 0.85, 1.0)
+            };
+            (remaining, color)
+        }),
+        event.grip_meter().map(|remaining| (remaining, YELLOW)),
+    ];
+    for (row, (remaining, color)) in meters.into_iter().flatten().enumerate() {
+        let min = position + Vec2::new(-radius * 1.5, radius * 2.5 + row as f32 * pixel * 2.0);
         let size = Vec2::new(radius * 3.0, pixel);
         rect(
             frame,
@@ -111,11 +123,7 @@ fn render_actor(frame: &mut RenderFrame, event: &DuckView<'_>, debug: bool, opac
             &place,
             min,
             min + Vec2::new(size.x * remaining, size.y),
-            if recovering {
-                ORANGE
-            } else {
-                RenderColor::rgb(0.25, 0.85, 1.0)
-            },
+            color,
             LABEL_LAYER,
             opacity,
         );

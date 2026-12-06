@@ -54,7 +54,7 @@ configuration and the task's supported envelope.
 ### Creature controls v1
 
 A creature brain records `creature_controls_v1`, its observation schema (the
-Clock uses `creature_polar_v1`), and the control slots its body must supply.
+Clock uses `creature_polar_v2`), and the control slots its body must supply.
 The four post-activation values are finite numbers in [−1, 1]. The decoder
 releases every slot and records an invalid decision if any value is outside
 that interval, non-finite, or the vector has the wrong length.

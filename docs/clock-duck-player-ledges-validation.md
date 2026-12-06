@@ -7,7 +7,9 @@ movement action, so it cannot also swim or jump. Held Jump keeps the existing
 rearm gate closed after a drop until the player releases it.
 
 The adapter reuses the existing held buttons and Jump edge. It adds no input
-payload, movement tuning, stamina timer, history, bodies or controller bindings.
+payload, movement tuning, history, bodies or controller bindings. The shared
+actuator limits a hang to four seconds of grip, which standing refills in two;
+[the Clock page](clock.md) describes it.
 An uninterrupted hold cannot climb after catching or jump after landing.
 Horizontal input does not move the attachment sideways. Existing support loss,
 collision disruption, water, takeover and arena ownership remain authoritative.
@@ -16,9 +18,10 @@ collision disruption, water, takeover and arena ownership remain authoritative.
 
 The scenario fixtures start from an ordinary player spawn and use movement
 inputs, without placing the body or forcing a Catch/Climb command. They exercise
-both entrances at 800×480, 1024×768 and 480×800, a one-minute hang with stable
-body/collider counts, fresh climb/jump edges, no-catch releases, and simultaneous
-Jump/Down with momentum-preserving drops. The existing water fixture now tests
+both entrances at 800×480, 1024×768 and 480×800, a three-second hang with stable
+body/collider counts, a hang that runs out of grip and the grip's refill, fresh
+climb/jump edges, no-catch releases, and simultaneous Jump/Down with
+momentum-preserving drops. The existing water fixture now tests
 Down's attachment priority before normal swimming resumes. Automatic takeover
 coverage also climbs from the retained attachment using player input.
 

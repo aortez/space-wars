@@ -27,6 +27,7 @@ fn creature_reads_the_same_course_at_two_body_sizes_and_gravity_directions() {
             gravity: (Vec2::new(0., -20.) * length).rotate_radians(angle),
             health_fraction: 1.,
             support: None,
+            grip_fraction: 0.25,
             can_run: false,
             can_dive: true,
         };
@@ -62,7 +63,8 @@ fn creature_reads_the_same_course_at_two_body_sizes_and_gravity_directions() {
     );
     assert_eq!(reference.self_goal[0], 3. / 37.5);
     assert_eq!(reference.self_goal[12], -20. / policy::ACCELERATION_SCALE);
-    assert_eq!(&reference.self_goal[26..], &[-0.5, 1., 0., 0.]);
+    assert_eq!(reference.self_goal[19], 0.25);
+    assert_eq!(&reference.self_goal[27..], &[-0.5, 1., 0., 0.]);
     for (i, (a, b)) in reference.values().zip(other.values()).enumerate() {
         assert!((a - b).abs() < 1e-5, "feature {i}: {a} / {b}");
     }

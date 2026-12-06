@@ -27,8 +27,13 @@ const MAX_ERROR_RADII: f32 = 1.25;
 const CAPTURE_TICKS: u32 = 30;
 const CLIMB_TICKS: u32 = 120;
 const REARM_TICKS: u32 = 12;
+/// A full grip holds a ledge for four seconds. Standing refills it two ticks a
+/// tick, so a spent grip is full again after two seconds, as with a dive.
+pub(super) const GRIP_TICKS: u32 = 4 * 60;
+const GRIP_REFILL: u32 = 2;
 
-/// Each command lasts one simulation tick. Idle leaves a valid hang intact.
+/// Each command lasts one simulation tick. Idle leaves a valid hang intact
+/// while the grip lasts.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum LedgeCommand {
     #[default]
@@ -59,6 +64,8 @@ pub(super) struct Ledge {
     command: LedgeCommand,
     catch_target: Option<Edge>,
     attachment: Option<Attachment>,
+    /// Ticks of grip spent since it was last full.
+    grip_spent: u32,
     pub stats: ClockDuckLedgeState,
     pub automatic: automatic::Automatic,
     pub detour: flap_detour::Detour,
@@ -121,6 +128,11 @@ impl DuckEvent {
         self.ledge.stats
     }
 
+    /// The share of a full grip the duck has left, from 0 to 1.
+    pub fn grip_fraction(&self) -> f32 {
+        GRIP_TICKS.saturating_sub(self.ledge.grip_spent) as f32 / GRIP_TICKS as f32
+    }
+
     pub fn ledge_anchor(&self, world: &PhysicsWorld) -> Option<Vec2> {
         self.ledge.attachment?.edge.anchor(world)
     }
@@ -145,6 +157,9 @@ impl DuckEvent {
     pub(super) fn drive_ledge(&mut self, world: &mut PhysicsWorld) -> bool {
         let command = std::mem::take(&mut self.ledge.command);
         let catch_target = self.ledge.catch_target.take();
+        if self.ledge.attachment.is_none() && self.ledge.grip_spent > 0 && self.grounded(world) {
+            self.ledge.grip_spent = self.ledge.grip_spent.saturating_sub(GRIP_REFILL);
+        }
         let stats = &mut self.ledge.stats;
         stats.candidates_checked = 0;
         stats.clearance_queries = 0;
@@ -161,6 +176,7 @@ impl DuckEvent {
             if command != LedgeCommand::Catch
                 || stats.rearm_required
                 || stats.cooldown_ticks > 0
+                || self.ledge.grip_spent >= GRIP_TICKS
                 || self.grounded(world)
             {
                 return false;
@@ -213,6 +229,14 @@ impl DuckEvent {
                 self.ledge.stats.reason = None;
             } else {
                 self.ledge.stats.reason = Some(Reason::ClimbBlocked);
+            }
+        }
+        // Holding on spends grip. A climb, once started, spends none.
+        if matches!(attachment.stage, Stage::Catching | Stage::Hanging) {
+            self.ledge.grip_spent += 1;
+            if self.ledge.grip_spent >= GRIP_TICKS {
+                self.drop_ledge(Reason::OutOfGrip);
+                return true;
             }
         }
         let target = match attachment.stage {
