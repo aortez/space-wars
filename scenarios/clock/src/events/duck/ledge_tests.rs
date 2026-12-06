@@ -90,7 +90,7 @@ fn normal_jump_catches_hangs_and_climbs_the_fully_open_flap() {
             duck.set_player_input((direction * 1000.0) as i16, true, false, false);
             duck.step();
             assert_eq!(duck.jumps, 2);
-            for _ in 0..40 {
+            for _ in 0..duck.movement.ticks(40) {
                 duck.step();
             }
             assert_eq!(duck.door_openness().0, 0.0);

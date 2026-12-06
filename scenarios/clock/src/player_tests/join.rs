@@ -251,10 +251,11 @@ fn late_join_keeps_the_floor_visible_after_the_event_ends_and_duck_can_exit() {
             let duck = state.duck_scene().unwrap();
             let start_y = duck.position().unwrap().y;
             let radius = duck.radius;
+            let (landed, out) = (state.duck_ticks(80), state.duck_ticks(15));
             let jump = input(&state, 0, true);
             tick(&mut state, &[jump]);
             let mut peak = start_y;
-            for _ in 0..80 {
+            for _ in 0..landed {
                 tick(&mut state, &[]);
                 peak = peak.max(state.duck_scene().unwrap().position().unwrap().y);
             }
@@ -277,7 +278,7 @@ fn late_join_keeps_the_floor_visible_after_the_event_ends_and_duck_can_exit() {
                 world.set_velocity(body, Vec2::ZERO, 0.0, true);
                 let action = input(&state, (direction * 1000.0) as i16, false);
                 tick(&mut state, &[action]);
-                ticks(&mut state, 15);
+                ticks(&mut state, out);
                 assert_eq!(
                     state.player_duck_state().unwrap().duck.outcome,
                     Some(ClockDuckOutcome::Exited)

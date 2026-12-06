@@ -139,7 +139,8 @@ fn holding_or_mashing_swim_is_cadence_limited_and_never_becomes_air_jumps() {
             }
             if current.swim_strokes != strokes {
                 if let Some(previous) = last_stroke {
-                    assert!(duck.tick - previous >= player_control::SWIM_COOLDOWN_TICKS);
+                    let cooldown = duck.movement.ticks(player_control::SWIM_COOLDOWN_TICKS);
+                    assert!(duck.tick - previous >= u64::from(cooldown));
                 }
                 last_stroke = Some(duck.tick);
                 strokes = current.swim_strokes;
@@ -185,18 +186,23 @@ fn held_dive_submerges_then_resurfaces_and_only_recharges_at_the_surface() {
     for aspect in [4.0 / 3.0, 5.0 / 3.0, 0.6] {
         let mut duck = flat_player(aspect, 1.0);
         let water = pool(&duck, duck.radius * 40.0);
-        for _ in 0..600 {
+        // The dive's windows, in ticks at the duck's full pace.
+        let paced = |ticks| duck.movement.ticks(ticks);
+        let full = paced(player_control::DIVE_TICKS);
+        let (settle, dive, held, spent) = (paced(600), paced(120), paced(90), paced(600));
+        let (rest, early, back) = (paced(240), paced(90), paced(360));
+        for _ in 0..settle {
             duck.step_with_water(Some(&water));
         }
         let float_y = duck.position().unwrap().y;
         let ledger = water.stats();
         duck.set_player_input(0, false, false, true);
         let mut immersed_ticks = 0;
-        for _ in 0..120 {
+        for _ in 0..dive {
             duck.step_with_water(Some(&water));
-            immersed_ticks += usize::from(duck.water_report.submerged_fraction > 0.99);
+            immersed_ticks += u32::from(duck.water_report.submerged_fraction > 0.99);
         }
-        assert!(immersed_ticks > 90, "a real sustained dive");
+        assert!(immersed_ticks > held, "a real sustained dive");
         assert!(duck.position().unwrap().y < float_y - duck.radius * 5.0);
         let left = duck.player.as_ref().unwrap().dive_ticks_left;
         duck.set_player_input(0, false, false, false);
@@ -207,7 +213,7 @@ fn held_dive_submerges_then_resurfaces_and_only_recharges_at_the_surface() {
             "no underwater refill"
         );
         duck.set_player_input(0, false, false, true);
-        for _ in 0..600 {
+        for _ in 0..spent {
             duck.step_with_water(Some(&water));
         }
         let exhausted = duck.player_diagnostics().unwrap();
@@ -219,13 +225,10 @@ fn held_dive_submerges_then_resurfaces_and_only_recharges_at_the_surface() {
         );
         assert!(!duck.feet_moving(), "exhausted Down cannot keep paddling");
         duck.set_player_input(0, false, false, false);
-        for _ in 0..120 {
+        for _ in 0..dive {
             duck.step_with_water(Some(&water));
         }
-        assert_eq!(
-            duck.player.as_ref().unwrap().dive_ticks_left,
-            player_control::DIVE_TICKS
-        );
+        assert_eq!(duck.player.as_ref().unwrap().dive_ticks_left, full);
         assert!(!duck.player.as_ref().unwrap().dive_recharging);
         duck.set_player_input(0, true, false, true);
         duck.step_with_water(Some(&water));
@@ -234,32 +237,26 @@ fn held_dive_submerges_then_resurfaces_and_only_recharges_at_the_surface() {
             1,
             "Jump overrides Down"
         );
-        assert_eq!(
-            duck.player.as_ref().unwrap().dive_ticks_left,
-            player_control::DIVE_TICKS
-        );
+        assert_eq!(duck.player.as_ref().unwrap().dive_ticks_left, full);
         assert_eq!(water.stats(), ledger);
         duck.set_player_input(0, false, false, false);
-        for _ in 0..240 {
+        for _ in 0..rest {
             duck.step_with_water(Some(&water));
         }
         duck.set_player_input(0, false, false, true);
-        for _ in 0..90 {
+        for _ in 0..early {
             duck.step_with_water(Some(&water));
         }
         assert!(duck.water_report.submerged_fraction > 0.99);
         duck.set_player_input(0, false, false, false);
-        for _ in 0..360 {
+        for _ in 0..back {
             duck.step_with_water(Some(&water));
         }
         assert!(
             (420..=480).contains(&duck.player_diagnostics().unwrap().submerged_milli),
             "early release resurfaces too"
         );
-        assert_eq!(
-            duck.player.as_ref().unwrap().dive_ticks_left,
-            player_control::DIVE_TICKS
-        );
+        assert_eq!(duck.player.as_ref().unwrap().dive_ticks_left, full);
     }
 }
 

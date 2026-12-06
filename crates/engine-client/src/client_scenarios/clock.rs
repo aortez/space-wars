@@ -946,16 +946,41 @@ mod tests {
                     benchmark: None,
                 };
                 let mut renderer = crate::raster::RasterRenderer::new();
+                let (mut appeared, mut raised) = (false, false);
                 for tick in 0..=scenario_clock::DUCK_TICKS {
                     if tick > 0 {
                         scenario.step(&[], Duration::from_nanos(16_666_667));
                     }
+                    // While the course is active, the exit is checked as it
+                    // appears and once it is fully open, at the duck's pace:
+                    // `Some` of whether it should stand raised.
+                    let exit = scenario
+                        .state
+                        .duck_state()
+                        .filter(|duck| duck.outcome.is_none())
+                        .filter(|duck| {
+                            duck.visit.is_some_and(|visit| {
+                                visit.phase == engine_common::ClockDuckPhase::Exiting
+                            })
+                        })
+                        .and_then(|duck| {
+                            if !appeared {
+                                Some(false)
+                            } else if !raised && duck.exit_open_milli == 1000 {
+                                Some(true)
+                            } else {
+                                None
+                            }
+                        });
+                    appeared |= exit == Some(false);
+                    raised |= exit == Some(true);
                     let capture_door = door_output.is_some()
                         && profile == engine_common::ClockDuckJumpProfile::Careful
                         && pattern == engine_common::ClockDuckCoursePattern::Platforms
                         && tick <= 90
                         && tick % 2 == 0;
                     if !capture_door
+                        && exit.is_none()
                         && ![
                             0,
                             18,
@@ -964,8 +989,6 @@ mod tests {
                             395,
                             600,
                             900,
-                            1235,
-                            1260,
                             1650,
                             1800,
                             scenario_clock::DUCK_TICKS,
@@ -1007,7 +1030,7 @@ mod tests {
                         .state
                         .duck_state()
                         .is_some_and(|duck| duck.outcome.is_none());
-                    if [1235, 1260].contains(&tick) && active_duck {
+                    if let Some(raised) = exit {
                         // The raised flap must be visible inside the scene;
                         // its wood stays flush with the wall before opening.
                         let duck = scenario.state.duck_state().unwrap();
@@ -1027,8 +1050,7 @@ mod tests {
                             && frame_pixel.r > frame_pixel.g
                             && frame_pixel.g > frame_pixel.b;
                         assert_eq!(
-                            visible,
-                            tick == 1260,
+                            visible, raised,
                             "raised wooden exit at {tick} in {viewport:?} {pattern:?} {profile:?}"
                         );
                     }
@@ -1037,7 +1059,9 @@ mod tests {
                         .iter()
                         .filter(|p| p.r > 240 && p.g > 200 && p.b < 50)
                         .count();
-                    if [60, 170, 395, 600, 900, 1260].contains(&tick) && active_duck {
+                    if ([60, 170, 395, 600, 900].contains(&tick) || exit == Some(true))
+                        && active_duck
+                    {
                         assert!(yellow > 25, "duck missing at {tick} in {viewport:?}");
                     }
                     if tick == 0 || tick == scenario_clock::DUCK_TICKS {
@@ -1120,12 +1144,20 @@ mod tests {
                 ],
                 Duration::ZERO,
             );
-            for _ in 0..240 {
+            // Until the duck, warmed up, plans its first jump.
+            for _ in 0..scenario_clock::DUCK_TICKS {
+                if state
+                    .duck_state()
+                    .and_then(|duck| duck.navigation?.planning?.plan)
+                    .is_some()
+                {
+                    break;
+                }
                 ClockScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
             }
             if profile == engine_common::ClockDuckJumpProfile::Flowing {
                 // Capture the running arc, not an earlier careful fallback.
-                for _ in 0..1000 {
+                for _ in 0..scenario_clock::DUCK_TICKS {
                     let duck = state.duck_state().unwrap();
                     if !duck.grounded
                         && duck.navigation.unwrap().behavior

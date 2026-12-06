@@ -18,6 +18,10 @@ fn player(aspect: f32, responsive: bool) -> ClockState {
     }
     toggle(&mut state, 1);
     ticks(&mut state, 90);
+    // The entrance closes behind the duck at its pace.
+    while !state.entrance_closed() {
+        ticks(&mut state, 1);
+    }
     state
 }
 

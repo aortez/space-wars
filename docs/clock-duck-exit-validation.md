@@ -1,5 +1,10 @@
 # Clock duck exit priority
 
+These measurements predate
+[#894](https://github.com/aortez/space-wars/issues/894), which moved the duck
+to the world's pace: about half its full pace on the three displays, with its
+windows counted in its own time. Seconds and ticks here are at its full pace.
+
 When the exit opens behind the automatic duck, it brakes and heads back toward
 it instead of completing another crossing. The physical movement limits are
 unchanged. A committed jump, catch or climb finishes before the route changes;

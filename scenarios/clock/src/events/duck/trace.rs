@@ -1,5 +1,6 @@
 //! Test-only, post-physics observations. The lab retains only the last two
-//! seconds before departure; there is no production sampling or logging cost.
+//! seconds at the duck's full pace before departure; there is no production
+//! sampling or logging cost.
 use super::*;
 use serde::Serialize;
 

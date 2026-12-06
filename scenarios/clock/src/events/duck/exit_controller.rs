@@ -1,9 +1,10 @@
 //! A persistent departure goal, applied only after committed movement finishes.
 use super::*;
 
-// A nearly finished wall tag gets at most three quarters of a second. Use the
-// visit clock so water, ledges and detours cannot extend or renew the allowance.
-const WALL_GRACE_TICKS: u64 = 45;
+// A nearly finished wall tag gets at most three quarters of a second at the
+// duck's full pace. Use the visit clock so water, ledges and detours cannot
+// extend or renew the allowance.
+const WALL_GRACE_TICKS: u32 = 45;
 
 #[derive(Default)]
 pub(super) struct ExitIntent {
@@ -13,11 +14,11 @@ pub(super) struct ExitIntent {
 }
 
 impl Controller {
-    pub fn notice_exit(&mut self, tick: u64, near_opposite_wall: bool) {
+    pub fn notice_exit(&mut self, tick: u64, near_opposite_wall: bool, movement: &Movement) {
         if !self.exit.visible {
             self.exit.visible = true;
-            self.exit.wall_until =
-                (near_opposite_wall && self.direction < 0.0).then_some(tick + WALL_GRACE_TICKS);
+            self.exit.wall_until = (near_opposite_wall && self.direction < 0.0)
+                .then_some(tick + u64::from(movement.ticks(WALL_GRACE_TICKS)));
         }
         self.exit.tick = tick;
     }
@@ -107,6 +108,11 @@ mod tests {
         }
     }
 
+    /// A duck at its full pace, whose windows are as written.
+    fn full_pace() -> Movement {
+        Movement::new(800.0, 8.0, 8.0 * PACE_PULL)
+    }
+
     fn context(course: &Course) -> CourseContext<'_> {
         CourseContext {
             course,
@@ -120,7 +126,7 @@ mod tests {
     #[test]
     fn exit_brakes_a_grounded_runner_but_preserves_airborne_direction() {
         let mut controller = calibrated();
-        controller.notice_exit(100, false);
+        controller.notice_exit(100, false, &full_pace());
         let mut launching = observed(710.0, 8.0, Some(0));
         launching.velocity.y = 150.0;
         let command = controller.decide(launching, &OBSTACLES, 800.0, 8.0);
@@ -141,7 +147,7 @@ mod tests {
         assert!(delta.x > 0.0 && delta.x <= 16.0);
         assert!(grounded.velocity.x + delta.x < 0.0, "braking takes time");
         for tick in 101..160 {
-            controller.notice_exit(tick, true);
+            controller.notice_exit(tick, true, &full_pace());
             let command = controller.decide(observed(790.0, 8.0, Some(0)), &OBSTACLES, 800.0, 8.0);
             assert_eq!(command.direction, 1.0, "no new wall turn or renewed grace");
         }
@@ -156,11 +162,11 @@ mod tests {
             controller.navigator.plan = Some(
                 planner::plan(&course, 1, 0, 8.0, controller.capabilities().unwrap()).unwrap(),
             );
-            controller.notice_exit(100, false);
+            controller.notice_exit(100, false, &full_pace());
             controller.decide_course(observed(280.0, 24.0, Some(1)), context(&course));
             assert_eq!(controller.direction, 1.0);
             assert_eq!(controller.navigator.plan.unwrap().target, 2);
-            controller.notice_exit(101, false);
+            controller.notice_exit(101, false, &full_pace());
             controller.decide_course(observed(280.0, 24.0, Some(1)), context(&course));
             assert_eq!(controller.navigator.plan.unwrap().target, 2);
             assert_eq!(controller.navigator.wrong_surface, 0);
@@ -177,7 +183,7 @@ mod tests {
                 planner::plan(&course, 1, 0, 8.0, controller.capabilities().unwrap()).unwrap();
             controller.navigator.plan = Some(plan);
             controller.navigator.flight_tick = Some(5);
-            controller.notice_exit(100, false);
+            controller.notice_exit(100, false, &full_pace());
             let command = controller.decide_course(observed(220.0, 50.0, None), context(&course));
             assert!(!command.jump);
             assert_eq!(controller.direction, -1.0);
@@ -199,9 +205,10 @@ mod tests {
             for platforms in [false, true] {
                 let mut controller = calibrated();
                 let course = course();
-                controller.notice_exit(100, true);
-                for elapsed in 0..=WALL_GRACE_TICKS + 5 {
-                    controller.notice_exit(100 + elapsed, true);
+                controller.notice_exit(100, true, &full_pace());
+                let grace = u64::from(WALL_GRACE_TICKS);
+                for elapsed in 0..=grace + 5 {
+                    controller.notice_exit(100 + elapsed, true, &full_pace());
                     let mut observation = observed(
                         if tagged && elapsed >= 3 { 24.0 } else { 32.0 },
                         8.0,
@@ -213,7 +220,7 @@ mod tests {
                     } else {
                         controller.decide(observation, &OBSTACLES, 800.0, 8.0);
                     }
-                    let turned = elapsed >= if tagged { 3 } else { WALL_GRACE_TICKS };
+                    let turned = elapsed >= if tagged { 3 } else { grace };
                     assert_eq!(controller.direction, if turned { 1.0 } else { -1.0 });
                     assert_eq!(controller.wall_tags[0], u32::from(tagged && elapsed >= 3));
                 }
@@ -226,10 +233,10 @@ mod tests {
         let course = course();
         let context = context(&course);
         let mut controller = calibrated();
-        controller.notice_exit(100, true);
+        controller.notice_exit(100, true, &full_pace());
         let airborne = observed(32.0, 16.0, None);
         assert!(controller.decide_water(airborne, 0.5, context).is_some());
-        controller.notice_exit(200, true);
+        controller.notice_exit(200, true, &full_pace());
         let dry = observed(80.0, 8.0, Some(0));
         for _ in 0..11 {
             assert!(controller.decide_water(dry, 0.0, context).is_some());

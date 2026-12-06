@@ -415,6 +415,10 @@ fn shared_cascade_lives_in_the_arena_and_removes_only_its_own_bodies() {
     let mut state = ready(4.0 / 3.0, 42, ClockTimeFormat::TwelveHour);
     toggle(&mut state, 1);
     ticks(&mut state, 90);
+    // The entrance closes behind the duck at its pace.
+    while !state.entrance_closed() {
+        ticks(&mut state, 1);
+    }
     state.finish_event();
     let base = (state.body_count(), state.collider_count());
     let base_flaps = state.flap_body_count();
@@ -816,6 +820,10 @@ fn the_magpie_takes_coins_out_of_the_shared_arena() {
     let mut state = ready(4.0 / 3.0, 42, ClockTimeFormat::TwelveHour);
     toggle(&mut state, 1);
     ticks(&mut state, 90);
+    // The entrance closes behind the duck at its pace.
+    while !state.entrance_closed() {
+        ticks(&mut state, 1);
+    }
     state.finish_event();
     let base = (state.body_count(), state.collider_count());
     state.preview_event(ClockEventKind::Coins);

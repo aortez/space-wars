@@ -74,7 +74,7 @@ fn landing_target(
                 return None;
             }
             let time = (vertical + discriminant.sqrt()) / gravity;
-            if !(DT..=1.5).contains(&time) {
+            if !(DT..=1.5 / caps.pace(context.radius)).contains(&time) {
                 return None;
             }
             let lo =
@@ -144,6 +144,8 @@ impl Controller {
         context: CourseContext<'_>,
         caps: Capabilities,
     ) -> Option<Command> {
+        // A radius a second at the duck's full pace, as good as still.
+        let crawl = context.radius * caps.pace(context.radius);
         if !self.recovery.stats.active {
             let in_flight = self.navigator.flight_tick.is_some();
             let wrong_landing = in_flight
@@ -165,7 +167,7 @@ impl Controller {
                 // no jump or landing is granted until canonical contact returns.
                 let feet = observed.position.y - context.radius;
                 let shallow_descent = self.retained_soil_steps
-                    && observed.velocity.y <= context.radius
+                    && observed.velocity.y <= crawl
                     && context.course.surfaces.iter().any(|s| {
                         let height = context.floor + s.height;
                         observed.position.x >= s.start + context.radius
@@ -201,7 +203,7 @@ impl Controller {
             && !observed.blocked
             && observed.debris.is_some()
             && observed.velocity.x.abs() < caps.speed * 0.15
-            && observed.velocity.y.abs() < context.radius
+            && observed.velocity.y.abs() < crawl
             && self.recovery.stats.target_surface.is_some_and(|index| {
                 let surface = context.course.surfaces[index];
                 (observed.position.x - (surface.start + surface.end) * 0.5).abs()
@@ -241,7 +243,7 @@ impl Controller {
             && observed.position.x >= left
             && observed.position.x <= right
             && observed.velocity.x.abs() < caps.speed * 0.15
-            && observed.velocity.y.abs() < radius
+            && observed.velocity.y.abs() < crawl
         {
             self.recovery.stable_ticks += 1;
             if self.recovery.stable_ticks >= 3 {

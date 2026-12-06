@@ -85,6 +85,13 @@ impl Movement {
         self.run_speed * DT * 6.0 * self.pace
     }
 
+    /// How many ticks a move that takes `ticks` at the duck's full pace takes
+    /// at its pace. The windows of its stunts are counted so: in the rises of
+    /// its jump, which take as much longer as its pace is slower.
+    pub fn ticks(&self, ticks: u32) -> u32 {
+        (ticks as f32 / self.pace).round() as u32
+    }
+
     pub fn speed(&self, gait: Gait) -> f32 {
         match gait {
             Gait::Still => 0.0,
@@ -423,6 +430,8 @@ impl Controller {
         if let Some(command) = self.decide_recovery(observed, context, capabilities) {
             return command;
         }
+        // A radius a second at the duck's full pace, as good as still.
+        let crawl = radius * capabilities.pace(radius);
         let pace = |target: f32, maximum: f32| {
             let distance = target - observed.position.x;
             let speed =
@@ -515,8 +524,10 @@ impl Controller {
                     jump: false,
                 };
             }
+            // It tags the wall once it has stopped there, as still as a
+            // running jump back can start from.
             if (observed.position.x - wall).abs() < radius * 0.3
-                && observed.velocity.x.abs() < radius
+                && observed.velocity.x.abs() < crawl * 0.1
             {
                 self.wall_tags[usize::from(self.direction > 0.0)] += 1;
                 self.direction = -self.direction;
@@ -574,7 +585,8 @@ impl Controller {
                 Err(reason) => {
                     self.navigator.reason = Some(reason);
                     self.navigator.rejected += 1;
-                    self.navigator.retry = 30;
+                    // Half a second at its full pace before it plans again.
+                    self.navigator.retry = (30.0 / capabilities.pace(radius)).round() as u32;
                     self.behavior = ClockDuckBehavior::Blocked;
                     return Command {
                         gait: Gait::Still,
@@ -635,7 +647,7 @@ impl Controller {
         }
         let mut command = pace(plan.takeoff.x, capabilities.speed);
         if (observed.position.x - plan.takeoff.x).abs() < radius * 0.3
-            && observed.velocity.x.abs() < radius * 0.5
+            && observed.velocity.x.abs() < crawl * 0.5
             && (observed.position.y - radius - floor - plan.takeoff.y).abs() < radius * 0.2
         {
             self.navigator.flight_tick = Some(0);

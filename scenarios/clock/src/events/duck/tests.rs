@@ -47,7 +47,7 @@ fn duck_stays_in_the_course_and_tags_both_walls_before_the_exit_is_due() {
     ticks(&mut state, OPENING_TICKS);
     let entrance_on_left = state.duck_state().unwrap().left_to_right;
     let mut touched = [false; 2];
-    for tick in 0..20 * 60 {
+    for tick in 0..EXIT_DELAY_TICKS {
         let duck = state.duck_state().expect("duck must still be playing tag");
         assert_eq!(duck.outcome, None, "premature exit at tick {tick}");
         assert_eq!(duck.exit_open_milli, 0, "exit opened at tick {tick}");
@@ -125,7 +125,8 @@ fn seeded_courses_jump_all_obstacles_exit_and_release_every_body() {
                 }
                 if state.duck_visit.as_ref().map(|duck| duck.phase) == Some(EventPhase::Exiting) {
                     assert_eq!(stats.entrance_open_milli, 0);
-                    if state.duck_visit.as_ref().unwrap().phase_tick >= 24 {
+                    let duck = state.duck_visit.as_ref().unwrap();
+                    if duck.phase_tick >= u64::from(duck.movement.ticks(DOOR_SWING_TICKS)) {
                         assert_eq!(stats.exit_open_milli, 1000);
                     }
                 }
@@ -205,7 +206,7 @@ fn warmup_measures_real_jump_and_running_motion_instead_of_assuming_tuning() {
             let expected_height = event.movement.jump_height;
             let expected_flight =
                 2.0 * (2.0 * expected_height / event.movement.gravity).sqrt() / DT;
-            for _ in 0..300 {
+            for _ in 0..event.movement.ticks(300) {
                 event.step();
                 let navigation = event.diagnostics().navigation.unwrap();
                 if navigation.calibrated_jumps < 2 {
@@ -262,7 +263,7 @@ fn sample_window_rejects_invalid_values_and_does_not_retain_speed_spikes() {
 fn a_disturbed_warmup_is_discarded_and_retried() {
     let mut event = TestDuck::new(Layout::new(800.0 / 480.0), 42);
     while event.jumps == 0 {
-        assert!(event.tick < 100);
+        assert!(event.tick < u64::from(event.movement.ticks(100)));
         event.step();
     }
     // Disturb the real body during its first flight. Even if it returns to
@@ -274,7 +275,10 @@ fn a_disturbed_warmup_is_discarded_and_retried() {
         .unwrap()
         .apply_velocity_delta(DUCK_BODY, delta, true);
     while event.controller.heights.count < 2 {
-        assert!(event.tick < 300, "warm-up never recovered");
+        assert!(
+            event.tick < u64::from(event.movement.ticks(300)),
+            "warm-up never recovered"
+        );
         event.step();
     }
     assert_eq!(event.jumps, 3);

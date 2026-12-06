@@ -383,6 +383,10 @@ fn shared_burst_survives_departure_rejoin_and_removes_only_its_own_bodies() {
         }
         toggle(&mut state, 1);
         ticks(&mut state, 90);
+        // The entrance closes behind the duck at its pace.
+        while !state.entrance_closed() {
+            ticks(&mut state, 1);
+        }
         state.finish_event();
         let base = (state.body_count(), state.collider_count());
         let base_flaps = state.flap_body_count();
@@ -455,6 +459,10 @@ fn replacement_and_duplicate_preview_keep_resource_counts_bounded() {
         let mut state = ready(5.0 / 3.0, 99, ClockTimeFormat::TwelveHour);
         toggle(&mut state, 1);
         ticks(&mut state, 90);
+        // The entrance closes behind the duck at its pace.
+        while !state.entrance_closed() {
+            ticks(&mut state, 1);
+        }
         let base = state.body_count();
         for _ in 0..4 {
             state.preview_event(ClockEventKind::Explosion);

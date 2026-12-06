@@ -5,7 +5,7 @@ use engine_common::ClockDuckCoursePattern;
 use engine_core::Vec2;
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
-use super::DT;
+use super::{DT, controller::PACE_PULL};
 
 pub const MAX_SURFACES: usize = 7;
 
@@ -38,6 +38,17 @@ pub struct Capabilities {
     pub flight: f32,
     pub speed: f32,
     pub acceleration: f32,
+}
+
+impl Capabilities {
+    /// The share of its full pace a duck of `radius` moves at, from the pull
+    /// its measured jump shows. The longest flights it plans and the latest
+    /// landings it reaches for are counted at its full pace, and take as much
+    /// longer as this is slower.
+    pub fn pace(self, radius: f32) -> f32 {
+        let gravity = 8.0 * self.height / self.flight.powi(2);
+        (gravity / (radius * PACE_PULL)).sqrt()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,7 +153,7 @@ pub fn plan(
     let gravity = 8.0 * capabilities.height / capabilities.flight.powi(2);
     let launch = 4.0 * capabilities.height / capabilities.flight;
     let flight = (launch + (launch * launch - 2.0 * gravity * rise).sqrt()) / gravity;
-    if !flight.is_finite() || flight > 2.0 {
+    if !flight.is_finite() || flight > 2.0 / capabilities.pace(radius) {
         return Err(Rejection::Range);
     }
     let acceleration = capabilities.acceleration * 0.85;
@@ -171,9 +182,12 @@ pub fn plan(
         };
         // Conservative expanded body clearance along the arc, including any
         // intervening obstacles. Work is capped by the small course and flight.
-        let steps = (flight / DT).ceil() as u32;
+        // The arc is checked a tick apart at the duck's full pace, so at the
+        // same points along it at any pace.
+        let sample = DT / capabilities.pace(radius);
+        let steps = (flight / sample).ceil() as u32;
         let clear = (1..=steps).all(|step| {
-            let time = (step as f32 * DT).min(flight);
+            let time = (step as f32 * sample).min(flight);
             let x = takeoff.x + direction * travel(time, flight, cruise, acceleration);
             let feet = takeoff.y + launch * time - 0.5 * gravity * time * time;
             course.surfaces.iter().enumerate().all(|(index, surface)| {

@@ -43,16 +43,25 @@ fn aquarium_duck_dives_and_recovers_through_public_controls_in_both_adapters() {
             Duration::ZERO,
         );
         let (session_id, player) = state.player_duck_session().unwrap();
+        // A full dive is four seconds of the duck's own time, 240 ticks at
+        // its full pace, so it gives the duck's pace. The script runs in the
+        // duck's time: it holds the dive past the allowance, then lets go.
+        let full_dive = state.player_duck_state().unwrap().dive_ticks_left;
+        let paced = |tick: u32| tick * full_dive / 240;
         let mut submerged_ticks = 0;
         let mut surface_again = false;
-        for tick in 0..=780 {
+        for tick in 0..=paced(780) {
             let input = ClockDuckInput {
                 session_id,
                 player,
-                move_milli: if (120..360).contains(&tick) { 1000 } else { 0 },
+                move_milli: if (paced(120)..paced(360)).contains(&tick) {
+                    1000
+                } else {
+                    0
+                },
                 jump: false,
                 run: false,
-                dive: (120..420).contains(&tick),
+                dive: (paced(120)..paced(420)).contains(&tick),
             };
             ClockScenario::step(
                 &mut state,
@@ -62,8 +71,11 @@ fn aquarium_duck_dives_and_recovers_through_public_controls_in_both_adapters() {
             let duck = state.player_duck_state().expect("same live visit");
             assert_eq!(duck.session_id, session_id);
             submerged_ticks += usize::from(duck.submerged_milli > 990);
-            surface_again |= tick > 480 && (400..550).contains(&duck.submerged_milli);
-            if [90, 150, 210, 270, 330, 390, 480, 540, 660, 780].contains(&tick) {
+            surface_again |= tick > paced(480) && (400..550).contains(&duck.submerged_milli);
+            if [90, 150, 210, 270, 330, 390, 480, 540, 660, 780]
+                .map(paced)
+                .contains(&tick)
+            {
                 let frame = ClockScenario::render_frame(&state);
                 let pixels = raster(&frame, viewport);
                 let vector = svg(&frame, viewport);
@@ -84,14 +96,17 @@ fn aquarium_duck_dives_and_recovers_through_public_controls_in_both_adapters() {
             }
         }
         assert!(
-            submerged_ticks >= 90,
+            submerged_ticks >= paced(90) as usize,
             "sustained dive at {width}x{height}: {submerged_ticks}"
         );
         assert!(
             surface_again,
             "release/exhaustion restores flotation at {width}x{height}"
         );
-        assert_eq!(state.player_duck_state().unwrap().dive_ticks_left, 240);
+        assert_eq!(
+            state.player_duck_state().unwrap().dive_ticks_left,
+            full_dive
+        );
     }
 }
 

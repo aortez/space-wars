@@ -32,6 +32,14 @@ fn meltdown_shares_player_blocks_water_and_floor_in_production_adapters() {
             for _ in 0..90 {
                 scene.step(&[], Duration::from_nanos(16_666_667));
             }
+            // The entrance closes behind the duck at its pace.
+            while scene
+                .state
+                .player_duck_state()
+                .is_some_and(|player| player.duck.flaps[0].body_id.is_some())
+            {
+                scene.step(&[], Duration::from_nanos(16_666_667));
+            }
             let session = scene.state.player_duck_session();
             let base = scene.state.body_count();
             scene.step(

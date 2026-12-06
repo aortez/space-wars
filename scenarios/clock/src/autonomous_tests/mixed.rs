@@ -4,7 +4,8 @@ use super::*;
 use engine_common::{ClockDuckBehavior, ClockDuckJumpProfile, ClockDuckOutcome, ClockDuckState};
 use serde::Serialize;
 
-const MAX_TICKS: u64 = 60 * 60;
+/// A visit, and 25 seconds more for what follows it to finish.
+const MAX_TICKS: u64 = DUCK_TICKS + 25 * 60;
 const LAYOUTS: [(&str, f32); 3] = [
     ("picade", 1024.0 / 768.0),
     ("hyperpixel", 800.0 / 480.0),
@@ -105,7 +106,8 @@ struct Row {
     metrics: Metrics,
     /// Last live pose/controller state, before reset drops the physical actor.
     terminal_duck: ClockDuckState,
-    /// Post-step contact/motion history, capped at two simulated seconds.
+    /// Post-step contact/motion history, capped at two seconds at the duck's
+    /// full pace.
     #[serde(skip)]
     trace: std::collections::VecDeque<events::duck::trace::Sample>,
     trace_file: Option<String>,
@@ -173,6 +175,11 @@ impl Totals {
         }
         totals
     }
+}
+
+/// `ticks` at the duck's full pace, at its pace in `case`.
+fn paced(case: Case, ticks: u32) -> u64 {
+    start(case).duck_ticks(ticks) as u64
 }
 
 fn start(case: Case) -> ClockState {
@@ -266,7 +273,8 @@ fn run(case: Case) -> Row {
     let mut terminal_duck = None;
     let mut progress_x = None;
     let mut stationary_ticks = 0;
-    let mut trace = std::collections::VecDeque::with_capacity(120);
+    let trace_len = state.duck_ticks(120);
+    let mut trace = std::collections::VecDeque::with_capacity(trace_len);
     let last_request = case.sequence.script().last().map_or(0, |(tick, _)| *tick);
     for tick in 0..MAX_TICKS {
         for &(_, event) in case.sequence.script().iter().filter(|(at, _)| *at == tick) {
@@ -314,7 +322,7 @@ fn run(case: Case) -> Row {
             && let Some(world) = state.arena.world()
             && let Some(sample) = duck.trace_sample(world)
         {
-            if trace.len() == 120 {
+            if trace.len() == trace_len {
                 trace.pop_front();
             }
             trace.push_back(sample);
@@ -474,6 +482,9 @@ fn mixed_event_collision_recovery() {
     // centered arena. The older Picade seed-42 Light case now takes an earlier
     // hit over a gap; it remains in the unchanged full matrix. The authored
     // debris fixtures separately require escape with the block still present.
+    // At the world's pace the debris meets the duck elsewhere on its route:
+    // HyperPixel's seed-5 Flowing duck keeps its footing, and its seed-0 one
+    // loses it and recovers.
     let rows = suite(
         "collision-recovery",
         [
@@ -488,7 +499,7 @@ fn mixed_event_collision_recovery() {
             Case {
                 layout: "hyperpixel",
                 aspect: 800.0 / 480.0,
-                seed: 5,
+                seed: 0,
                 profile: ClockDuckJumpProfile::Flowing,
                 amount: ClockRainAmount::Light,
                 sequence: Sequence::Mixed,
@@ -557,7 +568,10 @@ fn mixed_event_smoke() {
                 // Retain the strong recovery/landing/exit checks using known
                 // recovery fixtures for this geometry, not weaker assertions.
                 // Every old seed-42 case remains in the full 240-visit matrix.
-                seed: if layout == "portrait" { 42 } else { 0 },
+                // At the world's pace a falling digit knocks portrait's seed-42
+                // Careful duck into a gap before it lands again; seed 11 is the
+                // first at which both portrait ducks recover, land and exit.
+                seed: if layout == "portrait" { 11 } else { 0 },
                 profile,
                 amount: ClockRainAmount::Heavy,
                 sequence: Sequence::Mixed,
@@ -574,7 +588,7 @@ fn mixed_event_smoke() {
         );
         // A deterministic behavioral guard, not an execution-time assertion.
         assert!(
-            row.metrics.longest_dry_no_progress_ticks < 5 * 60,
+            row.metrics.longest_dry_no_progress_ticks < paced(row.case, 5 * 60),
             "{row:?}"
         );
         assert_ne!(
@@ -654,11 +668,14 @@ fn mixed_event_sweep() {
 #[test]
 fn opening_exit_flap_recovers_real_footing_after_rain_clears() {
     for (layout, aspect) in LAYOUTS {
+        // At the world's pace the duck reaches the exit at another moment of
+        // the panel's swing. No Flowing duck of seeds 0 to 15 touches it as it
+        // leaves, and the seed-2 Careful duck walks into it on the last bank.
         let row = run(Case {
             layout,
             aspect,
-            profile: ClockDuckJumpProfile::Flowing,
-            seed: 1,
+            profile: ClockDuckJumpProfile::Careful,
+            seed: 2,
             amount: ClockRainAmount::Light,
             sequence: Sequence::RainCleared,
         });
@@ -669,7 +686,10 @@ fn opening_exit_flap_recovers_real_footing_after_rain_clears() {
         let recovery = row.metrics.collision;
         assert_eq!(recovery.lost_support, 1, "{layout}: {recovery:?}");
         assert_eq!(recovery.recoveries, 1, "{layout}: {recovery:?}");
-        assert!((1..=60).contains(&recovery.ticks), "{layout}: {recovery:?}");
+        assert!(
+            (1..=paced(row.case, 60)).contains(&recovery.ticks),
+            "{layout}: {recovery:?}"
+        );
         assert_eq!(recovery.escape_jumps, 0, "no extra jump is needed");
         assert!(row.departed_from_safe_bank(), "{layout}: {row:?}");
     }

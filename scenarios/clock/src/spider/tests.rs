@@ -928,7 +928,8 @@ fn proxies_follow_every_event_and_rigid_pieces_keep_their_own_bodies() {
         assert!(running(&state), "{context}: starts beside the spider");
         let mut ticks = 0;
         let mut rigid_seen = 0;
-        while running(&state) && ticks < 4000 {
+        // Longer than any of them; the duck's visit is the longest.
+        while running(&state) && ticks < crate::DUCK_TICKS + 40 {
             let intent = if ticks % 120 < 60 { crawl(1.0) } else { grip() };
             let fixture = drive(&mut state, intent);
             ticks += 1;
@@ -1405,9 +1406,9 @@ fn a_text_marquee_sweeps_the_face_past_the_rails_and_the_spider_stays_in_the_roo
 }
 
 #[test]
-fn the_arenas_own_settings_return_when_a_visit_leaves_beside_the_spider() {
-    // At this width the duck's gravity differs from Clock's, so the gravity
-    // shows the visit. The solver's length unit stays the room's meter.
+fn a_visit_beside_the_spider_keeps_the_arenas_own_settings() {
+    // The duck falls at the room's gravity, at this width as at any, and the
+    // solver's length unit stays the room's meter.
     let aspect = 4.0;
     let mut state = clock_with(
         aspect,
@@ -1438,7 +1439,7 @@ fn the_arenas_own_settings_return_when_a_visit_leaves_beside_the_spider() {
         ticks += 1;
         assert!(ticks < 6000, "the visit ends");
         if state.arena.holds(Owner::Visit) {
-            assert_ne!(settings(&state), own, "the visit brings its own gravity");
+            assert_eq!(settings(&state), own, "the visit keeps the room's gravity");
             visited = true;
         }
     }
@@ -1448,7 +1449,7 @@ fn the_arenas_own_settings_return_when_a_visit_leaves_beside_the_spider() {
     }
     assert!(!state.arena.holds(Owner::Visit));
     assert!(state.arena.holds(Owner::Spider));
-    assert_eq!(settings(&state), own, "Clock's own settings are back");
+    assert_eq!(settings(&state), own, "Clock's own settings stay");
 }
 
 #[test]

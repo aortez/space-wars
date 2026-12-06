@@ -1167,7 +1167,7 @@ the Off profile still disables every automatic event.
 | `falling` | Digit geometry / rigid bodies | 3.5 s fall + 1.5 s reform | 30 s |
 | `color-cycle` | Appearance only | 6 s | 15 s |
 | `meltdown` | Individual cells, pooling water and drain | 3 s melt + 4 s drain + 1.5 s reform | 40 s |
-| `duck` | Admit one independent floor-course runner | 35 s visit, exit appears 20 s after spawn | 30 s after departure |
+| `duck` | Admit one independent floor-course runner | 68 s visit, exit appears 39 s after spawn | 30 s after departure |
 | `marquee` | Composed content motion and lighting, no physics | 12 s, including 0.75 s fades | 20 s |
 | `digit-slide` | Changed digits roll down inside clipped slots, no physics | 1.73 s | 2 s |
 | `cell-swap` | Occupied cells shuffle or exchange mirrored positions, no physics | 1 s, plus up to 0.25 s to reconcile a changed time | 20 s |
@@ -4844,7 +4844,7 @@ Authored patterns keep their runway/gap widths and vary raised heights by ±10%.
 All preserve a safe adjacent-platform route for Careful, in both directions.
 The entrance side is seeded too. Each landing becomes the starting point for the
 next planned jump. The opposite
-door is entirely hidden for 20 simulation seconds after spawn (warm-up included).
+door is entirely hidden for 39 simulation seconds after spawn (warm-up included).
 When it appears, the duck finishes its current crossing, turning at the entrance
 if necessary, and leaves through the exit. Without a sharing physical event,
 the course fades away, restoring the ordinary closed floor; the clock follows
@@ -5009,19 +5009,33 @@ ffmpeg -y -framerate 15 -pattern_type glob \
 ```
 
 Phases are `opening`, `running`, `exiting`, and `resetting`. A fall or a runner
-still blocked at 34.5 seconds enters reset; successful exits normally occur sooner.
+still blocked at 67.5 seconds enters reset; successful exits normally occur sooner.
 `exiting` starts when the door appears, even if the duck is still heading toward
 the entrance before its final return crossing.
 Reset immediately removes the actor and releases attachments. The flaps finish
 closing within the half-second reset; unless an event still holds the arena, the
 visit then lets its claim go, and the world goes too unless residents keep it.
 The course fades over that half second and keeps the
-last outcome until the fixed 35-second visit envelope ends. Rain/Falling/Meltdown
+last outcome until the fixed 68-second visit envelope ends. Rain/Falling/Meltdown
 retain their course/material until their own cleanup. Resize finishes both the
 visit and the event, and restart ends the run; compatible previews preserve the
 visit. Narrow
 layouts scale the duck and jump height down; wider layouts increase running
 speed and horizontal course spacing while keeping the action below the face.
+
+The duck's moves were made for a pull of 50 of its radii a second squared, at
+which it moves at its full pace. At the room's pull, 18 m/s², they keep their
+shape and slow as a fall does, as those of the
+[duck at the board](#the-duck-at-the-board) do: its speeds go as the square
+root of the pull, its accelerations as the pull, and its stunts' windows, its
+doors' swings while it is in, the reach of its plans and a player's dive last
+as long in its own time. Its radius is 1.36 m on the three displays, where it
+moves at 0.51 of its full pace, so the visit and the wait for its exit, made as
+35 s and 20 s at its full pace, last 68 s and 39 s on every display; a smaller
+duck, as at 4:1, moves faster and has more of its own time. Its plans check an
+arc as often along it as at its full pace. The entrance's opening, the fades
+and the reset keep their ticks, and once the duck has gone its doors close as
+fast as at its full pace.
 
 This implements the calibrated movement, wall-tag, generated courses and
 platform-landing portions of [#69](https://github.com/aortez/space-wars/issues/69).
@@ -5124,8 +5138,9 @@ are doing.
 B (Run) and A (Jump) on the Nintendo-layout SN30 Pro, regardless of its USB name.
 Picade 2's **bottom-left pink** runs and **bottom-middle yellow** jumps/swims;
 use device remapping for a differently wired cabinet. **Down** on the keyboard,
-D-pad, or stick dives for up to four seconds of downward strokes. Release at
-the surface for two seconds to fully recover. Keyboard belongs to
+D-pad, or stick dives for up to four seconds of downward strokes at the duck's
+full pace, 7.8 s on the three displays. Release at the surface for half as long
+to fully recover. Keyboard belongs to
 P1; the gamepad that starts the visit owns it (P1 or P2). The other controller
 cannot move or dismiss that duck. Pause/Next Event remain shared host controls.
 Release movement, Run, Jump and Down after starting or resuming before taking control.
@@ -5154,7 +5169,7 @@ intact, including mid-jump or mid-swim. The timed event slot and its clock are
 untouched: taking control never restarts or retires a concurrent Rain. The player owns the same
 visit thereafter, so compatible events can run alongside it. A closed exit
 starts opening within 44 ticks (after entrance opening if still entering); an
-already-open exit stays open. The bot's 35-second timeout no longer applies.
+already-open exit stays open. The bot's 68-second timeout no longer applies.
 If the duck has already fallen or exited and is fading out, the button instead
 starts a fresh visit. A second press dismisses; it does **not** hand control back
 to the bot.
@@ -5180,7 +5195,7 @@ Pause, disconnect and takeover retain the usual neutral-input gate.
 A fresh **grounded** press is required for a land jump: no held-button auto-hop, opening
 jump buffer, landing buffer or mid-air extra jump. Inputs carry the visit ID and
 controller seat, so old/other-player actions cannot drive a new visit. There is
-no 35-second player timeout. The dry visit has at most **nine** bodies/colliders,
+no 68-second player timeout. The dry visit has at most **nine** bodies/colliders,
 including course surfaces and rear wall, with no growing history or entity list.
 Dismissal/fall/exit releases character physics immediately. Ordinarily the course
 fades for 30 ticks; concurrent Rain, Falling or Meltdown retains the shared arena until its own cleanup.
@@ -5203,19 +5218,21 @@ same screen coordinates as water. Grounded/dry movement is unchanged. While
 floating, left/right supplies bounded paddling acceleration; neutral does not
 brake away the current. Run boosts paddling acceleration by 1.5×. While at least
 20% immersed and not grounded, Jump gives a bounded upward swim stroke. Holding
-repeats at most once per 18 simulation ticks (0.3 seconds); releasing/mashing
-cannot reset that cooldown. Each stroke adds at most 12 body radii/second and
-never adds upward speed beyond 15 radii/second. Existing faster collision/flow
+repeats at most once per 18 simulation ticks (0.3 seconds) at the duck's full
+pace, 35 on the three displays; releasing/mashing cannot reset that cooldown.
+At its full pace each stroke adds at most 12 body radii/second and never adds
+upward speed beyond 15 radii/second. Existing faster collision/flow
 motion is not clamped. A held stroke does not become a ground jump on landing.
 
 Down supplies enough bounded downward acceleration to overcome the existing
 0.45-density hull's fully submerged buoyancy. A visit starts with 240 ticks
-(four seconds) of downward strokes; input does not accelerate downward beyond
-eight body radii/second. Releasing Down or exhausting the allowance restores
+(four seconds) of downward strokes at the duck's full pace, 467 on the three
+displays; input does not accelerate downward beyond eight body radii/second at
+its full pace. Releasing Down or exhausting the allowance restores
 ordinary buoyancy. Jump takes priority over Down. A small blue meter above the
 duck shows the remaining allowance; orange marks recovery after exhaustion.
 Release Down at the surface (at most 55% hull immersion) to recover two ticks
-per simulation tick, or two seconds from empty. Underwater releases do not
+per simulation tick, or in half a full dive's time from empty. Underwater releases do not
 refill it, and an exhausted dive must fully recover before restarting. This
 is a stroke allowance, not an oxygen/death mechanic; a solid ceiling can still
 block ascent, so paddle out from underneath it or use Jump/swim to assist.
@@ -5458,10 +5475,12 @@ per-tick allocations, new bodies or growing history are added.
 Wet/dry hysteresis requires 12 consecutive low-immersion grounded ticks before
 resuming Careful/Flowing planning from the actual support. Dry jumping decisions
 are unchanged. This first policy is conservative **bank recovery**, not swimming
-across gaps or planning jumps over moving blocks. A prolonged Heavy shower can
-consume the 35-second AI visit; timeout is ordinary cleanup, not a successful
-exit or a fall. The four replayed Heavy fixtures exercised nine wet interruptions
-with no falls and four timeouts. A flooded-course fixture and the production
+across gaps or planning jumps over moving blocks. A Heavy shower late in a visit can
+leave the duck in the water when the 68-second AI visit ends; timeout is
+ordinary cleanup, not a successful exit or a fall. The four replayed Heavy
+fixtures, with the duck at its full pace and a 35-second visit before
+[#894](https://github.com/aortez/space-wars/issues/894), exercised nine wet
+interruptions with no falls and four timeouts. A flooded-course fixture and the production
 render fixture verify real dry recovery and subsequent landings for both brains
 and the supported display layouts.
 
@@ -5500,6 +5519,10 @@ and was left running its normal automatic schedule.
 
 #### Mixed-event regression lab
 
+The tables in this section and the four after it were measured before
+[#894](https://github.com/aortez/space-wars/issues/894) moved the duck to the
+world's pace, when it moved at its full pace and a visit lasted 35 s.
+
 The follow-up lab uses the real scenario, controller, Rapier and water solver,
 with fixed 60 Hz steps and **no renderer, sleep or wall-clock assertions**.
 The regular workspace suite runs ten visits: six mixed sequences covering
@@ -5525,17 +5548,22 @@ Light/Medium/Heavy rainfall (one dry control per seed/personality/layout).
 Each visit has an identical replay; every tick compares duck/event diagnostics,
 segment poses and resource counts. Water/material accounting, passive-duck
 suppression and zero-body/zero-collider/closed-floor cleanup are also checked.
-Every case is bounded to 3,600 ticks, including event cleanup after duck departure.
+Every case is bounded to 5,580 ticks, a visit and 25 seconds more for event
+cleanup after the duck has gone.
 
 Dry controls still require zero collision-recovery ticks. Rain-cleared controls
 must exit from the last bank with dry, grounded footing and recovery finished.
 They need not have zero recovery: altered arrival timing can bring a duck into
-contact with the opening physical exit flap. The focused seed-1 Flowing/Light
+contact with the opening physical exit flap. The focused seed-2 Careful/Light
 fixture covers this at all three layouts, observes the actual panel contact,
-requires one lost-support recovery within one second without an escape jump,
-and retains tick-by-tick replay and complete cleanup. The recorded contact is at
-tick 1250, recovery runs at 1253–1290, and the duck exits at 1333. No collision
-response, movement tuning or visit deadline was changed for this regression.
+requires one lost-support recovery within one second at the duck's full pace
+without an escape jump, and retains tick-by-tick replay and complete cleanup.
+At the world's pace the duck walks into the swinging panel on the last bank at
+tick 2403, recovery runs at 2406–2420, and the duck exits at 2467. Before
+[#894](https://github.com/aortez/space-wars/issues/894) the fixture was the
+seed-1 Flowing duck, which met the panel at tick 1250; at the world's pace no
+Flowing duck of seeds 0–15 meets it. No collision response, movement tuning or
+visit deadline was changed for this regression.
 
 Run the small suite or explicitly opt into the sweep:
 
@@ -5551,9 +5579,10 @@ controller behavior at departure, wet interruptions/recoveries, time since last
 recovery, subsequent confirmed landings, peak resource counts and the last live
 duck state before reset removes its body. Schema-2 reports also include collision
 recovery counters and subsequent landings. Each row's `trace_file` points to a
-separate, test-only JSON artifact containing the last **120 live ticks** before
-departure: actual position/velocity, up to eight solver contacts (entity ID,
-normal, surface velocity, separation), course support, behavior, jump target and
+separate, test-only JSON artifact containing the last **two seconds at the
+duck's full pace** before departure (234 live ticks on the three displays):
+actual position/velocity, up to eight solver contacts (entity ID, normal,
+surface velocity, separation), course support, behavior, jump target and
 recovery state. Sampling is post-physics; the behavior/plan is the command decision
 that preceded that step. Coordinates are entrance-relative X and world Y; the
 artifact includes the static course spans/heights and body radius. Course entity
@@ -7045,6 +7074,12 @@ enabled. Volume remained 5%, unmuted; autostart and the performance overlay were
 left enabled. No other Pi was updated.
 
 ### Duck local validation
+
+These measurements predate
+[#894](https://github.com/aortez/space-wars/issues/894), which moved the duck
+to the world's pace: about half its full pace on the three displays, with its
+windows counted in its own time and a 68-second visit whose exit appears after
+39 s. Seconds and ticks here are at its full pace.
 
 The original Duck workspace/all-target suite passed **875 tests** (16
 display-dependent workflows ignored); all **six Clock UI workflows** were then

@@ -328,6 +328,10 @@ fn existing_player_keeps_course_controller_pose_and_world_and_releases_only_the_
     for _ in 0..120 {
         state.advance_tick();
     }
+    // The entrance closes behind the duck at its pace.
+    while !state.entrance_closed() {
+        state.advance_tick();
+    }
     let player = state.player_duck_state();
     let bodies = state.body_count();
     let worlds = physics_activity().worlds;
