@@ -16,7 +16,10 @@ use crate::{
     layout::Layout,
 };
 
-pub const DIGIT_SLIDE_TICKS: u64 = 48;
+/// How long a minute's slide takes, 1.73 s: the old glyph drops out of its
+/// slot as the new one drops in, at up to 72 m/s², four weights of the
+/// world's pull.
+pub const DIGIT_SLIDE_TICKS: u64 = 104;
 /// A glyph is nine cells tall, and travels its own height in or out.
 const TRAVEL: f32 = 9.0;
 

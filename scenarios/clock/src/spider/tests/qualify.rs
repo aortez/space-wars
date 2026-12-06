@@ -105,8 +105,8 @@ fn the_spider_stays_on_the_drawn_face_while_the_digits_slide_under_it() {
     let visit = run(&mut state, LONGEST, |state| {
         let published = spider(state);
         // A cell above the bottom row, so the old glyph carries the spider
-        // down a while before it lets go: a bottom cell is clipped away
-        // under it at once.
+        // down a while before the band's edge takes it off: a bottom cell
+        // is clipped away under it at once.
         let layout = Layout::new(state.aspect_ratio());
         let [low, _] = layout.digit_band();
         let held = held_cell(state);
@@ -146,7 +146,9 @@ fn the_spider_stays_on_the_drawn_face_while_the_digits_slide_under_it() {
         // a tick goes at the next tick.
         let fixture = state.spider_fixture_state().unwrap();
         let Some(Hold::Surface { id, departing, .. }) = fixture.support else {
-            // Once the departing cell has let it go, why it did.
+            // Once the departing cell has let it go, why it did: the cell
+            // was retired at the band's edge, or carried it off its drawn
+            // part on the way.
             if rode_ticks > 0 && let_go.is_none() {
                 let_go = fixture.spider.last_release.map(|release| release.reason);
             }
@@ -186,14 +188,12 @@ fn the_spider_stays_on_the_drawn_face_while_the_digits_slide_under_it() {
         rode_ticks >= 10,
         "rode the departing cell {rode_ticks} ticks: {visit:?}"
     );
-    // The glyph slides out from under the legs before the band's edge takes
-    // the cell. It drops nine cells in 0.8 s, at up to 340 m/s², and the
-    // legs, whose limits are weights at the room's 18 m/s², cannot keep up:
-    // they slip along the cell and part from it pulling their hardest.
-    assert_eq!(
-        let_go,
-        Some(SpiderReleaseReason::Overloaded),
-        "let go as the glyph slid away: {visit:?}"
+    assert!(
+        matches!(
+            let_go,
+            Some(SpiderReleaseReason::Removed | SpiderReleaseReason::OutOfReach)
+        ),
+        "let go at the band's edge: {let_go:?} in {visit:?}"
     );
     assert_eq!(
         state.reading().unwrap().minute(),

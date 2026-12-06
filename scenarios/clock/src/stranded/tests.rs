@@ -931,18 +931,24 @@ fn a_digit_slide_moves_it_off_the_digit_that_slides_and_no_other() {
         );
         assert_eq!(state.event_kind(), Some(ClockEventKind::DigitSlide));
         let mut flew = false;
+        let mut unflagged = false;
         while state.event_kind() == Some(ClockEventKind::DigitSlide) {
             let visitor = spaceling(&state);
             assert!(visitor.leaving.is_none());
             assert!(blocks_of(&state).iter().all(|block| block.key[0] != 3));
             flew |= visitor.phase == Phase::Flying;
+            unflagged |= state.stranded.flag.is_none();
             if let Place::Block(block) = visitor.place {
                 assert_ne!(block.key[0], 3);
             }
             tick(&mut state);
         }
         assert_eq!(flew, on == 3);
-        assert_eq!(state.stranded.flag.is_some(), on == 0);
+        // Its flag goes with the digit that slides and stays on the other.
+        // The slide lasts long enough for it to land on another digit and
+        // plant a new flag there before the slide is over.
+        assert_eq!(unflagged, on == 3);
+        assert!(state.stranded.flag.is_none_or(|flag| flag.key[0] != 3));
         // The digit at rest again, its blocks are there to stand on.
         tick(&mut state);
         assert!(blocks_of(&state).iter().any(|block| block.key[0] == 3));

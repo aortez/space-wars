@@ -1169,7 +1169,7 @@ the Off profile still disables every automatic event.
 | `meltdown` | Individual cells, pooling water and drain | 3 s melt + 4 s drain + 1.5 s reform | 40 s |
 | `duck` | Admit one independent floor-course runner | 35 s visit, exit appears 20 s after spawn | 30 s after departure |
 | `marquee` | Composed content motion and lighting, no physics | 12 s, including 0.75 s fades | 20 s |
-| `digit-slide` | Changed digits roll down inside clipped slots, no physics | 0.8 s | 2 s |
+| `digit-slide` | Changed digits roll down inside clipped slots, no physics | 1.73 s | 2 s |
 | `cell-swap` | Occupied cells shuffle or exchange mirrored positions, no physics | 1 s, plus up to 0.25 s to reconcile a changed time | 20 s |
 | `rain` | Variable showers, pools and a passive rubber duck | 20 s rain + 20 s drain + 2 s cleanup | 45 s |
 | `crow` | One visitor with wingbeat flight, perching and hopping on lit digit tops | At most 22 s, including departure | 30 s after departure |
@@ -6368,15 +6368,13 @@ visit, admits a spider, sets its intent each tick and reads it back.
   release.
 - **Lifecycle.** The spider rides a departing cell until the cell is retired
   as it leaves its slot, until it is carried off the cell's drawn part on
-  the way, or until the glyph slides out from under its legs, and then falls,
-  or catches a cell of the new glyph within reach, which is another surface.
-  A slide drops the glyph nine cells in 0.8 s, at up to 340 m/s², faster than
-  legs measured in weights of the room's 18 m/s² can follow. A spider beside
-  a cell slips along it and parts from it as `overloaded` within a fifth of a
-  second. One beneath a cell is carried down: from a bottom cell to the
-  band's edge, and from a higher one until the glyph slows, when it parts as
-  `overloaded`. A glyph replaced by a reading, font or format
-  change is retired under it the same way. A glyph that comes between the
+  the way, or until its legs slip, and then falls, or catches a cell of the
+  new glyph within reach, which is another surface. A slide drops the glyph
+  nine cells in 1.73 s, at up to 72 m/s², four weights of the room's pull.
+  The spider mostly rides a departing cell to the band's edge, but where the
+  glyph speeds up or slows faster than its legs follow, they slip and part
+  from the cell as `overloaded`. A glyph replaced by a reading, font or
+  format change is retired under it the same way. A glyph that comes between the
   spider and its anchor cuts the line, as `obstructed`. Seconds and the colon
   change nothing. A reading or setting applied while paused is published at
   once, and the spider reads `retired` for a cell it still holds the proxy of
