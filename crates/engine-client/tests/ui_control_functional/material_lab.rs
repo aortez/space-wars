@@ -604,7 +604,7 @@ fn material_lab_branch_holds_then_gives_way_and_replays_in_both_renderers() {
         }
         let initial = snapshot(h, |v| v["case"] == "Branch gives way");
         assert_eq!(weld(&initial, "remaining"), weld(&initial, "capacity"));
-        assert_eq!(weld(&initial, "tip_load"), 1000.0);
+        assert_eq!(weld(&initial, "tip_load"), 9.0);
         h.capture_screenshot("branch-initial-vector.png");
         // Run holds the light load to the checkpoint and charges nothing.
         choose(h, &mut s, &mut control, 0);
@@ -614,7 +614,7 @@ fn material_lab_branch_holds_then_gives_way_and_replays_in_both_renderers() {
         assert_eq!(held["phase"], "Holding");
         assert_eq!(weld(&held, "spent"), 0.0);
         let utilization = held["branch"]["load"]["utilization"].as_f64().unwrap();
-        assert!((0.6..0.62).contains(&utilization), "{utilization}");
+        assert!((0.46..0.47).contains(&utilization), "{utilization}");
         assert!(
             held["guidance"]
                 .as_str()
@@ -624,7 +624,7 @@ fn material_lab_branch_holds_then_gives_way_and_replays_in_both_renderers() {
         h.capture_screenshot("branch-holding-vector.png");
         // The heavy load changes no tick. Save with it applied.
         choose(h, &mut s, &mut control, 8);
-        let heavy = snapshot(h, |v| v["weight"] == 8000.0);
+        let heavy = snapshot(h, |v| v["weight"] == 45.0);
         assert_eq!(heavy["steps"], held["steps"]);
         choose(h, &mut s, &mut control, 4);
         let saved = snapshot(h, |v| {
