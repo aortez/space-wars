@@ -157,6 +157,18 @@ pointer hits on the 800×480 controls. Another non-Winit test runs the real host
 timer through keyboard pause and Q-to-launcher, verifying input is released
 before the launcher callback re-borrows it.
 
+Two Clock workflows go through the pause menu's Play as, Invite and Events. One
+invites the crow, then asks for it twice more while it visits; each time the
+menu stays open with the Clock's reason. Through the menu's keys and then each
+player's controller, Player 2's duck joins, the Clock refuses it to Player 1's
+seat, and Player 1's controller stops it from Player 2's seat. On a restarted
+Clock, Events starts Rain, whose row then starts it over. The other workflow
+steps through every row of the first page, Play as, Invite, Events and More
+through the software renderer and the GPU's. The selected row must be drawn
+lit, in the same place through both. The window opens at the desktop's
+1280×720, so a display-free test draws the menu's pages at 800×480, 1024×768
+and 480×800 instead, and taps each row where it is drawn.
+
 The Meltdown workflow observes actual airborne cells and pooled/drained volume
 through the versioned Clock state API, pauses both melting and drainage, changes enablement
 without resetting material, and previews the disabled event through live

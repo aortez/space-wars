@@ -3,7 +3,7 @@
 The normal `CI` workflow runs on pull requests and pushes to `main`. It retains
 platform checks, rendering checks, physics diagnostics and non-ignored workspace
 tests, with three exhaustive OTA sweeps deferred only for verified unrelated PRs
-as described below. PR UI execution uses **48 representative smoke workflows**, budgeted
+as described below. PR UI execution uses **51 representative smoke workflows**, budgeted
 at **3–5 minutes**. Every workspace test target still compiles on every PR.
 
 Linux compilation produces nextest archives once. Independent runners execute
