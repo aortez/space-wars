@@ -2038,7 +2038,7 @@ impl Survivors {
         let run = run_ticks((side - at.x).abs(), scale);
         let runs = way_clear(world, feet, side, scale, body.entity)
             && tick + 2 * run + SHOT_SPARE_TICKS <= deadline;
-        let top = layout.face_origin.y - 4.0;
+        let top = super::field_top(layout);
         let hop = hop_ticks(layout.canopy_y - feet.y, scale);
         let hops = tick + hop + SHOT_SPARE_TICKS <= deadline
             && sky_clear(world, at, away, top, scale, body.entity);

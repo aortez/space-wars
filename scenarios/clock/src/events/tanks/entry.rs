@@ -96,13 +96,16 @@ pub fn lanes(
     Some([candidates[0]?, candidates[1]?])
 }
 
-/// How high over the floor the hills and a tank on top of them reach, in the
-/// duel's meters. The face's underside must stand above it.
-const HILLS_REACH: f32 = 16.0;
+/// How high over the floor the duel's origin stands, in the duel's meters.
+const ORIGIN: f32 = 12.0;
+/// How high over the floor the hills reach, in the duel's meters: Scorched
+/// Earth's hills crest at most 0.1 m over the duel's origin.
+const HILLS_TOP: f32 = ORIGIN + 0.1;
 
 /// Full-width terrain at the camera's scale, with two supported, unobstructed
 /// transport lanes. The tanks are their own size on every display, so a
-/// display with too little room under the face has no Tanks.
+/// display whose hills would not stand wholly under the line where Tanks
+/// stops drawing has no Tanks.
 pub fn placement(
     layout: Layout,
     display: DisplaySnapshot,
@@ -110,7 +113,7 @@ pub fn placement(
 ) -> Option<Placement> {
     let scale = layout.meter();
     let width = layout.bounds_max.x - layout.bounds_min.x - 2.0 * layout.frame_width;
-    if scale < 0.75 || layout.face_origin.y < layout.floor_y + HILLS_REACH * scale {
+    if scale < 0.75 || layout.floor_y + HILLS_TOP * scale > super::field_top(layout) {
         return None;
     }
     let terrain_width = (width / (0.5 * scale)).ceil() as u32 + 2;
@@ -118,7 +121,7 @@ pub fn placement(
         return None;
     }
     let low = Vec2::new(-width * 0.5, layout.floor_y + 0.5);
-    let high = Vec2::new(width * 0.5, layout.floor_y + HILLS_REACH * scale);
+    let high = Vec2::new(width * 0.5, layout.floor_y + HILLS_TOP * scale);
     if world.is_some_and(|w| {
         !w.current_cuboid_is_clear(
             (low + high) * 0.5,
@@ -133,7 +136,7 @@ pub fn placement(
     let spawn_x = lanes(layout, display, world, scale)?.map(|x| x / scale);
     let mut place = Placement::new(canonical::TANKS, BUDGET);
     place.scale = scale;
-    place.origin = Vec2::new(0.0, layout.floor_y + 12.0 * scale);
+    place.origin = Vec2::new(0.0, layout.floor_y + ORIGIN * scale);
     place.terrain_width = terrain_width;
     place.spawn_x = spawn_x;
     place.reserved_grains = 2 * DIRT_PER_TANK;

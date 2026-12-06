@@ -73,8 +73,8 @@ pub const POPULATION: Population = Population {
 /// arc rises about 0.3 of the range, and on the cabinet the face starts about
 /// 16 units over the hills, so at Scorched Earth's own 18 to 32 units every
 /// shell passes below it there. On the HyperPixel it starts about 7 units
-/// over them. From about 72 units apart, the arcs meet the digits beside the
-/// colon.
+/// over them, and at 16:9 about 5. From about 72 units apart, the arcs meet
+/// the digits beside the colon.
 const RANGE: FiringRange = FiringRange {
     near: 72.0,
     far: 88.0,
@@ -86,6 +86,12 @@ const LANDING_X: f32 = (RANGE.near + RANGE.far) / 4.0;
 const OPENING_TICKS: u64 = 12 * FIXED_HZ as u64;
 /// How long the cells a parting shell knocks loose lie before they go home.
 const LIE_TICKS: u64 = FIXED_HZ as u64;
+
+/// The line where Tanks stops drawing the hills and the tanks: 4 world units
+/// under the face's underside.
+pub fn field_top(layout: Layout) -> f32 {
+    layout.face_origin.y - 4.0
+}
 
 pub fn config(shape: GrainShape, seed: u64) -> ScorchedConfig {
     ScorchedConfig {

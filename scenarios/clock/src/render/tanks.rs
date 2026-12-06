@@ -3,7 +3,7 @@ use crate::{
     events::{
         EventPhase, FIXED_HZ,
         tanks::{
-            BEAM_DOWN_TICKS, BEAM_UP_TICKS, TanksEvent,
+            self, BEAM_DOWN_TICKS, BEAM_UP_TICKS, TanksEvent,
             survivor::{self, Phase, Survivor},
             wreck::{BARREL_WIDTH, Blast, Puff, Shape, TURRET_RADIUS},
         },
@@ -800,7 +800,7 @@ pub(super) fn render(
         min: Vec2::new(layout.bounds_min.x + layout.frame_width, layout.floor_y),
         max: Vec2::new(
             layout.bounds_max.x - layout.frame_width,
-            layout.face_origin.y - 4.0,
+            tanks::field_top(layout),
         ),
     };
     let sky = Bounds {

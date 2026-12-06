@@ -78,7 +78,7 @@ fn middles(frame: &engine_common::RenderFrame, layer: i32) -> Vec<Vec2> {
 #[test]
 fn terrain_fills_the_width_and_transport_uses_current_glyph_gaps() {
     use engine_common::ClockFont;
-    for aspect in [0.6, 4.0 / 3.0, 5.0 / 3.0] {
+    for aspect in [0.6, 4.0 / 3.0, 5.0 / 3.0, 16.0 / 9.0] {
         let layout = Layout::new(aspect);
         for font in ClockFont::ALL {
             for format in [ClockTimeFormat::TwelveHour, ClockTimeFormat::TwentyFourHour] {
@@ -110,9 +110,7 @@ fn terrain_fills_the_width_and_transport_uses_current_glyph_gaps() {
     };
     // The tanks keep their size, so a display with too little room for the
     // hills under the face has no Tanks.
-    for aspect in [16.0 / 9.0, 4.0] {
-        assert!(placement(Layout::new(aspect), display(12, 39), None).is_none());
-    }
+    assert!(placement(Layout::new(4.0), display(12, 39), None).is_none());
     let layout = Layout::new(4.0 / 3.0);
     let narrow = placement(layout, display(11, 11), None).unwrap();
     let wide = placement(layout, display(8, 8), None).unwrap();
@@ -259,7 +257,7 @@ fn entry_combat_and_departure_share_the_arena_and_keep_the_current_reading() {
 
 #[test]
 fn the_tanks_contacts_are_priced_and_cost_them_nothing_in_a_fight() {
-    for (aspect, seed) in [(5.0 / 3.0, 6), (4.0 / 3.0, 13)] {
+    for (aspect, seed) in [(16.0 / 9.0, 6), (4.0 / 3.0, 13)] {
         let mut state = ready(aspect, seed, ClockTimeFormat::TwentyFourHour);
         state.preview_event(ClockEventKind::Tanks);
         let mut landings = 0;
@@ -1046,7 +1044,7 @@ fn pieces_remain(state: &ClockState) -> bool {
 
 #[test]
 fn a_loser_blows_apart_and_each_piece_turns_to_dirt_where_it_comes_to_rest() {
-    for (aspect, seed) in [(4.0 / 3.0, 43), (5.0 / 3.0, 69)] {
+    for (aspect, seed) in [(4.0 / 3.0, 43), (5.0 / 3.0, 69), (16.0 / 9.0, 7)] {
         let mut state = ready(aspect, seed, ClockTimeFormat::TwentyFourHour);
         start_fighting(&mut state);
         to_the_result(&mut state);
@@ -2439,8 +2437,8 @@ fn the_winner_takes_a_parting_shot_and_the_spaceling_dodges_it_and_runs_off_the_
 fn a_spaceling_the_parting_shell_knocks_over_gets_up_and_rises_out_of_view_on_its_jetpack() {
     use survivor::{Ending, Phase};
     let (mut state, loser) = survival(
-        5.0 / 3.0,
-        210,
+        16.0 / 9.0,
+        287,
         survivor::Ejection::Thrown,
         Ending::PartingShot,
     );
