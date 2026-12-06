@@ -653,10 +653,15 @@ by both doors in generation 117. The champion from generation 264 exited 76
 times from the left and 74 from the right on the same 100 Platforms pairs,
 and from both doors in 65 pairs, a median of 18.5 seconds into the visit.
 All but one of its other visits fell, 32 of them before the exit opened, and
-the last hung from the open flap's end until time ran out. Its fitness was
-already the most that two courses allow, two exits from each door, so no
-later leader could beat it, and the run read as stuck from generation 274
-on. The same build learned much less on other seeds. After 200 generations
+the last hung from the open flap's end until time ran out. Until generation
+1487 no leader's robust fitness beat its two exits from each door, and from
+generation 274 the run read as stuck. The leader that beat it then tied on
+exits and crossed more often. Crossings count past the lap, so a duck that
+runs another lap before it leaves outranks one that leaves. On the same pairs
+the new champion exited 85 times from the left and 43 from the right, and
+from both doors in 43 pairs. From the right, half its exits came after
+another lap, and 13 of the 18 visits that ran out of time had crossed five
+times. The same build learned much less on other seeds. After 200 generations
 the seed-3 champion crossed no held-out course, and the seed-2 champion
 pushed screen-left from both doors, so from the left door it stood at the
 entrance wall. Raising the mutation helped: kept at DirtSim's baseline, the
