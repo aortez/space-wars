@@ -1610,6 +1610,473 @@ fn lit_rows(path: &Path) -> Option<(usize, usize)> {
     rows
 }
 
+/// From play, opens the Clock's menu as C does, and `page` on it. There,
+/// presses each of `steps` and then `row`, which the Clock makes, and
+/// returns once play has resumed.
+fn choose_from_play(h: &mut FunctionalHarness, page: &str, steps: &[&str], row: &str) {
+    let gameplay = h.state();
+    assert_eq!(gameplay.screen, UiScreen::Gameplay);
+    h.activate_guarded("gameplay.clock-controls", &gameplay);
+    let menu = h.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
+    let mut page = h.activate_guarded(page, &menu);
+    for step in steps {
+        page = h.activate_guarded(step, &page);
+    }
+    h.activate_guarded(row, &page);
+    h.wait_clock_screen(UiScreen::Gameplay, page.revision);
+}
+
+/// From play, opens the Clock's menu as C does, and `page` on it.
+fn open_from_play(h: &mut FunctionalHarness, page: &str) -> UiState {
+    let gameplay = h.state();
+    assert_eq!(gameplay.screen, UiScreen::Gameplay);
+    h.activate_guarded("gameplay.clock-controls", &gameplay);
+    let menu = h.wait_clock_screen(UiScreen::PauseMain, gameplay.revision);
+    h.activate_guarded(page, &menu)
+}
+
+/// Backs out of `page` to the menu's first page, and resumes play.
+fn resume_from(h: &mut FunctionalHarness, page: &UiState, back: &str) {
+    let menu = h.activate_guarded(back, page);
+    assert_eq!(menu.screen, UiScreen::PauseMain);
+    h.activate_guarded("pause.resume", &menu);
+    h.wait_clock_screen(UiScreen::Gameplay, menu.revision);
+}
+
+/// The pause menu holds the Clock still however long it is open (#411).
+/// With the rain falling, the crow visiting and Player 2's duck in, each
+/// brought by the menu, Start's pause opens the menu. For three seconds it
+/// is browsed through Settings and every page, by control ID and by both
+/// players' controllers, and nothing in the scene moves: no tick, no phase,
+/// no visitor's age, no digit. Resumed, the scene goes on from where it was
+/// at the pace of play, without making up the time the menu was open.
+#[test]
+#[ignore = "requires an explicit display; CI runs this test under Xvfb"]
+fn activity_menu_holds_the_scene_still_while_open_and_resumes_where_it_was() {
+    use spacewars_control::InputButton::Down;
+    let mut settings = engine_common::Settings::default();
+    settings.launch.scenario = "clock".into();
+    settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+    run_functional_test_with_settings(
+        "clock-menu-still",
+        "winit-software",
+        4242,
+        Some(settings),
+        |h| {
+            start_clock(h);
+            choose_from_play(h, "pause.events", &[], "pause.events.rain");
+            h.clock_until("the rain", TRANSITION_TIMEOUT, |state| {
+                state.event_kind == Some(ClockEventKind::Rain)
+            });
+            choose_from_play(h, "pause.invite", &[], "pause.invite.crow");
+            h.clock_until("the crow", TRANSITION_TIMEOUT, |state| state.crow.is_some());
+            choose_from_play(
+                h,
+                "pause.play",
+                &["pause.play.seat.next"],
+                "pause.play.duck",
+            );
+            h.clock_until("Player 2's duck", TRANSITION_TIMEOUT, |state| {
+                state
+                    .player_duck
+                    .as_ref()
+                    .is_some_and(|duck| duck.player == 2)
+            });
+
+            // Start's pause opens the menu, and the scene stops where it is.
+            let gameplay = h.state();
+            let requested = h.pause_guarded(&gameplay);
+            let opened = Instant::now();
+            let mut menu = h.wait_clock_screen(UiScreen::PauseMain, requested.revision);
+            let paused = h.clock_state();
+            assert!(paused.paused);
+            assert_eq!(paused.event_kind, Some(ClockEventKind::Rain));
+            let crow = paused.crow.clone().expect("the crow");
+            let duck = paused.player_duck.clone().expect("Player 2's duck");
+            let still = |h: &mut FunctionalHarness, page: &str| {
+                assert_eq!(h.clock_state(), paused, "the scene moved on {page}");
+            };
+
+            // Settings, as far as their Events page.
+            let page = h.activate_guarded("pause.clock", &menu);
+            let page = h.activate_guarded("pause.clock.events", &page);
+            still(h, "Settings");
+            menu = h.leave_clock_controls(&page);
+            // Play as, for Player 2's seat and back to Player 1's.
+            let play = h.activate_guarded("pause.play", &menu);
+            let play = h.activate_guarded("pause.play.seat.next", &play);
+            assert_eq!(control_value(&play, "pause.play.duck"), Some("Playing"));
+            let play = h.activate_guarded("pause.play.seat.previous", &play);
+            still(h, "Play as");
+            menu = h.activate_guarded("pause.play.back", &play);
+            // Every row of Invite by Player 2's controller, and of Events by
+            // Player 1's.
+            for (page, player) in [("pause.invite", 2), ("pause.events", 1)] {
+                let mut rows = h.activate_guarded(page, &menu);
+                for _ in 0..control_ids(&rows).len() {
+                    rows = seat_press(h, player, Down, &rows);
+                }
+                still(h, page);
+                menu = h.activate_guarded(&format!("{page}.back"), &rows);
+            }
+            let more = h.activate_guarded("pause.more", &menu);
+            still(h, "More");
+            menu = h.activate_guarded("pause.more.back", &more);
+            // However long the menu stays open.
+            while opened.elapsed() < Duration::from_secs(3) {
+                h.assert_clock_paused_state_unchanged(&paused);
+            }
+
+            // Resumed, the scene goes on where it was, at the pace of play:
+            // 60 ticks a second, and none for the time the menu was open.
+            let resumed = Instant::now();
+            h.activate_guarded("pause.resume", &menu);
+            h.wait_clock_screen(UiScreen::Gameplay, menu.revision);
+            for wait in [Duration::ZERO, Duration::from_secs(1)] {
+                thread::sleep(wait);
+                let state = h.clock_state();
+                let ticks = state.simulation_tick - paused.simulation_tick;
+                let most = (resumed.elapsed().as_secs_f64() * 72.0) as u64 + 6;
+                assert!(
+                    !state.paused && ticks <= most,
+                    "{ticks} ticks in {:?} of play",
+                    resumed.elapsed()
+                );
+                assert_eq!(
+                    (state.event_kind, state.event_id, &state.phase),
+                    (paused.event_kind, paused.event_id, &paused.phase)
+                );
+                assert!(
+                    (paused.phase_tick..=paused.phase_tick + ticks).contains(&state.phase_tick)
+                );
+                let now = state.crow.as_ref().expect("the same crow");
+                assert_eq!(now.visit_id, crow.visit_id);
+                assert!((crow.age_ticks..=crow.age_ticks + ticks).contains(&now.age_ticks));
+                let now = state.player_duck.as_ref().expect("the same duck");
+                assert_eq!((now.session_id, now.player), (duck.session_id, 2));
+            }
+            assert_eq!(h.clock_state().settings, paused.settings);
+        },
+    );
+}
+
+/// Every choice the activity menu offers, through the real client (#411).
+/// Invite › Duck brings the visiting duck in, and Play as › Duck takes it
+/// over for Player 1: the same duck, on its course. While Player 1 plays it,
+/// Invite's Duck and Events' Tanks are busy. Resume leaves the duck in
+/// Player 1's hands, and Stop playing lets it go. Then each event is chosen
+/// in turn, Tanks last, and each starts in place of the one before, as its
+/// row says. While Tanks holds the arena, the visitors and the duck are
+/// busy, and an event still replaces it. A busy row leaves the menu open
+/// with the Clock's reason and the scene as it was. No choice moves a saved
+/// switch.
+#[test]
+#[ignore = "requires an explicit display; CI runs this test under Xvfb"]
+fn activity_menu_makes_every_choice_it_offers_through_the_real_client() {
+    let mut settings = engine_common::Settings::default();
+    settings.launch.scenario = "clock".into();
+    settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+    run_functional_test_with_settings(
+        "clock-menu-choices",
+        "winit-software",
+        4242,
+        Some(settings),
+        |h| {
+            let initial = start_clock(h);
+            // Invite › Duck: the visiting duck comes in, beside the event
+            // slot.
+            choose_from_play(h, "pause.invite", &[], "pause.invite.duck");
+            let visiting = h.clock_until("the visiting duck", TRANSITION_TIMEOUT, |state| {
+                state.duck.as_ref().is_some_and(|duck| duck.visit.is_some())
+            });
+            assert!(visiting.player_duck.is_none() && visiting.event_kind.is_none());
+
+            // Play as › Duck takes it over for Player 1: the same duck, whose
+            // visit goes on from where it was.
+            let play = open_from_play(h, "pause.play");
+            assert_eq!(
+                control_value(&play, "pause.play.duck"),
+                Some("Take control")
+            );
+            assert!(!control_ids(&play).contains(&"pause.play.stop"));
+            h.activate_guarded("pause.play.duck", &play);
+            h.wait_clock_screen(UiScreen::Gameplay, play.revision);
+            let taken = h.clock_until("Player 1's duck", TRANSITION_TIMEOUT, |state| {
+                state
+                    .player_duck
+                    .as_ref()
+                    .is_some_and(|duck| duck.player == 1)
+            });
+            let visit = |duck: &engine_common::ClockDuckState| {
+                let visit = duck.visit.as_ref().expect("the duck's visit");
+                (duck.left_to_right, visit.tick)
+            };
+            let duck = taken.player_duck.as_ref().unwrap();
+            let (way, tick) = visit(visiting.duck.as_ref().unwrap());
+            let since = taken.simulation_tick - visiting.simulation_tick;
+            assert_eq!(visit(&duck.duck), (way, tick + since));
+            assert_eq!(taken.event_id, visiting.event_id);
+            let session = duck.session_id;
+
+            // While Player 1 plays it, the duck can't be invited, and Tanks
+            // can't take its ground.
+            let invite = open_from_play(h, "pause.invite");
+            let why = "Player 1 is playing the duck";
+            let invite = refuse(h, &invite, "pause.invite.duck", "Busy", why);
+            let menu = h.activate_guarded("pause.invite.back", &invite);
+            let events = h.activate_guarded("pause.events", &menu);
+            let events = refuse(h, &events, "pause.events.tanks", "Busy", why);
+            let menu = h.activate_guarded("pause.events.back", &events);
+            // Resume leaves the duck in Player 1's hands.
+            let play = h.activate_guarded("pause.play", &menu);
+            assert_eq!(control_value(&play, "pause.play.duck"), Some("Playing"));
+            assert_eq!(control_value(&play, "pause.play.stop"), Some("Duck"));
+            resume_from(h, &play, "pause.play.back");
+            thread::sleep(Duration::from_secs(1));
+            let kept = h.clock_state();
+            assert_eq!(
+                kept.player_duck.map(|duck| (duck.session_id, duck.player)),
+                Some((session, 1))
+            );
+            // Stop playing lets it go.
+            choose_from_play(h, "pause.play", &[], "pause.play.stop");
+            h.clock_until("the duck's departure", Duration::from_secs(45), |state| {
+                state.player_duck.is_none() && state.duck.is_none()
+            });
+
+            // Each event in turn, Tanks last, in place of the one before.
+            let events = open_from_play(h, "pause.events");
+            let mut ids: Vec<String> = control_ids(&events)
+                .into_iter()
+                .filter(|id| *id != "pause.events.back")
+                .map(str::to_owned)
+                .collect();
+            assert_eq!(ids.len(), 13);
+            ids.sort_by_key(|id| id == "pause.events.tanks");
+            resume_from(h, &events, "pause.events.back");
+            for id in &ids {
+                let kind = ClockEventKind::ALL
+                    .into_iter()
+                    .find(|kind| id.strip_prefix("pause.events.") == Some(kind.as_str()))
+                    .expect("an event's row");
+                let events = open_from_play(h, "pause.events");
+                let before = h.clock_state();
+                let expected = match before.event_kind {
+                    None => "Start".to_owned(),
+                    Some(current) => format!("Replaces {}", current.label()),
+                };
+                assert_eq!(control_value(&events, id), Some(&*expected), "{id}");
+                h.activate_guarded(id, &events);
+                h.wait_clock_screen(UiScreen::Gameplay, events.revision);
+                h.clock_until(id, TRANSITION_TIMEOUT, |state| {
+                    state.event_kind == Some(kind) && state.event_id > before.event_id
+                });
+            }
+
+            // While Tanks holds the arena, the visitors and the duck are
+            // busy, and an event still replaces it.
+            let invite = open_from_play(h, "pause.invite");
+            for id in [
+                "pause.invite.duck",
+                "pause.invite.crow",
+                "pause.invite.spider",
+                "pause.invite.chess",
+            ] {
+                assert_eq!(control_value(&invite, id), Some("Busy"), "{id}");
+            }
+            let why = "Tanks is using the arena";
+            let invite = refuse(h, &invite, "pause.invite.crow", "Busy", why);
+            let menu = h.activate_guarded("pause.invite.back", &invite);
+            let play = h.activate_guarded("pause.play", &menu);
+            let play = refuse(h, &play, "pause.play.duck", "Busy", why);
+            let menu = h.activate_guarded("pause.play.back", &play);
+            let events = h.activate_guarded("pause.events", &menu);
+            assert_eq!(
+                control_value(&events, "pause.events.rain"),
+                Some("Replaces Tanks")
+            );
+            let before = h.clock_state();
+            h.activate_guarded("pause.events.rain", &events);
+            h.wait_clock_screen(UiScreen::Gameplay, events.revision);
+            let rain = h.clock_until("the rain", TRANSITION_TIMEOUT, |state| {
+                state.event_kind == Some(ClockEventKind::Rain) && state.event_id > before.event_id
+            });
+            assert_eq!(rain.settings, initial.settings);
+        },
+    );
+}
+
+/// Chooses `id` on `page`, whose row says `word`, Busy or Unavailable, and
+/// returns the page once the Clock has said `why`: still open, with the
+/// scene as it was.
+fn refuse(h: &mut FunctionalHarness, page: &UiState, id: &str, word: &str, why: &str) -> UiState {
+    assert_eq!(control_value(page, id), Some(word), "{id}");
+    let before = h.clock_state();
+    h.activate_guarded(id, page);
+    let refused = h.clock_play_refused(why);
+    assert_eq!((refused.screen, refused.paused), (page.screen, true));
+    assert_same_scene(&h.clock_state(), &before);
+    refused
+}
+
+/// The activity menu beside the arena's residents (#411). The run starts
+/// with the arena fixture's two residents, and Invite › Duck brings a visit
+/// into their world. Beside them there is no room for Meltdown: its row says
+/// Unavailable, and each time it is chosen the menu stays open with the
+/// arena's reason, the scene as it was and the refusal counted. Browsing and
+/// closing the menu keeps the residents with all their balls, and the Clock
+/// goes on taking choices. Restart, from More, ends the run with its
+/// residents, visit and rain, and the next run starts anew and takes choices
+/// too, as does a new start from the launcher.
+#[test]
+#[ignore = "requires an explicit display; CI runs this test under Xvfb"]
+fn activity_menu_keeps_the_arenas_residents_and_ends_with_the_run() {
+    use engine_common::{ClockArenaOwner, ClockArenaUnavailable};
+    let mut settings = engine_common::Settings::default();
+    settings.launch.scenario = "clock".into();
+    settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+    // The harness starts every clock-arena run with the arena fixture's two
+    // residents.
+    run_functional_test_with_settings(
+        "clock-arena-menu",
+        "winit-software",
+        4242,
+        Some(settings),
+        |h| {
+            let fixtures = [
+                (ClockArenaOwner::Fixture { index: 0 }, true),
+                (ClockArenaOwner::Fixture { index: 1 }, true),
+            ];
+            // A run as it starts: the residents alone, with all their balls.
+            let fresh = |state: &ClockState| {
+                assert_eq!(arena_owners(state), fixtures);
+                let arena = state.arena.as_ref().unwrap();
+                let balls: Vec<_> = arena
+                    .claims
+                    .iter()
+                    .map(|claim| claim.population.bodies)
+                    .collect();
+                assert_eq!(balls, [3, 2]);
+                let run = arena.accounting;
+                assert_eq!(
+                    (run.granted, run.released, run.refused, run.worlds),
+                    (2, 0, 0, 1)
+                );
+                assert!(state.event_kind.is_none() && state.duck.is_none() && state.crow.is_none());
+            };
+            let initial = start_clock(h);
+            fresh(&initial);
+
+            // Invite › Duck: a visit joins the residents' world.
+            choose_from_play(h, "pause.invite", &[], "pause.invite.duck");
+            h.clock_until("the visit", TRANSITION_TIMEOUT, |state| {
+                arena_owners(state).contains(&(ClockArenaOwner::Visit, false))
+            });
+
+            // Beside them there is no room for Meltdown, however often it is
+            // chosen.
+            let mut events = open_from_play(h, "pause.events");
+            let why = ClockArenaUnavailable::Capacity.notice();
+            for refused in 1..=2 {
+                events = refuse(h, &events, "pause.events.meltdown", "Unavailable", why);
+                let arena = h.clock_state().arena.unwrap();
+                assert_eq!(arena.accounting.refused, refused);
+            }
+
+            // Browsed and closed, the menu keeps the residents and the visit
+            // with all they had, and play goes on.
+            let paused = h.clock_state();
+            let menu = h.activate_guarded("pause.events.back", &events);
+            let invite = h.activate_guarded("pause.invite", &menu);
+            let menu = h.activate_guarded("pause.invite.back", &invite);
+            let more = h.activate_guarded("pause.more", &menu);
+            let menu = h.activate_guarded("pause.more.back", &more);
+            assert_eq!(h.clock_state(), paused);
+            h.activate_guarded("pause.resume", &menu);
+            h.wait_clock_screen(UiScreen::Gameplay, menu.revision);
+            let resumed = h.clock_until("play", TRANSITION_TIMEOUT, |state| {
+                state.simulation_tick > paused.simulation_tick + 30
+            });
+            let residents = |state: &ClockState| {
+                let arena = state.arena.as_ref().unwrap();
+                let claims = arena.claims.iter().filter(|claim| claim.resident);
+                claims.cloned().collect::<Vec<_>>()
+            };
+            assert_eq!(residents(&resumed), residents(&paused));
+            assert!(arena_owners(&resumed).contains(&(ClockArenaOwner::Visit, false)));
+            let steps = |state: &ClockState| state.arena.as_ref().unwrap().accounting.steps;
+            assert!(steps(&resumed) > steps(&paused));
+            // The Clock goes on taking choices.
+            choose_from_play(h, "pause.events", &[], "pause.events.rain");
+            h.clock_until("the rain", TRANSITION_TIMEOUT, |state| {
+                state.event_kind == Some(ClockEventKind::Rain)
+            });
+
+            // Restart ends the run with its residents, the visit and the
+            // rain. The next starts anew, and takes choices.
+            let gameplay = h.state();
+            let requested = h.pause_guarded(&gameplay);
+            let menu = h.wait_clock_screen(UiScreen::PauseMain, requested.revision);
+            h.clock_more("pause.restart", &menu);
+            h.wait_clock_screen(UiScreen::Gameplay, menu.revision);
+            let restarted = h.clock_state();
+            assert_ne!(restarted.scenario_revision, initial.scenario_revision);
+            fresh(&restarted);
+            choose_from_play(h, "pause.invite", &[], "pause.invite.crow");
+            h.clock_until("the crow", TRANSITION_TIMEOUT, |state| state.crow.is_some());
+
+            // So does a new start from the launcher.
+            let gameplay = h.state();
+            let requested = h.pause_guarded(&gameplay);
+            let menu = h.wait_clock_screen(UiScreen::PauseMain, requested.revision);
+            h.clock_more("pause.return-to-launcher", &menu);
+            let launcher = h.wait_clock_screen(UiScreen::LauncherMain, menu.revision);
+            h.activate_guarded("launcher.start", &launcher);
+            h.wait_clock_screen(UiScreen::Gameplay, launcher.revision);
+            let relaunched = h.clock_state();
+            assert_ne!(relaunched.scenario_revision, restarted.scenario_revision);
+            fresh(&relaunched);
+            choose_from_play(h, "pause.events", &[], "pause.events.rain");
+            let rain = h.clock_until("the rain", TRANSITION_TIMEOUT, |state| {
+                state.event_kind == Some(ClockEventKind::Rain)
+            });
+            assert_eq!(rain.settings, initial.settings);
+        },
+    );
+}
+
+/// Asserts that a refused choice left the scene as it was: the same tick,
+/// event, phase and bodies, and the same visitors.
+fn assert_same_scene(now: &ClockState, before: &ClockState) {
+    assert!(now.paused);
+    assert_eq!(
+        (
+            now.simulation_tick,
+            now.event_kind,
+            now.event_id,
+            &now.phase
+        ),
+        (
+            before.simulation_tick,
+            before.event_kind,
+            before.event_id,
+            &before.phase
+        )
+    );
+    assert_eq!(
+        (now.phase_tick, now.body_count, now.collider_count),
+        (before.phase_tick, before.body_count, before.collider_count)
+    );
+    assert_eq!(
+        (&now.crow, &now.duck, &now.player_duck),
+        (&before.crow, &before.duck, &before.player_duck)
+    );
+    assert_eq!(
+        (&now.spider, &now.chess, &now.tanks),
+        (&before.spider, &before.chess, &before.tanks)
+    );
+}
+
 #[test]
 #[ignore = "requires an explicit display; CI runs this test under Xvfb"]
 fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_relaunch() {

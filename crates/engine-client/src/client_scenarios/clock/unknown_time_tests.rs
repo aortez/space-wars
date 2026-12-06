@@ -130,6 +130,51 @@ fn the_menu_tells_the_time_its_source_vouches_for_in_the_faces_format() {
     );
 }
 
+/// While the Clock is paused, its menu tells the time now as the face would:
+/// through the minute's turn, the day's and a correction back, and as `--:--`
+/// while nobody vouches for the time. The paused face keeps the time it last
+/// showed, and resumed, it takes the time now in one step (#411).
+#[test]
+fn the_menu_follows_the_time_while_the_paused_face_keeps_its_own() {
+    use std::sync::{Arc, Mutex};
+    let at = |hour, minute, day| {
+        let date = ClockDate::new(2026, 12, day).unwrap();
+        Some(ClockReading::new(hour, minute, 0).unwrap().with_date(date))
+    };
+    let time = Arc::new(Mutex::new(at(12, 34, 24)));
+    let settings = settings(ClockFont::Classic, ClockTimeFormat::TwentyFourHour);
+    let mut scenario = live(
+        17,
+        &settings,
+        Viewport::new(800.0, 480.0),
+        TimeSource::Scripted(Arc::clone(&time)),
+    );
+    let shown = scenario.state.reading();
+    assert_eq!(shown, at(12, 34, 24));
+    assert_eq!(scenario.clock_menu_time().as_deref(), Some("12:34"));
+    // Paused, the Clock takes no steps, and its menu still reads the time.
+    for (now, told) in [
+        (at(12, 35, 24), "12:35"),
+        (at(0, 0, 25), "00:00"),
+        (at(23, 50, 24), "23:50"),
+        (None, "--:--"),
+        (at(12, 40, 24), "12:40"),
+    ] {
+        *time.lock().unwrap() = now;
+        assert_eq!(scenario.clock_menu_time().as_deref(), Some(told));
+        assert_eq!(scenario.state.reading(), shown);
+    }
+    // However much time passed, play resumes on the time now, in one step.
+    let actions = scenario.actions_for_now();
+    assert_eq!(
+        actions,
+        vec![ClockAction::set_reading(at(12, 40, 24).unwrap())]
+    );
+    ClockScenario::step(&mut scenario.state, &actions, Duration::ZERO);
+    assert_eq!(scenario.state.reading(), at(12, 40, 24));
+    assert!(scenario.actions_for_now().is_empty());
+}
+
 #[test]
 fn every_face_draws_its_dashes_in_the_rasters_pixels() {
     for viewport in VIEWPORTS {
