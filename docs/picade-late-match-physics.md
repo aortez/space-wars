@@ -727,8 +727,10 @@ worker on, one seed each, ran at 42–57 frames a second, with a median of 46.
   traced frames). Gaps over 50 ms fell by half to two-thirds, and those over
   100 ms all but ended.
 - The frame rate rose only 1–5 frames a second, because drawing is now the UI
-  thread's limit: it took 15.5 ms of a 16.7 ms frame with the worker, against
-  12.1 ms without.
+  thread's limit: it took 12.8 ms of the UI thread's 16.7 ms of CPU time a
+  frame with the worker, against 10.8 ms without, and the traced frames held
+  12% more shapes with the worker. Drawing's wall time, 15.5 and 12.1 ms, also
+  counts its wait for the display's previous flip, 2.4 and 1.1 ms.
 - Pictures that the worker builds skip the GPU scene's pooled sources, so the
   UI thread frees each one: 1.2 ms a frame, against 0.3 ms.
 - The worker does not shorten a heavy update. In one of the thirteen matches,
@@ -744,7 +746,7 @@ Raspberry Pi OS uses (seed 271828, in the order 95, 50, 50, 95), held the top
 clock in 98–99% of the readings at 50 and 66–70% at 95. It ran at 45.6–46.1
 frames a second at both, with 23–24% of refreshes without a new picture. At 50
 the UI thread's CPU time fell 3%, from 16.6 to 16.1 ms a frame, and drawing
-took 15.4 ms of wall time at both. All four runs ended alike. The clock does
+took 15.4 ms of wall time at both, its wait for the display included. All four runs ended alike. The clock does
 not explain the small gain, and the cabinet keeps 95.
 
 ### Limits
