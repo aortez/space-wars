@@ -113,6 +113,8 @@ pub use assault::Assault;
 mod defended_recovery;
 #[path = "mission_disengagement.rs"]
 mod disengagement;
+#[path = "mission_keep_out.rs"]
+mod keep_out;
 pub use disengagement::{
     ContinuationReport, DisengagementAttempt, MissionDisengagement, Successor, SuccessorComparison,
     SuccessorComparisonJob, SuccessorContinuation,
@@ -251,6 +253,8 @@ pub struct MissionPursuit {
 pub enum MissionObstacleId {
     Planet(usize),
     Sun,
+    /// The reach of a tank that opposes the seat.
+    Tank(scenario_spacewars::tanks::TankId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -273,7 +277,9 @@ pub enum LegKind {
 /// A leg of the mission's flight for a learned flight host: the goal in the
 /// world this tick and the identity the host starts an attempt on. Published
 /// only while the pilot's priorities leave the ship to the transfer or the
-/// climb; the handoff, a recovery, a pursuit or a solar escape withdraws it.
+/// climb; the handoff, a recovery, a pursuit, a solar escape or leaving a
+/// tank's reach withdraws it, and a transfer's while its line to the entry
+/// passes a tank's reach.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct FlightLeg {
     pub kind: LegKind,
@@ -348,6 +354,14 @@ pub struct MaterialMissionPilot {
     /// The first tick after an attack given up for a cause that the pilot
     /// may start another.
     next_assault_tick: u64,
+    /// The tank whose reach the ship is leaving, if any.
+    leaving: Option<keep_out::Leaving>,
+    /// The tick combat was last held back from the opponent, because the
+    /// line to it passed a tank's reach.
+    combat_withheld: Option<u64>,
+    /// When the launch that climbed out of a gap, as a launch does beside a
+    /// tank, began, so that it goes on doing so for the rest of that launch.
+    gap_launch: Option<u64>,
 }
 
 impl MaterialMissionPilot {
@@ -443,6 +457,9 @@ impl MaterialMissionPilot {
             pod_departure: None,
             pod_departure_retry_tick: 0,
             next_assault_tick: 0,
+            leaving: None,
+            combat_withheld: None,
+            gap_launch: None,
         }
     }
     pub fn reset(&mut self, context: BrainReset) {
@@ -553,7 +570,9 @@ impl MaterialMissionPilot {
         descriptor
     }
     pub fn label(&self) -> String {
-        let task = if self.telemetry.goal == MissionGoal::Capture {
+        let task = if self.telemetry.reason == Some(keep_out::LEAVING) {
+            keep_out::LEAVING
+        } else if self.telemetry.goal == MissionGoal::Capture {
             self.capture
                 .as_ref()
                 .map_or(self.telemetry.goal.label(), |c| c.label())
@@ -658,6 +677,7 @@ impl MaterialMissionPilot {
             .find(|planet| planet.index == index)
             .unwrap_or(&p.planet);
         let (velocity, direction, gap) = self.climb_direction(o, index);
+        let gap = gap.is_some();
         let above = p.ship.position.distance_to(anchor.motion.position) - anchor.radius;
         let reach = (release_altitude - above).max(0.0) + CLIMB_GOAL_MARGIN;
         let goal = p.ship.position + direction * reach;
@@ -1071,6 +1091,12 @@ impl MaterialMissionPilot {
                 return self.guide(o, up * 25.0);
             }
         }
+        if let Some(intent) = self.keep_out_intent(o) {
+            if let Some(trial) = &mut continuation {
+                trial.stop(self, p.tick, keep_out::LEAVING);
+            }
+            return intent;
+        }
         if let Some(trial) = continuation
             && let Some(intent) = trial.flight_intent(self, o)
         {
@@ -1225,6 +1251,16 @@ impl MaterialMissionPilot {
                 {
                     self.goal(MissionGoal::Patrol, p.tick);
                     self.telemetry.reason = Some("waiting before another landing attempt");
+                    // Combat flies at an opponent in sight knowing nothing of
+                    // tanks, so the ship waits as with none in sight while
+                    // the line to the opponent passes a tank's reach.
+                    if c.target
+                        .is_some_and(|target| !self.combat_line_clear(o, target.motion.position))
+                    {
+                        let mut unseen = c.clone();
+                        unseen.target = None;
+                        return self.patrol.intent(&unseen);
+                    }
                     return self.patrol.intent(c);
                 }
                 return self.continue_hunt(o, continued_climb);
@@ -1328,6 +1364,7 @@ impl MaterialMissionPilot {
                 self.reconsider(p.tick, "left destination approach frame", false);
                 return CombatIntent::default();
             }
+            capture.set_guarded_sites(keep_out::guarded_sites(o));
             let intent = capture.intent(&o.local);
             if self.telemetry.destination_retry.is_some()
                 && capture.telemetry().failed_tick == Some(p.tick)
@@ -1379,7 +1416,7 @@ impl MaterialMissionPilot {
             self.goal(MissionGoal::Launch, p.tick);
             self.progress_tick = p.tick;
             self.publish_climb(o, p.planet.index, 70.0);
-            p.planet.motion.velocity + up * 18.0
+            self.launch_velocity(o)
         } else {
             self.goal(MissionGoal::Transfer, p.tick);
             self.record_transfer_approach_guidance(p.tick);
@@ -1388,17 +1425,22 @@ impl MaterialMissionPilot {
             // its margin would park the ship at that planet's surface, where
             // the handoff cannot fire, and one inside the sun's margin would
             // hold it at the heat. The pilot's own flight keeps its entry.
+            // The stack knows nothing of tanks and flies straight, so while
+            // its line to the entry passes a tank's reach, the pilot's own
+            // flight takes the ship round it.
             if self.leg_allowed(o) {
                 let entry = self.learned_entry(o, target, entry);
-                self.leg = Some(FlightLeg {
-                    kind: LegKind::Transfer,
-                    tick: p.tick,
-                    started_tick: self.selected_tick,
-                    target: target.index,
-                    goal: entry,
-                    goal_velocity: target.velocity_at(entry),
-                    distance: p.ship.position.distance_to(entry),
-                });
+                if !keep_out::crosses_reach(o, p.ship.position, entry) {
+                    self.leg = Some(FlightLeg {
+                        kind: LegKind::Transfer,
+                        tick: p.tick,
+                        started_tick: self.selected_tick,
+                        target: target.index,
+                        goal: entry,
+                        goal_velocity: target.velocity_at(entry),
+                        distance: p.ship.position.distance_to(entry),
+                    });
+                }
             }
             let waypoint = self.route_waypoint(o, entry, Some(target.index));
             let delta = waypoint - p.ship.position;
@@ -1451,6 +1493,16 @@ impl MaterialMissionPilot {
                 Some("opponent left local range")
             } else if p.tick.saturating_sub(pursuit.last_visible_tick) >= PURSUIT_LOST_SIGHT_TICKS {
                 Some("opponent remained hidden")
+            } else if keep_out::guarded(
+                o,
+                target.motion.position,
+                if self.combat_held(p.tick) {
+                    keep_out::CHASE_CLEAR
+                } else {
+                    keep_out::CLEAR
+                },
+            ) {
+                Some("opponent within a tank's reach")
             } else {
                 None
             };
@@ -1463,7 +1515,15 @@ impl MaterialMissionPilot {
             }
             return true;
         }
-        if p.tick < self.next_pursuit_tick || !target.visible {
+        if p.tick < self.next_pursuit_tick
+            || !target.visible
+            || keep_out::nears(
+                o,
+                target.motion.position,
+                target.motion.velocity,
+                keep_out::CHASE_CLEAR,
+            )
+        {
             return false;
         }
         let vulnerable = target.ship_form != Some(ShipForm::Ship) || target.health_fraction < 0.5;
@@ -1598,9 +1658,13 @@ impl MaterialMissionPilot {
             let intent = self.guide(o, self.pursuit_climb_velocity(o, index));
             return self.pursuit_climb_laser_intent(o, intent, PursuitClimbLaserSource::Mission);
         }
+        // Combat flies at the opponent knowing nothing of tanks, so it takes
+        // the ship only while the line to the opponent keeps clear of every
+        // tank's reach.
         if let Some(target) = c.target
             && !target.ground_occluded
             && target.motion.position.distance_to(p.ship.position) < 250.0
+            && self.combat_line_clear(o, target.motion.position)
         {
             let intent = self.patrol.intent(c);
             // An inward firing turn needs more room than a grazing navigation
@@ -1615,13 +1679,16 @@ impl MaterialMissionPilot {
             return intent;
         }
         // Approach the opponent's actual world position, including their
-        // recovery location. Bounds reserve flight room; they never authorize fire.
+        // recovery location. Bounds reserve flight room; they never authorize
+        // fire. A tank's reach is such a bound, so a ship waits beside it for
+        // an opponent within it.
         let mut entry = opponent.motion.position + opponent.motion.velocity;
         for (position, radius) in o
             .planets
             .iter()
             .map(|planet| (planet.motion.position, planet.radius))
             .chain(o.sun.map(|sun| (sun.position, sun.radius)))
+            .chain(keep_out::guards(o).map(|tank| (tank.mount, keep_out::ROUTE_RADIUS)))
         {
             if entry.distance_to(position) < radius + 110.0 {
                 let radial = entry - position;
@@ -1641,15 +1708,61 @@ impl MaterialMissionPilot {
                 + delta.normalized() * (delta.length() * 0.7).min(55.0),
         )
     }
+    /// The velocity of the launch climb: straight up from the planet below,
+    /// or, once that climb would pass a tank's reach with another planet
+    /// close by, out of the gap between the two, as a pursuit's climb goes,
+    /// for the rest of the launch while the gap lasts. Straight up from the
+    /// planet below would turn back across the gap where that planet
+    /// changes. The ship lifts off straight up, as a capture's departure
+    /// does, since its feet on the ground can keep it from leaning over, and
+    /// turns out of the gap as it rises, fully by 35 units up or the middle
+    /// of the gap. It may go back across the gap to keep off a tank, which
+    /// a pursuit's climb doesn't, having no such lift-off to hold the ship
+    /// off the ground.
+    fn launch_velocity(&mut self, o: &MissionObservationV1) -> Vec2 {
+        let p = &o.local.combat.recovery.flight.pilot;
+        let ship = p.ship.position;
+        let up = (ship - p.planet.motion.position).normalized();
+        let straight = p.planet.motion.velocity + up * 18.0;
+        // The launch is under way since its goal was last set.
+        let launch = self.telemetry.goal_since;
+        if self.gap_launch != Some(launch) && !keep_out::crosses_reach(o, ship, ship + up * 70.0) {
+            return straight;
+        }
+        let (velocity, direction, across) = self.climb_direction(o, p.planet.index);
+        let Some(across) = across else {
+            return straight;
+        };
+        self.gap_launch = Some(launch);
+        let direction = keep_out::gap_side(o, ship, up, across, direction);
+        let altitude = ship.distance_to(p.planet.motion.position) - p.planet.radius;
+        let other_ground = o
+            .planets
+            .iter()
+            .filter(|planet| planet.index != p.planet.index)
+            .map(|planet| ship.distance_to(planet.motion.position) - planet.radius)
+            .fold(f32::INFINITY, f32::min);
+        let turned = if p.landing.supported_feet > 0 {
+            0.0
+        } else {
+            (altitude / ((altitude + other_ground) * 0.5).min(35.0)).clamp(0.0, 1.0)
+        };
+        straight * (1.0 - turned) + (velocity + direction * 18.0) * turned
+    }
     fn pursuit_climb_velocity(&self, o: &MissionObservationV1, index: usize) -> Vec2 {
         let (velocity, direction, _) = self.climb_direction(o, index);
         velocity + direction * 18.0
     }
     /// The pilot's own climb out of the planet `index`: the frame velocity
-    /// the climb rides, the direction it lifts along, and whether that is
-    /// the outward direction of a gap between two bodies rather than the
-    /// planet's radial.
-    fn climb_direction(&self, o: &MissionObservationV1, index: usize) -> (Vec2, Vec2, bool) {
+    /// the climb rides, the direction it lifts along, and, when that is the
+    /// outward direction of a gap between two bodies rather than the
+    /// planet's radial, the direction to the ship from the other body's
+    /// center.
+    fn climb_direction(
+        &self,
+        o: &MissionObservationV1,
+        index: usize,
+    ) -> (Vec2, Vec2, Option<Vec2>) {
         let p = &o.local.combat.recovery.flight.pilot;
         let anchor = o
             .planets
@@ -1670,11 +1783,12 @@ impl MaterialMissionPilot {
                     .total_cmp(&(p.ship.position.distance_to(b.motion.position) - b.radius))
             });
         let Some(other) = other else {
-            return (anchor.motion.velocity, up, false);
+            return (anchor.motion.velocity, up, None);
         };
         // Keep the climb's original frame across nearest-planet changes. In a
         // gap, lifting from just one body can push the ship toward the other.
-        let sum = up + (p.ship.position - other.motion.position).normalized();
+        let across = (p.ship.position - other.motion.position).normalized();
+        let sum = up + across;
         let velocity = (anchor.motion.velocity + other.motion.velocity) * 0.5;
         let tangent = Vec2::new(-up.y, up.x);
         let direction = if sum.length_squared() > 0.01 {
@@ -1684,7 +1798,7 @@ impl MaterialMissionPilot {
         } else {
             tangent
         };
-        (velocity, direction, true)
+        (velocity, direction, Some(across))
     }
     fn detour_velocity(&self, o: &MissionObservationV1, destination_velocity: Vec2) -> Vec2 {
         // Transfers, pursuit and a pod's departure can pass several moving
@@ -1705,6 +1819,11 @@ impl MaterialMissionPilot {
                 MissionObstacleId::Planet(index) => {
                     if let Some(planet) = o.planets.iter().find(|p| p.index == index) {
                         return planet.motion.velocity;
+                    }
+                }
+                MissionObstacleId::Tank(id) => {
+                    if let Some(tank) = o.tanks.iter().find(|t| t.id == id) {
+                        return tank.motion.velocity;
                     }
                 }
             }
@@ -1743,6 +1862,13 @@ impl MaterialMissionPilot {
                 o.sun
                     .map(|sun| (MissionObstacleId::Sun, sun.position, sun.radius)),
             )
+            .chain(self.opposing_guards(o).map(|tank| {
+                (
+                    MissionObstacleId::Tank(tank.id),
+                    tank.mount,
+                    keep_out::ROUTE_RADIUS,
+                )
+            }))
             .collect();
         // Recheck each detour, since avoiding one body can obstruct a line
         // that was clear of another. Visit each body at most once per decision.

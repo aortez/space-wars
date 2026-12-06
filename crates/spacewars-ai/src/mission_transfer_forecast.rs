@@ -6,7 +6,7 @@ use engine_core::planning::{PlanningJob, WorkKind};
 use scenario_spacewars::surface_sortie::{
     LandingPhase,
     combat::TacticalSortieObservationV1,
-    mission::LandingSurveyCadence,
+    mission::{LandingSurveyCadence, MissionTank},
     pilot::PilotMotion,
     transfer_environment::{MAX_TRANSFER_PLANETS, TransferEnvironment},
 };
@@ -380,6 +380,34 @@ impl TransferForecastJob {
     }
 }
 
+/// Carries each tank that holds a planet with that planet as it moves and
+/// turns from its motion `before`, so that the forecast's pilot keeps out of
+/// the tanks' reach where they come to be.
+fn carry_tanks(
+    tanks: &mut [MissionTank],
+    before: &[Option<PilotMotion>],
+    planets: &[PilotPlanetObservation],
+) {
+    for tank in tanks {
+        let Some((planet, before)) = planets
+            .iter()
+            .zip(before)
+            .find(|(planet, _)| Some(planet.index) == tank.planet)
+            .and_then(|(planet, before)| Some((planet, (*before)?)))
+        else {
+            continue;
+        };
+        let turn = planet.motion.angle - before.angle;
+        let carry =
+            |point: Vec2| planet.motion.position + (point - before.position).rotate_radians(turn);
+        tank.motion.position = carry(tank.motion.position);
+        tank.mount = carry(tank.mount);
+        tank.motion.velocity = planet.velocity_at(tank.motion.position);
+        let angle = tank.motion.angle + turn;
+        tank.motion.angle = angle.sin().atan2(angle.cos());
+    }
+}
+
 impl PlanningJob for TransferForecastJob {
     type Output = TransferForecastReport;
     fn next_work(&self) -> Option<WorkKind> {
@@ -394,6 +422,8 @@ impl PlanningJob for TransferForecastJob {
                 .get(index)
                 .map_or(Vec2::ZERO, |p| p.motion.position)
         });
+        let before_motions: [Option<PilotMotion>; MAX_TRANSFER_PLANETS] =
+            std::array::from_fn(|index| self.predicted.planets.get(index).map(|p| p.motion));
         let f = &mut self.predicted.local.combat.recovery.flight;
         let p = &mut f.pilot;
         let before = p.ship.position;
@@ -422,6 +452,11 @@ impl PlanningJob for TransferForecastJob {
         p.gravity = gravity;
         p.tick += 1;
         self.environment.advance(&mut self.predicted.planets);
+        carry_tanks(
+            &mut self.predicted.tanks,
+            &before_motions,
+            &self.predicted.planets,
+        );
         let index = self
             .environment
             .approach_frame(p.ship.position, p.planet.index);
@@ -777,6 +812,71 @@ pub(super) mod tests {
         body.step();
         assert_eq!(legacy.report.ticks, 0);
         assert_eq!(body.report.charged_graph, 1);
+    }
+
+    #[test]
+    fn a_forecast_carries_each_tank_with_its_planet() {
+        let (state, bot, mut o) = source();
+        let environment = state.transfer_environment().unwrap();
+        // A tank on the ground of the planet farthest from the ship.
+        let ship = o.local.combat.recovery.flight.pilot.ship.position;
+        let planet = o
+            .planets
+            .iter()
+            .max_by(|a, b| {
+                let a = a.motion.position.distance_to(ship);
+                a.total_cmp(&b.motion.position.distance_to(ship))
+            })
+            .unwrap()
+            .clone();
+        let (_, normal, _) = super::super::keep_out::tests::beside_a_tank();
+        let mut tank = normal.tanks[0];
+        tank.planet = Some(planet.index);
+        tank.motion.position = planet.motion.position + Vec2::Y * planet.radius;
+        tank.mount = tank.motion.position + Vec2::Y * 4.0;
+        tank.motion.velocity = planet.velocity_at(tank.motion.position);
+        o.tanks = vec![tank];
+        let mut job = bot
+            .forecast_nominated_transfer(&o, environment, 600)
+            .unwrap();
+        // Where the barrel and the chassis stand in the planet's turning frame.
+        let local = |job: &TransferForecastJob| {
+            let frame = job
+                .predicted
+                .planets
+                .iter()
+                .find(|q| q.index == planet.index)
+                .unwrap()
+                .motion;
+            let tank = job.predicted.tanks[0];
+            let local = |point: Vec2| (point - frame.position).rotate_radians(-frame.angle);
+            (local(tank.mount), local(tank.motion.position), frame)
+        };
+        let (mount, chassis, start) = local(&job);
+        while job.report.ticks < 300 && job.next_work().is_some() {
+            job.step();
+        }
+        assert!(job.report.ticks > 60, "{:?}", job.report.end);
+        let (carried_mount, carried_chassis, end) = local(&job);
+        assert!(end.position.distance_to(start.position) > 10.0);
+        assert!(
+            carried_mount.distance_to(mount) < 0.05,
+            "{mount:?} {carried_mount:?}"
+        );
+        assert!(carried_chassis.distance_to(chassis) < 0.05);
+        let tank = job.predicted.tanks[0];
+        let planet = job
+            .predicted
+            .planets
+            .iter()
+            .find(|q| q.index == planet.index)
+            .unwrap();
+        assert!(
+            tank.motion
+                .velocity
+                .distance_to(planet.velocity_at(tank.motion.position))
+                < 0.01
+        );
     }
 
     #[test]

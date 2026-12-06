@@ -77,6 +77,15 @@ fn at_post(o: &mut MissionObservationV1, garrison: usize) {
     p.planet = planet.clone();
 }
 
+/// Starts the attack where [`attacking`] puts the ship, far from the tank.
+/// A pilot nearer the tank than `KEEP_OUT` leaves its reach before it
+/// attacks.
+fn start_attack(bot: &mut MaterialMissionPilot, o: &mut MissionObservationV1) {
+    bot.intent(o);
+    assert!(bot.telemetry.assault.is_some_and(|a| !a.holding));
+    next_tick(o);
+}
+
 fn next_tick(o: &mut MissionObservationV1) {
     o.local.combat.recovery.flight.pilot.tick += 1;
 }
@@ -226,38 +235,9 @@ fn a_pilot_settling_onto_its_post_brakes_as_it_closes_slowly() {
 }
 
 #[test]
-fn a_ship_leaving_a_defender_over_another_planet_never_closes_on_it() {
-    let frame = Vec2::new(-8.0, 16.0);
-    let away = Vec2::new(-1.0, 0.0);
-    assert_eq!(
-        leaving_velocity(away, frame, None),
-        frame + away * LEAVING_SPEED
-    );
-    // Beside another planet, it leaves straight away and lifts from it.
-    let lift = Vec2::Y;
-    let leaving = leaving_velocity(away, frame, Some((lift, frame))) - frame;
-    assert!(leaving.dot(away) > 0.9 * LEAVING_SPEED, "{leaving:?}");
-    assert!(leaving.dot(lift) > 0.0, "{leaving:?}");
-    // With that planet rising beneath it, it rises with the planet.
-    let ground = frame + lift * 10.0;
-    let leaving = leaving_velocity(away, frame, Some((lift, ground)));
-    assert!((leaving - ground).dot(lift) >= 0.0, "{leaving:?}");
-    assert!(
-        (leaving - frame).dot(away) > 0.9 * LEAVING_SPEED,
-        "{leaving:?}"
-    );
-    // Between the defender and another planet closing on the defender's, it
-    // leaves sideways, never closing on the defender.
-    let lift = -away;
-    let ground = frame + lift * 26.0;
-    let leaving = leaving_velocity(away, frame, Some((lift, ground))) - frame;
-    assert!(leaving.dot(away) >= 0.0, "{leaving:?}");
-    assert!(leaving.length() > 0.9 * LEAVING_SPEED, "{leaving:?}");
-}
-
-#[test]
 fn a_pilot_inside_its_margin_flies_out_of_the_defenders_reach() {
     let (mut bot, mut o, garrison) = attacking();
+    start_attack(&mut bot, &mut o);
     at_post(&mut o, garrison);
     let tank = o.tanks[0];
     let planet = o.planets.iter().find(|p| p.index == garrison).unwrap();
@@ -278,6 +258,7 @@ fn a_pilot_inside_its_margin_flies_out_of_the_defenders_reach() {
 #[test]
 fn a_pilot_leaving_over_a_fast_planet_brakes_only_while_it_closes_on_the_tank() {
     let (mut bot, mut o, garrison) = attacking();
+    start_attack(&mut bot, &mut o);
     at_post(&mut o, garrison);
     let tank = o.tanks[0];
     // The defender's planet moves straight away from the ship at 20 units a
@@ -340,6 +321,7 @@ fn a_pilot_low_beside_the_defender_leaves_it_without_flying_into_the_ground() {
 #[test]
 fn a_pilot_over_another_planet_leaves_the_defender_however_that_planet_moves() {
     let (mut bot, mut o, garrison) = attacking();
+    start_attack(&mut bot, &mut o);
     at_post(&mut o, garrison);
     let tank = o.tanks[0];
     let planet = o.planets.iter_mut().find(|p| p.index == garrison).unwrap();
@@ -431,6 +413,7 @@ fn a_pilot_climbing_clear_of_another_planet_comes_no_nearer_the_defender() {
 #[test]
 fn a_pilot_near_the_defender_brakes_a_fall_too_fast_to_turn_and_stop() {
     let (mut bot, mut o, garrison) = attacking();
+    start_attack(&mut bot, &mut o);
     at_post(&mut o, garrison);
     let tank = o.tanks[0];
     let planet = o.planets.iter_mut().find(|p| p.index == garrison).unwrap();
@@ -591,6 +574,7 @@ fn a_pilot_travelling_to_attack_keeps_its_destinations_velocity_round_a_body() {
 #[test]
 fn a_pilot_travelling_to_attack_brakes_as_on_any_other_journey() {
     let (mut bot, mut o, garrison) = attacking();
+    start_attack(&mut bot, &mut o);
     let planet = o.planets.iter().find(|p| p.index == garrison).unwrap();
     let (center, velocity) = (planet.motion.position, planet.motion.velocity);
     let tank = o.tanks[0];
@@ -607,6 +591,9 @@ fn a_pilot_travelling_to_attack_brakes_as_on_any_other_journey() {
         Some("travelling to the defender's planet")
     );
     assert!(intent.flight.controls.brake_held);
+    // Its route goes straight to its post, which lies at the edge of a
+    // route's margin round the tank it attacks.
+    assert_eq!(bot.telemetry.avoidance, None);
 }
 
 #[test]
