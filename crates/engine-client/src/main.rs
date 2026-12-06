@@ -400,6 +400,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     init_tracing(&loaded);
     log_settings_load_status(&settings_path, &loaded_settings.status);
+    // The bots' ground surveys give the same maps on any number of threads.
+    // Leave a core for the thread that draws; past three threads, a survey
+    // costs more CPU for less and less time saved.
+    let survey_threads = std::thread::available_parallelism()
+        .map_or(1, |cores| cores.get() - 1)
+        .min(3);
+    if let Err(error) =
+        scenario_spacewars::surface_sortie::ground_navigation::use_survey_threads(survey_threads)
+    {
+        tracing::warn!(%error, "ground surveys stay on one thread.");
+    }
     needs_writeback |= normalize_launch_settings(&mut loaded);
     needs_writeback |= normalize_spacewars_settings(&mut loaded);
     needs_writeback |= normalize_pizza_settings(&mut loaded);

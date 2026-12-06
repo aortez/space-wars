@@ -2,8 +2,9 @@
 //! absent from normal builds and never enter simulation state or observations.
 use serde::Serialize;
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     collections::BTreeMap,
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
@@ -24,29 +25,32 @@ pub struct Profile {
 
 /// Accumulate loop work locally, then touch the shared profile once on drop.
 /// In particular, a capsule sample does not perform a map lookup or clock read.
+/// A ground survey's threads add to it too; it counts toward the profile of
+/// the thread that drops it.
 pub(super) struct Counter {
     name: &'static str,
-    value: Cell<u64>,
+    value: AtomicU64,
 }
 
 impl Counter {
     pub fn new(name: &'static str) -> Self {
         Self {
             name,
-            value: Cell::new(0),
+            value: AtomicU64::new(0),
         }
     }
 
     pub fn add(&self, amount: usize) {
-        self.value.set(self.value.get() + amount as u64);
+        self.value.fetch_add(amount as u64, Ordering::Relaxed);
     }
 }
 
 impl Drop for Counter {
     fn drop(&mut self) {
+        let value = *self.value.get_mut();
         ACTIVE.with(|p| {
             if let Some(p) = p.borrow_mut().as_mut() {
-                *p.counters.entry(self.name).or_default() += self.value.get();
+                *p.counters.entry(self.name).or_default() += value;
             }
         });
     }
