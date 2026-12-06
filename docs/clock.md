@@ -5234,6 +5234,16 @@ input is screen-relative even when the entrance/course is mirrored. A physical
 rear wall keeps the player in view. The opposite exit appears after entry closes;
 walk through it to finish. Missing a gap ends the visit too.
 
+A gap a little narrower than the duck can hold a player's duck. At the world's
+pace a duck that walks into a gap 0.7 to 1 duck wide can come to rest on the
+floor's corner and against the next platform's side, where it used to fall
+through. It is not grounded there, so it cannot jump, and walking either way
+does not free it: it stays until the player dismisses it. The automatic duck
+jumps such gaps; on the courses of seeds 0 to 119 from both entrances, 106 of
+480 visits met one, and it always exited.
+[#918](https://github.com/aortez/space-wars/issues/918) is to keep a player's
+duck from staying wedged.
+
 **Taking over an automatic duck:** The existing course, body/collider, mass,
 position, velocity, contacts, facing, jump count and entrance animation all stay
 intact, including mid-jump or mid-swim. The timed event slot and its clock are

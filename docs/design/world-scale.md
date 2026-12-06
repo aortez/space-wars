@@ -51,7 +51,7 @@ surface pulls 18 m/s².
 | Rover Lab | Meters, 18 | At the scale. |
 | Garden Lab | Meters, 18 | At the scale. |
 | Terrain Lab and Spaceling Lab | Meters, 18, but their spaceling is the engine's own, 1.8 m tall, twice Spacewars' pilot | Moving, to Spacewars' spaceling. |
-| Clock | Its own units: the room is 480 tall and pulls 400. The duck, Explosion's debris and the Tanks it hosts each pull a gravity of their own. Its spaceling is the engine's at 0.55 of its size, 0.99 m tall. | Moving, its camera first. |
+| Clock | Its room's units on the camera's ruler: a meter is a quarter of the face's pitch, 4.69 units on the cabinet, and the room pulls 18 m/s². Everything in it falls at that pull, the Tanks it hosts among them, and what it made for another keeps its shape there, slowed as a fall is. Its coordinates and some of its sizes are still in room units, so a few things differ by display, and its spaceling is the engine's at 0.55 of its size, 0.99 m tall. | Moving: its sizes and coordinates next. |
 | Material Lab | Its own units, 400 | Moving. |
 | The material library's fixtures | 10 | Moving. |
 | Pizza | Its balls attract each other with a constant of their own. | To decide. |
