@@ -435,6 +435,11 @@ impl SurfaceSortieState {
         self.world.last_step_metrics
     }
 
+    /// The tanks' control work in the most recent step.
+    pub fn tank_work(&self) -> crate::tanks::TankWork {
+        self.world.tank_work()
+    }
+
     /// Optional linear candidate-graph scan, excluded from step timing.
     pub fn physics_pair_diagnostics(&self) -> engine_rapier::world::PhysicsPairDiagnostics {
         self.world.physics.world.pair_diagnostics()

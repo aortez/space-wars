@@ -596,6 +596,7 @@ mod tests {
     use engine_common::SpacewarsController::{
         DestinationBot, Human, LearnedFlightBot, PlannerBot, RecoveryBot, RuleBot, ValueBot,
     };
+    use scenario_spacewars::surface_sortie::garrison::GarrisonStatus;
     use scenario_spacewars::surface_sortie::match_rules::{MatchEndReason, MatchOutcome};
     use std::{cell::RefCell, rc::Rc};
 
@@ -1351,6 +1352,76 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn match_state(client: &dyn ClientScenario) -> &SurfaceSortieState {
+        let client = client.as_any();
+        let client = client.downcast_ref::<MaterialMissionClientScenario>();
+        &client.unwrap().sortie.state
+    }
+
+    /// The host doesn't step a paused match, as its own tests check. Here a
+    /// pause is steps of no time, which change nothing in the normal match or
+    /// its garrison, and play takes up from there as though it had never
+    /// stopped. A rematch builds the match afresh from its seed and admits the
+    /// garrison again in its second step, as the same tank at the same site,
+    /// whole.
+    #[test]
+    fn a_pause_holds_the_garrison_and_a_rematch_admits_it_afresh() {
+        let mut settings = Settings::default();
+        settings.spacewars.player_1_controller = RuleBot;
+        settings.spacewars.player_2_controller = PlannerBot;
+        let dt = Duration::from_nanos(16_666_667);
+        let start = || {
+            create_match(
+                7,
+                &settings,
+                Viewport::new(800.0, 480.0),
+                ScenarioStartMode::Normal,
+                &ScenarioAsset::None,
+            )
+            .unwrap()
+        };
+        let payload = |client: &dyn ClientScenario| {
+            SurfaceSortieScenario::observe(match_state(client)).payload
+        };
+        let tanks =
+            |client: &dyn ClientScenario| match_state(client).mission_observation(0, None).tanks;
+        let mut paused = start();
+        let mut played = start();
+        for _ in 0..120 {
+            paused.step(&[], dt);
+            played.step(&[], dt);
+        }
+        let admission = match_state(&*paused).garrison().unwrap().status;
+        let GarrisonStatus::Admitted { tank, tick, .. } = admission else {
+            panic!("{admission:?}");
+        };
+        assert_eq!(tick, 2);
+        let before = (payload(&*paused), tanks(&*paused));
+        assert_eq!(before.1.len(), 1);
+        for _ in 0..600 {
+            paused.step(&[], Duration::ZERO);
+        }
+        assert_eq!((payload(&*paused), tanks(&*paused)), before);
+        for _ in 0..600 {
+            paused.step(&[], dt);
+            played.step(&[], dt);
+        }
+        let resumed = (payload(&*paused), tanks(&*paused));
+        assert_eq!(resumed, (payload(&*played), tanks(&*played)));
+
+        let mut rematch = start();
+        let state = match_state(&*rematch);
+        assert_eq!(state.observation(0).tick, 0);
+        assert_eq!(state.garrison().unwrap().status, GarrisonStatus::Planned);
+        assert!(tanks(&*rematch).is_empty());
+        rematch.step(&[], dt);
+        rematch.step(&[], dt);
+        assert_eq!(match_state(&*rematch).garrison().unwrap().status, admission);
+        let fresh = tanks(&*rematch);
+        assert_eq!(fresh.len(), 1);
+        assert_eq!((fresh[0].id, fresh[0].health_fraction), (tank, 1.0));
     }
 }
 #[test]

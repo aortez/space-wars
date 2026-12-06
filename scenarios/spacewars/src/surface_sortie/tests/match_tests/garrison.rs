@@ -11,7 +11,7 @@ use engine_terrain::{Brush, EditMode, TerrainEdit};
 use std::f32::consts::{PI, TAU};
 
 /// The garrison's tank and the rank of its site, once it is admitted.
-fn admitted(state: &SurfaceSortieState) -> (TankId, usize) {
+pub(super) fn admitted(state: &SurfaceSortieState) -> (TankId, usize) {
     match state.garrison().unwrap().status {
         GarrisonStatus::Admitted { tank, site, .. } => (tank, site),
         status => panic!("{status:?}"),
@@ -25,7 +25,7 @@ fn refusal(state: &SurfaceSortieState) -> Option<GarrisonRefusal> {
     }
 }
 
-fn ground_units(state: &SurfaceSortieState, planet: usize, player: usize) -> u16 {
+pub(super) fn ground_units(state: &SurfaceSortieState, planet: usize, player: usize) -> u16 {
     state
         .claim_observation(planet, player)
         .unwrap()
@@ -64,7 +64,7 @@ fn best_clearance(state: &SurfaceSortieState, index: usize) -> f32 {
 }
 
 /// The tank's way out from planet `index`'s center.
-fn way_out(state: &SurfaceSortieState, index: usize, tank: TankId) -> Vec2 {
+pub(super) fn way_out(state: &SurfaceSortieState, index: usize, tank: TankId) -> Vec2 {
     let chassis = state.world.tank_snapshot(tank).unwrap().assembly.chassis;
     (chassis.position - state.world.planets[index].position).normalized()
 }
@@ -117,7 +117,7 @@ fn blocked(seed: u64) -> (SurfaceSortieState, TankId, Vec2) {
 
 /// Where a cast from above planet `index` first meets its material under
 /// `up`.
-fn ground(state: &SurfaceSortieState, index: usize, up: Vec2) -> Option<Vec2> {
+pub(super) fn ground(state: &SurfaceSortieState, index: usize, up: Vec2) -> Option<Vec2> {
     let planet = state.world.planets[index];
     let above = planet.radius + 20.0;
     let options = RayCastOptions {

@@ -1,6 +1,10 @@
 //! Recreate an ordinary Picade automatic match and record native physics costs.
 //! Matches the Legacy/Planner host order, budgets and saved heavy/Round preset.
 //! Timings exclude evidence I/O; no experimental recovery profile is selected.
+//! Each tick's costs also count the tanks' work in its step: their guards'
+//! plans, sight lines and shots, and their checks of the ground.
+//! `--garrison off` builds the match without its garrison, to measure what the
+//! garrison costs.
 use engine_common::{
     CombatBreakSettings, DirtMode, MaterialAsteroidSettings, MaterialAsteroidSeverity, Scenario,
 };
@@ -38,6 +42,14 @@ fn argument(name: &str) -> String {
         .clone()
 }
 
+/// The value given after `name`, if any.
+fn option(name: &str) -> Option<String> {
+    let args = std::env::args().collect::<Vec<_>>();
+    args.windows(2)
+        .find(|args| args[0] == name)
+        .map(|args| args[1].clone())
+}
+
 fn line(output: &mut BufWriter<File>, value: &impl Serialize) {
     serde_json::to_writer(&mut *output, value).unwrap();
     writeln!(output).unwrap();
@@ -65,7 +77,19 @@ fn main() {
     let mut costs = BufWriter::new(File::create(output.join("costs.jsonl")).unwrap());
     let mut actions_log = BufWriter::new(File::create(output.join("actions.jsonl")).unwrap());
     let mut samples = BufWriter::new(File::create(output.join("samples.jsonl")).unwrap());
-    let mut state = SurfaceSortieScenario::init_material_match(seed);
+    let garrison = match option("--garrison").as_deref() {
+        None if std::env::args().any(|arg| arg.starts_with("--garrison")) => {
+            panic!("--garrison takes on or off, given after it")
+        }
+        None | Some("on") => true,
+        Some("off") => false,
+        Some(other) => panic!("--garrison takes on or off, not {other}"),
+    };
+    let mut state = if garrison {
+        SurfaceSortieScenario::init_material_match(seed)
+    } else {
+        SurfaceSortieScenario::init_material_match_without_garrison(seed)
+    };
     state.set_match_time_limit(Some(Duration::from_secs(900)));
     state.set_asteroid_pressure(MaterialAsteroidSettings {
         interval_seconds: 1,
@@ -97,7 +121,7 @@ fn main() {
     fs::write(output.join("config.json"), serde_json::to_vec_pretty(&json!({
         "seed": seed, "requested_ticks": ticks, "dt_nanos": STEP.as_nanos(), "match_seconds": 900,
         "policies": ["material_mission_v9", "material_mission_v10"], "experimental_recovery": false,
-        "dirt_mode": "round", "loose_dirt": true, "asteroid_interval_seconds": 1, "asteroid_severity": "heavy", "garrison": true,
+        "dirt_mode": "round", "loose_dirt": true, "asteroid_interval_seconds": 1, "asteroid_severity": "heavy", "garrison": garrison,
         "combat_break_seconds": [15,4], "landing_survey_hz": 4, "work": {"graph": WORK.graph, "physics_queries": WORK.physics_queries},
         "scope": "headless recreation from seed/config; original live inputs and solver snapshot were not captured"
     })).unwrap()).unwrap();
@@ -137,11 +161,16 @@ fn main() {
         let step_ms = ms(started.elapsed());
         let m = state.last_step_metrics();
         let r = m.rapier;
+        let tanks = state.tank_work();
         line(
             &mut costs,
             &json!({
                 "tick":state.tick(), "decisions_ms":decisions_ms, "step_ms":step_ms,
                 "physics_ms":ms(m.physics_time), "lifecycle_ms":ms(m.lifecycle_time), "workload_ms":ms(m.workload_time),
+                "guard_ms":ms(m.guard_time), "tank_guard_plans":tanks.guard_plans,
+                "tank_sight_casts":tanks.sight_casts, "tank_barrel_casts":tanks.barrel_casts,
+                "tank_queries":tanks.queries, "tank_contacts":tanks.contacts,
+                "tank_spatial_traversal":tanks.spatial_traversal,
                 "gravity_ms":ms(m.gravity_time), "collision_ms":ms(m.collision_time),
                 "rapier_step_ms":ms(r.rapier_step_time), "update_ms":ms(r.update_time), "user_changes_ms":ms(r.user_changes_time),
                 "kinematic_ms":ms(r.kinematic_interpolation_time), "collision_detection_ms":ms(r.collision_detection_time),

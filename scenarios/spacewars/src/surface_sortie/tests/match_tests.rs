@@ -4,6 +4,7 @@ use match_rules::{MatchOutcome, PILOT_HEALTH, POD_HULL_HEALTH, PilotDamageCause}
 mod contact_charges;
 mod durability;
 mod garrison;
+mod garrison_match;
 mod material_lasers;
 mod material_shots;
 mod material_tanks;

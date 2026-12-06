@@ -1001,6 +1001,155 @@ seeds 1 to 20, ships spent about 4.5 minutes in all within the guard's reach,
 against about 7 before, while launching, travelling, landing, chasing and
 recovering, none of which keeps clear of a tank.
 
+### Garrison acceptance
+
+[#232](https://github.com/aortez/space-wars/issues/232) asks for a repeatable
+normal match that shows the garrison through a whole sequence in both dirt
+shapes, a survey of seeds, and the garrison's cost on the device.
+
+`scenarios/spacewars/src/surface_sortie/tests/match_tests/garrison_match.rs`
+plays a normal match with its garrison through the sequence once in each dirt
+shape: seed 2 with round grains, whose garrison holds a planet of radius 68, and
+seed 4 with angular grains, whose planet's radius is 20. Its seats are scripted
+rather than bots, so no bot's choices steer the match, and it checks only what
+small differences between hosts leave alone. The test sets the ships down, or
+flies them, where the sequence needs them, and plays the pilots' claims with the
+ordinary controls. It charges the tank's damage itself, to the first seat's
+laser. In order:
+
+1. Before play the match plans its garrison for planet 1, where no seat starts.
+   Its second step admits the tank, whole and the government's, at the first of
+   its sites. A few steps on, both seats count the tank against planet 1 and
+   list it in their observations, and planets 0 and 2 hold no ground units.
+2. The second seat claims planet 2, which no tank holds.
+3. The first seat lands on the far side of planet 1 and goes on foot. On seed 2
+   that is beyond the guard's reach. On seed 4 the ground hides the pilot from
+   the tank, about 42.6 units from its barrel, a little beyond the 40 within
+   which the guard sets out for an opponent it can't see. After 5 seconds the
+   claim is still blocked by the one ground unit, with no progress and no flag,
+   and the tank has fired at neither the pilot nor its ship.
+4. The first seat lands 27 units round the planet from the tank, which fires on
+   its ship unprovoked. On seed 2 it fires from where it stands. On seed 4 the
+   ground hides the ship, and the tank drives about 7 units before it fires.
+   There a landing 22 units round already needs a drive, and one 30 units round
+   a drive of 10, near its 12-unit leash. The first seat then lands on the far
+   side again.
+5. The test charges a quarter of the tank's health to the first seat's laser,
+   then cuts the ground under planet 2's flag. Planet 2 goes neutral. The tank
+   keeps its side, its damage and its guard, and both seats still count it
+   against planet 1.
+6. The second seat's ship flies past 50 units above the tank's barrel, 0.6
+   radians round the planet either side of it, and the tank fires on it. The
+   first seat's claim makes no progress and counts the tank alone against it,
+   not the ship.
+7. The test charges the rest of the tank's health to the first seat's laser,
+   and the tank is destroyed. Nothing replaces it, and the match goes on. The
+   first seat's claim completes with the second seat's ship flying about 20
+   units above the ground beside its pilot.
+8. At the time limit the first seat wins by planet 1, one planet to none. A
+   rematch on the seed admits a fresh tank, whole, with the same id at the same
+   site, and planet 1 is unowned.
+
+After every step the test checks that the match holds one tank at most, that
+its guard plans at most once, looks along at most 8 sight lines and has one
+round in flight at most, and that it drives its tank only as far and as often
+as it may.
+
+The host doesn't step a paused match at all, which
+`normal_spacewars_host_pause_and_restart_keep_both_selected_controllers` checks
+on the normal match. In the client,
+`a_pause_holds_the_garrison_and_a_rematch_admits_it_afresh` plays the normal
+match for 2 seconds, then steps it 600 times with no time passing. Nothing in
+the match's observation or its tank changes, and once it plays on, it matches a
+copy that never paused, tank and all. A rematch starts again at tick 0 with the
+garrison planned, and admits the same tank at the same site in its second step.
+
+| #232 asks for | Where it's shown |
+| --- | --- |
+| A visible government tank admitted before play, with a defended planet and undefended ones | Step 1, `a_seed_places_its_garrison_alike_in_every_run`, `a_seat_sees_each_tank_as_its_minimap_and_health_bar_show_it`, `a_tank_health_bar_shows_what_is_left_above_it_even_on_its_back`, `the_minimap_marks_each_tank_above_where_it_stands_until_it_is_destroyed` |
+| Proactive fire at either player's nearby ground and air units | Steps 4 and 6, `a_guard_strikes_a_landed_ship`, `a_guard_strikes_a_spaceling`, `a_guard_fires_at_a_ship_that_passes_and_goes` |
+| Only bounded local moves | The checks after each step, step 4 on seed 4, `a_guard_drives_no_farther_than_its_leash_and_its_travel`, `a_guard_makes_no_more_moves_than_it_may`, `a_guard_drives_only_on_the_planet_of_its_post` |
+| An undefended claim | Step 2 |
+| A claim blocked by a far-side or immobile live tank | Step 3, `an_overturned_tank_on_the_far_side_still_blocks_capture` |
+| Removing the last surface opponent, and ordinary claims again | Step 7, `clearing_the_last_hostile_tank_lets_the_claim_finish_beside_a_flying_ship`, `a_claim_completes_on_the_tick_its_last_defender_dies` |
+| Flag footing lost with a defender alive | Step 5, `losing_the_flag_footing_keeps_every_tank_with_its_allegiance_and_damage` |
+| Nearby flying ships alone don't block a claim | Steps 6 and 7 |
+| A passing airborne combat target | Step 6 |
+| Unsafe or unsupported placement | `a_site_that_cant_take_the_tank_passes_it_to_the_next`, `a_planet_without_ground_for_a_tank_has_no_garrison`, `a_garrison_waits_out_a_step_that_changes_the_ground`, `a_garrison_whose_placements_run_out_of_work_says_so`, `a_world_full_of_tanks_has_no_garrison` |
+| Destruction without replacement | Steps 7 and 8, `a_lost_garrison_is_never_replaced` |
+| Pause and rematch | Step 8, and the host and client tests above |
+| Bots that neither bypass the gate nor stay stuck at a defended flag | `bots_keep_off_a_garrisoned_planet`, `a_bot_destroys_a_garrison_from_beyond_its_reach_and_claims_its_planet`, the survey below |
+
+The survey ran 40 ten-minute matches between two `MaterialMissionPilot` bots,
+on their default Legacy policy (`material_mission_v9`) and combat breaks, seeds
+1 to 20 in each dirt shape, with asteroids off:
+
+- Every match admitted its garrison on planet 1, at its first site, in its
+  second step. The garrisons' planets ran from 15.8 to 140.4 in radius.
+  Rerunning seeds 1 to 4 in each shape ended each match with the same
+  observation hash.
+- No match held more than one tank. In any one step the guard planned at most
+  once, looked along at most 2 sight lines and had at most one round in flight.
+  Over 826,109 steps it planned 108,890 times and looked along 6,794 sight
+  lines. While the tank drove, it checked the ground ahead with up to 6
+  queries a step, which spent at most 5,136 of their 8,192 units of work.
+- The guard had a target in 24 matches and fired in 21: 88 rounds at ships and
+  2 at pilots on foot. Six struck their targets, all ships, and took 45.6 health
+  from them in all.
+- The guard drove its tank in 6 matches, at most twice in one match and 11.1
+  units in all. That match, seed 18 with angular grains, also took the tank
+  farthest from its post, 12.6 units: the guard finds its tank at its 12-unit
+  leash only at its next plan, up to 6 ticks late, the tank brakes from there,
+  and pushes had moved it too. Where the tank never drove, pushes moved it 2.4
+  units at most, but for one. On seed 16 with angular grains, a fragment of a
+  ship destroyed 27 seconds before, still flying at about 73 units a second,
+  struck the tank, which took no damage, and lodged under its chassis. The claim
+  stops counting a unit at once while anything but its planet's ground holds it
+  up, so it didn't count the tank for the 80 ticks the blow slid it 25 units
+  along the ground. No ship was within 500 units.
+- A bot destroyed the tank with its laser in 11 matches, 7 with round grains
+  and 4 with angular, and the planet was claimed in each of those 11, from 20
+  to 128 seconds after the tank's loss. No one claimed it while its tank lived,
+  and no match ended when its tank was lost. Each ended by a pilot's death or
+  the time limit. In the 60-match survey above, whose matches had no loose
+  dirt, the bots destroyed the tank in 10 of seeds 1 to 20.
+
+On the Picade, a Raspberry Pi 4, `picade_physics_probe` played seeds 1 to 6 for
+up to 5 minutes each, with and without the garrison, at nice 10 beside the
+running kiosk, which never restarted. Its matches load the device more than a
+normal match does: two bots, round loose dirt and a heavy asteroid every second.
+A seed's two runs differ only by the tank until the bots, which see it, first
+act differently, 4 to 10 seconds in. Over those ticks a frame, the bots'
+decisions and the match's step together, took 1.20 ms on average with the
+garrison and 0.87 ms without, and more with it in every seed. Of the 0.33 ms,
+0.18 was in Rapier's step, which simulates the tank's bodies, 0.05 in the bots'
+decisions, and the rest in the step's other phases, none more than about 0.03.
+The step that admits the tank took 0.4 to 1.5 ms longer than the same step
+without it. Past those first seconds the runs are different matches. Over the
+whole runs, frames took 7.4 ms on average with the garrison and 8.3 without, and
+41 and 42 ms at the 99th percentile. Seed by seed the two differed by up to 5 ms
+either way.
+
+The probe ran each seed with the garrison again, now counting the tank's work,
+and each run played the same actions as before. The guard planned on 15,365
+ticks, never more than once a step. Its plans took 0.05 ms on average, 0.64 ms
+at the 99th percentile and 1.26 ms at most, and it looked along at most 2 sight
+lines a step. The tank drove on 251 ticks, all on seed 2, checking the ground
+ahead with up to 6 queries a step, which spent at most 5,640 of their 8,192
+units of work. Those steps took about 0.6 ms more than the steps around them. It
+fired 11 rounds.
+
+The match keeps one tank. Its guard already had a target in 24 of the 40
+surveyed matches, and it held its planet to the end in 29, though the bots can
+destroy it with about 23 seconds of laser fire from their posts 160 units off.
+On the Picade it costs about a third of a millisecond a frame early in a match,
+and a driving tank about 0.6 ms more in the steps it drives.
+
+To replay the scripted sequence, run
+`cargo test --locked -p scenario-spacewars --lib garrison_match`. To play a
+surveyed seed, see the
+[match guide](spacewars-match.md#the-government-garrison).
+
 ## Observations and verification
 
 Claim-enabled scenario observations are version **12**, with a top-level `version` and
