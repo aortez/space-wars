@@ -54,9 +54,9 @@ The fleet was read on 2026-12-05 and 2026-12-06.
 | Unit | Medium and kernel | Image | Channel | Latest records |
 | --- | --- | --- | --- | --- |
 | `spacewars.local`, Pi 5 / HyperPixel | 32 GB SD card since 2026-11-07, Linux 6.12 | Release generation 31 on a normal boot | Release | `ota-pi5-sd-bootstrap-20261107`, `ota-pi5-generation26-install-20261109`, `ota-pi5-generation31-install-20261206` |
-| `sw-picade.local`, primary Pi 4 / Picade | 32 GB SD card since 2026-11-07, Linux 6.12 | The generation 25 image as its generation-zero baseline, with Release generation 31 downloaded but not installed | Release | `ota-picade-sd-bootstrap-20261107`, `ota-release-generation31-20261205` |
+| `sw-picade.local`, primary Pi 4 / Picade | 32 GB SD card since 2026-11-07, Linux 6.12 | Release generation 31 on a normal boot | Release | `ota-picade-sd-bootstrap-20261107`, `ota-picade-generation31-install-20261206` |
 | `sw-picade-2.local`, second Pi 4 / Picade | 32 GB SD card since 2026-11-02, Linux 6.12 since 2026-11-06 | Nightly generation 31 on a normal boot | Nightly | `ota-picade2-sd-approval-20261103`, `ota-picade2-kernel612-upgrade-20261106`, `ota-picade2-generation29-automatic-install-20261122`, `ota-picade2-generation31-install-20261205` |
-| Owner feed | Metadata version 44 | Release: generations 31, 29, 26, 25, 20 and 18; Nightly: generations 1 to 31 | | `ota-release-generation29-20261122`, `ota-release-generation31-20261205` |
+| Owner feed | Metadata version 45 | Release: generations 31, 29, 26, 25, 20 and 18; Nightly: generations 1 to 32 | | `ota-release-generation29-20261122`, `ota-release-generation31-20261205` |
 
 Release rollout so far:
 
@@ -98,7 +98,8 @@ Release rollout so far:
   it on request and installed it from the panel that night. Its trial
   committed about two minutes after the press, the first generation after 26
   to run on a Pi 5 (`ota-pi5-generation31-install-20261206`).
-  `sw-picade.local` has downloaded it but not installed it.
+  `sw-picade.local` installed it from the panel that afternoon, its first
+  update since the SD card move (`ota-picade-generation31-install-20261206`).
 
 Nightly generations 21 to 23 never committed on `sw-picade-2`: a failing USB
 stick, a device-service disk permission (#584) and a 6.6 kernel shutdown race
@@ -114,6 +115,8 @@ based on generation 28 installed generation 29 by itself on 2026-11-22.
 Generation 30 never ran there. Generation 29 installed generation 31 from the
 panel on 2026-12-05. Its trial committed, but the first normal boot after it
 stayed off Wi-Fi for 12 hours until the unit was reconnected by hand (#908).
+Generation 32, published on 2026-12-06, is the first image with the fixes for
+#908 (#910, #911) and the Clock's own pause menu (#410).
 
 ### Publication
 
