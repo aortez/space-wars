@@ -1202,8 +1202,10 @@ HyperPixel and at 16:9, and the line cuts off its top. Entry lanes
 come from the current font's lit cells, with clearance for the whole hull and
 beam, the blinking colon, and the AM/PM label. Each tank prefers the gap
 through its half of the face nearest 40 units from the middle, half the middle
-of the CPUs' range; the outer margins are fallbacks. The landing positions
-therefore vary with the reading. Terrain and full-height lanes are checked
+of the CPUs' range, and never lands beside the face: every reading in every font
+leaves each half at least two gaps, and no resident that may share the arena
+with Tanks stands in them. The landing positions therefore vary with the
+reading. Terrain and full-height lanes are checked
 against current resident shapes before insertion; if none fits, admission leaves
 the current scene intact. Tanks excludes Duck, Crow and Spider in both directions,
 including controlled ducks. A spaceling an earlier fight left stranded does not

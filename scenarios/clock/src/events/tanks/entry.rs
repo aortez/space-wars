@@ -44,8 +44,14 @@ pub fn lanes(
 ) -> Option<[f32; 2]> {
     // Leave rounding room when the chosen world x travels through native units.
     let half = BEAM_HALF_WIDTH * scale + layout.pitch * 0.05 + 0.01;
-    let left = layout.bounds_min.x + layout.frame_width + half;
-    let right = layout.bounds_max.x - layout.frame_width - half;
+    // A lane runs through a gap in the face, never beside it. Every reading
+    // in every font leaves each half at least two gaps, and no resident that
+    // may share the arena with Tanks stands in them: the spider, the crows
+    // and a visit keep Tanks out, soil or a fixture's ball standing over the
+    // floor stands where the hills would, which keeps it out too, and the
+    // lanes need not be clear of a stranded spaceling.
+    let left = layout.face_origin.x;
+    let right = -layout.face_origin.x;
     let mut blocked = ink(layout, display);
     blocked.sort_by(|a, b| a[0].total_cmp(&b[0]));
     let mut free = Vec::new();
@@ -83,15 +89,10 @@ pub fn lanes(
                 }) {
                     return None;
                 }
-                let outer = x < layout.face_origin.x || x > -layout.face_origin.x;
-                Some((outer, (x - direction * LANDING_X * scale).abs(), x))
+                Some(((x - direction * LANDING_X * scale).abs(), x))
             })
-            .min_by(|(outer_a, distance_a, _), (outer_b, distance_b, _)| {
-                outer_a
-                    .cmp(outer_b)
-                    .then_with(|| distance_a.total_cmp(distance_b))
-            })
-            .map(|(_, _, x)| x)
+            .min_by(|(a, _), (b, _)| a.total_cmp(b))
+            .map(|(_, x)| x)
     });
     Some([candidates[0]?, candidates[1]?])
 }

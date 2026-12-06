@@ -97,6 +97,7 @@ fn terrain_fills_the_width_and_transport_uses_current_glyph_gaps() {
                     );
                     for x in place.spawn_x.map(|x| x * place.scale) {
                         assert!(entry::clear(layout, display, place.scale, x));
+                        assert!(x.abs() <= -layout.face_origin.x, "beside the face");
                     }
                 }
             }
@@ -118,11 +119,9 @@ fn terrain_fills_the_width_and_transport_uses_current_glyph_gaps() {
         narrow.spawn_x, wide.spawn_x,
         "the reading determines the landings"
     );
-    let fallback = entry::lanes(layout, display(8, 8), None, 6.0).unwrap();
-    assert!(
-        fallback[0] < layout.face_origin.x,
-        "the left outer margin is the fallback when the glyph gaps are too narrow"
-    );
+    // Glyph gaps too narrow for a larger tank's beam leave it no lane: a tank
+    // never lands beside the face.
+    assert!(entry::lanes(layout, display(8, 8), None, 6.0).is_none());
 
     let mut state = ready(4.0 / 3.0, 42, ClockTimeFormat::TwentyFourHour);
     ClockScenario::step(
