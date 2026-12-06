@@ -20,8 +20,10 @@ use std::{cmp::Ordering, ops::Add};
 /// not move the duck, and it steers slowly in the air. Version 6 opens a
 /// brain's exit when its duck has been to the far wall and back, and no
 /// longer on a timer. Version 7 weakens the floor's friction from a quarter of
-/// the drag at run speed to a tenth.
-pub const RECIPE: &str = "clock_duck_arrival_v7";
+/// the drag at run speed to a tenth. Version 8 counts nothing after the third
+/// crossing, which ends by the open exit, so another lap before leaving no
+/// longer scores.
+pub const RECIPE: &str = "clock_duck_arrival_v8";
 pub const SCORE: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v1";
 pub const PATTERNS: [ClockDuckCoursePattern; 4] = [
     ClockDuckCoursePattern::Platforms,
@@ -32,11 +34,12 @@ pub const PATTERNS: [ClockDuckCoursePattern; 4] = [
 
 /// A visit's score, compared term by term in field order. The first four
 /// terms count what the duck achieved, and the last two measure how far it got
-/// toward the next and how long it lived. Progress, including the part of a
-/// crossing under way, comes before survival. Every gap on a
-/// course is there from the first tick, and if a duck that walks toward the
-/// goal and falls ranked below one that stands still, standing still would
-/// win. A fall only ends the visit: the duck keeps what it earned and loses
+/// toward the next and how long it lived. A visit counts no crossings, gaps or
+/// progress after its third crossing, which ends by the open exit. Progress,
+/// including the part of a crossing under way, comes before survival. Every
+/// gap on a course is there from the first tick, and if a duck that walks
+/// toward the goal and falls ranked below one that stands still, standing
+/// still would win. A fall only ends the visit: the duck keeps what it earned and loses
 /// the time it had left. DirtSim can multiply a dead duck's points by the
 /// square of the share of the visit it lived, because its floor starts empty
 /// and any obstacles arrive one at a time.
@@ -44,7 +47,7 @@ pub const PATTERNS: [ClockDuckCoursePattern; 4] = [
 #[serde(deny_unknown_fields)]
 pub struct Score {
     pub exits: u32,
-    /// Arrivals at the wall opposite the one last touched.
+    /// Arrivals at the wall opposite the one last touched, at most three.
     pub crossings: u32,
     /// Gaps cleared, each at most once per crossing.
     pub gaps: u32,

@@ -44,10 +44,10 @@ crossing and a wait at the far wall, and no champion left by its worse door.
 A duck that pushes the same way from both doors makes that crossing from one
 of them.
 
-Export wall and exit positions in world coordinates. The episode counts
-crossings, cleared gaps and landings from the duck's position and support, the
-same way for every driver. Replay a case with the same controls and check the
-same events, ticks and terminal outcome.
+Export wall and exit positions in world coordinates. Until the third crossing,
+the episode counts crossings, cleared gaps and landings from the duck's
+position and support, the same way for every driver. Replay a case with the
+same controls and check the same events, ticks and terminal outcome.
 [#750](https://github.com/aortez/space-wars/issues/750)
 
 ## Creature controls and brain compatibility
@@ -173,6 +173,10 @@ measures of how far it got toward the next milestone and how long it lived.
    thousandths of the way across.
 6. **Ticks alive:** only a fall cuts them short. An exit counts as the whole
    visit.
+
+The third crossing ends by the open exit, and a visit counts no crossings,
+gaps or progress after it. Another lap before leaving earns nothing, and a
+fall on that lap still costs the time the duck had left.
 
 Progress comes before survival, and moving toward the goal is progress.
 Every gap on a Clock course is there from the first tick, so a duck that
@@ -656,17 +660,20 @@ All but one of its other visits fell, 32 of them before the exit opened, and
 the last hung from the open flap's end until time ran out. Until generation
 1487 no leader's robust fitness beat its two exits from each door, and from
 generation 274 the run read as stuck. The leader that beat it then tied on
-exits and crossed more often. Crossings count past the lap, so a duck that
-runs another lap before it leaves outranks one that leaves. On the same pairs
+exits and crossed more often. Crossings counted past the lap, so a duck that
+ran another lap before it left outranked one that left. On the same pairs
 the new champion exited 85 times from the left and 43 from the right, and
 from both doors in 43 pairs. From the right, half its exits came after
 another lap, and 13 of the 18 visits that ran out of time had crossed five
-times. The same build learned much less on other seeds. After 200 generations
+times. The v7 build learned much less on other seeds. After 200 generations
 the seed-3 champion crossed no held-out course, and the seed-2 champion
 pushed screen-left from both doors, so from the left door it stood at the
 entrance wall. Raising the mutation helped: kept at DirtSim's baseline, the
 seed-1 and seed-3 populations cleared 2.0 and 0 gaps per course from their
 worse door in generations 141 to 150, against 3.2 and 1.9 with raising.
+
+`clock_duck_arrival_v8` counts nothing after the third crossing, so another
+lap no longer scores.
 
 ## Falling
 
