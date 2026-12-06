@@ -79,6 +79,11 @@ enum ClockTime {
 impl ClockTime {
     /// The host's time, if its source vouches for it.
     fn now(source: &TimeSource) -> Self {
+        #[cfg(test)]
+        if let TimeSource::Scripted(reading) = source {
+            let reading = *reading.lock().unwrap();
+            return reading.map_or(Self::Unknown, Self::Reading);
+        }
         if source.usable() {
             Self::Reading(local_clock_reading())
         } else {

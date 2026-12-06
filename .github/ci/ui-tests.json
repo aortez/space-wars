@@ -62,6 +62,18 @@
       "reason": "Repeated idle/pause/countdown/relaunch waits; automatic launch, disable and preference-preservation smoke stays on PRs."
     },
     {
+      "test": "clock::activity_menu_holds_the_scene_still_while_open_and_resumes_where_it_was",
+      "reason": "Three seconds browsing a paused scene, then a second of play to check its pace; the activity pages' choice and drawing smoke stays on PRs."
+    },
+    {
+      "test": "clock::activity_menu_keeps_the_arenas_residents_and_ends_with_the_run",
+      "reason": "The menu beside the arena fixture's residents through Restart and a new start from the launcher; the arena residents and activity pages smoke stays on PRs."
+    },
+    {
+      "test": "clock::activity_menu_makes_every_choice_it_offers_through_the_real_client",
+      "reason": "About ten seconds choosing every activity in turn; the activity pages' Invite, Play as and Events smoke stays on PRs."
+    },
+    {
       "test": "clock::ceiling_opening_raster_moving_blocker_evidence",
       "reason": "Normal-speed moving-solid crossing with frozen same-pose screenshots and fresh exposure; bounded grass admission/control smoke remains on PRs."
     },

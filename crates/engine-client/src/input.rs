@@ -2161,6 +2161,34 @@ mod tests {
         assert!(!input.take_force_pause_requested());
     }
 
+    /// A window losing focus lets go of the Clock's duck too: a controller
+    /// held through it moves the duck only once it has let go (#411).
+    #[test]
+    fn focus_loss_makes_the_clock_duck_wait_for_its_controller_to_let_go() {
+        let (input, gamepads) = new_shared_input();
+        let pad = |right: bool| GamepadSeatInput {
+            connected: true,
+            dpad_right: right,
+            ..GamepadSeatInput::default()
+        };
+        let session = Some((7, 2));
+        let walk = || {
+            let duck = input.borrow_mut().clock_duck_input(session).unwrap();
+            duck.move_milli
+        };
+        gamepads.borrow_mut().set_seat(1, pad(false));
+        assert_eq!(walk(), 0);
+        gamepads.borrow_mut().set_seat(1, pad(true));
+        assert_eq!(walk(), 1000);
+
+        input.borrow_mut().handle_focus_loss();
+        assert_eq!(walk(), 0);
+        gamepads.borrow_mut().set_seat(1, pad(false));
+        assert_eq!(walk(), 0);
+        gamepads.borrow_mut().set_seat(1, pad(true));
+        assert_eq!(walk(), 1000);
+    }
+
     #[test]
     fn keyboard_source_emits_changed_full_scale_setpoints() {
         let mut input = ClientInput::default();

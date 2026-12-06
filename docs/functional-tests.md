@@ -169,6 +169,27 @@ lit, in the same place through both. The window opens at the desktop's
 1280×720, so a display-free test draws the menu's pages at 800×480, 1024×768
 and 480×800 instead, and taps each row where it is drawn.
 
+Three more Clock workflows qualify the menu as a whole. One brings in rain, the
+crow and Player 2's duck through the menu, then pauses with Start and browses
+Settings and every page for three seconds, by control ID and by both players'
+controllers. The Clock's whole state must stay as it was, and once play resumes
+the scene goes on from there at no more than the pace of play. Another makes
+every choice the menu offers: Invite's Duck, which Play as then takes over for
+Player 1, Resume and Stop playing, and each of the 13 events in turn, each in
+place of the one before. While Player 1 plays the duck, and while Tanks holds the
+arena, the rows they block say Busy, and choosing one leaves the menu open with
+the Clock's reason and the scene as it was. The third runs with the arena
+fixture's two residents: beside them and a visit there is no room for Meltdown,
+and each refusal is counted. The residents keep all their balls through the
+menu, and Restart and a new start from the launcher begin anew and take choices
+again. Display-free tests cover what a person holds through the menu: a
+controller held as the menu opens, chooses and closes, or as it disconnects and
+reconnects while the menu is open, moves the duck only after letting go, and a
+held direction turns Play as to the other seat once. While the Clock is paused,
+the menu's header follows the time through a minute's and a day's change, a
+correction back and an unknown time, and the face keeps the time it showed until
+play resumes.
+
 The Meltdown workflow observes actual airborne cells and pooled/drained volume
 through the versioned Clock state API, pauses both melting and drainage, changes enablement
 without resetting material, and previews the disabled event through live

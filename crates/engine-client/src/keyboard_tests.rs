@@ -1999,6 +1999,195 @@ fn clock_activity_pages_choose_by_tap_and_key_through_the_host() {
     timer.stop();
 }
 
+/// A controller held through the activity menu moves the duck only once it
+/// has let go (#411). Player 2's controller holds Run and Right while Play
+/// as › Duck brings its duck in, and the duck neither runs nor walks until
+/// the controller lets go. Held again while the menu opens and play
+/// resumes, and through a disconnect and a reconnect while the menu is open,
+/// the same: the duck stays Player 2's and waits for the controller to let
+/// go, and the next press moves it.
+#[test]
+fn a_controller_held_through_the_clock_menu_moves_the_duck_only_once_let_go() {
+    use crate::clock_menu::{self, Page};
+    slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+    let window = MainWindow::new().unwrap();
+    window
+        .window()
+        .set_size(slint::LogicalSize::new(800.0, 480.0));
+    window.set_launcher_visible(false);
+    window.set_launcher_scenario("clock".into());
+    let (input, gamepads) = input::new_shared_input();
+    install_ui_navigation(&window);
+    install_keyboard_navigation(&window, Rc::clone(&input));
+    let directory = tempfile::tempdir().unwrap();
+    let mut initial = Settings::default();
+    initial.clock.event_profile = engine_common::ClockEventProfile::Off;
+    let settings = Arc::new(RwLock::new(initial.clone()));
+    let writer =
+        settings_writer::SettingsWriter::new(directory.path().join("settings.toml")).unwrap();
+    let controls = host::new_scenario_controls();
+    clock_controls::publish_settings(&window, initial.clock);
+    clock_controls::install(&window, Rc::clone(&controls), settings, writer);
+    let resume = Rc::clone(&controls);
+    window.on_ingame_resume(move || resume.borrow_mut().request_resume());
+    window.show().unwrap();
+    let timer = host::start_scenario_loop(
+        &window,
+        "clock",
+        4242,
+        host::ScenarioLoopOptions {
+            renderer: host::RenderBackend::Raster,
+            controls: Some(Rc::clone(&controls)),
+            input: Some(Rc::clone(&input)),
+            settings: initial,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // Player 2's controller, holding Right, Run (South), both or neither.
+    let pad = |right: bool, run: bool| {
+        let held = input::GamepadSeatInput {
+            connected: true,
+            dpad_right: right,
+            south: run,
+            ..Default::default()
+        };
+        gamepads.borrow_mut().set_seat(1, held);
+    };
+    let paused = || {
+        controls
+            .borrow()
+            .clock_state()
+            .is_some_and(|state| state.paused)
+    };
+    let duck = || {
+        controls
+            .borrow()
+            .clock_state()
+            .and_then(|state| state.player_duck)
+    };
+    let pump_for = |time: Duration| {
+        let until = std::time::Instant::now() + time;
+        while std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    let tick = || {
+        controls
+            .borrow()
+            .clock_state()
+            .map_or(0, |state| state.simulation_tick)
+    };
+    // For half a second of play after tick `since`, the duck stands: no
+    // step, no run, no jump.
+    let stands = |since: u64| {
+        pump_until(|| tick() > since);
+        let until = std::time::Instant::now() + Duration::from_millis(500);
+        while std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+            slint::platform::update_timers_and_animations();
+            assert!(!paused());
+            let duck = duck().unwrap();
+            assert_eq!(
+                (duck.move_milli, duck.run_held, duck.jump_held),
+                (0, false, false)
+            );
+        }
+    };
+    // Let go, and the next press walks the duck right.
+    let walks_once_let_go = || {
+        pad(false, false);
+        pump_for(Duration::from_millis(100));
+        pad(true, false);
+        pump_until(|| duck().is_some_and(|duck| duck.move_milli == 1000));
+    };
+
+    // Player 2's controller holds Run and Right as Play as › Duck, for
+    // Player 2's seat, brings its duck in.
+    pad(false, false);
+    window.invoke_ingame_clock_open();
+    pump_until(paused);
+    key(&window, Key::DownArrow);
+    key(&window, Key::Return);
+    assert_eq!(clock_menu::page(&window), Page::Play);
+    key(&window, Key::RightArrow);
+    assert_eq!(clock_menu::seat(&window), 2);
+    key(&window, Key::DownArrow);
+    pad(true, true);
+    key(&window, Key::Return);
+    pump_until(|| !paused() && duck().is_some_and(|duck| duck.player == 2));
+    pump_until(|| duck().is_some_and(|duck| duck.phase == "running"));
+    stands(tick());
+    walks_once_let_go();
+    let session = duck().unwrap().session_id;
+
+    // Held through the menu opening and play resuming.
+    window.invoke_ingame_clock_open();
+    pump_until(paused);
+    pump_for(Duration::from_millis(100));
+    let since = tick();
+    window.invoke_ingame_resume();
+    stands(since);
+    walks_once_let_go();
+
+    // Disconnected while the menu is open, and back holding Right.
+    window.invoke_ingame_clock_open();
+    pump_until(paused);
+    gamepads.borrow_mut().disconnect_seat(1);
+    pump_for(Duration::from_millis(100));
+    pad(true, false);
+    let since = tick();
+    window.invoke_ingame_resume();
+    stands(since);
+    assert_eq!(
+        duck().map(|duck| (duck.session_id, duck.player)),
+        Some((session, 2))
+    );
+    walks_once_let_go();
+    timer.stop();
+}
+
+/// Play as's seat row takes a held controller direction once, as Settings'
+/// rows do: held past the repeat delay, Right turns Play as to the other
+/// seat and not back again (#411).
+#[cfg(unix)]
+#[test]
+fn a_held_controller_direction_turns_play_as_to_the_other_seat_once() {
+    use spacewars_control::{InputButton, InputPressRequest, UiScreen};
+    use std::time::Instant;
+    slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+    let window = MainWindow::new().unwrap();
+    install_ui_navigation(&window);
+    window.set_launcher_visible(false);
+    window.set_launcher_scenario("clock".into());
+    window.set_ingame_menu_visible(true);
+    window.set_ingame_clock_visible(true);
+    clock_menu::publish(&window, &engine_common::ClockSettings::default());
+    clock_menu::publish_activities(&window, &[]);
+    clock_menu::show(
+        &window,
+        clock_menu::Menu::Pause,
+        clock_menu::Page::Play,
+        None,
+    );
+    let adjusted = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&adjusted);
+    window.on_clock_menu_adjust(move |index, delta| log.borrow_mut().push((index, delta)));
+    let (input, gamepads) = input::new_shared_input();
+    let mut driver = gamepad::SimulatedInput::new(input, gamepads);
+    let state = simulated_ui(UiScreen::PausePlay);
+    let mut request = InputPressRequest::new(&state, InputButton::Right);
+    request.player = 2;
+    request.hold_ms = 1200;
+    let now = Instant::now();
+    driver.press(&window, &state, request, now).unwrap();
+    for tick in 1..=12 {
+        driver.tick(&window, &state, now + Duration::from_millis(tick * 100));
+    }
+    assert_eq!(*adjusted.borrow(), [(0, 1)]);
+}
+
 fn pump_until(predicate: impl Fn() -> bool) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     while !predicate() {
