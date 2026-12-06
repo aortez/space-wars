@@ -62,7 +62,7 @@ const SPATIAL_BUDGET: usize = 8192;
 const ADMISSION_BUDGET: usize = 8192;
 pub(super) const ENTITY_BASE: u64 = 1 << 60;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub struct TankId(u64);
 
 impl TankId {

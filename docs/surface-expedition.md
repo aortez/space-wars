@@ -948,6 +948,59 @@ All three surveys predate the rules that the world's edge turns a tank back
 and the sun stops it. A tank that went into space could then fly on out of the
 world or through the sun.
 
+The hand-written mission bots attack a garrison. A bot that has no planet it can
+take for now, where it would otherwise hunt its opponent or wait to retry a
+planet, attacks the nearest hostile tank that holds one. It flies to a post 160
+units from the tank's barrel, beyond the guard's reach of 120. The post lies off
+the tank's up by as much as 0.6 radians, on the side the bot comes from, so that
+a bot coming from the side need not work round above the tank. Near the planet
+the bot works round it at the post's height, the way round that keeps out of the
+sun's heat, and closes on its post along the line from the barrel through it,
+braking over the planet whenever it closes too fast to stop by then. Nearer the
+barrel than 140 units, it flies straight away from it against the planet's
+turning ground, and low over a planet it slides round that planet rather than
+into its ground. At its post it holds on its brake, turns its nose on the tank,
+and fires its laser whenever the tank is in sight and within 0.04 radians of its
+aim, until the tank's armor fails, after about 23 seconds of fire. It never
+fires its cannon there: each hit would shove the tank, which a few could throw
+off the smallest planets, and misses would crater the ground the bot means to
+claim. The brake works against the ground of the planet below the ship, so near
+the tank's planet the bot holds only while over that planet. Over another planet
+passing close by, the brake would carry it along toward the tank, so there the
+bot brakes only to slow a fall toward the ground too fast to stop once its nose
+comes round, since the brake works whatever the ship's heading. Once the tank is
+destroyed the planet is open, and the bot claims it as it claims any other.
+
+An attack gives way to the sun's heat and to a chase of the opponent, which
+begin as they would at any other time, and to a planet that comes open, unless
+the bot has already fired on its tank and the tank is down to half its health.
+A bot gives an attack up after two minutes, once its tank has stayed hidden for
+10 seconds while it held its post, once its hull has fallen below 60% of what
+it was when the attack began, or once its ship is hit, and then waits 30
+seconds before it attacks again. It waits as long after the sun's heat turns it
+away, since the planet may have to move on first, and it starts no attack while
+it is under fire. Every mission bot attacks this way, whatever its policy,
+among them the learned flight bot, whose missions are hand-written.
+
+`MissionObservationV1.tanks` lists the live tanks in id order, as the minimap
+and each tank's health bar show them to a player: whether a tank opposes the
+seat, the planet whose claim counts it, its chassis's motion, its barrel's
+pivot and its health as a share of a full tank's. It also tells whether the
+first solid along the line from the seat's ship to the tank is the tank, which
+is asked only while the world's material queries are settled and the seat is
+aboard its ship within 260 units of the tank, a little beyond the 250 within
+which the bots fire their lasers.
+
+In 60 ten-minute matches between two bots, seeds 1 to 60, one bot or the other
+destroyed the garrison's tank in 31 and claimed its planet in 29. Before, the
+bots kept off the planet, and neither claimed it in any of seeds 1 to 20.
+Neither the tank nor the opponent hit an attacking ship. Attacking ships spent
+about 7 seconds in all within the guard's reach, all but a third of a second of
+it in three attacks that began there after a chase had brought the ship in. In
+seeds 1 to 20, ships spent about 4.5 minutes in all within the guard's reach,
+against about 7 before, while launching, travelling, landing, chasing and
+recovering, none of which keeps clear of a tank.
+
 ## Observations and verification
 
 Claim-enabled scenario observations are version **12**, with a top-level `version` and

@@ -6,8 +6,8 @@ use scenario_spacewars::surface_sortie::{LandingPhase, SurfaceSortieScenario, Tr
 use std::time::Duration;
 
 /// The first seat's pilot in a match's first step, aboard its ship above its
-/// planet, free to choose where to go, with no planet claimed or defended
-/// and no sun or opponent to answer.
+/// planet, free to choose where to go, with no planet claimed or defended,
+/// no tank and no sun or opponent to answer.
 fn choosing(policy: MissionPolicy) -> (MaterialMissionPilot, MissionObservationV1) {
     let mut state = SurfaceSortieScenario::init_material_match(42);
     SurfaceSortieScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
@@ -16,6 +16,7 @@ fn choosing(policy: MissionPolicy) -> (MaterialMissionPilot, MissionObservationV
     o.local.sun = None;
     o.opponent = None;
     o.local.combat.target = None;
+    o.tanks.clear();
     for planet in &mut o.planets {
         let claim = planet.claim.as_mut().unwrap();
         claim.owner = None;

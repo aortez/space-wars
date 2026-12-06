@@ -106,6 +106,9 @@ mod remote_surveys;
 pub use remote_surveys::{RemoteSurveyMemory, RemoteSurveySnapshot};
 pub type TransferComparisonQueue = TransferForecastQueue<TransferComparisonJob>;
 
+#[path = "mission_assault.rs"]
+mod assault;
+pub use assault::Assault;
 #[path = "mission_defended_recovery.rs"]
 mod defended_recovery;
 #[path = "mission_disengagement.rs"]
@@ -149,6 +152,7 @@ pub enum MissionGoal {
     Watch,
     AvoidSun,
     Blocked,
+    Assault,
 }
 
 impl MissionGoal {
@@ -165,6 +169,7 @@ impl MissionGoal {
             Self::Watch => "following opponent / awaiting ship",
             Self::AvoidSun => "escaping solar heat",
             Self::Blocked => "mission blocked",
+            Self::Assault => "attacking a planet's defender",
         }
     }
 }
@@ -229,6 +234,9 @@ pub struct MissionTelemetry {
     /// The entries the host was given for the legs, by tick.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub learned_entries: Option<LearnedEntries>,
+    /// The attack under way on a planet's defending tanks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assault: Option<Assault>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -337,6 +345,9 @@ pub struct MaterialMissionPilot {
     learned_bearing: Option<transfer_approach::LearnedBearing>,
     pod_departure: Option<defended_recovery::PodDeparture>,
     pod_departure_retry_tick: u64,
+    /// The first tick after an attack given up for a cause that the pilot
+    /// may start another.
+    next_assault_tick: u64,
 }
 
 impl MaterialMissionPilot {
@@ -392,6 +403,7 @@ impl MaterialMissionPilot {
                 transfer_speed: None,
                 learned_transfer: None,
                 learned_entries: None,
+                assault: None,
             },
             capture: None,
             recovery: None,
@@ -430,6 +442,7 @@ impl MaterialMissionPilot {
             learned_bearing: None,
             pod_departure: None,
             pod_departure_retry_tick: 0,
+            next_assault_tick: 0,
         }
     }
     pub fn reset(&mut self, context: BrainReset) {
@@ -555,9 +568,12 @@ impl MaterialMissionPilot {
         } else {
             self.telemetry.reason.unwrap_or(self.telemetry.goal.label())
         };
-        self.telemetry
-            .target
-            .map_or_else(|| task.to_owned(), |p| format!("Planet {p}: {task}"))
+        let planet = if self.telemetry.goal == MissionGoal::Assault {
+            self.telemetry.assault.map(|assault| assault.planet)
+        } else {
+            self.telemetry.target
+        };
+        planet.map_or_else(|| task.to_owned(), |p| format!("Planet {p}: {task}"))
     }
     pub fn site_request(&self) -> Option<LandingSiteId> {
         if let Some(task) = &self.recovery {
@@ -937,6 +953,7 @@ impl MaterialMissionPilot {
             probe,
             defer_new_pursuit,
         );
+        self.end_passed_over_assault(o);
         self.finish_escape_travel_frame(o, &mut result);
         self.observe_landing_handoff(o);
         self.telemetry.capture = self.capture.as_ref().map(|c| c.telemetry().clone());
@@ -1104,6 +1121,9 @@ impl MaterialMissionPilot {
         if let Some(intent) = self.disengagement_intent(o) {
             return intent;
         }
+        if let Some(intent) = self.finishing_assault_intent(o) {
+            return intent;
+        }
         self.telemetry.reason = None;
         let owned = |planet: &PilotPlanetObservation| {
             planet
@@ -1191,9 +1211,14 @@ impl MaterialMissionPilot {
                 self.best_distance = f32::INFINITY;
                 self.event(p.tick, "selected", None);
             } else {
-                // The pilot waits while a planet it could take is deferred, or
-                // held back for another to be retried first. Once every planet
-                // is its own or defended, it hunts.
+                // With no planet to take now, the pilot attacks the hostile
+                // tanks that hold a planet, to open it for a claim. Otherwise
+                // it waits while a planet it could take is deferred, or held
+                // back for another to be retried first. Once every planet is
+                // its own or defended, it hunts.
+                if let Some(intent) = self.assault_intent(o, true) {
+                    return intent;
+                }
                 if o.planets
                     .iter()
                     .any(|planet| !owned(planet) && !defended(planet))
@@ -1665,7 +1690,10 @@ impl MaterialMissionPilot {
         // Transfers, pursuit and a pod's departure can pass several moving
         // obstacles. Follow the local waypoint's frame instead of adding a
         // distant destination's velocity while circling a planet or the
-        // stationary sun.
+        // stationary sun. An attack's travel keeps its destination's
+        // velocity except on the solar detour below. In the frame of a planet
+        // it rounds, a ship can fly faster along that planet's sun side and
+        // into the sun's heat.
         if (matches!(
             self.telemetry.goal,
             MissionGoal::Hunt | MissionGoal::Watch | MissionGoal::Transfer | MissionGoal::Disengage
@@ -1822,13 +1850,24 @@ impl MaterialMissionPilot {
         force_brake: bool,
     ) -> CombatIntent {
         let (desired_world, boundary_brake) = self.boundary_guidance(o, desired_world);
-        let f = &o.local.combat.recovery.flight;
-        let p = &f.pilot;
-        let relative = p.ship.velocity - p.planet.velocity_at(p.ship.position);
+        let p = &o.local.combat.recovery.flight.pilot;
         let brake = force_brake
             || boundary_brake
             || desired_world.length() < 10.0
             || p.ship.velocity.length() > desired_world.length() + 4.0;
+        self.steer(o, desired_world, brake)
+    }
+    /// Turns and thrusts the ship toward `desired_world`, and holds its brake,
+    /// which slows it against the ground of the planet below it, if `brake`.
+    fn steer(
+        &mut self,
+        o: &MissionObservationV1,
+        desired_world: Vec2,
+        brake: bool,
+    ) -> CombatIntent {
+        let f = &o.local.combat.recovery.flight;
+        let p = &f.pilot;
+        let relative = p.ship.velocity - p.planet.velocity_at(p.ship.position);
         let acceleration = (desired_world - p.ship.velocity) * 2.0
             - p.gravity
             - if brake {

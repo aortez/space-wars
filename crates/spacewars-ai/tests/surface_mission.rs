@@ -6,6 +6,7 @@ use scenario_spacewars::{
         mission::MissionObservationV1,
         pilot::{LANDING_SITE_COUNT, LandingSiteId},
     },
+    tanks::GUARD_RANGE,
 };
 use spacewars_ai::{
     BrainReset,
@@ -1001,9 +1002,9 @@ fn generated_match_captures_and_engages() {
     assert_eq!(audit.occupied_cells + audit.removed_cells, initial);
 }
 
-/// A government garrison's tank holds the planet where no seat starts. Once
+/// A government garrison's tank holds the planet where no seat starts. While
 /// its claim counts the tank, neither bot takes that planet for a
-/// destination. No ship settles on it, though one may brush it in passing,
+/// destination, no ship settles on it, though one may brush it in passing,
 /// and no pilot walks out onto it from one. A bot claims a planet. Pods are
 /// the next test's subject: one knocked onto the planet, or a pilot thrown
 /// there from one, has no choice in it.
@@ -1029,19 +1030,22 @@ fn bots_keep_off_a_garrisoned_planet() {
                     .find(|planet| planet.index == garrison)
                     .and_then(|planet| planet.claim.as_ref())
                     .is_some_and(|claim| claim.opposition.ground_units > 0);
+                let ship = p.ship_available && p.ship_form == ShipForm::Ship;
                 if defended {
                     assert_ne!(brain.telemetry().target, Some(garrison), "{here}");
+                    if ship {
+                        assert_ne!(p.supported_planet, Some(garrison), "{here}");
+                    }
                 }
-                let ship = p.ship_available && p.ship_form == ShipForm::Ship;
-                if ship {
-                    assert_ne!(p.supported_planet, Some(garrison), "{here}");
-                }
-                touching[seat] =
-                    if ship && p.planet.index == garrison && p.landing.supported_feet > 0 {
-                        touching[seat] + 1
-                    } else {
-                        0
-                    };
+                touching[seat] = if defended
+                    && ship
+                    && p.planet.index == garrison
+                    && p.landing.supported_feet > 0
+                {
+                    touching[seat] + 1
+                } else {
+                    0
+                };
                 assert!(touching[seat] < 60, "{here}");
                 claimed |= o.planets.iter().any(|planet| {
                     planet
@@ -1056,6 +1060,81 @@ fn bots_keep_off_a_garrisoned_planet() {
             }
         }
         assert!(claimed, "seed {seed}");
+    }
+}
+
+/// A bot with no planet left to take but the one a garrison holds attacks the
+/// garrison's tank with its laser alone, and once the tank is destroyed
+/// claims the planet. Once an attack has the ship clear of the tank's reach,
+/// the attack keeps it clear; one that begins with the ship inside, where
+/// the bot's escape from the sun's heat can leave it, flies it out. The first
+/// seat's bot sees every other planet held, so that the garrison is its only
+/// way forward whatever its flight, and the second seat sits out, so that
+/// nothing else acts on the tank.
+#[test]
+fn a_bot_destroys_a_garrison_from_beyond_its_reach_and_claims_its_planet() {
+    for seed in GARRISON_SEEDS {
+        let mut state = SurfaceSortieScenario::init_material_match(seed);
+        let garrison = state.garrison().unwrap().planet.unwrap();
+        let mut brain = MaterialMissionPilot::new(context(0), CombatBreakSettings::default());
+        let mut tank = None;
+        let mut clear = false;
+        let mut destroyed = None;
+        let mut claimed = false;
+        for _ in 0..8 * 60 * 60 {
+            let mut o = state.mission_observation(0, brain.site_request());
+            // The garrison's tank comes into the world once it can be placed.
+            if tank.is_none() {
+                tank = o
+                    .tanks
+                    .iter()
+                    .find(|t| t.planet == Some(garrison))
+                    .map(|t| t.id);
+            }
+            let defender = o.tanks.iter().find(|t| Some(t.id) == tank).copied();
+            let standing = tank.is_none() || defender.is_some();
+            steer_to(&mut o, if standing { usize::MAX } else { garrison });
+            let intent = brain.intent(&o);
+            let p = &o.local.combat.recovery.flight.pilot;
+            let here = format!("seed {seed}, tick {}", p.tick);
+            let attacking = brain.telemetry().goal == MissionGoal::Assault;
+            if let Some(defender) = defender
+                && attacking
+                && p.ship_available
+            {
+                let reach = p.ship.position.distance_to(defender.mount);
+                clear |= reach > GUARD_RANGE + 20.0;
+                assert!(!clear || reach > GUARD_RANGE, "{here}: {reach}");
+            } else {
+                clear = false;
+            }
+            if attacking {
+                assert!(!intent.weapons.cannon, "{here}");
+            }
+            if !standing {
+                destroyed.get_or_insert(p.tick);
+            }
+            claimed = o.planets.iter().any(|planet| {
+                planet.index == garrison
+                    && planet
+                        .claim
+                        .as_ref()
+                        .is_some_and(|claim| claim.owner == Some(p.owner))
+            });
+            if claimed {
+                break;
+            }
+            SurfaceSortieScenario::step(&mut state, &intent.encode(context(0).actor), DT);
+        }
+        let destroyed = destroyed.unwrap_or_else(|| panic!("seed {seed}: the tank stands"));
+        assert!(
+            destroyed < 5 * 60 * 60,
+            "seed {seed}: destroyed at {destroyed}"
+        );
+        assert!(
+            claimed,
+            "seed {seed}: destroyed at {destroyed}, never claimed"
+        );
     }
 }
 
