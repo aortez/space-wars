@@ -1,6 +1,6 @@
 //! Independent capacity crossings and energy disposition for paired collapse.
 use engine_core::Vec2;
-use engine_material::{ARMOR, Material, WOOD};
+use engine_material::{ARMOR, Material, fixtures::TEST_WOOD};
 use engine_rapier::world::{PhysicsWorld, QuarterTurn, loading::EpisodeTransition};
 #[allow(dead_code)]
 #[path = "support/compression.rs"]
@@ -45,12 +45,12 @@ fn either_layer_or_both_fail_at_the_continuous_capacity_crossing() {
         [80.0, 80.0],
     ] {
         for remaining in [[20.0, 1200.0], [1200.0, 20.0], [20.0, 20.0]] {
-            cases.push(([WOOD, WOOD], remaining, masses, 12.0));
+            cases.push(([TEST_WOOD, TEST_WOOD], remaining, masses, 12.0));
         }
     }
     cases.extend([
-        ([WOOD, ARMOR], [20.0, 1200.0], [80.0, 80.0], 4.0),
-        ([ARMOR, WOOD], [1200.0, 20.0], [80.0, 80.0], 4.0),
+        ([TEST_WOOD, ARMOR], [20.0, 1200.0], [80.0, 80.0], 4.0),
+        ([ARMOR, TEST_WOOD], [1200.0, 20.0], [80.0, 80.0], 4.0),
     ]);
     for (materials, remaining, masses, speed) in cases {
         let mut w = pair(
@@ -63,7 +63,7 @@ fn either_layer_or_both_fail_at_the_continuous_capacity_crossing() {
         );
         let [a, b] = [w.body_mass(body(0)).unwrap(), w.body_mass(body(1)).unwrap()].map(f64::from);
         let reduced = a * b / (a + b);
-        let same = materials == [WOOD, WOOD];
+        let same = materials == [TEST_WOOD, TEST_WOOD];
         let failure_time = if same {
             // Each identical layer sees half the relative displacement and
             // speed, with twice the reduced mass in the single-layer solution.
@@ -183,7 +183,7 @@ fn either_layer_or_both_fail_at_the_continuous_capacity_crossing() {
             assert!(layers[i].charge_error.abs() <= layers[i].absolute_charge_error + 1e-9);
             assert!(failure.layers[i].released_elastic > 0.0);
             assert_eq!(layers[i].remaining == 0.0, failure.layers[i].failed);
-            assert_eq!(layers[i].damage_work > 0.0, materials[i] == WOOD);
+            assert_eq!(layers[i].damage_work > 0.0, materials[i] == TEST_WOOD);
             near(
                 layers[i].remaining + layers[i].damage_work,
                 remaining[i],
@@ -247,7 +247,7 @@ fn either_layer_or_both_fail_at_the_continuous_capacity_crossing() {
 
 #[test]
 fn paired_collapse_preserves_geometry_partitions_frames_and_common_motion() {
-    for materials in [[WOOD, WOOD], [WOOD, ARMOR]] {
+    for materials in [[TEST_WOOD, TEST_WOOD], [TEST_WOOD, ARMOR]] {
         let mut physical = None;
         for turn in [
             QuarterTurn::Deg0,
@@ -339,7 +339,7 @@ fn paired_collapse_preserves_geometry_partitions_frames_and_common_motion() {
 
 #[test]
 fn safe_paired_contacts_separate_without_failure_or_damage() {
-    for materials in [[WOOD, WOOD], [WOOD, ARMOR]] {
+    for materials in [[TEST_WOOD, TEST_WOOD], [TEST_WOOD, ARMOR]] {
         let mut w = pair(
             materials,
             [20.0, 1200.0],

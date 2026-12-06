@@ -27,9 +27,9 @@ use engine_material::{Beam, Connection, FailureMode, Material};
 pub const GRIP: Material = Material {
     name: "grip",
     density: 1.0,
-    stiffness: 2.0e3,
-    strength: 240.0,
-    toughness: 20.0,
+    stiffness: 3.7e3,
+    strength: 440.0,
+    toughness: 37.0,
     damping: 0.0,
     mode: FailureMode::Ductile,
 };
@@ -48,7 +48,7 @@ pub const DIRT_DAMPING: f32 = 30.0;
 /// wood of its size.
 pub const ROOT_MASS: f32 = 0.15;
 /// Each wind's name and its push per unit of sail.
-pub const WINDS: [(&str, f32); 3] = [("calm", 0.0), ("breeze", 2.0), ("gale", 6.0)];
+pub const WINDS: [(&str, f32); 3] = [("calm", 0.0), ("breeze", 3.7), ("gale", 11.0)];
 /// The wind rises and drops by the gale's whole push in this many seconds,
 /// so that it leans on a tree rather than striking it.
 pub const WIND_SECONDS: f32 = 3.0;

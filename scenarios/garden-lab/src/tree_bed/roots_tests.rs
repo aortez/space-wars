@@ -110,7 +110,7 @@ fn weight(bed: &TreeBed) -> f32 {
         .world
         .body_mass(bed.wood.plates[&CONIFER].body())
         .unwrap();
-    GRAVITY * (wood + roots)
+    engine_rapier::SURFACE_GRAVITY * (wood + roots)
 }
 
 /// The farthest any dead wood moves over the next `seconds`, and the most
@@ -674,7 +674,7 @@ fn a_root_grown_while_its_tree_leans_takes_hold_where_its_cell_lies() {
     // It leans further on the rest, and grows four roots back. Each is
     // anchored where the plate has carried it, so at its first step it
     // carries next to nothing, 0.01 at most, where taking hold at once would
-    // load it to 0.42. It takes hold of the dirt where its cell lies over
+    // load it to 0.43. It takes hold of the dirt where its cell lies over
     // `GRIP_SECONDS`.
     while bed.anchors().len() == old.len() {
         bed.advance(Duration::from_secs_f32(WOOD_DT));

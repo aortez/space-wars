@@ -38,13 +38,15 @@ pub const SHELL: Material = Material {
     mode: FailureMode::Ductile,
 };
 
-/// Living or dead wood: brittle, breaks before it dents plate.
+/// Living or dead wood: brittle, breaks before it dents plate. It is far
+/// softer and weaker than real wood, so that a tree bends under its own
+/// weight and under snow at the world's gravity, and heavy snow breaks it.
 pub const WOOD: Material = Material {
     name: "wood",
     density: 0.6,
-    stiffness: 2.0e5,
-    strength: 3.0e3,
-    toughness: 60.0,
+    stiffness: 3.7e5,
+    strength: 5.5e3,
+    toughness: 110.0,
     damping: 0.2,
     mode: FailureMode::Brittle,
 };

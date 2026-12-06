@@ -66,7 +66,7 @@ fn striker(f: &mut RenderFrame, b: &SplitBlock) {
         f,
         back + 0.3,
         BOTTOM + HEIGHT - 0.95,
-        "striker, mass 2",
+        "striker, mass 3.7",
         13.0,
         C::WHITE,
     );

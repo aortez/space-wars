@@ -3,7 +3,7 @@
 //! capacity.
 use super::{AMBER, CYAN, INK, ROW, history, line, rect, text};
 use crate::{
-    Branch, Case, MaterialLabState, Placement,
+    Branch, Case, Load, MaterialLabState, Placement,
     branch::{BRANCH_HALF, TRUNK_CENTER, TRUNK_HALF, WEIGHT_HALF},
 };
 use engine_common::{
@@ -92,7 +92,7 @@ fn scene(f: &mut RenderFrame, b: &Branch) {
         f,
         branch.x - SCALE * BRANCH_HALF.x + 0.3,
         branch.y + 0.35,
-        "B  wood branch, mass 20",
+        "B  wood branch, mass 37",
         13.0,
         C::WHITE,
     );
@@ -109,7 +109,7 @@ fn scene(f: &mut RenderFrame, b: &Branch) {
         line(
             f,
             weight.x,
-            tip + 0.5 + b.tip_load / 8000.0,
+            tip + 0.5 + b.tip_load / Load::Heavy.weight(),
             weight.x,
             tip,
             AMBER,
@@ -139,7 +139,7 @@ fn scene(f: &mut RenderFrame, b: &Branch) {
         f,
         -17.0,
         trunk.y - 0.3,
-        "A fixed trunk · C weight, mass 20 · to scale",
+        "A fixed trunk · C weight, mass 37 · to scale",
         12.0,
         INK,
     );

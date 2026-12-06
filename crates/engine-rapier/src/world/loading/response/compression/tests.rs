@@ -1,6 +1,6 @@
 //! Hostile snapshots, private mutations and bounded transaction failures.
 use super::*;
-use engine_material::{ARMOR, WOOD};
+use engine_material::{ARMOR, fixtures::TEST_WOOD};
 
 fn body(n: u64) -> BodyId {
     BodyId::new(PhysicsId::new(n), BodyRole::PRIMARY)
@@ -51,7 +51,7 @@ fn world() -> PhysicsWorld {
         if role == 1 {
             w.register_loading_material(
                 token,
-                Region::new(WOOD, 20.0).unwrap(),
+                Region::new(TEST_WOOD, 20.0).unwrap(),
                 Section::new(1.0, 1.0),
             )
             .unwrap();
@@ -334,7 +334,7 @@ fn compression_rejects_unsupported_enrollment_without_consuming_time() {
                 .remove(&t);
             w.register_loading_material(
                 t,
-                Region::new(WOOD, 20.0).unwrap(),
+                Region::new(TEST_WOOD, 20.0).unwrap(),
                 Section::new(1.0, 2.0),
             )
             .unwrap();
@@ -379,7 +379,7 @@ fn compression_depth_and_thickness_scale_the_physical_curve() {
         .load
         .unwrap();
     let pure = sustained(
-        &Region::new(WOOD, 20.0).unwrap(),
+        &Region::new(TEST_WOOD, 20.0).unwrap(),
         SustainedLoad {
             force: 12187.5,
             width: 2.0,

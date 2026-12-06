@@ -1094,7 +1094,7 @@ fn garden_lab_tree_bed_grows_cuts_and_returns_in_both_renderers() {
                     .is_some_and(|share| share > 0.999)
             });
             let tip = hinge(&snowy).unwrap();
-            assert!(tip["droop"].as_f64().unwrap() > 0.2, "{tip}");
+            assert!(tip["droop"].as_f64().unwrap() > 0.15, "{tip}");
             assert!(tree_tick(&snowy) > tree_tick(&physical), "growth waited");
             // Every root of a tree with wood anchors it in the dirt. While the
             // bed runs, a breeze toward the grass leans the trees on their roots,

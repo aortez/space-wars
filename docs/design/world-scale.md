@@ -43,8 +43,8 @@ surface pulls 18 m/s².
 | Spacewars' arcade game | Meters, with planets about 39 times as heavy | Named exception. |
 | Scorched Earth | Meters, 18 | At the scale. |
 | Rover Lab | Meters, 18 | At the scale. |
+| Garden Lab | Meters, 18 | At the scale. |
 | Terrain Lab and Spaceling Lab | Meters, 18, but their spaceling is the engine's own, 1.8 m tall, twice Spacewars' pilot | Moving, to Spacewars' spaceling. |
-| Garden Lab | Meters, 9.81 | Moving. |
 | Clock | Its own units: the room is 480 tall and pulls 400. The duck, Explosion's debris and the Tanks it hosts each pull a gravity of their own. Its spaceling is the engine's at 0.55 of its size, 0.99 m tall. | Moving, its camera first. |
 | Material Lab | Its own units, 400 | Moving. |
 | The material library's fixtures | 10 | Moving. |

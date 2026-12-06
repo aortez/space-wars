@@ -15,9 +15,9 @@ use serde::Serialize;
 
 /// Heavy load is the weight's own weight under this gravity.
 pub const GRAVITY: f32 = 400.0;
-pub const BRANCH_MASS: f32 = 20.0;
+pub const BRANCH_MASS: f32 = 37.0;
 /// The load controls set the weight's gravity scale, never its mass.
-pub const WEIGHT_MASS: f32 = 20.0;
+pub const WEIGHT_MASS: f32 = 37.0;
 /// The run ends this many steps after the weld severs, or at the case's
 /// observation window.
 pub const FALL_STEPS: u32 = 384;
@@ -71,8 +71,8 @@ fn fastening_id() -> JointId {
 }
 
 /// The weld's beam: the branch's height and length, with a represented depth
-/// that sets wood's safe moment at 32000, twice the moment of the branch's own
-/// weight.
+/// that sets wood's safe moment at 58667, just under twice the moment of the
+/// branch's own weight.
 pub fn beam() -> Beam {
     Beam::new(256.0, 2.0 * BRANCH_HALF.y, 2.0 * BRANCH_HALF.x)
 }
@@ -83,8 +83,8 @@ pub fn weld() -> Connection {
 }
 
 /// The hinge's beam: the weld's, with a represented depth of 320 that sets
-/// wood's safe moment at 40000, two and a half times the moment of the
-/// branch's own weight. Released level, a branch swings down to nearly twice
+/// wood's safe moment at 73333, just under two and a half times the moment of
+/// the branch's own weight. Released level, a branch swings down to nearly twice
 /// the bend it comes to rest at, so the shallower weld's beam would swing to
 /// the edge of its safe moment.
 fn bending_beam() -> Beam {

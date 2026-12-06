@@ -1,5 +1,5 @@
 use super::*;
-use engine_material::{ARMOR, WOOD};
+use engine_material::{ARMOR, fixtures::TEST_WOOD};
 
 const DT: f32 = 1.0 / 120.0;
 /// Each strike at this speed charges about a fifth of the wood's capacity.
@@ -63,7 +63,7 @@ fn strike(parts: u16) -> (PhysicsWorld, [RegionToken; 2]) {
     world.enable_material_response().unwrap();
     insert_ball(&mut world, 1, parts, Vec2::ZERO, SPEED);
     insert_ball(&mut world, 2, parts, Vec2::X, 0.0);
-    let tokens = [(1, ARMOR), (2, WOOD)].map(|(n, material)| {
+    let tokens = [(1, ARMOR), (2, TEST_WOOD)].map(|(n, material)| {
         let token = world.create_loading_region(region(n, 0), body(n)).unwrap();
         world
             .register_loading_material(

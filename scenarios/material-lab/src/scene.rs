@@ -12,6 +12,8 @@ use engine_rapier::world::{
 
 /// Represented volume of the ordinary fixed support.
 const VOLUME: f32 = 20.0;
+/// The platen's mass. The load controls set its gravity, never its mass.
+pub const PLATEN_MASS: f32 = 37.0;
 
 pub fn body(role: u64) -> BodyId {
     BodyId::new(PhysicsId::new(role + 1), BodyRole::PRIMARY)
@@ -32,7 +34,7 @@ pub fn support_region(case: Case) -> Region {
     if case == Case::SupportFailure {
         Region::new(WOOD, 2.0).unwrap()
     } else {
-        Region::with_remaining(WOOD, VOLUME, 1200.0).unwrap()
+        Region::new(WOOD, VOLUME).unwrap()
     }
 }
 /// Material tokens are in body order; an ideal rigid platen has none, a
@@ -106,14 +108,14 @@ fn platen(case: Case) -> (PhysicsWorld, [Option<RegionToken>; 2]) {
     let (weight, gap, _) = case.parameters();
     // The frame is turned so the platen's weight points down.
     let turn = QuarterTurn::Deg270;
-    let mut world = empty_world(turn.rotate(Vec2::X * (weight / 20.0)));
+    let mut world = empty_world(turn.rotate(Vec2::X * (weight / PLATEN_MASS)));
     insert(
         &mut world,
         0,
         BodyKind::Dynamic,
         turn,
         turn.rotate(Vec2::X * -gap),
-        20.0,
+        PLATEN_MASS,
         None,
     );
     let material = insert(
