@@ -1953,6 +1953,17 @@ fn clock_activity_pages_choose_by_tap_and_key_through_the_host() {
     open(2);
     assert_eq!(clock_menu::page(&window), Page::Invite);
     assert_eq!(value("crow").as_deref(), Some("Invite"));
+    // The header tells the time now, 14:05, and keeps telling it: each loop
+    // puts back the time, whatever the header last showed.
+    let told = || {
+        let header = window.get_clock_menu_time();
+        let (hour, minute) = header.split_once(':')?;
+        (header.len() == 5 && hour.parse::<u8>().ok()? < 24 && minute.parse::<u8>().ok()? < 60)
+            .then(|| header.to_string())
+    };
+    pump_until(|| told().is_some());
+    window.set_clock_menu_time("stale".into());
+    pump_until(|| told().is_some());
     click(&window, 300.0, 190.0);
     pump_until(|| {
         controls
