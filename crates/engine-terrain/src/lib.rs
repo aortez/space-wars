@@ -662,6 +662,9 @@ pub struct ChunkGeometry {
     pub polygons: Vec<SolidPolygon>,
     bounds: Option<(Vec2, Vec2)>,
     dependencies: Vec<(ChunkId, u64)>,
+    /// What a contour or interpolated reconstruction read from its neighbours:
+    /// see `TerrainGeometry::halo`. Empty for blocks.
+    halo: Vec<(Option<MaterialId>, f32)>,
 }
 
 impl ChunkGeometry {
@@ -694,7 +697,7 @@ impl ChunkGeometry {
 /// Derived collision/drawing geometry from material and optional shape samples.
 /// Recreate this cache when replacing/restoring a field: revisions identify edits
 /// within one terrain instance, not global field identity.
-/// Clones share immutable geometry until a refresh actually rebuilds a chunk.
+/// Clones share immutable geometry until a refresh changes it.
 #[derive(Debug, Clone)]
 pub struct TerrainGeometry {
     chunks: Arc<Vec<ChunkGeometry>>,
@@ -762,7 +765,30 @@ impl TerrainGeometry {
             polygons,
             bounds,
             dependencies,
+            halo: Self::halo(t, id, surface),
         }
+    }
+
+    /// The material and shape sample of each cell in the one-cell ring around
+    /// a chunk, in a fixed order. Contour and interpolated chunks read nothing
+    /// else outside their own cells, so while this and the chunk's own cells
+    /// are unchanged, so is its geometry. Blocks read no neighbours.
+    fn halo(t: &Terrain, id: ChunkId, surface: TerrainSurface) -> Vec<(Option<MaterialId>, f32)> {
+        if surface == TerrainSurface::Blocks {
+            return Vec::new();
+        }
+        let b = t.chunk_bounds(id).expect("valid chunk");
+        let mut ring = Vec::new();
+        for y in b.min.y - 1..=b.max.y + 1 {
+            for x in b.min.x - 1..=b.max.x + 1 {
+                let inside = (b.min.x..=b.max.x).contains(&x) && (b.min.y..=b.max.y).contains(&y);
+                if !inside {
+                    let c = CellCoord::new(x, y);
+                    ring.push((t.cell(c).map(|cell| cell.material), t.distance(c)));
+                }
+            }
+        }
+        ring
     }
 
     pub fn surface(&self) -> TerrainSurface {
@@ -824,6 +850,17 @@ impl TerrainGeometry {
                 .any(|&(id, revision)| terrain.chunk_revision(id) != Some(revision))
             {
                 let id = chunk.id;
+                // A neighbour's edit beyond this chunk's ring leaves its
+                // geometry, identity and generation as they were.
+                if terrain.chunk_revision(id) == Some(chunk.revision)
+                    && chunk.halo == Self::halo(terrain, id, self.surface)
+                {
+                    let chunk = &mut Arc::make_mut(&mut self.chunks)[index];
+                    for (neighbor, revision) in &mut chunk.dependencies {
+                        *revision = terrain.chunk_revision(*neighbor).unwrap();
+                    }
+                    continue;
+                }
                 let rebuilt = Self::build_chunk(terrain, id, self.surface);
                 Arc::make_mut(&mut self.chunks)[index] = rebuilt;
                 changed.push(id);
