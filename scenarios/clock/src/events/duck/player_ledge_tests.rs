@@ -109,19 +109,22 @@ fn player_grip_lasts_four_seconds_and_two_seconds_of_standing_refill_it() {
         assert_eq!(duck.ledge_state().phase, Phase::Hanging);
         duck.set_player_input(0, false, false, false);
         // Every tick on the ledge since the catch has spent one tick of grip.
-        let left = (duck.grip_fraction() * ledge::GRIP_TICKS as f32).round() as u32;
-        assert!((ledge::GRIP_TICKS - 30..ledge::GRIP_TICKS).contains(&left));
+        // The grip's ticks are at the duck's pace.
+        let full = duck.full_grip();
+        assert_eq!(full, duck.movement.ticks(ledge::GRIP_TICKS));
+        let left = (duck.grip_fraction() * full as f32).round() as u32;
+        assert!((full - duck.movement.ticks(30)..full).contains(&left));
         for _ in 1..left {
             duck.step();
             assert_eq!(duck.ledge_state().phase, Phase::Hanging);
         }
-        assert_eq!(duck.grip_meter(), Some(1.0 / ledge::GRIP_TICKS as f32));
+        assert_eq!(duck.grip_meter(), Some(1.0 / full as f32));
         duck.step();
         assert!(!duck.ledge_attached());
         assert_eq!(duck.ledge_state().reason, Some(Reason::OutOfGrip));
         assert_eq!(duck.ledge_state().releases, 1);
         assert_eq!(duck.grip_meter(), Some(0.0));
-        for _ in 0..120 {
+        for _ in 0..duck.movement.ticks(120) {
             if duck.grounded() {
                 break;
             }
@@ -129,12 +132,12 @@ fn player_grip_lasts_four_seconds_and_two_seconds_of_standing_refill_it() {
             assert_eq!(duck.grip_fraction(), 0.0, "falling refills nothing");
         }
         assert!(duck.grounded(), "{:?}", duck.diagnostics());
-        for tick in 1..=ledge::GRIP_TICKS / 2 {
+        for tick in 1..=full.div_ceil(2) {
             duck.step();
             assert!(duck.grounded());
             assert_eq!(
                 duck.grip_fraction(),
-                (2 * tick) as f32 / ledge::GRIP_TICKS as f32
+                (2 * tick).min(full) as f32 / full as f32
             );
         }
         assert_eq!((duck.grip_fraction(), duck.grip_meter()), (1.0, None));

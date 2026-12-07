@@ -230,16 +230,16 @@ fn blocked_climbs_release_once_and_do_not_wait_forever() {
 fn a_spent_grip_cannot_catch_and_the_last_tick_of_one_lets_go() {
     for direction in [-1.0, 1.0] {
         let (mut duck, _) = near_miss(ASPECTS[0], direction, PROFILES[0]);
-        duck.ledge.grip_spent = GRIP_TICKS;
-        for _ in 0..40 {
+        duck.ledge.grip_spent = duck.full_grip();
+        for _ in 0..duck.movement.ticks(40) {
             duck.step();
             assert!(!duck.ledge_attached());
         }
         assert_eq!(duck.ledge_state().catches, 0);
 
         let (mut duck, _) = near_miss(ASPECTS[0], direction, PROFILES[0]);
-        duck.ledge.grip_spent = GRIP_TICKS - 1;
-        for _ in 0..40 {
+        duck.ledge.grip_spent = duck.full_grip() - 1;
+        for _ in 0..duck.movement.ticks(40) {
             duck.step();
             assert!(!duck.ledge_attached());
             if duck.ledge_state().catches == 1 {
