@@ -29,6 +29,7 @@ impl DuckCase {
             ClockDuckCoursePattern::Terraces,
             ClockDuckCoursePattern::TwoJump,
             ClockDuckCoursePattern::Shortcut,
+            ClockDuckCoursePattern::Parkour,
         ];
         Self {
             seed,

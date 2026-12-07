@@ -221,6 +221,7 @@ fn duck_course_pattern(value: Option<&str>) -> Option<engine_common::ClockDuckCo
         Some("terraces") => Some(ClockDuckCoursePattern::Terraces),
         Some("two-jump") => Some(ClockDuckCoursePattern::TwoJump),
         Some("shortcut") => Some(ClockDuckCoursePattern::Shortcut),
+        Some("parkour") => Some(ClockDuckCoursePattern::Parkour),
         _ => None,
     }
 }
@@ -903,6 +904,7 @@ mod tests {
                 engine_common::ClockDuckCoursePattern::Terraces,
                 engine_common::ClockDuckCoursePattern::TwoJump,
                 engine_common::ClockDuckCoursePattern::Shortcut,
+                engine_common::ClockDuckCoursePattern::Parkour,
             ]
             .map(|pattern| (profile, pattern))
         }) {
@@ -1236,6 +1238,7 @@ mod tests {
             ("terraces", ClockDuckCoursePattern::Terraces),
             ("two-jump", ClockDuckCoursePattern::TwoJump),
             ("shortcut", ClockDuckCoursePattern::Shortcut),
+            ("parkour", ClockDuckCoursePattern::Parkour),
         ] {
             assert_eq!(duck_course_pattern(Some(value)), Some(pattern));
         }

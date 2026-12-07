@@ -524,7 +524,7 @@ plot is drawn into an image because the software
 renderer, which the tests and the kiosk's software recovery use, does not
 draw Slint paths.
 
-Open **Training** from the launcher, choose **Clock duck · Platforms**, set a
+Open **Training** from the launcher, choose **Clock duck · All courses**, set a
 generation budget up to **9,999**, and start the run. **Steer** changes settings
 for the next generation. To watch a scored headless run, pass its directory
 to the client. This command plays generation 56 and shows the history through that
@@ -598,7 +598,7 @@ checkpoints it and releases workers. Resume is explicit.
 Run the normal `engine-client` application on the training machine. In App
 Settings → Auto-start, choose **Clock training**. After the idle delay it opens
 the native Training view and resumes the saved Clock run. With no saved job,
-it starts a Platforms population of 50 with a 9,999-generation budget and the
+it starts a population of 50 on every course pattern with a 9,999-generation budget and the
 normal automatic worker target. A completed run stays visible for review.
 Pause and stop stay effective while the Training view is open. This uses the
 existing local trainer and UI callbacks.

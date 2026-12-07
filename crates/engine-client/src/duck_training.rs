@@ -241,7 +241,6 @@ impl Client {
             generations: w.get_training_generations() as u32,
             population: w.get_training_population() as usize,
             workers,
-            case_mix: vec![Pattern::Platforms],
             ..Default::default()
         };
         self.sender
@@ -708,8 +707,8 @@ fn number(x: f64) -> String {
 }
 
 fn mix_label(patterns: &[Pattern]) -> String {
-    if patterns.len() == 4 {
-        "All four courses".into()
+    if patterns.len() == PATTERNS.len() {
+        "All courses".into()
     } else {
         patterns
             .iter()
@@ -757,7 +756,7 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32) {
             } else {
                 0
             };
-            let new = (i + direction).rem_euclid(5);
+            let new = (i + direction).rem_euclid(PATTERNS.len() as i32 + 1);
             config.case_mix = if new == 0 {
                 PATTERNS.to_vec()
             } else {

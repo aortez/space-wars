@@ -413,7 +413,23 @@ impl Navigator {
     }
 }
 
+/// The gait that holds a running plan's cruise: a run up to running speed,
+/// and a sprint above it.
+fn cruise_gait(cruise: f32, capabilities: Capabilities) -> Gait {
+    if cruise > capabilities.speed {
+        Gait::Sprint(cruise / (capabilities.speed * planner::SPRINT))
+    } else {
+        Gait::Pace(cruise / capabilities.speed)
+    }
+}
+
 impl Controller {
+    /// Whether the jump under way is a planned climb, which catches its
+    /// target's edge.
+    pub fn climbing(&self) -> bool {
+        self.navigator.flight_tick.is_some() && self.navigator.plan.is_some_and(|plan| plan.climb)
+    }
+
     pub fn ledge_ready(&self) -> bool {
         self.trial.is_none()
             && self.heights.count >= 2
@@ -516,7 +532,7 @@ impl Controller {
                 // next takeoff. The next decision uses the actual support.
                 return if plan.running {
                     Command {
-                        gait: Gait::Pace(plan.cruise / capabilities.speed),
+                        gait: cruise_gait(plan.cruise, capabilities),
                         direction: self.direction,
                         jump: false,
                     }
@@ -526,7 +542,7 @@ impl Controller {
             }
             return if plan.running {
                 Command {
-                    gait: Gait::Pace(plan.cruise / capabilities.speed),
+                    gait: cruise_gait(plan.cruise, capabilities),
                     direction: self.direction,
                     jump: false,
                 }
@@ -610,10 +626,17 @@ impl Controller {
             } else {
                 None
             };
+            // A gap too wide to clear at running speed takes a jump from the
+            // edge at up to a sprint, as does a drop onto ground right below
+            // the edge, and a step too high to jump onto takes a climb.
             match running
                 .map(Ok)
                 .unwrap_or_else(|| planner::plan(course, source, target, radius, capabilities))
-            {
+                .or_else(|reason| {
+                    planner::edge_jump(course, source, target, radius, capabilities)
+                        .or_else(|_| planner::climb(course, source, target, radius, capabilities))
+                        .map_err(|_| reason)
+                }) {
                 Ok(plan) => {
                     self.target_obstacle = Some(plan.target);
                     self.navigator.plan = Some(plan);
@@ -644,6 +667,35 @@ impl Controller {
             };
         }
         self.behavior = ClockDuckBehavior::Approaching;
+        if plan.edge {
+            let remaining = (plan.takeoff.x - observed.position.x) * self.direction;
+            if remaining <= plan.cruise * DT {
+                // Committed: too fast to stop before the edge.
+                self.navigator.flight_tick = Some(0);
+                self.navigator.airborne = false;
+                self.navigator.running_jumps += 1;
+                self.behavior = ClockDuckBehavior::Jumping;
+                return Command {
+                    gait: cruise_gait(plan.cruise, capabilities),
+                    direction: self.direction,
+                    jump: true,
+                };
+            }
+            // Without room left to reach the cruise, back up and start again.
+            let speed = observed.velocity.x * self.direction;
+            let speeding_up = (plan.cruise.powi(2) - speed.max(0.0).powi(2)).max(0.0)
+                / (2.0 * capabilities.acceleration * 0.65);
+            if speed < -radius * 0.1 || remaining < speeding_up {
+                let start = plan.takeoff.x
+                    - self.direction * planner::run_up(plan.cruise, radius, capabilities);
+                return pace(start, capabilities.speed);
+            }
+            return Command {
+                gait: cruise_gait(plan.cruise, capabilities),
+                direction: self.direction,
+                jump: false,
+            };
+        }
         if plan.running {
             let remaining = (plan.takeoff.x - observed.position.x) * self.direction;
             let ready = (observed.velocity.x * self.direction - plan.cruise).abs()
@@ -659,7 +711,7 @@ impl Controller {
                     self.navigator.running_jumps += 1;
                     self.behavior = ClockDuckBehavior::Jumping;
                     return Command {
-                        gait: Gait::Pace(plan.cruise / capabilities.speed),
+                        gait: cruise_gait(plan.cruise, capabilities),
                         direction: self.direction,
                         jump: true,
                     };
@@ -676,7 +728,7 @@ impl Controller {
                 };
             }
             return Command {
-                gait: Gait::Pace(plan.cruise / capabilities.speed),
+                gait: cruise_gait(plan.cruise, capabilities),
                 direction: self.direction,
                 jump: false,
             };
@@ -690,7 +742,7 @@ impl Controller {
             self.navigator.airborne = false;
             self.behavior = ClockDuckBehavior::Jumping;
             command = Command {
-                gait: Gait::Pace(plan.cruise / capabilities.speed),
+                gait: cruise_gait(plan.cruise, capabilities),
                 direction: self.direction,
                 jump: true,
             };

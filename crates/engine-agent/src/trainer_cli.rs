@@ -80,7 +80,9 @@ pub(super) enum Recipe {
 
 fn pattern(value: &str) -> Result<ClockDuckCoursePattern, String> {
     serde_json::from_value(serde_json::Value::String(value.to_owned())).map_err(|_| {
-        format!("Unknown pattern '{value}'. Choose platforms, terraces, two-jump or shortcut.")
+        format!(
+            "Unknown pattern '{value}'. Choose platforms, terraces, two-jump, shortcut or parkour."
+        )
     })
 }
 

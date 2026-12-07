@@ -2085,6 +2085,8 @@ pub enum ClockDuckCoursePattern {
     Terraces,
     TwoJump,
     Shortcut,
+    /// Random long gaps, towers to catch and climb, and raised platforms.
+    Parkour,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
