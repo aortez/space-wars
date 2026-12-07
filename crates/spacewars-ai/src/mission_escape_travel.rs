@@ -262,6 +262,8 @@ impl MaterialMissionPilot {
         if !self.committing_escape_travel() {
             return;
         }
+        // Leaving a tank's reach keeps the journey's goal but takes the ship
+        // from it, as any other higher priority does.
         if !p.controls_armed
             || !p.queries_ready
             || !c.recovery.flight.flight.enabled
@@ -269,6 +271,7 @@ impl MaterialMissionPilot {
                 self.telemetry.goal,
                 MissionGoal::Transfer | MissionGoal::Launch
             )
+            || self.telemetry.reason == Some(keep_out::LEAVING)
         {
             return;
         }

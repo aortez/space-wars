@@ -165,7 +165,7 @@ fn disembarked_defender_counts_when_unbalanced_and_boarding_does_not_change_ship
             ground_units: 0
         }
     );
-    let actor = state.pilots[1].body.as_ref().unwrap().body();
+    let actor = state.pilots[1].body().unwrap().body();
     let snapshot = state.spaceling_snapshot(1).unwrap();
     state.world.physics.world.set_velocity(
         actor,

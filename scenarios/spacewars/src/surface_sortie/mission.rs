@@ -658,20 +658,18 @@ impl SurfaceSortieState {
                 radius: self.world.config.universe_radius as f32,
             },
             opponent: self.pilots.iter().find_map(|other| {
+                // The bots have no answer to a tank yet, so an opponent in one
+                // is none to them, as it is no combat target.
                 if other.owner == self.pilots[player].owner
                     || other.vitals.is_some_and(|v| !v.alive())
+                    || other.tank().is_some()
                 {
                     return None;
                 }
-                let body = if let Some(body) = &other.body {
-                    body.body()
-                } else {
-                    if self.world.ships[other.vehicle.0].dead {
-                        return None;
-                    }
-                    self.world.physics.ship_body(other.vehicle.0)
-                };
-                let motion = self.world.physics.world.motion(body)?;
+                if other.aboard_ship() && self.world.ships[other.vehicle.0].dead {
+                    return None;
+                }
+                let motion = self.world.physics.world.motion(self.occupied_body(other))?;
                 Some(MissionOpponent {
                     owner: other.owner,
                     motion: PilotMotion {

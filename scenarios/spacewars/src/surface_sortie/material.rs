@@ -401,7 +401,7 @@ impl SurfaceSortieState {
         })
     }
 
-    fn select_hatch_floor(
+    pub(super) fn select_hatch_floor(
         candidates: impl Iterator<Item = RayHit>,
         clear: &impl Fn(Vec2, f32) -> bool,
         retain_blocked_floor: bool,
@@ -431,8 +431,19 @@ impl SurfaceSortieState {
         side: usize,
         ray: &'a impl Fn(Vec2, Vec2, f32) -> Option<RayHit>,
     ) -> impl Iterator<Item = RayHit> + 'a {
-        let local = hatch_offset(form, side);
-        let hatch = position + local.rotate_radians(angle);
+        let hatch = position + hatch_offset(form, side).rotate_radians(angle);
+        self.material_footing_near(planet, position, hatch, ray)
+    }
+
+    /// Floor on `planet` under `hatch`, beside a vehicle at `position`, that
+    /// an upright pilot can stand on.
+    pub(super) fn material_footing_near<'a>(
+        &'a self,
+        planet: usize,
+        position: Vec2,
+        hatch: Vec2,
+        ray: &'a impl Fn(Vec2, Vec2, f32) -> Option<RayHit>,
+    ) -> impl Iterator<Item = RayHit> + 'a {
         let surface = motion::SurfaceFrame::read(&self.world.physics, planet);
         let up = (position - surface.position).normalized();
         let right = Vec2::new(up.y, -up.x);

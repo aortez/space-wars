@@ -797,7 +797,7 @@ fn render_segments(frame: &mut RenderFrame, state: &ClockState, layout: Layout) 
         return;
     }
     let palette = state.palette();
-    let t = (state.phase_tick() as f32 / REFORMING_TICKS as f32).clamp(0.0, 1.0);
+    let t = (state.phase_tick() as f32 / layout.room_ticks(REFORMING_TICKS) as f32).clamp(0.0, 1.0);
     let progress = t * t * (3.0 - 2.0 * t);
     // Falling's return draws the ink its pieces carry, which a reading that
     // changes on the way can fade from one glyph to another without a jump.

@@ -12,7 +12,7 @@ impl ImpactFixture {
         let mut water = WaterWorld::new(
             WaterConfig {
                 impact_response,
-                ..WaterConfig::default()
+                ..bed_water()
             },
             vec![PoolSpec {
                 left: -62.5,
@@ -28,7 +28,9 @@ impl ImpactFixture {
         water
             .add_falling(Parcel {
                 position: Vec2::new(0.0, 34.0),
-                velocity: Vec2::new(0.0, -180.0),
+                // 180 units a second at the room's old pull, slowed by 2.17 as
+                // the fall is.
+                velocity: Vec2::new(0.0, -83.0),
                 volume: 12.5,
                 duration: 1.0 / 60.0,
                 horizontal_bounds: None,

@@ -464,6 +464,43 @@ fn physical_trial_yields_to_ship_recovery_and_solar_avoidance() {
     }
 }
 
+/// A hostile tank from a normal match, once its planet counts it.
+fn normal_match_tank() -> scenario_spacewars::surface_sortie::mission::MissionTank {
+    use engine_common::Scenario;
+    use scenario_spacewars::surface_sortie::SurfaceSortieScenario;
+    let mut state = SurfaceSortieScenario::init_material_match(42);
+    loop {
+        let dt = std::time::Duration::from_nanos(16_666_667);
+        SurfaceSortieScenario::step(&mut state, &[], dt);
+        let o = state.mission_observation(0, None);
+        if let Some(tank) = o.tanks.iter().find(|tank| tank.planet.is_some()) {
+            assert!(tank.hostile);
+            return *tank;
+        }
+        assert!(o.local.combat.recovery.flight.pilot.tick < 600);
+    }
+}
+
+#[test]
+fn physical_trial_yields_to_leaving_a_tanks_reach() {
+    let (mut bot, mut o) = fixture();
+    let mut trial = SuccessorContinuation::new(&bot, &o, Successor::Combat).unwrap();
+    advance_forecast(&mut o, bot.previous_intent);
+    let intent = trial.intent(&mut bot, &o);
+    assert_eq!(trial.report().applied_controls, 1);
+    advance_forecast(&mut o, intent);
+    // A hostile tank's barrel lies 60 below the ship.
+    let mut tank = normal_match_tank();
+    tank.mount = o.local.combat.recovery.flight.pilot.ship.position - Vec2::Y * 60.0;
+    tank.motion.velocity = Vec2::ZERO;
+    tank.planet = Some(o.planets[0].index);
+    o.tanks = vec![tank];
+    trial.intent(&mut bot, &o);
+    assert_eq!(trial.report().applied_controls, 1);
+    assert_eq!(trial.report().stop_reason, Some("leaving a tank's reach"));
+    assert_eq!(bot.telemetry.reason, Some("leaving a tank's reach"));
+}
+
 #[test]
 fn physical_combat_uses_actual_visibility_and_readiness() {
     for visible in [false, true] {

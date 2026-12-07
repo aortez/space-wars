@@ -261,3 +261,26 @@ fn defensive_weapons_preserve_native_gates_and_the_existing_transfer_motor() {
         assert_eq!(action.weapons, Default::default());
     }
 }
+
+#[test]
+fn leaving_a_tanks_reach_is_no_part_of_the_journey() {
+    let (mut bot, mut o) = started();
+    bot.intent(&o);
+    let before = bot.telemetry.escape_travel.as_ref().unwrap().last.unwrap();
+    assert_ne!(before.guidance, "higher_priority_control");
+    // A hostile tank's barrel 100 from the ship.
+    let (_, normal, _) = super::super::keep_out::tests::beside_a_tank();
+    let mut tank = normal.tanks[0];
+    let p = &o.local.combat.recovery.flight.pilot;
+    tank.mount = p.ship.position + Vec2::X * 100.0;
+    tank.motion.velocity = p.ship.velocity;
+    tank.planet = Some(o.planets[0].index);
+    o.tanks = vec![tank];
+    o.local.combat.recovery.flight.pilot.tick += 1;
+    bot.intent(&o);
+    assert_eq!(bot.telemetry.reason, Some(super::super::keep_out::LEAVING));
+    let after = bot.telemetry.escape_travel.as_ref().unwrap().last.unwrap();
+    assert_eq!(after.finished_tick, None);
+    assert_eq!(after.travel_ticks, before.travel_ticks);
+    assert_eq!(after.guidance, "higher_priority_control");
+}

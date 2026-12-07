@@ -32,18 +32,33 @@ fn meltdown_shares_player_blocks_water_and_floor_in_production_adapters() {
             for _ in 0..90 {
                 scene.step(&[], Duration::from_nanos(16_666_667));
             }
+            // The entrance closes behind the duck at its pace.
+            while scene
+                .state
+                .player_duck_state()
+                .is_some_and(|player| player.duck.flaps[0].body_id.is_some())
+            {
+                scene.step(&[], Duration::from_nanos(16_666_667));
+            }
             let session = scene.state.player_duck_session();
             let base = scene.state.body_count();
             scene.step(
                 &[ClockAction::preview_event(ClockEventKind::Meltdown)],
                 Duration::ZERO,
             );
-            for elapsed in 0..=510 {
-                if [0, 65, 120, 180, 300, 450, 510].contains(&elapsed) {
+            // The start, the melt, its end, the drain, the refill and the end,
+            // as far in as on the cabinet at the display's pace.
+            let at = |ticks| scene.state.room_ticks(ticks);
+            let melted = at(scenario_clock::MELTING_TICKS);
+            let refill = melted + at(scenario_clock::DRAINING_TICKS);
+            let end = scene.state.event_duration_ticks(ClockEventKind::Meltdown);
+            let moments = [0, at(141), at(260), melted, at(651), at(977), end];
+            for elapsed in 0..=end {
+                if moments.contains(&elapsed) {
                     assert_eq!(scene.state.player_duck_session(), session);
                     assert_eq!(scene.state.floor_mode(), ClockFloorMode::EventOwned);
                     assert!(scene.state.body_count() <= 128 && scene.state.collider_count() <= 128);
-                    if elapsed >= 420 {
+                    if elapsed >= refill {
                         assert_eq!(scene.state.body_count(), base);
                     }
                     let frames = scene.render_frames(RenderBackend::Raster, viewport);
@@ -66,7 +81,7 @@ fn meltdown_shares_player_blocks_water_and_floor_in_production_adapters() {
                         "visible duck: {arena} {name} tick {elapsed}"
                     );
                 }
-                if elapsed < 510 {
+                if elapsed < end {
                     scene.step(&[], Duration::from_nanos(16_666_667));
                 }
             }

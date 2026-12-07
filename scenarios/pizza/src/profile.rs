@@ -3,9 +3,9 @@ use super::*;
 use serde::Serialize;
 
 pub fn size_band(radius: f32) -> usize {
-    if radius < 0.005 {
+    if radius < 0.3 {
         0
-    } else if radius < 0.01 {
+    } else if radius < 0.6 {
         1
     } else {
         2

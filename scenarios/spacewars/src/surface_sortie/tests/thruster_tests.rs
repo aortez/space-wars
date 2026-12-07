@@ -105,7 +105,7 @@ fn gravity_and_speed_governor_do_not_pretend_to_be_engine_acceleration() {
 fn disembarked_pilots_do_not_light_the_parked_ships_stabilization_jets() {
     let mut state = parked();
     interact(&mut state);
-    assert!(state.pilots[0].body.is_some());
+    assert!(state.pilots[0].on_foot());
     // A small parked-body disturbance still needs the existing rate damping.
     // It must not look like the spaceling's controls are operating the ship.
     state.world.ships[0].omega = 0.4;
@@ -142,7 +142,7 @@ fn on_foot_inputs_leave_ship_effects_off_and_reboarding_restores_them() {
             ..Default::default()
         },
     );
-    assert!(state.pilots[0].body.is_some());
+    assert!(state.pilots[0].on_foot());
     assert_eq!(
         state.world.ships[0].thrusters.as_ref().unwrap().output,
         thrusters::ThrusterOutput::default()
@@ -152,7 +152,7 @@ fn on_foot_inputs_leave_ship_effects_off_and_reboarding_restores_them() {
     let mut state = parked();
     disembark(&mut state);
     interact(&mut state);
-    assert!(state.pilots[0].body.is_none());
+    assert!(state.pilots[0].aboard_ship());
     idle(&mut state, 1); // release-to-arm handoff
     tick(
         &mut state,

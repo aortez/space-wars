@@ -13,8 +13,11 @@ use engine_common::{ClockSpiderHold, ClockSpiderPhase, ClockSpiderState};
 /// Clock's views: the canonical wide landscape, a squarer one, a very wide
 /// one and a portrait one.
 const VIEWS: [f32; 4] = [ASPECT, 4.0 / 3.0, 4.0, 0.6];
-/// Ticks a visit may take at most, exit grace included, and a little over.
-pub(super) const LONGEST: u64 = SPIDER_TICKS + EXIT_GRACE_TICKS + 10;
+/// Ticks a visit may take at most on `state`'s display, exit grace included,
+/// and a little over.
+pub(super) fn longest(state: &ClockState) -> u64 {
+    state.room_ticks(SPIDER_TICKS + EXIT_GRACE_TICKS) + 10
+}
 
 /// A clock with the spider enabled and previewable, in `font`.
 pub(super) fn visited(aspect: f32, font: ClockFont, seed: u64) -> ClockState {
@@ -61,13 +64,10 @@ pub(super) struct Visit {
     pub last: Option<ClockSpiderState>,
 }
 
-/// Runs the visit to its end, or for `limit` ticks, checking what every
-/// tick publishes, and `each` tick on the way.
-pub(super) fn run(
-    state: &mut ClockState,
-    limit: u64,
-    mut each: impl FnMut(&mut ClockState),
-) -> Visit {
+/// Runs the visit to its end, or for as long as one may take, checking what
+/// every tick publishes, and `each` tick on the way.
+pub(super) fn run(state: &mut ClockState, mut each: impl FnMut(&mut ClockState)) -> Visit {
+    let limit = longest(state);
     let mut visit = Visit::default();
     while visit.ticks < limit {
         let Some(spider) = state.spider_state() else {
@@ -92,8 +92,9 @@ fn readable(state: &ClockState, spider: &ClockSpiderState) {
     assert_eq!(spider.age_ticks, fixture.ticks);
     assert_eq!(
         spider.remaining_ticks,
-        SPIDER_TICKS
-            .saturating_sub(EXIT_RESERVE_TICKS)
+        state
+            .room_ticks(SPIDER_TICKS)
+            .saturating_sub(state.room_ticks(EXIT_RESERVE_TICKS))
             .saturating_sub(spider.age_ticks)
     );
     assert_eq!(spider.support.is_some(), fixture.support.is_some());
@@ -146,7 +147,7 @@ fn visits_come_down_the_line_crawl_swing_and_leave_through_the_hatch() {
                 let mut state = visited(aspect, font, seed);
                 let mut reference = visited(aspect, font, seed);
                 preview(&mut state, ClockEventKind::Spider);
-                let visit = run(&mut state, LONGEST, |state| {
+                let visit = run(&mut state, |state| {
                     assert!(matches!(
                         state.event_kind(),
                         None | Some(ClockEventKind::DigitSlide)
@@ -158,14 +159,18 @@ fn visits_come_down_the_line_crawl_swing_and_leave_through_the_hatch() {
                 assert_eq!(state.spider_accounting().departed, 1, "{why}");
                 assert_eq!(state.spider_accounting().failed_exits, 0, "{why}");
                 assert!(!last.failed_exit, "{why}");
-                assert!(visit.ticks <= SPIDER_TICKS + EXIT_GRACE_TICKS, "{why}");
+                assert!(
+                    visit.ticks <= state.room_ticks(SPIDER_TICKS + EXIT_GRACE_TICKS),
+                    "{why}"
+                );
                 for phase in ["descending", "crossing", "climbing", "crawling", "leaving"] {
                     assert!(visit.phases.contains(phase), "{phase}: {why}");
                 }
                 assert!(last.climbs >= 1, "{why}");
                 // It leaves while there is still time to, by its own reckoning.
                 assert!(
-                    visit.left_at.unwrap() <= SPIDER_TICKS - EXIT_RESERVE_TICKS,
+                    visit.left_at.unwrap()
+                        <= state.room_ticks(SPIDER_TICKS) - state.room_ticks(EXIT_RESERVE_TICKS),
                     "{why}"
                 );
                 gone(&state, 0);
@@ -191,7 +196,7 @@ fn visits_replay_exactly_and_draw_within_bounds() {
     preview(&mut a, ClockEventKind::Spider);
     preview(&mut b, ClockEventKind::Spider);
     let mut ticks = 0;
-    let visit = run(&mut a, LONGEST, |a| {
+    let visit = run(&mut a, |a| {
         assert_eq!(a.spider_state(), b.spider_state());
         assert_eq!(a.spider_fixture_state(), b.spider_fixture_state());
         if ticks % 60 == 0 {
@@ -238,7 +243,7 @@ fn automatic_visits_follow_the_schedule_and_the_reuse_delay() {
     assert_eq!(state.event_notice.unwrap().0, "Spider is already visiting");
     assert_eq!(spider(&state).visit_id, id);
     assert_eq!(state.spider_accounting().admitted, 1);
-    let visit = run(&mut state, LONGEST, |_| {});
+    let visit = run(&mut state, |_| {});
     assert!(visit.phases.contains("leaving"));
     gone(&state, 0);
     assert!(!state.automatic_events_suspended());
@@ -437,7 +442,7 @@ fn the_time_changes_under_a_crawl_and_a_swing_and_the_spider_carries_on() {
         let mut state = visited(ASPECT, ClockFont::Classic, 7);
         preview(&mut state, ClockEventKind::Spider);
         let mut changed = None;
-        let visit = run(&mut state, LONGEST, |state| {
+        let visit = run(&mut state, |state| {
             let spider = spider(state);
             if changed.is_none()
                 && spider.phase == phase
@@ -477,7 +482,7 @@ fn a_way_out_that_keeps_going_from_under_it_ends_in_a_reported_failed_exit() {
     let mut state = visited(ASPECT, ClockFont::Classic, 7);
     preview(&mut state, ClockEventKind::Spider);
     let mut change = 0u8;
-    let visit = run(&mut state, LONGEST, |state| {
+    let visit = run(&mut state, |state| {
         let spider = spider(state);
         if spider.phase == ClockSpiderPhase::Leaving && spider.age_ticks % 20 == 0 {
             // Both digits by the hatch change three times a second, faster
@@ -490,9 +495,10 @@ fn a_way_out_that_keeps_going_from_under_it_ends_in_a_reported_failed_exit() {
     // Reported where it stands for one tick, past the budget and the grace.
     let last = visit.last.unwrap();
     assert!(last.failed_exit, "{visit:?}");
-    assert_eq!(last.age_ticks, SPIDER_TICKS + EXIT_GRACE_TICKS + 1);
+    let grace_ends = state.room_ticks(SPIDER_TICKS + EXIT_GRACE_TICKS);
+    assert_eq!(last.age_ticks, grace_ends + 1);
     assert_eq!(last.remaining_ticks, 0);
-    assert_eq!(visit.ticks, SPIDER_TICKS + EXIT_GRACE_TICKS + 2);
+    assert_eq!(visit.ticks, grace_ends + 2);
     assert_eq!(state.spider_accounting().failed_exits, 1);
     assert_eq!(state.spider_accounting().departed, 0);
     gone(&state, 0);
@@ -527,7 +533,7 @@ fn pause_freezes_the_visit_and_resize_cancels_it() {
     sync(&mut state, &[ClockAction::configure(settings)]);
     assert_eq!(state.spider_state(), before);
     let id = state.event_id();
-    let visit = run(&mut state, LONGEST, |_| {});
+    let visit = run(&mut state, |_| {});
     assert!(visit.phases.contains("leaving"));
     gone(&state, 0);
     for _ in 0..60 * 60 {
@@ -556,7 +562,7 @@ fn pause_freezes_the_visit_and_resize_cancels_it() {
     );
     preview(&mut state, ClockEventKind::Spider);
     assert!(spider(&state).visit_id > visit_id);
-    let visit = run(&mut state, LONGEST, |_| {});
+    let visit = run(&mut state, |_| {});
     assert!(visit.phases.contains("leaving"));
     gone(&state, 0);
     assert_eq!(state.spider_accounting().departed, 2);
@@ -577,7 +583,7 @@ fn visits_leave_the_residents_where_they_were() {
     let claims = state.arena_state().claims.len();
     preview(&mut state, ClockEventKind::Spider);
     assert_eq!(state.arena_state().claims.len(), claims + 1);
-    let visit = run(&mut state, LONGEST, |state| {
+    let visit = run(&mut state, |state| {
         assert!(state.body_count() > balls);
     });
     assert_eq!(state.spider_accounting().departed, 1, "{visit:?}");
@@ -594,7 +600,7 @@ fn probe_visit_log() {
     let mut state = probed();
     let mut last = String::new();
     let mut ticks = 0u64;
-    while state.spider_state().is_some() && ticks < LONGEST {
+    while state.spider_state().is_some() && ticks < longest(&state) {
         tick(&mut state, &[]);
         ticks += 1;
         let Some(s) = state.spider_state() else { break };
@@ -644,7 +650,7 @@ fn probe_visit_sweep() {
             for seed in 0..6u64 {
                 let mut state = visited(aspect, font, seed);
                 preview(&mut state, ClockEventKind::Spider);
-                let visit = run(&mut state, LONGEST, |_| {});
+                let visit = run(&mut state, |_| {});
                 let s = visit.last.unwrap();
                 let a = state.spider_accounting();
                 println!(

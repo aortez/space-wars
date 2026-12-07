@@ -15,6 +15,7 @@ pub struct ClockEventInfo {
     pub label: String,
     pub effect: String,
     pub trigger: engine_common::ClockEventTrigger,
+    /// How long the event lasts on the client's display, at its pace.
     pub duration_ticks: u64,
     pub cooldown_ticks: u64,
     pub enabled: bool,

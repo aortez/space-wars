@@ -21,8 +21,14 @@ use crate::{
     physics::{self, FallingBodies, FallingWorld, body_id},
 };
 
-pub const FALLING_TICKS: u64 = 210;
-pub const REFORMING_TICKS: u64 = 90;
+/// How long the bars fall, and how long their pieces take to come home, in
+/// ticks on the cabinet. They were 3.5 s and 1.5 s at the room's old pull of
+/// 85 m/s² there, and are 2.17 times as long at the world's 18 m/s²,
+/// sqrt(85 / 18), so the fall and the return keep their shapes. Another
+/// display slows them by its own factor, `Layout::room_ticks`, so Falling
+/// lasts 9.7 s on the HyperPixel and 16.2 s in portrait, 10.85 s here.
+pub const FALLING_TICKS: u64 = 456;
+pub const REFORMING_TICKS: u64 = 195;
 
 enum Mechanics {
     Standalone(Option<Box<FallingWorld>>),
@@ -61,6 +67,9 @@ impl Piece {
 pub(crate) struct FallingEvent {
     phase: EventPhase,
     tick: u64,
+    /// How long the bars fall and come home at the display's pace.
+    falling_ticks: u64,
+    reforming_ticks: u64,
     mechanics: Mechanics,
     letters: Option<[LetterState; 2]>,
     standalone_floor: Option<crate::floor::DrainGeometry>,
@@ -93,6 +102,8 @@ impl FallingEvent {
         Self {
             phase: EventPhase::Falling,
             tick: 0,
+            falling_ticks: context.layout.room_ticks(FALLING_TICKS),
+            reforming_ticks: context.layout.room_ticks(REFORMING_TICKS),
             mechanics: Mechanics::Standalone(Some(Box::new(world))),
             letters,
             standalone_floor: context.floor.drain(),
@@ -144,6 +155,8 @@ impl FallingEvent {
         Self {
             phase: EventPhase::Falling,
             tick: 0,
+            falling_ticks: context.layout.room_ticks(FALLING_TICKS),
+            reforming_ticks: context.layout.room_ticks(REFORMING_TICKS),
             mechanics: Mechanics::Shared {
                 bodies: Some(bodies),
             },
@@ -174,6 +187,8 @@ impl FallingEvent {
         Self {
             phase: EventPhase::Falling,
             tick: 0,
+            falling_ticks: context.layout.room_ticks(FALLING_TICKS),
+            reforming_ticks: context.layout.room_ticks(REFORMING_TICKS),
             mechanics: Mechanics::Arena {
                 bodies: Some(bodies),
             },
@@ -212,9 +227,6 @@ impl FallingEvent {
         let mut duck = Box::new(DuckEvent::new_drain_player(
             drain, seed, session, seat, arena, world,
         ));
-        if let Some(bodies) = &bodies {
-            bodies.match_gravity(arena.world_mut().unwrap());
-        }
         duck.claim_arena(arena, ClockEventKind::Falling);
         self.mechanics = Mechanics::Shared { bodies };
         Some(duck)
@@ -239,7 +251,7 @@ impl FallingEvent {
     /// reformation.
     pub fn arena_opacity(&self) -> f32 {
         if self.phase == EventPhase::Reforming {
-            ((REFORMING_TICKS - self.tick) as f32 / 30.0).min(1.0)
+            ((self.reforming_ticks - self.tick) as f32 / 30.0).min(1.0)
         } else {
             1.0
         }
@@ -296,7 +308,7 @@ impl FallingEvent {
 
     /// Whether the bars stop falling this tick and start to reform.
     fn reforms(&self) -> bool {
-        self.phase == EventPhase::Falling && self.tick >= FALLING_TICKS
+        self.phase == EventPhase::Falling && self.tick >= self.falling_ticks
     }
 
     fn finish_tick(&mut self, context: EventContext<'_>, reform: bool) -> bool {
@@ -312,12 +324,12 @@ impl FallingEvent {
             self.targets = vec![CellMask(0); context.segments.len()];
             self.retarget(context.segments, context.surfaces);
         }
-        self.phase == EventPhase::Reforming && self.tick >= REFORMING_TICKS
+        self.phase == EventPhase::Reforming && self.tick >= self.reforming_ticks
     }
 
     /// The return's eased progress, which the renderer reads too.
     pub fn progress(&self) -> f32 {
-        let t = (self.tick as f32 / REFORMING_TICKS as f32).clamp(0.0, 1.0);
+        let t = (self.tick as f32 / self.reforming_ticks as f32).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     }
 
@@ -473,7 +485,7 @@ impl FallingEvent {
     pub fn release_surfaces(&mut self, segments: &[SegmentState], surfaces: &mut SurfaceLedger) {
         let settled = match self.phase {
             EventPhase::Falling => self.tick == 0,
-            _ => self.tick >= REFORMING_TICKS,
+            _ => self.tick >= self.reforming_ticks,
         };
         let mut ids: [SlotIds; DIGIT_SLOT_COUNT] =
             [[None; crate::digit_surfaces::GRID_CELLS]; DIGIT_SLOT_COUNT];
@@ -523,6 +535,11 @@ impl FallingEvent {
     pub fn phase(&self) -> EventPhase {
         self.phase
     }
+    /// How long the pieces take to come home at the display's pace.
+    pub fn reforming_ticks(&self) -> u64 {
+        self.reforming_ticks
+    }
+
     pub fn phase_tick(&self) -> u64 {
         self.tick
     }

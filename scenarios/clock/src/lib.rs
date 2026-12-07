@@ -109,7 +109,8 @@ pub use events::digit_slide::DIGIT_SLIDE_TICKS;
 pub use events::duck::{DUCK_TICKS, episode as duck_training};
 pub use events::marquee::MARQUEE_TICKS;
 pub use events::meltdown::{
-    DRAINING_TICKS, MAX_MELTDOWN_CELLS, MAX_SPILL_PARCELS, MELTING_TICKS, WATER_COLUMNS,
+    DRAINING_TICKS, MAX_MELTDOWN_CELLS, MAX_SPILL_PARCELS, MELTING_TICKS, REFILLING_TICKS,
+    WATER_COLUMNS,
 };
 use events::{ActiveEvent, EventContext, EventSchedule};
 pub use events::{
@@ -121,6 +122,19 @@ use layout::Layout;
 pub use spider::visit::EXIT_GRACE_TICKS as SPIDER_EXIT_GRACE_TICKS;
 /// How long a change of theme takes to fade in (#457).
 pub use theme::FADE_TICKS as THEME_FADE_TICKS;
+
+/// How long `kind` lasts on a display of `aspect_ratio`: its catalog length
+/// on the cabinet, and with what was made for the room's old pull at the
+/// room's pace on another.
+pub fn event_duration_ticks(kind: ClockEventKind, aspect_ratio: f32) -> u64 {
+    events::duration_ticks(kind, Layout::new(aspect_ratio))
+}
+
+/// The ticks on a display of `aspect_ratio` of what takes `ticks` on the
+/// cabinet at the room's pace, `Layout::room_ticks`.
+pub fn room_ticks(aspect_ratio: f32, ticks: u64) -> u64 {
+    Layout::new(aspect_ratio).room_ticks(ticks)
+}
 
 pub const CLOCK_ACTION_VERSION: u16 = 16;
 pub const CLOCK_ACTION_SET_READING: u32 = 1;
@@ -1013,6 +1027,13 @@ impl ClockState {
     }
 
     fn configure(&mut self, settings: ClockSettings) {
+        // Only a change to the events' switches or profile re-syncs the
+        // schedule. A re-sync counts an event blocked at that moment, as Chess
+        // is during the Digit Slide, as switched off, and during a time-change
+        // event that starts a new wait, so a change of theme would move the
+        // next event.
+        let events_changed = self.config.event_profile != settings.event_profile
+            || self.config.events != settings.events;
         if self.config.fonts != settings.fonts {
             self.font_change_pending = true;
             self.font_rotation_pending = false;
@@ -1038,7 +1059,9 @@ impl ClockState {
         self.config.lamps = settings.lamps;
         // Only the look follows a new theme, fading after the step's actions.
         self.config.theme = settings.theme;
-        self.sync_event_schedule();
+        if events_changed {
+            self.sync_event_schedule();
+        }
         if let Some(reading) = self.reading {
             self.apply_reading(reading, false);
         } else if self.time_unknown {
@@ -1232,6 +1255,17 @@ impl ClockState {
     }
     pub fn event_enabled(&self, kind: ClockEventKind) -> bool {
         self.config.events.enabled(kind)
+    }
+    /// How long `kind` lasts on this display: its catalog length on the
+    /// cabinet, and with what was made for the room's old pull at the room's
+    /// pace on another.
+    pub fn event_duration_ticks(&self, kind: ClockEventKind) -> u64 {
+        event_duration_ticks(kind, self.aspect_ratio())
+    }
+    /// The ticks on this display of what takes `ticks` on the cabinet at the
+    /// room's pace.
+    pub fn room_ticks(&self, ticks: u64) -> u64 {
+        room_ticks(self.aspect_ratio(), ticks)
     }
     pub fn event_ready_at_tick(&self, kind: ClockEventKind) -> u64 {
         self.schedule.ready_at[kind as usize]
@@ -2690,7 +2724,7 @@ impl ClockState {
         }
         // So does the floor under resting residents, which keeps the layout
         // they last fitted while they do not fit the view, and so do the
-        // world's settings once a visit has gone.
+        // world's settings.
         let fitted = self.arena.floor_layout(layout);
         self.arena
             .bind_floor(self.active_event.as_ref(), self.floor.geometry(fitted));

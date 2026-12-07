@@ -93,14 +93,17 @@ fn solar_loss_uses_shared_recovery_and_keeps_an_external_pilot() {
         state.world.ships[0].position = sun.position + Vec2::X * (sun.radius + 12.0) - SHIP_PIVOT;
         if on_foot {
             let planet = state.world.planets[0];
-            state.pilots[0].body = SpacelingAssembly::insert(
-                &mut state.world.physics.world,
-                pilot_physics_id(PlayerId::PLAYER_1),
-                planet.position + Vec2::Y * (planet.radius + 5.0),
-                0.0,
-                SurfaceSortieState::spec(),
+            state.pilots[0].set_on_foot(
+                SpacelingAssembly::insert(
+                    &mut state.world.physics.world,
+                    pilot_physics_id(PlayerId::PLAYER_1),
+                    planet.position + Vec2::Y * (planet.radius + 5.0),
+                    0.0,
+                    SurfaceSortieState::spec(),
+                )
+                .unwrap(),
             );
-            assert!(state.pilots[0].body.is_some());
+            assert!(state.pilots[0].on_foot());
         }
         idle(&mut state, 11 * 60);
         let recovery = state.observation(0).recovery.unwrap();
@@ -140,7 +143,7 @@ fn external_spaceling_collides_with_the_sun_without_becoming_planet_support() {
         .physics
         .world
         .set_velocity(body.body(), -Vec2::X * 60.0, 0.0, true);
-    state.pilots[0].body = Some(body);
+    state.pilots[0].set_on_foot(body);
     for _ in 0..120 {
         idle(&mut state, 1);
         let snapshot = state.spaceling_snapshot(0).unwrap();

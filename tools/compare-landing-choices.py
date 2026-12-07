@@ -138,6 +138,9 @@ def audit_choice(case, row, choice, *, allow_delayed_start=False):
     assert r['tick'] == p['tick'] and r['planet'] == p['planet']['index'] == case['destination']
     assert r['revision'] == p['planet']['revision'] and r['reference'] == reference
     assert r['commit_descent'] and r['required_site'] is None and native['required_site'] is None
+    # The choice sets a site within a tank's reach aside before it assesses
+    # its directions, which this audit doesn't model.
+    assert 'guarded' not in native['checks'], 'a guarded site is outside this audit'
     assert r['objective'] is None and native['objective'] is None and p['planet']['claim']['flag'] is None
     assert capture['replans'] == 0 and capture['failed_tick'] is None
     target = local['combat']['target']

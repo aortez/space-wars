@@ -5,8 +5,10 @@ use engine_rapier::{
     spaceling::{
         SpacelingAssembly, SpacelingBalance, SpacelingControl, SpacelingSnapshot, SpacelingSpec,
     },
-    world::PhysicsId,
+    world::{BodyId as PhysicsBodyId, PhysicsId},
 };
+
+use crate::tanks::{TankId, TankLease};
 
 pub mod asteroids;
 pub mod camera;
@@ -53,6 +55,7 @@ pub mod return_trial;
 pub mod sensor_profile;
 pub(crate) mod solar;
 pub mod surface_forces;
+mod tank_access;
 pub mod transfer_environment;
 mod travel;
 pub use claim::{
@@ -102,6 +105,21 @@ pub struct VehicleId(pub usize);
 pub enum PilotLocation {
     Aboard(VehicleId),
     OnFoot,
+    /// In its own tank.
+    InTank(TankId),
+}
+
+/// What a pilot occupies. Only a pilot out on foot has an external body.
+// There is one per pilot, so the body is inline rather than boxed.
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone)]
+enum Occupancy {
+    /// Out on foot, in its external body.
+    OnFoot(SpacelingAssembly),
+    /// Aboard its own ship, or the escape pod that ship became.
+    Ship,
+    /// Aboard its own tank, whose lease it holds.
+    Tank(TankId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -115,6 +133,16 @@ pub enum TransferResult {
     TooFar,
     MustBeSupported,
     VehicleUnavailable,
+    /// The pilot asked its tank to brake, and waits for it and itself to
+    /// settle.
+    BoardingRequested,
+    /// The pilot called off its request to board.
+    BoardingCanceled,
+    /// The tank or the pilot didn't settle while the request waited.
+    BoardingTimedOut,
+    TankNotSettled,
+    /// The tank the pilot waited to board was destroyed.
+    TankLost,
 }
 
 impl TransferResult {
@@ -128,6 +156,11 @@ impl TransferResult {
             Self::TooFar => "Return to either cyan hatch beside the landed ship",
             Self::MustBeSupported => "Stand and settle at the access marker to board",
             Self::VehicleUnavailable => "Vehicle unavailable; restart this experiment",
+            Self::BoardingRequested => "Tank braking; stand still at its hatch",
+            Self::BoardingCanceled => "Boarding canceled",
+            Self::BoardingTimedOut => "The tank wasn't ready in time; B / X to try again",
+            Self::TankNotSettled => "The tank must stand still to get in or out",
+            Self::TankLost => "The tank was destroyed",
         }
     }
 }
@@ -231,11 +264,15 @@ pub(super) struct SurfacePilot {
     rebuild_support_alignment: bool,
     id: SpacelingId,
     pub(super) owner: PlayerId,
+    /// The pilot's own ship, or the escape pod it became, regardless of what
+    /// the pilot occupies.
     vehicle: VehicleId,
     /// Approach frame, not proof of contact or permission to board/repair.
     planet: usize,
     travel_enabled: bool,
-    body: Option<SpacelingAssembly>,
+    occupancy: Occupancy,
+    /// The pilot's request to board its tank, while it waits.
+    tank_boarding: Option<tank_access::TankBoarding>,
     control: SpacelingControl,
     gravity: Vec2,
     facing: f32,
@@ -252,7 +289,8 @@ impl SurfacePilot {
             vehicle: VehicleId(owner.index()),
             planet,
             travel_enabled,
-            body: None,
+            occupancy: Occupancy::Ship,
+            tank_boarding: None,
             control: SpacelingControl::default(),
             gravity: Vec2::ZERO,
             facing: 1.0,
@@ -301,7 +339,7 @@ impl SurfacePilot {
         angle: f32,
     ) -> Self {
         let mut pilot = Self::new(owner, 0, false);
-        pilot.body = Some(
+        pilot.set_on_foot(
             SpacelingAssembly::insert(
                 &mut world.physics.world,
                 pilot_physics_id(pilot.owner),
@@ -312,6 +350,58 @@ impl SurfacePilot {
             .expect("passive pilot admission"),
         );
         pilot
+    }
+
+    /// The pilot's external body, while it is out on foot.
+    fn body(&self) -> Option<&SpacelingAssembly> {
+        match &self.occupancy {
+            Occupancy::OnFoot(body) => Some(body),
+            Occupancy::Ship | Occupancy::Tank(_) => None,
+        }
+    }
+
+    fn body_mut(&mut self) -> Option<&mut SpacelingAssembly> {
+        match &mut self.occupancy {
+            Occupancy::OnFoot(body) => Some(body),
+            Occupancy::Ship | Occupancy::Tank(_) => None,
+        }
+    }
+
+    /// The tank the pilot is aboard, if it is aboard one.
+    pub(super) fn tank(&self) -> Option<TankId> {
+        match self.occupancy {
+            Occupancy::Tank(tank) => Some(tank),
+            Occupancy::OnFoot(_) | Occupancy::Ship => None,
+        }
+    }
+
+    fn on_foot(&self) -> bool {
+        matches!(self.occupancy, Occupancy::OnFoot(_))
+    }
+
+    /// Whether the pilot is aboard its own ship, or the pod that ship became.
+    pub(super) fn aboard_ship(&self) -> bool {
+        matches!(self.occupancy, Occupancy::Ship)
+    }
+
+    /// Puts the pilot out on foot in `body`, its external body.
+    fn set_on_foot(&mut self, body: SpacelingAssembly) {
+        debug_assert!(!self.on_foot(), "the pilot already has an external body");
+        self.occupancy = Occupancy::OnFoot(body);
+    }
+
+    /// Takes the pilot aboard `vehicle` if it is out on foot, and returns the
+    /// external body it leaves, for the caller to take out of the physics
+    /// world. A pilot anywhere else stays where it is.
+    fn board(&mut self, vehicle: Occupancy) -> Option<SpacelingAssembly> {
+        debug_assert!(!matches!(vehicle, Occupancy::OnFoot(_)));
+        match std::mem::replace(&mut self.occupancy, vehicle) {
+            Occupancy::OnFoot(body) => Some(body),
+            other => {
+                self.occupancy = other;
+                None
+            }
+        }
     }
 
     pub(super) fn render_comparison(
@@ -334,7 +424,7 @@ impl SurfacePilot {
         &self,
         physics: &physics::SpacewarsPhysics,
     ) -> Option<SpacelingSnapshot> {
-        self.body.as_ref()?.snapshot(&physics.world)
+        self.body()?.snapshot(&physics.world)
     }
 
     pub(super) fn apply_gravity_and_control(
@@ -343,7 +433,7 @@ impl SurfacePilot {
         velocity_delta: Vec2,
         dt: f32,
     ) {
-        if let Some(body) = self.body.as_mut() {
+        if let Occupancy::OnFoot(body) = &mut self.occupancy {
             self.gravity = velocity_delta / dt;
             body.apply_control_with_queries(
                 &mut physics.world,
@@ -464,16 +554,41 @@ impl SurfaceSortieState {
     }
 
     pub fn location(&self, player: usize) -> PilotLocation {
-        if self.pilots[player].body.is_some() {
-            PilotLocation::OnFoot
-        } else {
-            PilotLocation::Aboard(self.pilots[player].vehicle)
+        let pilot = &self.pilots[player];
+        match pilot.occupancy {
+            Occupancy::OnFoot(_) => PilotLocation::OnFoot,
+            Occupancy::Ship => PilotLocation::Aboard(pilot.vehicle),
+            Occupancy::Tank(tank) => PilotLocation::InTank(tank),
+        }
+    }
+
+    /// The physics body that carries `pilot`: its external body while it is
+    /// out on foot, the body of its ship, or of the escape pod that ship
+    /// became, while it is aboard, or its tank's chassis while it is in one.
+    fn occupied_body(&self, pilot: &SurfacePilot) -> PhysicsBodyId {
+        match &pilot.occupancy {
+            Occupancy::OnFoot(body) => body.body(),
+            Occupancy::Ship => self.world.physics.ship_body(pilot.vehicle.0),
+            Occupancy::Tank(tank) => self
+                .world
+                .physics
+                .tanks
+                .chassis_body(*tank)
+                .expect("a pilot's tank is live"),
         }
     }
 
     pub fn observation(&self, player: usize) -> SurfaceSortieObservation {
         let ship = &self.world.ships[self.pilots[player].vehicle.0];
         let snapshot = self.spaceling_snapshot(player);
+        let tank = self.pilots[player].tank();
+        let chassis = tank.and_then(|tank| self.tank_chassis(tank));
+        // The motion of whatever carries the pilot.
+        let (position, velocity, angle) = match (snapshot, chassis) {
+            (Some(s), _) => (s.motion.position, s.motion.linear_velocity, s.motion.angle),
+            (None, Some(c)) => (c.position, c.linear_velocity, c.angle),
+            (None, None) => (ship.position, ship.velocity, ship.rotation_radians),
+        };
         SurfaceSortieObservation {
             surface_comparison: self.surface_comparison.map(|s| match s {
                 engine_terrain::TerrainSurface::Blocks => "blocks",
@@ -490,15 +605,19 @@ impl SurfaceSortieState {
             owner: self.pilots[player].owner,
             vehicle: self.pilots[player].vehicle,
             location: self.location(player),
-            position: snapshot.map_or(ship.position, |s| s.motion.position),
-            velocity: snapshot.map_or(ship.velocity, |s| s.motion.linear_velocity),
-            angle: snapshot.map_or(ship.rotation_radians, |s| s.motion.angle),
+            position,
+            velocity,
+            angle,
             grounded: snapshot.is_some_and(SpacelingSnapshot::grounded),
-            balance: snapshot.map_or("ABOARD", |s| match s.balance {
-                SpacelingBalance::Balanced => "BALANCED",
-                SpacelingBalance::KnockedDown => "KNOCKED DOWN",
-                SpacelingBalance::Recovering => "RECOVERING",
-            }),
+            balance: match snapshot {
+                Some(s) => match s.balance {
+                    SpacelingBalance::Balanced => "BALANCED",
+                    SpacelingBalance::KnockedDown => "KNOCKED DOWN",
+                    SpacelingBalance::Recovering => "RECOVERING",
+                },
+                None if tank.is_some() => "IN TANK",
+                None => "ABOARD",
+            },
             jumps: snapshot.map_or(0, |s| s.jumps),
             ship_position: ship.position,
             ship_health: ship.life,
@@ -618,23 +737,9 @@ impl SurfaceSortieState {
     }
 
     fn spec() -> SpacelingSpec {
-        let defaults = SpacelingSpec::default();
         SpacelingSpec {
             collision_groups: physics::spaceling_collision_groups(),
-            radius: spaceling_geometry::RADIUS,
-            half_segment: spaceling_geometry::HALF_SEGMENT,
-            // Scale turning with the suit and reserve enough acceleration for
-            // ordinary contacts across the playable range of surface gravity.
-            max_angular_speed: defaults.max_angular_speed / spaceling_geometry::SCALE,
-            angular_acceleration: defaults.angular_acceleration * 2.0 / spaceling_geometry::SCALE,
-            // The smaller body spins faster over the same uneven ground.
-            // Keep the same peripheral speed threshold for a tumbling impact.
-            balance: engine_rapier::spaceling::SpacelingBalanceSpec {
-                knockdown_angular_speed: defaults.balance.knockdown_angular_speed
-                    / spaceling_geometry::SCALE,
-                ..defaults.balance
-            },
-            ..defaults
+            ..SpacelingSpec::default()
         }
     }
 
@@ -659,6 +764,19 @@ impl SurfaceSortieState {
 
     /// Shared by the action gate and read-only controller sensors.
     fn transfer_readiness(&self, player: usize) -> TransferResult {
+        match self.pilots[player].occupancy {
+            Occupancy::OnFoot(_) => match self.tank_target(player) {
+                Some(tank) => self.tank_boarding_readiness(player, tank),
+                None => self.ship_readiness(player),
+            },
+            Occupancy::Ship => self.ship_readiness(player),
+            Occupancy::Tank(tank) => self.tank_exit_readiness(tank),
+        }
+    }
+
+    /// Whether `player`'s pilot can board its ship, or get out of it, now,
+    /// and if not, why.
+    fn ship_readiness(&self, player: usize) -> TransferResult {
         if !self.vehicle_accessible(player) {
             return TransferResult::VehicleUnavailable;
         }
@@ -702,15 +820,7 @@ impl SurfaceSortieState {
             let up = self.access_up(player);
             let position = self.access_position(player) + up * (spec.half_height() + 0.12);
             let angle = rotation_for_direction(up);
-            // Rapier's broad-phase queries describe the completed step. A capsule
-            // inserted by another seat's transfer this tick is not indexed yet.
-            // Reserve a conservative capsule-sized clearance using the bounded
-            // pilot list and authoritative body poses, without another physics step.
-            if self.pilots.iter().any(|pilot| {
-                pilot.snapshot(&self.world.physics).is_some_and(|snapshot| {
-                    snapshot.motion.position.distance_to(position) < spec.half_height() * 2.0 + 0.04
-                })
-            }) {
+            if self.exit_reserved(position) {
                 return TransferResult::ExitBlocked;
             }
             if !self.world.physics.world.capsule_is_clear(
@@ -726,54 +836,88 @@ impl SurfaceSortieState {
         TransferResult::Ready
     }
 
+    /// Whether another pilot's body stands too near `position` for a pilot
+    /// to get out there. Rapier's broad-phase queries describe the completed
+    /// step, so a body that another seat's transfer put out this tick isn't
+    /// indexed yet. This reserves a conservative capsule-sized clearance using
+    /// the bounded pilot list and authoritative body poses, without another
+    /// physics step.
+    fn exit_reserved(&self, position: Vec2) -> bool {
+        let spec = Self::spec();
+        self.pilots.iter().any(|pilot| {
+            pilot.snapshot(&self.world.physics).is_some_and(|snapshot| {
+                snapshot.motion.position.distance_to(position) < spec.half_height() * 2.0 + 0.04
+            })
+        })
+    }
+
+    /// Answers `player`'s press of the transfer control. A press while a
+    /// request to board waits calls it off.
     fn try_transfer(&mut self, player: usize) -> TransferResult {
-        let readiness = self.transfer_readiness(player);
+        if self.pilots[player].tank_boarding.is_some() {
+            self.cancel_tank_request(player);
+            return TransferResult::BoardingCanceled;
+        }
+        match self.pilots[player].occupancy {
+            Occupancy::OnFoot(_) => match self.tank_target(player) {
+                Some(tank) => self.request_tank(player, tank),
+                None => self.board_ship(player),
+            },
+            Occupancy::Ship => self.exit_ship(player),
+            Occupancy::Tank(tank) => self.exit_tank(player, tank),
+        }
+    }
+
+    fn board_ship(&mut self, player: usize) -> TransferResult {
+        let readiness = self.ship_readiness(player);
         if readiness != TransferResult::Ready {
             return readiness;
         }
-        if self.pilots[player].body.is_some() {
-            // The creature remains alive/owned; only its external physical
-            // representation disappears while it occupies the existing ship.
-            if let Some(pack) = self.pilots[player]
-                .body
-                .as_ref()
-                .and_then(|body| body.jetpack())
-            {
-                self.pilots[player].jetpack_charge = Some(pack.charge);
-            }
-            self.world
-                .physics
-                .world
-                .remove_entity(pilot_physics_id(self.pilots[player].owner));
-            self.pilots[player].body = None;
-            TransferResult::Boarded
-        } else {
-            let spec = Self::spec();
-            let up = self.access_up(player);
-            let position = self.access_position(player) + up * (spec.half_height() + 0.12);
-            let angle = rotation_for_direction(up);
-            let Some(mut body) = SpacelingAssembly::insert(
-                &mut self.world.physics.world,
-                pilot_physics_id(self.pilots[player].owner),
-                position,
-                angle,
-                spec,
-            ) else {
-                return TransferResult::ExitBlocked;
-            };
-            if let Some(charge) = self.pilots[player].jetpack_charge {
-                assert!(body.equip_jetpack(charge));
-            }
-            let surface = self.planet_motion(player);
-            self.world.physics.world.set_velocity(
-                body.body(),
-                motion::point_velocity(surface, position),
-                surface.angular_velocity,
-                true,
-            );
-            self.pilots[player].body = Some(body);
-            TransferResult::Exited
+        // The creature remains alive/owned; only its external physical
+        // representation disappears while it occupies the existing ship.
+        let body = self.pilots[player]
+            .board(Occupancy::Ship)
+            .expect("pilot on foot");
+        if let Some(pack) = body.jetpack() {
+            self.pilots[player].jetpack_charge = Some(pack.charge);
         }
+        self.world
+            .physics
+            .world
+            .remove_entity(pilot_physics_id(self.pilots[player].owner));
+        TransferResult::Boarded
+    }
+
+    fn exit_ship(&mut self, player: usize) -> TransferResult {
+        let readiness = self.ship_readiness(player);
+        if readiness != TransferResult::Ready {
+            return readiness;
+        }
+        let spec = Self::spec();
+        let up = self.access_up(player);
+        let position = self.access_position(player) + up * (spec.half_height() + 0.12);
+        let angle = rotation_for_direction(up);
+        let Some(mut body) = SpacelingAssembly::insert(
+            &mut self.world.physics.world,
+            pilot_physics_id(self.pilots[player].owner),
+            position,
+            angle,
+            spec,
+        ) else {
+            return TransferResult::ExitBlocked;
+        };
+        if let Some(charge) = self.pilots[player].jetpack_charge {
+            assert!(body.equip_jetpack(charge));
+        }
+        let surface = self.planet_motion(player);
+        self.world.physics.world.set_velocity(
+            body.body(),
+            motion::point_velocity(surface, position),
+            surface.angular_velocity,
+            true,
+        );
+        self.pilots[player].set_on_foot(body);
+        TransferResult::Exited
     }
 }
 
@@ -866,6 +1010,7 @@ impl Scenario for SurfaceSortieScenario {
             .take(state.player_count())
         {
             let input = state.pilots[player].input;
+            let mut transfer = None;
             if !state.pilots[player].controls_armed {
                 state.pilots[player].controls_armed = input == SurfaceSortieAction::default()
                     && state.pilots[player]
@@ -882,19 +1027,22 @@ impl Scenario for SurfaceSortieScenario {
                 if state.update_scuttle_input(player, input, dt) {
                     *effective = SurfaceSortieAction::default();
                 } else if input.interact_held && !state.pilots[player].interact_was_held {
-                    let result = state.try_transfer(player);
-                    state.pilots[player].last_transfer = result;
-                    state.pilots[player].last_transfer_tick = Some(state.world.tick);
-                    if matches!(result, TransferResult::Exited | TransferResult::Boarded) {
-                        state.pilots[player].transfers += 1;
-                        state.pilots[player].controls_armed = false;
-                        *effective = SurfaceSortieAction::default();
-                    }
+                    transfer = Some(state.try_transfer(player));
+                }
+            }
+            if let Some(result) = transfer.or_else(|| state.advance_tank_request(player)) {
+                state.pilots[player].last_transfer = result;
+                state.pilots[player].last_transfer_tick = Some(state.world.tick);
+                if matches!(result, TransferResult::Exited | TransferResult::Boarded) {
+                    state.pilots[player].transfers += 1;
+                    state.pilots[player].controls_armed = false;
+                    *effective = SurfaceSortieAction::default();
                 }
             }
             let pilot = &mut state.pilots[player];
             pilot.interact_was_held = input.interact_held;
-            let on_foot = pilot.body.is_some();
+            let on_foot = pilot.on_foot();
+            let aboard = pilot.aboard_ship();
             pilot.control = if on_foot {
                 SpacelingControl {
                     walk: effective.horizontal,
@@ -912,17 +1060,17 @@ impl Scenario for SurfaceSortieScenario {
             } else {
                 None
             };
-            ship.set_thrust(if !on_foot && !ship.dead && pilot.controls_armed {
+            ship.set_thrust(if aboard && !ship.dead && pilot.controls_armed {
                 analog.map_or(f32::from(effective.primary_held), |a| a.thrust)
             } else {
                 0.0
             });
-            ship.set_turn(if on_foot || ship.dead {
+            ship.set_turn(if !aboard || ship.dead {
                 0.0
             } else {
                 effective.horizontal
             });
-            ship.set_brake(if !on_foot && !ship.dead && pilot.controls_armed {
+            ship.set_brake(if aboard && !ship.dead && pilot.controls_armed {
                 analog.map_or(f32::from(effective.brake_held), |a| a.brake)
             } else {
                 0.0
@@ -931,8 +1079,7 @@ impl Scenario for SurfaceSortieScenario {
                 .combat
                 .as_ref()
                 .map_or(combat::SurfaceWeaponAction::default(), |c| c.input);
-            let armed =
-                pilot.controls_armed && !on_foot && !ship.dead && ship.form == ShipForm::Ship;
+            let armed = pilot.controls_armed && aboard && !ship.dead && ship.form == ShipForm::Ship;
             ship.set_laser(armed && weapons.laser);
             ship.set_cannon(armed && weapons.cannon);
         }
@@ -955,6 +1102,7 @@ impl Scenario for SurfaceSortieScenario {
             state.garrison.as_mut(),
         );
         state.release_destroyed_pods();
+        state.release_lost_tank_crews();
         state.reconcile_recovery_vehicles();
         state.record_surface_damage(damage_before);
         state.advance_match_time(match_dt);

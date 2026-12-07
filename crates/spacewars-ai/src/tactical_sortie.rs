@@ -91,6 +91,11 @@ pub struct TacticalTelemetry {
     /// Cancelled live evidence is not a failed landing attempt.
     #[serde(skip_serializing_if = "is_zero")]
     pub live_invalidations: u32,
+    /// Sites given up as they came within a tank's reach. Each is a replan,
+    /// which counts against this budget of its own rather than the landing's
+    /// retries, since the site failed no landing.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub guarded_replans: u32,
     pub objective_route: Option<LandingObjectiveRoute>,
     pub exposed_ticks: u64,
     pub covered_ticks: u64,
@@ -132,6 +137,9 @@ pub struct TacticalSortiePilot {
     cover_lost_since: Option<u64>,
     rejected_sites: Vec<(LandingSiteId, u64)>,
     solar_rejected: Vec<(LandingSiteId, u64)>,
+    /// The landing sites within the reach of a tank that opposes the seat,
+    /// as the mission last named them.
+    guarded_sites: Vec<LandingSiteId>,
     clearing_ground: bool,
     objective: Option<LandingObjective>,
     required_site: Option<LandingSiteId>,
@@ -171,6 +179,7 @@ impl TacticalSortiePilot {
                 invalidations: 0,
                 objective_replans: 0,
                 live_invalidations: 0,
+                guarded_replans: 0,
                 objective_route: None,
                 exposed_ticks: 0,
                 covered_ticks: 0,
@@ -198,6 +207,7 @@ impl TacticalSortiePilot {
             cover_lost_since: None,
             rejected_sites: Vec::new(),
             solar_rejected: Vec::new(),
+            guarded_sites: Vec::new(),
             clearing_ground: false,
             objective: None,
             required_site: None,
@@ -376,6 +386,36 @@ impl TacticalSortiePilot {
             self.telemetry.solar_replans += 1;
         }
     }
+    /// Names the landing sites within the reach of a tank that opposes the
+    /// seat. The sortie chooses none of them, and gives up its own should it
+    /// become one before the ship lands.
+    pub(crate) fn set_guarded_sites(&mut self, sites: impl IntoIterator<Item = LandingSiteId>) {
+        self.guarded_sites.clear();
+        self.guarded_sites.extend(sites);
+    }
+    /// Starts again the times in which the approach must make progress and
+    /// a missing site must return, for a sortie the mission has flown
+    /// elsewhere for a while, so that the time away fails no landing.
+    pub(crate) fn restart_progress(&mut self) {
+        self.approach_progress = None;
+        self.circling_progress = None;
+        self.telemetry.circling_remaining = None;
+        self.telemetry.circling_progress_tick = None;
+        self.site_unavailable_since = None;
+    }
+    /// Starts the time in which the approach must make progress, as an
+    /// approach under way does.
+    #[cfg(test)]
+    pub(crate) fn start_approach_progress(&mut self, tick: u64) {
+        self.approach_progress = Some((f32::INFINITY, tick, tick));
+    }
+    /// Whether a time in which the landing must make progress is running.
+    #[cfg(test)]
+    pub(crate) fn timing_progress(&self) -> bool {
+        self.approach_progress.is_some()
+            || self.circling_progress.is_some()
+            || self.site_unavailable_since.is_some()
+    }
     fn choose(&mut self, o: &TacticalSortieObservationV1) -> CombatIntent {
         let c = &o.combat;
         let p = &c.recovery.flight.pilot;
@@ -422,9 +462,11 @@ impl TacticalSortiePilot {
                 - self.telemetry.cover_replans
                 - self.telemetry.solar_replans
                 - self.telemetry.live_invalidations
+                - self.telemetry.guarded_replans
                 >= 4
             || self.telemetry.cover_replans >= 8
             || self.telemetry.solar_replans >= 8
+            || self.telemetry.guarded_replans >= 8
         {
             self.acquisition_reason("capture_limit");
             self.finish_cover_search(p.tick, "capture_limit");
@@ -444,7 +486,7 @@ impl TacticalSortiePilot {
         let tangent = Vec2::new(-up.y, up.x);
         let relative = p.ship.velocity - p.planet.velocity_at(p.ship.position);
         let altitude = radius - p.planet.radius;
-        if p.location == PilotLocation::OnFoot {
+        if !matches!(p.location, PilotLocation::Aboard(_)) {
             self.finish_cover_search(p.tick, "on_foot");
             self.acquisition_reason("on_foot");
             self.goal(TacticalGoal::Surface, p.tick);
@@ -666,6 +708,13 @@ impl TacticalSortiePilot {
             }) {
                 self.site = Some(*updated);
                 self.site_unavailable_since = None;
+                if self.guarded_sites.contains(&updated.id) {
+                    self.telemetry.invalidations += 1;
+                    self.telemetry.guarded_replans += 1;
+                    self.acquisition_reason("selected_site_guarded");
+                    self.replan(p.tick);
+                    return self.guide(o, up * 12.0, Vec2::ZERO);
+                }
             } else {
                 if self.commit_descent && p.planet.revision == site.revision {
                     let since = *self.site_unavailable_since.get_or_insert(p.tick);
@@ -1297,6 +1346,22 @@ mod tests {
         brain.reset(context());
         assert!(brain.commit_descent);
         assert!(brain.approach_progress.is_none());
+    }
+
+    #[test]
+    fn a_restart_gives_the_landing_its_full_times_again() {
+        let mut brain = TacticalSortiePilot::new(context(), Default::default());
+        brain.approach_progress = Some((50.0, 100, 100));
+        brain.circling_progress = Some((80.0, 100));
+        brain.telemetry.circling_remaining = Some(80.0);
+        brain.telemetry.circling_progress_tick = Some(100);
+        brain.site_unavailable_since = Some(100);
+        brain.restart_progress();
+        assert_eq!(brain.approach_progress, None);
+        assert_eq!(brain.circling_progress, None);
+        assert_eq!(brain.telemetry.circling_remaining, None);
+        assert_eq!(brain.telemetry.circling_progress_tick, None);
+        assert_eq!(brain.site_unavailable_since, None);
     }
 
     #[test]

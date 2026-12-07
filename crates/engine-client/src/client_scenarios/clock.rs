@@ -337,7 +337,7 @@ impl ClientScenario for ClockClientScenario {
                     label: event.kind.label().into(),
                     effect: event.effect.as_str().into(),
                     trigger: event.trigger,
-                    duration_ticks: event.duration_ticks,
+                    duration_ticks: self.state.event_duration_ticks(event.kind),
                     cooldown_ticks: event.cooldown_ticks,
                     enabled: self.state.event_enabled(event.kind),
                     blocked_by_player: self.state.event_blocked_by_player(event.kind),
@@ -718,7 +718,12 @@ mod tests {
                 )
                 .to_rgb8()
                 .unwrap();
-            for tick in 1..=scenario_clock::DIGIT_SLIDE_TICKS {
+            // The slide's length at the display's pace.
+            let slide = scenario_clock::room_ticks(
+                viewport.aspect_ratio(),
+                scenario_clock::DIGIT_SLIDE_TICKS,
+            );
+            for tick in 1..=slide {
                 if tick > 1 {
                     scenario.step(&[], Duration::from_nanos(16_666_667));
                 }
@@ -752,7 +757,7 @@ mod tests {
                         assert_eq!(pixel, &normal_image.as_slice()[index]);
                     }
                 }
-                if tick == scenario_clock::DIGIT_SLIDE_TICKS {
+                if tick == slide {
                     assert_eq!(frames[0], normal);
                     assert_eq!(pixels.as_bytes(), normal_image.as_bytes());
                     assert!(scenario.clock_state().unwrap().digit_slide.is_none());
@@ -946,16 +951,41 @@ mod tests {
                     benchmark: None,
                 };
                 let mut renderer = crate::raster::RasterRenderer::new();
+                let (mut appeared, mut raised) = (false, false);
                 for tick in 0..=scenario_clock::DUCK_TICKS {
                     if tick > 0 {
                         scenario.step(&[], Duration::from_nanos(16_666_667));
                     }
+                    // While the course is active, the exit is checked as it
+                    // appears and once it is fully open, at the duck's pace:
+                    // `Some` of whether it should stand raised.
+                    let exit = scenario
+                        .state
+                        .duck_state()
+                        .filter(|duck| duck.outcome.is_none())
+                        .filter(|duck| {
+                            duck.visit.is_some_and(|visit| {
+                                visit.phase == engine_common::ClockDuckPhase::Exiting
+                            })
+                        })
+                        .and_then(|duck| {
+                            if !appeared {
+                                Some(false)
+                            } else if !raised && duck.exit_open_milli == 1000 {
+                                Some(true)
+                            } else {
+                                None
+                            }
+                        });
+                    appeared |= exit == Some(false);
+                    raised |= exit == Some(true);
                     let capture_door = door_output.is_some()
                         && profile == engine_common::ClockDuckJumpProfile::Careful
                         && pattern == engine_common::ClockDuckCoursePattern::Platforms
                         && tick <= 90
                         && tick % 2 == 0;
                     if !capture_door
+                        && exit.is_none()
                         && ![
                             0,
                             18,
@@ -964,8 +994,6 @@ mod tests {
                             395,
                             600,
                             900,
-                            1235,
-                            1260,
                             1650,
                             1800,
                             scenario_clock::DUCK_TICKS,
@@ -1007,7 +1035,7 @@ mod tests {
                         .state
                         .duck_state()
                         .is_some_and(|duck| duck.outcome.is_none());
-                    if [1235, 1260].contains(&tick) && active_duck {
+                    if let Some(raised) = exit {
                         // The raised flap must be visible inside the scene;
                         // its wood stays flush with the wall before opening.
                         let duck = scenario.state.duck_state().unwrap();
@@ -1027,8 +1055,7 @@ mod tests {
                             && frame_pixel.r > frame_pixel.g
                             && frame_pixel.g > frame_pixel.b;
                         assert_eq!(
-                            visible,
-                            tick == 1260,
+                            visible, raised,
                             "raised wooden exit at {tick} in {viewport:?} {pattern:?} {profile:?}"
                         );
                     }
@@ -1037,7 +1064,9 @@ mod tests {
                         .iter()
                         .filter(|p| p.r > 240 && p.g > 200 && p.b < 50)
                         .count();
-                    if [60, 170, 395, 600, 900, 1260].contains(&tick) && active_duck {
+                    if ([60, 170, 395, 600, 900].contains(&tick) || exit == Some(true))
+                        && active_duck
+                    {
                         assert!(yellow > 25, "duck missing at {tick} in {viewport:?}");
                     }
                     if tick == 0 || tick == scenario_clock::DUCK_TICKS {
@@ -1120,12 +1149,20 @@ mod tests {
                 ],
                 Duration::ZERO,
             );
-            for _ in 0..240 {
+            // Until the duck, warmed up, plans its first jump.
+            for _ in 0..scenario_clock::DUCK_TICKS {
+                if state
+                    .duck_state()
+                    .and_then(|duck| duck.navigation?.planning?.plan)
+                    .is_some()
+                {
+                    break;
+                }
                 ClockScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
             }
             if profile == engine_common::ClockDuckJumpProfile::Flowing {
                 // Capture the running arc, not an earlier careful fallback.
-                for _ in 0..1000 {
+                for _ in 0..scenario_clock::DUCK_TICKS {
                     let duck = state.duck_state().unwrap();
                     if !duck.grounded
                         && duck.navigation.unwrap().behavior
@@ -1313,13 +1350,22 @@ mod tests {
             };
             let mut renderer = crate::raster::RasterRenderer::new();
             let mut final_reforming_pixels = None;
-            for tick in 0..=510 {
+            // The moments of the event on the cabinet, as far in at the
+            // display's pace.
+            let at = |ticks| scenario.state.room_ticks(ticks);
+            let end = scenario
+                .state
+                .event_duration_ticks(engine_common::ClockEventKind::Meltdown);
+            let wet = [at(271), at(456)];
+            let moments = [0, at(65), at(163), wet[0], wet[1], at(781), at(977), end];
+            let reforming = [26, 98, 195, 326, 651, 912, 944, 1009, 1042, 1074].map(at);
+            for tick in 0..=end {
                 if tick > 0 {
                     scenario.step(&[], Duration::from_nanos(16_666_667));
                 }
-                let capture_tick = [0, 30, 75, 125, 210, 360, 450, 510].contains(&tick)
+                let capture_tick = moments.contains(&tick)
                     || (water_lab == scenario_clock::ClockWaterLab::Off
-                        && [12, 45, 90, 150, 300, 420, 435, 465, 480, 495, 509].contains(&tick));
+                        && (reforming.contains(&tick) || tick == end - 1));
                 if !capture_tick {
                     continue;
                 }
@@ -1337,7 +1383,12 @@ mod tests {
                         // Inclined columns need two area-preserving pieces,
                         // each with a highlight: 256 more than flat columns.
                         // The surround and bounded cell halos add up to 600.
-                        <= if water_lab == scenario_clock::ClockWaterLab::Off { 1656 } else { 1400 },
+                        // A spill parcel falls 2.17 times as long at the
+                        // world's pull as at the room's old one on the
+                        // cabinet, and 3.24 times in portrait, so more share
+                        // a frame: at most 1910, in portrait late in the
+                        // refill.
+                        <= if water_lab == scenario_clock::ClockWaterLab::Off { 2000 } else { 1400 },
                     "bounded cells, columns, spill parcels and reforming face at tick {tick} {viewport:?}"
                 );
                 let presentation = crate::render::scene_presentation_from_frames_with_layout(
@@ -1354,9 +1405,9 @@ mod tests {
                 );
                 let pixels = image.to_rgb8().unwrap();
                 if water_lab == scenario_clock::ClockWaterLab::Off {
-                    if tick == 509 {
+                    if tick == end - 1 {
                         final_reforming_pixels = Some(pixels.as_bytes().to_vec());
-                    } else if tick == 510 {
+                    } else if tick == end {
                         assert!(
                             pixels.as_bytes() == final_reforming_pixels.as_deref().unwrap(),
                             "cleanup must not pop to a different face or floor at {viewport:?}"
@@ -1368,10 +1419,10 @@ mod tests {
                     .iter()
                     .filter(|p| p.r < 50 && p.g > 100 && p.b > 180)
                     .count();
-                if tick == 125 || tick == 210 {
+                if wet.contains(&tick) {
                     assert!(blue > 100, "missing water at tick {tick} {viewport:?}");
                 }
-                if (tick == 0 && water_lab == scenario_clock::ClockWaterLab::Off) || tick == 510 {
+                if (tick == 0 && water_lab == scenario_clock::ClockWaterLab::Off) || tick == end {
                     assert_eq!(blue, 0);
                 }
                 if let Some(directory) = std::env::var_os("SPACEWARS_CLOCK_ARTIFACTS") {

@@ -46,7 +46,7 @@ impl TransferSources {
             || !p.ship_available
             || p.ship_health <= 0.0
             || p.ship_form != ShipForm::Ship
-            || p.location == PilotLocation::OnFoot
+            || !matches!(p.location, PilotLocation::Aboard(_))
             || !matches!(
                 bot.telemetry().goal,
                 MissionGoal::Launch | MissionGoal::Transfer | MissionGoal::Capture

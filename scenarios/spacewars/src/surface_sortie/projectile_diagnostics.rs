@@ -94,7 +94,7 @@ impl SurfaceSortieState {
     pub fn projectile_diagnostics(&self, player: usize) -> Option<ProjectileDiagnostics> {
         let pilot = self.pilots.get(player)?;
         let ship = self.world.ships.get(pilot.vehicle.0)?;
-        if pilot.body.is_some() || ship.dead {
+        if !pilot.aboard_ship() || ship.dead {
             return None;
         }
         let body = self.world.physics.ship_body(pilot.vehicle.0);

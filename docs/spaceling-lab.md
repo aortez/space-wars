@@ -29,7 +29,8 @@ backend. Text diagnostics are a Slint overlay in either mode.
 The camera follows the spaceling without rotating. Walking right goes clockwise
 around the planet; at the bottom, the spaceling is upside down on screen. The two
 orange slopes are real colliders. Short surface marks rotate with the planet,
-making moving-ground behavior visible. The spaceling is 1.8 world units tall.
+making moving-ground behavior visible. The spaceling is Spacewars' pilot,
+0.9 m tall, and the camera shows 12 m of the world's height.
 
 Press B/X after settling, then watch the spaceling tumble, land, and stand up.
 Try it facing either direction, on a slope, while jumping, or again during
@@ -79,7 +80,7 @@ not allow jumps.
 
 The controller compares actual velocity with the previous commanded velocity
 plus the supplied gravity step. An unexpected change of at least 12 units/s,
-or angular speed of at least 8 rad/s relative to support (world-frame in air),
+or angular speed of at least 16 rad/s relative to support (world-frame in air),
 causes knockdown. These are arcade disturbance thresholds, not measured damage
 or a reconstruction of collision energy. Solver impacts are detected on the
 next controller tick; a shove applied before controls is detected immediately.
@@ -94,9 +95,12 @@ there is no artificial angular damping or timed auto-recovery.
 Recovery starts after 0.25 seconds of continuous suitable support, with
 support-relative contact-point speed at most 2 units/s and relative angular
 speed at most 2 rad/s. It ramps bounded upright control and ground traction over
-at least 0.8 seconds. Completion also requires upright alignment within 0.15
-radians and relative angular speed below 0.8 rad/s. Supported movement during
-recovery crawls at 25% of walking speed, allowing escape from a low roof or ledge.
+at least 0.8 seconds, turning no faster than sqrt(g/h) rad/s, with h its
+half-height: about 6.3 rad/s at 18 m/s². Faster, its center would lift off the
+ground and the righting would throw it. Completion also requires upright
+alignment within 0.15 radians and relative angular speed below 0.8 rad/s.
+Supported movement during recovery crawls at 25% of walking speed, allowing
+escape from a low roof or ledge.
 Ordinary jumps remain disabled until completion; holding jump during recovery
 cannot produce a buffered jump afterward.
 

@@ -1,5 +1,10 @@
 # Player duck ledge controls
 
+These measurements predate
+[#894](https://github.com/aortez/space-wars/issues/894), which moved the duck
+to the world's pace: about half its full pace on the three displays, with its
+windows counted in its own time. Seconds and ticks here are at its full pace.
+
 Implements #282 using the shared catch/hang/pull-up actuator. Hold Jump to catch
 a reachable ledge, release and press it again to climb, or press Down to drop.
 Down wins over a simultaneous Jump while attached. The release tick consumes the

@@ -1,5 +1,5 @@
 use super::*;
-use scenario_material_lab::{BRANCH_CHECKPOINT_STEP, YIELD_CHECKPOINT_STEP};
+use scenario_material_lab::{BRANCH_CHECKPOINT_STEP, Load, YIELD_CHECKPOINT_STEP};
 use spacewars_control::{InputButton, InputPressRequest};
 fn press(h: &mut FunctionalHarness, s: &mut UiState, b: InputButton) {
     *s = h
@@ -178,7 +178,7 @@ fn material_lab_pause_save_load_and_both_renderers() {
         assert!(separated["stopped"].is_null());
         h.capture_screenshot("material-separated-raster.png");
         choose(h, &mut s, &mut control, 7);
-        let light = snapshot(h, |v| v["weight"] == 1000.0);
+        let light = snapshot(h, |v| v["weight"] == Load::Light.weight());
         assert_eq!(light["summary"], separated["summary"]);
         assert_eq!(light["steps"], separated["steps"]);
         assert_eq!(light["load_changes"].as_array().unwrap().len(), 2);
@@ -228,8 +228,12 @@ fn material_lab_paired_collapse_preserves_survivor_and_replays_in_both_renderers
         let initial = snapshot(h, |v| v["case"] == "Wood pair gives way");
         assert_eq!(initial["steps"], 0);
         assert!(initial["paired_failure"].is_null());
-        assert_eq!(body(&initial, 0, "remaining"), 30.0);
-        assert_eq!(body(&initial, 1, "remaining"), 1200.0);
+        for index in 0..2 {
+            assert_eq!(
+                body(&initial, index, "remaining"),
+                body(&initial, index, "capacity")
+            );
+        }
         h.capture_screenshot("paired-collapse-initial-vector.png");
         choose(h, &mut s, &mut control, 0);
         let collapsed = snapshot(h, |v| v["phase"] == "Collapsed" && v["paused"] == true);
@@ -343,7 +347,10 @@ fn material_lab_pairs_and_collapse_step_save_load_and_both_renderers() {
         assert_eq!(body(&initial, 0, "velocity"), 6.0);
         assert_eq!(body(&initial, 1, "velocity"), 0.0);
         for index in 0..2 {
-            assert_eq!(body(&initial, index, "remaining"), 1200.0);
+            assert_eq!(
+                body(&initial, index, "remaining"),
+                body(&initial, index, "capacity")
+            );
         }
         h.capture_screenshot("pair-wood-wood-initial-vector.png");
         // Run until the wood yields, then pause with the control still selected.
@@ -393,7 +400,7 @@ fn material_lab_pairs_and_collapse_step_save_load_and_both_renderers() {
         assert!(body(&end, 0, "velocity") < 0.0 && body(&end, 1, "velocity") > 0.0);
         assert!(body(&end, 0, "damage_work") > 0.0);
         assert!((body(&end, 0, "damage_work") - body(&end, 1, "damage_work")).abs() < 1e-6);
-        assert!(body(&end, 1, "remaining") < 1200.0);
+        assert!(body(&end, 1, "remaining") < body(&end, 1, "capacity"));
         h.capture_screenshot("pair-wood-wood-complete-vector.png");
         // The slot survives leaving the lab and changing the renderer.
         h.pause_guarded(&s);
@@ -434,7 +441,8 @@ fn material_lab_pairs_and_collapse_step_save_load_and_both_renderers() {
         let collapsed = snapshot(h, |v| v["phase"] == "Collapsed" && v["paused"] == true);
         assert!(collapsed["stopped"].is_null());
         assert_eq!(collapsed["remaining"], 0.0);
-        assert_eq!(collapsed["summary"]["damage_work"], 120.0);
+        // The support gives way having spent its whole capacity.
+        assert_eq!(collapsed["summary"]["damage_work"], fresh["capacity"]);
         h.capture_screenshot("support-collapsed-raster.png");
         choose(h, &mut s, &mut control, 4);
         let saved = snapshot(h, |v| {
@@ -499,7 +507,8 @@ fn material_lab_split_and_rebuild_keep_damage_across_both_renderers() {
             snapshot(h, |v| v["case"] == case.name() && v["steps"] == 0);
         }
         let initial = snapshot(h, |v| v["case"] == "Wood split & rebuilt");
-        assert_eq!(block(&initial, "wood", "remaining"), 1200.0);
+        let whole = block(&initial, "wood", "capacity");
+        assert_eq!(block(&initial, "wood", "remaining"), whole);
         assert!(initial["split"]["fragment"].is_null());
         h.capture_screenshot("region-split-initial-vector.png");
         // Run pauses once the strike has charged the wood and left it.
@@ -508,7 +517,7 @@ fn material_lab_split_and_rebuild_keep_damage_across_both_renderers() {
             v["split"]["stage"] == "Struck" && v["paused"] == true
         });
         let first = struck["split"]["charges"][0].as_f64().unwrap();
-        assert_eq!(block(&struck, "wood", "remaining"), 1200.0 - first);
+        assert_eq!(block(&struck, "wood", "remaining"), whole - first);
         assert!(
             struck["storage_status"]
                 .as_str()
@@ -523,8 +532,9 @@ fn material_lab_split_and_rebuild_keep_damage_across_both_renderers() {
         let kept = block(&split, "wood", "remaining");
         let fragment = block(&split, "fragment", "remaining");
         assert!(kept + fragment <= before && before - (kept + fragment) < 1e-9);
-        assert_eq!(block(&split, "wood", "capacity"), 900.0);
-        assert_eq!(block(&split, "fragment", "capacity"), 300.0);
+        // Capacity goes with volume, and the fragment is the back quarter.
+        assert_eq!(block(&split, "wood", "capacity"), whole * 0.75);
+        assert_eq!(block(&split, "fragment", "capacity"), whole * 0.25);
         h.capture_screenshot("region-split-split-vector.png");
         choose(h, &mut s, &mut control, 4);
         let saved = snapshot(h, |v| {
@@ -604,7 +614,7 @@ fn material_lab_branch_holds_then_gives_way_and_replays_in_both_renderers() {
         }
         let initial = snapshot(h, |v| v["case"] == "Branch gives way");
         assert_eq!(weld(&initial, "remaining"), weld(&initial, "capacity"));
-        assert_eq!(weld(&initial, "tip_load"), 1000.0);
+        assert_eq!(weld(&initial, "tip_load"), 9.0);
         h.capture_screenshot("branch-initial-vector.png");
         // Run holds the light load to the checkpoint and charges nothing.
         choose(h, &mut s, &mut control, 0);
@@ -614,7 +624,7 @@ fn material_lab_branch_holds_then_gives_way_and_replays_in_both_renderers() {
         assert_eq!(held["phase"], "Holding");
         assert_eq!(weld(&held, "spent"), 0.0);
         let utilization = held["branch"]["load"]["utilization"].as_f64().unwrap();
-        assert!((0.6..0.62).contains(&utilization), "{utilization}");
+        assert!((0.46..0.47).contains(&utilization), "{utilization}");
         assert!(
             held["guidance"]
                 .as_str()
@@ -624,7 +634,7 @@ fn material_lab_branch_holds_then_gives_way_and_replays_in_both_renderers() {
         h.capture_screenshot("branch-holding-vector.png");
         // The heavy load changes no tick. Save with it applied.
         choose(h, &mut s, &mut control, 8);
-        let heavy = snapshot(h, |v| v["weight"] == 8000.0);
+        let heavy = snapshot(h, |v| v["weight"] == 45.0);
         assert_eq!(heavy["steps"], held["steps"]);
         choose(h, &mut s, &mut control, 4);
         let saved = snapshot(h, |v| {

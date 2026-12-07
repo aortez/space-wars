@@ -263,7 +263,7 @@ fn interrupted_outpost_capture_resets_when_walking_away_jumping_or_knocked_down(
             }
             _ => {
                 let snapshot = state.spaceling_snapshot(0).unwrap();
-                let body = state.pilots[0].body.as_ref().unwrap().body();
+                let body = state.pilots[0].body().unwrap().body();
                 state.world.physics.world.set_velocity(
                     body,
                     snapshot.motion.linear_velocity,
@@ -312,14 +312,17 @@ fn unrelated_physical_support_near_the_terminal_does_not_capture() {
     // Construct a supported actor on an unrelated platform inside the capture
     // radius. This isolates the surface-identity gate from the walk-up test.
     let spec = SurfaceSortieState::spec();
-    state.pilots[0].body = SpacelingAssembly::insert(
-        &mut state.world.physics.world,
-        pilot_physics_id(PlayerId::PLAYER_1),
-        position + up * 0.75,
-        rotation_for_direction(up),
-        spec,
+    state.pilots[0].set_on_foot(
+        SpacelingAssembly::insert(
+            &mut state.world.physics.world,
+            pilot_physics_id(PlayerId::PLAYER_1),
+            position + up * 0.75,
+            rotation_for_direction(up),
+            spec,
+        )
+        .unwrap(),
     );
-    assert!(state.pilots[0].body.is_some());
+    assert!(state.pilots[0].on_foot());
     idle(&mut state, 240);
     assert!(state.spaceling_snapshot(0).unwrap().grounded());
     assert_eq!(

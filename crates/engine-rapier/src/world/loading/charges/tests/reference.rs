@@ -483,17 +483,20 @@ fn ticks_to_failure(force: f32, dt: f32) -> usize {
 }
 
 #[test]
+fn the_cases_pull_is_the_grounds() {
+    assert_eq!(GRAVITY, crate::SURFACE_GRAVITY);
+}
+
+#[test]
 fn a_resting_load_costs_nothing_and_an_overload_fails_the_plank_in_its_time() {
-    // The tank's weight rests on the plank for a thousand ticks. The press of
-    // 1.5 times the plank's safe stress fails it on the case's tick, and the
-    // press of 1.05 times a tick late. The solver's force is a part in ten
-    // million short, the overstress makes that 1.8 parts in a million of each
-    // tick's work, and over the case's ticks that leaves 7.6e-4 of the plank.
+    // The tank's weight rests on the plank for a thousand ticks. The presses
+    // of 1.05 and 1.5 times the plank's safe stress fail it on the case's
+    // tick.
     let rest = tank().mass.unwrap() * GRAVITY;
     let works = crush(rest, TICK, 1000);
     assert_eq!(works.len(), 1000);
     assert!(works.iter().all(|&work| work == 0.0), "{works:?}");
-    for (force, expected, late) in [(11550.0, 12, 1), (16500.0, 2, 0)] {
+    for (force, expected, late) in [(11550.0, 12, 0), (16500.0, 2, 0)] {
         assert_eq!(ticks_to_failure(force, TICK), expected);
         assert_eq!(crush(force, TICK, 100).len(), expected + late, "{force}");
     }
@@ -503,8 +506,8 @@ fn a_resting_load_costs_nothing_and_an_overload_fails_the_plank_in_its_time() {
 fn an_overload_wears_the_plank_alike_at_every_step_rate() {
     // The 1.05x press at 30, 60, 120 and 240 Hz consumes the same work by
     // 1/30 s. The case fails the plank at 0.2 s at every rate, and the solver
-    // a tick after it.
-    for rate in STEP_RATES {
+    // on the same tick at 30 and 60 Hz and a tick after it at 120 and 240 Hz.
+    for (rate, late) in STEP_RATES.into_iter().zip([0, 0, 1, 1]) {
         let dt = 1.0 / rate;
         let works = crush(11550.0, dt, 1000);
         let common = (rate * COMMON_TIME).round() as usize;
@@ -512,6 +515,6 @@ fn an_overload_wears_the_plank_alike_at_every_step_rate() {
         assert!(close(by_then, 73.333336, 1.0e-5), "{rate} Hz: {by_then}");
         let expected = ticks_to_failure(11550.0, dt);
         assert_eq!(expected, (0.2 * rate).round() as usize, "{rate} Hz");
-        assert_eq!(works.len(), expected + 1, "{rate} Hz");
+        assert_eq!(works.len(), expected + late, "{rate} Hz");
     }
 }

@@ -4047,7 +4047,7 @@ mod tests {
         assert_eq!(
             actions,
             vec![Action::Pointer(engine_common::PointerAction {
-                position: RenderPoint::new(0.5, 0.28125),
+                position: RenderPoint::new(30.0, 16.875),
                 phase: engine_common::PointerPhase::Press,
             })]
         );

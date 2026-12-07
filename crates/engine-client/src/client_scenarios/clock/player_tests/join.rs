@@ -13,12 +13,16 @@ fn seamless_player_entry_preserves_both_render_adapters_and_opens_into_the_live_
         ("hyperpixel", Viewport::new(800.0, 480.0)),
         ("portrait", Viewport::new(480.0, 800.0)),
     ] {
+        // The moments on the cabinet, as far in at the display's pace.
+        let aspect = viewport.aspect_ratio();
+        let at = |ticks| scenario_clock::room_ticks(aspect, ticks);
+        let reformed = scenario_clock::event_duration_ticks(ClockEventKind::Falling, aspect);
         for (name, kind, elapsed) in [
-            ("falling", ClockEventKind::Falling, 90),
-            ("falling", ClockEventKind::Falling, 299),
-            ("meltdown", ClockEventKind::Meltdown, 80),
-            ("meltdown", ClockEventKind::Meltdown, 200),
-            ("meltdown", ClockEventKind::Meltdown, 509),
+            ("falling", ClockEventKind::Falling, at(195)),
+            ("falling", ClockEventKind::Falling, reformed - 1),
+            ("meltdown", ClockEventKind::Meltdown, at(80)),
+            ("meltdown", ClockEventKind::Meltdown, at(200)),
+            ("meltdown", ClockEventKind::Meltdown, at(509)),
         ] {
             let mut scene = scenario(viewport);
             let mut settings = scene.state.settings();

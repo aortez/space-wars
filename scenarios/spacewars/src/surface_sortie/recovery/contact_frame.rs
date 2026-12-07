@@ -163,7 +163,7 @@ mod tests {
             assert!(report.standing.distance_to(expected) < 0.0001);
             assert_eq!(report.radial_up.is_some(), radial);
             let snapshot = s.spaceling_snapshot(0).unwrap();
-            let body = s.pilots[0].body.as_ref().unwrap().body();
+            let body = s.pilots[0].body().unwrap().body();
             s.world.physics.world.set_velocity(
                 body,
                 snapshot.motion.linear_velocity + Vec2::new(snapshot.up.y, -snapshot.up.x) * 5.0,

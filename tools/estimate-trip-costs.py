@@ -66,7 +66,8 @@ def snapshot(row, selected, stage):
         missing.append('landing_choice_not_observed')
     if not local:
         missing.append('remote_ground_unmeasured')
-    if not p['ship_available'] or p['ship_form'] != 'ship' or p['location'] == 'on_foot':
+    aboard = isinstance(p['location'], dict) and 'aboard' in p['location']
+    if not p['ship_available'] or p['ship_form'] != 'ship' or not aboard:
         missing.append('requires_aboard_full_ship')
     if choice and not p['queries_ready']:
         missing.append('local_queries_unavailable')
@@ -167,7 +168,7 @@ def read_snapshots(config, base):
             attempt = attempts[ident]
             c = mission.get('capture')
             if (attempt['choice'] is None and c and c['site'] is not None
-                    and p['location'] != 'on_foot' and p['ship_available']
+                    and isinstance(p['location'], dict) and 'aboard' in p['location'] and p['ship_available']
                     and p['ship_form'] == 'ship' and c['landing']['landed_tick'] is None):
                 attempt['choice'] = snapshot(row, selected, 'local_choice')
                 observed_dependencies[ident] = {}

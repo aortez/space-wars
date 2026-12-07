@@ -69,6 +69,11 @@ fn capture_visit(direct: bool) {
                 let mut previous = None;
                 for replay in 0..2 {
                     let mut state = scene(width as f32 / height as f32, direction, profile, direct);
+                    // The stages are timed in ticks at the duck's full pace.
+                    let (approach_tick, perched) = {
+                        let duck = state.duck_scene().unwrap();
+                        (duck.paced(30), duck.movement.ticks(18))
+                    };
                     let mut frames = Vec::new();
                     let mut finished = false;
                     let mut last_tick = 0;
@@ -108,12 +113,12 @@ fn capture_visit(direct: bool) {
                                     "launch"
                                 }
                                 2 if detour.phase == DetourPhase::Approaching
-                                    && duck.visit.unwrap().phase_tick >= 30 =>
+                                    && duck.visit.unwrap().phase_tick >= approach_tick =>
                                 {
                                     "approach"
                                 }
                                 3 if detour.phase == DetourPhase::Perching
-                                    && detour.perch_ticks >= 18 =>
+                                    && detour.perch_ticks >= perched =>
                                 {
                                     "perch"
                                 }
@@ -134,7 +139,7 @@ fn capture_visit(direct: bool) {
                                 3 if duck.ledge.phase == Phase::Hanging => "hang",
                                 4 if duck.ledge.progress_milli == 600 => "pull-up",
                                 5 if detour.phase == DetourPhase::Perching
-                                    && detour.perch_ticks >= 18 =>
+                                    && detour.perch_ticks >= perched =>
                                 {
                                     "perch"
                                 }
@@ -197,7 +202,8 @@ fn detour_survives_shared_events_and_resize_retires_an_attached_visit() {
         ClockEventKind::Meltdown,
     ] {
         let mut state = scene(800.0 / 480.0, 1.0, ClockDuckJumpProfile::Flowing, false);
-        for _ in 0..200 {
+        let paced = |state: &ClockState, ticks| state.duck_scene().unwrap().movement.ticks(ticks);
+        for _ in 0..paced(&state, 200) {
             ClockScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
             if state.duck_scene().unwrap().ledge_state().phase == Phase::Hanging {
                 break;
@@ -218,11 +224,13 @@ fn detour_survives_shared_events_and_resize_retires_an_attached_visit() {
             before,
             "joining event keeps body/visit"
         );
-        for _ in 0..300 {
+        for _ in 0..paced(&state, 300) {
             ClockScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
             if let Some(duck) = state.duck_scene() {
                 assert!(duck.ledge.detour.stats.attempts <= 1);
-                assert!(duck.ledge.detour.stats.ticks <= flap_detour::BUDGET_TICKS);
+                assert!(
+                    duck.ledge.detour.stats.ticks <= duck.movement.ticks(flap_detour::BUDGET_TICKS)
+                );
             }
         }
         assert!(!state.duck_scene().is_some_and(|d| d.ledge.detour.active()));
@@ -231,7 +239,7 @@ fn detour_survives_shared_events_and_resize_retires_an_attached_visit() {
         assert_eq!((state.body_count(), state.collider_count()), (0, 0));
     }
     let mut state = scene(800.0 / 480.0, 1.0, ClockDuckJumpProfile::Careful, false);
-    for _ in 0..200 {
+    for _ in 0..state.duck_scene().unwrap().movement.ticks(200) {
         ClockScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
         if state.duck_scene().unwrap().ledge_attached() {
             break;

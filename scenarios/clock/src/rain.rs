@@ -27,17 +27,36 @@ use surfaces::{DigitSurfaces, PARCELS};
 const SOURCE_LIMIT: usize = PARCELS - RELEASE_SLOTS - 2;
 
 pub const RAINING_TICKS: u64 = 20 * 60;
-pub const DRAIN_TICKS: u64 = 20 * 60;
+/// The drain waits on falling water: it was 20 s at the room's old pull and is
+/// 2.17 times as long at the world's on the cabinet, and slows by another
+/// display's own factor there, `Layout::room_ticks`: 38.8 s on the
+/// HyperPixel and 64.7 s in portrait. The rain and the cleanup are the
+/// event's own times.
+pub const DRAIN_TICKS: u64 = 2604;
 pub const CLEAR_TICKS: u64 = 120;
+/// The whole event on the cabinet.
 pub const RAIN_TICKS: u64 = RAINING_TICKS + DRAIN_TICKS + CLEAR_TICKS;
+
+/// How long the drain lasts at `layout`'s pace.
+pub(crate) fn drain_ticks(layout: Layout) -> u64 {
+    layout.room_ticks(DRAIN_TICKS)
+}
+
+/// The whole event at `layout`'s pace.
+pub(crate) fn rain_ticks(layout: Layout) -> u64 {
+    RAINING_TICKS + drain_ticks(layout) + CLEAR_TICKS
+}
 // Floor pools step first. Leave their two new outfalls room even when a wet
 // digit change temporarily crowds the ordinary source/outlet parcel budget.
 
 const OPEN_TICKS: u64 = 36;
 const CLOSE_TICKS: u64 = 24;
 const DEPTH_TICKS: u64 = 30;
-const DROP_SPEED: f32 = 220.0;
-const DROP_DURATION: f64 = 0.06;
+/// The speed a drop leaves the canopy at, and how long its streak lasts: 220
+/// units a second and 0.06 s at the room's old pull, slowed by 2.17 as the
+/// fall is on the cabinet, and going with the room's pace elsewhere.
+const DROP_SPEED: f32 = 101.4;
+const DROP_DURATION: f64 = 0.13;
 
 pub(crate) enum RainArena {
     Responsive(ResponsiveFloor),
@@ -315,7 +334,7 @@ impl RainEvent {
     pub fn phase(&self) -> EventPhase {
         if self.tick < RAINING_TICKS {
             EventPhase::Raining
-        } else if self.tick < RAINING_TICKS + DRAIN_TICKS {
+        } else if self.tick < RAINING_TICKS + drain_ticks(self.layout) {
             EventPhase::Draining
         } else {
             EventPhase::Clearing
@@ -326,7 +345,7 @@ impl RainEvent {
             - match self.phase() {
                 EventPhase::Raining => 0,
                 EventPhase::Draining => RAINING_TICKS,
-                _ => RAINING_TICKS + DRAIN_TICKS,
+                _ => RAINING_TICKS + drain_ticks(self.layout),
             }
     }
     pub fn opacity(&self) -> f32 {
@@ -403,7 +422,9 @@ impl RainEvent {
         let volume = (pending / count as f64).min(f64::from(self.layout.pitch * 0.8).powi(2));
         // Parcels are finite patches, not points. Keep the whole initial drop
         // or streak below the canopy without clipping away any visible water.
-        let source_depth = (DROP_SPEED * DROP_DURATION as f32 * 0.5).max((volume as f32).sqrt());
+        let pace = self.layout.room_pace();
+        let (speed, duration) = (DROP_SPEED * pace, DROP_DURATION / f64::from(pace));
+        let source_depth = (speed * duration as f32 * 0.5).max((volume as f32).sqrt());
         for _ in 0..count {
             let half = self.layout.bounds_max.x;
             let fraction = self.source.next_fraction();
@@ -413,9 +434,9 @@ impl RainEvent {
                         (fraction * 2.0 - 1.0) * half * 0.99,
                         self.layout.canopy_y - source_depth,
                     ),
-                    velocity: Vec2::new(0.0, -DROP_SPEED),
+                    velocity: Vec2::new(0.0, -speed),
                     volume,
-                    duration: DROP_DURATION,
+                    duration,
                     horizontal_bounds: Some([f64::from(-half), f64::from(half)]),
                 })
                 .expect("rain fits reserved source budget");
@@ -481,7 +502,7 @@ impl RainEvent {
     }
 
     pub fn step(&mut self) -> bool {
-        if self.tick >= RAIN_TICKS {
+        if self.tick >= rain_ticks(self.layout) {
             return true;
         }
         self.tick += 1;
@@ -505,7 +526,7 @@ impl RainEvent {
                 self.phase = ClockRainDuckPhase::Reclaimed;
             }
             self.water
-                .reclaim_fraction(1.0 / (RAIN_TICKS - self.tick + 1) as f64)
+                .reclaim_fraction(1.0 / (rain_ticks(self.layout) - self.tick + 1) as f64)
                 .expect("bounded rain cleanup");
         } else {
             self.update_duck();
@@ -519,7 +540,7 @@ impl RainEvent {
             |x| lightning::surface(water, floor_pools, &layout, x),
             clear_of,
         );
-        self.tick >= RAIN_TICKS
+        self.tick >= rain_ticks(self.layout)
     }
 
     pub fn diagnostics(&self) -> ClockRainState {

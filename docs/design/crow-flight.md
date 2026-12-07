@@ -38,6 +38,13 @@ It adds no allocation, Rapier body, second physics world or random-number draws.
   not aerodynamics or a full momentum/energy simulation; horizontal steering
   remains independent.
 - Cruising height follows the digit face rather than the top of the screen.
+- The bird flies against the room's pull, 18 m/s². The model was authored
+  against 10 cell pitches a second squared, 40 m/s², and the numbers above are
+  that model's. At 18 it keeps its shape, slowed as a fall is, by
+  sqrt(40 / 18), 1.49: `flight::PACE` scales its speeds and rates, its
+  accelerations go as the pace squared and its times as one over it, so a
+  stroke takes 26 ticks, four to raise, nine down and thirteen to recover,
+  and vertical drag is 0.6/s.
   This avoids disproportionate vertical travel in portrait layouts. The route
   still climbs above the possible digit tops before crossing to its target.
 - The feet must cross the intended support downward, horizontally aligned and
@@ -127,6 +134,9 @@ Run the focused tests with `cargo +1.89.0 test --locked --profile ci -p
 scenario-clock crow` and the renderer checks with `cargo +1.89.0 test --locked
 --profile ci -p engine-client crow`. The complete Clock suite remains the wider
 regression check. This study is a motion experiment, not a new device FPS claim.
+
+The checkpoints below were measured at the old pull of 40 m/s²; at the
+room's, every time in them is 1.49 times as long.
 
 First prototype checkpoint (2026-10-02): all 295 Clock tests passed (four existing opt-in
 tests skipped), as did four selected client tests including both Crow render

@@ -5398,6 +5398,7 @@ dependencies = [
  "engine-common",
  "engine-core",
  "engine-gravity",
+ "engine-material",
  "engine-rapier",
  "rand 0.9.4",
  "serde",

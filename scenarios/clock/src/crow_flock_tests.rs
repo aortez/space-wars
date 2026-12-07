@@ -1,13 +1,12 @@
 //! Flocks: visits of two to four crows that come in together and then go each
 //! its own way, out of each other's room (#371).
 use super::*;
-use crate::crow::{CROW_TICKS, MAX_CROWS, Phase};
+use crate::crow::{CROW_TICKS, DEADLINE, MAX_CROWS, Phase};
 use engine_core::Vec2;
 
-/// By this age every crow of a visit has started for home.
-const DEADLINE: u64 = 17 * 60;
-/// The longest a crow's flight to its first perch may take, in ticks.
-const FLIGHT: u64 = 8 * 60;
+/// The longest a crow's flight to its first perch may take, in ticks: 8 s
+/// at the crow's old pace.
+const FLIGHT: u64 = crate::crow::flight::ticks(8 * 60);
 /// A crow's silhouette, in pitches: 14 of its pixels across and 11 up, each
 /// 0.105 of a pitch.
 const WIDTH: f32 = 1.47;

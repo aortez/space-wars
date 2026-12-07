@@ -116,7 +116,7 @@ impl SurfaceSortieState {
         let occluded = |height| {
             let Some(enemy) = enemy else { return true };
             let pilot = &self.pilots[enemy.owner.index()];
-            if pilot.body.is_some() || self.world.ships[pilot.vehicle.0].form != ShipForm::Ship {
+            if !pilot.aboard_ship() || self.world.ships[pilot.vehicle.0].form != ShipForm::Ship {
                 return true;
             }
             let delta = site.vehicle_position + site.normal * height - enemy.motion.position;

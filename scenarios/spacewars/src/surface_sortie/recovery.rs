@@ -118,6 +118,7 @@ impl SurfacePilot {
     }
 
     pub(crate) fn vehicle_destroyed(&mut self, ship: &mut ShipState, tick: u64) {
+        let aboard = self.aboard_ship();
         let recovery = self.recovery.as_mut().expect("Expedition recovery");
         recovery.ships_lost += 1;
         recovery.scuttle = Duration::ZERO;
@@ -126,7 +127,7 @@ impl SurfacePilot {
         self.control = SpacelingControl::default();
         self.landing = LandingTelemetry::default();
         self.landing_gear = landing_gear::LandingGear::default();
-        if self.body.is_none() {
+        if aboard {
             // Changing form retains the cockpit's origin. Preserve physical
             // spin too: the control omega scales differ between forms.
             let velocity = ship.velocity;
@@ -176,7 +177,7 @@ impl SurfaceSortieState {
             {
                 continue;
             }
-            if pilot.body.is_none() {
+            if pilot.aboard_ship() {
                 let id = self.world.physics.ship_body(pilot.vehicle.0);
                 let position = ship.position + POD_PIVOT;
                 let motion = self.world.physics.world.motion(id).expect("live pod");
@@ -203,7 +204,7 @@ impl SurfaceSortieState {
                     motion.angular_velocity,
                     true,
                 );
-                pilot.body = Some(body);
+                pilot.set_on_foot(body);
                 pilot.controls_armed = false;
                 pilot.control = SpacelingControl::default();
                 self.world.last_step_metrics.added += 1;
@@ -274,9 +275,13 @@ impl SurfaceSortieState {
         &self,
         player: usize,
     ) -> Result<(usize, Vec2, Vec2), SurfaceRecoveryStatus> {
-        let snapshot = self
-            .spaceling_snapshot(player)
-            .ok_or(SurfaceRecoveryStatus::LandPod)?;
+        // A pilot in a tank has to get out and stand to rebuild.
+        let aboard = if self.pilots[player].tank().is_some() {
+            SurfaceRecoveryStatus::NeedSupport
+        } else {
+            SurfaceRecoveryStatus::LandPod
+        };
+        let snapshot = self.spaceling_snapshot(player).ok_or(aboard)?;
         let support = snapshot.support.ok_or(SurfaceRecoveryStatus::NeedSupport)?;
         let planet = physics::planet_surface_support_index(support.collider)
             .filter(|&index| index < self.world.planets.len())
@@ -288,10 +293,7 @@ impl SurfaceSortieState {
             .world
             .physics
             .world
-            .velocity_at_point(
-                self.pilots[player].body.as_ref().unwrap().body(),
-                support.position,
-            )
+            .velocity_at_point(self.pilots[player].body().unwrap().body(), support.position)
             .unwrap();
         if (velocity - support.velocity).length() > REBUILD_MAX_SPEED {
             return Err(SurfaceRecoveryStatus::NeedSettle);

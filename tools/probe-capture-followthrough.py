@@ -277,7 +277,7 @@ def audit_capture(case, report, control):
     assert source['choice_unknown'] is None
     prediction = cost_reference(source, rows[0])
     assert source['pilot']['planet']['index'] == case['destination']
-    assert source['pilot']['location'] != 'on_foot'
+    assert 'aboard' in source['pilot']['location']
     assert r['last_observed_tick'] == rows[-1]['tick'] and r['observed_rows'] == len(rows)
     milestones, tactical, touchdown, reason = reconstruct(source, rows)
     if reason is None:

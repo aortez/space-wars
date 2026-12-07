@@ -137,7 +137,7 @@ impl DuckEpisode {
         visit.face(if case.entrance_right { -1. } else { 1. });
         if driver == DuckDriver::External {
             // A brain's exit has no timer. `step` opens it after a lap.
-            visit.player = Some(PlayerControl::new(None, 1.0, u64::MAX));
+            visit.player = Some(PlayerControl::new(None, 1.0, u64::MAX, &visit.movement));
         }
         Ok(Self {
             state,

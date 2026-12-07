@@ -110,7 +110,7 @@ fn real_light_and_heavy_contacts_damage_flying_and_parked_ships() {
                     assert_eq!(s.try_transfer(0), TransferResult::Exited);
                     idle(&mut s, 1);
                 }
-                let actor = s.pilots[0].body.as_ref().map(|b| b.body());
+                let actor = s.pilots[0].body().map(|b| b.body());
                 strike(&mut s, kind);
                 let r = s.observation(0).recovery.unwrap();
                 if kind == ImpactKind::Light {
@@ -120,7 +120,7 @@ fn real_light_and_heavy_contacts_damage_flying_and_parked_ships() {
                     assert_eq!(r.ships_lost, 1);
                     assert_eq!(r.pod_ejections, u64::from(occupied));
                     assert_eq!(s.world.ships[0].form == ShipForm::EscapePod, occupied);
-                    assert_eq!(s.pilots[0].body.as_ref().map(|b| b.body()), actor);
+                    assert_eq!(s.pilots[0].body().map(|b| b.body()), actor);
                     assert!(!s.observation(0).controls_armed);
                 }
             }

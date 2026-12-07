@@ -283,7 +283,12 @@ fn coordinate<B: Backend>(
             access.begin();
             let status = controller.tick().ok();
             access.finish(status.clone(), controller.ssh_blocked());
-            watch.publish(status);
+            watch.publish(status.clone());
+            if let Some(status) = status {
+                // Outside the busy bracket, since it never changes the radio.
+                // A failed clock read leaves the next tick to retry.
+                let _ = controller.reconnect_wifi(&status);
+            }
             next_tick = Instant::now() + TICK;
         }
         match rx.recv_timeout(Duration::from_millis(100)) {

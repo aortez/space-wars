@@ -321,7 +321,7 @@ impl TransferProbeRun {
             let outcome = if !p.ship_available
                 || p.ship_health <= 0.0
                 || p.ship_form != ShipForm::Ship
-                || p.location == PilotLocation::OnFoot
+                || !matches!(p.location, PilotLocation::Aboard(_))
             {
                 Some("ship_or_pilot_lost")
             } else if t.goal == MissionGoal::Recover || t.recovery.is_some() {

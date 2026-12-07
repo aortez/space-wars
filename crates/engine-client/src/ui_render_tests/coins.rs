@@ -122,7 +122,11 @@ fn coins_render_the_turn_cascade_pile_return_and_controls_at_target_sizes() {
                 );
                 break;
             }
-            assert!(tick < 40 * 60, "{width}x{height}: the event never ended");
+            assert!(
+                tick < scenario_clock::EVENT_CATALOG[ClockEventKind::Coins as usize].duration_ticks
+                    + 2 * 60,
+                "{width}x{height}: the event never ended"
+            );
             // The magpie's stills are its first trip: just landed by the
             // pile, the coin in its beak with its head still down, and on
             // its way out with it.
@@ -134,12 +138,12 @@ fn coins_render_the_turn_cascade_pile_return_and_controls_at_target_sizes() {
             };
             let still = match (phase, state.phase_tick()) {
                 (Some("minting"), 18) => Some("minting"),
-                (Some("cascading"), 30) => Some("cascading"),
-                (Some("cascading"), 230) => Some("piled"),
+                (Some("cascading"), 53) => Some("cascading"),
+                (Some("cascading"), 405) => Some("piled"),
                 (Some("gathering"), _) if first_trip("landed", 2).is_some() => Some("landed"),
                 (Some("gathering"), _) if first_trip("taking", 26).is_some() => Some("taking"),
                 (Some("gathering"), _) if first_trip("leaving", 30).is_some() => Some("carrying"),
-                (Some("reforming"), 45) => Some("reforming"),
+                (Some("reforming"), 79) => Some("reforming"),
                 _ => None,
             };
             // The bird lands again after a hop, and its still is the first
