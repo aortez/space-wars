@@ -29,11 +29,12 @@ pub(super) struct Scale {
     pub unit: f32,
 }
 
-/// Clock's: gravity 400 and a 20-unit digit cell, with a 6-unit spider.
+/// Clock's: the world scale's gravity and a meter as the length unit, with
+/// a 1.2 m spider.
 pub(super) const CLOCK: Scale = Scale {
-    g: 400.0,
-    r: 6.0,
-    unit: 20.0,
+    g: crate::SURFACE_GRAVITY,
+    r: 1.2,
+    unit: 1.0,
 };
 /// Metres: a 5 cm spider under Earth's gravity.
 pub(super) const METRES: Scale = Scale {

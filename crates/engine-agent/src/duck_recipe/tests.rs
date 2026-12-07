@@ -87,7 +87,7 @@ fn random_controls_replay_and_the_scripted_baseline_repeats_from_both_doors() {
     let result = scripted();
     assert_eq!(result, scripted());
     assert_eq!(result.episodes, 2);
-    assert_eq!(result.score.terms(), [1, 2, 12, 1, 1378]);
+    assert_eq!(result.score.terms(), [1, 2, 12, 1, 2575]);
     let pair = &result.pairs[0];
     assert_eq!(result.score, pair.left.score.min(pair.right.score));
     for case in pairs[0] {
@@ -116,7 +116,7 @@ fn sampled_jump_inputs_reach_narrow_landings_from_both_doors() {
                 let tick = visit.progress().tick;
                 // The jump rhythm follows the absolute tick, so this start
                 // fixes where in the rhythm the duck meets the narrow landing.
-                if tick.is_multiple_of(cadence) && tick > 1250 {
+                if tick.is_multiple_of(cadence) && tick > 1256 {
                     held = DuckControls {
                         move_milli: if entrance_right { -1000 } else { 1000 },
                         jump: tick % 15 < pulse,

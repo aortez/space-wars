@@ -254,7 +254,7 @@ impl DrainGeometry {
                 exit_y: f64::from(layout.bounds_min.y),
                 max_parcels,
                 spill_channel: Some([-lip, lip]),
-                ..WaterConfig::default()
+                ..responsive::water_config(layout)
             },
             self.water_pools(columns).into(),
         )

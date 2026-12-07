@@ -1,5 +1,10 @@
 # Automatic duck ledge recovery
 
+These measurements predate
+[#894](https://github.com/aortez/space-wars/issues/894), which moved the duck
+to the world's pace: about half its full pace on the three displays, with its
+windows counted in its own time. Seconds and ticks here are at its full pace.
+
 Implements #283 on top of #281 / PR #479. Careful and Flowing use the same
 physical catch, hang, climb and release commands. Player bindings remain #282;
 the occasional deliberate flap detour and direct-jump follow-up remain #478.

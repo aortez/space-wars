@@ -18,6 +18,10 @@ fn player(aspect: f32, responsive: bool) -> ClockState {
     }
     toggle(&mut state, 1);
     ticks(&mut state, 90);
+    // The entrance closes behind the duck at its pace.
+    while !state.entrance_closed() {
+        ticks(&mut state, 1);
+    }
     state
 }
 
@@ -118,7 +122,8 @@ fn falling_shares_one_world_through_dismiss_rejoin_reformation_and_completion() 
                 state.collider_count(),
                 base.1 - base_flaps + state.flap_body_count()
             );
-            ticks(&mut state, REFORMING_TICKS as usize);
+            let reforming = state.room_ticks(REFORMING_TICKS) as usize;
+            ticks(&mut state, reforming);
             assert_eq!(state.event_kind(), None);
             assert_eq!(state.player_duck_session().unwrap().1, 2);
             assert_eq!(state.floor_mode(), ClockFloorMode::EventOwned);
@@ -171,7 +176,14 @@ fn falling_steps_the_player_once_even_at_entry_and_the_last_event_tick() {
 
 #[test]
 fn falling_pause_live_reading_and_replacement_release_only_the_event_batch() {
-    for elapsed in [0, 1, 35, 209, 210, 299] {
+    for elapsed in [
+        0,
+        1,
+        76,
+        FALLING_TICKS as usize - 1,
+        FALLING_TICKS as usize,
+        FALLING_TICKS as usize + REFORMING_TICKS as usize - 1,
+    ] {
         for leave in [false, true] {
             let mut state = player(4.0 / 3.0, false);
             let base = state.body_count();

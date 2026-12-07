@@ -398,7 +398,7 @@ fn transformed_or_destroyed_perches_make_crow_depart_without_interrupting_the_ev
         );
         assert_eq!(state.event_kind(), Some(kind));
         assert_eq!(state.crow_state().unwrap().phase, crow::Phase::Leaving);
-        for _ in 0..100 {
+        for _ in 0..crow::flight::ticks(100) {
             tick(&mut state);
         }
         assert!(state.crow_state().is_none());
@@ -558,7 +558,7 @@ fn crow_flight_lands_and_clears_the_frame_across_fonts_and_layouts() {
                                 departed_after_pecks = true;
                             } else {
                                 assert!(
-                                    visit.diagnostics().age_ticks >= 17 * 60,
+                                    visit.diagnostics().age_ticks >= crow::DEADLINE,
                                     "approach timed out during an ordinary visit: {aspect} {font:?} {seed}"
                                 );
                             }

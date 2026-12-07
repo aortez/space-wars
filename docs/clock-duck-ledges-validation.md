@@ -1,5 +1,10 @@
 # Clock duck ledge mechanics
 
+These measurements predate
+[#894](https://github.com/aortez/space-wars/issues/894), which moved the duck
+to the world's pace: about half its full pace on the three displays, with its
+windows counted in its own time. Seconds and ticks here are at its full pace.
+
 Issue [#281](https://github.com/aortez/space-wars/issues/281) adds shared catch,
 hang, pull-up and release mechanics on course-platform edges and fully open
 door flaps. The existing dynamic duck body, collider, mass, gravity, jump

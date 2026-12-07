@@ -83,7 +83,7 @@ fn a_hard_touchdown_stops_on_top_of_the_perch() {
         (position.y - feet.y).abs() < layout.pitch * 0.02,
         "{position:?}"
     );
-    assert!(CROW.footing(&world, layout));
+    assert!(CROW.footing(&world, crate::crow::flight::gravity(layout)));
 }
 
 /// A fixed box, `half` across each way, its center at `center`.
@@ -120,13 +120,22 @@ fn footing_is_a_surface_under_the_feet_that_the_bird_is_not_leaving() {
     for _ in 0..3 {
         step(&mut world, pull);
     }
-    assert!(CROW.footing(&world, layout), "standing");
+    assert!(
+        CROW.footing(&world, crate::crow::flight::gravity(layout)),
+        "standing"
+    );
     step(&mut world, Vec2::new(0.0, layout.pitch * 2.0));
-    assert!(!CROW.footing(&world, layout), "taking off");
+    assert!(
+        !CROW.footing(&world, crate::crow::flight::gravity(layout)),
+        "taking off"
+    );
     for _ in 0..30 {
         step(&mut world, Vec2::new(0.0, layout.pitch * 2.0));
     }
-    assert!(!CROW.footing(&world, layout), "flying");
+    assert!(
+        !CROW.footing(&world, crate::crow::flight::gravity(layout)),
+        "flying"
+    );
 
     // Pressed against a wall beside it, or flying into a ceiling over it,
     // the bird is pushed as hard as a perch holds it up, but not up.
@@ -159,7 +168,10 @@ fn footing_is_a_surface_under_the_feet_that_the_bird_is_not_leaving() {
                 push.velocity_change.length() > layout.pitch,
                 "{name}, tick {tick}: {push:?}"
             );
-            assert!(!CROW.footing(&world, layout), "{name}, tick {tick}");
+            assert!(
+                !CROW.footing(&world, crate::crow::flight::gravity(layout)),
+                "{name}, tick {tick}"
+            );
         }
     }
 }
@@ -235,7 +247,7 @@ fn a_perch_holds_the_crow_from_above_only() {
         "{} pitches from the perch's top",
         (feet.y - top.y) / layout.pitch
     );
-    assert!(CROW.footing(&world, layout));
+    assert!(CROW.footing(&world, crate::crow::flight::gravity(layout)));
 }
 
 /// The crows of a visit share the perches, and each perch holds a crow only
@@ -270,7 +282,7 @@ fn a_perch_holds_a_crow_on_it_while_another_flies_up_into_it() {
         "the standing crow is {} pitches from the perch's top",
         (stood.y - top.y) / layout.pitch
     );
-    assert!(standing.footing(&world, layout));
+    assert!(standing.footing(&world, crate::crow::flight::gravity(layout)));
     // Held under the perch, the climbing crow's feet would be 1.6 pitches
     // under its top.
     let (climbed, _) = climbing.motion(&world).expect("the climbing crow");

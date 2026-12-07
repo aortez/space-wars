@@ -38,7 +38,9 @@ fn spider_visit_renders_in_every_view_and_exports_frames() {
             Duration::ZERO,
         );
         let mut phases = BTreeSet::new();
-        for tick in 0..=40 * 60 {
+        let visit = state.event_duration_ticks(ClockEventKind::Spider)
+            + state.room_ticks(scenario_clock::SPIDER_EXIT_GRACE_TICKS);
+        for tick in 0..=visit {
             let Some(spider) = state.spider_state() else {
                 break;
             };

@@ -83,14 +83,16 @@ const SPOT_DEPTH: f32 = 0.25;
 /// feet, in pitches, before it has been knocked off them.
 const KNOCKED_OFF: f32 = 0.5;
 /// How much of its way back to its seat a standing crow would cover in a
-/// second, and how fast it steps at most, in pitches a second.
+/// second, and how fast it steps at most, in pitches a second at the old
+/// pull. At the room's they go as the crow's pace.
 const APPROACH: f32 = 10.0;
 const STEP_SPEED: f32 = 2.0;
-/// How long a flight in or out may take, in ticks: about twice as long as
-/// either takes with nothing in the way.
-pub const FLIGHT_TICKS: u64 = 6 * FIXED_HZ as u64;
-/// How fast across the crow flies, in pitches a second, for it to turn to
-/// face the way it goes.
+/// How long a flight in or out may take at the old pull, in ticks: about
+/// twice as long as either takes with nothing in the way. At the room's it
+/// is as much longer as the crow is slower, [`Crow::flight_ticks`].
+const FLIGHT_TICKS: u64 = 6 * FIXED_HZ as u64;
+/// How fast across the crow flies, in pitches a second at the old pull, for
+/// it to turn to face the way it goes.
 const TURNING: f32 = 0.2;
 /// How far below the ground the crow's feet are, in pitches, for it to have
 /// fallen out of the scene.
@@ -165,6 +167,9 @@ impl Crow {
         };
         let board = stage.side();
         let pitch = board * PITCH;
+        // It flies at its own pitch, at the pace a bird of its size keeps at
+        // the room's pull.
+        let mut flight = Flight::sized(layout, pitch);
         let layout = Layout { pitch, ..layout };
         let ground = stage.ground();
         let edge = match side {
@@ -183,7 +188,6 @@ impl Crow {
         );
         let cruise = stage.way(side).min.y + pitch * SINK;
         let outside = Vec2::new(edge - toward * pitch * OUT, cruise);
-        let mut flight = Flight::default();
         flight.retarget(outside, false, layout);
         BODY.insert(world, outside, Vec2::ZERO, layout);
         Self {
@@ -248,10 +252,15 @@ impl Crow {
         self.lost
     }
 
+    /// How long a flight in or out may take, in ticks, at the crow's pace.
+    pub fn flight_ticks(&self) -> u64 {
+        self.flight.ticks(FLIGHT_TICKS)
+    }
+
     /// Whether the crow has had longer for its flight than the flight is
     /// allowed.
     pub fn late(&self) -> bool {
-        matches!(self.task, Task::Coming | Task::Going) && self.ticks > FLIGHT_TICKS
+        matches!(self.task, Task::Coming | Task::Going) && self.ticks > self.flight_ticks()
     }
 
     /// Whether the crow on its way out is out of the view.
@@ -333,13 +342,13 @@ impl Crow {
                 return;
             }
         }
-        let footing = BODY.footing(world, self.layout);
+        let footing = BODY.footing(world, self.flight.gravity(self.layout));
         match self.task {
             Task::Coming => {
                 if footing && self.on_seat() && self.flight.touchdown(self.layout) {
                     // Its feet are down at its seat: it stands there, facing
                     // the board.
-                    self.flight = Flight::default();
+                    self.flight = self.flight.at_rest();
                     self.facing_right = self.toward > 0.0;
                     self.begin(Task::Seated);
                 } else {
@@ -363,11 +372,12 @@ impl Crow {
                     // the ground it steps back to its seat from wherever it
                     // was pushed.
                     if footing {
+                        let pace = self.flight.pace();
                         let away = self.seat.x - self.position.x;
-                        let most = pitch * STEP_SPEED;
-                        self.flight.velocity.x = (away * APPROACH).clamp(-most, most);
+                        let most = pitch * STEP_SPEED * pace;
+                        self.flight.velocity.x = (away * APPROACH * pace).clamp(-most, most);
                     }
-                    self.flight.velocity.y -= flight::gravity(self.layout) * flight::DT;
+                    self.flight.velocity.y -= self.flight.gravity(self.layout) * flight::DT;
                 }
             }
             Task::Going => {
@@ -387,7 +397,7 @@ impl Crow {
     fn fly(&mut self, to: Vec2, leaving: bool) {
         self.flight
             .steer(self.position, to, self.cruise, self.layout, leaving);
-        if self.flight.velocity.x.abs() > self.layout.pitch * TURNING {
+        if self.flight.velocity.x.abs() > self.layout.pitch * TURNING * self.flight.pace() {
             self.facing_right = self.flight.velocity.x > 0.0;
         }
     }

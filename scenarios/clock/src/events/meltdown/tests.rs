@@ -10,6 +10,21 @@ mod responsive;
 mod spilling;
 mod surfaces;
 
+/// Meltdown's lengths on `state`'s display.
+fn lengths(state: &ClockState) -> Lengths {
+    Lengths::at(Layout::new(state.aspect_ratio()))
+}
+
+/// The tick the refill starts on `state`'s display.
+fn refill_at(state: &ClockState) -> u64 {
+    lengths(state).drained()
+}
+
+/// The event's length on `state`'s display.
+fn length(state: &ClockState) -> u64 {
+    lengths(state).total()
+}
+
 fn ready(aspect: f32, seed: u64) -> ClockState {
     let mut state = ClockScenario::init(
         ClockConfig {
@@ -80,7 +95,7 @@ fn dynamic_tank_previews_float_sink_replay_and_clean_up() {
             let mut b = make();
             let mut saw_wet = false;
             let mut peak_tilt: f32 = 0.0;
-            for elapsed in 0..510 {
+            for elapsed in 0..length(&a) {
                 assert_volume(&a);
                 assert_eq!((a.body_count(), a.collider_count()), (3, 5));
                 let Some(crate::events::ActiveEvent::Meltdown(event)) = &a.active_event else {
@@ -115,7 +130,7 @@ fn dynamic_tank_previews_float_sink_replay_and_clean_up() {
                 if !mode.has_displacement() {
                     assert_eq!(stats.displaced, 0.0);
                 }
-                if elapsed == 360 {
+                if elapsed == 781 {
                     if mode.is_rotating_tank() {
                         assert!(peak_tilt > 0.5);
                         assert!(
@@ -175,7 +190,7 @@ fn dynamic_tank_previews_float_sink_replay_and_clean_up() {
             assert_eq!((a.body_count(), a.collider_count()), (0, 0));
             for resize in [false, true] {
                 a = make();
-                for _ in 0..210 {
+                for _ in 0..456 {
                     tick(&mut a);
                 }
                 if resize {
@@ -223,7 +238,7 @@ fn mixed_tank_previews_contact_replay_pause_and_release_all_bodies() {
             let mut b = make();
             let mut wet = [false; 3];
             let mut contact = false;
-            for elapsed in 0..510 {
+            for elapsed in 0..length(&a) {
                 assert_volume(&a);
                 assert_eq!((a.body_count(), a.collider_count()), (4, 6));
                 let Some(crate::events::ActiveEvent::Meltdown(event)) = &a.active_event else {
@@ -248,7 +263,7 @@ fn mixed_tank_previews_contact_replay_pause_and_release_all_bodies() {
                     let pose = lab.world.motion(body.body.body()).unwrap();
                     assert!(pose.position.x.is_finite() && pose.position.y.is_finite());
                 }
-                if elapsed == 360 && mode.has_displacement() {
+                if elapsed == 781 && mode.has_displacement() {
                     assert!(stats.displaced > 0.0);
                 }
                 if elapsed % 30 == 0 {
@@ -274,7 +289,7 @@ fn mixed_tank_previews_contact_replay_pause_and_release_all_bodies() {
             assert_eq!((a.body_count(), a.collider_count()), (0, 0));
             for resize in [false, true] {
                 a = make();
-                for _ in 0..210 {
+                for _ in 0..456 {
                     tick(&mut a);
                 }
                 if resize {
@@ -380,7 +395,11 @@ fn displacement_preview_replays_and_drives_the_observer_without_changing_liquid(
         let mut control = make(ClockWaterLab::DisplacementControl);
         let mut observer_difference: f32 = 0.0;
         let mut ripples: f64 = 0.0;
-        for elapsed in 0..510 {
+        let refill = refill_at(&a);
+        // The piston is down from tick 325 to 520 and back up by 715 on the
+        // cabinet, and as much later as the room's pace makes it elsewhere.
+        let (down, up) = (a.room_ticks(456), a.room_ticks(781));
+        for elapsed in 0..length(&a) {
             assert_volume(&a);
             assert_volume(&control);
             let Some(crate::events::ActiveEvent::Meltdown(event)) = &a.active_event else {
@@ -405,13 +424,13 @@ fn displacement_preview_replays_and_drives_the_observer_without_changing_liquid(
                 .map(|c| c.surface)
                 .sum::<f64>()
                 / spec.bed.len() as f64;
-            if elapsed == 210 {
+            if elapsed == down {
                 let p = lab.piston.as_ref().unwrap();
                 let area = 4.0 * p.half_extents.x as f64 * p.half_extents.y as f64;
                 assert!((s.displaced - area).abs() < 1e-6);
                 assert!((mean - reference - area / width).abs() < 1e-4);
             }
-            if elapsed == 360 {
+            if elapsed == up {
                 assert_eq!(s.displaced, 0.0);
                 assert!((mean - reference).abs() < 1e-4);
             }
@@ -424,7 +443,7 @@ fn displacement_preview_replays_and_drives_the_observer_without_changing_liquid(
                 .fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), c| {
                     (min.min(c.surface), max.max(c.surface))
                 });
-            if elapsed > 60 && elapsed < 420 {
+            if elapsed > 60 && elapsed < refill {
                 ripples = ripples.max(max - min);
             }
             assert!(max < spec.bed[0] + (reference - spec.bed[0]) * 4.0);
@@ -450,7 +469,7 @@ fn displacement_preview_replays_and_drives_the_observer_without_changing_liquid(
         assert!(ripples > 1.0);
         assert!(a.meltdown_state().is_none());
         assert_eq!((a.body_count(), a.collider_count()), (0, 0));
-        for elapsed in [90, 210, 450] {
+        for elapsed in [a.room_ticks(195), a.room_ticks(456), refill + 65] {
             a = make(ClockWaterLab::Displacement);
             for _ in 0..elapsed {
                 tick(&mut a);
@@ -460,7 +479,7 @@ fn displacement_preview_replays_and_drives_the_observer_without_changing_liquid(
             assert_eq!((a.body_count(), a.collider_count()), (0, 0));
         }
         a = make(ClockWaterLab::Displacement);
-        for _ in 0..210 {
+        for _ in 0..a.room_ticks(456) {
             tick(&mut a);
         }
         ClockScenario::step(
@@ -498,7 +517,7 @@ fn collecting_pool_fixture_cascades_conserves_and_cleans_up_at_device_aspects() 
         let mut saw_spill = false;
         let mut saw_floating = [false; 2];
         let mut saw_stone_wet = false;
-        for _ in 0..MELTING_TICKS + DRAINING_TICKS - 1 {
+        for _ in 0..refill_at(&state) - 1 {
             tick(&mut state);
             assert_volume(&state);
             let stats = state.meltdown_state().unwrap();
@@ -543,7 +562,7 @@ fn collecting_pool_fixture_cascades_conserves_and_cleans_up_at_device_aspects() 
         let paused = ClockScenario::render_frame(&state);
         ClockScenario::step(&mut state, &[], Duration::ZERO);
         assert_eq!(paused, ClockScenario::render_frame(&state));
-        for _ in 0..REFORMING_TICKS {
+        for _ in 0..lengths(&state).refilling {
             tick(&mut state);
             assert_volume(&state);
         }
@@ -594,7 +613,7 @@ fn buoyancy_lab_replays_without_changing_water_and_replacement_drops_bodies() {
         panic!()
     };
     event.floats = None;
-    for i in 0..510 {
+    for i in 0..length(&a) {
         assert_eq!(a.meltdown_state(), water_only.meltdown_state());
         if i % 15 == 0 {
             assert_eq!(
@@ -606,7 +625,7 @@ fn buoyancy_lab_replays_without_changing_water_and_replacement_drops_bodies() {
         tick(&mut b);
         tick(&mut water_only);
     }
-    for elapsed in [30, 200, 450] {
+    for elapsed in [30, 200, refill_at(&a) + 65] {
         a = make();
         for _ in 0..elapsed {
             tick(&mut a);
@@ -701,7 +720,7 @@ fn cells_pool_drain_and_reform_with_conserved_bounded_material_at_every_aspect()
             let mut pooled = false;
             let mut falling = false;
             let mut spilling = false;
-            for _ in 0..MELTING_TICKS + DRAINING_TICKS {
+            for _ in 0..refill_at(&state) {
                 assert_volume(&state);
                 let s = state.meltdown_state().unwrap();
                 pooled |= s.pooled_microunits > 1_000_000;
@@ -719,7 +738,7 @@ fn cells_pool_drain_and_reform_with_conserved_bounded_material_at_every_aspect()
             assert!(stats.drained_microunits > 0);
             assert!(stats.pooled_microunits > 0);
             let mut reclaimed = stats.reclaimed_microunits;
-            for _ in 0..REFORMING_TICKS - 1 {
+            for _ in 0..lengths(&state).refilling - 1 {
                 tick(&mut state);
                 assert_volume(&state);
                 let stats = state.meltdown_state().unwrap();
@@ -759,7 +778,7 @@ fn pool_passes_are_symmetric_nonnegative_and_conservative() {
         WaterConfig {
             max_parcels: MAX_SPILL_PARCELS,
             exit_y: f64::from(Layout::new(800.0 / 480.0).bounds_min.y),
-            ..WaterConfig::default()
+            ..crate::floor::responsive::water_config(Layout::new(800.0 / 480.0))
         },
         floor.shape.pools_at(floor.opening).into(),
     )
@@ -819,7 +838,7 @@ fn pause_settings_time_corrections_and_resize_preserve_or_clean_the_right_state(
     assert_eq!(state.meltdown_state(), material);
     assert_eq!(state.phase_tick(), 100);
     assert_eq!(state.display().digits, [Some(1), Some(2), Some(0), Some(1)]);
-    for _ in 100..MELTING_TICKS + DRAINING_TICKS + REFORMING_TICKS {
+    for _ in 100..length(&state) {
         tick(&mut state);
     }
     let mut reference = ClockScenario::init(
@@ -841,7 +860,7 @@ fn pause_settings_time_corrections_and_resize_preserve_or_clean_the_right_state(
         ClockScenario::render_frame(&state),
         ClockScenario::render_frame(&reference)
     );
-    for elapsed in [20, 210, 450] {
+    for elapsed in [20, lengths(&state).melting + 65, refill_at(&state) + 65] {
         ClockScenario::step(
             &mut state,
             &[ClockAction::preview_event(ClockEventKind::Meltdown)],

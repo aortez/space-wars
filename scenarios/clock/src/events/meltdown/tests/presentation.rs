@@ -15,10 +15,12 @@ pub(super) fn cell(position: Vec2) -> MeltCell {
 pub(super) fn open_floor(event: &mut MeltdownEvent, opening: f64) {
     let floor = event.floor.as_mut().unwrap();
     // Start the dry fixture at a known pose; live motion remains rate-limited.
-    for i in 1..=400 {
+    // Each step stays within what the water lets its bed drop in a tick at the
+    // room's pull.
+    for i in 1..=2000 {
         floor
             .shape
-            .apply(&mut event.water, opening * i as f64 / 400.0, 1.0 / 60.0)
+            .apply(&mut event.water, opening * i as f64 / 2000.0, 1.0 / 60.0)
             .unwrap();
     }
     floor.opening = opening;
@@ -78,9 +80,11 @@ fn meridiem_floor_impacts_and_unmelted_cleanup_credit_only_the_small_pixel_area(
             let Some(crate::events::ActiveEvent::Meltdown(event)) = &mut state.active_event else {
                 panic!()
             };
+            // Close enough to the floor to reach it on its second step at the
+            // room's pull, and not on its first.
             let pixel = MeltCell {
                 meridiem: true,
-                position: Vec2::new(x, layout.floor_y + half + 0.25),
+                position: Vec2::new(x, layout.floor_y + half + 0.1),
                 velocity: Vec2::new(0.0, -1.0),
                 release_tick: 0,
                 ..cell(Vec2::ZERO)
@@ -89,7 +93,7 @@ fn meridiem_floor_impacts_and_unmelted_cleanup_credit_only_the_small_pixel_area(
             event.initial_area = event.cell_area * pixel.area_scale();
             event.replace_cells(vec![pixel], &mut state.surfaces);
             if reclaim_solid {
-                event.tick = MELTING_TICKS + DRAINING_TICKS - 1;
+                event.tick = event.lengths.drained() - 1;
                 tick(&mut state);
                 let m = state.meltdown_state().unwrap();
                 assert_eq!((m.solid_microunits, m.reclaimed_microunits), (0, 32_400));
@@ -224,18 +228,30 @@ fn normal_melting_releases_solid_blocks_and_finishes_its_sources_on_time() {
                 event
                     .cells
                     .iter()
-                    .all(|c| c.velocity.y == 0.0 && c.release_tick >= 24)
+                    .all(|c| c.velocity.y == 0.0 && c.release_tick >= event.lengths.release_wait)
             );
-            for _ in 0..MELTING_TICKS {
+            // A room four times as tall as it is wide hangs the face 257 m
+            // over the floor. At the world's pull its top rows land while the
+            // puddle drains, and its spray, at the speeds that suit the
+            // cabinet, flies high and long enough to fill the parcels.
+            let tall = aspect < 0.5;
+            let melt = if tall {
+                refill_at(&state) - 1
+            } else {
+                lengths(&state).melting
+            };
+            for _ in 0..melt {
                 tick(&mut state);
                 assert_volume(&state);
             }
             let s = state.meltdown_state().unwrap();
             assert_eq!((s.waiting_cells, s.airborne_cells), (0, 0));
-            assert_eq!(
-                s.capacity_limited_ticks, 0,
-                "aspect={aspect} seed={seed}: {s:?}"
-            );
+            if !tall {
+                assert_eq!(
+                    s.capacity_limited_ticks, 0,
+                    "aspect={aspect} seed={seed}: {s:?}"
+                );
+            }
         }
     }
 }
@@ -250,8 +266,10 @@ fn floor_and_drain_impacts_splash_once_and_conserve_the_entire_source() {
             panic!()
         };
         event.replace_cells(
+            // Close enough to the floor to reach it on its second step at the
+            // room's pull, and not on its first.
             vec![MeltCell {
-                position: Vec2::new(x, layout.floor_y + layout.pitch * 0.4 + 0.25),
+                position: Vec2::new(x, layout.floor_y + layout.pitch * 0.4 + 0.1),
                 velocity: Vec2::new(0.0, -1.0),
                 release_tick: 0,
                 ..cell(Vec2::ZERO)
@@ -322,7 +340,8 @@ fn a_full_queue_skips_optional_spray_but_does_not_stall_a_bank_impact() {
 #[test]
 fn a_time_correction_during_reformation_updates_the_face_without_advancing_water() {
     let mut state = ready(800.0 / 480.0, 42);
-    for _ in 0..450 {
+    let corrected_at = refill_at(&state) + 65;
+    for _ in 0..corrected_at {
         tick(&mut state);
     }
     let material = state.meltdown_state();
@@ -335,13 +354,13 @@ fn a_time_correction_during_reformation_updates_the_face_without_advancing_water
         Duration::ZERO,
     );
     assert_eq!(state.meltdown_state(), material);
-    assert_eq!(state.phase_tick(), 30);
+    assert_eq!(state.phase_tick(), 65);
     assert_eq!(state.display().digits, [Some(1); 4]);
     let corrected = ClockScenario::render_frame(&state);
     assert_ne!(corrected, before);
     ClockScenario::step(&mut state, &[], Duration::ZERO);
     assert_eq!(ClockScenario::render_frame(&state), corrected);
-    for _ in 450..510 {
+    for _ in corrected_at..length(&state) {
         tick(&mut state);
     }
     assert!(state.meltdown_state().is_none());

@@ -1,5 +1,10 @@
 # Automatic entrance-flap detour
 
+These measurements predate
+[#894](https://github.com/aortez/space-wars/issues/894), which moved the duck
+to the world's pace: about half its full pace on the three displays, with its
+windows counted in its own time. Seconds and ticks here are at its full pace.
+
 Implements the first ledge-based behavior in #478, after #283. On approximately
 20% of visits, a duck turns toward its fully open entrance flap, jumps with its
 ordinary movement inputs, catches the tip, pulls up, perches for 0.6 seconds,

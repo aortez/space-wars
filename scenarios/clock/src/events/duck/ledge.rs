@@ -18,6 +18,9 @@ mod flap_detour_tests;
 mod geometry;
 use geometry::{Edge, clear_path, edges};
 
+// Rates, speeds, accelerations and ticks at the duck's full pace. At its
+// pace they go as the pace, the pace again for accelerations, and inversely
+// for ticks.
 const REACH_RADII: f32 = 2.5;
 const DRIVE_GAIN: f32 = 16.0;
 const MAX_SPEED_RADII: f32 = 8.0;
@@ -128,6 +131,7 @@ impl DuckEvent {
     fn drop_ledge(&mut self, reason: Reason) {
         self.ledge.attachment = None;
         self.release_flap_attachment();
+        let rearm = self.movement.ticks(REARM_TICKS);
         let stats = &mut self.ledge.stats;
         stats.phase = Phase::Dropping;
         stats.reason = Some(reason);
@@ -135,7 +139,7 @@ impl DuckEvent {
         stats.anchor_milli = None;
         stats.progress_milli = 0;
         stats.rearm_required = true;
-        stats.cooldown_ticks = REARM_TICKS;
+        stats.cooldown_ticks = rearm;
         stats.releases = stats.releases.saturating_add(1);
         // The dynamic hull retains its actual velocity, forces and contacts.
     }
@@ -184,13 +188,14 @@ impl DuckEvent {
         let anchor = edge.anchor(world).unwrap();
         let support = edge.velocity(world).unwrap();
         let r = self.radius;
+        let pace = self.movement.pace;
         let hang = anchor + Vec2::new(edge.outward * 1.12 * r, -0.9 * r);
         let up = anchor + Vec2::new(edge.outward * 1.12 * r, 1.15 * r);
         let across = anchor + Vec2::new(-edge.outward * 1.5 * r, 1.15 * r);
         let landing = anchor + Vec2::new(-edge.outward * 1.5 * r, 0.98 * r);
         let queries = &mut self.ledge.stats.clearance_queries;
         if (motion.position - anchor).length() > r * REACH_RADII
-            || (motion.linear_velocity - support).length() > r * DISRUPTION_SPEED_RADII
+            || (motion.linear_velocity - support).length() > r * DISRUPTION_SPEED_RADII * pace
             || !clear_path(
                 world,
                 motion.position,
@@ -238,19 +243,21 @@ impl DuckEvent {
             return true;
         }
         attachment.ticks = attachment.ticks.saturating_add(1);
-        if attachment.stage == Stage::Catching && attachment.ticks > CAPTURE_TICKS {
+        if attachment.stage == Stage::Catching
+            && attachment.ticks > self.movement.ticks(CAPTURE_TICKS)
+        {
             self.drop_ledge(Reason::CaptureFailed);
             return true;
         }
         if matches!(
             attachment.stage,
             Stage::Rise | Stage::Across | Stage::Settle
-        ) && attachment.ticks > CLIMB_TICKS
+        ) && attachment.ticks > self.movement.ticks(CLIMB_TICKS)
         {
             self.drop_ledge(Reason::ClimbTimeout);
             return true;
         }
-        if error < r * 0.1 && (motion.linear_velocity - support).length() < r {
+        if error < r * 0.1 && (motion.linear_velocity - support).length() < r * pace {
             attachment.stage = match attachment.stage {
                 Stage::Catching => Stage::Hanging,
                 Stage::Rise => Stage::Across,
@@ -258,12 +265,14 @@ impl DuckEvent {
                 stage => stage,
             };
         }
-        let desired =
-            limited((target - motion.position) * DRIVE_GAIN, r * MAX_SPEED_RADII) + support;
+        let desired = limited(
+            (target - motion.position) * DRIVE_GAIN * pace,
+            r * MAX_SPEED_RADII * pace,
+        ) + support;
         let delta = desired + Vec2::new(0.0, self.movement.gravity * DT) - motion.linear_velocity;
         world.apply_velocity_delta(
             DUCK_BODY,
-            limited(delta, r * MAX_ACCELERATION_RADII * DT),
+            limited(delta, r * MAX_ACCELERATION_RADII * pace * pace * DT),
             true,
         );
         self.ledge.attachment = Some(attachment);
@@ -351,6 +360,7 @@ impl DuckEvent {
         {
             self.ledge.attachment = None;
             self.release_flap_attachment();
+            let rearm = self.movement.ticks(REARM_TICKS);
             let stats = &mut self.ledge.stats;
             stats.climbs = stats.climbs.saturating_add(1);
             stats.phase = Phase::Free;
@@ -359,7 +369,7 @@ impl DuckEvent {
             stats.anchor_milli = None;
             stats.progress_milli = 1000;
             stats.rearm_required = true;
-            stats.cooldown_ticks = REARM_TICKS;
+            stats.cooldown_ticks = rearm;
         }
     }
 }

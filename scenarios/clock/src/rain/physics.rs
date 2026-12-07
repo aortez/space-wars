@@ -3,7 +3,7 @@ use engine_rapier::{
     buoyancy::{BuoyancyConfig, BuoyancyReport, BuoyantBody},
     world::{
         BodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec, PhysicsId,
-        PhysicsWorld, PhysicsWorldConfig,
+        PhysicsWorld,
     },
 };
 use engine_water::{WaterWorld, immersion::HullShape};
@@ -32,13 +32,7 @@ impl FloatWorld {
     #[cfg(test)]
     pub fn new(drain: DrainGeometry) -> Self {
         let layout = drain.layout();
-        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
-            gravity: Vec2::new(0.0, -400.0),
-            length_unit: layout.pitch,
-            max_ccd_substeps: 2,
-            collect_events: false,
-            ..PhysicsWorldConfig::default()
-        });
+        let mut world = PhysicsWorld::new(crate::arena::mechanics_config(layout));
         world.reserve(2, 5, 0);
         let bottom = layout.bounds_min.y;
         let half = layout.bounds_max.x;
@@ -83,13 +77,7 @@ impl FloatWorld {
     }
 
     pub fn responsive(layout: Layout, floor: &ResponsiveFloor) -> Self {
-        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
-            gravity: Vec2::new(0.0, -400.0),
-            length_unit: layout.pitch,
-            max_ccd_substeps: 2,
-            collect_events: false,
-            ..PhysicsWorldConfig::default()
-        });
+        let mut world = PhysicsWorld::new(crate::arena::mechanics_config(layout));
         world.reserve(4, 5, 0);
         let id = PhysicsId::new(1000);
         let walls = [-1.0, 1.0].map(|side| {

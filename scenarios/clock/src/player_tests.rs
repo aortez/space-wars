@@ -411,7 +411,7 @@ fn screen_relative_movement_back_wall_and_real_exit_work_in_both_directions() {
             let forward = input(&state, (direction * 1000.0) as i16, false);
             tick(&mut state, &[forward]);
             let mut exited = false;
-            for _ in 0..600 {
+            for _ in 0..state.duck_ticks(600) {
                 if let Some(player) = state.player_duck_state() {
                     exited |= player.duck.outcome == Some(ClockDuckOutcome::Exited);
                 } else {
