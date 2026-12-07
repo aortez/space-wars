@@ -1,4 +1,5 @@
 use super::*;
+use engine_rapier::SURFACE_GRAVITY;
 
 #[test]
 fn paired_collapse_pauses_then_coasts_with_surviving_capacity_and_one_energy_ledger() {
@@ -837,14 +838,19 @@ fn weld_charge_per_step(moment: f32) -> f32 {
     .consumed[0]
 }
 
-/// Wood's safe moment at the weld.
-const SAFE_MOMENT: f32 = 58666.668;
+/// Wood's safe moment at the weld, kN·m.
+const SAFE_MOMENT: f32 = 114.583336;
+
+/// The rock's load on the branch under `load`, kN.
+fn tip_load(load: Load) -> f32 {
+    load.share() * branch::ROCK_WEIGHT
+}
 
 /// The root moment of the branch's own weight at its center and of the
-/// weight at its reach.
+/// rock's load at its reach, kN·m.
 fn root_moment(load: Load) -> f32 {
-    branch::BRANCH_MASS * branch::GRAVITY * branch::BRANCH_HALF.x
-        + load.weight() * branch::WEIGHT_REACH
+    branch::BRANCH_MASS * SURFACE_GRAVITY * branch::BRANCH_HALF.x
+        + tip_load(load) * branch::WEIGHT_REACH
 }
 
 /// Run until the lab pauses, drawing every state.
@@ -862,12 +868,15 @@ fn branch_case_holds_its_light_load_for_nothing_then_severs_on_the_laws_schedule
     let capacity = f64::from(branch::weld().region().capacity());
     let start = s.branch().unwrap();
     assert_eq!((start.remaining, start.spent), (capacity, 0.0));
-    assert_eq!((start.safe_moment, start.tip_load), (SAFE_MOMENT, 1850.0));
-    // Wood is 11/6 times as strong as the weld's depth was chosen for, and
-    // the branch 1.85 times as heavy, so its safe moment is just under twice
-    // the moment of the branch's own weight.
-    let twice = start.safe_moment / root_moment(Load::Released);
-    assert!((twice - 1.982).abs() < 1e-3, "{twice}");
+    assert_eq!(
+        (start.safe_moment, start.tip_load),
+        (SAFE_MOMENT, tip_load(Load::Light))
+    );
+    // The weld is the branch's own section, whose safe moment is over five
+    // times the moment of the branch's own weight: it is the rock that
+    // loads it.
+    let ratio = start.safe_moment / root_moment(Load::Released);
+    assert!((ratio - 5.305).abs() < 1e-3, "{ratio}");
     assert_eq!(s.phase(), Phase::Holding);
     assert!(
         s.set_load(Load::Heavy)
@@ -875,7 +884,10 @@ fn branch_case_holds_its_light_load_for_nothing_then_severs_on_the_laws_schedule
             .starts_with("Start the run")
     );
     // The light load holds to the checkpoint and never charges the weld. The
-    // root carries the moment of both weights, and their sum as shear.
+    // rock settles its weight onto the branch over the first 40 steps, and
+    // from then on the root carries the moment of both weights, and their sum
+    // as shear. The rock rocks slightly on its two contacts, which moves the
+    // moment by up to 0.23%.
     s.paused = false;
     let mut errors = [0.0_f32; 2];
     while !s.paused {
@@ -884,14 +896,14 @@ fn branch_case_holds_its_light_load_for_nothing_then_severs_on_the_laws_schedule
         let b = s.branch().unwrap();
         assert_eq!((b.load.charged, b.remaining), (0.0, capacity));
         assert_eq!(b.time_to_failure, None);
-        if s.steps >= 8 {
-            let weights = branch::BRANCH_MASS * branch::GRAVITY + Load::Light.weight();
+        if s.steps >= 40 {
+            let weights = branch::BRANCH_MASS * SURFACE_GRAVITY + tip_load(Load::Light);
             let moment = (b.load.moment + root_moment(Load::Light)) / root_moment(Load::Light);
             errors[0] = errors[0].max(moment.abs());
             errors[1] = errors[1].max(((b.load.shear + weights) / weights).abs());
         }
     }
-    assert!(errors[0] < 1e-3 && errors[1] < 3e-3, "{errors:?}");
+    assert!(errors[0] < 3e-3 && errors[1] < 3e-3, "{errors:?}");
     assert_eq!(s.steps, BRANCH_CHECKPOINT_STEP);
     assert_eq!(s.phase(), Phase::Holding);
     assert_eq!(
@@ -903,20 +915,22 @@ fn branch_case_holds_its_light_load_for_nothing_then_severs_on_the_laws_schedule
     // The heavy load drains the weld at the law's rate until it severs, and
     // the lab pauses with the branch still in place.
     s.set_load(Load::Heavy).unwrap();
-    assert_eq!(s.weight(), 14800.0);
+    assert_eq!(s.weight(), branch::ROCK_WEIGHT);
     let per_step = weld_charge_per_step(root_moment(Load::Heavy));
     let schedule = capacity / f64::from(per_step);
     run_until_paused(&mut s);
     let overload = s.steps - BRANCH_CHECKPOINT_STEP;
     assert_eq!(s.severed_at, Some(s.steps));
+    // The rock presses the heavy load fully onto the branch over the first
+    // 16 steps of the jump, which costs the weld about five steps.
     assert!(
-        f64::from(overload) > schedule && f64::from(overload) < schedule + 3.0,
+        f64::from(overload) > schedule && f64::from(overload) < schedule + 6.0,
         "{overload} steps against {schedule}"
     );
     let severed = s.branch().unwrap();
     assert_eq!((severed.remaining, severed.spent), (0.0, capacity));
     assert!(severed.excess.unwrap() >= 0.0 && severed.load.charged > 0.0);
-    assert!((severed.load.utilization - 1.3875).abs() < 1e-3);
+    assert!((severed.load.utilization - 1.563).abs() < 1e-3);
     // The weld held the branch in place, to its own slight give.
     assert!(severed.drop.abs() < 1e-4, "{severed:?}");
     assert_eq!((severed.time_to_failure, s.phase()), (None, Phase::Falling));
@@ -943,9 +957,9 @@ fn branch_case_holds_its_light_load_for_nothing_then_severs_on_the_laws_schedule
     while r.severed_at.is_none() {
         r.advance();
         let b = r.branch().unwrap();
-        if r.steps > BRANCH_CHECKPOINT_STEP + 8 && r.severed_at.is_none() {
-            // The weight settles on the branch within a few steps of the jump,
-            // then rocks slightly on its two contacts.
+        if r.steps > BRANCH_CHECKPOINT_STEP + 40 && r.severed_at.is_none() {
+            // The rock settles its weight onto the branch over the first 40
+            // steps of the jump, then rocks slightly on its two contacts.
             assert!((b.load.charged - per_step).abs() < 5e-3 * per_step, "{b:?}");
             assert_eq!(r.phase(), Phase::Overloaded);
             predictions.push((r.steps, b.time_to_failure.unwrap()));
@@ -985,7 +999,7 @@ fn branch_case_holds_its_light_load_for_nothing_then_severs_on_the_laws_schedule
     );
     // Free fall over the fall's steps, as the integrator takes it.
     let n = f64::from(branch::FALL_STEPS);
-    let free = f64::from(branch::GRAVITY) * f64::from(PHYSICS_DT).powi(2) * n * (n + 1.0) / 2.0;
+    let free = f64::from(SURFACE_GRAVITY) * f64::from(PHYSICS_DT).powi(2) * n * (n + 1.0) / 2.0;
     assert!((f64::from(end.drop) - free).abs() < 2e-3 * free, "{end:?}");
     assert!((end.weight.y - end.branch.y - at).abs() < 0.01, "{end:?}");
     assert!(end.branch.angle.abs() < 0.01 && end.weight.angle.abs() < 0.01);
@@ -1002,8 +1016,14 @@ fn branch_case_keeps_the_capacity_an_overload_spent_after_the_load_is_lifted() {
     for _ in 0..60 {
         s.advance();
     }
+    assert!(s.branch().unwrap().spent > 0.0);
+    // Lifted to the light load, the rock's press on the branch relaxes over a
+    // few steps, and the weld charges in the first two.
+    s.set_load(Load::Light).unwrap();
+    for _ in 0..4 {
+        s.advance();
+    }
     let spent = s.branch().unwrap().spent;
-    assert!(spent > 0.0);
     for load in [Load::Light, Load::Released] {
         s.set_load(load).unwrap();
         for _ in 0..64 {
@@ -1020,7 +1040,8 @@ fn branch_case_keeps_the_capacity_an_overload_spent_after_the_load_is_lifted() {
         Some("Apply heavy load, then Run until the weld gives way.")
     );
     // The overload resumes where it stopped, so the weld severs after the same
-    // overloaded steps in all.
+    // overloaded steps in all, and five more for each jump to the heavy load,
+    // which the rock takes 16 steps to press fully onto the branch.
     s.set_load(Load::Heavy).unwrap();
     let resumed = s.steps;
     while s.severed_at.is_none() {
@@ -1030,7 +1051,7 @@ fn branch_case_keeps_the_capacity_an_overload_spent_after_the_load_is_lifted() {
     let schedule = f64::from(branch::weld().region().capacity())
         / f64::from(weld_charge_per_step(root_moment(Load::Heavy)));
     assert!(
-        f64::from(overload) > schedule && f64::from(overload) < schedule + 6.0,
+        f64::from(overload) > schedule && f64::from(overload) < schedule + 12.0,
         "{overload} steps against {schedule}"
     );
     assert_eq!(s.load_changes.len(), 4);
@@ -1039,14 +1060,16 @@ fn branch_case_keeps_the_capacity_an_overload_spent_after_the_load_is_lifted() {
 #[test]
 fn branch_case_saves_keep_their_own_layout_and_replay_its_load_changes() {
     let mut s = MaterialLabState::new(Case::BranchFailure);
-    let mut checkpoints = vec![0, 1, BRANCH_CHECKPOINT_STEP, 200, 250];
+    let mut checkpoints = vec![0, 1, BRANCH_CHECKPOINT_STEP, 180, 220];
     while s.stopped.is_none() {
         if s.steps == BRANCH_CHECKPOINT_STEP && s.load_changes.is_empty() {
             // Two changes at one paused step replay in order.
             s.set_load(Load::Released).unwrap();
             s.set_load(Load::Heavy).unwrap();
         }
-        if checkpoints.first() == Some(&s.steps) || s.severed_at.is_some_and(|at| s.steps <= at + 1)
+        if checkpoints.first() == Some(&s.steps)
+            || s.severed_at
+                .is_some_and(|at| s.steps <= at + branch::FALL_STEPS_PER_UPDATE)
         {
             checkpoints.retain(|c| *c != s.steps);
             let bytes = s.snapshot_bytes().unwrap();
@@ -1175,39 +1198,49 @@ fn branch_case_load_changes_are_bounded() {
 /// the branch turns down.
 fn bending_balance(load: Load) -> f32 {
     let stiffness = engine_rapier::world::hinge_stiffness(&branch::hinge());
-    let own = branch::BRANCH_MASS * branch::GRAVITY;
+    let own = branch::BRANCH_MASS * SURFACE_GRAVITY;
     let rise = branch::BRANCH_HALF.y + branch::WEIGHT_HALF.y;
     let mut turn = 0.0_f32;
     for _ in 0..64 {
         let (sin, cos) = turn.sin_cos();
         let moment = own * branch::BRANCH_HALF.x * cos
-            + load.weight() * (branch::WEIGHT_REACH * cos + rise * sin);
+            + tip_load(load) * (branch::WEIGHT_REACH * cos + rise * sin);
         turn = moment / stiffness;
     }
     turn
 }
 
-/// Run the bending branch for `seconds` under `load`. Its swing has not died
-/// away, so check over the many swings of that time: its mean droop is within
-/// 1% of its balance, and its hinge's mean moment within 1% of the weights'
-/// own at their lever arms as they lie. Nothing charges the hinge. Returns its
-/// mean droop.
-fn bending_rest(s: &mut MaterialLabState, seconds: u32, load: Load) -> f32 {
+/// Run the bending branch under `load` from the bottom of one of its swings
+/// to the bottom of the `swings`th after it, a displayed update at a time.
+/// Over whole swings its mean droop is within 1% of its balance, and its
+/// hinge's mean moment within 1% of the weights' own at their lever arms as
+/// they lie. Nothing charges the hinge. Returns its mean droop.
+fn bending_rest(s: &mut MaterialLabState, swings: u32, load: Load) -> f32 {
     let (mut droop, mut moment, mut statics) = (0.0_f64, 0.0_f64, 0.0_f64);
-    let steps = (f64::from(seconds) / f64::from(branch::BEND_DT)).round() as u32;
-    for _ in 0..steps {
+    let (mut updates, mut bottoms) = (0_u32, 0_u32);
+    let (mut before, mut last) = (f32::MAX, f32::MAX);
+    while bottoms <= swings {
         s.advance();
         render::frame(s);
         let b = s.branch().unwrap();
         assert_eq!(b.load.charged, 0.0, "{b:?}");
         assert!(b.load.utilization < 1.0, "{b:?}");
-        droop -= f64::from(b.deflection.unwrap());
-        moment -= f64::from(b.load.moment);
-        statics += f64::from(
-            branch::BRANCH_MASS * branch::GRAVITY * b.branch.x + load.weight() * b.weight.x,
-        );
+        // The update after the bottom of a swing, where the droop turns back.
+        let now = -b.deflection.unwrap();
+        if last > before && now < last {
+            bottoms += 1;
+        }
+        (before, last) = (last, now);
+        if (1..=swings).contains(&bottoms) {
+            updates += 1;
+            droop += f64::from(now);
+            moment -= f64::from(b.load.moment);
+            statics += f64::from(
+                branch::BRANCH_MASS * SURFACE_GRAVITY * b.branch.x + tip_load(load) * b.weight.x,
+            );
+        }
     }
-    let droop = (droop / f64::from(steps)) as f32;
+    let droop = (droop / f64::from(updates)) as f32;
     let balance = bending_balance(load);
     assert!(
         (droop - balance).abs() < 0.01 * balance,
@@ -1225,7 +1258,10 @@ fn bending_branch_sags_springs_back_and_breaks_under_the_heavy_load() {
     let mut s = MaterialLabState::new(Case::BranchBends);
     let start = s.branch().unwrap();
     assert_eq!((start.tip_load, start.deflection), (0.0, Some(0.0)));
-    assert_eq!((start.safe_moment, s.phase()), (73333.33, Phase::Holding));
+    assert_eq!(
+        (start.safe_moment, s.phase()),
+        (SAFE_MOMENT, Phase::Holding)
+    );
     assert_eq!(
         s.guidance(),
         Some("Run to watch the branch sag and swing; the lab will pause.")
@@ -1243,7 +1279,7 @@ fn bending_branch_sags_springs_back_and_breaks_under_the_heavy_load() {
         lowest = lowest.max(-b.deflection.unwrap());
     }
     assert_eq!(s.steps, branch::BEND_CHECKPOINT_STEP);
-    assert!((s.elapsed() - 2.0).abs() < 1e-6, "{}", s.elapsed());
+    assert!((s.elapsed() - 2.5).abs() < 1e-6, "{}", s.elapsed());
     assert!(peak < 0.85, "{peak}");
     let balance = bending_balance(Load::Released);
     assert!(lowest > 1.7 * balance && lowest < 2.0 * balance, "{lowest}");
@@ -1252,7 +1288,7 @@ fn bending_branch_sags_springs_back_and_breaks_under_the_heavy_load() {
         Some("Apply a load, then Run; the heavy load breaks the hinge.")
     );
     s.paused = false;
-    let resting = bending_rest(&mut s, 6, Load::Released);
+    let resting = bending_rest(&mut s, 4, Load::Released);
     // The light load bends it further, and lifting it lets the branch spring
     // back to where it rested. Nothing charges the hinge.
     s.set_load(Load::Light).unwrap();
@@ -1260,17 +1296,17 @@ fn bending_branch_sags_springs_back_and_breaks_under_the_heavy_load() {
         s.guidance(),
         Some("Release load to let it spring back, or apply heavy load.")
     );
-    let loaded = bending_rest(&mut s, 6, Load::Light);
+    let loaded = bending_rest(&mut s, 4, Load::Light);
     assert!(
         loaded > resting + 1.0_f32.to_radians(),
         "{loaded} {resting}"
     );
     s.set_load(Load::Released).unwrap();
-    let back = bending_rest(&mut s, 6, Load::Released);
+    let back = bending_rest(&mut s, 4, Load::Released);
     assert!((back - resting).abs() < 0.01 * resting, "{back} {resting}");
     let b = s.branch().unwrap();
     assert_eq!((b.spent, s.phase()), (0.0, Phase::Holding));
-    // The weight rides the branch, fastened where it was placed.
+    // The rock rides the branch, fastened where it was placed.
     let fastened = |b: &branch::Branch| {
         let (sin, cos) = b.branch.angle.sin_cos();
         let (dx, dy) = (b.weight.x - b.branch.x, b.weight.y - b.branch.y);
@@ -1286,8 +1322,8 @@ fn bending_branch_sags_springs_back_and_breaks_under_the_heavy_load() {
         "{place:?}"
     );
     assert!(place.2.abs() < 1e-3, "{place:?}");
-    // The heavy load swings it past its safe moment, and the overload drains
-    // the hinge within a few steps.
+    // The heavy load swings it past its safe moment within half a second, and
+    // the overload drains the hinge.
     s.set_load(Load::Heavy).unwrap();
     assert_eq!(
         s.guidance(),
@@ -1297,7 +1333,7 @@ fn bending_branch_sags_springs_back_and_breaks_under_the_heavy_load() {
     run_until_paused(&mut s);
     let severed = s.branch().unwrap();
     assert_eq!(s.severed_at, Some(s.steps));
-    assert!(s.steps - before <= 32, "{}", s.steps - before);
+    assert!(s.steps - before <= 120, "{}", s.steps - before);
     assert_eq!((severed.remaining, severed.deflection), (0.0, None));
     assert!(severed.load.utilization > 1.0 && severed.excess.unwrap() >= 0.0);
     assert_eq!((severed.time_to_failure, s.phase()), (None, Phase::Falling));
@@ -1310,7 +1346,7 @@ fn bending_branch_sags_springs_back_and_breaks_under_the_heavy_load() {
             .unwrap_err()
             .starts_with("The hinge has severed")
     );
-    // The branch falls with the weight still fastened on, faster than from
+    // The branch falls with the rock still fastened on, faster than from
     // rest since it was swinging down, and ends above the trunk's foot.
     run_until_paused(&mut s);
     assert!(s.stopped.as_ref().unwrap().starts_with("Run complete"));
@@ -1318,7 +1354,7 @@ fn bending_branch_sags_springs_back_and_breaks_under_the_heavy_load() {
     let end = s.branch().unwrap();
     let fall = branch::BEND_FALL_STEPS as f32 * branch::BEND_DT;
     assert!(
-        end.drop > severed.drop + 0.5 * branch::GRAVITY * fall * fall,
+        end.drop > severed.drop + 0.5 * SURFACE_GRAVITY * fall * fall,
         "{end:?}"
     );
     let (sin, cos) = end.branch.angle.sin_cos();
@@ -1342,13 +1378,13 @@ fn bending_branch_saves_replay_its_swing_and_load_changes() {
     let mut saved = 0;
     while s.stopped.is_none() {
         match s.steps {
-            600 => s.set_load(Load::Light).unwrap(),
+            branch::BEND_CHECKPOINT_STEP => s.set_load(Load::Light).unwrap(),
             640 => s.set_load(Load::Heavy).unwrap(),
             _ => {}
         }
         // Mid-swing, at the checkpoint, beside each load change, and at and
-        // after the severing.
-        if [0, 1, 20, branch::BEND_CHECKPOINT_STEP, 600, 601, 640, 641].contains(&s.steps)
+        // after the severing. A displayed update is four steps.
+        if [0, 4, 20, 300, branch::BEND_CHECKPOINT_STEP, 604, 640, 644].contains(&s.steps)
             || s.severed_at.is_some()
         {
             saved += 1;

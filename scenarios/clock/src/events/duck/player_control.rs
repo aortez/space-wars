@@ -5,8 +5,10 @@ use super::{
     controller::{Movement, Observation},
 };
 
-pub(super) const SWIM_COOLDOWN_TICKS: u64 = 18;
+/// The least time between swim strokes, in ticks at the duck's full pace.
+pub(super) const SWIM_COOLDOWN_TICKS: u32 = 18;
 pub(super) const SWIM_MIN_IMMERSION: f64 = 0.2;
+/// How long a dive can be held, in ticks at the duck's full pace.
 pub(super) const DIVE_TICKS: u32 = 4 * 60;
 // A stroke must overcome the fully submerged hull's buoyancy. Its duration
 // and downward speed are bounded; releasing restores ordinary flotation.
@@ -31,7 +33,13 @@ pub(super) struct PlayerControl {
 }
 
 impl PlayerControl {
-    pub fn new(session: Option<(u64, u8)>, facing: f32, exit_at_tick: u64) -> Self {
+    /// Control of a duck that moves as `movement`, with a full dive left.
+    pub fn new(
+        session: Option<(u64, u8)>,
+        facing: f32,
+        exit_at_tick: u64,
+        movement: &Movement,
+    ) -> Self {
         Self {
             session,
             move_milli: 0,
@@ -43,7 +51,7 @@ impl PlayerControl {
             exit_at_tick,
             swim_strokes: 0,
             next_swim_tick: 0,
-            dive_ticks_left: DIVE_TICKS,
+            dive_ticks_left: movement.ticks(DIVE_TICKS),
             dive_recharging: false,
             diving: false,
         }
@@ -59,10 +67,12 @@ impl PlayerControl {
     ) -> f32 {
         self.diving = false;
         // Releasing Down underwater cannot refill the allowance. At the
-        // surface, two seconds of rest restores a completely spent dive.
+        // surface, two seconds of rest at the duck's full pace restores a
+        // completely spent dive.
+        let full = movement.ticks(DIVE_TICKS);
         if !self.dive_held && submerged <= 0.55 {
-            self.dive_ticks_left = (self.dive_ticks_left + 2).min(DIVE_TICKS);
-            if self.dive_ticks_left == DIVE_TICKS {
+            self.dive_ticks_left = (self.dive_ticks_left + 2).min(full);
+            if self.dive_ticks_left == full {
                 self.dive_recharging = false;
             }
         }
@@ -75,9 +85,11 @@ impl PlayerControl {
             if tick < self.next_swim_tick {
                 return 0.0;
             }
-            let kick = (radius * 15.0 - observed.velocity.y).clamp(0.0, radius * 12.0);
+            // A stroke rises at 15 radii a second at the duck's full pace.
+            let kick = (radius * 15.0 * movement.pace - observed.velocity.y)
+                .clamp(0.0, radius * 12.0 * movement.pace);
             if kick > 0.0 {
-                self.next_swim_tick = tick + SWIM_COOLDOWN_TICKS;
+                self.next_swim_tick = tick + u64::from(movement.ticks(SWIM_COOLDOWN_TICKS));
                 self.swim_strokes += 1;
             }
             kick
@@ -86,7 +98,7 @@ impl PlayerControl {
             self.dive_ticks_left -= 1;
             self.dive_recharging = self.dive_ticks_left == 0;
             (-movement.gravity * DIVE_GRAVITY_FRACTION * DT)
-                .max(-radius * 8.0 - observed.velocity.y)
+                .max(-radius * 8.0 * movement.pace - observed.velocity.y)
                 .min(0.0)
         } else {
             0.0

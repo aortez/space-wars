@@ -468,3 +468,86 @@ fn a_fragment_between_enemy_and_planet_is_not_reported_as_material_cover() {
     assert!(!cover.grounded);
     assert_eq!(fuel.used(), 3);
 }
+
+/// An enemy pilot in its tank has no armed ship, so no landing site's cover
+/// is measured against it, and every height above a site is covered from it.
+#[test]
+fn an_enemy_in_its_tank_threatens_no_landing_site() {
+    use super::super::{destinations::measure, query_budget::QueryFuel};
+    use crate::{Allegiance, PlayerId, tanks::TankLease};
+    use engine_rapier::world::RayCastOptions;
+    let mut state = SurfaceSortieScenario::init_material_combat_flight(42, &[]);
+    state.enable_match_rules();
+    for _ in 0..180 {
+        SurfaceSortieScenario::step(&mut state, &[], DT);
+    }
+    // Seat 1's tank, a quarter turn round the planet from both ships.
+    let planet = state.world.planets[0];
+    let above = planet.radius * 1.5 + 20.0;
+    let ground = state
+        .world
+        .physics
+        .world
+        .cast_ray(
+            planet.position + Vec2::X * above,
+            -Vec2::X,
+            RayCastOptions {
+                max_distance: above,
+                collision_groups: crate::physics::tank_material_groups(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .point;
+    let tank = state
+        .world
+        .place_tank(
+            ground + Vec2::X * 6.0,
+            -Vec2::X,
+            Allegiance::Player(PlayerId::PLAYER_2),
+        )
+        .unwrap();
+    // Placing the tank changed the world, so its queries wait for a step.
+    for _ in 0..90 {
+        SurfaceSortieScenario::step(&mut state, &[], DT);
+    }
+    let enemy = state.combat_observation(0, None).target.unwrap();
+    assert_eq!(enemy.owner, PlayerId::PLAYER_2);
+    let sites: Vec<_> = (0..pilot::LANDING_SITE_COUNT)
+        .filter_map(|bearing| {
+            let id = pilot::LandingSiteId { planet: 0, bearing };
+            state.vehicle_landing_site(0, id, false)
+        })
+        .collect();
+    let exposed = |state: &SurfaceSortieState| {
+        sites
+            .iter()
+            .filter(|site| {
+                let cover = state.landing_cover_with_queries(site, Some(enemy), || true);
+                !(cover.grounded && cover.approach && cover.departure)
+            })
+            .count()
+    };
+    let measured = |state: &SurfaceSortieState| {
+        sites
+            .iter()
+            .filter(|site| {
+                measure(state, 0, site.id, Some(enemy), false, &QueryFuel::default())
+                    .cover
+                    .is_some()
+            })
+            .count()
+    };
+    assert!(exposed(&state) > 0);
+    assert_eq!(measured(&state), sites.len());
+    let id = state.pilots[1].id;
+    let physics = &mut state.world.physics;
+    assert!(
+        physics
+            .tanks
+            .lease_to(&mut physics.world, tank, TankLease::Crewed(id))
+    );
+    state.pilots[1].occupancy = Occupancy::Tank(tank);
+    assert_eq!(exposed(&state), 0);
+    assert_eq!(measured(&state), 0);
+}

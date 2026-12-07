@@ -77,7 +77,7 @@ fn two_pilots_land_exit_and_reboard_on_the_same_moving_planet_without_body_leaks
             let bodies = state
                 .pilots
                 .iter()
-                .map(|p| p.body.as_ref().unwrap().body())
+                .map(|p| p.body().unwrap().body())
                 .collect::<Vec<_>>();
             assert_ne!(bodies[0], bodies[1]);
             idle_pair(&mut state, 30);
@@ -188,7 +188,7 @@ fn place_pilot_near_terminal(state: &mut SurfaceSortieState, player: usize, side
     let position =
         planet.position + up * (radius + SurfaceSortieState::spec().half_height() + 0.04);
     let frame = motion::SurfaceFrame::read(&state.world.physics, 0);
-    let body = state.pilots[player].body.as_ref().unwrap().body();
+    let body = state.pilots[player].body().unwrap().body();
     state
         .world
         .physics
@@ -225,7 +225,7 @@ fn physical_claimants_contest_and_friendly_repair_is_vehicle_specific_on_one_pla
         );
     }
     // This fixture moves one claimant away, then lets actual contacts decide eligibility.
-    let body = state.pilots[1].body.as_ref().unwrap().body();
+    let body = state.pilots[1].body().unwrap().body();
     let position = state.spaceling_snapshot(1).unwrap().motion.position + Vec2::Y * 30.0;
     state
         .world
@@ -260,7 +260,7 @@ fn a_pilot_cannot_board_another_players_hatch_or_control_their_ship() {
     step_pair(&mut state, [INTERACT; 2]);
     let position =
         state.access_position(1) + state.access_up(1) * SurfaceSortieState::spec().half_height();
-    let body = state.pilots[0].body.as_ref().unwrap().body();
+    let body = state.pilots[0].body().unwrap().body();
     state.world.physics.world.set_pose(
         body,
         position,
@@ -351,7 +351,7 @@ fn another_spaceling_blocks_an_occupied_exit_without_duplicate_bodies() {
     let up = state.access_up(1);
     let position =
         state.access_position(1) + up * (SurfaceSortieState::spec().half_height() + 0.12);
-    let body = state.pilots[0].body.as_ref().unwrap().body();
+    let body = state.pilots[0].body().unwrap().body();
     state
         .world
         .physics

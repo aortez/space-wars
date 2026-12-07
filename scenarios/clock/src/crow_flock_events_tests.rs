@@ -1,11 +1,9 @@
 //! A flock beside the Clock's other events, on every face it may show and
 //! under its controls (#372).
 use super::*;
-use crate::crow::{CROW_TICKS, MAX_CROWS, Phase};
+use crate::crow::{CROW_TICKS, DEADLINE, MAX_CROWS, Phase};
 use engine_core::Vec2;
 
-/// By this age every crow of a visit has started for home.
-const DEADLINE: u64 = 17 * 60;
 /// A crow's silhouette, in pitches, as the flock's own tests take it.
 const WIDTH: f32 = 1.47;
 const HEIGHT: f32 = 1.155;

@@ -1,6 +1,6 @@
 //! Bounded desktop/Pi workload; no display, wall-clock input or sleeping.
 use engine_common::{ClockEventKind, ClockEventProfile, Scenario};
-use scenario_clock::{ClockAction, ClockConfig, ClockReading, ClockScenario, EVENT_CATALOG};
+use scenario_clock::{ClockAction, ClockConfig, ClockReading, ClockScenario};
 use std::{
     hint::black_box,
     time::{Duration, Instant},
@@ -45,8 +45,12 @@ fn main() {
         scenario_clock::ClockWaterLab::Off
     };
     println!("fixture={}", water_lab.as_str());
-    let duration = EVENT_CATALOG[ClockEventKind::Meltdown as usize].duration_ticks;
     for (width, height) in [(1024, 768), (800, 480), (480, 800), (1280, 720)] {
+        // The Meltdown's length at this size's pace.
+        let duration = scenario_clock::event_duration_ticks(
+            ClockEventKind::Meltdown,
+            width as f32 / height as f32,
+        );
         let mut steps = Vec::new();
         let mut frames = Vec::new();
         let mut peak_primitives = 0;

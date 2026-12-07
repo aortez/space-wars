@@ -1,4 +1,5 @@
 use super::*;
+use crate::network_reconnect::{ACTIVATED, Candidate, DISCONNECTED};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -36,6 +37,10 @@ struct World {
     on_pause: Option<PauseEvent>,
     pauses: usize,
     reconciles: usize,
+    wifi: Option<Wifi>,
+    activation: WriteResult,
+    /// Each activation's time in seconds and profile number.
+    activations: Vec<(u64, String)>,
 }
 
 type PauseEvent = Box<dyn FnMut(&mut World, usize) + Send>;
@@ -92,6 +97,9 @@ impl Fake {
             on_pause: None,
             pauses: 0,
             reconciles: 0,
+            wifi: None,
+            activation: WriteResult::Returned,
+            activations: Vec::new(),
         })))
     }
     fn edit(&self, f: impl FnOnce(&mut World)) {
@@ -109,6 +117,9 @@ impl Fake {
     }
     fn reconciles(&self) -> usize {
         self.0.lock().unwrap().reconciles
+    }
+    fn activations(&self) -> Vec<(u64, String)> {
+        self.0.lock().unwrap().activations.clone()
     }
 }
 
@@ -190,6 +201,23 @@ impl Backend for Fake {
             Behavior::Delay => world.expected = Some(enabled),
         }
         Ok(WriteResult::Returned)
+    }
+    fn wifi(&mut self) -> Result<Option<Wifi>> {
+        Ok(self.0.lock().unwrap().wifi.clone())
+    }
+    fn activate(
+        &mut self,
+        expected: &Observation,
+        wifi: &Wifi,
+        profile: &str,
+    ) -> Result<WriteResult> {
+        let mut world = self.0.lock().unwrap();
+        assert_eq!(*expected, world.radio);
+        assert_eq!(Some(wifi), world.wifi.as_ref());
+        let seconds = world.clock.ms / 1000;
+        let number = profile.rsplit('/').next().unwrap().to_string();
+        world.activations.push((seconds, number));
+        Ok(world.activation)
     }
 }
 
@@ -1409,6 +1437,212 @@ fn setup_can_repair_a_profile_conflict_without_resuming_automatic_radio_control(
             .is_err()
     );
     assert!(fake.calls().is_empty());
+}
+
+#[test]
+fn mode_off_holds_use_the_radio_as_it_is_through_a_change_the_service_only_observed() {
+    for case in ["profiles", "manager", "radio", "lost"] {
+        let temp = tempfile::tempdir().unwrap();
+        let fake = Fake::new();
+        let mut controller = Controller::open(&temp.path().join("network"), fake.clone()).unwrap();
+        controller.tick().unwrap();
+        fake.edit(|w| match case {
+            "profiles" => w.radio.profile_revision = engine_ota::Sha256::digest(b"changed"),
+            "manager" => w.radio.bus_owner = ":1.8".into(),
+            "radio" => w.change = Some(Suspension::ExternalRadioChange),
+            "lost" => w.change = Some(Suspension::ObservationLost),
+            _ => unreachable!(),
+        });
+        let status = controller.tick().unwrap();
+        assert!(status.suspended.is_some_and(Suspension::observed), "{case}");
+        assert!(status.usable(), "{case}");
+        for kind in [HoldKind::Setup, HoldKind::TimeCheck, HoldKind::Download] {
+            let token = HoldToken::generate().unwrap();
+            let admission = controller.admit(&token, caller(), kind).unwrap();
+            assert_eq!(
+                admission.availability,
+                Availability::WirelessReady,
+                "{case}"
+            );
+            assert!(admission.status.suspended.is_some(), "{case}");
+            controller.release(&token, caller()).unwrap();
+        }
+        // Partial offline's automatic toggles stay suspended, so its holds wait
+        // for the owner's resume as before.
+        enable(&mut controller);
+        assert!(
+            controller
+                .admit(&token(), caller(), HoldKind::TimeCheck)
+                .is_err(),
+            "{case}"
+        );
+        let generation = controller.status().unwrap().policy.generation;
+        assert!(controller.resume(generation).unwrap().suspended.is_none());
+        assert_eq!(
+            controller.renew(&token(), caller()).unwrap().availability,
+            Availability::WirelessReady,
+            "{case}"
+        );
+        assert!(fake.calls().is_empty(), "{case}");
+    }
+}
+
+#[test]
+fn mode_off_still_refuses_holds_after_its_own_command_fails_or_while_its_shutdown_holds() {
+    let temp = tempfile::tempdir().unwrap();
+    let fake = Fake::new();
+    let mut controller = Controller::open(&temp.path().join("network"), fake.clone()).unwrap();
+    ready(&mut controller, &fake);
+    fake.edit(|w| w.behavior = Behavior::Reject);
+    let status = controller.tick().unwrap();
+    assert_eq!(status.suspended, Some(Suspension::CommandRejected));
+    let status = controller
+        .set_policy(status.policy.generation, Policy::default())
+        .unwrap();
+    assert!(!status.usable());
+    assert!(
+        controller
+            .admit(&token(), caller(), HoldKind::TimeCheck)
+            .is_err()
+    );
+    assert_eq!(fake.calls(), [false]);
+
+    let temp = tempfile::tempdir().unwrap();
+    let fake = Fake::new();
+    let mut controller = Controller::open(&temp.path().join("network"), fake.clone()).unwrap();
+    ready(&mut controller, &fake);
+    assert!(controller.tick().unwrap().owned_off);
+    fake.edit(|w| w.radio.profile_revision = engine_ota::Sha256::digest(b"changed"));
+    let status = controller.tick().unwrap();
+    assert_eq!(status.suspended, Some(Suspension::ProfilesChanged));
+    let status = controller
+        .set_policy(status.policy.generation, Policy::default())
+        .unwrap();
+    assert!(status.owned_off && !status.usable());
+    assert!(
+        controller
+            .admit(&token(), caller(), HoldKind::TimeCheck)
+            .is_err()
+    );
+    assert_eq!(fake.calls(), [false]);
+}
+
+/// Wi-Fi on but disconnected, with two saved automatic networks in range.
+fn disconnected(fake: &Fake) {
+    let candidate = |n: u32| Candidate {
+        path: format!("/org/freedesktop/NetworkManager/Settings/{n}"),
+        uuid: format!("{n}0000000-0000-4000-8000-000000000000"),
+        priority: 0,
+        timestamp: 0,
+    };
+    fake.edit(|w| {
+        w.radio.state = 20;
+        w.radio.wireless_available = false;
+        w.wifi = Some(Wifi {
+            device: "/org/freedesktop/NetworkManager/Devices/3".into(),
+            state: DISCONNECTED,
+            autoconnect: true,
+            candidates: vec![candidate(1), candidate(2)],
+        });
+    });
+}
+
+/// Ticks every two seconds through `seconds`, as the coordinator does.
+fn run(controller: &mut Controller<Fake>, fake: &Fake, seconds: std::ops::RangeInclusive<u64>) {
+    for second in seconds.step_by(2) {
+        fake.edit(|w| w.clock.ms = second * 1000);
+        let status = controller.tick().unwrap();
+        controller.reconnect_wifi(&status).unwrap();
+    }
+}
+
+#[test]
+fn mode_off_reactivates_saved_wifi_a_minute_after_networkmanager_stops_even_after_a_profile_change()
+{
+    let temp = tempfile::tempdir().unwrap();
+    let fake = Fake::new();
+    let mut controller = Controller::open(&temp.path().join("network"), fake.clone()).unwrap();
+    controller.tick().unwrap();
+    // Settings → Network saved a profile, which suspends automatic toggles.
+    fake.edit(|w| w.radio.profile_revision = engine_ota::Sha256::digest(b"changed"));
+    disconnected(&fake);
+    run(&mut controller, &fake, 0..=420);
+    assert_eq!(
+        fake.activations(),
+        [(60, "1".into()), (180, "2".into()), (420, "1".into())]
+    );
+    let status = controller.status().unwrap();
+    assert_eq!(status.suspended, Some(Suspension::ProfilesChanged));
+    assert!(fake.calls().is_empty());
+    // Once connected, the next outage starts over from a minute.
+    fake.edit(|w| w.wifi.as_mut().unwrap().state = ACTIVATED);
+    run(&mut controller, &fake, 422..=440);
+    fake.edit(|w| w.wifi.as_mut().unwrap().state = DISCONNECTED);
+    run(&mut controller, &fake, 442..=510);
+    assert_eq!(fake.activations().last(), Some(&(510, "1".into())));
+}
+
+#[test]
+fn a_request_that_never_reached_networkmanager_is_retried_at_the_next_check() {
+    let temp = tempfile::tempdir().unwrap();
+    let fake = Fake::new();
+    let mut controller = Controller::open(&temp.path().join("network"), fake.clone()).unwrap();
+    disconnected(&fake);
+    fake.edit(|w| w.activation = WriteResult::NotSubmitted);
+    run(&mut controller, &fake, 0..=60);
+    fake.edit(|w| w.activation = WriteResult::Rejected);
+    run(&mut controller, &fake, 62..=200);
+    // The rejected request still backs off.
+    assert_eq!(
+        fake.activations(),
+        [(60, "1".into()), (70, "1".into()), (190, "2".into())]
+    );
+}
+
+#[test]
+fn reconnect_waits_for_setup_and_a_usable_radio_and_never_follows_a_command_fault() {
+    for case in [
+        "setup",
+        "radio-off",
+        "checkpoint",
+        "rejected",
+        "partial-off",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let fake = Fake::new();
+        let mut controller = Controller::open(&temp.path().join("network"), fake.clone()).unwrap();
+        match case {
+            "setup" => {
+                controller
+                    .admit(&token(), caller(), HoldKind::Setup)
+                    .unwrap();
+            }
+            "radio-off" => fake.edit(|w| w.radio.wireless_enabled = false),
+            "checkpoint" => fake.edit(|w| w.radio.checkpoint_count = 1),
+            "rejected" | "partial-off" => {
+                ready(&mut controller, &fake);
+                if case == "rejected" {
+                    fake.edit(|w| w.behavior = Behavior::Reject);
+                }
+                controller.tick().unwrap();
+            }
+            _ => unreachable!(),
+        }
+        disconnected(&fake);
+        let start = fake.0.lock().unwrap().clock.ms / 1000;
+        run(&mut controller, &fake, start..=start + 118);
+        assert!(fake.activations().is_empty(), "{case}");
+    }
+    // The setup lease ends at two minutes; the grace starts again then.
+    let temp = tempfile::tempdir().unwrap();
+    let fake = Fake::new();
+    let mut controller = Controller::open(&temp.path().join("network"), fake.clone()).unwrap();
+    controller
+        .admit(&token(), caller(), HoldKind::Setup)
+        .unwrap();
+    disconnected(&fake);
+    run(&mut controller, &fake, 0..=200);
+    assert_eq!(fake.activations(), [(180, "1".into())]);
 }
 
 #[test]

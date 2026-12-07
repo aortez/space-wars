@@ -12,13 +12,14 @@ fn catalog_covers_every_kind_once_and_has_bounded_timing() {
         assert_eq!(definition.kind, kind);
         assert_eq!(EVENT_CATALOG[kind as usize].kind, kind);
         let max_duration = match definition.kind {
-            ClockEventKind::Duck => 35 * 60,
-            ClockEventKind::Crow => 22 * 60,
+            ClockEventKind::Duck => 68 * 60,
+            ClockEventKind::Crow => 33 * 60,
             ClockEventKind::Tanks => tanks::MAX_TICKS,
-            ClockEventKind::Rain => 42 * 60,
-            ClockEventKind::Aquarium => 66 * 60,
-            ClockEventKind::Spider => 30 * 60,
-            ClockEventKind::Coins => 30 * 60,
+            ClockEventKind::Rain => 66 * 60,
+            ClockEventKind::Meltdown => 19 * 60,
+            ClockEventKind::Aquarium => 81 * 60,
+            ClockEventKind::Spider => 65 * 60,
+            ClockEventKind::Coins => 45 * 60,
             ClockEventKind::Chess => 10 * 60 * 60,
             _ => 12 * 60,
         };

@@ -68,6 +68,8 @@ def clear(o, target, entry):
     return (all(math.dist(entry,E.vector(v['motion']['position'])) >= v['radius']+105.
                 for v in o['planets'] if v['index'] != target)
             and (o['sun'] is None or math.dist(entry,E.vector(o['sun']['position'])) >= o['sun']['radius']+110.)
+            and all(math.dist(entry,E.vector(t['mount'])) >= 160.
+                    for t in o.get('tanks',[]) if t['hostile'] and t['planet'] is not None)
             and math.dist(entry,E.vector(o['boundary']['center'])) <= o['boundary']['radius']-20.)
 
 

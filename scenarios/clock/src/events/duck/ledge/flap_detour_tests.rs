@@ -18,7 +18,7 @@ pub(super) fn ordinary(aspect: f32, direction: f32, profile: ClockDuckJumpProfil
 }
 
 pub(super) fn until(duck: &mut TestDuck, predicate: impl Fn(&TestDuck) -> bool) {
-    for _ in 0..400 {
+    for _ in 0..duck.movement.ticks(400) {
         if predicate(duck) {
             return;
         }
@@ -60,7 +60,7 @@ fn flap_detour_runs_from_ordinary_spawn() {
                 let mut duck = ordinary(aspect, direction, profile);
                 let mut previous = DetourPhase::Pending;
                 let mut trace = Vec::new();
-                for _ in 0..400 {
+                for _ in 0..duck.movement.ticks(400) {
                     duck.step();
                     assert!(duck.ledge.detour.stats.clearance_queries <= 64);
                     assert!(duck.ledge.stats.clearance_queries <= 64);
@@ -85,10 +85,15 @@ fn flap_detour_runs_from_ordinary_spawn() {
                 assert_eq!(duck.ledge.detour.stats.attempts, 1);
                 assert_eq!(
                     duck.ledge.detour.stats.perch_ticks,
-                    flap_detour::PERCH_TICKS
+                    duck.movement.ticks(flap_detour::PERCH_TICKS)
                 );
-                assert!(duck.ledge.detour.stats.ticks < flap_detour::BUDGET_TICKS);
-                assert_eq!(duck.ledge.automatic.stats.hang_ticks, automatic::HANG_TICKS);
+                assert!(
+                    duck.ledge.detour.stats.ticks < duck.movement.ticks(flap_detour::BUDGET_TICKS)
+                );
+                assert_eq!(
+                    duck.ledge.automatic.stats.hang_ticks,
+                    duck.movement.ticks(automatic::HANG_TICKS)
+                );
                 assert_eq!(
                     duck.arena.world().unwrap().body_kind(DUCK_BODY),
                     Some(BodyKind::Dynamic)
@@ -184,7 +189,7 @@ fn changed_flap_failed_catch_and_late_return_block_end_the_single_attempt() {
         let r = duck.radius;
         let tip = anchor(&duck);
         match case {
-            0 => duck.phase_tick = 20,
+            0 => duck.phase_tick = duck.paced(20),
             1 => block(
                 &mut duck,
                 tip + Vec2::new(-r * 1.5, r * 1.5),
@@ -242,8 +247,8 @@ fn wet_interruption_timeout_deadline_and_lost_support_release_the_detour() {
         let mut water = None;
         match case {
             0 => water = Some(flood(&duck)),
-            1 => duck.ledge.detour.stats.ticks = flap_detour::BUDGET_TICKS - 1,
-            2 => duck.tick = DUCK_TICKS - RESET_TICKS - u64::from(flap_detour::BUDGET_TICKS),
+            1 => duck.ledge.detour.stats.ticks = duck.movement.ticks(flap_detour::BUDGET_TICKS) - 1,
+            2 => duck.tick = DUCK_TICKS - RESET_TICKS - duck.paced(flap_detour::BUDGET_TICKS),
             3 => {
                 duck.arena
                     .world_mut()
@@ -367,7 +372,7 @@ fn exit_opening_finishes_committed_flap_movement_without_an_optional_perch() {
                 until(&mut duck, |d| {
                     d.ledge.detour.stats.phase == stage
                         && (stage != DetourPhase::Approaching
-                            || (!d.grounded() && d.ledge.detour.age >= 25))
+                            || (!d.grounded() && d.ledge.detour.age >= d.paced(25)))
                 });
                 duck.tick = OPENING_TICKS + EXIT_DELAY_TICKS - 1;
                 until(&mut duck, |d| {
@@ -380,7 +385,10 @@ fn exit_opening_finishes_committed_flap_movement_without_an_optional_perch() {
                     duck.diagnostics()
                 );
                 if stage != DetourPhase::Returning {
-                    assert!(duck.ledge.detour.stats.perch_ticks < flap_detour::PERCH_TICKS);
+                    assert!(
+                        duck.ledge.detour.stats.perch_ticks
+                            < duck.movement.ticks(flap_detour::PERCH_TICKS)
+                    );
                 }
                 assert!(!duck.ledge_attached());
                 assert!(duck.grounded());

@@ -274,7 +274,7 @@ impl SurfaceSortieState {
             if ship.dead || ship.form != ShipForm::Ship {
                 continue;
             }
-            ship.wings_closed = pilot.controls_armed && pilot.body.is_none() && pilot.wing_input;
+            ship.wings_closed = pilot.controls_armed && pilot.aboard_ship() && pilot.wing_input;
             if ship.wings_closed && ship.brake == 0.0 {
                 // Publish cruise thrust for the shared exhaust renderer too.
                 ship.set_thrust(1.0);

@@ -553,7 +553,7 @@ impl RecoverShipTask {
             self.block("recovery unavailable", p.tick);
             return action;
         }
-        if p.location == PilotLocation::OnFoot {
+        if !matches!(p.location, PilotLocation::Aboard(_)) {
             self.telemetry.exited_tick.get_or_insert(p.tick);
             if !p.queries_ready {
                 return action;

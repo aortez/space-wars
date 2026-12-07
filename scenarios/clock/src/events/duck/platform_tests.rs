@@ -68,6 +68,10 @@ struct RunStats {
     landings: u32,
     exit_tick: u64,
     first_crossing: u64,
+    /// Wall tags when the exit opened.
+    tags_at_open: Option<u32>,
+    /// Wall tags at the end.
+    tags: u32,
     stopped_before_first_wall: u64,
     running: u32,
     moving: u32,
@@ -101,6 +105,10 @@ fn run_stats(mut event: TestDuck, label: &str) -> RunStats {
         let after = event.diagnostics();
         let navigation = after.navigation.unwrap();
         let planning = navigation.planning.unwrap();
+        stats.tags = navigation.wall_tags.iter().sum();
+        if navigation.exit_visible {
+            stats.tags_at_open.get_or_insert(stats.tags);
+        }
         if last_landing.is_some()
             && let Some(motion) = event.arena.world().and_then(|w| w.motion(DUCK_BODY))
         {
@@ -432,10 +440,16 @@ fn generated_platform_courses_have_confirmed_landings_and_bounded_exits() {
 
 #[test]
 fn wide_course_can_depart_without_completing_a_return_crossing() {
+    // The exit opens while the duck heads back to its entrance, after an odd
+    // number of tags, and it leaves without tagging the entrance again.
     let event = TestDuck::new_platforms(Layout::new(4.0), 79);
-    let crossing_landings = event.terrain.course.as_ref().unwrap().surfaces.len() as u32 - 1;
-    let stats = run_stats(event, "wide departure after the first crossing");
-    assert_eq!(stats.landings, crossing_landings);
+    let stats = run_stats(event, "wide departure during a return crossing");
+    let opened = stats.tags_at_open.expect("the exit opened");
+    assert_eq!(opened % 2, 1, "the exit opened on a return crossing");
+    assert_eq!(
+        stats.tags, opened,
+        "it tagged the entrance after the exit opened"
+    );
     assert!(stats.first_crossing < OPENING_TICKS + EXIT_DELAY_TICKS);
     assert!(stats.exit_tick < DUCK_TICKS - RESET_TICKS);
 }

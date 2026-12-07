@@ -185,7 +185,8 @@ fn drive(state: &mut ClockState, intent: SpiderIntent) -> SpiderFixtureState {
     fixture
 }
 
-/// Ticks with `intent` until `done`, at most `limit` ticks.
+/// Ticks with `intent` until `done`, at most `limit` ticks on the cabinet,
+/// and as many more or fewer as the room's pace makes it on another display.
 fn drive_until(
     state: &mut ClockState,
     limit: u32,
@@ -193,6 +194,7 @@ fn drive_until(
     done: impl Fn(&SpiderFixtureState) -> bool,
     what: &str,
 ) -> SpiderFixtureState {
+    let limit = state.room_ticks(u64::from(limit));
     for _ in 0..limit {
         let fixture = drive(state, intent);
         if done(&fixture) {
@@ -610,14 +612,15 @@ fn climb_swing_and_ride_out(aspect: f32, font: ClockFont, residents: FixtureStar
 
     // Some line let out, then along the underside, holding a drawn cell the
     // whole way and crossing to the next.
+    // As far at every display's pace.
     phase("pays out line");
-    for _ in 0..24 {
+    for _ in 0..state.room_ticks(52) {
         let fixture = drive(&mut state, reel(-1.0));
         assert_held_on_the_face(&state, &fixture, &format!("{context}: paying out"));
     }
     let mut held: BTreeSet<SurfaceId> = BTreeSet::new();
     phase("crawls the underside");
-    for step in 0..45 {
+    for step in 0..state.room_ticks(98) {
         let fixture = drive(&mut state, crawl(1.0));
         assert_held_on_the_face(
             &state,
@@ -636,11 +639,14 @@ fn climb_swing_and_ride_out(aspect: f32, font: ClockFont, residents: FixtureStar
     );
 
     // Letting go of the cell, it swings on the line, still tied to the cell
-    // it came up to.
+    // it came up to, until it slows at the end of a swing. The line draws it
+    // up from there: reeled in mid-swing, the shortening line swings it up
+    // past the face, and a cell comes between it and its anchor, or it comes
+    // to the cell too fast to round its corner.
     phase("swings on the line");
     let mut swung = false;
     let mut lowest = f32::MAX;
-    for _ in 0..90 {
+    for tick in 1.. {
         let fixture = drive(&mut state, idle());
         lowest = lowest.min(fixture.spider.position.y);
         if fixture.spider.mode == SpiderMode::Hanging
@@ -657,6 +663,13 @@ fn climb_swing_and_ride_out(aspect: f32, font: ClockFont, residents: FixtureStar
             Some(target.id),
             "{context}"
         );
+        let slow = fixture.spider.mode == SpiderMode::Hanging
+            && fixture.spider.line.is_some_and(|line| line.taut)
+            && fixture.spider.velocity.length() < 2.0 * r;
+        if tick > 195 && slow {
+            break;
+        }
+        assert!(tick < 1300, "{context}: comes to the end of a swing");
     }
     assert!(swung, "{context}: swings");
     assert!(
@@ -721,7 +734,7 @@ fn climb_swing_and_ride_out(aspect: f32, font: ClockFont, residents: FixtureStar
     );
     let mut rode = 0;
     let mut released = None;
-    for step in 0..DIGIT_SLIDE_TICKS + 1 {
+    for step in 0..state.room_ticks(DIGIT_SLIDE_TICKS) + 1 {
         let fixture = drive(&mut state, grip());
         let surfaces = state.digit_surfaces();
         match fixture.support {
@@ -866,7 +879,7 @@ fn proxies_follow_a_sliding_glyph_and_are_clipped_to_the_band_it_is_drawn_in() {
             while state.event_kind() == Some(ClockEventKind::DigitSlide) {
                 drive(&mut state, grip());
                 ticks += 1;
-                assert!(ticks <= DIGIT_SLIDE_TICKS, "{context}");
+                assert!(ticks <= state.room_ticks(DIGIT_SLIDE_TICKS), "{context}");
                 let context = format!("{context}, tick {ticks}");
                 assert_proxies_match_the_face(&state, &context);
                 clipped += state
@@ -918,7 +931,8 @@ fn proxies_follow_every_event_and_rigid_pieces_keep_their_own_bodies() {
         assert!(running(&state), "{context}: starts beside the spider");
         let mut ticks = 0;
         let mut rigid_seen = 0;
-        while running(&state) && ticks < 4000 {
+        // Longer than any of them; Aquarium is the longest.
+        while running(&state) && ticks < state.event_duration_ticks(ClockEventKind::Aquarium) + 40 {
             let intent = if ticks % 120 < 60 { crawl(1.0) } else { grip() };
             let fixture = drive(&mut state, intent);
             ticks += 1;
@@ -1057,7 +1071,7 @@ fn a_departing_cell_passing_within_reach_is_never_caught() {
     while state.event_kind() == Some(ClockEventKind::DigitSlide) {
         let fixture = drive(&mut state, grip());
         ticks += 1;
-        assert!(ticks <= DIGIT_SLIDE_TICKS);
+        assert!(ticks <= state.room_ticks(DIGIT_SLIDE_TICKS));
         refused += fixture.refusals.departing;
         if let Some(Hold::Surface { departing, .. }) = fixture.support {
             assert!(!departing, "caught a departing cell at tick {ticks}");
@@ -1395,9 +1409,9 @@ fn a_text_marquee_sweeps_the_face_past_the_rails_and_the_spider_stays_in_the_roo
 }
 
 #[test]
-fn the_arenas_own_settings_return_when_a_visit_leaves_beside_the_spider() {
-    // At this width the duck's gravity differs from Clock's, so both the
-    // gravity and the solver's length scale show the visit.
+fn a_visit_beside_the_spider_keeps_the_arenas_own_settings() {
+    // The duck falls at the room's gravity, at this width as at any, and the
+    // solver's length unit stays the room's meter.
     let aspect = 4.0;
     let mut state = clock_with(
         aspect,
@@ -1411,7 +1425,7 @@ fn the_arenas_own_settings_return_when_a_visit_leaves_beside_the_spider() {
     }
     assert_eq!(state.admit_spider(on_floor_clear_of_balls(layout)), Ok(()));
     drive_until(&mut state, 60, grip(), on_floor_still, "lands");
-    let own = (-crate::arena::MECHANICS_GRAVITY, layout.pitch);
+    let own = (-crate::arena::gravity(layout), layout.meter());
     let settings = |state: &ClockState| {
         let world = state.arena.world().expect("the fixture keeps the world");
         (world.gravity().y, world.length_unit())
@@ -1428,7 +1442,7 @@ fn the_arenas_own_settings_return_when_a_visit_leaves_beside_the_spider() {
         ticks += 1;
         assert!(ticks < 6000, "the visit ends");
         if state.arena.holds(Owner::Visit) {
-            assert_ne!(settings(&state), own, "the visit brings its own");
+            assert_eq!(settings(&state), own, "the visit keeps the room's gravity");
             visited = true;
         }
     }
@@ -1438,7 +1452,7 @@ fn the_arenas_own_settings_return_when_a_visit_leaves_beside_the_spider() {
     }
     assert!(!state.arena.holds(Owner::Visit));
     assert!(state.arena.holds(Owner::Spider));
-    assert_eq!(settings(&state), own, "Clock's own settings are back");
+    assert_eq!(settings(&state), own, "Clock's own settings stay");
 }
 
 #[test]

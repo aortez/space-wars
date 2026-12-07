@@ -105,7 +105,7 @@ fn both_profiles_recover_near_misses_then_resume_and_exit_in_all_target_layouts(
                 assert!(duck.controller.navigator.flight_tick.is_none());
                 assert_eq!(duck.controller.navigator.confirmed, confirmed);
                 let mut hanging = 0;
-                for _ in 0..ATTEMPT_TICKS {
+                for _ in 0..duck.movement.ticks(ATTEMPT_TICKS) {
                     if duck.ledge_state().phase == Phase::Hanging {
                         hanging += 1;
                     }
@@ -116,7 +116,7 @@ fn both_profiles_recover_near_misses_then_resume_and_exit_in_all_target_layouts(
                         break;
                     }
                 }
-                assert_eq!(hanging, HANG_TICKS);
+                assert_eq!(hanging, duck.movement.ticks(HANG_TICKS));
                 assert_eq!(
                     duck.ledge.automatic.stats.outcome,
                     Some(Outcome::Climbed),
@@ -213,7 +213,7 @@ fn blocked_climbs_release_once_and_do_not_wait_forever() {
                 anchor + Vec2::new(-edge.outward * r * 1.5, r * 1.5),
                 Vec2::splat(r * 0.5),
             );
-            for _ in 0..HANG_TICKS + 2 {
+            for _ in 0..duck.movement.ticks(HANG_TICKS) + 2 {
                 duck.step();
             }
             assert_eq!(duck.ledge.automatic.stats.outcome, Some(Outcome::Blocked));
@@ -230,16 +230,16 @@ fn blocked_climbs_release_once_and_do_not_wait_forever() {
 fn a_spent_grip_cannot_catch_and_the_last_tick_of_one_lets_go() {
     for direction in [-1.0, 1.0] {
         let (mut duck, _) = near_miss(ASPECTS[0], direction, PROFILES[0]);
-        duck.ledge.grip_spent = GRIP_TICKS;
-        for _ in 0..40 {
+        duck.ledge.grip_spent = duck.full_grip();
+        for _ in 0..duck.movement.ticks(40) {
             duck.step();
             assert!(!duck.ledge_attached());
         }
         assert_eq!(duck.ledge_state().catches, 0);
 
         let (mut duck, _) = near_miss(ASPECTS[0], direction, PROFILES[0]);
-        duck.ledge.grip_spent = GRIP_TICKS - 1;
-        for _ in 0..40 {
+        duck.ledge.grip_spent = duck.full_grip() - 1;
+        for _ in 0..duck.movement.ticks(40) {
             duck.step();
             assert!(!duck.ledge_attached());
             if duck.ledge_state().catches == 1 {
@@ -265,11 +265,12 @@ fn catch_refusals_have_a_cooldown_and_a_visit_attempt_limit() {
     // Hold only the fixture's physical observation constant while exercising
     // repeated controller decisions. Actual movement/blocked climbs are above.
     duck.arena.world_mut().unwrap().step(DT);
-    for tick in 0..COOLDOWN_TICKS * (MAX_ATTEMPTS + 2) {
+    let cooldown = duck.movement.ticks(COOLDOWN_TICKS);
+    for tick in 0..cooldown * (MAX_ATTEMPTS + 2) {
         duck.decide_automatic_ledge();
         assert!(!duck.drive_ledge());
         duck.observe_automatic_ledge();
-        assert!(duck.ledge.automatic.stats.attempts <= 1 + tick / COOLDOWN_TICKS);
+        assert!(duck.ledge.automatic.stats.attempts <= 1 + tick / cooldown);
         assert!(duck.ledge.automatic.stats.attempts <= MAX_ATTEMPTS);
     }
     assert_eq!(duck.ledge.automatic.stats.attempts, MAX_ATTEMPTS);
@@ -283,7 +284,7 @@ fn takeover_keeps_a_hang_or_committed_climb_and_stops_automatic_decisions() {
         let (mut duck, _) = near_miss(ASPECTS[0], -1.0, PROFILES[1]);
         wait_for_hang(&mut duck);
         if climbing {
-            for _ in 0..HANG_TICKS {
+            for _ in 0..duck.movement.ticks(HANG_TICKS) {
                 duck.step();
             }
             assert_eq!(duck.ledge_state().phase, Phase::Climbing);
@@ -296,7 +297,7 @@ fn takeover_keeps_a_hang_or_committed_climb_and_stops_automatic_decisions() {
         assert_eq!(taken.linear_velocity, motion.linear_velocity);
         assert_eq!(duck.ledge_anchor(), anchor);
         assert_eq!(duck.ledge.automatic.stats.outcome, Some(Outcome::TakenOver));
-        for _ in 0..150 {
+        for _ in 0..duck.movement.ticks(150) {
             duck.step();
         }
         assert!(!duck.ledge.automatic.stats.active);
@@ -311,7 +312,7 @@ fn takeover_keeps_a_hang_or_committed_climb_and_stops_automatic_decisions() {
             duck.set_player_input(0, false, false, false);
             duck.step();
             duck.set_player_input(0, true, false, false);
-            for _ in 0..150 {
+            for _ in 0..duck.movement.ticks(150) {
                 duck.step();
             }
             assert_eq!(duck.ledge_state().climbs, 1);
@@ -332,7 +333,7 @@ fn water_timeout_support_loss_and_visit_deadline_cancel_automatic_intent() {
                 Outcome::Wet
             }
             1 => {
-                duck.ledge.automatic.stats.attempt_ticks = ATTEMPT_TICKS - 1;
+                duck.ledge.automatic.stats.attempt_ticks = duck.movement.ticks(ATTEMPT_TICKS) - 1;
                 Outcome::TimedOut
             }
             2 => {
@@ -444,7 +445,7 @@ fn a_fully_open_exit_flap_is_local_recovery_support_and_retires_with_its_arena()
             duck.controller.interrupt_for_ledge();
             duck.tick = OPENING_TICKS + EXIT_DELAY_TICKS;
             duck.enter(EventPhase::Exiting);
-            for tick in 1..=25 {
+            for tick in 1..=u64::from(duck.movement.ticks(DOOR_SWING_TICKS)) + 1 {
                 duck.phase_tick = tick;
                 duck.advance_flaps();
                 duck.arena.world_mut().unwrap().step(DT);
@@ -461,7 +462,7 @@ fn a_fully_open_exit_flap_is_local_recovery_support_and_retires_with_its_arena()
                 Some(flaps::body(1).entity.value())
             );
             assert_eq!(duck.flap_diagnostics()[1].open_milli, 1000);
-            for _ in 0..ATTEMPT_TICKS {
+            for _ in 0..duck.movement.ticks(ATTEMPT_TICKS) {
                 duck.step();
                 if duck.ledge.automatic.stats.completed == 1 {
                     break;

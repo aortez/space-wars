@@ -174,6 +174,44 @@ fn required_history_and_solar_cooldown_keep_the_native_precedence() {
     assert_eq!(assess(&pilot, &o)[1].rejection, Some("required_site"));
 }
 
+#[test]
+fn a_sortie_chooses_no_guarded_site_and_gives_up_one_that_becomes_guarded() {
+    let (mut pilot, mut o) = fixture();
+    let mut chosen = pilot.clone();
+    chosen.intent(&o);
+    let site = chosen.site.unwrap().id;
+    pilot.set_guarded_sites([site]);
+    let rows = assess(&pilot, &o);
+    let guarded = rows.iter().filter(|r| r.rejection == Some("guarded"));
+    assert_eq!(guarded.map(|r| r.site).collect::<Vec<_>>(), [site]);
+    pilot.intent(&o);
+    assert_ne!(pilot.site.unwrap().id, site);
+    assert_eq!(pilot.telemetry.acquisition.unwrap().checks.guarded, 1);
+    // Once the site it chose comes within a tank's reach before it lands, it
+    // gives the site up and chooses another.
+    chosen.set_guarded_sites([site]);
+    o.combat.recovery.flight.pilot.tick += 1;
+    chosen.intent(&o);
+    assert_eq!(chosen.site, None);
+    assert_eq!(chosen.telemetry.invalidations, 1);
+    assert_eq!(chosen.telemetry.guarded_replans, 1);
+    o.combat.recovery.flight.pilot.tick += 1;
+    chosen.intent(&o);
+    assert_ne!(chosen.site.unwrap().id, site);
+    // Sites given up so have a budget of their own, beyond the four retries
+    // a landing has.
+    while chosen.telemetry.guarded_replans < 8 {
+        assert_eq!(chosen.telemetry.failed_tick, None);
+        chosen.set_guarded_sites([chosen.site.unwrap().id]);
+        for _ in 0..2 {
+            o.combat.recovery.flight.pilot.tick += 1;
+            chosen.intent(&o);
+        }
+    }
+    assert_eq!(chosen.telemetry.replans, 8);
+    assert!(chosen.telemetry.failed_tick.is_some());
+}
+
 fn objective_survey(o: &TacticalSortieObservationV1) -> LandingObjectiveSurvey {
     let p = &o.combat.recovery.flight.pilot;
     let leg = GroundRouteDiagnostics {

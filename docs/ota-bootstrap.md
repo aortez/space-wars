@@ -592,7 +592,8 @@ cargo run --locked -p engine-ota --example bootstrap_package -- \
 ```
 
 The final argument is the inactive target slot: `b` when this example's current
-root is `a`. For the Picade, use `pi4 picade` and the slots/UUIDs from a fresh probe.
+root is `a`. For a Picade, use `pi4 picade` or `pi5 picade` and the slots/UUIDs
+from a fresh probe.
 Add `--retained-initramfs BYTES:SHA256` when the device's
 `spacewars-recovery.cpio.gz` has exactly the package's bytes. The trial then
 loads that existing file instead of a staged copy; see

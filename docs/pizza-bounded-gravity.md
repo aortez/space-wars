@@ -48,6 +48,13 @@ balls of different sizes receive unequal opposing pulls. Both are bounded by G,
 so the momentum error is small; walls and explosions already change total
 momentum.
 
+Pizza has since moved to the world's scale: a ball is a disc of wood in
+meters, 3.54 m deep, that pulls by the world's gravitational constant. At that
+depth its mass still goes with r², and it pulls as before, so the pull inside a
+ball is still at most the pull at its surface, now 0.03 m/s per update, 0.0005
+of the 60 m playfield. allan.pizza has the same law in its one-unit playfield.
+The measurements below were made before that change.
+
 ## Desktop evidence
 
 Rust 1.89.0 release builds (fat LTO, one codegen unit) of the baseline

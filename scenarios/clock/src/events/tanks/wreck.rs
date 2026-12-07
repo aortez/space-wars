@@ -157,7 +157,6 @@ pub struct Wreck {
     /// Host units per duel unit.
     scale: f32,
     grain: GrainShape,
-    gravity_scale: f32,
     rng: StdRng,
 }
 
@@ -170,7 +169,6 @@ impl Wreck {
             puffs: Vec::new(),
             scale,
             grain,
-            gravity_scale: 1.0,
             // Its own stream, so the pieces never move the duel's.
             rng: StdRng::seed_from_u64(seed ^ 0x5752_4543_4b45_4400),
         }
@@ -203,19 +201,16 @@ impl Wreck {
 
     /// Blows `loser` apart, retired from the duel just now, at the event's
     /// `tick`. Its pieces turn into the dirt the first 24 of `ids` name, which
-    /// it takes from them, and fall as the duel's dirt does, by
-    /// `gravity_scale`.
+    /// it takes from them.
     pub fn blow_up(
         &mut self,
         world: &mut PhysicsWorld,
         loser: Loser,
-        gravity_scale: f32,
         tick: u64,
         ids: &mut std::ops::Range<u64>,
     ) {
         let Loser { slot, tank, gear } = loser;
         let scale = self.scale;
-        self.gravity_scale = gravity_scale;
         let hull = tank.motion;
         let along = Vec2::from_radians(hull.angle);
         // How the hull carried each point as it blew up.
@@ -372,7 +367,6 @@ impl Wreck {
                 angle: motion.angle,
                 linear_velocity: motion.linear_velocity,
                 angular_velocity: motion.angular_velocity,
-                gravity_scale: self.gravity_scale,
                 linear_damping: 0.1,
                 // A loose wheel rolls, but not far.
                 angular_damping: if matches!(shape, Shape::Wheel { .. }) {
@@ -515,7 +509,6 @@ impl Wreck {
                 self.grain,
             )
             .expect("reserved dirt conversion");
-            world.set_gravity_scale(grain.body(), self.gravity_scale, true);
             converted.push(grain);
         }
     }

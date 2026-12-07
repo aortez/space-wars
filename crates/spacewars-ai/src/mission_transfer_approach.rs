@@ -35,8 +35,8 @@ pub struct TransferApproachSample {
 /// The entries a learned flight host was given for the pilot's transfer
 /// legs, by tick: the pilot's own entry while it was clear, a clear bearing
 /// around the destination while the pilot's lay inside another planet's
-/// margin, the sun's or the boundary's, or the pilot's entry though blocked,
-/// when no bearing was clear.
+/// margin, the sun's, a tank's reach or the boundary's, or the pilot's entry
+/// though blocked, when no bearing was clear.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
 pub struct LearnedEntries {
     pub ordinary_ticks: u64,
@@ -53,8 +53,9 @@ pub(super) struct LearnedBearing {
     bearing: Vec2,
 }
 
-/// Whether an entry point is clear of the other planets' margins, the sun's
-/// and the boundary: the mission's screen for an entry worth flying to.
+/// Whether an entry point is clear of the other planets' margins, the sun's,
+/// every tank's reach and the boundary: the mission's screen for an entry
+/// worth flying to.
 pub(super) fn clear_entry(o: &MissionObservationV1, target: usize, entry: Vec2) -> bool {
     o.planets
         .iter()
@@ -62,6 +63,7 @@ pub(super) fn clear_entry(o: &MissionObservationV1, target: usize, entry: Vec2) 
         .all(|v| entry.distance_to(v.motion.position) >= v.radius + OTHER_CLEARANCE)
         && o.sun
             .is_none_or(|sun| entry.distance_to(sun.position) >= sun.radius + 110.0)
+        && keep_out::guards(o).all(|tank| entry.distance_to(tank.mount) >= keep_out::CLEAR)
         && entry.distance_to(o.boundary.center) <= o.boundary.radius - 20.0
 }
 
@@ -196,12 +198,12 @@ impl MaterialMissionPilot {
 
     /// The entry a learned flight host is given for the leg. The stack flies
     /// to the point it is given, so the leg takes a clear one: the pilot's
-    /// own entry while it is clear of the other planets' margins, the sun's
-    /// and the boundary, otherwise the clear entry nearest the ship among
-    /// the bearings around the destination, kept while it stays clear, and
-    /// the pilot's entry when no bearing is clear. The pilot's own flight
-    /// keeps its entry, which its detours and the arrival rule at the
-    /// destination's radius do not need clear.
+    /// own entry while it is clear of the other planets' margins, the sun's,
+    /// every tank's reach and the boundary, otherwise the clear entry nearest
+    /// the ship among the bearings around the destination, kept while it
+    /// stays clear, and the pilot's entry when no bearing is clear. The
+    /// pilot's own flight keeps its entry, which its detours and the arrival
+    /// rule at the destination's radius do not need clear.
     pub(super) fn learned_entry(
         &mut self,
         o: &MissionObservationV1,

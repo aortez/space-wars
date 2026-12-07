@@ -6,7 +6,7 @@ fn shove(world: &mut PhysicsWorld, spaceling: &SpacelingAssembly, strength: f32)
     assert!(world.apply_impulse_at_point(
         spaceling.body(),
         Vec2::new(4.0, 6.0) * (mass * strength),
-        motion.position + Vec2::new(0.0, 0.6),
+        motion.position + Vec2::new(0.0, spaceling.spec().half_segment),
         true,
     ));
 }
@@ -45,7 +45,10 @@ fn small_shove_preserves_balance_but_large_shove_disables_control() {
         "no countersteering, self-righting, or pose snap"
     );
     assert_eq!(snapshot.knockdowns, 1);
-    assert!(snapshot.last_knockdown.unwrap().angular_speed >= 8.0);
+    assert!(
+        snapshot.last_knockdown.unwrap().angular_speed
+            >= spaceling.spec().balance.knockdown_angular_speed
+    );
 }
 
 #[test]
@@ -393,7 +396,7 @@ fn running_jump_preserves_the_launch_frame_when_the_platform_changes_speed() {
 }
 
 #[test]
-fn small_pilot_runs_both_ways_on_modest_slopes_and_lands_upright() {
+fn runs_both_ways_on_modest_slopes_and_lands_upright() {
     for angle in [-0.35, 0.35] {
         for direction in [-1.0, 1.0] {
             let (mut world, _) = floor_fixture(angle, Vec2::ZERO);
@@ -403,17 +406,7 @@ fn small_pilot_runs_both_ways_on_modest_slopes_and_lands_upright() {
                 SPACELING,
                 Vec2::Y * 0.48,
                 0.0,
-                SpacelingSpec {
-                    radius: 0.15,
-                    half_segment: 0.3,
-                    max_angular_speed: 10.0,
-                    angular_acceleration: 240.0,
-                    balance: SpacelingBalanceSpec {
-                        knockdown_angular_speed: 16.0,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
+                SpacelingSpec::default(),
             )
             .unwrap();
             settle(&mut world, &mut pilot);

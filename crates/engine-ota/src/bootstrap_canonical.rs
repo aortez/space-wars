@@ -35,10 +35,7 @@ impl CanonicalPlan {
             ("spacewars-trial.txt", UNPREPARED_TRIAL.into()),
             (
                 "spacewars-device.txt",
-                format!(
-                    "[all]\ninclude spacewars-profiles/{}.txt\n[all]\n",
-                    inputs.plan.profile
-                ),
+                super::device_selection(inputs.plan.board, &inputs.plan.profile),
             ),
             (
                 "spacewars-boot-id",

@@ -10,6 +10,9 @@ pub struct CandidateCheckCounts {
     pub required_site: usize,
     pub previously_rejected: usize,
     pub solar_cooldown: usize,
+    /// Within the reach of a tank that opposes the seat.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub guarded: usize,
     #[serde(skip_serializing_if = "is_zero")]
     pub cover_cooldown: usize,
     /// The following count directions; each surviving site has at most two.

@@ -12,7 +12,7 @@ impl DuckEvent {
         session: u64,
         seat: u8,
         arena: &mut ClockArena,
-        mut world: PhysicsWorld,
+        world: PhysicsWorld,
     ) -> Self {
         let layout = drain.layout();
         let mut duck = Self::with_player(Self::new(layout, seed), session, seat);
@@ -35,10 +35,9 @@ impl DuckEvent {
             attempts: 0,
             fallback: false,
         });
-        // Keep all bodies, contacts, and solver settings. Falling compensates
-        // its body's gravity scales; the duck keeps its calibrated acceleration
-        // and density-based buoyancy if a later event brings water here.
-        assert!(world.set_gravity(Vec2::new(0.0, -duck.movement.gravity)));
+        // Keep all bodies, contacts, and solver settings. The event's world
+        // pulls as the room does, and so does the duck.
+        debug_assert_eq!(world.gravity().y, -duck.movement.gravity);
         arena.adopt(Owner::Visit, world);
         duck.terrain.drain_floor = Some(drain);
         duck.preserve_arena_opacity(1.0);

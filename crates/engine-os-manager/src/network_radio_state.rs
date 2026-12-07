@@ -17,6 +17,20 @@ pub enum Suspension {
     ReadbackMismatch,
 }
 
+impl Suspension {
+    /// Raised for a change the service saw, not for one of its own radio
+    /// commands. Such a change is only a conflict for later automatic toggles.
+    pub fn observed(self) -> bool {
+        matches!(
+            self,
+            Self::ExternalRadioChange
+                | Self::ProfilesChanged
+                | Self::ManagerChanged
+                | Self::ObservationLost
+        )
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Witness {

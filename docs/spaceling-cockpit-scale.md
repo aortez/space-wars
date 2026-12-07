@@ -12,7 +12,8 @@ world position and orientation; rebuilding uses the same cabin drawing.
 capsule radius, half-segment and standing half-height. The capsule is now
 0.9 units tall and 0.3 wide, down from 1.8 and 0.6. Physics, render geometry,
 ground/clearance queries, bot foot positions and candidate flag positions use
-these dimensions. Standalone engine labs retain their larger default capsule.
+these dimensions. Since #894's step 4, the physics crate's default spaceling is
+this pilot, and the engine labs and Clock take it.
 
 The cockpit window is one unit in diameter. Its housing now encloses the
 window, within the pod's existing triangular collision hull. The attached pod

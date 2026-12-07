@@ -108,7 +108,8 @@ fn preview_replacement_resize_and_restart_cannot_leave_a_stale_drain_request() {
         } else {
             ClockFloorMode::EventOwned
         };
-        for elapsed in [0, 30, EVENT_CATALOG[source as usize].duration_ticks - 1] {
+        let end = crate::event_duration_ticks(source, ClockConfig::default().aspect_ratio);
+        for elapsed in [0, 30, end - 1] {
             let config = ClockConfig {
                 event_profile: ClockEventProfile::Off,
                 ..ClockConfig::default()

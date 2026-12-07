@@ -43,23 +43,23 @@ fn get_up_query_deferral_preserves_edges_and_release_cancels_pending_request() {
 
 fn prone_notch_at(angle: f32) -> (PhysicsWorld, SpacelingAssembly) {
     let (mut world, mut spaceling) = floor_fixture(0.0, Vec2::ZERO);
-    for (id, x) in [(3, -1.5), (4, 1.5)] {
+    for (id, x) in [(3, -0.75), (4, 0.75)] {
         let id = PhysicsId::new(id);
         assert!(world.insert_body(
             BodyId::new(id, BodyRole::PRIMARY),
             BodySpec {
                 kind: BodyKind::Fixed,
-                position: Vec2::new(x, 0.4),
+                position: Vec2::new(x, 0.2),
                 ..Default::default()
             },
             &[ColliderSpec::cuboid(
                 ColliderId::new(id, ColliderRole::PRIMARY, 0),
-                0.5,
-                0.4
+                0.25,
+                0.2
             )]
         ));
     }
-    world.set_pose(spaceling.body(), Vec2::new(0.0, 0.31), angle, true);
+    world.set_pose(spaceling.body(), Vec2::new(0.0, 0.16), angle, true);
     world.set_velocity(spaceling.body(), Vec2::ZERO, 0.0, true);
     spaceling.set_balance(&mut world, SpacelingBalance::KnockedDown);
     for _ in 0..8 {
@@ -132,13 +132,13 @@ fn low_ceiling_blocks_standing_but_allows_crawling_to_open_ground() {
         BodyId::new(roof, BodyRole::PRIMARY),
         BodySpec {
             kind: BodyKind::Fixed,
-            position: Vec2::new(0.0, 1.35),
+            position: Vec2::new(0.0, 0.675),
             ..Default::default()
         },
         &[ColliderSpec::cuboid(
             ColliderId::new(roof, ColliderRole::PRIMARY, 0),
-            2.5,
-            0.25
+            1.25,
+            0.125
         )],
     ));
     world.step(DT);
@@ -157,11 +157,11 @@ fn low_ceiling_blocks_standing_but_allows_crawling_to_open_ground() {
         let half_height =
             spaceling.spec.radius + spaceling.spec.half_segment * motion.angle.cos().abs();
         assert!(
-            motion.position.y + half_height <= 1.14,
+            motion.position.y + half_height <= 0.57,
             "must remain below the roof: {motion:?}"
         );
         assert!(
-            motion.position.y - half_height >= -0.04,
+            motion.position.y - half_height >= -0.02,
             "must remain above the floor: {motion:?}"
         );
     }
@@ -176,7 +176,7 @@ fn low_ceiling_blocks_standing_but_allows_crawling_to_open_ground() {
     }
     let snapshot = spaceling.snapshot(&world).unwrap();
     assert!(
-        snapshot.motion.position.x > 4.0,
+        snapshot.motion.position.x > 2.0,
         "must be able to crawl out: {snapshot:?}"
     );
     assert_eq!(snapshot.balance, SpacelingBalance::Balanced, "{snapshot:?}");
@@ -190,7 +190,7 @@ fn get_up_follows_rotating_moving_support_under_strong_gravity() {
     let floor = BodyId::new(FLOOR, BodyRole::PRIMARY);
     let parent = world.motion(floor).unwrap();
     world.set_velocity(floor, parent.linear_velocity, 0.25, true);
-    let position = parent.position + Vec2::Y.rotate_radians(parent.angle) * 0.81;
+    let position = parent.position + Vec2::Y.rotate_radians(parent.angle) * 0.66;
     world.set_pose(
         spaceling.body(),
         position,
@@ -205,14 +205,14 @@ fn get_up_follows_rotating_moving_support_under_strong_gravity() {
     );
     spaceling.set_balance(&mut world, SpacelingBalance::KnockedDown);
     for _ in 0..8 {
-        let gravity = Vec2::new(0.0, -180.0).rotate_radians(world.motion(floor).unwrap().angle);
+        let gravity = Vec2::new(0.0, -90.0).rotate_radians(world.motion(floor).unwrap().angle);
         spaceling.up = gravity.normalized() * -1.0;
         world.apply_velocity_delta(spaceling.body(), gravity * DT, true);
         world.step(DT);
     }
     assert!(spaceling.snapshot(&world).unwrap().grounded());
     for _ in 0..180 {
-        let gravity = Vec2::new(0.0, -180.0).rotate_radians(world.motion(floor).unwrap().angle);
+        let gravity = Vec2::new(0.0, -90.0).rotate_radians(world.motion(floor).unwrap().angle);
         tick(
             &mut world,
             &mut spaceling,
@@ -310,90 +310,80 @@ fn get_up_does_not_provide_an_airborne_or_zero_gravity_boost() {
 
 #[test]
 fn a_prone_pilot_can_get_up_when_braced_in_a_steep_notch() {
-    for scale in [0.5, 1.0] {
-        let mut world = PhysicsWorld::new(PhysicsWorldConfig::default());
-        for (index, side) in [-1.0_f32, 1.0].into_iter().enumerate() {
-            let id = PhysicsId::new(10 + index as u64);
-            let angle = side * std::f32::consts::FRAC_PI_3;
-            let normal = Vec2::Y.rotate_radians(angle);
-            world.insert_body(
-                BodyId::new(id, BodyRole::PRIMARY),
-                BodySpec {
-                    kind: BodyKind::Fixed,
-                    position: -normal * 0.5,
-                    angle,
-                    ..Default::default()
-                },
-                &[ColliderSpec::cuboid(
-                    ColliderId::new(id, ColliderRole::PRIMARY, 0),
-                    10.0,
-                    0.5,
-                )],
-            );
-        }
-        let spec = SpacelingSpec {
-            radius: 0.3 * scale,
-            half_segment: 0.6 * scale,
-            balance: SpacelingBalanceSpec {
-                knockdown_angular_speed: 8.0 / scale,
+    let mut world = PhysicsWorld::new(PhysicsWorldConfig::default());
+    for (index, side) in [-1.0_f32, 1.0].into_iter().enumerate() {
+        let id = PhysicsId::new(10 + index as u64);
+        let angle = side * std::f32::consts::FRAC_PI_3;
+        let normal = Vec2::Y.rotate_radians(angle);
+        world.insert_body(
+            BodyId::new(id, BodyRole::PRIMARY),
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: -normal * 0.5,
+                angle,
                 ..Default::default()
             },
-            ..Default::default()
-        };
-        let mut pilot = SpacelingAssembly::insert(
-            &mut world,
-            SPACELING,
-            Vec2::Y * (spec.radius * 2.0 + spec.half_segment * 3.0_f32.sqrt() + 0.02),
-            std::f32::consts::FRAC_PI_2,
-            spec,
-        )
-        .unwrap();
-        pilot.set_balance(&mut world, SpacelingBalance::KnockedDown);
-        for _ in 0..60 {
-            tick(&mut world, &mut pilot, SpacelingControl::default(), GRAVITY);
-        }
-        let before = pilot.snapshot(&world).unwrap();
-        assert!(before.needs_get_up(), "{before:?}");
-        assert!(
-            !before.grounded(),
-            "steep walls are not walking support: {before:?}"
+            &[ColliderSpec::cuboid(
+                ColliderId::new(id, ColliderRole::PRIMARY, 0),
+                10.0,
+                0.5,
+            )],
         );
-        assert!(before.contacts >= 2, "{before:?}");
-        assert!(before.motion.linear_velocity.length() < 0.1, "{before:?}");
-        pilot.apply_control(
+    }
+    let spec = SpacelingSpec::default();
+    let mut pilot = SpacelingAssembly::insert(
+        &mut world,
+        SPACELING,
+        Vec2::Y * (spec.radius * 2.0 + spec.half_segment * 3.0_f32.sqrt() + 0.02),
+        std::f32::consts::FRAC_PI_2,
+        spec,
+    )
+    .unwrap();
+    pilot.set_balance(&mut world, SpacelingBalance::KnockedDown);
+    for _ in 0..60 {
+        tick(&mut world, &mut pilot, SpacelingControl::default(), GRAVITY);
+    }
+    let before = pilot.snapshot(&world).unwrap();
+    assert!(before.needs_get_up(), "{before:?}");
+    assert!(
+        !before.grounded(),
+        "steep walls are not walking support: {before:?}"
+    );
+    assert!(before.contacts >= 2, "{before:?}");
+    assert!(before.motion.linear_velocity.length() < 0.1, "{before:?}");
+    pilot.apply_control(
+        &mut world,
+        SpacelingControl {
+            jump_held: true,
+            ..Default::default()
+        },
+        GRAVITY,
+        DT,
+    );
+    assert_eq!(
+        pilot.get_up_result,
+        SpacelingGetUpResult::Started,
+        "{before:?}"
+    );
+    for _ in 0..120 {
+        tick(
             &mut world,
+            &mut pilot,
             SpacelingControl {
                 jump_held: true,
                 ..Default::default()
             },
             GRAVITY,
-            DT,
         );
-        assert_eq!(
-            pilot.get_up_result,
-            SpacelingGetUpResult::Started,
-            "scale={scale}: {before:?}"
-        );
-        for _ in 0..120 {
-            tick(
-                &mut world,
-                &mut pilot,
-                SpacelingControl {
-                    jump_held: true,
-                    ..Default::default()
-                },
-                GRAVITY,
-            );
-        }
-        let after = pilot.snapshot(&world).unwrap();
-        assert_eq!(
-            after.get_up_result,
-            SpacelingGetUpResult::Succeeded,
-            "{after:?}"
-        );
-        assert!(!after.needs_get_up(), "{after:?}");
-        assert_eq!(after.jumps, 0);
     }
+    let after = pilot.snapshot(&world).unwrap();
+    assert_eq!(
+        after.get_up_result,
+        SpacelingGetUpResult::Succeeded,
+        "{after:?}"
+    );
+    assert!(!after.needs_get_up(), "{after:?}");
+    assert_eq!(after.jumps, 0);
 }
 
 #[test]
@@ -407,11 +397,7 @@ fn ceiling_and_vertical_wall_contacts_do_not_grant_a_get_up_boost() {
             SPACELING,
             normal * 0.16,
             angle + std::f32::consts::FRAC_PI_2,
-            SpacelingSpec {
-                radius: 0.15,
-                half_segment: 0.3,
-                ..Default::default()
-            },
+            SpacelingSpec::default(),
         )
         .unwrap();
         pilot.set_balance(&mut world, SpacelingBalance::KnockedDown);

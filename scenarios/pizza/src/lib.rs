@@ -33,6 +33,7 @@ use engine_gravity::{
     GravityBackend, GravityConfig, GravityId, GravityParticipant, GravitySolver,
     GravitySourceShape, GravityStepMetrics,
 };
+use engine_material::WOOD;
 use engine_rapier::world::{
     BodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec, PhysicsId,
     PhysicsStepMetrics, PhysicsWorld, PhysicsWorldConfig,
@@ -48,21 +49,48 @@ pub const DEFAULT_BENCHMARK_BALLS: usize = 300;
 pub const MIN_SPAWN_RATE: f32 = 0.01;
 pub const MAX_SPAWN_RATE: f32 = 0.99;
 
-const GRAVITY: f32 = 0.0005;
-const GRAVITY_SOFTENING: f32 = 0.000_001;
+/// The playfield's longest side, m. The directional event pulls the ground's
+/// 18 m/s², 0.3 of it a second².
+const FIELD: f32 = 60.0;
+/// The world's gravitational constant, m³/(t·s²): Spacewars' pull per 60 Hz
+/// tick, `engine_core::constants::GRAVITY`, over a second.
+const GRAVITATIONAL_CONSTANT: f32 = 60.0 * engine_core::constants::GRAVITY;
+/// The balls' pull on each other in one update: the constant times the
+/// physics' step, `G·dt`.
+const GRAVITY: f32 = GRAVITATIONAL_CONSTANT * WORLD_TIME_SCALE / FIXED_HZ as f32;
+/// How hard every ball pulls at its surface, m/s², whatever its size. Pizza's
+/// balls have always pulled 1/30 of the playfield's longest side a second² of
+/// physics time.
+const SURFACE_PULL: f32 = FIELD / 30.0;
+/// How deep each ball's disc of wood is, m, about 3.54. At this depth the
+/// world's constant gives every ball `SURFACE_PULL` at its surface, and a
+/// ball's mass goes with the square of its radius as it always has, so the
+/// depth keeps Pizza's play as it was.
+///
+/// Wooden spheres are the alternative. Their mass goes with the cube of the
+/// radius, and they change the play. At 16:9 with seed 7, 3 s into ordinary
+/// play, they had left 40 balls rather than 127. Over seeds 1 to 20, a median
+/// of 2,048 balls had exploded by 10 s rather than 902, and 37,882 by 60 s
+/// rather than 26,722. The capacity lab's mixed fixture exploded 1,368 times
+/// rather than 3,924.
+const BALL_DEPTH: f32 =
+    SURFACE_PULL / (GRAVITATIONAL_CONSTANT * WOOD.density * std::f32::consts::PI);
+const GRAVITY_SOFTENING: f32 = 0.000_06;
 const WALL_ELASTICITY: f32 = 0.9;
-const WALL_FUDGE: f32 = 0.000_01;
+const WALL_FUDGE: f32 = 0.000_6;
 const COLLISION_ELASTICITY: f32 = 0.9;
 const DAMAGE_SCALAR: f32 = 0.01;
-const MIN_BALL_RADIUS: f32 = 0.002;
-const MIN_FRAGMENT_RADIUS: f32 = 0.0002;
-const MAX_RANDOM_BALL_RADIUS: f32 = 0.08;
-const MIN_RANDOM_BALL_RADIUS: f32 = 0.01;
+const MIN_BALL_RADIUS: f32 = 0.12;
+const MIN_FRAGMENT_RADIUS: f32 = 0.012;
+const MAX_RANDOM_BALL_RADIUS: f32 = 4.8;
+const MIN_RANDOM_BALL_RADIUS: f32 = 0.6;
 const EXPLOSION_DIVISIONS: usize = 2;
 const EXPLOSION_VELOCITY_FACTOR: f32 = 0.1;
 const EXPLOSION_SIZE_FACTOR: f32 = 1.5;
 const EXPLOSION_PARENT_VELOCITY_FACTOR: f32 = 0.5;
-const CURSOR_FORCE: f32 = 0.05;
+/// The hand's pull on a held ball, m²/s. The ball heads for the pointer at this
+/// over its radius squared, times the pointer's distance up to one radius.
+const CURSOR_PULL: f32 = 180.0;
 const CURSOR_SMOOTHING: f32 = 0.80;
 const WORLD_TIME_SCALE: f32 = 0.9;
 const CURSOR_TIME_SCALE: f32 = 3.0;
@@ -213,13 +241,13 @@ impl PizzaBounds {
         };
         if aspect_ratio >= 1.0 {
             Self {
-                width: 1.0,
-                height: 1.0 / aspect_ratio,
+                width: FIELD,
+                height: FIELD / aspect_ratio,
             }
         } else {
             Self {
-                width: aspect_ratio,
-                height: 1.0,
+                width: FIELD * aspect_ratio,
+                height: FIELD,
             }
         }
     }
@@ -333,8 +361,9 @@ impl BallState {
         }
     }
 
+    /// A ball is a disc of wood `BALL_DEPTH` deep, t.
     fn mass(self) -> f32 {
-        self.radius * self.radius
+        WOOD.density * BALL_DEPTH * std::f32::consts::PI * self.radius * self.radius
     }
 }
 
@@ -448,9 +477,9 @@ impl PizzaState {
         );
         let angle = self.rng.random::<f32>() * std::f32::consts::TAU;
         let speed = match benchmark.workload {
-            PizzaBenchmarkWorkload::Sparse => self.rng.random_range(0.02..=0.10),
+            PizzaBenchmarkWorkload::Sparse => self.rng.random_range(1.2..=6.0),
             PizzaBenchmarkWorkload::Dense | PizzaBenchmarkWorkload::Churn => {
-                self.rng.random_range(0.0..=0.035)
+                self.rng.random_range(0.0..=2.1)
             }
         };
         let color = random_color(&mut self.rng);
@@ -721,7 +750,8 @@ impl PizzaState {
         } else {
             Vec2::ZERO
         };
-        let target_velocity = direction * (CURSOR_FORCE / ball.mass()) * distance.min(ball.radius);
+        let target_velocity =
+            direction * (CURSOR_PULL / (ball.radius * ball.radius)) * distance.min(ball.radius);
         self.cursor_velocity =
             self.cursor_velocity * CURSOR_SMOOTHING + target_velocity * (1.0 - CURSOR_SMOOTHING);
         let ball = &mut self.balls[ball_index];
@@ -757,13 +787,13 @@ impl PizzaState {
 }
 
 fn wall_thickness(bounds: PizzaBounds) -> f32 {
-    (bounds.width.min(bounds.height) * 0.02).max(0.001)
+    (bounds.width.min(bounds.height) * 0.02).max(0.06)
 }
 
 fn create_physics_world(config: &PizzaConfig) -> PhysicsWorld {
     let mut physics = PhysicsWorld::new(PhysicsWorldConfig {
         gravity: Vec2::ZERO,
-        length_unit: config.bounds.width.min(config.bounds.height).max(0.001),
+        length_unit: config.bounds.width.min(config.bounds.height).max(0.06),
         solver_iterations: 4,
         internal_stabilization_iterations: 1,
         max_ccd_substeps: 1,
@@ -840,7 +870,8 @@ fn ball_collider_id(id: u64) -> ColliderId {
 
 fn insert_physics_ball(physics: &mut PhysicsWorld, ball: BallState, held: bool, ccd: bool) -> bool {
     let mut collider = ColliderSpec::ball(ball_collider_id(ball.id), ball.radius);
-    collider.density = 1.0;
+    // Rapier's disc of this density weighs what the ball does.
+    collider.density = WOOD.density * BALL_DEPTH;
     collider.friction = 0.3;
     collider.restitution = COLLISION_ELASTICITY;
     physics.insert_body(
@@ -1395,14 +1426,14 @@ mod tests {
             },
             7,
         );
-        step(&mut state, &[pointer(0.5, 0.25, PointerPhase::Press)]);
+        step(&mut state, &[pointer(30.0, 15.0, PointerPhase::Press)]);
         assert_eq!(state.balls.len(), 1);
         assert!(state.balls[0].invincible);
         assert!(!state.balls[0].moving);
 
-        step(&mut state, &[pointer(0.7, 0.25, PointerPhase::Drag)]);
+        step(&mut state, &[pointer(42.0, 15.0, PointerPhase::Drag)]);
         assert!(state.balls[0].velocity.x > 0.0);
-        step(&mut state, &[pointer(0.7, 0.25, PointerPhase::Release)]);
+        step(&mut state, &[pointer(42.0, 15.0, PointerPhase::Release)]);
         assert!(!state.balls[0].invincible);
         assert!(state.balls[0].moving);
         assert!(state.balls[0].velocity.x > 0.0);
@@ -1417,14 +1448,14 @@ mod tests {
             },
             7,
         );
-        step(&mut state, &[pointer(0.5, 0.25, PointerPhase::Press)]);
-        step(&mut state, &[pointer(0.7, 0.25, PointerPhase::Drag)]);
+        step(&mut state, &[pointer(30.0, 15.0, PointerPhase::Press)]);
+        step(&mut state, &[pointer(42.0, 15.0, PointerPhase::Drag)]);
         assert!(state.balls[0].velocity.x > 0.0);
         let tick = state.tick;
 
         PizzaScenario::step(
             &mut state,
-            &[pointer(0.7, 0.25, PointerPhase::Cancel)],
+            &[pointer(42.0, 15.0, PointerPhase::Cancel)],
             Duration::ZERO,
         );
 
@@ -1437,12 +1468,12 @@ mod tests {
 
     #[test]
     fn collision_separates_by_mass_and_applies_damage() {
-        let mut left = BallState::new(1, Vec2::new(0.4, 0.3), 0.08, Color::RED);
-        let mut right = BallState::new(2, Vec2::new(0.5, 0.3), 0.04, Color::BLUE);
-        left.velocity = Vec2::new(0.03, 0.0);
-        right.velocity = Vec2::new(-0.01, 0.0);
+        let mut left = BallState::new(1, Vec2::new(24.0, 18.0), 4.8, Color::RED);
+        let mut right = BallState::new(2, Vec2::new(30.0, 18.0), 2.4, Color::BLUE);
+        left.velocity = Vec2::new(1.8, 0.0);
+        right.velocity = Vec2::new(-0.6, 0.0);
         collide_balls(&mut left, &mut right);
-        assert!(left.position.distance_to(right.position) >= left.radius + right.radius - 1.0e-6);
+        assert!(left.position.distance_to(right.position) >= left.radius + right.radius - 6.0e-5);
         assert!(left.hp < left.radius);
         assert!(right.hp < right.radius);
     }
@@ -1456,10 +1487,10 @@ mod tests {
             },
             11,
         );
-        let mut left = state.allocate_ball(Vec2::new(0.40, 0.30), 0.08, Color::RED);
-        let mut right = state.allocate_ball(Vec2::new(0.50, 0.30), 0.04, Color::BLUE);
-        left.velocity = Vec2::new(0.03, 0.0);
-        right.velocity = Vec2::new(-0.01, 0.0);
+        let mut left = state.allocate_ball(Vec2::new(24.0, 18.0), 4.8, Color::RED);
+        let mut right = state.allocate_ball(Vec2::new(30.0, 18.0), 2.4, Color::BLUE);
+        left.velocity = Vec2::new(1.8, 0.0);
+        right.velocity = Vec2::new(-0.6, 0.0);
         state.push_ball(left);
         state.push_ball(right);
 
@@ -1469,7 +1500,7 @@ mod tests {
 
         assert!(state.balls[0].hp < state.balls[0].radius);
         assert!(state.balls[1].hp < state.balls[1].radius);
-        assert!(state.balls[0].position.distance_to(state.balls[1].position) > 0.10);
+        assert!(state.balls[0].position.distance_to(state.balls[1].position) > 6.0);
         assert_eq!(
             state.physics.as_ref().unwrap().body_count(),
             state.balls.len() + 1
@@ -1485,13 +1516,13 @@ mod tests {
             },
             3,
         );
-        let mut ball = state.allocate_ball(Vec2::new(0.5, 0.25), 0.08, Color::GREEN);
+        let mut ball = state.allocate_ball(Vec2::new(30.0, 15.0), 4.8, Color::GREEN);
         ball.hp = 0.0;
         state.push_ball(ball);
         explode_dead_balls(&mut state);
         assert!(!state.balls.is_empty());
         assert!(state.balls.len() <= MAX_BALLS);
-        assert!(state.balls.iter().all(|fragment| fragment.radius < 0.08));
+        assert!(state.balls.iter().all(|fragment| fragment.radius < 4.8));
         assert_eq!(
             state.physics.as_ref().unwrap().body_count(),
             state.balls.len() + 1
@@ -1503,9 +1534,9 @@ mod tests {
         let mut state = PizzaScenario::init(PizzaConfig::default(), 0);
         state.set_aspect_ratio(2.0);
         let frame = PizzaScenario::render_frame(&state);
-        assert_eq!(frame.camera.center, RenderPoint::new(0.5, 0.25));
-        assert_eq!(frame.camera.height, 0.5);
-        assert_eq!(frame.camera.visible_width(2.0), 1.0);
+        assert_eq!(frame.camera.center, RenderPoint::new(30.0, 15.0));
+        assert_eq!(frame.camera.height, 30.0);
+        assert_eq!(frame.camera.visible_width(2.0), 60.0);
         assert_eq!(
             state.physics.as_ref().unwrap().body_count(),
             state.balls.len() + 1
@@ -1550,8 +1581,8 @@ mod tests {
         };
         let mut state =
             PizzaScenario::init(PizzaConfig::benchmark(benchmark, PizzaBounds::default()), 7);
-        let position = Vec2::new(0.5, 0.25);
-        let velocity = Vec2::new(0.1, 0.0);
+        let position = Vec2::new(30.0, 15.0);
+        let velocity = Vec2::new(6.0, 0.0);
         let ball_id = state.balls[0].id;
         state.balls[0].position = position;
         state.balls[0].velocity = velocity;
@@ -1562,7 +1593,7 @@ mod tests {
         step(&mut state, &[]);
 
         let expected = position + velocity * (FIXED_DT.as_secs_f32() * WORLD_TIME_SCALE);
-        assert!(state.balls[0].position.distance_to(expected) < 1.0e-6);
+        assert!(state.balls[0].position.distance_to(expected) < 6.0e-5);
     }
 
     #[test]
@@ -1604,7 +1635,7 @@ mod tests {
     #[test]
     fn normal_play_bounds_gravity_between_overlapping_centers() {
         // Overlapping fragments can bring two centers this close together.
-        let positions = [Vec2::new(0.5, 0.25), Vec2::new(0.5 + 2.6e-6, 0.25)];
+        let positions = [Vec2::new(30.0, 15.0), Vec2::new(30.0 + 1.56e-4, 15.0)];
         let mut normal = PizzaScenario::init(
             PizzaConfig {
                 desired_ball_count: 0,
@@ -1613,7 +1644,7 @@ mod tests {
             7,
         );
         for position in positions {
-            let ball = normal.allocate_ball(position, 0.003, Color::WHITE);
+            let ball = normal.allocate_ball(position, 0.18, Color::WHITE);
             normal.push_ball(ball);
         }
         apply_gravity_to_physics(&mut normal);
@@ -1634,16 +1665,16 @@ mod tests {
         );
         for (ball, position) in benchmark.balls.iter_mut().zip(positions) {
             ball.position = position;
-            ball.radius = 0.003;
+            ball.radius = 0.18;
             ball.velocity = Vec2::ZERO;
         }
         apply_gravity_to_classic(&mut benchmark);
 
         for ball in &normal.balls {
-            assert!(ball.velocity.length() < 1.0e-5, "{:?}", ball.velocity);
+            assert!(ball.velocity.length() < 6.0e-4, "{:?}", ball.velocity);
         }
         for ball in &benchmark.balls {
-            assert!(ball.velocity.length() > 100.0, "{:?}", ball.velocity);
+            assert!(ball.velocity.length() > 6_000.0, "{:?}", ball.velocity);
         }
     }
 

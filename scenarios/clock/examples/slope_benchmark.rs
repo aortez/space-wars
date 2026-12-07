@@ -1,6 +1,6 @@
 //! Deterministic fixed-slope and moving-floor lab, simulation only. No timing
 //! assertion, sleep, renderer, or additional live scenario.
-use engine_water::{Boundary, PoolSpec, WaterConfig, WaterWorld};
+use engine_water::{Boundary, PoolSpec, WaterWorld};
 use scenario_clock::water_fixture::ResponsiveFloorFixture;
 use std::{hint::black_box, time::Instant};
 
@@ -19,7 +19,7 @@ fn main() {
         for sloped in [false, true] {
             let dx = 160.0 / n as f64;
             let mut water = WaterWorld::new(
-                WaterConfig::default(),
+                scenario_clock::water_fixture::bed_water(),
                 vec![PoolSpec {
                     left: 0.0,
                     column_width: dx,

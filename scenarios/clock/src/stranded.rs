@@ -102,11 +102,13 @@ const PUFF_TICKS: u64 = SECOND;
 /// How far above where it stood it hovers with nowhere to stand, and how far
 /// and how often it bobs there, in the fight's units and seconds, and the
 /// longest its jetpack holds it aloft with nowhere to go before its beam
-/// comes.
+/// comes: about twice as long as Falling lasts on the cabinet, which it
+/// hovers through when its block drops away, and as Falling's at another
+/// display's pace, `Layout::room_ticks`.
 const HOVER_RISE: f32 = 3.0;
 const HOVER_BOB: f32 = 0.3;
 const HOVER_BOB_SECONDS: f32 = 1.2;
-const HOVER_TICKS: u64 = 10 * SECOND;
+const HOVER_TICKS: u64 = 22 * SECOND;
 /// How long it stands on a digit block before it moves on, and on the floor
 /// between its walks there.
 const BLOCK_STAY: RangeInclusive<u64> = 6 * SECOND..=14 * SECOND;
@@ -184,24 +186,27 @@ const PERCH_FRICTION: f32 = 0.65;
 /// down, and how often it looks again while it runs from them.
 const DODGE_REACTION: u64 = SECOND / 5;
 const DODGE_LOOK: u64 = SECOND / 20;
-/// How far ahead it reckons where the bars come down, in seconds.
-const DODGE_AHEAD: f32 = 1.5;
+/// How far ahead it reckons where the bars come down, in seconds. The bars'
+/// times here, and their speeds, are those they had at the room's old pull,
+/// 85 m/s² on the cabinet, slowed by sqrt(85 / 18), 2.17, as the bars are,
+/// and they go with another display's pace as the bars do,
+/// `Layout::room_pace`.
+const DODGE_AHEAD: f32 = 3.3;
 /// How far clear of a bar it means to be, in units of its fight.
 const DODGE_CLEAR: f32 = 0.5;
 /// The share of its walking speed it counts on running at.
 const DODGE_PACE: f32 = 0.85;
 /// A bar's cell on the floor slower than this, in units of the fight a
 /// second, lies in its way rather than coming at it.
-const BAR_REST: f32 = 2.0;
+const BAR_REST: f32 = 0.92;
 /// How far ahead a bar's cell along the floor is reckoned to slide, in
 /// seconds.
-const SLIDE_AHEAD: f32 = 0.4;
-/// How fast Falling's bars fall, in world units a second squared.
-const BAR_FALL: f32 = crate::arena::MECHANICS_GRAVITY;
+const SLIDE_AHEAD: f32 = 0.87;
 /// A blow that changes its velocity by this many times what knocks it down
-/// kills it: about what a bar falling from the face onto it squarely gives,
-/// where one that bounced, slid or glanced off it knocks it down.
-const LETHAL: f32 = 5.0;
+/// kills it: about what a bar falling from the face onto it squarely gives
+/// at the room's pull on the cabinet, where one that bounced, slid or glanced
+/// off it knocks it down. It goes with the bars' pace elsewhere.
+const LETHAL: f32 = 2.3;
 /// How long it lies still on the floor dead before it turns to dirt, how
 /// long that takes, and the longest it lies anywhere before it does.
 const LIE_TICKS: u32 = FIXED_HZ;
@@ -515,8 +520,6 @@ pub(crate) struct Stranded {
     /// Its body, which stands and walks as the physics crate's spaceling
     /// does, and which its jetpack and its beam carry past everything.
     spaceling: SpacelingAssembly,
-    /// The world's pull its body's fall was last scaled against.
-    pull: Option<f32>,
     /// What its body is told at the next step.
     control: SpacelingControl,
     /// Where its feet are, and its angle from upright.
@@ -602,7 +605,6 @@ impl Stranded {
             phase: Phase::Standing,
             since: 0,
             spaceling,
-            pull: None,
             control: SpacelingControl::default(),
             feet,
             angle,
@@ -728,7 +730,7 @@ impl Stranded {
     /// without a place for as long as its jetpack holds it up, when its beam
     /// comes.
     fn hover(&mut self, world: &mut PhysicsWorld) {
-        if self.age - self.placed >= HOVER_TICKS {
+        if self.age - self.placed >= self.layout.room_ticks(HOVER_TICKS) {
             self.leave(world, Departure::NoPlace);
         } else if !matches!(self.place, Place::Air(_)) {
             let aloft = self.feet + Vec2::Y * (HOVER_RISE * self.scale);
@@ -774,7 +776,6 @@ impl Stranded {
             let middle = self.feet + Vec2::Y * (spec.half_height() + LANDING_GAP * self.scale);
             self.spaceling = SpacelingAssembly::insert(world, entity, middle, 0.0, spec)
                 .expect("the room kept for a stranded spaceling");
-            self.pull = None;
         }
         self.settle(raining, flagged);
     }
@@ -1077,12 +1078,8 @@ impl Stranded {
                 world.set_next_kinematic_pose(body, self.middle(feet, 0.0), 0.0);
             }
             _ => {
-                // It keeps its fight's fall, whoever set the world's.
-                let pull = -world.gravity().y;
-                if self.pull != Some(pull) {
-                    assert!(world.set_gravity_scale(body, self.fall / pull, true));
-                    self.pull = Some(pull);
-                }
+                // The world pulls as its fight fell.
+                debug_assert_eq!(-world.gravity().y, self.fall);
                 // Dead, nothing holds it up or rights it.
                 if self.phase != Phase::Dead {
                     self.spaceling.apply_control(
@@ -1193,7 +1190,11 @@ impl Stranded {
                 if out {
                     return Some(Gone::Lost);
                 }
-                if blow >= LETHAL * spec(self.scale).balance.knockdown_velocity_change {
+                if blow
+                    >= LETHAL
+                        * self.layout.room_pace()
+                        * spec(self.scale).balance.knockdown_velocity_change
+                {
                     // Limp, it takes the friction a body comes to rest by,
                     // for its grip was its controller's.
                     self.spaceling.go_limp(world);
@@ -1217,7 +1218,7 @@ impl Stranded {
 
     /// Its jetpack leaves a puff of smoke behind it.
     fn smoke(&mut self) {
-        let nozzle = Vec2::new(-self.facing * 0.33, -0.9) * (survivor::PILOT_SCALE * self.scale);
+        let nozzle = Vec2::new(-self.facing * 0.33, -0.9) * (survivor::SUIT_SCALE * self.scale);
         self.puffs.push(Puff {
             point: self.middle(self.feet, self.angle) + nozzle.rotate_radians(self.angle),
             tick: self.age,
@@ -1417,13 +1418,18 @@ impl Stranded {
         // floor it sweeps, widened by its reach and the spaceling's, and the
         // seconds before it gets there.
         let mut threats: Vec<(f32, f32, f32)> = Vec::new();
+        // The bars fall at the world's pull, as it does, and at the room's
+        // pace.
+        let fall = -world.gravity().y;
+        let pace = self.layout.room_pace();
+        let (rest, slide_ahead, ahead) = (BAR_REST * pace, SLIDE_AHEAD / pace, DODGE_AHEAD / pace);
         for (cell, velocity, reach) in bars(world, around.surfaces) {
             let low = cell.y - reach;
             if cell.y + reach < floor {
                 continue;
             }
             let wide = reach + walker.radius + DODGE_CLEAR * self.scale;
-            if low <= floor + 0.5 * reach && velocity.length() < BAR_REST * self.scale {
+            if low <= floor + 0.5 * reach && velocity.length() < rest * self.scale {
                 // It cannot run through a cell lying on the floor.
                 if cell.x + wide < x {
                     left = left.max(cell.x + reach + walker.radius);
@@ -1438,15 +1444,15 @@ impl Stranded {
                     0.0
                 } else {
                     let up = velocity.y;
-                    (up + (up * up + 2.0 * BAR_FALL * above).sqrt()) / BAR_FALL
+                    (up + (up * up + 2.0 * fall * above).sqrt()) / fall
                 }
             };
             let (start, end) = if low <= head {
-                (0.0, SLIDE_AHEAD)
+                (0.0, slide_ahead)
             } else {
                 (down_to(head), down_to(floor))
             };
-            if start > DODGE_AHEAD {
+            if start > ahead {
                 continue;
             }
             let (from, to) = (cell.x + velocity.x * start, cell.x + velocity.x * end);

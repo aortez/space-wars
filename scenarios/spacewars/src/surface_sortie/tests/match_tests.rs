@@ -116,7 +116,7 @@ fn vitals(state: &SurfaceSortieState, seat: usize) -> match_rules::PilotVitals {
 }
 
 fn external(state: &mut SurfaceSortieState, seat: usize, position: Vec2) {
-    state.pilots[seat].body = Some(
+    state.pilots[seat].set_on_foot(
         SpacelingAssembly::insert(
             &mut state.world.physics.world,
             pilot_physics_id(PlayerId::from_index(seat).unwrap()),
@@ -514,7 +514,7 @@ fn fast_external_pilot_impact_uses_its_pre_solver_velocity() {
         ship.omega = 0.0;
     }
     external(&mut state, 0, position);
-    let body = state.pilots[0].body.as_ref().unwrap().body();
+    let body = state.pilots[0].body().unwrap().body();
     state
         .world
         .physics

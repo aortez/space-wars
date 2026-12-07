@@ -63,7 +63,8 @@ fn every_font_survives_physical_events_time_changes_and_recovery() {
         ] {
             let mut state = ready(font);
             state.preview_event(kind);
-            for tick in 0..2600 {
+            // Rain, the longest of these, lasts 3924 ticks.
+            for tick in 0..4000 {
                 if tick == 90 {
                     state.apply_reading(ClockReading::new(0, 1, 0).unwrap(), false);
                 }
@@ -122,7 +123,8 @@ fn font_changes_wait_for_effects_and_do_not_advance_paused_physics() {
         assert_eq!(state.segments(), before);
         assert_eq!((state.body_count(), state.collider_count()), counts);
         assert_eq!(state.simulation_tick(), tick);
-        for _ in 0..2600 {
+        // Rain, the longest of these, lasts 3924 ticks.
+        for _ in 0..4000 {
             if state.event_kind().is_none() {
                 break;
             }

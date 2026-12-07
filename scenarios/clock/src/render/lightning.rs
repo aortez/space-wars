@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::rain::RainEvent;
-use crate::rain::lightning::Strike;
+use crate::rain::lightning::{SPARK_SLOWING, Strike};
 use frame::{DOOR_LAYER, FRAME_LAYER};
 
 #[cfg(test)]
@@ -43,10 +43,10 @@ const FORK_WIDTH: f32 = 0.6;
 const SPOT_RADII: [f32; 5] = [0.12, 0.25, 0.42, 0.64, 0.92];
 const SPOT_ALPHA: f32 = 0.1;
 /// A spark is a short streak: how far behind it its tail trails and how far
-/// ahead its head runs, in seconds of its flight, and half its width, in
-/// cells.
-const SPARK_TAIL: f32 = 0.045;
-const SPARK_HEAD: f32 = 0.025;
+/// ahead its head runs, in seconds of its flight, 0.045 and 0.025 at the old
+/// pull, and half its width, in cells.
+const SPARK_TAIL: f32 = 0.045 * SPARK_SLOWING;
+const SPARK_HEAD: f32 = 0.025 * SPARK_SLOWING;
 const SPARK_HALF: f32 = 0.07;
 
 /// The flash's light, and how far toward it each layer's opaque things go

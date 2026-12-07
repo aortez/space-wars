@@ -4,7 +4,7 @@ use engine_rapier::world::ConnectivityGrid;
 
 impl SurfaceSortieState {
     pub fn recovery_connectivity_diagnostics(&self, player: usize) -> Value {
-        let Some(body) = self.pilots.get(player).and_then(|p| p.body.as_ref()) else {
+        let Some(body) = self.pilots.get(player).and_then(|p| p.body()) else {
             return json!({"unavailable":"no on-foot actor"});
         };
         if self.world.physics.material_queries_dirty {

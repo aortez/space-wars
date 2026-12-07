@@ -54,7 +54,7 @@ support at the held point.
   predicate refuses it), `OutOfReach`, or `Overloaded`. Overloaded means either
   the static pull exceeds the grip, or the body parted while the legs pulled at
   their limit, as when rounding a corner too fast for a weak grip. A spider that
-  lost its hold waits 0.15 s before catching again.
+  lost its hold waits its re-catch delay before catching again.
 
 While the legs, the line's give or the reel carry the spider, it asks the world
 to carry its weight through the next step (`PhysicsWorld::carry_weight`). That
@@ -62,8 +62,8 @@ step applies the whole weight as one impulse before it solves and keeps gravity
 off the body while it does. Their impulses then meet the weight at once,
 instead of across the solver's substeps, which would let a spider climbing
 against gravity outrun its speed limit. The spider never sets its own gravity
-scale. It weighs, and falls, under whatever scale the host gives its body, as
-Clock's arena does for its residents. A step taken without a drive before it
+scale. It weighs, and falls, under whatever scale the host gives its body,
+which in Clock's arena is the default. A step taken without a drive before it
 finds the spider unheld, and it falls.
 
 ## One silk line
@@ -96,15 +96,16 @@ finds the spider unheld, and it falls.
   and a light free anchor is drawn in without flinging the two together. The
   spider cannot see what else holds an anchor up, so one hanging on its own
   rope or resting on a shelf still counts only its own mass, and the line is
-  softer and bouncier on a light one than on a fixed anchor. Kicked down at 10
-  radii/s, a hanging spider rises 0.004 radii past its hang under the ceiling,
-  0.12 radii under a rope-hung block a quarter of its mass, and 0.42 radii
-  under one a sixteenth of its mass.
-- **The catch.** At Clock scale, a spider falling at 37 radii/s when a line
-  straight above it ties draws the line out 1.2 radii. The give takes at most
-  16 radii/s off it in a tick, where a line that held fast would take all 37 in
-  the tick it tied on. The spider stops falling 0.07 s after the tie, springs
-  back 0.02 radii past where it comes to hang, and is still within about half a
+  softer and bouncier on a light one than on a fixed anchor. Under 66.7
+  radii/s² of gravity and kicked down at 10 radii/s, a hanging spider rises
+  0.004 radii past its hang under the ceiling, 0.12 radii under a rope-hung
+  block a quarter of its mass, and 0.42 radii under one a sixteenth of its
+  mass.
+- **The catch.** At Clock scale, a spider falling at 16 radii/s when a line
+  straight above it ties draws the line out 1.0 radius. The give takes at most
+  3 radii/s off it in a tick, where a line that held fast would take all 16 in
+  the tick it tied on. The spider stops falling 0.15 s after the tie, springs
+  back 0.03 radii past where it comes to hang, and is still within about a
   second.
 - **The rope.** The world holds the line as a rope,
   `PhysicsWorld::insert_tether`, a Rapier rope joint: unilateral, so it pulls
@@ -144,6 +145,7 @@ meaningful in a weightless world.
 | Crawl speed | 5 radii/s |
 | Reach past the body | 0.5 radii |
 | Steady press onto a held surface | 0.25 weights |
+| Closing with a held surface within reach | over 0.1 s |
 | Re-catch delay after a lost hold | 0.15 s |
 | Silk range | 40 radii |
 | Shot speed | 160 radii/s |
@@ -158,12 +160,13 @@ meaningful in a weightless world.
 | Rays per tick | at most 11 (`MAX_RAYS`) |
 
 The fixtures run at two scales at 60 Hz:
-- Clock's: gravity 400 units/s², a 6-unit spider and a 20-unit length unit, so
-  66.7 radii/s² of gravity.
+- Clock's: the world scale's 18 m/s², a 1.2 m spider and a 1 m length unit, so
+  15 radii/s² of gravity.
 - Metres: 9.81 m/s² and a 5 cm spider, so 196 radii/s².
 
-Those two bound the tested range: gravity from 66.7 to 196 radii/s² at 60 Hz.
-Tests below marked "at both scales" run at each. The rest run at Clock's.
+Those two bound the tested range: gravity from 15 to 196 radii/s² at 60 Hz.
+Tests below marked "at both scales" run at each, and those marked "at Metres"
+at Metres alone. The rest run at Clock's.
 
 ## Diagnostics
 
@@ -213,8 +216,8 @@ checks the ray and collider bounds on every tick it runs.
 - A weak drive slipping down a wall at a fifth of gravity.
 - A weak grip released as `Overloaded` at a shelf's corner with its velocity
   kept, while a full grip goes on round underneath.
-- A quick spider, with grip enough to hang still from any face, parting from
-  a shelf's corner taken at full speed and going round it at half speed.
+- A spider with grip enough to hang still from any face, parting from a
+  shelf's corner taken at its full crawl and going round it at half of it.
 - Catching what is within reach, but not 0.8 radii away and not through a pane.
 - A crowd of colliders it may not hold never hiding one it may, and a crowd of
   sensors costing no more than the bound.
@@ -235,7 +238,9 @@ checks the ray and collider bounds on every tick it runs.
   weight stretches it, and swinging within 0.5% of the pendulum period at both
   scales.
 - A slack line letting the spider fly free until it goes taut and catches it,
-  and a line tied across a fall swinging it on at its speed.
+  at Metres, and a line tied across a fall swinging it on at its speed. At
+  Clock's gravity the tick the line goes taut finds the spider 0.15% of the
+  line's length past it.
 - A line tied across a fall straight away from its anchor, at both scales and
   two dampings. Tying takes nothing off the fall, the give slows the spider
   without stopping it in a tick, and the spider comes to hang stretched by its
@@ -253,8 +258,11 @@ checks the ray and collider bounds on every tick it runs.
 - Momentum conserved while reeling in a free block, while a line's give draws a
   free block along, and while crawling on a free plank.
 - A line giving to a free block a sixteenth of the spider's mass, tied under
-  its middle and off it: flung apart, the two close again no faster than they
-  parted and gain no energy.
+  its middle and off it, at Metres: flung apart, the two close again no faster
+  than they parted and gain no energy. There the line on so light a block
+  rings as fast as a step can follow. At Clock's gravity it rings at half that
+  rate, and its damping brings the two together at a quarter to three fifths
+  of the speed they parted at, however fast that was.
 
 **Lifecycle**
 - Zero and invalid steps change nothing, and the spider never steps the world.
