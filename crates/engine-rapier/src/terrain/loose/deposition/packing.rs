@@ -73,10 +73,9 @@ impl<'a> From<&'a TerrainBodyMut<'_>> for Field<'a> {
     }
 }
 
+/// A plan's terrain. Its geometry is refreshed only when it is committed.
 pub(super) struct PreparedDeposit {
     pub terrain: Terrain,
-    pub geometry: TerrainGeometry,
-    pub dirty_chunks: Vec<ChunkId>,
     pub accepted: Vec<usize>,
     pub changed: Vec<CellCoord>,
     pub remaining_reason: Reason,
@@ -452,14 +451,8 @@ fn plan(
             remaining_reason = reason;
             continue;
         }
-        let span = crate::profile::span("deposit_geometry");
-        let mut geometry = field.geometry.clone();
-        let dirty_chunks = geometry.refresh(&terrain);
-        drop(span);
         return Ok(PreparedDeposit {
             terrain,
-            geometry,
-            dirty_chunks,
             accepted: active,
             changed,
             remaining_reason,
