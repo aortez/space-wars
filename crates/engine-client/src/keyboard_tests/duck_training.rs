@@ -128,10 +128,7 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
     wait(&|| window.get_training_can_start());
     activate("launcher.training");
     activate("training.recipe.previous");
-    assert_eq!(
-        window.get_training_recipe_label(),
-        "Clock duck · All courses"
-    );
+    assert_eq!(window.get_training_recipe_label(), "Clock duck · Parkour");
     window.set_training_population(4);
     window.set_training_generations(2);
     activate("training.start");

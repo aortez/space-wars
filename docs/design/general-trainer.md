@@ -2,8 +2,8 @@
 
 Training is a launcher mode that runs scenarios. Pick a trainee, a recipe and a
 compatible brain, start a population, watch it play, and steer the next
-generation. The first recipe trains a duck to cross the Clock's Platforms
-course. The second runs the NES game Falling. Both use the same job, history
+generation. The first recipe trains a duck to cross the Clock's Parkour
+courses. The second runs the NES game Falling. Both use the same job, history
 and replay controls. [Trainer roadmap #748](https://github.com/aortez/space-wars/issues/748)
 
 The scenario owns physics, ordinary controls and the facts an observer can
@@ -15,7 +15,7 @@ watch any of the three.
 
 ## Seeded Clock visit
 
-A case fixes the seed, Platforms pattern, entrance side, clock reading and
+A case fixes the seed, course pattern, entrance side, clock reading and
 screen shape. Shape affects movement speed in body lengths, so a replay uses
 the case dimensions even on a differently sized display. Start a duck-only
 Clock and step its ordinary physics at 60 Hz. Use the automatic visit's opening
@@ -251,7 +251,7 @@ stayed at the wall for 98 generations.
 [DirtSim side merge](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/evolution/FitnessModelBundle.cpp#L225-L244)
 
 Training, robust checks and qualification draw courses from separate seed
-sets. Vary course pattern and clock reading in training, with other events
+sets. Vary the course and clock reading in training, with other events
 disabled. Score the scripted duck on the same cases for a reproducible
 reference. For the learning check, start evolution with random genomes and
 compare its champion's exit rate with random play on the same held-out cases,
@@ -524,7 +524,7 @@ plot is drawn into an image because the software
 renderer, which the tests and the kiosk's software recovery use, does not
 draw Slint paths.
 
-Open **Training** from the launcher, choose **Clock duck · All courses**, set a
+Open **Training** from the launcher, choose **Clock duck · Parkour**, set a
 generation budget up to **9,999**, and start the run. **Steer** changes settings
 for the next generation. To watch a scored headless run, pass its directory
 to the client. This command plays generation 56 and shows the history through that
@@ -598,7 +598,7 @@ checkpoints it and releases workers. Resume is explicit.
 Run the normal `engine-client` application on the training machine. In App
 Settings → Auto-start, choose **Clock training**. After the idle delay it opens
 the native Training view and resumes the saved Clock run. With no saved job,
-it starts a population of 50 on every course pattern with a 9,999-generation budget and the
+it starts a population of 50 on Parkour courses with a 9,999-generation budget and the
 normal automatic worker target. A completed run stays visible for review.
 Pause and stop stay effective while the Training view is open. This uses the
 existing local trainer and UI callbacks.

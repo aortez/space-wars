@@ -292,7 +292,7 @@ fn setup_spec(window: &MainWindow) -> Result<JobSpec, engine_agent::evolution::E
 
 pub(crate) fn publish_setup(window: &MainWindow) {
     if window.get_training_recipe() == crate::duck_training::RECIPE {
-        window.set_training_recipe_label("Clock duck · All courses".into());
+        window.set_training_recipe_label("Clock duck · Parkour".into());
         window.set_training_setup_detail(
             "Cross the Clock course, clear its gaps and leave by the exit.".into(),
         );
