@@ -28,7 +28,7 @@ pub(super) fn render_arena(frame: &mut RenderFrame, terrain: &ArenaTerrain, opac
     }
     if let Some(drain) = terrain.drain_floor {
         // Preserve the original bank geometry and edge styling on handoff.
-        render_floor(frame, drain.geometry(), terrain.layout.pitch, opacity);
+        render_floor(frame, drain.geometry(), terrain.layout, opacity);
         return;
     }
     let layout = terrain.layout;
@@ -340,7 +340,7 @@ fn course_slabs(
             frame,
             Vec2::new(left, layout.bounds_min.y),
             Vec2::new(right, layout.floor_y + height),
-            layout.pitch,
+            layout,
             opacity,
         );
     }
@@ -353,7 +353,7 @@ fn slab(frame: &mut RenderFrame, terrain: &ArenaTerrain, min: Vec2, max: Vec2, o
         frame,
         Vec2::new(a.x.min(b.x), a.y),
         Vec2::new(a.x.max(b.x), b.y),
-        terrain.layout.pitch,
+        terrain.layout,
         opacity,
     );
 }

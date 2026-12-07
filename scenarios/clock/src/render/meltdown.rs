@@ -28,19 +28,20 @@ fn surface_edges(column: Column, previous: Option<Column>, next: Option<Column>)
     })
 }
 
-fn ribbon(parcel: Parcel) -> [Vec2; 4] {
+/// `unit` is one of the room's own units, `Layout::room_unit`.
+fn ribbon(parcel: Parcel, unit: f32) -> [Vec2; 4] {
     let speed = parcel.velocity.length();
     let direction = if speed > 0.001 {
         parcel.velocity / speed
     } else {
         Vec2::new(0.0, -1.0)
     };
-    let length = (speed * parcel.duration as f32).max(0.5);
+    let length = (speed * parcel.duration as f32).max(0.5 * unit);
     // A slightly tapered finite segment: the leading part falls faster and
     // narrows. Normalize the two widths so its area is still exactly volume.
-    let acceleration = 400.0 * (-direction.y).max(0.0) * parcel.duration as f32 * 0.5;
-    let back_speed = (speed - acceleration).max(1.0);
-    let front_speed = (speed + acceleration).max(1.0);
+    let acceleration = 400.0 * unit * (-direction.y).max(0.0) * parcel.duration as f32 * 0.5;
+    let back_speed = (speed - acceleration).max(unit);
+    let front_speed = (speed + acceleration).max(unit);
     let width_sum = parcel.volume as f32 / length;
     let back_width = width_sum * front_speed / (front_speed + back_speed);
     let front_width = width_sum - back_width;
@@ -173,9 +174,11 @@ pub(super) fn render_reforming_face(frame: &mut RenderFrame, state: &ClockState,
     }
 }
 
+/// `unit` is one of the room's own units, `Layout::room_unit`.
 pub(super) fn render_water(
     frame: &mut RenderFrame,
     water: &engine_water::WaterWorld,
+    unit: f32,
     layer: i32,
     opacity: f32,
 ) {
@@ -187,12 +190,13 @@ pub(super) fn render_water(
         a: opacity,
         ..WATER_EDGE
     };
-    render_water_colors(frame, water, layer, [color, edge_color]);
+    render_water_colors(frame, water, unit, layer, [color, edge_color]);
 }
 
 pub(super) fn render_water_colors(
     frame: &mut RenderFrame,
     water: &engine_water::WaterWorld,
+    unit: f32,
     layer: i32,
     [color, edge_color]: [RenderColor; 2],
 ) {
@@ -207,6 +211,7 @@ pub(super) fn render_water_colors(
                         column,
                         previous,
                         columns.peek().copied(),
+                        unit,
                         layer,
                         [color, edge_color],
                     );
@@ -227,8 +232,9 @@ pub(super) fn render_water_colors(
                     RenderPrimitive::Polygon(RenderPolygon::filled(points.to_vec(), color)),
                 );
                 let mut edge = points;
-                edge[0].y = (left - ((left - column.bed) * 0.24).min(1.2)) as f32;
-                edge[1].y = (right - ((right - column.bed) * 0.24).min(1.2)) as f32;
+                let lip = 1.2 * f64::from(unit);
+                edge[0].y = (left - ((left - column.bed) * 0.24).min(lip)) as f32;
+                edge[1].y = (right - ((right - column.bed) * 0.24).min(lip)) as f32;
                 frame.push_primitive(
                     layer,
                     RenderPrimitive::Polygon(RenderPolygon::filled(edge.to_vec(), edge_color)),
@@ -256,7 +262,8 @@ pub(super) fn render_water_colors(
                     (quad[0], quad[1], quad[2], quad[3])
                 };
                 let inset = |outer: Vec2, inner: Vec2| {
-                    outer + (inner - outer) * (1.2 / (inner - outer).length().max(1.2)).min(0.24)
+                    let lip = 1.2 * unit;
+                    outer + (inner - outer) * (lip / (inner - outer).length().max(lip)).min(0.24)
                 };
                 let points =
                     clip_channel([inset(a, d), inset(b, c), b, a], parcel.horizontal_bounds);
@@ -265,7 +272,7 @@ pub(super) fn render_water_colors(
             continue;
         }
         if (parcel.volume as f32)
-            < 0.05 * (parcel.velocity.length() * parcel.duration as f32).max(0.5)
+            < 0.05 * unit * (parcel.velocity.length() * parcel.duration as f32).max(0.5 * unit)
         {
             continue;
         }
@@ -276,7 +283,7 @@ pub(super) fn render_water_colors(
         {
             clip_channel(drop_outline(*parcel), parcel.horizontal_bounds)
         } else {
-            clip_channel(ribbon(*parcel), parcel.horizontal_bounds)
+            clip_channel(ribbon(*parcel, unit), parcel.horizontal_bounds)
         };
         solids::render(frame, points, water.solid_boxes(), layer, color);
     }
@@ -333,7 +340,13 @@ pub(super) fn render(
             );
         }
     }
-    render_water(frame, &event.water, ACTIVE_CELL_LAYER, 1.0);
+    render_water(
+        frame,
+        &event.water,
+        layout.room_unit(),
+        ACTIVE_CELL_LAYER,
+        1.0,
+    );
     render_solids(frame, event, layout, look);
     if let Some(lab) = &event.floats {
         if let Some(y) = lab.reference_y {

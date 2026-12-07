@@ -5,10 +5,16 @@ use crate::events::aquarium::{AquariumEvent, Fish, Species, fish_radius};
 const WATER: RenderColor = RenderColor::rgb(0.022, 0.13, 0.20);
 const SURFACE: RenderColor = RenderColor::rgb(0.20, 0.65, 0.73);
 
-pub(super) fn water(frame: &mut RenderFrame, event: &AquariumEvent) {
+pub(super) fn water(frame: &mut RenderFrame, event: &AquariumEvent, layout: Layout) {
     // Use the same sloped-bed surfaces and conserved spill silhouettes throughout
     // the event. Drawing the pools again when the hatch opens changes their tint.
-    meltdown::render_water_colors(frame, &event.water, BACKGROUND_LAYER, [WATER, SURFACE]);
+    meltdown::render_water_colors(
+        frame,
+        &event.water,
+        layout.room_unit(),
+        BACKGROUND_LAYER,
+        [WATER, SURFACE],
+    );
 }
 
 pub(super) fn residents(frame: &mut RenderFrame, event: &AquariumEvent) {

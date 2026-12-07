@@ -89,7 +89,7 @@ pub(super) fn hang(layout: Layout) -> Hang {
 
 /// Half the wire's width, never thinner than a pixel at the smallest scale.
 pub(super) fn wire_half(layout: Layout) -> f32 {
-    (layout.frame_width * WIRE_HALF).max(0.5)
+    (layout.frame_width * WIRE_HALF).max(0.5 * layout.room_unit())
 }
 
 /// A clip pinning the string between swags is twice the wire's width.

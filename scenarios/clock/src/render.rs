@@ -82,7 +82,8 @@ const COLON_X_UNITS: f32 = 14.5;
 const COLON_Y_UNITS: [f32; 2] = [2.25, 5.75];
 
 pub(crate) fn water_fixture(frame: &mut RenderFrame, water: &engine_water::WaterWorld) {
-    meltdown::render_water(frame, water, ACTIVE_CELL_LAYER, 1.0);
+    // The fixtures' scenes are laid out in the room's own units.
+    meltdown::render_water(frame, water, 1.0, ACTIVE_CELL_LAYER, 1.0);
 }
 
 /// A digit cell in a water fixture's scene, which is laid out in the room's
@@ -131,7 +132,7 @@ fn compose(state: &ClockState) -> RenderFrame {
         frame.push_primitive(
             100,
             RenderPrimitive::Text(RenderText {
-                position: RenderPoint::new(0.0, layout.bounds_max.y - 24.0),
+                position: RenderPoint::new(0.0, layout.bounds_max.y - 24.0 * layout.room_unit()),
                 text: message.into(),
                 color: state.appearance().label,
                 // RenderText sizes are logical pixels on both render paths.
@@ -169,7 +170,7 @@ fn compose(state: &ClockState) -> RenderFrame {
     }
     ceiling::render(&mut frame, state, layout);
     if let Some(crate::events::ActiveEvent::Aquarium(event)) = &state.active_event {
-        aquarium::water(&mut frame, event);
+        aquarium::water(&mut frame, event, layout);
         floor::responsive(&mut frame, &event.floor, layout, 1.0);
     }
     if let Some(terrain) = shared_mechanics_arena(state) {
@@ -183,7 +184,7 @@ fn compose(state: &ClockState) -> RenderFrame {
             render_floor(
                 &mut frame,
                 crate::floor::FloorGeometry::closed(layout),
-                layout.pitch,
+                layout,
                 1.0 - opacity,
             );
             duck::render_arena(&mut frame, terrain, opacity);
@@ -201,7 +202,7 @@ fn compose(state: &ClockState) -> RenderFrame {
         render_floor(
             &mut frame,
             crate::floor::FloorGeometry::closed(layout),
-            layout.pitch,
+            layout,
             1.0 - opacity,
         );
         duck::shared_course(&mut frame, course, opacity);
@@ -226,7 +227,7 @@ fn compose(state: &ClockState) -> RenderFrame {
         render_floor(
             &mut frame,
             crate::floor::FloorGeometry::closed(layout),
-            layout.pitch,
+            layout,
             1.0 - event.arena_opacity(),
         );
     } else if let Some(crate::events::ActiveEvent::Meltdown(event)) = &state.active_event {
@@ -234,7 +235,7 @@ fn compose(state: &ClockState) -> RenderFrame {
             floor::responsive(&mut frame, floor, layout, event.floor_opacity());
         }
     } else {
-        render_floor(&mut frame, state.floor.geometry(layout), layout.pitch, 1.0);
+        render_floor(&mut frame, state.floor.geometry(layout), layout, 1.0);
     }
     if let Some(soil) = &state.soil {
         for quad in soil.quads() {
@@ -715,7 +716,10 @@ fn render_player_and_course(frame: &mut RenderFrame, state: &ClockState, layout:
         frame.push_primitive(
             100,
             RenderPrimitive::Text(RenderText {
-                position: RenderPoint::new(layout.bounds_max.x - 60.0, layout.bounds_max.y - 24.0),
+                position: RenderPoint::new(
+                    layout.bounds_max.x - 60.0 * layout.room_unit(),
+                    layout.bounds_max.y - 24.0 * layout.room_unit(),
+                ),
                 text: format!("P{player} DUCK"),
                 color: state.appearance().label,
                 size: 14.0,
@@ -744,14 +748,14 @@ fn shared_mechanics_arena(state: &ClockState) -> Option<&crate::events::duck::Ar
 fn render_floor(
     frame: &mut RenderFrame,
     floor: crate::floor::FloorGeometry,
-    pitch: f32,
+    layout: Layout,
     opacity: f32,
 ) {
     if opacity <= 0.0 {
         return;
     }
     for (min, max) in floor.slabs() {
-        floor::slab(frame, min, max, pitch, opacity);
+        floor::slab(frame, min, max, layout, opacity);
     }
 }
 
@@ -773,7 +777,9 @@ fn render_canopy(frame: &mut RenderFrame, layout: Layout) {
             RenderPoint::new(layout.bounds_min.x, layout.canopy_y),
             RenderPoint::new(
                 layout.bounds_max.x,
-                layout.canopy_y + (layout.pitch * 0.10).clamp(1.5, 3.0),
+                layout.canopy_y
+                    + (layout.pitch * 0.10)
+                        .clamp(1.5 * layout.room_unit(), 3.0 * layout.room_unit()),
             ),
             RenderColor::rgb(0.17, 0.13, 0.085),
             None,

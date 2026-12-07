@@ -42,6 +42,7 @@ pub(super) fn render(
     c: Column,
     previous: Option<Column>,
     next: Option<Column>,
+    unit: f32,
     layer: i32,
     colors: [RenderColor; 2],
 ) {
@@ -52,8 +53,8 @@ pub(super) fn render(
             RenderPrimitive::Polygon(RenderPolygon::filled(points.clone(), colors[0])),
         );
         let mut highlight = points;
-        highlight[0].y = quad[3].y - ((quad[3].y - quad[0].y) * 0.24).min(1.2);
-        highlight[1].y = quad[2].y - ((quad[2].y - quad[1].y) * 0.24).min(1.2);
+        highlight[0].y = quad[3].y - ((quad[3].y - quad[0].y) * 0.24).min(1.2 * unit);
+        highlight[1].y = quad[2].y - ((quad[2].y - quad[1].y) * 0.24).min(1.2 * unit);
         frame.push_primitive(
             layer,
             RenderPrimitive::Polygon(RenderPolygon::filled(highlight, colors[1])),
