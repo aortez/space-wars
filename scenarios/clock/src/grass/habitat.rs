@@ -406,6 +406,35 @@ mod tests {
         assert_eq!(soil.accounting().exported, MAX_SOIL_EXTERNAL_INPUT as u64);
         assert_eq!(soil.accounting().retained, 0);
     }
+
+    #[test]
+    fn soil_rises_and_sinks_with_the_floor() {
+        // The floor lies as high on every display in the room's units, so it
+        // moves by hand here, as a resize moves it in meters.
+        let layout = Layout::new(800.0 / 480.0);
+        let mut soil = SoilHabitat::new(layout);
+        let full = [(layout.bounds_min.x, layout.bounds_max.x)];
+        assert!(!soil.admit(&full, |_| false).sites.is_empty());
+        let cell = [3, 1];
+        let (point, quads) = (soil.world_point(cell).unwrap(), soil.quads());
+        for floor_y in [layout.floor_y + 30.0, layout.floor_y - 50.0] {
+            soil.follow_floor(floor_y);
+            let rise = floor_y - layout.floor_y;
+            let moved = soil.world_point(cell).unwrap();
+            assert_eq!(moved.x, point.x);
+            assert!(
+                (moved.y - point.y - rise).abs() < 1e-3,
+                "{moved:?} from {point:?}"
+            );
+            let followed = soil.quads();
+            assert_eq!(followed.len(), quads.len());
+            assert!(followed.iter().zip(&quads).all(|(a, b)| {
+                a.iter()
+                    .zip(b)
+                    .all(|(a, b)| a.x == b.x && (a.y - b.y - rise).abs() < 1e-3)
+            }));
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -540,6 +569,16 @@ impl SoilHabitat {
         let surface = self.surface_at(cell[0])?;
         Some(surface.map(self.origin + self.terrain.cell_center(CellCoord::new(cell[0], cell[1]))))
     }
+    /// The soil lies in the floor, so when a resize moves the floor it rises
+    /// or sinks as far, its plants with it. Across, it keeps its own
+    /// coordinates.
+    pub(crate) fn follow_floor(&mut self, floor_y: f32) {
+        if floor_y != self.floor_y {
+            self.origin.y += floor_y - self.floor_y;
+            self.floor_y = floor_y;
+        }
+    }
+
     pub(crate) fn set_surfaces(
         &mut self,
         surfaces: Vec<super::surfaces::Surface>,

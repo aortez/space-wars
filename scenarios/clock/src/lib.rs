@@ -1005,7 +1005,14 @@ impl ClockState {
             return;
         }
         let (surfaces, kind) = self.soil_surfaces();
+        // The soil lies in the floor the arena keeps, which keeps the layout
+        // resting residents last fitted while they do not fit the view.
+        let floor_y = self
+            .arena
+            .floor_layout(Layout::new(self.aspect_ratio()))
+            .floor_y;
         let soil = self.soil.as_mut().unwrap();
+        soil.follow_floor(floor_y);
         soil.set_surfaces(surfaces, kind);
         self.plants.revalidate(soil);
     }
