@@ -887,10 +887,11 @@ its nodes 10%. An update on those ticks makes two to four surveys, for a bot's
 ground map, its rebuild previews and its landing objective, with about 8,300
 capsule tests and 2,700 floor rays for their edges. No two surveys in a tick
 repeat each other's inputs. On the cabinet, one bot's sensing makes the
-slowest update of nearly every two seconds, at 25–43 ms. An update holds back
-the next picture wherever the picture is built, so pacing the worker's
-pictures to the display would not recover these refreshes. The bots' budgets
-are #81's.
+slowest update of nearly every two seconds, at 25–43 ms. An update that long
+holds back the next picture wherever the picture is built. The survey ticks
+set which updates can miss a refresh, but how many of them do depends on where
+they fall against the screen's takes, which the next section measures. The
+bots' budgets are #81's.
 
 ### Limits
 
@@ -917,3 +918,92 @@ python3 tools/match-frame-trace.py gap-rhythm /path/to/runs round2
 
 The workstation census and the sensor profile came from temporary tests that
 are not kept in the repository.
+
+## The worker's updates in step with the screen — December 6
+
+For #883. The cabinet's display refreshes every 16,665.46 µs, by the kernel's
+vblank timestamps in the frame traces, 72 ppm faster than the match's 60 Hz
+step. The worker's own clock therefore slips a whole refresh against the
+display every 231 seconds, and the refreshes without a new picture follow it.
+In 20-second windows, the share after light UI frames rose from about 1% to
+14–27% and fell back once a cycle, in each of five runs from earlier that day.
+
+The screen takes each new picture just after a refresh: in a traced match,
+the takes came a median 16.662 ms apart, and 79% of them 0.35–0.65 ms after
+the vblank. The worker builds a picture after an update only once the screen
+has taken the last one. Where its updates start late in the refresh, a survey
+tick finishes its picture after the next take. Where an update ends just
+before a take, its picture waits a refresh, and the next update builds none.
+Either way a refresh passes without a new picture.
+
+The UI thread now tells the worker when it takes each picture. The worker
+starts its updates 0.5 ms after the punctual takes, moving its clock at most
+0.25 ms an update. A take more than 1 ms from the punctual time strays, as
+when a slow UI frame delays it or the host's 16 ms timer fires before the
+refresh, and is ignored. The worker follows the takes only while they keep the
+step's pace within 0.5% and at most half of them stray, so a display at
+another rate leaves its clock free. Game time then follows the display's pace,
+72 ppm fast on this cabinet, and the match is the same tick for tick.
+`SPACEWARS_WORKER_DISPLAY_PHASE=0` turns the alignment off.
+
+### Method
+
+One Yocto build of the cabinet's test stack that day, with this change: round
+2, the debris–body sparks fix (#920), the ground survey's box and threads
+(#924, #930) and the hull bound (#931). Each run was one whole bot match of
+seed 271828 on `sw-picade.local` as on December 5, with the alignment off,
+on, on and off, two minutes apart, at 69.6–74.0 °C and the cabinet's
+`up_threshold` of 95. All four runs ended on tick 27,103 with the same result
+and the same physics counts, and their final screenshots are identical to the
+pixel. The runs are kept on the owner's workstation, in
+`match-worker-20261205`.
+
+### Results
+
+| Alignment | Frames a second | Refreshes without a new picture | Flips on the next refresh | UI thread | Whole process |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Off | 54.5, 54.3 | 8.8%, 9.0% | 90.5%, 90.5% | 65% | 107% |
+| On | 57.2, 57.2 | 4.5%, 4.6% | 95.4%, 95.3% | 70–71% | 117% |
+
+| Ticks | Without a new picture, off | Without a new picture, on |
+| --- | ---: | ---: |
+| Under 9,000 | 6.1%, 6.2% | 4.2%, 4.5% |
+| 9,000–18,000 | 9.5%, 9.7% | 4.4%, 4.2% |
+| 18,000–27,000 | 11.1%, 11.1% | 4.9%, 5.1% |
+
+- With the alignment on, the worker followed the takes in 93–96% of the status
+  samples after the first minute. Its phase error was about 29 µs, 5–6% of
+  the takes strayed, and it measured the display's period as
+  16,665.47–16,665.48 µs, as the vblanks give.
+- The refreshes missed after light UI frames fell from 3,501 to 1,593 over each
+  pair of runs, and those after heavy frames from 574 to 523. In 20-second
+  windows, the share after light frames peaked at 16–22% each cycle with the
+  alignment off and stayed at 1–7.5% with it on.
+- What remains keeps the bots' rhythm: 99% of the gaps after light frames fell
+  in each trace's two best 50 ms windows of the 250 ms survey cycle, against
+  79% with the alignment off. They are survey ticks that still take longer than
+  a refresh: in a traced match, the ticks where one bot's ground survey meets
+  the other bot's rebuild preview took 19.8 ms on average from tick 9,000.
+- Showing more pictures, the UI thread was busy 70–71% of the time against
+  65%, and the worker 39% against 35%.
+
+### Limits
+
+- One seed on one cabinet. The Pi 5 and the desktop were not measured.
+- Pizza's worker does not report its takes, so it keeps its own clock.
+
+### Reproduction
+
+As for December 5, with `free` in place of `worker` for the runs with the
+alignment off:
+
+```sh
+sudo bash match-live-capture.sh /tmp/spacewars-match-NAME RUN worker|free \
+  SEED 1500 [CLIENT]
+```
+
+The match's status lines `match_worker_display_locked`,
+`match_worker_display_error_us`, `match_worker_stray_takes_percent` and
+`match_worker_take_period_us` report the alignment, and
+`tools/match-live-summary.py` and `tools/match-frame-trace.py` read the runs as
+before.
