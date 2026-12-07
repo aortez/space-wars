@@ -99,6 +99,12 @@ pub(crate) fn install_with_replay(
         }
         let is_duck_view =
             window.get_duck_job() && !window.get_training_setup() && !window.get_training_history();
+        // Back from Steer's settings returns to the replays, as the Back key does.
+        let id = if is_duck_view && window.get_duck_steering() && id == "training.back" {
+            "training.duck.steer".into()
+        } else {
+            id
+        };
         if is_duck_view
             && (id.starts_with("training.duck.")
                 || matches!(

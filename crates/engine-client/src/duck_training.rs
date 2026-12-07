@@ -111,7 +111,7 @@ impl State {
     fn label(self) -> &'static str {
         match self {
             Self::Starting => "Starting",
-            Self::Running => "Training",
+            Self::Running => "Running",
             Self::Pausing => "Pausing after this generation",
             Self::Paused => "Paused",
             Self::Stopping => "Saving after this generation",
@@ -298,7 +298,10 @@ impl Client {
                 w.set_training_focus(match (w.get_duck_steering(), w.get_duck_can_edit()) {
                     (true, true) => 0,
                     (true, false) => 9,
-                    (false, _) => 7,
+                    // Focus goes back to the replay on show, so Steer
+                    // doesn't stay lit once its settings close.
+                    (false, _) if w.get_training_preview_mode() == 2 => 5,
+                    (false, _) => 4,
                 });
             }
             "training.pause" => {
@@ -538,7 +541,10 @@ impl View {
         );
         if self.workers.is_none() {
             w.set_training_worker_status(
-                if matches!(self.state, State::Completed | State::Stopped) {
+                if matches!(
+                    self.state,
+                    State::Completed | State::Stopped | State::Paused
+                ) {
                     format!(
                         "0 active workers · Last generation {:.1} visits/s",
                         self.rate

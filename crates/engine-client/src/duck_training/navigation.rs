@@ -220,7 +220,12 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
                 (&[10, 11, 12, 13, 14, 15, 16, 17, 18, 19], &[])
             } else {
                 (
-                    &[4, 5, 8, 9, 7, 0, 1, 2, 3],
+                    // An ended run's replay toggle sits with the Replay buttons.
+                    if w.get_duck_result() {
+                        &[4, 5, 8, 1, 9, 7, 0, 2, 3]
+                    } else {
+                        &[4, 5, 8, 9, 7, 0, 1, 2, 3]
+                    },
                     if selected_best { &[11, 6] } else { &[10, 6] },
                 )
             };

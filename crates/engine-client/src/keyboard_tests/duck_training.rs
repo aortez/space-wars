@@ -142,6 +142,20 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
         serde_json::from_str(&window.get_training_snapshot()).unwrap();
     let expected_sigma = proposed["pending"][0]["sigma"].as_f64().unwrap() as f32;
     activate("training.duck.steer");
+    // Leaving Steer puts focus on the replay on show, not on Steer.
+    assert_eq!(
+        training_controls::selected_id(&window),
+        "training.preview.current"
+    );
+    // Back from Steer returns to the replays, as the Back key does.
+    activate("training.duck.steer");
+    activate("training.back");
+    assert!(!window.get_duck_steering());
+    assert!(window.get_training_visible());
+    assert_eq!(
+        training_controls::selected_id(&window),
+        "training.preview.current"
+    );
     wait(&|| window.get_duck_current_frame().size().width > 0);
     assert_eq!(window.get_training_preview_mode(), 1);
     assert_eq!(window.get_duck_best_frame().size().width, 0);
