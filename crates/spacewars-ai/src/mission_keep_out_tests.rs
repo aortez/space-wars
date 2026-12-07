@@ -156,8 +156,8 @@ fn a_ship_within_a_tanks_reach_leaves_it_first_and_until_it_is_clear() {
 
 #[test]
 fn near_the_ground_a_ship_flies_on_as_it_would() {
-    // Within the ground band, or above it but falling too fast to turn and
-    // stop above it, it leaves the climb to the flight it would fly anyway.
+    // Within the ground band, or above it but falling too fast to stop above
+    // it, it leaves the climb to the flight it would fly anyway.
     for (height, falling, leaves) in [
         (GROUND_BAND - 10.0, 0.0, false),
         (GROUND_BAND + 10.0, 40.0, false),

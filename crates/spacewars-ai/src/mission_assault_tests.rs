@@ -1,4 +1,5 @@
 //! Attacks on the tanks that hold a planet.
+use super::super::keep_out::GROUND_BAND;
 use super::*;
 use crate::mission_policy::MissionPolicy;
 use engine_common::Scenario;
@@ -284,7 +285,7 @@ fn a_pilot_leaving_over_a_fast_planet_brakes_only_while_it_closes_on_the_tank() 
 }
 
 #[test]
-fn a_pilot_low_beside_the_defender_leaves_it_without_flying_into_the_ground() {
+fn a_pilot_low_beside_the_defender_rises_before_it_leaves_its_reach() {
     let (mut bot, mut o, garrison) = attacking();
     at_post(&mut o, garrison);
     let tank = o.tanks[0];
@@ -304,18 +305,70 @@ fn a_pilot_low_beside_the_defender_leaves_it_without_flying_into_the_ground() {
     // The ship is at rest, its nose on that way.
     let angle = (-away.x).atan2(away.y);
     let p = &mut o.local.combat.recovery.flight.pilot;
-    p.planet = planet;
+    p.planet = planet.clone();
     p.gravity = Vec2::ZERO;
     p.ship.position = ship;
     p.ship.velocity = Vec2::ZERO;
     p.ship.angle = angle;
     p.ship.spin = 0.0;
     let intent = bot.intent(&o);
-    assert_eq!(bot.telemetry.reason, Some("leaving the defender's reach"));
-    // It turns its nose up from the ground.
+    // Within the ground band, it rises as it would anywhere below its post,
+    // and turns its nose up from the ground.
+    assert_eq!(bot.telemetry.reason, Some("rising above the defender"));
     let rising = shortest_heading_error(lift.rotate_radians(-angle));
     let turn = intent.flight.controls.horizontal;
     assert!(turn * rising.signum() > 0.05, "{turn} {rising}");
+    // Above the band, still within the tank's reach, it leaves.
+    next_tick(&mut o);
+    let higher = center + lift * (planet.radius + GROUND_BAND + 10.0);
+    assert!(higher.distance_to(tank.mount) < KEEP_OUT);
+    o.local.combat.recovery.flight.pilot.ship.position = higher;
+    bot.intent(&o);
+    assert_eq!(bot.telemetry.reason, Some("leaving the defender's reach"));
+}
+
+#[test]
+fn near_the_ground_of_another_planet_a_pilot_within_the_defenders_reach_flies_on() {
+    let (mut bot, mut o, garrison) = attacking();
+    start_attack(&mut bot, &mut o);
+    at_post(&mut o, garrison);
+    let tank = o.tanks[0];
+    let planet = o.planets.iter_mut().find(|p| p.index == garrison).unwrap();
+    planet.motion.velocity = Vec2::ZERO;
+    planet.motion.spin = 0.0;
+    let up = (tank.motion.position - planet.motion.position).normalized();
+    let across = Vec2::new(-up.y, up.x);
+    let ship = tank.mount + up * (GUARD_RANGE + 10.0);
+    let mut other = o
+        .planets
+        .iter()
+        .find(|p| p.index != garrison)
+        .unwrap()
+        .clone();
+    other.motion.velocity = Vec2::ZERO;
+    other.motion.spin = 0.0;
+    // Within the ground band of another planet beside the ship, or above the
+    // band but falling too fast to stop above it, the pilot climbs clear of
+    // that planet. Higher, it leaves the tank's reach.
+    let climb = "climbing clear of a planet";
+    for (height, falling, reason) in [
+        (GROUND_BAND - 10.0, 0.0, climb),
+        (GROUND_BAND + 10.0, 40.0, climb),
+        (GROUND_BAND + 10.0, 0.0, "leaving the defender's reach"),
+    ] {
+        next_tick(&mut o);
+        let mut below = other.clone();
+        below.motion.position = ship - across * (below.radius + height);
+        let p = &mut o.local.combat.recovery.flight.pilot;
+        p.planet = below;
+        p.gravity = Vec2::ZERO;
+        p.ship.position = ship;
+        p.ship.velocity = -across * falling;
+        p.ship.angle = (-across.x).atan2(across.y);
+        p.ship.spin = 0.0;
+        bot.intent(&o);
+        assert_eq!(bot.telemetry.reason, Some(reason), "{height} {falling}");
+    }
 }
 
 #[test]
@@ -399,15 +452,46 @@ fn a_pilot_climbing_clear_of_another_planet_comes_no_nearer_the_defender() {
     // It climbs along the defender's planet rather than toward the tank.
     let along = shortest_heading_error(across.rotate_radians(-angle));
     assert_eq!(intent.flight.controls.horizontal.signum(), along.signum());
-    // Carried toward the tank by the other planet, it doesn't brake against
-    // that planet's ground.
-    next_tick(&mut o);
-    let p = &mut o.local.combat.recovery.flight.pilot;
-    p.planet.motion.velocity = -up * 40.0;
-    p.ship.velocity = -up * 40.0;
-    let intent = bot.intent(&o);
-    assert_eq!(bot.telemetry.reason, Some("climbing clear of a planet"));
-    assert!(!intent.flight.controls.brake_held);
+    // Carried toward the tank by the other planet, it holds its height over
+    // that planet's ground rather than sink toward it, so it turns toward the
+    // way halfway between the way along the defender's planet and the way away
+    // from the tank, from a nose on either side of it. It doesn't brake
+    // against that planet's ground.
+    for nose in [across + up * 1.7, across * 3.0 + up] {
+        next_tick(&mut o);
+        let nose = nose.normalized();
+        let angle = (-nose.x).atan2(nose.y);
+        let p = &mut o.local.combat.recovery.flight.pilot;
+        p.planet.motion.velocity = -up * 40.0;
+        p.ship.velocity = -up * 40.0;
+        p.ship.angle = angle;
+        let intent = bot.intent(&o);
+        assert_eq!(bot.telemetry.reason, Some("climbing clear of a planet"));
+        let halfway = shortest_heading_error((across + up).normalized().rotate_radians(-angle));
+        assert_eq!(intent.flight.controls.horizontal.signum(), halfway.signum());
+        assert!(!intent.flight.controls.brake_held);
+    }
+}
+
+#[test]
+fn a_pilot_climbing_clear_of_another_planet_never_sinks_toward_its_ground() {
+    // The tank's barrel lies straight above the ship, away from the ground
+    // below, whose planet carries the ship toward the barrel against the
+    // defender's turning ground. The pilot holds its height over that ground,
+    // and so closes on the tank only as fast as that planet carries it there.
+    let lift = Vec2::Y;
+    let frame = Vec2::new(3.0, 0.0);
+    for carried in [0.0, 10.0, 40.0] {
+        let below = frame + lift * carried;
+        let desired = climbing_velocity(below, lift, Some((frame, -Vec2::Y)));
+        assert!((desired - below).length() < 1e-4, "{carried} {desired:?}");
+    }
+    // With the barrel above and off to one side, and the planet below still,
+    // it climbs away from the tank, coming no nearer it.
+    let away = Vec2::new(1.0, -1.0).normalized();
+    let desired = climbing_velocity(frame, lift, Some((frame, away)));
+    assert!((desired - frame).dot(lift) > 5.0, "{desired:?}");
+    assert!((desired - frame).dot(away) > -1e-4, "{desired:?}");
 }
 
 #[test]
@@ -477,11 +561,11 @@ fn a_pilot_near_the_defender_brakes_a_fall_too_fast_to_turn_and_stop() {
         }
     }
     // Settling at 1.5 units a second into a crater, below another planet's
-    // radius, it leaves without its brake, whatever its heading.
+    // radius, it climbs clear without its brake, whatever its heading.
     let crater = beside(above, -5.0);
     for nose in [-across, across] {
         let flight = fly(&crater, above, -across * 1.5, nose);
-        assert_eq!(flight, (Some(leave), false));
+        assert_eq!(flight, (Some(climb), false));
     }
 }
 
