@@ -31,9 +31,26 @@ export function bootMediumCommandLine(text, medium) {
   return text.replace(/(^|\s)root=\S+/, `$1root=${BOOT_MEDIA[medium]}`);
 }
 
+// The Picade X HAT's lines for a Pi 5. picade.txt turns the HAT on for a Pi 4
+// only, so a Picade's own selection ends with these lines, which a Pi 4 skips.
+// engine-ota's PICADE_PI5_LINES and spacewars-hardware.sh keep identical copies.
+export const PICADE_PI5_LINES = `[pi5]
+dtoverlay=picade,noactled
+dtparam=button1=304
+dtparam=button2=305
+dtparam=button3=308
+dtparam=button4=307
+dtparam=button5=310
+dtparam=button6=311
+dtparam=coin=314
+dtparam=start=315
+[all]
+`;
+
 export function deviceProfileText(profile) {
   validateProfile(profile);
-  return `# Space-Wars hardware selection; preserved by rootfs-only A/B updates.\n[all]\ninclude spacewars-profiles/${profile}.txt\n[all]\n`;
+  const text = `# Space-Wars hardware selection; preserved by rootfs-only A/B updates.\n[all]\ninclude spacewars-profiles/${profile}.txt\n[all]\n`;
+  return profile === 'picade' ? text + PICADE_PI5_LINES : text;
 }
 
 export function readBootIdentity(imagePath) {

@@ -262,7 +262,8 @@ impl Scenario for SpacelingLabScenario {
             };
             let velocity_delta = Vec2::new(up.y, -up.x) * (4.0 * state.facing) + up * 6.0;
             let point = snapshot.motion.position
-                + Vec2::new(0.0, 0.6).rotate_radians(snapshot.motion.angle);
+                + Vec2::new(0.0, state.spaceling_spec.half_segment)
+                    .rotate_radians(snapshot.motion.angle);
             let mass = state
                 .physics
                 .body_mass(state.spaceling.body())

@@ -1,5 +1,5 @@
 //! Read-only inspection of an extracted build artifact, never a device installer.
-use engine_ota::boot::{BootCommandLine, BootManifest, SlotRoots, hardware_profile};
+use engine_ota::boot::{BootCommandLine, BootManifest, SlotRoots, hardware_selection};
 use engine_ota::{ImageIdentity, Sha256};
 use sha2::{Digest, Sha256 as Hasher};
 use std::fs;
@@ -72,7 +72,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "immutable_files": manifest.files().len(),
             "immutable_bytes": total_bytes,
             "kernel_build_id": fs::read_to_string(directory.join("spacewars-kernel-build-id"))?.trim(),
-            "hardware_profile": hardware_profile(&selection)?,
+            "hardware_profile": hardware_selection(&selection)?.profile,
             "provisioned_default": default,
             "trial": trial,
         }))?

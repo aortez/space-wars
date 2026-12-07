@@ -740,11 +740,7 @@ fn draw_actor(frame: &mut RenderFrame, state: &SurfaceSortieState, player: usize
             state.pilots[player].gait_phase,
             pilot_color(state, player),
         );
-        if let Some(pack) = state.pilots[player]
-            .body
-            .as_ref()
-            .and_then(|body| body.jetpack())
-        {
+        if let Some(pack) = state.pilots[player].body().and_then(|body| body.jetpack()) {
             let position = snapshot.motion.position;
             let right = Vec2::new(snapshot.up.y, -snapshot.up.x);
             let scale = spaceling_geometry::SCALE;

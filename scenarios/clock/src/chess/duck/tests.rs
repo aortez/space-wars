@@ -2,6 +2,7 @@ use engine_rapier::world::{BodyKind, PhysicsWorld};
 
 use super::*;
 use crate::chess::stage::{Scene, Stage};
+use crate::events::duck::PACE_PULL;
 use crate::floor::FloorGeometry;
 
 /// More ticks than any walk here takes, so that one that never ends fails
@@ -122,11 +123,14 @@ fn the_duck_is_as_large_as_its_room_allows_and_walks_as_a_visiting_duck_does() {
         let radius = bench.duck.radius();
         sides.push(stage.duck);
         assert_eq!(radius, side * RADIUS, "{aspect}");
-        // It walks at a visiting duck's pace in this view, whatever its
-        // own size.
+        // It walks at a visiting duck's pace in this view for its size at
+        // the room's pull: a seventh of the view's width a second at its full
+        // pace, slowed as a fall is for its size.
         let width = bench.layout.bounds_max.x - bench.layout.bounds_min.x;
-        let pace = Movement::new(width, radius).walk_speed;
-        assert_eq!(pace, width / 7.0);
+        let gravity = crate::arena::gravity(bench.layout);
+        let pace = Movement::new(width, radius, gravity).walk_speed;
+        assert_eq!(pace, width / 7.0 * (gravity / (radius * PACE_PULL)).sqrt());
+        assert_eq!(pace, bench.duck.movement.walk_speed);
 
         // Out of the view it walks level, a radius above the ground it has
         // yet to reach. In the view it stands on the floor.
@@ -153,11 +157,14 @@ fn the_duck_is_as_large_as_its_room_allows_and_walks_as_a_visiting_duck_does() {
             "{aspect}: {fastest} and {pace}"
         );
         // With its door's opening, the walk takes four to five seconds in
-        // every view.
+        // every view at its full pace, and as much longer than that as its
+        // pace is slower.
+        let walk = (bench.ticked - DOOR_OPENING) as f32 * bench.duck.movement.pace;
         assert!(
-            (4 * 60..=5 * 60 + 20).contains(&bench.ticked),
-            "{aspect}: {}",
-            bench.ticked
+            (4.0 * 60.0..=5.0 * 60.0 + 20.0).contains(&(walk + DOOR_OPENING as f32)),
+            "{aspect}: {} ticks at {}",
+            bench.ticked,
+            bench.duck.movement.pace
         );
 
         // It sets the case down where the board is to stand, and from its
@@ -369,6 +376,11 @@ fn a_duck_on_its_way_out_waits_for_its_door() {
     // would clear the door from.
     let mut bench = Bench::new(480.0 / 800.0, Side::Left);
     bench.seat();
+    // It sits a moment first, as it does through a game, and its last step
+    // to its seat comes to rest.
+    for _ in 0..10 {
+        bench.tick();
+    }
     let seat = bench.duck.position().x;
     let clear =
         bench.edge() + bench.duck.doorway() + bench.duck.reach + bench.duck.rest.width() * 0.5;
@@ -392,8 +404,7 @@ fn a_duck_on_its_way_out_waits_for_its_door() {
 fn whoever_sets_the_worlds_gravity_the_duck_walks_the_same() {
     let mut ours = Bench::new(800.0 / 480.0, Side::Left);
     let mut theirs = Bench::new(800.0 / 480.0, Side::Left);
-    // A visiting duck's world on the portrait view pulls a third as hard as
-    // the Clock's own.
+    // A world that pulls harder than the room's.
     assert!(theirs.world.set_gravity(Vec2::new(0.0, -144.0)));
     while !ours.duck.arrived() {
         ours.tick();
@@ -442,11 +453,13 @@ fn the_walls_at_the_views_edges_let_the_duck_through_and_nothing_else_does() {
     assert!(!walled.duck.arrived() && !walled.duck.lost());
     assert!(walled.duck.position().x < walled.edge());
     // Half as long again as the walk takes, the door's opening, and two
-    // seconds.
+    // seconds, within half a second at its full pace for its speeding up and
+    // slowing into its place.
     let walk = (open.ticked - DOOR_OPENING) as f32;
     let allowed = walk * 1.5 + (DOOR_OPENING + 120) as f32;
+    let within = 30.0 / walled.duck.movement.pace;
     assert!(
-        (allowed - 30.0..allowed + 30.0).contains(&(late as f32)),
+        (allowed - within..allowed + within).contains(&(late as f32)),
         "late after {late} ticks, of {allowed}"
     );
 }
@@ -466,8 +479,17 @@ fn the_duck_leans_and_nods_and_hops_only_from_its_seat() {
     }
     let walking = &strides[DOOR_OPENING as usize + 10..strides.len() - 20];
     assert!(walking.iter().all(|stride| [0.0, 1.0].contains(stride)));
-    let steps = walking.windows(2).filter(|pair| pair[0] != pair[1]).count();
-    assert_eq!(steps, (walking.len() - 1) / STEP_TICKS as usize);
+    // Each change of foot comes six ticks after the one before, and none is
+    // missing at either end of the walk.
+    let step = STEP_TICKS as usize;
+    let changes: Vec<usize> = walking
+        .windows(2)
+        .enumerate()
+        .filter(|(_, pair)| pair[0] != pair[1])
+        .map(|(tick, _)| tick)
+        .collect();
+    assert!(changes[0] < step && changes[changes.len() - 1] + step >= walking.len() - 1);
+    assert!(changes.windows(2).all(|pair| pair[1] - pair[0] == step));
     assert!(
         strides[..DOOR_OPENING as usize]
             .iter()
@@ -482,7 +504,8 @@ fn the_duck_leans_and_nods_and_hops_only_from_its_seat() {
     bench.until("sat down", Duck::arrived);
     bench.duck.begin(Task::Seated);
     bench.duck.set_pose(Pose::Waiting);
-    for _ in 0..20 {
+    // It settles into its seat, over twenty ticks at its full pace.
+    for _ in 0..(20.0 / bench.duck.movement.pace).ceil() as u64 {
         bench.tick();
     }
     assert_eq!((bench.duck.lean(), bench.duck.hop()), (0.0, 0.0));

@@ -1,8 +1,9 @@
 use super::*;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use zbus::zvariant::Value;
 
 struct PrivateBus(Child, String);
 impl PrivateBus {
@@ -53,6 +54,48 @@ struct Fixture {
     omit_second_profile: AtomicBool,
     wireless_primary: AtomicBool,
     disconnected: AtomicBool,
+    second_wifi: AtomicBool,
+    wifi_state: AtomicU32,
+    device_autoconnect_off: AtomicBool,
+    available: Mutex<Vec<u32>>,
+    saved: Mutex<Vec<Saved>>,
+    deny_activation: AtomicBool,
+    activations: Mutex<Vec<(String, String, String)>>,
+}
+
+/// Settings/1 and Settings/2, in order. A missing entry can't be read.
+#[derive(Clone)]
+struct Saved {
+    kind: &'static str,
+    autoconnect: bool,
+    priority: i32,
+    timestamp: u64,
+    mode: &'static str,
+    flags: u32,
+}
+impl Saved {
+    fn new(priority: i32, timestamp: u64) -> Self {
+        Self {
+            kind: "802-11-wireless",
+            autoconnect: true,
+            priority,
+            timestamp,
+            mode: "",
+            flags: 0,
+        }
+    }
+}
+
+fn settings_path(n: u32) -> OwnedObjectPath {
+    format!("/org/freedesktop/NetworkManager/Settings/{n}")
+        .try_into()
+        .unwrap()
+}
+
+fn device_path(n: u32) -> OwnedObjectPath {
+    format!("/org/freedesktop/NetworkManager/Devices/{n}")
+        .try_into()
+        .unwrap()
 }
 struct Manager(Arc<Fixture>);
 #[zbus::interface(name = "org.freedesktop.NetworkManager")]
@@ -108,6 +151,33 @@ impl Manager {
     fn enable(&self, _enabled: bool) {
         self.0.mutations.fetch_add(1, Ordering::SeqCst);
     }
+    fn get_devices(&self) -> Vec<OwnedObjectPath> {
+        let mut paths = vec![device_path(1), device_path(2)];
+        if self.0.second_wifi.load(Ordering::SeqCst) {
+            paths.push(device_path(3));
+        }
+        paths
+    }
+    fn activate_connection(
+        &self,
+        connection: OwnedObjectPath,
+        device: OwnedObjectPath,
+        specific: OwnedObjectPath,
+    ) -> zbus::fdo::Result<OwnedObjectPath> {
+        if self.0.deny_activation.load(Ordering::SeqCst) {
+            return Err(zbus::fdo::Error::AccessDenied(
+                "private fixture denial".into(),
+            ));
+        }
+        self.0.activations.lock().unwrap().push((
+            connection.to_string(),
+            device.to_string(),
+            specific.to_string(),
+        ));
+        Ok("/org/freedesktop/NetworkManager/ActiveConnection/1"
+            .try_into()
+            .unwrap())
+    }
     #[zbus(property)]
     async fn set_wireless_enabled(&mut self, enabled: bool) -> zbus::fdo::Result<()> {
         if self.0.deny_write.load(Ordering::SeqCst) {
@@ -150,13 +220,19 @@ async fn server(bus: &PrivateBus, fixture: &Arc<Fixture>) -> zbus::Connection {
         .unwrap()
         .serve_at(
             "/org/freedesktop/NetworkManager/Settings/1",
-            Profile(fixture.clone()),
+            Profile(fixture.clone(), 1),
         )
         .unwrap()
         .serve_at(
             "/org/freedesktop/NetworkManager/Settings/2",
-            Profile(fixture.clone()),
+            Profile(fixture.clone(), 2),
         )
+        .unwrap()
+        .serve_at(device_path(1), Device(fixture.clone(), 1))
+        .unwrap()
+        .serve_at(device_path(2), Device(fixture.clone(), 2))
+        .unwrap()
+        .serve_at(device_path(3), Device(fixture.clone(), 3))
         .unwrap()
         .build()
         .await
@@ -829,9 +905,80 @@ impl Settings {
     }
 }
 
-struct Profile(Arc<Fixture>);
+/// Devices/1 is Ethernet; Devices/2 and Devices/3 are Wi-Fi.
+struct Device(Arc<Fixture>, u32);
+#[zbus::interface(name = "org.freedesktop.NetworkManager.Device")]
+impl Device {
+    #[zbus(property)]
+    fn device_type(&self) -> u32 {
+        if self.1 == 1 { 1 } else { 2 }
+    }
+    #[zbus(property)]
+    fn managed(&self) -> bool {
+        true
+    }
+    #[zbus(property)]
+    fn state(&self) -> u32 {
+        if self.1 == 1 {
+            100
+        } else {
+            self.0.wifi_state.load(Ordering::SeqCst)
+        }
+    }
+    #[zbus(property)]
+    fn autoconnect(&self) -> bool {
+        !self.0.device_autoconnect_off.load(Ordering::SeqCst)
+    }
+    #[zbus(property)]
+    fn available_connections(&self) -> Vec<OwnedObjectPath> {
+        if self.1 == 1 {
+            return Vec::new();
+        }
+        let available = self.0.available.lock().unwrap();
+        available.iter().map(|&n| settings_path(n)).collect()
+    }
+}
+
+struct Profile(Arc<Fixture>, usize);
 #[zbus::interface(name = "org.freedesktop.NetworkManager.Settings.Connection")]
 impl Profile {
+    fn get_settings(&self) -> zbus::fdo::Result<HashMap<String, HashMap<String, OwnedValue>>> {
+        let saved = self.0.saved.lock().unwrap();
+        let Some(saved) = saved.get(self.1 - 1) else {
+            return Err(zbus::fdo::Error::UnknownObject("gone".into()));
+        };
+        let text = |value: &str| -> OwnedValue { Value::from(value).try_into().unwrap() };
+        let connection = HashMap::from([
+            ("type".to_string(), text(saved.kind)),
+            ("id".into(), text("Space-Wars fixture")),
+            (
+                "uuid".into(),
+                text(&format!("{}0000000-0000-4000-8000-000000000000", self.1)),
+            ),
+            ("autoconnect".into(), OwnedValue::from(saved.autoconnect)),
+            (
+                "autoconnect-priority".into(),
+                OwnedValue::from(saved.priority),
+            ),
+            ("timestamp".into(), OwnedValue::from(saved.timestamp)),
+        ]);
+        let mut wireless = HashMap::from([(
+            "ssid".to_string(),
+            OwnedValue::try_from(Value::from(b"fixture".to_vec())).unwrap(),
+        )]);
+        if !saved.mode.is_empty() {
+            wireless.insert("mode".into(), text(saved.mode));
+        }
+        Ok(HashMap::from([
+            ("connection".to_string(), connection),
+            ("802-11-wireless".into(), wireless),
+        ]))
+    }
+    #[zbus(property)]
+    fn flags(&self) -> u32 {
+        let saved = self.0.saved.lock().unwrap();
+        saved.get(self.1 - 1).map_or(0, |saved| saved.flags)
+    }
     #[zbus(property, name = "VersionId")]
     fn version_id(&self) -> u64 {
         let count = self.0.revision_reads.fetch_add(1, Ordering::SeqCst);
@@ -1020,4 +1167,157 @@ fn profile_inventory_is_bounded_unique_and_limited_to_connection_objects() {
         profile_paths(value).unwrap()[0].as_str(),
         "/org/freedesktop/NetworkManager/Settings/1"
     );
+}
+
+fn wifi_fixture() -> Arc<Fixture> {
+    let fixture = Arc::new(Fixture::default());
+    fixture.controls.store(true, Ordering::SeqCst);
+    fixture
+        .wifi_state
+        .store(network_reconnect::DISCONNECTED, Ordering::SeqCst);
+    *fixture.available.lock().unwrap() = vec![1, 2];
+    *fixture.saved.lock().unwrap() = vec![Saved::new(0, 300), Saved::new(5, 100)];
+    fixture
+}
+
+fn ranked(wifi: &Wifi) -> Vec<&str> {
+    wifi.candidates
+        .iter()
+        .map(|c| c.path.rsplit('/').next().unwrap())
+        .collect()
+}
+
+#[test]
+fn wifi_read_lists_saved_automatic_profiles_in_range_best_first_and_changes_nothing() {
+    let bus = PrivateBus::new();
+    futures_lite::future::block_on(async {
+        let fixture = wifi_fixture();
+        let _server = server(&bus, &fixture).await;
+        let client = bus.connect().await;
+        let uid = unsafe { libc::geteuid() };
+        let wifi = connection_wifi(&client, uid).await.unwrap().unwrap();
+        assert_eq!(wifi.device, "/org/freedesktop/NetworkManager/Devices/2");
+        assert_eq!(wifi.state, network_reconnect::DISCONNECTED);
+        assert!(wifi.autoconnect);
+        assert_eq!(ranked(&wifi), ["2", "1"]);
+        assert_eq!(
+            wifi.candidates[0].uuid,
+            "20000000-0000-4000-8000-000000000000"
+        );
+        assert_eq!(wifi.candidates[0].priority, 5);
+        // Automatic connection off, a hotspot, an unsaved profile and another
+        // type are not candidates. An explicit infrastructure mode is.
+        for change in 0..5 {
+            let mut saved = vec![Saved::new(0, 300), Saved::new(5, 100)];
+            match change {
+                0 => saved[1].autoconnect = false,
+                1 => saved[1].mode = "ap",
+                2 => saved[1].flags = 4,
+                3 => saved[1].kind = "802-3-ethernet",
+                _ => saved[1].mode = "infrastructure",
+            }
+            *fixture.saved.lock().unwrap() = saved;
+            let wifi = connection_wifi(&client, uid).await.unwrap().unwrap();
+            let expected: &[&str] = if change == 4 { &["2", "1"] } else { &["1"] };
+            assert_eq!(ranked(&wifi), expected, "{change}");
+        }
+        // A profile that can't be read is skipped.
+        *fixture.saved.lock().unwrap() = vec![Saved::new(0, 300)];
+        let wifi = connection_wifi(&client, uid).await.unwrap().unwrap();
+        assert_eq!(ranked(&wifi), ["1"]);
+        fixture
+            .wifi_state
+            .store(network_reconnect::ACTIVATED, Ordering::SeqCst);
+        let wifi = connection_wifi(&client, uid).await.unwrap().unwrap();
+        assert!(wifi.candidates.is_empty());
+        fixture.second_wifi.store(true, Ordering::SeqCst);
+        assert_eq!(connection_wifi(&client, uid).await.unwrap(), None);
+        assert!(connection_wifi(&client, uid.wrapping_add(1)).await.is_err());
+        assert_eq!(fixture.mutations.load(Ordering::SeqCst), 0);
+        assert!(fixture.activations.lock().unwrap().is_empty());
+    });
+}
+
+#[test]
+fn activation_rechecks_radio_device_and_profile_then_asks_only_for_that_profile() {
+    use crate::network_controller::WriteResult;
+    use crate::network_radio::activation;
+    let bus = PrivateBus::new();
+    futures_lite::future::block_on(async {
+        let fixture = wifi_fixture();
+        let _server = server(&bus, &fixture).await;
+        let client = bus.connect().await;
+        let uid = unsafe { libc::geteuid() };
+        let radio = connection_observation(&client, uid).await.unwrap();
+        let wifi = connection_wifi(&client, uid).await.unwrap().unwrap();
+        let profile = "/org/freedesktop/NetworkManager/Settings/2";
+        let mut stale = radio.clone();
+        stale.pid += 1;
+        assert_eq!(
+            activation(&client, uid, &stale, &wifi, profile)
+                .await
+                .unwrap(),
+            WriteResult::NotSubmitted
+        );
+        assert_eq!(
+            activation(&client, uid.wrapping_add(1), &radio, &wifi, profile)
+                .await
+                .unwrap(),
+            WriteResult::NotSubmitted
+        );
+        for change in ["activating", "manual", "gone"] {
+            match change {
+                "activating" => fixture.wifi_state.store(40, Ordering::SeqCst),
+                "manual" => fixture.device_autoconnect_off.store(true, Ordering::SeqCst),
+                _ => *fixture.available.lock().unwrap() = vec![1],
+            }
+            assert_eq!(
+                activation(&client, uid, &radio, &wifi, profile)
+                    .await
+                    .unwrap(),
+                WriteResult::NotSubmitted,
+                "{change}"
+            );
+            fixture
+                .wifi_state
+                .store(network_reconnect::DISCONNECTED, Ordering::SeqCst);
+            fixture
+                .device_autoconnect_off
+                .store(false, Ordering::SeqCst);
+            *fixture.available.lock().unwrap() = vec![1, 2];
+        }
+        assert!(fixture.activations.lock().unwrap().is_empty());
+        assert_eq!(
+            activation(&client, uid, &radio, &wifi, profile)
+                .await
+                .unwrap(),
+            WriteResult::Returned
+        );
+        assert_eq!(
+            *fixture.activations.lock().unwrap(),
+            [(
+                profile.to_string(),
+                "/org/freedesktop/NetworkManager/Devices/2".to_string(),
+                "/".to_string()
+            )]
+        );
+        fixture.deny_activation.store(true, Ordering::SeqCst);
+        assert_eq!(
+            activation(&client, uid, &radio, &wifi, profile)
+                .await
+                .unwrap(),
+            WriteResult::Rejected
+        );
+        fixture.deny_activation.store(false, Ordering::SeqCst);
+        fixture.radio_off.store(true, Ordering::SeqCst);
+        let off = connection_observation(&client, uid).await.unwrap();
+        assert_eq!(
+            activation(&client, uid, &off, &wifi, profile)
+                .await
+                .unwrap(),
+            WriteResult::NotSubmitted
+        );
+        assert_eq!(fixture.activations.lock().unwrap().len(), 1);
+        assert_eq!(fixture.mutations.load(Ordering::SeqCst), 0);
+    });
 }

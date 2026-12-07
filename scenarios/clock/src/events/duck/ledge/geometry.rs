@@ -17,23 +17,32 @@ pub(super) struct Edge {
 impl Edge {
     pub fn in_reach(self, duck: &DuckEvent, world: &PhysicsWorld) -> bool {
         let motion = world.motion(DUCK_BODY).unwrap();
-        self.in_reach_from(world, motion.position, motion.linear_velocity, duck.radius)
+        self.in_reach_from(
+            world,
+            motion.position,
+            motion.linear_velocity,
+            duck.radius,
+            duck.movement.pace,
+        )
     }
 
+    /// Whether a duck of radius `r` at `position`, moving at `velocity`, can
+    /// catch the edge, at its `pace`.
     pub fn in_reach_from(
         self,
         world: &PhysicsWorld,
         position: Vec2,
         velocity: Vec2,
         r: f32,
+        pace: f32,
     ) -> bool {
         let offset = position - self.anchor(world).unwrap();
         let relative = velocity - self.velocity(world).unwrap();
         offset.length() <= r * REACH_RADII
             && (0.3 * r..=2.0 * r).contains(&(offset.x * self.outward))
             && (-2.0 * r..=-0.1 * r).contains(&offset.y)
-            && relative.x * self.outward <= r * 2.0
-            && relative.length() <= r * DISRUPTION_SPEED_RADII
+            && relative.x * self.outward <= r * 2.0 * pace
+            && relative.length() <= r * DISRUPTION_SPEED_RADII * pace
     }
 
     pub fn anchor(self, world: &PhysicsWorld) -> Option<Vec2> {

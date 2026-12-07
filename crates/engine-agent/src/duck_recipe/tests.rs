@@ -175,7 +175,7 @@ fn sampled_jump_inputs_reach_narrow_landings_from_both_doors() {
         };
         // The first crossing, with the controls sampled every `cadence` ticks.
         // The duck runs from the start, to have its speed before it jumps, and
-        // presses Jump from tick 60 on.
+        // presses Jump from tick 85 on.
         let run = |cadence: u64, pulse: u64| {
             let mut visit = DuckEpisode::new(case, DuckDriver::External).unwrap();
             let mut held = DuckControls::default();
@@ -186,7 +186,7 @@ fn sampled_jump_inputs_reach_narrow_landings_from_both_doors() {
                 if tick.is_multiple_of(cadence) {
                     held = DuckControls {
                         move_milli: if entrance_right { -1000 } else { 1000 },
-                        jump: tick >= 60 && tick % 15 < pulse,
+                        jump: tick >= 85 && tick % 15 < pulse,
                         run: true,
                         dive: false,
                     };
@@ -201,11 +201,11 @@ fn sampled_jump_inputs_reach_narrow_landings_from_both_doors() {
         let crossed = |p: DuckProgress| p.outcome.is_none() && p.crossings == 1;
         // A six-tick button hold on this narrow obstacle can reach the farther
         // platform when sampled every third tick. Rounding its edges to the
-        // next sixth tick misses the landing.
+        // next twelfth tick, six at the duck's full pace, misses the landing.
         let sampled = run(3, 6);
         assert_eq!(run(1, 6), sampled);
         assert!(crossed(sampled), "{sampled:?}");
-        assert_eq!(run(6, 6).outcome, Some(ClockDuckOutcome::Fell));
+        assert_eq!(run(12, 6).outcome, Some(ClockDuckOutcome::Fell));
         let every_tick = run(1, 1);
         let every_decision = run(u64::from(DECISION_TICKS), 1);
         for result in [every_tick, every_decision] {

@@ -1,7 +1,7 @@
 //! Boot filesystem operations beneath one pinned, verified directory handle.
 use crate::boot::{
-    BootCommandLine, BootManifest, MUTABLE_BOOT_FILES, OPTIONAL_BOOT_FILES, SlotRoots,
-    TrialSelection, asset_path, hardware_profile,
+    BootCommandLine, BootManifest, HardwareSelection, MUTABLE_BOOT_FILES, OPTIONAL_BOOT_FILES,
+    SlotRoots, TrialSelection, asset_path, hardware_selection,
 };
 use crate::owned_fs::{io_result, open_at, owned, read_file, unchanged};
 use crate::recovery::Slot;
@@ -18,7 +18,7 @@ use std::path::PathBuf;
 pub(crate) struct Selections {
     pub default: Slot,
     pub trial: Option<TrialSelection>,
-    pub profile: String,
+    pub hardware: HardwareSelection,
 }
 
 pub(crate) struct BootFiles {
@@ -97,11 +97,10 @@ impl BootFiles {
             trial: self
                 .template
                 .trial(roots, &self.read("spacewars-trial.txt", 8192)?)?,
-            profile: hardware_profile(
+            hardware: hardware_selection(
                 std::str::from_utf8(&self.read("spacewars-device.txt", 4096)?)
                     .map_err(|_| invalid("non-UTF8 hardware selection"))?,
-            )?
-            .into(),
+            )?,
         })
     }
 

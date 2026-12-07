@@ -556,19 +556,19 @@ fn clock_explosion_captures_warning_burst_reformation_and_controls_on_device_lay
         let viewport = Viewport::new(width as f32, height as f32);
         for (name, elapsed) in [
             ("warning", 18),
-            ("burst", 54),
-            ("bounce", 170),
-            ("return-start", 246),
-            ("return-early", 270),
-            ("reforming", 288),
-            ("return-late", 324),
-            ("recovered", 336),
-            ("retargeted", 306),
-            ("retargeted-recovered", 336),
-            ("serif-reforming", 288),
-            ("serif-retargeted", 306),
-            ("serif-retargeted-recovered", 336),
-            ("duck", 90),
+            ("burst", 68),
+            ("bounce", 272),
+            ("return-start", 406),
+            ("return-early", 448),
+            ("reforming", 480),
+            ("return-late", 543),
+            ("recovered", 564),
+            ("retargeted", 512),
+            ("retargeted-recovered", 564),
+            ("serif-reforming", 480),
+            ("serif-retargeted", 512),
+            ("serif-retargeted-recovered", 564),
+            ("duck", 131),
             ("controls", 18),
         ] {
             let font = if name.starts_with("serif-") {
@@ -621,7 +621,7 @@ fn clock_explosion_captures_warning_burst_reformation_and_controls_on_device_lay
                 Duration::ZERO,
             );
             for tick in 0..elapsed {
-                if name.contains("retargeted") && tick == 270 {
+                if name.contains("retargeted") && tick == 448 {
                     ClockScenario::step(
                         &mut state,
                         &[ClockAction::set_reading(
@@ -795,7 +795,16 @@ fn clock_crow_renders_visible_perches_hops_and_shared_events_on_device_layouts()
                     _ => ClockAction::preview_event(ClockEventKind::Falling),
                 };
                 ClockScenario::step(&mut state, &[action], Duration::ZERO);
-                for _ in 0..if name == "leaving" { 20 } else { 180 } {
+                // Under a heavy shower at the world's pull more drops are in
+                // the air at once, and a shy crow gives up its perches sooner:
+                // it leaves about 1.6 s in on the Picade, where at the room's
+                // old pull it kept trying past 3.
+                let steps = match name {
+                    "leaving" => 20,
+                    "rain" => 60,
+                    _ => 180,
+                };
+                for _ in 0..steps {
                     ClockScenario::step(&mut state, &[], Duration::from_millis(16));
                 }
             } else {

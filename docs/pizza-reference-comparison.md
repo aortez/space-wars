@@ -26,10 +26,16 @@ The Rust lab exports every initial ball's position, velocity, radius, health and
 color. The browser importer rounds those values back to f32 before supplying
 them to JavaScript, avoiding differences from decimal serialization. Both start
 with healthy moving balls; neither forces deaths or makes balls invincible.
-Spawning and events are off. Chrome runs one complete warm-up on a fresh world,
-then three fresh measured repeats. Its normal `World.advance` is called directly
-without drawing or the application animation loop. Rust has three fresh runs.
-No CPU affinity, governor or host background workload is controlled.
+Spawning and events are off. Since Pizza moved to the world's scale, the lab
+exports fixture version 2, in meters across a 60 m playfield, and the importer
+divides positions, velocities, radii and health by 60 to give allan.pizza its
+one-unit field. Pizza's balls are now discs of wood, deep enough that the
+world's gravitational constant pulls them by allan.pizza's law, so the two
+still share a physical law. The results below are from version 1. Chrome
+runs one complete warm-up on a fresh world, then three fresh measured repeats.
+Its normal `World.advance` is called directly without drawing or the application
+animation loop. Rust has three fresh runs. No CPU affinity, governor or host
+background workload is controlled.
 
 ### Common starting state, different evolved work
 

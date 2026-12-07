@@ -70,7 +70,7 @@ impl TacticalSortiePilot {
             return false;
         }
         self.start_acquisition(o);
-        if p.location == PilotLocation::OnFoot {
+        if !matches!(p.location, PilotLocation::Aboard(_)) {
             self.finish_acquisition(p.tick, "on_foot");
         }
         if !self.acquisition_expired(p.tick) {

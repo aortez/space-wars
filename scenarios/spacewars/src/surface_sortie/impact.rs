@@ -129,11 +129,7 @@ pub(crate) fn record_contacts(world: &SpacewarsState, pilots: &mut [SurfacePilot
 }
 impl SurfaceSortieState {
     pub fn impact_motion(&self, player: usize) -> Option<ImpactMotionObservation> {
-        let pilot = self.pilots.get(player)?;
-        let body = pilot.body.as_ref().map_or_else(
-            || self.world.physics.ship_body(pilot.vehicle.0),
-            |actor| actor.body(),
-        );
+        let body = self.occupied_body(self.pilots.get(player)?);
         let physics = &self.world.physics.world;
         let motion = physics.motion(body)?;
         let radius = self.world.config.universe_radius as f32;

@@ -79,7 +79,7 @@ fn minute_rollovers_slide_only_changed_slots_with_no_physics() {
                 .iter()
                 .all(|s| s.representation == SegmentRepresentation::Anchored)
         );
-        for _ in 1..DIGIT_SLIDE_TICKS {
+        for _ in 1..state.room_ticks(DIGIT_SLIDE_TICKS) {
             tick(&mut state, None);
         }
         assert!(state.digit_slide_state().is_none());
@@ -162,10 +162,7 @@ fn off_disabled_and_busy_events_skip_transitions_without_a_backlog() {
         // the next event the profile brings.
         let mut ticks = 1;
         while state.event_kind().is_some() {
-            assert!(
-                ticks < EVENT_CATALOG[kind as usize].duration_ticks,
-                "{kind:?}"
-            );
+            assert!(ticks < state.event_duration_ticks(kind), "{kind:?}");
             tick(&mut state, None);
             ticks += 1;
         }
@@ -240,7 +237,7 @@ fn previews_replacements_resize_and_repeats_are_bounded_and_deterministic() {
             assert!(slide.preview);
             assert_eq!(slide.from_digits, slide.to_digits);
             assert_eq!(slide.changed_slots, [true; 4]);
-            for _ in 0..DIGIT_SLIDE_TICKS {
+            for _ in 0..state.room_ticks(DIGIT_SLIDE_TICKS) {
                 let frame = ClockScenario::render_frame(&state);
                 assert_eq!(frame, ClockScenario::render_frame(&state));
                 assert!(

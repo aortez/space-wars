@@ -49,12 +49,14 @@ on manual dispatch only and has never completed a build; see
 
 ### Fleet and feed state
 
+The fleet was read on 2026-12-05 and 2026-12-06.
+
 | Unit | Medium and kernel | Image | Channel | Latest records |
 | --- | --- | --- | --- | --- |
-| `spacewars.local`, Pi 5 / HyperPixel | 32 GB SD card since 2026-11-07, Linux 6.12 | Release generation 26 on a normal boot | Release | `ota-pi5-sd-bootstrap-20261107`, `ota-pi5-generation25-normal-reboot-20261108`, `ota-pi5-generation26-install-20261109` |
-| `sw-picade.local`, primary Pi 4 / Picade | 32 GB SD card since 2026-11-07, Linux 6.12 | The generation 25 image as its generation-zero baseline | Release | `ota-picade-sd-bootstrap-20261107` |
-| `sw-picade-2.local`, second Pi 4 / Picade | 32 GB SD card since 2026-11-02, Linux 6.12 since 2026-11-06 | Nightly generation 26 on a normal boot | Nightly | `ota-picade2-sd-approval-20261103`, `ota-picade2-kernel612-upgrade-20261106`, `ota-picade2-generation26-install-20261108` |
-| Owner feed | Metadata version 33 | Release: generations 26, 25, 20 and 18; Nightly: generations 1 to 26 | | `ota-release-generation26-20261108` |
+| `spacewars.local`, Pi 5 / HyperPixel | 32 GB SD card since 2026-11-07, Linux 6.12 | Release generation 31 on a normal boot | Release | `ota-pi5-sd-bootstrap-20261107`, `ota-pi5-generation26-install-20261109`, `ota-pi5-generation31-install-20261206` |
+| `sw-picade.local`, primary Pi 4 / Picade | 32 GB SD card since 2026-11-07, Linux 6.12 | Release generation 31 on a normal boot | Release | `ota-picade-sd-bootstrap-20261107`, `ota-picade-generation31-install-20261206` |
+| `sw-picade-2.local`, second Pi 4 / Picade | 32 GB SD card since 2026-11-02, Linux 6.12 since 2026-11-06 | Nightly generation 31 on a normal boot | Nightly | `ota-picade2-sd-approval-20261103`, `ota-picade2-kernel612-upgrade-20261106`, `ota-picade2-generation29-automatic-install-20261122`, `ota-picade2-generation31-install-20261205` |
+| Owner feed | Metadata version 45 | Release: generations 31, 29, 26, 25, 20 and 18; Nightly: generations 1 to 32 | | `ota-release-generation29-20261122`, `ota-release-generation31-20261205` |
 
 Release rollout so far:
 
@@ -80,7 +82,24 @@ Release rollout so far:
   `sw-picade-2`. `spacewars.local` downloaded it at its own daily check on
   2026-11-09 and installed it from the panel that evening, then restarted
   into a normal boot by itself (`ota-pi5-generation26-install-20261109`).
-  `sw-picade.local` takes it from its next check with the owner's press.
+  `sw-picade.local` never installed it.
+- **2026-11-22:** generation 29 promoted (`ota-release-generation29-20261122`)
+  with the saved Ask/Automatic install setting (#612), automatic installation
+  (#617) and the Clock's Christmas look (#651), after `sw-picade-2` installed
+  it by itself in its window
+  (`ota-picade2-generation29-automatic-install-20261122`). Neither household
+  unit had downloaded it by 2026-12-05. Their last checks ended
+  `preparation-timeout` while their Wi-Fi was down (#908), and their device
+  services don't log checks, so whether an earlier check found it is unknown.
+- **2026-12-06:** generation 31 promoted (`ota-release-generation31-20261205`)
+  with chess, crow flocks and the tanks' armor, guards and material weapons,
+  after `sw-picade-2` installed it from the panel on 2026-12-05
+  (`ota-picade2-generation31-install-20261205`). `spacewars.local` downloaded
+  it on request and installed it from the panel that night. Its trial
+  committed about two minutes after the press, the first generation after 26
+  to run on a Pi 5 (`ota-pi5-generation31-install-20261206`).
+  `sw-picade.local` installed it from the panel that afternoon, its first
+  update since the SD card move (`ota-picade-generation31-install-20261206`).
 
 Nightly generations 21 to 23 never committed on `sw-picade-2`: a failing USB
 stick, a device-service disk permission (#584) and a 6.6 kernel shutdown race
@@ -88,7 +107,16 @@ on the SD card, fixed by the move to 6.12. Generations 24 to 26 committed from
 the panel on 2026-11-07 and 2026-11-08
 (`ota-picade2-generation24-install-20261107`,
 `ota-picade2-generation25-install-20261107`,
-`ota-picade2-generation26-install-20261108`).
+`ota-picade2-generation26-install-20261108`). Generation 27 committed from the
+panel on 2026-11-10, and that evening it installed generation 28 by itself, the
+first automatic installation (`ota-picade2-generation27-install-20261110`,
+`ota-picade2-generation28-automatic-install-20261110`). A development install
+based on generation 28 installed generation 29 by itself on 2026-11-22.
+Generation 30 never ran there. Generation 29 installed generation 31 from the
+panel on 2026-12-05. Its trial committed, but the first normal boot after it
+stayed off Wi-Fi for 12 hours until the unit was reconnected by hand (#908).
+Generation 32, published on 2026-12-06, is the first image with the fixes for
+#908 (#910, #911) and the Clock's own pause menu (#410).
 
 ### Publication
 
@@ -880,13 +908,40 @@ can finish reconciliation after a temporarily unavailable readback. Observed
 external radio/profile changes or a changed NetworkManager owner suspend further
 automatic toggles until explicit resume. On a new boot, matching radio state
 establishes a fresh revision baseline; this does not prove profiles were unchanged
-while the service was absent.
+while the service was absent. With partial offline Off, the service changes the
+radio only to restore its own shutdown, so a suspension for a change it only
+observed (profiles, radio, NetworkManager owner or a lost observation) no longer
+refuses setup, time-check or download holds, or stops the time and update
+workers. They use the radio as the owner left it
+([#908](https://github.com/aortez/space-wars/issues/908)). A suspension from the
+service's own radio command, a pending command or a radio its shutdown still
+holds off refuses them as before; with partial offline on, every suspension does.
 
 `network_radio::set_wireless` rechecks the observed unique owner, settings revision
 and actual radio/checkpoint state, then sets only `WirelessEnabled`, with a bounded
 deadline. It does not invoke global networking control or change profiles. The
 controller requires a shutdown guard across its final activity check, command and
 readback; an unavailable guard or incomplete live-activity observation defers off.
+
+When an association fails, NetworkManager asks a secret agent for a new
+password. A kiosk has none, so the activation ends `no-secrets`, and
+NetworkManager stops auto-activating that profile until something activates it
+explicitly ([#908](https://github.com/aortez/space-wars/issues/908)). Every ten
+seconds the coordinator reads the Wi-Fi device with
+`network_observation::wifi`: its state, its own autoconnect setting and the
+saved profiles NetworkManager lists as available on it, without secrets. When
+Wi-Fi has stayed disconnected for a minute with a saved automatic
+infrastructure profile in range, `network_radio::activate` rechecks the radio,
+the device and the profile, then asks NetworkManager to activate only that
+profile on that device. The first attempt takes the profile NetworkManager's
+autoconnect would rank first; later attempts take turns. Retries back off from
+two minutes to every ten, and a connection resets them. Nothing is activated
+while Settings → Network holds setup or a checkpoint exists, while the radio is
+off, blocked or starting, after someone disconnects the device by hand, with
+more than one Wi-Fi device, or while a radio command is pending or has faulted.
+It works in both modes, including through a suspension for a change the
+service only observed. It never changes a profile, the radio or the device's
+autoconnect setting.
 The private policy record is schema 3; older schemas are rejected rather than
 silently reset. These records were unpublished and not installed on either
 kiosk during the initial policy fixtures described below.

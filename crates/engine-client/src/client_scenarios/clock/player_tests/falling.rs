@@ -32,6 +32,14 @@ fn falling_shares_visible_course_and_moving_floor_in_production_adapters() {
             for _ in 0..90 {
                 scene.step(&[], Duration::from_nanos(16_666_667));
             }
+            // The entrance closes behind the duck at its pace.
+            while scene
+                .state
+                .player_duck_state()
+                .is_some_and(|player| player.duck.flaps[0].body_id.is_some())
+            {
+                scene.step(&[], Duration::from_nanos(16_666_667));
+            }
             let session = scene.state.player_duck_session();
             let base = scene.state.body_count();
             scene.step(
@@ -39,11 +47,16 @@ fn falling_shares_visible_course_and_moving_floor_in_production_adapters() {
                 Duration::ZERO,
             );
             assert!(scene.state.body_count() > base);
-            for elapsed in 0..=300 {
-                if [0, 120, 210, 270, 300].contains(&elapsed) {
+            // The moments on the cabinet, as far in at the display's pace.
+            let at = |ticks| scene.state.room_ticks(ticks);
+            let falling = at(scenario_clock::FALLING_TICKS);
+            let reformed = scene.state.event_duration_ticks(ClockEventKind::Falling);
+            let moments = [0, at(260), falling, falling + at(130), reformed];
+            for elapsed in 0..=reformed {
+                if moments.contains(&elapsed) {
                     assert_eq!(scene.state.player_duck_session(), session);
                     assert_eq!(scene.state.floor_mode(), ClockFloorMode::EventOwned);
-                    if elapsed >= 210 {
+                    if elapsed >= falling {
                         assert_eq!(scene.state.body_count(), base);
                     }
                     let frames = scene.render_frames(RenderBackend::Raster, viewport);
@@ -69,7 +82,7 @@ fn falling_shares_visible_course_and_moving_floor_in_production_adapters() {
                         scene.state.player_duck_state()
                     );
                 }
-                if elapsed < 300 {
+                if elapsed < reformed {
                     scene.step(&[], Duration::from_nanos(16_666_667));
                 }
             }

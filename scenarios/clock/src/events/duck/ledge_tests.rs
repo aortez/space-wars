@@ -90,7 +90,7 @@ fn normal_jump_catches_hangs_and_climbs_the_fully_open_flap() {
             duck.set_player_input((direction * 1000.0) as i16, true, false, false);
             duck.step();
             assert_eq!(duck.jumps, 2);
-            for _ in 0..40 {
+            for _ in 0..duck.movement.ticks(40) {
                 duck.step();
             }
             assert_eq!(duck.door_openness().0, 0.0);
@@ -449,7 +449,8 @@ fn a_course_near_miss_uses_the_same_shared_climb_in_both_directions() {
         for _ in 0..OPENING_TICKS {
             duck.step();
         }
-        for _ in 0..100 {
+        // A second and two thirds at the duck's full pace.
+        for _ in 0..duck.movement.ticks(100) {
             let jump = duck.jumps == 0 && duck.grounded() && duck.position().unwrap().x > r * 9.5;
             duck.set_player_input((direction * 700.0) as i16, jump, false, false);
             duck.set_ledge_command(LedgeCommand::Catch);

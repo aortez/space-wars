@@ -182,7 +182,7 @@ impl RulePilotV4 {
             || self.task.is_none()
                 && (!p.ship_available
                     || p.ship_form == ShipForm::EscapePod
-                    || p.location == PilotLocation::OnFoot)
+                    || !matches!(p.location, PilotLocation::Aboard(_)))
         {
             self.finish_break(p.tick, true);
             self.awaiting_break_return = false;

@@ -618,7 +618,7 @@ fn surface_contract_an_outgoing_digit_carries_its_markers_out_and_the_new_one_is
                 "{context}: the new glyph is new surfaces where it overlaps the old"
             );
             let mut lost = 0;
-            for step in 1..=DIGIT_SLIDE_TICKS {
+            for step in 1..=state.room_ticks(DIGIT_SLIDE_TICKS) {
                 let surfaces = assert_face_agreement(&state, &format!("{context}, tick {step}"));
                 let [outgoing, _] = match &state.active_event {
                     Some(crate::events::ActiveEvent::DigitSlide(event)) => event.offsets(),
@@ -774,7 +774,7 @@ fn surface_contract_a_previewed_slide_carries_the_face_out_and_brings_a_new_one_
             .iter()
             .all(|old| opening.iter().any(|s| s.id == old.id && s.departing))
     );
-    for _ in 0..DIGIT_SLIDE_TICKS {
+    for _ in 0..state.room_ticks(DIGIT_SLIDE_TICKS) {
         tick(&mut state, &[]);
         markers.follow(&state);
     }
@@ -901,7 +901,7 @@ fn surface_contract_falling_pieces_ride_their_bodies_and_come_home_as_themselves
     for font in FONTS {
         for aspect in ASPECTS {
             let context = format!("{font:?} at {aspect}");
-            let at = reading(12, 34, 10);
+            let at = reading(12, 36, 10);
             let mut state = clock(aspect, font, ClockTimeFormat::TwentyFourHour, at);
             let local = Vec2::new(0.25, 0.1);
             let mut markers = Markers::attach(&state, |_| Some(local));
@@ -940,7 +940,7 @@ fn surface_contract_falling_pieces_ride_their_bodies_and_come_home_as_themselves
             }
             assert_eq!(
                 ticks as u64,
-                FALLING_TICKS + REFORMING_TICKS,
+                state.event_duration_ticks(ClockEventKind::Falling),
                 "{context}: the event ran to its end"
             );
             let after = assert_face_agreement(&state, &context);
@@ -1629,9 +1629,9 @@ fn surface_contract_an_explosion_cut_short_or_paused_neither_snaps_nor_moves_its
     // them; after it, none is carried home with what it holds.
     for (stop, phase) in [
         (10, EventPhase::Warning),
-        (80, EventPhase::Exploding),
+        (113, EventPhase::Exploding),
         (
-            crate::events::explosion::WARNING_TICKS + crate::events::explosion::BURST_TICKS + 30,
+            crate::events::explosion::WARNING_TICKS + crate::events::explosion::BURST_TICKS + 53,
             EventPhase::Reforming,
         ),
     ] {
@@ -1786,7 +1786,7 @@ fn surface_contract_meltdown_blocks_keep_their_surfaces_until_they_melt_leave_or
             }
             assert_eq!(
                 ticks as u64,
-                MELTING_TICKS + DRAINING_TICKS + REFORMING_TICKS,
+                state.event_duration_ticks(ClockEventKind::Meltdown),
                 "{context}"
             );
             let after = markers.follow(&state);
@@ -1905,7 +1905,7 @@ fn surface_contract_meltdown_with_a_player_rides_the_arenas_bodies() {
 #[test]
 fn surface_contract_a_meltdown_cut_short_gives_back_what_never_left_and_the_refill() {
     let start = MELTING_TICKS + DRAINING_TICKS;
-    for stop in [30, start + 40] {
+    for stop in [65, start + 87] {
         let context = format!("stopped at {stop}");
         let mut state = clock(
             800.0 / 480.0,
@@ -1976,7 +1976,7 @@ fn surface_contract_a_reading_changed_during_the_refill_replaces_only_the_change
             &mut state,
             &[ClockAction::preview_event(ClockEventKind::Meltdown)],
         );
-        while state.event_phase() != Some(EventPhase::Reforming) || state.phase_tick() < 45 {
+        while state.event_phase() != Some(EventPhase::Reforming) || state.phase_tick() < 98 {
             tick(&mut state, &[]);
         }
         let before = state.digit_surfaces();

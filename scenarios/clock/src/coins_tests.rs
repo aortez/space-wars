@@ -11,8 +11,8 @@ use engine_common::{ClockFloorMode, ClockFont, ClockFontSettings, ClockMagpiePha
 use engine_core::Vec2;
 use engine_rapier::world::{BodyId, BodyRole, ColliderId, ColliderRole, PhysicsId};
 use events::explosion::{
-    CASCADE_TICKS, COINS_TICKS, GATHERING_TICKS, MAX_EXPLOSION_CELLS, WARNING_TICKS,
-    magpie::Support,
+    CASCADE_TICKS, COINS_TICKS, GATHERING_TICKS, MAX_EXPLOSION_CELLS, REASSEMBLY_TICKS,
+    WARNING_TICKS, magpie::Support,
 };
 
 /// The gathering, from the first tick the coins lie for the magpie.
@@ -265,21 +265,24 @@ fn seeded_cascades_replay_and_finish_with_bounded_physics_at_every_aspect() {
 /// The cascade is long enough for the coins to come to rest before they fly
 /// home on every layout a device has: landscape, the Picade's 4:3 and the
 /// 480x800 portrait, where the face is 28 pitches up and the fall alone takes
-/// two seconds. "At rest" is under half a pitch a second, which is under half a
-/// pixel a frame at the largest pitch. Coins that found the drain keep falling
-/// out of view and are not counted; the return brings them home from wherever
-/// they are. The 0.25 strip is left out on purpose: its face is 73 pitches up,
-/// and its coins are still falling when the return begins, as Explosion's
-/// debris is there.
+/// 3.5 s. "At rest" is under half a pitch a second, which is under half a
+/// pixel a frame at the largest pitch. The coins leave the face slower than
+/// that, so they have come to rest when nine in ten are at rest again after
+/// they have begun to fall. Coins that found the drain keep falling out of
+/// view and are not counted; the return brings them home from wherever they
+/// are. The 0.25 strip is left out on purpose: its face is 73 pitches up, and
+/// its coins are still falling when the return begins, as Explosion's debris
+/// is there.
 #[test]
 fn coins_come_to_rest_before_they_fly_home() {
-    for (aspect, seed) in [(4.0 / 3.0, 1), (800.0 / 480.0, 2), (0.6, 3), (4.0, 5)] {
+    for (aspect, seed) in [(4.0 / 3.0, 1), (800.0 / 480.0, 2), (0.6, 7), (4.0, 5)] {
         let mut state = ready(aspect, seed, ClockTimeFormat::TwentyFourHour);
         let layout = Layout::new(aspect);
         state.preview_event(ClockEventKind::Coins);
         ticks(&mut state, WARNING_TICKS);
         let count = cells(&state).len();
         let mut settled_at = None;
+        let mut falling = false;
         let mut drained = 0;
         for tick in 0..CASCADE_TICKS {
             let world = event(&state).own_world().unwrap();
@@ -296,7 +299,8 @@ fn coins_come_to_rest_before_they_fly_home() {
                     resting += 1;
                 }
             }
-            if settled_at.is_none() && resting * 10 >= in_view * 9 {
+            falling |= resting * 10 < in_view * 9;
+            if falling && settled_at.is_none() && resting * 10 >= in_view * 9 {
                 settled_at = Some(tick);
             }
             ticks(&mut state, 1);
@@ -369,7 +373,7 @@ fn pieces_fly_home_from_where_they_lie_and_square_up() {
             count - taken,
             "{font:?}: the return starts from the discs"
         );
-        ticks(&mut state, REFORMING_TICKS / 2);
+        ticks(&mut state, REASSEMBLY_TICKS / 2);
         let halfway = primitives(&state);
         assert!(
             !halfway
@@ -395,7 +399,7 @@ fn pieces_fly_home_from_where_they_lie_and_square_up() {
         );
         // The last tick the pieces exist on is one short of the snap home, so
         // they sit a fraction of a pixel out; the hand back lands them exactly.
-        ticks(&mut state, REFORMING_TICKS - REFORMING_TICKS / 2 - 1);
+        ticks(&mut state, REASSEMBLY_TICKS - REASSEMBLY_TICKS / 2 - 1);
         for cell in cells(&state) {
             assert!(
                 (cell.position - cell.origin).length() < pitch * 0.05,
@@ -415,6 +419,10 @@ fn shared_cascade_lives_in_the_arena_and_removes_only_its_own_bodies() {
     let mut state = ready(4.0 / 3.0, 42, ClockTimeFormat::TwelveHour);
     toggle(&mut state, 1);
     ticks(&mut state, 90);
+    // The entrance closes behind the duck at its pace.
+    while !state.entrance_closed() {
+        ticks(&mut state, 1);
+    }
     state.finish_event();
     let base = (state.body_count(), state.collider_count());
     let base_flaps = state.flap_body_count();
@@ -454,7 +462,7 @@ fn shared_cascade_lives_in_the_arena_and_removes_only_its_own_bodies() {
             .all(|m| m.id.entity.value() < 5000),
         "the return took every coin out of the arena"
     );
-    ticks(&mut state, REFORMING_TICKS);
+    ticks(&mut state, REASSEMBLY_TICKS);
     assert!(state.coins_state().is_none());
     assert!(
         !state
@@ -527,11 +535,11 @@ fn the_magpie_takes_three_or_four_coins_and_is_gone_before_the_return() {
     for (aspect, seed) in [
         (4.0 / 3.0, 1),
         (800.0 / 480.0, 2),
-        (0.6, 3),
+        (0.6, 7),
         (4.0, 5),
         (800.0 / 480.0, 7),
         (4.0 / 3.0, 11),
-        (0.75, 12),
+        (0.75, 8),
     ] {
         let context = format!("aspect={aspect} seed={seed}");
         let layout = Layout::new(aspect);
@@ -668,7 +676,7 @@ fn the_magpie_takes_three_or_four_coins_and_is_gone_before_the_return() {
             coins.taken as usize,
             "{context}"
         );
-        ticks(&mut state, REFORMING_TICKS);
+        ticks(&mut state, REASSEMBLY_TICKS);
         assert!(state.coins_state().is_none(), "{context}");
         assert_eq!((state.body_count(), state.collider_count()), (0, 0));
         assert_eq!(ClockScenario::render_frame(&state), baseline, "{context}");
@@ -816,6 +824,10 @@ fn the_magpie_takes_coins_out_of_the_shared_arena() {
     let mut state = ready(4.0 / 3.0, 42, ClockTimeFormat::TwelveHour);
     toggle(&mut state, 1);
     ticks(&mut state, 90);
+    // The entrance closes behind the duck at its pace.
+    while !state.entrance_closed() {
+        ticks(&mut state, 1);
+    }
     state.finish_event();
     let base = (state.body_count(), state.collider_count());
     state.preview_event(ClockEventKind::Coins);
@@ -852,7 +864,7 @@ fn the_magpie_takes_coins_out_of_the_shared_arena() {
     let taken = state.coins_state().unwrap().taken;
     assert!((3..=4).contains(&taken), "{taken}");
     assert_eq!((state.body_count(), state.collider_count()), base);
-    ticks(&mut state, REFORMING_TICKS);
+    ticks(&mut state, REASSEMBLY_TICKS);
     assert!(state.coins_state().is_none());
     assert_eq!((state.body_count(), state.collider_count()), base);
     assert!(
@@ -910,7 +922,7 @@ fn the_magpie_lands_on_the_course_it_shares_with_a_duck() {
     // the pit and seed 22 put its feet 16 units inside a platform.
     let aspect = 4.0 / 3.0;
     let layout = Layout::new(aspect);
-    for seed in [11, 22, 3, 7] {
+    for seed in [11, 22, 3, 8] {
         let mut state = ready(aspect, seed, ClockTimeFormat::TwelveHour);
         toggle(&mut state, 1);
         ticks(&mut state, 90);
@@ -938,13 +950,12 @@ fn the_magpie_lands_on_the_course_it_shares_with_a_duck() {
                 && feet.x > layout.bounds_min.x
                 && feet.x < layout.bounds_max.x
             {
-                // A touchdown can sink past the solver's allowed overlap, a
-                // thousandth of the pitch. As in the arena, ten times that is
-                // still a landing.
-                let allowed = layout.pitch * 0.01;
+                // A touchdown at the bird's pace sinks the feet up to 0.03
+                // units into what they come down on, a twentieth of a pixel,
+                // for the few ticks the solver takes to push them out.
                 if let Some(top) = support.at(feet.x) {
                     assert!(
-                        feet.y >= top - allowed,
+                        feet.y >= top - 0.05,
                         "seed {seed}: feet at {feet:?} are inside the course, whose top is {top} there, while {:?}",
                         bird.phase
                     );

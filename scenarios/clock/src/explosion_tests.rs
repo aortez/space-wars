@@ -4,7 +4,9 @@ use engine_core::Vec2;
 use engine_rapier::world::{
     BodyId, BodyRole, ColliderId, ColliderRole, PhysicsId, physics_activity,
 };
-use events::explosion::{BURST_TICKS, EXPLOSION_TICKS, MAX_EXPLOSION_CELLS, WARNING_TICKS};
+use events::explosion::{
+    BURST_TICKS, EXPLOSION_TICKS, MAX_EXPLOSION_CELLS, REASSEMBLY_TICKS, WARNING_TICKS,
+};
 
 fn ready(aspect: f32, seed: u64, format: ClockTimeFormat) -> ClockState {
     let mut state = ClockScenario::init(
@@ -74,7 +76,7 @@ fn returning_blocks_stay_opaque_instead_of_crossfading_to_a_second_face() {
         let count = cells(&state).len();
         ticks(
             &mut state,
-            WARNING_TICKS + BURST_TICKS + REFORMING_TICKS / 2,
+            WARNING_TICKS + BURST_TICKS + REASSEMBLY_TICKS / 2,
         );
         let frame = ClockScenario::render_frame(&state);
         let blocks = frame
@@ -106,7 +108,14 @@ fn changed_readings_reassemble_the_latest_face_before_the_final_handoff() {
     // Actual event lifecycle, including changes during warning, burst, return,
     // and its very last tick. The phase deadline must not keep getting extended.
     for font in ClockFont::ALL {
-        for elapsed in [0, 18, 180, 246, 280, EXPLOSION_TICKS - 2] {
+        for elapsed in [
+            0,
+            18,
+            WARNING_TICKS + 253,
+            WARNING_TICKS + BURST_TICKS,
+            WARNING_TICKS + BURST_TICKS + 60,
+            EXPLOSION_TICKS - 2,
+        ] {
             for (hour, minute, format) in [
                 (11, 11, ClockTimeFormat::TwentyFourHour),
                 (20, 8, ClockTimeFormat::TwentyFourHour),
@@ -135,7 +144,7 @@ fn changed_readings_reassemble_the_latest_face_before_the_final_handoff() {
                 assert_eq!(state.phase_tick(), phase_tick);
                 ticks(&mut state, EXPLOSION_TICKS - elapsed - 1);
                 assert_eq!(state.event_phase(), Some(EventPhase::Reforming));
-                assert_eq!(state.phase_tick(), REFORMING_TICKS - 1);
+                assert_eq!(state.phase_tick(), REASSEMBLY_TICKS - 1);
                 assert_eq!(state.body_count(), 0);
                 let layout = Layout::new(state.aspect_ratio());
                 let mut expected = Vec::new();
@@ -383,6 +392,10 @@ fn shared_burst_survives_departure_rejoin_and_removes_only_its_own_bodies() {
         }
         toggle(&mut state, 1);
         ticks(&mut state, 90);
+        // The entrance closes behind the duck at its pace.
+        while !state.entrance_closed() {
+            ticks(&mut state, 1);
+        }
         state.finish_event();
         let base = (state.body_count(), state.collider_count());
         let base_flaps = state.flap_body_count();
@@ -415,7 +428,7 @@ fn shared_burst_survives_departure_rejoin_and_removes_only_its_own_bodies() {
         }
         assert_eq!((state.body_count(), state.collider_count()), base);
         assert!(world(&state).motions().all(|m| m.id.entity.value() < 5000));
-        ticks(&mut state, REFORMING_TICKS);
+        ticks(&mut state, REASSEMBLY_TICKS);
         assert_eq!(state.player_duck_session().unwrap().1, 2);
         assert_eq!(state.floor_mode(), ClockFloorMode::EventOwned);
         toggle(&mut state, 2);
@@ -451,10 +464,14 @@ fn joining_each_phase_preserves_existing_cells_and_time_then_resize_cleans_up() 
 
 #[test]
 fn replacement_and_duplicate_preview_keep_resource_counts_bounded() {
-    for elapsed in [0, 20, 100, 260] {
+    for elapsed in [0, 20, WARNING_TICKS + 113, WARNING_TICKS + BURST_TICKS + 25] {
         let mut state = ready(5.0 / 3.0, 99, ClockTimeFormat::TwelveHour);
         toggle(&mut state, 1);
         ticks(&mut state, 90);
+        // The entrance closes behind the duck at its pace.
+        while !state.entrance_closed() {
+            ticks(&mut state, 1);
+        }
         let base = state.body_count();
         for _ in 0..4 {
             state.preview_event(ClockEventKind::Explosion);

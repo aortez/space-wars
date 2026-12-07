@@ -389,25 +389,83 @@ pub fn kernel_build_id(notes: &[u8]) -> Result<String> {
     found.ok_or_else(|| failure("kernel has no supported GNU build ID"))
 }
 
-pub fn hardware_profile(selection: &str) -> Result<&str> {
+/// The Picade X HAT's firmware lines for a Pi 5. `picade.txt` turns the HAT on
+/// for a Pi 4 only, and changing it would change every unit's boot identity,
+/// so a Pi 5 Picade's own `spacewars-device.txt` ends with these lines instead.
+/// `spacewars-hardware.sh` and the flash tool keep identical copies.
+pub const PICADE_PI5_LINES: &str = "[pi5]
+dtoverlay=picade,noactled
+dtparam=button1=304
+dtparam=button2=305
+dtparam=button3=308
+dtparam=button4=307
+dtparam=button5=310
+dtparam=button6=311
+dtparam=coin=314
+dtparam=start=315
+[all]
+";
+
+/// A unit's hardware selection, read from its `spacewars-device.txt`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HardwareSelection {
+    pub profile: &'static str,
+    /// The selection ends with [`PICADE_PI5_LINES`].
+    pub picade_pi5: bool,
+}
+
+impl HardwareSelection {
+    /// Whether the profile works on the board `model` names. A Picade needs a
+    /// Pi 4, or a Pi 5 with the Pi 5 lines.
+    pub fn supports(&self, model: &str) -> bool {
+        self.profile != "picade"
+            || model.starts_with("Raspberry Pi 4 ")
+            || (self.picade_pi5 && model.starts_with("Raspberry Pi 5 "))
+    }
+}
+
+/// Reads a selection: comments, blank lines, `[all]` and exactly one known
+/// profile include, which a Picade's may follow with [`PICADE_PI5_LINES`]
+/// verbatim. Nothing else is accepted.
+pub fn hardware_selection(selection: &str) -> Result<HardwareSelection> {
     if selection.len() > 4096 {
         return invalid("hardware selection exceeds its bound");
     }
+    let lines: Vec<&str> = selection
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+        .collect();
+    let pi5 = lines
+        .iter()
+        .position(|line| *line == "[pi5]")
+        .unwrap_or(lines.len());
+    let picade_pi5 = pi5 < lines.len();
+    if picade_pi5 && !lines[pi5..].iter().copied().eq(PICADE_PI5_LINES.lines()) {
+        return invalid("unsupported or ambiguous hardware selection");
+    }
     let mut found = None;
-    for line in selection.lines() {
-        if line.trim().is_empty() || line.starts_with('#') || line == "[all]" {
-            continue;
-        }
-        let profile = line
+    for line in lines[..pi5].iter().filter(|line| **line != "[all]") {
+        let profile = match line
             .strip_prefix("include spacewars-profiles/")
-            .and_then(|p| p.strip_suffix(".txt"));
-        if !matches!(profile, Some("hdmi" | "hyperpixel" | "picade"))
-            || found.replace(profile.unwrap()).is_some()
+            .and_then(|p| p.strip_suffix(".txt"))
         {
+            Some("hdmi") => "hdmi",
+            Some("hyperpixel") => "hyperpixel",
+            Some("picade") => "picade",
+            _ => return invalid("unsupported or ambiguous hardware selection"),
+        };
+        if found.replace(profile).is_some() {
             return invalid("unsupported or ambiguous hardware selection");
         }
     }
-    found.ok_or_else(|| failure("missing hardware selection"))
+    let profile = found.ok_or_else(|| failure("missing hardware selection"))?;
+    if picade_pi5 && profile != "picade" {
+        return invalid("Pi 5 Picade lines need the Picade profile");
+    }
+    Ok(HardwareSelection {
+        profile,
+        picade_pi5,
+    })
 }
 
 fn failure(reason: impl Into<String>) -> Error {

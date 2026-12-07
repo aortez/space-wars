@@ -12,6 +12,7 @@
 //! Steady lamps rest; and the brain is seeded.
 
 use super::*;
+use crate::lamps::SPARK_TICKS;
 use crate::lamps::perception::{Impact, Signals};
 use crate::layout::Layout;
 use engine_rapier::world::{BodyId, BodyRole, PhysicsId};
@@ -481,20 +482,20 @@ fn sparks_fly_as_a_bulb_goes_dark_briefly_and_stop_when_it_is_calmed() {
         let mut sparks = 0;
         while brain.activity(1) == Activity::Out {
             brain.step(&mut rng, &Percepts::default(), stage, true);
-            assert_eq!(brain.spark_tick(0), None);
-            if let Some(tick) = brain.spark_tick(1) {
+            assert_eq!(brain.spark_tick(0, SPARK_TICKS), None);
+            if let Some(tick) = brain.spark_tick(1, SPARK_TICKS) {
                 // One burst, from the tick the bulb goes dark.
                 assert_eq!(tick, sparks);
                 assert_eq!(brain.look(1).brightness, 0.0, "seed {seed}");
                 sparks += 1;
             }
             // A copy calmed as its sparks begin throws no more.
-            let lively = brain.spark_tick(1) != Some(0);
+            let lively = brain.spark_tick(1, SPARK_TICKS) != Some(0);
             calmed.step(&mut calmed_rng, &Percepts::default(), stage, lively);
             if !lively {
                 for _ in 0..SPARK_TICKS {
                     calmed.step(&mut calmed_rng, &Percepts::default(), stage, true);
-                    assert_eq!(calmed.spark_tick(1), None, "seed {seed}");
+                    assert_eq!(calmed.spark_tick(1, SPARK_TICKS), None, "seed {seed}");
                 }
             }
         }

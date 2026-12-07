@@ -27,7 +27,7 @@ def fixture():
     motion = dict(position=dict(x=350, y=260), velocity=dict(x=0, y=0))
     row = dict(tick=100, target=1, frame=0, terminal=None, queries_ready=True, arrived=False,
                solver_contact=False, debris_contact=False, avoidance=None, health=100, ship=motion,
-               ship_available=True, form='ship', location='aboard', recovery_active=False, match_finished=False,
+               ship_available=True, form='ship', location={'aboard': 0}, recovery_active=False, match_finished=False,
                planets=[dict(index=1, radius=50, motion=dict(position=dict(x=350, y=200), velocity=dict(x=0, y=0)))])
     trace = [row, dict(row, tick=101, frame=1, arrived=True, terminal=outcome)]
     return case, probe, trace
@@ -37,7 +37,7 @@ class TransferReferenceAudit(unittest.TestCase):
     def test_arrival_requires_real_event_queries_motion_and_no_contact(self):
         case, probe, trace = fixture()
         self.assertTrue(T.audit_probe(case, probe, trace)['accepted'])
-        for mutation in ['missing_event', 'queries', 'frame', 'contact', 'speed', 'range', 'missing_tick', 'wrong_reason', 'unsupported_cost', 'unavailable', 'recovery', 'dead', 'pod', 'on_foot', 'blocker', 'margin', 'separation', 'sweep']:
+        for mutation in ['missing_event', 'queries', 'frame', 'contact', 'speed', 'range', 'missing_tick', 'wrong_reason', 'unsupported_cost', 'unavailable', 'recovery', 'dead', 'pod', 'on_foot', 'in_tank', 'blocker', 'margin', 'separation', 'sweep']:
             c, p, t = copy.deepcopy((case, probe, trace))
             if mutation == 'missing_event': t[-1]['arrived'] = False
             if mutation == 'queries': t[-1]['queries_ready'] = False
@@ -53,6 +53,7 @@ class TransferReferenceAudit(unittest.TestCase):
             if mutation == 'dead': t[-1]['health'] = 0
             if mutation == 'pod': t[-1]['form'] = 'escape_pod'
             if mutation == 'on_foot': t[-1]['location'] = 'on_foot'
+            if mutation == 'in_tank': t[-1]['location'] = {'in_tank': 0}
             if mutation == 'blocker': p['source']['diagnostic']['geometry']['body'] = 999
             if mutation == 'margin': p['source']['diagnostic']['geometry']['threshold'] = 1000
             if mutation == 'separation': p['source']['diagnostic']['geometry']['separation'] = 1
