@@ -11,7 +11,8 @@ const SPLASH_FRACTION: f64 = 0.3;
 // at the room's old pull, as the ceiling is 2.17 times as high.
 const DRAIN_PARCEL_RESERVE: usize = MAX_SPILL_PARCELS - 69;
 /// The fastest a melted block's water leaves it, in room units a second: 800
-/// at the room's old pull, slowed by 2.17 as the fall is.
+/// at the room's old pull, slowed by 2.17 as the fall is on the cabinet, and
+/// going with the room's pace elsewhere.
 const MAX_POUR: f32 = 368.0;
 
 pub(crate) fn soften(t: f32) -> f32 {
@@ -76,8 +77,9 @@ pub(super) fn liquefy(cell: &MeltCell, water: &mut WaterWorld, area: f64, layout
     }
     let extent = cell.extent(layout.pitch);
     let mut velocity = cell.velocity;
-    if velocity.length() > MAX_POUR {
-        velocity *= MAX_POUR / velocity.length();
+    let max_pour = MAX_POUR * layout.room_pace();
+    if velocity.length() > max_pour {
+        velocity *= max_pour / velocity.length();
     }
     for i in 0..samples {
         let offset = ((i as f32 + 0.5) / samples as f32 - 0.5) * extent.x * 1.5;
@@ -192,7 +194,10 @@ pub(super) fn merge(
         water
             .add_falling(Parcel {
                 position: Vec2::new(((gap_left + gap_right) * 0.5) as f32, lip_y as f32),
-                velocity: Vec2::new(cell.velocity.x, cell.velocity.y.max(-MAX_POUR)),
+                velocity: Vec2::new(
+                    cell.velocity.x,
+                    cell.velocity.y.max(-MAX_POUR * layout.room_pace()),
+                ),
                 volume: gap * density,
                 duration: 1.0 / 60.0,
                 horizontal_bounds: Some([-lip, lip]),
@@ -201,9 +206,11 @@ pub(super) fn merge(
     }
     for i in 0..splash_count {
         let t = (i as f32 + 0.5) / splash_count as f32;
-        // The spray leaves at 41.5 to 73.7 room units a second: 90 to 160 at
-        // the room's old pull, slowed by 2.17 as the fall is.
-        let speed = (-cell.velocity.y * 0.35).clamp(41.5, 73.7);
+        // The spray leaves at 41.5 to 73.7 room units a second on the cabinet:
+        // 90 to 160 at the room's old pull, slowed by 2.17 as the fall is, and
+        // going with the room's pace elsewhere.
+        let pace = layout.room_pace();
+        let speed = (-cell.velocity.y * 0.35).clamp(41.5 * pace, 73.7 * pace);
         let x = left + (right - left) * t as f64;
         // Gap portions originate at the inner edge's elevation; bank spray
         // follows the inclined top so it cannot start below the moving bed.

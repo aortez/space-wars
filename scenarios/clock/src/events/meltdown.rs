@@ -33,10 +33,11 @@ pub const WATER_COLUMNS: usize = 128;
 pub const MAX_SPILL_PARCELS: usize = 417;
 /// The water labs' ceiling, 2.17 times the old 128 for the same reason.
 const LAB_SPILL_PARCELS: usize = 278;
-/// How long the blocks fall and melt. It, the drain and the refill were 3 s,
-/// 4 s and 1.5 s at the room's old pull of 85 m/s² on the cabinet, and are
-/// 2.17 times as long at the world's 18 m/s², sqrt(85 / 18), so each keeps its
-/// shape.
+/// How long the blocks fall and melt, on the cabinet. It, the drain and the
+/// refill were 3 s, 4 s and 1.5 s at the room's old pull of 85 m/s² there,
+/// and are 2.17 times as long at the world's 18 m/s², sqrt(85 / 18), so each
+/// keeps its shape. Another display slows them, and the blocks' release
+/// below, by its own factor: `Lengths::at`.
 pub const MELTING_TICKS: u64 = 391;
 /// How long the puddle drains.
 pub const DRAINING_TICKS: u64 = 521;
@@ -72,20 +73,54 @@ pub(crate) struct Piece {
     cell: GridCell,
 }
 
-/// How far the refill has grown a cell in row `row`, which the face and its
-/// surfaces both read. Each row starts a little after the one below it.
-pub(crate) fn reform_progress(phase_tick: u64, row: i8) -> f32 {
-    let delay = row.max(0) as u64 * ROW_TICKS;
-    soften(phase_tick.saturating_sub(delay) as f32 / (REFILLING_TICKS - 1 - 8 * ROW_TICKS) as f32)
+/// Meltdown's lengths at a display's pace, in ticks: those above on the
+/// cabinet, and as one over the room's pace on another display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Lengths {
+    pub melting: u64,
+    pub draining: u64,
+    pub refilling: u64,
+    release_wait: u64,
+    row: u64,
 }
 
-/// The tick a block in row `row` lets go.
-fn release_tick(row: i8, rng: &mut StdRng) -> u64 {
-    RELEASE_WAIT + row as u64 * ROW_TICKS + rng.random_range(0..RELEASE_WAIT)
+impl Lengths {
+    pub fn at(layout: Layout) -> Self {
+        Self {
+            melting: layout.room_ticks(MELTING_TICKS),
+            draining: layout.room_ticks(DRAINING_TICKS),
+            refilling: layout.room_ticks(REFILLING_TICKS),
+            release_wait: layout.room_ticks(RELEASE_WAIT),
+            row: layout.room_ticks(ROW_TICKS),
+        }
+    }
+
+    /// When the drain ends and the refill begins.
+    pub fn drained(self) -> u64 {
+        self.melting + self.draining
+    }
+
+    /// The whole event.
+    pub fn total(self) -> u64 {
+        self.drained() + self.refilling
+    }
+
+    /// How far the refill has grown a cell in row `row`, which the face and
+    /// its surfaces both read. Each row starts a little after the one below.
+    pub fn reform_progress(self, phase_tick: u64, row: i8) -> f32 {
+        let delay = row.max(0) as u64 * self.row;
+        soften(phase_tick.saturating_sub(delay) as f32 / (self.refilling - 1 - 8 * self.row) as f32)
+    }
+
+    /// The tick a block in row `row` lets go.
+    fn release_tick(self, row: i8, rng: &mut StdRng) -> u64 {
+        self.release_wait + row as u64 * self.row + rng.random_range(0..self.release_wait)
+    }
 }
 
 pub(crate) struct MeltdownEvent {
     pub tick: u64,
+    lengths: Lengths,
     pub cells: Vec<MeltCell>,
     pub water: WaterWorld,
     pub lab: bool,
@@ -128,6 +163,8 @@ impl MeltdownEvent {
         visit: Option<(&mut DuckEvent, &mut ClockArena)>,
     ) -> Self {
         let lab = mode != ClockWaterLab::Off;
+        let lengths = Lengths::at(context.layout);
+        let pace = context.layout.room_pace();
         let mut rng = StdRng::seed_from_u64(seed);
         let mut cells = Vec::with_capacity(MAX_MELTDOWN_CELLS);
         let melted: [Glyph; DIGIT_SLOT_COUNT] =
@@ -147,12 +184,12 @@ impl MeltdownEvent {
                             position: context.layout.cell_center(segment.id, cell),
                             meridiem: false,
                             velocity: Vec2::new(rng.random_range(-DRIFT..DRIFT), 0.0)
-                                * context.layout.pitch,
+                                * (context.layout.pitch * pace),
                             angle: 0.0,
-                            spin: rng.random_range(-SPIN..SPIN),
+                            spin: rng.random_range(-SPIN..SPIN) * pace,
                             // Release solid blocks bottom-up with small seeded
                             // variation. Only floor contact changes the material.
-                            release_tick: release_tick(cell.y, &mut rng),
+                            release_tick: lengths.release_tick(cell.y, &mut rng),
                             piece: Some(Piece {
                                 id: faces[usize::from(slot)][bit(cell)]
                                     .expect("every lit cell has a surface"),
@@ -172,10 +209,10 @@ impl MeltdownEvent {
                             position: glyph.cell_center(context.layout, cell),
                             meridiem: true,
                             velocity: Vec2::new(rng.random_range(-DRIFT..DRIFT), 0.0)
-                                * context.layout.pitch,
+                                * (context.layout.pitch * pace),
                             angle: 0.0,
-                            spin: rng.random_range(-SPIN..SPIN),
-                            release_tick: release_tick(cell.y, &mut rng),
+                            spin: rng.random_range(-SPIN..SPIN) * pace,
+                            release_tick: lengths.release_tick(cell.y, &mut rng),
                             piece: None,
                         });
                     }
@@ -203,7 +240,7 @@ impl MeltdownEvent {
                     // courses retain their existing water behavior.
                     splash: floor
                         .as_ref()
-                        .map(|_| crate::floor::responsive::drain_splash(seed)),
+                        .map(|_| crate::floor::responsive::drain_splash(seed, context.layout)),
                     max_parcels: MAX_SPILL_PARCELS,
                     exit_y: f64::from(context.layout.bounds_min.y),
                     ..crate::floor::responsive::water_config(context.layout)
@@ -240,6 +277,7 @@ impl MeltdownEvent {
             visit.map(|(duck, arena)| shared::SharedMeltdown::new(duck, arena, cells.len()));
         Self {
             tick: 0,
+            lengths,
             initial_cells,
             initial_area,
             cells,
@@ -334,9 +372,9 @@ impl MeltdownEvent {
     }
 
     pub fn phase(&self) -> EventPhase {
-        if self.tick < MELTING_TICKS {
+        if self.tick < self.lengths.melting {
             EventPhase::Melting
-        } else if self.tick < MELTING_TICKS + DRAINING_TICKS {
+        } else if self.tick < self.lengths.drained() {
             EventPhase::Draining
         } else {
             EventPhase::Reforming
@@ -347,8 +385,8 @@ impl MeltdownEvent {
         self.tick
             - match self.phase() {
                 EventPhase::Melting => 0,
-                EventPhase::Draining => MELTING_TICKS,
-                _ => MELTING_TICKS + DRAINING_TICKS,
+                EventPhase::Draining => self.lengths.melting,
+                _ => self.lengths.drained(),
             }
     }
 
@@ -369,7 +407,7 @@ impl MeltdownEvent {
         if let Some(floats) = &mut self.floats {
             floats.prepare_displacement(&mut self.water, self.tick);
         }
-        if self.tick < MELTING_TICKS + DRAINING_TICKS {
+        if self.tick < self.lengths.drained() {
             self.step_material(context.layout, context.surfaces);
         } else {
             self.step_floor();
@@ -378,11 +416,11 @@ impl MeltdownEvent {
         if let Some(floats) = &mut self.floats {
             floats.step(&mut self.water);
         }
-        self.tick >= MELTING_TICKS + DRAINING_TICKS + REFILLING_TICKS
+        self.tick >= self.lengths.total()
     }
 
     fn reform(&mut self, context: EventContext<'_>) {
-        if self.tick == MELTING_TICKS + DRAINING_TICKS {
+        if self.tick == self.lengths.drained() {
             self.reclaimed_area = self
                 .cells
                 .iter()
@@ -403,8 +441,7 @@ impl MeltdownEvent {
         if !self.lab {
             self.refill(context.segments, context.surfaces);
         }
-        let remaining =
-            (MELTING_TICKS + DRAINING_TICKS + REFILLING_TICKS).saturating_sub(self.tick);
+        let remaining = self.lengths.total().saturating_sub(self.tick);
         if remaining > 0 {
             self.water.step(1.0 / 60.0).expect("fixed water step");
             self.water
@@ -413,8 +450,9 @@ impl MeltdownEvent {
                 } else {
                     // Ease the visible recovery, but keep it explicit
                     // reclamation rather than pretending this drained.
-                    let before = self.phase_tick() as f64 / REFILLING_TICKS as f64;
-                    let after = (self.phase_tick() + 1) as f64 / REFILLING_TICKS as f64;
+                    let refilling = self.lengths.refilling as f64;
+                    let before = self.phase_tick() as f64 / refilling;
+                    let after = (self.phase_tick() + 1) as f64 / refilling;
                     let ease = |t: f64| t * t * (3.0 - 2.0 * t);
                     ((ease(after) - ease(before)) / (1.0 - ease(before))).clamp(0.0, 1.0)
                 })
@@ -437,7 +475,7 @@ impl MeltdownEvent {
     /// motion; it is not snapped shut through residual water.
     pub fn floor_opacity(&self) -> f32 {
         if self.phase() == EventPhase::Reforming {
-            1.0 - soften(self.phase_tick() as f32 / (REFILLING_TICKS - 1) as f32)
+            1.0 - soften(self.phase_tick() as f32 / (self.lengths.refilling - 1) as f32)
         } else {
             1.0
         }
@@ -489,7 +527,7 @@ impl MeltdownEvent {
                         x: (bit % 6) as i8,
                         y: (bit / 6) as i8,
                     };
-                    let progress = reform_progress(self.phase_tick(), cell.y);
+                    let progress = self.lengths.reform_progress(self.phase_tick(), cell.y);
                     out.push((
                         id,
                         SurfacePose {

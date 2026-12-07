@@ -122,7 +122,8 @@ fn falling_shares_one_world_through_dismiss_rejoin_reformation_and_completion() 
                 state.collider_count(),
                 base.1 - base_flaps + state.flap_body_count()
             );
-            ticks(&mut state, REFORMING_TICKS as usize);
+            let reforming = state.room_ticks(REFORMING_TICKS) as usize;
+            ticks(&mut state, reforming);
             assert_eq!(state.event_kind(), None);
             assert_eq!(state.player_duck_session().unwrap().1, 2);
             assert_eq!(state.floor_mode(), ClockFloorMode::EventOwned);

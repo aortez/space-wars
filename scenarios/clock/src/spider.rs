@@ -58,7 +58,9 @@ const CELL_FRICTION: f32 = 0.65;
 /// The spider's pace: slow enough at the world's pull for its legs, whose
 /// limits are weights of it, to keep up with its own moves and with a
 /// minute's slide. How fast it crawls, lets out line and reels it in at the
-/// least, and how fast a shot flies, in radii per second.
+/// least, and how fast a shot flies, in radii per second, on the cabinet.
+/// These, the crossings' times and the legs' below go with the room's pace
+/// on another display, as the slide does: `Layout::room_pace`.
 const CRAWL_SPEED: f32 = 3.2;
 const PAY_OUT_SPEED: f32 = 4.6;
 const REEL_SPEED: f32 = 2.8;
@@ -368,15 +370,16 @@ impl SpiderFixture {
         let (_, beam_top) = FramePart::Beam.rect(layout);
         let reach = (beam_top.y - layout.floor_y) / radius + 2.0;
         let spec = SpiderSpec::new(radius, crate::arena::gravity(layout));
+        let pace = layout.room_pace();
         SpiderSpec {
             silk_range: spec.silk_range.max(reach),
             max_line: spec.max_line.max(reach),
-            crawl_speed: CRAWL_SPEED,
-            shot_speed: SHOT_SPEED,
-            pay_out_speed: PAY_OUT_SPEED.max(reach / ROOM_DESCENT_SECONDS),
-            reel_speed: REEL_SPEED.max(reach / ROOM_CLIMB_SECONDS),
-            close_seconds: CLOSE_SECONDS,
-            rearm_seconds: REARM_SECONDS,
+            crawl_speed: CRAWL_SPEED * pace,
+            shot_speed: SHOT_SPEED * pace,
+            pay_out_speed: (PAY_OUT_SPEED * pace).max(reach / ROOM_DESCENT_SECONDS * pace),
+            reel_speed: (REEL_SPEED * pace).max(reach / ROOM_CLIMB_SECONDS * pace),
+            close_seconds: CLOSE_SECONDS / pace,
+            rearm_seconds: REARM_SECONDS / pace,
             ..spec
         }
     }

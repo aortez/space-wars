@@ -337,7 +337,7 @@ impl ClientScenario for ClockClientScenario {
                     label: event.kind.label().into(),
                     effect: event.effect.as_str().into(),
                     trigger: event.trigger,
-                    duration_ticks: event.duration_ticks,
+                    duration_ticks: self.state.event_duration_ticks(event.kind),
                     cooldown_ticks: event.cooldown_ticks,
                     enabled: self.state.event_enabled(event.kind),
                     blocked_by_player: self.state.event_blocked_by_player(event.kind),
@@ -718,7 +718,12 @@ mod tests {
                 )
                 .to_rgb8()
                 .unwrap();
-            for tick in 1..=scenario_clock::DIGIT_SLIDE_TICKS {
+            // The slide's length at the display's pace.
+            let slide = scenario_clock::room_ticks(
+                viewport.aspect_ratio(),
+                scenario_clock::DIGIT_SLIDE_TICKS,
+            );
+            for tick in 1..=slide {
                 if tick > 1 {
                     scenario.step(&[], Duration::from_nanos(16_666_667));
                 }
@@ -752,7 +757,7 @@ mod tests {
                         assert_eq!(pixel, &normal_image.as_slice()[index]);
                     }
                 }
-                if tick == scenario_clock::DIGIT_SLIDE_TICKS {
+                if tick == slide {
                     assert_eq!(frames[0], normal);
                     assert_eq!(pixels.as_bytes(), normal_image.as_bytes());
                     assert!(scenario.clock_state().unwrap().digit_slide.is_none());
@@ -1345,19 +1350,22 @@ mod tests {
             };
             let mut renderer = crate::raster::RasterRenderer::new();
             let mut final_reforming_pixels = None;
-            // The moments of the event at the room's old pull, 2.17 times as
-            // late at the world's.
-            let end = scenario_clock::MELTING_TICKS
-                + scenario_clock::DRAINING_TICKS
-                + scenario_clock::REFILLING_TICKS;
+            // The moments of the event on the cabinet, as far in at the
+            // display's pace.
+            let at = |ticks| scenario.state.room_ticks(ticks);
+            let end = scenario
+                .state
+                .event_duration_ticks(engine_common::ClockEventKind::Meltdown);
+            let wet = [at(271), at(456)];
+            let moments = [0, at(65), at(163), wet[0], wet[1], at(781), at(977), end];
+            let reforming = [26, 98, 195, 326, 651, 912, 944, 1009, 1042, 1074].map(at);
             for tick in 0..=end {
                 if tick > 0 {
                     scenario.step(&[], Duration::from_nanos(16_666_667));
                 }
-                let capture_tick = [0, 65, 163, 271, 456, 781, 977, end].contains(&tick)
+                let capture_tick = moments.contains(&tick)
                     || (water_lab == scenario_clock::ClockWaterLab::Off
-                        && [26, 98, 195, 326, 651, 912, 944, 1009, 1042, 1074, end - 1]
-                            .contains(&tick));
+                        && (reforming.contains(&tick) || tick == end - 1));
                 if !capture_tick {
                     continue;
                 }
@@ -1376,8 +1384,10 @@ mod tests {
                         // each with a highlight: 256 more than flat columns.
                         // The surround and bounded cell halos add up to 600.
                         // A spill parcel falls 2.17 times as long at the
-                        // world's pull as at the room's old one, so more share
-                        // a frame: at most 1935, in portrait late in the refill.
+                        // world's pull as at the room's old one on the
+                        // cabinet, and 3.24 times in portrait, so more share
+                        // a frame: at most 1910, in portrait late in the
+                        // refill.
                         <= if water_lab == scenario_clock::ClockWaterLab::Off { 2000 } else { 1400 },
                     "bounded cells, columns, spill parcels and reforming face at tick {tick} {viewport:?}"
                 );
@@ -1409,7 +1419,7 @@ mod tests {
                     .iter()
                     .filter(|p| p.r < 50 && p.g > 100 && p.b > 180)
                     .count();
-                if tick == 271 || tick == 456 {
+                if wet.contains(&tick) {
                     assert!(blue > 100, "missing water at tick {tick} {viewport:?}");
                 }
                 if (tick == 0 && water_lab == scenario_clock::ClockWaterLab::Off) || tick == end {

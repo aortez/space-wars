@@ -487,9 +487,12 @@ fn live_clock_rain_captures_wet_digits_and_a_time_correction_on_both_layouts() {
         );
         let viewport = Viewport::new(w as f32, h as f32);
         let mut dry = ClockScenario::init(config, 7);
-        let end = scenario_clock::EVENT_CATALOG[ClockEventKind::Rain as usize].duration_ticks;
-        // The 20 s of rain keep their moments; the drain's are 2.17 times as
-        // far in as at the room's old pull, and it ends at 3804, was 2400.
+        let end = state.event_duration_ticks(ClockEventKind::Rain);
+        // The 20 s of rain keep their moments. The drain's are as far in as on
+        // the cabinet at the display's pace: a third of the way, 868 ticks in
+        // there, and its last tick, where it ends at 3804.
+        let third = 1200 + state.room_ticks(868);
+        let drained = 1200 + state.room_ticks(2604);
         for tick in 1..=end {
             let reading = ClockReading::new(
                 if tick < 600 { 8 } else { 11 },
@@ -512,7 +515,7 @@ fn live_clock_rain_captures_wet_digits_and_a_time_correction_on_both_layouts() {
                 );
                 continue;
             }
-            if ![300, 599, 601, 660, 1200, 2068, 3803, end - 1].contains(&tick) {
+            if ![300, 599, 601, 660, 1200, third, drained - 1, end - 1].contains(&tick) {
                 continue;
             }
             let rain = state.rain_state().unwrap();
@@ -552,7 +555,7 @@ fn live_clock_rain_captures_wet_digits_and_a_time_correction_on_both_layouts() {
                 .zip(dry_pixels.as_slice())
                 .filter(|(p, dry)| is_water(**p) && !is_water(**dry))
                 .count();
-            if tick <= 2068 {
+            if tick <= third {
                 assert!(
                     wet > 20,
                     "missing live water: {w}x{h} tick={tick} wet={wet}"

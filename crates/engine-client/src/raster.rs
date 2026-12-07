@@ -2111,7 +2111,7 @@ mod tests {
                 let idle = ClockScenario::render_frame(&state);
                 assert!(opaque_frame_background(&idle, viewport).is_some());
                 assert_frame_matches_reference(&mut renderer, idle, viewport);
-                let duration = scenario_clock::EVENT_CATALOG[event as usize].duration_ticks;
+                let duration = state.event_duration_ticks(event);
                 for tick in 0..=duration + scenario_clock::COOLDOWN_TICKS {
                     let actions = if tick == 0 {
                         vec![ClockAction::preview_event(event)]

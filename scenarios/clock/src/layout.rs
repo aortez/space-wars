@@ -8,6 +8,9 @@ pub(crate) const FACE_WIDTH_UNITS: f32 = 30.0;
 const FACE_HEIGHT_UNITS: f32 = 9.0;
 const FRAME_HEIGHT_FRACTION: f32 = 0.08;
 pub(crate) const DIGIT_ORIGINS: [f32; 4] = [0.0, 7.0, 17.0, 24.0];
+/// The cabinet's display, 4:3, on which what Clock made for the room's old
+/// pull has the speeds and times written for it.
+pub(crate) const CABINET_ASPECT: f32 = 4.0 / 3.0;
 
 /// The rendered cells and their colliders use the same geometry.
 #[derive(Debug, Clone, Copy)]
@@ -56,6 +59,23 @@ impl Layout {
     /// display, so the face is 120 m wide and 36 m tall.
     pub fn meter(self) -> f32 {
         self.pitch * 0.25
+    }
+
+    /// How quickly what Clock made for the room's old pull goes here, against
+    /// the cabinet. The room pulled 400 units a second squared, which was
+    /// 85 m/s² on the cabinet, 68 on the HyperPixel and 189 in portrait. At
+    /// the world's 18 m/s² what was made for it keeps its shape, slowed as a
+    /// fall is by the square root of how much stronger the old pull was:
+    /// 2.17, 1.95 and 3.24 times. Its speeds and times are written for the
+    /// cabinet, so here its speeds and rates go as this, 1, 1.12 and 0.67,
+    /// its times as one over it and its accelerations as its square.
+    pub fn room_pace(self) -> f32 {
+        (self.meter() / Self::new(CABINET_ASPECT).meter()).sqrt()
+    }
+
+    /// The ticks here of what takes `ticks` on the cabinet at the room's pace.
+    pub fn room_ticks(self, ticks: u64) -> u64 {
+        (ticks as f32 / self.room_pace()).round() as u64
     }
 
     pub fn digit_origin(self, slot: usize) -> RenderPoint {

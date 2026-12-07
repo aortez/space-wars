@@ -26,7 +26,17 @@ pub(crate) struct Piston {
     x: f32,
     raised_y: f32,
     lowered_y: f32,
+    /// How long it waits, and how long it takes to lower, hold and rise, at
+    /// its display's pace.
+    wait: u64,
+    travel: u64,
 }
+
+/// The piston waits, lowers, holds and rises over 1, 1.5, 1.5 and 1.5 s at the
+/// room's old pull, 2.17 times as long at the world's on the cabinet, and as
+/// one over the room's pace elsewhere.
+const PISTON_WAIT: u64 = 130;
+const PISTON_TRAVEL: u64 = 195;
 
 pub(crate) struct WaterLab {
     pub world: PhysicsWorld,
@@ -134,6 +144,8 @@ impl WaterLab {
                 x: -width * 0.20,
                 raised_y: spec.bed[0] as f32 + initial_depth * if spilling { 1.75 } else { 1.85 },
                 lowered_y: spec.bed[0] as f32 + initial_depth * 0.45,
+                wait: layout.room_ticks(PISTON_WAIT),
+                travel: layout.room_ticks(PISTON_TRAVEL),
             };
             if !mode.is_dynamic_tank() {
                 assert!(world.insert_body(
@@ -333,15 +345,14 @@ impl WaterLab {
         let Some(piston) = &self.piston else {
             return;
         };
-        // The piston waits, lowers, holds and rises over 1, 1.5, 1.5 and 1.5 s
-        // at the room's old pull, 2.17 times as long at the world's.
-        const WAIT: u64 = 130;
-        const MOVE: u64 = 195;
+        let (wait, travel) = (piston.wait, piston.travel);
         let t = match tick {
-            0..=WAIT => 0.0,
-            _ if tick <= WAIT + MOVE => (tick - WAIT) as f32 / MOVE as f32,
-            _ if tick <= WAIT + 2 * MOVE => 1.0,
-            _ if tick <= WAIT + 3 * MOVE => 1.0 - (tick - WAIT - 2 * MOVE) as f32 / MOVE as f32,
+            _ if tick <= wait => 0.0,
+            _ if tick <= wait + travel => (tick - wait) as f32 / travel as f32,
+            _ if tick <= wait + 2 * travel => 1.0,
+            _ if tick <= wait + 3 * travel => {
+                1.0 - (tick - wait - 2 * travel) as f32 / travel as f32
+            }
             _ => 0.0,
         };
         let t = t * t * (3.0 - 2.0 * t);

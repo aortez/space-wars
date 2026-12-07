@@ -428,17 +428,17 @@ fn arena_contract_fixture_falls_rests_and_keeps_rolling_while_the_face_changes()
 
 #[test]
 fn arena_contract_fixture_keeps_to_the_banks_through_falling_and_a_player_who_leaves_and_rejoins() {
-    // Falling's segments tumble among the balls by chance. With about a third
-    // of seeds one slides off a ball at the end and leaves it rolling, and the
-    // visit's timing decides which. With this seed they leave the balls still.
-    // See #917.
+    // Falling's segments tumble among the balls by chance. With some seeds,
+    // 3 of the first 31 at the HyperPixel's pace, one slides off a ball at the
+    // end and leaves it rolling, and the visit's timing decides which. With
+    // this seed they leave the balls still. See #917.
     let mut state = seeded(
         ClockConfig {
             aspect_ratio: ASPECT,
             event_profile: ClockEventProfile::Off,
             ..ClockConfig::default()
         },
-        8,
+        9,
     );
     let fixture = state.default_arena_fixture();
     assert_eq!(state.admit_arena_fixture(&fixture), Ok(0));

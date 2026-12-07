@@ -25,13 +25,15 @@ fn standalone_beside(kind: ClockEventKind, elapsed: usize, aspect: f32, soil: bo
 #[test]
 fn joining_standalone_falling_preserves_the_event_and_visible_segments() {
     for aspect in [4.0 / 3.0, 5.0 / 3.0, 0.6] {
+        let falling = crate::room_ticks(aspect, FALLING_TICKS) as usize;
+        let reforming = crate::room_ticks(aspect, REFORMING_TICKS) as usize;
         for elapsed in [
             0,
             130,
-            FALLING_TICKS as usize - 1,
-            FALLING_TICKS as usize,
-            FALLING_TICKS as usize + 87,
-            FALLING_TICKS as usize + REFORMING_TICKS as usize - 1,
+            falling - 1,
+            falling,
+            falling + 87,
+            falling + reforming - 1,
         ] {
             let mut state = standalone(ClockEventKind::Falling, elapsed, aspect);
             let before = (state.event_id(), state.event_phase(), state.phase_tick());
@@ -135,13 +137,8 @@ fn adopted_falling_preserves_trajectories_and_steps_once_during_door_opening() {
         .into_iter()
         .flat_map(|aspect| [(aspect, false), (aspect, true)])
     {
-        for elapsed in [
-            0,
-            119,
-            326,
-            FALLING_TICKS as usize - 2,
-            FALLING_TICKS as usize + 109,
-        ] {
+        let falling = crate::room_ticks(aspect, FALLING_TICKS) as usize;
+        for elapsed in [0, 119, 326, falling - 2, falling + 109] {
             let mut baseline = standalone_beside(ClockEventKind::Falling, elapsed, aspect, soil);
             let mut joined = standalone_beside(ClockEventKind::Falling, elapsed, aspect, soil);
             let bodies = baseline.body_count();
@@ -168,7 +165,7 @@ fn adopted_falling_preserves_trajectories_and_steps_once_during_door_opening() {
                     contacts_kept += touching;
                 }
             }
-            if elapsed < FALLING_TICKS as usize {
+            if elapsed < falling {
                 assert_eq!(
                     joined.body_count(),
                     bodies,
@@ -255,8 +252,8 @@ fn late_join_keeps_the_floor_visible_after_the_event_ends_and_duck_can_exit() {
     use engine_rapier::world::{BodyId, BodyRole, PhysicsId};
     let body = BodyId::new(PhysicsId::new(1), BodyRole::PRIMARY);
     for kind in [ClockEventKind::Falling, ClockEventKind::Meltdown] {
-        let end = EVENT_CATALOG[kind as usize].duration_ticks as usize;
         for aspect in [4.0 / 3.0, 5.0 / 3.0, 0.6] {
+            let end = crate::event_duration_ticks(kind, aspect) as usize;
             let mut state = standalone(kind, end - 1, aspect);
             toggle(&mut state, 1);
             let mut opacity = state.duck_visit.as_ref().unwrap().arena_opacity();

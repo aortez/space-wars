@@ -16,9 +16,11 @@ use crate::{
     layout::Layout,
 };
 
-/// How long a minute's slide takes, 1.73 s: the old glyph drops out of its
-/// slot as the new one drops in, at up to 72 m/s², four weights of the
-/// world's pull.
+/// How long a minute's slide takes on the cabinet, 1.73 s: the old glyph
+/// drops out of its slot as the new one drops in, at up to 72 m/s², four
+/// weights of the world's pull. It was 0.8 s at the room's old pull, and
+/// slows by each display's own factor, so it takes 1.55 s on the HyperPixel
+/// and 2.58 s in portrait: `Layout::room_ticks`.
 pub const DIGIT_SLIDE_TICKS: u64 = 104;
 /// A glyph is nine cells tall, and travels its own height in or out.
 const TRAVEL: f32 = 9.0;
@@ -30,6 +32,8 @@ pub(crate) struct DigitSlideEvent {
     pub to: [Option<u8>; DIGIT_SLOT_COUNT],
     pub changed: [bool; DIGIT_SLOT_COUNT],
     pub tick: u64,
+    /// How long it takes at its display's pace.
+    pub ticks: u64,
     preview: bool,
     /// The face's surfaces the old glyph carried, until each cell is out.
     outgoing: [SlotIds; DIGIT_SLOT_COUNT],
@@ -38,6 +42,7 @@ pub(crate) struct DigitSlideEvent {
 
 impl DigitSlideEvent {
     pub fn new(
+        layout: Layout,
         from: Option<DisplaySnapshot>,
         to: DisplaySnapshot,
         surfaces: &mut SurfaceLedger,
@@ -70,6 +75,7 @@ impl DigitSlideEvent {
             to,
             changed,
             tick: 0,
+            ticks: layout.room_ticks(DIGIT_SLIDE_TICKS),
             preview,
             outgoing,
             incoming,
@@ -87,11 +93,11 @@ impl DigitSlideEvent {
                 }
             }
         }
-        self.tick >= DIGIT_SLIDE_TICKS
+        self.tick >= self.ticks
     }
 
     pub fn progress(&self) -> f32 {
-        let t = (self.tick as f32 / DIGIT_SLIDE_TICKS as f32).clamp(0.0, 1.0);
+        let t = (self.tick as f32 / self.ticks as f32).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     }
 
@@ -138,7 +144,7 @@ impl DigitSlideEvent {
     /// new glyph in place; one cut short leaves it part way, so its surfaces
     /// are retired rather than snapped home with whatever they carry.
     pub fn release_surfaces(&mut self, surfaces: &mut SurfaceLedger) {
-        let settled = self.tick >= DIGIT_SLIDE_TICKS;
+        let settled = self.tick >= self.ticks;
         for slot in (0..DIGIT_SLOT_COUNT).filter(|slot| self.changed[*slot]) {
             surfaces.retire_all(
                 self.outgoing[slot].iter_mut().filter_map(Option::take),

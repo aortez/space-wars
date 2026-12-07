@@ -55,7 +55,11 @@ impl SplashTreatment {
         if let Some(seed) = seed
             && self == Self::Lively
         {
-            return Some(crate::floor::responsive::drain_splash(seed));
+            // The bed is the cabinet's room.
+            return Some(crate::floor::responsive::drain_splash(
+                seed,
+                crate::layout::Layout::new(crate::layout::CABINET_ASPECT),
+            ));
         }
         self.config().map(|mut config| {
             // 0.45 to 0.85 s at the room's old pull.

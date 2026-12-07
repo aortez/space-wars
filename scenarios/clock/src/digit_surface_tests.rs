@@ -618,7 +618,7 @@ fn surface_contract_an_outgoing_digit_carries_its_markers_out_and_the_new_one_is
                 "{context}: the new glyph is new surfaces where it overlaps the old"
             );
             let mut lost = 0;
-            for step in 1..=DIGIT_SLIDE_TICKS {
+            for step in 1..=state.room_ticks(DIGIT_SLIDE_TICKS) {
                 let surfaces = assert_face_agreement(&state, &format!("{context}, tick {step}"));
                 let [outgoing, _] = match &state.active_event {
                     Some(crate::events::ActiveEvent::DigitSlide(event)) => event.offsets(),
@@ -774,7 +774,7 @@ fn surface_contract_a_previewed_slide_carries_the_face_out_and_brings_a_new_one_
             .iter()
             .all(|old| opening.iter().any(|s| s.id == old.id && s.departing))
     );
-    for _ in 0..DIGIT_SLIDE_TICKS {
+    for _ in 0..state.room_ticks(DIGIT_SLIDE_TICKS) {
         tick(&mut state, &[]);
         markers.follow(&state);
     }
@@ -940,7 +940,7 @@ fn surface_contract_falling_pieces_ride_their_bodies_and_come_home_as_themselves
             }
             assert_eq!(
                 ticks as u64,
-                FALLING_TICKS + REFORMING_TICKS,
+                state.event_duration_ticks(ClockEventKind::Falling),
                 "{context}: the event ran to its end"
             );
             let after = assert_face_agreement(&state, &context);
@@ -1786,7 +1786,7 @@ fn surface_contract_meltdown_blocks_keep_their_surfaces_until_they_melt_leave_or
             }
             assert_eq!(
                 ticks as u64,
-                MELTING_TICKS + DRAINING_TICKS + REFILLING_TICKS,
+                state.event_duration_ticks(ClockEventKind::Meltdown),
                 "{context}"
             );
             let after = markers.follow(&state);

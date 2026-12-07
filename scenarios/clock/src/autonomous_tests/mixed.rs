@@ -6,9 +6,11 @@ use serde::Serialize;
 
 /// A visit, and 25 seconds more for what follows it to finish.
 const MAX_TICKS: u64 = DUCK_TICKS + 25 * 60;
-/// When the mixed sequence's Meltdown begins: a second after its Falling has
-/// reformed.
-const MIXED_MELTDOWN: u64 = 760 + FALLING_TICKS + REFORMING_TICKS;
+/// When the mixed sequence's Meltdown begins at `aspect`: a second after its
+/// Falling has reformed, as long as Falling lasts there.
+fn mixed_meltdown(aspect: f32) -> u64 {
+    760 + events::duration_ticks(ClockEventKind::Falling, Layout::new(aspect))
+}
 const LAYOUTS: [(&str, f32); 3] = [
     ("picade", 1024.0 / 768.0),
     ("hyperpixel", 800.0 / 480.0),
@@ -36,18 +38,18 @@ impl Sequence {
         }
     }
 
-    fn script(self) -> &'static [(u64, ClockEventKind)] {
+    fn script(self, aspect: f32) -> Vec<(u64, ClockEventKind)> {
         match self {
-            Self::Dry => &[],
-            Self::Rain => &[(100, ClockEventKind::Rain)],
-            Self::RainCleared => &[
+            Self::Dry => vec![],
+            Self::Rain => vec![(100, ClockEventKind::Rain)],
+            Self::RainCleared => vec![
                 (100, ClockEventKind::Rain),
                 (700, ClockEventKind::ColorCycle),
             ],
-            Self::Mixed => &[
+            Self::Mixed => vec![
                 (100, ClockEventKind::Rain),
                 (700, ClockEventKind::Falling),
-                (MIXED_MELTDOWN, ClockEventKind::Meltdown),
+                (mixed_meltdown(aspect), ClockEventKind::Meltdown),
             ],
         }
     }
@@ -278,9 +280,10 @@ fn run(case: Case) -> Row {
     let mut stationary_ticks = 0;
     let trace_len = state.duck_ticks(120);
     let mut trace = std::collections::VecDeque::with_capacity(trace_len);
-    let last_request = case.sequence.script().last().map_or(0, |(tick, _)| *tick);
+    let script = case.sequence.script(case.aspect);
+    let last_request = script.last().map_or(0, |(tick, _)| *tick);
     for tick in 0..MAX_TICKS {
-        for &(_, event) in case.sequence.script().iter().filter(|(at, _)| *at == tick) {
+        for &(_, event) in script.iter().filter(|(at, _)| *at == tick) {
             let before = state.duck_state();
             for scene in [&mut state, &mut replay] {
                 ClockScenario::step(scene, &[ClockAction::preview_event(event)], Duration::ZERO);
@@ -572,9 +575,9 @@ fn mixed_event_smoke() {
                 // Retain the strong recovery/landing/exit checks using known
                 // recovery fixtures for this geometry, not weaker assertions.
                 // Every old seed-42 case remains in the full 240-visit matrix.
-                // At the world's pace both ducks of seed 0 recover, land and
-                // exit on every layout.
-                seed: 0,
+                // At each display's pace both ducks of seed 2 recover, land
+                // and exit on every layout.
+                seed: 2,
                 profile,
                 amount: ClockRainAmount::Heavy,
                 sequence: Sequence::Mixed,

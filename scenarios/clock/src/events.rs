@@ -178,6 +178,9 @@ pub struct EventDefinition {
     pub kind: ClockEventKind,
     pub trigger: ClockEventTrigger,
     pub effect: EventEffect,
+    /// How long it lasts on the cabinet. `duration_ticks` gives it on another
+    /// display, where what was made for the room's old pull takes the room's
+    /// pace.
     pub duration_ticks: u64,
     /// Automatic reuse delay measured from completion or cancellation.
     pub cooldown_ticks: u64,
@@ -198,6 +201,22 @@ impl EventDefinition {
                 | ClockEventKind::Coins
                 | ClockEventKind::Tanks
         )
+    }
+}
+
+/// How long `kind` lasts at `layout`: its catalog length, with what was made
+/// for the room's old pull at the room's pace there.
+pub(crate) fn duration_ticks(kind: ClockEventKind, layout: Layout) -> u64 {
+    match kind {
+        ClockEventKind::Falling => {
+            layout.room_ticks(FALLING_TICKS) + layout.room_ticks(REFORMING_TICKS)
+        }
+        ClockEventKind::Meltdown => meltdown::Lengths::at(layout).total(),
+        ClockEventKind::DigitSlide => layout.room_ticks(DIGIT_SLIDE_TICKS),
+        ClockEventKind::Rain => crate::rain::rain_ticks(layout),
+        ClockEventKind::Aquarium => aquarium::aquarium_ticks(layout),
+        ClockEventKind::Spider => layout.room_ticks(crate::spider::visit::SPIDER_TICKS),
+        _ => EVENT_CATALOG[kind as usize].duration_ticks,
     }
 }
 
@@ -402,6 +421,7 @@ impl ActiveEvent {
                 context.display,
             ))),
             ClockEventKind::DigitSlide => Self::DigitSlide(DigitSlideEvent::new(
+                context.layout,
                 previous_display,
                 context.display,
                 context.surfaces,

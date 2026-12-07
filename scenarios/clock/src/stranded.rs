@@ -102,8 +102,9 @@ const PUFF_TICKS: u64 = SECOND;
 /// How far above where it stood it hovers with nowhere to stand, and how far
 /// and how often it bobs there, in the fight's units and seconds, and the
 /// longest its jetpack holds it aloft with nowhere to go before its beam
-/// comes: about twice as long as Falling lasts, which it hovers through when
-/// its block drops away.
+/// comes: about twice as long as Falling lasts on the cabinet, which it
+/// hovers through when its block drops away, and as Falling's at another
+/// display's pace, `Layout::room_ticks`.
 const HOVER_RISE: f32 = 3.0;
 const HOVER_BOB: f32 = 0.3;
 const HOVER_BOB_SECONDS: f32 = 1.2;
@@ -187,7 +188,9 @@ const DODGE_REACTION: u64 = SECOND / 5;
 const DODGE_LOOK: u64 = SECOND / 20;
 /// How far ahead it reckons where the bars come down, in seconds. The bars'
 /// times here, and their speeds, are those they had at the room's old pull,
-/// 85 m/s² on the cabinet, slowed by sqrt(85 / 18), 2.17, as the bars are.
+/// 85 m/s² on the cabinet, slowed by sqrt(85 / 18), 2.17, as the bars are,
+/// and they go with another display's pace as the bars do,
+/// `Layout::room_pace`.
 const DODGE_AHEAD: f32 = 3.3;
 /// How far clear of a bar it means to be, in units of its fight.
 const DODGE_CLEAR: f32 = 0.5;
@@ -201,8 +204,8 @@ const BAR_REST: f32 = 0.92;
 const SLIDE_AHEAD: f32 = 0.87;
 /// A blow that changes its velocity by this many times what knocks it down
 /// kills it: about what a bar falling from the face onto it squarely gives
-/// at the room's pull, where one that bounced, slid or glanced off it knocks
-/// it down.
+/// at the room's pull on the cabinet, where one that bounced, slid or glanced
+/// off it knocks it down. It goes with the bars' pace elsewhere.
 const LETHAL: f32 = 2.3;
 /// How long it lies still on the floor dead before it turns to dirt, how
 /// long that takes, and the longest it lies anywhere before it does.
@@ -727,7 +730,7 @@ impl Stranded {
     /// without a place for as long as its jetpack holds it up, when its beam
     /// comes.
     fn hover(&mut self, world: &mut PhysicsWorld) {
-        if self.age - self.placed >= HOVER_TICKS {
+        if self.age - self.placed >= self.layout.room_ticks(HOVER_TICKS) {
             self.leave(world, Departure::NoPlace);
         } else if !matches!(self.place, Place::Air(_)) {
             let aloft = self.feet + Vec2::Y * (HOVER_RISE * self.scale);
@@ -1187,7 +1190,11 @@ impl Stranded {
                 if out {
                     return Some(Gone::Lost);
                 }
-                if blow >= LETHAL * spec(self.scale).balance.knockdown_velocity_change {
+                if blow
+                    >= LETHAL
+                        * self.layout.room_pace()
+                        * spec(self.scale).balance.knockdown_velocity_change
+                {
                     // Limp, it takes the friction a body comes to rest by,
                     // for its grip was its controller's.
                     self.spaceling.go_limp(world);
@@ -1411,15 +1418,18 @@ impl Stranded {
         // floor it sweeps, widened by its reach and the spaceling's, and the
         // seconds before it gets there.
         let mut threats: Vec<(f32, f32, f32)> = Vec::new();
-        // The bars fall at the world's pull, as it does.
+        // The bars fall at the world's pull, as it does, and at the room's
+        // pace.
         let fall = -world.gravity().y;
+        let pace = self.layout.room_pace();
+        let (rest, slide_ahead, ahead) = (BAR_REST * pace, SLIDE_AHEAD / pace, DODGE_AHEAD / pace);
         for (cell, velocity, reach) in bars(world, around.surfaces) {
             let low = cell.y - reach;
             if cell.y + reach < floor {
                 continue;
             }
             let wide = reach + walker.radius + DODGE_CLEAR * self.scale;
-            if low <= floor + 0.5 * reach && velocity.length() < BAR_REST * self.scale {
+            if low <= floor + 0.5 * reach && velocity.length() < rest * self.scale {
                 // It cannot run through a cell lying on the floor.
                 if cell.x + wide < x {
                     left = left.max(cell.x + reach + walker.radius);
@@ -1438,11 +1448,11 @@ impl Stranded {
                 }
             };
             let (start, end) = if low <= head {
-                (0.0, SLIDE_AHEAD)
+                (0.0, slide_ahead)
             } else {
                 (down_to(head), down_to(floor))
             };
-            if start > DODGE_AHEAD {
+            if start > ahead {
                 continue;
             }
             let (from, to) = (cell.x + velocity.x * start, cell.x + velocity.x * end);

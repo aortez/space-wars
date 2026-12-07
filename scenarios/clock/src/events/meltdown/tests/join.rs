@@ -19,16 +19,17 @@ fn promotion_preserves_every_solid_pose_velocity_release_time_and_water_sample()
         // The start, the first block's release, early and late in the melt,
         // early in the drain, either side of the refill's start, within it and
         // its last tick.
+        let lengths = Lengths::at(Layout::new(aspect));
         for elapsed in [
             0,
-            RELEASE_WAIT,
+            lengths.release_wait,
             152,
             260,
-            MELTING_TICKS + 108,
-            REFILL_AT - 1,
-            REFILL_AT,
-            REFILL_AT + 130,
-            LENGTH - 1,
+            lengths.melting + 108,
+            lengths.drained() - 1,
+            lengths.drained(),
+            lengths.drained() + 130,
+            lengths.total() - 1,
         ] {
             let mut state = ready(aspect, 42);
             for _ in 0..elapsed {
@@ -88,10 +89,12 @@ fn promotion_preserves_every_solid_pose_velocity_release_time_and_water_sample()
 #[test]
 fn promoted_meltdown_replays_and_conserves_through_deadline_and_cleanup() {
     for aspect in [4.0 / 3.0, 0.6] {
-        for at in [0, 152, 326, REFILL_AT - 1, REFILL_AT + 130, LENGTH - 1] {
+        let lengths = Lengths::at(Layout::new(aspect));
+        let refill = lengths.drained();
+        for at in [0, 152, 326, refill - 1, refill + 130, lengths.total() - 1] {
             let mut a = ready(aspect, 42);
             let mut b = ready(aspect, 42);
-            for elapsed in 0..LENGTH {
+            for elapsed in 0..lengths.total() {
                 if elapsed == at {
                     join(&mut a);
                     join(&mut b);

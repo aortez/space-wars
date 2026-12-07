@@ -185,7 +185,8 @@ fn drive(state: &mut ClockState, intent: SpiderIntent) -> SpiderFixtureState {
     fixture
 }
 
-/// Ticks with `intent` until `done`, at most `limit` ticks.
+/// Ticks with `intent` until `done`, at most `limit` ticks on the cabinet,
+/// and as many more or fewer as the room's pace makes it on another display.
 fn drive_until(
     state: &mut ClockState,
     limit: u32,
@@ -193,6 +194,7 @@ fn drive_until(
     done: impl Fn(&SpiderFixtureState) -> bool,
     what: &str,
 ) -> SpiderFixtureState {
+    let limit = state.room_ticks(u64::from(limit));
     for _ in 0..limit {
         let fixture = drive(state, intent);
         if done(&fixture) {
@@ -610,14 +612,15 @@ fn climb_swing_and_ride_out(aspect: f32, font: ClockFont, residents: FixtureStar
 
     // Some line let out, then along the underside, holding a drawn cell the
     // whole way and crossing to the next.
+    // As far at every display's pace.
     phase("pays out line");
-    for _ in 0..52 {
+    for _ in 0..state.room_ticks(52) {
         let fixture = drive(&mut state, reel(-1.0));
         assert_held_on_the_face(&state, &fixture, &format!("{context}: paying out"));
     }
     let mut held: BTreeSet<SurfaceId> = BTreeSet::new();
     phase("crawls the underside");
-    for step in 0..98 {
+    for step in 0..state.room_ticks(98) {
         let fixture = drive(&mut state, crawl(1.0));
         assert_held_on_the_face(
             &state,
@@ -731,7 +734,7 @@ fn climb_swing_and_ride_out(aspect: f32, font: ClockFont, residents: FixtureStar
     );
     let mut rode = 0;
     let mut released = None;
-    for step in 0..DIGIT_SLIDE_TICKS + 1 {
+    for step in 0..state.room_ticks(DIGIT_SLIDE_TICKS) + 1 {
         let fixture = drive(&mut state, grip());
         let surfaces = state.digit_surfaces();
         match fixture.support {
@@ -876,7 +879,7 @@ fn proxies_follow_a_sliding_glyph_and_are_clipped_to_the_band_it_is_drawn_in() {
             while state.event_kind() == Some(ClockEventKind::DigitSlide) {
                 drive(&mut state, grip());
                 ticks += 1;
-                assert!(ticks <= DIGIT_SLIDE_TICKS, "{context}");
+                assert!(ticks <= state.room_ticks(DIGIT_SLIDE_TICKS), "{context}");
                 let context = format!("{context}, tick {ticks}");
                 assert_proxies_match_the_face(&state, &context);
                 clipped += state
@@ -929,7 +932,7 @@ fn proxies_follow_every_event_and_rigid_pieces_keep_their_own_bodies() {
         let mut ticks = 0;
         let mut rigid_seen = 0;
         // Longer than any of them; Aquarium is the longest.
-        while running(&state) && ticks < crate::events::aquarium::AQUARIUM_TICKS + 40 {
+        while running(&state) && ticks < state.event_duration_ticks(ClockEventKind::Aquarium) + 40 {
             let intent = if ticks % 120 < 60 { crawl(1.0) } else { grip() };
             let fixture = drive(&mut state, intent);
             ticks += 1;
@@ -1068,7 +1071,7 @@ fn a_departing_cell_passing_within_reach_is_never_caught() {
     while state.event_kind() == Some(ClockEventKind::DigitSlide) {
         let fixture = drive(&mut state, grip());
         ticks += 1;
-        assert!(ticks <= DIGIT_SLIDE_TICKS);
+        assert!(ticks <= state.room_ticks(DIGIT_SLIDE_TICKS));
         refused += fixture.refusals.departing;
         if let Some(Hold::Surface { departing, .. }) = fixture.support {
             assert!(!departing, "caught a departing cell at tick {ticks}");

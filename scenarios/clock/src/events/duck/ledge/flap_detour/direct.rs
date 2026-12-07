@@ -341,7 +341,7 @@ impl DuckEvent {
             .enumerate()
             .skip(1)
         {
-            if i as u64 % stride == 0 || i == prediction.len - 1 {
+            if (i as u64).is_multiple_of(stride) || i == prediction.len - 1 {
                 if !self.direct_clear_segment(world, previous, point, landing) {
                     return false;
                 }

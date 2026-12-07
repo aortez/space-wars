@@ -5,8 +5,7 @@ use crate::{
 };
 use engine_common::{ClockEventKind, ClockEventProfile, Scenario};
 use scenario_clock::{
-    ClockAction, ClockConfig, ClockDuckInput, ClockReading, ClockScenario, EVENT_CATALOG,
-    EventPhase,
+    ClockAction, ClockConfig, ClockDuckInput, ClockReading, ClockScenario, EventPhase,
 };
 use std::{path::PathBuf, time::Duration};
 
@@ -175,7 +174,7 @@ fn aquarium_full_cycle_renders_in_both_adapters() {
             ],
             Duration::ZERO,
         );
-        let duration = EVENT_CATALOG[ClockEventKind::Aquarium as usize].duration_ticks;
+        let duration = state.event_duration_ticks(ClockEventKind::Aquarium);
         for tick in 0..=duration {
             // Sample within each phase so a longer swim cannot turn the
             // drainage/cleanup captures into more pictures of a full tank.

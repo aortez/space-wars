@@ -103,7 +103,7 @@ fn real_heavy_rain_floats_the_player_and_finishes_without_eviction_or_resource_g
                 .unwrap()[0] as f32
                 / 1000.0;
             let mut max_immersion = 0;
-            for elapsed in 0..crate::rain::RAIN_TICKS - 1 {
+            for elapsed in 0..state.event_duration_ticks(ClockEventKind::Rain) - 1 {
                 // A scripted player stays on the entrance runway. Neutral is
                 // allowed to drift out; that natural exit is tested separately.
                 let p = state.player_duck_state().unwrap();

@@ -504,9 +504,11 @@ fn changes_of_theme_leave_the_world_as_it_would_have_been() {
     // The twins see the same evening, a player joining and leaving, and the
     // same pauses. Only the themed one changes its theme, outright and by
     // Auto, which picks the Christmas it already wears, in quick succession,
-    // and both during this seed's Meltdown, Cell Swap and Digit Slide and
-    // between them. The Meltdown runs from tick 362 to 1475 and refills over
-    // its last 195, the Cell Swap starts at 2472 and the Digit Slide at 3600.
+    // and both during this seed's Meltdown, Color Cycle, Digit Slide and
+    // Chess and between them. The Meltdown runs from tick 362 to 1358 and
+    // refills over its last 174, the Color Cycle runs from 1841 to 2204, the
+    // Digit Slide from 3600 to 3692, while Chess waits, and Chess starts at
+    // 3812.
     let changes = [
         (90, ClockThemeChoice::Christmas),
         (600, ClockThemeChoice::Auto),

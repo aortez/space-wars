@@ -34,9 +34,10 @@ const SPOT_PEAK: f32 = 1.15;
 /// resting brightness.
 const WARM_UP_FROM: f32 = 0.55;
 const WARM_UP_TICKS: u32 = 24;
-/// How long a bulb's burst of sparks shows, in ticks: 24 at the pull its
-/// flecks were made for, slowed with them by sqrt(3), as `render::lamp`
-/// draws them.
+/// How long a bulb's burst of sparks shows on the cabinet, in ticks: 24 at
+/// the pull its flecks were made for, slowed with them by sqrt(3), as
+/// `render::lamp` draws them, which slows it as much as its flecks on
+/// another display.
 pub(crate) const SPARK_TICKS: u32 = 42;
 
 /// How a lamp looks this tick.
@@ -159,8 +160,8 @@ impl Lamps {
         self.brain.look(lamp)
     }
 
-    pub fn spark_tick(&self, lamp: usize) -> Option<u32> {
-        self.brain.spark_tick(lamp)
+    pub fn spark_tick(&self, lamp: usize, burst: u32) -> Option<u32> {
+        self.brain.spark_tick(lamp, burst)
     }
 
     /// Looks at the bodies of the scene's physics worlds inside `view`, and

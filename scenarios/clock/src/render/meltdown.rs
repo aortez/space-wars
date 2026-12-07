@@ -1,6 +1,6 @@
 //! Meltdown uses bounded convex primitives in both render paths.
 use super::*;
-use crate::events::meltdown::{MeltdownEvent, reform_progress};
+use crate::events::meltdown::{Lengths, MeltdownEvent};
 use engine_water::{Column, Parcel};
 
 mod slopes;
@@ -114,6 +114,7 @@ fn clip_channel<const N: usize>(points: [Vec2; N], bounds: Option<[f64; 2]>) -> 
 
 pub(super) fn render_reforming_face(frame: &mut RenderFrame, state: &ClockState, layout: Layout) {
     let palette = state.palette();
+    let lengths = Lengths::at(layout);
     for segment in state.segments() {
         for cell in segment.guides() {
             let center = layout.cell_center(segment.id, cell);
@@ -121,7 +122,7 @@ pub(super) fn render_reforming_face(frame: &mut RenderFrame, state: &ClockState,
             if !segment.lit || !segment.shape.contains(cell) {
                 continue;
             }
-            let progress = reform_progress(state.phase_tick(), cell.y);
+            let progress = lengths.reform_progress(state.phase_tick(), cell.y);
             if progress == 0.0 {
                 continue;
             }

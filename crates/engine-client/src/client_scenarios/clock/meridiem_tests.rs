@@ -8,16 +8,18 @@ fn meridiem_events_reach_both_render_paths_and_recover_latest_time_pixels() {
         Viewport::new(1024.0, 768.0),
         Viewport::new(480.0, 800.0),
     ] {
+        // Each event's lengths at the display's pace.
+        let at = |ticks| scenario_clock::room_ticks(viewport.aspect_ratio(), ticks);
         for (kind, recovery, reforming) in [
             (
                 ClockEventKind::Falling,
-                scenario_clock::FALLING_TICKS,
-                scenario_clock::REFORMING_TICKS,
+                at(scenario_clock::FALLING_TICKS),
+                at(scenario_clock::REFORMING_TICKS),
             ),
             (
                 ClockEventKind::Meltdown,
-                scenario_clock::MELTING_TICKS + scenario_clock::DRAINING_TICKS,
-                scenario_clock::REFILLING_TICKS,
+                at(scenario_clock::MELTING_TICKS) + at(scenario_clock::DRAINING_TICKS),
+                at(scenario_clock::REFILLING_TICKS),
             ),
         ] {
             for (hour, next_hour) in [(11, 12), (23, 0)] {

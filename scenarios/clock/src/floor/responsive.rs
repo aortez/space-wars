@@ -19,14 +19,16 @@ pub(crate) const MAX_COLUMNS: usize = 64;
 /// Varied Lively, selected in the drain testbed. An event seed changes the fan
 /// without consuming Rain's source RNG or Meltdown's material RNG. At the
 /// room's old pull it needed water at 24 units a second and came every 0.25 to
-/// 0.55 s; both are slowed by 2.17 as the water is.
-pub(crate) fn drain_splash(seed: u64) -> SplashConfig {
+/// 0.55 s; both are slowed by 2.17 as the water is on the cabinet, and go with
+/// the room's pace at `layout`.
+pub(crate) fn drain_splash(seed: u64, layout: Layout) -> SplashConfig {
+    let pace = f64::from(layout.room_pace());
     SplashConfig {
-        min_speed: 11.1,
-        interval: 0.54,
+        min_speed: 11.1 * pace,
+        interval: 0.54 / pace,
         variation: Some(SplashVariation {
             seed,
-            max_interval: 1.19,
+            max_interval: 1.19 / pace,
         }),
         ..SplashConfig::default()
     }
@@ -35,12 +37,14 @@ pub(crate) fn drain_splash(seed: u64) -> SplashConfig {
 /// Water that falls at the room's pull. The engine's damping and speed limit
 /// were set for the room's old pull of 400 units a second squared, 85 m/s² on
 /// the cabinet; they are 0.8 and 1000 slowed by sqrt(85 / 18), 2.17, so that
-/// the water keeps its shape at the world's 18 m/s².
+/// the water keeps its shape at the world's 18 m/s², and go with the room's
+/// pace on another display.
 pub(crate) fn water_config(layout: Layout) -> WaterConfig {
+    let pace = f64::from(layout.room_pace());
     WaterConfig {
         gravity: f64::from(crate::arena::gravity(layout)),
-        damping: 0.369,
-        max_speed: 461.0,
+        damping: 0.369 * pace,
+        max_speed: 461.0 * pace,
         ..WaterConfig::default()
     }
 }

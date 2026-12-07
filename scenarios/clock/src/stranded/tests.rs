@@ -692,7 +692,7 @@ fn on_the_floor_it_runs_out_from_under_the_bars_it_can_get_clear_of() {
 #[test]
 fn a_bar_that_knocks_it_down_on_the_floor_leaves_it_to_get_up() {
     // A bar seed 23 brings down beside it catches it a glancing blow.
-    let mut state = falling_on_the_floor(23, -218.4);
+    let mut state = falling_on_the_floor(23, -109.2);
     assert!(through_falling(&mut state));
     let visitor = spaceling(&state);
     let knockdown = spec(visitor.scale).balance.knockdown_velocity_change;
@@ -704,8 +704,8 @@ fn a_bar_that_knocks_it_down_on_the_floor_leaves_it_to_get_up() {
 
 #[test]
 fn a_bar_that_comes_down_on_it_kills_it_and_it_turns_to_dirt_where_grass_takes_root() {
-    // Seed 3 brings a bar down on it squarely.
-    let mut state = falling_on_the_floor(3, 218.4);
+    // Seed 9 brings a bar down on it squarely.
+    let mut state = falling_on_the_floor(9, 218.4);
     state.config.events.grass = true;
     let added = state
         .soil
@@ -1424,6 +1424,7 @@ fn its_beam_comes_once_it_has_had_nowhere_to_stand_for_as_long_as_it_hovers() {
     };
     let mut flag = None;
     let mut aloft = 0;
+    let hover = state.room_ticks(HOVER_TICKS);
     loop {
         let world = state.arena.held_mut(Owner::Stranded).unwrap();
         let visitor = state.stranded.spaceling.as_mut().unwrap();
@@ -1436,8 +1437,8 @@ fn its_beam_comes_once_it_has_had_nowhere_to_stand_for_as_long_as_it_hovers() {
             aloft += 1;
             assert!(matches!(visitor.phase, Phase::Flying | Phase::Hovering));
         }
-        assert!(aloft < HOVER_TICKS);
+        assert!(aloft < hover);
     }
     // Its beam comes that long after it last had a place, a tick ago.
-    assert_eq!(aloft + 1, HOVER_TICKS);
+    assert_eq!(aloft + 1, hover);
 }

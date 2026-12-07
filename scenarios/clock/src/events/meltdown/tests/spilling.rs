@@ -39,7 +39,7 @@ fn body_entry_spills_collects_replays_and_cleans_up_at_device_aspects() {
         let mut wet = [false; 3];
         let mut initial_volume = 0.0;
         let mut previous_source = f64::INFINITY;
-        for elapsed in 0..LENGTH {
+        for elapsed in 0..length(&state) {
             assert_volume(&state);
             assert_volume(&control);
             assert_eq!((state.body_count(), state.collider_count()), (4, 9));
@@ -58,7 +58,7 @@ fn body_entry_spills_collects_replays_and_cleans_up_at_device_aspects() {
             assert_eq!(baseline.water.stats().displaced, 0.0);
             assert!(pool_volume(baseline, 1) < 1e-7);
             assert!(baseline.water.stats().in_flight < 1e-7);
-            if elapsed < REFILL_AT {
+            if elapsed < refill_at(&state) {
                 assert!((pool_volume(baseline, 0) - initial_volume).abs() < 1e-7);
             }
             let source = pool_volume(event, 0);

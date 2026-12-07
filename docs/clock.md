@@ -1179,6 +1179,18 @@ the Off profile still disables every automatic event.
 | `tanks` | Two CPU tanks duel on destructible hills below the reading, whose lit cells stop their shells | At most 131 s, including entry, one transport retry, a sudden death and departure | 120 s |
 | `chess` | A duck and a crow play a slow game of chess below the reading, in the run's arena | At most 10 min, including setting up and leaving | 120 s after departure |
 
+Falling, Meltdown, the Digit Slide, the drains of Rain and the Aquarium, and
+the spider's visit go at the display's pace, so the table gives their lengths
+on the cabinet. A meter is a quarter of the face's pitch, so the room is more
+meters tall where the face is small in it, as in portrait, and a fall across
+it takes longer. These events take as much longer as that fall does, by the
+square root of the cabinet's meter over the display's: 0.89 times as long on
+the HyperPixel, 0.87 times at 16:9, 0.77 times at 4:1 and 1.49 times in
+portrait. Falling lasts 9.7 s on the HyperPixel and 16.2 s in portrait,
+Meltdown 16.5 s and 27.5 s, the Digit Slide 1.55 s and 2.58 s and Rain's drain
+38.8 s and 64.7 s, and a spider's visit lasts at most 58 s and 97 s, with up
+to 20 s and 33 s more to finish leaving.
+
 ### Tanks
 
 Tanks uses the shared Scorched duel in Clock's existing physics world, and its
@@ -2310,29 +2322,28 @@ skipped.
 A survey of Falling took 40 fights' spacelings at each of 4:3, 5:3, 16:9
 and portrait, and began Falling under each on its digit, and again on the
 floor at 6 places evenly spread across the banks, following it until 3 s
-after Falling ended. In brackets, the same survey with the bars at the
-room's old pull, 2.17 times as quick on the cabinet:
+after Falling ended, with the bars at each display's pace. In brackets, the
+same survey with the bars at the room's old pull, 2.17 times as quick on the
+cabinet, 1.95 times at 5:3, 1.88 times at 16:9 and 3.24 times in portrait:
 
 - On its digit, all 159 took off as their blocks dropped away and hovered,
-  for at most 10.4 s (4.5 s), and nothing struck them. All of them landed
-  again once the bars had gone.
-- Of the 954 on a bank, 26 had no bar come down where they stood (25) and
-  390 ran and came through untouched (259). 319 were knocked down, 52 of
-  them more than once, and got up (447 and 60). 219 were killed (222), from
-  1.2 to 6.2 s into Falling (0.7 to 3.1 s): 65, 51, 49 and 54 at 4:3, 5:3,
-  16:9 and portrait (55, 38, 35 and 94).
+  for at most 10.3 s, and 15.7 s in portrait (4.5 s), and nothing struck
+  them. All of them landed again once the bars had gone.
+- Of the 954 on a bank, 25 had no bar come down where they stood (25) and
+  375 ran and came through untouched (259). 343 were knocked down, 57 of
+  them more than once, and got up (447 and 60). 211 were killed (222), from
+  1.2 to 4.8 s into Falling, and 3.1 to 10.4 s in portrait (0.7 to 3.1 s):
+  65, 40, 31 and 75 at 4:3, 5:3, 16:9 and portrait (55, 38, 35 and 94).
 - Fewer were knocked down at every shape because what knocks a spaceling
   down, a change of 12 m/s in its velocity, is the world's and did not slow
   with the bars. Of the survivors at 4:3, 44 took a blow of that much (104),
-  and at 5:3, 44 (109).
-- What kills it slowed with the bars by the cabinet's 2.17. Where the room's
-  old pull gave another factor, the bars strike harder or softer against it
-  than before: 1.12 times as hard at 5:3, where the factor is 1.95, 1.15
-  times at 16:9 and 0.67 times in portrait. With each shape's own factor, a
-  kill at 2.57, 2.65 and 1.54 knockdowns, the same cases gave 42, 32 and 86
-  deaths. At 4:3, where the ratio is the same as before, 10 more died: the
-  spaceling runs at its own pace, so each case plays out anew, and 19 of
-  the 55 killed before were killed again.
+  and at 5:3, 58 (109).
+- What kills it goes with the bars' pace: a blow of 2.3 times what knocks
+  it down on the cabinet, 2.57 times at 5:3, 2.66 times at 16:9 and 1.54
+  times in portrait, the old pull's 5 times over each shape's factor. A bar
+  strikes as hard against it as at the old pull on every display, but the
+  spaceling runs at its own pace, so each case plays out anew: at 4:3, 10
+  more died, and 19 of the 55 killed before were killed again.
 
 An older survey, with the bars at the room's old pull, took 16 fights'
 spacelings at each of five shapes, 4:1 among them, with Grass's switch on:
@@ -2990,11 +3001,13 @@ match, so a new event kind has to say whether it may run beside the spider
 before Clock compiles. The scheduler resumes after departure through the
 ordinary 30-second reuse delay, with no backlog.
 
-The visit's budget is **65 seconds**, entrance and exit included. It starts
-leaving when the time left, less an 11-second reserve, is no more than its
-reckoning of the way out: 11 seconds for the way round the digit, the
-climb to the ceiling at its reel's pace, and the crawl along the ceiling to
-the hatch at its crawl speed. A visit still inside 22 seconds past its budget is reported as
+The visit's budget is **65 seconds** on the cabinet, entrance and exit
+included, and its times go at the display's pace elsewhere: 58 seconds on the
+HyperPixel and 97 in portrait. It starts leaving when the time left, less an
+11-second reserve, is no more than its reckoning of the way out: 11 seconds
+for the way round the digit, the climb to the ceiling at its reel's pace, and
+the crawl along the ceiling to the hatch at its crawl speed. A visit still
+inside 22 seconds past its budget is reported as
 a **failed exit** for one tick and then taken away where it stands, which
 the accounting counts apart from departures; the reuse delay runs either
 way. Pause and zero-dt ticks freeze it. A resize cancels it, because its
@@ -4356,8 +4369,10 @@ Rain falls at the world's 18 m/s², as Meltdown's and the Aquarium's water does.
 The 20 seconds of rain and the 2 seconds of cleanup are the event's own; only
 the drain is paced by the water's fall. It took 20 seconds at the room's old
 pull and is 2.17 times as long at the world's, sqrt(85 / 18) on the cabinet:
-43.4 seconds. A drop leaves the canopy at 101.4 units a second with a
-0.13-second streak, 220 and 0.06 at the old pull. The floor's panels open no
+43.4 seconds, and 38.8 on the HyperPixel and 64.7 in portrait at their own
+pace. On the cabinet a drop leaves the canopy at 101.4 units a second with a
+0.13-second streak, 220 and 0.06 at the old pull, and as much quicker or
+slower as the display's pace elsewhere. The floor's panels open no
 faster than the water can follow them, so at the world's pull they open more
 slowly. On the cabinet a heavy shower opens the floor fully at 14.5 seconds and
 releases the duck at 9.4 to 10.2 seconds; 90% has drained 25.5 seconds into
@@ -4377,8 +4392,8 @@ With Classic, the event uses **320 columns, at most 1100 water parcels, and one 
 128 floor columns plus 192 digit columns; 192 parcel slots are protected for
 atomic digit retirement. A drop falls 2.17 times as long at the world's pull as
 at the room's old one, 3.24 times on a portrait display, so more are in flight:
-at most 769 at once, on a portrait display, where there were at most 283. With
-its release slots, Sans on a portrait display needs 979 of the 1100; at the old
+at most 771 at once, on a portrait display, where there were at most 283. With
+its release slots, Matrix on a portrait display needs 997 of the 1100; at the old
 pull Classic needed at most 477 of 512. With a duck there are four bodies/five colliders: one
 duck, two persistent moving panels and a fixed pair of side walls. The rigid
 world is the run's arena, which the visit claims and lets go when it exits; the
@@ -4516,14 +4531,15 @@ it by default and retain previous choices. An explicit preview works when its
 automatic switch or the event profile is Off. Automatic reuse has a 45-second
 per-event cooldown within the existing global scheduler.
 
-The 80-second sequence comprises **6 seconds filling, 40 swimming, 5 departure,
-26 draining, and 3 residual recovery**. Only the drain is paced by the water's
-fall: it took 12 seconds at the room's old pull and is 2.17 times as long at the
-world's 18 m/s², sqrt(85 / 18) on the cabinet. The inlet finishes after 5.5
-seconds; fish admission is staggered. Fish gather near the passage during the
-last eight seconds of swimming and count as exited only after their complete
-silhouette crosses offscreen. Deadline removals count as `failed_exits`, never
-as successful departures.
+The 80-second sequence on the cabinet comprises **6 seconds filling, 40
+swimming, 5 departure, 26 draining, and 3 residual recovery**. Only the drain is
+paced by the water's fall: it took 12 seconds at the room's old pull and is 2.17
+times as long at the world's 18 m/s², sqrt(85 / 18) on the cabinet, and 23.3
+seconds on the HyperPixel and 38.8 in portrait at their own pace. The inlet
+finishes after 5.5 seconds; fish admission is staggered. Fish gather near the
+passage during the last eight seconds of swimming and count as exited only
+after their complete silhouette crosses offscreen. Deadline removals count as
+`failed_exits`, never as successful departures.
 
 The target water level is 85% of the floor-to-canopy height, raised if needed
 for a clear route above the digits and capped below the canopy. The floor
@@ -4580,7 +4596,9 @@ other water events; this allowance does not introduce drowning or damage.
 
 Two retained pools have 64 columns each, with at most 278 airborne parcels. A
 parcel is in flight 2.17 times as long at the world's pull as at the room's old
-one, so the ceiling is 2.17 times the old 128.
+one, so the ceiling is 2.17 times the old 128. At most 225 were in flight at
+once, at 16:9, with 211 on the cabinet, 221 on the HyperPixel and 197 in
+portrait.
 This remains a height-column approximation: interior glyphs and courses obstruct
 actors without creating pressure cavities or displacing water. Fish do not
 displace water. No glyph consumes the pools' eight-displacer budget. Seaweed and
@@ -4785,15 +4803,18 @@ uses the rotated square, not its bounding box; blocks that fit through the open
 gap stay solid and count as drained material only after leaving the screen.
 Water accumulates on the initially closed panels and makes them slope/open,
 using Rain's load filtering and slow movement limits. The colon and dim
-face outline stay visible. After 15.2 seconds, the latest time rebuilds bottom-up
-over 3.25 seconds while remaining water is explicitly reclaimed with eased timing.
+face outline stay visible. After 15.2 seconds on the cabinet, the latest time
+rebuilds bottom-up over 3.25 seconds while remaining water is explicitly
+reclaimed with eased timing.
 The reusable `engine-water` model drives flow from surface-level differences,
 with damping and conservative donor limits. There is no forced inward current.
-The event lasts 18.45 seconds. Its blocks and water fall at the world's 18 m/s²,
-and its times are those it had at the room's old pull, 8.5 seconds in all,
-slowed by 2.17, sqrt(85 / 18) on the cabinet, so that each keeps its shape: the
-blocks' release waits, drift and spin, the melt, the drain and the refill. Not
-all material drains physically before its explicit final cleanup.
+The event lasts 18.45 seconds on the cabinet. Its blocks and water fall at the
+world's 18 m/s², and its times are those it had at the room's old pull, 8.5
+seconds in all, slowed by 2.17, sqrt(85 / 18) on the cabinet, and by each
+display's own factor elsewhere, so that each keeps its shape: the blocks'
+release waits, drift and spin, the melt, the drain and the refill. It lasts
+16.5 seconds on the HyperPixel and 27.5 in portrait. Not all material drains
+physically before its explicit final cleanup.
 
 In 12-hour mode, AM/PM also breaks into its individual pixels. These retain
 their smaller size and label color until floor impact; each supplies 0.0324 of
@@ -4808,13 +4829,16 @@ AM/PM pixels; Classic uses at most 119), **128 columns and 417 spill parcels**, 
 The slots beyond the labs' 278 accommodate water released by retracting floor
 edges as well as ordinary overflow. Water leaves an edge a parcel a tick, and a
 parcel falls 2.17 times as long at the world's pull as at the room's old one,
-so the ceiling is 2.17 times the old 192. Optional impact spray is reduced once
+so the ceiling is 2.17 times the old 192. At 8:08 the most in flight at once
+was 235 on the cabinet, 209 on the HyperPixel, 202 at 16:9 and 364 in portrait,
+where a parcel falls 3.24 times as long. Optional impact spray is reduced once
 69 parcels are live, 2.17 times the old 32; its volume goes to the bank/gap
 rather than being deleted.
 Stationary development water labs have 278 parcels, 2.17 times their old 128,
 for the same reason, and their water falls at the world's pull as Meltdown's
-does; the displacement lab's piston waits 2.17 seconds and lowers, holds and
-rises over 3.25 seconds each, where it took 1 and 1.5 at the old pull.
+does; on the cabinet the displacement lab's piston waits 2.17 seconds and
+lowers, holds and rises over 3.25 seconds each, where it took 1 and 1.5 at the
+old pull, and as much longer or shorter as the display's pace elsewhere.
 Each 60 Hz tick uses four bounded pool substeps. Overflow travels as ballistic
 parcels: the renderer stretches/thins their ribbons with falling speed, and the
 model can collect them in a lower basin. Water is counted as drained only after
@@ -5620,7 +5644,7 @@ All cases start with a Duck admission. Requests are normal scenario previews:
 | Dry | None |
 | Rain | Rain at 100; allow its full lifecycle to finish |
 | Rain cleared | Rain at 100, Color Cycle at 700 to deliberately remove water |
-| Mixed | Rain at 100, Falling at 700, Meltdown at 1411, a second after Falling has reformed |
+| Mixed | Rain at 100, Falling at 700, Meltdown a second after Falling has reformed: at 1411 on the Picade, 1342 on the HyperPixel and 1731 in portrait |
 
 These are authored interruption tests, not samples of the automatic scheduler.
 The sweep uses seeds 0, 1, 7 and 42, both personalities, all three layouts, and
@@ -5701,9 +5725,11 @@ Baseline (2026-09-23, unchanged controller and 35-second visit limit):
 All 33 mixed falls occurred during Falling/Meltdown; a terminal snapshot is not
 proof of the precise collision that caused a fall. All 12 mixed timeouts had
 recovered and were still navigating. Among the Rain timeouts, 18 were paddling,
-28 were in water recovery, and 14 were navigating again. Rain lasts **65.4 seconds**
-including drainage/clearing, longer than an AI visit; timeout alone does not show
-a broken controller. The longest stationary dry stretch in this sweep was 211
+28 were in water recovery, and 14 were navigating again. Rain then lasted **42
+seconds** including drainage/clearing, longer than a 35-second AI visit; timeout
+alone does not show a broken controller. At the world's pace Rain lasts 65.4
+seconds on the Picade, 60.8 on the HyperPixel and 86.7 in portrait, and a visit
+68 seconds. The longest stationary dry stretch in this sweep was 211
 ticks (3.52 seconds). All dry/clear-weather controls exited, so this pass adds
 regressions/measurements without extending visits or retuning swimming. Planning
 around physical event debris and any bounded wet-time allowance remain separate
@@ -6493,11 +6519,16 @@ visit, admits a spider, sets its intent each tick and reads it back.
 - **Lifecycle.** The spider rides a departing cell until the cell is retired
   as it leaves its slot, or until it is carried off the cell's drawn part on
   the way, and then falls, or catches a cell of the new glyph within reach,
-  which is another surface. A slide drops the glyph nine cells in 1.73 s, at
-  up to 72 m/s², four weights of the room's pull, and the spider's legs keep
-  up with it, except on the HyperPixel beneath a cell above the bottom row:
-  that cell carries it furthest, more than 16 m, and as the glyph slows the
-  legs part from it as `overloaded`. A glyph replaced by a reading, font or
+  which is another surface. A slide drops the glyph nine cells in 1.73 s on
+  the cabinet, at up to 72 m/s², four weights of the room's pull. It goes at
+  the display's pace, but the glyph is sized to the face, not the room, so
+  its weights differ by display, as at the room's old pull: 1.55 s and five
+  weights on the HyperPixel, 1.5 s and 5.3 at 16:9, 1.33 s and 6.7 at 4:1,
+  and 2.58 s and 1.8 in portrait. The spider's legs keep up with it on every
+  display: in six visits in each font at each of those five shapes, a ride
+  on a cell above the bottom row ended within about 5 m, as the cell was
+  retired at the band's edge or, with the spider hanging beneath it,
+  carried it off its drawn part. A glyph replaced by a reading, font or
   format change is retired under it the same way. A glyph that comes between the
   spider and its anchor cuts the line, as `obstructed`. Seconds and the colon
   change nothing. A reading or setting applied while paused is published at
@@ -6516,13 +6547,15 @@ visit, admits a spider, sets its intent each tick and reads it back.
 - **Size and pace.** The spider's radius is 1.2 m, a little narrower than a
   lit cell's 3.2 m. It falls at the room's 18 m/s², and its weights are
   measured under it. It moves at a pace its legs keep up with at that pull,
-  slower than the mechanic's defaults: it crawls at 3.2 radii per second and
-  shoots its silk at 74. Its silk reaches across the room from the floor to the
-  beam, and is let out at 4.6 radii per second and taken in at 2.8, or at
-  whatever pace crosses the room in 6.5 and 8.7 seconds where that is quicker,
-  so a small spider in a tall view still comes in and goes out within a visit.
-  Its legs close with a surface within reach over 0.22 s, and after losing a
-  hold it waits 0.33 s before catching again.
+  slower than the mechanic's defaults: on the cabinet it crawls at 3.2 radii
+  per second and shoots its silk at 74. Its silk reaches across the room from
+  the floor to the beam, and is let out at 4.6 radii per second and taken in
+  at 2.8, or at whatever pace crosses the room in 6.5 and 8.7 seconds where
+  that is quicker, so a small spider in a tall view still comes in and goes
+  out within a visit. Its legs close with a surface within reach over 0.22 s,
+  and after losing a hold it waits 0.33 s before catching again. All of these
+  go at the display's pace elsewhere: it crosses the room in 5.8 and 7.8
+  seconds on the HyperPixel and in 9.7 and 13 in portrait.
 
 `ClockState` takes `admit_spider(position)`, `set_spider_intent(intent)`,
 which is refused while a visit drives the spider, `spider_fixture_state()`
@@ -7352,39 +7385,38 @@ visit's own tests, the route envelope below, the captures of the
 ignored probe `spider::tests::qualify::probe_route_envelope` (the same
 visits `probe_visit_sweep` prints one line each for), measured again for
 [#894](https://github.com/aortez/space-wars/issues/894) at the world's
-18 m/s², with the spider at its pace there. A visit's length is from its
-admission to its departure, given as the median and the longest of the six;
-"left at" is the median age at which they started leaving. The budget is
-65 s with up to 22 s more for the way out; nothing failed to leave.
+18 m/s², with the spider at each display's pace. A visit's length is from
+its admission to its departure, given as the median and the longest of the
+six; "left at" is the median age at which they started leaving. The budget
+is 65 s on the cabinet with up to 22 s more for the way out, 58 s and 20 s
+on the HyperPixel, 50 s and 17 s at 4:1 and 97 s and 33 s in portrait;
+nothing failed to leave.
 
 | View | Font | Departed | Swung | Fell | Visit (s) median / longest | Left at (s) |
 | --- | --- | --- | --- | --- | --- | --- |
-| 800×480 | Classic | 6/6 | 6/6 | 1/6 | 44.3 / 64.4 | 34.4 |
-| 800×480 | Matrix | 6/6 | 6/6 | 0/6 | 43.8 / 44.7 | 33.6 |
-| 800×480 | Sans | 6/6 | 6/6 | 0/6 | 43.8 / 44.5 | 34.3 |
-| 800×480 | Serif | 6/6 | 6/6 | 0/6 | 44.0 / 52.2 | 35.2 |
+| 800×480 | Classic | 6/6 | 6/6 | 1/6 | 39.8 / 44.4 | 29.9 |
+| 800×480 | Matrix | 6/6 | 6/6 | 0/6 | 39.0 / 40.0 | 31.7 |
+| 800×480 | Sans | 6/6 | 6/6 | 1/6 | 38.8 / 48.4 | 31.8 |
+| 800×480 | Serif | 6/6 | 6/6 | 1/6 | 39.4 / 54.4 | 32.5 |
 | 1024×768 | Classic | 6/6 | 6/6 | 0/6 | 44.9 / 47.6 | 32.3 |
 | 1024×768 | Matrix | 6/6 | 6/6 | 1/6 | 46.4 / 48.7 | 32.7 |
 | 1024×768 | Sans | 6/6 | 6/6 | 1/6 | 47.3 / 55.0 | 32.7 |
 | 1024×768 | Serif | 6/6 | 6/6 | 0/6 | 46.6 / 49.2 | 33.7 |
-| 4:1 | Classic | 6/6 | 6/6 | 6/6 | 44.0 / 44.0 | 32.6 |
-| 4:1 | Matrix | 6/6 | 6/6 | 0/6 | 48.3 / 57.9 | 34.1 |
-| 4:1 | Sans | 6/6 | 6/6 | 0/6 | 44.7 / 55.2 | 34.0 |
-| 4:1 | Serif | 6/6 | 6/6 | 0/6 | 44.0 / 48.0 | 32.8 |
-| 480×800 | Classic | 6/6 | 6/6 | 0/6 | 48.8 / 57.8 | 32.5 |
-| 480×800 | Matrix | 6/6 | 6/6 | 0/6 | 44.2 / 44.5 | 36.4 |
-| 480×800 | Sans | 6/6 | 6/6 | 2/6 | 49.9 / 65.2 | 32.8 |
-| 480×800 | Serif | 6/6 | 5/6 | 2/6 | 48.2 / 66.3 | 26.3 |
+| 4:1 | Classic | 6/6 | 6/6 | 6/6 | 34.2 / 58.7 | 26.8 |
+| 4:1 | Matrix | 6/6 | 6/6 | 0/6 | 35.5 / 48.5 | 26.4 |
+| 4:1 | Sans | 6/6 | 6/6 | 0/6 | 35.4 / 46.8 | 26.3 |
+| 4:1 | Serif | 6/6 | 6/6 | 0/6 | 34.7 / 40.5 | 25.4 |
+| 480×800 | Classic | 6/6 | 6/6 | 0/6 | 72.2 / 72.8 | 47.9 |
+| 480×800 | Matrix | 6/6 | 6/6 | 1/6 | 66.8 / 71.0 | 52.2 |
+| 480×800 | Sans | 6/6 | 6/6 | 0/6 | 65.6 / 66.7 | 52.8 |
+| 480×800 | Serif | 6/6 | 6/6 | 0/6 | 70.9 / 87.9 | 52.1 |
 
-Every visit swung at least once, but for one of the six in 480×800 in
-Serif: it lost two lines to cells coming between it and its anchor on the
-way up and its hold once at a corner while crawling, and set off for the
-way out before it swung. Falls are landings on the floor, every one
-recovered from: after a line cut by the silk crossing a cell on the way up,
-after a hold lost at a corner while crawling, mostly in 480×800, or, in the
-4:1 view in Classic, when the entry's swing sets the spider down on the
-floor under the low digits, which ends that climb at once and sends it up
-by the floor's own route.
+Every visit swung at least once. Falls are landings on the floor, every one
+recovered from: after a line cut by a cell coming between the spider and its
+anchor, after a hold its legs let go as `overloaded`, or, in the 4:1 view in
+Classic, when the entry's swing sets the spider down on the floor under the
+low digits, which ends that climb at once and sends it up by the floor's own
+route.
 
 **What the tests prove.**
 

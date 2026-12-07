@@ -93,7 +93,7 @@ fn meridiem_floor_impacts_and_unmelted_cleanup_credit_only_the_small_pixel_area(
             event.initial_area = event.cell_area * pixel.area_scale();
             event.replace_cells(vec![pixel], &mut state.surfaces);
             if reclaim_solid {
-                event.tick = MELTING_TICKS + DRAINING_TICKS - 1;
+                event.tick = event.lengths.drained() - 1;
                 tick(&mut state);
                 let m = state.meltdown_state().unwrap();
                 assert_eq!((m.solid_microunits, m.reclaimed_microunits), (0, 32_400));
@@ -228,14 +228,18 @@ fn normal_melting_releases_solid_blocks_and_finishes_its_sources_on_time() {
                 event
                     .cells
                     .iter()
-                    .all(|c| c.velocity.y == 0.0 && c.release_tick >= RELEASE_WAIT)
+                    .all(|c| c.velocity.y == 0.0 && c.release_tick >= event.lengths.release_wait)
             );
             // A room four times as tall as it is wide hangs the face 257 m
             // over the floor. At the world's pull its top rows land while the
             // puddle drains, and its spray, at the speeds that suit the
             // cabinet, flies high and long enough to fill the parcels.
             let tall = aspect < 0.5;
-            let melt = if tall { REFILL_AT - 1 } else { MELTING_TICKS };
+            let melt = if tall {
+                refill_at(&state) - 1
+            } else {
+                lengths(&state).melting
+            };
             for _ in 0..melt {
                 tick(&mut state);
                 assert_volume(&state);
@@ -336,7 +340,7 @@ fn a_full_queue_skips_optional_spray_but_does_not_stall_a_bank_impact() {
 #[test]
 fn a_time_correction_during_reformation_updates_the_face_without_advancing_water() {
     let mut state = ready(800.0 / 480.0, 42);
-    let corrected_at = REFILL_AT + 65;
+    let corrected_at = refill_at(&state) + 65;
     for _ in 0..corrected_at {
         tick(&mut state);
     }
@@ -356,7 +360,7 @@ fn a_time_correction_during_reformation_updates_the_face_without_advancing_water
     assert_ne!(corrected, before);
     ClockScenario::step(&mut state, &[], Duration::ZERO);
     assert_eq!(ClockScenario::render_frame(&state), corrected);
-    for _ in corrected_at..LENGTH {
+    for _ in corrected_at..length(&state) {
         tick(&mut state);
     }
     assert!(state.meltdown_state().is_none());

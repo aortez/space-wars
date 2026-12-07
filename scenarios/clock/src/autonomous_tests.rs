@@ -183,7 +183,10 @@ fn automatic_wet_visits_replay_and_cleanup_without_restarting_rain() {
             let id = a.event_id();
             let mut last = a.duck_state().unwrap();
             // Until both the rain and the visit have ended.
-            for _ in 0..rain::RAIN_TICKS.max(DUCK_TICKS - 100) {
+            for _ in 0..a
+                .event_duration_ticks(ClockEventKind::Rain)
+                .max(DUCK_TICKS - 100)
+            {
                 assert_eq!(a.duck_state(), b.duck_state());
                 assert_eq!(a.rain_state(), b.rain_state());
                 if let Some(duck) = a.duck_state() {

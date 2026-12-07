@@ -1,5 +1,5 @@
 use super::*;
-use crate::events::meltdown::REFILLING_TICKS;
+use crate::events::meltdown::Lengths;
 
 mod edge_lab;
 
@@ -193,16 +193,23 @@ fn a_block_keeps_its_digit_color_and_square_outline_until_impact() {
 
 #[test]
 fn reformation_is_bottom_up_monotone_and_complete_before_cleanup() {
-    for row in 0..=8 {
-        assert_eq!(reform_progress(0, row), 0.0);
-        assert_eq!(reform_progress(REFILLING_TICKS - 1, row), 1.0);
-        let mut previous = 0.0;
-        for tick in 0..REFILLING_TICKS {
-            let p = reform_progress(tick, row);
-            assert!(p >= previous && p <= 1.0);
-            previous = p;
+    // On the cabinet, the HyperPixel and portrait, at each one's pace.
+    for aspect in [4.0 / 3.0, 800.0 / 480.0, 0.6] {
+        let lengths = Lengths::at(Layout::new(aspect));
+        for row in 0..=8 {
+            assert_eq!(lengths.reform_progress(0, row), 0.0);
+            assert_eq!(lengths.reform_progress(lengths.refilling - 1, row), 1.0);
+            let mut previous = 0.0;
+            for tick in 0..lengths.refilling {
+                let p = lengths.reform_progress(tick, row);
+                assert!(p >= previous && p <= 1.0);
+                previous = p;
+            }
         }
+        // A third of the way in, the bottom row is more than half grown and
+        // the top has yet to begin.
+        let third = lengths.refilling / 3;
+        assert!(lengths.reform_progress(third, 0) > 0.5, "{aspect}");
+        assert_eq!(lengths.reform_progress(third, 8), 0.0, "{aspect}");
     }
-    assert!(reform_progress(65, 0) > 0.5);
-    assert_eq!(reform_progress(65, 8), 0.0);
 }

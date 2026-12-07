@@ -46,11 +46,15 @@ fn meltdown_shares_player_blocks_water_and_floor_in_production_adapters() {
                 &[ClockAction::preview_event(ClockEventKind::Meltdown)],
                 Duration::ZERO,
             );
-            // The start, the melt, its end, the drain, the refill and the end.
-            let refill = scenario_clock::MELTING_TICKS + scenario_clock::DRAINING_TICKS;
-            let end = refill + scenario_clock::REFILLING_TICKS;
+            // The start, the melt, its end, the drain, the refill and the end,
+            // as far in as on the cabinet at the display's pace.
+            let at = |ticks| scene.state.room_ticks(ticks);
+            let melted = at(scenario_clock::MELTING_TICKS);
+            let refill = melted + at(scenario_clock::DRAINING_TICKS);
+            let end = scene.state.event_duration_ticks(ClockEventKind::Meltdown);
+            let moments = [0, at(141), at(260), melted, at(651), at(977), end];
             for elapsed in 0..=end {
-                if [0, 141, 260, scenario_clock::MELTING_TICKS, 651, 977, end].contains(&elapsed) {
+                if moments.contains(&elapsed) {
                     assert_eq!(scene.state.player_duck_session(), session);
                     assert_eq!(scene.state.floor_mode(), ClockFloorMode::EventOwned);
                     assert!(scene.state.body_count() <= 128 && scene.state.collider_count() <= 128);

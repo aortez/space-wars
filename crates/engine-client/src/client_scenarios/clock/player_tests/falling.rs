@@ -47,10 +47,13 @@ fn falling_shares_visible_course_and_moving_floor_in_production_adapters() {
                 Duration::ZERO,
             );
             assert!(scene.state.body_count() > base);
-            let falling = scenario_clock::FALLING_TICKS;
-            let reformed = falling + scenario_clock::REFORMING_TICKS;
+            // The moments on the cabinet, as far in at the display's pace.
+            let at = |ticks| scene.state.room_ticks(ticks);
+            let falling = at(scenario_clock::FALLING_TICKS);
+            let reformed = scene.state.event_duration_ticks(ClockEventKind::Falling);
+            let moments = [0, at(260), falling, falling + at(130), reformed];
             for elapsed in 0..=reformed {
-                if [0, 260, falling, falling + 130, reformed].contains(&elapsed) {
+                if moments.contains(&elapsed) {
                     assert_eq!(scene.state.player_duck_session(), session);
                     assert_eq!(scene.state.floor_mode(), ClockFloorMode::EventOwned);
                     if elapsed >= falling {

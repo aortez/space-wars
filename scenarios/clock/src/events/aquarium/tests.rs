@@ -35,7 +35,7 @@ fn fish_complete_real_exits_and_water_balances_in_every_font_and_layout() {
     for aspect in [800.0 / 480.0, 1024.0 / 768.0, 480.0 / 800.0] {
         for font in ClockFont::ALL {
             let mut state = ready(aspect, 177, font);
-            for t in 1..AQUARIUM_TICKS {
+            for t in 1..aquarium_ticks(Layout::new(aspect)) {
                 state.advance_tick();
                 let e = event(&state);
                 if t < DRAIN_AT {
@@ -293,7 +293,8 @@ fn joining_leaving_and_rejoining_keep_the_same_water_fish_and_native_world() {
     // this bank reaches the gap just before it ends, so the player swims back
     // toward its wall, as a player would.
     let drain = FILL_TICKS + SWIM_TICKS + EXIT_TICKS;
-    while event(&state).tick < AQUARIUM_TICKS - 1 {
+    let length = aquarium_ticks(event(&state).layout);
+    while event(&state).tick < length - 1 {
         if event(&state).tick >= drain {
             let (session_id, player) = state.player_duck_session().unwrap();
             state.apply_player_duck_input(crate::ClockDuckInput {
@@ -314,10 +315,7 @@ fn joining_leaving_and_rejoining_keep_the_same_water_fish_and_native_world() {
             before
         );
     }
-    assert_eq!(
-        event(&state).diagnostics().native_steps,
-        AQUARIUM_TICKS - 1 - 720
-    );
+    assert_eq!(event(&state).diagnostics().native_steps, length - 1 - 720);
     state.advance_tick();
     assert!(state.aquarium_state().is_none());
     assert_eq!(state.player_duck_session(), next_session);
@@ -420,7 +418,10 @@ fn cancellation_resize_and_replacement_release_owned_resources_and_apply_deferre
         (FILL_TICKS + 240, EventPhase::Swimming),
         (FILL_TICKS + SWIM_TICKS + 100, EventPhase::Exiting),
         (DRAIN_AT + 200, EventPhase::Draining),
-        (DRAIN_AT + DRAIN_TICKS + 80, EventPhase::Clearing),
+        (
+            DRAIN_AT + drain_ticks(Layout::new(800.0 / 480.0)) + 80,
+            EventPhase::Clearing,
+        ),
     ] {
         let mut state = ready(800.0 / 480.0, tick, ClockFont::ALL[0]);
         for _ in 0..tick {

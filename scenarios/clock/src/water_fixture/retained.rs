@@ -57,8 +57,14 @@ impl RetainedDrainFixture {
     }
 
     pub fn step(&mut self, dt: f64) {
-        self.floor
-            .step_retained(&mut self.water, dt, 355.0, 1.0, None);
+        self.floor.step_retained(
+            &mut self.water,
+            dt,
+            355.0,
+            1.0,
+            None,
+            f64::from(Layout::new(800.0 / 480.0).room_pace()),
+        );
         self.water.step(dt).unwrap();
     }
 
