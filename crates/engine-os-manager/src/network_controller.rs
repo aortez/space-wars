@@ -6,6 +6,7 @@ use crate::network_policy::{
     Policy,
 };
 use crate::network_radio_state::{Pending, Phase, RadioState, Witness};
+use crate::network_reconnect::{Reconnect, Wifi};
 use crate::{Error, Result};
 use serde::Serialize;
 use std::path::Path;
@@ -60,6 +61,23 @@ pub trait Backend {
     fn pause(&mut self, duration: Duration) {
         std::thread::sleep(duration);
     }
+    /// Reads the only managed Wi-Fi device for the reconnect check. Never
+    /// scans, connects or changes settings.
+    fn wifi(&mut self) -> Result<Option<Wifi>> {
+        Ok(None)
+    }
+    /// Must recheck the radio against `expected`, and that the device is still
+    /// disconnected with its autoconnect on and `profile` available, then ask
+    /// the observed unique bus owner to activate only that profile on that
+    /// device, with a bounded deadline.
+    fn activate(
+        &mut self,
+        _expected: &Observation,
+        _wifi: &Wifi,
+        _profile: &str,
+    ) -> Result<WriteResult> {
+        Ok(WriteResult::NotSubmitted)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -95,6 +113,24 @@ pub struct Status {
     pub deferred: Option<Deferred>,
 }
 
+impl Status {
+    /// Whether holds may use the radio as it is now. With partial offline off,
+    /// the service changes the radio only to undo its own shutdown, so a
+    /// suspension for a change it merely observed leaves nothing to protect.
+    pub fn usable(&self) -> bool {
+        if self.pending.is_some() {
+            return false;
+        }
+        match (self.suspended, self.deferred) {
+            (None, None) => true,
+            (Some(suspension), Some(Deferred::Suspended)) => {
+                suspension.observed() && !self.policy.policy.partial_offline && !self.owned_off
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Admission permits an operation to start, without asserting Internet access
 /// or a successful association with a particular access point.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -127,6 +163,7 @@ pub struct Controller<B: Backend> {
     observed_clock: Option<Clock>,
     activity: Option<Activity>,
     deferred: Option<Deferred>,
+    reconnect: Reconnect,
 }
 
 impl<B: Backend> Controller<B> {
@@ -144,6 +181,7 @@ impl<B: Backend> Controller<B> {
             observed_clock: None,
             activity: None,
             deferred: None,
+            reconnect: Reconnect::default(),
         })
     }
 
@@ -281,9 +319,7 @@ impl<B: Backend> Controller<B> {
         let setup_conflict = kind == HoldKind::Setup
             && status.suspended == Some(Suspension::ProfilesChanged)
             && status.deferred == Some(Deferred::Suspended);
-        if status.pending.is_some()
-            || (!setup_conflict && (status.suspended.is_some() || status.deferred.is_some()))
-        {
+        if status.pending.is_some() || !(setup_conflict || status.usable()) {
             return Err(invalid(
                 "network hold reserved but availability is not confirmed",
             ));
@@ -458,6 +494,53 @@ impl<B: Backend> Controller<B> {
         self.report()
     }
 
+    /// Activates saved Wi-Fi when NetworkManager has stopped trying (#908).
+    /// The coordinator calls this between ticks with the tick's status, never
+    /// while a request waits for its reply. It never changes the radio.
+    pub fn reconnect_wifi(&mut self, status: &Status) -> Result<()> {
+        let clock = self.backend.clock()?;
+        if !self.reconnect.check(&clock) {
+            return Ok(());
+        }
+        let radio = status.actual.as_ref().filter(|_| may_reconnect(status));
+        let wifi = match radio {
+            Some(_) => self.backend.wifi().ok().flatten(),
+            None => None,
+        };
+        let (Some(radio), Some(wifi)) = (radio, wifi) else {
+            self.reconnect.due(&clock, None);
+            return Ok(());
+        };
+        let Some(candidate) = self.reconnect.due(&clock, Some(&wifi)).cloned() else {
+            return Ok(());
+        };
+        let outcome = self.backend.activate(radio, &wifi, &candidate.path);
+        if matches!(outcome, Ok(WriteResult::NotSubmitted)) {
+            return Ok(());
+        }
+        self.reconnect.attempted(&clock);
+        let attempt = self.reconnect.attempts();
+        match outcome {
+            Ok(WriteResult::Returned) => tracing::info!(
+                profile = %candidate.uuid,
+                attempt,
+                "activating saved Wi-Fi after NetworkManager stopped trying"
+            ),
+            Ok(_) => tracing::warn!(
+                profile = %candidate.uuid,
+                attempt,
+                "NetworkManager refused to activate saved Wi-Fi"
+            ),
+            Err(error) => tracing::warn!(
+                profile = %candidate.uuid,
+                attempt,
+                %error,
+                "saved Wi-Fi activation outcome unknown"
+            ),
+        }
+        Ok(())
+    }
+
     fn snapshot(&mut self) -> Result<Option<Snapshot>> {
         self.actual = None;
         self.observed_clock = None;
@@ -602,6 +685,29 @@ impl<B: Backend> Controller<B> {
             deferred: self.deferred,
         })
     }
+}
+
+/// The radio is on and settled, and Settings → Network isn't in use.
+fn may_reconnect(status: &Status) -> bool {
+    let radio = status.actual.as_ref().is_some_and(|radio| {
+        radio.networking_enabled
+            && radio.wireless_enabled
+            && radio.wireless_hardware_enabled
+            && !radio.startup
+            && radio.checkpoint_count == 0
+    });
+    let settled = status.pending.is_none()
+        && match (status.suspended, status.deferred) {
+            (None, None) => true,
+            (Some(suspension), Some(Deferred::Suspended)) => suspension.observed(),
+            _ => false,
+        };
+    let setup = status
+        .policy
+        .holds
+        .iter()
+        .any(|hold| hold.kind == HoldKind::Setup && hold.expires_in_ms > 0);
+    radio && settled && !setup
 }
 
 fn any_network(kind: HoldKind) -> bool {

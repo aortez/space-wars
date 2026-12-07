@@ -41,10 +41,15 @@ const FLASH_FADE: f32 = 3.0;
 const CHANNEL_FADE: f32 = 4.5;
 /// Light this faint is gone.
 const GONE: f32 = 0.02;
-/// The longest a spark lives, in ticks, and how fast sparks fall, in cells a
-/// second squared.
-pub(crate) const SPARK_TICKS: u32 = 34;
-const SPARK_GRAVITY: f32 = 24.0;
+/// How fast sparks fall, in cells a second squared: the room's 18 m/s², as
+/// a cell is 4 m. They were made to fall at 24 cells a second squared,
+/// 96 m/s², and keep their shape, slowed as a fall is, by sqrt(96 / 18),
+/// 2.31: their speeds are divided by it, and their lives multiplied.
+const SPARK_GRAVITY: f32 = engine_rapier::SURFACE_GRAVITY / 4.0;
+pub(crate) const SPARK_SLOWING: f32 = 2.309_401;
+/// How long a spark lives, in ticks: 16 to 34 at the old pull.
+const SPARK_LIVES: RangeInclusive<u32> = slowed(16)..=SPARK_TICKS;
+pub(crate) const SPARK_TICKS: u32 = slowed(34);
 /// How far a bolt drops in each step of its walk down, in cells, and the
 /// most steps it takes.
 const STEP_CELLS: f32 = 0.55;
@@ -469,16 +474,22 @@ fn fork(
     (fork.len() >= 3).then_some(fork)
 }
 
-/// The sparks a strike throws: up and out from where it struck.
+/// The sparks a strike throws: up and out from where it struck, at 5 to 11
+/// cells a second at the old pull.
 fn sparks(rng: &mut StdRng) -> Vec<Spark> {
     (0..rng.random_range(7..=12))
         .map(|_| {
             let angle: f32 = rng.random_range(-1.25..1.25);
-            let speed: f32 = rng.random_range(5.0..11.0);
+            let speed: f32 = rng.random_range(5.0 / SPARK_SLOWING..11.0 / SPARK_SLOWING);
             Spark {
                 velocity: Vec2::new(angle.sin(), angle.cos()) * speed,
-                life: rng.random_range(16..=SPARK_TICKS),
+                life: rng.random_range(SPARK_LIVES),
             }
         })
         .collect()
+}
+
+/// A spark's `ticks` at the old pull, at the room's.
+const fn slowed(ticks: u32) -> u32 {
+    (ticks as f32 * SPARK_SLOWING + 0.5) as u32
 }

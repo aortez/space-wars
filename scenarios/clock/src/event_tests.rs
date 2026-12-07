@@ -64,7 +64,11 @@ fn fall_uses_compound_segments_then_releases_all_physics_resources() {
     assert_eq!(state.body_count(), lit_count + 4);
     assert!(state.collider_count() > state.body_count() * 2);
     assert!(state.collider_count() <= 100);
-    ticks(&mut state, FALLING_TICKS - 1);
+    let (falling, reforming) = (
+        state.room_ticks(FALLING_TICKS),
+        state.room_ticks(REFORMING_TICKS),
+    );
+    ticks(&mut state, falling - 1);
     let layout = Layout::new(state.aspect_ratio());
     let on_floor = state
         .segments()
@@ -83,7 +87,7 @@ fn fall_uses_compound_segments_then_releases_all_physics_resources() {
     ticks(&mut state, 1);
     assert_eq!(state.event_phase(), Some(EventPhase::Reforming));
     assert_eq!((state.body_count(), state.collider_count()), (0, 0));
-    ticks(&mut state, REFORMING_TICKS);
+    ticks(&mut state, reforming);
     assert_eq!(state.lifecycle(), EventLifecycle::Cooldown);
     assert!(
         state

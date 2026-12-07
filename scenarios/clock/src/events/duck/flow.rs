@@ -17,6 +17,7 @@ pub(super) struct Start {
 }
 
 pub(super) fn plan(course: &Course, start: Start, radius: f32, caps: Capabilities) -> Option<Plan> {
+    let pace = caps.pace(radius);
     let mut best = None;
     let mut best_cost = f32::INFINITY;
     for mut candidate in candidates(course, start, radius, caps)
@@ -35,18 +36,19 @@ pub(super) fn plan(course: &Course, start: Start, radius: f32, caps: Capabilitie
             let onward = candidates(course, arrival, radius, caps)
                 .into_iter()
                 .flatten()
-                .map(|plan| cost(plan, arrival, radius))
+                .map(|plan| cost(plan, arrival, radius, pace))
                 .reduce(f32::min);
             // No running continuation: the safe braking reserve still permits
-            // the careful fallback. Prefer a genuine chain when available.
+            // the careful fallback. Prefer a genuine chain when available. The
+            // fallback costs 2.5 seconds at the duck's full pace.
             if onward.is_some() {
                 candidate.next_target = Some(next);
             }
-            onward.unwrap_or(2.5)
+            onward.unwrap_or(2.5 / pace)
         } else {
             0.0
         };
-        let cost = cost(candidate, start, radius) + next_cost;
+        let cost = cost(candidate, start, radius, pace) + next_cost;
         if cost < best_cost {
             best = Some(candidate);
             best_cost = cost;
@@ -67,7 +69,7 @@ pub(super) fn plan(course: &Course, start: Start, radius: f32, caps: Capabilitie
             .into_iter()
             .flatten()
         {
-            let cost = cost(candidate, start, radius);
+            let cost = cost(candidate, start, radius, pace);
             if cost < shortcut_cost {
                 shortcut = Some(candidate);
                 shortcut_cost = cost;
@@ -92,9 +94,11 @@ pub(super) fn plan(course: &Course, start: Start, radius: f32, caps: Capabilitie
     best
 }
 
-fn cost(plan: Plan, start: Start, radius: f32) -> f32 {
+/// The time a jump takes from `start`, its run-up at no less than a radius a
+/// second at the duck's full pace.
+fn cost(plan: Plan, start: Start, radius: f32, pace: f32) -> f32 {
     let run_up = (plan.takeoff.x - start.x).abs();
-    run_up / ((start.velocity.abs() + plan.cruise) * 0.5).max(radius) + plan.flight
+    run_up / ((start.velocity.abs() + plan.cruise) * 0.5).max(radius * pace) + plan.flight
 }
 
 #[cfg(test)]
@@ -107,7 +111,10 @@ pub(super) fn single_jump_plan(
     candidates(course, start, radius, caps)
         .into_iter()
         .flatten()
-        .min_by(|a, b| cost(*a, start, radius).total_cmp(&cost(*b, start, radius)))
+        .min_by(|a, b| {
+            let pace = caps.pace(radius);
+            cost(*a, start, radius, pace).total_cmp(&cost(*b, start, radius, pace))
+        })
 }
 
 fn adjacent(course: &Course, source: usize, direction: f32) -> Option<usize> {
@@ -172,7 +179,7 @@ fn candidates_to(
             };
             let run_up = (takeoff - start.x) * start.direction;
             let current_speed = start.velocity * start.direction;
-            if current_speed < -radius * 0.1 {
+            if current_speed < -radius * 0.1 * caps.pace(radius) {
                 continue;
             }
             let speed_change_distance = (plan.cruise.powi(2) - current_speed.powi(2)).abs()
@@ -205,7 +212,7 @@ fn trajectory(
     let gravity = 8.0 * caps.height / caps.flight.powi(2);
     let launch = 4.0 * caps.height / caps.flight;
     let flight = (launch + (launch * launch - 2.0 * gravity * rise).sqrt()) / gravity;
-    if !flight.is_finite() || flight <= 0.0 || flight > 2.0 {
+    if !flight.is_finite() || flight <= 0.0 || flight > 2.0 / caps.pace(radius) {
         return None;
     }
     let cruise = (landing - takeoff).abs() / flight;
@@ -312,6 +319,7 @@ mod tests {
         );
         let jump = plan(&course, start, radius, caps).unwrap();
         assert_eq!((jump.source, jump.target), (0, 2));
+        let pace = caps.pace(radius);
         let adjacent_cost = candidates(&course, start, radius, caps)
             .into_iter()
             .flatten()
@@ -322,17 +330,17 @@ mod tests {
                     velocity: first.cruise,
                     direction: 1.0,
                 };
-                cost(first, start, radius)
+                cost(first, start, radius, pace)
                     + candidates(&course, arrival, radius, caps)
                         .into_iter()
                         .flatten()
-                        .map(|second| cost(second, arrival, radius))
+                        .map(|second| cost(second, arrival, radius, pace))
                         .reduce(f32::min)
-                        .unwrap_or(2.5)
+                        .unwrap_or(2.5 / pace)
             })
             .reduce(f32::min)
             .unwrap();
-        assert!(cost(jump, start, radius) < adjacent_cost * 0.95);
+        assert!(cost(jump, start, radius, pace) < adjacent_cost * 0.95);
         course.surfaces[1].height = caps.height * 2.0;
         assert!(
             candidates_to(&course, start, 2, radius, caps)

@@ -65,25 +65,19 @@ impl SurfaceSortieState {
         if let Some(planet) = self.pilot_support_planet(player) {
             return planet;
         }
-        if let Some(snapshot) = self.spaceling_snapshot(player) {
-            // An airborne pilot's diagnostics/site focus must not follow the
-            // unoccupied ship if it has independently reached another planet.
-            return self
-                .world
-                .planets
-                .iter()
-                .enumerate()
-                .min_by(|(a, pa), (b, pb)| {
-                    let distance = |index, radius| {
-                        snapshot.motion.position.distance_to(
-                            motion::SurfaceFrame::read(&self.world.physics, index).position,
-                        ) - radius * BODY_BOUNDS_RADIUS_SCALE
-                    };
-                    distance(*a, pa.radius).total_cmp(&distance(*b, pb.radius))
-                })
-                .map_or(self.pilots[player].planet, |(index, _)| index);
-        }
-        self.pilots[player].planet
+        // The diagnostics and site focus of a pilot airborne or in a tank must
+        // not follow the unoccupied ship if the pilot has independently
+        // reached another planet.
+        let carrier = self
+            .spaceling_snapshot(player)
+            .map(|s| s.motion)
+            .or_else(|| {
+                let tank = self.pilots[player].tank()?;
+                self.tank_chassis(tank)
+            });
+        carrier
+            .and_then(|carrier| self.nearest_planet(carrier.position))
+            .unwrap_or(self.pilots[player].planet)
     }
 
     pub(super) fn focused_outpost(&self, player: usize) -> Option<&outpost::SurfaceOutpost> {

@@ -1,5 +1,5 @@
 use super::*;
-use engine_water::{Boundary, PoolSpec, WaterConfig};
+use engine_water::{Boundary, PoolSpec};
 
 fn floating_player(direction: f32) -> (TestDuck, WaterWorld) {
     let mut duck = TestDuck::new_player(Layout::new(4.0 / 3.0), 42, None, 1, 1);
@@ -17,7 +17,7 @@ fn floating_player(direction: f32) -> (TestDuck, WaterWorld) {
 fn deep_pool(duck: &TestDuck) -> WaterWorld {
     let half = duck.width * 0.5;
     let mut water = WaterWorld::new(
-        WaterConfig::default(),
+        crate::floor::responsive::water_config(duck.layout),
         vec![PoolSpec {
             left: f64::from(-half),
             column_width: f64::from(duck.width) / 128.0,
@@ -183,7 +183,8 @@ fn neutral_player_moves_with_real_water_flow_instead_of_braking_it_away() {
         .position
         .x;
     let mut force = 0.0_f32;
-    for _ in 0..120 {
+    // 2 s at the room's old pull, 2.17 times as long at the world's.
+    for _ in 0..260 {
         water.step(f64::from(DT)).unwrap();
         duck.step_with_water(Some(&water));
         force = force.max(duck.water_report.force.x);

@@ -38,7 +38,7 @@ fn runner(radius: f32, gravity: f32, spin: f32) -> SurfaceSortieState {
         spin,
         true,
     );
-    state.pilots[0].body = Some(body);
+    state.pilots[0].set_on_foot(body);
     state.pilots[0].controls_armed = true;
     // The pilot runs around the whole planet; no returning ship may obstruct it.
     state.world.ships[0].dead = true;

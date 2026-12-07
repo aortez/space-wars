@@ -182,6 +182,7 @@ impl MaterialMissionPilot {
                 || a.checks.route_unusable > 0
                 || a.checks.previously_rejected > 0
                 || a.checks.solar_cooldown > 0
+                || a.checks.guarded > 0
         }) {
             self.invalidate_landing_handoff(p.tick, "native landing preference refused");
             return;
@@ -315,6 +316,22 @@ mod tests {
             assert_eq!(bot.capture.as_ref().unwrap().telemetry(), &original);
             assert_eq!(bot.capture.as_ref().unwrap().site_request(), None);
         }
+    }
+
+    #[test]
+    fn a_referenced_site_within_a_tanks_reach_is_refused() {
+        let (mut bot, o) = fixture();
+        bot.prepare_landing_handoff(&o);
+        let site = o.local.combat.recovery.flight.pilot.sites[0].id;
+        let capture = bot.capture.as_mut().unwrap();
+        capture.set_guarded_sites([site]);
+        capture.intent(&o.local);
+        bot.observe_landing_handoff(&o);
+        assert_eq!(
+            bot.landing_handoff().unwrap().reason,
+            Some("native landing preference refused")
+        );
+        assert!(bot.landing_reference.is_none());
     }
 
     #[test]

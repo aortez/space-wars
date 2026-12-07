@@ -5,7 +5,7 @@
 //! health, separate canonical commands publish and activate the permanent layout.
 use super::{
     Board, BootPlan, BootstrapBootEvidence, BootstrapPackage, PlanRequest, STAGE_DIRECTORY,
-    active_lines, inspect_bootstrap_boot, invalid,
+    active_lines, device_selection, inspect_bootstrap_boot, invalid,
 };
 use crate::boot::{
     BootCommandLine, BootManifest, MAX_BOOT_MANIFEST_BYTES, SlotRoots, UNPREPARED_TRIAL,
@@ -917,10 +917,7 @@ impl OperatorPackage {
             ("boot/spacewars-trial.txt".into(), UNPREPARED_TRIAL.into()),
             (
                 "boot/spacewars-device.txt".into(),
-                format!(
-                    "[all]\ninclude spacewars-profiles/{}.txt\n[all]\n",
-                    self.record.plan.profile
-                ),
+                device_selection(self.record.plan.board, &self.record.plan.profile),
             ),
             (
                 "trial-config.txt".into(),

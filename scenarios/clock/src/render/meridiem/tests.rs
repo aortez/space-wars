@@ -1,4 +1,5 @@
 use super::*;
+use crate::events::meltdown::Lengths;
 use crate::{
     ClockAction, ClockConfig, ClockReading, ClockScenario, DRAINING_TICKS, FALLING_TICKS,
     MAX_MELTDOWN_CELLS, MAX_SPILL_PARCELS, MELTING_TICKS,
@@ -121,10 +122,14 @@ fn falling_meridiem_uses_two_compound_letters_and_releases_them_before_reforming
                 rotated, [true; 2],
                 "both compound letters can tumble, even if they settle flat"
             );
-            ticks(&mut state, FALLING_TICKS - 60);
+            let (falling, reforming) = (
+                state.room_ticks(FALLING_TICKS),
+                state.room_ticks(REFORMING_TICKS),
+            );
+            ticks(&mut state, falling - 60);
             assert_eq!(state.event_phase(), Some(EventPhase::Reforming));
             assert_eq!((state.body_count(), state.collider_count()), (0, 0));
-            ticks(&mut state, REFORMING_TICKS);
+            ticks(&mut state, reforming);
             assert!(state.active_event.is_none());
             assert_eq!(ClockScenario::render_frame(&state), clean_frame(&state));
         }
@@ -164,23 +169,24 @@ fn melting_meridiem_uses_small_pixels_conserves_volume_and_reforms_the_same_labe
                 (m.initial_cells - count) as u64 * 1_000_000 + count as u64 * 32_400
             );
             let mut moved = false;
-            for tick in 0..MELTING_TICKS + DRAINING_TICKS + REFORMING_TICKS {
+            let lengths = Lengths::at(Layout::new(state.aspect_ratio()));
+            for tick in 0..lengths.total() {
                 assert_volume(&state);
                 let Some(ActiveEvent::Meltdown(event)) = &state.active_event else {
                     panic!()
                 };
                 let remaining = event.cells.iter().filter(|cell| cell.meridiem).count();
-                if tick < MELTING_TICKS + DRAINING_TICKS {
+                if tick < lengths.drained() {
                     assert_eq!(label_pixels(&state).len(), remaining);
                     moved |= remaining > 0 && label_pixels(&state) != original;
                 }
-                if tick == MELTING_TICKS {
+                if tick == lengths.melting {
                     assert_eq!(
                         remaining, 0,
                         "all letter pixels should have reached the floor"
                     );
                 }
-                if tick == MELTING_TICKS + DRAINING_TICKS + REFORMING_TICKS - 1 {
+                if tick == lengths.total() - 1 {
                     assert_eq!(
                         label_pixels(&state),
                         original,
@@ -199,9 +205,16 @@ fn melting_meridiem_uses_small_pixels_conserves_volume_and_reforms_the_same_labe
 #[test]
 fn noon_midnight_and_format_changes_recover_the_latest_meridiem_without_advancing_paused_events() {
     use ClockTimeFormat::{TwelveHour, TwentyFourHour};
-    for (kind, recovery) in [
-        (ClockEventKind::Falling, FALLING_TICKS),
-        (ClockEventKind::Meltdown, MELTING_TICKS + DRAINING_TICKS),
+    // Both on the HyperPixel, where the changes below come.
+    let hyperpixel = Layout::new(800.0 / 480.0);
+    let melt = Lengths::at(hyperpixel);
+    for (kind, recovery, reforming) in [
+        (
+            ClockEventKind::Falling,
+            hyperpixel.room_ticks(FALLING_TICKS),
+            hyperpixel.room_ticks(REFORMING_TICKS),
+        ),
+        (ClockEventKind::Meltdown, melt.drained(), melt.refilling),
     ] {
         for (from_hour, from_format, to_hour, to_format) in [
             (11, TwelveHour, 12, TwelveHour),
@@ -235,7 +248,7 @@ fn noon_midnight_and_format_changes_recover_the_latest_meridiem_without_advancin
                 }
                 ClockScenario::step(&mut state, &[], Duration::ZERO);
                 assert_eq!(ClockScenario::render_frame(&state), corrected);
-                for _ in change_tick..recovery + REFORMING_TICKS {
+                for _ in change_tick..recovery + reforming {
                     if kind == ClockEventKind::Meltdown {
                         assert_volume(&state);
                     }

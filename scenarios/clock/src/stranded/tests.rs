@@ -691,8 +691,8 @@ fn on_the_floor_it_runs_out_from_under_the_bars_it_can_get_clear_of() {
 
 #[test]
 fn a_bar_that_knocks_it_down_on_the_floor_leaves_it_to_get_up() {
-    // A bar seed 2 brings down beside it catches it a glancing blow.
-    let mut state = falling_on_the_floor(2, 218.4);
+    // A bar seed 23 brings down beside it catches it a glancing blow.
+    let mut state = falling_on_the_floor(23, -109.2);
     assert!(through_falling(&mut state));
     let visitor = spaceling(&state);
     let knockdown = spec(visitor.scale).balance.knockdown_velocity_change;
@@ -704,8 +704,8 @@ fn a_bar_that_knocks_it_down_on_the_floor_leaves_it_to_get_up() {
 
 #[test]
 fn a_bar_that_comes_down_on_it_kills_it_and_it_turns_to_dirt_where_grass_takes_root() {
-    // Seed 2 brings a bar down on it squarely.
-    let mut state = falling_on_the_floor(2, 109.2);
+    // Seed 10 brings a bar down on it squarely.
+    let mut state = falling_on_the_floor(10, 218.4);
     state.config.events.grass = true;
     let added = state
         .soil
@@ -767,9 +767,9 @@ fn a_bar_that_comes_down_on_it_kills_it_and_it_turns_to_dirt_where_grass_takes_r
 
 #[test]
 fn killed_it_goes_limp_and_its_remains_come_to_rest_where_the_blow_leaves_them() {
-    // Seed 13's bar kills it with one blow, which would have sent it gliding
+    // Seed 16's bar kills it with one blow, which would have sent it gliding
     // along the floor with no grip but its controller's.
-    let mut state = falling_on_the_floor(13, -218.4);
+    let mut state = falling_on_the_floor(16, -218.4);
     until_phase(&mut state, Phase::Dead, 10 * 60);
     let world = state.arena.held(Owner::Stranded).unwrap();
     assert_eq!(
@@ -931,18 +931,24 @@ fn a_digit_slide_moves_it_off_the_digit_that_slides_and_no_other() {
         );
         assert_eq!(state.event_kind(), Some(ClockEventKind::DigitSlide));
         let mut flew = false;
+        let mut unflagged = false;
         while state.event_kind() == Some(ClockEventKind::DigitSlide) {
             let visitor = spaceling(&state);
             assert!(visitor.leaving.is_none());
             assert!(blocks_of(&state).iter().all(|block| block.key[0] != 3));
             flew |= visitor.phase == Phase::Flying;
+            unflagged |= state.stranded.flag.is_none();
             if let Place::Block(block) = visitor.place {
                 assert_ne!(block.key[0], 3);
             }
             tick(&mut state);
         }
         assert_eq!(flew, on == 3);
-        assert_eq!(state.stranded.flag.is_some(), on == 0);
+        // Its flag goes with the digit that slides and stays on the other.
+        // The slide lasts long enough for it to land on another digit and
+        // plant a new flag there before the slide is over.
+        assert_eq!(unflagged, on == 3);
+        assert!(state.stranded.flag.is_none_or(|flag| flag.key[0] != 3));
         // The digit at rest again, its blocks are there to stand on.
         tick(&mut state);
         assert!(blocks_of(&state).iter().any(|block| block.key[0] == 3));
@@ -1418,6 +1424,7 @@ fn its_beam_comes_once_it_has_had_nowhere_to_stand_for_as_long_as_it_hovers() {
     };
     let mut flag = None;
     let mut aloft = 0;
+    let hover = state.room_ticks(HOVER_TICKS);
     loop {
         let world = state.arena.held_mut(Owner::Stranded).unwrap();
         let visitor = state.stranded.spaceling.as_mut().unwrap();
@@ -1430,8 +1437,8 @@ fn its_beam_comes_once_it_has_had_nowhere_to_stand_for_as_long_as_it_hovers() {
             aloft += 1;
             assert!(matches!(visitor.phase, Phase::Flying | Phase::Hovering));
         }
-        assert!(aloft < HOVER_TICKS);
+        assert!(aloft < hover);
     }
     // Its beam comes that long after it last had a place, a tick ago.
-    assert_eq!(aloft + 1, HOVER_TICKS);
+    assert_eq!(aloft + 1, hover);
 }

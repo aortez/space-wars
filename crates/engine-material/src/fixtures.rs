@@ -16,8 +16,9 @@ use std::fmt::Write as _;
 
 /// Fixed physics tick used by the sustained-load cases, seconds.
 pub const TICK: f32 = 1.0 / 60.0;
-/// Gravity for the resting-load cases, `wu / s^2`.
-pub const GRAVITY: f32 = 10.0;
+/// Gravity for the resting-load cases, m/s²: the ground's pull at the world's
+/// scale, `engine_rapier::SURFACE_GRAVITY`.
+pub const GRAVITY: f32 = 18.0;
 /// Step rates the fixed-step case compares, Hz. 240 Hz is the 60 Hz tick
 /// with four substeps.
 pub const STEP_RATES: [f32; 4] = [30.0, 60.0, 120.0, 240.0];

@@ -20,10 +20,12 @@ the learned flight stack: from the moment the mission would fly toward the
 entry point above its destination until the mission's own handoff, a
 navigation network chooses a heading and speed every six ticks and a motor
 network flies the actuators, while the mission's other priorities (recovery,
-pursuit, solar escape, capture) keep their native controls and take the ship
-back the tick they claim it. The HUD shows the stack's distance and leg time
-beside the mission label while it flies; runtime diagnostics report the leg
-counts. See the [mission binding results](flight-mission-binding-v1.md).
+pursuit, solar escape, leaving a tank's reach, capture) keep their native
+controls and take the ship back the tick they claim it. The mission also flies
+its own route while the line to that entry passes a tank's reach. The HUD
+shows the stack's distance and leg time beside the mission label while it
+flies; runtime diagnostics report the leg counts. See the
+[mission binding results](flight-mission-binding-v1.md).
 
 Generated planets use interpolated round surfaces shared by drawing, collisions
 and mining. Material quantities remain cell based. The
@@ -164,7 +166,9 @@ the other pad. Human controls for a bot seat are ignored. A bot's view shows
 its current task. Mission bots select planets, land, walk or fly to flags and
 hatches, fight and recover using the same action interface as humans. With no
 other planet to take for now, a bot burns the tanks that hold one with its
-laser from beyond their reach, and then claims the planet.
+laser from beyond their reach, and then claims the planet. A bot keeps its ship
+out of the reach of every hostile tank but one it is attacking: it routes round
+a tank's reach, lands clear of it and follows no opponent into it.
 
 ### The government garrison
 

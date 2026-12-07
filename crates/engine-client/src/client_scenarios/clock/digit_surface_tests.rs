@@ -125,11 +125,16 @@ fn raster_frames_put_markers_on_the_lit_cells_they_ride() {
         )
     };
     let local = engine_core::Vec2::new(0.2, 0.2);
+    // Falling's moments on the cabinet, as far in at the HyperPixel's pace.
+    let at = |ticks| scenario_clock::room_ticks(viewport.aspect_ratio(), ticks);
     for (kind, samples) in [
         (ClockEventKind::DigitSlide, [8, 16, 30]),
-        (ClockEventKind::Falling, [40, 150, 270]),
-        (ClockEventKind::Explosion, [60, 180, 300]),
-        (ClockEventKind::Meltdown, [30, 70, 110]),
+        (
+            ClockEventKind::Falling,
+            [at(87), at(326), at(scenario_clock::FALLING_TICKS) + at(130)],
+        ),
+        (ClockEventKind::Explosion, [78, 289, 501]),
+        (ClockEventKind::Meltdown, [65, 152, 239]),
         (ClockEventKind::Marquee, [90, 300, 600]),
         (ClockEventKind::CellSwap, [15, 30, 50]),
         (ClockEventKind::SlotMachine, [4, 10, 18]),

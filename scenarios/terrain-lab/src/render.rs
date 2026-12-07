@@ -13,6 +13,8 @@ const ORE_COLOR: RenderColor = RenderColor::rgb(0.39, 0.46, 0.25);
 const LIGHT: RenderColor = RenderColor::rgb(0.87, 0.94, 0.96);
 const CYAN: RenderColor = RenderColor::rgb(0.24, 0.90, 0.83);
 const ORANGE: RenderColor = RenderColor::rgb(1.0, 0.58, 0.23);
+/// The suit is drawn on a frame twice the spaceling's size.
+const SUIT_SCALE: f32 = 0.5;
 
 pub(super) fn frame(state: &TerrainLabState) -> RenderFrame {
     let camera = state.camera();
@@ -111,8 +113,10 @@ pub(super) fn frame(state: &TerrainLabState) -> RenderFrame {
         SpacelingBalance::KnockedDown => ("KNOCKED DOWN", RenderColor::rgb(1.0, 0.28, 0.24)),
         SpacelingBalance::Recovering => ("RECOVERING", RenderColor::rgb(1.0, 0.85, 0.25)),
     };
-    let local =
-        |x, y| character.motion.position + Vec2::new(x, y).rotate_radians(character.motion.angle);
+    let local = |x, y| {
+        character.motion.position
+            + (Vec2::new(x, y) * SUIT_SCALE).rotate_radians(character.motion.angle)
+    };
     line(
         &mut frame,
         5,
@@ -153,8 +157,8 @@ pub(super) fn frame(state: &TerrainLabState) -> RenderFrame {
         suit,
         5.0,
     );
-    circle(&mut frame, local(0.0, 0.6), 0.29, LIGHT);
-    circle(&mut frame, local(0.12, 0.63), 0.16, ROCK_COLOR);
+    circle(&mut frame, local(0.0, 0.6), 0.29 * SUIT_SCALE, LIGHT);
+    circle(&mut frame, local(0.12, 0.63), 0.16 * SUIT_SCALE, ROCK_COLOR);
     if state.overlay
         && let Some(support) = character.support
     {

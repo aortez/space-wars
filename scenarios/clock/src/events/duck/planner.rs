@@ -5,7 +5,7 @@ use engine_common::ClockDuckCoursePattern;
 use engine_core::Vec2;
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
-use super::DT;
+use super::{DT, controller::PACE_PULL};
 
 pub const MAX_SURFACES: usize = 7;
 /// A sprint's speed, as a share of running speed.
@@ -40,6 +40,17 @@ pub struct Capabilities {
     pub flight: f32,
     pub speed: f32,
     pub acceleration: f32,
+}
+
+impl Capabilities {
+    /// The share of its full pace a duck of `radius` moves at, from the pull
+    /// its measured jump shows. The longest flights it plans and the latest
+    /// landings it reaches for are counted at its full pace, and take as much
+    /// longer as this is slower.
+    pub fn pace(self, radius: f32) -> f32 {
+        let gravity = 8.0 * self.height / self.flight.powi(2);
+        (gravity / (radius * PACE_PULL)).sqrt()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,7 +162,7 @@ pub fn plan(
     let gravity = 8.0 * capabilities.height / capabilities.flight.powi(2);
     let launch = 4.0 * capabilities.height / capabilities.flight;
     let flight = (launch + (launch * launch - 2.0 * gravity * rise).sqrt()) / gravity;
-    if !flight.is_finite() || flight > 2.0 {
+    if !flight.is_finite() || flight > 2.0 / capabilities.pace(radius) {
         return Err(Rejection::Range);
     }
     let acceleration = capabilities.acceleration * 0.85;
@@ -189,14 +200,17 @@ pub fn plan(
 }
 
 /// Conservative expanded body clearance along a plan's arc, including any
-/// intervening obstacles. Work is capped by the small course and flight.
+/// intervening obstacles. Work is capped by the small course and flight. The
+/// arc is checked a tick apart at the duck's full pace, so at the same points
+/// along it at any pace.
 pub fn clear_arc(course: &Course, plan: Plan, radius: f32, capabilities: Capabilities) -> bool {
     let Some((left, right)) = course.surfaces[plan.target].inside(radius) else {
         return false;
     };
-    let steps = (plan.flight / DT).ceil() as u32;
+    let sample = DT / capabilities.pace(radius);
+    let steps = (plan.flight / sample).ceil() as u32;
     (1..=steps).all(|step| {
-        let point = plan.sample(capabilities, (step as f32 * DT / plan.flight).min(1.0));
+        let point = plan.sample(capabilities, (step as f32 * sample / plan.flight).min(1.0));
         course.surfaces.iter().enumerate().all(|(index, surface)| {
             let overlaps =
                 point.x + radius * 1.2 > surface.start && point.x - radius * 1.2 < surface.end;
@@ -270,7 +284,8 @@ pub fn edge_jump(
     let gravity = 8.0 * capabilities.height / capabilities.flight.powi(2);
     let launch = 4.0 * capabilities.height / capabilities.flight;
     let flight = (launch + (launch * launch - 2.0 * gravity * rise).sqrt()) / gravity;
-    if !flight.is_finite() || flight > 2.0 {
+    // Its longest flight is two seconds at the duck's full pace.
+    if !flight.is_finite() || flight > 2.0 / capabilities.pace(radius) {
         return Err(Rejection::Range);
     }
     // The duck jumps on the tick it would reach the takeoff, so it can take
@@ -344,7 +359,8 @@ pub fn climb(
     }
     let early = (launch - discriminant.sqrt()) / gravity;
     let late = (launch + discriminant.sqrt()) / gravity;
-    if late - early < 0.15 {
+    // Its reach is open for at least 0.15 s at the duck's full pace.
+    if late - early < 0.15 / capabilities.pace(radius) {
         return Err(Rejection::High);
     }
     let edge = if direction > 0.0 { to.start } else { to.end };
@@ -439,7 +455,8 @@ impl Course {
         // The runtime planner still has to measure its own actual capabilities.
         let conservative = if pattern == ClockDuckCoursePattern::Parkour {
             // A duck measures a jump 4.455 radii high and 52 ticks long at
-            // every aspect. Parkour's long gaps and towers need most of it.
+            // its full pace, at every aspect. Parkour's long gaps and towers
+            // need most of it.
             Capabilities {
                 height: radius * 4.3,
                 flight: 0.85,

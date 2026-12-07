@@ -30,18 +30,22 @@ use crate::{
     layout::Layout,
 };
 
+// The visit's times are those it keeps on the cabinet. Elsewhere each goes as
+// one over the room's pace, `Layout::room_ticks`, as the spider's speeds go
+// as it, so that a visit keeps its shape on every display.
+
 /// The whole visit, entrance and exit included.
-pub const SPIDER_TICKS: u64 = 30 * 60;
+pub const SPIDER_TICKS: u64 = 65 * 60;
 /// Kept for the way out: the visit starts leaving with this much left past
 /// what the way out is reckoned to take.
-pub const EXIT_RESERVE_TICKS: u64 = 5 * 60;
+pub const EXIT_RESERVE_TICKS: u64 = 11 * 60;
 /// How long past its budget a visit may still be on its way out before it is
 /// retired where it stands and reported as a failed exit.
-pub const EXIT_GRACE_TICKS: u64 = 10 * 60;
+pub const EXIT_GRACE_TICKS: u64 = 22 * 60;
 /// How long the spider hangs on its line after letting go of a digit.
-const SWING_TICKS: u64 = 90;
+const SWING_TICKS: u64 = 195;
 /// Line let out before a swing, so there is room to swing on it.
-const SLACK_TICKS: u64 = 24;
+const SLACK_TICKS: u64 = 52;
 /// The least a swing drops, in radii, and how far past the line's length
 /// the drop's bounce and the body reach, in radii, which keeps a swing off
 /// the floor.
@@ -50,12 +54,12 @@ const SWING_BOUNCE: f32 = 3.0;
 /// The most line a swing lets out, in pitches.
 const SWING_REACH_PITCH: f32 = 3.0;
 /// How long a climb, a crossing or a walk may take before it is given up.
-const STEP_LIMIT_TICKS: u64 = 6 * 60;
+const STEP_LIMIT_TICKS: u64 = 13 * 60;
 /// How long the way out crawls on after a shot up that came to nothing
 /// before another is tried.
-const SKY_SEARCH_TICKS: u64 = 3 * 60;
+const SKY_SEARCH_TICKS: u64 = 390;
 /// How long a crawl goes on before the spider decides what next.
-const CRAWL_TICKS: [u64; 2] = [90, 240];
+const CRAWL_TICKS: [u64; 2] = [195, 520];
 /// How far under the digits the spider comes in, in pitches: below their
 /// bottom row, where every cell above has a clear underside to tie to.
 const DROP_BELOW_PITCH: [f32; 2] = [0.5, 1.5];
@@ -296,10 +300,15 @@ impl SpiderVisit {
         self.flipped = false;
     }
 
+    /// The ticks at this display's pace of what takes `ticks` on the cabinet.
+    fn ticks(&self, ticks: u64) -> u64 {
+        self.layout.room_ticks(ticks)
+    }
+
     /// Ticks left before the visit must be on its way out.
     fn remaining(&self) -> u64 {
-        SPIDER_TICKS
-            .saturating_sub(EXIT_RESERVE_TICKS)
+        self.ticks(SPIDER_TICKS)
+            .saturating_sub(self.ticks(EXIT_RESERVE_TICKS))
             .saturating_sub(self.age)
     }
 
@@ -310,7 +319,7 @@ impl SpiderVisit {
         let spec = SpiderFixture::spec(self.layout);
         let along = position.x.abs() / (spec.crawl_speed * radius);
         let up = (self.layout.canopy_y - position.y).max(0.0) / (spec.reel_speed * radius);
-        u64::from(FIXED_HZ) * 5 + ((along + up) * FIXED_HZ as f32) as u64
+        self.ticks(u64::from(FIXED_HZ) * 11) + ((along + up) * FIXED_HZ as f32) as u64
     }
 
     fn time_to_leave(&self, state: &SpiderFixtureState) -> bool {
@@ -359,8 +368,9 @@ impl SpiderVisit {
     /// drop, with the bounce at the end of it, reaches the floor.
     fn swing_line(&self, anchor_y: f32, radius: f32) -> f32 {
         let spec = SpiderFixture::spec(self.layout);
-        let let_out = (SLACK_TICKS as f32 / FIXED_HZ as f32 * spec.pay_out_speed * radius)
-            .min(SWING_REACH_PITCH * self.layout.pitch);
+        let let_out =
+            (self.ticks(SLACK_TICKS) as f32 / FIXED_HZ as f32 * spec.pay_out_speed * radius)
+                .min(SWING_REACH_PITCH * self.layout.pitch);
         let room = anchor_y - self.layout.floor_y - SWING_BOUNCE * radius;
         (spec.min_line * radius + let_out).min(room)
     }
@@ -625,7 +635,7 @@ impl SpiderVisit {
             self.done = true;
             return SpiderIntent::default();
         }
-        if self.age > SPIDER_TICKS + EXIT_GRACE_TICKS {
+        if self.age > self.ticks(SPIDER_TICKS + EXIT_GRACE_TICKS) {
             self.failed_exit = true;
             return SpiderIntent::default();
         }
@@ -670,7 +680,9 @@ impl SpiderVisit {
                         ..idle
                     };
                 }
-                if state.spider.position.y <= self.drop_to || self.phase_tick > STEP_LIMIT_TICKS {
+                if state.spider.position.y <= self.drop_to
+                    || self.phase_tick > self.ticks(STEP_LIMIT_TICKS)
+                {
                     self.enter(ClockSpiderPhase::Crossing);
                     return idle;
                 }
@@ -707,7 +719,7 @@ impl SpiderVisit {
             self.enter(ClockSpiderPhase::Recovering);
             return SpiderIntent { grip: true, ..idle };
         }
-        if self.phase_tick > STEP_LIMIT_TICKS {
+        if self.phase_tick > self.ticks(STEP_LIMIT_TICKS) {
             self.give_up_crossing(state);
             return hold;
         }
@@ -780,7 +792,7 @@ impl SpiderVisit {
                 ..idle
             };
         }
-        if self.phase_tick > STEP_LIMIT_TICKS {
+        if self.phase_tick > self.ticks(STEP_LIMIT_TICKS) {
             // Hanging under something it cannot catch: let the line go.
             self.enter(ClockSpiderPhase::Recovering);
             return SpiderIntent {
@@ -801,7 +813,8 @@ impl SpiderVisit {
         let away = position.distance_to(self.climb_from) > 2.5 * radius;
         SpiderIntent {
             reel: (line.distance / (4.0 * radius)).clamp(0.25, 1.0),
-            grip: line.distance <= 1.6 * radius || (self.catch_all && self.phase_tick > 10 && away),
+            grip: line.distance <= 1.6 * radius
+                || (self.catch_all && self.phase_tick > self.ticks(22) && away),
             ..SpiderIntent::default()
         }
     }
@@ -819,7 +832,7 @@ impl SpiderVisit {
                 self.slot = held.slot;
             }
             self.direction = self.climb_direction(state, &boxes);
-            let [least, most] = CRAWL_TICKS;
+            let [least, most] = CRAWL_TICKS.map(|ticks| self.ticks(ticks));
             self.crawl_until = if self.can_swing(state, &boxes) && self.swings < MAX_SWINGS {
                 // A little way along the underside, and a swing from there.
                 self.rng.random_range(least / 4..=least / 2)
@@ -846,7 +859,7 @@ impl SpiderVisit {
         if self.phase_tick < self.crawl_until {
             // The first underside it comes to is the first swing's.
             if self.swings == 0
-                && self.phase_tick >= SLACK_TICKS
+                && self.phase_tick >= self.ticks(SLACK_TICKS)
                 && self.can_swing(state, &Self::boxes(published))
             {
                 self.enter(ClockSpiderPhase::Swinging);
@@ -892,7 +905,7 @@ impl SpiderVisit {
     fn swing(&mut self, state: &SpiderFixtureState) -> SpiderIntent {
         let idle = SpiderIntent::default();
         let grip = SpiderIntent { grip: true, ..idle };
-        let letting_out = SLACK_TICKS + 2;
+        let letting_out = self.ticks(SLACK_TICKS) + 2;
         if self.phase_tick <= letting_out {
             if !Self::holds_digit(state) {
                 self.enter(ClockSpiderPhase::Recovering);
@@ -945,7 +958,7 @@ impl SpiderVisit {
         if self.phase_tick == letting_out + 1 {
             self.swings += 1;
         }
-        if self.phase_tick >= letting_out + SWING_TICKS {
+        if self.phase_tick >= letting_out + self.ticks(SWING_TICKS) {
             self.enter(ClockSpiderPhase::Climbing);
             self.climb_from = state.spider.position;
             return SpiderIntent { reel: 1.0, ..idle };
@@ -975,7 +988,7 @@ impl SpiderVisit {
         if state.spider.shot.is_some() {
             return grip;
         }
-        if self.phase_tick > 3 * STEP_LIMIT_TICKS {
+        if self.phase_tick > 3 * self.ticks(STEP_LIMIT_TICKS) {
             self.leave(state);
             return grip;
         }
@@ -1160,7 +1173,7 @@ impl SpiderVisit {
                     // going round in circles, so the crawl goes on instead.
                     if self.last_step == Some(id) {
                         self.target = None;
-                        self.crawl_until = self.phase_tick + SKY_SEARCH_TICKS;
+                        self.crawl_until = self.phase_tick + self.ticks(SKY_SEARCH_TICKS);
                     } else {
                         self.last_step = Some(id);
                         self.stepping = true;
@@ -1177,7 +1190,7 @@ impl SpiderVisit {
                 if self.target.take().is_some() {
                     // The shot did not tie: crawl on a while before another.
                     self.retries += 1;
-                    self.crawl_until = self.phase_tick + SKY_SEARCH_TICKS / 4;
+                    self.crawl_until = self.phase_tick + self.ticks(SKY_SEARCH_TICKS) / 4;
                 }
                 let boxes = Self::boxes(published);
                 if self.phase_tick >= self.crawl_until
@@ -1222,10 +1235,10 @@ impl SpiderVisit {
                 }
                 match state.spider.line {
                     Some(line) if Self::tied_to(state, &ceiling) => {
-                        let stalled = self.phase_tick > u64::from(FIXED_HZ)
-                            && state.spider.velocity.length() < 0.5 * r
+                        let stalled = self.phase_tick > self.ticks(130)
+                            && state.spider.velocity.length() < 0.23 * r * self.layout.room_pace()
                             && line.distance > 2.0 * r;
-                        if stalled || self.phase_tick > STEP_LIMIT_TICKS {
+                        if stalled || self.phase_tick > self.ticks(STEP_LIMIT_TICKS) {
                             // Wedged under a digit the line runs past, or
                             // hanging under a ceiling it cannot catch.
                             self.step_exit(Exit::ToTop, position);
@@ -1280,7 +1293,7 @@ impl SpiderVisit {
                 let gone = position.y - r >= layout.bounds_max.y
                     && ((Self::tied_to(state, &[FramePart::Beam])
                         && position.y >= beam.y - 2.0 * r)
-                        || self.phase_tick > 2 * u64::from(FIXED_HZ));
+                        || self.phase_tick > self.ticks(260));
                 if gone {
                     self.done = true;
                     return idle;

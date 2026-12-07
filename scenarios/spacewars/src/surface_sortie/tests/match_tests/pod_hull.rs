@@ -30,7 +30,7 @@ fn lethal_pod_laser_releases_one_wounded_pilot_without_spillover_or_healing() {
             .motion(state.world.physics.ship_body(1))
             .is_none()
     );
-    let body = state.pilots[1].body.as_ref().unwrap();
+    let body = state.pilots[1].body().unwrap();
     assert_eq!(body.jetpack().unwrap().charge, 0.37);
     let motion = state.spaceling_snapshot(1).unwrap().motion;
     assert!(
@@ -87,10 +87,10 @@ fn empty_pod_can_be_destroyed_without_duplicating_or_protecting_external_pilot()
     let sun = state.world.sun.unwrap();
     external(&mut state, 0, sun.position + Vec2::X * (sun.radius + 100.0));
     state.pilots[0].vitals.as_mut().unwrap().health = 53.0;
-    let body = state.pilots[0].body.as_ref().unwrap().body();
+    let body = state.pilots[0].body().unwrap().body();
     idle(&mut state, 1);
     assert!(state.world.ships[0].dead);
-    assert_eq!(state.pilots[0].body.as_ref().unwrap().body(), body);
+    assert_eq!(state.pilots[0].body().unwrap().body(), body);
     assert_eq!(vitals(&state, 0).health, 53.0);
     assert_eq!(vitals(&state, 0).protected_until_tick, 0);
     assert_eq!(state.observation(0).recovery.unwrap().pods_lost, 1);

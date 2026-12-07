@@ -1,7 +1,8 @@
 use super::*;
+use crate::{Allegiance, tanks::TankLease};
 use engine_rapier::world::{
     BodyId as RapierBodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec,
-    PhysicsId,
+    PhysicsId, RayCastOptions,
 };
 
 fn fixture(player: usize) -> (SurfaceSortieState, FlagSurveyRequest) {
@@ -536,6 +537,66 @@ fn raw_hull_replacement_and_preview_changes_withhold_publication() {
             "change {change}"
         );
     }
+}
+
+/// A pilot gone from its ship to one of its tanks withholds publication,
+/// though the observation the survey was given finds it aboard.
+#[test]
+fn a_pilot_gone_to_its_tank_withholds_publication() {
+    let (state, p, pending, job, route) = completed_source(false);
+    assert!(matches!(p.location, PilotLocation::Aboard(_)));
+    let mut changed = state.clone();
+    // The tank stands on the first planet, on the far side from the pilot's
+    // ship, away from the site.
+    let planet = changed.world.planets[0];
+    let ship = changed.world.physics.ship_body(changed.pilots[0].vehicle.0);
+    let ship = changed.world.physics.world.motion(ship).unwrap().position;
+    let up = (planet.position - ship).normalized();
+    let above = planet.radius * 1.5 + 20.0;
+    let ground = changed
+        .world
+        .physics
+        .world
+        .cast_ray(
+            planet.position + up * above,
+            -up,
+            RayCastOptions {
+                max_distance: above,
+                collision_groups: crate::physics::tank_material_groups(),
+                ..Default::default()
+            },
+        )
+        .expect("material under the tank")
+        .point;
+    let tank = changed
+        .world
+        .place_tank(
+            ground + up * 6.0,
+            -up,
+            Allegiance::Player(changed.pilots[0].owner),
+        )
+        .expect("room for the tank");
+    // A step brings the ground queries up to date with the tank.
+    changed.world.physics.step(1.0 / 60.0);
+    let check = pending
+        .source
+        .validate(&changed, 0, &p, &pending, &job, &route);
+    assert!(check.predicates_valid, "{:?}", check.predicate_failure);
+    let pilot = changed.pilots[0].id;
+    let physics = &mut changed.world.physics;
+    assert!(
+        physics
+            .tanks
+            .lease_to(&mut physics.world, tank, TankLease::Crewed(pilot))
+    );
+    changed.pilots[0].occupancy = Occupancy::Tank(tank);
+    let check = pending
+        .source
+        .validate(&changed, 0, &p, &pending, &job, &route);
+    assert_eq!(
+        check.predicate_failure,
+        Some("source vehicle geometry changed")
+    );
 }
 
 #[test]

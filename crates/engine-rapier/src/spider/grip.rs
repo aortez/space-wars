@@ -221,7 +221,7 @@ impl Spider {
         let normal = touch.normal;
         let along = tangent(normal);
         let relative = motion.linear_velocity - touch.velocity;
-        let closing = -(touch.separation - TOUCH * r).max(0.0) / CLOSE_SECONDS;
+        let closing = -(touch.separation - TOUCH * r).max(0.0) / self.spec.close_seconds;
         let grip = self.spec.weight_acceleration(self.spec.grip);
         let toward = RESPONSE * (closing - relative.dot(normal)) / dt
             - gravity.dot(normal)
@@ -248,7 +248,7 @@ impl Spider {
                 reason,
             });
             if reason != SpiderReleaseReason::Requested {
-                self.rearm = REARM_SECONDS;
+                self.rearm = self.spec.rearm_seconds;
             }
         }
     }

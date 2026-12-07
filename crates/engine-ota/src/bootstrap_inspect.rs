@@ -2,7 +2,7 @@
 //! this preflight is not permission to install or proof of rollback capability.
 use super::{Board, BootstrapOrigin, active_lines, invalid};
 use crate::boot::{
-    MAX_BOOT_ASSET_BYTES, MAX_BOOT_TOTAL_BYTES, asset_path, hardware_profile, hostname,
+    MAX_BOOT_ASSET_BYTES, MAX_BOOT_TOTAL_BYTES, asset_path, hardware_selection, hostname,
     kernel_build_id,
 };
 use crate::boot_linux::{PhysicalIdentity, check_mount, parse_tryboot, read, text};
@@ -66,7 +66,7 @@ pub(super) fn inspect_staging(
 ) -> Result<(BootstrapBootEvidence, u64)> {
     let layout = inspect_layout()?;
     let physical = PhysicalIdentity::inspect(&layout)?;
-    let board = Board::from_model(&physical.model)?;
+    Board::from_model(&physical.model)?;
     let boot_id = text("/proc/sys/kernel/random/boot_id", 64)?
         .trim()
         .to_owned();
@@ -162,13 +162,17 @@ pub(super) fn inspect_staging(
         BootstrapOrigin::Legacy
     };
     let selection = contents("spacewars-device.txt", 4096)?;
-    let profile = hardware_profile(
+    let hardware = hardware_selection(
         std::str::from_utf8(&selection).map_err(|_| invalid("non-UTF8 hardware selection"))?,
-    )?
-    .to_owned();
-    if board == Board::Pi5 && profile == "picade" {
-        return Err(invalid("Picade profile is unsupported on Pi 5"));
+    )?;
+    if !hardware.supports(&physical.model) {
+        return Err(invalid(
+            "a Picade on a Pi 5 needs the HAT's Pi 5 lines in spacewars-device.txt",
+        ));
     }
+    // Those lines follow from the profile and the board, so the profile file
+    // alone describes the configuration that a bootstrap must keep.
+    let profile = hardware.profile.to_owned();
     let profile_bytes = contents(&format!("spacewars-profiles/{profile}.txt"), 16 * 1024)?;
     let hardware_configuration = active_lines(
         std::str::from_utf8(&profile_bytes).map_err(|_| invalid("non-UTF8 hardware profile"))?,

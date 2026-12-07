@@ -238,14 +238,18 @@ fn real_pi_kernel_notes_decode_and_truncation_duplicates_are_rejected() {
 
 #[test]
 fn hardware_selection_is_data_only_and_requires_one_known_profile() {
+    let plain = |profile| HardwareSelection {
+        profile,
+        picade_pi5: false,
+    };
     assert_eq!(
-        hardware_profile("# comment\n[all]\ninclude spacewars-profiles/picade.txt\n[all]\n")
+        hardware_selection("# comment\n[all]\ninclude spacewars-profiles/picade.txt\n[all]\n")
             .unwrap(),
-        "picade"
+        plain("picade")
     );
     assert_eq!(
-        hardware_profile("[all]\r\ninclude spacewars-profiles/hyperpixel.txt\r\n").unwrap(),
-        "hyperpixel"
+        hardware_selection("[all]\r\ninclude spacewars-profiles/hyperpixel.txt\r\n").unwrap(),
+        plain("hyperpixel")
     );
     for invalid in [
         "",
@@ -254,6 +258,83 @@ fn hardware_selection_is_data_only_and_requires_one_known_profile() {
         "include spacewars-profiles/hdmi.txt\ninclude spacewars-profiles/picade.txt\n",
         "exit 0\ninclude spacewars-profiles/hdmi.txt\n",
     ] {
-        assert!(hardware_profile(invalid).is_err());
+        assert!(hardware_selection(invalid).is_err());
+    }
+}
+
+#[test]
+fn only_a_picade_selection_may_end_with_the_exact_pi5_lines() {
+    let picade = "# Flashed.\n[all]\ninclude spacewars-profiles/picade.txt\n[all]\n";
+    let pi5 = HardwareSelection {
+        profile: "picade",
+        picade_pi5: true,
+    };
+    assert_eq!(
+        hardware_selection(&format!("{picade}{PICADE_PI5_LINES}")).unwrap(),
+        pi5
+    );
+    assert_eq!(
+        hardware_selection(&format!("{picade}# HAT\n{PICADE_PI5_LINES}\n").replace('\n', "\r\n"))
+            .unwrap(),
+        pi5
+    );
+    let lines: Vec<&str> = PICADE_PI5_LINES.lines().collect();
+    let mut invalid = vec![
+        format!("[all]\ninclude spacewars-profiles/hdmi.txt\n{PICADE_PI5_LINES}"),
+        format!("{PICADE_PI5_LINES}[all]\ninclude spacewars-profiles/picade.txt\n"),
+        format!("{picade}{PICADE_PI5_LINES}{PICADE_PI5_LINES}"),
+        format!("{picade}{PICADE_PI5_LINES}dtparam=audio=off\n"),
+        format!("{picade}{}", PICADE_PI5_LINES.replace("=310", "=311")),
+    ];
+    for skipped in 0..lines.len() {
+        let mut shortened = lines.clone();
+        shortened.remove(skipped);
+        invalid.push(format!("{picade}{}\n", shortened.join("\n")));
+    }
+    for selection in invalid {
+        assert!(hardware_selection(&selection).is_err(), "{selection}");
+    }
+}
+
+#[test]
+fn a_picade_needs_a_pi4_or_the_pi5_lines() {
+    let pi4 = "Raspberry Pi 4 Model B Rev 1.4";
+    let pi5 = "Raspberry Pi 5 Model B Rev 1.1";
+    for (profile, picade_pi5, model, supported) in [
+        ("picade", false, pi4, true),
+        ("picade", true, pi4, true),
+        ("picade", false, pi5, false),
+        ("picade", true, pi5, true),
+        ("picade", true, "Raspberry Pi 3 Model B Rev 1.2", false),
+        ("hdmi", false, pi5, true),
+        ("hyperpixel", false, pi4, true),
+    ] {
+        let selection = HardwareSelection {
+            profile,
+            picade_pi5,
+        };
+        assert_eq!(
+            selection.supports(model),
+            supported,
+            "{selection:?} {model}"
+        );
+    }
+}
+
+#[test]
+fn the_hardware_script_and_flash_tool_carry_the_same_pi5_lines() {
+    for (path, copy) in [
+        (
+            "spacewars-hardware.sh",
+            include_str!(
+                "../../../yocto/meta-spacewars/recipes-spacewars/spacewars-hardware/files/spacewars-hardware.sh"
+            ),
+        ),
+        (
+            "hardware.mjs",
+            include_str!("../../../yocto/scripts/hardware.mjs"),
+        ),
+    ] {
+        assert!(copy.contains(PICADE_PI5_LINES), "{path} differs");
     }
 }

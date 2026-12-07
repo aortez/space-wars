@@ -148,13 +148,14 @@ impl Bird {
             .map(|motion| (motion.position, motion.linear_velocity))
     }
 
-    /// Whether something held the bird up in the last step: what it touches
-    /// pushed it up, as a floor, a perch or a heap of coins does under its
-    /// feet, and not as a wall it brushes or a surface it leaves does.
-    pub fn footing(self, world: &PhysicsWorld, layout: Layout) -> bool {
-        world.body_contact_push(self.id).is_some_and(|push| {
-            push.velocity_change.y >= HELD * super::flight::gravity(layout) * super::flight::DT
-        })
+    /// Whether something held the bird up in the last step against `pull`,
+    /// the room's pull in its units a second squared: what it touches pushed
+    /// it up, as a floor, a perch or a heap of coins does under its feet, and
+    /// not as a wall it brushes or a surface it leaves does.
+    pub fn footing(self, world: &PhysicsWorld, pull: f32) -> bool {
+        world
+            .body_contact_push(self.id)
+            .is_some_and(|push| push.velocity_change.y >= HELD * pull * super::flight::DT)
     }
 }
 

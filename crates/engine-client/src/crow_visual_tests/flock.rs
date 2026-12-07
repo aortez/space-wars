@@ -8,13 +8,14 @@ use engine_common::{
 use scenario_clock::ClockDate;
 
 /// A visit's cap: by this tick every crow has gone.
-const CAP: u64 = 22 * 60;
+const CAP: u64 = scenario_clock::EVENT_CATALOG[ClockEventKind::Crow as usize].duration_ticks;
 /// Every fourth step is a frame of the exported playback: 15 a second.
 const FRAME_STEP: u64 = 4;
 /// How long Heavy Rain has been falling when an after-rain flock comes: its
-/// 20 seconds of rain are over and its water lies pooled, as in the
-/// benchmark's rain fixtures.
-const AFTER_RAIN: u64 = 24 * 60;
+/// 20 seconds of rain are over, its last drops and the runoff from the
+/// digits have come down, nine seconds later at the world's pull, and its
+/// water lies pooled, as in the benchmark's rain fixtures.
+const AFTER_RAIN: u64 = 29 * 60;
 
 /// What changes under a case's crows, and when, in ticks of their visit.
 #[derive(Clone, Copy)]

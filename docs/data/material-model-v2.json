@@ -2,7 +2,7 @@
   "law_version": "material-law-v2",
   "post_yield_stiffness_fraction": 0.01,
   "tick": 0.016666668,
-  "gravity": 10.0,
+  "gravity": 18.0,
   "materials": [
     {
       "name": "armor",
@@ -4646,7 +4646,7 @@
       "description": "A safe resting load charges nothing however long it rests. An overload yields and charges plateau work each tick until the plank fails in bounded time, sooner for a larger overload; a host-measured plastic displacement replaces the fallback progression.",
       "rows": [
         {
-          "label": "tank resting on a wood plank: force 2000 over 2 wu^2 for 1000 ticks",
+          "label": "tank resting on a wood plank: force 3600 over 2 wu^2 for 1000 ticks",
           "input": {
             "kind": "sustained",
             "region": {
@@ -4656,7 +4656,7 @@
               "volume": 4.0
             },
             "load": {
-              "force": 2000.0,
+              "force": 3600.0,
               "width": 2.0,
               "section": {
                 "thickness": 1.0,
@@ -4666,10 +4666,10 @@
               "measured_plastic_displacement": null
             }
           },
-          "available": 2.7027028,
-          "peak_force": 2000.0,
+          "available": 8.756757,
+          "peak_force": 3600.0,
           "peak_stress": [
-            1000.0,
+            1800.0,
             0.0
           ],
           "consumed": [
@@ -4689,7 +4689,7 @@
             false
           ],
           "recoverable": [
-            2.7027028,
+            8.756757,
             0.0
           ],
           "dissipated": [

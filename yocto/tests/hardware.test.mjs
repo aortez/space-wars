@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { assertBootCompatibility, bootMediumCommandLine, deviceProfileText, readBootIdentity, setBootMedium, setHardwareProfile, validateBootMedium, validateProfile } from '../scripts/hardware.mjs';
+import { assertBootCompatibility, bootMediumCommandLine, deviceProfileText, PICADE_PI5_LINES, readBootIdentity, setBootMedium, setHardwareProfile, validateBootMedium, validateProfile } from '../scripts/hardware.mjs';
 import { defaultBuildDir, defaultImageDir, MACHINE, preferredImages, YOCTO_DIR } from '../scripts/paths.mjs';
 
 const hardwareFiles = join(YOCTO_DIR, 'meta-spacewars/recipes-spacewars/spacewars-hardware/files');
@@ -43,6 +43,9 @@ test('only explicit known hardware profiles can be flashed', () => {
   for (const name of ['hdmi', 'picade', 'hyperpixel']) {
     assert.equal(validateProfile(name), name);
     assert.ok(deviceProfileText(name).includes(`include spacewars-profiles/${name}.txt`));
+    // Only a Picade card carries the HAT's Pi 5 lines, which a Pi 4 skips.
+    assert.equal(deviceProfileText(name).endsWith(`[all]\n${PICADE_PI5_LINES}`), name === 'picade');
+    assert.equal(deviceProfileText(name).includes('[pi5]'), name === 'picade');
   }
   for (const name of [null, '', 'pi4', '../picade', 'picade\ninclude other.txt']) {
     assert.throws(() => validateProfile(name), /Select --profile/);
@@ -223,12 +226,27 @@ test('HyperPixel retains its existing rotation, USB audio and backlight workarou
   assert.equal(readFileSync(join(backlight, 'brightness'), 'utf8'), '1\n');
 });
 
+test('a Picade card starts on a Pi 5 with its HAT lines and routes audio to the HAT', t => {
+  const f = fixture(t, 'picade');
+  writeFileSync(join(f.sys, 'firmware/devicetree/base/model'), 'Raspberry Pi 5 Model B Rev 1.1\0');
+  const result = f.launch();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(f.environment(), /SPACEWARS_HARDWARE_PROFILE=picade\n/);
+  assert.match(f.environment(), /ALSA_CARD=sndrpihifiberry\n/);
+});
+
 test('Picade refuses unsupported boards instead of silently starting without its HAT', t => {
   const f = fixture(t, 'picade');
   writeFileSync(join(f.sys, 'firmware/devicetree/base/model'), 'Raspberry Pi 5 Model B Rev 1.0\0');
-  const result = f.launch();
+  writeFileSync(join(f.boot, 'spacewars-device.txt'), '[all]\ninclude spacewars-profiles/picade.txt\n[all]\n');
+  let result = f.launch();
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /currently targets Pi 4/);
+  assert.match(result.stderr, /needs the Pi 5 lines/);
+  writeFileSync(join(f.sys, 'firmware/devicetree/base/model'), 'Raspberry Pi 3 Model B Rev 1.2\0');
+  writeFileSync(join(f.boot, 'spacewars-device.txt'), deviceProfileText('picade'));
+  result = f.launch();
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /supports Pi 4 and Pi 5 Model B/);
 });
 
 test('missing, invalid and ambiguous selections fail without executing boot-file content', t => {
@@ -242,6 +260,19 @@ test('missing, invalid and ambiguous selections fail without executing boot-file
   assert.equal(f.launch().status, 1);
   writeFileSync(join(f.boot, 'spacewars-device.txt'), '[pi4]\ninclude spacewars-profiles/hdmi.txt\n');
   assert.equal(f.launch().status, 1);
+  // The Pi 5 lines are accepted only verbatim, last, and after a Picade include.
+  for (const selection of [
+    deviceProfileText('hdmi') + PICADE_PI5_LINES,
+    PICADE_PI5_LINES + deviceProfileText('hdmi'),
+    deviceProfileText('picade') + PICADE_PI5_LINES,
+    deviceProfileText('picade') + 'dtparam=audio=off\n',
+    deviceProfileText('picade').replace('button5=310', 'button5=311'),
+    deviceProfileText('picade').replace('dtoverlay=picade,noactled\n', ''),
+    deviceProfileText('picade').replace(/\[all\]\n$/, ''),
+  ]) {
+    writeFileSync(join(f.boot, 'spacewars-device.txt'), selection);
+    assert.equal(f.launch().status, 1, selection);
+  }
 });
 
 test('Windows line endings are accepted in boot profile selection', t => {

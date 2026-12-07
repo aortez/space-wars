@@ -380,12 +380,15 @@ fn boarding_requires_support_from_the_landed_planet_not_a_nearby_platform() {
             0.2
         )]
     ));
-    state.pilots[0].body = SpacelingAssembly::insert(
-        &mut state.world.physics.world,
-        pilot_physics_id(PlayerId::PLAYER_1),
-        hatch + beside + up * 1.65,
-        rotation_for_direction(up),
-        SurfaceSortieState::spec(),
+    state.pilots[0].set_on_foot(
+        SpacelingAssembly::insert(
+            &mut state.world.physics.world,
+            pilot_physics_id(PlayerId::PLAYER_1),
+            hatch + beside + up * 1.65,
+            rotation_for_direction(up),
+            SurfaceSortieState::spec(),
+        )
+        .unwrap(),
     );
     idle(&mut state, 60);
     let snapshot = state.spaceling_snapshot(0).unwrap();
@@ -474,12 +477,15 @@ fn expedition_replays_restarts_and_claims_planets_without_site_colliders() {
 fn airborne_pilot_focus_does_not_follow_the_parked_ships_planet() {
     let mut state = pair(SurfaceMotionPreset::Stationary);
     let position = state.world.planets[1].position + Vec2::Y * 90.0;
-    state.pilots[0].body = SpacelingAssembly::insert(
-        &mut state.world.physics.world,
-        pilot_physics_id(PlayerId::PLAYER_1),
-        position,
-        0.0,
-        SurfaceSortieState::spec(),
+    state.pilots[0].set_on_foot(
+        SpacelingAssembly::insert(
+            &mut state.world.physics.world,
+            pilot_physics_id(PlayerId::PLAYER_1),
+            position,
+            0.0,
+            SurfaceSortieState::spec(),
+        )
+        .unwrap(),
     );
     assert_eq!(state.pilot_support_planet(0), None);
     assert_eq!(state.pilots[0].planet, 0);

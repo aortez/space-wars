@@ -108,14 +108,18 @@ impl ClockBenchmarkCase {
         })
     }
 
-    pub fn cycle_ticks(self) -> u64 {
+    /// How long each cycle lasts on a display of `aspect`, where the event
+    /// lasts as long as it does there.
+    pub fn cycle_ticks(self, aspect: f32) -> u64 {
         // A spider's visit may run its exit grace past its budget.
         let grace = match self {
-            Self::Spider => scenario_clock::SPIDER_EXIT_GRACE_TICKS,
+            Self::Spider => {
+                scenario_clock::room_ticks(aspect, scenario_clock::SPIDER_EXIT_GRACE_TICKS)
+            }
             _ => 0,
         };
         let event = self.event().map_or(60, |event| {
-            scenario_clock::EVENT_CATALOG[event as usize].duration_ticks
+            scenario_clock::event_duration_ticks(event, aspect)
                 + grace
                 + scenario_clock::COOLDOWN_TICKS
                 + 60
@@ -123,17 +127,20 @@ impl ClockBenchmarkCase {
         // A visit of crows is over by its cap, and the next comes a second
         // later at the soonest.
         let crows = if self.crows() > 0 {
-            self.crows_come() + CROW_VISIT_TICKS + 60
+            self.crows_come(aspect) + CROW_VISIT_TICKS + 60
         } else {
             0
         };
         event.max(crows)
     }
 
-    /// How far into each cycle its crows come.
-    fn crows_come(self) -> u64 {
+    /// How far into each cycle its crows come on a display of `aspect`: on a
+    /// whole second, as the host's readings come, so the face turns under
+    /// them on the tick their visit reaches `CROW_RETARGET_TICK`.
+    fn crows_come(self, aspect: f32) -> u64 {
+        let settled = RAIN_TICKS + scenario_clock::room_ticks(aspect, RAIN_SETTLES_TICKS);
         match self {
-            Self::RainCrow | Self::RainFlock => RAIN_CROWS_COME_TICK,
+            Self::RainCrow | Self::RainFlock => settled.next_multiple_of(60),
             _ => 0,
         }
     }
@@ -207,14 +214,20 @@ const CROW_VISIT_TICKS: u64 =
     scenario_clock::EVENT_CATALOG[ClockEventKind::Crow as usize].duration_ticks;
 
 /// When, into each visit of a crow fixture, the face turns under the crows:
-/// ten seconds in, as they hop.
-const CROW_RETARGET_TICK: u64 = 10 * 60;
+/// fifteen seconds in, as they hop, ten at the crows' old pace.
+const CROW_RETARGET_TICK: u64 = 15 * 60;
 
-/// How far into a rain fixture's shower its crows come: its 20 seconds of
-/// rain are over and its last drops have landed. Crows that came while drops
-/// fell would leave soaked within seconds, and shy ones would turn back as
-/// they came, so they would share the water for no window worth timing.
-const RAIN_CROWS_COME_TICK: u64 = 24 * 60;
+/// A rain fixture's 20 seconds of rain. Its crows come once that is over and
+/// its last drops and the runoff from the digits have come down,
+/// `RAIN_SETTLES_TICKS` later. Crows that came while drops fell would leave
+/// soaked within seconds, and shy ones would turn back as they came, so they
+/// would share the water for no window worth timing.
+const RAIN_TICKS: u64 = 20 * 60;
+
+/// How long the last drops and the runoff take to come down on the cabinet:
+/// nine seconds at the world's pull, and as long as the room's pace makes it
+/// on another display.
+const RAIN_SETTLES_TICKS: u64 = 9 * 60;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClockBenchmarkConfig {
@@ -227,6 +240,9 @@ pub(super) struct Driver {
     config: ClockBenchmarkConfig,
     /// The fixture's settings, which a change of theme keeps.
     settings: ClockSettings,
+    /// The display's aspect ratio, by which the events last as long as they
+    /// do there.
+    aspect: f32,
     tick: u64,
 }
 
@@ -248,7 +264,7 @@ impl Driver {
         );
         ClockScenario::step(
             &mut state,
-            &[ClockAction::set_reading(reading(config.case, 0))],
+            &[ClockAction::set_reading(reading(config.case, 0, aspect))],
             std::time::Duration::ZERO,
         );
         let settings = state.settings();
@@ -257,6 +273,7 @@ impl Driver {
             Self {
                 config,
                 settings,
+                aspect,
                 tick: 0,
             },
         )
@@ -268,9 +285,13 @@ impl Driver {
         let case = self.config.case;
         let mut actions = Vec::new();
         if self.tick.is_multiple_of(60) {
-            actions.push(ClockAction::set_reading(reading(case, self.tick)));
+            actions.push(ClockAction::set_reading(reading(
+                case,
+                self.tick,
+                self.aspect,
+            )));
         }
-        let into_cycle = self.tick % case.cycle_ticks();
+        let into_cycle = self.tick % case.cycle_ticks(self.aspect);
         if into_cycle == 0
             && let Some(event) = case.event()
         {
@@ -279,7 +300,7 @@ impl Driver {
             // dense upper bound.
             actions.push(ClockAction::preview_event(event));
         }
-        if case.crows() > 0 && into_cycle == case.crows_come() {
+        if case.crows() > 0 && into_cycle == case.crows_come(self.aspect) {
             let came = state.preview_crows(case.crows());
             debug_assert!(came, "the last visit is over before its cycle ends");
         }
@@ -295,12 +316,12 @@ impl Driver {
     }
 }
 
-fn reading(case: ClockBenchmarkCase, tick: u64) -> ClockReading {
+fn reading(case: ClockBenchmarkCase, tick: u64, aspect: f32) -> ClockReading {
     // Keep geometry comparable while exercising the normal seconds/colon
     // refresh. While crows visit, the face turns from 08:08 to 11:11 under
     // them, every digit to one whose top is narrower, and back once the
     // visit is over.
-    let visit = (tick % case.cycle_ticks()).checked_sub(case.crows_come());
+    let visit = (tick % case.cycle_ticks(aspect)).checked_sub(case.crows_come(aspect));
     let (hour, minute) = if case.crows() > 0
         && visit.is_some_and(|visit| (CROW_RETARGET_TICK..CROW_VISIT_TICKS).contains(&visit))
     {
@@ -357,7 +378,7 @@ mod tests {
                 };
                 Driver::new(config, 7, 4.0 / 3.0)
             });
-            for step in 0..case.cycle_ticks() {
+            for step in 0..case.cycle_ticks(4.0 / 3.0) {
                 for (state, driver) in &mut runs {
                     let actions = driver.next_actions(state);
                     ClockScenario::step(state, &actions, tick);
@@ -407,7 +428,7 @@ mod tests {
         };
         let (mut state, mut driver) = Driver::new(config, 7, 4.0 / 3.0);
         let (mut captured, mut bound, mut idle) = (0, 0, 0);
-        for _ in 0..ClockBenchmarkCase::Tanks.cycle_ticks() {
+        for _ in 0..ClockBenchmarkCase::Tanks.cycle_ticks(4.0 / 3.0) {
             let actions = driver.next_actions(&mut state);
             ClockScenario::step(&mut state, &actions, Duration::from_nanos(16_666_667));
             let arena = state.last_arena_step_metrics();
@@ -451,14 +472,14 @@ mod tests {
                 (0, 5.0 / 3.0),
             ] {
                 let (mut state, mut driver) = Driver::new(config, seed, aspect);
-                for tick in 0..case.cycle_ticks() {
+                for tick in 0..case.cycle_ticks(aspect) {
                     let before = escapes(&state);
                     let actions = driver.next_actions(&mut state);
                     ClockScenario::step(&mut state, &actions, Duration::from_nanos(16_666_667));
                     if tick == 0 {
                         assert_eq!(state.event_kind(), case.event(), "{case:?}");
                     }
-                    let visit = tick.checked_sub(case.crows_come());
+                    let visit = tick.checked_sub(case.crows_come(aspect));
                     let crows = state.crow_states().len();
                     let context = format!("{case:?} seed {seed} at {aspect}, tick {tick}");
                     if visit.is_none() {
@@ -497,7 +518,7 @@ mod tests {
             let (mut a, mut driver_a) = Driver::new(config, 7, 4.0 / 3.0);
             let (mut b, mut driver_b) = Driver::new(config, 7, 4.0 / 3.0);
             let mut active = 0;
-            for tick in 0..case.cycle_ticks() * 2 {
+            for tick in 0..case.cycle_ticks(4.0 / 3.0) * 2 {
                 let actions = driver_a.next_actions(&mut a);
                 assert_eq!(actions, driver_b.next_actions(&mut b));
                 for state in [&mut a, &mut b] {
@@ -516,8 +537,11 @@ mod tests {
                         || a.spider_state().is_some()
                         || !a.crow_states().is_empty(),
                 );
-                assert_eq!(a.reading(), Some(reading(case, tick - tick % 60)));
-                if (tick + 1) % case.cycle_ticks() == 0 {
+                assert_eq!(
+                    a.reading(),
+                    Some(reading(case, tick - tick % 60, 4.0 / 3.0))
+                );
+                if (tick + 1) % case.cycle_ticks(4.0 / 3.0) == 0 {
                     assert_eq!(a.lifecycle(), scenario_clock::EventLifecycle::Idle);
                     // Residents keep the arena for the rest of the run:
                     // delivered soil its one body, and the fixture's resting

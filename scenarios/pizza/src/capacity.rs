@@ -10,7 +10,7 @@ pub struct PizzaBirthCounts {
     pub exploded: u64,
     /// Generation 0, 1, 2, 3+. Diagnostic ancestry does not affect damage.
     pub exploded_by_generation: [u64; 4],
-    /// Radii <0.005, <0.01, >=0.01 world units.
+    /// Radii under 0.3 m, under 0.6 m, and 0.6 m or more.
     pub exploded_by_size: [u64; 3],
     pub fragments_created: u64,
     /// Stops immediately after a fragment fills the budget. Remaining random

@@ -25,7 +25,7 @@ pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
         captures_gamepad_start: false,
         captures_gamepad_select: false,
     },
-    controls_help: "Material Lab: impact, compression and rebound in slow motion. Starts paused. Up/down chooses a control; Space or gamepad bottom face activates. Run/Pause, Single step, Restart case and Next case control playback. Release load, Apply light load and Apply heavy load change the force without advancing time; then Run or Single step to observe the response. The Load, release & return case pauses after yielding and separation to guide these changes. Wood strikes wood and Wood meets armor are free two-body collisions: both bodies recoil, each material shows its own deformation, damage and capacity, one ledger accounts for the shared energy, and the load controls do not apply. Support gives way uses a smaller wood layer under a fixed load, pauses when it collapses, and resumes into free fall with the failure retained. Wood pair gives way uses a smaller layer on body A, pauses when it fails, and resumes with both bodies coasting; body B retains its capacity and damage, and the shared ledger includes both elastic releases. Wood split & rebuilt strikes fixed wood with a small armor block, then pauses after each step of its sequence: the back quarter splits off onto a fragment, the rest moves to a replacement body, and the striker returns for a second strike. Each part keeps its share of the damage. Branch gives way welds a wood branch to a fixed trunk under a weight near its tip and pauses at a checkpoint: the light load costs the weld nothing however long it holds, the heavy load drains its capacity until it severs, and the lab pauses again before the branch falls with the weight. Branch bends joins the same branch to the trunk by a hinge with its bending stiffness and runs four times slower than real time: it starts level with its load released, swings down under its own weight and pauses at a checkpoint; the light load bends it further, Release load lets it spring back, and the heavy load swings it past its safe moment until the hinge breaks. Shell through moss fires a shell through three tufts of moss into a fixed armor plate: each tuft on its path is cut without slowing it, and the lab pauses once the last one is cut; then the plate takes the measured hit, and the shell bursts where it stops, cutting the tuft in the open while the plate shadows the one behind it. One source ledger accounts for the kinetic part and the payload, and the load controls do not apply. Save pauses and replaces one persistent slot; Load restores paused, including load history. Saves survive restarting the application. Each run has a bounded observation window. Esc/Start opens host pause; R restarts the lab. Displacement is magnified 20x; displayed time and work are physical values.",
+    controls_help: "Material Lab: impact, compression and rebound in slow motion. Starts paused. Up/down chooses a control; Space or gamepad bottom face activates. Run/Pause, Single step, Restart case and Next case control playback. Release load, Apply light load and Apply heavy load change the force without advancing time; then Run or Single step to observe the response. The Load, release & return case pauses after yielding and separation to guide these changes. Wood strikes wood and Wood meets armor are free two-body collisions: both bodies recoil, each material shows its own deformation, damage and capacity, one ledger accounts for the shared energy, and the load controls do not apply. Support gives way uses a smaller wood layer under a fixed load, pauses when it collapses, and resumes into free fall with the failure retained. Wood pair gives way uses a smaller layer on body A, pauses when it fails, and resumes with both bodies coasting; body B retains its capacity and damage, and the shared ledger includes both elastic releases. Wood split & rebuilt strikes fixed wood with a small armor block, then pauses after each step of its sequence: the back quarter splits off onto a fragment, the rest moves to a replacement body, and the striker returns for a second strike. Each part keeps its share of the damage. Branch gives way welds a wood branch to a fixed trunk under a rock near its tip, at the world's scale, and pauses at a checkpoint: the light load, a fifth of the rock's weight, costs the weld nothing however long it holds, the heavy load, all of it, drains its capacity until it severs, and the lab pauses again before the branch falls with the rock, five steps a displayed update. Branch bends joins the same branch to the trunk by a hinge with its bending stiffness and runs in real time: it starts level with its load released, swings down under its own weight and pauses at a checkpoint; the light load bends it further, Release load lets it spring back, and the heavy load swings it past its safe moment until the hinge breaks. Shell through moss fires a shell through three tufts of moss into a fixed armor plate: each tuft on its path is cut without slowing it, and the lab pauses once the last one is cut; then the plate takes the measured hit, and the shell bursts where it stops, cutting the tuft in the open while the plate shadows the one behind it. One source ledger accounts for the kinetic part and the payload, and the load controls do not apply. Save pauses and replaces one persistent slot; Load restores paused, including load history. Saves survive restarting the application. Each run has a bounded observation window. Esc/Start opens host pause; R restarts the lab. Displacement is magnified 20x; displayed time and work are physical values.",
     create,
 };
 const COMMAND_KIND: u32 = 1;
@@ -145,6 +145,12 @@ impl MaterialLabClientScenario {
                 self.state.paused = true;
                 let load = [Load::Released, Load::Light, Load::Heavy][self.selected - 6];
                 self.message = match self.state.set_load(load) {
+                    // The branch's load is the share of its rock's weight
+                    // the dial sets.
+                    Ok(()) if self.state.case.is_branch() => format!(
+                        "Load set to {:.1} kN. Use Run or Single step to observe the response.",
+                        self.state.weight()
+                    ),
                     Ok(()) => format!(
                         "Load set to {:.0}. Use Run or Single step to observe the response.",
                         load.weight()
@@ -520,7 +526,11 @@ mod tests {
         assert_eq!(s.state.steps, scenario_material_lab::BRANCH_CHECKPOINT_STEP);
         s.selected = 8;
         tick(s, true);
-        assert!(s.message.starts_with("Load set to 14800"));
+        assert!(
+            s.message.starts_with("Load set to 45.0 kN"),
+            "{}",
+            s.message
+        );
         // The save reports the run's own time, with the heavy load applied.
         s.selected = 4;
         tick(s, true);
@@ -569,8 +579,8 @@ mod tests {
         while s.state.case != Case::BranchBends {
             tick(s, true);
         }
-        // Run swings the branch down under its own weight, 1/240 s a tick,
-        // a quarter of the displayed time, until the checkpoint.
+        // Run swings the branch down under its own weight, four 1/240 s
+        // steps a tick, in real time, until the checkpoint.
         s.selected = 0;
         tick(s, true);
         let mut ticks = 0;
@@ -578,13 +588,17 @@ mod tests {
             tick(s, false);
             ticks += 1;
         }
-        assert_eq!(ticks, scenario_material_lab::BEND_CHECKPOINT_STEP);
-        assert!((s.state.elapsed() - 2.0).abs() < 1e-6);
+        assert_eq!(
+            ticks,
+            scenario_material_lab::BEND_CHECKPOINT_STEP
+                / scenario_material_lab::BEND_STEPS_PER_UPDATE
+        );
+        assert!((s.state.elapsed() - 2.5).abs() < 1e-6);
         assert!(s.state.branch().unwrap().deflection.unwrap() < -0.05);
         // The light load, then a save mid-swing.
         s.selected = 7;
         tick(s, true);
-        assert!(s.message.starts_with("Load set to 1850"), "{}", s.message);
+        assert!(s.message.starts_with("Load set to 9.0 kN"), "{}", s.message);
         s.selected = 1;
         for _ in 0..5 {
             tick(s, true);
@@ -592,7 +606,7 @@ mod tests {
         s.selected = 4;
         tick(s, true);
         settle(s);
-        assert!(s.message.starts_with("Saved at 2.02083 s"), "{}", s.message);
+        assert!(s.message.starts_with("Saved at 2.58333 s"), "{}", s.message);
         let saved = s.state.snapshot_bytes().unwrap();
         s.selected = 1;
         for _ in 0..30 {

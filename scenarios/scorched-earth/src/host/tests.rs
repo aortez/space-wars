@@ -461,6 +461,7 @@ fn admission_refuses_before_mutating_and_reservations_bound_material_work() {
 fn a_host_points_a_tanks_barrel_either_way_and_below_the_level() {
     let config = config(GrainShape::Round);
     let mut world = world();
+    world.set_gravity(Vec2::new(0.0, -GRAVITY * 2.0));
     let mut place = Placement::new(1000..100_000, Budget::required(config));
     place.scale = 2.0;
     let mut duel = HostedDuel::attach(&mut world, config, 42, place).unwrap();
@@ -581,20 +582,27 @@ fn a_host_plots_a_shot_at_a_point_fires_it_once_the_duel_is_over_and_traces_its_
 fn host_gravity_and_step_order_keep_controls_and_material_in_the_shared_world() {
     let config = config(GrainShape::Round);
     let mut world = world();
-    world.set_gravity(Vec2::new(0.0, -f32::from_bits(1)));
-    let before = world.snapshot_bytes();
-    assert_eq!(
-        HostedDuel::attach(
-            &mut world,
-            config,
-            42,
-            Placement::new(1000..100_000, Budget::required(config)),
-        )
-        .err(),
-        Some(HostError::Gravity),
-    );
-    assert_eq!(world.snapshot_bytes(), before);
-    world.set_gravity(Vec2::new(0.0, -400.0));
+    // A duel shares only a world that pulls as its own does.
+    for gravity in [
+        Vec2::new(0.0, -f32::from_bits(1)),
+        Vec2::new(0.0, -400.0),
+        Vec2::new(1.0, -GRAVITY),
+    ] {
+        world.set_gravity(gravity);
+        let before = world.snapshot_bytes();
+        assert_eq!(
+            HostedDuel::attach(
+                &mut world,
+                config,
+                42,
+                Placement::new(1000..100_000, Budget::required(config)),
+            )
+            .err(),
+            Some(HostError::Gravity),
+        );
+        assert_eq!(world.snapshot_bytes(), before);
+    }
+    world.set_gravity(Vec2::new(0.0, -GRAVITY));
     let foreign = obstacle(
         &mut world,
         900_000,
@@ -628,22 +636,26 @@ fn host_gravity_and_step_order_keep_controls_and_material_in_the_shared_world() 
         assert!(tank.supported);
         assert!(tank.bounds.unwrap().contains(tank.motion.position));
     }
-    // A real crater creates material bodies after the solve; those bodies
-    // must use the same acceleration as the existing tanks on the next step.
+    // A real crater creates material bodies after the solve. They fall as
+    // the tanks and the foreign body do, at the world's own pull.
     let tank = duel.tanks(&world)[0];
     duel.duel
         .explode(&mut world, tank.motion.position - Vec2::Y * 2.0);
     assert!(duel.grains().count() > 0);
-    for gravity in [-400.0, -180.0] {
-        world.set_gravity(Vec2::new(0.0, gravity));
-        step(&mut duel, &mut world);
-        assert_eq!(world.gravity(), Vec2::new(0.0, gravity));
-        assert_eq!(world.gravity_scale(foreign), Some(1.0));
-        for body in duel.body_ids() {
-            assert_eq!(world.gravity_scale(body), Some(GRAVITY / -gravity));
-        }
-        duel.material_balance(&world).unwrap();
+    step(&mut duel, &mut world);
+    assert_eq!(world.gravity_scale(foreign), Some(1.0));
+    for body in duel.body_ids() {
+        assert_eq!(world.gravity_scale(body), Some(1.0));
     }
+    duel.material_balance(&world).unwrap();
+    // A host that changes its world's pull leaves the duel nothing to share.
+    world.set_gravity(Vec2::new(0.0, -400.0));
+    assert_eq!(
+        duel.prepare_step(&mut world).err(),
+        Some(HostError::Gravity)
+    );
+    world.set_gravity(Vec2::new(0.0, -GRAVITY));
+    step(&mut duel, &mut world);
     duel.retire(&mut world);
     assert_eq!(
         duel.prepare_step(&mut world).err(),
@@ -659,7 +671,7 @@ fn scaled_duels_drive_deform_and_replay_with_native_mass_accounting() {
         let mut config = config(GrainShape::Hexagon);
         config.suspension = suspension;
         let mut world = world();
-        world.set_gravity(Vec2::new(0.0, -400.0));
+        world.set_gravity(Vec2::new(0.0, -GRAVITY * scale));
         world.set_length_unit(scale);
         let mut placement = Placement::new(1000..100_000, Budget::required(config));
         placement.scale = scale;
@@ -771,7 +783,7 @@ fn a_host_rebuilds_a_retired_tank_that_fights_on() {
         assert_eq!(duel.tank_bodies(0).count(), bodies);
         assert_eq!(duel.running_gear(&world, 0).is_some(), suspension);
         for body in duel.tank_bodies(0) {
-            assert_eq!(world.gravity_scale(body), Some(duel.gravity_scale(&world)));
+            assert_eq!(world.gravity_scale(body), Some(1.0));
         }
         // It settles on its wheels, and both CPUs fire again.
         let fired = duel.tanks(&world).map(|tank| tank.shots);
@@ -1256,14 +1268,14 @@ fn a_duel_in_a_world_like_clocks_takes_about_the_same_knock() {
     for suspension in [false, true] {
         let (mut duel, mut world) = quiet_gear(1.0, suspension, true);
         let plain = blow(&knock(&mut duel, &mut world));
-        // Clock's gravity, its solver's defaults and two CCD substeps, with
-        // a length unit several times the duel's scale.
+        // Clock's solver defaults and two CCD substeps, with a length unit
+        // several times the duel's scale.
         let scale = 3.37;
         let mut config = config(GrainShape::Hexagon);
         config.cpu_driving = false;
         config.suspension = suspension;
         let mut world = PhysicsWorld::new(PhysicsWorldConfig {
-            gravity: Vec2::new(0.0, -400.0),
+            gravity: Vec2::new(0.0, -GRAVITY * scale),
             length_unit: 24.0,
             max_ccd_substeps: 2,
             collect_events: false,

@@ -28,7 +28,10 @@ fn rain_emits_below_the_canopy_and_above_the_centered_digits_without_extra_physi
                     .max((drop.volume as f32).sqrt());
                 assert!(drop.position.y + half_height <= layout.canopy_y + 1e-4);
                 assert!(drop.position.y - half_height > -layout.face_origin.y);
-                assert_eq!(drop.velocity, Vec2::new(0.0, -220.0));
+                assert_eq!(
+                    drop.velocity,
+                    Vec2::new(0.0, -(DROP_SPEED * layout.room_pace()))
+                );
             }
             assert_eq!(event.physics_counts(), (0, 0));
             let stats = event.water.stats();
@@ -200,7 +203,8 @@ fn rainfall_is_bounded_conserved_and_carries_one_passive_duck_to_the_drain() {
                 let mut max_depth = 0.0_f32;
                 let mut max_open = 0.0_f64;
                 let mut drain_open = 0.0_f64;
-                for tick in 1..=RAIN_TICKS {
+                let end = rain_ticks(layout);
+                for tick in 1..=end {
                     let done = event.step();
                     let s = event.water.stats();
                     assert!(s.parcels <= PARCELS);
@@ -234,7 +238,7 @@ fn rainfall_is_bounded_conserved_and_carries_one_passive_duck_to_the_drain() {
                         }
                     }
                     max_open = max_open.max(floor.opening);
-                    if tick == RAINING_TICKS + DRAIN_TICKS - 1 {
+                    if tick == RAINING_TICKS + drain_ticks(layout) - 1 {
                         drain_open = floor.opening;
                     }
                     assert!(floor.load.is_finite());
@@ -278,7 +282,7 @@ fn rainfall_is_bounded_conserved_and_carries_one_passive_duck_to_the_drain() {
                     if event.phase == ClockRainDuckPhase::Exited && exit_tick.is_none() {
                         exit_tick = Some(tick);
                     }
-                    assert_eq!(done, tick == RAIN_TICKS);
+                    assert_eq!(done, tick == end);
                 }
                 eprintln!(
                     "{aspect:.3} {amount:?} seed={seed}: spawn={spawn_tick:?} exit={exit_tick:?} max_depth={max_depth:.1} max_open={max_open:.3} drain_open={drain_open:.3} final_open={:.3} deferrals={} pitch={:.1} outcome={:?}",
@@ -522,7 +526,7 @@ fn source_backpressure_is_not_liquid_and_deadline_cleanup_is_not_an_exit() {
     event.floats = Some(floats);
     event.phase = ClockRainDuckPhase::Floating;
     event.spawns = 1;
-    event.tick = RAINING_TICKS + DRAIN_TICKS - 1;
+    event.tick = RAINING_TICKS + drain_ticks(layout) - 1;
     let injected = event.water.stats().injected;
     event.step();
     assert_eq!(event.phase, ClockRainDuckPhase::Reclaimed);
@@ -558,7 +562,7 @@ fn a_delayed_shower_catches_up_without_emitting_a_giant_drop() {
 fn extreme_aspects_keep_finite_bounded_physics_and_clean_up() {
     for aspect in [0.25, 4.0] {
         let mut event = RainEvent::new(Layout::new(aspect), 42, ClockRainAmount::Heavy, display());
-        for _ in 0..RAIN_TICKS {
+        for _ in 0..rain_ticks(Layout::new(aspect)) {
             event.step();
             if let Some((p, angle)) = event.duck_pose() {
                 assert!(p.x.is_finite() && p.y.is_finite() && angle.is_finite());

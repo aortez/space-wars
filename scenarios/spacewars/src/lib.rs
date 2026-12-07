@@ -1599,7 +1599,7 @@ impl SpacewarsScenario {
         state.track_tank_shots();
         for pilot in surface_pilots.iter() {
             let index = pilot.vehicle_index();
-            if pilot.is_aboard() {
+            if pilot.aboard_ship() {
                 thrusters::advance(&mut state.ships[index], thruster_outputs[index], dt);
             } else {
                 // Unoccupied craft retain the existing landing stabilization,
@@ -2723,8 +2723,8 @@ fn body_mass(radius: f32) -> f32 {
     core::f32::consts::PI * radius * radius * PLANET_MASS_DENSITY
 }
 
-/// How far above a planet's bounds [`surface_mass`] sets its pull: half the
-/// height of a pilot at the engine's full size.
+/// How far above a planet's bounds [`surface_mass`] sets its pull: a pilot's
+/// height.
 const SURFACE_PULL_HEIGHT: f32 = 0.9;
 
 /// The mass of a planet of `radius` that pulls

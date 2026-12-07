@@ -3,9 +3,9 @@
 use super::*;
 use engine_common::{Fill, RenderPolygon};
 
-/// World units / physics-second². The longest viewport dimension is one unit.
+/// m/s² of physics time: the ground's pull, 0.3 of the field's 60 m a second².
 /// A two-second ramp and 0.9 physics-time scale keep the pull usable with flings.
-const ACCELERATION: f32 = 0.30;
+const ACCELERATION: f32 = engine_rapier::SURFACE_GRAVITY;
 const RAMP_TICKS: u32 = 2 * FIXED_HZ;
 const FADE_START_TICKS: u32 = DIRECTIONAL_GRAVITY_TICKS - RAMP_TICKS;
 const CUE_LAYER: i32 = 5;

@@ -278,9 +278,7 @@ impl Context {
             && (self.active.trigger == Trigger::Manual
                 || (network.status.policy.policy.partial_offline
                     && network.status.policy.mode_generation == self.mode_generation))
-            && network.status.pending.is_none()
-            && network.status.suspended.is_none()
-            && network.status.deferred.is_none()
+            && network.status.usable()
             && network
                 .status
                 .actual

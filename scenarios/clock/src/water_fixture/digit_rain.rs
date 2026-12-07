@@ -12,7 +12,8 @@ use rand::{SeedableRng, rngs::StdRng};
 const PITCH: f32 = 12.0;
 const HALF: f32 = PITCH * 0.4;
 const DT: f64 = 1.0 / 60.0;
-const PARCELS: usize = 512;
+/// Rain's ceiling, which its drops at the world's pull need.
+const PARCELS: usize = 1100;
 
 pub struct DigitRainFixture {
     pub water: WaterWorld,
@@ -89,7 +90,7 @@ impl DigitRainFixture {
                 exit_y: -130.0,
                 max_parcels: PARCELS,
                 reserved_release_parcels: cell_count * 2,
-                ..WaterConfig::default()
+                ..bed_water()
             },
             specs,
         )
@@ -189,9 +190,12 @@ impl DigitRainFixture {
                                     * (self.half_width - 24.0),
                                 82.0,
                             ),
-                            velocity: Vec2::new(0.0, -70.0),
+                            // Rain's drop: 70 units a second and 0.04 s at
+                            // the room's old pull, slowed by 2.17 as the fall
+                            // is.
+                            velocity: Vec2::new(0.0, -32.3),
                             volume,
-                            duration: 0.04,
+                            duration: 0.087,
                             horizontal_bounds: Some([
                                 -f64::from(self.half_width),
                                 f64::from(self.half_width),

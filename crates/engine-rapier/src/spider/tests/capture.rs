@@ -535,7 +535,7 @@ fn catch(dir: &Path) {
         .map(|spec| {
             let mut run = Run::with_spec(course(scale), scale, Vec2::new(0.0, 36.0), spec);
             let mut states = vec![run.state()];
-            while states.last().unwrap().velocity.y > -30.0 * r {
+            while states.last().unwrap().velocity.y > -14.0 * r {
                 assert!(states.len() < 120, "the spider falls");
                 states.push(run.tick(SpiderIntent::default()));
             }

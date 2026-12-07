@@ -48,9 +48,9 @@ impl ResponsiveFloorFixture {
         assert!(depth.is_finite() && (0.0..=20.0).contains(&depth));
         let mut water = WaterWorld::new(
             WaterConfig {
-                max_parcels: 256,
+                max_parcels: BED_PARCELS,
                 exit_y: -80.0,
-                ..WaterConfig::default()
+                ..bed_water()
             },
             shape().pools().into(),
         )
@@ -70,7 +70,10 @@ impl ResponsiveFloorFixture {
             }
         }
         let mut world = PhysicsWorld::new(PhysicsWorldConfig {
-            gravity: Vec2::new(0.0, -400.0),
+            gravity: Vec2::new(
+                0.0,
+                -crate::arena::gravity(crate::layout::Layout::new(4.0 / 3.0)),
+            ),
             length_unit: 8.0,
             collect_events: false,
             ..PhysicsWorldConfig::default()
@@ -217,7 +220,8 @@ mod tests {
     #[test]
     fn moving_outfalls_keep_the_merged_jet_connected() {
         let mut f = ResponsiveFloorFixture::new(7.0, true);
-        for _ in 0..120 {
+        // 2 s at the room's old pull, 2.17 times as long at the world's.
+        for _ in 0..260 {
             f.step(1.0);
         }
         let mut spans: Vec<_> = f
@@ -324,7 +328,9 @@ mod tests {
         for feed in [0.0, 0.2, 1.0, 3.0] {
             let mut fixture = ResponsiveFloorFixture::new(0.0, false);
             let mut maximum: f64 = 0.0;
-            for tick in 0..3000 {
+            // The floor recloses within 108 s at the world's pull; 50 s were
+            // enough at the room's old one.
+            for tick in 0..6500 {
                 fixture.step(if tick < 600 { feed } else { 0.0 });
                 maximum = maximum.max(fixture.opening);
                 let s = fixture.water.stats();
@@ -333,7 +339,7 @@ mod tests {
                     "{s:?}"
                 );
                 assert_eq!(s.reclaimed, 0.0);
-                assert!(s.parcels <= 256);
+                assert!(s.parcels <= BED_PARCELS);
             }
             assert!(
                 fixture.opening < 0.005,

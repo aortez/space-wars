@@ -1237,9 +1237,7 @@ fn status_of(network: &Snapshot) -> &crate::network_policy::Status {
     &network.status.policy
 }
 fn available_policy(network: &Snapshot) -> bool {
-    network.status.pending.is_none()
-        && network.status.suspended.is_none()
-        && network.status.deferred.is_none()
+    network.status.usable()
         && network
             .status
             .actual
@@ -1251,9 +1249,9 @@ fn policy_refusal(network: &Snapshot) -> String {
     let status = &network.status;
     if status.pending.is_some() {
         "a radio command is pending".to_owned()
-    } else if let Some(suspension) = status.suspended {
+    } else if let Some(suspension) = status.suspended.filter(|_| !status.usable()) {
         format!("network control is suspended ({suspension:?})")
-    } else if let Some(deferred) = status.deferred {
+    } else if let Some(deferred) = status.deferred.filter(|_| !status.usable()) {
         format!("network control is deferred ({deferred:?})")
     } else {
         match status.actual.as_ref() {

@@ -68,14 +68,14 @@ fn arrived(o: &MissionObservationV1, planet: &PilotPlanetObservation) -> bool {
 }
 
 /// Where a departing pod comes to its destination, and whether that point is
-/// clear of the margins of the other planets, the sun and the boundary, as a
-/// learned transfer leg's entry is: `ENTRY_ALTITUDE` above the destination on
-/// the pod's side while that point is clear, else the clear point round the
-/// destination nearest the pod, else the pod's side though blocked. A pod
-/// held at a clear point is nearer its destination than any other planet, so
-/// the destination is the planet the pilot observes, as arrival needs, even
-/// with another planet passing close by, and the pilot's sun avoidance
-/// doesn't drive the pod off.
+/// clear of the margins of the other planets, the sun, every tank's reach and
+/// the boundary, as a learned transfer leg's entry is: `ENTRY_ALTITUDE` above
+/// the destination on the pod's side while that point is clear, else the
+/// clear point round the destination nearest the pod, else the pod's side
+/// though blocked. A pod held at a clear point is nearer its destination than
+/// any other planet, so the destination is the planet the pilot observes, as
+/// arrival needs, even with another planet passing close by, and the pilot's
+/// sun avoidance doesn't drive the pod off.
 pub(super) fn departure_entry(
     o: &MissionObservationV1,
     destination: &PilotPlanetObservation,

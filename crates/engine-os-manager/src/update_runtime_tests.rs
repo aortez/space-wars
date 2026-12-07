@@ -1160,10 +1160,11 @@ fn runtime_preparation_admission_and_network_failures_wait_for_next_daily_opport
 
 #[test]
 fn suspended_network_fails_admission_and_names_the_suspension() {
+    // A fault in the service's own radio command refuses even in mode Off.
     let mut f = Fixture::new();
     f.fake.edit(|w| {
         w.partial = false;
-        w.suspended = Some(network_controller::Suspension::ProfilesChanged);
+        w.suspended = Some(network_controller::Suspension::CommandUncertain);
     });
     f.step();
     f.until(|f| f.runner.job.is_none());
@@ -1182,8 +1183,35 @@ fn suspended_network_fails_admission_and_names_the_suspension() {
     let snapshot = f.fake.network(&clock(ms)).unwrap();
     assert_eq!(
         policy_refusal(&snapshot),
-        "network control is suspended (ProfilesChanged)"
+        "network control is suspended (CommandUncertain)"
     );
+}
+
+#[test]
+fn mode_off_downloads_through_a_change_the_service_only_observed() {
+    use network_controller::Suspension;
+    for suspension in [
+        Suspension::ProfilesChanged,
+        Suspension::ManagerChanged,
+        Suspension::ExternalRadioChange,
+        Suspension::ObservationLost,
+    ] {
+        let mut f = Fixture::new();
+        f.fake.edit(|w| {
+            w.partial = false;
+            w.suspended = Some(suspension);
+        });
+        f.step();
+        f.until(|f| f.runner.job.is_none());
+        let status = f.handle.status().unwrap();
+        assert_eq!(status.reason, None, "{suspension:?}");
+        assert_eq!(
+            status.schedule.unwrap().completion,
+            Some(Completion::NoCandidate),
+            "{suspension:?}"
+        );
+        assert_eq!(f.fake.0.lock().unwrap().sessions, 1, "{suspension:?}");
+    }
 }
 
 #[test]

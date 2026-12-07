@@ -117,7 +117,7 @@ fn airborne_takeover_has_one_gravity_step_the_airs_drag_and_no_extra_jump() {
             assert_eq!(duck.tick, tick + 1);
             assert_eq!(duck.jumps, jumps, "an in-air press does not add a jump");
             // With no push, the air's drag is all that slows the duck.
-            let drag = controller::PUSH_RESPONSE * controller::AIR_PUSH * DT;
+            let drag = duck.movement.push_response() * controller::AIR_PUSH * DT;
             let expected_x = motion.linear_velocity.x * (1.0 - drag);
             assert!((after.linear_velocity.x - expected_x).abs() < 0.001);
             assert!(

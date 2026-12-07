@@ -244,7 +244,7 @@ pub(super) fn measure_with_query_observer(
     });
     let armed = enemy.is_some_and(|e| {
         let p = &state.pilots[e.owner.index()];
-        p.body.is_none() && state.world.ships[p.vehicle.0].form == ShipForm::Ship
+        p.aboard_ship() && state.world.ships[p.vehicle.0].form == ShipForm::Ship
     });
     let cover = site
         .as_ref()
@@ -281,7 +281,7 @@ pub(super) fn measure_with_query_observer(
         CoverOpponent {
             owner: enemy.owner,
             motion: enemy.motion,
-            armed_ship: pilot.body.is_none()
+            armed_ship: pilot.aboard_ship()
                 && state.world.ships[pilot.vehicle.0].form == ShipForm::Ship,
         }
     });

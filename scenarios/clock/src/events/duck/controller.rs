@@ -51,8 +51,13 @@ pub(super) struct CourseContext<'a> {
     pub floor: f32,
 }
 
+/// The pull a duck's moves were made for, in its radii a second squared. At
+/// any other its moves keep their shape, slower or quicker as a fall is.
+pub(crate) const PACE_PULL: f32 = 50.0;
+
 /// The share of the difference between the gait's speed and the duck's that a
-/// player's full push on the ground closes each second.
+/// player's full push on the ground closes each second, at the duck's full
+/// pace.
 pub(super) const PUSH_RESPONSE: f32 = 6.0;
 /// The share of the ground's push and drag that acts on a player's duck in
 /// the air.
@@ -65,18 +70,37 @@ const FLOOR_FRICTION: f32 = 0.1;
 pub(crate) struct Movement {
     pub walk_speed: f32,
     pub run_speed: f32,
+    /// How fast the duck moves for its pull, as a share of its full pace,
+    /// which it keeps at [`PACE_PULL`]. Its speeds go as this, and its
+    /// acceleration as the pull, its square.
+    pub pace: f32,
     pub gravity: f32,
     pub jump_height: f32,
 }
 
 impl Movement {
-    pub fn new(width: f32, radius: f32) -> Self {
+    /// A duck of `radius` on a course `width` wide, falling at `gravity`.
+    pub fn new(width: f32, radius: f32, gravity: f32) -> Self {
+        let pace = (gravity / (radius * PACE_PULL)).sqrt();
         Self {
-            walk_speed: width / 7.0,
-            run_speed: width / 5.0,
-            gravity: radius * 50.0,
+            walk_speed: width / 7.0 * pace,
+            run_speed: width / 5.0 * pace,
+            pace,
+            gravity,
             jump_height: radius * 4.5,
         }
+    }
+
+    /// The most the duck's horizontal speed changes in a tick.
+    pub fn speed_change(&self) -> f32 {
+        self.run_speed * DT * 6.0 * self.pace
+    }
+
+    /// How many ticks a move that takes `ticks` at the duck's full pace takes
+    /// at its pace. The windows of its stunts are counted so: in the rises of
+    /// its jump, which take as much longer as its pace is slower.
+    pub fn ticks(&self, ticks: u32) -> u32 {
+        (ticks as f32 / self.pace).round() as u32
     }
 
     pub fn speed(&self, gait: Gait) -> f32 {
@@ -94,8 +118,7 @@ impl Movement {
     pub fn velocity_delta(&self, observed: Observation, command: &Command) -> Vec2 {
         let target = command.direction * self.speed(command.gait);
         Vec2::new(
-            (target - observed.velocity.x)
-                .clamp(-self.run_speed * DT * 6.0, self.run_speed * DT * 6.0),
+            (target - observed.velocity.x).clamp(-self.speed_change(), self.speed_change()),
             self.jump_delta(observed, command),
         )
     }
@@ -113,15 +136,23 @@ impl Movement {
     pub fn push_delta(&self, observed: Observation, command: &Command) -> Vec2 {
         let speed = self.speed(command.gait);
         let velocity = observed.velocity.x;
+        let response = self.push_response();
         let change = if observed.grounded {
             let (push, friction) = self.floor_push(command.gait);
-            let pushed = velocity + (command.direction * push - PUSH_RESPONSE * velocity) * DT;
+            let pushed = velocity + (command.direction * push - response * velocity) * DT;
             // Friction slows the duck and can stop it. It cannot turn it back.
             pushed - pushed.clamp(-friction * DT, friction * DT) - velocity
         } else {
-            (command.direction * speed - velocity) * PUSH_RESPONSE * AIR_PUSH * DT
+            (command.direction * speed - velocity) * response * AIR_PUSH * DT
         };
         Vec2::new(change, self.jump_delta(observed, command))
+    }
+
+    /// The share of the gap to the gait's speed that a player's full push on
+    /// the ground closes each second at the duck's pace, so that a push keeps
+    /// its shape at any pace as the duck's other moves do.
+    pub fn push_response(&self) -> f32 {
+        PUSH_RESPONSE * self.pace
     }
 
     /// A player's push on the floor at this gait, and the floor's friction.
@@ -131,13 +162,11 @@ impl Movement {
             Gait::Walk | Gait::Run => 1.0,
             Gait::Pace(share) | Gait::Sprint(share) => share.clamp(0.0, 1.0),
         };
-        let friction = FLOOR_FRICTION * PUSH_RESPONSE * self.run_speed;
+        let response = self.push_response();
+        let friction = FLOOR_FRICTION * response * self.run_speed;
         // The push is the stronger by the friction's share, so that a full
         // one still settles at the gait's speed.
-        (
-            PUSH_RESPONSE * self.speed(gait) + friction * share,
-            friction,
-        )
+        (response * self.speed(gait) + friction * share, friction)
     }
 
     /// Whether a player's push at this gait is stronger than the floor's
@@ -487,6 +516,8 @@ impl Controller {
         if let Some(command) = self.decide_recovery(observed, context, capabilities) {
             return command;
         }
+        // A radius a second at the duck's full pace, as good as still.
+        let crawl = radius * capabilities.pace(radius);
         let pace = |target: f32, maximum: f32| {
             let distance = target - observed.position.x;
             let speed =
@@ -579,8 +610,10 @@ impl Controller {
                     jump: false,
                 };
             }
+            // It tags the wall once it has stopped there, as still as a
+            // running jump back can start from.
             if (observed.position.x - wall).abs() < radius * 0.3
-                && observed.velocity.x.abs() < radius
+                && observed.velocity.x.abs() < crawl * 0.1
             {
                 self.wall_tags[usize::from(self.direction > 0.0)] += 1;
                 self.direction = -self.direction;
@@ -645,7 +678,8 @@ impl Controller {
                 Err(reason) => {
                     self.navigator.reason = Some(reason);
                     self.navigator.rejected += 1;
-                    self.navigator.retry = 30;
+                    // Half a second at its full pace before it plans again.
+                    self.navigator.retry = (30.0 / capabilities.pace(radius)).round() as u32;
                     self.behavior = ClockDuckBehavior::Blocked;
                     return Command {
                         gait: Gait::Still,
@@ -681,11 +715,13 @@ impl Controller {
                     jump: true,
                 };
             }
-            // Without room left to reach the cruise, back up and start again.
+            // Without room left to reach the cruise, or moving away from the
+            // edge at more than a tenth of a radius a second at the duck's full
+            // pace, back up and start again.
             let speed = observed.velocity.x * self.direction;
             let speeding_up = (plan.cruise.powi(2) - speed.max(0.0).powi(2)).max(0.0)
                 / (2.0 * capabilities.acceleration * 0.65);
-            if speed < -radius * 0.1 || remaining < speeding_up {
+            if speed < -radius * 0.1 * capabilities.pace(radius) || remaining < speeding_up {
                 let start = plan.takeoff.x
                     - self.direction * planner::run_up(plan.cruise, radius, capabilities);
                 return pace(start, capabilities.speed);
@@ -735,7 +771,7 @@ impl Controller {
         }
         let mut command = pace(plan.takeoff.x, capabilities.speed);
         if (observed.position.x - plan.takeoff.x).abs() < radius * 0.3
-            && observed.velocity.x.abs() < radius * 0.5
+            && observed.velocity.x.abs() < crawl * 0.5
             && (observed.position.y - radius - floor - plan.takeoff.y).abs() < radius * 0.2
         {
             self.navigator.flight_tick = Some(0);

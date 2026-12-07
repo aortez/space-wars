@@ -2459,11 +2459,12 @@ native coordinates; exposed poses, barrels, shells and impacts use host units.
 Collision geometry, dirt cells, linear velocities, support probes and material
 forces scale together. Time and angles stay unchanged, densities stay fixed,
 and masses therefore scale with area. Sprung tanks also scale their joint forces
-and torques. A downward host gravity is supported without changing the world's
-settings: owned bodies use gravity scales to retain the scaled Scorched
-acceleration, and material queries use that same force law. The host retains
-its solver settings and must collect contact events when enabling contact
-fracture. Arbitrary gravity directions and planetary driving remain outside this
+and torques. The host's world pulls straight down at Scorched's gravity times
+the scale, as the duel's own world would, so the duel's bodies fall as they do
+at home. `attach` refuses any other pull with `HostError::Gravity`, and so does
+each step while the world pulls otherwise. The host retains its solver
+settings and must collect contact events when enabling contact fracture.
+Arbitrary gravity directions and planetary driving remain outside this
 boundary.
 
 `set_driving(false)` and `set_firing(false)` permit a physical settling phase.
@@ -2515,9 +2516,8 @@ nothing. Clock turns them on for its Tanks fights.
   the scale, and volumes times its cube. A tank the law fails is dead at any
   scale: a charge that takes all the scaled armor has left takes all the
   armor has left.
-- In a world set up as Clock's is, with its gravity, its solver's settings
-  and a length unit several times the scale, the same knock costs the same
-  to within a few percent.
+- In a world with Clock's solver settings and a length unit several times
+  the scale, the same knock costs the same to within a few percent.
 - Capture can't be turned off again, and with it a world clones through a
   snapshot of itself, as Spacewars' worlds do.
 
@@ -2537,8 +2537,8 @@ coordinates; it is not a serialized restore format. The host tests compare 1,200
 ticks of seeded standalone/shared observations for Round and Angular dirt,
 including driving, damage, cratering and deposition. They also exercise foreign
 shot obstacles and supports, scenery that the tanks and shells pass through,
-repeated rigid/sprung cleanup, capacity refusal, reserved conversion IDs,
-host-gravity changes, phase ordering and replay after removing a firing tank
+repeated rigid/sprung cleanup, capacity and gravity refusal, reserved
+conversion IDs, phase ordering and replay after removing a firing tank
 with a shell airborne. For contacts they throw one tank into the other at
 scales 1 and 3, drop a host's trunk on a tank at both, run a world without
 capture and retire tanks and duels with their regions.

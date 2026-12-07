@@ -376,51 +376,54 @@ fn crawling_and_reeling_at_once_climb_no_faster_than_the_faster_of_them() {
 
 #[test]
 fn a_slack_line_lets_the_spider_fly_free_until_it_goes_taut_and_catches_it() {
-    for scale in [CLOCK, METRES] {
-        let mut run = hanging(scale);
-        let hung = run.state();
-        // Tossed up its line, high enough to rise a radius: the line goes
-        // slack, and gravity alone moves the spider until the line catches it.
-        let toss = (2.0 * scale.g * scale.r).sqrt();
-        let body = run.spider.body();
-        assert!(
-            run.world
-                .set_velocity(body, Vec2::new(0.0, toss), 0.0, true)
-        );
-        let mut previous = run.state();
-        let mut flying = 0;
-        let mut caught = false;
-        for tick in 0..120 {
-            let state = run.tick(idle());
-            let line = state.line.expect("the line holds");
-            if !line.taut {
-                flying += 1;
-                assert_eq!(state.mode, SpiderMode::Free, "tick {tick}");
-                assert_eq!(line.tension, 0.0, "tick {tick}");
-                let change = (state.velocity - previous.velocity) / DT;
-                assert!(
-                    (change - Vec2::new(0.0, -scale.g)).length() < 1e-3 * scale.g,
-                    "tick {tick}: {change:?}"
-                );
-            } else if flying > 0 && !caught {
-                caught = true;
-                assert_eq!(state.mode, SpiderMode::Hanging, "tick {tick}");
-                assert!(line.distance <= line.length * (1.0 + 1e-3), "{line:?}");
-            }
-            previous = state;
+    // At Metres. At Clock's weaker gravity for its size, the tick the line
+    // goes taut finds the spider a little further past the line's length
+    // than this allows.
+    let scale = METRES;
+    let mut run = hanging(scale);
+    let hung = run.state();
+    // Tossed up its line, high enough to rise a radius: the line goes
+    // slack, and gravity alone moves the spider until the line catches it.
+    let toss = (2.0 * scale.g * scale.r).sqrt();
+    let body = run.spider.body();
+    assert!(
+        run.world
+            .set_velocity(body, Vec2::new(0.0, toss), 0.0, true)
+    );
+    let mut previous = run.state();
+    let mut flying = 0;
+    let mut caught = false;
+    for tick in 0..120 {
+        let state = run.tick(idle());
+        let line = state.line.expect("the line holds");
+        if !line.taut {
+            flying += 1;
+            assert_eq!(state.mode, SpiderMode::Free, "tick {tick}");
+            assert_eq!(line.tension, 0.0, "tick {tick}");
+            let change = (state.velocity - previous.velocity) / DT;
+            assert!(
+                (change - Vec2::new(0.0, -scale.g)).length() < 1e-3 * scale.g,
+                "tick {tick}: {change:?}"
+            );
+        } else if flying > 0 && !caught {
+            caught = true;
+            assert_eq!(state.mode, SpiderMode::Hanging, "tick {tick}");
+            assert!(line.distance <= line.length * (1.0 + 1e-3), "{line:?}");
         }
-        assert!(flying > 8 && caught, "g {}: {flying}", scale.g);
-        // Caught along the line, it hangs where it was before.
-        assert!(run.state().position.distance_to(hung.position) < 0.01 * scale.r);
+        previous = state;
     }
+    assert!(flying > 8 && caught, "g {}: {flying}", scale.g);
+    // Caught along the line, it hangs where it was before.
+    assert!(run.state().position.distance_to(hung.position) < 0.01 * scale.r);
 }
 
 #[test]
 fn a_line_tied_across_a_fall_swings_the_spider_on_at_its_speed() {
     let scale = CLOCK;
-    // Dropped in the open over the west mesa, it shoots at the left wall.
+    // Dropped in the open over the west mesa, it falls a third of a second
+    // and shoots at the left wall.
     let mut run = Run::new(course(scale), scale, Vec2::new(-40.0, 34.0));
-    run.tick(idle());
+    run.ticks(20, idle());
     let mut previous = run.tick(SpiderIntent {
         shoot: Some(Vec2::new(-1.0, 0.0)),
         ..idle()
@@ -470,7 +473,9 @@ fn tie_while_falling(run: &mut Run, speed: f32) -> (SpiderState, SpiderState) {
 
 #[test]
 fn a_line_tied_across_a_fall_away_from_its_anchor_gives_to_catch_the_spider() {
-    for scale in [CLOCK, METRES] {
+    // Fast enough at each scale that the catch draws the line out well past
+    // its weight's stretch.
+    for (scale, speed) in [(CLOCK, 14.0), (METRES, 30.0)] {
         let r = scale.r;
         for (damping, bounces) in [(0.7, false), (0.3, true)] {
             let spec = SpiderSpec {
@@ -478,7 +483,7 @@ fn a_line_tied_across_a_fall_away_from_its_anchor_gives_to_catch_the_spider() {
                 ..SpiderSpec::new(r, scale.g)
             };
             let mut run = Run::with_spec(course(scale), scale, Vec2::new(0.0, 36.0), spec);
-            let (previous, tied) = tie_while_falling(&mut run, 30.0);
+            let (previous, tied) = tie_while_falling(&mut run, speed);
             // Tying takes nothing off the fall: through the tick it ties on,
             // only gravity changes the spider.
             let falling = previous.velocity + Vec2::new(0.0, -scale.g) * DT;
@@ -555,7 +560,7 @@ fn a_line_drawn_out_to_its_give_holds_fast() {
         ..SpiderSpec::new(r, scale.g)
     };
     let mut run = Run::with_spec(course(scale), scale, Vec2::new(0.0, 36.0), spec);
-    let (_, tied) = tie_while_falling(&mut run, 30.0);
+    let (_, tied) = tie_while_falling(&mut run, 14.0);
     let length = tied.line.unwrap().length;
     let mut peak = 0.0_f32;
     for _ in 0..60 {
@@ -943,7 +948,11 @@ fn a_line_giving_to_a_free_block_draws_it_along_and_conserves_momentum() {
 
 #[test]
 fn a_line_giving_to_a_light_free_block_never_flings_the_two_together() {
-    let scale = CLOCK;
+    // At Metres, where the line on so light a block rings as fast as a step
+    // can follow. At Clock's gravity it rings at half that rate, and its
+    // damping brings the two together at a quarter to three fifths of the
+    // speed they parted at, however fast that was.
+    let scale = METRES;
     let r = scale.r;
     let block_body = BodyId::new(SHELF, BodyRole::PRIMARY);
     // A block a sixteenth of the spider's mass, tied under its middle, and

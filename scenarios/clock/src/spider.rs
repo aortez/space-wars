@@ -39,13 +39,14 @@ use engine_rapier::{
 };
 
 use crate::{
-    arena::{ClockArena, MECHANICS_GRAVITY, Owner, Unavailable, ids::canonical},
+    arena::{ClockArena, Owner, Unavailable, ids::canonical},
     digit_surfaces::{DigitSurface, Footprint, SurfaceId, SurfaceSource},
     layout::Layout,
 };
 
-/// The spider's radius in pitches: a little smaller than a lit cell's 0.8.
-pub const RADIUS_PITCH: f32 = 0.3;
+/// The spider's radius in meters: it is a little narrower than a lit cell's
+/// 3.2 m.
+pub const RADIUS: f32 = 1.2;
 /// The width of the hatch in the ceiling, in pitches.
 pub const HATCH_WIDTH_PITCH: f32 = 4.0;
 /// How far above the view the beam over the hatch starts, in pitches.
@@ -54,13 +55,24 @@ const BEAM_RISE_PITCH: f32 = 1.0;
 const BEAM_THICKNESS_PITCH: f32 = 0.5;
 /// Friction of a digit cell's proxy, as the digits' other solids have.
 const CELL_FRICTION: f32 = 0.65;
+/// The spider's pace: slow enough at the world's pull for its legs, whose
+/// limits are weights of it, to keep up with its own moves and with a
+/// minute's slide. How fast it crawls, lets out line and reels it in at the
+/// least, and how fast a shot flies, in radii per second, on the cabinet.
+/// These, the crossings' times and the legs' below go with the room's pace
+/// on another display, as the slide does: `Layout::room_pace`.
+const CRAWL_SPEED: f32 = 3.2;
+const PAY_OUT_SPEED: f32 = 4.6;
+const REEL_SPEED: f32 = 2.8;
+const SHOT_SPEED: f32 = 74.0;
 /// The longest the silk takes to let the spider down across the room, and
 /// to take it up across the room, in seconds.
-const ROOM_DESCENT_SECONDS: f32 = 3.0;
-const ROOM_CLIMB_SECONDS: f32 = 4.0;
-/// How fast the spider crawls, in radii per second: brisker than the
-/// mechanic's own, so a visit's way round a digit fits in the visit.
-const CRAWL_SPEED: f32 = 7.0;
+const ROOM_DESCENT_SECONDS: f32 = 6.5;
+const ROOM_CLIMB_SECONDS: f32 = 8.7;
+/// How quickly its legs close with a held surface within reach, and how long
+/// it waits after losing a hold before catching again, in seconds.
+const CLOSE_SECONDS: f32 = 0.22;
+const REARM_SECONDS: f32 = 0.33;
 /// The most proxies the spider keeps at once. Under ordinary readings the
 /// face draws at most 159 cells at once in the shipped fonts, during
 /// Falling's cross-fade in Sans, and this leaves room above that while
@@ -345,25 +357,29 @@ pub(crate) struct SpiderFixture {
 impl SpiderFixture {
     /// The spider's radius at `layout`.
     pub(crate) fn radius(layout: Layout) -> f32 {
-        RADIUS_PITCH * layout.pitch
+        RADIUS * layout.meter()
     }
 
-    /// The spider's limits at `layout`: the mechanic's own, with silk that
-    /// reaches across the room from the floor to the beam, let out and taken
-    /// in at a pace that crosses the room in a few seconds, so a small
-    /// spider in a tall view can still come in from the beam and go back out
-    /// to it within a visit, and a brisker crawl.
+    /// The spider's limits at `layout`: the mechanic's own weights at the
+    /// spider's pace, with silk that reaches across the room from the floor
+    /// to the beam, let out and taken in at a pace that crosses the room in
+    /// a few seconds, so a small spider in a tall view can still come in
+    /// from the beam and go back out to it within a visit.
     pub(crate) fn spec(layout: Layout) -> SpiderSpec {
         let radius = Self::radius(layout);
         let (_, beam_top) = FramePart::Beam.rect(layout);
         let reach = (beam_top.y - layout.floor_y) / radius + 2.0;
-        let spec = SpiderSpec::new(radius, MECHANICS_GRAVITY);
+        let spec = SpiderSpec::new(radius, crate::arena::gravity(layout));
+        let pace = layout.room_pace();
         SpiderSpec {
             silk_range: spec.silk_range.max(reach),
             max_line: spec.max_line.max(reach),
-            pay_out_speed: spec.pay_out_speed.max(reach / ROOM_DESCENT_SECONDS),
-            reel_speed: spec.reel_speed.max(reach / ROOM_CLIMB_SECONDS),
-            crawl_speed: CRAWL_SPEED,
+            crawl_speed: CRAWL_SPEED * pace,
+            shot_speed: SHOT_SPEED * pace,
+            pay_out_speed: (PAY_OUT_SPEED * pace).max(reach / ROOM_DESCENT_SECONDS * pace),
+            reel_speed: (REEL_SPEED * pace).max(reach / ROOM_CLIMB_SECONDS * pace),
+            close_seconds: CLOSE_SECONDS / pace,
+            rearm_seconds: REARM_SECONDS / pace,
             ..spec
         }
     }
@@ -440,7 +456,6 @@ impl SpiderFixture {
             return Err(SpiderRefusal::Blocked);
         }
         arena.claim_resident(Owner::Spider, layout);
-        let gravity_scale = arena.resident_gravity_scale();
         let world = arena
             .held_mut(Owner::Spider)
             .expect("the spider's claim keeps a world");
@@ -487,7 +502,6 @@ impl SpiderFixture {
         let world = arena
             .held_mut(Owner::Spider)
             .expect("the spider's claim keeps a world");
-        assert!(world.set_gravity_scale(fixture.spider.body(), gravity_scale, false));
         fixture.sync(world, published);
         Ok(fixture)
     }

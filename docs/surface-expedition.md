@@ -959,17 +959,22 @@ sun's heat, and closes on its post along the line from the barrel through it,
 braking over the planet whenever it closes too fast to stop by then. Nearer the
 barrel than 140 units, it flies straight away from it against the planet's
 turning ground, and low over a planet it slides round that planet rather than
-into its ground. At its post it holds on its brake, turns its nose on the tank,
-and fires its laser whenever the tank is in sight and within 0.04 radians of its
-aim, until the tank's armor fails, after about 23 seconds of fire. It never
-fires its cannon there: each hit would shove the tank, which a few could throw
-off the smallest planets, and misses would crater the ground the bot means to
-claim. The brake works against the ground of the planet below the ship, so near
-the tank's planet the bot holds only while over that planet. Over another planet
-passing close by, the brake would carry it along toward the tank, so there the
-bot brakes only to slow a fall toward the ground too fast to stop once its nose
-comes round, since the brake works whatever the ship's heading. Once the tank is
-destroyed the planet is open, and the bot claims it as it claims any other.
+into its ground. Within 25 units of the ground, and higher while it falls too
+fast to stop by then, it flies on as it otherwise would and leaves once it is
+higher, as near any other tank. At its post it holds on its brake, turns its
+nose on the tank, and fires its laser whenever the tank is in sight and within
+0.04 radians of its aim, until the tank's armor fails, after about 23 seconds of
+fire. It never fires its cannon there: each hit would shove the tank, which a
+few could throw off the smallest planets, and misses would crater the ground the
+bot means to claim. The brake works against the ground of the planet below the
+ship, so near the tank's planet the bot holds only while over that planet. Over
+another planet passing close by, the brake would carry it along toward the tank,
+so there the bot brakes only to slow a fall toward the ground too fast to stop
+once its nose comes round, since the brake works whatever the ship's heading.
+Low over such a planet, it climbs clear of the planet's ground without climbing
+toward the tank, but should the planet carry it toward the tank, it holds its
+height rather than sink toward the ground. Once the tank is destroyed the planet
+is open, and the bot claims it as it claims any other.
 
 An attack gives way to the sun's heat and to a chase of the opponent, which
 begin as they would at any other time, and to a planet that comes open, unless
@@ -981,6 +986,52 @@ seconds before it attacks again. It waits as long after the sun's heat turns it
 away, since the planet may have to move on first, and it starts no attack while
 it is under fire. Every mission bot attacks this way, whatever its policy,
 among them the learned flight bot, whose missions are hand-written.
+
+Aboard its ship, a mission bot keeps it at least 140 units from the barrel of
+every hostile tank that holds a planet, 20 beyond the guard's reach, but for the
+one it attacks, from which the attack keeps its own distance. Its routes go
+round a tank's reach as they go round a planet, 160 units from the barrel, and
+no entry above a destination that it gives a learned flight host lies nearer. A
+learned host, which flies straight, is given no leg whose line passes nearer
+either, and while it would be, the bot flies its own route. To claim a planet,
+it chooses no site to land at that would come within 160 units of a barrel in
+the next 15 seconds, should the site and the tank go on as they move now, and
+gives up a chosen site once the site would. Such give-ups have a budget of eight
+of their own, beyond the four retries a landing has.
+
+It follows no opponent into a tank's reach. It starts no chase of an opponent
+within 170 units of a barrel, or that would come within 170 in the next 2
+seconds on its present course, and gives a chase up once the opponent comes
+within 160. A hunt hands its ship to combat only while the line to the opponent
+keeps 160 units from every barrel, and otherwise flies to wait beside the reach.
+A ship waiting to try another landing fights only across such a line too, and
+otherwise patrols as if no opponent were in sight. While either goes on holding
+back, tick after tick, it fights only when the line keeps 170 units from every
+barrel, and gives a chase up once the opponent comes within 170.
+
+Should its course bring it within 140 units of a barrel in the next 2 seconds
+all the same, it leaves the tank's reach as an attack does, before anything else
+but an escape from the sun's heat, and goes on until it is 160 units off. Of
+several tanks, it leaves the one whose limit it would come farthest within: 160
+units for a tank it is already leaving and 140 for any other. Within 110 units
+of the sun's surface, it slides round the sun as it leaves rather than fly
+toward it, so that the heat doesn't turn it back into the reach. A chase it was
+on ends and waits 12 seconds to start again, and a landing it was making starts
+afresh the times in which it must make progress. Within 25 units of the ground,
+and higher while it falls too fast to stop by then, it flies on as it otherwise
+would, since a turn there could set its ship down on its side, and it leaves
+once it is higher. A launch whose climb straight up would pass within 160 units
+of a barrel, with another planet close by, climbs out of the gap between the two
+planets instead, as a chase's climb does, and keeps on out of the gap for the
+rest of the launch. It lifts off straight up, and turns out of the gap as it
+rises, fully by 35 units up or the middle of the gap. Should the first 160 units
+of its way out pass within 160 units of a barrel while the ship is still well
+between the two planets, their centers more than 134 degrees apart as seen from
+it, it goes back across the gap and out by the other side instead, if that way
+keeps farther from every barrel. A chase's climb, and the climb a learned host
+is given, keep their usual way out. Its view shows when it is leaving a tank's
+reach. An escape pod's flight is left to its recovery, though a pod leaving a
+defended planet routes round a tank's reach as a ship does.
 
 `MissionObservationV1.tanks` lists the live tanks in id order, as the minimap
 and each tank's health bar show them to a player: whether a tank opposes the
@@ -996,10 +1047,27 @@ destroyed the garrison's tank in 31 and claimed its planet in 29. Before, the
 bots kept off the planet, and neither claimed it in any of seeds 1 to 20.
 Neither the tank nor the opponent hit an attacking ship. Attacking ships spent
 about 7 seconds in all within the guard's reach, all but a third of a second of
-it in three attacks that began there after a chase had brought the ship in. In
-seeds 1 to 20, ships spent about 4.5 minutes in all within the guard's reach,
-against about 7 before, while launching, travelling, landing, chasing and
-recovering, none of which keeps clear of a tank.
+it in three attacks that began there after a chase had brought the ship in.
+Those matches predate the bots' keeping out of a tank's reach. In seeds 1 to 20
+then, ships spent about 4.5 minutes in all within the guard's reach while
+launching, traveling, landing, chasing and recovering, against about 7 before
+the bots attacked.
+
+In 240 ten-minute matches between two bots that keep out, seeds 1 to 240, the
+seats' ships and escape pods spent 8.8 minutes in all within the guard's reach,
+whatever their pilots were doing, against 56.7 for bots that didn't, and in
+seeds 1 to 20, 0.6 minutes against 4.5. They came within reach in 60 matches
+rather than 160, for at most 38 seconds in a match rather than 91. Nearly half
+of what was left came while a pilot was out on foot, its ship or pod standing on
+the ground, almost a third aboard an escape pod, and a quarter aboard a ship,
+two fifths of that while already leaving. Four fifths of it came over another
+planet than the tank's, as the tank's planet passed close by. One bot or the
+other destroyed the tank in 98 matches and claimed its planet in 92, against 105
+and 102. The bots owned 549 planets at the end against 570, and a pilot's death
+ended 151 matches against 138, though pilots died about as often for each time
+they went out on foot. A match follows its course without the keep-out only
+until a bot first flies differently, and seed by seed these differences are
+within chance.
 
 ### Garrison acceptance
 
@@ -1081,8 +1149,9 @@ garrison planned, and admits the same tank at the same site in its second step.
 | Bots that neither bypass the gate nor stay stuck at a defended flag | `bots_keep_off_a_garrisoned_planet`, `a_bot_destroys_a_garrison_from_beyond_its_reach_and_claims_its_planet`, the survey below |
 
 The survey ran 40 ten-minute matches between two `MaterialMissionPilot` bots,
-on their default Legacy policy (`material_mission_v9`) and combat breaks, seeds
-1 to 20 in each dirt shape, with asteroids off:
+before they kept out of a tank's reach, on their default Legacy policy
+(`material_mission_v9`) and combat breaks, seeds 1 to 20 in each dirt shape,
+with asteroids off:
 
 - Every match admitted its garrison on planet 1, at its first site, in its
   second step. The garrisons' planets ran from 15.8 to 140.4 in radius.
