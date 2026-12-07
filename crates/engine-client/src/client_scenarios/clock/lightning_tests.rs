@@ -95,8 +95,9 @@ fn a_strike_flashes_the_room_and_draws_its_bolt_then_leaves_no_trace() {
             bolt_pixels(&dark)
         );
         save(&dark, &format!("lightning-{size}-before.png"));
-        // Every frame of the strike, saved for review.
-        for age in 0..48 {
+        // Every frame of the strike, saved for review, until its last sparks,
+        // which glow for up to 79 ticks, are gone.
+        for age in 0..80 {
             if age > 0 {
                 stormy.step(&[], TICK);
                 calm.step(&[], TICK);

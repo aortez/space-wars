@@ -69,12 +69,14 @@ def budgets(c, tick):
     if start is not None and (start < 0 or start > tick):
         raise ValueError('invalid capture clock')
     counts = {name: c.get(name, 0) for name in
-              ['replans', 'cover_replans', 'solar_replans', 'live_invalidations', 'circling_replans']}
-    ordinary = counts['replans'] - counts['cover_replans'] - counts['solar_replans'] - counts['live_invalidations']
+              ['replans', 'cover_replans', 'solar_replans', 'live_invalidations', 'guarded_replans',
+               'circling_replans']}
+    ordinary = (counts['replans'] - counts['cover_replans'] - counts['solar_replans']
+                - counts['live_invalidations'] - counts['guarded_replans'])
     if ordinary < 0 or any(type(n) is not int or n < 0 for n in counts.values()):
         raise ValueError('inconsistent native retry counters')
     limits = {'ordinary': (ordinary, 4), 'cover': (counts['cover_replans'], 8),
-              'solar': (counts['solar_replans'], 8)}
+              'solar': (counts['solar_replans'], 8), 'guarded': (counts['guarded_replans'], 8)}
     # Native code tests elapsed > 150 * 60 after its availability guards.
     deadline = start + CAPTURE_TICKS + 1 if start is not None else None
     return {'capture_started_tick': start, 'first_time_limit_tick': deadline,

@@ -4,11 +4,7 @@ use serde_json::{Value, json};
 
 impl SurfaceSortieState {
     pub fn ground_posture_clearance_diagnostics(&self, player: usize) -> Value {
-        let Some(body) = self
-            .pilots
-            .get(player)
-            .and_then(|pilot| pilot.body.as_ref())
-        else {
+        let Some(body) = self.pilots.get(player).and_then(|pilot| pilot.body()) else {
             return json!({"unavailable":"no on-foot actor"});
         };
         if self.world.physics.material_queries_dirty {

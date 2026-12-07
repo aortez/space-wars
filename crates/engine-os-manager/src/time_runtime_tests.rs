@@ -75,6 +75,7 @@ struct World {
     admit_delay: u64,
     query: Query,
     query_entered: bool,
+    suspended: Option<network_controller::Suspension>,
     evidence: Option<Evidence>,
     grants: BTreeMap<String, u64>,
     admissions: Vec<(u64, u64)>,
@@ -100,6 +101,7 @@ impl Fake {
             admit_delay: 0,
             query: Query::Wait,
             query_entered: false,
+            suspended: None,
             evidence: None,
             grants: BTreeMap::from([("unrelated-deployment".into(), u64::MAX)]),
             admissions: Vec::new(),
@@ -168,8 +170,8 @@ impl Backend for Fake {
                 }),
                 owned_off: false,
                 pending: None,
-                suspended: None,
-                deferred: None,
+                suspended: w.suspended,
+                deferred: w.suspended.map(|_| network_controller::Deferred::Suspended),
             },
         })
     }
@@ -306,6 +308,41 @@ fn recent_success_and_read_only_status_need_no_hold_or_provider_request() {
     assert!(w.admissions.is_empty());
     assert_eq!(w.queries, 0);
     assert_eq!(w.releases, 0);
+}
+
+#[test]
+fn mode_off_manual_check_runs_through_a_change_the_service_only_observed() {
+    use network_controller::Suspension;
+    for (suspension, synchronized) in [
+        (Suspension::ProfilesChanged, true),
+        (Suspension::ObservationLost, true),
+        (Suspension::CommandUncertain, false),
+    ] {
+        let (_temp, mut runner, handle, fake) = fixture();
+        fake.edit(|w| {
+            w.enabled = false;
+            w.mode = 0;
+            w.suspended = Some(suspension);
+            w.query = Query::Success;
+        });
+        runner.step(None, &handle).unwrap();
+        handle.sync_now().unwrap();
+        runner
+            .step(handle.take_request().as_ref(), &handle)
+            .unwrap();
+        let status = handle.status().unwrap();
+        if synchronized {
+            assert_eq!(
+                status.schedule.unwrap().completion,
+                Some(Completion::Synchronized),
+                "{suspension:?}"
+            );
+        } else {
+            assert_eq!(status.phase, Phase::Connecting, "{suspension:?}");
+            assert_eq!(status.reason, Some(Reason::NetworkUnavailable));
+        }
+        assert_eq!(fake.0.lock().unwrap().queries, usize::from(synchronized));
+    }
 }
 
 #[test]

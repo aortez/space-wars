@@ -77,12 +77,13 @@ def prefix(path, seat, profile):
             # milestones known before this tick, as the coordinator does.
             marks = result['native_milestones']
             if (all(name in marks and marks[name] < tick for name in ['claimed', 'boarded'])
-                    and p['location'] != 'on_foot'
+                    and isinstance(p['location'], dict) and 'aboard' in p['location']
                     and costs.point_distance(p['ship']['position'], p['planet']['motion']['position']) > p['planet']['radius'] + 70):
                 result['mission_departed_tick'] = tick
                 continue
             if (result['choice'] is None and c and c['site'] is not None
-                    and p['location'] != 'on_foot' and p['ship_available'] and p['ship_form'] == 'ship'
+                    and isinstance(p['location'], dict) and 'aboard' in p['location']
+                    and p['ship_available'] and p['ship_form'] == 'ship'
                     and c['landing']['landed_tick'] is None):
                 choice = frozen.snapshot(row, start, 'local_choice')
                 result['choice'] = choice

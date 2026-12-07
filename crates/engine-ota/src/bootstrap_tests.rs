@@ -127,6 +127,7 @@ fn supported_plans_keep_one_explicit_kernel_and_distinct_trial_and_normal_roots(
     let assets = Assets::new();
     for (board, profile) in [
         (Board::Pi4, "picade"),
+        (Board::Pi5, "picade"),
         (Board::Pi4, "hdmi"),
         (Board::Pi5, "hdmi"),
         (Board::Pi4, "hyperpixel"),
@@ -135,6 +136,11 @@ fn supported_plans_keep_one_explicit_kernel_and_distinct_trial_and_normal_roots(
         for slot in [Slot::A, Slot::B] {
             let request = request(board, profile, slot);
             let plan = assets.plan(&request).unwrap();
+            // The staged configuration stands in for the unit's selection.
+            assert_eq!(
+                plan.trial_config.contains(crate::boot::PICADE_PI5_LINES),
+                board == Board::Pi5 && profile == "picade"
+            );
             assert!(plan.trial_config.contains(&format!(
                 "device_tree=/{STAGE_DIRECTORY}/{}\n",
                 board.device_tree()
@@ -191,16 +197,27 @@ fn supported_plans_keep_one_explicit_kernel_and_distinct_trial_and_normal_roots(
             assert_eq!(selection.transaction, request.trial_id);
         }
     }
-    assert!(
-        assets
-            .plan(&request(Board::Pi5, "picade", Slot::A))
-            .is_err()
-    );
     assert_eq!(
         Board::from_model("Raspberry Pi 5 Model B Rev 1.1").unwrap(),
         Board::Pi5
     );
     assert!(Board::from_model("Raspberry Pi Compute Module 4 Rev 1.0").is_err());
+}
+
+#[test]
+fn the_selection_a_bootstrap_writes_reads_back_as_supported_on_its_board() {
+    let pi4 = "Raspberry Pi 4 Model B Rev 1.4";
+    let pi5 = "Raspberry Pi 5 Model B Rev 1.1";
+    for (board, model, profile, picade_pi5) in [
+        (Board::Pi4, pi4, "picade", false),
+        (Board::Pi5, pi5, "picade", true),
+        (Board::Pi5, pi5, "hdmi", false),
+    ] {
+        let selection = device_selection(board, profile);
+        let read = crate::boot::hardware_selection(&selection).unwrap();
+        assert_eq!((read.profile, read.picade_pi5), (profile, picade_pi5));
+        assert!(read.supports(model));
+    }
 }
 
 #[test]

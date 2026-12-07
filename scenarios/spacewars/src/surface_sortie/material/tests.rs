@@ -168,7 +168,7 @@ fn material_ships_land_without_berths_and_only_the_spaceling_claims() {
 
 fn stand_at_entrance(state: &mut SurfaceSortieState, player: usize, side: usize) {
     let (point, up) = state.boarding_access(player)[side].expect("clear entrance");
-    let body = state.pilots[player].body.as_ref().unwrap().body();
+    let body = state.pilots[player].body().unwrap().body();
     assert!(state.world.physics.world.set_pose(
         body,
         point + up * (SurfaceSortieState::spec().half_height() + 0.12),

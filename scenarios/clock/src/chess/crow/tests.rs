@@ -209,7 +209,7 @@ fn the_crow_is_as_large_as_its_room_allows_and_flies_within_its_way() {
         // this view, with its feet no lower and no higher than its way has
         // room for, and comes down into its room at its seat.
         let width = bench.layout.bounds_max.x - bench.layout.bounds_min.x;
-        let pace = (width * 0.55).max(pitch * 9.0);
+        let pace = (width * 0.55).max(pitch * 9.0) * bench.crow.flight.pace();
         let mut last = start.x;
         while bench.crow.task() == Task::Coming {
             bench.tick();
@@ -230,7 +230,10 @@ fn the_crow_is_as_large_as_its_room_allows_and_flies_within_its_way() {
         }
         let came = bench.ticked;
         assert_eq!(bench.crow.task(), Task::Seated);
-        assert!(came < FLIGHT_TICKS / 2, "{aspect}: {came} ticks");
+        assert!(
+            came < bench.crow.flight_ticks() / 2,
+            "{aspect}: {came} ticks"
+        );
         assert!(!bench.crow.late());
         assert_eq!(bench.crow.destination(), None);
 
@@ -282,7 +285,10 @@ fn the_crow_is_as_large_as_its_room_allows_and_flies_within_its_way() {
             }
         }
         let went = bench.ticked - left;
-        assert!(went < FLIGHT_TICKS / 2, "{aspect}: {went} ticks");
+        assert!(
+            went < bench.crow.flight_ticks() / 2,
+            "{aspect}: {went} ticks"
+        );
         assert!(!bench.crow.late());
         assert_eq!(bench.crow.facing_right(), toward < 0.0);
         assert!(bench.beyond() >= pitch * AWAY);
@@ -379,8 +385,7 @@ fn a_crow_at_the_left_of_the_board_is_the_mirror_of_one_at_the_right() {
 fn whoever_sets_the_worlds_gravity_the_crow_flies_the_same() {
     let mut ours = Bench::new(800.0 / 480.0, Side::Left);
     let mut theirs = Bench::new(800.0 / 480.0, Side::Left);
-    // A visiting duck's world on the portrait view pulls a third as hard as
-    // the Clock's own.
+    // A world that pulls harder than the room's.
     assert!(theirs.world.set_gravity(Vec2::new(0.0, -144.0)));
     while ours.crow.task() == Task::Coming {
         ours.tick();
@@ -418,14 +423,14 @@ fn the_walls_at_the_views_edges_let_the_crow_through_and_nothing_else_does() {
     let mut walled = Bench::new(800.0 / 480.0, Side::Left);
     wall(&mut walled, engine_rapier::world::CollisionGroups::ALL);
     let late = walled.until("was late", Crow::late);
-    assert_eq!(late, FLIGHT_TICKS + 1);
+    assert_eq!(late, walled.crow.flight_ticks() + 1);
     assert_eq!(walled.crow.task(), Task::Coming);
     assert!(!walled.crow.lost() && walled.beyond() > 0.0);
     // Sent away, it goes from where it is, with as long again to do it in.
     walled.crow.leave();
     assert!(!walled.crow.late());
     let went = walled.until("left", Crow::away);
-    assert!(went < FLIGHT_TICKS / 2, "{went} ticks");
+    assert!(went < walled.crow.flight_ticks() / 2, "{went} ticks");
 }
 
 #[test]
@@ -460,7 +465,7 @@ fn a_crow_pushed_from_its_seat_steps_back_and_one_knocked_off_it_flies_back() {
     assert!((bench.crow.position().x - seat.x).abs() > pitch * KNOCKED_OFF);
     assert_eq!(bench.crow.destination(), Some(seat));
     let flown = bench.until("sat down again", |crow| crow.task() == Task::Seated);
-    assert!(flown < FLIGHT_TICKS / 2, "{flown} ticks");
+    assert!(flown < bench.crow.flight_ticks() / 2, "{flown} ticks");
     bench.until("settled", Crow::settled);
     assert!(!bench.crow.late() && !bench.crow.lost());
 }
@@ -477,7 +482,7 @@ fn a_crow_that_cannot_come_down_at_its_seat_is_late() {
         engine_rapier::world::CollisionGroups::ALL,
     );
     let late = bench.until("was late", Crow::late);
-    assert_eq!(late, FLIGHT_TICKS + 1);
+    assert_eq!(late, bench.crow.flight_ticks() + 1);
     assert_eq!(bench.crow.task(), Task::Coming);
     assert!(bench.crow.present() && !bench.crow.lost());
     // It never stood there: what it came down on is not its seat.
@@ -485,7 +490,7 @@ fn a_crow_that_cannot_come_down_at_its_seat_is_late() {
     // Sent away, it flies out from where it is.
     bench.crow.leave();
     let went = bench.until("left", Crow::away);
-    assert!(went < FLIGHT_TICKS / 2, "{went} ticks");
+    assert!(went < bench.crow.flight_ticks() / 2, "{went} ticks");
     assert!(!bench.crow.late());
 }
 
@@ -501,7 +506,7 @@ fn a_crow_on_its_way_in_turns_back_when_it_is_sent_away() {
     assert_eq!(bench.crow.task(), Task::Going);
     assert_eq!(bench.crow.destination(), None);
     let went = bench.until("left", Crow::away);
-    assert!(went < FLIGHT_TICKS / 2, "{went} ticks");
+    assert!(went < bench.crow.flight_ticks() / 2, "{went} ticks");
     // Sent away again, or once it has gone, nothing changes.
     let ticks = bench.crow.ticks();
     bench.crow.leave();

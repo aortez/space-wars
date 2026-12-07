@@ -229,13 +229,17 @@ class DurationAndBudgetTests(unittest.TestCase):
         self.assertTrue(rolling.budgets(c, 9001)['time_limit_reached'])
         self.assertEqual(before['completion_probability'], 'unknown')
 
-    def test_retry_budget_separates_cover_solar_and_live_cancellations(self):
+    def test_retry_budget_separates_cover_solar_guarded_and_live_cancellations(self):
         c = row()['mission']['capture']
-        c.update(replans=17, cover_replans=3, solar_replans=2, live_invalidations=10)
+        c.update(replans=18, cover_replans=3, solar_replans=2, live_invalidations=10,
+                 guarded_replans=1)
         result = rolling.budgets(c, 120)
-        self.assertEqual(result['retries_remaining'], {'ordinary': 2, 'cover': 5, 'solar': 6})
+        self.assertEqual(result['retries_remaining'],
+                         {'ordinary': 2, 'cover': 5, 'solar': 6, 'guarded': 7})
         self.assertFalse(result['retry_limit_reached'])
         c['replans'] += 2
+        self.assertTrue(rolling.budgets(c, 120)['retry_limit_reached'])
+        c.update(replans=25, guarded_replans=8)
         self.assertTrue(rolling.budgets(c, 120)['retry_limit_reached'])
 
     def test_invalid_future_clocks_and_inconsistent_counters_are_rejected(self):

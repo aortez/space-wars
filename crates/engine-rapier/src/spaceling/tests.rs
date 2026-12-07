@@ -107,7 +107,8 @@ fn jump_requires_a_new_press_and_real_support() {
         peak = peak.max(spaceling.snapshot(&world).unwrap().motion.position.y);
     }
     let landed = spaceling.snapshot(&world).unwrap();
-    assert!(peak > 2.4);
+    // It stands with its center half its height up and jumps 1.78 m.
+    assert!(peak > spaceling.spec().half_height() + 1.5, "{peak}");
     assert!(landed.grounded());
     assert_eq!(landed.jumps, 1);
     assert_eq!(landed.balance, SpacelingBalance::Balanced);
@@ -315,7 +316,9 @@ fn idle_character_tracks_rotating_planet_and_contact_point_velocity() {
     }
     let snapshot = spaceling.snapshot(&world).unwrap();
     assert!(supported > 1150, "grounded {supported}/1200");
-    assert!((snapshot.motion.position.length() - 20.9).abs() < 0.1);
+    assert!(
+        (snapshot.motion.position.length() - (20.0 + spaceling.spec().half_height())).abs() < 0.1
+    );
     assert!(snapshot.motion.position.x < -18.0, "{snapshot:?}");
     assert!(snapshot.relative_speed.abs() < 0.2);
 }

@@ -105,10 +105,29 @@ fn tanks_render_both_adapters_and_controls_without_covering_the_reading() {
                 let frame = ClockScenario::render_frame(&state);
                 for (index, vector) in [false, true].into_iter().enumerate() {
                     let pixels = draw(&ui, window, &frame, viewport, vector);
-                    for (actual, reference) in
-                        pixels.as_slice().iter().zip(reference[index].as_slice())
+                    let before = reference[index].as_slice();
+                    let lit = |pixel: &Rgb8Pixel| pixel.g > 160 && pixel.b > 160 && pixel.r < 150;
+                    // The battlefield is drawn behind the face. The vector
+                    // adapter blends a lit cell's antialiased edge with what
+                    // lies behind it, so there only the pixels inside the
+                    // edge, all of whose neighbors are lit, are the face's
+                    // alone.
+                    let (columns, rows) = (width as i64, height as i64);
+                    let inside = |at: usize| {
+                        let (x, y) = (at as i64 % columns, at as i64 / columns);
+                        (-1..=1).all(|dx| {
+                            (-1..=1).all(|dy| {
+                                let (x, y) = (x + dx, y + dy);
+                                (0..columns).contains(&x)
+                                    && (0..rows).contains(&y)
+                                    && lit(&before[(y * columns + x) as usize])
+                            })
+                        })
+                    };
+                    for (at, (actual, reference)) in
+                        pixels.as_slice().iter().zip(before).enumerate()
                     {
-                        if reference.g > 160 && reference.b > 160 && reference.r < 150 {
+                        if lit(reference) && (!vector || inside(at)) {
                             assert_eq!(
                                 actual, reference,
                                 "{width}x{height}: lit digits remain visible in {phase:?}"
@@ -425,7 +444,7 @@ fn tanks_dodge_the_next_shell_after_a_hit() {
     // after hits. On the HyperPixel's 5:3, two plotting tanks that dodge.
     for (size, seed, cpu) in [
         ((1024, 768), 201, ["Plotting + dodge", "Plotting + move"]),
-        ((800, 480), 90, ["Plotting + dodge", "Plotting + dodge"]),
+        ((800, 480), 786, ["Plotting + dodge", "Plotting + dodge"]),
     ] {
         let viewport = Viewport::new(size.0 as f32, size.1 as f32);
         let state = face_fight(viewport, seed);
@@ -485,7 +504,7 @@ fn tanks_blow_apart_and_turn_to_dirt() {
     // turret, both wheels and three pieces of hull. On the HyperPixel's 5:3,
     // in five, with two of hull.
     for (size, seed, patch, pieces) in
-        [((1024, 768), 3, (96, 72), 6), ((800, 480), 21, (64, 48), 5)]
+        [((1024, 768), 3, (96, 72), 6), ((800, 480), 50, (64, 48), 5)]
     {
         let viewport = Viewport::new(size.0 as f32, size.1 as f32);
         let end = record(face_fight(viewport, seed), |_| ()).len();
@@ -742,11 +761,11 @@ fn tanks_spacelings_stow_away_or_surrender() {
 fn tanks_the_winner_takes_a_parting_shot_and_the_spaceling_flees() {
     use engine_common::{ClockTanksEnding as Ending, ClockTanksSurvivorPhase as Phase};
     let camera = Camera::new();
-    let seed = 18182;
-    // Both sides of this fight are thrown clear and draw the parting shot,
-    // so whichever tank loses, the winner fires one last shell at its
-    // spaceling, which dodges it, then runs off the side of the battlefield
-    // at 4:3, and rises out of view on its jetpack at 5:3.
+    let seed = 1574;
+    // At both sizes this fight's loser is thrown clear and draws the parting
+    // shot, so the winner fires one last shell at its spaceling, which dodges
+    // it, then runs off the side of the battlefield at 4:3, and rises out of
+    // view on its jetpack at 5:3.
     for (size, patch, scale, escape) in [
         ((1024, 768), (112, 64), 5, Phase::Fleeing),
         ((800, 480), (88, 48), 6, Phase::Hopping),
@@ -845,12 +864,14 @@ fn tanks_a_spaceling_rebuilds_its_tank_for_a_sudden_death() {
         ClockTanksSurvivorPhase as Phase,
     };
     let camera = Camera::new();
-    let seed = 18495;
+    let seed = 495;
     // The left side of this fight is thrown clear and draws the rebuild, and
     // the winner lets the dirt be. The left tank loses at both sizes, so its
     // spaceling runs back to the tank's dirt, sees it crawl home and climbs
     // in, and once rebuilt, the tank fires first in the sudden death and
-    // destroys the winner.
+    // destroys the winner. glibc 2.43's atan2 and acos can differ in the last
+    // bit from those of CI's 2.39, which can change a fight; this one plays
+    // the same under both.
     for (size, patch, scale) in [((1024, 768), (112, 64), 5), ((800, 480), (88, 48), 6)] {
         let viewport = Viewport::new(size.0 as f32, size.1 as f32);
         let name = format!("{}x{}", size.0, size.1);
@@ -1081,8 +1102,8 @@ fn tanks_a_spaceling_left_on_the_clock_runs_from_fallings_bars() {
     // `fatal`th, a bar kills it.
     let seed = 9715;
     for (size, patch, scale, clear, fatal) in [
-        ((1024, 768), (72, 60), 5, 6, 1),
-        ((800, 480), (60, 48), 6, 4, 7),
+        ((1024, 768), (72, 60), 5, 6, 2),
+        ((800, 480), (60, 48), 6, 8, 3),
     ] {
         let viewport = Viewport::new(size.0 as f32, size.1 as f32);
         camera.window.set_size(PhysicalSize::new(size.0, size.1));
@@ -1139,9 +1160,9 @@ fn tanks_a_spaceling_left_on_the_clock_runs_from_fallings_bars() {
         let feet = |state: &scenario_clock::ClockState| spaceling(state).unwrap().position_milli;
         let mut strip = Vec::new();
 
-        // At the start of the `clear` walk, it stops to look up as the bars
-        // begin to come down, and runs clear of them along its bank.
-        let mut state = falling(clear, 0);
+        // With Falling 1.25 s into the `clear` walk, it stops to look up as
+        // the bars begin to come down, and runs clear of them along its bank.
+        let mut state = falling(clear, 75);
         steps(&mut state, 6);
         strip.push(shot(&state, feet(&state)));
         until(&mut state, Phase::Dodging, 30);
@@ -1169,7 +1190,9 @@ fn tanks_a_spaceling_left_on_the_clock_runs_from_fallings_bars() {
         steps(&mut state, 12);
         assert_eq!(spaceling(&state).unwrap().phase, Phase::Dodging, "{name}");
         strip.push(shot(&state, feet(&state)));
-        until(&mut state, Phase::Dead, 2 * 60);
+        // The bars take 2.17 times as long to come down on the cabinet as at
+        // the room's old pull, 2 s then, and 1.95 times on the HyperPixel.
+        until(&mut state, Phase::Dead, 260);
         let blow = shot(&state, feet(&state));
         camera.keep(&format!("{name}-stranded-clobbered"), &blow.0);
         strip.push(blow);

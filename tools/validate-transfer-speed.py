@@ -116,6 +116,7 @@ def audit_step(row,previous):
     if avoidance:
         waypoint=E.vector(avoidance['waypoint']);obstacle=avoidance['obstacle']
         if obstacle=='sun':velocity=(0.,0.)
+        elif 'tank' in obstacle:velocity=E.vector(next(v for v in o['tanks'] if v['id']==obstacle['tank'])['motion']['velocity'])
         else:velocity=E.vector(next(v for v in o['planets'] if v['index']==obstacle['planet'])['motion']['velocity'])
     delta=tuple(x-y for x,y in zip(waypoint,E.vector(p['ship']['position'])));length=math.hypot(*delta)
     desired=tuple(v+(x/length if length>0 else 0.)*min(length*.7,55.) for x,v in zip(delta,velocity))

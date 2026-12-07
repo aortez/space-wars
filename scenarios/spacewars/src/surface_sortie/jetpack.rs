@@ -203,7 +203,7 @@ impl SurfaceSortieState {
         #[cfg(feature = "sensor-profile")]
         let _profile = super::sensor_profile::Scope::new("jetpack_navigation_with_ground");
         let pilot = &self.pilots[player];
-        let pack = pilot.body.as_ref().and_then(|body| body.jetpack());
+        let pack = pilot.body().and_then(|body| body.jetpack());
         let charge = pack.map(|p| p.charge).or(pilot.jetpack_charge)?;
         let surveyed = self.location(player) == PilotLocation::OnFoot
             && !self.world.physics.material_queries_dirty
@@ -231,7 +231,7 @@ impl SurfaceSortieState {
         for pilot in &mut self.pilots {
             if pilot.jetpack_charge.is_none() {
                 pilot.jetpack_charge = Some(1.0);
-                if let Some(body) = &mut pilot.body {
+                if let Some(body) = pilot.body_mut() {
                     assert!(body.equip_jetpack(1.0));
                 }
             }
@@ -250,10 +250,7 @@ impl SurfaceSortieState {
                 bearing: 0,
             }),
         );
-        let pack = self.pilots[player]
-            .body
-            .as_ref()
-            .and_then(|body| body.jetpack());
+        let pack = self.pilots[player].body().and_then(|body| body.jetpack());
         let surveyed = pilot.queries_ready && (pilot.tick + player as u64 * 15).is_multiple_of(30);
         let plan = if surveyed {
             self.crossing_plan(player, direction)

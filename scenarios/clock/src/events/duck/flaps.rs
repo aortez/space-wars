@@ -210,13 +210,14 @@ impl DuckEvent {
             let closing = requested < old.open;
             let mut hold = None;
             let step = if closing {
-                1.0 / 24.0
+                self.flap_step()
             } else {
                 1.0 / OPENING_TICKS as f32
             };
             // A delayed closing request resumes from the held pose, never from
-            // an expired animation deadline. The exit's normal opening is 24 ticks.
-            let step = if side == 1 { 1.0 / 24.0 } else { step };
+            // an expired animation deadline. The exit opens as fast as a flap
+            // closes.
+            let step = if side == 1 { self.flap_step() } else { step };
             let mut open = old.open + (requested - old.open).clamp(-step, step);
             if (open - requested).abs() < 1e-6 {
                 open = requested;

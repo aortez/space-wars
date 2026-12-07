@@ -90,7 +90,7 @@ impl SurfaceSortieState {
         if !p.queries_ready || p.location != PilotLocation::OnFoot {
             return None;
         }
-        let body = self.pilots.get(player)?.body.as_ref()?;
+        let body = self.pilots.get(player)?.body()?;
         let physics = &self.world.physics.world;
         let snapshot = body.snapshot(physics)?;
         let spec = Self::spec();
@@ -218,7 +218,7 @@ mod tests {
             .material_ground_ray(0, state.world.planets[0].position + up * 80.0, -up, 100.0)
             .unwrap();
         let spec = SurfaceSortieState::spec();
-        state.pilots[0].body = Some(
+        state.pilots[0].set_on_foot(
             SpacelingAssembly::insert(
                 &mut state.world.physics.world,
                 pilot_physics_id(PlayerId::PLAYER_1),
@@ -328,7 +328,7 @@ mod tests {
                     .physics
                     .world
                     .set_velocity(body.body(), Vec2::ZERO, 0.0, true);
-                state.pilots[0].body = Some(body);
+                state.pilots[0].set_on_foot(body);
                 state.pilots[0].controls_armed = true;
                 // Establish settled contacts before automatic recovery starts;
                 // this case specifically exercises an explicit get-up press.
@@ -417,7 +417,7 @@ mod tests {
             .physics
             .world
             .set_velocity(body.body(), Vec2::ZERO, 0.0, true);
-        state.pilots[0].body = Some(body);
+        state.pilots[0].set_on_foot(body);
         state.pilots[0].controls_armed = true;
         for _ in 0..120 {
             SurfaceSortieScenario::step(&mut state, &[], dt);

@@ -1,6 +1,7 @@
 //! Isolated deep-tank drain: the Aquarium actuator and shared water renderer,
 //! without fish, glyphs, sources or end-of-event reclamation.
 use super::*;
+use crate::events::aquarium::MAX_WATER_PARCELS as AQUARIUM_PARCELS;
 use crate::floor::responsive::{FloorShape, ResponsiveFloor};
 use crate::layout::Layout;
 
@@ -17,7 +18,7 @@ impl RetainedDrainFixture {
     }
 
     fn with_shapes(depth: f64, retain_spill_shapes: bool) -> Self {
-        Self::with_budget(depth, retain_spill_shapes, 128)
+        Self::with_budget(depth, retain_spill_shapes, AQUARIUM_PARCELS)
     }
 
     fn with_budget(depth: f64, retain_spill_shapes: bool, max_parcels: usize) -> Self {
@@ -29,7 +30,7 @@ impl RetainedDrainFixture {
                 exit_y: -200.0,
                 max_parcels,
                 retain_spill_shapes,
-                ..Default::default()
+                ..crate::floor::responsive::water_config(Layout::new(800.0 / 480.0))
             },
             shape.pools().into(),
         )
@@ -56,8 +57,14 @@ impl RetainedDrainFixture {
     }
 
     pub fn step(&mut self, dt: f64) {
-        self.floor
-            .step_retained(&mut self.water, dt, 355.0, 1.0, None);
+        self.floor.step_retained(
+            &mut self.water,
+            dt,
+            355.0,
+            1.0,
+            None,
+            f64::from(Layout::new(800.0 / 480.0).room_pace()),
+        );
         self.water.step(dt).unwrap();
     }
 
@@ -114,9 +121,15 @@ mod tests {
         // Both representations must conserve water and drain at bounded cost.
         // Retained sheets now collide on their actual outlines, so their
         // mixing schedule intentionally differs from velocity-normal boxes.
-        for ((hz, capacity), retain) in [(30, 128), (60, 128), (120, 256), (120, 128)]
-            .into_iter()
-            .flat_map(|hz| [false, true].map(|r| (hz, r)))
+        let enough = 2 * AQUARIUM_PARCELS;
+        for ((hz, capacity), retain) in [
+            (30, AQUARIUM_PARCELS),
+            (60, AQUARIUM_PARCELS),
+            (120, enough),
+            (120, AQUARIUM_PARCELS),
+        ]
+        .into_iter()
+        .flat_map(|hz| [false, true].map(|r| (hz, r)))
         {
             let mut peaks = Vec::new();
             for (name, depth) in RETAINED_DEPTHS {
@@ -125,12 +138,14 @@ mod tests {
                 let mut peak: f64 = 0.0;
                 let mut released = false;
                 let mut mixed = false;
-                for _ in 0..8 * hz {
+                // 16 s at the world's pull on the HyperPixel; 8 s were enough
+                // at the room's old one.
+                for _ in 0..16 * hz {
                     f.step(1.0 / f64::from(hz));
                     peak = peak.max(f.angle_degrees());
                     let stats = f.water.stats();
                     assert_eq!(stats.reclaimed, 0.0);
-                    if hz <= 60 || capacity == 256 {
+                    if hz <= 60 || capacity == enough {
                         assert_eq!(stats.capacity_limited_ticks, 0, "{name}, {hz} Hz");
                         assert_eq!(f.floor.deferrals, 0, "{name}, {hz} Hz");
                     }
@@ -157,7 +172,7 @@ mod tests {
                 );
                 // The shallow load opens only a small crack and drains slowly.
                 let minimum = if name == "shallow" { 0.25 } else { 0.75 };
-                if hz <= 60 || capacity == 256 {
+                if hz <= 60 || capacity == enough {
                     assert!(
                         f.water.stats().drained > f.water.stats().injected * minimum,
                         "{name}, {hz} Hz: {:?}",

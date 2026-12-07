@@ -47,6 +47,8 @@ pub(crate) use view::DuckView;
 #[cfg(test)]
 mod water_tests;
 
+#[cfg(test)]
+pub(crate) use controller::PACE_PULL;
 use controller::{Controller, CourseContext};
 // The actuator the chess duck walks with as well.
 pub(crate) use controller::{Command, Gait, Movement, Observation};
@@ -67,9 +69,17 @@ use crate::arena::{ClockArena, Owner, PanelAuthority, ids::canonical};
 use crate::floor::responsive::ResponsiveFloor;
 use crate::layout::Layout;
 
-pub const DUCK_TICKS: u64 = 35 * 60;
-const EXIT_DELAY_TICKS: u64 = 20 * 60;
+/// How long a visit lasts at most, and how long into it its exit appears: 35
+/// and 20 seconds at the duck's full pace, and 1.95 times as long at the pace
+/// it keeps at the room's pull on the three displays.
+pub const DUCK_TICKS: u64 = 68 * 60;
+const EXIT_DELAY_TICKS: u64 = 39 * 60;
 const OPENING_TICKS: u64 = 36;
+/// How long the entrance stays open once the duck is in, and how long a flap
+/// takes to close or the exit to open, in ticks at the duck's full pace. The
+/// duck's stunts at its doors are timed to them, so they keep its pace.
+const DOOR_HOLD_TICKS: u32 = 20;
+const DOOR_SWING_TICKS: u32 = 24;
 const RESET_TICKS: u64 = 30;
 pub(crate) const DT: f32 = 1.0 / 60.0;
 const DUCK_ENTITY: PhysicsId = PhysicsId::new(canonical::DUCK.start);
@@ -149,6 +159,7 @@ impl DuckEvent {
             Some((session_id, seat)),
             1.0,
             OPENING_TICKS + PLAYER_EXIT_DELAY_TICKS,
+            &scene.movement,
         ));
         scene
     }
@@ -184,6 +195,7 @@ impl DuckEvent {
             Some((session_id, seat)),
             self.controller.facing(),
             exit_at_tick,
+            &self.movement,
         ));
         if let Some(world) = world {
             self.insert_entrance_wall(world);
@@ -197,8 +209,9 @@ impl DuckEvent {
 
     pub fn dive_meter(&self) -> Option<(f32, bool)> {
         let player = self.player.as_ref()?;
-        (player.dive_ticks_left < player_control::DIVE_TICKS).then_some((
-            player.dive_ticks_left as f32 / player_control::DIVE_TICKS as f32,
+        let full = self.movement.ticks(player_control::DIVE_TICKS);
+        (player.dive_ticks_left < full).then_some((
+            player.dive_ticks_left as f32 / full as f32,
             player.dive_recharging,
         ))
     }
@@ -212,7 +225,7 @@ impl DuckEvent {
         self.terrain.direction = geometry.direction;
         self.terrain.course = Some(geometry.course.clone());
         self.adopt_frame();
-        self.movement = Movement::new(self.width, self.radius);
+        self.fit_movement();
     }
 
     #[cfg(test)]
@@ -317,7 +330,17 @@ impl DuckEvent {
             .radius
             .min((self.layout.face_origin.y - self.layout.floor_y - 4.0) / 10.5);
         self.adopt_frame();
-        self.movement = Movement::new(self.width, self.radius);
+        self.fit_movement();
+    }
+
+    /// Move as a duck of this frame does. A player's duck, new to it, has a
+    /// full dive at its pace.
+    fn fit_movement(&mut self) {
+        self.movement = Movement::new(self.width, self.radius, crate::arena::gravity(self.layout));
+        let full = self.movement.ticks(player_control::DIVE_TICKS);
+        if let Some(player) = &mut self.player {
+            player.dive_ticks_left = full;
+        }
     }
 
     /// Copy the terrain's frame into the character's.
@@ -349,7 +372,11 @@ impl DuckEvent {
             width: terrain.width,
             radius: terrain.radius,
             direction: terrain.direction,
-            movement: Movement::new(terrain.width, terrain.radius),
+            movement: Movement::new(
+                terrain.width,
+                terrain.radius,
+                crate::arena::gravity(terrain.layout),
+            ),
             terrain,
             arena_claimed: false,
             entry_arena_opacity: None,
@@ -373,7 +400,6 @@ impl DuckEvent {
         if arena.holds(Owner::Visit) {
             return arena.world_mut().unwrap();
         }
-        let gravity = Vec2::new(0.0, -self.movement.gravity);
         debug_assert_eq!(
             (self.width, self.radius, self.direction),
             (
@@ -395,16 +421,13 @@ impl DuckEvent {
             count + usize::from(self.player.is_some()) + usize::from(self.brain_driven())
         };
         let world = if arena.idle() {
-            let config = crate::arena::world_config(gravity, self.radius);
+            let config = crate::arena::mechanics_config(self.layout);
             arena.build(Owner::Visit, PhysicsWorld::new(config))
         } else {
-            // The visit's movement is calibrated for its own gravity, and the
-            // solver's tolerances for its character's size, as in a world it
-            // built. Residents take their own back once it has gone.
-            let world = arena.claim(Owner::Visit);
-            assert!(world.set_gravity(gravity) && world.set_length_unit(self.radius));
-            world
+            arena.claim(Owner::Visit)
         };
+        // The duck moves at the room's pull, which every arena world has.
+        debug_assert_eq!(world.gravity().y, -self.movement.gravity);
         world.reserve(count + 2, count + 2, 0);
         self.terrain.insert_bodies(world);
         if self.player.is_some() {
@@ -533,6 +556,11 @@ impl DuckEvent {
         })
     }
 
+    /// `ticks` at the duck's full pace, at its pace, as the visit counts them.
+    fn paced(&self, ticks: u32) -> u64 {
+        u64::from(self.movement.ticks(ticks))
+    }
+
     pub fn grounded(&self, world: &PhysicsWorld) -> bool {
         if self.ledge_attached() {
             return false;
@@ -628,7 +656,8 @@ impl DuckEvent {
                     .course
                     .as_ref()
                     .is_none_or(|_| self.supported_surface(world) == Some(0));
-            self.controller.notice_exit(self.tick, near_wall);
+            self.controller
+                .notice_exit(self.tick, near_wall, &self.movement);
         }
         self.decide_player_ledge();
         self.decide_automatic_ledge(world);
@@ -968,13 +997,34 @@ impl DuckEvent {
     fn requested_door_openness(&self) -> (f32, f32) {
         match self.phase {
             EventPhase::Opening => (self.phase_tick as f32 / OPENING_TICKS as f32, 0.0),
-            EventPhase::Running => (
-                (1.0 - self.phase_tick.saturating_sub(20) as f32 / 24.0).max(0.0),
+            EventPhase::Running => (self.entrance_request(self.phase_tick), 0.0),
+            EventPhase::Exiting => (
                 0.0,
+                (self.phase_tick as f32 / self.movement.ticks(DOOR_SWING_TICKS) as f32).min(1.0),
             ),
-            EventPhase::Exiting => (0.0, (self.phase_tick as f32 / 24.0).min(1.0)),
             _ => (0.0, 0.0),
         }
+    }
+
+    /// How far open the entrance is asked to be `tick` ticks after the duck
+    /// came in: open while it settles, then closing behind it.
+    fn entrance_request(&self, tick: u64) -> f32 {
+        let hold = u64::from(self.movement.ticks(DOOR_HOLD_TICKS));
+        let swing = self.movement.ticks(DOOR_SWING_TICKS) as f32;
+        (1.0 - tick.saturating_sub(hold) as f32 / swing).max(0.0)
+    }
+
+    /// The most a flap turns in a tick, but for the entrance's opening. While
+    /// the duck is in, a flap swings at its pace, as its stunts at the doors
+    /// are timed to them. Once it has gone, the doors close as fast as at its
+    /// full pace, within the reset.
+    fn flap_step(&self) -> f32 {
+        let swing = if self.phase == EventPhase::Resetting {
+            DOOR_SWING_TICKS
+        } else {
+            self.movement.ticks(DOOR_SWING_TICKS)
+        };
+        1.0 / swing as f32
     }
 
     /// Convert entrance-relative course/planner coordinates to the shared world.

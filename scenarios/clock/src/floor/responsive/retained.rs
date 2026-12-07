@@ -25,6 +25,8 @@ impl FloorShape {
 }
 
 impl ResponsiveFloor {
+    /// One step of the panels under the water's load, at the room's `pace`,
+    /// `Layout::room_pace`.
     pub fn step_retained(
         &mut self,
         water: &mut WaterWorld,
@@ -32,6 +34,7 @@ impl ResponsiveFloor {
         full_depth: f64,
         film_depth: f64,
         hull: Option<(Vec2, f64)>,
+        pace: f64,
     ) {
         let s = self.shape;
         // Departing airborne water no longer loads the floor. Measure volume
@@ -46,11 +49,15 @@ impl ResponsiveFloor {
         let bulk = ((self.load - film_depth) / (full_depth - film_depth)).clamp(0.0, 1.0);
         let target = s.opening_for_angle(FILM_ANGLE * film + (FULL_ANGLE - FILM_ANGLE) * bulk);
         let difference = target - self.opening;
-        let desired_speed = (difference / dt).clamp(-1.4, 1.4);
+        // The panels follow the load at up to 0.645 of their travel a second on
+        // the cabinet: 1.4 at the room's old pull, slowed by 2.17 as the water
+        // is, and going with the room's pace elsewhere.
+        let desired_speed = (difference / dt).clamp(-0.645 * pace, 0.645 * pace);
         // Bound acceleration of the moving lip, including the slope change
         // from horizontal retraction. A steady speed need not restart from
         // rest every frame, as the old quasi-static movement bound required.
-        let acceleration = 400.0 * 0.35 * (1.0 - s.max_gap / s.half_width).powi(2) / s.max_drop;
+        let acceleration =
+            water.gravity() * 0.35 * (1.0 - s.max_gap / s.half_width).powi(2) / s.max_drop;
         let speed = self.opening_speed
             + (desired_speed - self.opening_speed).clamp(-acceleration * dt, acceleration * dt);
         let next = self.opening + (speed * dt).clamp(difference.min(0.0), difference.max(0.0));
@@ -105,13 +112,13 @@ mod tests {
             12.0,
         ));
         for _ in 0..30 {
-            floor.step_retained(&mut water, dt, 350.0, 1.0, hull);
+            floor.step_retained(&mut water, dt, 350.0, 1.0, hull, 1.0);
             water.step(dt).unwrap();
             assert_eq!(floor.opening, 0.6);
         }
         assert_eq!(floor.clearance_holds, 30);
         for _ in 0..120 {
-            floor.step_retained(&mut water, dt, 350.0, 1.0, None);
+            floor.step_retained(&mut water, dt, 350.0, 1.0, None, 1.0);
             water.step(dt).unwrap();
         }
         assert_eq!(floor.opening, 0.0);

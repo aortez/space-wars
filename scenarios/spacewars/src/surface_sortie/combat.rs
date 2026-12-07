@@ -352,7 +352,10 @@ impl SurfaceSortieState {
         let ship = &self.world.ships[p.vehicle.0];
         let target = self.pilots.iter().enumerate().find_map(|(seat, other)| {
             let target = &self.world.ships[other.vehicle.0];
-            if seat == player || other.vitals.is_some_and(|v| !v.alive()) {
+            // The bots have no answer to a tank yet, so an opponent in one is
+            // no target.
+            if seat == player || other.vitals.is_some_and(|v| !v.alive()) || other.tank().is_some()
+            {
                 return None;
             }
             let (motion, entity, health) =
@@ -400,14 +403,14 @@ impl SurfaceSortieState {
                 owner: other.owner,
                 health,
                 health_fraction: health
-                    / if other.body.is_some() {
+                    / if other.on_foot() {
                         match_rules::PILOT_HEALTH
                     } else if target.form == ShipForm::EscapePod {
                         match_rules::POD_HULL_HEALTH
                     } else {
                         target.life_max.max(1.0)
                     },
-                ship_form: other.body.is_none().then_some(target.form),
+                ship_form: (!other.on_foot()).then_some(target.form),
                 visible,
                 ground_occluded,
                 motion: PilotMotion {

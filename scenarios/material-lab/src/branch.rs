@@ -1,50 +1,61 @@
-//! The branch cases on ordinary steps: a wood branch joined to the side of a
-//! fixed trunk holds a weight near its tip. A safe load never charges the
-//! joint; an overload drains its capacity until it severs, and the branch
-//! falls with the weight. In Branch gives way the joint is a rigid weld. In
-//! Branch bends it is a hinge with the beam's bending stiffness, so the branch
-//! sags under its load and springs back when the load is lifted.
+//! The branch cases on ordinary steps, at the world's scale: a wood branch
+//! joined to the side of a fixed trunk holds a rock near its tip, in the
+//! ground's pull. A safe load never charges the joint; an overload drains its
+//! capacity until it severs, and the branch falls with the rock. In Branch
+//! gives way the joint is a rigid weld. In Branch bends it is a hinge with the
+//! branch's bending stiffness, so the branch sags under its load and springs
+//! back when the load is lifted.
 use crate::{BRANCH_CHECKPOINT_STEP, Case, Load, MaterialLabState, Phase, scene};
 use engine_core::Vec2;
-use engine_material::{Beam, Connection, FailureMode, Material, WOOD};
+use engine_material::{Beam, Connection, FailureMode, Material, ROCK, WOOD};
+use engine_rapier::SURFACE_GRAVITY;
 use engine_rapier::world::{
     BodyKind, BodySpec, ColliderMassProperties, ColliderSpec, ConnectionLoadSample, ConnectionSpec,
     JointId, JointRole, PhysicsWorld, PhysicsWorldConfig,
 };
 use serde::Serialize;
 
-/// Heavy load is the weight's own weight under this gravity.
-pub const GRAVITY: f32 = 400.0;
-pub const BRANCH_MASS: f32 = 37.0;
-/// The load controls set the weight's gravity scale, never its mass.
-pub const WEIGHT_MASS: f32 = 37.0;
+/// The branch's represented depth, m: its section is half a meter square.
+pub const BRANCH_DEPTH: f32 = 0.5;
+/// The branch's mass, t: its cubic meter of wood.
+pub const BRANCH_MASS: f32 = WOOD.density * 4.0 * BRANCH_HALF.x * BRANCH_HALF.y * BRANCH_DEPTH;
+/// The rock's mass, t: a cube of rock a meter on a side. The load controls
+/// set how much of its weight bears on the branch, never its mass.
+pub const WEIGHT_MASS: f32 = ROCK.density * 8.0 * WEIGHT_HALF.x * WEIGHT_HALF.y * WEIGHT_HALF.x;
+/// The rock's whole weight, kN: the heavy load.
+pub const ROCK_WEIGHT: f32 = WEIGHT_MASS * SURFACE_GRAVITY;
 /// The run ends this many steps after the weld severs, or at the case's
-/// observation window.
-pub const FALL_STEPS: u32 = 384;
-/// The bending branch's step: a displayed update shows a quarter of its
-/// time, so it swings slowly enough to follow.
+/// observation window: 0.44 s, in which the branch falls 1.76 m.
+pub const FALL_STEPS: u32 = 1810;
+/// Once the weld severs, a displayed update shows this many steps, so the
+/// fall takes six seconds on screen rather than thirty.
+pub const FALL_STEPS_PER_UPDATE: u32 = 5;
+/// The bending branch's step.
 pub const BEND_DT: f32 = 1.0 / 240.0;
-/// The bending branch pauses here, after 2 s of its first swings under its
-/// own weight.
-pub const BEND_CHECKPOINT_STEP: u32 = 480;
+/// A displayed update shows this many of the bending branch's steps, so it
+/// swings in real time.
+pub const BEND_STEPS_PER_UPDATE: u32 = 4;
+/// The bending branch pauses here, 2.5 s in, near the bottom of its second
+/// swing under its own weight.
+pub const BEND_CHECKPOINT_STEP: u32 = 600;
 /// The bending branch's observation window: a minute of its time.
 pub const BEND_WINDOW: u32 = 14400;
-/// The bending run ends this many steps after its hinge severs. The branch
-/// is already swinging down fast, so it falls past the trunk's foot, into
-/// the controls drawn below, on the tenth.
-pub const BEND_FALL_STEPS: u32 = 9;
+/// The bending run ends this many steps after its hinge severs, about when
+/// the branch, already swinging down, falls past the trunk's foot, into the
+/// controls drawn below.
+pub const BEND_FALL_STEPS: u32 = 40;
 /// Body roles: the trunk, the branch and the weight.
 pub(crate) const TRUNK: u64 = 0;
 pub(crate) const BRANCH: u64 = 1;
 pub(crate) const WEIGHT: u64 = 2;
-/// The branch reaches four along +x from its root at the origin, on the
-/// trunk's face, and is half a unit high.
+/// The branch reaches 4 m along +x from its root at the origin, on the
+/// trunk's face, and is half a meter high.
 pub const BRANCH_HALF: Vec2 = Vec2::new(2.0, 0.25);
 /// The trunk reaches 1.5 above the root and 2.5 below, past where the branch
 /// falls to.
 pub const TRUNK_HALF: Vec2 = Vec2::new(0.5, 2.0);
 pub const TRUNK_CENTER: Vec2 = Vec2::new(-0.5, -0.5);
-/// The weight rests on the branch's top face with its center 3.5 out.
+/// The rock rests on the branch's top face with its center 3.5 m out.
 pub const WEIGHT_HALF: Vec2 = Vec2::new(0.5, 0.5);
 pub const WEIGHT_REACH: f32 = 3.5;
 
@@ -70,11 +81,11 @@ fn fastening_id() -> JointId {
     JointId::new(scene::body(WEIGHT).entity, JointRole::new(1))
 }
 
-/// The weld's beam: the branch's height and length, with a represented depth
-/// that sets wood's safe moment at 58667, just under twice the moment of the
-/// branch's own weight.
+/// The weld's and the hinge's beam: the branch's own section and length.
+/// Wood's safe moment there is 114.6 kN·m, over five times the moment of the
+/// branch's own weight, so it is the rock that loads it.
 pub fn beam() -> Beam {
-    Beam::new(256.0, 2.0 * BRANCH_HALF.y, 2.0 * BRANCH_HALF.x)
+    Beam::new(BRANCH_DEPTH, 2.0 * BRANCH_HALF.y, 2.0 * BRANCH_HALF.x)
 }
 
 /// The undamaged weld.
@@ -82,33 +93,20 @@ pub fn weld() -> Connection {
     Connection::new(WOOD, beam()).unwrap()
 }
 
-/// The hinge's beam: the weld's, with a represented depth of 320 that sets
-/// wood's safe moment at 73333, just under two and a half times the moment of
-/// the branch's own weight. Released level, a branch swings down to nearly twice
-/// the bend it comes to rest at, so the shallower weld's beam would swing to
-/// the edge of its safe moment.
-fn bending_beam() -> Beam {
-    Beam::new(320.0, 2.0 * BRANCH_HALF.y, 2.0 * BRANCH_HALF.x)
-}
-
 /// The undamaged hinge.
 pub fn hinge() -> Connection {
-    Connection::new(WOOD, bending_beam()).unwrap()
+    Connection::new(WOOD, beam()).unwrap()
 }
 
-/// The gravity scale that gives the weight `load`.
-fn scale(load: Load) -> f32 {
-    load.weight() / (WEIGHT_MASS * GRAVITY)
-}
-
-/// The trunk, the branch welded or hinged to it and the weight on the branch.
+/// The trunk, the branch welded or hinged to it and the rock on the branch.
 /// The welded branch starts under the light load. The bending branch starts
 /// with its load released, so that only its own weight swings it down from
-/// level, and its weight is fastened on, so that it rides each swing rather
-/// than being thrown off as the branch springs back.
+/// level, and its rock is fastened on, so that it rides each swing rather
+/// than being thrown off as the branch springs back. The load controls set
+/// the rock's gravity scale to their share of its weight.
 pub(crate) fn build(bends: bool) -> PhysicsWorld {
     let mut world = PhysicsWorld::new(PhysicsWorldConfig {
-        gravity: Vec2::new(0.0, -GRAVITY),
+        gravity: Vec2::new(0.0, -SURFACE_GRAVITY),
         ..Default::default()
     });
     insert(
@@ -140,7 +138,7 @@ pub(crate) fn build(bends: bool) -> PhysicsWorld {
         1.0,
     );
     let load = if bends { Load::Released } else { Load::Light };
-    world.set_gravity_scale(scene::body(WEIGHT), scale(load), false);
+    world.set_gravity_scale(scene::body(WEIGHT), load.share(), false);
     if bends {
         world
             .insert_connection(
@@ -217,7 +215,7 @@ pub struct Placement {
 /// state.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Branch {
-    /// The weight's load on the branch.
+    /// The rock's load on the branch, kN.
     pub tip_load: f32,
     /// The load the joint carried in the last step, or in the step that
     /// severed it.
@@ -244,9 +242,25 @@ pub struct Branch {
 }
 
 impl MaterialLabState {
-    /// One ordinary step. The joint charges itself, and a severing pauses the
-    /// lab before the branch falls.
+    /// One displayed update: one ordinary step, or a few once the weld has
+    /// severed and in the bending case. It ends early where the lab pauses.
     pub(crate) fn advance_branch(&mut self) {
+        let steps = if self.case == Case::BranchBends {
+            BEND_STEPS_PER_UPDATE
+        } else if self.severed_at.is_some() {
+            FALL_STEPS_PER_UPDATE
+        } else {
+            1
+        };
+        for _ in 0..steps {
+            if self.step_branch() {
+                break;
+            }
+        }
+    }
+    /// One ordinary step. The joint charges itself, and a severing pauses the
+    /// lab before the branch falls. Answers whether the lab paused.
+    pub(crate) fn step_branch(&mut self) -> bool {
         let (checkpoint, fall) = if self.case == Case::BranchBends {
             (BEND_CHECKPOINT_STEP, BEND_FALL_STEPS)
         } else {
@@ -254,22 +268,22 @@ impl MaterialLabState {
         };
         self.world.step(self.case.dt());
         self.steps += 1;
+        let mut pause = self.steps == checkpoint;
         if self.world.severed_connections().contains(&weld_id()) {
             self.severed_at = Some(self.steps);
             self.record(self.elapsed(), "Severed");
-            self.paused = true;
-        }
-        if self.steps == checkpoint {
-            self.paused = true;
+            pause = true;
         }
         let window = self.case.parameters().2;
         let end = self.severed_at.map_or(window, |at| (at + fall).min(window));
         if self.steps == end {
             self.stopped = Some("Run complete — restart or choose another case".into());
-            self.paused = true;
+            pause = true;
         }
+        self.paused |= pause;
+        pause
     }
-    /// Change the weight's gravity scale. A severed joint takes no more load.
+    /// Change the rock's gravity scale. A severed joint takes no more load.
     pub(crate) fn set_branch_load(&mut self, load: Load) -> Result<(), String> {
         if self.severed_at.is_some() {
             return Err(format!(
@@ -277,22 +291,23 @@ impl MaterialLabState {
                 self.joint_name()
             ));
         }
-        if self.weight() == load.weight() {
+        if self.weight() == load.share() * ROCK_WEIGHT {
             return Ok(());
         }
         if self.load_changes.len() == crate::MAX_DYNAMIC_COMPRESSION_LOAD_CHANGES {
             return Err("Load-change limit reached. Restart the case for a new run.".into());
         }
         self.world
-            .set_gravity_scale(scene::body(WEIGHT), scale(load), true);
+            .set_gravity_scale(scene::body(WEIGHT), load.share(), true);
         self.load_changes.push(crate::LoadChange {
             step: self.steps,
             load,
         });
         Ok(())
     }
+    /// The rock's load on the branch, kN.
     pub(crate) fn branch_weight(&self) -> f32 {
-        WEIGHT_MASS * GRAVITY * self.world.gravity_scale(scene::body(WEIGHT)).unwrap()
+        ROCK_WEIGHT * self.world.gravity_scale(scene::body(WEIGHT)).unwrap()
     }
     pub(crate) fn branch_phase(&self) -> Phase {
         let load = self.world.connection(weld_id()).unwrap().load;
@@ -316,7 +331,7 @@ impl MaterialLabState {
         if self.case == Case::BranchBends {
             return if self.severed_at.is_some() {
                 "The hinge has severed. Run to watch the branch fall."
-            } else if self.weight() == Load::Heavy.weight() {
+            } else if self.weight() == ROCK_WEIGHT {
                 "Run until the hinge gives way; the lab will pause."
             } else if self.steps < BEND_CHECKPOINT_STEP {
                 "Run to watch the branch sag and swing; the lab will pause."
@@ -328,7 +343,7 @@ impl MaterialLabState {
         }
         if self.severed_at.is_some() {
             "The weld has severed. Run to watch the branch fall."
-        } else if self.weight() == Load::Heavy.weight() {
+        } else if self.weight() == ROCK_WEIGHT {
             "Run until the weld gives way; the lab will pause."
         } else if self.steps < BRANCH_CHECKPOINT_STEP {
             "Run to watch the weld hold its load; the lab will pause."

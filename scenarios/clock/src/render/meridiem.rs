@@ -79,7 +79,7 @@ pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout
                 }
             }
         } else {
-            let t = state.phase_tick() as f32 / REFORMING_TICKS as f32;
+            let t = state.phase_tick() as f32 / event.reforming_ticks() as f32;
             let progress = t * t * (3.0 - 2.0 * t);
             for slot in 0..2 {
                 let source = event.letters().map(|letters| letters[slot]);
@@ -126,7 +126,8 @@ pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout
             let center = glyph.cell_center(layout, cell);
             let side = layout.pitch * PIXEL_SIZE;
             let progress = if melting {
-                crate::events::meltdown::reform_progress(state.phase_tick(), cell.y)
+                crate::events::meltdown::Lengths::at(layout)
+                    .reform_progress(state.phase_tick(), cell.y)
             } else {
                 1.0
             };

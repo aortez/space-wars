@@ -10,7 +10,8 @@ mod direct;
 mod plan;
 use plan::Return;
 
-// Includes approach, shared hang/climb, a readable perch and the return flight.
+// Includes approach, shared hang/climb, a readable perch and the return
+// flight, in ticks at the duck's full pace.
 pub(super) const BUDGET_TICKS: u32 = 240;
 pub(super) const PERCH_TICKS: u32 = 36;
 
@@ -93,7 +94,7 @@ impl DuckEvent {
             return None;
         }
         let departing = self.exit_visible();
-        if self.tick + u64::from(BUDGET_TICKS) >= DUCK_TICKS - RESET_TICKS
+        if self.tick + self.paced(BUDGET_TICKS) >= DUCK_TICKS - RESET_TICKS
             || (departing
                 && (!self.ledge.detour.active()
                     || (self.ledge.detour.stats.phase == DetourPhase::Approaching
@@ -104,7 +105,7 @@ impl DuckEvent {
         }
         if self.ledge.detour.active() {
             self.ledge.detour.stats.ticks += 1;
-            if self.ledge.detour.stats.ticks >= BUDGET_TICKS {
+            if self.ledge.detour.stats.ticks >= self.movement.ticks(BUDGET_TICKS) {
                 self.finish_flap_detour(Outcome::TimedOut);
                 return None;
             }
@@ -131,7 +132,7 @@ impl DuckEvent {
             DetourPhase::Pending => {
                 // Let the ordinary spawn settle. Never start a calibration
                 // jump while the selected entrance opportunity is pending.
-                if self.ledge.detour.age > 6 {
+                if self.ledge.detour.age > self.paced(6) {
                     self.finish_flap_detour(Outcome::Expired);
                     return None;
                 }
@@ -168,7 +169,7 @@ impl DuckEvent {
         match self.ledge.detour.stats.phase {
             DetourPhase::Approaching => {
                 let edge = self.ledge.detour.edge.unwrap();
-                if !edge.valid(self, world) || self.ledge.detour.age > 20 {
+                if !edge.valid(self, world) || self.ledge.detour.age > self.paced(DOOR_HOLD_TICKS) {
                     self.finish_flap_detour(Outcome::Expired);
                     return None;
                 }
@@ -189,7 +190,9 @@ impl DuckEvent {
                 }
                 let landing = self.ledge.detour.landing.unwrap();
                 self.ledge.detour.stats.perch_ticks += 1;
-                if !departing && self.ledge.detour.stats.perch_ticks < PERCH_TICKS {
+                if !departing
+                    && self.ledge.detour.stats.perch_ticks < self.movement.ticks(PERCH_TICKS)
+                {
                     if let Some(plan) = self.ledge.detour.direct {
                         return Some(self.direct_position_command(world, plan.perch_x, false));
                     }
@@ -252,7 +255,8 @@ impl DuckEvent {
         let distance = (landing.center.x - position.x) * self.direction;
         Command {
             gait: Gait::Pace(
-                (distance.abs() * 6.0).min(self.radius * 8.0) / self.movement.run_speed,
+                (distance.abs() * 6.0).min(self.radius * 8.0) * self.movement.pace
+                    / self.movement.run_speed,
             ),
             direction: distance.signum(),
             jump,

@@ -35,7 +35,7 @@ fn fish_complete_real_exits_and_water_balances_in_every_font_and_layout() {
     for aspect in [800.0 / 480.0, 1024.0 / 768.0, 480.0 / 800.0] {
         for font in ClockFont::ALL {
             let mut state = ready(aspect, 177, font);
-            for t in 1..AQUARIUM_TICKS {
+            for t in 1..aquarium_ticks(Layout::new(aspect)) {
                 state.advance_tick();
                 let e = event(&state);
                 if t < DRAIN_AT {
@@ -68,7 +68,7 @@ fn fish_complete_real_exits_and_water_balances_in_every_font_and_layout() {
                 }
                 let s = e.water.stats();
                 assert!(e.diagnostics().peak_water_parcels >= s.parcels);
-                assert!(e.diagnostics().peak_water_parcels <= 128);
+                assert!(e.diagnostics().peak_water_parcels <= MAX_WATER_PARCELS);
                 assert!(
                     (s.injected - s.pooled - s.in_flight - s.drained - s.reclaimed).abs()
                         < s.injected.max(1.0) * 1e-8
@@ -289,7 +289,8 @@ fn joining_leaving_and_rejoining_keep_the_same_water_fish_and_native_world() {
     assert_eq!(physics_activity().worlds, worlds);
     let next_session = state.player_duck_session();
     let (session_id, player) = next_session.unwrap();
-    while event(&state).tick < AQUARIUM_TICKS - 1 {
+    let length = aquarium_ticks(event(&state).layout);
+    while event(&state).tick < length - 1 {
         let before = state.player_duck_state();
         // The draining water would carry a duck that its player leaves alone
         // down the drain. This player paddles away from the drain, in the
@@ -318,10 +319,7 @@ fn joining_leaving_and_rejoining_keep_the_same_water_fish_and_native_world() {
             before
         );
     }
-    assert_eq!(
-        event(&state).diagnostics().native_steps,
-        AQUARIUM_TICKS - 1 - 720
-    );
+    assert_eq!(event(&state).diagnostics().native_steps, length - 1 - 720);
     state.advance_tick();
     assert!(state.aquarium_state().is_none());
     assert_eq!(state.player_duck_session(), next_session);
@@ -346,6 +344,10 @@ fn existing_player_keeps_course_controller_pose_and_world_and_releases_only_the_
     state.finish_event();
     state.toggle_player_duck(1);
     for _ in 0..120 {
+        state.advance_tick();
+    }
+    // The entrance closes behind the duck at its pace.
+    while !state.entrance_closed() {
         state.advance_tick();
     }
     let player = state.player_duck_state();
@@ -420,7 +422,10 @@ fn cancellation_resize_and_replacement_release_owned_resources_and_apply_deferre
         (FILL_TICKS + 240, EventPhase::Swimming),
         (FILL_TICKS + SWIM_TICKS + 100, EventPhase::Exiting),
         (DRAIN_AT + 200, EventPhase::Draining),
-        (DRAIN_AT + DRAIN_TICKS + 80, EventPhase::Clearing),
+        (
+            DRAIN_AT + drain_ticks(Layout::new(800.0 / 480.0)) + 80,
+            EventPhase::Clearing,
+        ),
     ] {
         let mut state = ready(800.0 / 480.0, tick, ClockFont::ALL[0]);
         for _ in 0..tick {

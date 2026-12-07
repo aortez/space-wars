@@ -172,7 +172,7 @@ fn responsive_meltdown_sweep_conserves_material_and_releases_its_floor() {
                 let mut previous_open = 0;
                 let mut saw_closing = false;
                 let mut splash_bursts = 0;
-                for elapsed in 0..510 {
+                for elapsed in 0..length(&state) {
                     assert_volume(&state);
                     assert_eq!(state.floor_mode(), ClockFloorMode::EventOwned);
                     let stats = state.meltdown_state().unwrap();

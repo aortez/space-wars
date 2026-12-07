@@ -179,7 +179,7 @@ impl JetpackCrossingPilot {
         if !p.controls_armed || !p.queries_ready {
             return a;
         }
-        if p.location != PilotLocation::OnFoot {
+        if matches!(p.location, PilotLocation::Aboard(_)) {
             if self.telemetry.crossings == 2 && self.telemetry.goal == CrossingGoal::Board {
                 self.telemetry.goal = CrossingGoal::Complete;
                 self.telemetry.completed_tick = Some(p.tick);

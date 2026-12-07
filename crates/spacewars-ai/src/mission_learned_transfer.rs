@@ -339,11 +339,13 @@ mod tests {
 
     #[test]
     fn the_stack_flies_the_published_leg_and_the_pilot_takes_the_handoff() {
+        // A match whose transfer passes no tank's reach, which the leg would
+        // leave to the pilot's own flight round it.
         let seat = 1;
-        let mut state = SurfaceSortieScenario::init_material_match(42);
+        let mut state = SurfaceSortieScenario::init_material_match(43);
         let context = BrainReset {
             actor: PlayerId::PLAYER_2,
-            episode_seed: 42,
+            episode_seed: 43,
         };
         let mut bot = MissionBot::new(MissionPolicy::Legacy, context, Default::default())
             .with_learned_transfer(true);
@@ -455,6 +457,72 @@ mod tests {
                 .iter()
                 .any(|e| e.kind == "arrived" && e.tick as usize <= handoff + 1)
         );
+    }
+
+    /// In match 42, the second seat's destination passes beside the
+    /// garrison's tank as the ship nears it. No transfer leg the stack is
+    /// given passes nearer the tank's barrel than a route goes, and the
+    /// pilot's own flight takes the ship while the line to its entry would.
+    #[test]
+    fn no_transfer_leg_passes_a_tanks_reach() {
+        let seat = 1;
+        let mut state = SurfaceSortieScenario::init_material_match(42);
+        let context = BrainReset {
+            actor: PlayerId::PLAYER_2,
+            episode_seed: 42,
+        };
+        let mut bot = MissionBot::new(MissionPolicy::Legacy, context, Default::default())
+            .with_learned_transfer(true);
+        let mut host = LearnedTransferHost::new(2).unwrap();
+        let margin = scenario_spacewars::tanks::GUARD_RANGE + 40.0;
+        let mut legs = 0;
+        let mut withheld = 0;
+        for _ in 0..90 * 60 {
+            let o = state.mission_observation_with_cadence(
+                seat,
+                bot.sensor_request(),
+                Default::default(),
+            );
+            let intent = bot.intent(&o);
+            let leg = bot.flight_leg();
+            let p = &o.local.combat.recovery.flight.pilot;
+            let crosses = |goal: Vec2| {
+                o.tanks
+                    .iter()
+                    .filter(|tank| tank.hostile && tank.planet.is_some())
+                    .any(|tank| {
+                        crate::landing_safety::distance_to_segment(
+                            tank.mount,
+                            p.ship.position,
+                            goal,
+                        ) < margin
+                    })
+            };
+            let flying = p.controls_armed
+                && p.ship_available
+                && p.landing.supported_feet == 0
+                && o.local.combat.recovery.flight.flight.enabled;
+            match leg {
+                Some(leg) if leg.kind == LegKind::Transfer => {
+                    legs += 1;
+                    assert!(!crosses(leg.goal), "tick {} {leg:?}", p.tick);
+                }
+                None if flying
+                    && bot.telemetry().goal == MissionGoal::Transfer
+                    && bot.telemetry().reason != Some("leaving a tank's reach") =>
+                {
+                    withheld += 1;
+                }
+                _ => {}
+            }
+            let actions = host.actions(seat, &mut state, leg, intent);
+            SurfaceSortieScenario::step(&mut state, &actions, STEP);
+            if legs > 0 && bot.telemetry().goal == MissionGoal::Capture {
+                break;
+            }
+        }
+        assert!(legs > 0);
+        assert!(withheld > 0);
     }
 
     /// The leg bookkeeping across a climb: a transfer withdrawn, a climb out

@@ -44,8 +44,14 @@ pub fn lanes(
 ) -> Option<[f32; 2]> {
     // Leave rounding room when the chosen world x travels through native units.
     let half = BEAM_HALF_WIDTH * scale + layout.pitch * 0.05 + 0.01;
-    let left = layout.bounds_min.x + layout.frame_width + half;
-    let right = layout.bounds_max.x - layout.frame_width - half;
+    // A lane runs through a gap in the face, never beside it. Every reading
+    // in every font leaves each half at least two gaps, and no resident that
+    // may share the arena with Tanks stands in them: the spider, the crows
+    // and a visit keep Tanks out, soil or a fixture's ball standing over the
+    // floor stands where the hills would, which keeps it out too, and the
+    // lanes need not be clear of a stranded spaceling.
+    let left = layout.face_origin.x;
+    let right = -layout.face_origin.x;
     let mut blocked = ink(layout, display);
     blocked.sort_by(|a, b| a[0].total_cmp(&b[0]));
     let mut free = Vec::new();
@@ -83,41 +89,32 @@ pub fn lanes(
                 }) {
                     return None;
                 }
-                let outer = x < layout.face_origin.x || x > -layout.face_origin.x;
-                Some((outer, (x - direction * LANDING_X * scale).abs(), x))
+                Some(((x - direction * LANDING_X * scale).abs(), x))
             })
-            .min_by(|(outer_a, distance_a, _), (outer_b, distance_b, _)| {
-                outer_a
-                    .cmp(outer_b)
-                    .then_with(|| distance_a.total_cmp(distance_b))
-            })
-            .map(|(_, _, x)| x)
+            .min_by(|(a, _), (b, _)| a.total_cmp(b))
+            .map(|(_, x)| x)
     });
     Some([candidates[0]?, candidates[1]?])
 }
 
-/// Full-width terrain, with two supported, unobstructed transport lanes.
+/// How high over the floor the duel's origin stands, in the duel's meters.
+const ORIGIN: f32 = 12.0;
+/// How high over the floor the hills reach, in the duel's meters: Scorched
+/// Earth's hills crest at most 0.1 m over the duel's origin.
+const HILLS_TOP: f32 = ORIGIN + 0.1;
+
+/// Full-width terrain at the camera's scale, with two supported, unobstructed
+/// transport lanes. The tanks are their own size on every display, so a
+/// display whose hills would not stand wholly under the field's top, 4
+/// world units under the face's underside, has no Tanks.
 pub fn placement(
     layout: Layout,
     display: DisplaySnapshot,
     world: Option<&PhysicsWorld>,
 ) -> Option<Placement> {
+    let scale = layout.meter();
     let width = layout.bounds_max.x - layout.bounds_min.x - 2.0 * layout.frame_width;
-    let height = layout.face_origin.y - layout.floor_y - 8.0;
-    let fit = (width / 108.0).min(height / 24.0).min(5.0);
-    [fit, fit * 0.8]
-        .into_iter()
-        .find_map(|scale| fit_placement(layout, display, world, scale))
-}
-
-fn fit_placement(
-    layout: Layout,
-    display: DisplaySnapshot,
-    world: Option<&PhysicsWorld>,
-    scale: f32,
-) -> Option<Placement> {
-    let width = layout.bounds_max.x - layout.bounds_min.x - 2.0 * layout.frame_width;
-    if scale < 0.75 {
+    if scale < 0.75 || layout.floor_y + HILLS_TOP * scale > super::field_top(layout) {
         return None;
     }
     let terrain_width = (width / (0.5 * scale)).ceil() as u32 + 2;
@@ -125,7 +122,7 @@ fn fit_placement(
         return None;
     }
     let low = Vec2::new(-width * 0.5, layout.floor_y + 0.5);
-    let high = Vec2::new(width * 0.5, layout.floor_y + 16.0 * scale);
+    let high = Vec2::new(width * 0.5, layout.floor_y + HILLS_TOP * scale);
     if world.is_some_and(|w| {
         !w.current_cuboid_is_clear(
             (low + high) * 0.5,
@@ -140,7 +137,7 @@ fn fit_placement(
     let spawn_x = lanes(layout, display, world, scale)?.map(|x| x / scale);
     let mut place = Placement::new(canonical::TANKS, BUDGET);
     place.scale = scale;
-    place.origin = Vec2::new(0.0, layout.floor_y + 12.0 * scale);
+    place.origin = Vec2::new(0.0, layout.floor_y + ORIGIN * scale);
     place.terrain_width = terrain_width;
     place.spawn_x = spawn_x;
     place.reserved_grains = 2 * DIRT_PER_TANK;

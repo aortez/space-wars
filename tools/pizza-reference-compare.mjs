@@ -20,7 +20,8 @@ assert(Number.isInteger(warmups) && warmups >= 0 && warmups <= 10);
 const reference = await realpath(referenceArg);
 const fixtureBytes = await readFile(fixturePath);
 const fixture = JSON.parse(fixtureBytes);
-assert.equal(fixture.fixture_version, 1);
+// Version 2 is in meters, 60 across the playfield's longest side.
+assert.equal(fixture.fixture_version, 2);
 assert.equal(fixture.ordinary, false, 'only exported mixed fixtures have matching initial bodies');
 assert.equal(fixture.field, false, 'the reference has no matching directional event');
 assert.notEqual(fixture.ccd_instrumented, true, 'query-instrumented Rust reports are not benchmarks');
@@ -92,13 +93,15 @@ try {
         world.max_balls = fixture.initial.limit;
         world.desiredBallCount = 0;
         world.shouldDrawBackground = false;
+        // allan.pizza's playfield is one unit across its longest side.
+        const field = 60;
         world.balls = fixture.initial_balls.map(item => {
           const f = Math.fround;
-          const ball = new Ball(f(item.x), f(item.y), f(item.radius), new vec3(...item.color.map(c => f(c) * 255)));
+          const ball = new Ball(f(item.x / field), f(item.y / field), f(item.radius / field), new vec3(...item.color.map(c => f(c) * 255)));
           ball.id = item.id;
-          ball.v.x = f(item.vx);
-          ball.v.y = f(item.vy);
-          ball.hp = f(item.hp);
+          ball.v.x = f(item.vx / field);
+          ball.v.y = f(item.vy / field);
+          ball.hp = f(item.hp / field);
           ball.is_moving = item.moving;
           ball.is_invincible = item.invincible;
           return ball;

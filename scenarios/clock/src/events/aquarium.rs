@@ -30,12 +30,21 @@ use rand::{Rng, SeedableRng, rngs::StdRng};
 pub const FILL_TICKS: u64 = 6 * 60;
 pub const SWIM_TICKS: u64 = 40 * 60;
 pub const EXIT_TICKS: u64 = 5 * 60;
-pub const DRAIN_TICKS: u64 = 12 * 60;
+/// How long the water drains on the cabinet: 12 s at the room's old pull of
+/// 85 m/s² there, and 2.17 times as long at the world's 18 m/s²,
+/// sqrt(85 / 18), so that the drain keeps its shape. Another display slows it
+/// by its own factor, `Layout::room_ticks`: 23.3 s on the HyperPixel and
+/// 38.8 s in portrait. The rest of the event keeps the world's time.
+pub const DRAIN_TICKS: u64 = 1562;
 pub const CLEAR_TICKS: u64 = 3 * 60;
+/// The whole event on the cabinet.
 pub const AQUARIUM_TICKS: u64 = FILL_TICKS + SWIM_TICKS + EXIT_TICKS + DRAIN_TICKS + CLEAR_TICKS;
 const DRAIN_AT: u64 = FILL_TICKS + SWIM_TICKS + EXIT_TICKS;
 const DT: f32 = 1.0 / 60.0;
 const LINER_ID: u64 = crate::arena::ids::canonical::AQUARIUM_LINER.start;
+/// The most parcels of water in flight: 128 at the room's old pull, and 2.17
+/// times as many at the world's, where each falls 2.17 times as long.
+pub(crate) const MAX_WATER_PARCELS: usize = 278;
 /// The colon's two cells, in face rows.
 const COLON_ROWS: [f32; 2] = [2.75, 6.25];
 /// The most cells Aquarium's solid digits hold: every digit cell, the
@@ -65,6 +74,16 @@ pub(crate) struct AquariumEvent {
     peak_water_parcels: usize,
 }
 
+/// How long the water drains at `layout`'s pace.
+pub(crate) fn drain_ticks(layout: Layout) -> u64 {
+    layout.room_ticks(DRAIN_TICKS)
+}
+
+/// The whole event at `layout`'s pace.
+pub(crate) fn aquarium_ticks(layout: Layout) -> u64 {
+    AQUARIUM_TICKS - DRAIN_TICKS + drain_ticks(layout)
+}
+
 pub(crate) fn fish_radius(layout: Layout) -> f32 {
     layout.pitch * 0.48
 }
@@ -85,9 +104,9 @@ impl AquariumEvent {
         let water = WaterWorld::new(
             WaterConfig {
                 exit_y: f64::from(layout.bounds_min.y - layout.pitch * 2.0) - shape.max_drop,
-                max_parcels: 128,
+                max_parcels: MAX_WATER_PARCELS,
                 retain_spill_shapes: true,
-                ..WaterConfig::default()
+                ..crate::floor::responsive::water_config(layout)
             },
             shape.pools().to_vec(),
         )
@@ -249,16 +268,17 @@ impl AquariumEvent {
                 f64::from(self.target_y) - self.floor.shape.floor_y,
                 f64::from(self.layout.pitch) * 0.05,
                 hull,
+                f64::from(self.layout.room_pace()),
             );
         }
         self.water
             .step(f64::from(DT))
             .expect("fixed aquarium water step");
         self.peak_water_parcels = self.peak_water_parcels.max(self.water.parcels().len());
-        if self.tick > DRAIN_AT + DRAIN_TICKS {
+        if self.tick > DRAIN_AT + drain_ticks(self.layout) {
             // Residual recovery is explicit in the ledger, separate from drain.
             self.water
-                .reclaim_fraction(1.0 / (AQUARIUM_TICKS - self.tick + 1) as f64)
+                .reclaim_fraction(1.0 / (aquarium_ticks(self.layout) - self.tick + 1) as f64)
                 .expect("bounded aquarium recovery");
         }
         if let Some(mut shared) = self.shared.take() {
@@ -279,7 +299,7 @@ impl AquariumEvent {
             self.school
                 .step(&self.water, self.layout, self.port, self.tick, None);
         }
-        self.tick >= AQUARIUM_TICKS
+        self.tick >= aquarium_ticks(self.layout)
     }
 
     /// A shared Aquarium after the arena's step: the school keeps clear of
@@ -297,7 +317,7 @@ impl AquariumEvent {
                     .and_then(|(duck, world)| duck.clearance_hull(world)),
             );
         }
-        self.tick >= AQUARIUM_TICKS
+        self.tick >= aquarium_ticks(self.layout)
     }
 
     pub fn phase(&self) -> EventPhase {
@@ -305,7 +325,7 @@ impl AquariumEvent {
             t if t < FILL_TICKS => EventPhase::Filling,
             t if t < FILL_TICKS + SWIM_TICKS => EventPhase::Swimming,
             t if t < DRAIN_AT => EventPhase::Exiting,
-            t if t < DRAIN_AT + DRAIN_TICKS => EventPhase::Draining,
+            t if t < DRAIN_AT + drain_ticks(self.layout) => EventPhase::Draining,
             _ => EventPhase::Clearing,
         }
     }
@@ -316,7 +336,7 @@ impl AquariumEvent {
             EventPhase::Swimming => FILL_TICKS,
             EventPhase::Exiting => FILL_TICKS + SWIM_TICKS,
             EventPhase::Draining => DRAIN_AT,
-            _ => DRAIN_AT + DRAIN_TICKS,
+            _ => DRAIN_AT + drain_ticks(self.layout),
         };
         self.tick - start
     }

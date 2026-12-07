@@ -302,6 +302,7 @@ fn a_failed_tank_leaves_once_as_wreckage_that_keeps_its_motion_and_the_round_goe
         id: tank,
         allegiance: GOVERNMENT,
         damage: hit,
+        chassis: Some(motions[0]),
     };
     assert_eq!(state.world.tank_losses, [loss]);
     let wreckage = &state.world.debris;

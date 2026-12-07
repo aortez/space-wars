@@ -10,9 +10,15 @@ Miuzei-specific HDMI timings or touchscreen wiring.
 Pi 4 cabinet testing verified USB boot, HDMI, joystick/action-button input,
 the side-button Escape/Enter menu controls, Falling/NES gameplay, speaker
 output, and the Sound panel. Two-player NES testing also confirmed that an
-attached USB gamepad controls P2 while the cabinet controls P1. The new image's
-Pi 5 profiles and power-button shutdown still need hardware validation;
-a successful build does not prove those behaviors.
+attached USB gamepad controls P2 while the cabinet controls P1.
+
+On a Pi 5, `sw-picade-3` was tested on 2026-12-06 with Nightly generation 32
+and the HAT's Pi 5 lines, shown below, added by hand. The overlay loaded; each
+joystick direction, the eight gamepad buttons, Enter and Escape sent their
+expected codes; and the HAT's speaker played a test tone. That image's hardware
+service refused the lines, so the game didn't run with the HAT. Playing on a
+Pi 5 Picade and power-button shutdown still need hardware validation; a
+successful build does not prove those behaviors.
 
 ## Hardware profiles
 
@@ -24,22 +30,47 @@ The same image includes three mutually exclusive profiles:
 | `hyperpixel` | HyperPixel 4.0 rectangular DPI, 90-degree rotation | Existing USB adapter (`Audio`) | Existing touchscreen/gamepads |
 | `picade` | HDMI, no rotation, advertised mode | Picade X HAT USB-C I2S speaker | Cabinet gamepad plus utility keys |
 
-The Picade HAT profile currently targets **Pi 4**, not Pi 5. The shared image
-supports Pi 5 with HDMI or HyperPixel; Pi 5 Picade HAT GPIO/I2S support needs its
-own hardware validation. Never combine the Picade and HyperPixel overlays:
-they use overlapping GPIO pins.
+`picade.txt` turns the HAT on under `[pi4]` only. A Pi 5 Picade turns it on
+with lines in its own selection file instead, shown below, because changing
+`picade.txt` would change the boot identity of every unit. Never combine the
+Picade and HyperPixel overlays: they use overlapping GPIO pins.
 
 The image defaults to generic HDMI. Flashing requires an explicit `--profile`.
 Selection lives in `/boot/spacewars-device.txt`, for example:
 
 ```text
 [all]
+include spacewars-profiles/hdmi.txt
+[all]
+```
+
+`--profile picade` writes the Picade include followed by the HAT's Pi 5 lines,
+which a Pi 4 skips:
+
+```text
+[all]
 include spacewars-profiles/picade.txt
+[all]
+[pi5]
+dtoverlay=picade,noactled
+dtparam=button1=304
+dtparam=button2=305
+dtparam=button3=308
+dtparam=button4=307
+dtparam=button5=310
+dtparam=button6=311
+dtparam=coin=314
+dtparam=start=315
 [all]
 ```
 
 This is also how to change profiles manually: select exactly one included file
-and reboot. Do not edit `config.txt` to add a second hardware overlay.
+and reboot. A Picade on a Pi 5 also needs the Pi 5 lines exactly as shown, last
+in the file; the hardware service and the OTA tools refuse it without them.
+Every image built before this support, including Release generation 31 and
+Nightly generation 32, refuses a selection with the Pi 5 lines, and its game
+doesn't start. To run such an image on a Pi 4 Picade, delete the lines after
+flashing. Do not edit `config.txt` to add a second hardware overlay.
 `spacewars-hardware.service` reads the same selection and writes the kiosk's
 display/audio environment under `/run/spacewars-hardware/hardware.env`.
 It does not execute the boot file as shell code. HyperPixel's existing

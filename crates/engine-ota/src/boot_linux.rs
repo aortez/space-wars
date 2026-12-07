@@ -240,8 +240,10 @@ impl Runtime {
         if kernel != format!("{}\n", self.kernel).as_bytes() {
             return Err(invalid("loaded kernel differs from the immutable boot set"));
         }
-        if self.profile != selection.profile
-            || (self.profile == "picade" && !self.physical.model.starts_with("Raspberry Pi 4 "))
+        // A Pi 5 Picade's HAT lines follow from the profile and the board, so
+        // the binding below needs only the profile file.
+        if self.profile != selection.hardware.profile
+            || !selection.hardware.supports(&self.physical.model)
         {
             return Err(invalid(
                 "loaded hardware profile differs from the selected supported profile",

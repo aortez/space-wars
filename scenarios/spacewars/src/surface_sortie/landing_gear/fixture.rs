@@ -135,7 +135,7 @@ pub fn gameplay_captures() -> [(&'static str, RenderFrame); 2] {
             dt,
         );
     }
-    assert!(state.pilots[0].body.is_some());
+    assert!(state.pilots[0].on_foot());
     let effects = state.world.ships[0].thrusters.as_ref().unwrap();
     assert_eq!(effects.output, thrusters::ThrusterOutput::default());
     assert_eq!(effects.trail_count(), 0);

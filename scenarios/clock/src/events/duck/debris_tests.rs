@@ -35,7 +35,7 @@ fn perched(
         duck.controller.speeds.push(duck.movement.run_speed);
         duck.controller
             .accelerations
-            .push(duck.movement.run_speed * 6.0);
+            .push(duck.movement.run_speed * 6.0 * duck.movement.pace);
     }
     duck.spawn();
     duck.enter(EventPhase::Running);

@@ -19,7 +19,8 @@ cargo run -p engine-client --profile ci -- --scenario material-lab
 The lab starts paused. Up/down selects a control; Space or the gamepad bottom
 face activates it. The controls are Run/Pause, Single step, Restart case, Next
 case, Save, Load, Release load (0), Apply light load (1850) and Apply heavy load
-(14800). Esc/Start opens the ordinary host pause menu. R restarts
+(14800). In the branch cases they bear none, a fifth or all of a rock's weight
+on the branch. Esc/Start opens the ordinary host pause menu. R restarts
 the lab with its default case. The scene renders through both vector and raster
 paths. It uses a labelled schematic with normal displacement magnified 20x;
 the displayed time, velocity, work, remaining capacity and permanent indentation
@@ -240,108 +241,111 @@ wood.
 
 **Branch gives way** shows a [connection load](material-connection-loads.md): a
 weld holds a safe load for nothing, drains under an overload and severs. The
-case steps the world normally under gravity 400. Ordinary steps refuse the
-native response while any joint exists, so this world has no loading regions;
-its material is the weld's.
+case steps the world normally, at the [world's scale](world-scale.md), under
+the ground's pull of 18 m/s². Ordinary steps refuse the native response while
+any joint exists, so this world has no loading regions; its material is the
+weld's.
 
 A fixed trunk holds a wood branch welded by its end to the trunk's side. The
-branch is four units long and half a unit high, with mass 37. A 37-mass weight
-rests on it with its center 3.5 out. The load controls set the weight's gravity
-scale, so Release load, Apply light load and Apply heavy load give it a weight
-of 0, 1850 and 14800 without changing its mass or contacts. The weld's beam is
-wood with the branch's height and length and a represented depth of 256. That
-puts its safe moment at 58667, just under twice the moment of the branch's
-own weight, and its capacity at 56320 (`toughness 110 * volume 512`).
+branch is 4 m long, 0.5 m high and 0.5 m deep: a cubic meter of wood, 0.6 t.
+A cube of rock a meter on a side, 2.5 t, rests on it with its center 3.5 m
+out. The load controls are the lab's dial for how much of the rock's weight
+bears on the branch. They set its gravity scale, so Release load, Apply light
+load and Apply heavy load give it none, a fifth or all of its 45 kN, without
+changing its mass or contacts. The weld's beam is the branch's own section and
+length. That puts its safe moment at 114.6 kN·m, over five times the 21.6
+kN·m of the branch's own weight, so it is the rock that loads it, and its
+capacity at 110 kJ (`toughness 110 * volume 1`).
 
 The case starts under the light load. The root carries the branch's weight at
-its center and the weight's at its reach, a moment of 36075 and a utilization
-of 0.62. From the eighth step the weld reads that moment within 0.06% and the
-shear within 0.16%, and it charges exactly nothing. The lab pauses at step 128
-(0.03125 s).
+its center and the rock's 9 kN at its reach, a moment of 53.1 kN·m and a
+utilization of 0.46. The rock takes 40 steps to settle its weight onto the
+branch. From then on the weld reads that moment within 0.23%, as the rock rocks
+slightly on its two contacts, and the shear within 0.07%, and it charges
+exactly nothing. The lab pauses at step 128 (0.03125 s).
 
-Choose Apply heavy load, then Run. The moment rises to 81400 and the
-utilization to 1.388. The weight takes a few steps to settle onto the branch;
-from the seventh step after the change, each step charges the law's 355.21
-within 0.34%. The weld severs at step 288 (0.0703125 s), 160 steps later:
-158.55 steps of the steady charge, plus the settling. The lab pauses with no
-capacity left, the phase reads Falling, and the history records Severed. Run
-then lets the branch fall with the weight. The run completes 384 steps later,
-at step 672 (0.1640625 s), when the branch has dropped 1.76, as in free
-fall.
+Choose Apply heavy load, then Run. The moment rises to 179.1 kN·m and the
+utilization to 1.563. The rock takes about 16 steps to press its whole weight
+onto the branch; from the 41st step after the change, each step charges the
+law's 1.008 kJ within 0.01%. The weld severs at step 242 (0.0591 s), 114
+steps later: 109.1 steps of the steady charge, plus the settling. The lab
+pauses with no capacity left, the phase reads Falling, and the history records
+Severed. Run then lets the branch fall with the rock. Once the weld has
+severed, each displayed update shows five steps rather than one, so the fall
+takes six seconds on screen rather than thirty. The run completes 1810 steps
+later, at step 2052 (0.501 s) and 362 updates on, when the branch has dropped
+1.76 m, as in free fall.
 
-The schematic draws the trunk, the branch and the weight to scale. The weld
+The schematic draws the trunk, the branch and the rock to scale. The weld
 across the root section is cyan while it holds, amber while an overload drains
-it and grey once it has severed, and an arrow over the weight shows its load.
+it and grey once it has severed, and an arrow over the rock shows its load.
 The table gives the root moment, the safe moment, the utilization, the shear,
 the capacity left, the work charged, the last step's charge, the time to
-failure and the branch's drop. Bars show the moment against the safe moment
-and the capacity left. Time to failure is the capacity left over the last
-step's charge, in seconds. Once the weight has settled it names the severing
-step to within 0.84 of a step, and while the load is safe it reads "never at
-this load".
+failure and the branch's drop, in kN, kN·m, kJ and meters. Bars show the
+moment against the safe moment and the capacity left. Time to failure is the
+capacity left over the last step's charge, in seconds. Once the rock has
+settled it names the severing step to within 0.43 of a step, and while the
+load is safe it reads "never at this load".
 
-Lifting the load partway through an overload stops the drain. The capacity
-spent stays spent, and the heavy load resumes the drain where it stopped. A
-weld relieved after 60 overloaded steps severs after 161 in all, one more than
-an unbroken overload, because the weight settles again. The load controls work
-after the first step, with up to 32 changes, as in the platen cases. A severed
-weld takes no more load. Pause, Single step and Save/Load work throughout, and
-Restart returns to an undamaged weld. The run ends at the case's 1024-step
-window if the weld never severs.
+Lifting the load partway through an overload stops the drain. The rock's press
+on the branch relaxes over a few steps, and the weld still charges in the
+first two. The capacity spent stays spent, and the heavy load resumes the
+drain where it stopped. A weld relieved after 60 overloaded steps severs after
+119 in all, five more than an unbroken overload, because the rock settles
+again. The load controls work after the first step, with up to 32 changes, as
+in the platen cases. A severed weld takes no more load. Pause, Single step and
+Save/Load work throughout, and Restart returns to an undamaged weld. The run
+ends at the case's 2560-step window if the weld never severs.
 
 ## Branch bends
 
 **Branch bends** shows a
 [connection that bends](material-connection-loads.md#connections-that-bend):
-the trunk, branch and weight of Branch gives way, with the branch on a hinge
+the trunk, branch and rock of Branch gives way, with the branch on a hinge
 rather than a weld. The hinge's spring has the law's bending stiffness for its
 beam, so the branch sags under its load and springs back when the load is
 lifted, and an overload still drains the hinge until it severs.
 
-Its steps are 1/240 s where the lab's other cases take 1/4096 s, so each
-displayed update shows a quarter of real time rather than about a 68th, and the
-branch's three or so swings a second play at a little under one. The finer step
-also keeps the solver's give small. Under the lab's gravity of 400, the solver
-leaves each joint a steady give of about the gravity times a substep squared.
-Stepped in real time, at 1/60 s, the fastened weight sat 0.006 below where it
-was fastened and the branch hung about 1% past its balance. At 1/240 s the
-weight sits 0.0004 low, and once the swing has died down the branch hangs
-within 0.02% of its balance.
+Its steps are 1/240 s where the lab's other cases take 1/4096 s, and each
+displayed update shows four of them, so it plays in real time: the branch
+swings once every 1.71 s. The fine step keeps the solver's give at each joint
+small.
 
-The hinge's beam is the weld's with a represented depth of 320 rather than
-256. That puts its safe moment at 73333, just under two and a half times the
-moment of the branch's own weight, its capacity at 70400 (`toughness 110 *
-volume 640`) and its stiffness at 308333 per radian. Released level, a branch swings down
-to nearly twice the bend it comes to rest at, so on the weld's beam it would
-swing to 97% of its safe moment. The weight is fastened to the branch's top
-face by a joint far stronger than any load in the case, so it rides each
-swing. Resting loose, it leaves the branch as the branch first drops, faster
-than it falls, and a released weight is thrown off as the branch springs back.
+The hinge's beam is the weld's, the branch's own section. That puts its safe
+moment at 114.6 kN·m, its capacity at 110 kJ and its stiffness at 481.8 kN·m
+per radian. The rock is fastened to the branch's top face by a joint far
+stronger than any load in the case, so it rides each swing. Resting loose, it
+leaves the branch as the branch first drops, faster than it falls, and a
+released rock is thrown off as the branch springs back.
 
 The case starts level with its load released. Run swings the branch down
-under its own weight. Its first swing reaches 10.6 degrees, 1.93 times the
-bend it rests at, and 0.78 of the safe moment. It then rings about that bend
-for many seconds: wood's damping counts only the branch's own inertia, so the
-fastened weight's lets it ring longer. The lab pauses at step 480 (2 s). Over
-the next six seconds, while the swing is still dying away, the bend averages
-5.46 degrees, within 0.32% of the 5.48 at which the spring holds the branch's
+under its own weight. Its first swing reaches 5.07 degrees, 1.98 times the
+bend it rests at, and 0.37 of the safe moment. It then rings about that bend
+for well over a minute, losing about 4% of its swing each time: wood's damping
+counts only the branch's own inertia, so the fastened rock's, ten times the
+branch's about the root, lets it ring longer. The lab pauses at step 600
+(2.5 s), near the bottom of its second swing, 4.90 degrees down. Over the next
+four whole swings, while the swing is still dying away, the bend averages 2.565
+degrees, within 0.04% of the 2.566 at which the spring holds the branch's
 weight at its lever arm as it lies, and the hinge's moment averages that
-weight's within 0.33%. Nothing charges the hinge.
+weight's within 0.02%. Nothing charges the hinge.
 
-Apply light load bends it to an average of 6.69 degrees, within 0.03% of its
+Apply light load bends it to an average of 6.36 degrees, within 0.07% of its
 balance under that load, and Release load lets it spring back to an average of
-5.48, within 0.02% of its balance. Apply heavy load swings it past its safe
-moment. 27 steps (0.11 s) later, at 22.0 degrees and 1.6 times the safe
-moment, the overload has drained the hinge and it severs. The lab pauses, the
-phase reads Falling and the history records Severed. Run then lets the branch
-fall with the weight still fastened on. It is already swinging down fast, so
-the run completes nine steps (0.04 s) later, before the branch falls past the
-trunk's foot and over the controls drawn below.
+2.563, within 0.13% of its balance. The light load is a fifth of the rock's
+weight so that it never swings the hinge past its safe moment: landing with
+the branch level, at the top of its swing, it reaches 0.92 of it. Apply heavy
+load swings it past its safe moment. 87 steps (0.36 s) later, at 17.9 degrees
+and 1.33 times the safe moment, the overload has drained the hinge and it
+severs. The lab pauses, the phase reads Falling and the history records
+Severed. Run then lets the branch fall with the rock still fastened on. The
+run completes 40 steps (0.17 s) later, as the branch, already swinging down,
+nears the trunk's foot and the controls drawn below.
 
 The table is the welded branch's under the heading HINGE AT THE ROOT, with a
 Bend row for how far the branch droops below level. Save and Load work
 throughout, mid-swing included. The run ends at its window, a minute of
-physical time and four on screen, if the hinge never severs.
+physical time and of time on screen, if the hinge never severs.
 
 ## Shell through moss
 
@@ -495,9 +499,9 @@ against the actual severing and the severing step against the law's schedule.
 It then checks the pause and the history, the refused loads and the fall
 against free fall. Another test lifts the overload partway and checks that the
 spent capacity stays spent and that the overloaded steps in all stay within
-six of the law's schedule. Save tests cover the first steps, two load changes
-at the paused checkpoint, the drain, the severing and the step after, with
-exact continuation, and the completed run. They also cover the `MATLAB07`
+twelve of the law's schedule. Save tests cover the first steps, two load
+changes at the paused checkpoint, the drain, the severing and the update after,
+with exact continuation, and the completed run. They also cover the `MATLAB07`
 layout, wrong envelopes, forged history and forged commands. A client test
 saves at the checkpoint with the heavy load applied and runs to the severing.
 It checks the refused load, restores, severs again identically and runs to
@@ -509,19 +513,19 @@ suite.
 
 The bending-branch scenario test draws every state. It checks that the first
 swing charges nothing and stays within the safe moment, and how far it
-reaches. Over six seconds at a time, it checks the mean bend against the
+reaches. Over four whole swings at a time, it checks the mean bend against the
 spring's balance and the mean moment against the weights', first under the
 branch's own weight, then under the light load, then released again. It then
-checks that the weight stays fastened, the severing within 32 steps of the
+checks that the rock stays fastened, the severing within half a second of the
 heavy load, the pause and the history and the refused load. The branch must
 fall further than it would from rest and end above the trunk's foot. Save
 tests cover the start, mid-swing, the checkpoint, each load change and the
-step after, and every step from the severing to the end, with exact
+update after, and every update from the severing to the end, with exact
 continuation. They also cover the `MATLAB07` layout and its case tag, the
 native snapshot's v1 layout, and a save relabelled as the welded branch's,
-which refuses. A client test runs the case to the checkpoint at a quarter of
-real time, saves mid-swing under the light load, restores and continues
-exactly, then breaks the hinge and checks the refused load.
+which refuses. A client test runs the case to the checkpoint in real time,
+saves mid-swing under the light load, restores and continues exactly, then
+breaks the hinge and checks the refused load.
 
 The main shell-case scenario test draws every state. At the pause after the
 last tuft on the path, it checks the cut tufts and each pass's work, the

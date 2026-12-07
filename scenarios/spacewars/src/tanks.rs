@@ -30,7 +30,7 @@ use engine_rapier::{
     },
 };
 
-use crate::{Allegiance, DebrisState};
+use crate::{Allegiance, DebrisState, surface_sortie::SpacelingId};
 
 #[path = "tanks_shot_records.rs"]
 mod shot_records;
@@ -112,6 +112,34 @@ pub struct TankLoss {
     pub allegiance: Allegiance,
     /// The hit that failed its armor.
     pub damage: TankDamage,
+    /// Its chassis's motion as it left the world, or none if the world no
+    /// longer held it.
+    pub chassis: Option<BodyMotion>,
+}
+
+/// Who commands a tank. A tank has one lease at a time, so a pilot's commands
+/// and the tank's own control never both reach it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TankLease {
+    /// The tank's own control: its guard, if it has one, or whatever else
+    /// commands it.
+    #[default]
+    Ai,
+    /// The pilot has asked to board the tank, and the tank holds its brake
+    /// while the pilot waits.
+    Boarding(SpacelingId),
+    /// The pilot is aboard the tank.
+    Crewed(SpacelingId),
+}
+
+impl TankLease {
+    /// The pilot that holds the lease, if a pilot does.
+    pub fn pilot(self) -> Option<SpacelingId> {
+        match self {
+            Self::Ai => None,
+            Self::Boarding(pilot) | Self::Crewed(pilot) => Some(pilot),
+        }
+    }
 }
 
 /// What a tank whose armor failed leaves behind.
@@ -187,6 +215,7 @@ struct Tank {
     reloaded: u64,
     /// The tank's guard, while the game gives it one.
     guard: Option<Box<guard::Guard>>,
+    lease: TankLease,
 }
 
 impl Tank {
@@ -218,6 +247,8 @@ pub struct TankSnapshot {
     pub health: f32,
     pub last_damage: Option<TankDamage>,
     pub command: TankCommand,
+    /// Who commands the tank.
+    pub lease: TankLease,
     pub assembly: RoverSnapshot,
     /// The barrel's pivot.
     pub mount_position: Vec2,
@@ -437,6 +468,7 @@ impl Tanks {
                 gravity: [Vec2::ZERO; 3],
                 reloaded: 0,
                 guard: None,
+                lease: TankLease::Ai,
             },
         );
         Some(id)
@@ -444,7 +476,8 @@ impl Tanks {
 
     /// Apply source-independent motor intent; no simulation step or gravity is applied.
     /// Each value is held to its range, and a command with a value that is
-    /// not a finite number is refused.
+    /// not a finite number is refused, as is any command while a pilot holds
+    /// the tank's lease.
     pub fn command(
         &mut self,
         physics: &mut PhysicsWorld,
@@ -463,6 +496,9 @@ impl Tanks {
         let Some(tank) = self.actors.get_mut(&id) else {
             return false;
         };
+        if tank.lease != TankLease::Ai {
+            return false;
+        }
         let command = TankCommand {
             drive: command.drive.clamp(-1.0, 1.0),
             elevation: command
@@ -498,6 +534,7 @@ impl Tanks {
             health: tank.health,
             last_damage: tank.last_damage,
             command: tank.command,
+            lease: tank.lease,
             drive_blocked: tank.blocked,
             local_gravity: tank.gravity[0],
             up: tank.up(assembly.chassis.angle),
@@ -660,9 +697,89 @@ impl Tanks {
         }
     }
 
-    /// Takes tank `id` out of the world. Its ended shots' records go with
-    /// it, and its rounds in flight keep theirs until they end.
+    /// The side tank `id` fights for.
+    pub fn allegiance(&self, id: TankId) -> Option<Allegiance> {
+        Some(self.actors.get(&id)?.allegiance)
+    }
+
+    /// Tank `id`'s health, out of [`TANK_HEALTH`].
+    pub fn health(&self, id: TankId) -> Option<f32> {
+        Some(self.actors.get(&id)?.health)
+    }
+
+    /// Who commands tank `id`.
+    pub fn lease(&self, id: TankId) -> Option<TankLease> {
+        Some(self.actors.get(&id)?.lease)
+    }
+
+    /// Leases tank `id` to the pilot that `lease` names, if the tank is under
+    /// its own control or that pilot holds it already. While a pilot holds
+    /// the tank, the tank holds its brake, drives no more and releases its
+    /// trigger, keeping its aim. Its guard, if it has one, drops the move it
+    /// was making and counts the tank still afresh. False if there is no
+    /// such tank, `lease` names no pilot, another pilot holds the tank, or
+    /// its wheels can't take the brake.
+    pub(crate) fn lease_to(
+        &mut self,
+        physics: &mut PhysicsWorld,
+        id: TankId,
+        lease: TankLease,
+    ) -> bool {
+        let Some(pilot) = lease.pilot() else {
+            return false;
+        };
+        let Some(tank) = self.actors.get_mut(&id) else {
+            return false;
+        };
+        if tank.lease.pilot().is_some_and(|holder| holder != pilot) {
+            return false;
+        }
+        let control = RoverControl {
+            throttle: 0.0,
+            brake: true,
+        };
+        if !tank.assembly.set_control(physics, control) {
+            return false;
+        }
+        tank.command = TankCommand {
+            drive: 0.0,
+            brake: true,
+            fire: false,
+            target: None,
+            ..tank.command
+        };
+        if let Some(guard) = &mut tank.guard {
+            guard.interrupt();
+        }
+        tank.lease = lease;
+        true
+    }
+
+    /// Returns tank `id` to its own control, if `pilot` holds it, and else
+    /// changes nothing. The tank holds its brake until its control commands
+    /// it.
+    pub(crate) fn release_lease(&mut self, id: TankId, pilot: SpacelingId) -> bool {
+        let Some(tank) = self.actors.get_mut(&id) else {
+            return false;
+        };
+        if tank.lease.pilot() != Some(pilot) {
+            return false;
+        }
+        tank.lease = TankLease::Ai;
+        true
+    }
+
+    /// Takes tank `id` out of the world, unless a pilot holds its lease. Its
+    /// ended shots' records go with it, and its rounds in flight keep theirs
+    /// until they end.
     pub fn remove(&mut self, physics: &mut PhysicsWorld, id: TankId) -> bool {
+        if self
+            .actors
+            .get(&id)
+            .is_none_or(|tank| tank.lease != TankLease::Ai)
+        {
+            return false;
+        }
         let Some(tank) = self.actors.remove(&id) else {
             return false;
         };
@@ -698,6 +815,7 @@ impl Tanks {
                     id,
                     allegiance: tank.allegiance,
                     damage,
+                    chassis: bodies[0].map(|(motion, _)| motion),
                 },
                 bodies: match bodies {
                     [Some(chassis), Some(left), Some(right)] => Some([chassis, left, right]),
@@ -709,8 +827,13 @@ impl Tanks {
     }
 
     /// Takes every tank out of the world, and drops every shot's record. A
-    /// round still in flight flies on without one.
+    /// round still in flight flies on without one. No pilot may hold a tank
+    /// as they go.
     pub fn clear(&mut self, physics: &mut PhysicsWorld) {
+        debug_assert!(
+            self.actors.values().all(|tank| tank.lease == TankLease::Ai),
+            "a pilot holds a tank being cleared"
+        );
         for (_, tank) in std::mem::take(&mut self.actors) {
             tank.assembly.remove(physics);
         }

@@ -24,7 +24,7 @@ use explosion::ExplosionEvent;
 use falling::FallingEvent;
 pub use falling::{FALLING_TICKS, REFORMING_TICKS};
 use marquee::{MARQUEE_TICKS, MarqueeEvent};
-use meltdown::{DRAINING_TICKS, MELTING_TICKS, MeltdownEvent};
+use meltdown::{DRAINING_TICKS, MELTING_TICKS, MeltdownEvent, REFILLING_TICKS};
 use slot_machine::{SLOT_MACHINE_TICKS, SlotMachineEvent};
 
 pub const FIXED_HZ: u32 = 60;
@@ -178,6 +178,9 @@ pub struct EventDefinition {
     pub kind: ClockEventKind,
     pub trigger: ClockEventTrigger,
     pub effect: EventEffect,
+    /// How long it lasts on the cabinet. `duration_ticks` gives it on another
+    /// display, where what was made for the room's old pull takes the room's
+    /// pace.
     pub duration_ticks: u64,
     /// Automatic reuse delay measured from completion or cancellation.
     pub cooldown_ticks: u64,
@@ -201,6 +204,22 @@ impl EventDefinition {
     }
 }
 
+/// How long `kind` lasts at `layout`: its catalog length, with what was made
+/// for the room's old pull at the room's pace there.
+pub(crate) fn duration_ticks(kind: ClockEventKind, layout: Layout) -> u64 {
+    match kind {
+        ClockEventKind::Falling => {
+            layout.room_ticks(FALLING_TICKS) + layout.room_ticks(REFORMING_TICKS)
+        }
+        ClockEventKind::Meltdown => meltdown::Lengths::at(layout).total(),
+        ClockEventKind::DigitSlide => layout.room_ticks(DIGIT_SLIDE_TICKS),
+        ClockEventKind::Rain => crate::rain::rain_ticks(layout),
+        ClockEventKind::Aquarium => aquarium::aquarium_ticks(layout),
+        ClockEventKind::Spider => layout.room_ticks(crate::spider::visit::SPIDER_TICKS),
+        _ => EVENT_CATALOG[kind as usize].duration_ticks,
+    }
+}
+
 pub const EVENT_CATALOG: [EventDefinition; ClockEventKind::ALL.len()] = [
     EventDefinition {
         kind: ClockEventKind::Falling,
@@ -220,7 +239,7 @@ pub const EVENT_CATALOG: [EventDefinition; ClockEventKind::ALL.len()] = [
         kind: ClockEventKind::Meltdown,
         trigger: ClockEventTrigger::Periodic,
         effect: EventEffect::DigitGeometry,
-        duration_ticks: MELTING_TICKS + DRAINING_TICKS + REFORMING_TICKS,
+        duration_ticks: MELTING_TICKS + DRAINING_TICKS + REFILLING_TICKS,
         cooldown_ticks: 40 * 60,
     },
     EventDefinition {
@@ -402,6 +421,7 @@ impl ActiveEvent {
                 context.display,
             ))),
             ClockEventKind::DigitSlide => Self::DigitSlide(DigitSlideEvent::new(
+                context.layout,
                 previous_display,
                 context.display,
                 context.surfaces,

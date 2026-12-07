@@ -114,25 +114,31 @@ impl DuckEvent {
         }
         // Predict only until the existing entrance deadline, including the
         // same acceleration and launch impulse used by real movement commands.
+        // Check the path as often along it as at the duck's full pace.
         let mut position = motion.position;
         let mut velocity = motion.linear_velocity;
+        let mut previous = position;
         let mut reachable = false;
-        for tick in self.phase_tick..20 {
+        let stride = self.paced(1);
+        for tick in self.phase_tick..self.paced(DOOR_HOLD_TICKS) {
             let local = Vec2::new(position.x * self.direction + self.width * 0.5, position.y);
             let command = self.detour_approach(local, tick == self.phase_tick);
-            let next = self.detour_flight_step(position, &mut velocity, &command);
-            if !clear_path(
-                world,
-                position,
-                next,
-                r * 0.97,
-                None,
-                &mut self.ledge.detour.stats.clearance_queries,
-            ) {
-                return None;
+            position = self.detour_flight_step(position, &mut velocity, &command);
+            let reached = edge.in_reach_from(world, position, velocity, r, self.movement.pace);
+            if (tick - self.phase_tick) % stride == stride - 1 || reached {
+                if !clear_path(
+                    world,
+                    previous,
+                    position,
+                    r * 0.97,
+                    None,
+                    &mut self.ledge.detour.stats.clearance_queries,
+                ) {
+                    return None;
+                }
+                previous = position;
             }
-            position = next;
-            if edge.in_reach_from(world, position, velocity, r) {
+            if reached {
                 reachable = true;
                 break;
             }
@@ -150,10 +156,11 @@ impl DuckEvent {
     ) -> bool {
         let mut position = from;
         let mut previous = from;
-        for tick in 0..90 {
+        let stride = self.paced(4);
+        for tick in 0..self.paced(90) {
             let command = self.detour_return_command(position, landing, tick == 0);
             position = self.detour_flight_step(position, &mut velocity, &command);
-            if tick % 4 == 3 || (velocity.y < 0.0 && position.y <= landing.center.y) {
+            if tick % stride == stride - 1 || (velocity.y < 0.0 && position.y <= landing.center.y) {
                 if !clear_path(
                     world,
                     previous,

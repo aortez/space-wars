@@ -1,6 +1,7 @@
 //! Explicit headless intervention, never selected by a production policy or by
 //! a forecast score. The shared mission entry point retains recovery, solar,
-//! observation-version and repeated-tick guards. Surface permissions stay live.
+//! tank keep-out, observation-version and repeated-tick guards. Surface
+//! permissions stay live.
 use super::*;
 use scenario_spacewars::surface_sortie::LandingPhase;
 

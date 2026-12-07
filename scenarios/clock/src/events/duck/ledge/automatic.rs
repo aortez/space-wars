@@ -3,6 +3,7 @@
 use super::*;
 use engine_common::{ClockDuckAutoLedgeOutcome as Outcome, ClockDuckAutoLedgeState};
 
+// Ticks at the duck's full pace.
 pub(super) const HANG_TICKS: u32 = 18;
 pub(super) const ATTEMPT_TICKS: u32 = 180;
 pub(super) const COOLDOWN_TICKS: u32 = 60;
@@ -39,7 +40,8 @@ impl DuckEvent {
                 Some(Outcome::Wet)
             } else if self.tick >= DUCK_TICKS - RESET_TICKS - 1 {
                 Some(Outcome::Deadline)
-            } else if self.ledge.automatic.stats.attempt_ticks >= ATTEMPT_TICKS {
+            } else if self.ledge.automatic.stats.attempt_ticks >= self.movement.ticks(ATTEMPT_TICKS)
+            {
                 Some(Outcome::TimedOut)
             } else if self.ledge.stats.reason == Some(Reason::ClimbBlocked) {
                 Some(Outcome::Blocked)
@@ -51,7 +53,7 @@ impl DuckEvent {
                 self.set_ledge_command(LedgeCommand::Release);
             } else if self.ledge.stats.phase == Phase::Hanging {
                 self.ledge.automatic.stats.hang_ticks += 1;
-                if self.ledge.automatic.stats.hang_ticks >= HANG_TICKS {
+                if self.ledge.automatic.stats.hang_ticks >= self.movement.ticks(HANG_TICKS) {
                     self.set_ledge_command(LedgeCommand::Climb);
                 }
             }
@@ -65,7 +67,7 @@ impl DuckEvent {
             || self.ledge.stats.cooldown_ticks > 0
             || self.ledge.automatic.stats.cooldown_ticks > 0
             || self.ledge.automatic.stats.attempts >= MAX_ATTEMPTS
-            || self.tick + u64::from(ATTEMPT_TICKS) >= DUCK_TICKS - RESET_TICKS
+            || self.tick + self.paced(ATTEMPT_TICKS) >= DUCK_TICKS - RESET_TICKS
         {
             return;
         }
@@ -149,6 +151,7 @@ impl DuckEvent {
             }
             return;
         }
+        let cooldown = self.movement.ticks(COOLDOWN_TICKS);
         let auto = &mut self.ledge.automatic;
         if self.ledge.stats.climbs > auto.climbs_before {
             auto.stats.completed += 1;
@@ -164,7 +167,7 @@ impl DuckEvent {
         }
         auto.stats.active = false;
         auto.stats.target_body = None;
-        auto.stats.cooldown_ticks = COOLDOWN_TICKS;
+        auto.stats.cooldown_ticks = cooldown;
         auto.caught = false;
     }
 }

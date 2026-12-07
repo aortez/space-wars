@@ -94,7 +94,24 @@ fn rain_is_visible_in_both_render_paths_and_leaves_the_clock_face_readable() {
         let (visible, total) = visible_face_pixels(&blank, &normal_pixels);
         assert_eq!(visible, 0, "blank negative control must fail readability");
         assert!(total > 0, "readability mask must include the lit face");
-        let duration = scenario_clock::EVENT_CATALOG[ClockEventKind::Rain as usize].duration_ticks;
+        let duration = scenario.state.event_duration_ticks(ClockEventKind::Rain);
+        // The rain's 20 s keep their moments. The drain's are as far in as on
+        // the cabinet at the display's pace, and the cleanup's follow its end.
+        let drain = 1200 + scenario.state.room_ticks(65);
+        let drained = 1200 + scenario.state.room_ticks(2604);
+        let moments = [
+            60,
+            360,
+            480,
+            540,
+            660,
+            900,
+            1100,
+            drain,
+            drained,
+            drained + 70,
+            duration,
+        ];
         let mut saw_duck = false;
         for tick in 1..=duration {
             scenario.step(&[], Duration::from_nanos(16_666_667));
@@ -102,11 +119,7 @@ fn rain_is_visible_in_both_render_paths_and_leaves_the_clock_face_readable() {
                 .state
                 .rain_state()
                 .is_some_and(|r| r.duck_position_milli.is_some());
-            if ![
-                60, 360, 480, 540, 660, 900, 1100, 1230, 2400, 2470, duration,
-            ]
-            .contains(&tick)
-            {
+            if !moments.contains(&tick) {
                 continue;
             }
             let frames = scenario.render_frames(RenderBackend::Raster, viewport);
@@ -126,10 +139,10 @@ fn rain_is_visible_in_both_render_paths_and_leaves_the_clock_face_readable() {
                     .iter()
                     .map(|l| l.primitives.len())
                     .sum::<usize>()
-                    // 320 columns × fill/edge, 512 parcels × at most four
+                    // 320 columns × fill/edge, 1100 parcels × at most four
                     // ribbon primitives, plus the face, duck and arena.
                     // Plus the wooden surround and bounded cell halos.
-                    <= 3600,
+                    <= 6000,
                 "unbounded Rain scene: {viewport:?}, tick={tick}"
             );
             assert!(

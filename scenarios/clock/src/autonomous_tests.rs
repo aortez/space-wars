@@ -182,7 +182,11 @@ fn automatic_wet_visits_replay_and_cleanup_without_restarting_rain() {
             }
             let id = a.event_id();
             let mut last = a.duck_state().unwrap();
-            for _ in 0..rain::RAIN_TICKS {
+            // Until both the rain and the visit have ended.
+            for _ in 0..a
+                .event_duration_ticks(ClockEventKind::Rain)
+                .max(DUCK_TICKS - 100)
+            {
                 assert_eq!(a.duck_state(), b.duck_state());
                 assert_eq!(a.rain_state(), b.rain_state());
                 if let Some(duck) = a.duck_state() {
@@ -194,7 +198,7 @@ fn automatic_wet_visits_replay_and_cleanup_without_restarting_rain() {
                 if let Some(rain) = a.rain_state() {
                     assert!(rain.duck_course && rain.duck_joined);
                     assert_eq!(rain.duck_spawns, 0);
-                    assert!(rain.parcels <= 512);
+                    assert!(rain.parcels <= 1100);
                     let accounted = rain.pooled_microunits
                         + rain.in_flight_microunits
                         + rain.drained_microunits
@@ -300,7 +304,7 @@ fn clock_grass_contract_automatic_duck_exits_retained_soil_course() {
                 control_course_seed = Some(course_seed);
             }
             let mut result = None;
-            for tick in 1..=2500 {
+            for tick in 1..=DUCK_TICKS {
                 ticks(&mut state, 1);
                 if let Some(duck) = state.duck_state() {
                     if let Some(outcome) = duck.outcome {
@@ -310,7 +314,7 @@ fn clock_grass_contract_automatic_duck_exits_retained_soil_course() {
                 }
             }
             let (tick, outcome, cleared, count) = result.unwrap_or_else(|| {
-                panic!("seed={seed} introduction={introduction:?}: no outcome within 2500 ticks")
+                panic!("seed={seed} introduction={introduction:?}: no outcome within the visit")
             });
             println!(
                 "seed={seed} introduction={introduction:?} tick={tick} outcome={outcome:?} cleared={cleared}/{count}"
