@@ -53,7 +53,7 @@ const OPEN_TICKS: u64 = 36;
 const CLOSE_TICKS: u64 = 24;
 const DEPTH_TICKS: u64 = 30;
 /// The speed a drop leaves the canopy at, and how long its streak lasts: 220
-/// units a second and 0.06 s at the room's old pull, slowed by 2.17 as the
+/// of the room's units a second and 0.06 s at the room's old pull, slowed by 2.17 as the
 /// fall is on the cabinet, and going with the room's pace elsewhere.
 const DROP_SPEED: f32 = 101.4;
 const DROP_DURATION: f64 = 0.13;
@@ -423,7 +423,10 @@ impl RainEvent {
         // Parcels are finite patches, not points. Keep the whole initial drop
         // or streak below the canopy without clipping away any visible water.
         let pace = self.layout.room_pace();
-        let (speed, duration) = (DROP_SPEED * pace, DROP_DURATION / f64::from(pace));
+        let (speed, duration) = (
+            DROP_SPEED * pace * self.layout.room_unit(),
+            DROP_DURATION / f64::from(pace),
+        );
         let source_depth = (speed * duration as f32 * 0.5).max((volume as f32).sqrt());
         for _ in 0..count {
             let half = self.layout.bounds_max.x;

@@ -157,7 +157,8 @@ impl Magpie {
     /// flies low, just over the heaps.
     fn cruise(&self) -> f32 {
         let layout = self.layout;
-        (layout.floor_y + layout.pitch * 4.5).min(layout.canopy_y - layout.pitch * 1.6 - 8.0)
+        (layout.floor_y + layout.pitch * 4.5)
+            .min(layout.canopy_y - layout.pitch * 1.6 - 8.0 * layout.room_unit())
     }
 
     /// Where the bird waits between trips, out of view on its home side.

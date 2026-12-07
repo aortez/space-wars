@@ -298,7 +298,7 @@ impl MeltdownEvent {
         // Fit a two-level fixture below the readable face, even on wide screens.
         // These are lab cell-equivalent units; normal digit melting is unchanged.
         f64::from(if mode.is_spilling_tank() {
-            layout.pitch.min(20.0)
+            layout.pitch.min(20.0 * layout.room_unit())
         } else {
             layout.pitch
         })

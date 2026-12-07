@@ -63,10 +63,10 @@ impl ResponsiveFloor {
         let next = self.opening + (speed * dt).clamp(difference.min(0.0), difference.max(0.0));
         if next < self.opening
             && hull.is_some_and(|(p, r)| {
-                f64::from(p.x.abs()) < self.opening * s.max_gap + r + 2.0
-                    && f64::from(p.y) - r < s.floor_y + 2.0
+                f64::from(p.x.abs()) < self.opening * s.max_gap + r + 2.0 * s.unit
+                    && f64::from(p.y) - r < s.floor_y + 2.0 * s.unit
                     && f64::from(p.y) + r
-                        > s.floor_y - self.opening * s.max_drop - s.thickness - 2.0
+                        > s.floor_y - self.opening * s.max_drop - s.thickness - 2.0 * s.unit
             })
         {
             self.clearance_holds += 1;

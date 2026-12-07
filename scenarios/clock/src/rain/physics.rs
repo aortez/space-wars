@@ -80,13 +80,14 @@ impl FloatWorld {
         let mut world = PhysicsWorld::new(crate::arena::mechanics_config(layout));
         world.reserve(4, 5, 0);
         let id = PhysicsId::new(1000);
+        let unit = layout.room_unit();
         let walls = [-1.0, 1.0].map(|side| {
             let mut c = ColliderSpec::cuboid(
                 ColliderId::new(id, ColliderRole::PRIMARY, u16::from(side > 0.0)),
-                2.0,
+                2.0 * unit,
                 (layout.bounds_max.y - layout.bounds_min.y) * 0.5,
             );
-            c.local_position = Vec2::new(side * (layout.bounds_max.x + 2.0), 0.0);
+            c.local_position = Vec2::new(side * (layout.bounds_max.x + 2.0 * unit), 0.0);
             c
         });
         assert!(world.insert_body(

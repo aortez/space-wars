@@ -251,7 +251,7 @@ impl School {
                         Species::Cory => 1.4,
                     };
                 if gathering {
-                    speed = layout.pitch.max(18.0) * 8.0;
+                    speed = layout.pitch.max(18.0 * layout.room_unit()) * 8.0;
                     if staging {
                         speed = speed.min((target - fish.position).length() * 4.0);
                     }

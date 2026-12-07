@@ -28,6 +28,7 @@ fn shape() -> FloorShape {
         thickness: 4.0,
         columns: N,
         load_depth: 8.0,
+        unit: 1.0,
     }
 }
 

@@ -587,7 +587,8 @@ fn glow(frame: &mut RenderFrame, light: &Light, layout: Layout) {
         return;
     }
     let center = RenderPoint::new(light.center.x, light.center.y);
-    let radius = ((layout.bounds_max.x - layout.bounds_min.x) * 0.22).min(96.0);
+    let radius =
+        ((layout.bounds_max.x - layout.bounds_min.x) * 0.22).min(96.0 * layout.room_unit());
     for shell in (1..=12).rev() {
         frame.push_primitive(
             LAMP_LAYER,

@@ -24,10 +24,10 @@ mod tests;
 /// A resting lamp's light where it enters the room, by day, on the plants'
 /// scale, where full sun is 1000.
 pub(crate) const REST_STRENGTH: f32 = FULL_SUN;
-/// How far a lamp's light reaches. Its falloff is gentle, so that by day a
-/// resting lamp with nothing in its way gives the grass in the corridor on
-/// its side more than the 500 a full patch needs to pay its way, in every
-/// layout.
+/// How far a lamp's light reaches, in the room's own units,
+/// `Layout::room_unit`. Its falloff is gentle, so that by day a resting lamp
+/// with nothing in its way gives the grass in the corridor on its side more
+/// than the 500 a full patch needs to pay its way, in every layout.
 pub(crate) const RANGE: f32 = 3000.0;
 /// The share of their light the lamps give at night. At their brightest the
 /// two give a plant less than 175 then, so with the room's 50 no grass shoot
@@ -130,7 +130,7 @@ pub(crate) fn sources(lamp: usize, look: Look, layout: &Layout, output: f32) -> 
         active: true,
         color: Color::WHITE,
         strength: strength.min(FULL_SUN),
-        range: RANGE,
+        range: RANGE * layout.room_unit(),
         footprint: vec![from],
         cone,
     };

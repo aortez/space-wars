@@ -34,7 +34,7 @@ impl ArenaTerrain {
     pub fn new(layout: Layout, seed: u64) -> Self {
         let mut rng = StdRng::seed_from_u64(seed);
         let width = layout.bounds_max.x - layout.bounds_min.x;
-        let radius = (width / 100.0).min(8.0);
+        let radius = (width / 100.0).min(8.0 * layout.room_unit());
         let mut hurdle = |fraction: f32| {
             let start = width * (fraction + rng.random_range(-0.015..0.015));
             Obstacle {

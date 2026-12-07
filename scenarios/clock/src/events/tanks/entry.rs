@@ -76,7 +76,7 @@ pub fn lanes(
                     return None;
                 }
                 let x = (direction * LANDING_X * scale).clamp(low, high);
-                let bottom = layout.floor_y + 0.5;
+                let bottom = layout.floor_y + 0.5 * layout.room_unit();
                 let top = layout.bounds_max.y;
                 if world.is_some_and(|w| {
                     !w.current_cuboid_is_clear(
@@ -125,7 +125,7 @@ pub fn placement(
     if terrain_width > scenario_scorched_earth::host::MAX_TERRAIN_WIDTH {
         return None;
     }
-    let low = Vec2::new(-width * 0.5, layout.floor_y + 0.5);
+    let low = Vec2::new(-width * 0.5, layout.floor_y + 0.5 * layout.room_unit());
     let high = Vec2::new(width * 0.5, layout.floor_y + HILLS_TOP * scale);
     if world.is_some_and(|w| {
         !w.current_cuboid_is_clear(

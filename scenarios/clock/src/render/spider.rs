@@ -24,7 +24,8 @@ const HATCH_EDGE: RenderColor = RenderColor::rgb(0.24, 0.19, 0.12);
 /// a lit edge down either side. Drawn only while there is a spider.
 pub(super) fn render_hatch(frame: &mut RenderFrame, layout: Layout) {
     let half = crate::spider::HATCH_WIDTH_PITCH * layout.pitch * 0.5;
-    let edge = (layout.pitch * 0.08).clamp(1.0, 2.5);
+    let unit = layout.room_unit();
+    let edge = (layout.pitch * 0.08).clamp(unit, 2.5 * unit);
     frame.push_primitive(
         ARENA_LAYER,
         rectangle(
@@ -128,7 +129,7 @@ pub(super) fn render(frame: &mut RenderFrame, state: &SpiderFixtureState, layout
             CREATURE_LAYER,
             RenderPrimitive::Circle(RenderCircle::filled(
                 point(head + side * (facing * 0.22 * r) + up * (eye * 0.18 * r)),
-                (0.1 * r).max(0.5),
+                (0.1 * r).max(0.5 * unit),
                 EYES,
             )),
         );
