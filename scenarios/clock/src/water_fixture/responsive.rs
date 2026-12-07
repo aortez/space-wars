@@ -13,22 +13,29 @@ use engine_rapier::{
 use engine_water::immersion::HullShape;
 
 const N: usize = 32;
+/// The floor's half width, its widest gap and its deepest drop, and the
+/// duck's reach, in the cabinet's room units.
 const HALF: f64 = 80.0;
 const GAP: f64 = 14.0;
 const DROP: f64 = 12.0;
 const DT: f64 = 1.0 / 60.0;
 const DUCK_RADIUS: f64 = 3.24;
 
+/// `length` of the cabinet's room units, in meters.
+fn units32(length: f32) -> f32 {
+    units(f64::from(length)) as f32
+}
+
 fn shape() -> FloorShape {
     FloorShape {
-        half_width: HALF,
+        half_width: units(HALF),
         floor_y: 0.0,
-        max_gap: GAP,
-        max_drop: DROP,
-        thickness: 4.0,
+        max_gap: units(GAP),
+        max_drop: units(DROP),
+        thickness: units(4.0),
         columns: N,
-        load_depth: 8.0,
-        unit: 1.0,
+        load_depth: units(8.0),
+        unit: scene_unit(),
     }
 }
 
@@ -45,12 +52,16 @@ pub struct ResponsiveFloorFixture {
 }
 
 impl ResponsiveFloorFixture {
+    /// The floor with water `depth` deep on it, in the cabinet's room units,
+    /// and the duck afloat on it if `duck`.
     pub fn new(depth: f64, duck: bool) -> Self {
         assert!(depth.is_finite() && (0.0..=20.0).contains(&depth));
+        let depth = units(depth);
+        let half = units(HALF);
         let mut water = WaterWorld::new(
             WaterConfig {
                 max_parcels: BED_PARCELS,
-                exit_y: -80.0,
+                exit_y: units(-80.0),
                 ..bed_water()
             },
             shape().pools().into(),
@@ -63,8 +74,8 @@ impl ResponsiveFloorFixture {
                     water
                         .add_to_pool(
                             pool,
-                            -HALF + pool as f64 * HALF + (i as f64 + 0.5) * HALF / N as f64,
-                            depth * HALF / N as f64,
+                            -half + pool as f64 * half + (i as f64 + 0.5) * half / N as f64,
+                            depth * half / N as f64,
                         )
                         .unwrap();
                 }
@@ -75,7 +86,7 @@ impl ResponsiveFloorFixture {
                 0.0,
                 -crate::arena::gravity(crate::layout::Layout::new(4.0 / 3.0)),
             ),
-            length_unit: 8.0,
+            length_unit: units32(8.0),
             collect_events: false,
             ..PhysicsWorldConfig::default()
         });
@@ -93,8 +104,8 @@ impl ResponsiveFloorFixture {
                 },
                 &[ColliderSpec::cuboid(
                     ColliderId::new(id, ColliderRole::PRIMARY, 0),
-                    48.0,
-                    2.0
+                    units32(48.0),
+                    units32(2.0)
                 )]
             ));
         }
@@ -103,14 +114,14 @@ impl ResponsiveFloorFixture {
                 &mut world,
                 PhysicsId::new(1),
                 BodySpec {
-                    position: Vec2::new(-52.0, depth as f32 + 5.0),
+                    position: Vec2::new(units32(-52.0), depth as f32 + units32(5.0)),
                     ccd_enabled: true,
                     can_sleep: false,
                     ..BodySpec::default()
                 },
                 HullShape::Box {
-                    half_width: 3.0,
-                    half_height: 1.2,
+                    half_width: units32(3.0),
+                    half_height: units32(1.2),
                 },
                 0.45,
             )
@@ -138,8 +149,10 @@ impl ResponsiveFloorFixture {
 
     /// Supply a depth-per-second rain load spread over the two floor panels.
     /// A deterministic source isolates floor response from random rain timing.
+    /// It raises the water `feed` a second, in the cabinet's room units.
     pub fn step(&mut self, feed: f64) {
         assert!(feed.is_finite() && (0.0..=10.0).contains(&feed));
+        let feed = units(feed);
         if feed > 0.0 {
             for p in 0..2 {
                 let spec = self.water.pools()[p].spec();
@@ -152,7 +165,7 @@ impl ResponsiveFloorFixture {
                 }
             }
         }
-        let hull = self.duck_pose().map(|(p, _)| (p, DUCK_RADIUS));
+        let hull = self.duck_pose().map(|(p, _)| (p, units(DUCK_RADIUS)));
         self.floor.step(&mut self.water, DT, hull);
         self.opening = self.floor.opening;
         self.load = self.floor.load;
@@ -181,7 +194,7 @@ impl ResponsiveFloorFixture {
             .unwrap();
         }
         self.world.step(DT as f32);
-        if self.duck_pose().is_some_and(|(p, _)| p.y < -80.0) {
+        if self.duck_pose().is_some_and(|(p, _)| p.y < units32(-80.0)) {
             let duck = self.duck.take().unwrap();
             assert!(self.world.remove_entity(duck.body().entity));
             self.duck_exited = true;
@@ -189,10 +202,11 @@ impl ResponsiveFloorFixture {
     }
 
     pub fn frame(&self) -> RenderFrame {
-        let mut frame = super::frame(&self.water, 0.0, -20.0, 140.0);
+        let mut frame = super::frame(&self.water, scene_unit(), 0.0, -20.0, 140.0);
         if let Some((position, angle)) = self.duck_pose() {
             let (sin, cos) = angle.sin_cos();
-            let points = [(-3.0, -1.2), (3.0, -1.2), (3.0, 1.2), (-3.0, 1.2)].map(|(x, y)| {
+            let (x, y) = (units32(3.0), units32(1.2));
+            let points = [(-x, -y), (x, -y), (x, y), (-x, y)].map(|(x, y)| {
                 RenderPoint::new(
                     position.x + x * cos - y * sin,
                     position.y + x * sin + y * cos,
@@ -237,7 +251,7 @@ mod tests {
                 ) {
                     return None;
                 }
-                if !(-50.0..-15.0).contains(&p.position.y) {
+                if !(units32(-50.0)..units32(-15.0)).contains(&p.position.y) {
                     return None;
                 }
                 let ribbon = f
@@ -256,7 +270,7 @@ mod tests {
                     .flatten()
                     .map(|p| p.y)
                     .fold(f32::NEG_INFINITY, f32::max);
-                if max < -50.0 || min > -15.0 {
+                if max < units32(-50.0) || min > units32(-15.0) {
                     return None;
                 }
                 Some((min, max))
@@ -266,7 +280,7 @@ mod tests {
         assert!(spans.len() > 3);
         for pair in spans.windows(2) {
             assert!(
-                pair[1].0 - pair[0].1 < 0.05,
+                pair[1].0 - pair[0].1 < units32(0.05),
                 "disconnected moving jet: {pair:?}"
             );
         }
@@ -284,10 +298,12 @@ mod tests {
         for _ in 0..120 {
             // Pin a dynamic hull in the passage to exercise the interlock;
             // buoyancy correctly rejects a massless kinematic test substitute.
-            assert!(
-                f.world
-                    .set_pose(body, Vec2::new(0.0, -(opening * DROP) as f32), 0.0, true)
-            );
+            assert!(f.world.set_pose(
+                body,
+                Vec2::new(0.0, -(opening * units(DROP)) as f32),
+                0.0,
+                true
+            ));
             assert!(f.world.set_velocity(body, Vec2::ZERO, 0.0, true));
             f.step(0.0);
             assert!(f.opening >= opening);
@@ -309,9 +325,9 @@ mod tests {
         let opening = f.opening;
         f.water
             .add_falling(engine_water::Parcel {
-                position: Vec2::new(0.0, 15.0),
-                velocity: Vec2::new(0.0, -10.0),
-                volume: 2.0,
+                position: Vec2::new(0.0, units32(15.0)),
+                velocity: Vec2::new(0.0, units32(-10.0)),
+                volume: area(2.0),
                 duration: DT,
                 horizontal_bounds: None,
             })
@@ -379,7 +395,9 @@ mod tests {
                 for c in f.water.pools()[side].columns() {
                     let x = (c.left + c.width * 0.5) as f32;
                     // The collider's local top y=2, rotated into world space.
-                    let y = motion.position.y + (x - motion.position.x) * sin / cos + 2.0 / cos;
+                    let y = motion.position.y
+                        + (x - motion.position.x) * sin / cos
+                        + units32(2.0) / cos;
                     assert!((y as f64 - c.bed_at(x as f64)).abs() < 3e-5);
                 }
             }

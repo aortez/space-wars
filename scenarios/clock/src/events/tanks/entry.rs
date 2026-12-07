@@ -114,7 +114,8 @@ pub fn placement(
     display: DisplaySnapshot,
     world: Option<&PhysicsWorld>,
 ) -> Option<Placement> {
-    let scale = layout.meter();
+    // The duel is in meters, as the room is.
+    let scale = 1.0;
     let width = layout.bounds_max.x - layout.bounds_min.x - 2.0 * layout.frame_width;
     if layout.pitch * 160.0 < layout.room_height()
         || layout.floor_y + HILLS_TOP * scale > super::field_top(layout)

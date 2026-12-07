@@ -72,6 +72,10 @@ pub use residents::{
 /// floor so the surface row's top rests on the floor line.
 pub const SOIL_CELL_SIZE: f32 = 2.0;
 pub const SOIL_DEPTH_CELLS: usize = 3;
+/// How far apart, in meters, a soil cell's edge and a support's or an
+/// opening's edge may lie and still meet. Soil often fits its floor exactly,
+/// and rounding leaves the edges that meet there a little apart.
+pub const SOIL_EDGE_SLACK: f32 = 1.0e-3;
 /// Covers the widest supported Clock layout (1920 units) at the target depth.
 pub const MAX_SOIL_CELLS: usize = 2880;
 pub const MAX_SOIL_ADMISSIONS: usize = 2880;
@@ -151,11 +155,14 @@ pub fn plan_soil_admission(
         return plan;
     }
     let capacity = MAX_SOIL_CELLS.saturating_sub(owned_cells);
-    let columns = ((right - left) / cell).floor() as usize;
+    let columns = ((right - left + SOIL_EDGE_SLACK) / cell).floor() as usize;
     for column in 0..columns {
         let x = left + column as f32 * cell;
         // Require the entire cell to have support: no bridge across a drain.
-        if !supports.iter().any(|&(a, b)| a <= x && x + cell <= b) {
+        if !supports
+            .iter()
+            .any(|&(a, b)| a <= x + SOIL_EDGE_SLACK && x + cell <= b + SOIL_EDGE_SLACK)
+        {
             continue;
         }
         for row in 0..SOIL_DEPTH_CELLS {

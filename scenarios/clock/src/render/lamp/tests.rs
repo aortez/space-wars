@@ -2,7 +2,6 @@
 //! brighten.
 
 use super::*;
-use crate::layout::CAMERA_HEIGHT;
 use crate::{ClockAction, ClockConfig, ClockReading, ClockScenario};
 use engine_common::{ClockEventProfile, Scenario};
 use std::time::Duration;
@@ -56,7 +55,7 @@ fn light_in(frame: &RenderFrame) -> f32 {
 fn emitted(brightness: f32) -> f32 {
     let layout = Layout::new(800.0 / 480.0);
     let light = light(brightness, layout);
-    let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, CAMERA_HEIGHT));
+    let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, layout.room_height()));
     throw(&mut frame, &light, layout);
     glow(&mut frame, &light, layout);
     bloom(&mut frame, &light, layout);
@@ -67,7 +66,7 @@ fn emitted(brightness: f32) -> f32 {
 /// the hot core.
 fn head_discs(brightness: f32) -> Vec<RenderCircle> {
     let layout = Layout::new(800.0 / 480.0);
-    let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, CAMERA_HEIGHT));
+    let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, layout.room_height()));
     head(&mut frame, &light(brightness, layout), layout);
     let discs: Vec<_> = circles(&frame, LAMP_LAYER).cloned().collect();
     assert!(matches!(discs.len(), 2 | 3), "{} discs", discs.len());
@@ -143,7 +142,8 @@ fn a_plant_is_drawn_darker_the_less_light_it_gets() {
 /// The shapes of the lamps' light drawn on a floor from `samples`: how far
 /// each reaches along x, the highest it reaches and its alpha.
 fn floor_shapes(samples: &[FloorSample]) -> Vec<(f32, f32, f32, f32)> {
-    let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, CAMERA_HEIGHT));
+    let room = crate::layout::Layout::new(4.0 / 3.0).room_height();
+    let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, room));
     floor_light(&mut frame, samples, crate::grass::SOIL_CELL_SIZE);
     frame
         .layers
@@ -310,7 +310,7 @@ fn a_pool_warms_the_small_things_in_it_in_place_and_leaves_the_rest() {
     let layout = Layout::new(800.0 / 480.0);
     let pitch = layout.pitch;
     let middle = Vec2::new(0.0, 0.0);
-    let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, CAMERA_HEIGHT));
+    let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, layout.room_height()));
     // What each thing should end up as: `amount` of the way to warm white.
     let things = [
         // A cell, a dark guide, a creature's leg and its body, all in the
@@ -425,7 +425,7 @@ fn the_mover_a_lamp_follows_shades_what_is_behind_it_and_not_itself() {
     assert_eq!(spot.light_at(mover - away * (size * 1.2)), full);
     // A cell just behind it is warmed less than one just in front of it.
     let warmth = |at: Vec2| {
-        let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, CAMERA_HEIGHT));
+        let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, layout.room_height()));
         frame.push_primitive(ACTIVE_CELL_LAYER, square(at, size * 0.2));
         light_scene(&mut frame, &[spot_on(mover, Some(size), layout)]);
         colors(&frame.layers[0].primitives[0])[0].r
@@ -443,7 +443,7 @@ fn a_thing_growing_in_a_pool_fades_out_of_its_light_without_a_snap() {
     let radius = spot.pool.radius;
     // A thread of silk, say, lengthening either way from the pool's middle.
     let warmth = |reach: f32| {
-        let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, CAMERA_HEIGHT));
+        let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, layout.room_height()));
         frame.push_primitive(
             CREATURE_LAYER,
             RenderPrimitive::Line(engine_common::RenderLine::new(

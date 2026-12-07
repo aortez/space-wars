@@ -467,7 +467,8 @@ pub struct SoilHabitat {
 impl SoilHabitat {
     pub(crate) fn new(layout: Layout) -> Self {
         let cell = SOIL_CELL_SIZE * layout.room_unit();
-        let width = ((layout.bounds_max.x - layout.bounds_min.x) / cell).floor() as u32;
+        let width =
+            ((layout.bounds_max.x - layout.bounds_min.x + SOIL_EDGE_SLACK) / cell).floor() as u32;
         let terrain = Terrain::generate(
             width,
             (SOIL_DEPTH_CELLS + super::residents::MAX_SHOOT_HEIGHT_CELLS) as u32,
@@ -543,8 +544,8 @@ impl SoilHabitat {
     /// edge column is only partly lit, and a shoot grown in the unlit part of
     /// it receives nothing while still charging its own upkeep.
     pub(crate) fn columns_within(&self, left: f32, right: f32) -> Option<(i32, i32)> {
-        let low = ((left - self.left) / self.cell()).ceil() as i32;
-        let high = ((right - self.left) / self.cell()).floor() as i32 - 1;
+        let low = ((left - self.left - SOIL_EDGE_SLACK) / self.cell()).ceil() as i32;
+        let high = ((right - self.left + SOIL_EDGE_SLACK) / self.cell()).floor() as i32 - 1;
         (low <= high).then_some((low, high))
     }
 
@@ -774,9 +775,9 @@ impl SoilHabitat {
         for x in 0..self.terrain.width() as i32 {
             let left = self.left + x as f32 * self.cell();
             if self.falling.contains_key(&x)
-                || supports
-                    .iter()
-                    .any(|&(a, b)| a <= left && left + self.cell() <= b)
+                || supports.iter().any(|&(a, b)| {
+                    a <= left + SOIL_EDGE_SLACK && left + self.cell() <= b + SOIL_EDGE_SLACK
+                })
                 || !(0..SOIL_DEPTH_CELLS).any(|y| {
                     self.terrain
                         .cell(CellCoord::new(x, y as i32))

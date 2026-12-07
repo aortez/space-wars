@@ -149,13 +149,12 @@ fn both_adapters_draw_the_fixture_where_it_rests() {
     }
 }
 
-/// Clock's state names the arena's residents, and gives each event the arena
-/// would refuse its reason, as a resize the residents do not fit leaves them.
-#[test]
-fn clock_state_publishes_the_arena_and_why_it_refuses_an_event() {
+/// A run at `viewport` two seconds after a fixture of two balls dropped at
+/// `x`, in meters.
+fn crowded(viewport: Viewport, x: [f32; 2]) -> ClockClientScenario {
     let mut state = ClockScenario::init(
         ClockConfig {
-            aspect_ratio: Viewport::new(800.0, 480.0).aspect_ratio(),
+            aspect_ratio: viewport.aspect_ratio(),
             event_profile: ClockEventProfile::Off,
             ..Default::default()
         },
@@ -168,14 +167,12 @@ fn clock_state_publishes_the_arena_and_why_it_refuses_an_event() {
         )],
         Duration::ZERO,
     );
-    // Two balls near the right edge, which a square view could only take by
-    // bringing them into each other.
     let height = state.default_arena_fixture()[0].position.y;
-    let crowded = [300.0, 330.0].map(|x| FixtureBall {
+    let balls = x.map(|x| FixtureBall {
         position: Vec2::new(x, height),
         velocity: Vec2::ZERO,
     });
-    assert_eq!(state.admit_arena_fixture(&crowded), Ok(0));
+    assert_eq!(state.admit_arena_fixture(&balls), Ok(0));
     let mut scenario = ClockClientScenario {
         state,
         time: super::TimeSource::Host,
@@ -185,6 +182,15 @@ fn clock_state_publishes_the_arena_and_why_it_refuses_an_event() {
     for _ in 0..120 {
         ClockScenario::step(&mut scenario.state, &[], Duration::from_millis(16));
     }
+    scenario
+}
+
+/// Clock's state names the arena's residents, and gives each event the arena
+/// would refuse its reason, as a resize the residents do not fit leaves them.
+#[test]
+fn clock_state_publishes_the_arena_and_why_it_refuses_an_event() {
+    // Two balls near the right edge of the HyperPixel's room, 68 m out.
+    let scenario = crowded(Viewport::new(800.0, 480.0), [51.0, 56.0]);
     let clock = scenario.clock_state().unwrap();
     let arena = clock.arena.as_ref().expect("the arena");
     assert_eq!(arena.claims.len(), 1);
@@ -203,6 +209,11 @@ fn clock_state_publishes_the_arena_and_why_it_refuses_an_event() {
         );
     }
 
+    // The 4:1 strip's room is 242 m wide, and every view from 5:9 to 9:4 is
+    // 136 m wide, so a resize narrows the room only from the strip. Two balls
+    // beyond a square view's right edge, which it could only take by bringing
+    // them into each other.
+    let mut scenario = crowded(Viewport::new(1920.0, 480.0), [84.0, 92.0]);
     scenario.set_viewport(Viewport::new(480.0, 480.0));
     let clock = scenario.clock_state().unwrap();
     let arena = clock.arena.as_ref().expect("the arena");

@@ -13,8 +13,14 @@ use engine_rapier::{
 use std::time::Duration;
 
 fn fixture() -> ClockState {
+    fixture_in(ClockConfig::default().aspect_ratio, 10)
+}
+/// The contracts' soil and light in a view of `aspect_ratio`, with grass
+/// planted in soil `column`.
+fn fixture_in(aspect_ratio: f32, column: i32) -> ClockState {
     let mut s = ClockScenario::init(
         ClockConfig {
+            aspect_ratio,
             event_profile: ClockEventProfile::Off,
             // These contracts are about the room's and the sun's light, so
             // the lamps' light on the plants is left out (see `lamps::light`).
@@ -32,7 +38,7 @@ fn fixture() -> ClockState {
     );
     s.admit_soil();
     s.set_plant_conditions(1000, [1000; 2]);
-    s.plant_grass(10).unwrap();
+    s.plant_grass(column).unwrap();
     s
 }
 fn seconds(s: &mut ClockState, n: usize) {
@@ -754,21 +760,27 @@ fn clock_grass_contract_crow_silhouette_damage_respects_pause_and_roots() {
 
 #[test]
 fn clock_grass_contract_resize_preserves_coordinates_and_accounts_lost_edges() {
-    let mut s = fixture();
+    // The tallest view's room is wider than the narrowest room, whose walls
+    // cut off soil made there, and the grass at its edge with it.
+    let mut s = fixture_in(0.25, 1);
     let identity = s.soil().unwrap().material_support();
     let root = s.plants.plants.observe().tissues[0].clone();
     let location = s.soil().unwrap().world_point(root.cell).unwrap();
     let initial = s.soil().unwrap().accounting();
+    let floor = |aspect: f32| crate::layout::Layout::new(aspect).floor_y;
+    let rise = floor(4.0) - floor(s.aspect_ratio());
     s.set_aspect_ratio(4.0);
-    assert_eq!(s.soil().unwrap().world_point(root.cell), Some(location));
+    // Across, the soil keeps its coordinates; it rises as far as its floor.
+    let moved = s.soil().unwrap().world_point(root.cell).unwrap();
+    assert_eq!(moved.x, location.x);
+    assert!((moved.y - location.y - rise).abs() < 1.0e-4, "{moved:?}");
     assert_eq!(s.soil().unwrap().accounting(), initial);
-    s.set_aspect_ratio(0.25);
+    s.set_aspect_ratio(800.0 / 480.0);
     // Existing coordinates are not reindexed or recharged by layout changes.
     assert_eq!(s.soil().unwrap().material_support(), identity);
     assert_eq!(s.soil().unwrap().accounting(), initial);
-    for _ in 0..150 {
-        ClockScenario::step(&mut s, &[], Duration::from_nanos(16_666_667));
-    }
+    // The cut-off edges fall sixty of their cells, out of the view.
+    seconds(&mut s, 5);
     let narrow = s.soil().unwrap().accounting();
     assert!(narrow.exported > 0 && narrow.retained > 0);
     assert_eq!(narrow.added, narrow.retained as u64 + narrow.exported);

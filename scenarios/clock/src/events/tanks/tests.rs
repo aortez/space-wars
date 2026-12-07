@@ -2489,7 +2489,7 @@ fn a_spaceling_the_parting_shell_knocks_over_gets_up_and_rises_out_of_view_on_it
     use survivor::{Ending, Phase};
     let (mut state, loser) = survival(
         16.0 / 9.0,
-        127,
+        7,
         survivor::Ejection::Thrown,
         Ending::PartingShot,
     );
@@ -3035,7 +3035,7 @@ fn a_sudden_death_that_runs_out_goes_to_the_tank_with_more_armor_left() {
     use survivor::Phase;
     // One winner kept all its armor, the other less than the rebuilt tank's
     // quarter.
-    for (seed, rebuilt_wins) in [(43, false), (48, true)] {
+    for (seed, rebuilt_wins) in [(43, false), (42, true)] {
         let (mut state, loser) = rebuilding(5.0 / 3.0, seed, false);
         let winner = 1 - loser;
         until_phase(&mut state, loser, Phase::Aboard, 15 * 60);

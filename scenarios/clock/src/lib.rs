@@ -1534,6 +1534,11 @@ impl ClockState {
         if let Some(refusal) = self.chess_refusal() {
             return Err(refusal);
         }
+        // While the residents do not fit the view, the world keeps a floor
+        // of another height than the view's, so no stage is looked for on it.
+        if self.arena.layout_incompatible() {
+            return Err(chess::Refusal::Arena(Unavailable::LayoutIncompatible));
+        }
         let layout = Layout::new(self.aspect_ratio());
         let stage = self.chess_stage(layout).map_err(chess::Refusal::Stage)?;
         let mut owners = self.arena_owners();
@@ -1775,7 +1780,11 @@ impl ClockState {
     /// residents do not fit the view, so that its floor would be one they do
     /// not stand on.
     pub fn event_blocked_by_arena(&self, kind: ClockEventKind) -> Option<Unavailable> {
-        if self.arena.layout_incompatible() && EVENT_CATALOG[kind as usize].uses_floor() {
+        // The birds' board stands on the floor too, and a stage is looked for
+        // on the view's floor, which the world does not have meanwhile.
+        if self.arena.layout_incompatible()
+            && (EVENT_CATALOG[kind as usize].uses_floor() || kind == ClockEventKind::Chess)
+        {
             return Some(Unavailable::LayoutIncompatible);
         }
         if kind == ClockEventKind::Tanks

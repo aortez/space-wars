@@ -4,19 +4,20 @@ fn accounted(water: &WaterWorld) {
     let s = water.stats();
     assert!(
         (s.injected - s.pooled - s.in_flight - s.drained - s.reclaimed).abs()
-            < s.injected.max(1.0) * 1e-10,
+            < s.injected.max(area(1.0)) * 1e-10,
         "{s:?}"
     );
     assert!(s.parcels <= PARCELS);
 }
 
+/// A drop falling at `x` and `y`, in the cabinet's room units.
 fn drop_at(fixture: &mut DigitRainFixture, x: f32, y: f32) {
     fixture
         .water
         .add_falling(Parcel {
-            position: Vec2::new(x, y),
-            velocity: Vec2::new(0.0, -80.0),
-            volume: 2.0,
+            position: Vec2::new(units32(x), units32(y)),
+            velocity: Vec2::new(0.0, units32(-80.0)),
+            volume: area(2.0),
             duration: DT,
             horizontal_bounds: None,
         })
@@ -70,11 +71,14 @@ fn removing_a_wet_top_row_releases_its_water_onto_the_middle_row() {
         .position(|(kind, cell)| *kind == SegmentKind::Top && cell.x == 2)
         .unwrap()
         + 2;
-    fixture.water.add_to_pool(top, -6.0, 20.0).unwrap();
+    fixture
+        .water
+        .add_to_pool(top, units(-6.0), area(20.0))
+        .unwrap();
     fixture.set_digit(4).unwrap(); // 4 removes the top, retains the middle
     assert_eq!(fixture.digit(), 4);
-    assert_eq!(fixture.water.stats().injected, 20.0);
-    assert_eq!(fixture.water.stats().in_flight, 20.0);
+    assert_eq!(fixture.water.stats().injected, area(20.0));
+    assert_eq!(fixture.water.stats().in_flight, area(20.0));
     assert_eq!(fixture.water.stats().reclaimed, 0.0);
     assert!(!fixture.water.pools()[top].enabled());
     let mut middle_received = false;
@@ -192,7 +196,7 @@ fn four_wet_digits_share_the_budget_and_recover_from_simultaneous_retirement() {
     assert!((a.water.stats().injected - a.scheduled_volume()).abs() < 1e-8);
     // Brief backpressure during simultaneous wet-support removal is expected,
     // not a permanent capacity stall. No more than one second's rain deferred.
-    assert!(pending < 480.0, "pending volume {pending}");
+    assert!(pending < area(480.0), "pending volume {pending}");
     assert!(a.source_limited_ticks() < 120);
     assert!(a.water.stats().capacity_limited_ticks < 120);
     assert_eq!(a.set_digits(&[0, 0]), Err(WaterError::InvalidInput));

@@ -537,7 +537,7 @@ fn the_magpie_takes_three_or_four_coins_and_is_gone_before_the_return() {
         (800.0 / 480.0, 2),
         (0.6, 7),
         (4.0, 5),
-        (800.0 / 480.0, 7),
+        (800.0 / 480.0, 5),
         (4.0 / 3.0, 11),
         (0.75, 8),
     ] {

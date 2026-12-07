@@ -27,7 +27,7 @@ use engine_core::Vec2;
 use engine_rapier::world::{CollisionGroups, PhysicsId, PhysicsWorld};
 use engine_water::WaterWorld;
 
-use crate::layout::{CAMERA_HEIGHT, FACE_WIDTH_UNITS, Layout};
+use crate::layout::{FACE_WIDTH_UNITS, Layout, ROOM_UNITS};
 use crate::meridiem::{Glyph, PIXEL_SIZE};
 
 #[cfg(test)]
@@ -201,7 +201,7 @@ impl Stage {
     /// One of the room's own units in the view it was laid out in,
     /// [`Layout::room_unit`].
     pub fn unit(&self) -> f32 {
-        self.view_height / CAMERA_HEIGHT
+        self.view_height / ROOM_UNITS
     }
 
     /// The room the bird on `side` has beside the board, from the board's

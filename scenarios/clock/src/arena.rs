@@ -476,21 +476,19 @@ impl PanelAuthority {
     }
 }
 
-/// How hard the ground pulls in the room at `layout`, in its units a second
-/// squared: the world scale's [`engine_rapier::SURFACE_GRAVITY`] at a meter of
-/// `layout`. Every arena world pulls at it, whoever holds it.
-pub(crate) fn gravity(layout: Layout) -> f32 {
-    engine_rapier::SURFACE_GRAVITY * layout.meter()
+/// How hard the ground pulls in the room, in meters a second squared: the
+/// world scale's [`engine_rapier::SURFACE_GRAVITY`], on every display. Every
+/// arena world pulls at it, whoever holds it.
+pub(crate) fn gravity(_layout: Layout) -> f32 {
+    engine_rapier::SURFACE_GRAVITY
 }
 
 /// The settings every arena world is built with, whoever builds it: the
-/// room's gravity, and a meter of `layout` as the solver's length unit. The
-/// world keeps them, whoever holds it, until resting residents fit a new
-/// layout.
+/// room's gravity, and a meter as the solver's length unit.
 pub(crate) fn mechanics_config(layout: Layout) -> PhysicsWorldConfig {
     PhysicsWorldConfig {
         gravity: Vec2::new(0.0, -gravity(layout)),
-        length_unit: layout.meter(),
+        length_unit: 1.0,
         max_ccd_substeps: 2,
         collect_events: false,
         ..PhysicsWorldConfig::default()
@@ -919,6 +917,12 @@ impl ClockArena {
             Remap::Declined
         };
         self.last_remap = Some(remap);
+        if !matches!(remap, Remap::Declined) {
+            // The residents rest on the new floor now, so the world has it at
+            // once, not only from the next tick's binding: a resize that moves
+            // the floor leaves the old one where the residents have gone.
+            self.bind_floor(None, floor);
+        }
         remap
     }
 
@@ -1329,11 +1333,9 @@ mod tests {
 
     #[test]
     fn a_resize_brings_residents_in_together_or_keeps_the_world_as_it_was() {
-        let (wide, narrow, narrower) = (
-            Layout::new(800.0 / 480.0),
-            Layout::new(1.0),
-            Layout::new(0.5),
-        );
+        // Every view from 5:9 to 9:4 is 136 m wide, so the views narrow here
+        // from the 4:1 strip's 242 m.
+        let (wide, narrow, narrower) = (Layout::new(4.0), Layout::new(3.0), Layout::new(1.0));
         let mut arena = ClockArena::default();
         assert_eq!(
             arena.remap(FloorGeometry::closed(narrow), wide),
@@ -1344,23 +1346,27 @@ mod tests {
         arena.claim_resident(Owner::Fixture(0), wide);
         // One box resting on another, overlapping it, both beyond the right
         // edge of the narrower view. They move together.
-        let half = Vec2::new(10.0, 10.0);
-        let lower = resident_box(&mut arena, 0, Vec2::new(300.0, 0.0), half);
-        let upper = resident_box(&mut arena, 1, Vec2::new(300.0, 15.0), half);
+        let half = Vec2::new(2.0, 2.0);
+        let lower = resident_box(&mut arena, 0, Vec2::new(100.0, 0.0), half);
+        let upper = resident_box(&mut arena, 1, Vec2::new(100.0, 3.0), half);
         assert_eq!(
             arena.remap(FloorGeometry::closed(narrow), wide),
             Remap::Clamped { moved: 2 }
         );
         let world = arena.world().expect("the world");
         let at = |body| world.motion(body).expect("a resident").position;
-        assert_eq!(
-            (at(lower), at(upper)),
-            (Vec2::new(230.0, 0.0), Vec2::new(230.0, 15.0))
-        );
+        let edge = narrow.bounds_max.x - half.x;
+        for (body, y) in [(lower, 0.0), (upper, 3.0)] {
+            assert!(
+                at(body).distance_to(Vec2::new(edge, y)) < 1e-4,
+                "{:?}",
+                at(body)
+            );
+        }
         assert!(!arena.layout_incompatible());
 
         // A resident wider than the view cannot come in, so nothing moves.
-        let wide_box = resident_box(&mut arena, 2, Vec2::new(0.0, 100.0), Vec2::new(130.0, 5.0));
+        let wide_box = resident_box(&mut arena, 2, Vec2::new(0.0, 20.0), Vec2::new(75.0, 1.0));
         let poses = |arena: &ClockArena| {
             let world = arena.world().expect("the world");
             [lower, upper, wide_box].map(|body| world.motion(body).expect("a resident").position)
@@ -1387,7 +1393,7 @@ mod tests {
         // A further resize that still does not fit keeps the layout the
         // residents last fitted.
         assert_eq!(
-            arena.remap(FloorGeometry::closed(Layout::new(0.4)), narrower),
+            arena.remap(FloorGeometry::closed(Layout::new(0.6)), narrower),
             Remap::Declined
         );
         assert_eq!(
@@ -1403,25 +1409,30 @@ mod tests {
 
     #[test]
     fn a_resize_that_moves_the_floor_carries_what_rests_on_it() {
-        // The floor lies as high on every display in the room's units, so the
-        // layouts' floors move by hand here, as a resize moves it in meters.
-        let before = Layout::new(1.0);
-        let raised = Layout {
-            floor_y: before.floor_y + 30.0,
-            ..before
-        };
+        // A shorter room has its floor higher: the HyperPixel's floor lies
+        // above the cabinet's, and the 4:1 strip's above that.
+        let (before, raised, higher) = (
+            Layout::new(4.0 / 3.0),
+            Layout::new(800.0 / 480.0),
+            Layout::new(4.0),
+        );
         let mut arena = ClockArena::default();
         arena.claim_resident(Owner::Soil, before);
         arena.claim_resident(Owner::Fixture(0), before);
-        // A stack of two boxes on the floor under the face, and a box on the
-        // face.
-        let half = Vec2::new(10.0, 10.0);
-        let lower = resident_box(&mut arena, 0, Vec2::new(0.0, before.floor_y + 10.0), half);
-        let upper = resident_box(&mut arena, 1, Vec2::new(0.0, before.floor_y + 29.0), half);
+        // A stack of two boxes 12 m tall on the floor under the face, and a
+        // box on the face.
+        let half = Vec2::new(2.0, 2.0);
+        let lower = resident_box(&mut arena, 0, Vec2::new(0.0, before.floor_y + 2.01), half);
+        let upper = resident_box(
+            &mut arena,
+            1,
+            Vec2::new(0.0, before.floor_y + 8.0),
+            Vec2::new(2.0, 4.2),
+        );
         let on_face = resident_box(
             &mut arena,
             2,
-            Vec2::new(0.0, before.digit_band()[1] + 10.0),
+            Vec2::new(0.0, before.digit_band()[1] + 2.0),
             half,
         );
         let poses = |arena: &ClockArena| {
@@ -1443,10 +1454,6 @@ mod tests {
 
         // A floor that would lift the stack into the face cannot carry it, so
         // nothing moves, and the residents keep the floor they rest on.
-        let higher = Layout {
-            floor_y: before.floor_y + 130.0,
-            ..before
-        };
         let carried = poses(&arena);
         assert_eq!(
             arena.remap(FloorGeometry::closed(higher), raised),

@@ -39,12 +39,12 @@ impl SplashTreatment {
             Self::Off => None,
             Self::Restrained => Some(engine_water::SplashConfig {
                 energy_fraction: 0.3,
-                min_speed: 11.1,
+                min_speed: units(11.1),
                 interval: 1.19,
                 ..engine_water::SplashConfig::default()
             }),
             Self::Lively => Some(engine_water::SplashConfig {
-                min_speed: 11.1,
+                min_speed: units(11.1),
                 interval: 0.76,
                 ..engine_water::SplashConfig::default()
             }),
@@ -139,7 +139,8 @@ impl DrainFixture {
         )
     }
 
-    /// Identical panels and replenishment for the opt-in splash/control pair.
+    /// Identical panels and replenishment for the opt-in splash/control pair,
+    /// with water `depths` deep on them, in the cabinet's room units.
     pub fn splash_lab(
         opening: f64,
         depths: [f64; 2],
@@ -147,21 +148,22 @@ impl DrainFixture {
     ) -> Self {
         assert!((0.0..=1.0).contains(&opening));
         assert!(depths.iter().all(|d| (0.0..=20.0).contains(d)));
+        let depths = depths.map(units);
         let shape = FloorShape {
-            half_width: 80.0,
+            half_width: units(80.0),
             floor_y: 0.0,
-            max_gap: 14.0,
-            max_drop: 12.0,
-            thickness: 40.0,
+            max_gap: units(14.0),
+            max_drop: units(12.0),
+            thickness: units(40.0),
             columns: 32,
-            load_depth: 8.0,
-            unit: 1.0,
+            load_depth: units(8.0),
+            unit: scene_unit(),
         };
         let mut water = WaterWorld::new(
             WaterConfig {
                 splash,
                 max_parcels: BED_PARCELS,
-                exit_y: -80.0,
+                exit_y: units(-80.0),
                 ..bed_water()
             },
             shape.pools_at(opening).into(),
@@ -209,7 +211,10 @@ impl DrainFixture {
     }
 
     pub fn frame(&self) -> RenderFrame {
-        let mut frame = RenderFrame::new(Camera2::new(RenderPoint::new(0.0, -25.0), 120.0));
+        let mut frame = RenderFrame::new(Camera2::new(
+            RenderPoint::new(0.0, units(-25.0) as f32),
+            units(120.0) as f32,
+        ));
         for side in 0..2 {
             frame.push_primitive(
                 -1,
@@ -222,7 +227,7 @@ impl DrainFixture {
                 )),
             );
         }
-        crate::render::water_fixture(&mut frame, &self.water);
+        crate::render::water_fixture(&mut frame, &self.water, scene_unit() as f32);
         frame
     }
 }

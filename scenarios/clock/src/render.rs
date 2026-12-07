@@ -81,17 +81,24 @@ const LABEL_COLOR: RenderColor = crate::theme::Appearance::NORMAL.label;
 const COLON_X_UNITS: f32 = 14.5;
 const COLON_Y_UNITS: [f32; 2] = [2.25, 5.75];
 
-pub(crate) fn water_fixture(frame: &mut RenderFrame, water: &engine_water::WaterWorld) {
-    // The fixtures' scenes are laid out in the room's own units.
-    meltdown::render_water(frame, water, 1.0, ACTIVE_CELL_LAYER, 1.0);
+/// The water of a fixture's scene, which is laid out in room units of `unit`
+/// meters.
+pub(crate) fn water_fixture(frame: &mut RenderFrame, water: &engine_water::WaterWorld, unit: f32) {
+    meltdown::render_water(frame, water, unit, ACTIVE_CELL_LAYER, 1.0);
 }
 
-/// A digit cell in a water fixture's scene, which is laid out in the room's
-/// own units.
-pub(crate) fn water_fixture_cell(frame: &mut RenderFrame, center: Vec2, pitch: f32, lit: bool) {
+/// A digit cell in a water fixture's scene, which is laid out in room units
+/// of `unit` meters.
+pub(crate) fn water_fixture_cell(
+    frame: &mut RenderFrame,
+    center: Vec2,
+    pitch: f32,
+    lit: bool,
+    unit: f32,
+) {
     render_square(
         frame,
-        1.0,
+        unit,
         center,
         pitch,
         0.0,
