@@ -5,6 +5,10 @@
 //! `MAX_FIXED_STEPS_PER_TICK` per wake, and any remaining backlog is dropped.
 //! The UI thread queues commands and reads what the simulation last
 //! published, so long updates no longer delay presentation.
+//!
+//! When the UI thread reports taking each picture, the worker also keeps its
+//! updates in step with those takes (see `Alignment`), so that every update
+//! has a whole display refresh to finish its picture in.
 
 use std::any::Any;
 use std::io;
@@ -20,6 +24,46 @@ use crate::host::MAX_FIXED_STEPS_PER_TICK;
 /// them (RUST_MIN_STACK=16777216). A thread's default is 2 MiB, less than the
 /// UI thread's, and running out aborts the client.
 const STACK_BYTES: usize = 16 * 1024 * 1024;
+
+/// An update starts this long after the screen's punctual take, so that the
+/// screen has taken the last picture before the update ends.
+const TAKE_OFFSET_NS: f64 = 500_000.0;
+
+/// The share of a phase error that one update corrects.
+const PHASE_GAIN: f64 = 0.1;
+
+/// The most one update moves the worker's clock, in nanoseconds. Game time
+/// stays within 1.5% of the fixed step's pace while the worker settles into
+/// step.
+const MAX_SHIFT_NS: f64 = 250_000.0;
+
+/// A take this close to the punctual time, in nanoseconds, refines it. One
+/// further away strays: a slow UI frame delayed it, or the UI thread's timer
+/// fired before the refresh.
+const PUNCTUAL_RANGE_NS: f64 = 1_000_000.0;
+
+/// The share of a punctual take's deviation that refines the punctual time.
+const PUNCTUAL_GAIN: f64 = 0.1;
+
+/// When this many takes in a row stray, the alignment starts over from the
+/// latest, as when it began with a stray take.
+const MAX_STRAYS: u32 = 16;
+
+/// Takes further than this share from the fixed step's period come from
+/// another refresh rate, which the worker's updates do not follow.
+const LOCK_RANGE: f64 = 0.005;
+
+/// Takes come from another refresh rate when more than this share of them
+/// stray, even though some fall on the fixed step's grid, as every fifth take
+/// at 50 Hz does.
+const MAX_STRAY_SHARE: f64 = 0.5;
+
+/// The refreshes a run of punctual takes must span before the worker follows
+/// them, so that the period it measures is close enough to judge.
+const MIN_LOCK_REFRESHES: u32 = 60;
+
+/// The most refreshes between two punctual takes of one run.
+const MAX_GAP_REFRESHES: u32 = 60;
 
 /// What a worker advances, and what it shows the UI thread.
 pub(crate) trait Simulation: Send + 'static {
@@ -86,6 +130,26 @@ struct Shared<S: Simulation> {
     published: Mutex<S::Published>,
     updates: AtomicU64,
     dropped_backlogs: AtomicU64,
+    /// When the screen last took a picture: nanoseconds after `epoch`, plus
+    /// one, or zero before the first.
+    taken: AtomicU64,
+    epoch: Instant,
+    /// The alignment's state after the latest update, for diagnostics.
+    display_phase: Mutex<Option<DisplayPhase>>,
+}
+
+/// How the worker's updates follow the screen's takes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct DisplayPhase {
+    /// Whether the takes come at the fixed step's pace, so updates follow them.
+    pub(crate) locked: bool,
+    /// The display's period, measured between punctual takes, in
+    /// microseconds.
+    pub(crate) take_period_us: Option<f64>,
+    /// Mean size of the phase error before each correction, in microseconds.
+    pub(crate) error_us: f64,
+    /// The share of recent takes far from the punctual time, in percent.
+    pub(crate) stray_percent: f64,
 }
 
 pub(crate) struct SimulationWorker<S: Simulation> {
@@ -111,7 +175,13 @@ impl<S: Simulation> SimulationWorker<S> {
             published: Mutex::new(simulation.first_publication()),
             updates: AtomicU64::new(0),
             dropped_backlogs: AtomicU64::new(0),
+            taken: AtomicU64::new(0),
+            epoch: Instant::now(),
+            display_phase: Mutex::new(None),
         });
+        // SPACEWARS_WORKER_DISPLAY_PHASE=0 leaves the worker's clock free of
+        // the screen's, for comparisons.
+        let aligned = std::env::var("SPACEWARS_WORKER_DISPLAY_PHASE").as_deref() != Ok("0");
         let worker_shared = Arc::clone(&shared);
         let thread = thread::Builder::new()
             .name(format!("{}-simulation", S::NAME.to_lowercase()))
@@ -119,7 +189,7 @@ impl<S: Simulation> SimulationWorker<S> {
             .spawn(move || {
                 let mut simulation = simulation;
                 let result = panic::catch_unwind(AssertUnwindSafe(|| {
-                    run(&mut simulation, &worker_shared, dt);
+                    run(&mut simulation, &worker_shared, dt, aligned);
                 }));
                 match result {
                     Ok(()) => Some(simulation),
@@ -188,6 +258,21 @@ impl<S: Simulation> SimulationWorker<S> {
         self.shared.dropped_backlogs.load(Ordering::Relaxed)
     }
 
+    /// The screen has just taken a published picture to draw it. Call it only
+    /// for the picture a refresh takes, not one the screen asked for and
+    /// waited on.
+    pub(crate) fn picture_taken(&self) {
+        let since = self.shared.epoch.elapsed().as_nanos();
+        let since = u64::try_from(since).unwrap_or(u64::MAX - 1);
+        self.shared.taken.store(since + 1, Ordering::Relaxed);
+    }
+
+    /// How the updates follow the screen's takes, once the worker has
+    /// compared them; `None` when it does not.
+    pub(crate) fn display_phase(&self) -> Option<DisplayPhase> {
+        *lock(&self.shared.display_phase)
+    }
+
     pub(crate) fn error(&self) -> Option<String> {
         lock(&self.shared.control).error.clone()
     }
@@ -237,8 +322,11 @@ enum Next {
     Update { paced: bool },
 }
 
-fn run<S: Simulation>(simulation: &mut S, shared: &Shared<S>, dt: Duration) {
+fn run<S: Simulation>(simulation: &mut S, shared: &Shared<S>, dt: Duration, aligned: bool) {
     let mut pacer = Pacer::new(dt, Instant::now());
+    let mut alignment = aligned.then(|| Alignment::new(dt));
+    // The take the alignment last observed, as `Shared::taken` holds it.
+    let mut seen_take = 0;
     let mut running = false;
     // Updates left in the current wake's batch, and that batch's size.
     let mut remaining = 0;
@@ -323,8 +411,21 @@ fn run<S: Simulation>(simulation: &mut S, shared: &Shared<S>, dt: Duration) {
                 if paced {
                     pacer.complete();
                     remaining -= 1;
-                    if remaining == 0 && pacer.finish(batch) {
-                        shared.dropped_backlogs.fetch_add(1, Ordering::Relaxed);
+                    if remaining == 0 {
+                        if pacer.finish(batch) {
+                            shared.dropped_backlogs.fetch_add(1, Ordering::Relaxed);
+                        }
+                        let taken = shared.taken.load(Ordering::Relaxed);
+                        if let Some(alignment) = &mut alignment
+                            && taken != 0
+                        {
+                            if taken != seen_take {
+                                seen_take = taken;
+                                alignment.observe(shared.epoch + Duration::from_nanos(taken - 1));
+                            }
+                            pacer.shift(alignment.correction(pacer.next_due(), Instant::now()));
+                            *lock(&shared.display_phase) = Some(alignment.report());
+                        }
                     }
                 }
                 let mut control = lock(&shared.control);
@@ -382,6 +483,203 @@ impl Pacer {
         let dropped = self.owed >= self.dt;
         self.owed = Duration::ZERO;
         dropped
+    }
+
+    /// Moves the next update `nanos` later, or earlier when negative, without
+    /// changing the updates owed so far.
+    fn shift(&mut self, nanos: i64) {
+        let by = Duration::from_nanos(nanos.unsigned_abs());
+        if nanos >= 0 {
+            self.last += by;
+        } else if let Some(last) = self.last.checked_sub(by) {
+            self.last = last;
+        }
+    }
+}
+
+/// Keeps the worker's updates just after the screen's takes.
+///
+/// The screen takes each new picture shortly after a display refresh, but the
+/// worker's clock drifts against the display's: on the Pi 4 cabinet by about
+/// 70 ppm, a whole refresh every four minutes. Left free, an update's start
+/// wanders through the whole refresh. Where it starts late in the refresh, an
+/// update a few milliseconds longer than usual finishes its picture after the
+/// next take; where an update ends just before a take, a simulation that
+/// builds a picture only once the screen has taken the last, as the match
+/// does, publishes it a refresh late, and its next update builds none. Either
+/// way refreshes pass without a new picture. Held just after each take, every
+/// update ends after it and has nearly a whole refresh for its update and
+/// picture. Game time then follows the display's pace, which must be within
+/// `LOCK_RANGE` of the fixed step's.
+///
+/// Most takes come at about the same time after a refresh. Some stray: a slow
+/// UI frame delays one, and the UI thread's timer sometimes fires just before
+/// the refresh. The alignment follows the punctual takes and ignores strays.
+#[derive(Debug)]
+struct Alignment {
+    dt: Duration,
+    /// The latest take observed.
+    taken: Option<Instant>,
+    /// When the screen takes a picture on time, at a recent refresh.
+    punctual: Option<Instant>,
+    /// The punctual takes that measure the display's period.
+    run: Option<Run>,
+    /// Takes in a row that strayed.
+    strays: u32,
+    /// The share of recent takes that strayed.
+    stray_share: f64,
+    /// Mean size of the phase error, in nanoseconds.
+    error: f64,
+}
+
+/// Punctual takes without a long gap between them, and the refreshes from the
+/// first to the latest.
+#[derive(Clone, Copy, Debug)]
+struct Run {
+    first: Instant,
+    latest: Instant,
+    refreshes: u32,
+}
+
+impl Run {
+    fn new(taken: Instant) -> Self {
+        Self {
+            first: taken,
+            latest: taken,
+            refreshes: 0,
+        }
+    }
+}
+
+impl Alignment {
+    fn new(dt: Duration) -> Self {
+        Self {
+            dt,
+            taken: None,
+            punctual: None,
+            run: None,
+            strays: 0,
+            // Until takes show otherwise, they all stray.
+            stray_share: 1.0,
+            error: 0.0,
+        }
+    }
+
+    /// Notes a take. One near the punctual time refines it and extends the
+    /// run; one that strays leaves both, unless `MAX_STRAYS` stray in a row,
+    /// as when the alignment began with a stray, and then it starts over.
+    fn observe(&mut self, taken: Instant) {
+        self.taken = Some(taken);
+        let Some(punctual) = self.punctual else {
+            self.start_over(taken);
+            return;
+        };
+        let period = self.period().unwrap_or(self.dt.as_nanos() as f64);
+        let since = nanos_between(punctual, taken) as f64;
+        let refreshes = (since / period).round();
+        let predicted = shifted(punctual, refreshes * period);
+        let deviation = since - refreshes * period;
+        let strayed = deviation.abs() > PUNCTUAL_RANGE_NS;
+        self.stray_share += (f64::from(u8::from(strayed)) - self.stray_share) / 32.0;
+        if !strayed {
+            self.punctual = Some(shifted(predicted, deviation * PUNCTUAL_GAIN));
+            self.strays = 0;
+            self.extend_run(taken);
+        } else if self.strays + 1 < MAX_STRAYS {
+            self.punctual = Some(predicted);
+            self.strays += 1;
+        } else {
+            self.start_over(taken);
+        }
+    }
+
+    fn start_over(&mut self, taken: Instant) {
+        self.punctual = Some(taken);
+        self.run = Some(Run::new(taken));
+        self.strays = 0;
+    }
+
+    /// Counts the refreshes since the run's latest take by rounding. A gap of
+    /// more than `MAX_GAP_REFRESHES`, such as a pause, starts a new run.
+    fn extend_run(&mut self, taken: Instant) {
+        let dt = self.dt.as_secs_f64();
+        match &mut self.run {
+            Some(run) => {
+                let interval = taken.saturating_duration_since(run.latest).as_secs_f64();
+                let refreshes = (interval / dt).round();
+                if (1.0..=f64::from(MAX_GAP_REFRESHES)).contains(&refreshes) {
+                    run.latest = taken;
+                    run.refreshes += refreshes as u32;
+                } else {
+                    *run = Run::new(taken);
+                }
+            }
+            None => self.run = Some(Run::new(taken)),
+        }
+    }
+
+    /// The display's period over the run, in nanoseconds, once the run is
+    /// long enough to measure it.
+    fn period(&self) -> Option<f64> {
+        let run = self.run?;
+        (run.refreshes >= MIN_LOCK_REFRESHES)
+            .then(|| (run.latest - run.first).as_nanos() as f64 / f64::from(run.refreshes))
+    }
+
+    fn locked(&self) -> bool {
+        let dt = self.dt.as_nanos() as f64;
+        self.stray_share <= MAX_STRAY_SHARE
+            && self
+                .period()
+                .is_some_and(|period| (period / dt - 1.0).abs() <= LOCK_RANGE)
+    }
+
+    /// How far to move the update due at `due`, in nanoseconds: positive is
+    /// later. Nothing until the takes keep the fixed step's pace, nor after
+    /// several refreshes without one.
+    fn correction(&mut self, due: Instant, now: Instant) -> i64 {
+        let (Some(taken), Some(punctual), Some(period)) =
+            (self.taken, self.punctual, self.period())
+        else {
+            return 0;
+        };
+        if !self.locked() || now.saturating_duration_since(taken) > self.dt * 4 {
+            return 0;
+        }
+        // Takes come once a refresh, so only the remainder is an error.
+        let after = nanos_between(shifted(punctual, TAKE_OFFSET_NS), due) as f64;
+        let error = after - (after / period).round() * period;
+        self.error += (error.abs() - self.error) / 32.0;
+        (-error * PHASE_GAIN).clamp(-MAX_SHIFT_NS, MAX_SHIFT_NS) as i64
+    }
+
+    fn report(&self) -> DisplayPhase {
+        DisplayPhase {
+            locked: self.locked(),
+            take_period_us: self.period().map(|period| period / 1000.0),
+            error_us: self.error / 1000.0,
+            stray_percent: self.stray_share * 100.0,
+        }
+    }
+}
+
+/// The time from `earlier` to `later` in nanoseconds, negative if `later`
+/// comes first.
+fn nanos_between(earlier: Instant, later: Instant) -> i128 {
+    if later >= earlier {
+        (later - earlier).as_nanos() as i128
+    } else {
+        -((earlier - later).as_nanos() as i128)
+    }
+}
+
+/// `instant` moved `nanos` later, or earlier when negative.
+fn shifted(instant: Instant, nanos: f64) -> Instant {
+    let by = Duration::from_nanos(nanos.abs() as u64);
+    if nanos >= 0.0 {
+        instant + by
+    } else {
+        instant.checked_sub(by).unwrap_or(instant)
     }
 }
 
@@ -579,6 +877,203 @@ mod tests {
         }
         // Exactly five owed updates leave no backlog to drop.
         assert!(!pacer.finish(5));
+    }
+
+    /// The screen in `play`: the display refreshes every `period` from `first`,
+    /// and `latency(refresh)` microseconds after each refresh, or before it
+    /// when negative, the screen takes the published picture if it is new.
+    struct Screen<L> {
+        period: Duration,
+        first: Instant,
+        latency: L,
+        next: usize,
+        /// When the picture the screen has not taken was published.
+        waiting: Option<Instant>,
+        /// The latest take.
+        latest: Option<Instant>,
+        /// Refreshes without a new picture after the first take, by index.
+        missed: Vec<usize>,
+    }
+
+    impl<L: Fn(usize) -> i64> Screen<L> {
+        fn take_at(&self, refresh: usize) -> Instant {
+            let refreshed = self.first + self.period * refresh as u32;
+            shifted(refreshed, (self.latency)(refresh) as f64 * 1000.0)
+        }
+
+        /// Runs the screen's takes up to `until`.
+        fn run(&mut self, until: Instant) {
+            while self.take_at(self.next) <= until {
+                let take = self.take_at(self.next);
+                match self.waiting {
+                    Some(published) if published <= take => {
+                        self.waiting = None;
+                        self.latest = Some(take);
+                    }
+                    _ if self.latest.is_some() => self.missed.push(self.next),
+                    _ => {}
+                }
+                self.next += 1;
+            }
+        }
+    }
+
+    /// What `play` saw.
+    struct Model {
+        /// Refreshes without a new picture after the first take, by index.
+        missed: Vec<usize>,
+        /// Each update's start after the refresh before it, in nanoseconds.
+        starts: Vec<i128>,
+        /// The alignment's report after each batch.
+        reports: Vec<DisplayPhase>,
+    }
+
+    impl Model {
+        fn missed_from(&self, refresh: usize) -> usize {
+            self.missed
+                .iter()
+                .filter(|&&missed| missed >= refresh)
+                .count()
+        }
+    }
+
+    /// How long a picture takes to build after an update.
+    const BUILD: Duration = Duration::from_millis(2);
+
+    /// A model of the worker and the screen, without threads. The worker runs
+    /// the updates the pacer says are due back to back, each lasting
+    /// `update(index)`. As the match does, it builds a picture after an update
+    /// only if the screen has taken the last, and publishes it `BUILD` later.
+    /// With `aligned`, the alignment moves the pacer after each batch, as the
+    /// run loop does. The display's first refresh comes 5 ms after the worker
+    /// starts.
+    fn play(
+        period: Duration,
+        updates: usize,
+        aligned: bool,
+        update: impl Fn(usize) -> Duration,
+        latency: impl Fn(usize) -> i64,
+    ) -> Model {
+        let origin = Instant::now();
+        let mut screen = Screen {
+            period,
+            first: origin + Duration::from_millis(5),
+            latency,
+            next: 0,
+            waiting: None,
+            latest: None,
+            missed: Vec::new(),
+        };
+        let mut pacer = Pacer::new(DT, origin);
+        let mut alignment = Alignment::new(DT);
+        let mut seen = None;
+        let mut clock = origin;
+        let mut remaining = 0;
+        let mut batch = 0;
+        let mut starts = Vec::new();
+        let mut reports = Vec::new();
+        for index in 0..updates {
+            if remaining == 0 {
+                clock = clock.max(pacer.next_due());
+                batch = pacer.take_due(clock);
+                assert!(batch > 0);
+                remaining = batch;
+            }
+            let after = nanos_between(screen.first, clock);
+            starts.push(after.rem_euclid(period.as_nanos() as i128));
+            clock += update(index);
+            screen.run(clock);
+            if screen.waiting.is_none() {
+                clock += BUILD;
+                screen.waiting = Some(clock);
+            }
+            screen.run(clock);
+            pacer.complete();
+            remaining -= 1;
+            if remaining == 0 {
+                pacer.finish(batch);
+                if aligned && let Some(take) = screen.latest {
+                    if seen != Some(take) {
+                        seen = Some(take);
+                        alignment.observe(take);
+                    }
+                    pacer.shift(alignment.correction(pacer.next_due(), clock));
+                    reports.push(alignment.report());
+                }
+            }
+        }
+        Model {
+            missed: screen.missed,
+            starts,
+            reports,
+        }
+    }
+
+    /// The Pi 4 cabinet's display refreshes about 70 ppm faster than 60 Hz.
+    const CABINET_REFRESH: Duration = Duration::from_nanos(16_665_500);
+
+    /// Every 15th update is as long as a bot's ground survey on the cabinet.
+    fn surveys(update: usize) -> Duration {
+        if update.is_multiple_of(15) {
+            Duration::from_millis(13)
+        } else {
+            Duration::from_millis(6)
+        }
+    }
+
+    /// The screen takes each picture 0.3 ms after the refresh.
+    fn on_time(_refresh: usize) -> i64 {
+        300
+    }
+
+    #[test]
+    fn updates_held_after_the_takes_miss_no_refresh() {
+        // Two whole cycles of the worker's clock slipping against the display.
+        let free = play(CABINET_REFRESH, 30_000, false, surveys, on_time);
+        assert!(
+            free.missed_from(600) > 1_000,
+            "{} missed",
+            free.missed_from(600)
+        );
+        let aligned = play(CABINET_REFRESH, 30_000, true, surveys, on_time);
+        assert_eq!(aligned.missed_from(600), 0);
+        let last = aligned.reports.last().unwrap();
+        assert!(last.locked);
+        assert!(
+            (last.take_period_us.unwrap() - 16_665.5).abs() < 0.1,
+            "{last:?}"
+        );
+        // Each update starts 0.5 ms after the refresh's take.
+        for &start in &aligned.starts[600..] {
+            assert!((750_000..=900_000).contains(&start), "{start}");
+        }
+    }
+
+    #[test]
+    fn stray_takes_barely_move_the_updates() {
+        // A slow UI frame delays every fifth take by 9 ms, and the UI timer
+        // takes every seventh picture 1.5 ms before the refresh.
+        let strays = |refresh: usize| match refresh {
+            _ if refresh.is_multiple_of(5) => 9_000,
+            _ if refresh.is_multiple_of(7) => -1_500,
+            _ => on_time(refresh),
+        };
+        let aligned = play(CABINET_REFRESH, 6_000, true, surveys, strays);
+        let last = aligned.reports.last().unwrap();
+        assert!(last.locked);
+        assert!((25.0..40.0).contains(&last.stray_percent), "{last:?}");
+        for &start in &aligned.starts[600..] {
+            assert!((750_000..=900_000).contains(&start), "{start}");
+        }
+    }
+
+    #[test]
+    fn a_display_at_another_rate_leaves_the_clock_free() {
+        let at_50_hz = Duration::from_millis(20);
+        let aligned = play(at_50_hz, 3_000, true, surveys, on_time);
+        assert!(aligned.reports.iter().all(|report| !report.locked));
+        let free = play(at_50_hz, 3_000, false, surveys, on_time);
+        assert_eq!(aligned.starts, free.starts);
     }
 
     #[test]

@@ -113,11 +113,13 @@ impl ClientScenario for MatchWorkerClientScenario {
         human_seat_actions(&self.controls.actions(input), self.bots)
     }
 
-    /// Takes the worker's latest picture. When the screen has already taken
-    /// it, such as when it is first shown or after a resize, the worker builds
-    /// another between updates, and this waits for it.
+    /// Takes the worker's latest picture, and tells the worker when, so that
+    /// its updates keep in step with the screen. When the screen has already
+    /// taken it, such as when it is first shown or after a resize, the worker
+    /// builds another between updates, and this waits for it.
     fn render_frames(&self, _renderer: RenderBackend, _viewport: Viewport) -> Vec<RenderFrame> {
         if let Some(frames) = self.take_frames() {
+            self.worker.picture_taken();
             return frames;
         }
         self.worker.submit(Command::Picture, true);
@@ -202,11 +204,22 @@ impl ClientScenario for MatchWorkerClientScenario {
     fn runtime_diagnostics(&self) -> String {
         let description = self.worker.published().description.clone();
         self.worker.submit(Command::Describe, false);
-        let worker = format!(
+        let mut worker = format!(
             "match_simulation_worker=1\nmatch_worker_updates={}\nmatch_worker_dropped_backlogs={}",
             self.worker.updates(),
             self.worker.dropped_backlogs()
         );
+        if let Some(phase) = self.worker.display_phase() {
+            worker.push_str(&format!(
+                "\nmatch_worker_display_locked={}\nmatch_worker_display_error_us={:.1}\nmatch_worker_stray_takes_percent={:.1}",
+                u8::from(phase.locked),
+                phase.error_us,
+                phase.stray_percent
+            ));
+            if let Some(period) = phase.take_period_us {
+                worker.push_str(&format!("\nmatch_worker_take_period_us={period:.3}"));
+            }
+        }
         if description.is_empty() {
             worker
         } else {
