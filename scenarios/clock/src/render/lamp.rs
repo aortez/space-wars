@@ -311,10 +311,29 @@ pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout
         glow(frame, &light, layout);
         bloom(frame, &light, layout);
         head(frame, &light, layout);
-        if let Some(tick) = state.lamps.spark_tick(lamp) {
+        if let Some(tick) = state.lamps.spark_tick(lamp, burst_ticks(layout)) {
             sparks(frame, &light, layout, tick);
         }
     }
+}
+
+/// How much slower a lamp's flecks are on the cabinet at the room's pull
+/// than at the 54 m/s² they were made for: sqrt(54 / 18).
+const FLECK_SLOWING: f32 = 1.732_051;
+
+/// How much slower a lamp's flecks are at `layout` than at the pull they were
+/// made for, 24 frame widths a second squared: on the cabinet that was
+/// 54 m/s², and on another display it is as much as its frame and meter make
+/// it, 43 m/s² on the HyperPixel and 72 in portrait, which slow them by
+/// sqrt(43 / 18), 1.55, and sqrt(72 / 18), 2.
+fn fleck_slowing(layout: Layout) -> f32 {
+    let cabinet = Layout::new(crate::layout::CABINET_ASPECT);
+    FLECK_SLOWING * (layout.frame_width / cabinet.frame_width).sqrt() / layout.room_pace()
+}
+
+/// How long a burst of sparks shows at `layout`: as long as its flecks last.
+fn burst_ticks(layout: Layout) -> u32 {
+    (crate::lamps::SPARK_TICKS as f32 * fleck_slowing(layout) / FLECK_SLOWING).round() as u32
 }
 
 fn sparks(frame: &mut RenderFrame, light: &Light, layout: Layout, tick: u32) {
@@ -332,7 +351,12 @@ fn sparks(frame: &mut RenderFrame, light: &Light, layout: Layout, tick: u32) {
             )),
         );
     }
-    // A few hot flecks fall inward from the bulb, with short fading trails.
+    // A few hot flecks fall inward from the bulb, with short fading trails,
+    // at the room's pull. Their speeds, in frame widths a second, and times
+    // were made for 24 widths a second squared, and slow as a fall does, so
+    // that they keep their shape on every display.
+    let pull = crate::arena::gravity(layout);
+    let slowing = fleck_slowing(layout);
     for (index, (vx, vy)) in [
         (1.6, -0.5),
         (3.0, -1.7),
@@ -343,12 +367,14 @@ fn sparks(frame: &mut RenderFrame, light: &Light, layout: Layout, tick: u32) {
     .into_iter()
     .enumerate()
     {
-        let life = crate::lamps::SPARK_TICKS as f32 / crate::FIXED_HZ as f32 - index as f32 * 0.025;
+        let life =
+            burst_ticks(layout) as f32 / crate::FIXED_HZ as f32 - index as f32 * 0.025 * slowing;
         if time >= life {
             continue;
         }
         let position = |t: f32| {
-            let p = origin + Vec2::new(inward * vx * t, vy * t - 12.0 * t * t) * width;
+            let p = origin + Vec2::new(inward * vx, vy) * (t * width / slowing)
+                - Vec2::new(0.0, 0.5 * pull * t * t);
             RenderPoint::new(p.x, p.y)
         };
         let alpha = (1.0 - time / life).sqrt();
@@ -359,7 +385,7 @@ fn sparks(frame: &mut RenderFrame, light: &Light, layout: Layout, tick: u32) {
             frame.push_primitive(
                 LAMP_LAYER,
                 RenderPrimitive::Line(engine_common::RenderLine::new(
-                    position((time - 0.045).max(0.0)),
+                    position((time - 0.045 * slowing).max(0.0)),
                     position(time),
                     Stroke::new(color, (width * thickness).max(0.8)),
                 )),

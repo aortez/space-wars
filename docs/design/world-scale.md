@@ -23,7 +23,13 @@ Each thing has one size. Spacewars' pilot is the spaceling, and a scenario
 doesn't shrink or grow it, or anything else, to suit its camera. Spacewars,
 Scorched Earth and Clock are to share one tank, at Scorched Earth's size, so
 Spacewars' own tank, 4.4 m long, moves to it.
-[#899](https://github.com/aortez/space-wars/issues/899) tracks it.
+[#766](https://github.com/aortez/space-wars/issues/766) tracks it.
+
+Clock's creatures, the spider and the duck among them, are magic beings.
+They grow giant in the clock, where they draw their power from, and outside
+it they might be small. Their size in the clock is that giant form, in
+meters at the world's scale like everything else there. A scenario that
+brings one in sizes it for its own story rather than converting a scale.
 
 In space, a planet pulls by Newton's law, with Spacewars' own constant,
 `engine_core::constants::GRAVITY`. A planet's weight for gravity isn't its
@@ -45,7 +51,7 @@ surface pulls 18 m/s².
 | Rover Lab | Meters, 18 | At the scale. |
 | Garden Lab | Meters, 18 | At the scale. |
 | Terrain Lab and Spaceling Lab | Meters, 18, with Spacewars' spaceling | At the scale. |
-| Clock | Its own units: the room is 480 tall and pulls 400. The duck, Explosion's debris and the Tanks it hosts each pull a gravity of their own. Its spaceling is Spacewars', at the Tanks' scale. | Moving, its camera first. |
+| Clock | Its room's units on the camera's ruler: a meter is a quarter of the face's pitch, 4.69 units on the cabinet, and the room pulls 18 m/s². Everything in it falls at that pull, the Tanks it hosts among them, and what it made for another keeps its shape there, slowed as a fall is on each display: by 2.17 on the cabinet, 1.95 on the HyperPixel and 3.24 in portrait. Its coordinates and some of its sizes are still in room units, so a few things differ by display, the Digit Slide's weights among them. Its spaceling is Spacewars' pilot, 0.9 m tall. | Moving: its sizes and coordinates next. |
 | Material Lab | Its branch cases are in meters and tonnes, at 18. Its platen presses with a gravity of its own, 50 to 400 m/s² along its axis, and its free pairs' masses are chosen for each collision rather than taken from density and volume. engine-rapier's material compression takes bodies of 5 to 80 t only: pressing at 18 would take a platen of 103 to 822 t, and an armor block of the pairs' volume weighs 160 t. | The branch cases are at the scale. The platen and the free pairs are still moving. |
 | The material library's fixtures | 18 | At the scale. |
 | Pizza | Its balls attract each other with a constant of their own. | To decide. |

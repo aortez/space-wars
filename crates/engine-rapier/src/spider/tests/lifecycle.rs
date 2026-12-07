@@ -280,12 +280,13 @@ fn a_step_without_a_drive_finds_the_spider_unheld_under_its_own_gravity() {
     let scale = CLOCK;
     let r = scale.r;
     // Upside down on the ceiling, its body twice as heavy as the world's
-    // gravity makes it, as a host may scale it.
+    // gravity makes it, as a host may scale it. Its legs draw it up to the
+    // ceiling and hold it still there.
     let mut run = Run::new(course(scale), scale, Vec2::new(0.0, 38.9));
     let body = run.spider.body();
     assert!(run.world.set_gravity_scale(body, 2.0, true));
     run.until(30, grip(), |s| s.support.is_some()).unwrap();
-    let held = run.ticks(30, grip());
+    let held = run.ticks(60, grip());
     assert_eq!(held.support.unwrap().collider.entity, CEILING);
     assert!(held.velocity.length() < 1e-3 * r, "{:?}", held.velocity);
     // Carrying its weight never touched the scale the host gave it.
@@ -298,7 +299,7 @@ fn a_step_without_a_drive_finds_the_spider_unheld_under_its_own_gravity() {
         (change - Vec2::new(0.0, -2.0 * scale.g)).length() < 1e-3 * scale.g,
         "{change:?}"
     );
-    for _ in 0..30 {
+    for _ in 0..60 {
         run.world.step(DT);
     }
     assert!(run.state().position.y < held.position.y - 10.0 * r);

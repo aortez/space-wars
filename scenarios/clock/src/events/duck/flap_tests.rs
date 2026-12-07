@@ -23,6 +23,19 @@ impl crate::ClockState {
             0
         }
     }
+
+    /// `ticks` at the live visit's duck's full pace, at its pace.
+    pub(crate) fn duck_ticks(&self, ticks: u32) -> usize {
+        let visit = self.duck_visit.as_ref().expect("a visit");
+        visit.movement.ticks(ticks) as usize
+    }
+
+    /// Whether the live visit's entrance has closed behind the duck.
+    pub(crate) fn entrance_closed(&self) -> bool {
+        self.duck_visit
+            .as_ref()
+            .is_none_or(|visit| visit.door_panels()[0].is_none())
+    }
 }
 
 fn open_player(aspect: f32, direction: f32) -> TestDuck {
@@ -104,11 +117,12 @@ fn rigid_flaps_hold_real_standing_support_then_release_after_a_jump() {
                 (v - expected).abs() < 0.01,
                 "ordinary jump, without a bonus: {v}/{expected}"
             );
+            let swing = duck.movement.ticks(DOOR_SWING_TICKS);
             let mut previous = 1.0;
-            for _ in 0..35 {
+            for _ in 0..swing + 11 {
                 duck.step();
                 let open = duck.door_openness().0;
-                assert!(open <= previous && previous - open <= 1.0 / 24.0 + 1e-6);
+                assert!(open <= previous && previous - open <= 1.0 / swing as f32 + 1e-6);
                 previous = open;
             }
             assert_eq!(duck.door_openness().0, 0.0);
@@ -151,7 +165,7 @@ fn attachment_is_bounded_by_live_geometry_reach_and_visit_identity() {
         !duck.attach_to_flap(handle, local),
         "a distant actor cannot hold a flap"
     );
-    for _ in 0..30 {
+    for _ in 0..duck.movement.ticks(30) {
         duck.step();
     }
     assert_eq!(duck.door_openness().0, 0.0);
@@ -179,7 +193,8 @@ fn attachment_is_bounded_by_live_geometry_reach_and_visit_identity() {
 fn a_duck_in_the_closing_sweep_holds_the_last_safe_pose_without_snapping() {
     for direction in [-1.0, 1.0] {
         let mut duck = open_player(5.0 / 3.0, direction);
-        for _ in 0..30 {
+        let swing = duck.movement.ticks(DOOR_SWING_TICKS);
+        for _ in 0..duck.movement.ticks(30) {
             duck.step();
         }
         let panel = duck.door_panels()[0].unwrap();
@@ -213,8 +228,8 @@ fn a_duck_in_the_closing_sweep_holds_the_last_safe_pose_without_snapping() {
         }
         place(&mut duck, Vec2::new(0.0, 0.0));
         duck.step();
-        assert!((duck.door_openness().0 - (open - 1.0 / 24.0)).abs() < 1e-6);
-        for _ in 0..24 {
+        assert!((duck.door_openness().0 - (open - 1.0 / swing as f32)).abs() < 1e-6);
+        for _ in 0..swing {
             duck.step();
         }
         assert!(duck.door_panels()[0].is_none());
@@ -361,11 +376,16 @@ fn a_player_can_jump_onto_a_rigid_flap_from_the_real_course_floor() {
     // repositioning, altered jump strength or attachment claim. The player can
     // catch the rigid surface as it closes. It stops while supporting them;
     // unlike the horizontal fixture above, a sloping flap can be slid off.
+    // Their ticks are at the duck's full pace.
     for (aspect, jump_at, approach_at) in [(5.0 / 3.0, 8, 20), (4.0 / 3.0, 4, 20), (0.6, 8, 24)] {
         for direction in [-1.0, 1.0] {
             let mut duck = open_player(aspect, direction);
+            let (jump_at, approach_at) = (
+                duck.movement.ticks(jump_at),
+                duck.movement.ticks(approach_at),
+            );
             let mut landed = false;
-            for tick in 0..90 {
+            for tick in 0..duck.movement.ticks(90) {
                 let approach =
                     tick >= approach_at && duck.position().is_some_and(|p| p.x > duck.radius * 2.5);
                 duck.set_player_input(
@@ -452,18 +472,21 @@ fn rigid_flap_scene_fixtures_cover_pause_floor_motion_and_target_viewports() {
                     duck.step();
                 }
                 land_on_flap(&mut duck);
+                // Each stage lasts as long as at the duck's full pace.
+                let stages = [
+                    ("standing", 60),
+                    ("jump", 6),
+                    ("closing", 10),
+                    ("closed", 30),
+                ]
+                .map(|(stage, ticks)| (stage, duck.movement.ticks(ticks)));
                 duck.admit(&mut state);
                 let step = |state: &mut crate::ClockState, count| {
                     for _ in 0..count {
                         ClockScenario::step(state, &[], Duration::from_nanos(16_666_667));
                     }
                 };
-                for (stage, count) in [
-                    ("standing", 60),
-                    ("jump", 6),
-                    ("closing", 10),
-                    ("closed", 30),
-                ] {
+                for (stage, count) in stages {
                     if stage == "jump" {
                         state
                             .duck_visit

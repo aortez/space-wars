@@ -161,12 +161,14 @@ fn a_ball_that_rolls_in_while_the_birds_play_has_them_pack_up_and_rolls_on_over_
     }
     let stage = *state.chess_visit().unwrap().stage();
     let layout = Layout::new(state.aspect_ratio());
-    // From the crow's side toward the board, at three cells a second. A ball
+    // From the crow's side toward the board, at a cell and a half a second:
+    // the board's side lifts a ball that rolls into it, and one twice as
+    // fast is lifted more than a tenth of its radius off the floor. A ball
     // that comes to rest in the duck's way is the next test's.
     let cells = (layout.bounds_max.x - layout.bounds_min.x) / layout.pitch;
     let (ball, away) = match stage.duck {
-        Side::Left => (state.rolling_arena_ball(cells - 2.0, -3.0), 1.0),
-        Side::Right => (state.rolling_arena_ball(2.0, 3.0), -1.0),
+        Side::Left => (state.rolling_arena_ball(cells - 2.0, -1.5), 1.0),
+        Side::Right => (state.rolling_arena_ball(2.0, 1.5), -1.0),
     };
     state.admit_arena_fixture(&[ball]).expect("the ball");
     // The fixture's one ball, on the floor as it is drawn: nothing of the

@@ -116,7 +116,7 @@ fn airborne_takeover_has_one_gravity_step_bounded_braking_and_no_extra_jump() {
             let after = duck.arena.world().unwrap().motion(DUCK_BODY).unwrap();
             assert_eq!(duck.tick, tick + 1);
             assert_eq!(duck.jumps, jumps, "an in-air press does not add a jump");
-            let acceleration = duck.movement.run_speed * DT * 6.0;
+            let acceleration = duck.movement.speed_change();
             let expected_x = motion.linear_velocity.x
                 + (-motion.linear_velocity.x).clamp(-acceleration, acceleration);
             assert!((after.linear_velocity.x - expected_x).abs() < 0.001);

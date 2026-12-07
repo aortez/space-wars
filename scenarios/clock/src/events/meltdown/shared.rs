@@ -148,7 +148,7 @@ impl MeltdownEvent {
             duck::leased_terrain(player.as_deref_mut(), &mut arena.vacant)
                 .sync_responsive_floor(floor);
         }
-        let material = self.tick < MELTING_TICKS + DRAINING_TICKS;
+        let material = self.tick < self.lengths.drained();
         let layout = context.layout;
         if material {
             self.water.step(1.0 / 60.0).expect("fixed water step");
@@ -159,7 +159,7 @@ impl MeltdownEvent {
                 self.tick,
             );
         } else {
-            if self.tick == MELTING_TICKS + DRAINING_TICKS {
+            if self.tick == self.lengths.drained() {
                 shared
                     .bodies
                     .remove(arena.world_mut().expect("leased arena"));
@@ -173,7 +173,7 @@ impl MeltdownEvent {
     /// bodies' poses, and those on real floor melt. Returns true when the event
     /// has finished.
     pub(crate) fn observe(&mut self, context: EventContext<'_>, arena: &mut ClockArena) -> bool {
-        if self.tick < MELTING_TICKS + DRAINING_TICKS {
+        if self.tick < self.lengths.drained() {
             let shared = self.shared.as_mut().expect("shared Meltdown");
             self.exited_solid_area += shared.bodies.synchronize(
                 arena.world_mut().expect("leased arena"),
@@ -184,7 +184,7 @@ impl MeltdownEvent {
                 context.surfaces,
             );
         }
-        self.tick >= MELTING_TICKS + DRAINING_TICKS + REFORMING_TICKS
+        self.tick >= self.lengths.total()
     }
 }
 
@@ -197,7 +197,6 @@ impl CellBodies {
         tick: u64,
     ) {
         assert_eq!(cells.len(), self.cells.len());
-        let gravity_scale = 400.0 / -world.gravity().y;
         for (body, cell) in self.cells.iter_mut().zip(cells) {
             if body.released || tick <= cell.release_tick {
                 continue;
@@ -217,7 +216,6 @@ impl CellBodies {
                     angle: cell.angle,
                     linear_velocity: cell.velocity,
                     angular_velocity: cell.spin,
-                    gravity_scale,
                     ccd_enabled: true,
                     ..BodySpec::default()
                 },

@@ -214,6 +214,18 @@ fn disk_files_cannot_substitute_for_loaded_kernel_profile_or_firmware_trial_evid
     let mut pi5_picade = original;
     pi5_picade.profile = "picade".into();
     assert!(pi5_picade.evidence(&files).is_err());
+    fs::write(
+        fixture.directory.path().join("spacewars-device.txt"),
+        format!(
+            "[all]\ninclude spacewars-profiles/picade.txt\n{}",
+            crate::boot::PICADE_PI5_LINES
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        pi5_picade.evidence(&files).unwrap().hardware_profile,
+        "picade"
+    );
 }
 
 #[test]

@@ -132,8 +132,10 @@ Platforms from both doors when running and holding jump for six ticks out of
 each fifteen. Per-tick control reached the far wall at tick 1440 with four
 clears. With six-tick decisions the duck fell at tick 1375 after one clear.
 At three ticks the outcomes and landings matched per-tick control on all four
-course patterns from both doors, for both one- and six-tick jump pulses. The
-genome and replay record the cadence. [C3 inference](../../crates/spacewars-ai/src/c3.rs)
+course patterns from both doors, for both one- and six-tick jump pulses. These
+ticks predate [#894](https://github.com/aortez/space-wars/issues/894), which
+moved the duck to the world's pace, about half its full pace. The genome and
+replay record the cadence. [C3 inference](../../crates/spacewars-ai/src/c3.rs)
 · [#753](https://github.com/aortez/space-wars/issues/753)
 
 The creature C3 has 39,028 parameters. The closed-loop benchmark drives

@@ -121,7 +121,10 @@ fn trial_writes_preserve_default_and_manifest_and_promotion_preserves_trial() {
         Selections {
             default: Slot::A,
             trial: None,
-            profile: "hdmi".into()
+            hardware: HardwareSelection {
+                profile: "hdmi",
+                picade_pi5: false
+            }
         }
     );
     let transaction = Sha256::digest(b"durable transaction");

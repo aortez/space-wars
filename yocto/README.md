@@ -141,7 +141,7 @@ npm run flash -- --profile picade --hostname picade --device /dev/sdX
 
 `/dev/sdX` is a placeholder for the verified target. Hardware selection is
 required: use `--profile hyperpixel` for the existing Pi 5 kiosk, `picade` for
-the Pi 4 cabinet, or `hdmi` for an ordinary HDMI display. A full reflash replaces
+a Picade cabinet on a Pi 4 or Pi 5, or `hdmi` for an ordinary HDMI display. A full reflash replaces
 the boot partition; back up custom boot overrides separately from `/data`.
 
 `--boot-medium` names the Pi's root device in the fresh `cmdline.txt`. The

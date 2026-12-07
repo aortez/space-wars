@@ -30,7 +30,7 @@ use engine_core::Vec2;
 use rand::{Rng, rngs::StdRng};
 
 use super::perception::{Key, MOVING, Mover, Percepts};
-use super::{Look, REST_BRIGHTNESS, SPARK_TICKS, SPOT_PEAK, Subject, WARM_UP_FROM, WARM_UP_TICKS};
+use super::{Look, REST_BRIGHTNESS, SPOT_PEAK, Subject, WARM_UP_FROM, WARM_UP_TICKS};
 use crate::{FIXED_HZ, layout::DIGIT_ORIGINS};
 
 #[cfg(test)]
@@ -790,14 +790,14 @@ impl Brain {
         self.lamps[lamp].look
     }
 
-    /// How far into its burst of sparks the lamp's look is, if it shows
-    /// one.
-    pub fn spark_tick(&self, lamp: usize) -> Option<u32> {
+    /// How far into its burst of sparks the lamp's look is, if it shows one
+    /// that lasts `burst` ticks.
+    pub fn spark_tick(&self, lamp: usize, burst: u32) -> Option<u32> {
         let outage = self.lamps[lamp].outage.as_ref()?;
         // The look shows the tick before the one the outage has run on to.
         let shown = outage.steps.tick.checked_sub(1)?;
         let tick = shown.checked_sub(outage.spark_at?)?;
-        (tick < SPARK_TICKS).then_some(tick)
+        (tick < burst).then_some(tick)
     }
 
     pub fn counts(&self) -> Counts {

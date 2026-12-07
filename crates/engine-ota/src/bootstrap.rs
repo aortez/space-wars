@@ -4,7 +4,7 @@
 //! root-operator phases preserve/replace fixed legacy files and install the
 //! inactive image. First-boot recovery uses its own durable journal; it cannot
 //! provision production recovery authority or initialize a trial itself.
-use crate::boot::{BootCommandLine, BootManifest, SlotRoots};
+use crate::boot::{BootCommandLine, BootManifest, PICADE_PI5_LINES, SlotRoots};
 use crate::recovery::Slot;
 use crate::{Blob, Error, ImageIdentity, Result, Sha256};
 use serde::{Deserialize, Serialize};
@@ -160,6 +160,16 @@ impl Board {
     }
 }
 
+/// The `spacewars-device.txt` a bootstrap writes: the profile's include and,
+/// for a Picade on a Pi 5, the HAT's Pi 5 lines.
+pub(crate) fn device_selection(board: Board, profile: &str) -> String {
+    let mut selection = format!("[all]\ninclude spacewars-profiles/{profile}.txt\n[all]\n");
+    if board == Board::Pi5 && profile == "picade" {
+        selection.push_str(PICADE_PI5_LINES);
+    }
+    selection
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BootPlan {
@@ -225,7 +235,6 @@ impl BootPlan {
             ));
         }
         if !matches!(request.profile.as_str(), "hdmi" | "hyperpixel" | "picade")
-            || (request.board == Board::Pi5 && request.profile == "picade")
             || request.trial_id.as_bytes() == &[0; 32]
         {
             return Err(invalid(
@@ -277,7 +286,12 @@ impl BootPlan {
                 return Err(invalid("missing retained firmware identity"));
             }
         }
-        let profile = active_lines(profile_text)?;
+        let mut profile = active_lines(profile_text)?;
+        if request.board == Board::Pi5 && request.profile == "picade" {
+            // The staged configuration stands in for the unit's own selection,
+            // so it carries the HAT's Pi 5 lines too.
+            profile.extend(active_lines(PICADE_PI5_LINES)?);
+        }
         let marker = format!("dtoverlay=spacewars-profile-{}", request.profile);
         if profile.iter().filter(|line| *line == &marker).count() != 1 {
             return Err(invalid(
