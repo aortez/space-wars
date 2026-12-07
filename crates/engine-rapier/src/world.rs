@@ -2611,6 +2611,22 @@ impl PhysicsWorld {
             })
             .map(|c| build_collider(c, false))
             .collect();
+        // A capsule centered farther than this from the assembly's origin cannot
+        // touch it: the farthest any shape reaches, the capsule's own reach and
+        // a margin. Only when the exact test answers for every shape, as it
+        // does for balls and convex shapes; otherwise every pose is tested.
+        let apart = shapes.as_ref().and_then(|shapes| {
+            shapes
+                .iter()
+                .try_fold(0.0_f32, |farthest, collider| {
+                    let shape = collider.shape();
+                    (shape.as_ball().is_some() || shape.as_support_map().is_some()).then(|| {
+                        let sphere = shape.compute_bounding_sphere(collider.position());
+                        farthest.max(from_rapier(sphere.center()).length() + sphere.radius())
+                    })
+                })
+                .map(|farthest| farthest + half_segment + radius + 0.05)
+        });
         move |point, angle, assembly_position, assembly_angle| {
             let (Some(capsule), Some(shapes)) = (&capsule, &shapes) else {
                 return false;
@@ -2621,6 +2637,9 @@ impl PhysicsWorld {
                 || !assembly_angle.is_finite()
             {
                 return false;
+            }
+            if apart.is_some_and(|apart| point.distance_to(assembly_position) > apart) {
+                return true;
             }
             let pose = Pose::new(to_rapier(point), angle);
             let assembly = Pose::new(to_rapier(assembly_position), assembly_angle);
@@ -4226,6 +4245,7 @@ pub(crate) fn from_rapier(value: Vector) -> Vec2 {
 mod tests {
     use super::*;
     mod anchor;
+    mod assembly_clearance;
     mod bending;
     mod carry;
     mod cloning;
