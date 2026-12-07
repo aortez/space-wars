@@ -569,6 +569,64 @@ fn clock_grass_contract_floor_layer_is_inset_and_never_supports_a_runner() {
     }
 }
 
+/// Retained soil fills the top rows of the surface it lies on, a tower's as
+/// well as the floor's, so a runner that catches a tower's edge climbs onto
+/// the soil and goes on.
+#[test]
+fn clock_grass_contract_runner_climbs_a_tower_onto_retained_soil() {
+    let mut s = ClockScenario::init(
+        ClockConfig {
+            aspect_ratio: 1.0,
+            event_profile: ClockEventProfile::Off,
+            duck_course_pattern: Some(engine_common::ClockDuckCoursePattern::Parkour),
+            ..Default::default()
+        },
+        // A course whose first challenge is a tower.
+        2,
+    );
+    ClockScenario::step(
+        &mut s,
+        &[
+            ClockAction::set_reading(ClockReading::new(23, 58, 0).unwrap()),
+            ClockAction::trigger_event(ClockEventKind::Grass),
+        ],
+        Duration::ZERO,
+    );
+    ticks(&mut s, 6 * 60);
+    let mut waited = 0;
+    while !s.can_trigger_event() && waited < 2000 {
+        ticks(&mut s, 1);
+        waited += 1;
+    }
+    ClockScenario::step(
+        &mut s,
+        &[ClockAction::trigger_event(ClockEventKind::Duck)],
+        Duration::ZERO,
+    );
+    let floor_y = Layout::new(1.0).floor_y;
+    let (mut tower_soil, mut climbs, mut outcome) = (false, 0, None);
+    for _ in 0..crate::events::duck::DUCK_TICKS + 200 {
+        ticks(&mut s, 1);
+        if let (Some(duck), Some(soil)) = (s.duck_scene(), s.soil()) {
+            tower_soil |= soil
+                .quads()
+                .iter()
+                .any(|quad| quad[2].y > floor_y + duck.radius * 5.0);
+        }
+        let Some(duck) = s.duck_state() else {
+            continue;
+        };
+        climbs = climbs.max(duck.ledge.climbs);
+        if duck.outcome.is_some() {
+            outcome = duck.outcome;
+            break;
+        }
+    }
+    assert!(tower_soil, "soil lay on a tower's top");
+    assert!(climbs > 0, "the runner climbed the tower");
+    assert_eq!(outcome, Some(engine_common::ClockDuckOutcome::Exited));
+}
+
 /// A ceiling breaks in one to several places, randomised per opening sequence.
 /// Openings stay in the corridors beside the clock face: material covers the
 /// whole floor, but a vertical beam through whichever segments form the current

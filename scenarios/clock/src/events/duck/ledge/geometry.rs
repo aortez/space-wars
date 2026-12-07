@@ -153,8 +153,13 @@ pub(super) fn clear_path(
         },
     );
     hit.is_none_or(|hit| {
-        landing.is_some_and(|body| hit.collider.entity == body.entity)
-            && hit.normal.y > 0.7
+        // Grass's retained soil fills the top rows of the support it lies in
+        // and carries no contact force, so landing on it is landing on that
+        // support.
+        landing.is_some_and(|body| {
+            hit.collider.entity == body.entity
+                || hit.collider.entity.value() == crate::grass::SOIL_PHYSICS_ID
+        }) && hit.normal.y > 0.7
             && hit.status == BallCastStatus::Converged
     })
 }
