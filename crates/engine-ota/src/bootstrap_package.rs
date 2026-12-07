@@ -1,7 +1,7 @@
 //! Workstation-only packaging of an operator-selected, expanded ext4 image.
 //! Only supplied regular artifact files are read and a new output directory is
 //! created. This has no device authority, network, journal or reboot operation.
-use super::{BootPlan, PlanRequest, STAGE_DIRECTORY, invalid};
+use super::{BootPlan, PlanRequest, STAGE_DIRECTORY, device_selection, invalid};
 use crate::boot::{BootCommandLine, BootManifest, MAX_BOOT_MANIFEST_BYTES, UNPREPARED_TRIAL};
 use crate::file_command::FileCommand;
 use crate::image_tools::ImageTools;
@@ -171,11 +171,7 @@ pub fn build_package(
         pending.path(),
         &mut files,
         "boot/spacewars-device.txt",
-        format!(
-            "[all]\ninclude spacewars-profiles/{}.txt\n[all]\n",
-            request.profile
-        )
-        .as_bytes(),
+        device_selection(request.board, &request.profile).as_bytes(),
     )?;
     for (path, expected) in &plan.staged_assets {
         let mut source = File::open(canonical_path.join(path))?;
