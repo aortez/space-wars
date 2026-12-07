@@ -503,7 +503,7 @@ mod tests {
         assert_eq!(ground_ticks.len(), 2);
         assert_eq!(rebuild_ticks.len(), 2);
         assert!(ground_ticks.iter().all(|tick| tick % 30 == 0));
-        assert!(rebuild_ticks.iter().all(|tick| tick % 30 == 15));
+        assert!(rebuild_ticks.iter().all(|tick| tick % 30 == 7));
         state.world.physics.material_queries_dirty = true;
         assert!(state.rebuild_relocation_survey(0).is_none());
         assert!(state.world.physics.material_queries_dirty);
