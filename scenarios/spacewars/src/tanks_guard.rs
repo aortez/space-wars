@@ -38,7 +38,7 @@ use engine_rapier::cannon::{
 use super::ballistics::{self, Descent};
 use super::{
     MAX_OPPONENTS, MAX_TANKS, Opponent, ShotBody, ShotOutcome, ShotStop, Sight, TankCommand,
-    TankId, TankShot, TankShotId, Tanks,
+    TankId, TankLease, TankShot, TankShotId, Tanks,
 };
 use crate::SpacewarsState;
 
@@ -961,6 +961,14 @@ impl Guard {
         }
     }
 
+    /// Drops the move the guard is making, if it is, and forgets how long
+    /// its tank has stood still, so that the tank settles again before the
+    /// guard fires or moves it.
+    pub(super) fn interrupt(&mut self) {
+        self.drive = None;
+        self.still_since = None;
+    }
+
     pub(super) fn observe(&self) -> GuardObservation {
         GuardObservation {
             target: self.target,
@@ -1637,11 +1645,13 @@ impl SpacewarsState {
     }
 
     /// Lets each guard whose turn it is plan its tank's command, in id order.
+    /// A guard waits while a pilot holds its tank's lease.
     pub(crate) fn guard_tanks(&mut self) {
         self.physics.tanks.work.guard_plans = 0;
         let turn = self.tick % GUARD_PLAN_TICKS;
         let actors = self.physics.tanks.actors.iter();
         let due: Vec<TankId> = actors
+            .filter(|(_, tank)| tank.lease == TankLease::Ai)
             .filter(|(_, tank)| tank.guard.as_ref().is_some_and(|guard| guard.turn == turn))
             .map(|(&id, _)| id)
             .collect();

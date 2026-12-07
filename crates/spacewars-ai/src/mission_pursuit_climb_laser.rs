@@ -79,7 +79,7 @@ impl MaterialMissionPilot {
             || !c.recovery.flight.flight.enabled
             || !p.ship_available
             || p.ship_form != ShipForm::Ship
-            || p.location == PilotLocation::OnFoot
+            || !matches!(p.location, PilotLocation::Aboard(_))
         {
             PursuitClimbLaserDecision::Unavailable
         } else if break_until_tick.is_some_and(|until| p.tick < until) {

@@ -73,9 +73,20 @@ impl SurfaceSortieState {
         let observation = self.observation(player);
         let ship = &self.world.ships[self.pilots[player].vehicle.0];
         let on_foot = observation.location == PilotLocation::OnFoot;
+        let aboard = matches!(observation.location, PilotLocation::Aboard(_));
+        let tank = match observation.location {
+            PilotLocation::InTank(tank) => Some(tank),
+            PilotLocation::Aboard(_) | PilotLocation::OnFoot => None,
+        };
         let dead = observation.pilot_vitals.is_some_and(|v| !v.alive());
-        let supply = (!on_foot && !dead).then(|| ship.weapon_supply()).flatten();
-        let health = if on_foot
+        let supply = (aboard && !dead).then(|| ship.weapon_supply()).flatten();
+        let health = if let Some(tank) = tank.filter(|_| !dead) {
+            HudMeter {
+                label: "Tank",
+                fraction: self.world.physics.tanks.health(tank).unwrap_or(0.0)
+                    / crate::tanks::TANK_HEALTH,
+            }
+        } else if on_foot
             || dead
             || ship.form == ShipForm::EscapePod && observation.pilot_vitals.is_none()
         {
@@ -110,15 +121,14 @@ impl SurfaceSortieState {
         };
         let note = if dead {
             "Pilot lost".into()
-        } else if !on_foot && ship.form == ShipForm::EscapePod && observation.pilot_vitals.is_some()
-        {
+        } else if aboard && ship.form == ShipForm::EscapePod && observation.pilot_vitals.is_some() {
             format!(
                 "Pilot {:.0}% · protected",
                 observation.pilot_vitals.unwrap().health
             )
         } else if ship.dead || ship.form == ShipForm::EscapePod {
             "Ship lost".into()
-        } else if on_foot {
+        } else if on_foot || tank.is_some() {
             format!("Ship {:.0}%", ship.life / ship.life_max.max(1.0) * 100.0)
         } else if let Some(supply) = supply
             .filter(|s| s.laser_recharging || s.reload_progress.is_some() || s.rounds_loaded < 2)
@@ -153,6 +163,8 @@ impl SurfaceSortieState {
                 "DEAD"
             } else if on_foot {
                 "ON FOOT"
+            } else if tank.is_some() {
+                "TANK"
             } else if ship.form == ShipForm::EscapePod {
                 "POD"
             } else {
@@ -224,20 +236,29 @@ impl SurfaceSortieState {
             .last_transfer_tick
             .filter(|tick| o.tick.saturating_sub(*tick) < 180)
             .and_then(|_| match o.last_transfer {
-                TransferResult::ExitBlocked if o.landing.phase == LandingPhase::Landed => Some(
-                    HudPrompt::warning("Exit blocked", "Clear the hatch; B to retry"),
-                ),
+                TransferResult::ExitBlocked
+                    if o.landing.phase == LandingPhase::Landed
+                        || matches!(o.location, PilotLocation::InTank(_)) =>
+                {
+                    Some(HudPrompt::warning(
+                        "Exit blocked",
+                        "Clear the hatch; B to retry",
+                    ))
+                }
                 TransferResult::MustBeSupported if o.location == PilotLocation::OnFoot => Some(
                     HudPrompt::new("Settle at the hatch", "Stand on the ship's planet"),
                 ),
-                TransferResult::TooFar
-                    if o.location == PilotLocation::OnFoot
-                        && o.position.distance_to(o.access_position) > BOARDING_RANGE =>
-                {
-                    Some(HudPrompt::new(
-                        "Too far to board",
-                        "Return to your ship's hatch",
-                    ))
+                TransferResult::TooFar if o.location == PilotLocation::OnFoot => {
+                    match self.tank_target(player) {
+                        Some(tank) => (self.tank_boarding_readiness(player, tank)
+                            == TransferResult::TooFar)
+                            .then(|| {
+                                HudPrompt::new("Too far to board", "Return to your tank's hatch")
+                            }),
+                        None => (o.position.distance_to(o.access_position) > BOARDING_RANGE).then(
+                            || HudPrompt::new("Too far to board", "Return to your ship's hatch"),
+                        ),
+                    }
                 }
                 TransferResult::ShipNotSettled if o.landing.phase != LandingPhase::Landed => Some(
                     HudPrompt::new("Not landed yet", "Land and settle before transfer"),
@@ -245,10 +266,26 @@ impl SurfaceSortieState {
                 TransferResult::VehicleUnavailable if o.recovery.is_none() => Some(
                     HudPrompt::warning("Vehicle lost", "Restart this experiment"),
                 ),
+                TransferResult::BoardingRequested => {
+                    Some(HudPrompt::new("Tank braking", "Stand still at its hatch"))
+                }
+                TransferResult::BoardingTimedOut => Some(HudPrompt::warning(
+                    "Boarding timed out",
+                    "Settle at a hatch; B to retry",
+                )),
+                TransferResult::TankNotSettled => {
+                    Some(HudPrompt::new("Tank moving", "It must stand still"))
+                }
+                TransferResult::TankLost => {
+                    Some(HudPrompt::warning("Tank lost", "It was destroyed"))
+                }
                 _ => None,
             });
         if transfer.is_some() {
             return transfer;
+        }
+        if matches!(o.location, PilotLocation::InTank(_)) {
+            return Some(HudPrompt::new("In your tank", "B / X to get out"));
         }
         if o.location == PilotLocation::OnFoot {
             if let Some(claim) = &o.planet_claim {

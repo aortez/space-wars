@@ -352,7 +352,10 @@ impl SurfaceSortieState {
         let ship = &self.world.ships[p.vehicle.0];
         let target = self.pilots.iter().enumerate().find_map(|(seat, other)| {
             let target = &self.world.ships[other.vehicle.0];
-            if seat == player || other.vitals.is_some_and(|v| !v.alive()) {
+            // The bots have no answer to a tank yet, so an opponent in one is
+            // no target.
+            if seat == player || other.vitals.is_some_and(|v| !v.alive()) || other.tank().is_some()
+            {
                 return None;
             }
             let (motion, entity, health) =

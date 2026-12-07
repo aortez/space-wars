@@ -162,7 +162,7 @@ impl MaterialMissionPilot {
             || !p.ship_available
             || p.ship_form != ShipForm::Ship
             || p.ship_health <= 0.0
-            || p.location == PilotLocation::OnFoot
+            || !matches!(p.location, PilotLocation::Aboard(_))
             || p.landing.phase != LandingPhase::Flying
             || p.landing.supported_feet != 0
             || p.landing.assist_strength != 0.0

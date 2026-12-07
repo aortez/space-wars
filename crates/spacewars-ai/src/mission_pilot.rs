@@ -913,7 +913,7 @@ impl MaterialMissionPilot {
             && !self.disengaging()
             && p.ship_available
             && p.ship_form == ShipForm::Ship
-            && p.location != PilotLocation::OnFoot;
+            && matches!(p.location, PilotLocation::Aboard(_));
         let selection = self
             .policy
             .selects_destination()
@@ -1022,7 +1022,7 @@ impl MaterialMissionPilot {
                 && self.recovery.is_none()
                 && (!p.ship_available
                     || p.ship_form != ShipForm::Ship
-                    || p.location == PilotLocation::OnFoot && self.capture.is_none())
+                    || !matches!(p.location, PilotLocation::Aboard(_)) && self.capture.is_none())
         {
             self.end_disengagement(p.tick, "recovery required");
             self.end_pursuit(p.tick, "ship or surface recovery required");
@@ -1036,9 +1036,9 @@ impl MaterialMissionPilot {
         self.seen_losses = losses;
         // A destination that opposing ground units come to hold is dropped
         // here, before sun avoidance, disarmed controls or anything else below
-        // can return and keep it. A pilot on foot there leaves its capture for
-        // a recovery, which starts on the next tick, rather than set off on
-        // foot for another planet.
+        // can return and keep it. A pilot out of its ship there leaves its
+        // capture for a recovery, which starts on the next tick, rather than
+        // set off on foot for another planet.
         if let Some(target) = self.telemetry.target
             && o.planets.iter().any(|planet| {
                 planet.index == target
@@ -1050,13 +1050,13 @@ impl MaterialMissionPilot {
             })
         {
             self.reconsider(p.tick, "destination defended", false);
-            if p.location == PilotLocation::OnFoot {
+            if !matches!(p.location, PilotLocation::Aboard(_)) {
                 return CombatIntent::default();
             }
         }
         if p.controls_armed
             && p.ship_available
-            && p.location != PilotLocation::OnFoot
+            && matches!(p.location, PilotLocation::Aboard(_))
             && let Some(sun) = o.sun
         {
             let radial = p.ship.position - sun.position;
@@ -1279,7 +1279,7 @@ impl MaterialMissionPilot {
             // planet, it can route onward without depending on the nearest frame.
             let departed = t.landing.claimed_tick.is_some()
                 && t.landing.boarded_tick.is_some()
-                && p.location != PilotLocation::OnFoot
+                && matches!(p.location, PilotLocation::Aboard(_))
                 && distance > target.radius + 70.0;
             if t.completed_tick.is_some() || departed {
                 self.finish_landing_handoff(p.tick);
@@ -1307,7 +1307,7 @@ impl MaterialMissionPilot {
                 return CombatIntent::default();
             }
             if (p.planet.index != target.index || self.departure_obstacle.is_some())
-                && p.location != PilotLocation::OnFoot
+                && matches!(p.location, PilotLocation::Aboard(_))
             {
                 if let Some(boarded) = t.landing.boarded_tick
                     && t.landing.claimed_tick.is_some()
@@ -1471,7 +1471,7 @@ impl MaterialMissionPilot {
         // changing missions. Solar escape and recovery have already taken priority.
         if !o.match_rules
             || self.capture.is_some()
-            || p.location == PilotLocation::OnFoot
+            || !matches!(p.location, PilotLocation::Aboard(_))
             || !p.ship_available
             || p.ship_form != ShipForm::Ship
         {

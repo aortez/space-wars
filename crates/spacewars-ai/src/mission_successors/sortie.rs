@@ -198,7 +198,7 @@ impl SuccessorContinuation {
             trip.landed_tick = trip.landed_tick.or(t.landing.landed_tick);
             trip.claimed_tick = trip.claimed_tick.or(t.landing.claimed_tick);
             trip.boarded_tick = trip.boarded_tick.or(t.landing.boarded_tick);
-            if p.location == PilotLocation::OnFoot {
+            if !matches!(p.location, PilotLocation::Aboard(_)) {
                 trip.exited_tick.get_or_insert(p.tick);
             }
             if trip.landing_position_error.is_none() && t.landing.landed_tick.is_some() {
