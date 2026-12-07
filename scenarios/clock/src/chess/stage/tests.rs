@@ -402,7 +402,8 @@ fn water_standing_on_the_floor_turns_its_place_away() {
             Area::new(
                 Vec2::new(-1.0, layout.floor_y),
                 Vec2::new(1.0, layout.floor_y + 5.0)
-            )
+            ),
+            layout.room_unit()
         ));
         match Stage::find(&wet, Side::Left) {
             Ok(stage) => {

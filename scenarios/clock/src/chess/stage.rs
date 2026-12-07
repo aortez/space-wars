@@ -27,7 +27,7 @@ use engine_core::Vec2;
 use engine_rapier::world::{CollisionGroups, PhysicsId, PhysicsWorld};
 use engine_water::WaterWorld;
 
-use crate::layout::{FACE_WIDTH_UNITS, Layout};
+use crate::layout::{CAMERA_HEIGHT, FACE_WIDTH_UNITS, Layout};
 use crate::meridiem::{Glyph, PIXEL_SIZE};
 
 #[cfg(test)]
@@ -65,9 +65,11 @@ const CASE_HEIGHT: f32 = 0.16;
 /// The step between the places tried for the board, as a share of its side.
 const STEP: f32 = 0.25;
 /// How far above the ground an area is lifted when the arena is asked
-/// whether it is clear, so that the support it stands on does not count.
+/// whether it is clear, so that the support it stands on does not count, in
+/// the room's own units, [`Layout::room_unit`].
 const LIFT: f32 = 0.05;
-/// The spacing of the points at which an area's foot is tried for water.
+/// The spacing of the points at which an area's foot is tried for water, in
+/// the room's own units.
 const WATER_SPACING: f32 = 2.0;
 
 /// A side of the stage, as the view shows it.
@@ -143,9 +145,15 @@ impl Area {
     }
 
     /// Whether no body of `world` but those of `excluded` reaches into the
-    /// area, just above whatever supports it.
-    pub(crate) fn is_clear_in(self, world: &PhysicsWorld, excluded: &[PhysicsId]) -> bool {
-        let lifted = Self::new(self.min + Vec2::new(0.0, LIFT), self.max);
+    /// area, just above whatever supports it, in a room whose own unit is
+    /// `unit`.
+    pub(crate) fn is_clear_in(
+        self,
+        world: &PhysicsWorld,
+        excluded: &[PhysicsId],
+        unit: f32,
+    ) -> bool {
+        let lifted = Self::new(self.min + Vec2::new(0.0, LIFT * unit), self.max);
         world.current_cuboid_is_clear(
             lifted.center(),
             0.0,
@@ -188,6 +196,12 @@ impl Stage {
     /// The board's side, frame included.
     pub fn side(&self) -> f32 {
         self.board.width()
+    }
+
+    /// One of the room's own units in the view it was laid out in,
+    /// [`Layout::room_unit`].
+    pub fn unit(&self) -> f32 {
+        self.view_height / CAMERA_HEIGHT
     }
 
     /// The room the bird on `side` has beside the board, from the board's
@@ -389,7 +403,7 @@ impl Scene<'_> {
         let mut spans: Vec<(f32, f32)> = self
             .support
             .iter()
-            .filter(|(_, max)| (max.y - area.min.y).abs() <= LIFT)
+            .filter(|(_, max)| (max.y - area.min.y).abs() <= LIFT * self.layout.room_unit())
             .map(|(min, max)| (min.x, max.x))
             .collect();
         spans.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -412,18 +426,23 @@ impl Scene<'_> {
     /// Whether `area` is clear of every world's bodies but those of `own`,
     /// and of the plants, and dry, just above whatever supports it.
     pub fn clear_but(&self, area: Area, own: &[PhysicsId]) -> bool {
+        let unit = self.layout.room_unit();
         area.width() > 0.0
-            && area.height() > LIFT
+            && area.height() > LIFT * unit
             && !self.plants.iter().any(|plant| plant.overlaps(area))
-            && self.worlds.iter().all(|world| area.is_clear_in(world, own))
-            && self.water.is_none_or(|water| dry(water, area))
+            && self
+                .worlds
+                .iter()
+                .all(|world| area.is_clear_in(world, own, unit))
+            && self.water.is_none_or(|water| dry(water, area, unit))
     }
 }
 
-/// Whether no water stands at the foot of `area` and no drop is in it.
-fn dry(water: &WaterWorld, area: Area) -> bool {
-    let samples = (area.width() / WATER_SPACING).ceil().max(1.0) as usize;
-    let foot = area.min.y + LIFT;
+/// Whether no water stands at the foot of `area` and no drop is in it, in a
+/// room whose own unit is `unit`.
+fn dry(water: &WaterWorld, area: Area, unit: f32) -> bool {
+    let samples = (area.width() / (WATER_SPACING * unit)).ceil().max(1.0) as usize;
+    let foot = area.min.y + LIFT * unit;
     (0..=samples).all(|index| {
         let x = area.min.x + area.width() * index as f32 / samples as f32;
         water.sample(Vec2::new(x, foot)).is_none()

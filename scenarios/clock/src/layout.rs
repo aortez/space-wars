@@ -126,7 +126,7 @@ impl Layout {
     }
 
     pub fn drain_half_width(self) -> f32 {
-        (self.pitch * 0.85).max(10.0)
+        (self.pitch * 0.85).max(10.0 * self.room_unit())
     }
 }
 

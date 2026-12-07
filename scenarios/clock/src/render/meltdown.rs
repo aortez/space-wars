@@ -357,8 +357,8 @@ pub(super) fn render(
                 frame.push_primitive(
                     ACTIVE_CELL_LAYER,
                     rectangle(
-                        RenderPoint::new(x, y - 0.35),
-                        RenderPoint::new(x + width as f32 / 48.0, y + 0.35),
+                        RenderPoint::new(x, y - 0.35 * layout.room_unit()),
+                        RenderPoint::new(x + width as f32 / 48.0, y + 0.35 * layout.room_unit()),
                         RenderColor::rgb(0.58, 0.65, 0.8),
                         None,
                     ),
