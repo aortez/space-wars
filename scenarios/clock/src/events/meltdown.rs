@@ -307,6 +307,8 @@ impl MeltdownEvent {
     fn lab_water_world(layout: Layout, mode: ClockWaterLab) -> WaterWorld {
         let half = layout.bounds_max.x as f64;
         let floor = layout.floor_y as f64;
+        // The basins' beds, in the room's own units.
+        let unit = f64::from(layout.room_unit());
         let specs = if mode.is_spilling_tank() {
             let pitch = Self::water_pitch(layout, mode);
             let width = pitch * 9.6;
@@ -315,18 +317,18 @@ impl MeltdownEvent {
                 PoolSpec {
                     left: -width * 0.5,
                     column_width: width / SIDE_COLUMNS as f64,
-                    bed: vec![-184.0; SIDE_COLUMNS],
+                    bed: vec![-184.0 * unit; SIDE_COLUMNS],
                     boundaries: [
                         Boundary::Closed,
                         Boundary::Spill {
-                            lip: -184.0 + depth,
+                            lip: -184.0 * unit + depth,
                         },
                     ],
                 },
                 PoolSpec {
                     left: -width * 0.5,
                     column_width: width * 1.6 / SIDE_COLUMNS as f64,
-                    bed: vec![-230.0; SIDE_COLUMNS],
+                    bed: vec![-230.0 * unit; SIDE_COLUMNS],
                     boundaries: [Boundary::Closed; 2],
                 },
             ]
@@ -335,7 +337,7 @@ impl MeltdownEvent {
             vec![PoolSpec {
                 left: -width * 0.5,
                 column_width: width / WATER_COLUMNS as f64,
-                bed: vec![-220.0; WATER_COLUMNS],
+                bed: vec![-220.0 * unit; WATER_COLUMNS],
                 boundaries: [Boundary::Closed; 2],
             }]
         } else if mode == ClockWaterLab::Cascade {
@@ -353,7 +355,7 @@ impl MeltdownEvent {
                 PoolSpec {
                     left: -half * 0.36,
                     column_width: half * 1.06 / SIDE_COLUMNS as f64,
-                    bed: vec![-226.0; SIDE_COLUMNS],
+                    bed: vec![-226.0 * unit; SIDE_COLUMNS],
                     boundaries: [Boundary::Closed; 2],
                 },
             ]

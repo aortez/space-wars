@@ -54,7 +54,7 @@ fn both_adapters_draw_the_fixture_where_it_rests() {
             settled(viewport, FixtureStart::TwoOwners),
             settled(viewport, FixtureStart::None),
         );
-        let scale = viewport.height / 480.0;
+        let scale = viewport.height / scenario_clock::room_height(viewport.aspect_ratio());
         // Each ball's center in pixels, and its radius.
         let balls: Vec<_> = fixture
             .state

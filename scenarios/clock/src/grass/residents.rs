@@ -534,11 +534,14 @@ pub(crate) fn shoot_polygon(
     let center = soil.world_point(t.cell)?;
     let surface = soil.surface_at(t.cell[0])?;
     let progress = t.development[0] as f32 / observation.config.development_per_size[0] as f32;
-    let height = (f32::from(t.size) + progress) * 2.0;
+    // A quarter of a cell either side at the cell's foot, and a cell tall
+    // for every size.
+    let cell = soil.cell();
+    let height = (f32::from(t.size) + progress) * cell;
     Some(
         [
-            Vec2::new(-0.5, -1.0),
-            Vec2::new(0.5, -1.0),
+            Vec2::new(-0.25 * cell, -0.5 * cell),
+            Vec2::new(0.25 * cell, -0.5 * cell),
             Vec2::new(0.0, height),
         ]
         .map(|p| center + p.rotate_radians(surface.angle))

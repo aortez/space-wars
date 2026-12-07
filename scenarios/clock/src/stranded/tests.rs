@@ -607,13 +607,16 @@ fn the_birds_at_the_chess_board_wait_for_it_to_go() {
     assert_eq!(state.admit_chess_visit(), Ok(()));
 }
 
-/// A spaceling the fight at `seed` left, down on the floor at `x` as Falling
-/// begins.
+/// A spaceling the fight at `seed` left, down on the floor at `x`, in the
+/// room's own units, as Falling begins.
 fn falling_on_the_floor(seed: u64, x: f32) -> ClockState {
     let mut state = stranded(5.0 / 3.0, seed);
     until_phase(&mut state, Phase::Standing, 10 * 60);
-    let floor = Layout::new(state.aspect_ratio()).floor_y;
-    send(&mut state, Place::Floor(Vec2::new(x, floor)));
+    let layout = Layout::new(state.aspect_ratio());
+    send(
+        &mut state,
+        Place::Floor(Vec2::new(x * layout.room_unit(), layout.floor_y)),
+    );
     act(
         &mut state,
         ClockAction::preview_event(ClockEventKind::Falling),

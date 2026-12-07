@@ -289,7 +289,7 @@ impl WaterLab {
                 0.55,
                 Vec2::new(
                     (lower.left + lower.column_width * lower.bed.len() as f64 * 0.28) as f32,
-                    -226.0 + pitch * 1.2,
+                    -226.0 * unit + pitch * 1.2,
                 ),
                 0.0,
             ),
@@ -301,7 +301,7 @@ impl WaterLab {
                 1.8,
                 Vec2::new(
                     (lower.left + lower.column_width * lower.bed.len() as f64 * 0.70) as f32,
-                    -226.0 + pitch * 1.3,
+                    -226.0 * unit + pitch * 1.3,
                 ),
                 0.2,
             ),

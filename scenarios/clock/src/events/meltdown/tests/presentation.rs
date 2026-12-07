@@ -74,7 +74,8 @@ fn meridiem_floor_impacts_and_unmelted_cleanup_credit_only_the_small_pixel_area(
     let aspect = 800.0 / 480.0;
     let layout = Layout::new(aspect);
     let half = layout.pitch * crate::meridiem::PIXEL_SIZE * 0.5;
-    for x in [-100.0, 0.0, 100.0] {
+    let unit = layout.room_unit();
+    for x in [-100.0 * unit, 0.0, 100.0 * unit] {
         for reclaim_solid in [false, true] {
             let mut state = ready(aspect, 42);
             let Some(crate::events::ActiveEvent::Meltdown(event)) = &mut state.active_event else {
@@ -84,8 +85,8 @@ fn meridiem_floor_impacts_and_unmelted_cleanup_credit_only_the_small_pixel_area(
             // room's pull, and not on its first.
             let pixel = MeltCell {
                 meridiem: true,
-                position: Vec2::new(x, layout.floor_y + half + 0.1),
-                velocity: Vec2::new(0.0, -1.0),
+                position: Vec2::new(x, layout.floor_y + half + 0.1 * unit),
+                velocity: Vec2::new(0.0, -unit),
                 release_tick: 0,
                 ..cell(Vec2::ZERO)
             };
@@ -123,7 +124,7 @@ fn footprint_conversion_partitions_one_cell_across_columns_banks_and_gap() {
         layout.drain_half_width(),
         layout.bounds_min.x + extent.x,
         layout.bounds_max.x - extent.x,
-        -100.0,
+        -100.0 * layout.room_unit(),
     ] {
         let mut state = ready(aspect, 42);
         let Some(crate::events::ActiveEvent::Meltdown(event)) = &mut state.active_event else {
@@ -258,9 +259,10 @@ fn normal_melting_releases_solid_blocks_and_finishes_its_sources_on_time() {
 
 #[test]
 fn floor_and_drain_impacts_splash_once_and_conserve_the_entire_source() {
-    for x in [-100.0, 0.0, 100.0] {
-        let aspect = 800.0 / 480.0;
-        let layout = Layout::new(aspect);
+    let aspect = 800.0 / 480.0;
+    let layout = Layout::new(aspect);
+    let unit = layout.room_unit();
+    for x in [-100.0 * unit, 0.0, 100.0 * unit] {
         let mut state = ready(aspect, 42);
         let Some(crate::events::ActiveEvent::Meltdown(event)) = &mut state.active_event else {
             panic!()
@@ -269,8 +271,8 @@ fn floor_and_drain_impacts_splash_once_and_conserve_the_entire_source() {
             // Close enough to the floor to reach it on its second step at the
             // room's pull, and not on its first.
             vec![MeltCell {
-                position: Vec2::new(x, layout.floor_y + layout.pitch * 0.4 + 0.1),
-                velocity: Vec2::new(0.0, -1.0),
+                position: Vec2::new(x, layout.floor_y + layout.pitch * 0.4 + 0.1 * unit),
+                velocity: Vec2::new(0.0, -unit),
                 release_tick: 0,
                 ..cell(Vec2::ZERO)
             }],
@@ -323,7 +325,7 @@ fn a_full_queue_skips_optional_spray_but_does_not_stall_a_bank_impact() {
             .unwrap();
     }
     let before = event.water.stats();
-    let mut block = cell(Vec2::new(-100.0, layout.floor_y));
+    let mut block = cell(Vec2::new(-100.0 * layout.room_unit(), layout.floor_y));
     assert!(material::merge(
         &mut block,
         &mut event.water,

@@ -85,7 +85,7 @@ type Drawn = [(&'static str, SharedPixelBuffer<Rgb8Pixel>); 2];
 
 /// Where a rectangle of the Clock's world lies in `viewport`.
 fn pixels_of(rect: RenderRect, viewport: Viewport) -> Pixels {
-    let scale = viewport.height / 480.0;
+    let scale = viewport.height / scenario_clock::room_height(viewport.aspect_ratio());
     [
         viewport.width * 0.5 + rect.min.x * scale,
         viewport.height * 0.5 - rect.max.y * scale,

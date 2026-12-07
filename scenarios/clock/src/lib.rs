@@ -136,6 +136,12 @@ pub fn room_ticks(aspect_ratio: f32, ticks: u64) -> u64 {
     Layout::new(aspect_ratio).room_ticks(ticks)
 }
 
+/// How tall the room is on a display of `aspect_ratio`: the height of the
+/// view, which the display's height shows.
+pub fn room_height(aspect_ratio: f32) -> f32 {
+    Layout::new(aspect_ratio).room_height()
+}
+
 pub const CLOCK_ACTION_VERSION: u16 = 16;
 pub const CLOCK_ACTION_SET_READING: u32 = 1;
 pub const CLOCK_ACTION_TRIGGER_EVENT: u32 = 3;
