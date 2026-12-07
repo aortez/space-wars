@@ -275,9 +275,13 @@ impl SurfaceSortieState {
         &self,
         player: usize,
     ) -> Result<(usize, Vec2, Vec2), SurfaceRecoveryStatus> {
-        let snapshot = self
-            .spaceling_snapshot(player)
-            .ok_or(SurfaceRecoveryStatus::LandPod)?;
+        // A pilot in a tank has to get out and stand to rebuild.
+        let aboard = if self.pilots[player].tank().is_some() {
+            SurfaceRecoveryStatus::NeedSupport
+        } else {
+            SurfaceRecoveryStatus::LandPod
+        };
+        let snapshot = self.spaceling_snapshot(player).ok_or(aboard)?;
         let support = snapshot.support.ok_or(SurfaceRecoveryStatus::NeedSupport)?;
         let planet = physics::planet_surface_support_index(support.collider)
             .filter(|&index| index < self.world.planets.len())

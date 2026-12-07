@@ -486,7 +486,7 @@ impl TacticalSortiePilot {
         let tangent = Vec2::new(-up.y, up.x);
         let relative = p.ship.velocity - p.planet.velocity_at(p.ship.position);
         let altitude = radius - p.planet.radius;
-        if p.location == PilotLocation::OnFoot {
+        if !matches!(p.location, PilotLocation::Aboard(_)) {
             self.finish_cover_search(p.tick, "on_foot");
             self.acquisition_reason("on_foot");
             self.goal(TacticalGoal::Surface, p.tick);

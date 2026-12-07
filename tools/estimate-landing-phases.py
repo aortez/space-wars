@@ -27,7 +27,8 @@ def phase_name(row):
     if (not c or not c['site'] or c['failed_tick'] is not None
             or c['landing']['landed_tick'] is not None
             or m['target'] != p['planet']['index'] or c['site']['planet'] != m['target']
-            or p['location'] == 'on_foot' or not p['ship_available'] or p['ship_form'] != 'ship'):
+            or not (isinstance(p['location'], dict) and 'aboard' in p['location'])
+            or not p['ship_available'] or p['ship_form'] != 'ship'):
         return None
     if c['goal'] == 'seek_cover':
         return 'circling'

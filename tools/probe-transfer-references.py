@@ -217,7 +217,8 @@ def audit_probe(case, probe, trace):
         assert trace[0]['target'] == case['destination']
         def terminal_reason(row):
             if row['match_finished']: return 'match_finished'
-            if not row['ship_available'] or row['health'] <= 0 or row['form'] != 'ship' or row['location'] == 'on_foot':
+            aboard = isinstance(row['location'], dict) and 'aboard' in row['location']
+            if not row['ship_available'] or row['health'] <= 0 or row['form'] != 'ship' or not aboard:
                 return 'ship_or_pilot_lost'
             if row['recovery_active']: return 'recovery'
             if row['solver_contact'] or row['debris_contact']: return 'solver_or_debris_contact'

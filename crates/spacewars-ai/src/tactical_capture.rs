@@ -226,7 +226,7 @@ impl TacticalCapturePilot {
         if self.previous_tick == Some(p.tick) {
             return self.previous_intent;
         }
-        self.site_committed |= p.location == PilotLocation::OnFoot
+        self.site_committed |= !matches!(p.location, PilotLocation::Aboard(_))
             || p.landing.supported_feet > 0
             || self.telemetry.site.is_some();
         if !self.planning.is_legacy() {

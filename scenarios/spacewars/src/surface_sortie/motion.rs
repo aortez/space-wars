@@ -264,6 +264,10 @@ impl SurfaceSortieState {
             self.pilots[player].idle_anchor = None;
         }
         let after = self.spaceling_snapshot(player);
+        // A pilot in a tank rests with the tank, and drifts as it does.
+        let tank = self.pilots[player]
+            .tank()
+            .map(|tank| (self.tank_chassis(tank), self.tank_still(tank, true)));
         let available = self.vehicle_available(player);
         let ship = &self.world.ships[self.pilots[player].vehicle.0];
         let frame = self.planet_motion(player);
@@ -301,6 +305,8 @@ impl SurfaceSortieState {
         }
         let idle = if let Some(snapshot) = after {
             snapshot.grounded() && snapshot.balance == SpacelingBalance::Balanced
+        } else if let Some((_, still)) = tank {
+            still
         } else {
             pilot.landing.phase == LandingPhase::Landed
         } && input.horizontal == 0.0
@@ -308,10 +314,11 @@ impl SurfaceSortieState {
             && !input.interact_held
             && !input.brake_held;
         if idle {
-            let position = after
-                .map_or(ship.position + physics::ship_pivot(ship.form), |snapshot| {
-                    snapshot.motion.position
-                });
+            let position = match (after, tank) {
+                (Some(snapshot), _) => snapshot.motion.position,
+                (None, Some((Some(chassis), _))) => chassis.position,
+                _ => ship.position + physics::ship_pivot(ship.form),
+            };
             let local = (position - frame.position).rotate_radians(-frame.angle);
             let on_foot = after.is_some();
             let anchor = pilot

@@ -196,7 +196,7 @@ impl RulePilotV1 {
             self.blocked("vehicle recovery is outside pilot v1", o.tick);
             return action;
         }
-        if o.location == PilotLocation::OnFoot {
+        if !matches!(o.location, PilotLocation::Aboard(_)) {
             let owned = o
                 .planet
                 .claim

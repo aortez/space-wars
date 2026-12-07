@@ -28,6 +28,9 @@ pub(super) fn target(
     hold_combat_frame: bool,
 ) -> CameraTarget {
     let snapshot = state.spaceling_snapshot(player);
+    let tank = state.pilots[player]
+        .tank()
+        .and_then(|tank| state.tank_chassis(tank));
     let ship = &state.world.ships[state.pilots[player].vehicle.0];
     let parked = state.vehicle_settled(player);
     let mut framed_opponent = false;
@@ -43,6 +46,11 @@ pub(super) fn target(
         } else {
             (pilot + snapshot.up * 7.0, 44.0)
         }
+    } else if let Some(chassis) = tank {
+        (
+            chassis.position + Vec2::Y.rotate_radians(chassis.angle) * 4.0,
+            44.0,
+        )
     } else if parked {
         // Compose around the hull and nominal hatch from their transforms.
         // Camera selection must not run terrain/access-clearance queries at
@@ -100,7 +108,11 @@ pub(super) fn target(
     };
     CameraTarget {
         camera: Camera2::new(render_point(center), height),
-        anchor: render_point(snapshot.map_or(ship.position, |s| s.motion.position)),
+        anchor: render_point(match (snapshot, tank) {
+            (Some(s), _) => s.motion.position,
+            (None, Some(chassis)) => chassis.position,
+            (None, None) => ship.position,
+        }),
         focus: if snapshot.is_some() {
             CameraFocus::Spaceling
         } else {
