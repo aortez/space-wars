@@ -28,8 +28,9 @@ fn surface_edges(column: Column, previous: Option<Column>, next: Option<Column>)
     })
 }
 
-/// `unit` is one of the room's own units, `Layout::room_unit`.
-fn ribbon(parcel: Parcel, unit: f32) -> [Vec2; 4] {
+/// `unit` is one of the room's own units, `Layout::room_unit`, and `gravity`
+/// is the pull the water falls at.
+fn ribbon(parcel: Parcel, unit: f32, gravity: f32) -> [Vec2; 4] {
     let speed = parcel.velocity.length();
     let direction = if speed > 0.001 {
         parcel.velocity / speed
@@ -39,7 +40,7 @@ fn ribbon(parcel: Parcel, unit: f32) -> [Vec2; 4] {
     let length = (speed * parcel.duration as f32).max(0.5 * unit);
     // A slightly tapered finite segment: the leading part falls faster and
     // narrows. Normalize the two widths so its area is still exactly volume.
-    let acceleration = 400.0 * unit * (-direction.y).max(0.0) * parcel.duration as f32 * 0.5;
+    let acceleration = gravity * (-direction.y).max(0.0) * parcel.duration as f32 * 0.5;
     let back_speed = (speed - acceleration).max(unit);
     let front_speed = (speed + acceleration).max(unit);
     let width_sum = parcel.volume as f32 / length;
@@ -283,7 +284,10 @@ pub(super) fn render_water_colors(
         {
             clip_channel(drop_outline(*parcel), parcel.horizontal_bounds)
         } else {
-            clip_channel(ribbon(*parcel, unit), parcel.horizontal_bounds)
+            clip_channel(
+                ribbon(*parcel, unit, water.gravity() as f32),
+                parcel.horizontal_bounds,
+            )
         };
         solids::render(frame, points, water.solid_boxes(), layer, color);
     }
