@@ -106,8 +106,10 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
     let window = MainWindow::new().unwrap();
     let directory = tempfile::tempdir().unwrap();
     let job = training_controls::install(&window, directory.path().to_owned()).unwrap();
+    // Two generations of 48 visits at the duck's pace take minutes on a
+    // shared runner, so a wait only catches a run that has stopped.
     let wait = |condition: &dyn Fn() -> bool| {
-        let deadline = std::time::Instant::now() + Duration::from_secs(180);
+        let deadline = std::time::Instant::now() + Duration::from_secs(600);
         while !condition() {
             assert!(
                 std::time::Instant::now() < deadline,
