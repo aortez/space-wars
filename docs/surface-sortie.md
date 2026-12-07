@@ -151,7 +151,9 @@ The pilot has a stable spaceling ID and owning player, separate from its vehicle
 ID. While aboard, the pilot is an occupant without a separately simulated body.
 Outside, the same creature has one dynamic capsule. The unoccupied ship remains
 in the shared world, supported by its physical feet. This is an occupancy transition, not
-ship/pod transformation or character death/respawn.
+ship/pod transformation or character death/respawn. A pilot can also occupy a
+tank of its own side; [Boarding a pilot's own tank](tank-boarding.md) gives
+those rules.
 
 The fixture lives in `scenario-spacewars::surface_sortie` and shares Spacewars'
 world, ship physics, gravity solve, and physics step. It adds one gravity target
