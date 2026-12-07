@@ -27,7 +27,7 @@ use engine_core::Vec2;
 use engine_rapier::world::{CollisionGroups, PhysicsId, PhysicsWorld};
 use engine_water::WaterWorld;
 
-use crate::layout::{CAMERA_HEIGHT, FACE_WIDTH_UNITS, Layout};
+use crate::layout::{FACE_WIDTH_UNITS, Layout};
 use crate::meridiem::{Glyph, PIXEL_SIZE};
 
 #[cfg(test)]
@@ -174,6 +174,9 @@ pub struct Stage {
     /// Each bird's room beside the board, and its way in, by side.
     rooms: [Area; 2],
     ways: [Area; 2],
+    /// The height of the view it was laid out in, against which its pieces'
+    /// legibility is measured.
+    view_height: f32,
 }
 
 impl Stage {
@@ -221,7 +224,7 @@ impl Stage {
             Side::Left => Orientation::WhiteAtLeft,
             Side::Right => Orientation::WhiteAtRight,
         };
-        Board::fit(self.board.rect(), CAMERA_HEIGHT, orientation)
+        Board::fit(self.board.rect(), self.view_height, orientation)
             .expect("a stage holds a board whose pieces can be read")
     }
 
@@ -241,7 +244,11 @@ impl Stage {
         let mut side = (room - gap).min(most);
         let legible = |side: f32| {
             let square = Area::new(Vec2::new(0.0, 0.0), Vec2::new(side, side));
-            Board::fit(square.rect(), CAMERA_HEIGHT, Orientation::WhiteAtBottom)
+            Board::fit(
+                square.rect(),
+                layout.room_height(),
+                Orientation::WhiteAtBottom,
+            )
         };
         if let Err(short) = legible(side) {
             // The least board, where giving up some of the gap makes room.
@@ -269,7 +276,12 @@ impl Stage {
                 Vec2::new(middle + side * 0.5, ground + side),
             );
             if board.overlaps(letters)
-                || Board::fit(board.rect(), CAMERA_HEIGHT, Orientation::WhiteAtBottom).is_err()
+                || Board::fit(
+                    board.rect(),
+                    layout.room_height(),
+                    Orientation::WhiteAtBottom,
+                )
+                .is_err()
                 || !scene.stands(board)
             {
                 continue;
@@ -330,6 +342,7 @@ impl Stage {
                         duck,
                         rooms,
                         ways,
+                        view_height: layout.room_height(),
                     });
                 }
             }

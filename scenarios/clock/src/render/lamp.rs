@@ -107,7 +107,7 @@ impl Light {
             throw: brightness * (1.0 - narrow),
             spread: beam.spread,
             reach: mix(
-                CAMERA_HEIGHT * THROW_REACH,
+                layout.room_height() * THROW_REACH,
                 beam.distance + beam.pool_radius * 0.2,
             ),
             beam: brightness * narrow,
@@ -303,7 +303,7 @@ pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout
     for lamp in 0..2 {
         let look = state.lamps.look(lamp);
         let light = Light::new(lamp, look, layout, state.lamp_output());
-        throw(frame, &light);
+        throw(frame, &light, layout);
         beam(frame, &light, layout);
         if let Some(pool) = light.pool {
             pool_of_light(frame, pool);
@@ -495,11 +495,11 @@ fn smooth(t: f32) -> f32 {
 /// aim, small and close together near the bulb, wider and fainter as the
 /// light spreads, so it has no edge to speak of. Behind the cells, like the
 /// ceiling's sunlight.
-fn throw(frame: &mut RenderFrame, light: &Light) {
+fn throw(frame: &mut RenderFrame, light: &Light, layout: Layout) {
     if light.throw <= 0.0 {
         return;
     }
-    let reach = CAMERA_HEIGHT * THROW_REACH;
+    let reach = layout.room_height() * THROW_REACH;
     let along = Vec2::new(light.aim.cos(), light.aim.sin());
     for disc in 0..THROW_DISCS {
         let t = (disc as f32 + 0.5) / THROW_DISCS as f32;

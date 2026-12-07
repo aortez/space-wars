@@ -4,6 +4,7 @@
 //! its gain.
 
 use super::*;
+use crate::layout::CAMERA_HEIGHT;
 use crate::rain::RAINING_TICKS;
 use crate::rain::lightning::SPARK_TICKS;
 use crate::{ClockReading, DisplaySnapshot};

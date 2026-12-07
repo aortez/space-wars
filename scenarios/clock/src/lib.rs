@@ -3177,7 +3177,9 @@ impl ClockScenario {
         );
         state.apply_reading(ClockReading::new(12, 34, 0).unwrap(), false);
         let mut frame = Self::render_frame(&state);
-        frame.camera = engine_common::Camera2::new(engine_common::RenderPoint::ZERO, 320.0);
+        // Two thirds of the room's height, close in on the face.
+        let view = Layout::new(state.aspect_ratio()).room_height() / 1.5;
+        frame.camera = engine_common::Camera2::new(engine_common::RenderPoint::ZERO, view);
         frame
     }
 }

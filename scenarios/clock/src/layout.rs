@@ -61,6 +61,12 @@ impl Layout {
         self.pitch * 0.25
     }
 
+    /// The room's height, all of which the camera shows. What is sized to the
+    /// view rather than to the face reads it here.
+    pub fn room_height(self) -> f32 {
+        self.bounds_max.y - self.bounds_min.y
+    }
+
     /// How quickly what Clock made for the room's old pull goes here, against
     /// the cabinet. The room pulled 400 units a second squared, which was
     /// 85 m/s² on the cabinet, 68 on the HyperPixel and 189 in portrait. At

@@ -79,8 +79,8 @@ pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout
                 None,
             ),
         );
-        let y = layout.bounds_min.y + width * 2.0 + t * (CAMERA_HEIGHT - width * 4.0);
-        let length = (CAMERA_HEIGHT - width * 4.0) / 16.0 * (0.4 + (i % 4) as f32 * 0.12);
+        let y = layout.bounds_min.y + width * 2.0 + t * (layout.room_height() - width * 4.0);
+        let length = (layout.room_height() - width * 4.0) / 16.0 * (0.4 + (i % 4) as f32 * 0.12);
         for (side, x) in [
             layout.bounds_min.x + offset,
             layout.bounds_max.x - offset - width * 0.06,

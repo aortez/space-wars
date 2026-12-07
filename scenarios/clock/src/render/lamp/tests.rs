@@ -2,6 +2,7 @@
 //! brighten.
 
 use super::*;
+use crate::layout::CAMERA_HEIGHT;
 use crate::{ClockAction, ClockConfig, ClockReading, ClockScenario};
 use engine_common::{ClockEventProfile, Scenario};
 use std::time::Duration;
@@ -56,7 +57,7 @@ fn emitted(brightness: f32) -> f32 {
     let layout = Layout::new(800.0 / 480.0);
     let light = light(brightness, layout);
     let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, CAMERA_HEIGHT));
-    throw(&mut frame, &light);
+    throw(&mut frame, &light, layout);
     glow(&mut frame, &light, layout);
     bloom(&mut frame, &light, layout);
     light_in(&frame)

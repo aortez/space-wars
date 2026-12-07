@@ -1,4 +1,5 @@
 use super::*;
+use crate::layout::CAMERA_HEIGHT;
 use crate::presentation::effects::smoothstep;
 use crate::theme::tests::world;
 use crate::theme::{Appearance, FADE_TICKS};

@@ -4,8 +4,7 @@ use engine_common::{
 };
 
 use crate::{
-    ClockState, DigitPalette, REFORMING_TICKS, SegmentRepresentation, digits,
-    layout::{CAMERA_HEIGHT, Layout},
+    ClockState, DigitPalette, REFORMING_TICKS, SegmentRepresentation, digits, layout::Layout,
 };
 use engine_core::Vec2;
 
@@ -123,7 +122,7 @@ pub(crate) fn render_unlit(state: &ClockState) -> RenderFrame {
 
 fn compose(state: &ClockState) -> RenderFrame {
     let layout = Layout::new(state.aspect_ratio());
-    let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, CAMERA_HEIGHT));
+    let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, layout.room_height()));
     // A notice stands in for the date line, so it wears the date line's color.
     if let Some((message, _)) = state.event_notice {
         frame.push_primitive(
