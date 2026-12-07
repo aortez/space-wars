@@ -5451,6 +5451,7 @@ dependencies = [
  "engine-rapier",
  "engine-terrain",
  "image",
+ "rayon",
  "serde",
  "serde_json",
  "sha2",
