@@ -1658,7 +1658,7 @@ impl ClockState {
                     Some(points) => points,
                     None => {
                         let center = soil.world_point(tissue.cell)?;
-                        let half = engine_core::Vec2::splat(grass::SOIL_CELL_SIZE * 0.5);
+                        let half = engine_core::Vec2::splat(soil.cell() * 0.5);
                         vec![center - half, center + half]
                     }
                 };
@@ -2117,10 +2117,15 @@ impl ClockState {
     /// Grass is on and no grass grows yet: as the Grass event's seeds, it is
     /// the clock's grass while it lives.
     fn bury_stranded(&mut self, x: f32) {
-        let reach = stranded::REMAINS_REACH as f32 * grass::SOIL_CELL_SIZE;
-        // A blow can throw its remains against a wall, under the frame.
         let layout = Layout::new(self.aspect_ratio());
-        let inset = layout.frame_width + reach + grass::SOIL_CELL_SIZE;
+        // The soil's cell, or the one soil made now would have.
+        let cell = self.soil.as_ref().map_or(
+            grass::SOIL_CELL_SIZE * layout.room_unit(),
+            grass::SoilHabitat::cell,
+        );
+        let reach = stranded::REMAINS_REACH as f32 * cell;
+        // A blow can throw its remains against a wall, under the frame.
+        let inset = layout.frame_width + reach + cell;
         let x = x.clamp(layout.bounds_min.x + inset, layout.bounds_max.x - inset);
         self.admit_soil_where(|site| site.min.x - reach <= x && x < site.max.x + reach);
         let Some(soil) = &self.soil else {
@@ -2915,7 +2920,7 @@ impl ClockState {
             return;
         }
         let layout = Layout::new(self.aspect_ratio());
-        let lift = grass::SOIL_CELL_SIZE * 0.5;
+        let lift = self.soil.as_ref().map_or(0.0, |soil| soil.cell() * 0.5);
         let (surfaces, _) = self.soil_surfaces();
         let spacing = layout.pitch * lamps::light::FLOOR_SPACING_CELLS;
         for (stretch, surface) in surfaces.iter().enumerate() {

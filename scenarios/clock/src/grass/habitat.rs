@@ -466,11 +466,12 @@ pub struct SoilHabitat {
 
 impl SoilHabitat {
     pub(crate) fn new(layout: Layout) -> Self {
-        let width = ((layout.bounds_max.x - layout.bounds_min.x) / SOIL_CELL_SIZE).floor() as u32;
+        let cell = SOIL_CELL_SIZE * layout.room_unit();
+        let width = ((layout.bounds_max.x - layout.bounds_min.x) / cell).floor() as u32;
         let terrain = Terrain::generate(
             width,
             (SOIL_DEPTH_CELLS + super::residents::MAX_SHOOT_HEIGHT_CELLS) as u32,
-            SOIL_CELL_SIZE,
+            cell,
             vec![Material {
                 id: CLOCK_DIRT,
                 hardness: 10,
@@ -484,16 +485,16 @@ impl SoilHabitat {
             terrain,
             geometry,
             origin: Vec2::new(
-                layout.bounds_min.x + width as f32 * SOIL_CELL_SIZE * 0.5,
+                layout.bounds_min.x + width as f32 * cell * 0.5,
                 // The soil rows sit inside the floor, so the field starts one
                 // layer depth below the floor line and the shoot rows rise above it.
-                layout.floor_y - SOIL_DEPTH_CELLS as f32 * SOIL_CELL_SIZE
+                layout.floor_y - SOIL_DEPTH_CELLS as f32 * cell
                     + (SOIL_DEPTH_CELLS + super::residents::MAX_SHOOT_HEIGHT_CELLS) as f32
-                        * SOIL_CELL_SIZE
+                        * cell
                         * 0.5,
             ),
             left: layout.bounds_min.x,
-            right: layout.bounds_min.x + width as f32 * SOIL_CELL_SIZE,
+            right: layout.bounds_min.x + width as f32 * cell,
             floor_y: layout.floor_y,
             accounting: SoilAccounting::default(),
             support: SoilSupportState::Ordinary,
@@ -506,6 +507,11 @@ impl SoilHabitat {
 
     pub fn terrain(&self) -> &Terrain {
         &self.terrain
+    }
+    /// The side of one of the soil's cells: [`SOIL_CELL_SIZE`] of the room's
+    /// own units where it was made, [`Layout::room_unit`], which it keeps.
+    pub fn cell(&self) -> f32 {
+        self.terrain.cell_size()
     }
     pub fn geometry(&self) -> &TerrainGeometry {
         &self.geometry
@@ -530,15 +536,15 @@ impl SoilHabitat {
 
     /// Soil column containing a world x, which may fall outside the field.
     pub(crate) fn column_at(&self, x: f32) -> i32 {
-        ((x - self.left) / SOIL_CELL_SIZE).floor() as i32
+        ((x - self.left) / self.cell()).floor() as i32
     }
 
     /// Inclusive columns lying *entirely* within a world span. An opening's
     /// edge column is only partly lit, and a shoot grown in the unlit part of
     /// it receives nothing while still charging its own upkeep.
     pub(crate) fn columns_within(&self, left: f32, right: f32) -> Option<(i32, i32)> {
-        let low = ((left - self.left) / SOIL_CELL_SIZE).ceil() as i32;
-        let high = ((right - self.left) / SOIL_CELL_SIZE).floor() as i32 - 1;
+        let low = ((left - self.left) / self.cell()).ceil() as i32;
+        let high = ((right - self.left) / self.cell()).floor() as i32 - 1;
         (low <= high).then_some((low, high))
     }
 
@@ -559,11 +565,11 @@ impl SoilHabitat {
         if let Some((surface, _)) = self.falling.get(&x) {
             return Some(*surface);
         }
-        let left = self.left + x as f32 * SOIL_CELL_SIZE;
+        let left = self.left + x as f32 * self.cell();
         self.surfaces
             .iter()
             .copied()
-            .find(|s| s.covers(left, left + SOIL_CELL_SIZE))
+            .find(|s| s.covers(left, left + self.cell()))
     }
     pub fn world_point(&self, cell: [i32; 2]) -> Option<Vec2> {
         let surface = self.surface_at(cell[0])?;
@@ -605,12 +611,11 @@ impl SoilHabitat {
                 while x < end && self.surface_at(x) == Some(surface) {
                     x += 1;
                 }
-                let half =
-                    Vec2::new((x - start) as f32, rect.height as f32) * (SOIL_CELL_SIZE * 0.5);
+                let half = Vec2::new((x - start) as f32, rect.height as f32) * (self.cell() * 0.5);
                 let center = self.origin
                     + self.terrain.cell_center(CellCoord::new(start, rect.min.y))
                     + Vec2::new((x - start - 1) as f32, (rect.height - 1) as f32)
-                        * (SOIL_CELL_SIZE * 0.5);
+                        * (self.cell() * 0.5);
                 patches.push((surface.map(center), half, surface.angle));
             }
         }
@@ -705,6 +710,7 @@ impl SoilHabitat {
             self.left,
             self.right,
             self.floor_y,
+            self.cell(),
             supports,
             capacity_charge,
             |site| {
@@ -741,7 +747,7 @@ impl SoilHabitat {
                     material: CLOCK_DIRT,
                     durability: 10,
                 },
-                cell_size: SOIL_CELL_SIZE,
+                cell_size: self.cell(),
             })
             .collect();
         self.terrain
@@ -766,11 +772,11 @@ impl SoilHabitat {
             SoilSupportState::Ordinary
         };
         for x in 0..self.terrain.width() as i32 {
-            let left = self.left + x as f32 * SOIL_CELL_SIZE;
+            let left = self.left + x as f32 * self.cell();
             if self.falling.contains_key(&x)
                 || supports
                     .iter()
-                    .any(|&(a, b)| a <= left && left + SOIL_CELL_SIZE <= b)
+                    .any(|&(a, b)| a <= left && left + self.cell() <= b)
                 || !(0..SOIL_DEPTH_CELLS).any(|y| {
                     self.terrain
                         .cell(CellCoord::new(x, y as i32))
@@ -781,7 +787,7 @@ impl SoilHabitat {
             }
             let surface = self.surface_at(x).unwrap_or(super::surfaces::Surface {
                 left,
-                right: left + SOIL_CELL_SIZE,
+                right: left + self.cell(),
                 reference: Vec2::ZERO,
                 position: Vec2::ZERO,
                 angle: 0.0,
@@ -796,6 +802,8 @@ impl SoilHabitat {
     pub(crate) fn advance_loss(&mut self, dt: std::time::Duration) {
         let seconds = dt.as_secs_f32().min(0.25);
         let pull = self.pull;
+        // Soil that falls 60 cells below the floor has left the view.
+        let gone = self.floor_y - 60.0 * self.cell();
         let mut lost = Vec::new();
         let mut retired = Vec::new();
         for (&x, (surface, velocity)) in &mut self.falling {
@@ -805,7 +813,7 @@ impl SoilHabitat {
                 + self
                     .terrain
                     .cell_center(CellCoord::new(x, SOIL_DEPTH_CELLS as i32 - 1));
-            if surface.map(top).y < self.floor_y - 120.0 {
+            if surface.map(top).y < gone {
                 retired.push(x);
                 for y in 0..SOIL_DEPTH_CELLS {
                     let c = CellCoord::new(x, y as i32);

@@ -250,7 +250,7 @@ fn compose(state: &ClockState) -> RenderFrame {
         ground_cover(&mut frame, state, soil);
         // The lamps' light shows on a floor with soil, where it is the plants'
         // light, behind them. A bare floor keeps the Clock's usual look.
-        lamp::floor_light(&mut frame, &state.floor_light);
+        lamp::floor_light(&mut frame, &state.floor_light, soil.cell());
         let observation = state.plants.plants.observe();
         // Each living plant is drawn by the light it was last given. One grown
         // since has none yet, and a dead one is given none, so both keep
@@ -382,7 +382,8 @@ fn compose(state: &ClockState) -> RenderFrame {
 /// arrives and recedes to the openings as unlit soil withers, so a hole reads
 /// as the thing keeping its own patch alive. Simulated grass draws over it.
 fn ground_cover(frame: &mut RenderFrame, state: &ClockState, soil: &crate::grass::SoilHabitat) {
-    use crate::grass::{CLOCK_DIRT, SOIL_CELL_SIZE, SOIL_DEPTH_CELLS};
+    use crate::grass::{CLOCK_DIRT, SOIL_DEPTH_CELLS};
+    let cell = soil.cell();
     let Some(age) = state.ceiling.cover_age() else {
         return;
     };
@@ -400,7 +401,7 @@ fn ground_cover(frame: &mut RenderFrame, state: &ClockState, soil: &crate::grass
             return;
         }
         let vitality = f32::from(band) / 3.0;
-        let height = SOIL_CELL_SIZE * (0.45 + 0.95 * vitality);
+        let height = cell * (0.45 + 0.95 * vitality);
         let mut points: Vec<RenderPoint> = Vec::with_capacity(run.len() * 2 + 2);
         for (index, &(base, angle)) in run.iter().enumerate() {
             // A blade tip and a notch per column give the strip a cut edge
@@ -411,15 +412,15 @@ fn ground_cover(frame: &mut RenderFrame, state: &ClockState, soil: &crate::grass
                 height * 0.62
             };
             for offset in [
-                Vec2::new(-SOIL_CELL_SIZE * 0.25, tall),
-                Vec2::new(SOIL_CELL_SIZE * 0.25, tall * 0.35),
+                Vec2::new(-cell * 0.25, tall),
+                Vec2::new(cell * 0.25, tall * 0.35),
             ] {
                 let p = base + offset.rotate_radians(angle);
                 points.push(RenderPoint::new(p.x, p.y));
             }
         }
         for &(base, angle) in run.iter().rev() {
-            let p = base + Vec2::new(0.0, -SOIL_CELL_SIZE * 0.1).rotate_radians(angle);
+            let p = base + Vec2::new(0.0, -cell * 0.1).rotate_radians(angle);
             points.push(RenderPoint::new(p.x, p.y));
         }
         frame.push_primitive(

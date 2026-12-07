@@ -129,8 +129,7 @@ impl Light {
 /// is as strong as the light the plants are given there (see `lamps::light`),
 /// in proportion to full sun, so at night, when the lamps give 3% of their
 /// day's light, it all but vanishes.
-pub(super) fn floor_light(frame: &mut RenderFrame, samples: &[FloorSample]) {
-    let cell = crate::grass::SOIL_CELL_SIZE;
+pub(super) fn floor_light(frame: &mut RenderFrame, samples: &[FloorSample], cell: f32) {
     for stretch in samples.chunk_by(|a, b| a.stretch == b.stretch) {
         let (first, last) = (stretch[0], stretch[stretch.len() - 1]);
         let along = Vec2::new(first.angle.cos(), first.angle.sin());

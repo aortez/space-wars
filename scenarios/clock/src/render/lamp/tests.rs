@@ -144,7 +144,7 @@ fn a_plant_is_drawn_darker_the_less_light_it_gets() {
 /// each reaches along x, the highest it reaches and its alpha.
 fn floor_shapes(samples: &[FloorSample]) -> Vec<(f32, f32, f32, f32)> {
     let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, CAMERA_HEIGHT));
-    floor_light(&mut frame, samples);
+    floor_light(&mut frame, samples, crate::grass::SOIL_CELL_SIZE);
     frame
         .layers
         .iter()

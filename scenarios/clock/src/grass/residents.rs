@@ -278,7 +278,7 @@ impl ClockPlants {
                 continue;
             }
             if let Some(center) = soil.world_point(tissue.cell) {
-                let half = Vec2::new(0.4, 0.4) * SOIL_CELL_SIZE;
+                let half = Vec2::new(0.4, 0.4) * soil.cell();
                 if !world.current_cuboid_is_clear(
                     center,
                     0.0,
@@ -305,7 +305,7 @@ impl ClockPlants {
                 continue;
             }
             if let Some(center) = soil.world_point(t.cell) {
-                let half = SOIL_CELL_SIZE * 0.4;
+                let half = soil.cell() * 0.4;
                 let square = [
                     center + Vec2::new(-half, -half),
                     center + Vec2::new(half, -half),
@@ -552,7 +552,8 @@ pub(crate) fn shoot_polygon(
 pub(crate) fn moss_polygon(t: &Tissue, soil: &SoilHabitat) -> Option<Vec<Vec2>> {
     let center = soil.world_point(t.cell)?;
     let surface = soil.surface_at(t.cell[0])?;
-    let half = SOIL_CELL_SIZE * 0.5;
+    let cell = soil.cell();
+    let half = cell * 0.5;
     // A bumpy top edge reads as cushion rather than a painted band, and the
     // bump alternates by column so neighbouring cells interlock.
     let raised = if t.cell[0].rem_euclid(2) == 0 {
@@ -560,8 +561,8 @@ pub(crate) fn moss_polygon(t: &Tissue, soil: &SoilHabitat) -> Option<Vec<Vec2>> 
     } else {
         0.28
     };
-    let tall = SOIL_CELL_SIZE * raised - half;
-    let low = SOIL_CELL_SIZE * 0.18 - half;
+    let tall = cell * raised - half;
+    let low = cell * 0.18 - half;
     Some(
         [
             Vec2::new(-half, -half),
@@ -654,7 +655,7 @@ impl OpticalScene<'_> {
 
 fn connected(soil: &SoilHabitat, a: [i32; 2], b: [i32; 2]) -> bool {
     match (soil.world_point(a), soil.world_point(b)) {
-        (Some(a), Some(b)) => (a - b).length() <= SOIL_CELL_SIZE * 1.05,
+        (Some(a), Some(b)) => (a - b).length() <= soil.cell() * 1.05,
         _ => false,
     }
 }

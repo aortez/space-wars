@@ -272,6 +272,7 @@ impl ArenaTerrain {
                     // at a single raised height invents support beyond a patch.
                     // Stable left-to-right order retains deterministic planning.
                     const MAX_SOIL_NAV_SURFACES: usize = 64;
+                    let cell = soil.cell();
                     let patches: Vec<_> = soil
                         .quads()
                         .into_iter()
@@ -291,8 +292,7 @@ impl ArenaTerrain {
                                         && a.max(b) <= s.end + 0.01
                                         && min.y
                                             >= self.layout.floor_y + s.height
-                                                - crate::grass::SOIL_CELL_SIZE
-                                                    * crate::grass::SOIL_DEPTH_CELLS as f32
+                                                - cell * crate::grass::SOIL_DEPTH_CELLS as f32
                                                 - 0.01
                                         && max.y <= self.layout.floor_y + s.height + 0.01
                                 })
