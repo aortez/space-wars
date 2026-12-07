@@ -267,6 +267,8 @@ impl Client {
         if matches!(id, "training.preview.current" | "training.preview.best")
             && w.get_duck_inspect() < 0
         {
+            // Latest and Best also close Steer's settings.
+            w.set_duck_steering(false);
             let index = usize::from(id.ends_with(".best"));
             if w.get_training_preview_mode() != index as i32 + 1
                 && w.get_training_preview_follow()
@@ -296,8 +298,8 @@ impl Client {
                 view.close_inspector(w);
                 w.set_duck_steering(!w.get_duck_steering());
                 w.set_training_focus(match (w.get_duck_steering(), w.get_duck_can_edit()) {
-                    (true, true) => 0,
-                    (true, false) => 9,
+                    (true, true) => navigation::SETTINGS_FOCUS,
+                    (true, false) => 7,
                     // Focus goes back to the replay on show, so Steer
                     // doesn't stay lit once its settings close.
                     (false, _) if w.get_training_preview_mode() == 2 => 5,

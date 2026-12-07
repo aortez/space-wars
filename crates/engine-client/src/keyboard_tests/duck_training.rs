@@ -156,6 +156,11 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
         training_controls::selected_id(&window),
         "training.preview.current"
     );
+    // The rail keeps Latest and Best while Steer shows, and either closes it.
+    activate("training.duck.steer");
+    activate("training.preview.current");
+    assert!(!window.get_duck_steering());
+    assert_eq!(window.get_training_preview_mode(), 1);
     wait(&|| window.get_duck_current_frame().size().width > 0);
     assert_eq!(window.get_training_preview_mode(), 1);
     assert_eq!(window.get_duck_best_frame().size().width, 0);

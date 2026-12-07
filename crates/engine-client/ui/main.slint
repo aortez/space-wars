@@ -841,10 +841,11 @@ export component MainWindow inherits Window {
     out property <int> training-preview-height: Math.max(48, Math.min(root.height / 1px - 24, 520) - 386);
     in property <bool> duck-job;
     in property <bool> duck-can-edit;
-    out property <bool> duck-can-follow: root.duck-inspect < 0 && !root.duck-steering &&
-        (root.training-status-code == "starting" || root.training-status-code == "running" ||
-         root.training-status-code == "pause_requested" || root.training-status-code == "paused" ||
-         root.training-status-code == "stop_requested");
+    out property <bool> duck-can-follow: root.duck-inspect < 0 && !root.duck-steering && root.duck-live-replays;
+    // New replays arrive while the run is open.
+    private property <bool> duck-live-replays: root.training-status-code == "starting" || root.training-status-code == "running" ||
+        root.training-status-code == "pause_requested" || root.training-status-code == "paused" ||
+        root.training-status-code == "stop_requested";
     in-out property <bool> duck-steering;
     in-out property <int> duck-term: 0;
     in property <image> duck-current-frame;
@@ -3186,23 +3187,27 @@ export component MainWindow inherits Window {
             VerticalLayout {
                 x: 5px; y: 4px; width: parent.width - 10px; height: parent.height - 8px;
                 spacing: root.duck-wide ? 6px : 4px;
-                if !root.duck-steering: DuckRailTitle { text: root.duck-compare ? "Entrance" : "Replay"; height: 17px; }
-                for label[index] in root.duck-steering ? [] : [root.duck-compare ? "Left door" : "Latest", root.duck-compare ? "Right door" : "Best"]: DuckRailButton {
-                    height: rail.button-height; text: label; primary: root.training-preview-mode == index + 1;
+                // The rail keeps its buttons while Steer shows. Latest and Best
+                // close Steer, and the lit button names what the main area shows.
+                DuckRailTitle { text: root.duck-compare ? "Entrance" : "Replay"; height: 17px; }
+                for label[index] in [root.duck-compare ? "Left door" : "Latest", root.duck-compare ? "Right door" : "Best"]: DuckRailButton {
+                    height: rail.button-height; text: label; primary: !root.duck-steering && root.training-preview-mode == index + 1;
                     selected: root.training-focus == index + (root.duck-inspect >= 0 ? 10 : 4);
                     activated => { root.training-command(index == 0 ? "training.preview.current" : "training.preview.best"); }
                 }
-                if !root.duck-steering && root.duck-inspect < 0: DuckRailButton {
+                if root.duck-inspect < 0: DuckRailButton {
                     height: rail.button-height; text: "Speed  " + root.training-preview-speed-label; selected: root.training-focus == 8;
+                    enabled: !root.duck-steering;
                     activated => { root.training-command("training.preview.speed"); }
                 }
-                if !root.duck-steering && root.duck-inspect < 0 && root.duck-result: DuckRailButton {
+                if root.duck-inspect < 0 && root.duck-result: DuckRailButton {
                     height: rail.button-height; text: root.duck-replay-paused ? "Play replay" : "Pause replay";
-                    enabled: root.training-points.length > 0; selected: root.training-focus == 1;
+                    enabled: !root.duck-steering && root.training-points.length > 0; selected: root.training-focus == 1;
                     activated => { root.training-command("training.duck.replay.toggle"); }
                 }
-                if root.duck-can-follow: DuckRailButton {
+                if root.duck-inspect < 0 && root.duck-live-replays: DuckRailButton {
                     height: rail.button-height; text: root.training-preview-follow ? "Pin replay" : "Follow new"; selected: root.training-focus == 9;
+                    enabled: root.duck-can-follow;
                     activated => { root.training-command("training.preview.follow"); }
                 }
                 if root.duck-inspect >= 0: DuckRailTitle { text: "Brain"; height: 17px; }
@@ -3217,28 +3222,28 @@ export component MainWindow inherits Window {
                 if root.duck-inspect < 0: DuckRailButton {
                     height: rail.button-height; primary: root.duck-steering;
                     text: root.duck-result || root.training-status-code == "watching" || root.training-status-code == "failed" ? "Settings" : "Steer";
-                    selected: root.training-focus == (root.duck-steering ? 9 : 7);
+                    selected: root.training-focus == 7;
                     activated => { root.training-command("training.duck.steer"); }
                 }
                 if root.duck-inspect < 0 && root.duck-run-live: DuckRailButton {
                     height: rail.button-height; enabled: root.training-can-pause || root.training-can-resume;
                     text: root.training-can-resume ? "Resume run" : root.training-status-code == "pause_requested" ? "Pausing…"
                         : root.training-status-code == "starting" ? "Starting…" : "Pause run";
-                    selected: root.training-focus == (root.duck-steering ? 5 : 0);
+                    selected: root.training-focus == 0;
                     activated => { root.training-command(root.training-can-resume ? "training.resume" : "training.pause"); }
                 }
                 if root.duck-inspect < 0 && root.duck-run-live && !root.duck-result: DuckRailButton {
                     height: rail.button-height; enabled: root.training-can-stop;
                     text: root.training-status-code == "stop_requested" ? "Saving…" : "Save & stop";
-                    selected: root.training-focus == (root.duck-steering ? 6 : 1);
+                    selected: root.training-focus == 1;
                     activated => { root.training-command("training.stop"); }
                 }
                 if root.duck-inspect < 0 && root.training-can-start: DuckRailButton {
-                    height: rail.button-height; text: "New run"; selected: root.training-focus == (root.duck-steering ? 7 : 2);
+                    height: rail.button-height; text: "New run"; selected: root.training-focus == 2;
                     activated => { root.training-command("training.new"); }
                 }
                 if root.duck-inspect < 0: DuckRailButton {
-                    height: rail.button-height; text: "Back"; selected: root.training-focus == (root.duck-steering ? 8 : 3);
+                    height: rail.button-height; text: "Back"; selected: root.training-focus == 3;
                     activated => { root.training-command("training.back"); }
                 }
                 Rectangle { vertical-stretch: 1; }
@@ -3354,7 +3359,8 @@ export component MainWindow inherits Window {
             for label[index] in ["Population", "Perturbations", "Sigma", "Tournament", "Course mix"]: ChoiceRow {
                 x: 0px; y: 58px + index * min(52px, (parent.height - 58px) / 5);
                 width: parent.width; height: min(46px, (parent.height - 58px) / 5 - 3px);
-                label: label; value: root.duck-settings[index]; selected: root.training-focus == index;
+                // Focus 20 to 24, past the rail's.
+                label: label; value: root.duck-settings[index]; selected: root.training-focus == 20 + index;
                 enabled: root.duck-can-edit;
                 previous => { root.training-command("training.duck." + ["population","perturbations","sigma","tournament","mix"][index] + ".previous"); }
                 next => { root.training-command("training.duck." + ["population","perturbations","sigma","tournament","mix"][index] + ".next"); }
