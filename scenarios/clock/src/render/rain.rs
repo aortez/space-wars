@@ -19,7 +19,10 @@ pub(super) fn render(frame: &mut RenderFrame, event: &RainEvent) {
                 RenderPoint::new(left, floor),
                 RenderPoint::new(event.entry_x + half, floor + pitch * 1.25),
                 RenderColor::rgb(0.025, 0.045, 0.085),
-                Some(Stroke::new(FLOOR_EDGE_COLOR, pitch * 0.06)),
+                Some(Stroke::new(
+                    FLOOR_EDGE_COLOR,
+                    pitch * 0.06 / event.layout.room_unit(),
+                )),
             ),
         );
         if open < 1.0 {

@@ -387,7 +387,7 @@ fn sparks(frame: &mut RenderFrame, light: &Light, layout: Layout, tick: u32) {
                 RenderPrimitive::Line(engine_common::RenderLine::new(
                     position((time - 0.045 * slowing).max(0.0)),
                     position(time),
-                    Stroke::new(color, (width * thickness).max(0.8)),
+                    Stroke::new(color, (width * thickness / layout.room_unit()).max(0.8)),
                 )),
             );
         }
@@ -648,7 +648,7 @@ fn head(frame: &mut RenderFrame, light: &Light, layout: Layout) {
             fill: Some(Fill::new(RenderColor::rgb(0.42, 0.29, 0.13))),
             stroke: Some(Stroke::new(
                 RenderColor::rgb(0.66, 0.47, 0.22),
-                (width * 0.06).max(0.6),
+                (width * 0.06 / layout.room_unit()).max(0.6),
             )),
         }),
     );

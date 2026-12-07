@@ -85,9 +85,12 @@ pub(crate) fn water_fixture(frame: &mut RenderFrame, water: &engine_water::Water
     meltdown::render_water(frame, water, ACTIVE_CELL_LAYER, 1.0);
 }
 
+/// A digit cell in a water fixture's scene, which is laid out in the room's
+/// own units.
 pub(crate) fn water_fixture_cell(frame: &mut RenderFrame, center: Vec2, pitch: f32, lit: bool) {
     render_square(
         frame,
+        1.0,
         center,
         pitch,
         0.0,
@@ -680,7 +683,11 @@ fn render_player_and_course(frame: &mut RenderFrame, state: &ClockState, layout:
     }
     stranded::render(frame, &state.stranded, state.simulation_tick(), layout);
     if let Some(fixture) = &state.spider {
-        spider::render(frame, &fixture.state(&state.arena, &state.published));
+        spider::render(
+            frame,
+            &fixture.state(&state.arena, &state.published),
+            layout,
+        );
     }
     if let Some(visit) = &state.chess_visit {
         chess::render_birds(frame, visit);
@@ -693,9 +700,15 @@ fn render_player_and_course(frame: &mut RenderFrame, state: &ClockState, layout:
             || shared_mechanics_arena(state).is_some()
             || event.terrain.responsive_floor().is_some()
         {
-            duck::render_with_course(frame, &event, state.config.duck_debug_overlay, false);
+            duck::render_with_course(
+                frame,
+                &event,
+                state.config.duck_debug_overlay,
+                false,
+                layout,
+            );
         } else {
-            duck::render(frame, &event, state.config.duck_debug_overlay);
+            duck::render(frame, &event, state.config.duck_debug_overlay, layout);
         }
     }
     if let Some((_, player)) = state.player_duck_session() {
@@ -821,6 +834,7 @@ fn render_segments(frame: &mut RenderFrame, state: &ClockState, layout: Layout) 
             };
             render_square(
                 frame,
+                layout.room_unit(),
                 layout.cell_center(segment.id, cell),
                 layout.pitch,
                 0.0,
@@ -833,6 +847,7 @@ fn render_segments(frame: &mut RenderFrame, state: &ClockState, layout: Layout) 
                 for (cell, ink) in event.return_ink(index) {
                     render_square(
                         frame,
+                        layout.room_unit(),
                         position
                             + (layout.cell_center(segment.id, cell) - anchor).rotate_radians(angle),
                         layout.pitch,
@@ -863,6 +878,7 @@ fn render_segments(frame: &mut RenderFrame, state: &ClockState, layout: Layout) 
                 let center = layout.cell_center(segment.id, cell);
                 render_square(
                     frame,
+                    layout.room_unit(),
                     position + (center - anchor).rotate_radians(angle),
                     layout.pitch,
                     angle,
@@ -875,7 +891,15 @@ fn render_segments(frame: &mut RenderFrame, state: &ClockState, layout: Layout) 
     // The digits Tanks' shells have damaged, and the cells they knocked loose.
     if let Some(crate::events::ActiveEvent::Tanks(event)) = &state.active_event {
         for (center, side, angle) in event.face_cells() {
-            render_square(frame, center, side / 0.8, angle, 1.0, palette);
+            render_square(
+                frame,
+                layout.room_unit(),
+                center,
+                side / 0.8,
+                angle,
+                1.0,
+                palette,
+            );
         }
     }
 }
@@ -884,6 +908,7 @@ fn render_colon(frame: &mut RenderFrame, state: &ClockState, layout: Layout) {
     for y in COLON_Y_UNITS {
         render_cell(
             frame,
+            layout.room_unit(),
             RenderPoint::new(
                 layout.face_origin.x + COLON_X_UNITS * layout.pitch,
                 layout.face_origin.y + y * layout.pitch,
@@ -901,6 +926,7 @@ fn render_meridiem(frame: &mut RenderFrame, state: &ClockState, layout: Layout) 
 
 fn render_cell(
     frame: &mut RenderFrame,
+    unit: f32,
     lower_left: RenderPoint,
     pitch: f32,
     lit: bool,
@@ -908,6 +934,7 @@ fn render_cell(
 ) {
     render_square(
         frame,
+        unit,
         Vec2::new(lower_left.x + pitch * 0.5, lower_left.y + pitch * 0.5),
         pitch,
         0.0,
@@ -918,6 +945,7 @@ fn render_cell(
 
 fn render_square(
     frame: &mut RenderFrame,
+    unit: f32,
     center: Vec2,
     pitch: f32,
     angle: f32,
@@ -943,7 +971,7 @@ fn render_square(
                 a: brightness,
                 ..palette.edge
             },
-            (pitch * 0.045).max(0.8),
+            (pitch * 0.045 / unit).max(0.8),
         )
     });
     let half = pitch * 0.4;

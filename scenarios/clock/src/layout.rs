@@ -67,6 +67,14 @@ impl Layout {
         self.bounds_max.y - self.bounds_min.y
     }
 
+    /// One of the room's own units, a 480th of its height. Strokes are in
+    /// them: the renderer takes a stroke's width in pixels, and Clock sized
+    /// its strokes to the view, so a width `w` long in the room is drawn
+    /// `w / room_unit()` wide.
+    pub fn room_unit(self) -> f32 {
+        self.room_height() / CAMERA_HEIGHT
+    }
+
     /// How quickly what Clock made for the room's old pull goes here, against
     /// the cabinet. The room pulled 400 units a second squared, which was
     /// 85 m/s² on the cabinet, 68 on the HyperPixel and 189 in portrait. At

@@ -1,8 +1,8 @@
 use super::*;
 use crate::events::duck::{ArenaTerrain, DuckView};
 
-pub(super) fn render(frame: &mut RenderFrame, event: &DuckView<'_>, debug: bool) {
-    render_with_course(frame, event, debug, true);
+pub(super) fn render(frame: &mut RenderFrame, event: &DuckView<'_>, debug: bool, layout: Layout) {
+    render_with_course(frame, event, debug, true, layout);
 }
 
 pub(super) fn render_with_course(
@@ -10,6 +10,7 @@ pub(super) fn render_with_course(
     event: &DuckView<'_>,
     debug: bool,
     draw_course: bool,
+    layout: Layout,
 ) {
     if draw_course {
         render_arena(frame, &event.terrain, event.arena_opacity());
@@ -18,7 +19,7 @@ pub(super) fn render_with_course(
     if opacity <= 0.0 {
         return;
     }
-    render_actor(frame, event, debug, opacity);
+    render_actor(frame, event, debug, opacity, layout);
 }
 
 pub(super) fn render_arena(frame: &mut RenderFrame, terrain: &ArenaTerrain, opacity: f32) {
@@ -65,7 +66,13 @@ pub(super) fn render_arena(frame: &mut RenderFrame, terrain: &ArenaTerrain, opac
     }
 }
 
-fn render_actor(frame: &mut RenderFrame, event: &DuckView<'_>, debug: bool, opacity: f32) {
+fn render_actor(
+    frame: &mut RenderFrame,
+    event: &DuckView<'_>,
+    debug: bool,
+    opacity: f32,
+    layout: Layout,
+) {
     let radius = event.radius;
     if debug && let Some(arc) = event.debug_arc() {
         for (index, point) in arc.into_iter().enumerate() {
@@ -174,7 +181,7 @@ fn render_actor(frame: &mut RenderFrame, event: &DuckView<'_>, debug: bool, opac
                 RenderPrimitive::Line(engine_common::RenderLine::new(
                     RenderPoint::new(from.x, from.y),
                     RenderPoint::new(to.x, to.y),
-                    Stroke::new(YELLOW, pixel),
+                    Stroke::new(YELLOW, pixel / layout.room_unit()),
                 )),
             );
         }

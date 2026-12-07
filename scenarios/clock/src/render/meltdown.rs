@@ -118,7 +118,15 @@ pub(super) fn render_reforming_face(frame: &mut RenderFrame, state: &ClockState,
     for segment in state.segments() {
         for cell in segment.guides() {
             let center = layout.cell_center(segment.id, cell);
-            render_square(frame, center, layout.pitch, 0.0, 0.0, palette);
+            render_square(
+                frame,
+                layout.room_unit(),
+                center,
+                layout.pitch,
+                0.0,
+                0.0,
+                palette,
+            );
             if !segment.lit || !segment.shape.contains(cell) {
                 continue;
             }
@@ -157,7 +165,7 @@ pub(super) fn render_reforming_face(frame: &mut RenderFrame, state: &ClockState,
                             a: progress,
                             ..palette.edge
                         },
-                        (layout.pitch * 0.045).max(0.8),
+                        (layout.pitch * 0.045 / layout.room_unit()).max(0.8),
                     )),
                 ),
             );
@@ -296,6 +304,7 @@ pub(super) fn render_solids(
         }
         render_square(
             frame,
+            layout.room_unit(),
             cell.position,
             layout.pitch,
             cell.angle,

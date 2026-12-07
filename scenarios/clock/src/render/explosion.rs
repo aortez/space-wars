@@ -25,6 +25,7 @@ pub(super) fn render(
         for cell in segment.guides() {
             render_square(
                 frame,
+                layout.room_unit(),
                 layout.cell_center(segment.id, cell),
                 layout.pitch,
                 0.0,
@@ -42,6 +43,7 @@ pub(super) fn render(
         } else {
             render_square(
                 frame,
+                layout.room_unit(),
                 cell.position,
                 cell.side / 0.8,
                 cell.angle,

@@ -49,7 +49,8 @@ pub(super) fn render_hatch(frame: &mut RenderFrame, layout: Layout) {
 }
 
 /// The spider at `state`, facing the way it last crawled.
-pub(super) fn render(frame: &mut RenderFrame, state: &SpiderFixtureState) {
+pub(super) fn render(frame: &mut RenderFrame, state: &SpiderFixtureState, layout: Layout) {
+    let unit = layout.room_unit();
     let spider = &state.spider;
     let r = spider.radius;
     let center = spider.position;
@@ -60,7 +61,7 @@ pub(super) fn render(frame: &mut RenderFrame, state: &SpiderFixtureState) {
             RenderPrimitive::Line(RenderLine::new(
                 point(center),
                 point(line.anchor),
-                Stroke::new(SILK, (0.16 * r).max(0.8)),
+                Stroke::new(SILK, (0.16 * r / unit).max(0.8)),
             )),
         );
     }
@@ -70,7 +71,7 @@ pub(super) fn render(frame: &mut RenderFrame, state: &SpiderFixtureState) {
             RenderPrimitive::Line(RenderLine::new(
                 point(center),
                 point(shot.tip),
-                Stroke::new(SILK, (0.1 * r).max(0.6)),
+                Stroke::new(SILK, (0.1 * r / unit).max(0.6)),
             )),
         );
     }
@@ -108,7 +109,7 @@ pub(super) fn render(frame: &mut RenderFrame, state: &SpiderFixtureState) {
                 RenderPrimitive::Polygon(RenderPolygon {
                     points: vec![point(center), point(knee), point(foot)],
                     fill: None,
-                    stroke: Some(Stroke::new(LEGS, (0.18 * r).max(0.8))),
+                    stroke: Some(Stroke::new(LEGS, (0.18 * r / unit).max(0.8))),
                 }),
             );
         }
