@@ -704,8 +704,8 @@ fn a_bar_that_knocks_it_down_on_the_floor_leaves_it_to_get_up() {
 
 #[test]
 fn a_bar_that_comes_down_on_it_kills_it_and_it_turns_to_dirt_where_grass_takes_root() {
-    // Seed 9 brings a bar down on it squarely.
-    let mut state = falling_on_the_floor(9, 218.4);
+    // Seed 10 brings a bar down on it squarely.
+    let mut state = falling_on_the_floor(10, 218.4);
     state.config.events.grass = true;
     let added = state
         .soil
@@ -767,9 +767,9 @@ fn a_bar_that_comes_down_on_it_kills_it_and_it_turns_to_dirt_where_grass_takes_r
 
 #[test]
 fn killed_it_goes_limp_and_its_remains_come_to_rest_where_the_blow_leaves_them() {
-    // Seed 6's bar kills it with one blow, which would have sent it gliding
+    // Seed 16's bar kills it with one blow, which would have sent it gliding
     // along the floor with no grip but its controller's.
-    let mut state = falling_on_the_floor(6, -218.4);
+    let mut state = falling_on_the_floor(16, -218.4);
     until_phase(&mut state, Phase::Dead, 10 * 60);
     let world = state.arena.held(Owner::Stranded).unwrap();
     assert_eq!(

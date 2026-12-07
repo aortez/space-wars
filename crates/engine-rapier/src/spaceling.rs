@@ -10,6 +10,12 @@ use crate::world::{
 pub mod jetpack;
 mod recovery;
 
+/// The spaceling's capsule radius, m. The spaceling is Spacewars' pilot,
+/// 0.9 m tall, and every scenario takes it at this size.
+pub const RADIUS: f32 = 0.15;
+/// Half the length of the capsule's straight segment, m.
+pub const HALF_SEGMENT: f32 = 0.3;
+
 const AIR_BALANCE_STRENGTH: f32 = 0.15;
 const BALANCE_CONTACT_FADE_SECONDS: f32 = 0.15;
 
@@ -48,7 +54,8 @@ impl Default for SpacelingBalanceSpec {
     fn default() -> Self {
         Self {
             knockdown_velocity_change: 12.0,
-            knockdown_angular_speed: 8.0,
+            // A spin that moves the capsule's ends at 7.2 m/s.
+            knockdown_angular_speed: 16.0,
             settle_speed: 2.0,
             settle_angular_speed: 2.0,
             settle_seconds: 0.25,
@@ -93,15 +100,17 @@ impl Default for SpacelingSpec {
     fn default() -> Self {
         Self {
             collision_groups: CollisionGroups::ALL,
-            radius: 0.3,
-            half_segment: 0.6,
+            radius: RADIUS,
+            half_segment: HALF_SEGMENT,
             walk_speed: 5.0,
             ground_acceleration: 32.0,
             air_acceleration: 7.0,
             jump_speed: 8.0,
             min_support_alignment: 0.65,
-            max_angular_speed: 5.0,
-            angular_acceleration: 60.0,
+            max_angular_speed: 10.0,
+            // Enough to keep its feet against ordinary contacts across the
+            // playable range of surface gravity.
+            angular_acceleration: 240.0,
             balance: SpacelingBalanceSpec::default(),
         }
     }
@@ -400,8 +409,16 @@ impl SpacelingAssembly {
         } else {
             AIR_BALANCE_STRENGTH + (1.0 - AIR_BALANCE_STRENGTH) * self.balance_support_weight
         };
-        let desired_rate = (angle_error(self.up, motion.angle) * 12.0)
-            .clamp(-self.spec.max_angular_speed, self.spec.max_angular_speed);
+        // Righting itself unaided, it turns no faster than its support can
+        // hold it: at sqrt(g / h) its center would lift off the ground.
+        let max_rate = if recovering && self.get_up_assist.is_none() {
+            self.spec
+                .max_angular_speed
+                .min((gravity.length() / self.spec.half_height()).sqrt())
+        } else {
+            self.spec.max_angular_speed
+        };
+        let desired_rate = (angle_error(self.up, motion.angle) * 12.0).clamp(-max_rate, max_rate);
         let rate = motion.angular_velocity
             + (desired_rate - motion.angular_velocity).clamp(
                 -self.spec.angular_acceleration * strength * dt,

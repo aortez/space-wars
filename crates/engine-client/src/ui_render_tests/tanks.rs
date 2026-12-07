@@ -761,7 +761,7 @@ fn tanks_spacelings_stow_away_or_surrender() {
 fn tanks_the_winner_takes_a_parting_shot_and_the_spaceling_flees() {
     use engine_common::{ClockTanksEnding as Ending, ClockTanksSurvivorPhase as Phase};
     let camera = Camera::new();
-    let seed = 545;
+    let seed = 1574;
     // At both sizes this fight's loser is thrown clear and draws the parting
     // shot, so the winner fires one last shell at its spaceling, which dodges
     // it, then runs off the side of the battlefield at 4:3, and rises out of
@@ -1102,8 +1102,8 @@ fn tanks_a_spaceling_left_on_the_clock_runs_from_fallings_bars() {
     // `fatal`th, a bar kills it.
     let seed = 9715;
     for (size, patch, scale, clear, fatal) in [
-        ((1024, 768), (72, 60), 5, 6, 5),
-        ((800, 480), (60, 48), 6, 11, 3),
+        ((1024, 768), (72, 60), 5, 6, 2),
+        ((800, 480), (60, 48), 6, 8, 3),
     ] {
         let viewport = Viewport::new(size.0 as f32, size.1 as f32);
         camera.window.set_size(PhysicalSize::new(size.0, size.1));
@@ -1160,9 +1160,9 @@ fn tanks_a_spaceling_left_on_the_clock_runs_from_fallings_bars() {
         let feet = |state: &scenario_clock::ClockState| spaceling(state).unwrap().position_milli;
         let mut strip = Vec::new();
 
-        // With Falling 1.5 s into the `clear` walk, it stops to look up as the
-        // bars begin to come down, and runs clear of them along its bank.
-        let mut state = falling(clear, 90);
+        // With Falling 1.25 s into the `clear` walk, it stops to look up as
+        // the bars begin to come down, and runs clear of them along its bank.
+        let mut state = falling(clear, 75);
         steps(&mut state, 6);
         strip.push(shot(&state, feet(&state)));
         until(&mut state, Phase::Dodging, 30);

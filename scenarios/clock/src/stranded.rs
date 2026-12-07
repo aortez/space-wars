@@ -1218,7 +1218,7 @@ impl Stranded {
 
     /// Its jetpack leaves a puff of smoke behind it.
     fn smoke(&mut self) {
-        let nozzle = Vec2::new(-self.facing * 0.33, -0.9) * (survivor::PILOT_SCALE * self.scale);
+        let nozzle = Vec2::new(-self.facing * 0.33, -0.9) * (survivor::SUIT_SCALE * self.scale);
         self.puffs.push(Puff {
             point: self.middle(self.feet, self.angle) + nozzle.rotate_radians(self.angle),
             tick: self.age,

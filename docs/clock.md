@@ -1334,8 +1334,8 @@ One loser in five gets its spaceling out. Each side rolls once as the fight
 starts, from the fight's seed but in a stream of its own, so neither the
 pairing, the dodgers nor the fight moves a roll. Half of those that get out
 are thrown clear, and half ride out in an escape pod. The spaceling is the
-physics crate's, shrunk to about a third of a tank's height, in its team's
-color with a dark visor, and it leaves from the turret toward the middle of
+physics crate's, Spacewars' pilot, a little under a third of a tank's height,
+in its team's color with a dark visor, and it leaves from the turret toward the middle of
 the view:
 
 - Thrown clear, it tumbles up and away, spinning faster than it can keep its

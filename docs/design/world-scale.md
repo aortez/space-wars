@@ -50,9 +50,9 @@ surface pulls 18 m/s².
 | Scorched Earth | Meters, 18 | At the scale. |
 | Rover Lab | Meters, 18 | At the scale. |
 | Garden Lab | Meters, 18 | At the scale. |
-| Terrain Lab and Spaceling Lab | Meters, 18, but their spaceling is the engine's own, 1.8 m tall, twice Spacewars' pilot | Moving, to Spacewars' spaceling. |
-| Clock | Its room's units on the camera's ruler: a meter is a quarter of the face's pitch, 4.69 units on the cabinet, and the room pulls 18 m/s². Everything in it falls at that pull, the Tanks it hosts among them, and what it made for another keeps its shape there, slowed as a fall is on each display: by 2.17 on the cabinet, 1.95 on the HyperPixel and 3.24 in portrait. Its coordinates and some of its sizes are still in room units, so a few things differ by display, the Digit Slide's weights among them, and its spaceling is the engine's at 0.55 of its size, 0.99 m tall. | Moving: its sizes and coordinates next. |
-| Material Lab | Its own units, 400 | Moving. |
-| The material library's fixtures | 10 | Moving. |
+| Terrain Lab and Spaceling Lab | Meters, 18, with Spacewars' spaceling | At the scale. |
+| Clock | Its room's units on the camera's ruler: a meter is a quarter of the face's pitch, 4.69 units on the cabinet, and the room pulls 18 m/s². Everything in it falls at that pull, the Tanks it hosts among them, and what it made for another keeps its shape there, slowed as a fall is on each display: by 2.17 on the cabinet, 1.95 on the HyperPixel and 3.24 in portrait. Its coordinates and some of its sizes are still in room units, so a few things differ by display, the Digit Slide's weights among them. Its spaceling is Spacewars' pilot, 0.9 m tall. | Moving: its sizes and coordinates next. |
+| Material Lab | Its branch cases are in meters and tonnes, at 18. Its platen presses with a gravity of its own, 50 to 400 m/s² along its axis, and its free pairs' masses are chosen for each collision rather than taken from density and volume. engine-rapier's material compression takes bodies of 5 to 80 t only: pressing at 18 would take a platen of 103 to 822 t, and an armor block of the pairs' volume weighs 160 t. | The branch cases are at the scale. The platen and the free pairs are still moving. |
+| The material library's fixtures | 18 | At the scale. |
 | Pizza | Its balls attract each other with a constant of their own. | To decide. |
 | Chess, Line Mover, the NES games and Null | No physics | |
