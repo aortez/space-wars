@@ -61,7 +61,7 @@ fn pizza_capacity_spawn_and_pointer_boundaries_include_the_held_body() {
         assert_coherent(&state);
         state.swap_remove_ball(0);
         // This gap is between bands, outside every initial circle.
-        let empty = Vec2::new(0.5, state.config.bounds.height * 0.62);
+        let empty = Vec2::new(30.0, state.config.bounds.height * 0.62);
         press(&mut state, empty);
         let held = state.held_ball_id.unwrap();
         assert_eq!(state.balls.len(), limit);
@@ -270,16 +270,16 @@ fn unchanged_viewports_preserve_the_fixed_step_cascade_across_frame_grouping() {
 
 #[test]
 fn normal_fast_balls_cannot_tunnel_through_any_playfield_wall() {
-    for radius in [0.002, 0.08] {
+    for radius in [0.12, 4.8] {
         for velocity in [
-            Vec2::new(100.0, 0.0),
-            Vec2::new(-100.0, 0.0),
-            Vec2::new(0.0, 100.0),
-            Vec2::new(0.0, -100.0),
-            Vec2::new(100.0, 100.0),
-            Vec2::new(-100.0, 100.0),
-            Vec2::new(100.0, -100.0),
-            Vec2::new(-100.0, -100.0),
+            Vec2::new(6000.0, 0.0),
+            Vec2::new(-6000.0, 0.0),
+            Vec2::new(0.0, 6000.0),
+            Vec2::new(0.0, -6000.0),
+            Vec2::new(6000.0, 6000.0),
+            Vec2::new(-6000.0, 6000.0),
+            Vec2::new(6000.0, -6000.0),
+            Vec2::new(-6000.0, -6000.0),
         ] {
             let mut state = PizzaScenario::init(
                 PizzaConfig {

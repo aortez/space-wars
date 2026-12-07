@@ -39,7 +39,7 @@ fn ball(state: &mut PizzaState, position: Vec2, radius: f32, velocity: Vec2) -> 
 
 fn near(actual: Vec2, expected: Vec2) {
     assert!(
-        (actual - expected).length() < 1e-6,
+        (actual - expected).length() < 6e-5,
         "{actual:?} != {expected:?}"
     );
 }
@@ -79,8 +79,8 @@ fn all_directions_add_equal_acceleration_to_different_masses_with_mutual_gravity
             let mut pulled = active(direction, 120);
             let mut baseline = empty(pulled.seed());
             for state in [&mut pulled, &mut baseline] {
-                ball(state, Vec2::new(0.3, 0.3), 0.015, Vec2::new(0.02, -0.01));
-                ball(state, Vec2::new(0.7, 0.3), 0.06, Vec2::new(0.02, -0.01));
+                ball(state, Vec2::new(18.0, 18.0), 0.9, Vec2::new(1.2, -0.6));
+                ball(state, Vec2::new(42.0, 18.0), 3.6, Vec2::new(1.2, -0.6));
                 PizzaScenario::step(state, &[], dt);
             }
             assert_ne!(
@@ -104,17 +104,17 @@ fn held_ball_accumulates_no_field_impulse_and_release_in_fade_responds_immediate
     let mut baseline = empty(pulled.seed());
     let pointer = |phase, x| {
         Action::Pointer(PointerAction {
-            position: RenderPoint::new(x, 0.3),
+            position: RenderPoint::new(x, 18.0),
             phase,
         })
     };
     for state in [&mut pulled, &mut baseline] {
-        ball(state, Vec2::new(0.5, 0.3), 0.03, Vec2::ZERO);
-        PizzaScenario::step(state, &[pointer(PointerPhase::Press, 0.5)], Duration::ZERO);
+        ball(state, Vec2::new(30.0, 18.0), 1.8, Vec2::ZERO);
+        PizzaScenario::step(state, &[pointer(PointerPhase::Press, 30.0)], Duration::ZERO);
     }
     for _ in 0..720 {
         for state in [&mut pulled, &mut baseline] {
-            PizzaScenario::step(state, &[pointer(PointerPhase::Drag, 0.55)], DT);
+            PizzaScenario::step(state, &[pointer(PointerPhase::Drag, 33.0)], DT);
         }
         assert_eq!(pulled.balls, baseline.balls);
         assert_eq!(pulled.cursor_velocity, baseline.cursor_velocity);
@@ -129,7 +129,7 @@ fn held_ball_accumulates_no_field_impulse_and_release_in_fade_responds_immediate
     for state in [&mut pulled, &mut baseline] {
         PizzaScenario::step(
             state,
-            &[pointer(PointerPhase::Release, 0.55)],
+            &[pointer(PointerPhase::Release, 33.0)],
             Duration::ZERO,
         );
     }
@@ -146,12 +146,12 @@ fn held_ball_accumulates_no_field_impulse_and_release_in_fade_responds_immediate
     );
     PizzaScenario::step(
         &mut pulled,
-        &[pointer(PointerPhase::Press, 0.55)],
+        &[pointer(PointerPhase::Press, 33.0)],
         Duration::ZERO,
     );
     PizzaScenario::step(
         &mut pulled,
-        &[pointer(PointerPhase::Cancel, 0.55)],
+        &[pointer(PointerPhase::Cancel, 33.0)],
         Duration::ZERO,
     );
     assert_eq!(pulled.balls[0].velocity, Vec2::ZERO);
@@ -161,27 +161,27 @@ fn held_ball_accumulates_no_field_impulse_and_release_in_fade_responds_immediate
 #[test]
 fn a_pointer_fling_can_travel_against_the_full_strength_field() {
     let mut state = active(PizzaEventDirection::Top, 120);
-    ball(&mut state, Vec2::new(0.5, 0.35), 0.04, Vec2::ZERO);
+    ball(&mut state, Vec2::new(30.0, 21.0), 2.4, Vec2::ZERO);
     let pointer = |phase, y| {
         Action::Pointer(PointerAction {
-            position: RenderPoint::new(0.5, y),
+            position: RenderPoint::new(30.0, y),
             phase,
         })
     };
     PizzaScenario::step(
         &mut state,
-        &[pointer(PointerPhase::Press, 0.35)],
+        &[pointer(PointerPhase::Press, 21.0)],
         Duration::ZERO,
     );
-    PizzaScenario::step(&mut state, &[pointer(PointerPhase::Drag, 0.15)], DT);
+    PizzaScenario::step(&mut state, &[pointer(PointerPhase::Drag, 9.0)], DT);
     let fling = state.cursor_velocity;
-    assert!(fling.y < -0.20);
-    PizzaScenario::step(&mut state, &[pointer(PointerPhase::Release, 0.15)], DT);
+    assert!(fling.y < -12.0);
+    PizzaScenario::step(&mut state, &[pointer(PointerPhase::Release, 9.0)], DT);
     near(
         state.balls[0].velocity,
         fling + Vec2::new(0.0, ACCELERATION * DT.as_secs_f32() * WORLD_TIME_SCALE),
     );
-    assert!(state.balls[0].velocity.y < -0.20);
+    assert!(state.balls[0].velocity.y < -12.0);
 }
 
 #[test]
@@ -202,8 +202,13 @@ fn newborns_and_real_contact_fragments_join_the_field_without_changing_lifecycle
     // impulses. Low initial hp ensures that contact, not a direct explosion call,
     // creates fragments on the normal step path.
     let mut state = active(PizzaEventDirection::Top, 120);
-    ball(&mut state, Vec2::new(0.46, 0.3), 0.05, Vec2::new(0.3, 0.0));
-    ball(&mut state, Vec2::new(0.54, 0.3), 0.05, Vec2::new(-0.3, 0.0));
+    ball(&mut state, Vec2::new(27.6, 18.0), 3.0, Vec2::new(18.0, 0.0));
+    ball(
+        &mut state,
+        Vec2::new(32.4, 18.0),
+        3.0,
+        Vec2::new(-18.0, 0.0),
+    );
     for b in &mut state.balls {
         b.hp = 1e-8;
     }
@@ -230,17 +235,17 @@ fn newborns_and_real_contact_fragments_join_the_field_without_changing_lifecycle
 #[test]
 fn field_wakes_a_sleeping_dynamic_body() {
     let mut state = active(PizzaEventDirection::Top, 120);
-    let id = ball(&mut state, Vec2::new(0.5, 0.3), 0.02, Vec2::ZERO);
+    let id = ball(&mut state, Vec2::new(30.0, 18.0), 1.2, Vec2::ZERO);
     let physics = state.physics.as_mut().unwrap();
     physics.remove_entity(PhysicsId::new(id));
     assert!(physics.insert_body(
         ball_body_id(id),
         BodySpec {
-            position: Vec2::new(0.5, 0.3),
+            position: Vec2::new(30.0, 18.0),
             can_sleep: true,
             ..Default::default()
         },
-        &[ColliderSpec::ball(ball_collider_id(id), 0.02)]
+        &[ColliderSpec::ball(ball_collider_id(id), 1.2)]
     ));
     let mut metrics = PhysicsStepMetrics::default();
     for _ in 0..600 {
@@ -257,13 +262,13 @@ fn field_wakes_a_sleeping_dynamic_body() {
 #[test]
 fn completion_preserves_momentum_and_leaves_no_force_or_cue() {
     let mut state = active(PizzaEventDirection::Right, 898);
-    ball(&mut state, Vec2::new(0.5, 0.3), 0.02, Vec2::new(0.02, 0.0));
+    ball(&mut state, Vec2::new(30.0, 18.0), 1.2, Vec2::new(1.2, 0.0));
     for _ in 0..2 {
         PizzaScenario::step(&mut state, &[], DT);
     }
     assert!(matches!(state.event_state(), PizzaEventState::Idle { .. }));
     let survivor = state.balls[0];
-    assert!(survivor.velocity.x > 0.02);
+    assert!(survivor.velocity.x > 1.2);
     assert_eq!(survivor.hp, survivor.radius);
     let mut control = empty(state.seed());
     control.push_ball(survivor);

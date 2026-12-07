@@ -33,7 +33,7 @@ fn zero_duration_queues_once_without_advancing_and_keeps_pointer_controls() {
     let mut replay = empty(false, 7);
     let pointer = |phase| {
         Action::Pointer(PointerAction {
-            position: RenderPoint::new(0.5, 0.25),
+            position: RenderPoint::new(30.0, 15.0),
             phase,
         })
     };
@@ -165,7 +165,7 @@ fn ball_randomness_does_not_change_event_choices() {
     let mut quiet = empty(true, 42);
     let mut busy = empty(true, 42);
     for visit in 0..8 {
-        let parent = busy.allocate_ball(Vec2::new(0.5, 0.25), 0.08, Color::GREEN);
+        let parent = busy.allocate_ball(Vec2::new(30.0, 15.0), 4.8, Color::GREEN);
         busy.push_ball(parent);
         busy.balls.last_mut().unwrap().hp = 0.0;
         explode_dead_balls(&mut busy);
