@@ -959,17 +959,22 @@ sun's heat, and closes on its post along the line from the barrel through it,
 braking over the planet whenever it closes too fast to stop by then. Nearer the
 barrel than 140 units, it flies straight away from it against the planet's
 turning ground, and low over a planet it slides round that planet rather than
-into its ground. At its post it holds on its brake, turns its nose on the tank,
-and fires its laser whenever the tank is in sight and within 0.04 radians of its
-aim, until the tank's armor fails, after about 23 seconds of fire. It never
-fires its cannon there: each hit would shove the tank, which a few could throw
-off the smallest planets, and misses would crater the ground the bot means to
-claim. The brake works against the ground of the planet below the ship, so near
-the tank's planet the bot holds only while over that planet. Over another planet
-passing close by, the brake would carry it along toward the tank, so there the
-bot brakes only to slow a fall toward the ground too fast to stop once its nose
-comes round, since the brake works whatever the ship's heading. Once the tank is
-destroyed the planet is open, and the bot claims it as it claims any other.
+into its ground. Within 25 units of the ground, and higher while it falls too
+fast to stop by then, it flies on as it otherwise would and leaves once it is
+higher, as near any other tank. At its post it holds on its brake, turns its
+nose on the tank, and fires its laser whenever the tank is in sight and within
+0.04 radians of its aim, until the tank's armor fails, after about 23 seconds of
+fire. It never fires its cannon there: each hit would shove the tank, which a
+few could throw off the smallest planets, and misses would crater the ground the
+bot means to claim. The brake works against the ground of the planet below the
+ship, so near the tank's planet the bot holds only while over that planet. Over
+another planet passing close by, the brake would carry it along toward the tank,
+so there the bot brakes only to slow a fall toward the ground too fast to stop
+once its nose comes round, since the brake works whatever the ship's heading.
+Low over such a planet, it climbs clear of the planet's ground without climbing
+toward the tank, but should the planet carry it toward the tank, it holds its
+height rather than sink toward the ground. Once the tank is destroyed the planet
+is open, and the bot claims it as it claims any other.
 
 An attack gives way to the sun's heat and to a chase of the opponent, which
 begin as they would at any other time, and to a planet that comes open, unless

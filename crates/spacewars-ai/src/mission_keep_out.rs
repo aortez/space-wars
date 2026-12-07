@@ -36,7 +36,7 @@ const SITE_HORIZON: f32 = 15.0;
 /// Within this height above the ground, and the height in which it can stop
 /// a fall, a ship flies as it otherwise would, since turning it there to
 /// leave could put it down on its side.
-const GROUND_BAND: f32 = 25.0;
+pub(super) const GROUND_BAND: f32 = 25.0;
 /// The speed at which a ship leaves a tank's reach, against the turning
 /// ground of the tank's planet.
 const LEAVING_SPEED: f32 = 25.0;
@@ -93,6 +93,18 @@ pub(super) fn reach_clearance(o: &MissionObservationV1, from: Vec2, to: Vec2) ->
 /// guard's barrel, nearer than a route goes by it.
 pub(super) fn crosses_reach(o: &MissionObservationV1, from: Vec2, to: Vec2) -> bool {
     reach_clearance(o, from, to) < CLEAR
+}
+
+/// Whether the ship lies within the `GROUND_BAND` above the ground of the
+/// planet below it, plus the height in which it can stop its fall toward that
+/// ground, where a turn to leave a tank's reach could put it down on its side.
+pub(super) fn within_ground_band(o: &MissionObservationV1) -> bool {
+    let p = &o.local.combat.recovery.flight.pilot;
+    let ship = p.ship.position;
+    let altitude = ship.distance_to(p.planet.motion.position) - p.planet.radius;
+    let lift = (ship - p.planet.motion.position).normalized();
+    let falling = (-(p.ship.velocity - p.planet.motion.velocity).dot(lift)).max(0.0);
+    altitude < GROUND_BAND + falling * falling / 50.0
 }
 
 /// A launch goes back across a gap only while the directions to the ship
@@ -221,11 +233,7 @@ impl MaterialMissionPilot {
             .filter(|&(_, margin)| margin < 0.0)
             .min_by(|a, b| a.1.total_cmp(&b.1))?;
         let planet = o.planets.iter().find(|q| Some(q.index) == tank.planet)?;
-        let ship = p.ship.position;
-        let altitude = ship.distance_to(p.planet.motion.position) - p.planet.radius;
-        let lift = (ship - p.planet.motion.position).normalized();
-        let falling = (-(p.ship.velocity - p.planet.motion.velocity).dot(lift)).max(0.0);
-        if altitude < GROUND_BAND + falling * falling / 50.0 {
+        if within_ground_band(o) {
             self.leaving = leaving;
             return None;
         }
