@@ -70,8 +70,10 @@ impl Default for TrainerConfig {
             // DirtSim scores four visits, two from each door, but its score
             // grows with how fast and how far a duck gets. Ours mostly counts
             // whether the duck left, and four visits rank ducks too poorly to
-            // promote the right champion.
-            cases_per_generation: 6,
+            // promote the right champion. Six courses rank them no better
+            // than four for the visits they cost, as general-trainer.md
+            // describes.
+            cases_per_generation: 4,
             workers: 0,
         }
     }

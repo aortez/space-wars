@@ -328,7 +328,7 @@ crossed the course from its worse door, they went from 2.0 to 2.3 and 2.4.
 `engine-agent edit` with `--perturbations 50 --resets 0 --sigma 0.02
 --adaptive-mutation false` gives a running population the smaller steps.
 
-A generation plays six courses by default. DirtSim scores four visits, two
+A generation plays four courses by default. DirtSim scores four visits, two
 from each side, but its score grows with how fast and how far a duck gets,
 where ours mostly counts whether the duck left. Eight runs on Garden
 continued the v7 screen run's population for four hours, with two or six
@@ -342,9 +342,28 @@ the runs kept improved about as much either way. The runs are
 `plateau-c2-adapt-s11` to `plateau-c6-const-s12` in `~/duck-experiments/runs`
 on garden.
 
-With 50 kept genomes on six courses, as the app's new-run form and the idle
-autostart set, a generation is 1,200 visits, plus 36 for a robust check.
-`--cases-per-generation 2` makes both a third as long.
+Six more runs on Garden trained from random genomes on Parkour for 500
+generations, with two, four or six courses per generation on two seeds. Each
+run's champion was scored along the way on the same 100 held-out Parkour
+pairs. For the same number of visits, four courses were never behind six and
+were usually well ahead. After 200,000 visits a four-course champion left in
+15 of its 200 visits, and neither six-course champion had left at all. On
+seed 2, six courses took 600,000 visits to match the champion that four
+reached in 400,000; both left 12 times by each door. Two courses learned
+fastest on seed 3, but on seed 2 they fell behind four, and their champion
+left 7 times by one door and twice by the other. The seed mattered more than
+the number of courses. A seed fixes the starting genomes, and each seed grew
+the same kind of duck with every number of courses. Seed 2's champions left in
+12 seconds on average, half the scripted duck's time, but on 22 courses they
+waited at the first obstacle from both doors. Seed 3's champions set out on
+every course but almost never left. The runs are `courses2-seed2` to
+`courses6-seed3` in `~/duck-experiments/runs` on garden, on the build before
+[#894](https://github.com/aortez/space-wars/issues/894) moved the duck to the
+world's pace.
+
+With 50 kept genomes on four courses, as the app's new-run form and the idle
+autostart set, a generation is 800 visits, plus 24 for a robust check.
+`--cases-per-generation 2` makes both half as long.
 
 ## Lessons from DirtSim
 
