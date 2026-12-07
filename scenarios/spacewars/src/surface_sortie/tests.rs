@@ -293,7 +293,7 @@ fn disembark(state: &mut SurfaceSortieState) {
 fn resized_pilot_physically_fits_a_cockpit_sized_clearance() {
     let mut state = parked();
     disembark(&mut state);
-    let collider = state.pilots[0].body.as_ref().unwrap().collider();
+    let collider = state.pilots[0].body().unwrap().collider();
     let center = state.world.planets[0].position + Vec2::Y * 200.0;
     // A one-unit-high passage admits the actual new actor but not the old
     // engine-lab capsule. Querying the actor's collider catches a visual-only
@@ -439,7 +439,7 @@ fn spawn_inherits_rotating_surface_velocity_without_transporting_airborne_body()
     );
     assert_eq!(snapshot.contacts, 0);
     // In flight, changing the terrain angle must not teleport the actor.
-    let body = state.pilots[0].body.as_ref().unwrap().body();
+    let body = state.pilots[0].body().unwrap().body();
     let position = planet.position + Vec2::Y * 100.0;
     state
         .world
@@ -542,7 +542,7 @@ fn unsafe_exit_blocked_capsule_remote_or_airborne_boarding_and_lost_vehicle_are_
     ));
     idle(&mut state, 1); // Publish the obstacle in the broad-phase index.
     assert_eq!(state.try_transfer(0), TransferResult::ExitBlocked);
-    assert!(state.pilots[0].body.is_none());
+    assert!(state.pilots[0].aboard_ship());
     state.world.physics.world.remove_entity(obstacle);
     idle(&mut state, 1);
     disembark(&mut state);
@@ -568,7 +568,7 @@ fn unsafe_exit_blocked_capsule_remote_or_airborne_boarding_and_lost_vehicle_are_
     assert_eq!(state.try_transfer(0), TransferResult::TooFar);
     state.world.ships[0].change_to_escape_pod();
     assert_eq!(state.try_transfer(0), TransferResult::VehicleUnavailable);
-    assert!(state.pilots[0].body.is_some());
+    assert!(state.pilots[0].on_foot());
 }
 
 #[test]

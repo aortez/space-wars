@@ -610,7 +610,7 @@ fn another_landing_cannot_lower_the_flag_until_the_defender_departs_and_pilot_re
         + up * (planet.radius * BODY_BOUNDS_RADIUS_SCALE
             + SurfaceSortieState::spec().half_height()
             + 0.1);
-    let body = state.pilots[1].body.as_ref().unwrap().body();
+    let body = state.pilots[1].body().unwrap().body();
     state
         .world
         .physics
@@ -699,7 +699,7 @@ fn walking_jumping_and_knockdown_interrupt_a_physically_started_claim() {
             }
             _ => {
                 let snapshot = state.spaceling_snapshot(0).unwrap();
-                let body = state.pilots[0].body.as_ref().unwrap().body();
+                let body = state.pilots[0].body().unwrap().body();
                 state.world.physics.world.set_velocity(
                     body,
                     snapshot.motion.linear_velocity,
@@ -742,12 +742,15 @@ fn standing_on_an_unrelated_platform_is_not_planetary_support() {
             0.2
         )],
     ));
-    state.pilots[0].body = SpacelingAssembly::insert(
-        &mut state.world.physics.world,
-        pilot_physics_id(P1),
-        hatch + up * 1.65,
-        rotation_for_direction(up),
-        SurfaceSortieState::spec(),
+    state.pilots[0].set_on_foot(
+        SpacelingAssembly::insert(
+            &mut state.world.physics.world,
+            pilot_physics_id(P1),
+            hatch + up * 1.65,
+            rotation_for_direction(up),
+            SurfaceSortieState::spec(),
+        )
+        .unwrap(),
     );
     idle(&mut state, 240);
     let snapshot = state.spaceling_snapshot(0).unwrap();

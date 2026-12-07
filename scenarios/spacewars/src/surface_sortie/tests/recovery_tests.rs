@@ -286,7 +286,7 @@ fn stranded() -> SurfaceSortieState {
 fn parked_loss_and_rebuild_keep_the_external_pilot_and_match_surface_velocity() {
     let mut state = stranded();
     let identity = state.observation(0).spaceling;
-    let body = state.pilots[0].body.as_ref().unwrap().body();
+    let body = state.pilots[0].body().unwrap().body();
     let before = state.world.physics.world.motion(body).unwrap();
     state.update_recovery(Duration::from_secs(8));
     assert!(state.vehicle_available(0));
@@ -577,7 +577,7 @@ fn rebuilding_requires_balance_and_slow_surface_relative_motion() {
         let mut state = stranded();
         state.update_recovery(Duration::from_secs(4));
         let snapshot = state.spaceling_snapshot(0).unwrap();
-        let body = state.pilots[0].body.as_ref().unwrap().body();
+        let body = state.pilots[0].body().unwrap().body();
         let right = Vec2::new(snapshot.up.y, -snapshot.up.x);
         let frame = state.planet_motion(0);
         state.world.physics.world.set_velocity(
@@ -658,7 +658,7 @@ fn unrelated_platform_support_does_not_allow_owned_planet_rebuilding() {
             0.5
         )]
     ));
-    let body = state.pilots[0].body.as_ref().unwrap().body();
+    let body = state.pilots[0].body().unwrap().body();
     state.world.physics.world.set_pose(
         body,
         center + up * (0.5 + SurfaceSortieState::spec().half_height() + 0.04),

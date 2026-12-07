@@ -39,7 +39,7 @@ impl Form {
             ship.position = position + Vec2::X * 100.0;
             external(state, 1, position);
             state.world.physics.world.set_velocity(
-                state.pilots[1].body.as_ref().unwrap().body(),
+                state.pilots[1].body().unwrap().body(),
                 velocity,
                 0.0,
                 true,
@@ -229,7 +229,7 @@ fn impact(form: Form, speed: f32) -> Value {
         // otherwise make equal launch speeds very different collision trials.
         if form == Form::OnFoot {
             state.world.physics.world.set_velocity(
-                state.pilots[1].body.as_ref().unwrap().body(),
+                state.pilots[1].body().unwrap().body(),
                 Vec2::Y * speed,
                 0.0,
                 true,

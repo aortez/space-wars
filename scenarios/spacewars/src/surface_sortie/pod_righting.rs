@@ -154,7 +154,7 @@ impl SurfacePilot {
                 });
             PodRightingObservation {
                 eligible: self.controls_armed
-                    && self.body.is_none()
+                    && self.aboard_ship()
                     && landing.angle_degrees > 30.0
                     && landing.descent_speed.abs() < 2.0
                     && landing.lateral_speed.abs() < 2.0
@@ -179,7 +179,7 @@ impl SurfacePilot {
             return false;
         };
         let chord = ship.thrust > 0.0 && ship.brake > 0.0;
-        if !chord || !self.controls_armed || self.body.is_some() {
+        if !chord || !self.controls_armed || !self.aboard_ship() {
             self.pod_righting.remaining_seconds = 0.0;
             self.pod_righting.armed = true;
             return false;
