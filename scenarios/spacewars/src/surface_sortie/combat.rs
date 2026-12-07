@@ -400,14 +400,14 @@ impl SurfaceSortieState {
                 owner: other.owner,
                 health,
                 health_fraction: health
-                    / if other.body.is_some() {
+                    / if other.on_foot() {
                         match_rules::PILOT_HEALTH
                     } else if target.form == ShipForm::EscapePod {
                         match_rules::POD_HULL_HEALTH
                     } else {
                         target.life_max.max(1.0)
                     },
-                ship_form: other.body.is_none().then_some(target.form),
+                ship_form: (!other.on_foot()).then_some(target.form),
                 visible,
                 ground_occluded,
                 motion: PilotMotion {

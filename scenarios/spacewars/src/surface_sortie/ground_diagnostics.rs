@@ -9,7 +9,7 @@ impl SurfaceSortieState {
         let Some(pilot) = self.pilots.get(player) else {
             return Value::Null;
         };
-        let Some(body) = &pilot.body else {
+        let Some(body) = pilot.body() else {
             return Value::Null;
         };
         let physics = &self.world.physics;
@@ -95,12 +95,15 @@ mod tests {
             .material_ground_ray(0, state.world.planets[0].position + up * 80.0, -up, 100.0)
             .unwrap();
         let spec = SurfaceSortieState::spec();
-        state.pilots[0].body = SpacelingAssembly::insert(
-            &mut state.world.physics.world,
-            pilot_physics_id(PlayerId::PLAYER_1),
-            hit.point + up * (spec.half_height() + 0.02),
-            rotation_for_direction(up),
-            spec,
+        state.pilots[0].set_on_foot(
+            SpacelingAssembly::insert(
+                &mut state.world.physics.world,
+                pilot_physics_id(PlayerId::PLAYER_1),
+                hit.point + up * (spec.half_height() + 0.02),
+                rotation_for_direction(up),
+                spec,
+            )
+            .unwrap(),
         );
         for _ in 0..60 {
             SurfaceSortieScenario::step(&mut state, &[], dt);

@@ -23,7 +23,7 @@ fn real_approach_animates_gear_but_pause_and_parked_transfers_do_not_move_it() {
             ..Default::default()
         },
     );
-    assert!(state.pilots[0].body.is_some());
+    assert!(state.pilots[0].on_foot());
     assert_eq!(state.pilots[0].landing_gear.extension(), 1.0);
     // The spaceling spawns just above the hatch and must settle before boarding.
     idle(&mut state, 120);
@@ -35,7 +35,7 @@ fn real_approach_animates_gear_but_pause_and_parked_transfers_do_not_move_it() {
             ..Default::default()
         },
     );
-    assert!(state.pilots[0].body.is_none());
+    assert!(state.pilots[0].aboard_ship());
     assert_eq!(state.pilots[0].landing_gear.extension(), 1.0);
 }
 

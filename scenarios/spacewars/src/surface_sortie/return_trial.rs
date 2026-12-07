@@ -89,7 +89,7 @@ impl SurfaceSortieScenario {
             surface.angular_velocity,
             true,
         );
-        state.pilots[player].body = Some(body);
+        state.pilots[player].set_on_foot(body);
         state.pilots[player].controls_armed = false;
         state.world.physics.material_queries_dirty = true;
         state

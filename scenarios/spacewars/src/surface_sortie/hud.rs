@@ -96,8 +96,7 @@ impl SurfaceSortieState {
         };
         let resource = if on_foot {
             self.pilots[player]
-                .body
-                .as_ref()
+                .body()
                 .and_then(|body| body.jetpack())
                 .map(|pack| HudMeter {
                     label: "Jetpack",

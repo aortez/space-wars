@@ -663,15 +663,10 @@ impl SurfaceSortieState {
                 {
                     return None;
                 }
-                let body = if let Some(body) = &other.body {
-                    body.body()
-                } else {
-                    if self.world.ships[other.vehicle.0].dead {
-                        return None;
-                    }
-                    self.world.physics.ship_body(other.vehicle.0)
-                };
-                let motion = self.world.physics.world.motion(body)?;
+                if other.aboard_ship() && self.world.ships[other.vehicle.0].dead {
+                    return None;
+                }
+                let motion = self.world.physics.world.motion(self.occupied_body(other))?;
                 Some(MissionOpponent {
                     owner: other.owner,
                     motion: PilotMotion {

@@ -185,10 +185,7 @@ impl SurfaceSortieState {
     pub(super) fn motion_observation(&self, player: usize) -> SurfaceMotionObservation {
         let frame = self.planet_motion(player);
         let snapshot = self.spaceling_snapshot(player);
-        let body = self.pilots[player].body.as_ref().map_or_else(
-            || self.world.physics.ship_body(self.pilots[player].vehicle.0),
-            |pilot| pilot.body(),
-        );
+        let body = self.occupied_body(&self.pilots[player]);
         let actor = self
             .world
             .physics

@@ -69,7 +69,7 @@ pub(super) fn target(
                 state.pilots.iter().enumerate().find_map(|(seat, pilot)| {
                     let other = &state.world.ships[pilot.vehicle.0];
                     (seat != player
-                        && pilot.body.is_none()
+                        && pilot.aboard_ship()
                         && !other.dead
                         && other.form == ShipForm::Ship
                         && other.position.distance_to(ship.position) < range)

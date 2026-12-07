@@ -42,7 +42,7 @@ fn drop(on_foot: bool, protected: bool) -> (ContactHit, usize) {
     };
     for _ in 0..600 {
         if on_foot {
-            let body = state.pilots[1].body.as_ref().unwrap().body();
+            let body = state.pilots[1].body().unwrap().body();
             state
                 .world
                 .physics

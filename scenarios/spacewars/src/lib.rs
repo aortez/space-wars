@@ -1599,7 +1599,7 @@ impl SpacewarsScenario {
         state.track_tank_shots();
         for pilot in surface_pilots.iter() {
             let index = pilot.vehicle_index();
-            if pilot.is_aboard() {
+            if pilot.aboard_ship() {
                 thrusters::advance(&mut state.ships[index], thruster_outputs[index], dt);
             } else {
                 // Unoccupied craft retain the existing landing stabilization,
