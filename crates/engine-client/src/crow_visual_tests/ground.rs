@@ -68,7 +68,9 @@ fn render_visits(output_var: &str, compare_tolerance: bool) {
             let mut ground = false;
             let mut reacted_to_water = false;
             let mut saw_peck_frame = false;
-            for tick in 0..=1320 {
+            let mut pecks = 0;
+            let visit = scenario_clock::EVENT_CATALOG[ClockEventKind::Crow as usize].duration_ticks;
+            for tick in 0..=visit {
                 if rain && tick == 180 {
                     ClockScenario::step(
                         &mut state,
@@ -77,8 +79,11 @@ fn render_visits(output_var: &str, compare_tolerance: bool) {
                     );
                 }
                 let crow = state.crow_state();
-                let peck = crow
-                    .is_some_and(|c| c.phase == ClockCrowPhase::Pecking && c.phase_tick % 28 == 16);
+                // A peck's frame: the tick the crow counts a peck, its head
+                // down.
+                let peck =
+                    crow.is_some_and(|c| c.phase == ClockCrowPhase::Pecking && c.pecks > pecks);
+                pecks = crow.map_or(pecks, |c| c.pecks);
                 ground |= crow.is_some_and(|c| c.ground_visits > 0);
                 reacted_to_water |= crow.is_some_and(|c| c.wet_departures > 0 || c.escapes > 0);
                 if tick % 120 == 0 || peck || directory.is_some() && tick % 2 == 0 {

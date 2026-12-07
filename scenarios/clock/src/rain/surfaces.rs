@@ -12,8 +12,11 @@ use engine_water::{
 pub(super) const FLOOR_POOLS: usize = 2;
 #[cfg(test)]
 pub(super) const RELEASE_SLOTS: usize = 24 * DIGIT_SLOT_COUNT * 2;
-// Reuse the lab/engine ceiling, not a growing per-digit or per-event allocation.
-pub(super) const PARCELS: usize = 512;
+// A fixed ceiling, not a growing per-digit or per-event allocation. A drop
+// falls 2.17 times as long at the world's pull as at the room's old one, and
+// 3.24 times on a portrait display, so more are in flight at once: at most 979
+// with their release slots, Sans on a portrait display, where 477 were.
+pub(super) const PARCELS: usize = 1100;
 
 pub(super) struct DigitSurfaces {
     pub floor_pools: usize,
@@ -35,7 +38,7 @@ impl DigitSurfaces {
             layout,
             display,
             floor.pools().into(),
-            Some(crate::floor::responsive::drain_splash(seed)),
+            Some(crate::floor::responsive::drain_splash(seed, layout)),
         );
         floor.configure(&mut water);
         (surfaces, water)
@@ -51,7 +54,7 @@ impl DigitSurfaces {
             layout,
             display,
             floor.shape.pools_at(floor.opening).into(),
-            Some(crate::floor::responsive::drain_splash(seed)),
+            Some(crate::floor::responsive::drain_splash(seed, layout)),
         );
         floor.shape.configure_at(&mut water, floor.opening);
         (surfaces, water)
@@ -115,7 +118,7 @@ impl DigitSurfaces {
                     f64::from(layout.bounds_min.x),
                     f64::from(layout.bounds_max.x),
                 ]),
-                ..WaterConfig::default()
+                ..crate::floor::responsive::water_config(layout)
             },
             specs,
         )
@@ -133,7 +136,7 @@ impl DigitSurfaces {
                         // longer wait also prevents light-rain residual films
                         // from flooding that same budget with tiny parcels.
                         // Denser faces batch proportionally more runoff while
-                        // retaining the same fixed 512-parcel ceiling.
+                        // retaining the same fixed parcel ceiling.
                         target_volume: unit / 4.0 * drip_scale,
                         max_delay: 1.2 * drip_scale,
                     }),

@@ -8,7 +8,7 @@ use scenario_clock::{
     arena_fixture::{FixtureBall, FixtureStart},
 };
 
-/// A run at `viewport` that starts with `fixture`, after two seconds.
+/// A run at `viewport` that starts with `fixture`, after four seconds.
 fn settled(viewport: Viewport, fixture: FixtureStart) -> ClockClientScenario {
     let mut state = ClockScenario::init(
         ClockConfig {
@@ -26,7 +26,7 @@ fn settled(viewport: Viewport, fixture: FixtureStart) -> ClockClientScenario {
         )],
         Duration::ZERO,
     );
-    for _ in 0..120 {
+    for _ in 0..240 {
         ClockScenario::step(&mut state, &[], Duration::from_millis(16));
     }
     ClockClientScenario {
@@ -182,7 +182,7 @@ fn clock_state_publishes_the_arena_and_why_it_refuses_an_event() {
         last_emitted: Cell::new(None),
         benchmark: None,
     };
-    for _ in 0..60 {
+    for _ in 0..120 {
         ClockScenario::step(&mut scenario.state, &[], Duration::from_millis(16));
     }
     let clock = scenario.clock_state().unwrap();

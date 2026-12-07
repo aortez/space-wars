@@ -105,7 +105,7 @@ impl Source {
         {
             Some("source scalar gravity changed")
         } else if state.pilots[player].vehicle.0 != self.vehicle
-            || state.pilots[player].body.is_some()
+            || !state.pilots[player].aboard_ship()
             || !matches!(p.location, PilotLocation::Aboard(_))
             || !p.ship_available
             || p.ship_form != ShipForm::Ship

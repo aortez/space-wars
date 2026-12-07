@@ -6,8 +6,9 @@ use crate::events::explosion::magpie::Magpie;
 use engine_common::ClockMagpiePhase as Phase;
 
 /// How long the head is down during a take, around the tick the coin
-/// leaves the pile.
-const HEAD_DOWN: std::ops::Range<u64> = 12..34;
+/// leaves the pile: 12 to 34 ticks into it at the old pull.
+const HEAD_DOWN: std::ops::Range<u64> =
+    crate::crow::flight::ticks(12)..crate::crow::flight::ticks(34);
 
 const OUTLINE: RenderColor = RenderColor::rgb(0.16, 0.17, 0.22);
 const BLACK: RenderColor = RenderColor::rgb(0.07, 0.07, 0.10);

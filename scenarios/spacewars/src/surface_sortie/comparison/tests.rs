@@ -296,7 +296,7 @@ fn walk(surface: TerrainSurface, bearing: f32, direction: f32) -> (f32, usize, u
         SurfaceSortieState::spec(),
     )
     .unwrap();
-    state.pilots[0].body = Some(body);
+    state.pilots[0].set_on_foot(body);
     state.pilots[0].controls_armed = true;
     idle(&mut state, 120);
     let initial = state.spaceling_snapshot(0).unwrap().motion.position - center;

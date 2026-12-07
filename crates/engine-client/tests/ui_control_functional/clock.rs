@@ -852,7 +852,16 @@ fn digit_slide_controls_preview_cleanup_and_persistence() {
             catalog.trigger,
             engine_common::ClockEventTrigger::TimeChange
         );
-        assert_eq!(catalog.duration_ticks, scenario_clock::DIGIT_SLIDE_TICKS);
+        // The slide's length at the pace of the client's window, which the
+        // harness leaves at the default video size.
+        let video = engine_common::Settings::default().video;
+        assert_eq!(
+            catalog.duration_ticks,
+            scenario_clock::room_ticks(
+                video.width as f32 / video.height as f32,
+                scenario_clock::DIGIT_SLIDE_TICKS
+            )
+        );
         let face = digit_surfaces_at_rest(&initial);
         harness.clock_trigger_event(&initial, ClockEventKind::DigitSlide);
         // The animation lasts less than a second. Don't require a loaded CI

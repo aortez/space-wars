@@ -1064,13 +1064,14 @@ fn bots_keep_off_a_garrisoned_planet() {
 }
 
 /// A bot with no planet left to take but the one a garrison holds attacks the
-/// garrison's tank with its laser alone, and once the tank is destroyed
-/// claims the planet. Once an attack has the ship clear of the tank's reach,
-/// the attack keeps it clear; one that begins with the ship inside, where
-/// the bot's escape from the sun's heat can leave it, flies it out. The first
-/// seat's bot sees every other planet held, so that the garrison is its only
-/// way forward whatever its flight, and the second seat sits out, so that
-/// nothing else acts on the tank.
+/// garrison's tank with its laser alone, and once the tank is destroyed claims
+/// the planet. Once an attack has the ship clear of the tank's reach, the
+/// attack keeps it clear, unless another planet passing close by carries the
+/// ship in low over its ground, which these seeds don't see; one that begins
+/// with the ship inside, where the bot's escape from the sun's heat can leave
+/// it, flies it out. The first seat's bot sees every other planet held, so that
+/// the garrison is its only way forward whatever its flight, and the second
+/// seat sits out, so that nothing else acts on the tank.
 #[test]
 fn a_bot_destroys_a_garrison_from_beyond_its_reach_and_claims_its_planet() {
     for seed in GARRISON_SEEDS {

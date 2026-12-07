@@ -1,5 +1,12 @@
 # Direct entrance-flap landing experiment
 
+These measurements predate
+[#894](https://github.com/aortez/space-wars/issues/894), which moved the duck
+to the world's pace: about half its full pace on the three displays, with its
+windows counted in its own time. Seconds and ticks here are at its full pace.
+Since then a candidate must also arrive at no more than 0.75 of the run speed,
+not 0.85: a faster one rode up the tilted cap and off it at 4:3.
+
 Implements #484 as an opt-in alternative to the occasional pull-up detour.
 Set `SPACEWARS_CLOCK_DUCK_FLAP_DETOUR=direct-landing` when starting the client.
 This changes the route on the existing seeded, roughly 20% of selected visits;

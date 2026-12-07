@@ -3,7 +3,7 @@ use super::{
     *,
 };
 use crate::{
-    events::{FIXED_HZ, tanks::survivor::PILOT_SCALE},
+    events::{FIXED_HZ, tanks::survivor::SUIT_SCALE},
     presentation::Bounds,
     stranded::{Phase, Scene},
 };
@@ -74,7 +74,7 @@ pub(super) fn render(frame: &mut RenderFrame, scene: &Scene, tick: u64, layout: 
             frame,
             (flag.foot, flag.facing, 1.0),
             seconds,
-            PILOT_SCALE * flag.scale,
+            SUIT_SCALE * flag.scale,
             TEAMS[flag.slot],
             bounds,
         );
@@ -96,7 +96,7 @@ pub(super) fn render(frame: &mut RenderFrame, scene: &Scene, tick: u64, layout: 
             frame,
             (foot, spaceling.facing, raised),
             seconds,
-            PILOT_SCALE * scale,
+            SUIT_SCALE * scale,
             color,
             bounds,
         );

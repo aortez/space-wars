@@ -74,14 +74,14 @@ fn unchanged_blocks_return_to_their_own_slots_with_shortest_rotation() {
         cells, original,
         "reformation begins at the last physics pose"
     );
-    assembly.sample(&mut cells, REFORMING_TICKS / 2);
+    assembly.sample(&mut cells, REASSEMBLY_TICKS / 2);
     for (cell, before) in cells.iter().zip(&original) {
         let expected = before.position + (before.origin - before.position) * 0.5;
         assert_eq!(cell.position, expected);
         assert_eq!(cell.side, before.side);
         assert!((cell.angle - before.angle).abs() <= std::f32::consts::FRAC_PI_2 + 1e-5);
     }
-    assembly.sample(&mut cells, REFORMING_TICKS);
+    assembly.sample(&mut cells, REASSEMBLY_TICKS);
     assert_arrived(&cells, display, layout);
     for (cell, before) in cells.iter().zip(original) {
         assert_eq!(cell.position, before.origin);
@@ -127,7 +127,7 @@ fn denser_sparser_midnight_and_format_changes_assign_every_target_once() {
                     assert_eq!(cell.side, 0.0);
                     assert!(original.iter().any(|donor| donor.position == cell.position));
                 }
-                assembly.sample(&mut cells, REFORMING_TICKS);
+                assembly.sample(&mut cells, REASSEMBLY_TICKS);
                 assert_arrived(&cells, target, layout);
             }
         }
@@ -173,7 +173,7 @@ fn mid_return_changes_preserve_unchanged_paths_and_do_not_move_existing_blocks()
         assembly.flights, flights,
         "seconds must not restart the return"
     );
-    assembly.sample(&mut cells, REFORMING_TICKS);
+    assembly.sample(&mut cells, REASSEMBLY_TICKS);
     assert_arrived(&cells, target, layout);
 }
 
@@ -189,7 +189,7 @@ fn repeated_corrections_reuse_surplus_slots_and_still_finish_at_the_deadline() {
     };
     let mut cells = debris(sparse, layout);
     let mut assembly = Reassembly::new(&mut cells, sparse, layout);
-    for tick in 0..REFORMING_TICKS {
+    for tick in 0..REASSEMBLY_TICKS {
         let next = if tick % 2 == 0 { full } else { sparse };
         assembly.synchronize(&mut cells, next, layout, tick);
         assert_assignments(&assembly, next, layout);
@@ -224,7 +224,7 @@ fn every_font_and_font_change_returns_to_the_actual_glyph_cells() {
                 assembly.synchronize(&mut cells, target, layout, 30);
                 assert_assignments(&assembly, target, layout);
                 assert!(cells.len() <= MAX_EXPLOSION_CELLS);
-                assembly.sample(&mut cells, REFORMING_TICKS);
+                assembly.sample(&mut cells, REASSEMBLY_TICKS);
                 assert_arrived(&cells, target, layout);
 
                 // Compare directly to the font masks, independently of the
@@ -269,6 +269,6 @@ fn initial_unsynchronized_face_can_reform_a_reading_without_any_debris() {
             .iter()
             .all(|cell| cell.side == 0.0 && cell.position.y == layout.floor_y)
     );
-    assembly.sample(&mut cells, REFORMING_TICKS);
+    assembly.sample(&mut cells, REASSEMBLY_TICKS);
     assert_arrived(&cells, target, layout);
 }

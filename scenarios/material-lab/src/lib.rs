@@ -21,7 +21,7 @@ mod render;
 mod scene;
 mod shell;
 mod split;
-pub use branch::{BEND_CHECKPOINT_STEP, Branch, Placement};
+pub use branch::{BEND_CHECKPOINT_STEP, BEND_STEPS_PER_UPDATE, Branch, Placement};
 pub use pair::{Pair, PairBody};
 pub use render::controls as render_controls;
 pub use shell::{Shell, ShellStage, Tuft};
@@ -29,7 +29,7 @@ pub use split::{Split, SplitBlock, Stage};
 #[cfg(test)]
 mod tests;
 
-/// One displayed update advances this much physical time: about 68x slow motion.
+/// The lab's step. One step a displayed update is about 68x slow motion.
 pub const PHYSICS_DT: f32 = 1.0 / 4096.0;
 /// The guided load/release case pauses here after its initial yielding phase.
 pub const YIELD_CHECKPOINT_STEP: u32 = 128;
@@ -110,9 +110,10 @@ impl Case {
     pub fn is_branch(self) -> bool {
         matches!(self, Self::BranchFailure | Self::BranchBends)
     }
-    /// Physical time one step advances. The lab steps in slow motion, about
-    /// 68 times slower than real time, but the bending branch only four times
-    /// slower, so that it swings at a pace one can follow.
+    /// Physical time one step advances. The lab shows one step a displayed
+    /// update, in slow motion, about 68 times slower than real time. The
+    /// bending branch takes longer steps, four a displayed update, so it
+    /// swings in real time.
     pub fn dt(self) -> f32 {
         if self == Self::BranchBends {
             branch::BEND_DT
@@ -165,9 +166,9 @@ impl Case {
             Self::SupportFailure => (14800.0, 1.0 / 64.0, 144),
             Self::PairFailure => (0.0, 1.0 / 16.0, 192),
             Self::RegionSplit => (0.0, split::GAP, 174),
-            Self::BranchFailure => (Load::Light.weight(), 0.0, 1024),
+            Self::BranchFailure => (0.0, 0.0, 2560),
             Self::ShellThroughMoss => (0.0, 0.0, shell::WINDOW),
-            Self::BranchBends => (Load::Released.weight(), 0.0, branch::BEND_WINDOW),
+            Self::BranchBends => (0.0, 0.0, branch::BEND_WINDOW),
         }
     }
     pub fn next(self) -> Self {
@@ -182,11 +183,22 @@ pub enum Load {
     Heavy,
 }
 impl Load {
+    /// The platen's weight, in the lab's own units.
     pub fn weight(self) -> f32 {
         match self {
             Self::Released => 0.0,
             Self::Light => 1850.0,
             Self::Heavy => 14800.0,
+        }
+    }
+    /// The branch cases' dial: how much of the rock's weight bears on the
+    /// branch. A fifth leaves the hinge's swing within its safe moment
+    /// whenever it is applied; the whole of it breaks the weld or the hinge.
+    pub fn share(self) -> f32 {
+        match self {
+            Self::Released => 0.0,
+            Self::Light => 0.2,
+            Self::Heavy => 1.0,
         }
     }
 }
@@ -338,7 +350,7 @@ impl MaterialLabState {
     fn ordinary(&self) -> bool {
         self.case.is_branch() || [Case::RegionSplit, Case::ShellThroughMoss].contains(&self.case)
     }
-    /// The platen's weight, or the weight's load on the branch.
+    /// The platen's weight, or the rock's load on the branch, kN.
     pub fn weight(&self) -> f32 {
         if self.case.is_branch() {
             return self.branch_weight();
@@ -471,6 +483,15 @@ impl MaterialLabState {
             Phase::Compression
         } else {
             Phase::Support
+        }
+    }
+    /// One step of a save's history. A displayed update of a branch case
+    /// can be several.
+    fn replay_step(&mut self) {
+        if self.case.is_branch() && self.stopped.is_none() {
+            self.step_branch();
+        } else {
+            self.advance();
         }
     }
     pub fn advance(&mut self) {
@@ -662,7 +683,7 @@ impl MaterialLabState {
                     .map_err(|_| "Invalid run history".to_string())?;
             }
             if step < save.steps {
-                expected.advance();
+                expected.replay_step();
             }
         }
         if save.stopped.is_some() && expected.stopped.is_none() {

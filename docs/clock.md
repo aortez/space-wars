@@ -210,7 +210,7 @@ across the floor is followed like the duck. A lamp does one thing at a time:
   back on and warms up. The glow, the bloom and the thrown light go with it,
   so its corner of the room goes dark. About half of outages give off a tiny
   flash and five golden sparks as the bulb goes dark; the sparks fall inward
-  and fade within 0.4 seconds.
+  at the room's pull and fade within 0.7 seconds.
 
 A knock **startles** a lamp over whatever it is doing, and `clock state`
 reports `startle` as its state for the 0.3 seconds it lasts. The knock must be
@@ -684,7 +684,7 @@ All digit effects, collision shapes, collecting rain ledges and marquee time
 content consume the same glyph masks. Falling retains seven stable pieces per
 digit; Explosion and Meltdown have room for all 216 grid cells plus AM/PM.
 Denser rain faces reserve space for their maximum lit-cell release and batch
-runoff proportionally, retaining the 512-parcel ceiling. Heavy-rain tests cover
+runoff proportionally, retaining the 1100-parcel ceiling. Heavy-rain tests cover
 all faces, three layouts and three seeds through a wet time change, checking
 full delivery, water conservation and bounded source backpressure.
 
@@ -1164,20 +1164,32 @@ the Off profile still disables every automatic event.
 
 | Event ID | Effect | Duration | Automatic reuse delay after completion |
 | --- | --- | --- | --- |
-| `falling` | Digit geometry / rigid bodies | 3.5 s fall + 1.5 s reform | 30 s |
+| `falling` | Digit geometry / rigid bodies | 7.6 s fall + 3.25 s reform | 30 s |
 | `color-cycle` | Appearance only | 6 s | 15 s |
-| `meltdown` | Individual cells, pooling water and drain | 3 s melt + 4 s drain + 1.5 s reform | 40 s |
-| `duck` | Admit one independent floor-course runner | 35 s visit, exit appears 20 s after spawn | 30 s after departure |
+| `meltdown` | Individual cells, pooling water and drain | 6.5 s melt + 8.7 s drain + 3.25 s reform | 40 s |
+| `duck` | Admit one independent floor-course runner | 68 s visit, exit appears 39 s after spawn | 30 s after departure |
 | `marquee` | Composed content motion and lighting, no physics | 12 s, including 0.75 s fades | 20 s |
-| `digit-slide` | Changed digits roll down inside clipped slots, no physics | 0.8 s | 2 s |
+| `digit-slide` | Changed digits roll down inside clipped slots, no physics | 1.73 s | 2 s |
 | `cell-swap` | Occupied cells shuffle or exchange mirrored positions, no physics | 1 s, plus up to 0.25 s to reconcile a changed time | 20 s |
-| `rain` | Variable showers, pools and a passive rubber duck | 20 s rain + 20 s drain + 2 s cleanup | 45 s |
-| `crow` | One visitor with wingbeat flight, perching and hopping on lit digit tops | At most 22 s, including departure | 30 s after departure |
-| `explosion` | Individual digit/AM-PM blocks scatter and bounce | 0.6 s warning + 3.5 s burst + 1.5 s reform | 45 s |
-| `spider` | One visitor on a silk line, climbing and swinging on the digits in the run's arena | At most 30 s including departure, with up to 10 s more to finish leaving | 30 s after departure |
-| `coins` | Lit cells turn into coins that drop, roll and pile; a magpie carries three or four off, and the rest fly home | 0.6 s minting + 4 s cascade + 23 s gathering + 1.5 s reform | 45 s |
+| `rain` | Variable showers, pools and a passive rubber duck | 20 s rain + 43.4 s drain + 2 s cleanup | 45 s |
+| `crow` | One visitor with wingbeat flight, perching and hopping on lit digit tops | At most 32.8 s, including departure | 30 s after departure |
+| `explosion` | Individual digit/AM-PM blocks scatter and bounce | 0.6 s warning + 6.2 s burst + 2.6 s reform | 45 s |
+| `spider` | One visitor on a silk line, climbing and swinging on the digits in the run's arena | At most 65 s including departure, with up to 22 s more to finish leaving | 30 s after departure |
+| `coins` | Lit cells turn into coins that drop, roll and pile; a magpie carries three or four off, and the rest fly home | 0.6 s minting + 7 s cascade + 34.3 s gathering + 2.6 s reform | 45 s |
 | `tanks` | Two CPU tanks duel on destructible hills below the reading, whose lit cells stop their shells | At most 131 s, including entry, one transport retry, a sudden death and departure | 120 s |
 | `chess` | A duck and a crow play a slow game of chess below the reading, in the run's arena | At most 10 min, including setting up and leaving | 120 s after departure |
+
+Falling, Meltdown, the Digit Slide, the drains of Rain and the Aquarium, and
+the spider's visit go at the display's pace, so the table gives their lengths
+on the cabinet. A meter is a quarter of the face's pitch, so the room is more
+meters tall where the face is small in it, as in portrait, and a fall across
+it takes longer. These events take as much longer as that fall does, by the
+square root of the cabinet's meter over the display's: 0.89 times as long on
+the HyperPixel, 0.87 times at 16:9, 0.77 times at 4:1 and 1.49 times in
+portrait. Falling lasts 9.7 s on the HyperPixel and 16.2 s in portrait,
+Meltdown 16.5 s and 27.5 s, the Digit Slide 1.55 s and 2.58 s and Rain's drain
+38.8 s and 64.7 s, and a spider's visit lasts at most 58 s and 97 s, with up
+to 20 s and 33 s more to finish leaving.
 
 ### Tanks
 
@@ -1190,12 +1202,24 @@ cancellation start its 120-second reuse delay and the ordinary two-second event
 cooldown; deliberate previews may bypass reuse delays.
 
 The hills span the entire inner clock width, with a cell size independent of
-that width. Two tank scales are tried against the available space. Entry lanes
+that width. The tanks are their own size on every display, at the camera's
+scale of a digit block to 4 m. Scorched Earth's hills crest at most 12.1 m over
+the floor, and Tanks needs them wholly under its field's top, 4 world units
+under the face's underside. The face's underside stands 25 m over the floor on
+the cabinet, 16.4 m on the HyperPixel, 14.2 m at 16:9 and 77.5 m in portrait. A
+display wider than about 1.86:1, such as 2:1 or 4:1, has no Tanks, nor does one
+of 1:4 or narrower, where a meter would come to under 0.75 world units. The
+battlefield is drawn behind the face, up to the canopy. A tank on one of the
+higher crests can reach over the field's top on the HyperPixel and at 16:9, and
+one that reaches the face passes behind the digits, hidden by their cells and
+seen through their gaps; the face's boxes push nothing. Entry lanes
 come from the current font's lit cells, with clearance for the whole hull and
 beam, the blinking colon, and the AM/PM label. Each tank prefers the gap
 through its half of the face nearest 40 units from the middle, half the middle
-of the CPUs' range; the outer margins are fallbacks. The landing positions
-therefore vary with the reading. Terrain and full-height lanes are checked
+of the CPUs' range, and never lands beside the face: every reading in every font
+leaves each half at least two gaps, and no resident that may share the arena
+with Tanks stands in them. The landing positions therefore vary with the
+reading. Terrain and full-height lanes are checked
 against current resident shapes before insertion; if none fits, admission leaves
 the current scene intact. Tanks excludes Duck, Crow and Spider in both directions,
 including controlled ducks. A spaceling an earlier fight left stranded does not
@@ -1206,6 +1230,14 @@ reservation is separate from the existing visitor combinations; inspection
 reports the capacity for the current composition. Residents keep their bodies
 and world, and cleanup removes only identities in the Tanks namespace.
 
+The surveys and pictures in this section and under
+[Stranded spaceling](#stranded-spaceling) predate the tanks' one size on every
+display ([#894](https://github.com/aortez/space-wars/issues/894)), when the
+HyperPixel's tanks were five-eighths of their size now, 16:9's a little over
+half of it, and 4:1 had Tanks. The tests that take the pictures now catch some
+of their moments at
+other seeds and walks.
+
 Each fight's seed sends in two of Scorched Earth's CPUs: Plotting against
 itself, or against Learning on either side
 ([Plotted aim](scorched-earth.md#plotted-aim)). Every three seeds, the other
@@ -1215,9 +1247,10 @@ rest, as Plotting + move or Learning + move
 ([CPU dodging](scorched-earth.md#cpu-dodging)). Every 24 seeds, each pairing
 opens from either side with neither tank, either one or both dodging. The CPUs
 hold 72–88 units apart, where Scorched Earth's own range is 18–32: a learning
-CPU's 50° arc rises about 0.3 of the range, and the face starts about 17 units
-over the hills, so closer arcs pass under it. Fire is held while the tanks
-drive to that range, for at most 12 s. The face stops shells. One
+CPU's 50° arc rises about 0.3 of the range, and on the cabinet the face starts
+about 16 units over the hills, so closer arcs pass under it. On the HyperPixel
+it starts about 7 units over them, and at 16:9 about 5. Fire is held while the
+tanks drive to that range, for at most 12 s. The face stops shells. One
 fixed body holds a box for every lit digit cell, both colon cells, even while
 the colon blinks off, and each AM/PM pixel, and the body is rebuilt when the
 reading changes or a cell comes loose. A shell is a ray each tick, so it
@@ -1301,8 +1334,8 @@ One loser in five gets its spaceling out. Each side rolls once as the fight
 starts, from the fight's seed but in a stream of its own, so neither the
 pairing, the dodgers nor the fight moves a roll. Half of those that get out
 are thrown clear, and half ride out in an escape pod. The spaceling is the
-physics crate's, shrunk to about a third of a tank's height, in its team's
-color with a dark visor, and it leaves from the turret toward the middle of
+physics crate's, Spacewars' pilot, a little under a third of a tank's height,
+in its team's color with a dark visor, and it leaves from the turret toward the middle of
 the view:
 
 - Thrown clear, it tumbles up and away, spinning faster than it can keep its
@@ -1346,7 +1379,11 @@ no room on the clock.
   second and the turret is on it, a narrow beam in the winner's color comes
   down on it over half a second, then draws it over 1.5 s to the winner's
   side, its flag still up and the turret following it. The beam lifts it in
-  an arc high enough to clear the hills and the dirt between, up to 5 units.
+  an arc 1.5 units over the straight way, where its head stays under the
+  field's top, and higher where its feet must clear the hills and the dirt
+  between: the least concave lift over all of it, so it sweeps
+  over the hills no higher than they need. It looks again each tick, should
+  the winner still be rolling.
   In the beam-up, the winner's beam widens to take it, and it rises beside
   the winner.
 - **Parting shot.** Once up, the spaceling looks one way and the other, then
@@ -1761,9 +1798,9 @@ crawling home. The duel steps again only while that shell flies, and its CPUs
 neither aim, drive nor fire; the shell digs its crater and throws the dirt as
 any does, from where its burst cannot reach the winner. A rebuilt tank's
 sudden death unlatches the result, and the duel steps as it does in the
-fight. Pausing freezes all phases. Reading updates continue throughout, and
-both render adapters clip the battlefield below the face; shells and their
-bursts are drawn in front of it. Entry hulls and beams use the full-height
+fight. Pausing freezes all phases. Reading updates continue throughout. Both
+render adapters draw the battlefield behind the face, and shells and their
+bursts in front of it. Entry hulls and beams use the full-height
 clear lanes. Layout changes cancel through the normal owned cleanup path.
 
 How often the face stops shells depends on the screen. A local survey, with
@@ -2032,8 +2069,8 @@ paths rasterized through Slint's SVG loader; it is not a live GPU/device test.
 A spaceling that a [Tanks](#tanks) fight's hills leave behind stays on the
 clock for a while as a tiny visitor, one at a time. It comes no other way. It
 is the fight's spaceling still: the physics crate's body at the fight's size,
-a fifth to a third of a lit block tall, in its team's color, and it falls as
-the fight's bodies fell, whatever the arena's own gravity.
+a quarter of a lit block tall, in its team's color, and it falls at the
+room's pull, as the fight's bodies did.
 
 **Where it stands.** It stands on lit digit blocks and walks the floor. A
 block holds it when its cell rests whole at a place in the face, as the
@@ -2089,7 +2126,7 @@ Knocked down, it gets up as the physics crate's spaceling does. If it is not
 up within 2 s, or has no room to get up, its jetpack rights it and takes it
 back to where it stood, and one knocked off its block flies back onto it. A
 blow is the change in its velocity that nothing it does accounts for, as the
-physics crate's spaceling measures its own. One of five times what knocks it
+physics crate's spaceling measures its own. One of 2.3 times what knocks it
 down or more kills it, about what a bar falling from the face onto it
 squarely gives; the physics decides, not a roll.
 
@@ -2101,7 +2138,7 @@ of the bars as it does of everything in flight, until they have gone, when
 it lands where it next chooses. On either bank it stays on that bank: a walk
 stops as the bars begin to come down, and a fifth of a second later it looks
 up. It reckons where each lit cell of the bars will come down through its
-height within 1.5 s, from how the cell moves and Falling's fall, and runs,
+height within 3.3 s, from how the cell moves and the room's pull, and runs,
 at a spaceling's full walk rather than its stroll, for the nearest stretch
 of its bank that none will come down on, short of any bar lying on the floor
 in its way, past those coming down between before they do. It looks again
@@ -2130,7 +2167,8 @@ for alive starts it turning to dirt at once. Either way its stay ends as
 **Nowhere to stand.** While no digit is at rest and the floor is not the
 ordinary one, as when the reels turn over a duck's course, its jetpack lifts
 it 3 units above where it was and holds it there, bobbing, and it takes the
-first place that is there again. Its jetpack holds it so for at most 10 s.
+first place that is there again. Its jetpack holds it so for at most 22 s,
+about twice as long as Falling lasts.
 
 | While | The spaceling |
 | --- | --- |
@@ -2147,7 +2185,7 @@ first place that is there again. Its jetpack holds it so for at most 10 s.
 a narrow beam in its team's color comes down on it over half a second, then
 lifts it 10 units over 1.5 s as it fades. The beam comes when an event it
 does not stay for begins (`event`), when it has had nowhere to stand for the
-10 s its jetpack holds it aloft (`no-place`), and at the first change of the
+22 s its jetpack holds it aloft (`no-place`), and at the first change of the
 time once it has stayed 20 minutes (`time-up`), or 90 s after that if the
 time has not changed, as an unknown time does not. A resize ends its stay at
 once and takes the flag, and a restart begins with neither.
@@ -2281,21 +2319,35 @@ hills rose with its beam, loop CPU averaged 10.11 ms, against 9.99 ms for
 the first fight's, with one loop of 1,680 over 16.7 ms and no refresh
 skipped.
 
-A survey of Falling took 16 fights' spacelings at each shape, with Grass's
-switch on, and began Falling under each on its digit, and again on the floor
-at each of 7 places evenly spread across it, following it until 3 s after
-Falling ended:
+A survey of Falling took 40 fights' spacelings at each of 4:3, 5:3, 16:9
+and portrait, and began Falling under each on its digit, and again on the
+floor at 6 places evenly spread across the banks, following it until 3 s
+after Falling ended, with the bars at each display's pace. In brackets, the
+same survey with the bars at the room's old pull, 2.17 times as quick on the
+cabinet, 1.95 times at 5:3, 1.88 times at 16:9 and 3.24 times in portrait:
 
-- On its digit, all 80 took off as their blocks dropped away and hovered,
-  and nothing struck them. So did the 80 at the middle place, over the
-  drain. All of them landed again once the bars had gone.
-- Of the 480 on a bank, 54 had no bar come down where they stood and 131 ran
-  and came through untouched. 175 were knocked down, 12 of them more than
-  once, and all got up. 120 were killed, 29 of them after a knockdown, from
-  0.7 to 2.7 s into Falling. The places nearest the walls were the safest,
-  with 8 and 13 deaths in 80, against 23–29 under the digits. At 4:1, whose
-  floor runs well beyond its digits, 46 of the 96 on a bank had no bar come
-  down where they stood and 13 died; at the other shapes 23–33 of 96 died.
+- On its digit, all 159 took off as their blocks dropped away and hovered,
+  for at most 10.3 s, and 15.7 s in portrait (4.5 s), and nothing struck
+  them. All of them landed again once the bars had gone.
+- Of the 954 on a bank, 25 had no bar come down where they stood (25) and
+  375 ran and came through untouched (259). 343 were knocked down, 57 of
+  them more than once, and got up (447 and 60). 211 were killed (222), from
+  1.2 to 4.8 s into Falling, and 3.1 to 10.4 s in portrait (0.7 to 3.1 s):
+  65, 40, 31 and 75 at 4:3, 5:3, 16:9 and portrait (55, 38, 35 and 94).
+- Fewer were knocked down at every shape because what knocks a spaceling
+  down, a change of 12 m/s in its velocity, is the world's and did not slow
+  with the bars. Of the survivors at 4:3, 44 took a blow of that much (104),
+  and at 5:3, 58 (109).
+- What kills it goes with the bars' pace: a blow of 2.3 times what knocks
+  it down on the cabinet, 2.57 times at 5:3, 2.66 times at 16:9 and 1.54
+  times in portrait, the old pull's 5 times over each shape's factor. A bar
+  strikes as hard against it as at the old pull on every display, but the
+  spaceling runs at its own pace, so each case plays out anew: at 4:3, 10
+  more died, and 19 of the 55 killed before were killed again.
+
+An older survey, with the bars at the room's old pull, took 16 fights'
+spacelings at each of five shapes, 4:1 among them, with Grass's switch on:
+
 - Every one killed turned to dirt, 9 cells of it, and a grass seed took
   root in each.
 - The same fights' spacelings stood on either bank 0.1, 0.25, 0.5 and 1
@@ -2311,21 +2363,21 @@ Falling ended:
   against 13–20 µs on the idle clock as it stood on its digit. The slowest
   took 0.79 ms, as it ran, against 0.19 ms with no spaceling.
 
-On sw-picade-2, eight more Tanks fights were fought with a trial build that,
-as above, sends every loser's spaceling out, thrown clear, and draws it no
-beam, with Grass's switch on. In each stay, Falling began as the spaceling
-stood on its digit, and again once it stood on the floor, and each time it
-claimed the arena beside the spaceling. Each was traced for 4 s, as was
-Falling twice before the first fight, with no spaceling, and the idle clock
-twice. All eight on a digit took off as their blocks dropped away, and
-landed once the bars had gone. Of the eight on the floor, six ran, were
-knocked down once and got up, and two were killed. One turned to dirt, 9
-cells of it, where grass took root. The grass lost its shoots in the next
-round's first Falling, and the rest of it had died by the sixth round's.
-The other stood a third of a pitch from the open drain as Falling began
-and left no dirt, most likely gone down the drain. No loop ran over
-16.7 ms, and no refresh was skipped. Beside the spaceling, Falling's loops
-averaged 0.8–1.0 ms more than with none.
+On sw-picade-2, with the bars at the room's old pull, eight more Tanks
+fights were fought with a trial build that, as above, sends every loser's
+spaceling out, thrown clear, and draws it no beam, with Grass's switch on.
+In each stay, Falling began as the spaceling stood on its digit, and again
+once it stood on the floor, and each time it claimed the arena beside the
+spaceling. Each was traced for 4 s, as was Falling twice before the first
+fight, with no spaceling, and the idle clock twice. All eight on a digit
+took off as their blocks dropped away, and landed once the bars had gone. Of
+the eight on the floor, six ran, were knocked down once and got up, and two
+were killed. One turned to dirt, 9 cells of it, where grass took root. The
+grass lost its shoots in the next round's first Falling, and the rest of it
+had died by the sixth round's. The other stood a third of a pitch from the
+open drain as Falling began and left no dirt, most likely gone down the
+drain. No loop ran over 16.7 ms, and no refresh was skipped. Beside the
+spaceling, Falling's loops averaged 0.8–1.0 ms more than with none.
 
 | 4 s traces | Loop CPU mean (ms) | 95th percentile (ms) | 99th percentile (ms) | Slowest (ms) | Loops over 16.7 ms | Refreshes skipped |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -2460,7 +2512,7 @@ Serif. Pending font changes keep the existing post-effect handoff; reassembly
 does not change the font-selection or rotation policy.
 
 Mid-return changes start redirected paths at the current poses and use the
-remaining portion of the original 1.5-second return window; they do not extend
+remaining portion of the original 2.6-second return window; they do not extend
 the event indefinitely. Consequently, a correction immediately before completion
 has a very short return. Pause freezes the blocks; changed readings are applied
 to their paths on the next simulation tick. Standalone physics is already released
@@ -2533,9 +2585,9 @@ them, and the coins it carries off are the return's shortfall.
 | Phase | Ticks | What happens |
 | --- | --- | --- |
 | `minting` | 36 | Each lit cell and AM/PM pixel turns about its vertical axis where it stands: the cell's face until it is edge-on, a gold coin from then on. The dim anchors stay put. |
-| `cascading` | 240 | The coins drop as round rigid bodies with a little seeded sideways jitter, so a column does not land as one stack, land dead and pile on the floor. |
-| `gathering` | 1380 | The coins lie where they landed, live bodies still, and the magpie makes its trips: in from its home side, down beside the heap or onto it, a hop toward the top coin while its beak reaches none, a coin into its beak and out of view with it. Three or four coins go this way. |
-| `reforming` | 90 | The pieces that remain fly home by Explosion's reassembly, squaring up from discs into cells on the way, a replacement for each coin the magpie kept grows from the nearest coin that remains, and the ordinary face takes over once they have arrived. |
+| `cascading` | 422 | The coins drop as round rigid bodies with a little seeded sideways jitter, so a column does not land as one stack, land dead and pile on the floor. |
+| `gathering` | 2057 | The coins lie where they landed, live bodies still, and the magpie makes its trips: in from its home side, down beside the heap or onto it, a hop toward the top coin while its beak reaches none, a coin into its beak and out of view with it. Three or four coins go this way. |
+| `reforming` | 158 | The pieces that remain fly home by Explosion's reassembly, squaring up from discs into cells on the way, a replacement for each coin the magpie kept grows from the nearest coin that remains, and the ordinary face takes over once they have arrived. |
 
 The drain stays open, as it does for Falling and Explosion: a coin that rolls
 into it drops out of view and flies home from below at the return. Closing it
@@ -2553,13 +2605,14 @@ dead, with no bounce to speak of, all the sliding friction a contact can take,
 and its spin damped away within a few ticks of landing, and the cascade is as
 long as the slowest real layout needs. Measured with seeds 1 to 5 at 78 coins,
 nine in ten coins still in view are below half a pitch a second (under half a
-pixel a frame at the largest pitch) by tick **149** at 4:3, **180** at 800x480,
-**191** at the 480x800 portrait, where the face is 28 pitches up and the fall
-alone takes two seconds, and **150** at 4:1; between 3 and 8 coins roll into
-the drain. The 0.25 strip is the exception: its face is 73 pitches up, and
-its coins are still falling when the return begins, exactly as Explosion's
-debris is there. `coins_tests::coins_come_to_rest_before_they_fly_home` holds
-these with half a second to spare.
+pixel a frame at the largest pitch) again, after they leave the face slower
+than that and begin to fall, by tick **260** at 4:3, **231** at 800x480,
+**327** at the 480x800 portrait, where the face is 28 pitches up and the fall
+alone takes 3.5 s, and **237** at 4:1; up to 7 coins roll into the drain. The
+0.25 strip is the exception: its face is 73 pitches up, and its coins are still
+falling when the return begins, exactly as Explosion's debris is there.
+`coins_tests::coins_come_to_rest_before_they_fly_home` holds these with half a
+second to spare.
 
 The magpie is the crow's kind of visitor: a bird on the crow's flight
 controller (`events::explosion::magpie`) that reacts to the pile as it
@@ -2579,11 +2632,11 @@ fell onto, the top of a platform or the floor between, never over its pit;
 the coin it has picked is one of the highest lying in view with such a
 stretch beside it; down onto whatever holds it up near there, the floor, a
 platform, the heap itself or the duck's door at the edge of the view; a
-seeded look of a quarter to three quarters of a second; up to three hops
+seeded look of 0.4 to 1.1 seconds; up to three hops
 toward the coin while its beak cannot reach one,
 each ending where something holds the bird up, or after twice a hop's time;
-forty ticks with its head down, the coin leaving the pile for its beak
-twenty-two ticks in; and out toward home with the coin, which is gone with
+sixty ticks with its head down, the coin leaving the pile for its beak
+thirty-three ticks in; and out toward home with the coin, which is gone with
 it once the bird is out of view. Standing up on a heap, the bird is often
 held higher than the coin it came for, so it takes that coin if its beak
 reaches it, and otherwise the nearest coin its beak does. A hop that
@@ -2595,12 +2648,14 @@ drain between being chosen and being reached is given up for another, from
 wherever the bird is. The bird starts a trip only while the gathering has
 room for it, estimated from the crossing distances at its cruising speed plus
 a measured overhead, and it carries off at most four coins; inside the last
-two and a half seconds it leaves whatever it was doing, and it would keep
-flying through the return if it had to. Measured with seeds 1 to 12 at 4:3,
-800×480, 480×800, 4:1 and 3:4, a trip takes **211 to 504 ticks**, the bird
-carries off **three or four coins**, giving up one trip of 224, where it
-stood on the coin it came for, and it is out of view **1.8 to 7.9 seconds**
-before the coins fly home.
+3.7 seconds it leaves whatever it was doing, and it would keep flying
+through the return if it had to. It flies on the crow's controller at the
+crow's pace at the room's pull, half as quick again as a crow, and its own
+times are at that pace too (see [Crow visitor](#crow-visitor)). Measured with
+seeds 1 to 12 at 4:3, 800×480, 480×800, 4:1 and 3:4, a trip takes **291 to
+773 ticks**, the bird carries off **three or four coins** and gives up no
+trip, and it is out of view **2.8 to 12.4 seconds** before the coins fly
+home.
 
 A taken coin leaves the world the tick it leaves the pile, so nothing can
 kick it any more, and its surface retires as `taken`, a reason of its own in
@@ -2637,7 +2692,7 @@ ordinary event/phase/tick diagnostics. From idle:
 
 ```sh
 spacewars-cli clock trigger coins
-spacewars-cli clock wait --event coins --phase cascading --min-phase-tick 60
+spacewars-cli clock wait --event coins --phase cascading --min-phase-tick 106
 spacewars-cli screenshot /tmp/clock-coins.png
 spacewars-cli clock wait --event coins --phase gathering --min-phase-tick 240
 spacewars-cli screenshot /tmp/clock-magpie.png
@@ -2657,7 +2712,7 @@ cd /tmp/clock-coins/film
 ffmpeg -framerate 20 -i frame-%04d.png -vf "scale=400:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=64:stats_mode=full[p];[b][p]paletteuse=dither=none" -loop 0 ../coins-800x480.gif
 ```
 
-| Edge-on, half-way through the turn | Half a second into the cascade |
+| Edge-on, half-way through the turn | 0.9 s into the cascade |
 | --- | --- |
 | ![Every lit cell of 12:39 edge-on, a sliver of gold where each cell was](screenshots/clock/coins-800x480-minting.png) | ![The coins have left the digits and fall in the shapes they were lit in](screenshots/clock/coins-800x480-cascading.png) |
 
@@ -2729,7 +2784,7 @@ whose water each crow reads for itself: a shy crow that comes into a downpour
 is soaked within seconds or turns back as it comes, and no crow stays once the
 Aquarium's water covers the perches. The spider and Tanks wait for a visit to
 end, and a visit waits for them. Resize/restart clears the visit. A hard
-22-second envelope and one admitted visit at a time prevent lingering or
+32.8-second envelope and one admitted visit at a time prevent lingering or
 accumulating birds.
 
 A visit holds up to four crows (#370). One admission in four brings a flock
@@ -2737,7 +2792,7 @@ A visit holds up to four crows (#370). One admission in four brings a flock
 Preview or Next Event admits it; the rest bring one crow. The size is drawn
 from the visit's seed by a stream of its own, so it changes nothing else the
 visit or the Clock draws. Its crows come with it and share its identity, its
-perches and its 22 seconds. Each has its member number, 0 to 3, which it
+perches and its 32.8 seconds. Each has its member number, 0 to 3, which it
 keeps when others leave, and its own body, flight, target, random stream,
 temperament and wetness. The first crow draws from the visit's seed as a crow
 alone always has, and each other crow from a seed of its own derived from it,
@@ -2768,7 +2823,7 @@ but none flies in another's shadow.
 
 A crow that is done leaves on its own, taking its body, and nothing replaces
 it. The others go on, and every crow still there starts for home by the
-17-second deadline. The visit ends when its last crow has gone: only then
+25.4-second deadline. The visit ends when its last crow has gone: only then
 does it let go of the arena and start the Crow cooldown, and until then it
 blocks what a crow blocks and refuses another crow. Tests bring visits of a
 known size with `ClockState::preview_crows`. The
@@ -2807,7 +2862,7 @@ for the behavior rules, paired simulation checks, and native preview.
 While it visits, each crow is a body in the run's arena (#633): a disc as
 wide as a lit cell whose bottom is its feet, held upright. Its visit holds the
 arena's `crow` claim. Its controller brings the pull it flies against, so
-neither the world's gravity nor a visit's acts on it. The visit brings a
+the world's gravity does not act on it. The visit brings a
 fixed perch on top of each of the at most 24 exposed digit columns, placed
 where the face draws that column's top lit cell before each step and solid
 for whatever meets it, as that cell would be, though it holds a crow only
@@ -2824,10 +2879,22 @@ it displaces no water. Its room in the arena is kept for it, so it comes
 beside a full arena and no other claim is refused because it is about. The
 duel refuses it, and like the spider it is refused while the residents do not
 fit the view ([arena](#sharing-the-runs-physics-arena)). Seeded choices and fixed-tick
-motion replay exactly, including wing phase. The 22-second visit includes up
-to five seconds for departure; a failed eight-second approach also prompts
+motion replay exactly, including wing phase. The 32.8-second visit includes
+up to 7.5 seconds for departure; a failed 11.9-second approach also prompts
 departure. Moving-obstacle avoidance and player control remain future work. See the [flight study](design/crow-flight.md) for the motion
 model, comparison gallery and reproduction steps.
+
+**At the room's pull.** A crow flies against the room's 18 m/s². Its flight
+was made against 10 pitches a second squared, 40 m/s², and keeps its shape,
+slowed as a fall is, by sqrt(40 / 18), 1.49: its speeds and rates go as
+`flight::PACE`, 0.67, and its times, its visit's among them, as one over it.
+Its soaking and drying are the rain's, and keep the world's time. Over seeds
+0 to 11 on the cabinet, the HyperPixel and portrait, a crow first perches 3.2
+to 6.1 s into its visit, starts home at 25.4 s unless it has pecked on the
+ground, and has gone 27.2 to 31.5 s in, cruising at 50 m/s. The magpie flies
+on the same controller at the same pace. The crow at the chess board, drawn
+at a pitch of the board's, flies on it at the pace of its size ([The crow at
+the board](#the-crow-at-the-board)).
 
 `clock state` exposes the visit's crows separately from the timed
 `event_kind`. `crows` lists each crow that has not left, in order of its
@@ -2934,11 +3001,13 @@ match, so a new event kind has to say whether it may run beside the spider
 before Clock compiles. The scheduler resumes after departure through the
 ordinary 30-second reuse delay, with no backlog.
 
-The visit's budget is **30 seconds**, entrance and exit included. It starts
-leaving when the time left, less a five-second reserve, is no more than its
-reckoning of the way out: five seconds for the way round the digit, the
-climb to the ceiling at its reel's pace, and the crawl along the ceiling to
-the hatch at its crawl speed. A visit still inside ten seconds past its budget is reported as
+The visit's budget is **65 seconds** on the cabinet, entrance and exit
+included, and its times go at the display's pace elsewhere: 58 seconds on the
+HyperPixel and 97 in portrait. It starts leaving when the time left, less an
+11-second reserve, is no more than its reckoning of the way out: 11 seconds
+for the way round the digit, the climb to the ceiling at its reel's pace, and
+the crawl along the ceiling to the hatch at its crawl speed. A visit still
+inside 22 seconds past its budget is reported as
 a **failed exit** for one tick and then taken away where it stands, which
 the accounting counts apart from departures; the reuse delay runs either
 way. Pause and zero-dt ticks freeze it. A resize cancels it, because its
@@ -3062,7 +3131,7 @@ on.
   meanwhile, and `clock trigger` fails with `action-unavailable`. Then the
   2-second cooldown follows, as after any event, and Chess waits 120 s
   before the schedule picks it again.
-- **Next** has the birds pack up, as they do 9 minutes 50 seconds in, and
+- **Next** has the birds pack up, as they do 9 minutes 37 seconds in, and
   starts nothing until they have gone. A second Next while they pack up does
   no more. While another event is under way, Next goes past Chess, as it goes
   past the spider.
@@ -3140,32 +3209,36 @@ case the duck holds is no body.
 
 | Phase | Lasts | What happens |
 | --- | --- | --- |
-| Arriving | 5.2 to 6.0 s | The door on the duck's side opens, and the duck walks in with the case held before it. Meanwhile the crow flies in over the frame on the other side and comes down at its seat. The duck sets the case down where the board is to stand, and steps back toward its seat. |
+| Arriving | 8.2 to 16.0 s | The door on the duck's side opens, and the duck walks in with the case held before it. Meanwhile the crow flies in over the frame on the other side and comes down at its seat. The duck sets the case down where the board is to stand, and steps back toward its seat. |
 | Opening | 0.75 s | The case opens out into the board, as soon as the duck is clear of the board's place. |
 | Placing | 2 s | The pieces of the match in hand come out one at a time: each player's from its own back rank outward, the king first, the two players in turn. The birds nod over them by turns. |
-| Playing | Until the visit packs up, 9 min 50 s in at the latest | The board shows the birds' moves. A bird moves every three seconds, and its piece travels for half a second. Each bird leans over the board from a second before its own move until its piece has arrived. Once it leans all the way, the board marks the piece it reaches for and the square it goes to. |
+| Playing | Until the visit packs up, 9 min 37 s in at the latest | The board shows the birds' moves. A bird moves every three seconds, and its piece travels for half a second. Each bird leans over the board from a second before its own move until its piece has arrived. Once it leans all the way, the board marks the piece it reaches for and the square it goes to. |
 | Clearing | 1.5 s | The pieces go back, the last out first. The birds nod over them by turns. |
 | Closing | 0.75 s | The board folds back into its case. |
-| Leaving | 5.4 to 5.6 s | The crow takes off and flies out the way it came. The duck steps up to the case, picks it up, turns with it and walks out through its door, which closes behind it. Then the visit lets go of the arena. |
+| Leaving | 8.1 to 13.8 s | The crow takes off and flies out the way it came. The duck steps up to the case, picks it up, turns with it and walks out through its door, which closes behind it. Then the visit lets go of the arena. |
 
 A visit lasts ten minutes at most, from its admission until its board and
 both birds have gone. Only time the Clock runs counts. The client does not
 step a paused Clock, so a pause holds the visit as it is, a move on its way
 included.
 
-- **Ten seconds to set up.** The board is set up and both birds are at their
-  seats 8.0 to 8.7 s after the visit is admitted, in each of the four views
-  above. A visit that is not ready to play ten seconds in packs up and goes,
-  having played nothing.
-- **Packing up by 9 minutes 50 seconds.** A visit still playing then packs
-  up, which leaves ten seconds to put the board away and go. That takes 7.6
-  to 8.3 s in each of the four views, a move on its way included. By then the
-  birds have played 193 or 194 moves, if their game has gone on that long.
+- **23 seconds to set up.** The board is set up and both birds are at their
+  seats 10.9 to 18.8 s after the visit is admitted, in each of the four views
+  above. A visit that is not ready to play 23 seconds in packs up and goes,
+  having played nothing. The duck's walks take most of the time, and 23
+  seconds are the ten they were made to fit at a duck's full pace, at the
+  pace the duck keeps at the room's pull on the cabinet, 2.26 times as slow
+  ([The duck at the board](#the-duck-at-the-board)).
+- **Packing up by 9 minutes 37 seconds.** A visit still playing then packs
+  up, which leaves 23 seconds to put the board away and go, for the same
+  reason. That takes 10.4 to 16.1 s in each of the four views, a move on its
+  way included. By then the birds have played 186 to 188 moves, if their game
+  has gone on that long.
   No move is hurried for the time or begun after it, and no result is
   declared: the next visit goes on with the game.
 - **A game that ends.** Once its last move has arrived, the birds take the
   result in for five seconds ([What the birds do](#what-the-birds-do)), or
-  until 9 minutes 50 seconds if that comes first. Then they pack up and go
+  until 9 minutes 37 seconds if that comes first. Then they pack up and go
   early. The next visit starts a new match, in which the other bird plays
   White.
 - **The end of the ten minutes.** A visit still in the scene then is over
@@ -3290,8 +3363,15 @@ visit found: `Floor`, `CrowFloor` or `Taken`.
 #### The duck at the board
 
 `chess::duck` is the Clock's duck in another role. It has the visiting duck's
-round body and silhouette, and walks with the visiting duck's actuator at its
-walking pace, a seventh of the view's width a second. Nothing else of a duck's
+round body and silhouette, and walks with the visiting duck's actuator. A
+duck's moves were made for a pull of 50 of its radii a second squared, at
+which it walks at its full pace, a seventh of the view's width a second. At
+another pull they keep their shape and slow as a fall does: its speeds go as
+the square root of the pull, and its acceleration as the pull. At the room's
+pull the duck at the board walks at 0.44 of its full pace on the cabinet,
+0.55 on the HyperPixel, 0.33 in portrait and 0.59 at 1280×720, for its size
+in each, and its walk in takes 7.4 to 13.8 s with its door's opening, where
+it would take four to five seconds at its full pace. Nothing else of a duck's
 visit comes with it: no course, no doors in the arena and no player.
 
 - **Its size comes from the board.** Its body's radius is 0.077 of the
@@ -3299,11 +3379,10 @@ visit comes with it: no course, no doors in the arena and no player.
   the board's frame. From its seat its bill reaches the inner edge of the
   frame when it leans all the way, so it never covers a square.
 - **Its body is a disc in the arena**, in the visit's claim. Like a crow's it
-  feels none of the world's gravity, so a visit that sets the world's does
-  not change how it walks. Over the floor its controller brings its own pull,
-  and the floor holds it up. Beyond the edge of the view there is no floor,
-  and there it walks level. Whatever it meets stops it, pushes it or is
-  pushed by it, except on its way out with the case, where the visit ends
+  feels none of the world's gravity. Over the floor its controller brings the
+  room's pull, and the floor holds it up. Beyond the edge of the view there is
+  no floor, and there it walks level. Whatever it meets stops it, pushes it or
+  is pushed by it, except on its way out with the case, where the visit ends
   before it meets anything. It is one of the arena's birds (`arena::BIRD`),
   so the walls at the edges of the view let it through.
 - **Its door is drawn, and is no body.** It is the frame's wall on the
@@ -3336,8 +3415,8 @@ visit comes with it: no course, no doors in the arena and no player.
 `chess::crow` is the Clock's crow in another role. It has a visiting crow's
 body and silhouette, and the visiting crows' flight controller flies it.
 Nothing else of a crows' visit comes with it. It has no perch on the face and
-no errand there, and it is no member of a group. Neither the 17 seconds a
-visiting crow stays nor the 22 a visit of crows may last applies to it: it
+no errand there, and it is no member of a group. Neither the 25.4 seconds a
+visiting crow stays nor the 32.8 a visit of crows may last applies to it: it
 stays for as long as the visit to the board does, and no visit of crows is
 started or started again to keep it there.
 
@@ -3348,9 +3427,8 @@ started or started again to keep it there.
   edge of the frame when it leans all the way, so it never covers a square.
 - **Its body is a visiting crow's disc in the arena**, in the visit's claim,
   with its bottom at the crow's feet. It feels none of the world's gravity:
-  the controller brings the pull the crow flies against, so a visit that
-  sets the world's does not change how it flies. Whatever it meets stops it,
-  pushes it or is pushed by it. It is one of the arena's birds
+  the controller brings the pull the crow flies against. Whatever it meets stops
+  it, pushes it or is pushed by it. It is one of the arena's birds
   (`arena::BIRD`), so the walls at the edges of the view let it through.
 - **It flies in along its way and comes down at its seat.** To leave it
   takes off, climbs back into its way and flies out as it came. Along the
@@ -3359,8 +3437,19 @@ started or started again to keep it there.
   way and its room, short of the board, in every view a board fits.
 - **Pushed from its seat, it steps back to it.** Knocked off its feet, it
   takes to the air and comes down at its seat again.
-- **Each flight has six seconds to be done in**, about twice what it takes
-  with nothing in the way. A crow that is late to its seat flies out again,
+- **It flies at the pace of its size.** A crow's moves were made against 10
+  of its pitches a second squared. Against the room's 18 m/s² a crow of the
+  face's pitch makes them 1.49 times as slowly ([Crow
+  visitor](#crow-visitor)). This one keeps their shape as a fall of its size
+  does: its pace goes as the square root of the face's pitch over its own,
+  so its flights take 1.35 times as long as they were made to at 800×480,
+  1.69 at 1024×768, 2.28 at 480×800 and 1.27 at 1280×720, as the chess duck
+  walks at the pace of its size. Its nods, the winner's hops and its lean
+  keep the world's time.
+- **Each flight has six seconds to be done in at the old pull**, about twice
+  what it takes with nothing in the way, and as much longer as the crow is
+  slower: 8.13 s at 800×480, 10.15 at 1024×768, 13.67 at 480×800 and 7.65
+  at 1280×720. A crow that is late to its seat flies out again,
   and the visit packs up. So it does when the crow's body has left the scene
   some other way than the crow flies out. The duck takes the board away in
   both cases. A crow that is late on its way out leaves the arena where it
@@ -3371,10 +3460,10 @@ started or started again to keep it there.
 
 | View | The crow's pitch | A visiting crow's | A pixel of its art on screen | It flies in for | It flies out for |
 | --- | --- | --- | --- | --- | --- |
-| 800×480 | 19.4 units | 23.5 units | 2.0 pixels | 2.70 s | 2.73 s |
-| 1024×768 | 24.2 units | 18.8 units | 4.1 pixels | 2.37 s | 2.60 s |
-| 480×800 | 19.7 units | 8.4 units | 3.5 pixels | 2.32 s | 2.32 s |
-| 1280×720 | 18.3 units | 25.0 units | 2.9 pixels | 2.70 s | 2.78 s |
+| 800×480 | 19.4 units | 23.5 units | 2.0 pixels | 3.65 s | 3.70 s |
+| 1024×768 | 24.2 units | 18.8 units | 4.1 pixels | 3.95 s | 4.35 s |
+| 480×800 | 19.7 units | 8.4 units | 3.5 pixels | 5.17 s | 5.25 s |
+| 1280×720 | 18.3 units | 25.0 units | 2.9 pixels | 3.43 s | 3.57 s |
 
 #### What the birds do
 
@@ -3487,8 +3576,8 @@ in `chess_run`:
 | --- | --- | --- |
 | `game-over` | Its game has ended, and the birds have taken the result in | Packs up |
 | `play-stopped` | Play stopped before the game ended, or the match was no longer in hand | Packs up |
-| `time-up` | It is still playing 9 minutes 50 seconds in | Packs up |
-| `setup-late` | It is not ready to play ten seconds in | Packs up |
+| `time-up` | It is still playing 9 minutes 37 seconds in | Packs up |
+| `setup-late` | It is not ready to play 23 seconds in | Packs up |
 | `taken` | Something has come to stand where the board or a bird must be, or in the duck's way out | Packs up, or takes the case away unopened, or ends where it stands |
 | `crow-floor` | The floor has gone from under the crow's room | Packs up |
 | `crow` | The crow is late to its seat, or has left the scene some other way | Packs up |
@@ -3667,7 +3756,7 @@ controller's right shoulder, sends them home.
 The rest of what #407 asks of a match would take a UI test too long, so
 `scenario-clock`'s unit tests hold it:
 
-- **The ten minutes.** A whole visit packs up 9 minutes 50 seconds in
+- **The ten minutes.** A whole visit packs up 9 minutes 37 seconds in
   (`chess::tests::the_schedule_brings_the_birds_for_a_whole_visit_and_starts_nothing_else_until_they_have_gone`,
   which skips most of its play), and one still in the scene at ten minutes
   is over where it stands
@@ -3925,6 +4014,10 @@ and 6.6 and 24.3 µs on the Picade's. That is under half a percent of the
 Picade's idle loop, and under 0.2% of the 16.7 ms between two refreshes.
 
 #### Ten-minute visits on the cabinets (2026-11-29)
+
+This trial and the next predate #894's move of the chess duck to the room's
+pull, when a visit packed up 9 minutes 50 seconds in and had ten seconds to
+set up and ten to go.
 
 A trial build of the ten-minute visits ran on the same two cabinets, from
 `/tmp` in the raster renderer, with the 12-hour format and the date shown and
@@ -4272,6 +4365,20 @@ reach that threshold, so no duck appears. The entrance door closes and disappear
 release. With an existing automatic/player visit, Rain instead shares its
 course and suppresses this extra passive actor (see automatic visits below).
 
+Rain falls at the world's 18 m/s², as Meltdown's and the Aquarium's water does.
+The 20 seconds of rain and the 2 seconds of cleanup are the event's own; only
+the drain is paced by the water's fall. It took 20 seconds at the room's old
+pull and is 2.17 times as long at the world's, sqrt(85 / 18) on the cabinet:
+43.4 seconds, and 38.8 on the HyperPixel and 64.7 in portrait at their own
+pace. On the cabinet a drop leaves the canopy at 101.4 units a second with a
+0.13-second streak, 220 and 0.06 at the old pull, and as much quicker or
+slower as the display's pace elsewhere. The floor's panels open no
+faster than the water can follow them, so at the world's pull they open more
+slowly. On the cabinet a heavy shower opens the floor fully at 14.5 seconds and
+releases the duck at 9.4 to 10.2 seconds; 90% has drained 25.5 seconds into
+the drain and 94.8% by its end. A light shower has drained 58.6% by the drain's
+end, and the cleanup reclaims the rest.
+
 The rubber duck is a passive dynamic Rapier box with density 0.45 relative to
 water. Existing `BuoyantBody` integration applies buoyancy, flow-relative drag
 and torque to its actual pose. There is no swimming AI, surface snapping or
@@ -4281,9 +4388,13 @@ This is one-way coupling: the duck does not displace water yet, and falling
 parcels do not directly push it. Future player/bot forces can be applied at the
 same physical-body boundary without replacing the flotation model.
 
-With Classic, the event uses **320 columns, at most 512 water parcels, and one dynamic body**:
+With Classic, the event uses **320 columns, at most 1100 water parcels, and one dynamic body**:
 128 floor columns plus 192 digit columns; 192 parcel slots are protected for
-atomic digit retirement. With a duck there are four bodies/five colliders: one
+atomic digit retirement. A drop falls 2.17 times as long at the world's pull as
+at the room's old one, 3.24 times on a portrait display, so more are in flight:
+at most 771 at once, on a portrait display, where there were at most 283. With
+its release slots, Matrix on a portrait display needs 997 of the 1100; at the old
+pull Classic needed at most 477 of 512. With a duck there are four bodies/five colliders: one
 duck, two persistent moving panels and a fixed pair of side walls. The rigid
 world is the run's arena, which the visit claims and lets go when it exits; the
 world goes with it unless residents keep the arena.
@@ -4352,7 +4463,7 @@ long bolt throws one to three forks, mostly away from where it goes on, which
 die out above the floor and above what it struck; a short bolt has fewer or
 none. A bolt comes down beside the duck, never on it. Where it strikes, seven
 to twelve sparks fly up and out, white-hot and cooling to orange, and fall
-back, gone within 0.6 seconds.
+back at the room's pull, gone within 1.3 seconds.
 
 The bolt draws over the face and its water and under the creatures, the frame
 and the lamps: a white core in a blue glow, a wider, fainter haze around them,
@@ -4420,12 +4531,15 @@ it by default and retain previous choices. An explicit preview works when its
 automatic switch or the event profile is Off. Automatic reuse has a 45-second
 per-event cooldown within the existing global scheduler.
 
-The 66-second sequence comprises **6 seconds filling, 40 swimming, 5 departure,
-12 draining, and 3 residual recovery**. The inlet finishes after 5.5 seconds;
-fish admission is staggered. Fish gather near the passage during the last eight
-seconds of swimming and count as exited only after their complete silhouette
-crosses offscreen. Deadline removals count as `failed_exits`, never as successful
-departures.
+The 80-second sequence on the cabinet comprises **6 seconds filling, 40
+swimming, 5 departure, 26 draining, and 3 residual recovery**. Only the drain is
+paced by the water's fall: it took 12 seconds at the room's old pull and is 2.17
+times as long at the world's 18 m/s², sqrt(85 / 18) on the cabinet, and 23.3
+seconds on the HyperPixel and 38.8 in portrait at their own pace. The inlet
+finishes after 5.5 seconds; fish admission is staggered. Fish gather near the
+passage during the last eight seconds of swimming and count as exited only
+after their complete silhouette crosses offscreen. Deadline removals count as
+`failed_exits`, never as successful departures.
 
 The target water level is 85% of the floor-to-canopy height, raised if needed
 for a clear route above the digits and capped below the canopy. The floor
@@ -4436,9 +4550,9 @@ longer loads the floor. The maximum gap is 18% of the screen width. Speed and
 downward acceleration are bounded, and closing yields to an occupied duck hull.
 
 The floor can begin closing as water leaves; its peak angle need not reach the
-full-load target. In the 66-second, 800×480, seed-177 fixture, 95.08% of the water
-has physically drained after the 12-second drain (at 63 seconds). By the
-penultimate tick, 95.75% has drained, 4.23% has been reclaimed, and 0.02% remains.
+full-load target. In the 80-second, 800×480, seed-177 fixture, 96.1% of the water
+has physically drained after the 26-second drain (at 77 seconds). By the
+penultimate tick, 96.39% has drained, 3.60% has been reclaimed, and 0.02% remains.
 The final three seconds explicitly recover residual water, rather than treating
 all cleanup as drainage.
 
@@ -4480,7 +4594,11 @@ other water events; this allowance does not introduce drowning or damage.
 
 #### Water model and shared changes
 
-Two retained pools have 64 columns each, with at most 128 airborne parcels.
+Two retained pools have 64 columns each, with at most 278 airborne parcels. A
+parcel is in flight 2.17 times as long at the world's pull as at the room's old
+one, so the ceiling is 2.17 times the old 128. At most 225 were in flight at
+once, at 16:9, with 211 on the cabinet, 221 on the HyperPixel and 197 in
+portrait.
 This remains a height-column approximation: interior glyphs and courses obstruct
 actors without creating pressure cavities or displacing water. Fish do not
 displace water. No glyph consumes the pools' eight-displacer budget. Seaweed and
@@ -4513,11 +4631,13 @@ rounding of diagnostic micro-units.
 
 `RetainedDrainFixture` isolates full (355-unit), half-full (177.5-unit), and
 shallow (10-unit) loads using the actual actuator, without fish or cleanup.
-Eight seconds at 60 Hz drains 91.49%, 84.63%, and 35.13%; 30 Hz controls are
-within 0.11 percentage points. Both avoid capacity stalls. At 120 Hz, the
-production 128-slot budget limits drainage to 77.00%, 74.96%, and 33.14%; the
-floor defers conservatively. A 256-slot diagnostic control at 120 Hz avoids
-stalls and drains 91.48%, 84.62%, and 35.11%. Production remains 60 Hz/128 slots.
+At the world's pull sixteen seconds at 60 Hz drain 92.35%, 86.10%, and 37.47%,
+where eight seconds drained 91.49%, 84.63%, and 35.13% at the room's old one;
+30 Hz controls are within 0.06 percentage points. Both avoid capacity stalls. At
+120 Hz, the production 278-slot budget limits drainage to 88.45%, 85.54%, and
+36.71%; the floor defers conservatively. A 556-slot diagnostic control at 120 Hz
+avoids stalls and drains 92.35%, 86.10%, and 37.47%. Production remains 60
+Hz/278 slots.
 
 #### Diagnostics and reproduction
 
@@ -4558,7 +4678,7 @@ For CPU-only full-cycle benchmarks:
 
 ```sh
 ./benchmark-clock.sh --client target/ci/engine-client \
-  --cases aquarium,rain,meltdown --seconds 69 --repeats 3 \
+  --cases aquarium,rain,meltdown --seconds 83 --repeats 3 \
   --scales 1 --renderer raster
 ```
 
@@ -4683,11 +4803,17 @@ uses the rotated square, not its bounding box; blocks that fit through the open
 gap stay solid and count as drained material only after leaving the screen.
 Water accumulates on the initially closed panels and makes them slope/open,
 using Rain's load filtering and slow movement limits. The colon and dim
-face outline stay visible. After seven seconds, the latest time rebuilds bottom-up
-over 1.5 seconds while remaining water is explicitly reclaimed with eased timing.
+face outline stay visible. After 15.2 seconds on the cabinet, the latest time
+rebuilds bottom-up over 3.25 seconds while remaining water is explicitly
+reclaimed with eased timing.
 The reusable `engine-water` model drives flow from surface-level differences,
 with damping and conservative donor limits. There is no forced inward current.
-The eight-and-a-half-second event envelope is unchanged; not all material drains
+The event lasts 18.45 seconds on the cabinet. Its blocks and water fall at the
+world's 18 m/s², and its times are those it had at the room's old pull, 8.5
+seconds in all, slowed by 2.17, sqrt(85 / 18) on the cabinet, and by each
+display's own factor elsewhere, so that each keeps its shape: the blocks'
+release waits, drift and spin, the melt, the drain and the refill. It lasts
+16.5 seconds on the HyperPixel and 27.5 in portrait. Not all material drains
 physically before its explicit final cleanup.
 
 In 12-hour mode, AM/PM also breaks into its individual pixels. These retain
@@ -4699,11 +4825,20 @@ an event take effect at recovery too: 12→24 fades/removes the old label, while
 their live, anchored face and fixed source volume.
 
 The standalone Meltdown ceiling is **239 cells** (216 digit-grid cells plus at most 23
-AM/PM pixels; Classic uses at most 119), **128 columns and 192 spill parcels**, with no Rapier bodies.
-The additional 64 parcel slots accommodate water released by retracting floor
-edges as well as ordinary overflow. Optional impact spray is reduced once 32
-parcels are live; its volume goes to the bank/gap rather than being deleted.
-Stationary development water labs retain their 128-parcel ceiling.
+AM/PM pixels; Classic uses at most 119), **128 columns and 417 spill parcels**, with no Rapier bodies.
+The slots beyond the labs' 278 accommodate water released by retracting floor
+edges as well as ordinary overflow. Water leaves an edge a parcel a tick, and a
+parcel falls 2.17 times as long at the world's pull as at the room's old one,
+so the ceiling is 2.17 times the old 192. At 8:08 the most in flight at once
+was 235 on the cabinet, 209 on the HyperPixel, 202 at 16:9 and 364 in portrait,
+where a parcel falls 3.24 times as long. Optional impact spray is reduced once
+69 parcels are live, 2.17 times the old 32; its volume goes to the bank/gap
+rather than being deleted.
+Stationary development water labs have 278 parcels, 2.17 times their old 128,
+for the same reason, and their water falls at the world's pull as Meltdown's
+does; on the cabinet the displacement lab's piston waits 2.17 seconds and
+lowers, holds and rises over 3.25 seconds each, where it took 1 and 1.5 at the
+old pull, and as much longer or shorter as the display's pace elsewhere.
 Each 60 Hz tick uses four bounded pool substeps. Overflow travels as ballistic
 parcels: the renderer stretches/thins their ribbons with falling speed, and the
 model can collect them in a lower basin. Water is counted as drained only after
@@ -4804,7 +4939,7 @@ Authored patterns keep their runway/gap widths and vary raised heights by ±10%.
 All preserve a safe adjacent-platform route for Careful, in both directions.
 The entrance side is seeded too. Each landing becomes the starting point for the
 next planned jump. The opposite
-door is entirely hidden for 20 simulation seconds after spawn (warm-up included).
+door is entirely hidden for 39 simulation seconds after spawn (warm-up included).
 When it appears, the duck finishes its current crossing, turning at the entrance
 if necessary, and leaves through the exit. Without a sharing physical event,
 the course fades away, restoring the ordinary closed floor; the clock follows
@@ -4969,19 +5104,33 @@ ffmpeg -y -framerate 15 -pattern_type glob \
 ```
 
 Phases are `opening`, `running`, `exiting`, and `resetting`. A fall or a runner
-still blocked at 34.5 seconds enters reset; successful exits normally occur sooner.
+still blocked at 67.5 seconds enters reset; successful exits normally occur sooner.
 `exiting` starts when the door appears, even if the duck is still heading toward
 the entrance before its final return crossing.
 Reset immediately removes the actor and releases attachments. The flaps finish
 closing within the half-second reset; unless an event still holds the arena, the
 visit then lets its claim go, and the world goes too unless residents keep it.
 The course fades over that half second and keeps the
-last outcome until the fixed 35-second visit envelope ends. Rain/Falling/Meltdown
+last outcome until the fixed 68-second visit envelope ends. Rain/Falling/Meltdown
 retain their course/material until their own cleanup. Resize finishes both the
 visit and the event, and restart ends the run; compatible previews preserve the
 visit. Narrow
 layouts scale the duck and jump height down; wider layouts increase running
 speed and horizontal course spacing while keeping the action below the face.
+
+The duck's moves were made for a pull of 50 of its radii a second squared, at
+which it moves at its full pace. At the room's pull, 18 m/s², they keep their
+shape and slow as a fall does, as those of the
+[duck at the board](#the-duck-at-the-board) do: its speeds go as the square
+root of the pull, its accelerations as the pull, and its stunts' windows, its
+doors' swings while it is in, the reach of its plans and a player's dive last
+as long in its own time. Its radius is 1.36 m on the three displays, where it
+moves at 0.51 of its full pace, so the visit and the wait for its exit, made as
+35 s and 20 s at its full pace, last 68 s and 39 s on every display; a smaller
+duck, as at 4:1, moves faster and has more of its own time. Its plans check an
+arc as often along it as at its full pace. The entrance's opening, the fades
+and the reset keep their ticks, and once the duck has gone its doors close as
+fast as at its full pace.
 
 This implements the calibrated movement, wall-tag, generated courses and
 platform-landing portions of [#69](https://github.com/aortez/space-wars/issues/69).
@@ -5084,8 +5233,9 @@ are doing.
 B (Run) and A (Jump) on the Nintendo-layout SN30 Pro, regardless of its USB name.
 Picade 2's **bottom-left pink** runs and **bottom-middle yellow** jumps/swims;
 use device remapping for a differently wired cabinet. **Down** on the keyboard,
-D-pad, or stick dives for up to four seconds of downward strokes. Release at
-the surface for two seconds to fully recover. Keyboard belongs to
+D-pad, or stick dives for up to four seconds of downward strokes at the duck's
+full pace, 7.8 s on the three displays. Release at the surface for half as long
+to fully recover. Keyboard belongs to
 P1; the gamepad that starts the visit owns it (P1 or P2). The other controller
 cannot move or dismiss that duck. Pause/Next Event remain shared host controls.
 Release movement, Run, Jump and Down after starting or resuming before taking control.
@@ -5108,13 +5258,23 @@ input is screen-relative even when the entrance/course is mirrored. A physical
 rear wall keeps the player in view. The opposite exit appears after entry closes;
 walk through it to finish. Missing a gap ends the visit too.
 
+A gap a little narrower than the duck can hold a player's duck. At the world's
+pace a duck that walks into a gap 0.7 to 1 duck wide can come to rest on the
+floor's corner and against the next platform's side, where it used to fall
+through. It is not grounded there, so it cannot jump, and walking either way
+does not free it: it stays until the player dismisses it. The automatic duck
+jumps such gaps; on the courses of seeds 0 to 119 from both entrances, 106 of
+480 visits met one, and it always exited.
+[#918](https://github.com/aortez/space-wars/issues/918) is to keep a player's
+duck from staying wedged.
+
 **Taking over an automatic duck:** The existing course, body/collider, mass,
 position, velocity, contacts, facing, jump count and entrance animation all stay
 intact, including mid-jump or mid-swim. The timed event slot and its clock are
 untouched: taking control never restarts or retires a concurrent Rain. The player owns the same
 visit thereafter, so compatible events can run alongside it. A closed exit
 starts opening within 44 ticks (after entrance opening if still entering); an
-already-open exit stays open. The bot's 35-second timeout no longer applies.
+already-open exit stays open. The bot's 68-second timeout no longer applies.
 If the duck has already fallen or exited and is fading out, the button instead
 starts a fresh visit. A second press dismisses; it does **not** hand control back
 to the bot.
@@ -5140,7 +5300,7 @@ Pause, disconnect and takeover retain the usual neutral-input gate.
 A fresh **grounded** press is required for a land jump: no held-button auto-hop, opening
 jump buffer, landing buffer or mid-air extra jump. Inputs carry the visit ID and
 controller seat, so old/other-player actions cannot drive a new visit. There is
-no 35-second player timeout. The dry visit has at most **nine** bodies/colliders,
+no 68-second player timeout. The dry visit has at most **nine** bodies/colliders,
 including course surfaces and rear wall, with no growing history or entity list.
 Dismissal/fall/exit releases character physics immediately. Ordinarily the course
 fades for 30 ticks; concurrent Rain, Falling or Meltdown retains the shared arena until its own cleanup.
@@ -5163,19 +5323,21 @@ same screen coordinates as water. Grounded/dry movement is unchanged. While
 floating, left/right supplies bounded paddling acceleration; neutral does not
 brake away the current. Run boosts paddling acceleration by 1.5×. While at least
 20% immersed and not grounded, Jump gives a bounded upward swim stroke. Holding
-repeats at most once per 18 simulation ticks (0.3 seconds); releasing/mashing
-cannot reset that cooldown. Each stroke adds at most 12 body radii/second and
-never adds upward speed beyond 15 radii/second. Existing faster collision/flow
+repeats at most once per 18 simulation ticks (0.3 seconds) at the duck's full
+pace, 35 on the three displays; releasing/mashing cannot reset that cooldown.
+At its full pace each stroke adds at most 12 body radii/second and never adds
+upward speed beyond 15 radii/second. Existing faster collision/flow
 motion is not clamped. A held stroke does not become a ground jump on landing.
 
 Down supplies enough bounded downward acceleration to overcome the existing
 0.45-density hull's fully submerged buoyancy. A visit starts with 240 ticks
-(four seconds) of downward strokes; input does not accelerate downward beyond
-eight body radii/second. Releasing Down or exhausting the allowance restores
+(four seconds) of downward strokes at the duck's full pace, 467 on the three
+displays; input does not accelerate downward beyond eight body radii/second at
+its full pace. Releasing Down or exhausting the allowance restores
 ordinary buoyancy. Jump takes priority over Down. A small blue meter above the
 duck shows the remaining allowance; orange marks recovery after exhaustion.
 Release Down at the surface (at most 55% hull immersion) to recover two ticks
-per simulation tick, or two seconds from empty. Underwater releases do not
+per simulation tick, or in half a full dive's time from empty. Underwater releases do not
 refill it, and an exhausted dive must fully recover before restarting. This
 is a stroke allowance, not an oxygen/death mechanic; a solid ceiling can still
 block ascent, so paddle out from underneath it or use Jump/swim to assist.
@@ -5190,7 +5352,7 @@ pressure, parcel/duck collision, or a second fluid simulation. Water and renderi
 derive from the same immutable course slabs; geometry is copied only at visit/event
 boundaries. No per-tick geometry allocations or second Rapier world are added.
 At most seven course pools plus 216 digit pools use at most 567 water columns and
-the existing 512-parcel budget. Starting/replacing/ending Rain preserves a live
+the existing 1100-parcel budget. Starting/replacing/ending Rain preserves a live
 duck; dismissing/falling/exiting preserves Rain and its course. A new visit can
 reuse that wet course. Rain finishing with no player releases the last floor claim.
 **Joining ordinary Rain:** Starting a visit during an existing shower uses its
@@ -5229,11 +5391,10 @@ movement/jumps inherit the supporting body's point velocity. No damage, crushing
 or invincibility rules are introduced. A knock into a gap can still end the visit.
 
 The shared world steps **once** per fixed tick, including entry, reset and the
-event's first/final ticks. The duck keeps its calibrated gravity and jump; a
-per-body gravity scale preserves Falling's existing 400-unit acceleration across
-display sizes. The batch adds at most **30 bodies / 239 colliders**, for a total
-of at most **39 / 248** with the largest course. Classic retains its 119-collider
-batch limit. IDs occupy separate bounded
+event's first/final ticks. The duck and Falling's bars fall at the room's
+pull, which the world keeps. The batch adds at most **30 bodies / 239
+colliders**, for a total of at most **39 / 248** with the largest course.
+Classic retains its 119-collider batch limit. IDs occupy separate bounded
 namespaces; geometry and the body-ID list are allocated at event boundaries,
 not rebuilt each tick. Rendering reads the same body poses used for contacts.
 
@@ -5242,7 +5403,7 @@ claim stays with its terrain while Falling holds the arena, so the remaining
 bars keep moving on the same ground until completion. A new visit takes that
 claim back with a fresh controller/session ID; it does not reset the bars, floor
 or event clock. An occupied arena stays opaque.
-After 210 falling ticks the event removes **only its batch** before the 90-tick
+After 456 falling ticks the event removes **only its batch** before the 195-tick
 visual reformation, so there are no invisible bars flying back through the duck.
 A duck formerly standing on a bar becomes airborne normally. Finishing or
 replacing Falling preserves a live player. If no character remains, the
@@ -5252,8 +5413,8 @@ residents keep the arena.
 **Joining standalone Falling:** The existing Rapier world moves into the player
 arena intact, retaining every body, collider, contact, mass, pose and velocity.
 The two original floor banks and side walls remain; no obstacle course appears.
-World gravity adopts the duck's calibrated acceleration, and the existing bars'
-per-body scales compensate to retain their 400-unit acceleration. This is a
+World gravity stays the room's, which the duck and the bars fall at. The
+move is a
 bounded, one-time change, not a second simulation or per-tick reconstruction.
 The duck exits at the visible far door's threshold, before its backing wall;
 both walls remain physical for the falling bars. Joining during reformation
@@ -5291,12 +5452,12 @@ or liquid/block collision model.
 The event adds at most **239 bodies/colliders**, for a shared maximum of
 **248 / 248** on a course, or **243 / 243** on responsive panels. Classic retains
 its 119-cell limit. Water uses
-at most **135 course columns** (128 on panels) and **192 parcels**. Metadata is
+at most **135 course columns** (128 on panels) and **417 parcels**. Metadata is
 bounded and compacted in place; local contact queries allocate no history or
 world-wide contact list. Each world steps once per fixed tick, including entry,
-empty-arena simulation and cleanup. At tick 420 all remaining solid bodies are
+empty-arena simulation and cleanup. At tick 912 all remaining solid bodies are
 removed and explicitly reclaimed before visual reformation; water reclamation
-and the latest-time recovery retain the normal 510-tick envelope.
+and the latest-time recovery retain the normal 1107-tick envelope.
 
 **Joining standalone Meltdown:** Keep the actual water world, its pools/parcels,
 material ledger, floor actuator and event tick. Promote only surviving released
@@ -5418,10 +5579,12 @@ per-tick allocations, new bodies or growing history are added.
 Wet/dry hysteresis requires 12 consecutive low-immersion grounded ticks before
 resuming Careful/Flowing planning from the actual support. Dry jumping decisions
 are unchanged. This first policy is conservative **bank recovery**, not swimming
-across gaps or planning jumps over moving blocks. A prolonged Heavy shower can
-consume the 35-second AI visit; timeout is ordinary cleanup, not a successful
-exit or a fall. The four replayed Heavy fixtures exercised nine wet interruptions
-with no falls and four timeouts. A flooded-course fixture and the production
+across gaps or planning jumps over moving blocks. A Heavy shower late in a visit can
+leave the duck in the water when the 68-second AI visit ends; timeout is
+ordinary cleanup, not a successful exit or a fall. The four replayed Heavy
+fixtures, with the duck at its full pace and a 35-second visit before
+[#894](https://github.com/aortez/space-wars/issues/894), exercised nine wet
+interruptions with no falls and four timeouts. A flooded-course fixture and the production
 render fixture verify real dry recovery and subsequent landings for both brains
 and the supported display layouts.
 
@@ -5460,6 +5623,10 @@ and was left running its normal automatic schedule.
 
 #### Mixed-event regression lab
 
+The tables in this section and the four after it were measured before
+[#894](https://github.com/aortez/space-wars/issues/894) moved the duck to the
+world's pace, when it moved at its full pace and a visit lasted 35 s.
+
 The follow-up lab uses the real scenario, controller, Rapier and water solver,
 with fixed 60 Hz steps and **no renderer, sleep or wall-clock assertions**.
 The regular workspace suite runs ten visits: six mixed sequences covering
@@ -5477,7 +5644,7 @@ All cases start with a Duck admission. Requests are normal scenario previews:
 | Dry | None |
 | Rain | Rain at 100; allow its full lifecycle to finish |
 | Rain cleared | Rain at 100, Color Cycle at 700 to deliberately remove water |
-| Mixed | Rain at 100, Falling at 700, Meltdown at 1060 |
+| Mixed | Rain at 100, Falling at 700, Meltdown a second after Falling has reformed: at 1411 on the Picade, 1342 on the HyperPixel and 1731 in portrait |
 
 These are authored interruption tests, not samples of the automatic scheduler.
 The sweep uses seeds 0, 1, 7 and 42, both personalities, all three layouts, and
@@ -5485,17 +5652,22 @@ Light/Medium/Heavy rainfall (one dry control per seed/personality/layout).
 Each visit has an identical replay; every tick compares duck/event diagnostics,
 segment poses and resource counts. Water/material accounting, passive-duck
 suppression and zero-body/zero-collider/closed-floor cleanup are also checked.
-Every case is bounded to 3,600 ticks, including event cleanup after duck departure.
+Every case is bounded to 5,580 ticks, a visit and 25 seconds more for event
+cleanup after the duck has gone.
 
 Dry controls still require zero collision-recovery ticks. Rain-cleared controls
 must exit from the last bank with dry, grounded footing and recovery finished.
 They need not have zero recovery: altered arrival timing can bring a duck into
-contact with the opening physical exit flap. The focused seed-1 Flowing/Light
+contact with the opening physical exit flap. The focused seed-2 Careful/Light
 fixture covers this at all three layouts, observes the actual panel contact,
-requires one lost-support recovery within one second without an escape jump,
-and retains tick-by-tick replay and complete cleanup. The recorded contact is at
-tick 1250, recovery runs at 1253–1290, and the duck exits at 1333. No collision
-response, movement tuning or visit deadline was changed for this regression.
+requires one lost-support recovery within one second at the duck's full pace
+without an escape jump, and retains tick-by-tick replay and complete cleanup.
+At the world's pace the duck walks into the swinging panel on the last bank at
+tick 2403, recovery runs at 2406–2420, and the duck exits at 2467. Before
+[#894](https://github.com/aortez/space-wars/issues/894) the fixture was the
+seed-1 Flowing duck, which met the panel at tick 1250; at the world's pace no
+Flowing duck of seeds 0–15 meets it. No collision response, movement tuning or
+visit deadline was changed for this regression.
 
 Run the small suite or explicitly opt into the sweep:
 
@@ -5511,9 +5683,10 @@ controller behavior at departure, wet interruptions/recoveries, time since last
 recovery, subsequent confirmed landings, peak resource counts and the last live
 duck state before reset removes its body. Schema-2 reports also include collision
 recovery counters and subsequent landings. Each row's `trace_file` points to a
-separate, test-only JSON artifact containing the last **120 live ticks** before
-departure: actual position/velocity, up to eight solver contacts (entity ID,
-normal, surface velocity, separation), course support, behavior, jump target and
+separate, test-only JSON artifact containing the last **two seconds at the
+duck's full pace** before departure (234 live ticks on the three displays):
+actual position/velocity, up to eight solver contacts (entity ID, normal,
+surface velocity, separation), course support, behavior, jump target and
 recovery state. Sampling is post-physics; the behavior/plan is the command decision
 that preceded that step. Coordinates are entrance-relative X and world Y; the
 artifact includes the static course spans/heights and body radius. Course entity
@@ -5552,9 +5725,11 @@ Baseline (2026-09-23, unchanged controller and 35-second visit limit):
 All 33 mixed falls occurred during Falling/Meltdown; a terminal snapshot is not
 proof of the precise collision that caused a fall. All 12 mixed timeouts had
 recovered and were still navigating. Among the Rain timeouts, 18 were paddling,
-28 were in water recovery, and 14 were navigating again. Rain lasts **42 seconds**
-including drainage/clearing, longer than an AI visit; timeout alone does not show
-a broken controller. The longest stationary dry stretch in this sweep was 211
+28 were in water recovery, and 14 were navigating again. Rain then lasted **42
+seconds** including drainage/clearing, longer than a 35-second AI visit; timeout
+alone does not show a broken controller. At the world's pace Rain lasts 65.4
+seconds on the Picade, 60.8 on the HyperPixel and 86.7 in portrait, and a visit
+68 seconds. The longest stationary dry stretch in this sweep was 211
 ticks (3.52 seconds). All dry/clear-weather controls exited, so this pass adds
 regressions/measurements without extending visits or retuning swimming. Planning
 around physical event debris and any bounded wet-time allowance remain separate
@@ -5690,7 +5865,7 @@ movement tuning was changed. Re-running the same 240 cases against #112 gives:
 
 Every dry and clear-weather control still exits; all cases retain replay,
 resource bounds, material accounting and cleanup checks. Rain-only visits still
-have the existing 35-second duck deadline inside a 42-second shower. This visual
+have the existing 35-second duck deadline inside a 65-second shower. This visual
 change is **not an AI improvement**: some mixed encounters improve, others now
 fall, and more rain-only visits time out. No cases were removed from the matrix.
 
@@ -6004,21 +6179,22 @@ treatment owes the same thing: a physical account of where the matter went and a
 return coupled to it, not an alpha ramp standing in for one.
 
 The measurements behind that table, at a 800x480 face with seed 7. Meltdown's
-solid cells are all gone by tick 180, which is 240 ticks before the reform starts
-at 420, so none is ever discarded on screen when the reform begins; across the 90
-reform ticks the reading's ink climbs from 2.14 to 96.10 while the puddle drains
-from 97 parcels to none, and the ink is 96.12 on both the last reform tick and
-the first anchored tick, so the hand back is seamless. The marquee used to drop
-the reading's ink from 95.40 to 0.00 by tick 45 with its geometry never moving at
-all, and Clock spin and Digit spin compounded that by drawing their copy at a
-rotation-fitted scale that landed on none of the face's 88 lit cells and on one
-of them respectively. All four clock recipes now open on 88 of 88 cells with a
-cell side equal to the face's own 18.77 px. Through a clock recipe's handover the
-two copies of the reading sum to the face's full ink: Clock wave and Clock spin
-hold 90.00 of 90 for the whole visit, while Clock chase and Digit spin floor at
-49.93 and 48.26, which is their own chase and sweep patterns dimming cells to
-half rather than anything being put out. `render::face_handover_contract` holds
-all of this, with the floor set at 45% of the face's ink.
+solid cells are all gone by tick 309, which is 603 ticks before the reform starts
+at 912, so none is ever discarded on screen when the reform begins; across the
+195 reform ticks the reading's ink, in whole cells, climbs from 2.00 to 90.00
+while the puddle drains from 83 parcels to none, and the ink is 90.00 on both the
+last reform tick and the first anchored tick, so the hand back is seamless. The
+marquee used to drop the reading's ink from 95.40 to 0.00 by tick 45 with its
+geometry never moving at all, and Clock spin and Digit spin compounded that by
+drawing their copy at a rotation-fitted scale that landed on none of the face's
+88 lit cells and on one of them respectively. All four clock recipes now open on
+88 of 88 cells with a cell side equal to the face's own 18.77 px. Through a clock
+recipe's handover the two copies of the reading sum to the face's full ink: Clock
+wave and Clock spin hold 90.00 of 90 for the whole visit, while Clock chase and
+Digit spin floor at 49.93 and 48.26, which is their own chase and sweep patterns
+dimming cells to half rather than anything being put out.
+`render::face_handover_contract` holds all of this, with the floor set at 45% of
+the face's ink.
 
 ### Following the digits: surfaces
 
@@ -6152,9 +6328,9 @@ Its module comment states the rules, and `arena_contract.rs` holds them:
   run: retained soil, and the development arena fixtures. The first claim
   builds the world and the last to let go takes it away. Each owner's bodies
   take identities from its own ranges in `arena::ids::canonical`, and an owner
-  that lets go takes only those. A visit brings its own gravity and solver
-  scale while it holds the arena, and the residents' own return once it has
-  gone.
+  that lets go takes only those. The world pulls at the world scale's
+  18 m/s² in the room's meters, and the solver's length unit is a meter of
+  the room, whoever holds it.
 - **Claims are bounded.** Each owner declares a budget of bodies, colliders
   and joints. The arena holds at most **289 bodies / 321 colliders** and one
   joint, the spider's line: a visit, the largest event, a crow visit, a
@@ -6343,8 +6519,17 @@ visit, admits a spider, sets its intent each tick and reads it back.
 - **Lifecycle.** The spider rides a departing cell until the cell is retired
   as it leaves its slot, or until it is carried off the cell's drawn part on
   the way, and then falls, or catches a cell of the new glyph within reach,
-  which is another surface. A glyph replaced by a reading, font or format
-  change is retired under it the same way. A glyph that comes between the
+  which is another surface. A slide drops the glyph nine cells in 1.73 s on
+  the cabinet, at up to 72 m/s², four weights of the room's pull. It goes at
+  the display's pace, but the glyph is sized to the face, not the room, so
+  its weights differ by display, as at the room's old pull: 1.55 s and five
+  weights on the HyperPixel, 1.5 s and 5.3 at 16:9, 1.33 s and 6.7 at 4:1,
+  and 2.58 s and 1.8 in portrait. The spider's legs keep up with it on every
+  display: in six visits in each font at each of those five shapes, a ride
+  on a cell above the bottom row ended within about 5 m, as the cell was
+  retired at the band's edge or, with the spider hanging beneath it,
+  carried it off its drawn part. A glyph replaced by a reading, font or
+  format change is retired under it the same way. A glyph that comes between the
   spider and its anchor cuts the line, as `obstructed`. Seconds and the colon
   change nothing. A reading or setting applied while paused is published at
   once, and the spider reads `retired` for a cell it still holds the proxy of
@@ -6358,16 +6543,19 @@ visit, admits a spider, sets its intent each tick and reads it back.
   admitted beside soil and one fixture, or a visit, and refused beside two
   fixtures and a visit, as Meltdown is. A start inside the frame, the floor,
   a drawn cell or anything else solid, or outside the room, is refused as
-  `blocked` before anything is claimed. Once a visit has gone, Clock's own
-  gravity and solver scale return while the spider holds the arena, as they
-  do for residents alone.
-- **Size and pace.** The spider's radius is 0.3 pitch, a little under a
-  cell's 0.8, and its weights are measured under Clock's 400 units/s². The
-  arena rescales its gravity with the other resting owners' whenever a visit
-  changes the world's. Its silk reaches across the room from the floor to
-  the beam, and is let out and taken in at whatever pace crosses the room in
-  three and four seconds, so a small spider in a tall view still comes in
-  and goes out within a visit; it crawls at seven radii per second.
+  `blocked` before anything is claimed.
+- **Size and pace.** The spider's radius is 1.2 m, a little narrower than a
+  lit cell's 3.2 m. It falls at the room's 18 m/s², and its weights are
+  measured under it. It moves at a pace its legs keep up with at that pull,
+  slower than the mechanic's defaults: on the cabinet it crawls at 3.2 radii
+  per second and shoots its silk at 74. Its silk reaches across the room from
+  the floor to the beam, and is let out at 4.6 radii per second and taken in
+  at 2.8, or at whatever pace crosses the room in 6.5 and 8.7 seconds where
+  that is quicker, so a small spider in a tall view still comes in and goes
+  out within a visit. Its legs close with a surface within reach over 0.22 s,
+  and after losing a hold it waits 0.33 s before catching again. All of these
+  go at the display's pace elsewhere: it crosses the room in 5.8 and 7.8
+  seconds on the HyperPixel and in 9.7 and 13 in portrait.
 
 `ClockState` takes `admit_spider(position)`, `set_spider_intent(intent)`,
 which is refused while a visit drives the spider, `spider_fixture_state()`
@@ -6563,9 +6751,9 @@ spacewars-cli clock wait --event color-cycle --phase cycling --event-id 2 --min-
 spacewars-cli screenshot /tmp/clock-color-cycle.png
 spacewars-cli clock wait --lifecycle idle --event-id 2
 spacewars-cli clock trigger meltdown --json
-spacewars-cli clock wait --event meltdown --phase melting --event-id 3 --min-phase-tick 75
+spacewars-cli clock wait --event meltdown --phase melting --event-id 3 --min-phase-tick 163
 spacewars-cli screenshot /tmp/clock-melting.png
-spacewars-cli clock wait --event meltdown --phase draining --event-id 3 --min-phase-tick 10
+spacewars-cli clock wait --event meltdown --phase draining --event-id 3 --min-phase-tick 22
 spacewars-cli screenshot /tmp/clock-draining.png
 spacewars-cli clock wait --lifecycle idle --event-id 3
 spacewars-cli clock trigger duck --json
@@ -6996,6 +7184,12 @@ left enabled. No other Pi was updated.
 
 ### Duck local validation
 
+These measurements predate
+[#894](https://github.com/aortez/space-wars/issues/894), which moved the duck
+to the world's pace: about half its full pace on the three displays, with its
+windows counted in its own time and a 68-second visit whose exit appears after
+39 s. Seconds and ticks here are at its full pace.
+
 The original Duck workspace/all-target suite passed **875 tests** (16
 display-dependent workflows ignored); all **six Clock UI workflows** were then
 run explicitly on the local X display and passed. Strict Clippy passed for
@@ -7188,36 +7382,41 @@ visit's own tests, the route envelope below, the captures of the
 [Spider visitor](#spider-visitor) section, and the benchmarks.
 
 **Route envelope.** Every supported view and font over six seeds, from the
-ignored probe `spider::tests::qualify::probe_route_envelope` (the same visits
-`probe_visit_sweep` prints one line each for). A visit's length is from its
-admission to its departure, given as the median and the longest of the six;
-"left at" is the median age at which they started leaving. The budget is
-30 s with up to 10 s more for the way out; nothing failed to leave.
+ignored probe `spider::tests::qualify::probe_route_envelope` (the same
+visits `probe_visit_sweep` prints one line each for), measured again for
+[#894](https://github.com/aortez/space-wars/issues/894) at the world's
+18 m/s², with the spider at each display's pace. A visit's length is from
+its admission to its departure, given as the median and the longest of the
+six; "left at" is the median age at which they started leaving. The budget
+is 65 s on the cabinet with up to 22 s more for the way out, 58 s and 20 s
+on the HyperPixel, 50 s and 17 s at 4:1 and 97 s and 33 s in portrait;
+nothing failed to leave.
 
 | View | Font | Departed | Swung | Fell | Visit (s) median / longest | Left at (s) |
 | --- | --- | --- | --- | --- | --- | --- |
-| 800×480 | Classic | 6/6 | 6/6 | 1/6 | 20.8 / 30.1 | 15.8 |
-| 800×480 | Matrix | 6/6 | 6/6 | 1/6 | 20.5 / 22.9 | 15.5 |
-| 800×480 | Sans | 6/6 | 6/6 | 1/6 | 20.5 / 23.4 | 15.6 |
-| 800×480 | Serif | 6/6 | 6/6 | 0/6 | 20.6 / 22.0 | 15.5 |
-| 1024×768 | Classic | 6/6 | 6/6 | 0/6 | 21.0 / 22.3 | 15.8 |
-| 1024×768 | Matrix | 6/6 | 6/6 | 2/6 | 22.4 / 28.4 | 15.3 |
-| 1024×768 | Sans | 6/6 | 6/6 | 1/6 | 22.1 / 25.5 | 15.6 |
-| 1024×768 | Serif | 6/6 | 6/6 | 1/6 | 22.4 / 28.1 | 15.9 |
-| 4:1 | Classic | 6/6 | 6/6 | 6/6 | 20.7 / 24.0 | 15.4 |
-| 4:1 | Matrix | 6/6 | 6/6 | 1/6 | 23.9 / 29.1 | 15.8 |
-| 4:1 | Sans | 6/6 | 6/6 | 1/6 | 23.5 / 30.2 | 15.5 |
-| 4:1 | Serif | 6/6 | 6/6 | 0/6 | 20.8 / 25.6 | 15.7 |
-| 480×800 | Classic | 6/6 | 6/6 | 0/6 | 22.4 / 30.3 | 15.2 |
-| 480×800 | Matrix | 6/6 | 6/6 | 0/6 | 22.2 / 24.0 | 13.4 |
-| 480×800 | Sans | 6/6 | 6/6 | 0/6 | 21.6 / 22.6 | 15.4 |
-| 480×800 | Serif | 6/6 | 6/6 | 0/6 | 21.4 / 22.7 | 16.2 |
+| 800×480 | Classic | 6/6 | 6/6 | 1/6 | 39.8 / 44.4 | 29.9 |
+| 800×480 | Matrix | 6/6 | 6/6 | 0/6 | 39.0 / 40.0 | 31.7 |
+| 800×480 | Sans | 6/6 | 6/6 | 1/6 | 38.8 / 48.4 | 31.8 |
+| 800×480 | Serif | 6/6 | 6/6 | 1/6 | 39.4 / 54.4 | 32.5 |
+| 1024×768 | Classic | 6/6 | 6/6 | 0/6 | 44.9 / 47.6 | 32.3 |
+| 1024×768 | Matrix | 6/6 | 6/6 | 1/6 | 46.4 / 48.7 | 32.7 |
+| 1024×768 | Sans | 6/6 | 6/6 | 1/6 | 47.3 / 55.0 | 32.7 |
+| 1024×768 | Serif | 6/6 | 6/6 | 0/6 | 46.6 / 49.2 | 33.7 |
+| 4:1 | Classic | 6/6 | 6/6 | 6/6 | 34.2 / 58.7 | 26.8 |
+| 4:1 | Matrix | 6/6 | 6/6 | 0/6 | 35.5 / 48.5 | 26.4 |
+| 4:1 | Sans | 6/6 | 6/6 | 0/6 | 35.4 / 46.8 | 26.3 |
+| 4:1 | Serif | 6/6 | 6/6 | 0/6 | 34.7 / 40.5 | 25.4 |
+| 480×800 | Classic | 6/6 | 6/6 | 0/6 | 72.2 / 72.8 | 47.9 |
+| 480×800 | Matrix | 6/6 | 6/6 | 1/6 | 66.8 / 71.0 | 52.2 |
+| 480×800 | Sans | 6/6 | 6/6 | 0/6 | 65.6 / 66.7 | 52.8 |
+| 480×800 | Serif | 6/6 | 6/6 | 0/6 | 70.9 / 87.9 | 52.1 |
 
 Every visit swung at least once. Falls are landings on the floor, every one
-recovered from: after a line cut by the silk crossing a cell on the way up,
-or, in the 4:1 view in Classic, when the entry's swing sets the spider down
-on the floor under the low digits, which ends that climb at once and sends
-it up by the floor's own route.
+recovered from: after a line cut by a cell coming between the spider and its
+anchor, after a hold its legs let go as `overloaded`, or, in the 4:1 view in
+Classic, when the entry's swing sets the spider down on the floor under the
+low digits, which ends that climb at once and sends it up by the floor's own
+route.
 
 **What the tests prove.**
 
@@ -7256,13 +7455,17 @@ it up by the floor's own route.
   taut swings, reeling, line replacement, release velocity, occlusion and
   anchor removal.
 
-**Caps and timing.** 30-second budget, five-second reserve, the way out
-reckoned at five seconds plus the climb to the ceiling at the reel's pace
-and the crawl along it, ten seconds of exit grace, 233 proxies, one line at
+**Caps and timing.** 65-second budget, 11-second reserve, the way out
+reckoned at 11 seconds plus the climb to the ceiling at the reel's pace
+and the crawl along it, 22 seconds of exit grace, 233 proxies, one line at
 a time, the spider's arena budget of 239 bodies, 239 colliders and one
-joint. Clock's silk crosses the room in three seconds down and four up, the
-spider crawls at seven radii a second, and a swing lets out at most three
-pitches of line.
+joint. Clock's silk crosses the room in at most 6.5 seconds down and 8.7
+up, the spider crawls at 3.2 radii a second, and a swing lets out at most
+three pitches of line.
+
+The benchmarks and the Picade's visits below predate #894's move of the
+visit to the world's pace, when a visit lasted about half as long, 20 to 29
+seconds.
 
 **Benchmarks.** `./benchmark-clock.sh --cases spider` runs one visit per
 cycle of the budget, the exit grace and the cooldown in the headless client,

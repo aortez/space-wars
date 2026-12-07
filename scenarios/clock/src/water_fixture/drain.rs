@@ -31,15 +31,23 @@ impl SplashTreatment {
         }
     }
 
+    /// The presets at the world's pace. The speed a splash needs and the
+    /// waits between bursts were 24 units a second, 0.35 s and 0.55 s at the
+    /// room's old pull, slowed by 2.17 as the water is.
     pub fn config(self) -> Option<engine_water::SplashConfig> {
         match self {
             Self::Off => None,
             Self::Restrained => Some(engine_water::SplashConfig {
                 energy_fraction: 0.3,
-                interval: 0.55,
+                min_speed: 11.1,
+                interval: 1.19,
                 ..engine_water::SplashConfig::default()
             }),
-            Self::Lively => Some(engine_water::SplashConfig::default()),
+            Self::Lively => Some(engine_water::SplashConfig {
+                min_speed: 11.1,
+                interval: 0.76,
+                ..engine_water::SplashConfig::default()
+            }),
         }
     }
 
@@ -47,14 +55,19 @@ impl SplashTreatment {
         if let Some(seed) = seed
             && self == Self::Lively
         {
-            return Some(crate::floor::responsive::drain_splash(seed));
+            // The bed is the cabinet's room.
+            return Some(crate::floor::responsive::drain_splash(
+                seed,
+                crate::layout::Layout::new(crate::layout::CABINET_ASPECT),
+            ));
         }
         self.config().map(|mut config| {
+            // 0.45 to 0.85 s at the room's old pull.
             if let Some(seed) = seed {
-                config.interval = 0.45;
+                config.interval = 0.98;
                 config.variation = Some(engine_water::SplashVariation {
                     seed,
-                    max_interval: 0.85,
+                    max_interval: 1.84,
                 });
             }
             config
@@ -146,9 +159,9 @@ impl DrainFixture {
         let mut water = WaterWorld::new(
             WaterConfig {
                 splash,
-                max_parcels: 256,
+                max_parcels: BED_PARCELS,
                 exit_y: -80.0,
-                ..WaterConfig::default()
+                ..bed_water()
             },
             shape.pools_at(opening).into(),
         )
@@ -225,7 +238,9 @@ mod tests {
                     let mut f = case.seeded_fixture(SplashTreatment::Lively, seed);
                     let mut replay = case.seeded_fixture(SplashTreatment::Lively, seed);
                     let mut peak_spray_y = f32::NEG_INFINITY;
-                    for tick in 0..hz * 16 {
+                    // The bed drains within 35 s at the world's pull; it took 16
+                    // at the room's old one.
+                    for tick in 0..hz * 35 {
                         let feeding = tick < hz * 4;
                         f.step_feeding(1.0 / f64::from(hz), feeding);
                         replay.step_feeding(1.0 / f64::from(hz), feeding);
@@ -236,7 +251,7 @@ mod tests {
                             (s.injected - s.pooled - s.in_flight - s.drained).abs()
                                 < s.injected.max(1.0) * 1.0e-9
                         );
-                        assert!(s.parcels <= 256);
+                        assert!(s.parcels <= BED_PARCELS);
                         for p in f.water.parcels() {
                             assert!(
                                 !f.inside_panel(p.position, 0.001),

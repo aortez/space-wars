@@ -22,7 +22,7 @@ fn direct_flap_lands_perches_returns_and_resumes_from_normal_spawn() {
                 let mut duck = direct(aspect, direction);
                 duck.controller.profile = profile;
                 let mut standing_ticks = 0;
-                for _ in 0..350 {
+                for _ in 0..duck.movement.ticks(350) {
                     duck.step();
                     let stats = duck.ledge.detour.stats;
                     assert!(stats.clearance_queries <= 64);
@@ -45,12 +45,10 @@ fn direct_flap_lands_perches_returns_and_resumes_from_normal_spawn() {
                     "{aspect} {direction} {profile:?}: {:?}",
                     duck.diagnostics()
                 );
-                assert!(standing_ticks >= flap_detour::PERCH_TICKS);
+                let perch = duck.movement.ticks(flap_detour::PERCH_TICKS);
+                assert!(standing_ticks >= perch);
                 assert_eq!(duck.ledge.detour.stats.attempts, 1);
-                assert_eq!(
-                    duck.ledge.detour.stats.perch_ticks,
-                    flap_detour::PERCH_TICKS
-                );
+                assert_eq!(duck.ledge.detour.stats.perch_ticks, perch);
                 assert_eq!(duck.controller.heights.count, 0);
                 assert_eq!(duck.jumps, 3); // ordinary launch, return, then warm-up
                 while duck.phase != EventPhase::Resetting && duck.tick < DUCK_TICKS {
@@ -198,8 +196,8 @@ fn direct_flap_handles_water_timeout_deadline_and_lost_support() {
         let mut water = None;
         match case {
             0 => water = Some(flood(&duck)),
-            1 => duck.ledge.detour.stats.ticks = flap_detour::BUDGET_TICKS - 1,
-            2 => duck.tick = DUCK_TICKS - RESET_TICKS - u64::from(flap_detour::BUDGET_TICKS),
+            1 => duck.ledge.detour.stats.ticks = duck.movement.ticks(flap_detour::BUDGET_TICKS) - 1,
+            2 => duck.tick = DUCK_TICKS - RESET_TICKS - duck.paced(flap_detour::BUDGET_TICKS),
             _ => {
                 duck.arena
                     .world_mut()

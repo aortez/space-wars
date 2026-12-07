@@ -1,10 +1,10 @@
-//! The branch cases, drawn to scale: the trunk, the branch and the weight on
+//! The branch cases, drawn to scale: the trunk, the branch and the rock on
 //! it, with the weld's or hinge's load against its safe limit and its
 //! capacity.
 use super::{AMBER, CYAN, INK, ROW, history, line, rect, text};
 use crate::{
-    Branch, Case, Load, MaterialLabState, Placement,
-    branch::{BRANCH_HALF, TRUNK_CENTER, TRUNK_HALF, WEIGHT_HALF},
+    Branch, Case, MaterialLabState, Placement,
+    branch::{BRANCH_HALF, ROCK_WEIGHT, TRUNK_CENTER, TRUNK_HALF, WEIGHT_HALF},
 };
 use engine_common::{
     RenderColor as C, RenderFrame, RenderLine, RenderPoint as P, RenderPolygon,
@@ -12,7 +12,7 @@ use engine_common::{
 };
 use engine_core::Vec2;
 
-/// Screen position of the weld's root, and screen units per world unit.
+/// Screen position of the weld's root, and screen units per meter.
 const ROOT_X: f32 = -14.0;
 const ROOT_Y: f32 = -0.5;
 const SCALE: f32 = 2.5;
@@ -44,7 +44,7 @@ pub fn draw(f: &mut RenderFrame, s: &MaterialLabState, b: &Branch) {
         -17.0,
         5.5,
         format!(
-            "Tip load: {:.0}  |  changes: {}/{}",
+            "Tip load: {:.1} kN  |  changes: {}/{}",
             b.tip_load,
             s.load_changes.len(),
             crate::MAX_DYNAMIC_COMPRESSION_LOAD_CHANGES
@@ -59,7 +59,7 @@ pub fn draw(f: &mut RenderFrame, s: &MaterialLabState, b: &Branch) {
     history(f, s, 0.5, y - 2.0 * ROW - 0.2);
 }
 
-/// The trunk, the weld, the branch and the weight with its load arrow.
+/// The trunk, the weld, the branch and the rock with its load arrow.
 fn scene(f: &mut RenderFrame, b: &Branch) {
     let trunk = screen(TRUNK_CENTER.x - TRUNK_HALF.x, TRUNK_CENTER.y - TRUNK_HALF.y);
     rect(
@@ -92,7 +92,7 @@ fn scene(f: &mut RenderFrame, b: &Branch) {
         f,
         branch.x - SCALE * BRANCH_HALF.x + 0.3,
         branch.y + 0.35,
-        "B  wood branch, mass 37",
+        "B  wood branch, 0.6 t",
         13.0,
         C::WHITE,
     );
@@ -109,7 +109,7 @@ fn scene(f: &mut RenderFrame, b: &Branch) {
         line(
             f,
             weight.x,
-            tip + 0.5 + b.tip_load / Load::Heavy.weight(),
+            tip + 0.5 + b.tip_load / ROCK_WEIGHT,
             weight.x,
             tip,
             AMBER,
@@ -139,7 +139,7 @@ fn scene(f: &mut RenderFrame, b: &Branch) {
         f,
         -17.0,
         trunk.y - 0.3,
-        "A fixed trunk · C weight, mass 37 · to scale",
+        "A fixed trunk · C rock, 2.5 t · to scale",
         12.0,
         INK,
     );
@@ -163,16 +163,16 @@ fn table(f: &mut RenderFrame, b: &Branch, bends: bool, top: f32) -> f32 {
         CYAN,
     );
     let mut rows = vec![
-        ("Root moment", format!("{:.1}", b.load.moment.abs())),
-        ("Safe moment", format!("{:.0}", b.safe_moment)),
+        ("Root moment", format!("{:.2} kN·m", b.load.moment.abs())),
+        ("Safe moment", format!("{:.1} kN·m", b.safe_moment)),
         ("Utilization", format!("{:.3}", b.load.utilization)),
-        ("Shear", format!("{:.1}", b.load.shear.abs())),
+        ("Shear", format!("{:.2} kN", b.load.shear.abs())),
         (
             "Capacity left",
-            format!("{:.2} / {:.0}", b.remaining, b.capacity),
+            format!("{:.2} / {:.0} kJ", b.remaining, b.capacity),
         ),
-        ("Work charged", format!("{:.2}", b.spent)),
-        ("Charge per step", format!("{:.3}", b.load.charged)),
+        ("Work charged", format!("{:.2} kJ", b.spent)),
+        ("Charge per step", format!("{:.3} kJ", b.load.charged)),
         (
             "Time to failure",
             match (b.severed_at, b.time_to_failure) {
@@ -181,7 +181,7 @@ fn table(f: &mut RenderFrame, b: &Branch, bends: bool, top: f32) -> f32 {
                 (None, None) => "never at this load".into(),
             },
         ),
-        ("Branch drop", format!("{:.4}", b.drop.max(0.0))),
+        ("Branch drop", format!("{:.3} m", b.drop.max(0.0))),
     ];
     if bends {
         // How far the branch droops below, or rises above, where it was

@@ -141,7 +141,7 @@ fn pilot_walks_across_rebuilt_ground_and_loses_blasted_support() {
             spec,
         )
         .unwrap();
-        state.pilots[0].body = Some(body);
+        state.pilots[0].set_on_foot(body);
         state.pilots[0].controls_armed = true;
         idle(&mut state, 120);
         let start = state.spaceling_snapshot(0).unwrap();
@@ -255,7 +255,7 @@ fn deposited_flag_footing_must_be_claimed_again_after_destruction_and_return() {
         let spec = SurfaceSortieState::spec();
         let hit = ground(&state, 0.0);
         let standing = hit.point + Vec2::Y * (spec.half_height() + 0.05);
-        state.pilots[0].body = Some(
+        state.pilots[0].set_on_foot(
             SpacelingAssembly::insert(
                 &mut state.world.physics.world,
                 pilot_physics_id(PlayerId::PLAYER_1),
@@ -294,7 +294,7 @@ fn deposited_flag_footing_must_be_claimed_again_after_destruction_and_return() {
 
         // Keep the claimant away while material returns: deposition must never
         // restore ownership merely because the old flag's footing reappears.
-        let body = state.pilots[0].body.as_ref().unwrap().body();
+        let body = state.pilots[0].body().unwrap().body();
         state
             .world
             .physics

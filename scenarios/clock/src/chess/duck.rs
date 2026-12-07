@@ -3,14 +3,14 @@
 //! The duck carries the packed board to its place and away again, and plays
 //! from its seat in the room beside it. It is the Clock's duck in another
 //! role: the same round body under the same silhouette, walking with the
-//! same actuator. Nothing of a duck's own visit comes with it. It has no
-//! course and no doors in the arena, it keeps the size the board gives it,
-//! and nobody takes it over.
+//! same actuator, at the pace a duck of its size keeps at the room's pull.
+//! Nothing of a duck's own visit comes with it. It has no course and no
+//! doors in the arena, it keeps the size the board gives it, and nobody
+//! takes it over.
 //!
 //! Its body is a disc in the arena, in the chess visit's claim. Like the
-//! crow's it feels none of the world's gravity, so that whoever sets the
-//! world's does not change how it walks. Over the floor its controller
-//! brings its own pull, and the floor holds it up. Beyond the edge of the
+//! crow's it feels none of the world's gravity. Over the floor its controller
+//! brings the room's pull, and the floor holds it up. Beyond the edge of the
 //! view, where there is no floor, it brings none and the duck walks level.
 //! Before each step the controller steers the body toward where the duck is
 //! going. The step moves it, and whatever it meets stops it, pushes it or is
@@ -96,7 +96,7 @@ const DOOR_OPEN: u64 = DOOR_OPENING * DOOR_CLOSING;
 pub const LOWER_TICKS: u64 = 24;
 pub const TURN_TICKS: u64 = 36;
 /// How much of its remaining way the duck would cover in a second as it
-/// comes to a stop, so that it slows into its place.
+/// comes to a stop, so that it slows into its place, at its full pace.
 const APPROACH: f32 = 10.0;
 /// How near its place the duck is to have arrived, in radii.
 const ARRIVED: f32 = 0.1;
@@ -104,7 +104,8 @@ const ARRIVED: f32 = 0.1;
 /// takes with nothing in the way, and this many ticks more.
 const LATE: f32 = 1.5;
 const LATE_TICKS: u64 = 2 * FIXED_HZ as u64;
-/// How fast the duck's feet go, in radii a second, for it to be walking.
+/// How fast the duck's feet go, in radii a second at its full pace, for it
+/// to be walking.
 const WALKING: f32 = 0.1;
 /// How far below the ground the middle of the duck's body is, in radii, for
 /// it to have fallen out of the scene.
@@ -245,7 +246,7 @@ impl Duck {
             ),
             "the duck enters the arena once"
         );
-        let movement = Movement::new(view[1] - view[0], radius);
+        let movement = Movement::new(view[1] - view[0], radius, crate::arena::gravity(layout));
         let mut duck = Self {
             side,
             toward,
@@ -450,7 +451,7 @@ impl Duck {
             return;
         }
         let away = self.heading() - self.position.x;
-        let speed = (away.abs() * APPROACH).min(self.movement.walk_speed);
+        let speed = (away.abs() * APPROACH * self.movement.pace).min(self.movement.walk_speed);
         let command = Command {
             gait: Gait::Pace(speed / self.movement.run_speed),
             direction: if away == 0.0 { 0.0 } else { away.signum() },
@@ -554,7 +555,7 @@ impl Duck {
 
     /// Whether the duck's feet are moving.
     fn walking(&self) -> bool {
-        self.present && self.velocity.x.abs() > self.radius * WALKING
+        self.present && self.velocity.x.abs() > self.radius * WALKING * self.movement.pace
     }
 
     /// How far each of the duck's feet is from where it rests, in the pixels

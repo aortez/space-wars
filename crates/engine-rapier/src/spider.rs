@@ -37,13 +37,8 @@ const FIRST_LINE_ROLE: u32 = 40;
 const TOUCH: f32 = 0.05;
 /// The steady pull, in body weights, that keeps feet on a held surface.
 const PRESS: f32 = 0.25;
-/// How quickly a held surface within reach is closed with, in seconds.
-const CLOSE_SECONDS: f32 = 0.1;
 /// Share of a velocity error the legs take out in one tick.
 const RESPONSE: f32 = 0.5;
-/// How long a spider that lost or let slip its hold waits before catching
-/// again, in seconds, so a hold at its limit does not flicker.
-const REARM_SECONDS: f32 = 0.15;
 /// A surface ahead is one whose normal opposes the crawl at least this much.
 const AHEAD: f32 = -0.5;
 /// A line within this many radii of its length is taut.
@@ -98,6 +93,12 @@ pub struct SpiderSpec {
     pub silk_damping: f32,
     /// The most a line stretches before it holds fast.
     pub silk_give: f32,
+    /// How quickly the legs close with a held surface within reach, in
+    /// seconds.
+    pub close_seconds: f32,
+    /// How long a spider that lost or let slip its hold waits before catching
+    /// again, in seconds, so a hold at its limit does not flicker.
+    pub rearm_seconds: f32,
 }
 
 impl SpiderSpec {
@@ -122,6 +123,8 @@ impl SpiderSpec {
             silk_stretch: 0.25,
             silk_damping: 0.7,
             silk_give: 5.0,
+            close_seconds: 0.1,
+            rearm_seconds: 0.15,
         }
     }
 
@@ -143,6 +146,8 @@ impl SpiderSpec {
             self.pay_out_speed,
             self.silk_stretch,
             self.silk_give,
+            self.close_seconds,
+            self.rearm_seconds,
         ];
         positive
             .iter()

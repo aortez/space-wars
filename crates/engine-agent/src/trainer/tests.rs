@@ -456,7 +456,7 @@ fn score(courses: &[[DuckCase; 2]], genome: &C3Genome) -> Score {
 fn only_a_training_winner_that_beat_the_champion_is_re_checked() {
     let root = tempfile::tempdir().unwrap();
     let config = TrainerConfig {
-        seed: 18,
+        seed: 2,
         population: 4,
         tournament: 2,
         cases_per_generation: 1,

@@ -6,8 +6,8 @@ use engine_rapier::world::{
     PhysicsWorld,
 };
 use engine_water::{
-    Boundary, PoolGeometry, PoolSpec, SolidBox, SplashConfig, SplashVariation, WaterError,
-    WaterWorld,
+    Boundary, PoolGeometry, PoolSpec, SolidBox, SplashConfig, SplashVariation, WaterConfig,
+    WaterError, WaterWorld,
 };
 
 use crate::layout::Layout;
@@ -17,15 +17,35 @@ mod retained;
 pub(crate) const MAX_COLUMNS: usize = 64;
 
 /// Varied Lively, selected in the drain testbed. An event seed changes the fan
-/// without consuming Rain's source RNG or Meltdown's material RNG.
-pub(crate) fn drain_splash(seed: u64) -> SplashConfig {
+/// without consuming Rain's source RNG or Meltdown's material RNG. At the
+/// room's old pull it needed water at 24 units a second and came every 0.25 to
+/// 0.55 s; both are slowed by 2.17 as the water is on the cabinet, and go with
+/// the room's pace at `layout`.
+pub(crate) fn drain_splash(seed: u64, layout: Layout) -> SplashConfig {
+    let pace = f64::from(layout.room_pace());
     SplashConfig {
-        interval: 0.25,
+        min_speed: 11.1 * pace,
+        interval: 0.54 / pace,
         variation: Some(SplashVariation {
             seed,
-            max_interval: 0.55,
+            max_interval: 1.19 / pace,
         }),
         ..SplashConfig::default()
+    }
+}
+
+/// Water that falls at the room's pull. The engine's damping and speed limit
+/// were set for the room's old pull of 400 units a second squared, 85 m/s² on
+/// the cabinet; they are 0.8 and 1000 slowed by sqrt(85 / 18), 2.17, so that
+/// the water keeps its shape at the world's 18 m/s², and go with the room's
+/// pace on another display.
+pub(crate) fn water_config(layout: Layout) -> WaterConfig {
+    let pace = f64::from(layout.room_pace());
+    WaterConfig {
+        gravity: f64::from(crate::arena::gravity(layout)),
+        damping: 0.369 * pace,
+        max_speed: 461.0 * pace,
+        ..WaterConfig::default()
     }
 }
 
@@ -264,7 +284,11 @@ impl ResponsiveFloor {
             })
             .map(|(_, p)| p.volume)
             .sum();
-        let next = self.next_opening(dt, hull, incoming_volume);
+        // Stay below the engine's quasi-static movement bound, including the
+        // change in slope caused by horizontal retraction of the inner edge.
+        let safe_step =
+            water.gravity() * dt * dt * 0.4 / s.max_drop * (1.0 - s.max_gap / s.half_width);
+        let next = self.next_opening(dt, hull, incoming_volume, safe_step);
         if (next - self.opening).abs() > 1e-9 {
             match s.apply(water, next, dt) {
                 Ok(()) => self.opening = next,
@@ -278,10 +302,18 @@ impl ResponsiveFloor {
     /// Close at the same bounded speed and keep the passage clear of its hull.
     pub fn step_dry(&mut self, dt: f64, hull: Option<(Vec2, f64)>) {
         self.load = 0.0;
-        self.opening = self.next_opening(dt, hull, 0.0);
+        // No water rides the panels, so only their own speeds bound them.
+        self.opening = self.next_opening(dt, hull, 0.0, f64::INFINITY);
     }
 
-    fn next_opening(&mut self, dt: f64, hull: Option<(Vec2, f64)>, incoming_volume: f64) -> f64 {
+    /// The opening after this step, which moves it by at most `safe_step`.
+    fn next_opening(
+        &mut self,
+        dt: f64,
+        hull: Option<(Vec2, f64)>,
+        incoming_volume: f64,
+        safe_step: f64,
+    ) -> f64 {
         let s = self.shape;
         self.filtered_load += (self.load - self.filtered_load) * dt / (0.35 + dt);
         let mut target = if self.load < 1e-6 && self.filtered_load < 1e-4 {
@@ -311,13 +343,16 @@ impl ResponsiveFloor {
                 self.clearance_holds += 1;
             }
         }
-        // Stay below the engine's quasi-static movement bound, including the
-        // change in slope caused by horizontal retraction of the inner edge.
-        let safe_step = 400.0 * dt * dt * 0.4 / s.max_drop * (1.0 - s.max_gap / s.half_width);
         let speed = if target > self.opening { 0.16 } else { 0.06 };
-        self.opening
-            + (target - self.opening)
-                .clamp(-(speed * dt).min(safe_step), (speed * dt).min(safe_step))
+        let limit = (speed * dt).min(safe_step);
+        let next = self.opening + (target - self.opening).clamp(-limit, limit);
+        // The panels move only by more than 1e-9: land on the target rather
+        // than stop a rounding residue short of it, which they then keep.
+        if (target - next).abs() <= 1e-9 {
+            target
+        } else {
+            next
+        }
     }
 
     /// The passive and player duck use identical panel poses and persistent IDs.

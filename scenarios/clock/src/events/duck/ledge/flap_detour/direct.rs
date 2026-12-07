@@ -5,12 +5,18 @@ use engine_rapier::world::{BallCastOptions, BallCastStatus, CollisionGroups};
 
 // Observe a settled ordinary spawn before surveying at most 60 candidates
 // (four launch ticks × fifteen steering delays), each at most 58 free steps.
-const SETTLE_TICKS: u64 = 12;
-const LAST_LAUNCH_TICK: u64 = 16;
-const LAST_LANDING_TICK: u64 = 58;
-const LANDING_GRACE_TICKS: u64 = 16;
-const STABLE_CONTACT_TICKS: u8 = 3;
-const MAX_SAMPLES: usize = 64;
+// These are ticks at the duck's full pace, and it takes as many more at its
+// own as its pace is slower.
+const SETTLE_TICKS: u32 = 12;
+const LAST_LAUNCH_TICK: u32 = 16;
+const FIRST_APPROACH_TICK: u32 = 16;
+const LAST_APPROACH_TICK: u32 = 30;
+const LAST_LANDING_TICK: u32 = 58;
+const LANDING_GRACE_TICKS: u32 = 16;
+const STABLE_CONTACT_TICKS: u32 = 3;
+// The longest flight's free steps at under half the duck's full pace. A
+// prediction that would take more ends without a landing.
+const MAX_SAMPLES: usize = 128;
 
 #[derive(Clone, Copy)]
 pub(super) struct Plan {
@@ -41,11 +47,12 @@ impl DuckEvent {
             jump: false,
         };
         if self.ledge.detour.stats.phase == DetourPhase::Pending {
-            if self.ledge.detour.age > SETTLE_TICKS {
+            let settle = self.paced(SETTLE_TICKS);
+            if self.ledge.detour.age > settle {
                 self.finish_flap_detour(Outcome::Expired);
                 return None;
             }
-            if self.ledge.detour.age < SETTLE_TICKS || !self.grounded(world) {
+            if self.ledge.detour.age < settle || !self.grounded(world) {
                 return Some(still());
             }
             let Some((plan, landing)) = self.plan_direct_flap(world, water) else {
@@ -61,7 +68,7 @@ impl DuckEvent {
             self.ledge.detour.stats.phase = DetourPhase::Approaching;
         }
         let mut plan = self.ledge.detour.direct.unwrap();
-        if self.ledge.detour.age > plan.landing + LANDING_GRACE_TICKS
+        if self.ledge.detour.age > plan.landing + self.paced(LANDING_GRACE_TICKS)
             || self.door_panels()[0].is_none()
         {
             self.finish_flap_detour(Outcome::Expired);
@@ -74,7 +81,7 @@ impl DuckEvent {
             0
         };
         self.ledge.detour.direct = Some(plan);
-        if plan.contacts >= STABLE_CONTACT_TICKS {
+        if u32::from(plan.contacts) >= self.movement.ticks(STABLE_CONTACT_TICKS) {
             let motion = world.motion(DUCK_BODY).unwrap();
             plan.perch_x = motion.position.x;
             self.ledge.detour.direct = Some(plan);
@@ -125,7 +132,9 @@ impl DuckEvent {
     fn direct_command(&self, position: Vec2, target: f32, jump: bool) -> Command {
         let distance = (target - position.x) * self.direction;
         Command {
-            gait: Gait::Pace((distance.abs() * 16.0 / self.movement.run_speed).min(1.0)),
+            gait: Gait::Pace(
+                (distance.abs() * 16.0 * self.movement.pace / self.movement.run_speed).min(1.0),
+            ),
             direction: distance.signum(),
             jump,
         }
@@ -148,7 +157,7 @@ impl DuckEvent {
             world.body_kind(body),
             Some(BodyKind::Fixed | BodyKind::KinematicPosition)
         ) || pose.angle.abs() > 0.001
-            || motion.linear_velocity.length() > r * 0.1
+            || motion.linear_velocity.length() > r * 0.1 * self.movement.pace
             || !(5.7 * r..=6.3 * r).contains(&self.position(world)?.x)
         {
             return None;
@@ -202,13 +211,14 @@ impl DuckEvent {
         );
         let target_x = (panel.center() + local.rotate_radians(panel.angle)).x;
         for launch in SETTLE_TICKS + 1..=LAST_LAUNCH_TICK {
-            for approach in 16..=30 {
+            let launch = self.paced(launch);
+            for approach in FIRST_APPROACH_TICK..=LAST_APPROACH_TICK {
                 if launch <= self.ledge.detour.age {
                     continue;
                 }
                 let plan = Plan {
                     launch,
-                    approach,
+                    approach: self.paced(approach),
                     landing: 0,
                     target_x,
                     perch_x: target_x,
@@ -233,10 +243,11 @@ impl DuckEvent {
         let mut points = [Vec2::ZERO; MAX_SAMPLES];
         points[0] = position;
         let mut len = 1;
-        for tick in self.ledge.detour.age..=LAST_LANDING_TICK {
+        let step = self.flap_step();
+        for tick in self.ledge.detour.age..=self.paced(LAST_LANDING_TICK) {
             if tick > self.ledge.detour.age {
-                let requested = (1.0 - tick.saturating_sub(20) as f32 / 24.0).max(0.0);
-                let next_open = open + (requested - open).clamp(-1.0 / 24.0, 1.0 / 24.0);
+                let requested = self.entrance_request(tick);
+                let next_open = open + (requested - open).clamp(-step, step);
                 let next_open = if (next_open - requested).abs() < 1e-6 {
                     requested
                 } else {
@@ -264,6 +275,9 @@ impl DuckEvent {
                 self.direct_command(position, plan.target_x, tick == plan.launch)
             };
             position = self.direct_flight_step(position, &mut velocity, &command);
+            if len == MAX_SAMPLES {
+                return None;
+            }
             points[len] = position;
             len += 1;
             let local = (position - panel.center()).rotate_radians(-panel.angle);
@@ -280,11 +294,13 @@ impl DuckEvent {
                 let normal = (delta / delta.length()).rotate_radians(panel.angle);
                 // A slow, mostly upward contact is only a candidate. Real
                 // contacts must settle before the perch timer starts; corner
-                // glances or bounces cannot complete the detour.
+                // glances or bounces cannot complete the detour. A faster
+                // arrival rides up the tilted cap and off it, as one at 0.8 of
+                // the run speed does at 4:3.
                 if local.y < half.y
                     || normal.y < 0.9
                     || velocity.dot(normal) >= 0.0
-                    || velocity.length() > self.movement.run_speed * 0.85
+                    || velocity.length() > self.movement.run_speed * 0.75
                 {
                     return None;
                 }
@@ -316,6 +332,8 @@ impl DuckEvent {
         prediction: &Prediction,
         landing: Return,
     ) -> bool {
+        // Check the path as often along it as at the duck's full pace.
+        let stride = self.paced(4);
         let mut previous = prediction.points[0];
         for (i, point) in prediction.points[..prediction.len]
             .iter()
@@ -323,7 +341,7 @@ impl DuckEvent {
             .enumerate()
             .skip(1)
         {
-            if i % 4 == 0 || i == prediction.len - 1 {
+            if (i as u64).is_multiple_of(stride) || i == prediction.len - 1 {
                 if !self.direct_clear_segment(world, previous, point, landing) {
                     return false;
                 }
@@ -333,10 +351,10 @@ impl DuckEvent {
         let mut position = prediction.perch;
         let mut velocity = Vec2::ZERO;
         previous = position;
-        for tick in 0..90 {
+        for tick in 0..self.paced(90) {
             let command = self.detour_return_command(position, landing, tick == 0);
             position = self.direct_flight_step(position, &mut velocity, &command);
-            if tick % 4 == 3 || (velocity.y < 0.0 && position.y <= landing.center.y) {
+            if tick % stride == stride - 1 || (velocity.y < 0.0 && position.y <= landing.center.y) {
                 if !self.direct_clear_segment(world, previous, position, landing) {
                     return false;
                 }

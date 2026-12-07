@@ -282,7 +282,10 @@ fn a_support_that_leaves_or_is_replaced_is_let_go_and_never_inherited() {
             // Only a fresh catch, counted and after the pause any lost hold
             // takes, holds the new beam.
             let ticks = run.until(30, grip(), |s| s.support.is_some()).unwrap();
-            assert!(ticks as f32 * DT >= REARM_SECONDS, "{ticks}");
+            assert!(
+                ticks as f32 * DT >= run.spider.spec().rearm_seconds,
+                "{ticks}"
+            );
             assert_eq!(run.state().counts.catches, 2);
         } else {
             let next = run.tick(grip());
@@ -493,12 +496,11 @@ fn a_crowd_of_sensors_costs_no_more_than_the_bound() {
 fn rounding_a_corner_too_fast_for_the_grip_parts_the_legs_from_it() {
     let scale = CLOCK;
     let shelf = PhysicsId::new(7);
-    // A quick spider with enough grip to hang still from any face, upside
-    // down included, but not to swing round the shelf's lower corner at its
-    // full speed as well.
+    // A spider with enough grip to hang still from any face, upside down
+    // included, but not to swing round the shelf's lower corner at its full
+    // speed as well.
     let spec = SpiderSpec {
         grip: 1.3,
-        crawl_speed: 10.0,
         ..SpiderSpec::new(scale.r, scale.g)
     };
     for (speed, parts) in [(1.0, true), (0.5, false)] {

@@ -5,7 +5,7 @@ use engine_rapier::{
     spaceling::{
         SpacelingAssembly, SpacelingBalance, SpacelingControl, SpacelingSnapshot, SpacelingSpec,
     },
-    world::PhysicsId,
+    world::{BodyId as PhysicsBodyId, PhysicsId},
 };
 
 pub mod asteroids;
@@ -102,6 +102,17 @@ pub struct VehicleId(pub usize);
 pub enum PilotLocation {
     Aboard(VehicleId),
     OnFoot,
+}
+
+/// What a pilot occupies. Only a pilot out on foot has an external body.
+// There is one per pilot, so the body is inline rather than boxed.
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone)]
+enum Occupancy {
+    /// Out on foot, in its external body.
+    OnFoot(SpacelingAssembly),
+    /// Aboard its own ship, or the escape pod that ship became.
+    Ship,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -231,11 +242,13 @@ pub(super) struct SurfacePilot {
     rebuild_support_alignment: bool,
     id: SpacelingId,
     pub(super) owner: PlayerId,
+    /// The pilot's own ship, or the escape pod it became, regardless of what
+    /// the pilot occupies.
     vehicle: VehicleId,
     /// Approach frame, not proof of contact or permission to board/repair.
     planet: usize,
     travel_enabled: bool,
-    body: Option<SpacelingAssembly>,
+    occupancy: Occupancy,
     control: SpacelingControl,
     gravity: Vec2,
     facing: f32,
@@ -252,7 +265,7 @@ impl SurfacePilot {
             vehicle: VehicleId(owner.index()),
             planet,
             travel_enabled,
-            body: None,
+            occupancy: Occupancy::Ship,
             control: SpacelingControl::default(),
             gravity: Vec2::ZERO,
             facing: 1.0,
@@ -301,7 +314,7 @@ impl SurfacePilot {
         angle: f32,
     ) -> Self {
         let mut pilot = Self::new(owner, 0, false);
-        pilot.body = Some(
+        pilot.set_on_foot(
             SpacelingAssembly::insert(
                 &mut world.physics.world,
                 pilot_physics_id(pilot.owner),
@@ -312,6 +325,49 @@ impl SurfacePilot {
             .expect("passive pilot admission"),
         );
         pilot
+    }
+
+    /// The pilot's external body, while it is out on foot.
+    fn body(&self) -> Option<&SpacelingAssembly> {
+        match &self.occupancy {
+            Occupancy::OnFoot(body) => Some(body),
+            Occupancy::Ship => None,
+        }
+    }
+
+    fn body_mut(&mut self) -> Option<&mut SpacelingAssembly> {
+        match &mut self.occupancy {
+            Occupancy::OnFoot(body) => Some(body),
+            Occupancy::Ship => None,
+        }
+    }
+
+    fn on_foot(&self) -> bool {
+        matches!(self.occupancy, Occupancy::OnFoot(_))
+    }
+
+    /// Whether the pilot is aboard its own ship, or the pod that ship became.
+    pub(super) fn aboard_ship(&self) -> bool {
+        matches!(self.occupancy, Occupancy::Ship)
+    }
+
+    /// Puts the pilot out on foot in `body`, its external body.
+    fn set_on_foot(&mut self, body: SpacelingAssembly) {
+        debug_assert!(!self.on_foot(), "the pilot already has an external body");
+        self.occupancy = Occupancy::OnFoot(body);
+    }
+
+    /// Takes the pilot aboard its own ship if it is out on foot, and returns
+    /// the external body it leaves, for the caller to take out of the physics
+    /// world. A pilot anywhere else stays where it is.
+    fn board_ship(&mut self) -> Option<SpacelingAssembly> {
+        match std::mem::replace(&mut self.occupancy, Occupancy::Ship) {
+            Occupancy::OnFoot(body) => Some(body),
+            other => {
+                self.occupancy = other;
+                None
+            }
+        }
     }
 
     pub(super) fn render_comparison(
@@ -334,7 +390,7 @@ impl SurfacePilot {
         &self,
         physics: &physics::SpacewarsPhysics,
     ) -> Option<SpacelingSnapshot> {
-        self.body.as_ref()?.snapshot(&physics.world)
+        self.body()?.snapshot(&physics.world)
     }
 
     pub(super) fn apply_gravity_and_control(
@@ -343,7 +399,7 @@ impl SurfacePilot {
         velocity_delta: Vec2,
         dt: f32,
     ) {
-        if let Some(body) = self.body.as_mut() {
+        if let Occupancy::OnFoot(body) = &mut self.occupancy {
             self.gravity = velocity_delta / dt;
             body.apply_control_with_queries(
                 &mut physics.world,
@@ -464,10 +520,20 @@ impl SurfaceSortieState {
     }
 
     pub fn location(&self, player: usize) -> PilotLocation {
-        if self.pilots[player].body.is_some() {
-            PilotLocation::OnFoot
-        } else {
-            PilotLocation::Aboard(self.pilots[player].vehicle)
+        let pilot = &self.pilots[player];
+        match pilot.occupancy {
+            Occupancy::OnFoot(_) => PilotLocation::OnFoot,
+            Occupancy::Ship => PilotLocation::Aboard(pilot.vehicle),
+        }
+    }
+
+    /// The physics body that carries `pilot`: its external body while it is
+    /// out on foot, or the body of its ship, or of the escape pod that ship
+    /// became, while it is aboard.
+    fn occupied_body(&self, pilot: &SurfacePilot) -> PhysicsBodyId {
+        match &pilot.occupancy {
+            Occupancy::OnFoot(body) => body.body(),
+            Occupancy::Ship => self.world.physics.ship_body(pilot.vehicle.0),
         }
     }
 
@@ -618,23 +684,9 @@ impl SurfaceSortieState {
     }
 
     fn spec() -> SpacelingSpec {
-        let defaults = SpacelingSpec::default();
         SpacelingSpec {
             collision_groups: physics::spaceling_collision_groups(),
-            radius: spaceling_geometry::RADIUS,
-            half_segment: spaceling_geometry::HALF_SEGMENT,
-            // Scale turning with the suit and reserve enough acceleration for
-            // ordinary contacts across the playable range of surface gravity.
-            max_angular_speed: defaults.max_angular_speed / spaceling_geometry::SCALE,
-            angular_acceleration: defaults.angular_acceleration * 2.0 / spaceling_geometry::SCALE,
-            // The smaller body spins faster over the same uneven ground.
-            // Keep the same peripheral speed threshold for a tumbling impact.
-            balance: engine_rapier::spaceling::SpacelingBalanceSpec {
-                knockdown_angular_speed: defaults.balance.knockdown_angular_speed
-                    / spaceling_geometry::SCALE,
-                ..defaults.balance
-            },
-            ..defaults
+            ..SpacelingSpec::default()
         }
     }
 
@@ -731,48 +783,48 @@ impl SurfaceSortieState {
         if readiness != TransferResult::Ready {
             return readiness;
         }
-        if self.pilots[player].body.is_some() {
-            // The creature remains alive/owned; only its external physical
-            // representation disappears while it occupies the existing ship.
-            if let Some(pack) = self.pilots[player]
-                .body
-                .as_ref()
-                .and_then(|body| body.jetpack())
-            {
-                self.pilots[player].jetpack_charge = Some(pack.charge);
+        match self.pilots[player].occupancy {
+            Occupancy::OnFoot(_) => {
+                // The creature remains alive/owned; only its external
+                // physical representation disappears while it occupies the
+                // existing ship.
+                let body = self.pilots[player].board_ship().expect("pilot on foot");
+                if let Some(pack) = body.jetpack() {
+                    self.pilots[player].jetpack_charge = Some(pack.charge);
+                }
+                self.world
+                    .physics
+                    .world
+                    .remove_entity(pilot_physics_id(self.pilots[player].owner));
+                TransferResult::Boarded
             }
-            self.world
-                .physics
-                .world
-                .remove_entity(pilot_physics_id(self.pilots[player].owner));
-            self.pilots[player].body = None;
-            TransferResult::Boarded
-        } else {
-            let spec = Self::spec();
-            let up = self.access_up(player);
-            let position = self.access_position(player) + up * (spec.half_height() + 0.12);
-            let angle = rotation_for_direction(up);
-            let Some(mut body) = SpacelingAssembly::insert(
-                &mut self.world.physics.world,
-                pilot_physics_id(self.pilots[player].owner),
-                position,
-                angle,
-                spec,
-            ) else {
-                return TransferResult::ExitBlocked;
-            };
-            if let Some(charge) = self.pilots[player].jetpack_charge {
-                assert!(body.equip_jetpack(charge));
+            Occupancy::Ship => {
+                let spec = Self::spec();
+                let up = self.access_up(player);
+                let position = self.access_position(player) + up * (spec.half_height() + 0.12);
+                let angle = rotation_for_direction(up);
+                let Some(mut body) = SpacelingAssembly::insert(
+                    &mut self.world.physics.world,
+                    pilot_physics_id(self.pilots[player].owner),
+                    position,
+                    angle,
+                    spec,
+                ) else {
+                    return TransferResult::ExitBlocked;
+                };
+                if let Some(charge) = self.pilots[player].jetpack_charge {
+                    assert!(body.equip_jetpack(charge));
+                }
+                let surface = self.planet_motion(player);
+                self.world.physics.world.set_velocity(
+                    body.body(),
+                    motion::point_velocity(surface, position),
+                    surface.angular_velocity,
+                    true,
+                );
+                self.pilots[player].set_on_foot(body);
+                TransferResult::Exited
             }
-            let surface = self.planet_motion(player);
-            self.world.physics.world.set_velocity(
-                body.body(),
-                motion::point_velocity(surface, position),
-                surface.angular_velocity,
-                true,
-            );
-            self.pilots[player].body = Some(body);
-            TransferResult::Exited
         }
     }
 }
@@ -894,7 +946,8 @@ impl Scenario for SurfaceSortieScenario {
             }
             let pilot = &mut state.pilots[player];
             pilot.interact_was_held = input.interact_held;
-            let on_foot = pilot.body.is_some();
+            let on_foot = pilot.on_foot();
+            let aboard = pilot.aboard_ship();
             pilot.control = if on_foot {
                 SpacelingControl {
                     walk: effective.horizontal,
@@ -912,17 +965,17 @@ impl Scenario for SurfaceSortieScenario {
             } else {
                 None
             };
-            ship.set_thrust(if !on_foot && !ship.dead && pilot.controls_armed {
+            ship.set_thrust(if aboard && !ship.dead && pilot.controls_armed {
                 analog.map_or(f32::from(effective.primary_held), |a| a.thrust)
             } else {
                 0.0
             });
-            ship.set_turn(if on_foot || ship.dead {
+            ship.set_turn(if !aboard || ship.dead {
                 0.0
             } else {
                 effective.horizontal
             });
-            ship.set_brake(if !on_foot && !ship.dead && pilot.controls_armed {
+            ship.set_brake(if aboard && !ship.dead && pilot.controls_armed {
                 analog.map_or(f32::from(effective.brake_held), |a| a.brake)
             } else {
                 0.0
@@ -931,8 +984,7 @@ impl Scenario for SurfaceSortieScenario {
                 .combat
                 .as_ref()
                 .map_or(combat::SurfaceWeaponAction::default(), |c| c.input);
-            let armed =
-                pilot.controls_armed && !on_foot && !ship.dead && ship.form == ShipForm::Ship;
+            let armed = pilot.controls_armed && aboard && !ship.dead && ship.form == ShipForm::Ship;
             ship.set_laser(armed && weapons.laser);
             ship.set_cannon(armed && weapons.cannon);
         }

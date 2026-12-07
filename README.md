@@ -896,8 +896,8 @@ and do not certify gameplay input, audio or clean-machine compatibility.
 ## Raspberry Pi / kiosk launch
 
 The shared Pi 4/5 image launches the scenario selector fullscreen. Per-device
-profiles support HDMI, the existing HyperPixel kiosk, and a Pi 4 Picade X HAT
-cabinet. See [Picade bring-up and hardware profiles](docs/picade.md).
+profiles support HDMI, the existing HyperPixel kiosk, and a Picade X HAT
+cabinet on a Pi 4 or Pi 5. See [Picade bring-up and hardware profiles](docs/picade.md).
 
 ```sh
 engine-client --fullscreen --config-dir /var/lib/spacewars --renderer raster --raster-scale 1.0

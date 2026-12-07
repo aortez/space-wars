@@ -3,7 +3,7 @@
 //! post above the nearest hostile tank, out of the tank's reach, holds there
 //! on its brake, and burns the tank with its laser until its armor fails. The
 //! planet is then open, and the bot claims it as it claims any other.
-use super::keep_out::KEEP_OUT;
+use super::keep_out::{KEEP_OUT, within_ground_band};
 use super::*;
 use scenario_spacewars::{
     surface_sortie::{
@@ -23,7 +23,8 @@ const POST_RANGE: f32 = 160.0;
 const POST_SWING: f32 = 0.6;
 /// The nearest a ship lets the barrel come while it holds at its post. On
 /// its way there it keeps `KEEP_OUT`, and nearer, it flies straight away
-/// before anything else.
+/// before anything else. Near the ground it flies on as it otherwise would,
+/// and leaves once it is higher.
 const HOLD_KEEP_OUT: f32 = GUARD_RANGE + 8.0;
 /// A ship starts to hold once it is this near its post and this slow against
 /// the planet's turning ground, and flies back to the post once it has
@@ -321,7 +322,9 @@ impl MaterialMissionPilot {
             + limits.turn_speed / limits.turn_acceleration.max(0.1);
         let plunging = falling > 2.0 && altitude < falling * turning + falling * falling / 50.0;
         let away = (ship - tank.mount).normalized();
-        if reach < KEEP_OUT {
+        // Near the ground, a turn to leave could put the ship down on its
+        // side, as near any other tank.
+        if reach < KEEP_OUT && !within_ground_band(o) {
             self.telemetry.reason = Some("leaving the defender's reach");
             return self.leave_reach(o, tank, planet);
         }
@@ -336,13 +339,8 @@ impl MaterialMissionPilot {
         let near = radial.length() < height + ARC_REACH;
         if low && !over {
             self.telemetry.reason = Some("climbing clear of a planet");
-            let mut desired = p.planet.motion.velocity + lift * 18.0;
-            // Near the defender's planet, which the planet below may be
-            // closing on, the ship climbs no nearer the defender.
-            let closing = -(desired - frame).dot(away);
-            if near && closing > 0.0 {
-                desired += away * closing;
-            }
+            let defender = near.then_some((frame, away));
+            let desired = climbing_velocity(p.planet.motion.velocity, lift, defender);
             if near {
                 return self.steer(o, desired, plunging);
             }
@@ -413,6 +411,28 @@ impl MaterialMissionPilot {
         }
         self.guide_with_brake(o, desired, brake)
     }
+}
+
+/// The velocity at which a ship climbs clear of the planet below it, which
+/// moves at `below` and from which the ship's up is `lift`. Near the
+/// defender's planet, `defender`, given as that planet's turning ground at the
+/// ship and the way to the ship from the tank's barrel, it climbs no nearer
+/// the tank, as far as it can without sinking toward the ground below. Where
+/// it can't do both, it holds its height and lets that planet carry it toward
+/// the tank.
+fn climbing_velocity(below: Vec2, lift: Vec2, defender: Option<(Vec2, Vec2)>) -> Vec2 {
+    let mut desired = below + lift * 18.0;
+    if let Some((frame, away)) = defender {
+        let closing = -(desired - frame).dot(away);
+        if closing > 0.0 {
+            desired += away * closing;
+        }
+        let sinking = -(desired - below).dot(lift);
+        if sinking > 0.0 {
+            desired += lift * sinking;
+        }
+    }
+    desired
 }
 
 /// Whether a ship working round a planet's center `center` at `height`, from

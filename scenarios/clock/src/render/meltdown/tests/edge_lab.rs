@@ -128,7 +128,7 @@ fn opposed_outfalls_are_conservative_bounded_and_replayable() {
                             < s.injected * 1e-10
                     );
                     assert_eq!(s.capacity_limited_ticks, 0);
-                    assert!(s.parcels <= 256);
+                    assert!(s.parcels <= 556);
                     for (i, p) in a.water.parcels().iter().enumerate() {
                         if let Some(ribbon) = a.water.spill_ribbon(i) {
                             let rendered: f64 = ribbon.quads().iter().map(|q| area(q)).sum();

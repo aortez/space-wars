@@ -4,7 +4,7 @@
 //! budgets beside residents they leave alone, a run's world and a refusal
 //! are accounted for, and the profiles bring the spider in or keep it out.
 
-use super::visit::{LONGEST, Visit, gone, preview, run, spider, visited};
+use super::visit::{Visit, gone, preview, run, spider, visited};
 use super::*;
 use engine_common::{ClockSpiderHold, ClockSpiderPhase, RenderPrimitive};
 
@@ -39,7 +39,7 @@ fn the_drawn_line_is_the_physics_line_and_nothing_remains_after_departure() {
     preview(&mut state, ClockEventKind::Spider);
     let mut lines_seen = 0;
     let mut shots_seen = 0;
-    let visit = run(&mut state, LONGEST, |state| {
+    let visit = run(&mut state, |state| {
         let fixture = state.spider_fixture_state().expect("the fixture");
         let drawn = drawn_lines(state);
         let mut expected = Vec::new();
@@ -102,7 +102,7 @@ fn the_spider_stays_on_the_drawn_face_while_the_digits_slide_under_it() {
     let mut checked = 0;
     let mut rode_ticks = 0;
     let mut let_go = None;
-    let visit = run(&mut state, LONGEST, |state| {
+    let visit = run(&mut state, |state| {
         let published = spider(state);
         // A cell above the bottom row, so the old glyph carries the spider
         // down a while before the band's edge takes it off: a bottom cell
@@ -229,7 +229,7 @@ fn visits_repeat_within_their_budgets_and_leave_the_residents_alone() {
         let id = spider(&state).visit_id;
         let steps_before = state.arena_accounting().steps;
         let mut ticks = 0;
-        let visit: Visit = run(&mut state, LONGEST, |state| {
+        let visit: Visit = run(&mut state, |state| {
             ticks += 1;
             let arena = state.arena_state();
             let claim = arena
@@ -282,7 +282,7 @@ fn a_visit_makes_the_run_its_world_and_a_refused_one_changes_nothing() {
     preview(&mut state, ClockEventKind::Spider);
     assert_eq!(state.arena_accounting().worlds, 1);
     let steps = state.arena_accounting().steps;
-    let visit = run(&mut state, LONGEST, |_| {});
+    let visit = run(&mut state, |_| {});
     assert_eq!(state.spider_accounting().departed, 1, "{visit:?}");
     assert_eq!(state.arena_accounting().steps, steps + visit.ticks);
     assert_eq!(state.arena_accounting().worlds, 1);
@@ -350,7 +350,7 @@ fn off_keeps_the_spider_out_and_calm_brings_it_in() {
     assert_eq!(state.spider_accounting().admitted, 0);
     preview(&mut state, ClockEventKind::Spider);
     assert!(state.spider_state().is_some(), "manual admission while Off");
-    let visit = run(&mut state, LONGEST, |_| {});
+    let visit = run(&mut state, |_| {});
     assert_eq!(state.spider_accounting().departed, 1, "{visit:?}");
     gone(&state, 0);
 
@@ -396,7 +396,7 @@ fn probe_route_envelope() {
             for seed in 0..6u64 {
                 let mut state = visited(aspect, font, seed);
                 preview(&mut state, ClockEventKind::Spider);
-                let visit = run(&mut state, LONGEST, |_| {});
+                let visit = run(&mut state, |_| {});
                 let last = visit.last.unwrap();
                 departed += state.spider_accounting().departed;
                 swung += u32::from(last.swings > 0);

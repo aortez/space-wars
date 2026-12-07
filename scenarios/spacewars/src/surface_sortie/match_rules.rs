@@ -354,7 +354,7 @@ fn damage_targets(
     let ship = &world.ships[pilot.vehicle.0];
     let matched = pilot.vitals.is_some();
     [
-        (matched && pilot.body.is_some()).then_some((
+        (matched && pilot.on_foot()).then_some((
             MechanicalEntity::Spaceling(pilot.owner.index()),
             ON_FOOT_EXPOSURE,
         )),
@@ -515,6 +515,7 @@ pub(crate) fn apply_contacts(
                 };
                 let before = pilot.vitals.unwrap().health;
                 damage_target(world, pilot, entity, amount, cause);
+                let on_foot = pilot.on_foot();
                 let vitals = pilot.vitals.as_mut().unwrap();
                 if vitals.health < before {
                     let (other_kind, other_id) = match other {
@@ -547,7 +548,7 @@ pub(crate) fn apply_contacts(
                             })
                     };
                     vitals.last_damage.as_mut().unwrap().contact = Some(PilotDamageContact {
-                        on_foot: pilot.body.is_some(),
+                        on_foot,
                         other_kind,
                         other_id,
                         point: contact.point,

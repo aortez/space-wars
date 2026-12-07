@@ -2,7 +2,9 @@
 //! once between `prepare_step` and `finish_step`, alongside its other actors.
 //!
 //! Placement maps Scorched's native coordinates into the host's physical units.
-//! Both use downward gravity. Contact fracture requires event collection.
+//! The host's world pulls straight down at Scorched's gravity at the
+//! placement's scale, as the duel's own would. Contact fracture requires event
+//! collection.
 //!
 //! The tanks' contacts charge their armor in a world where
 //! [`capture_contacts`] has turned capture on, as `armor::contacts` describes.
@@ -398,43 +400,23 @@ impl HostedDuel {
         }
         config.demo = true;
         let duel = Duel::insert(world, config, seed, placement);
-        let state = Self {
+        Ok(Self {
             duel,
             prepared: false,
             retired: false,
-        };
-        state.sync_gravity(world);
-        Ok(state)
+        })
     }
 
-    fn gravity(world: &PhysicsWorld, spatial_scale: f32) -> Result<f32, HostError> {
+    /// Whether `world` pulls as the duel's own world would at `spatial_scale`:
+    /// straight down at Scorched's gravity times the scale. The duel shares no
+    /// other, so its bodies fall as they would at home.
+    fn gravity(world: &PhysicsWorld, spatial_scale: f32) -> Result<(), HostError> {
         let gravity = world.gravity();
-        let scale = GRAVITY * spatial_scale / -gravity.y;
-        if gravity.x != 0.0
-            || !gravity.y.is_finite()
-            || gravity.y >= 0.0
-            || !scale.is_finite()
-            || scale <= 0.0
-        {
-            Err(HostError::Gravity)
+        let own = GRAVITY * spatial_scale;
+        if gravity.x == 0.0 && (gravity.y + own).abs() <= own * 1.0e-5 {
+            Ok(())
         } else {
-            Ok(scale)
-        }
-    }
-
-    /// The gravity scale that gives a body in `world` the duel's own fall, as
-    /// the duel's dirt has, for a host's scenery.
-    pub fn gravity_scale(&self, world: &PhysicsWorld) -> f32 {
-        Self::gravity(world, self.duel.placement.scale).expect("admitted downward gravity")
-    }
-
-    fn sync_gravity(&self, world: &mut PhysicsWorld) {
-        let scale =
-            Self::gravity(world, self.duel.placement.scale).expect("admitted downward gravity");
-        for body in self.body_ids() {
-            if world.gravity_scale(body) != Some(scale) {
-                world.set_gravity_scale(body, scale, false);
-            }
+            Err(HostError::Gravity)
         }
     }
 
@@ -459,7 +441,6 @@ impl HostedDuel {
             return Err(HostError::StepOrder);
         }
         Self::gravity(world, self.duel.placement.scale)?;
-        self.sync_gravity(world);
         let drives = self.duel.prepare_controls(world, 0.0);
         self.prepared = true;
         Ok(drives)
@@ -507,7 +488,6 @@ impl HostedDuel {
         }
         Self::gravity(world, self.duel.placement.scale)?;
         self.duel.finish_step(world, recipients, surfaces);
-        self.sync_gravity(world);
         self.prepared = false;
         Ok(())
     }
@@ -796,7 +776,6 @@ impl HostedDuel {
         duel.retired[slot] = None;
         duel.bots[slot] = Default::default();
         duel.driving[slot] = driving::TankDrive::new(at);
-        self.sync_gravity(world);
         Ok(())
     }
 

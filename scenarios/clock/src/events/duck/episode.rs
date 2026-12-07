@@ -112,6 +112,7 @@ impl DuckEpisode {
                 None,
                 1.0,
                 OPENING_TICKS + EXIT_DELAY_TICKS,
+                &visit.movement,
             ));
         }
         Ok(Self {
@@ -267,17 +268,25 @@ mod tests {
         Some((duck.position(world)?.x, duck.width, duck.exit_visible()))
     }
 
-    /// A Platforms course that `lap` completes from both entrances.
-    const LAP_SEED: u64 = 8;
+    /// A Platforms course that `lap` completes from both entrances, and that
+    /// a duck walking in without jumping falls from.
+    const LAP_SEED: u64 = 66;
+
+    /// `ticks` at the duck's full pace, at the visit's pace.
+    fn paced(episode: &DuckEpisode, ticks: u32) -> u64 {
+        let duck = episode.state.duck_visit.as_ref().expect("a visit");
+        u64::from(duck.movement.ticks(ticks))
+    }
 
     /// Run and hop to the far wall, back to the entrance wall, then out
-    /// through the exit. `forward` is the move toward the far end.
-    fn lap(progress: DuckProgress, forward: i16) -> DuckControls {
+    /// through the exit. `forward` is the move toward the far end, and jump is
+    /// pressed every `cadence` ticks.
+    fn lap(progress: DuckProgress, forward: i16, cadence: u64) -> DuckControls {
         let tags = progress.wall_tags.iter().sum::<u32>();
         DuckControls {
             move_milli: if tags == 1 { -forward } else { forward },
             run: true,
-            jump: progress.tick.is_multiple_of(15),
+            jump: progress.tick.is_multiple_of(cadence),
             dive: false,
         }
     }
@@ -314,6 +323,7 @@ mod tests {
             // Pressing on at the far end, the duck stays in view. Without a lap
             // its exit never opens.
             let mut episode = DuckEpisode::new(case, DuckDriver::External).unwrap();
+            let cadence = paced(&episode, 15);
             let mut furthest = f32::NEG_INFINITY;
             let mut width = 0.0;
             let progress = loop {
@@ -321,7 +331,7 @@ mod tests {
                 let progress = episode.step(DuckControls {
                     move_milli: direction,
                     run: true,
-                    jump: tick.is_multiple_of(15),
+                    jump: tick.is_multiple_of(cadence),
                     dive: false,
                 });
                 if let Some((x, course, exit)) = duck_x(&episode) {
@@ -342,23 +352,24 @@ mod tests {
         }
     }
 
-    /// A start from which `lap` still laps `LAP_SEED`, finishing after the
-    /// exit's timer has run out.
-    const LATE_LAP_START: u64 = 820;
+    /// A start, at the duck's full pace, from which `lap` still laps
+    /// `LAP_SEED`, finishing after the exit's timer has run out.
+    const LATE_LAP_START: u32 = 1300;
 
-    /// Stands at the entrance until tick `start`, then laps the course with
-    /// `lap` and exits. Returns the ticks of the second tag and of the exit
-    /// opening.
-    fn lap_and_exit(case: DuckCase, start: u64) -> (u64, u64) {
+    /// Stands at the entrance until tick `start` at the duck's full pace, then
+    /// laps the course with `lap` and exits. Returns the ticks of the second
+    /// tag and of the exit opening.
+    fn lap_and_exit(case: DuckCase, start: u32) -> (u64, u64) {
         let forward = if case.entrance_right { -1000 } else { 1000 };
         let mut episode = DuckEpisode::new(case, DuckDriver::External).unwrap();
+        let (start, cadence) = (paced(&episode, start), paced(&episode, 15));
         let (mut lapped, mut opened) = (None, None);
         loop {
             let before = episode.progress();
             let controls = if before.tick < start {
                 DuckControls::default()
             } else {
-                lap(before, forward)
+                lap(before, forward, cadence)
             };
             let progress = episode.step(controls);
             if lapped.is_none() && progress.wall_tags.iter().sum::<u32>() == 2 {
@@ -414,6 +425,7 @@ mod tests {
             ] {
                 let mut first = DuckEpisode::new(case, DuckDriver::External).unwrap();
                 let mut replay = DuckEpisode::new(case, DuckDriver::External).unwrap();
+                let cadence = paced(&first, 15);
                 loop {
                     let controls = match outcome {
                         // Walk into the course without jumping.
@@ -421,7 +433,7 @@ mod tests {
                             move_milli: direction,
                             ..Default::default()
                         },
-                        ClockDuckOutcome::Exited => lap(first.progress(), direction),
+                        ClockDuckOutcome::Exited => lap(first.progress(), direction, cadence),
                         _ => DuckControls::default(),
                     };
                     let progress = first.step(controls);

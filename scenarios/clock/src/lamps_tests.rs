@@ -239,10 +239,10 @@ const HOT_AFTER_SECONDS: u32 = 10;
 #[test]
 fn a_bulb_goes_out_after_long_bright_work_and_the_lamps_never_move_the_scene() {
     use ClockLampActivity::{Out, Track};
-    // Demo at this seed overheats a bulb during an event in its second
-    // minute. Its run holds no Tanks fight, so tuning the duel cannot move
-    // it.
-    let seed = 23;
+    // Demo at this seed overheats a bulb during an event once in its three
+    // minutes, as 9 of the first 80 seeds do at the HyperPixel's pace. Its
+    // run holds no Tanks fight, so tuning the duel cannot move it.
+    let seed = 5;
     let mut lively = clock(ClockEventProfile::Demo, ClockLampMode::Lively, seed);
     let mut again = clock(ClockEventProfile::Demo, ClockLampMode::Lively, seed);
     let mut steady = clock(ClockEventProfile::Demo, ClockLampMode::Steady, seed);
@@ -551,7 +551,9 @@ fn a_followed_ball_is_lit_and_nothing_outside_the_pool_changes() {
     let mut state = clock(ClockEventProfile::Off, ClockLampMode::Lively, 7);
     let aspect = state.aspect_ratio();
     let steady = ClockScenario::render_frame(&state);
-    roll(&mut state, 3.0, 15.0);
+    // Slower than the other tests' ball, so the left lamp follows it for
+    // well over half a second.
+    roll(&mut state, 3.0, 12.0);
     let mut followed = 0;
     for _ in 0..3 * FIXED_HZ {
         ClockScenario::step(&mut state, &[], TICK);

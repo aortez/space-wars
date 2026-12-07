@@ -18,6 +18,16 @@ pub use responsive::ResponsiveFloorFixture;
 mod retained;
 pub use retained::{RETAINED_DEPTHS, RetainedDrainFixture};
 
+/// The test beds' ceiling: a parcel falls 2.17 times as long at the world's
+/// pull as at the room's old one, so this is 2.17 times the old 256.
+const BED_PARCELS: usize = 556;
+
+/// The water of the test beds and benchmarks: the cabinet's room at the
+/// world's pull, as Clock's water events have theirs.
+pub fn bed_water() -> WaterConfig {
+    crate::floor::responsive::water_config(crate::layout::Layout::new(4.0 / 3.0))
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Profile {
     Ledge,
@@ -60,8 +70,8 @@ impl WaterFixture {
         let mut water = WaterWorld::new(
             WaterConfig {
                 exit_y: -100.0,
-                max_parcels: 256,
-                ..WaterConfig::default()
+                max_parcels: BED_PARCELS,
+                ..bed_water()
             },
             vec![
                 PoolSpec {
@@ -147,10 +157,10 @@ impl OpposedFixture {
         let mut water = WaterWorld::new(
             WaterConfig {
                 mix_spills,
-                max_parcels: 256,
+                max_parcels: BED_PARCELS,
                 exit_y: -130.0,
                 spill_channel: channel.then_some([-18.0, 18.0]),
-                ..WaterConfig::default()
+                ..bed_water()
             },
             vec![
                 PoolSpec {
