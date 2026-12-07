@@ -864,12 +864,14 @@ fn tanks_a_spaceling_rebuilds_its_tank_for_a_sudden_death() {
         ClockTanksSurvivorPhase as Phase,
     };
     let camera = Camera::new();
-    let seed = 30849;
+    let seed = 495;
     // The left side of this fight is thrown clear and draws the rebuild, and
     // the winner lets the dirt be. The left tank loses at both sizes, so its
     // spaceling runs back to the tank's dirt, sees it crawl home and climbs
     // in, and once rebuilt, the tank fires first in the sudden death and
-    // destroys the winner.
+    // destroys the winner. glibc 2.43's atan2 and acos can differ in the last
+    // bit from those of CI's 2.39, which can change a fight; this one plays
+    // the same under both.
     for (size, patch, scale) in [((1024, 768), (112, 64), 5), ((800, 480), (88, 48), 6)] {
         let viewport = Viewport::new(size.0 as f32, size.1 as f32);
         let name = format!("{}x{}", size.0, size.1);
