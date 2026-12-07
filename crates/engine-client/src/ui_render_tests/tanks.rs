@@ -1081,7 +1081,7 @@ fn tanks_a_spaceling_left_on_the_clock_runs_from_fallings_bars() {
     // `fatal`th, a bar kills it.
     let seed = 9715;
     for (size, patch, scale, clear, fatal) in [
-        ((1024, 768), (72, 60), 5, 6, 1),
+        ((1024, 768), (72, 60), 5, 4, 1),
         ((800, 480), (60, 48), 6, 4, 7),
     ] {
         let viewport = Viewport::new(size.0 as f32, size.1 as f32);
