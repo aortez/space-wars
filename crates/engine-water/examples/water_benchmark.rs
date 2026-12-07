@@ -12,28 +12,35 @@ fn main() {
             let pools = if cascade {
                 vec![
                     PoolSpec {
-                        left: -150.0,
-                        column_width: 120.0 / (columns / 2) as f64,
-                        bed: vec![50.0; columns / 2],
-                        boundaries: [Boundary::Closed, Boundary::Spill { lip: 50.0 }],
+                        left: -30.0,
+                        column_width: 24.0 / (columns / 2) as f64,
+                        bed: vec![10.0; columns / 2],
+                        boundaries: [Boundary::Closed, Boundary::Spill { lip: 10.0 }],
                     },
                     PoolSpec {
-                        left: -150.0,
-                        column_width: 600.0 / (columns / 2) as f64,
-                        bed: vec![-100.0; columns / 2],
-                        boundaries: [Boundary::Closed, Boundary::Spill { lip: -100.0 }],
+                        left: -30.0,
+                        column_width: 120.0 / (columns / 2) as f64,
+                        bed: vec![-20.0; columns / 2],
+                        boundaries: [Boundary::Closed, Boundary::Spill { lip: -20.0 }],
                     },
                 ]
             } else {
                 vec![PoolSpec {
-                    left: -150.0,
-                    column_width: 300.0 / columns as f64,
+                    left: -30.0,
+                    column_width: 60.0 / columns as f64,
                     bed: vec![0.0; columns],
                     boundaries: [Boundary::Closed; 2],
                 }]
             };
-            let mut water = WaterWorld::new(WaterConfig::default(), pools).unwrap();
-            water.add_to_pool(0, -100.0, 1200.0).unwrap();
+            let config = WaterConfig {
+                // Each spill takes about 110 ticks to fall to the next pool or
+                // the exit, so the cascade needs more than the default 128
+                // parcels in flight.
+                max_parcels: 256,
+                ..WaterConfig::default()
+            };
+            let mut water = WaterWorld::new(config, pools).unwrap();
+            water.add_to_pool(0, -20.0, 48.0).unwrap();
             let mut times = Vec::with_capacity(TICKS);
             let mut peak_parcels = 0;
             let mut max_error: f64 = 0.0;
@@ -41,7 +48,7 @@ fn main() {
                 // Keep both fixtures active; source insertion and diagnostics
                 // are deliberately outside the measured step interval.
                 water
-                    .add_to_pool(0, -140.0 + (tick % 80) as f64, 0.25)
+                    .add_to_pool(0, -28.0 + (tick % 80) as f64 * 0.2, 0.005)
                     .unwrap();
                 let start = Instant::now();
                 black_box(&mut water).step(DT).unwrap();
@@ -75,26 +82,29 @@ fn main() {
 }
 
 fn opposed() {
-    for depth in [5.0, 15.0] {
+    for depth in [1.0, 3.0] {
         for mix_spills in [false, true] {
             let mut water = WaterWorld::new(
                 WaterConfig {
                     mix_spills,
-                    exit_y: -240.0,
-                    max_parcels: 128,
-                    spill_channel: Some([-18.0, 18.0]),
+                    exit_y: -48.0,
+                    // A parcel takes 139 ticks to fall 48 m to the exit: merged
+                    // jets stay within 256 parcels, and unmerged ones reach the
+                    // limit.
+                    max_parcels: 256,
+                    spill_channel: Some([-3.6, 3.6]),
                     ..WaterConfig::default()
                 },
                 vec![
                     PoolSpec {
-                        left: -58.0,
-                        column_width: 40.0 / 64.0,
+                        left: -11.6,
+                        column_width: 8.0 / 64.0,
                         bed: vec![0.0; 64],
                         boundaries: [Boundary::Closed, Boundary::Spill { lip: 0.0 }],
                     },
                     PoolSpec {
-                        left: 18.0,
-                        column_width: 40.0 / 64.0,
+                        left: 3.6,
+                        column_width: 8.0 / 64.0,
                         bed: vec![0.0; 64],
                         boundaries: [Boundary::Spill { lip: 0.0 }, Boundary::Closed],
                     },

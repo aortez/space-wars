@@ -9,9 +9,9 @@ fn ramp(mirrored: bool, open: bool) -> WaterWorld {
         .map(|i| {
             let at = |j: usize| {
                 if mirrored {
-                    j as f64 * 0.25
+                    j as f64 * 0.05
                 } else {
-                    8.0 - j as f64 * 0.25
+                    1.6 - j as f64 * 0.05
                 }
             };
             [at(i), at(i + 1)]
@@ -27,8 +27,8 @@ fn ramp(mirrored: bool, open: bool) -> WaterWorld {
             ..WaterConfig::default()
         },
         vec![PoolSpec {
-            left: -40.0,
-            column_width: 2.5,
+            left: -8.0,
+            column_width: 0.5,
             bed: vec![0.0; 32],
             boundaries,
         }],
@@ -41,7 +41,7 @@ fn ramp(mirrored: bool, open: bool) -> WaterWorld {
 fn accounting(w: &WaterWorld) {
     let s = w.stats();
     assert!(
-        (s.injected - s.pooled - s.in_flight - s.drained - s.reclaimed).abs() < 1e-8,
+        (s.injected - s.pooled - s.in_flight - s.drained - s.reclaimed).abs() < 4e-10,
         "{s:?}"
     );
     assert!(
@@ -64,7 +64,7 @@ fn triangular_and_full_column_capacity_invert_exactly() {
 #[test]
 fn horizontal_lake_stays_at_rest_on_a_partly_dry_slope() {
     for mirror in [false, true] {
-        for height in [2.13, 5.0, 12.0] {
+        for height in [0.426, 1.0, 2.4] {
             let mut w = ramp(mirror, false);
             let cells: Vec<_> = w.pools()[0].columns().collect();
             for c in cells {
@@ -74,35 +74,35 @@ fn horizontal_lake_stays_at_rest_on_a_partly_dry_slope() {
                 }
             }
             let before = w.pools[0].volume.clone();
-            for _ in 0..600 {
+            for _ in 0..1300 {
                 w.step(1.0 / 60.0).unwrap();
                 accounting(&w);
             }
             for (a, b) in before.iter().zip(&w.pools[0].volume) {
-                assert!((a - b).abs() < 1e-9);
+                assert!((a - b).abs() < 4e-11);
             }
-            assert!(w.pools()[0].columns().all(|c| c.velocity.abs() < 1e-9));
+            assert!(w.pools()[0].columns().all(|c| c.velocity.abs() < 1e-10));
         }
     }
 }
 
 #[test]
 fn thin_and_deep_runoff_drain_symmetrically_without_suction() {
-    for depth in [0.03, 0.2, 4.0] {
+    for depth in [0.006, 0.04, 0.8] {
         let mut a = ramp(false, true);
         let mut b = ramp(true, true);
         for w in [&mut a, &mut b] {
             for i in 0..32 {
-                w.add_to_pool(0, -40.0 + (i as f64 + 0.5) * 2.5, depth * 2.5)
+                w.add_to_pool(0, -8.0 + (i as f64 + 0.5) * 0.5, depth * 0.5)
                     .unwrap();
             }
         }
-        for _ in 0..2400 {
+        for _ in 0..5200 {
             a.step(1.0 / 60.0).unwrap();
             b.step(1.0 / 60.0).unwrap();
             accounting(&a);
             accounting(&b);
-            assert!((a.stats().pooled - b.stats().pooled).abs() < 1e-8);
+            assert!((a.stats().pooled - b.stats().pooled).abs() < 4e-10);
         }
         assert!(
             a.stats().drained > a.stats().injected * 0.99,
@@ -150,35 +150,35 @@ fn samples_and_immersion_clip_the_actual_wet_triangle() {
 fn falling_water_lands_on_dry_high_slope_without_underside_catches() {
     let mut w = ramp(false, false);
     assert_eq!(
-        w.catch(Vec2::new(-37.0, 12.0), Vec2::new(-37.0, 2.0), None),
+        w.catch(Vec2::new(-7.4, 2.4), Vec2::new(-7.4, 0.4), None),
         Some((0, 1))
     );
     assert_eq!(
-        w.catch(Vec2::new(-37.0, 5.0), Vec2::new(-37.0, 2.0), None),
+        w.catch(Vec2::new(-7.4, 1.0), Vec2::new(-7.4, 0.4), None),
         None
     );
     w.add_falling(Parcel {
-        position: Vec2::new(-37.0, 12.0),
-        velocity: Vec2::new(0.0, -200.0),
-        volume: 3.0,
+        position: Vec2::new(-7.4, 2.4),
+        velocity: Vec2::new(0.0, -20.0),
+        volume: 0.12,
         duration: 1.0 / 60.0,
         horizontal_bounds: None,
     })
     .unwrap();
-    for _ in 0..5 {
+    for _ in 0..11 {
         w.step(1.0 / 60.0).unwrap();
         accounting(&w);
     }
     assert_eq!(w.stats().parcels, 0);
-    assert!((w.stats().pooled - 3.0).abs() < 1e-8);
+    assert!((w.stats().pooled - 0.12).abs() < 4e-10);
 }
 
 #[test]
 fn outfall_leaves_along_the_slope_and_raised_lips_retain_water() {
     for mirrored in [false, true] {
         let mut w = ramp(mirrored, true);
-        let x = if mirrored { -39.0 } else { 39.0 };
-        w.add_to_pool(0, x, 10.0).unwrap();
+        let x = if mirrored { -7.8 } else { 7.8 };
+        w.add_to_pool(0, x, 0.4).unwrap();
         w.step(1.0 / 60.0).unwrap();
         let ribbon = w.spill_ribbon(0).unwrap();
         assert!(
@@ -190,26 +190,26 @@ fn outfall_leaves_along_the_slope_and_raised_lips_retain_water() {
         );
         let v = w.pools()[0].outlet_velocity(
             usize::from(!mirrored),
-            if mirrored { -20.0 } else { 20.0 },
-            1000.0,
+            if mirrored { -2.0 } else { 2.0 },
+            100.0,
         );
-        assert!((v.y + 2.0).abs() < 1e-5);
+        assert!((v.y + 0.2).abs() < 1e-6);
     }
     let mut w = ramp(false, true);
-    w.pools[0].spec.boundaries[1] = Boundary::Spill { lip: 3.0 };
+    w.pools[0].spec.boundaries[1] = Boundary::Spill { lip: 0.6 };
     let cells: Vec<_> = w.pools()[0].columns().collect();
-    let retained: f64 = cells.iter().map(|c| c.area_below(3.0)).sum();
+    let retained: f64 = cells.iter().map(|c| c.area_below(0.6)).sum();
     for c in cells {
-        w.add_to_pool(0, c.left + 0.5 * c.width, c.area_below(12.0))
+        w.add_to_pool(0, c.left + 0.5 * c.width, c.area_below(2.4))
             .unwrap();
     }
-    for _ in 0..2400 {
+    for _ in 0..5200 {
         w.step(1.0 / 60.0).unwrap();
         accounting(&w);
     }
-    assert!(w.stats().pooled >= retained - 1e-8);
+    assert!(w.stats().pooled >= retained - 4e-10);
     assert!(
-        w.stats().pooled < retained + 0.5,
+        w.stats().pooled < retained + 0.02,
         "{} {retained}",
         w.stats().pooled
     );

@@ -8,7 +8,7 @@ use engine_common::{ClockEventProfile, Scenario};
 use engine_rapier::world::{
     BodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec, PhysicsId,
 };
-use engine_water::{Boundary, Parcel, PoolSpec, WaterConfig, WaterWorld};
+use engine_water::{Boundary, Parcel, PoolSpec, WaterWorld};
 use std::time::Duration;
 
 /// A world for a crow taken out of its run: its body where the test put the
@@ -205,13 +205,14 @@ fn fixture() -> (ClockState, Crow, Environment<'static>) {
     (state, crow, env)
 }
 
-fn puddle(feet: Vec2, pitch: f32) -> WaterWorld {
-    puddle_at_depth(feet, pitch, 0.1)
+fn puddle(feet: Vec2, layout: Layout) -> WaterWorld {
+    puddle_at_depth(feet, layout, 0.1)
 }
 
-fn puddle_at_depth(feet: Vec2, pitch: f32, depth: f64) -> WaterWorld {
+fn puddle_at_depth(feet: Vec2, layout: Layout, depth: f64) -> WaterWorld {
+    let pitch = layout.pitch;
     let mut water = WaterWorld::new(
-        WaterConfig::default(),
+        crate::floor::responsive::water_config(layout),
         vec![PoolSpec {
             left: f64::from(feet.x - pitch),
             column_width: f64::from(pitch * 2.0),
@@ -244,7 +245,7 @@ fn hardy_hops_between_puddled_digit_tops_while_shy_leaves() {
             })
             .unwrap();
         let mut water = WaterWorld::new(
-            WaterConfig::default(),
+            crate::floor::responsive::water_config(crow.layout),
             candidates
                 .iter()
                 .flatten()
@@ -308,7 +309,7 @@ fn hardy_crow_accepts_shallow_puddles_but_still_leaves_deep_water_or_lost_suppor
         for depth in [0.1, 0.5, 0.8, 1.2] {
             let (state, mut crow, env) = fixture();
             crow.water_tolerance = WaterTolerance::new(kind, 0);
-            let water = puddle_at_depth(crow.position, crow.layout.pitch, depth);
+            let water = puddle_at_depth(crow.position, crow.layout, depth);
             let wet = Environment {
                 water: Some(&water),
                 ..env
@@ -350,7 +351,7 @@ fn hardy_crow_tolerates_ten_times_the_spray_but_eventually_gets_soaked() {
         // Keep the bird resting under a steady, full-contact stream so the
         // normal end of a pecking visit does not interrupt this sensor test.
         crow.duration = 600;
-        let mut water = puddle(crow.position, crow.layout.pitch);
+        let mut water = puddle(crow.position, crow.layout);
         water.reclaim();
         water
             .add_falling(Parcel {
@@ -414,7 +415,7 @@ fn dry_ground_pecks_then_departs_but_a_puddle_rejects_that_landing_spot() {
         crow.position.x < crow.layout.bounds_min.x || crow.position.x > crow.layout.bounds_max.x
     );
     let spots = env.ground_spots(crow.layout, crow.water_tolerance);
-    let water = puddle(spots[0].unwrap(), crow.layout.pitch);
+    let water = puddle(spots[0].unwrap(), crow.layout);
     let before = water.stats();
     let wet = Environment {
         water: Some(&water),
@@ -549,7 +550,7 @@ fn a_ball_thrown_at_a_perched_crow_knocks_it_off() {
 #[test]
 fn pooled_water_interrupts_pecking_and_launches_once() {
     let (state, mut crow, env) = fixture();
-    let water = puddle(crow.position, crow.layout.pitch);
+    let water = puddle(crow.position, crow.layout);
     let wet = Environment {
         water: Some(&water),
         ..env
@@ -573,7 +574,7 @@ fn pooled_water_interrupts_pecking_and_launches_once() {
 #[test]
 fn a_new_puddle_aborts_a_last_moment_descent_without_passing_through_the_floor() {
     let (state, mut crow, env) = fixture();
-    let water = puddle(crow.position, crow.layout.pitch);
+    let water = puddle(crow.position, crow.layout);
     crow.phase = Phase::Flying;
     crow.position.y += 0.01;
     crow.flight.velocity.y = -crow.layout.pitch * 6.0;
@@ -598,7 +599,7 @@ fn a_new_puddle_aborts_a_last_moment_descent_without_passing_through_the_floor()
 #[test]
 fn brief_spray_dries_but_sustained_local_spray_makes_the_crow_leave() {
     let (state, mut crow, env) = fixture();
-    let mut water = puddle(crow.position, crow.layout.pitch);
+    let mut water = puddle(crow.position, crow.layout);
     water.reclaim();
     water
         .add_falling(Parcel {
@@ -638,7 +639,7 @@ fn water_above_a_digit_is_not_a_puddle_on_the_ground_below_it() {
     let (_, crow, env) = fixture();
     let water = puddle(
         crow.position + Vec2::new(0.0, crow.layout.pitch * 4.0),
-        crow.layout.pitch,
+        crow.layout,
     );
     let wet = Environment {
         water: Some(&water),

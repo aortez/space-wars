@@ -94,11 +94,12 @@ mod tests {
 
     #[test]
     fn a_dry_retained_floor_waits_for_the_duck_then_closes_completely() {
-        let shape = FloorShape::aquarium(Layout::new(800.0 / 480.0));
+        let layout = Layout::new(800.0 / 480.0);
+        let shape = FloorShape::aquarium(layout);
         let mut water = WaterWorld::new(
             WaterConfig {
                 exit_y: -500.0,
-                ..WaterConfig::default()
+                ..water_config(layout)
             },
             shape.pools_at(0.6).to_vec(),
         )
@@ -117,7 +118,8 @@ mod tests {
             assert_eq!(floor.opening, 0.6);
         }
         assert_eq!(floor.clearance_holds, 30);
-        for _ in 0..120 {
+        // At the room's pull the panels take 124 ticks to close.
+        for _ in 0..200 {
             floor.step_retained(&mut water, dt, 350.0, 1.0, None, 1.0);
             water.step(dt).unwrap();
         }

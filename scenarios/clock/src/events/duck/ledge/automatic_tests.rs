@@ -367,7 +367,7 @@ fn clean_seeded_visits_keep_their_normal_jumps_without_ledge_attempts() {
 
 #[test]
 fn real_water_releases_a_hang_then_owns_recovery_without_recalibration() {
-    use engine_water::{Boundary, PoolSpec, WaterConfig};
+    use engine_water::{Boundary, PoolSpec};
     let (mut duck, _) = near_miss(ASPECTS[0], 1.0, PROFILES[1]);
     wait_for_hang(&mut duck);
     let samples = (duck.controller.heights.count, duck.controller.speeds.count);
@@ -375,7 +375,7 @@ fn real_water_releases_a_hang_then_owns_recovery_without_recalibration() {
     let half = duck.width * 0.5;
     let top = duck.position().unwrap().y + duck.radius * 5.0;
     let mut water = WaterWorld::new(
-        WaterConfig::default(),
+        crate::floor::responsive::water_config(duck.layout),
         vec![PoolSpec {
             left: f64::from(-half),
             column_width: f64::from(duck.width) / 128.0,

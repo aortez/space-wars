@@ -25,7 +25,8 @@ pub struct SplashVariation {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SplashConfig {
-    /// Normal wall speed or RMS opposing horizontal speed below which no spray forms.
+    /// Normal wall speed or RMS opposing horizontal speed, in meters a second,
+    /// below which no spray forms.
     pub min_speed: f64,
     /// Fraction of the impacted parcel redirected into spray, in (0, 0.25].
     pub volume_fraction: f64,
@@ -38,13 +39,16 @@ pub struct SplashConfig {
     pub variation: Option<SplashVariation>,
 }
 
+/// The drain splash tuned for Clock's room, at the pace of
+/// `WaterConfig::default`: it needs 2.35 m/s and waits 0.762 s, which are
+/// 5.11 m/s and 0.35 s at that room's 85.2 m/s², slowed by 2.18.
 impl Default for SplashConfig {
     fn default() -> Self {
         Self {
-            min_speed: 24.0,
+            min_speed: 2.35,
             volume_fraction: 0.12,
             energy_fraction: 0.75,
-            interval: 0.35,
+            interval: 0.762,
             variation: None,
         }
     }

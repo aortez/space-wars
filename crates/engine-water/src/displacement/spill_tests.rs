@@ -20,8 +20,7 @@ fn basin(columns: usize, edge: usize, collector: bool, max_parcels: usize) -> Wa
     }
     let mut water = WaterWorld::new(
         WaterConfig {
-            gravity: 40.0,
-            damping: 2.0,
+            damping: 1.34,
             exit_y: -120.0,
             max_parcels,
             ..WaterConfig::default()
@@ -77,7 +76,7 @@ fn open_basin_recomputes_partial_occupancy_as_liquid_spills() {
         assert!((water.stats().displaced - 50.0).abs() < 1e-8);
         // A single column removes horizontal-flow transients: this is only
         // outflow and the reference capacity W*h - 20*(h-18) = liquid.
-        for _ in 0..(600.0 / dt) as usize {
+        for _ in 0..(900.0 / dt) as usize {
             water.step(dt).unwrap();
             let remaining = volume(&water, 0);
             let expected_height = (remaining - 360.0) / 80.0;
@@ -96,7 +95,7 @@ fn open_basin_recomputes_partial_occupancy_as_liquid_spills() {
         water.set_displacers(0, &[]).unwrap();
         assert_eq!(volume(&water, 0), remaining);
         assert_eq!(water.stats().displaced, 0.0);
-        for _ in 0..(5.0 / dt) as usize {
+        for _ in 0..(7.5 / dt) as usize {
             water.step(dt).unwrap();
             conserved(&water);
         }
@@ -119,9 +118,13 @@ fn a_slowly_inserted_box_spills_into_a_collector_and_withdrawal_cannot_refill_th
             let mut last_source = 2000.0;
             // Free outfall decays with head^(3/2); it approaches the lip
             // asymptotically rather than finishing in the insertion interval.
-            for tick in 0..(240.0 / dt) as usize {
+            for tick in 0..(360.0 / dt) as usize {
                 let time = tick as f64 * dt;
-                let y = if time < 5.0 { 30.0 - 4.0 * time } else { 10.0 };
+                let y = if time < 7.5 {
+                    30.0 - 20.0 * time / 7.5
+                } else {
+                    10.0
+                };
                 water.set_displacers(0, &[box_at(y as f32)]).unwrap();
                 water.step(dt).unwrap();
                 control.step(dt).unwrap();
@@ -150,7 +153,7 @@ fn a_slowly_inserted_box_spills_into_a_collector_and_withdrawal_cannot_refill_th
             );
             let retained = volume(&water, 0);
             water.set_displacers(0, &[]).unwrap();
-            for _ in 0..(30.0 / dt) as usize {
+            for _ in 0..(45.0 / dt) as usize {
                 water.step(dt).unwrap();
                 conserved(&water);
             }
@@ -181,7 +184,7 @@ fn partially_submerged_union_refreshes_when_only_liquid_volume_changes() {
     for dt in [1.0 / 30.0, 1.0 / 60.0, 1.0 / 120.0] {
         let mut water = basin(1, 1, false, 512);
         water.set_displacers(0, &bodies).unwrap();
-        for _ in 0..(10.0 / dt) as usize {
+        for _ in 0..(15.0 / dt) as usize {
             water.step(dt).unwrap();
             let expected = 20.0 * ((volume(&water, 0) - 360.0) / 80.0 - 18.0);
             assert!((water.stats().displaced - expected).abs() < 1e-7);
@@ -197,8 +200,8 @@ fn overlapping_moving_displacers_replay_spill_and_reclaim_without_changing_the_l
         let mut a = basin(64, 1, true, 512);
         let mut b = basin(64, 1, true, 512);
         let mut saw_spill = false;
-        for tick in 0..(12.0 / dt) as usize {
-            let t = tick as f32 * dt as f32;
+        for tick in 0..(18.0 / dt) as usize {
+            let t = tick as f32 * dt as f32 / 1.5;
             let input = [
                 DisplacementBody {
                     center: Vec2::new(t.sin() * 10.0, 20.0 + (t * 2.0).cos() * 6.0),
@@ -217,7 +220,7 @@ fn overlapping_moving_displacers_replay_spill_and_reclaim_without_changing_the_l
                 // flat basin. Dry/outside bodies must not make phantom water.
                 w.set_displacers(1, &input).unwrap();
                 w.step(dt).unwrap();
-                if tick == 100 {
+                if tick == 150 {
                     w.reclaim_fraction(0.2).unwrap();
                 }
                 conserved(w);
@@ -268,7 +271,9 @@ fn parcel_backpressure_holds_displaced_water_until_capacity_becomes_available() 
     assert_eq!(volume(&water, 0), old);
     assert!((water.stats().displaced - 50.0).abs() < 1e-8);
     assert_eq!(water.stats().capacity_limited_ticks, 1);
-    for _ in 0..600 {
+    // Each freed slot carries one tick's outflow, and each takes 237 ticks to
+    // fall to the exit.
+    for _ in 0..1400 {
         water.step(1.0 / 60.0).unwrap();
         conserved(&water);
     }

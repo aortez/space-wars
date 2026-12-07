@@ -7,14 +7,14 @@ use std::{hint::black_box, time::Instant};
 fn main() {
     for columns in [32, 128, 512] {
         for response in [0.0, 0.25] {
-            let dx = 300.0 / columns as f64;
+            let dx = 60.0 / columns as f64;
             let mut water = WaterWorld::new(
                 WaterConfig {
                     impact_response: response,
                     ..WaterConfig::default()
                 },
                 vec![PoolSpec {
-                    left: -150.0,
+                    left: -30.0,
                     column_width: dx,
                     bed: vec![0.0; columns],
                     boundaries: [Boundary::Closed; 2],
@@ -23,7 +23,7 @@ fn main() {
             .unwrap();
             for i in 0..columns {
                 water
-                    .add_to_pool(0, -150.0 + (i as f64 + 0.5) * dx, dx * 6.0)
+                    .add_to_pool(0, -30.0 + (i as f64 + 0.5) * dx, dx * 1.2)
                     .unwrap();
             }
             let mut times = Vec::with_capacity(6000);
@@ -36,10 +36,10 @@ fn main() {
                         .add_falling(Parcel {
                             position: Vec2::new(
                                 (c.left + c.width * 0.5) as f32,
-                                c.surface as f32 + 1.0,
+                                c.surface as f32 + 0.2,
                             ),
-                            velocity: Vec2::new(0.0, -180.0),
-                            volume: 0.5,
+                            velocity: Vec2::new(0.0, -18.0),
+                            volume: 0.02,
                             duration: 1.0 / 60.0,
                             horizontal_bounds: None,
                         })

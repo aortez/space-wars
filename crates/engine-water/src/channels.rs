@@ -52,19 +52,19 @@ mod tests {
     fn ledges_keep_their_own_channels_while_the_floor_uses_a_narrow_drain() {
         let mut water = WaterWorld::new(
             WaterConfig {
-                spill_channel: Some([-100.0, 100.0]),
+                spill_channel: Some([-20.0, 20.0]),
                 ..WaterConfig::default()
             },
             vec![
                 spec(
-                    -80.0,
-                    20.0,
-                    vec![60.0; 2],
-                    [Boundary::Spill { lip: 60.0 }; 2],
+                    -16.0,
+                    4.0,
+                    vec![12.0; 2],
+                    [Boundary::Spill { lip: 12.0 }; 2],
                 ),
                 spec(
-                    -100.0,
-                    90.0,
+                    -20.0,
+                    18.0,
                     vec![0.0; 8],
                     [Boundary::Closed, Boundary::Spill { lip: 0.0 }],
                 ),
@@ -73,10 +73,10 @@ mod tests {
         .unwrap();
         water.set_outlet_channel(0, 0, None).unwrap();
         water.set_outlet_channel(0, 1, None).unwrap();
-        water.set_outlet_channel(1, 1, Some([-10.0, 10.0])).unwrap();
-        water.add_to_pool(0, -75.0, 20.0).unwrap();
-        water.add_to_pool(0, -65.0, 20.0).unwrap();
-        water.add_to_pool(1, -11.0, 20.0).unwrap();
+        water.set_outlet_channel(1, 1, Some([-2.0, 2.0])).unwrap();
+        water.add_to_pool(0, -15.0, 0.8).unwrap();
+        water.add_to_pool(0, -13.0, 0.8).unwrap();
+        water.add_to_pool(1, -2.2, 0.8).unwrap();
         water.step(DT).unwrap();
         let mut seen = [false; 3];
         for (i, p) in water.parcels().iter().enumerate() {
@@ -84,21 +84,21 @@ mod tests {
                 SpillSource::Outlet { pool: 0, edge } => {
                     assert_eq!(p.horizontal_bounds, None);
                     assert!(
-                        p.position.x < -59.0,
+                        p.position.x < -11.8,
                         "ledge must not jump to the drain: {p:?}"
                     );
                     seen[edge] = true;
                 }
                 SpillSource::Outlet { pool: 1, edge: 1 } => {
-                    assert_eq!(p.horizontal_bounds, Some([-10.0, 10.0]));
-                    assert!((-10.0..=10.0).contains(&p.position.x));
+                    assert_eq!(p.horizontal_bounds, Some([-2.0, 2.0]));
+                    assert!((-2.0..=2.0).contains(&p.position.x));
                     seen[2] = true;
                 }
                 other => panic!("unexpected source {other:?}"),
             }
         }
         assert!(seen.into_iter().all(|v| v));
-        for _ in 0..240 {
+        for _ in 0..520 {
             water.step(DT).unwrap();
             assert_accounting(&water);
         }

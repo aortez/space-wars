@@ -17,20 +17,20 @@ fn has_boundary_edge(ribbon: &SpillRibbon, from: Vec2, to: Vec2) -> bool {
 fn retained_sloping_outfalls_cover_the_vertical_lip_and_advect_the_same_face() {
     for hz in [30, 60, 120] {
         for edge in [0, 1] {
-            for height in [10.0, 177.5, 355.0] {
-                let mut w = ledge(0.0, 400.0, edge);
+            for height in [2.0, 35.5, 71.0] {
+                let mut w = ledge(0.0, 18.0, edge);
                 w.config.retain_spill_shapes = true;
-                let rise = 40.0 * 15.0_f64.to_radians().tan();
+                let rise = 8.0 * 15.0_f64.to_radians().tan();
                 w.configure_sloped_bed(0, &[if edge == 1 { [rise, 0.0] } else { [0.0, rise] }])
                     .unwrap();
                 let volume = w.pools[0].column(0).area_below(height);
                 w.add_to_pool(0, 0.0, volume).unwrap();
-                for _ in 0..8 {
+                for _ in 0..17 {
                     w.step(1.0 / hz as f64).unwrap();
                     let s = w.spills.last().unwrap().unwrap();
                     let p = w.parcels.last().unwrap();
                     let ribbon = s.ribbon(p).expect("sloped outlet remains a sheet");
-                    let bottom = Vec2::new(if edge == 1 { 20.0 } else { -20.0 }, 0.0);
+                    let bottom = Vec2::new(if edge == 1 { 4.0 } else { -4.0 }, 0.0);
                     let top = Vec2::new(bottom.x, w.pools[0].surface(0) as f32);
                     assert!(has_boundary_edge(&ribbon, bottom, top));
                     assert!(s.tail.velocity.y < 0.0);
@@ -39,7 +39,7 @@ fn retained_sloping_outfalls_cover_the_vertical_lip_and_advect_the_same_face() {
                             < p.volume * 2e-4
                     );
                     let mut falling = s.tail;
-                    falling.advance(0.2, w.config, None);
+                    falling.advance(0.4, w.config, None);
                     assert_eq!(
                         falling.offset(),
                         s.tail.offset(),
@@ -247,22 +247,20 @@ fn rising_stepped_source_does_not_fold_the_youngest_slice_through_the_lip() {
     let mut water = WaterWorld::new(
         WaterConfig::default(),
         vec![PoolSpec {
-            left: -40.0,
-            column_width: 10.0,
-            bed: vec![9.0, 6.0, 3.0, 0.0],
+            left: -8.0,
+            column_width: 2.0,
+            bed: vec![1.8, 1.2, 0.6, 0.0],
             boundaries: [Boundary::Closed, Boundary::Spill { lip: 0.0 }],
         }],
     )
     .unwrap();
     for i in 0..4 {
-        water
-            .add_to_pool(0, -35.0 + i as f64 * 10.0, 150.0)
-            .unwrap();
+        water.add_to_pool(0, -7.0 + i as f64 * 2.0, 6.0).unwrap();
     }
-    for _ in 0..60 {
-        let missing = 150.0 - water.pools[0].volume[0];
+    for _ in 0..126 {
+        let missing = 6.0 - water.pools[0].volume[0];
         if missing > 0.0 {
-            water.add_to_pool(0, -35.0, missing).unwrap();
+            water.add_to_pool(0, -7.0, missing).unwrap();
         }
         water.step(1.0 / 60.0).unwrap();
     }
@@ -276,20 +274,20 @@ fn ledge(depth: f64, gravity: f64, edge: usize) -> WaterWorld {
     let mut water = WaterWorld::new(
         WaterConfig {
             gravity,
-            exit_y: -10000.0,
+            exit_y: -2000.0,
             max_parcels: 256,
             ..WaterConfig::default()
         },
         vec![PoolSpec {
-            left: -20.0,
-            column_width: 40.0,
+            left: -4.0,
+            column_width: 8.0,
             bed: vec![0.0],
             boundaries,
         }],
     )
     .unwrap();
     if depth > 0.0 {
-        water.add_to_pool(0, 0.0, depth * 40.0).unwrap();
+        water.add_to_pool(0, 0.0, depth * 8.0).unwrap();
     }
     water
 }
@@ -297,12 +295,12 @@ fn ledge(depth: f64, gravity: f64, edge: usize) -> WaterWorld {
 #[test]
 fn connected_slices_share_faces_preserve_area_and_reuse_storage() {
     for hz in [30, 60, 120] {
-        for gravity in [80.0, 400.0, 1000.0] {
+        for gravity in [3.6, 18.0, 45.0] {
             for edge in [0, 1] {
-                let mut water = ledge(5.0, gravity, edge);
+                let mut water = ledge(1.0, gravity, edge);
                 let storage = (water.parcels.as_ptr(), water.spills.as_ptr());
-                for _ in 0..hz / 2 {
-                    let missing = 200.0 - water.pools[0].volume[0];
+                for _ in 0..hz {
+                    let missing = 8.0 - water.pools[0].volume[0];
                     if missing > 0.0 {
                         water.add_to_pool(0, 0.0, missing).unwrap();
                     }
@@ -342,12 +340,12 @@ fn connected_slices_share_faces_preserve_area_and_reuse_storage() {
                 let surface = water.pools[0].surface(0) as f32;
                 assert!(
                     face.iter()
-                        .all(|p| (p.x - if edge == 0 { -20.0 } else { 20.0 }).abs() < 1e-5)
+                        .all(|p| (p.x - if edge == 0 { -4.0 } else { 4.0 }).abs() < 2e-6)
                 );
-                assert!(face.iter().map(|p| p.y).fold(f32::INFINITY, f32::min).abs() < 1e-5);
+                assert!(face.iter().map(|p| p.y).fold(f32::INFINITY, f32::min).abs() < 2e-6);
                 assert!(
                     (face.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max) - surface).abs()
-                        < 1e-5
+                        < 2e-6
                 );
                 water.reclaim_fraction(0.5).unwrap();
                 for i in 0..water.parcels.len() {
@@ -371,25 +369,25 @@ fn connected_slices_share_faces_preserve_area_and_reuse_storage() {
 
 #[test]
 fn interrupted_flow_does_not_bridge_a_dry_interval_or_link_independent_drops() {
-    let mut water = ledge(5.0, 400.0, 1);
+    let mut water = ledge(1.0, 18.0, 1);
     water.step(1.0 / 60.0).unwrap();
     // Stop ONLY the reservoir, leaving already emitted water in flight.
     water.reclaimed += water.pools[0].volume[0];
     water.pools[0].volume[0] = 0.0;
-    for _ in 0..4 {
+    for _ in 0..9 {
         water.step(1.0 / 60.0).unwrap();
     }
     let old_tail = water.spills[0].unwrap().tail.position;
-    assert!(old_tail.x > 20.0 && old_tail.y < 2.5);
-    water.add_to_pool(0, 0.0, 200.0).unwrap();
+    assert!(old_tail.x > 4.0 && old_tail.y < 0.5);
+    water.add_to_pool(0, 0.0, 8.0).unwrap();
     water.step(1.0 / 60.0).unwrap();
     let restarted = water.spills.last().unwrap().unwrap();
     assert!(restarted.head.position.x < old_tail.x);
     water
         .add_falling(Parcel {
-            position: Vec2::new(25.0, 10.0),
-            velocity: Vec2::new(0.0, 20.0),
-            volume: 2.0,
+            position: Vec2::new(5.0, 2.0),
+            velocity: Vec2::new(0.0, 2.0),
+            volume: 0.08,
             duration: 1.0 / 60.0,
             horizontal_bounds: None,
         })
@@ -401,24 +399,24 @@ fn interrupted_flow_does_not_bridge_a_dry_interval_or_link_independent_drops() {
 
 #[test]
 fn nearly_empty_outfalls_stay_speed_bounded_and_birth_motion_is_swept() {
-    let source = ledge(0.0001, 400.0, 1);
+    let source = ledge(0.00002, 18.0, 1);
     let mut water = WaterWorld::new(
         WaterConfig {
-            max_speed: 10.0,
+            max_speed: 1.0,
             ..source.config
         },
         vec![
             source.pools[0].spec.clone(),
             PoolSpec {
-                left: 20.0,
-                column_width: 1.0,
-                bed: vec![-0.01],
+                left: 4.0,
+                column_width: 0.2,
+                bed: vec![-0.002],
                 boundaries: [Boundary::Closed; 2],
             },
         ],
     )
     .unwrap();
-    water.add_to_pool(0, 0.0, 0.0001 * 40.0).unwrap();
+    water.add_to_pool(0, 0.0, 0.00002 * 8.0).unwrap();
     water.step(1.0 / 30.0).unwrap();
     assert!(
         water.pools[1].volume[0] > 0.0,
@@ -427,17 +425,17 @@ fn nearly_empty_outfalls_stay_speed_bounded_and_birth_motion_is_swept() {
     assert!(water.parcels.is_empty());
     assert!(water.spills.is_empty());
     let stats = water.stats();
-    assert!((stats.injected - stats.pooled).abs() < 1e-10);
+    assert!((stats.injected - stats.pooled).abs() < 4e-12);
 
-    let mut water = ledge(1000.0, 400.0, 1);
-    water.config.max_speed = 10.0;
-    for _ in 0..60 {
+    let mut water = ledge(200.0, 18.0, 1);
+    water.config.max_speed = 1.0;
+    for _ in 0..130 {
         water.step(1.0 / 60.0).unwrap();
         assert!(
             water
                 .parcels
                 .iter()
-                .all(|p| p.velocity.x.abs() <= 10.0 && p.velocity.y.abs() <= 10.0)
+                .all(|p| p.velocity.x.abs() <= 1.0 && p.velocity.y.abs() <= 1.0)
         );
     }
 }

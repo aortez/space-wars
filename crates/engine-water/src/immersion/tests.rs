@@ -7,7 +7,7 @@ fn pool(columns: usize) -> WaterWorld {
         vec![PoolSpec {
             left: -100.0,
             column_width: 200.0 / columns as f64,
-            bed: vec![-100.0; columns],
+            bed: vec![-50.0; columns],
             boundaries: [Boundary::Closed; 2],
         }],
     )
@@ -17,7 +17,7 @@ fn pool(columns: usize) -> WaterWorld {
             .add_to_pool(
                 0,
                 -100.0 + (i as f64 + 0.5) * 200.0 / columns as f64,
-                20_000.0 / columns as f64,
+                10_000.0 / columns as f64,
             )
             .unwrap();
     }

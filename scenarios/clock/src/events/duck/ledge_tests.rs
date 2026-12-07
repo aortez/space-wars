@@ -274,12 +274,12 @@ fn support_loss_and_external_impulses_release_the_same_dynamic_body() {
 
 #[test]
 fn water_does_not_erase_a_valid_hang_or_apply_a_swim_stroke() {
-    use engine_water::{Boundary, PoolSpec, WaterConfig};
+    use engine_water::{Boundary, PoolSpec};
     let mut duck = entrance(5.0 / 3.0, 1.0);
     catch_flap(&mut duck);
     let half = duck.width * 0.5;
     let mut water = WaterWorld::new(
-        WaterConfig::default(),
+        crate::floor::responsive::water_config(duck.layout),
         vec![PoolSpec {
             left: f64::from(-half),
             column_width: f64::from(duck.width) / 128.0,

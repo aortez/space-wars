@@ -4,7 +4,7 @@ use engine_rapier::world::{
     BodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec, PhysicsId,
     PhysicsWorld,
 };
-use engine_water::{Boundary, PoolSpec, WaterConfig, WaterWorld};
+use engine_water::{Boundary, PoolSpec, WaterWorld};
 
 use super::*;
 use crate::floor::{FloorGeometry, FloorManager};
@@ -380,7 +380,7 @@ fn water_standing_on_the_floor_turns_its_place_away() {
         let support = closed(layout);
         let (left, right) = (rails(layout)[0], rails(layout)[1]);
         let mut water = WaterWorld::new(
-            WaterConfig::default(),
+            crate::floor::responsive::water_config(layout),
             vec![PoolSpec {
                 left: f64::from(left),
                 column_width: f64::from((right - left) / 8.0),
