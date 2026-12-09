@@ -56,6 +56,8 @@ pub mod sensor_profile;
 pub(crate) mod solar;
 pub mod surface_forces;
 mod tank_access;
+mod tank_control;
+pub use tank_control::SurfaceTankAction;
 pub mod transfer_environment;
 mod travel;
 pub use claim::{
@@ -242,6 +244,7 @@ pub(super) struct SurfacePilot {
     flight_input: Option<SurfaceFlightAction>,
     interact_was_held: bool,
     controls_armed: bool,
+    tank_pad_connected: Option<bool>,
     wing_input: bool,
     flight_enabled: bool,
     flight_control_mode: flight::FlightControlMode,
@@ -303,6 +306,7 @@ impl SurfacePilot {
             flight_input: None,
             interact_was_held: false,
             controls_armed: false,
+            tank_pad_connected: None,
             wing_input: false,
             flight_enabled: false,
             flight_control_mode: flight::FlightControlMode::default(),
@@ -1003,6 +1007,10 @@ impl Scenario for SurfaceSortieScenario {
         let samples: [_; SPACEWARS_PLAYER_COUNT] = std::array::from_fn(|player| {
             (player < state.player_count()).then(|| motion::StepSample::read(state, player))
         });
+        let mut tank_inputs = [None; SPACEWARS_PLAYER_COUNT];
+        for (owner, input) in actions.iter().filter_map(SurfaceTankAction::decode) {
+            tank_inputs[owner.index()] = Some(input);
+        }
         let mut effective_inputs = [SurfaceSortieAction::default(); SPACEWARS_PLAYER_COUNT];
         for (player, effective) in effective_inputs
             .iter_mut()
@@ -1010,12 +1018,20 @@ impl Scenario for SurfaceSortieScenario {
             .take(state.player_count())
         {
             let input = state.pilots[player].input;
+            let tank_input = tank_inputs[player];
+            let pilot = &mut state.pilots[player];
+            let connection = tank_input.map(|input| input.pad_connected);
+            if pilot.tank().is_some() && pilot.tank_pad_connected != connection {
+                pilot.controls_armed = false;
+            }
+            pilot.tank_pad_connected = connection;
             let mut transfer = None;
             if !state.pilots[player].controls_armed {
                 state.pilots[player].controls_armed = input == SurfaceSortieAction::default()
                     && state.pilots[player]
                         .flight_input
                         .is_none_or(|a| a == SurfaceFlightAction::default())
+                    && tank_input.is_none_or(SurfaceTankAction::neutral)
                     && !state.pilots[player].wing_input
                     && !state.damage.held[player]
                     && state.pilots[player]
@@ -1082,6 +1098,7 @@ impl Scenario for SurfaceSortieScenario {
             let armed = pilot.controls_armed && aboard && !ship.dead && ship.form == ShipForm::Ship;
             ship.set_laser(armed && weapons.laser);
             ship.set_cannon(armed && weapons.cannon);
+            state.control_occupied_tank(player, tank_input, dt.as_secs_f32());
         }
         // Schedule terrain, solve gravity, and step Rapier exactly once for all seats.
         let match_dt = dt;

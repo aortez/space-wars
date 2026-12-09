@@ -557,3 +557,133 @@ fn a_paused_or_cloned_round_keeps_its_requests_and_riders() {
     let o = state.observation(0);
     assert_eq!((o.location, o.transfers), (PilotLocation::OnFoot, 2));
 }
+
+#[test]
+fn tank_control_lab_runs_from_ship_to_manual_drive_and_local_defense() {
+    let mut state = SurfaceSortieScenario::init_tank_control_lab(42).unwrap();
+    wait(&mut state, 200);
+    let tank = state
+        .world
+        .tank_ids()
+        .find(|&id| state.world.physics.tanks.allegiance(id) == Some(OWN))
+        .unwrap();
+    let other = state.world.tank_ids().find(|&id| id != tank).unwrap();
+    assert_eq!(state.world.physics.tanks.allegiance(other), Some(THEIRS));
+    assert_eq!(state.pilots[0].landing.phase, LandingPhase::Landed);
+    step(&mut state, &[PRESS]);
+    assert_eq!(state.location(0), PilotLocation::OnFoot);
+    wait(&mut state, 30);
+    walk_to(
+        &mut state,
+        |state| {
+            let position = state.spaceling_snapshot(0).unwrap().motion.position;
+            state
+                .tank_hatches(tank, Some(pilot_physics_id(PlayerId::PLAYER_1)))
+                .unwrap()
+                .1
+                .into_iter()
+                .flatten()
+                .min_by(|a, b| {
+                    position
+                        .distance_to(a.point)
+                        .total_cmp(&position.distance_to(b.point))
+                })
+                .unwrap()
+                .point
+        },
+        1.5,
+        |_| {},
+    );
+    step(&mut state, &[PRESS]);
+    assert_eq!(state.location(0), PilotLocation::InTank(tank));
+    let guard = state.world.tank_guard(tank).unwrap();
+    let tick = Duration::from_secs_f64(1.0 / 60.0);
+    let command = |state: &mut SurfaceSortieState, input: SurfaceTankAction, transfer: bool, dt| {
+        SurfaceSortieScenario::step(
+            state,
+            &[
+                input.encode(PlayerId::PLAYER_1),
+                SurfaceSortieAction {
+                    interact_held: transfer,
+                    ..NEUTRAL
+                }
+                .encode(PlayerId::PLAYER_1),
+            ],
+            dt,
+        );
+    };
+    let pad = SurfaceTankAction {
+        pad_connected: true,
+        ..Default::default()
+    };
+    let drive = SurfaceTankAction {
+        drive: 1.0,
+        aim: 1.0,
+        power: 1.0,
+        fire: true,
+        ..pad
+    };
+    let before = state.world.tank_snapshot(tank).unwrap();
+    command(&mut state, drive, false, tick);
+    assert_eq!(
+        state.world.tank_snapshot(tank).unwrap().command,
+        before.command
+    );
+    command(&mut state, pad, false, tick);
+    command(&mut state, drive, false, Duration::ZERO);
+    assert_eq!(state.world.tank_shots(tank).count(), 0);
+    command(&mut state, drive, false, tick);
+    let after = state.world.tank_snapshot(tank).unwrap().command;
+    assert_eq!(after.drive, 1.0);
+    assert!(after.elevation > before.command.elevation && after.power > before.command.power);
+    assert_eq!(state.world.tank_shots(tank).count(), 1);
+    assert_eq!(state.world.tank_shots(other).count(), 0);
+    command(&mut state, SurfaceTankAction::default(), false, tick);
+    let stopped = state.world.tank_snapshot(tank).unwrap().command;
+    assert!(stopped.brake && !stopped.fire && stopped.drive == 0.0);
+    command(&mut state, drive, true, tick);
+    assert_eq!(state.location(0), PilotLocation::InTank(tank));
+    assert_eq!(state.world.tank_snapshot(tank).unwrap().command, stopped);
+    command(&mut state, pad, false, tick);
+    let local = |state: &SurfaceSortieState| {
+        let frame = state.planet_motion(0);
+        (chassis(state, tank).position - frame.position).rotate_radians(-frame.angle)
+    };
+    let start = local(&state);
+    for _ in 0..480 {
+        command(
+            &mut state,
+            SurfaceTankAction { drive: 1.0, ..pad },
+            false,
+            tick,
+        );
+        if local(&state).distance_to(start) > 8.0 {
+            break;
+        }
+    }
+    assert!(
+        local(&state).distance_to(start) > 8.0,
+        "start {start:?}, end {:?}, tank {:?}",
+        local(&state),
+        state.world.tank_snapshot(tank)
+    );
+    for _ in 0..300 {
+        command(
+            &mut state,
+            SurfaceTankAction { brake: true, ..pad },
+            false,
+            tick,
+        );
+        if state.transfer_readiness(0) == TransferResult::Ready {
+            break;
+        }
+    }
+    assert_eq!(state.world.tank_guard(tank).unwrap().plans, guard.plans);
+    command(&mut state, pad, true, tick);
+    assert_eq!(state.location(0), PilotLocation::OnFoot);
+    wait(&mut state, 30);
+    let resumed = state.world.tank_guard(tank).unwrap();
+    assert!(resumed.plans > guard.plans);
+    assert!(resumed.from_post.abs() < 1.0);
+    assert_eq!(resumed.fired, guard.fired);
+}

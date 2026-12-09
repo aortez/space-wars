@@ -1,10 +1,11 @@
 # Boarding a pilot's own tank
 
 A pilot on foot can board a tank of its own side and get out of it again
-([#250](https://github.com/aortez/space-wars/issues/250)). No match gives a
-player a tank, and the bots don't use one, so only tests reach these rules
-until [#251](https://github.com/aortez/space-wars/issues/251) adds a playable
-lab and lets a pilot drive and fire the tank it rides. The government's
+([#250](https://github.com/aortez/space-wars/issues/250)). In the
+`spacewars-tank-control` lab, each pilot starts aboard a ship a short
+walk from a friendly tank. Land, get out, walk to its hatch and board.
+Outpost production (#233) will supply friendly tanks in ordinary matches.
+The government's
 garrison tank fights for no player, so no pilot can board it.
 
 ## What a pilot occupies
@@ -59,10 +60,27 @@ that one's prompt. A step in which the ground changed doesn't end the request,
 though no floor can be found in it. Each ending returns the tank, if it is
 left, to its own control.
 
-**Riding.** The tank holds its brake and keeps its aim. The pilot's observation,
-camera and HUD follow the tank. Its balance reads `IN TANK`, the HUD shows the
-tank's health and "In your tank", and its ship stays parked where it was, wings
-open.
+**Riding.** Boarding applies the brake and preserves cannon settings. Release
+held controls before driving. The cannon faces the last direction commanded
+with the drive control. Each shot uses the tank's ordinary power limits and
+reload time.
+
+| Action | Assigned gamepad | P1 keyboard | P2 keyboard |
+| --- | --- | --- | --- |
+| Drive | Left stick or D-pad left/right | A / D | Numpad 4 / 6 |
+| Brake | D-pad down | S | Numpad 5 |
+| Lower / raise elevation | Right stick left/right | Left / Right | Numpad 7 / 9 |
+| Increase / decrease power | Right stick up/down | Up / Down | PageUp / PageDown |
+| Fire | RT or LB | E | End |
+| Exit or board | B | X | Numpad 2 |
+
+Hold RB to use the D-pad for elevation and power. Disconnecting the pad
+brakes the tank. Release controls on reconnect. After the pilot gets out,
+the guard defends the place the pilot left it.
+
+The camera and HUD follow the tank. The HUD shows the tank's identity, tank
+and pilot health, cannon elevation and power, and whether the pilot can exit.
+The ship stays where the pilot left it with its wings open.
 
 **Getting out.** From a tank resting still, however it lies, a pilot gets out on
 the floor at the first of its two hatches with floor and room for it. If neither
@@ -110,10 +128,6 @@ find.
 
 ## Until later issues
 
-- **[#251](https://github.com/aortez/space-wars/issues/251):** an occupied tank
-  sits on its brake, and the only control is getting out. A pilot whose tank has
-  both hatches and the room over its hull blocked stays in until one clears or
-  the tank is destroyed.
 - **[#252](https://github.com/aortez/space-wars/issues/252):** a tank floating
   in space never rests, so its pilot can't get out until the tank comes to rest
   on something or is destroyed. The rules for losing the tank or the ship above
@@ -133,6 +147,8 @@ leave out an opponent in a tank.
   the tank.
 - `scenarios/spacewars/src/surface_sortie.rs`: what a pilot occupies, and the
   step's transfers.
+- `scenarios/spacewars/src/surface_sortie/tank_control.rs` applies the riding
+  pilot's input and sets up the two-seat lab.
 - `scenarios/spacewars/src/surface_sortie/hud.rs`: the prompts.
 
 ## Verification

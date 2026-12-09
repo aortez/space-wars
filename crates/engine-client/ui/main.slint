@@ -1699,7 +1699,7 @@ export component MainWindow inherits Window {
                     y: 12px;
                     width: parent.width - 32px;
                     height: root.launcher-material-match ? 174px : 145px;
-                    text: root.scenario-controls-help;
+                    text: root.scenario-controls-help + (root.launcher-scenario == "spacewars-tank-control" ? "\n" + root.p1-input-binding + "    " + root.p2-input-binding : "");
                     color: #e6edf7;
                     font-size: 13px;
                     wrap: word-wrap;
@@ -2763,7 +2763,7 @@ export component MainWindow inherits Window {
                         y: 14px;
                         width: parent.width - 36px;
                         height: root.launcher-material-match ? 174px : 150px;
-                        text: root.scenario-controls-help;
+                        text: root.scenario-controls-help + (root.launcher-scenario == "spacewars-tank-control" ? "\n" + root.p1-input-binding + "    " + root.p2-input-binding : "");
                         color: #e6edf7;
                         font-size: 13px;
                         wrap: word-wrap;

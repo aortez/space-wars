@@ -66,6 +66,10 @@ pub(super) const ENTITY_BASE: u64 = 1 << 60;
 pub struct TankId(u64);
 
 impl TankId {
+    pub(crate) fn number(self) -> u64 {
+        self.0
+    }
+
     /// The value of the tank's physics entity.
     pub(crate) fn entity(self) -> u64 {
         ENTITY_BASE + self.0
@@ -484,6 +488,20 @@ impl Tanks {
         id: TankId,
         command: TankCommand,
     ) -> bool {
+        self.command_for(physics, id, TankLease::Ai, command)
+    }
+
+    pub(crate) fn current_command(&self, id: TankId) -> Option<TankCommand> {
+        Some(self.actors.get(&id)?.command)
+    }
+
+    pub(crate) fn command_for(
+        &mut self,
+        physics: &mut PhysicsWorld,
+        id: TankId,
+        lease: TankLease,
+        command: TankCommand,
+    ) -> bool {
         let values = [
             command.drive,
             command.elevation,
@@ -496,7 +514,7 @@ impl Tanks {
         let Some(tank) = self.actors.get_mut(&id) else {
             return false;
         };
-        if tank.lease != TankLease::Ai {
+        if tank.lease != lease || matches!(lease, TankLease::Boarding(_)) {
             return false;
         }
         let command = TankCommand {
@@ -713,8 +731,8 @@ impl Tanks {
     }
 
     /// Leases tank `id` to the pilot that `lease` names, if the tank is under
-    /// its own control or that pilot holds it already. While a pilot holds
-    /// the tank, the tank holds its brake, drives no more and releases its
+    /// its own control or that pilot holds it already. On transfer,
+    /// the tank holds its brake, stops driving and releases its
     /// trigger, keeping its aim. Its guard, if it has one, drops the move it
     /// was making and counts the tank still afresh. False if there is no
     /// such tank, `lease` names no pilot, another pilot holds the tank, or
@@ -765,6 +783,10 @@ impl Tanks {
         if tank.lease.pilot() != Some(pilot) {
             return false;
         }
+        tank.command.drive = 0.0;
+        tank.command.brake = true;
+        tank.command.fire = false;
+        tank.command.target = None;
         tank.lease = TankLease::Ai;
         true
     }

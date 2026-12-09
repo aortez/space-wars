@@ -1638,6 +1638,45 @@ impl SpacewarsState {
         true
     }
 
+    /// Starts the guard's next local patrol at the crew's exit position.
+    /// Shot records, reload time and the guard's learned history survive.
+    pub(crate) fn resume_tank_defense(&mut self, id: TankId) {
+        let Some(tank) = self.physics.tanks.actors.get(&id) else {
+            return;
+        };
+        if tank.guard.is_none() {
+            return;
+        }
+        let chassis = tank.assembly.bodies()[0];
+        let post = self
+            .physics
+            .world
+            .center_of_mass(chassis)
+            .and_then(|center| {
+                let frame = Frame::read(self, center, tank.gravity[0])?;
+                Some((frame.planet, frame.point(center)))
+            });
+        let guard = self
+            .physics
+            .tanks
+            .actors
+            .get_mut(&id)
+            .unwrap()
+            .guard
+            .as_mut()
+            .unwrap();
+        guard.post = post;
+        guard.from_post = 0.0;
+        guard.travel = 0.0;
+        guard.moves = 0;
+        guard.barred = None;
+        guard.sighted = None;
+        guard.spent.clear();
+        guard.aimed = None;
+        guard.target = None;
+        guard.geometry = None;
+    }
+
     /// What tank `id`'s guard is doing, if the tank has one.
     pub fn tank_guard(&self, id: TankId) -> Option<GuardObservation> {
         let guard = self.physics.tanks.actors.get(&id)?.guard.as_ref()?;

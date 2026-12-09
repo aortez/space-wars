@@ -287,6 +287,9 @@ pub(crate) enum GameKey {
     P1Cannon,
     P1ZoomIn,
     P1ZoomOut,
+    P2TankAimDown,
+    P2TankAimUp,
+    P2TankPowerUp,
     P2Wing,
     P2Thrust,
     P2Brake,
@@ -508,6 +511,77 @@ impl ClientInput {
             .borrow()
             .seat(player)
             .is_some_and(|pad| pad.connected && pad.dpad_down)
+    }
+
+    pub(crate) fn surface_tank_input(
+        &self,
+        player: usize,
+    ) -> scenario_spacewars::surface_sortie::SurfaceTankAction {
+        use GameKey::*;
+        use scenario_spacewars::surface_sortie::SurfaceTankAction;
+        let pads = self.gamepads.borrow();
+        let pad = pads.seat(player).filter(|p| p.connected);
+        let mut input = SurfaceTankAction::default();
+        if let Some(pad) = pad {
+            let horizontal = f32::from(pad.dpad_right) - f32::from(pad.dpad_left);
+            let vertical = f32::from(pad.dpad_up) - f32::from(pad.dpad_down);
+            // A virtual press also supplies a pad sample. Only a physical
+            // connection change requires releasing the seat's controls.
+            input.pad_connected = pads.seats[player].connected;
+            input.drive = shape_stick(pad.left_stick_x);
+            input.aim = shape_stick(pad.right_stick_x);
+            input.power = shape_stick(pad.right_stick_y);
+            if pad.right_bumper {
+                if horizontal != 0.0 {
+                    input.aim = horizontal;
+                }
+                if vertical != 0.0 {
+                    input.power = vertical;
+                }
+            } else {
+                if pad.dpad_left || pad.dpad_right {
+                    input.drive = horizontal;
+                }
+                input.brake = pad.dpad_down;
+            }
+            input.fire = pad.left_bumper || shape_trigger(pad.right_trigger) > 0.0;
+        }
+        let (left, right, brake, lower, raise, less, more, fire) = if player == 0 {
+            (
+                P1TurnLeft,
+                P1TurnRight,
+                P1Brake,
+                NesLeft,
+                NesRight,
+                NesDown,
+                NesUp,
+                TerrainDrill,
+            )
+        } else {
+            (
+                P2TurnLeft,
+                P2TurnRight,
+                P2Brake,
+                P2TankAimDown,
+                P2TankAimUp,
+                P2Wing,
+                P2TankPowerUp,
+                P2Cannon,
+            )
+        };
+        let axis = |negative, positive, stick| match (
+            self.is_pressed(negative),
+            self.is_pressed(positive),
+        ) {
+            (false, false) => stick,
+            (n, p) => f32::from(p) - f32::from(n),
+        };
+        input.drive = axis(left, right, input.drive);
+        input.aim = axis(lower, raise, input.aim);
+        input.power = axis(less, more, input.power);
+        input.brake |= self.is_pressed(brake);
+        input.fire |= self.is_pressed(fire);
+        input
     }
 
     pub(crate) fn surface_wings_held(&self, player: usize) -> bool {
@@ -2057,6 +2131,9 @@ fn game_key_from_key_code(code: KeyCode) -> Option<GameKey> {
         KeyCode::KeyK => Some(GameKey::P1Cannon),
         KeyCode::KeyU => Some(GameKey::P1ZoomIn),
         KeyCode::KeyI => Some(GameKey::P1ZoomOut),
+        KeyCode::Numpad7 => Some(GameKey::P2TankAimDown),
+        KeyCode::Numpad9 => Some(GameKey::P2TankAimUp),
+        KeyCode::PageUp => Some(GameKey::P2TankPowerUp),
         KeyCode::PageDown => Some(GameKey::P2Wing),
         KeyCode::Numpad8 => Some(GameKey::P2Thrust),
         KeyCode::Numpad5 => Some(GameKey::P2Brake),
@@ -2094,6 +2171,88 @@ mod tests {
     fn take_spacewars_actions(input: &mut ClientInput) -> Vec<Action> {
         let state = SpacewarsScenario::init(SpacewarsConfig::deathmatch(), 0);
         input.actions_for_spacewars(&state, false, [false; 2])
+    }
+
+    #[test]
+    fn tank_control_maps_each_keyboard_and_modified_pad_independently() {
+        use scenario_spacewars::surface_sortie::SurfaceTankAction;
+        let pads = Rc::new(RefCell::new(GamepadInput::default()));
+        let mut input = ClientInput::new(Rc::clone(&pads));
+        for (seat, keys) in [
+            [
+                KeyCode::KeyD,
+                KeyCode::ArrowLeft,
+                KeyCode::ArrowUp,
+                KeyCode::KeyE,
+            ],
+            [
+                KeyCode::Numpad6,
+                KeyCode::Numpad7,
+                KeyCode::PageUp,
+                KeyCode::End,
+            ],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let keys = keys.map(|key| game_key_from_key_code(key).unwrap());
+            for key in keys {
+                input.press(key);
+            }
+            let manual = input.surface_tank_input(seat);
+            assert_eq!(
+                manual,
+                SurfaceTankAction {
+                    drive: 1.0,
+                    aim: -1.0,
+                    power: 1.0,
+                    fire: true,
+                    ..Default::default()
+                }
+            );
+            assert_eq!(
+                input.surface_tank_input(1 - seat),
+                SurfaceTankAction::default()
+            );
+            for key in keys {
+                input.release(key);
+            }
+            pads.borrow_mut().simulate(
+                seat,
+                InputButton::LeftShoulder,
+                Instant::now() + std::time::Duration::from_secs(1),
+            );
+            let simulated = input.surface_tank_input(seat);
+            assert!(simulated.fire && !simulated.pad_connected);
+            pads.borrow_mut().clear_simulated();
+            let pad = GamepadSeatInput {
+                connected: true,
+                dpad_right: true,
+                dpad_down: true,
+                left_bumper: true,
+                ..Default::default()
+            };
+            pads.borrow_mut().set_seat(seat, pad.clone());
+            let driving = input.surface_tank_input(seat);
+            assert!(driving.drive == 1.0 && driving.brake && driving.fire);
+            pads.borrow_mut().set_seat(
+                seat,
+                GamepadSeatInput {
+                    right_bumper: true,
+                    ..pad
+                },
+            );
+            let aiming = input.surface_tank_input(seat);
+            assert!(
+                aiming.drive == 0.0
+                    && !aiming.brake
+                    && aiming.aim == 1.0
+                    && aiming.power == -1.0
+                    && aiming.fire
+            );
+            pads.borrow_mut().set_seat(seat, Default::default());
+            assert_eq!(input.surface_tank_input(seat), SurfaceTankAction::default());
+        }
     }
 
     #[test]
