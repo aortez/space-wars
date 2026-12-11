@@ -8,13 +8,16 @@ fn saved_genome_reproduces_tournament_draws_and_mutation() {
     assert_eq!(parent.id(), restored.id());
     assert_eq!(
         parent.id(),
-        "4e01d97014080916dde5f152fa47118b7a940d28d0b5983e509bd01aa7967c4e"
+        "38b8d45097da7b9921916809e3900ca6a4774ad7dfccfe5b9000c83521eccdd2"
     );
     assert_ne!(parent.id(), C3Genome::random(42, 1).id());
     let offspring = |genome: &C3Genome| {
         let mut draws = EvolutionDraws::new(42, 4, 2, b"offspring");
         let parent_rank = (0..3).map(|_| draws.index(8)).min();
-        (parent_rank, genome.mutated(&mut draws, 0.17, 0.35).unwrap())
+        (
+            parent_rank,
+            genome.mutated(&mut draws, 200, 1, 0.05).unwrap(),
+        )
     };
     let (rank, child) = offspring(&parent);
     let (resumed_rank, resumed) = offspring(&restored);
@@ -23,6 +26,34 @@ fn saved_genome_reproduces_tournament_draws_and_mutation() {
     assert_eq!(child.id(), resumed.id());
     assert_eq!(child.to_json().unwrap(), resumed.to_json().unwrap());
     assert_eq!(child.parameter_count(), parent.parameter_count());
+}
+
+#[test]
+fn mutation_spends_its_budget_on_every_layer_and_then_by_size() {
+    assert_eq!(layer_budgets(&[5, 7, 88], 2), [1, 1, 0]);
+    assert_eq!(layer_budgets(&[5, 7, 88], 10), [1, 1, 8]);
+    assert_eq!(layer_budgets(&[10, 30, 60], 13), [2, 4, 7]);
+    let parent = C3Genome::random(3, 0);
+    let mut draws = EvolutionDraws::new(3, 1, 0, b"offspring");
+    let child = parent.mutated(&mut draws, 200, 1, 0.05).unwrap();
+    let mut changed = BTreeMap::new();
+    for (name, tensor) in &child.file.weights {
+        let before = &parent.file.weights[name].values;
+        let count = tensor
+            .values
+            .iter()
+            .zip(before)
+            .filter(|(a, b)| a != b)
+            .count();
+        *changed.entry(name.split('.').next().unwrap()).or_insert(0) += count;
+    }
+    assert_eq!(changed.len(), 10);
+    assert!(changed.values().all(|&n| n > 0), "{changed:?}");
+    // The reset can land on a perturbed weight.
+    assert!(
+        (200..=201).contains(&changed.values().sum::<usize>()),
+        "{changed:?}"
+    );
 }
 
 #[test]
@@ -62,7 +93,7 @@ fn masked_objects_do_not_affect_actions_and_inputs_are_checked() {
 
 fn observation() -> CreatureObservation {
     CreatureObservation {
-        self_goal: [0.; 30],
+        self_goal: [0.; CREATURE_SELF_FEATURES.len()],
         geometry: PolicyGeometry {
             cells: vec![[0., 0.]; 1472],
             rays: vec![[0.; 4]; 128],
@@ -78,8 +109,14 @@ fn observation() -> CreatureObservation {
 #[test]
 fn contributions_and_bias_reconstruct_every_inferred_action() {
     let initial = C3Genome::random(7, 2);
+    // Resetting every weight gives the zero biases values too.
     let model = initial
-        .mutated(&mut EvolutionDraws::new(7, 1, 3, b"offspring"), 1., 0.5)
+        .mutated(
+            &mut EvolutionDraws::new(7, 1, 3, b"offspring"),
+            0,
+            usize::MAX,
+            0.25,
+        )
         .unwrap();
     let mut obs = observation();
     obs.self_goal[0] = -0.75;

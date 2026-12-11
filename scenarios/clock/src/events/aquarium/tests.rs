@@ -288,25 +288,29 @@ fn joining_leaving_and_rejoining_keep_the_same_water_fish_and_native_world() {
     assert_ne!(state.player_duck_session().unwrap(), session);
     assert_eq!(physics_activity().worlds, worlds);
     let next_session = state.player_duck_session();
-    // The draining water carries a floating duck toward the gap in the
-    // middle. The drain takes 26 s at the world's pull, and an idle duck from
-    // this bank reaches the gap just before it ends, so the player swims back
-    // toward its wall, as a player would.
-    let drain = FILL_TICKS + SWIM_TICKS + EXIT_TICKS;
+    let (session_id, player) = next_session.unwrap();
     let length = aquarium_ticks(event(&state).layout);
     while event(&state).tick < length - 1 {
-        if event(&state).tick >= drain {
-            let (session_id, player) = state.player_duck_session().unwrap();
-            state.apply_player_duck_input(crate::ClockDuckInput {
-                session_id,
-                player,
-                move_milli: -1000,
-                jump: false,
-                run: false,
-                dive: false,
-            });
-        }
         let before = state.player_duck_state();
+        // The draining water would carry a duck that its player leaves alone
+        // down the drain. This player paddles away from the drain, in the
+        // middle of the floor.
+        let x = before
+            .as_ref()
+            .and_then(|d| d.duck.position_milli)
+            .map(|[x, _]| x);
+        state.apply_player_duck_input(crate::ClockDuckInput {
+            session_id,
+            player,
+            move_milli: if x.is_some_and(|x| x < 0) {
+                -1000
+            } else {
+                1000
+            },
+            jump: false,
+            run: false,
+            dive: false,
+        });
         state.advance_tick();
         assert!(
             state.player_duck_session().is_some(),

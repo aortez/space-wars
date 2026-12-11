@@ -8,6 +8,9 @@ use std::{path::PathBuf, time::Duration};
 
 use crate::{MainWindow, TrainingPoint};
 
+/// Genomes a new Clock duck run keeps, whether Auto-start or a person starts it.
+const DUCK_POPULATION: i32 = 50;
+
 pub(crate) struct Training {
     // Stop refreshing before joining the worker at application shutdown.
     _timer: Timer,
@@ -28,7 +31,7 @@ pub(crate) fn autostart_clock(window: &MainWindow) {
         return;
     }
     window.set_training_recipe(crate::duck_training::RECIPE);
-    window.set_training_population(50);
+    window.set_training_population(DUCK_POPULATION);
     window.set_training_generations(9999);
     publish_setup(window);
     window.invoke_training_command("training.start".into());
@@ -96,6 +99,12 @@ pub(crate) fn install_with_replay(
         }
         let is_duck_view =
             window.get_duck_job() && !window.get_training_setup() && !window.get_training_history();
+        // Back from Steer's settings returns to the replays, as the Back key does.
+        let id = if is_duck_view && window.get_duck_steering() && id == "training.back" {
+            "training.duck.steer".into()
+        } else {
+            id
+        };
         if is_duck_view
             && (id.starts_with("training.duck.")
                 || matches!(
@@ -289,9 +298,9 @@ fn setup_spec(window: &MainWindow) -> Result<JobSpec, engine_agent::evolution::E
 
 pub(crate) fn publish_setup(window: &MainWindow) {
     if window.get_training_recipe() == crate::duck_training::RECIPE {
-        window.set_training_recipe_label("Clock duck · Platforms".into());
+        window.set_training_recipe_label("Clock duck · Parkour".into());
         window.set_training_setup_detail(
-            "Cross the Clock course, tag alternating walls and find the exit.".into(),
+            "Cross the Clock course, clear its gaps and leave by the exit.".into(),
         );
         window.set_training_seed_label(
             format!("{} random C3 genomes", window.get_training_population()).into(),
@@ -373,12 +382,12 @@ fn adjust(window: &MainWindow, id: &str) {
         window.set_training_recipe(recipe);
         window.set_training_generations([48, 32, 8][recipe as usize]);
         if recipe == crate::duck_training::RECIPE {
-            window.set_training_population(8);
+            window.set_training_population(DUCK_POPULATION);
         }
     } else if id.starts_with("training.population.") {
         window.set_training_population(cycle(
             window.get_training_population(),
-            &[8, 16, 32, 64],
+            &[8, 16, 32, DUCK_POPULATION, 64],
             direction,
         ));
     } else if id.starts_with("training.generations.") {

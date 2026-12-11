@@ -233,6 +233,14 @@ fn clock_generation_selector_wraps_and_starts_a_long_run() {
     assert_eq!(window.get_training_generations(), 1);
     activate("training.recipe.previous");
     assert_eq!(window.get_training_generations(), 8);
+    // A Clock run starts from Auto-start's population, and the arrows step from it.
+    assert_eq!(window.get_training_population(), 50);
+    activate("training.population.next");
+    assert_eq!(window.get_training_population(), 64);
+    activate("training.population.previous");
+    assert_eq!(window.get_training_population(), 50);
+    // Eight genomes keep the generation that this test waits for short.
+    window.set_training_population(8);
 
     window.set_training_focus(2);
     training_controls::handle_action(&window, UiAction::Left);
@@ -249,7 +257,9 @@ fn clock_generation_selector_wraps_and_starts_a_long_run() {
     activate("training.stop");
     // Stop takes effect when the generation in progress has been scored, and
     // the first generation also re-checks its winner on the validation courses.
-    pump_worker_for(&window, Duration::from_secs(180), || {
+    // That takes minutes on a shared runner, so the wait only catches a run
+    // that doesn't stop.
+    pump_worker_for(&window, Duration::from_secs(600), || {
         window.get_training_status_code() == "stopped"
     });
     let snapshot: serde_json::Value =

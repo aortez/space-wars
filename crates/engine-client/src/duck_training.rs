@@ -9,7 +9,7 @@ mod plot;
 use crate::{DuckScoreTerm, MainWindow, TrainingPoint};
 use engine_agent::{
     duck_recipe::PATTERNS,
-    trainer::{LatestVisit, Replay, Trainer, TrainerConfig, Validation},
+    trainer::{GenerationSummary, LatestVisit, Replay, Trainer, TrainerConfig},
     training_workers::WorkerControl,
 };
 use engine_common::ClockDuckCoursePattern as Pattern;
@@ -30,8 +30,15 @@ use std::{
 };
 
 pub(super) const RECIPE: i32 = 2;
-const TERM_NAMES: [&str; 5] = ["Exits", "Wall tags", "Clears", "No fall", "Ticks alive"];
-const FIELDS: [&str; 5] = ["population", "probability", "scale", "tournament", "mix"];
+const TERM_NAMES: [&str; 6] = [
+    "Exits",
+    "Crossings",
+    "Gaps",
+    "Gap reached",
+    "Progress",
+    "Ticks + spare",
+];
+const FIELDS: [&str; 5] = ["population", "perturbations", "sigma", "tournament", "mix"];
 
 pub(super) struct Job {
     pub client: Client,
@@ -104,7 +111,7 @@ impl State {
     fn label(self) -> &'static str {
         match self {
             Self::Starting => "Starting",
-            Self::Running => "Training",
+            Self::Running => "Running",
             Self::Pausing => "Pausing after this generation",
             Self::Paused => "Paused",
             Self::Stopping => "Saving after this generation",
@@ -118,26 +125,23 @@ impl State {
 
 struct Trend {
     generation: u32,
-    best: [f64; 5],
-    mean: [f64; 5],
+    best: [f64; 6],
+    mean: [f64; 6],
     cases: usize,
     mix: Vec<Pattern>,
-    /// The champion's validation per course, and whether it was new.
-    validation: Option<([f64; 5], bool)>,
+    /// A robust check made the generation's leader champion.
+    promoted: bool,
 }
 
 impl Trend {
-    fn new(r: &engine_agent::trainer::GenerationSummary) -> Self {
+    fn new(r: &GenerationSummary) -> Self {
         Self {
             generation: r.generation,
             best: r.best_terms,
             mean: r.mean_terms,
             cases: r.config.cases_per_generation,
             mix: r.config.case_mix.clone(),
-            validation: r
-                .validation
-                .as_ref()
-                .map(|v| (v.terms.map(|t| t / v.courses.max(1) as f64), v.promoted)),
+            promoted: r.robust.as_ref().is_some_and(|check| check.promoted),
         }
     }
 }
@@ -159,11 +163,10 @@ struct View {
     generation: u32,
     completed: u32,
     history: Vec<Trend>,
-    best_terms: Option<[f64; 5]>,
+    best_terms: Option<[f64; 6]>,
     rate: f64,
     latest: [Option<Arc<Replay>>; 2],
     live_visits: Option<LatestVisit>,
-    saved_sample_generation: Option<u32>,
     playing: [Option<Playback>; 2],
     pinned: [Option<Arc<Replay>>; 2],
     compare: Option<DoorComparison>,
@@ -172,7 +175,6 @@ struct View {
     resume_speed: i32,
     follow_after_inspection: bool,
     workers: Option<WorkerControl>,
-    archive_doors: Option<Receiver<Result<[[u32; 2]; 2], String>>>,
     last_progress: String,
     previous: Instant,
     error: String,
@@ -193,24 +195,10 @@ impl Client {
         w: &MainWindow,
         directory: PathBuf,
         record: engine_agent::trainer::Generation,
-        history: Vec<engine_agent::trainer::GenerationSummary>,
+        history: Vec<GenerationSummary>,
     ) {
         let mut view = self.view.borrow_mut();
         view.reset(w, record.config.clone());
-        if record.door_exits.is_none() {
-            let (send, receive) = mpsc::channel();
-            let summary = record.summary().clone();
-            let dir = directory.clone();
-            if thread::Builder::new()
-                .name("duck-archive-scores".into())
-                .spawn(move || {
-                    let _ = send.send(Trainer::reconstruct_door_exits(&dir, &summary));
-                })
-                .is_ok()
-            {
-                view.archive_doors = Some(receive);
-            }
-        }
         view.directory = Some(directory);
         view.set_history(history);
         view.event(w, Event::Finished(Box::new(record)));
@@ -233,15 +221,6 @@ impl Client {
             if let Some(replay) = view.live_visits.as_ref().and_then(LatestVisit::take) {
                 view.latest[0] = Some(replay);
             }
-            if let Some(rx) = &view.archive_doors
-                && let Ok(result) = rx.try_recv()
-            {
-                let caption = result
-                    .map(|doors| door_caption(doors, None))
-                    .unwrap_or_else(|_| "Archived door scores could not be reproduced".into());
-                w.set_duck_door_exits(caption.into());
-                view.archive_doors = None;
-            }
             view.worker_status(w);
             view.play(w);
         }
@@ -262,7 +241,6 @@ impl Client {
             generations: w.get_training_generations() as u32,
             population: w.get_training_population() as usize,
             workers,
-            case_mix: vec![Pattern::Platforms],
             ..Default::default()
         };
         self.sender
@@ -289,6 +267,8 @@ impl Client {
         if matches!(id, "training.preview.current" | "training.preview.best")
             && w.get_duck_inspect() < 0
         {
+            // Latest and Best also close Steer's settings.
+            w.set_duck_steering(false);
             let index = usize::from(id.ends_with(".best"));
             if w.get_training_preview_mode() != index as i32 + 1
                 && w.get_training_preview_follow()
@@ -311,14 +291,19 @@ impl Client {
             return Ok(());
         }
         match id {
-            "training.duck.term" => w.set_duck_term((w.get_duck_term() + 1) % 5),
+            "training.duck.term" => {
+                w.set_duck_term((w.get_duck_term() + 1) % TERM_NAMES.len() as i32)
+            }
             "training.duck.steer" => {
                 view.close_inspector(w);
                 w.set_duck_steering(!w.get_duck_steering());
                 w.set_training_focus(match (w.get_duck_steering(), w.get_duck_can_edit()) {
-                    (true, true) => 0,
-                    (true, false) => 9,
-                    (false, _) => 7,
+                    (true, true) => navigation::SETTINGS_FOCUS,
+                    (true, false) => 7,
+                    // Focus goes back to the replay on show, so Steer
+                    // doesn't stay lit once its settings close.
+                    (false, _) if w.get_training_preview_mode() == 2 => 5,
+                    (false, _) => 4,
                 });
             }
             "training.pause" => {
@@ -382,7 +367,6 @@ impl View {
             rate: 0.0,
             latest: Default::default(),
             live_visits: None,
-            saved_sample_generation: None,
             playing: Default::default(),
             pinned: Default::default(),
             compare: None,
@@ -391,7 +375,6 @@ impl View {
             resume_speed: 0,
             follow_after_inspection: true,
             workers: None,
-            archive_doors: None,
             last_progress: String::new(),
             previous: Instant::now(),
             error: String::new(),
@@ -412,17 +395,14 @@ impl View {
         self.error.clear();
         self.latest = Default::default();
         self.live_visits = None;
-        self.saved_sample_generation = None;
         self.playing = Default::default();
         self.pinned = Default::default();
         self.compare = None;
         self.pending_step = false;
         self.fraction = 0.;
         self.workers = None;
-        self.archive_doors = None;
         self.last_progress.clear();
         w.set_duck_review_playing(false);
-        w.set_duck_archived_sample(false);
         w.set_duck_compare(false);
         w.set_duck_inspect(-1);
         w.set_duck_action(1);
@@ -441,7 +421,7 @@ impl View {
         w.set_duck_best_details("First completed generation pending".into());
     }
 
-    fn set_history(&mut self, history: Vec<engine_agent::trainer::GenerationSummary>) {
+    fn set_history(&mut self, history: Vec<GenerationSummary>) {
         self.history = history.iter().map(Trend::new).collect();
     }
 
@@ -481,19 +461,7 @@ impl View {
                 let record = generation.summary();
                 self.workers = None;
                 self.live_visits = None;
-                w.set_duck_door_exits(
-                    record
-                        .door_exits
-                        .map(|doors| door_caption(doors, record.validation.as_ref()))
-                        .unwrap_or_else(|| {
-                            if self.archive_doors.is_some() {
-                                "Replaying archived cases for exit counts".into()
-                            } else {
-                                "Exit split unavailable in this archive".into()
-                            }
-                        })
-                        .into(),
-                );
+                w.set_duck_door_exits(door_caption(record).into());
                 self.id = record.run_id.clone();
                 self.completed = record.generation;
                 self.generation = record.generation;
@@ -507,14 +475,8 @@ impl View {
                 }
                 self.config = record.config.clone();
                 self.best_terms = Some(record.best_terms);
-                if generation.last_finished.is_none() {
-                    self.saved_sample_generation = Some(record.generation);
-                    w.set_duck_archived_sample(true);
-                }
                 self.latest = [
-                    Some(Arc::new(
-                        generation.last_finished.unwrap_or(generation.current),
-                    )),
+                    Some(Arc::new(generation.last_finished)),
                     Some(Arc::new(generation.best)),
                 ];
             }
@@ -581,7 +543,10 @@ impl View {
         );
         if self.workers.is_none() {
             w.set_training_worker_status(
-                if matches!(self.state, State::Completed | State::Stopped) {
+                if matches!(
+                    self.state,
+                    State::Completed | State::Stopped | State::Paused
+                ) {
                     format!(
                         "0 active workers · Last generation {:.1} visits/s",
                         self.rate
@@ -619,8 +584,8 @@ impl View {
         );
         w.set_duck_settings(ModelRc::new(VecModel::from(vec![
             config.population.to_string().into(),
-            format!("{:.1}%", 100. * config.mutation_probability).into(),
-            format!("{:.3}", config.mutation_scale).into(),
+            config.perturbations.to_string().into(),
+            format!("{:.3}", config.sigma).into(),
             config.tournament.to_string().into(),
             mix_label(&config.case_mix).into(),
         ])));
@@ -633,7 +598,7 @@ impl View {
     }
 
     fn chart(&self, w: &MainWindow) {
-        let index = w.get_duck_term().clamp(0, 4) as usize;
+        let index = w.get_duck_term().clamp(0, TERM_NAMES.len() as i32 - 1) as usize;
         let (width, height) = self.plot_size.get();
         let plot = plot::plot(&self.history, index, width);
         let fraction = |v: f64| {
@@ -667,10 +632,6 @@ impl View {
         w.set_duck_mix_changes(ModelRc::new(VecModel::from(mix_changes)));
         w.set_duck_chart_zero(!plot.points.is_empty() && plot.maximum == 0.);
         w.set_duck_plot_top(plot::scale_label(plot.maximum).into());
-        // Before its first generation, a run's settings name its line.
-        let validated =
-            plot.validated || self.history.is_empty() && self.config.validation_pairs > 0;
-        w.set_duck_plot_champion(if validated { "Champion" } else { "Best" }.into());
         w.set_duck_chart_range(
             self.history
                 .first()
@@ -685,7 +646,7 @@ impl View {
             .map_or(self.config.cases_per_generation, |g| g.cases);
         w.set_duck_score_label(
             format!(
-                "Best score by term · {scored_cases} {}",
+                "Leader's worse door · {scored_cases} {}",
                 if scored_cases == 1 {
                     "course"
                 } else {
@@ -721,7 +682,7 @@ impl View {
     fn worker_status(&mut self, w: &MainWindow) {
         if let Some(workers) = &self.workers {
             let s = workers.snapshot();
-            // A generation runs its training visits, then a validation batch.
+            // A generation runs its training visits, then any robust check.
             let progress = format!(
                 "{}/{} visits · {} active workers · {:.1} episodes/s",
                 s.batch_completed, s.batch_size, s.active, s.episodes_per_second
@@ -734,23 +695,19 @@ impl View {
     }
 }
 
-/// The champion's exits by door in training, then on validation courses.
-fn door_caption(training: [[u32; 2]; 2], validation: Option<&Validation>) -> String {
-    let doors = |[left, right]: [[u32; 2]; 2]| {
-        format!("L {}/{} · R {}/{}", left[0], left[1], right[0], right[1])
-    };
-    match validation {
-        Some(v) => format!(
-            "Exits by door   {}   ·   Validation {}",
-            doors(training),
-            doors(v.door_exits)
-        ),
-        None => format!("Exits by door   {}", doors(training)),
-    }
+/// The generation leader's exits by door, and the worse door of the
+/// champion's robust check.
+fn door_caption(record: &GenerationSummary) -> String {
+    let [left, right] = record.door_exits;
+    let worse = record.champion.fitness.worse;
+    format!(
+        "Exits by door   L {}/{} · R {}/{}   ·   Champion of G{}: worse door {} exits, {} gaps",
+        left[0], left[1], right[0], right[1], record.champion.generation, worse.exits, worse.gaps
+    )
 }
 
 fn number(x: f64) -> String {
-    if (x - x.round()).abs() < 0.005 {
+    if x.abs() >= 100. || (x - x.round()).abs() < 0.005 {
         format!("{x:.0}")
     } else {
         format!("{x:.2}")
@@ -758,8 +715,8 @@ fn number(x: f64) -> String {
 }
 
 fn mix_label(patterns: &[Pattern]) -> String {
-    if patterns.len() == 4 {
-        "All four courses".into()
+    if patterns.len() == PATTERNS.len() {
+        "All courses".into()
     } else {
         patterns
             .iter()
@@ -784,16 +741,16 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32) {
     match field {
         0 => config.population = next(config.population, &[4, 8, 16, 24, 32, 50, 64], direction),
         1 => {
-            config.mutation_probability = next(
-                config.mutation_probability,
-                &[0.001, 0.005, 0.01, 0.025, 0.05, 0.10, 0.25, 0.5, 1.],
+            config.perturbations = next(
+                config.perturbations,
+                &[25, 50, 100, 200, 300, 500, 1000, 2000],
                 direction,
             )
         }
         2 => {
-            config.mutation_scale = next(
-                config.mutation_scale,
-                &[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.],
+            config.sigma = next(
+                config.sigma,
+                &[0.01, 0.02, 0.05, 0.08, 0.1, 0.2, 0.5],
                 direction,
             )
         }
@@ -807,7 +764,7 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32) {
             } else {
                 0
             };
-            let new = (i + direction).rem_euclid(5);
+            let new = (i + direction).rem_euclid(PATTERNS.len() as i32 + 1);
             config.case_mix = if new == 0 {
                 PATTERNS.to_vec()
             } else {

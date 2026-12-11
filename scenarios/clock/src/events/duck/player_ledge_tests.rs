@@ -47,7 +47,7 @@ fn player_hold_catches_release_hangs_and_fresh_press_climbs_without_auto_hop() {
             );
             assert_eq!(duck.jumps, 1);
             let anchor = duck.ledge_anchor();
-            for _ in 0..120 {
+            for _ in 0..60 {
                 duck.step();
                 assert_eq!(duck.ledge_state().phase, Phase::Hanging);
                 assert_eq!(duck.ledge_state().climbs, 0, "launch hold cannot climb");
@@ -57,9 +57,11 @@ fn player_hold_catches_release_hangs_and_fresh_press_climbs_without_auto_hop() {
                 duck.arena.world().unwrap().collider_count(),
             );
             duck.set_player_input(0, false, false, false);
-            for _ in 0..3_600 {
+            for _ in 0..120 {
+                let grip = duck.grip_fraction();
                 duck.step();
                 assert_eq!(duck.ledge_state().phase, Phase::Hanging);
+                assert!(duck.grip_fraction() < grip, "hanging spends grip");
                 assert_eq!(duck.ledge_anchor(), anchor);
                 assert_eq!(
                     duck.diagnostics().flaps[0].hold,
@@ -74,6 +76,7 @@ fn player_hold_catches_release_hangs_and_fresh_press_climbs_without_auto_hop() {
                     counts
                 );
             }
+            let grip = duck.grip_fraction();
             duck.set_player_input(0, true, false, false);
             for _ in 0..150 {
                 duck.step();
@@ -82,6 +85,7 @@ fn player_hold_catches_release_hangs_and_fresh_press_climbs_without_auto_hop() {
                 }
             }
             assert_eq!(duck.ledge_state().climbs, 1);
+            assert_eq!(duck.grip_fraction(), grip, "climbing spends no grip");
             assert!(duck.grounded());
             for _ in 0..30 {
                 duck.step();
@@ -93,6 +97,50 @@ fn player_hold_catches_release_hangs_and_fresh_press_climbs_without_auto_hop() {
             duck.step();
             assert_eq!(duck.jumps, 2, "a fresh grounded press still jumps");
         }
+    }
+}
+
+#[test]
+fn player_grip_lasts_four_seconds_and_two_seconds_of_standing_refill_it() {
+    for direction in [-1.0, 1.0] {
+        let mut duck = ready(5.0 / 3.0, direction);
+        assert_eq!((duck.grip_fraction(), duck.grip_meter()), (1.0, None));
+        jump_to_flap(&mut duck, true);
+        assert_eq!(duck.ledge_state().phase, Phase::Hanging);
+        duck.set_player_input(0, false, false, false);
+        // Every tick on the ledge since the catch has spent one tick of grip.
+        // The grip's ticks are at the duck's pace.
+        let full = duck.full_grip();
+        assert_eq!(full, duck.movement.ticks(ledge::GRIP_TICKS));
+        let left = (duck.grip_fraction() * full as f32).round() as u32;
+        assert!((full - duck.movement.ticks(30)..full).contains(&left));
+        for _ in 1..left {
+            duck.step();
+            assert_eq!(duck.ledge_state().phase, Phase::Hanging);
+        }
+        assert_eq!(duck.grip_meter(), Some(1.0 / full as f32));
+        duck.step();
+        assert!(!duck.ledge_attached());
+        assert_eq!(duck.ledge_state().reason, Some(Reason::OutOfGrip));
+        assert_eq!(duck.ledge_state().releases, 1);
+        assert_eq!(duck.grip_meter(), Some(0.0));
+        for _ in 0..duck.movement.ticks(120) {
+            if duck.grounded() {
+                break;
+            }
+            duck.step();
+            assert_eq!(duck.grip_fraction(), 0.0, "falling refills nothing");
+        }
+        assert!(duck.grounded(), "{:?}", duck.diagnostics());
+        for tick in 1..=full.div_ceil(2) {
+            duck.step();
+            assert!(duck.grounded());
+            assert_eq!(
+                duck.grip_fraction(),
+                (2 * tick).min(full) as f32 / full as f32
+            );
+        }
+        assert_eq!((duck.grip_fraction(), duck.grip_meter()), (1.0, None));
     }
 }
 

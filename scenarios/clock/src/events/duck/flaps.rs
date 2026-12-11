@@ -97,11 +97,16 @@ fn collider(side: usize) -> ColliderId {
 }
 
 impl DuckEvent {
+    /// The top of the doorway at course-frame `local_x`, where its flap hinges.
+    pub(in crate::events::duck) fn doorway_top(&self, local_x: f32) -> f32 {
+        self.terrain.door_floor(local_x) + self.radius * 4.25
+    }
+
     pub(in crate::events::duck) fn panel_at(&self, side: usize, open: f32) -> DoorPanel {
         let local_x = if side == 0 { 0.0 } else { self.width };
         let x = self.render_position(Vec2::new(local_x, 0.0)).x;
         let bottom = self.terrain.door_floor(local_x);
-        let top = bottom + self.radius * 4.25;
+        let top = self.doorway_top(local_x);
         let inward = if x < 0.0 { 1.0 } else { -1.0 };
         DoorPanel {
             bottom,

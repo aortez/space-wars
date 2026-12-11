@@ -55,6 +55,17 @@ pub(super) struct CourseContext<'a> {
 /// any other its moves keep their shape, slower or quicker as a fall is.
 pub(crate) const PACE_PULL: f32 = 50.0;
 
+/// The share of the difference between the gait's speed and the duck's that a
+/// player's full push on the ground closes each second, at the duck's full
+/// pace.
+pub(super) const PUSH_RESPONSE: f32 = 6.0;
+/// The share of the ground's push and drag that acts on a player's duck in
+/// the air.
+pub(super) const AIR_PUSH: f32 = 0.2;
+/// The floor's friction on a player's duck, as a share of the drag on a duck
+/// at run speed.
+const FLOOR_FRICTION: f32 = 0.1;
+
 /// Actuator tuning lives separately from the controller's learned capabilities.
 pub(crate) struct Movement {
     pub walk_speed: f32,
@@ -102,16 +113,75 @@ impl Movement {
         }
     }
 
+    /// The automatic duck's actuator: its speed moves toward the gait's speed
+    /// at a fixed rate, on the ground and in the air. Its plans count on that.
     pub fn velocity_delta(&self, observed: Observation, command: &Command) -> Vec2 {
         let target = command.direction * self.speed(command.gait);
         Vec2::new(
             (target - observed.velocity.x).clamp(-self.speed_change(), self.speed_change()),
-            if command.jump && observed.grounded {
-                (2.0 * self.gravity * self.jump_height).sqrt() - observed.velocity.y
-            } else {
-                0.0
-            },
+            self.jump_delta(observed, command),
         )
+    }
+
+    /// A player's actuator, for a person and a brain alike. On the ground the
+    /// move pushes the duck, and two things push back: drag that grows with
+    /// its speed, and the floor's friction, which does not. A full push
+    /// settles at the gait's speed. A push weaker than the friction, which is
+    /// an eleventh of a full walking push, leaves the duck where it stands,
+    /// and a duck that nothing pushes stops and stays on what carries it. The
+    /// air has no friction. There the push and the drag act at `AIR_PUSH` of
+    /// their strength and balance at the move's share of the gait's speed: a
+    /// jump keeps its speed while a full push holds, loses about two thirds
+    /// of it by landing without one, and steers slowly.
+    pub fn push_delta(&self, observed: Observation, command: &Command) -> Vec2 {
+        let speed = self.speed(command.gait);
+        let velocity = observed.velocity.x;
+        let response = self.push_response();
+        let change = if observed.grounded {
+            let (push, friction) = self.floor_push(command.gait);
+            let pushed = velocity + (command.direction * push - response * velocity) * DT;
+            // Friction slows the duck and can stop it. It cannot turn it back.
+            pushed - pushed.clamp(-friction * DT, friction * DT) - velocity
+        } else {
+            (command.direction * speed - velocity) * response * AIR_PUSH * DT
+        };
+        Vec2::new(change, self.jump_delta(observed, command))
+    }
+
+    /// The share of the gap to the gait's speed that a player's full push on
+    /// the ground closes each second at the duck's pace, so that a push keeps
+    /// its shape at any pace as the duck's other moves do.
+    pub fn push_response(&self) -> f32 {
+        PUSH_RESPONSE * self.pace
+    }
+
+    /// A player's push on the floor at this gait, and the floor's friction.
+    fn floor_push(&self, gait: Gait) -> (f32, f32) {
+        let share = match gait {
+            Gait::Still => 0.0,
+            Gait::Walk | Gait::Run => 1.0,
+            Gait::Pace(share) | Gait::Sprint(share) => share.clamp(0.0, 1.0),
+        };
+        let response = self.push_response();
+        let friction = FLOOR_FRICTION * response * self.run_speed;
+        // The push is the stronger by the friction's share, so that a full
+        // one still settles at the gait's speed.
+        (response * self.speed(gait) + friction * share, friction)
+    }
+
+    /// Whether a player's push at this gait is stronger than the floor's
+    /// friction. A weaker one cannot move a duck that stands on the floor.
+    pub fn push_beats_floor(&self, gait: Gait) -> bool {
+        let (push, friction) = self.floor_push(gait);
+        push > friction
+    }
+
+    fn jump_delta(&self, observed: Observation, command: &Command) -> f32 {
+        if command.jump && observed.grounded {
+            (2.0 * self.gravity * self.jump_height).sqrt() - observed.velocity.y
+        } else {
+            0.0
+        }
     }
 }
 
@@ -372,7 +442,23 @@ impl Navigator {
     }
 }
 
+/// The gait that holds a running plan's cruise: a run up to running speed,
+/// and a sprint above it.
+fn cruise_gait(cruise: f32, capabilities: Capabilities) -> Gait {
+    if cruise > capabilities.speed {
+        Gait::Sprint(cruise / (capabilities.speed * planner::SPRINT))
+    } else {
+        Gait::Pace(cruise / capabilities.speed)
+    }
+}
+
 impl Controller {
+    /// Whether the jump under way is a planned climb, which catches its
+    /// target's edge.
+    pub fn climbing(&self) -> bool {
+        self.navigator.flight_tick.is_some() && self.navigator.plan.is_some_and(|plan| plan.climb)
+    }
+
     pub fn ledge_ready(&self) -> bool {
         self.trial.is_none()
             && self.heights.count >= 2
@@ -477,7 +563,7 @@ impl Controller {
                 // next takeoff. The next decision uses the actual support.
                 return if plan.running {
                     Command {
-                        gait: Gait::Pace(plan.cruise / capabilities.speed),
+                        gait: cruise_gait(plan.cruise, capabilities),
                         direction: self.direction,
                         jump: false,
                     }
@@ -487,7 +573,7 @@ impl Controller {
             }
             return if plan.running {
                 Command {
-                    gait: Gait::Pace(plan.cruise / capabilities.speed),
+                    gait: cruise_gait(plan.cruise, capabilities),
                     direction: self.direction,
                     jump: false,
                 }
@@ -573,10 +659,17 @@ impl Controller {
             } else {
                 None
             };
+            // A gap too wide to clear at running speed takes a jump from the
+            // edge at up to a sprint, as does a drop onto ground right below
+            // the edge, and a step too high to jump onto takes a climb.
             match running
                 .map(Ok)
                 .unwrap_or_else(|| planner::plan(course, source, target, radius, capabilities))
-            {
+                .or_else(|reason| {
+                    planner::edge_jump(course, source, target, radius, capabilities)
+                        .or_else(|_| planner::climb(course, source, target, radius, capabilities))
+                        .map_err(|_| reason)
+                }) {
                 Ok(plan) => {
                     self.target_obstacle = Some(plan.target);
                     self.navigator.plan = Some(plan);
@@ -608,6 +701,37 @@ impl Controller {
             };
         }
         self.behavior = ClockDuckBehavior::Approaching;
+        if plan.edge {
+            let remaining = (plan.takeoff.x - observed.position.x) * self.direction;
+            if remaining <= plan.cruise * DT {
+                // Committed: too fast to stop before the edge.
+                self.navigator.flight_tick = Some(0);
+                self.navigator.airborne = false;
+                self.navigator.running_jumps += 1;
+                self.behavior = ClockDuckBehavior::Jumping;
+                return Command {
+                    gait: cruise_gait(plan.cruise, capabilities),
+                    direction: self.direction,
+                    jump: true,
+                };
+            }
+            // Without room left to reach the cruise, or moving away from the
+            // edge at more than a tenth of a radius a second at the duck's full
+            // pace, back up and start again.
+            let speed = observed.velocity.x * self.direction;
+            let speeding_up = (plan.cruise.powi(2) - speed.max(0.0).powi(2)).max(0.0)
+                / (2.0 * capabilities.acceleration * 0.65);
+            if speed < -radius * 0.1 * capabilities.pace(radius) || remaining < speeding_up {
+                let start = plan.takeoff.x
+                    - self.direction * planner::run_up(plan.cruise, radius, capabilities);
+                return pace(start, capabilities.speed);
+            }
+            return Command {
+                gait: cruise_gait(plan.cruise, capabilities),
+                direction: self.direction,
+                jump: false,
+            };
+        }
         if plan.running {
             let remaining = (plan.takeoff.x - observed.position.x) * self.direction;
             let ready = (observed.velocity.x * self.direction - plan.cruise).abs()
@@ -623,7 +747,7 @@ impl Controller {
                     self.navigator.running_jumps += 1;
                     self.behavior = ClockDuckBehavior::Jumping;
                     return Command {
-                        gait: Gait::Pace(plan.cruise / capabilities.speed),
+                        gait: cruise_gait(plan.cruise, capabilities),
                         direction: self.direction,
                         jump: true,
                     };
@@ -640,7 +764,7 @@ impl Controller {
                 };
             }
             return Command {
-                gait: Gait::Pace(plan.cruise / capabilities.speed),
+                gait: cruise_gait(plan.cruise, capabilities),
                 direction: self.direction,
                 jump: false,
             };
@@ -654,7 +778,7 @@ impl Controller {
             self.navigator.airborne = false;
             self.behavior = ClockDuckBehavior::Jumping;
             command = Command {
-                gait: Gait::Pace(plan.cruise / capabilities.speed),
+                gait: cruise_gait(plan.cruise, capabilities),
                 direction: self.direction,
                 jump: true,
             };

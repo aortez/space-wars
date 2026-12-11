@@ -2,13 +2,15 @@
 //!
 //! A pilot on foot boards the nearest of its ship's entrances and its own
 //! tanks' hatches that it stands within reach of, or if none, the one it
-//! stands nearest to reaching. A tank it may board is live, fights for the
-//! pilot's side, and no other pilot holds it. If only the tank's motion or
-//! the pilot's footing stands in the way, the pilot's press asks the tank to
-//! brake and waits up to two seconds for both to settle. A pilot in a tank
-//! resting still gets out through the first of its hatches with floor and
-//! room for it, or else over its hull. A destroyed tank puts its pilot out
-//! over its hull, or else at a hatch.
+//! stands nearest to reaching. Of two as near, its ship comes first, then the
+//! tank with the lower id. A tank it may board is live, fights for the
+//! pilot's side, and no other pilot holds it. A pilot boards a tank, and gets
+//! out of one, only while the tank rests still, however it lies. If only the
+//! tank's motion or the pilot's footing stands in the way, the pilot's press
+//! asks the tank to brake and waits up to two seconds for both to settle. A
+//! pilot gets out through the first of its tank's hatches with floor and room
+//! for it, or else over its hull. A destroyed tank puts its pilot out over
+//! its hull, or else at a hatch.
 
 use super::*;
 use crate::tanks::{STILL_SPEED, STILL_SPIN};
@@ -67,6 +69,26 @@ impl Approach {
             (Self::Beyond(_), Self::Within(_)) => false,
         }
     }
+
+    /// Of a pilot's ship, whose nearest entrance it approaches as `ship` if
+    /// it may board it, and of `tanks`, each approached at its nearest hatch,
+    /// the tank whose approach comes before the ship's and every other
+    /// tank's. None if that is the ship. Of two as near, the ship comes
+    /// first, then the tank weighed first.
+    pub(super) fn choose<T: Copy>(
+        ship: Option<Self>,
+        tanks: impl IntoIterator<Item = (Self, T)>,
+    ) -> Option<T> {
+        let mut best: Option<(Self, T)> = None;
+        for (approach, tank) in tanks {
+            if best.is_none_or(|(nearest, _)| approach.before(nearest)) {
+                best = Some((approach, tank));
+            }
+        }
+        let (approach, tank) = best?;
+        ship.is_none_or(|ship| approach.before(ship))
+            .then_some(tank)
+    }
 }
 
 /// Where hatch `side` of a tank stands in its chassis's frame: beyond an
@@ -112,7 +134,7 @@ impl SurfaceSortieState {
     /// For each of tank `tank`'s hatches, the floor beside it that an upright
     /// pilot can stand on with room for its body, and the planet the floor is
     /// on. A body of `exclude`'s doesn't take up that room.
-    fn tank_hatches(
+    pub(super) fn tank_hatches(
         &self,
         tank: TankId,
         exclude: Option<PhysicsId>,
@@ -205,7 +227,7 @@ impl SurfaceSortieState {
     /// The tank `player`'s pilot on foot would board. Of its ship's entrances
     /// and its own tanks' hatches, the pilot boards at the one its
     /// [`Approach`] puts before the others. None if that is one of its
-    /// ship's.
+    /// ship's. The tanks are weighed in id order.
     pub(super) fn tank_target(&self, player: usize) -> Option<TankId> {
         let pilot = &self.pilots[player];
         let tanks: Vec<TankId> = self
@@ -238,27 +260,17 @@ impl SurfaceSortieState {
             .flatten()
             .map(|distance| Approach::new(distance, BOARDING_RANGE));
         let exclude = Some(pilot_physics_id(pilot.owner));
-        let mut best: Option<(Approach, TankId)> = None;
-        for tank in tanks {
-            let Some((_, hatches)) = self.tank_hatches(tank, exclude) else {
-                continue;
-            };
-            let Some(distance) = nearest(&mut hatches.into_iter().flatten().map(|h| h.point))
-            else {
-                continue;
-            };
-            let approach = Approach::new(distance, TANK_BOARDING_RANGE);
-            if best.is_none_or(|(nearest, _)| approach.before(nearest)) {
-                best = Some((approach, tank));
-            }
-        }
-        let (approach, tank) = best?;
-        ship.is_none_or(|ship| approach.before(ship))
-            .then_some(tank)
+        let approaches = tanks.into_iter().filter_map(|tank| {
+            let (_, hatches) = self.tank_hatches(tank, exclude)?;
+            let distance = nearest(&mut hatches.into_iter().flatten().map(|h| h.point))?;
+            Some((Approach::new(distance, TANK_BOARDING_RANGE), tank))
+        });
+        Approach::choose(ship, approaches)
     }
 
     /// Whether `player`'s pilot on foot can board tank `tank` now, and if
-    /// not, why.
+    /// not, why. The pilot is too far unless it stands within reach of a
+    /// hatch with floor.
     pub(super) fn tank_boarding_readiness(&self, player: usize, tank: TankId) -> TransferResult {
         let pilot = &self.pilots[player];
         let Some(snapshot) = pilot.snapshot(&self.world.physics) else {
@@ -269,11 +281,8 @@ impl SurfaceSortieState {
         }
         let Some((_, hatches)) = self.tank_hatches(tank, Some(pilot_physics_id(pilot.owner)))
         else {
-            return TransferResult::ExitBlocked;
+            return TransferResult::TooFar;
         };
-        if hatches.iter().all(Option::is_none) {
-            return TransferResult::ExitBlocked;
-        }
         if !hatches
             .iter()
             .flatten()
@@ -284,7 +293,7 @@ impl SurfaceSortieState {
         if !self.pilot_settled(&snapshot) {
             return TransferResult::MustBeSupported;
         }
-        if !self.tank_still(tank, true) {
+        if !self.tank_still(tank, false) {
             return TransferResult::TankNotSettled;
         }
         TransferResult::Ready
@@ -294,13 +303,14 @@ impl SurfaceSortieState {
     /// however it lies: on the floor at the first of its hatches with room
     /// for the pilot, or else over its hull. Otherwise, why it can't.
     fn tank_exit(&self, tank: TankId) -> Result<TankExit, TransferResult> {
-        if !self.tank_still(tank, false) {
-            return Err(TransferResult::TankNotSettled);
-        }
-        // No floor can be found while this step's changes to the ground wait
-        // to be indexed, so no hatch is yet known to have none.
+        // Neither floor nor the tank's contacts with the changed ground can be
+        // found while this step's changes to the ground wait to be indexed, so
+        // no hatch is yet known to have floor, nor the tank to rest.
         if self.world.physics.material_queries_dirty {
             return Err(TransferResult::ExitBlocked);
+        }
+        if !self.tank_still(tank, false) {
+            return Err(TransferResult::TankNotSettled);
         }
         let chassis = self
             .tank_chassis(tank)
@@ -419,9 +429,9 @@ impl SurfaceSortieState {
 
     /// Boards `player`'s pilot into the tank it waits for once it can, or
     /// ends its request: when the tank is destroyed, when the tank or the
-    /// pilot can no longer take part, when the pilot leaves the hatch, or
-    /// once the request gives up. None while the request waits on, or if the
-    /// pilot has none.
+    /// pilot can no longer take part, when the pilot leaves the hatch or the
+    /// hatch's floor goes, or once the request gives up. None while the
+    /// request waits on, or if the pilot has none.
     pub(super) fn advance_tank_request(&mut self, player: usize) -> Option<TransferResult> {
         let request = self.pilots[player].tank_boarding?;
         let pilot = &self.pilots[player];
@@ -436,7 +446,7 @@ impl SurfaceSortieState {
             TransferResult::TankNotSettled | TransferResult::MustBeSupported => true,
             // No floor can be found while this step's changes to the ground
             // wait to be indexed.
-            TransferResult::ExitBlocked => self.world.physics.material_queries_dirty,
+            TransferResult::TooFar => self.world.physics.material_queries_dirty,
             _ => false,
         };
         let result = match readiness {

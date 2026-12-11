@@ -46,24 +46,20 @@ pub(super) fn serve(
     let mut active = None;
     let mut directory = None;
     let mut running = false;
+    if restore {
+        delete_stale_runs(&root);
+    }
     if restore
         && let Ok(id) = fs::read_to_string(&pointer)
         && Path::new(id.trim()).components().count() == 1
         && id.trim().starts_with("run-")
+        && root.join(id.trim()).is_dir()
     {
         let path = root.join(id.trim());
-        let restored = match Trainer::carry_over(&path) {
-            // Another build cannot resume this run exactly. Continue from its
-            // population and settings in a new run, leaving the old one on disk.
-            Ok(Some((config, seeds))) => create_run(&root, &pointer, &events, |dir| {
-                Trainer::seeded(config, dir, seeds)
-            }),
-            Ok(None) => Trainer::resume(path.clone()).and_then(|trainer| {
-                opened(&trainer, &path, &events)?;
-                Ok((trainer, path))
-            }),
-            Err(error) => Err(error),
-        };
+        let restored = Trainer::resume(path.clone()).and_then(|trainer| {
+            opened(&trainer, &path, &events)?;
+            Ok((trainer, path))
+        });
         match restored {
             Ok((trainer, path)) => {
                 if let Some(generation) = trainer.latest() {
@@ -183,6 +179,19 @@ pub(super) fn serve(
                 running = false;
                 let _ = events.send(Event::Failed(e));
             }
+        }
+    }
+}
+
+/// Training rolls forward across builds: the runs that another build wrote
+/// are deleted with their genomes. A run that another process holds stays.
+fn delete_stale_runs(root: &Path) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with("run-") && entry.path().is_dir() {
+            let _ = Trainer::delete_if_stale(&entry.path());
         }
     }
 }

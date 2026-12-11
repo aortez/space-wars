@@ -4,103 +4,194 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
-#[test]
-fn another_build_carries_an_unfinished_runs_population_and_waiting_edit_into_a_new_run() {
-    let root = tempfile::tempdir().unwrap();
-    let config = TrainerConfig {
-        population: 4,
+fn small(population: usize, generations: u32) -> TrainerConfig {
+    TrainerConfig {
+        population,
+        tournament: 2,
         cases_per_generation: 1,
-        validation_pairs: 0,
-        generations: 3,
+        generations,
         workers: 1,
         ..Default::default()
-    };
-    let path = root.path().join("run");
-    let mut job = Trainer::new(config.clone(), path.clone()).unwrap();
-    job.run_generation().unwrap();
-    let population = job.state.population.clone();
-    let edited = TrainerConfig {
-        mutation_scale: config.mutation_scale * 2.0,
-        ..config
-    };
-    job.queue_edit(edited.clone()).unwrap();
-    drop(job);
-    assert!(
-        Trainer::carry_over(&path).unwrap().is_none(),
-        "this build resumes its own run"
-    );
+    }
+}
 
-    let mut state = store::Checkpoint::load(&path).unwrap();
-    state.runtime = "another build".into();
-    state.save(&path).unwrap();
-    let (carried, seeds) = Trainer::carry_over(&path).unwrap().unwrap();
-    assert_eq!(carried, edited);
-    let next = Trainer::seeded(carried, root.path().join("next"), seeds).unwrap();
-    assert_eq!(next.state.population, population);
-    assert_eq!(next.completed(), 0);
-
-    state.completed = state.config.generations;
-    state.save(&path).unwrap();
-    assert!(
-        Trainer::carry_over(&path).unwrap().is_none(),
-        "a finished run stays finished"
-    );
+/// A genome's fitness on courses that it visits from both doors.
+fn fitness_on(courses: &[[DuckCase; 2]], genome: &C3Genome) -> Fitness {
+    duck_recipe::merged(
+        courses.iter().map(|pair| {
+            pair.map(|case| duck_recipe::run_model(case, genome, false).unwrap().score)
+        }),
+    )
 }
 
 #[test]
-fn an_earlier_recipes_run_carries_over_and_evaluates_but_does_not_reopen() {
+fn a_run_from_another_build_is_deleted_and_this_builds_run_stays() {
     let root = tempfile::tempdir().unwrap();
-    let config = TrainerConfig {
-        population: 4,
-        cases_per_generation: 1,
-        validation_pairs: 0,
-        generations: 3,
-        workers: 1,
-        ..Default::default()
-    };
     let path = root.path().join("run");
-    let mut job = Trainer::new(config.clone(), path.clone()).unwrap();
+    let mut job = Trainer::new(small(2, 3), path.clone()).unwrap();
     job.run_generation().unwrap();
-    let population = job.state.population.clone();
+    // A process that holds a run keeps it.
+    assert!(Trainer::delete_if_stale(&path).is_err());
     drop(job);
+    assert!(!Trainer::delete_if_stale(&path).unwrap());
+    assert_eq!(Trainer::resume(path.clone()).unwrap().completed(), 1);
 
     let manifest = path.join("checkpoint.json");
     let mut state: serde_json::Value =
         serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
-    state["runtime"] = "an earlier build".into();
-    state["contract"]["recipe"] = "clock_duck_arrival_v1".into();
+    state["runtime"] = "another build".into();
     fs::write(&manifest, serde_json::to_vec(&state).unwrap()).unwrap();
-    let error = Trainer::resume(path.clone()).err().unwrap();
-    assert!(error.contains("another Clock recipe"), "{error}");
-    let (carried, seeds) = Trainer::carry_over(&path).unwrap().unwrap();
-    assert_eq!(carried, config);
-    assert_eq!(
-        seeds.iter().map(|g| g.id().to_owned()).collect::<Vec<_>>(),
-        population
-    );
-    // Evaluation scores its champion under the current recipe.
-    assert_eq!(Trainer::read_champion(&path).unwrap().id(), population[0]);
+    assert!(Trainer::delete_if_stale(&path).unwrap());
+    assert!(!path.exists());
 
-    // Genomes for another network cannot seed this one.
-    state["contract"]["architecture"] = "another network".into();
-    fs::write(&manifest, serde_json::to_vec(&state).unwrap()).unwrap();
-    assert!(Trainer::carry_over(&path).is_err());
+    // So is a run whose checkpoint this build cannot read.
+    fs::create_dir_all(&path).unwrap();
+    fs::write(&manifest, b"{\"version\": 0}").unwrap();
+    assert!(Trainer::delete_if_stale(&path).unwrap());
+    assert!(!path.exists());
+}
+
+#[test]
+fn kept_genomes_play_the_childrens_courses_and_the_fittest_stay() {
+    let root = tempfile::tempdir().unwrap();
+    let config = TrainerConfig {
+        seed: 5,
+        ..small(3, 3)
+    };
+    let mut job = Trainer::new(config.clone(), root.path().into()).unwrap();
+    let workers = job.worker_control();
+    for generation in 1..=3_u32 {
+        let before = workers.snapshot().completed_episodes;
+        let previous = job.population.clone();
+        let record = job.run_generation().unwrap();
+        let checked = record
+            .robust
+            .as_ref()
+            .map_or(0, |check| check.samples.len());
+        // After the first generation, three kept genomes and three children
+        // play one course from both doors.
+        let scored = if generation == 1 { 3 } else { 6 };
+        assert_eq!(
+            workers.snapshot().completed_episodes - before,
+            2 * (scored + checked) as u64
+        );
+        let courses =
+            duck_recipe::training_cases(config.seed, u64::from(generation), &config.case_mix, 1)
+                .unwrap();
+        let fitness: Vec<Fitness> = job
+            .population
+            .iter()
+            .map(|genome| fitness_on(&courses, genome))
+            .collect();
+        assert_eq!(fitness, job.state.fitness, "generation {generation}");
+        assert_eq!(fitness[0].worse.terms(), record.best_terms);
+        assert!(fitness.iter().all(|&f| f <= fitness[0]));
+        // Children replace kept genomes only by beating them.
+        let lowest = *fitness.iter().min().unwrap();
+        for genome in previous
+            .iter()
+            .filter(|genome| !job.state.population.iter().any(|id| id == genome.id()))
+        {
+            assert!(generation > 1);
+            assert!(fitness_on(&courses, genome) <= lowest);
+        }
+    }
+}
+
+#[test]
+fn a_leader_becomes_champion_only_when_its_robust_median_beats_the_champions() {
+    let root = tempfile::tempdir().unwrap();
+    // On every pattern, seed 1 leaves a champion unchecked, loses a check
+    // and promotes more than once.
+    let config = TrainerConfig {
+        seed: 1,
+        case_mix: duck_recipe::PATTERNS.to_vec(),
+        ..small(4, 8)
+    };
+    let mut job = Trainer::new(config.clone(), root.path().into()).unwrap();
+    let mut champion: Option<Champion> = None;
+    let (mut unchecked, mut lost, mut promoted) = (0, 0, 0);
+    for generation in 1..=config.generations {
+        let record = job.run_generation().unwrap();
+        // The leader is the first genome kept.
+        let leader = job.state.fitness[0];
+        match (&record.robust, &champion) {
+            (None, Some(held)) => {
+                unchecked += 1;
+                assert!(leader <= held.fitness);
+                assert_eq!(&record.champion, held);
+            }
+            (Some(check), held) => {
+                assert!(held.as_ref().is_none_or(|held| leader > held.fitness));
+                let genome = Trainer::read_genome(root.path(), &check.genome).unwrap();
+                let samples: Vec<Fitness> = (0..ROBUST_SAMPLES)
+                    .map(|sample| {
+                        let courses = duck_recipe::robust_cases(
+                            config.seed,
+                            u64::from(generation),
+                            sample,
+                            &config.case_mix,
+                            1,
+                        )
+                        .unwrap();
+                        fitness_on(&courses, &genome)
+                    })
+                    .collect();
+                assert_eq!(check.samples, samples);
+                assert_eq!(check.fitness, selection::median(&samples));
+                let beat = held
+                    .as_ref()
+                    .is_none_or(|held| check.fitness > held.fitness);
+                assert_eq!(check.promoted, beat);
+                if beat {
+                    promoted += 1;
+                    assert_eq!(record.champion.genome, check.genome);
+                    assert_eq!(record.champion.fitness, check.fitness);
+                    assert_eq!(record.best.genome_id, check.genome);
+                    assert_eq!(record.best.generation, generation);
+                } else {
+                    lost += 1;
+                    assert_eq!(Some(&record.champion), held.as_ref());
+                }
+            }
+            (None, None) => panic!("the first generation checks its leader"),
+        }
+        champion = Some(record.champion.clone());
+    }
+    assert!(
+        unchecked > 0 && lost > 0 && promoted > 1,
+        "seed {} no longer covers each case; choose another: unchecked {unchecked}, lost \
+         {lost}, promoted {promoted}",
+        config.seed
+    );
+}
+
+#[test]
+fn a_stuck_run_raises_its_mutation_only_when_it_adapts() {
+    let mut phase = selection::PhaseTracker::default();
+    for _ in 0..10 {
+        phase.update(None);
+    }
+    assert_eq!(phase.phase(), Phase::Stuck);
+    let adaptive = TrainerConfig::default();
+    assert!(adaptive.adaptive_mutation);
+    let fixed = TrainerConfig {
+        adaptive_mutation: false,
+        ..adaptive.clone()
+    };
+    assert_eq!(
+        fixed.next_mutation(&phase, fixed.mutation()),
+        fixed.mutation()
+    );
+    let raised = adaptive.next_mutation(&phase, adaptive.mutation());
+    assert!(raised.perturbations > fixed.perturbations && raised.sigma > fixed.sigma);
 }
 
 #[test]
 fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
     let root = tempfile::tempdir().unwrap();
-    let config = TrainerConfig {
-        population: 2,
-        tournament: 2,
-        cases_per_generation: 1,
-        validation_pairs: 0,
-        generations: 35,
-        workers: 1,
-        ..Default::default()
-    };
     let path = root.path().join("run");
-    let mut job = Trainer::new(config.clone(), path.clone()).unwrap();
+    let mut job = Trainer::new(small(2, 35), path.clone()).unwrap();
     job.run_generation().unwrap();
     let pinned = Trainer::read_replay(&path, Some(1)).unwrap().0.current;
     for _ in 1..34 {
@@ -126,12 +217,15 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
             .as_array()
             .unwrap()
             .iter()
-            .map(|c| c["id"].as_str().unwrap().to_owned()),
+            .map(|c| c["genome"].as_str().unwrap().to_owned()),
     );
     for n in 3..=34 {
         let record = job.state.record(&path, n).unwrap();
-        required.extend([record.current.genome_id, record.best.genome_id]);
-        required.extend(record.last_finished.map(|r| r.genome_id));
+        required.extend([
+            record.current.genome_id,
+            record.best.genome_id,
+            record.last_finished.genome_id,
+        ]);
     }
     assert_eq!(
         fs::read_dir(path.join("genomes")).unwrap().count(),
@@ -142,11 +236,11 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
     drop(job);
     let reopened = Trainer::resume(path.clone()).unwrap();
     assert_eq!(reopened.state.population, expected_population);
-    assert_eq!(reopened.latest().unwrap().best_genome, expected.best_genome);
+    assert_eq!(reopened.latest().unwrap().champion, expected.champion);
     assert_eq!(reopened.history().unwrap().len(), 35);
     assert_eq!(pinned.live_genome().unwrap().id(), pinned.genome_id);
 
-    // Uncommitted offspring left by a killed writer are collected on reopen.
+    // Uncommitted children left by a killed writer are collected on reopen.
     drop(reopened);
     let orphan = C3Genome::random(938, 123);
     store::save_genome(&path, &orphan).unwrap();
@@ -165,20 +259,15 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
 fn interrupted_generation_resumes_with_the_same_rankings_and_records_boundary_edits() {
     let root = tempfile::tempdir().unwrap();
     let config = TrainerConfig {
-        population: 2,
-        tournament: 2,
-        cases_per_generation: 1,
-        validation_pairs: 1,
-        generations: 2,
         workers: 2,
-        ..Default::default()
+        ..small(2, 2)
     };
     let path = root.path().join("interrupted");
     let mut job = Trainer::new(config.clone(), path.clone()).unwrap();
     assert!(Trainer::resume(path.clone()).is_err());
     let changed = TrainerConfig {
         population: 3,
-        mutation_scale: 0.31,
+        sigma: 0.31,
         ..config.clone()
     };
     let applied = AtomicU32::new(0);
@@ -212,10 +301,8 @@ fn interrupted_generation_resumes_with_the_same_rankings_and_records_boundary_ed
                 assert_eq!(generation, 2);
                 let stats = workers.snapshot();
                 assert_eq!(stats.batch_completed, 0);
-                assert_eq!(
-                    stats.queued,
-                    settings.population * settings.cases_per_generation * 2
-                );
+                // The two kept genomes and three children, from both doors.
+                assert_eq!(stats.queued, (2 + settings.population) * 2);
             },
             |sample| {
                 assert!(!previous_population.contains(&sample.genome_id));
@@ -224,11 +311,13 @@ fn interrupted_generation_resumes_with_the_same_rankings_and_records_boundary_ed
             },
         )
         .unwrap();
-    // The second generation's training winner beat the champion, so the last
-    // batch re-checked it alone on one course from both doors. The champion's
-    // validation carried over from the first generation.
+    // A robust check plays three fresh courses from both doors after training.
     let stats = workers.snapshot();
-    assert_eq!((stats.batch_completed, stats.batch_size), (2, 2));
+    let last_batch = if second.robust.is_some() { 6 } else { 10 };
+    assert_eq!(
+        (stats.batch_completed, stats.batch_size),
+        (last_batch, last_batch)
+    );
     assert_eq!(second.config, changed);
     let history = resumed.history().unwrap();
     assert_eq!(history[0].config, config);
@@ -237,22 +326,29 @@ fn interrupted_generation_resumes_with_the_same_rankings_and_records_boundary_ed
     reference.run_generation().unwrap();
     reference.queue_edit(changed).unwrap();
     let expected = reference.run_generation().unwrap();
-    assert_eq!(second.best_genome, expected.best_genome);
+    assert_eq!(
+        second.summary().clone(),
+        GenerationSummary {
+            run_id: second.run_id.clone(),
+            elapsed_seconds: second.elapsed_seconds,
+            episodes_per_second: second.episodes_per_second,
+            ..expected.summary().clone()
+        }
+    );
     assert_eq!(second.best.visit, expected.best.visit);
-    assert_eq!(second.validation, expected.validation);
-    assert_eq!(second.mean_terms, expected.mean_terms);
     assert_eq!(resumed.state.population, reference.state.population);
+    assert_eq!(resumed.state.fitness, reference.state.fitness);
     assert!(Trainer::submit_edit(&path, resumed.config().clone()).is_err());
     drop(resumed);
     let champion = path
         .join("genomes")
-        .join(format!("{}.json", second.best_genome));
+        .join(format!("{}.json", second.champion.genome));
     fs::rename(&champion, root.path().join("missing")).unwrap();
     assert!(
         Trainer::resume(path)
             .err()
             .unwrap()
-            .contains(&second.best_genome)
+            .contains(&second.champion.genome)
     );
 }
 
@@ -278,7 +374,7 @@ fn concurrent_sparse_edits_preserve_both_changes_and_validate_the_pending_popula
         let mutation = threads.spawn(|| {
             ready.wait();
             Trainer::modify_edit(root.path(), |settings| {
-                settings.mutation_scale = 0.3;
+                settings.sigma = 0.3;
                 Ok(())
             })
         });
@@ -289,7 +385,7 @@ fn concurrent_sparse_edits_preserve_both_changes_and_validate_the_pending_popula
         Trainer::read_config(root.path()).unwrap(),
         TrainerConfig {
             population: 4,
-            mutation_scale: 0.3,
+            sigma: 0.3,
             ..config.clone()
         }
     );
@@ -309,7 +405,7 @@ fn concurrent_sparse_edits_preserve_both_changes_and_validate_the_pending_popula
         Trainer::read_config(root.path()).unwrap(),
         TrainerConfig {
             population: 4,
-            mutation_scale: 0.3,
+            sigma: 0.3,
             tournament: 4,
             ..config
         }
@@ -321,13 +417,8 @@ fn latest_visit_replaces_unread_completions_and_archives_the_exact_genome() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path();
     let config = TrainerConfig {
-        population: 2,
-        tournament: 2,
         cases_per_generation: 2,
-        validation_pairs: 0,
-        generations: 1,
-        workers: 1,
-        ..Default::default()
+        ..small(2, 1)
     };
     // The last course's right-door visit comes last.
     let last_case = duck_recipe::training_cases(
@@ -363,7 +454,7 @@ fn latest_visit_replaces_unread_completions_and_archives_the_exact_genome() {
         latest.visit
     );
     let saved = Trainer::read_replay(dir, Some(1)).unwrap().0;
-    let archived = saved.last_finished.unwrap();
+    let archived = saved.last_finished;
     assert_eq!(archived.visit, latest.visit);
     assert_eq!(archived.genome_id, last_genome);
     assert_eq!(archived.live_genome().unwrap().id(), last_genome);
@@ -380,219 +471,27 @@ fn latest_visit_replaces_unread_completions_and_archives_the_exact_genome() {
 }
 
 #[test]
-fn champion_entrances_match_its_visits_and_older_replays_can_omit_counts() {
+fn the_leaders_terms_and_door_exits_match_its_visits() {
     let root = tempfile::tempdir().unwrap();
-    let dir = root.path();
     let config = TrainerConfig {
         seed: 57,
-        population: 2,
-        tournament: 2,
         cases_per_generation: 3,
-        validation_pairs: 2,
-        generations: 1,
-        workers: 1,
-        ..Default::default()
+        ..small(2, 1)
     };
-    let mut job = Trainer::new(config, dir.into()).unwrap();
+    let mut job = Trainer::new(config.clone(), root.path().into()).unwrap();
     let record = job.run_generation().unwrap();
-    // Each course is visited from both doors. Walls keep these random genomes
-    // on the course, and none laps it, so no visit exits.
-    let expected = [[0, 3], [0, 3]];
-    assert_eq!(record.door_exits, Some(expected));
-    let saved = Trainer::read_replay(dir, Some(1)).unwrap().0;
-    assert_eq!(saved.door_exits, Some(expected));
-    assert!(saved.last_finished.is_some());
-
-    let without_counts = |mut json: serde_json::Value| {
-        json.as_object_mut().unwrap().remove("door_exits").unwrap();
-        json.as_object_mut().unwrap().remove("last_finished");
-        serde_json::to_vec(&json).unwrap()
-    };
-    let replay = without_counts(serde_json::to_value(&record).unwrap());
-    fs::write(dir.join("replays/1.json"), replay).unwrap();
-    let mut history = without_counts(serde_json::to_value(record.summary()).unwrap());
-    history.push(b'\n');
-    fs::write(dir.join("generations.jsonl"), &history).unwrap();
-    job.state.history_bytes = history.len() as u64;
-    job.state.save(dir).unwrap();
-    drop(job);
-    let (old, history) = Trainer::read_replay(dir, Some(1)).unwrap();
-    assert!(old.last_finished.is_none());
-    assert_eq!(old.current.visit, record.current.visit);
-    assert!(old.door_exits.is_none() && history[0].door_exits.is_none());
-    assert_eq!(
-        Trainer::reconstruct_door_exits(dir, old.summary()).unwrap(),
-        expected
-    );
-    let mut mismatched = history[0].clone();
-    mismatched.best_terms[4] += 1.;
-    assert!(
-        Trainer::reconstruct_door_exits(dir, &mismatched)
-            .unwrap_err()
-            .contains("fitness terms")
-    );
-    assert!(
-        serde_json::to_value(old.summary())
-            .unwrap()
-            .get("door_exits")
-            .is_none()
-    );
-}
-
-/// A genome's total over the courses, each counting its worse door.
-fn score(courses: &[[DuckCase; 2]], genome: &C3Genome) -> Score {
-    courses
+    // The first generation's robust check is of its leader.
+    let leader =
+        Trainer::read_genome(root.path(), &record.robust.as_ref().unwrap().genome).unwrap();
+    let courses = duck_recipe::training_cases(config.seed, 1, &config.case_mix, 3).unwrap();
+    let visits: Vec<Visit> = courses
         .iter()
-        .map(|pair| {
-            duck_recipe::worse(
-                pair.iter()
-                    .map(|&case| duck_recipe::run_model(case, genome, false).unwrap().score),
-            )
-        })
-        .sum()
-}
-
-#[test]
-fn only_a_training_winner_that_beat_the_champion_is_re_checked() {
-    let root = tempfile::tempdir().unwrap();
-    let config = TrainerConfig {
-        seed: 2,
-        population: 4,
-        tournament: 2,
-        cases_per_generation: 1,
-        validation_pairs: 2,
-        generations: 6,
-        workers: 2,
-        ..Default::default()
-    };
-    let courses = duck_recipe::validation_cases(config.seed, &config.case_mix, 2);
-    let validate = |genome: &C3Genome| score(&courses, genome).terms().map(|t| t as f64);
-    // Four genomes on one course from both doors, and a re-check of two
-    // courses from both doors.
-    let (training_visits, recheck_visits) = (8, 4);
-    let mut job = Trainer::new(config.clone(), root.path().into()).unwrap();
-    let workers = job.worker_control();
-    // Slot 0 holds the incumbent. A carried-over run's champion starts there,
-    // so the first generation validates it too.
-    let mut incumbent = (job.population[0].clone(), None);
-    let (mut kept, mut lost, mut promoted) = (0, 0, 0);
-    for generation in 1..=config.generations {
-        let before = workers.snapshot().completed_episodes;
-        let record = job.run_generation().unwrap();
-        let visits = workers.snapshot().completed_episodes - before;
-        let validation = record.validation.clone().unwrap();
-        let champion = job.population[0].clone();
-        assert_eq!(champion.id(), record.best_genome);
-        assert_eq!(validate(&champion), validation.terms);
-        let [left, right] = validation.door_exits;
-        assert_eq!((left[1], right[1]), (2, 2));
-        let training =
-            duck_recipe::training_cases(config.seed, u64::from(generation), &config.case_mix, 1)
-                .unwrap();
-        let scores: Vec<_> = job.population.iter().map(|g| score(&training, g)).collect();
-        // The ranking keeps the training order after the champion.
-        assert!(scores[1..].windows(2).all(|w| w[0] >= w[1]), "{scores:?}");
-        let top = *scores.iter().max().unwrap();
-        let (holder, known) = &incumbent;
-        let first = known.is_none();
-        let held = known.unwrap_or_else(|| validate(holder));
-        let at = job
-            .population
-            .iter()
-            .position(|g| g.id() == holder.id())
-            .unwrap();
-        let checks = u64::from(first);
-        if scores[at] == top {
-            // The incumbent wins ties in training, so no winner is re-checked.
-            kept += 1;
-            assert_eq!(visits, training_visits + checks * recheck_visits);
-            assert_eq!(at, 0);
-            assert_eq!(validation.promoted, first);
-            assert_eq!(validation.terms, held);
-        } else {
-            // The training winner is re-checked, and it must beat the
-            // incumbent's validation score.
-            assert_eq!(visits, training_visits + (checks + 1) * recheck_visits);
-            let winner = scores.iter().position(|&s| s == top).unwrap();
-            let beat = validate(&job.population[winner]) > held;
-            assert_eq!(validation.promoted, beat || first);
-            assert_eq!(champion.id() != holder.id(), beat);
-            if beat {
-                promoted += 1;
-            } else {
-                lost += 1;
-                assert_eq!(validation.terms, held);
-            }
-        }
-        incumbent = (champion, Some(validation.terms));
-    }
-    assert!(
-        kept > 0 && lost > 0 && promoted > 0,
-        "seed {} no longer covers each case; choose another: kept {kept}, lost {lost}, \
-         promoted {promoted}",
-        config.seed
-    );
-}
-
-#[test]
-fn the_champion_is_re_validated_only_when_its_validation_courses_change() {
-    let root = tempfile::tempdir().unwrap();
-    let config = TrainerConfig {
-        population: 2,
-        tournament: 2,
-        cases_per_generation: 1,
-        validation_pairs: 1,
-        generations: 5,
-        workers: 2,
-        ..Default::default()
-    };
-    let mut job = Trainer::new(config.clone(), root.path().into()).unwrap();
-    let workers = job.worker_control();
-    job.run_generation().unwrap();
-    let mix = config.case_mix.clone();
-    let reordered: Vec<_> = mix.iter().rev().copied().collect();
-    // Validation courses match patterns, so a reordered mix keeps them.
-    for (generation, pairs, mix, courses_changed) in [
-        (2, 2, mix.clone(), true),
-        (3, 0, mix.clone(), true),
-        (4, 2, mix, true),
-        (5, 2, reordered, false),
-    ] {
-        let edit = TrainerConfig {
-            validation_pairs: pairs,
-            case_mix: mix,
-            ..config.clone()
-        };
-        job.queue_edit(edit.clone()).unwrap();
-        let incumbent = job.population[0].clone();
-        let before = workers.snapshot().completed_episodes;
-        let record = job.run_generation().unwrap();
-        let visits = workers.snapshot().completed_episodes - before;
-        let training =
-            duck_recipe::training_cases(edit.seed, generation, &edit.case_mix, 1).unwrap();
-        let scores: Vec<_> = job.population.iter().map(|g| score(&training, g)).collect();
-        let at = job
-            .population
-            .iter()
-            .position(|g| g.id() == incumbent.id())
-            .unwrap();
-        let challenged = scores[at] != *scores.iter().max().unwrap();
-        let checks = u64::from(courses_changed) + u64::from(challenged);
-        assert_eq!(
-            visits,
-            4 + 2 * pairs as u64 * checks,
-            "generation {generation}"
-        );
-        let courses = duck_recipe::validation_cases(edit.seed, &edit.case_mix, pairs);
-        let expected = (pairs > 0).then(|| {
-            score(&courses, &job.population[0])
-                .terms()
-                .map(|t| t as f64)
-        });
-        assert_eq!(
-            record.validation.as_ref().map(|v| v.terms),
-            expected,
-            "generation {generation}"
-        );
-    }
+        .flatten()
+        .map(|&case| duck_recipe::run_model(case, &leader, false).unwrap())
+        .collect();
+    assert_eq!(record.door_exits, exits_by_entrance(&visits));
+    assert_eq!([record.door_exits[0][1], record.door_exits[1][1]], [3, 3]);
+    assert_eq!(record.best_terms, merged(&visits).worse.terms());
+    let saved = Trainer::read_replay(root.path(), Some(1)).unwrap().0;
+    assert_eq!(saved.summary(), record.summary());
 }

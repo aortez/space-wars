@@ -2085,6 +2085,8 @@ pub enum ClockDuckCoursePattern {
     Terraces,
     TwoJump,
     Shortcut,
+    /// Random long gaps, towers to catch and climb, and raised platforms.
+    Parkour,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2353,6 +2355,8 @@ pub enum ClockDuckLedgeReason {
     ClimbBlocked,
     CaptureFailed,
     ClimbTimeout,
+    /// The duck held on until its grip ran out.
+    OutOfGrip,
 }
 
 /// One authoritative attachment, fixed-size counters, and per-tick query work.

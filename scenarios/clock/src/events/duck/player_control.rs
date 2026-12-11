@@ -22,6 +22,8 @@ pub(super) struct PlayerControl {
     pub run_held: bool,
     pub dive_held: bool,
     pub facing: f32,
+    /// The tick the exit opens on. A brain's has no timer and stays at
+    /// `u64::MAX` until `DuckEvent::open_exit` opens it.
     pub exit_at_tick: u64,
     pub swim_strokes: u32,
     pub next_swim_tick: u64,

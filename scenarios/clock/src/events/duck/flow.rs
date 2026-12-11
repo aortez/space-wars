@@ -6,7 +6,7 @@
 use engine_core::Vec2;
 
 use super::DT;
-use super::planner::{Capabilities, Course, Plan};
+use super::planner::{self, Capabilities, Course, Plan};
 
 #[derive(Clone, Copy)]
 pub(super) struct Start {
@@ -227,6 +227,8 @@ fn trajectory(
         flight,
         cruise,
         running: true,
+        edge: false,
+        climb: false,
         next_target: None,
     };
     safe(course, result, radius, caps).then_some(result)
@@ -284,22 +286,7 @@ fn safe(course: &Course, plan: Plan, radius: f32, caps: Capabilities) -> bool {
     {
         return false;
     }
-    // Checked a tick apart at the duck's full pace, as the careful planner's.
-    let sample = DT / caps.pace(radius);
-    let steps = (plan.flight / sample).ceil() as u32;
-    (1..=steps).all(|step| {
-        let point = plan.sample(caps, (step as f32 * sample / plan.flight).min(1.0));
-        course.surfaces.iter().enumerate().all(|(index, surface)| {
-            let overlaps =
-                point.x + radius * 1.2 > surface.start && point.x - radius * 1.2 < surface.end;
-            !overlaps
-                || point.y >= surface.height + radius * 0.15
-                || (index == plan.target
-                    && point.x >= left - radius * 0.02
-                    && point.x <= right + radius * 0.02
-                    && point.y >= surface.height - radius * 0.02)
-        })
-    })
+    planner::clear_arc(course, plan, radius, caps)
 }
 
 #[cfg(test)]

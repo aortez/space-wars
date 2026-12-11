@@ -4575,6 +4575,8 @@ two visible lower liner bodies retain water beneath course gaps. New player
 visits use the Aquarium panels. Dismissal removes the character, and the
 visit's claim stays with its terrain for rejoining. Completion, replacement and
 cancellation remove only event-owned resources, preserving a continuing duck.
+The draining water can carry a duck that its player leaves alone down the
+drain, which ends its visit.
 The crow's existing water sensors cause it to leave a wet perch.
 
 One event-owned fixed body provides cuboid colliders for every visible lit cell,
@@ -4934,9 +4936,16 @@ selects a seeded course pattern and movement personality. The patterns are:
   and speed determine whether there is room for another running takeoff.
 - **Shortcut:** a low intermediate platform that can be landed on or skipped
   in one longer jump to the following surface.
+- **Parkour:** two challenges between runways at the floor. A long gap needs a
+  running jump, and a tower needs a catch and a climb, with a drop as deep on
+  its far side. A raised platform that a walking jump reaches can stand in for
+  one of them.
 
 Authored patterns keep their runway/gap widths and vary raised heights by ±10%.
 All preserve a safe adjacent-platform route for Careful, in both directions.
+Parkour's courses are random within what a person's duck does reliably, as
+[Parkour courses](#parkour-courses) describes, and its routes may take the
+scripted duck's jump from an edge or its climb.
 The entrance side is seeded too. Each landing becomes the starting point for the
 next planned jump. The opposite
 door is entirely hidden for 39 simulation seconds after spawn (warm-up included).
@@ -5019,6 +5028,21 @@ shortcuts are refused. Jump strength is unchanged. A linked pair of jumps always
 has real ground contact between them: this is **not an airborne double jump**.
 Moving platforms, variable-height jumps and longer searches remain future work.
 
+When neither profile can plan a link, both try two moves that a plain jump
+lacks. A gap too wide for running speed, or a drop onto ground right below
+the edge, takes a **jump from the edge**: the duck runs at up to a sprint, half
+again its running speed, and takes off half a radius from the edge at the
+speed it holds through the flight. It aims to land half a radius inside the
+landing's margin even if it takes off a tick early, and it needs room to reach
+its speed before the edge and to stop after landing. Once it can no longer stop
+before the edge it is committed, and without room to reach its speed it backs
+up first. A step too high to jump onto takes a **climb**: a standing jump that
+stops 1.3 radii short of the wall while the duck's middle is less than 1.7
+radii below the top, in reach of the edge before the body can touch the wall.
+The automatic ledge catch then takes the edge and climbs it. A planned climb
+is not a near miss, so the near-miss limit of three attempts a visit and their
+cooldown do not apply to it.
+
 To compare profiles, use the same `--seed` and preview sequence:
 
 ```sh
@@ -5044,7 +5068,7 @@ The environment override is read when creating/restarting the Clock scenario;
 values use the seeded mix. It is not a persistent menu setting. Changing the
 override requires relaunching the process. Standard benchmark mode remains
 pinned to Careful on the original Platforms pattern. The course override accepts
-`platforms`, `terraces`, `two-jump`, or `shortcut`; unset, `mixed`, and unknown
+`platforms`, `terraces`, `two-jump`, `shortcut`, or `parkour`; unset, `mixed`, and unknown
 values select a seeded pattern. Play Duck from Pause → Settings → Events after
 launching. Use `shortcut` in the last command to watch platform skipping, or
 switch the personality to `careful` to watch the adjacent route on the same course.
@@ -5151,6 +5175,54 @@ idle Clock gameplay. It bypasses automatic enablement and per-kind reuse delays,
 the shared busy/cooldown guard. Previewing does not enable an event or change
 the selected profile.
 
+### Parkour courses
+
+A Parkour course puts two challenges between runways at the floor. Each
+challenge but the last ends on a rest platform 12 to 16% of the course wide,
+and the far runway starts within 80% of the way across. The pair is a long gap
+then a tower, a tower then a long gap, two towers, or a long gap or a tower
+before or after a hop:
+
+- A **long gap** is 19 to 21% of the course wide, between surfaces less than
+  0.6 radii apart in height.
+- A **tower** stands 5.5 to 6.5 radii above the surfaces on both sides and is
+  6 to 10 radii wide on top. The gap on each side is up to 6 radii, and three
+  times in ten there is none, so the tower rises straight from the surface.
+- A **hop** is a platform 0.7 to 2.6 radii high and 8 to 12% of the course
+  wide, with a gap of 4 to 6% on each side.
+
+Gaps and widths scale with the course, as the duck's speed does, and heights
+scale with the duck. The bands sit inside what a person's duck does reliably,
+measured with player inputs on a course a hundred radii wide, the size of
+training's 800×480 layout. A brain's duck moves by the same pushes. A gap
+counted as cleared reliably when at least 8 of 12 takeoff points, from half a
+radius past the edge to 6 radii before it, reached the far side:
+
+| Move | Measured |
+| --- | --- |
+| Walking jump on the level | 17.3 radii long, 4.4 radii high, 52 ticks at the duck's full pace |
+| Running jump on the level | 26.0 radii long |
+| Walking gap, cleared reliably | 16 radii level, 14 up 2, 12 up 3, 10 up 4 |
+| Running gap, cleared reliably | 24 radii level, 22 up 1 or 2, 20 up 3, 18 up 4 |
+| Running jump after a run-up from a standstill | 22.5 radii after 3, 24 after 5, 25 after 9, 26 after 11 |
+| Plain jump onto a step | some reach 5 radii, none 5.5 |
+| Catch and climb, pushing at half to seven tenths | 5.5 to 6.5 radii from a gap of up to 6: 16 to 30 of 37 takeoff points a quarter radius apart; 7 radii: 11 to 15; 7.5 radii: none |
+
+So a walking jump never clears a long gap, and a running jump needs the 8
+radii of run-up or more that the runways and rest platforms give on either
+side. No plain jump lands on a tower. A catch at full running speed into a far
+ledge fails, and a full push catches from far fewer takeoff points than half a
+push.
+
+The scripted duck takes a long gap with a jump from the edge and a tower with a
+climb. Generation checks each course in both directions against its planners,
+with a jump 4.3 radii high and 0.85 seconds long at the duck's full pace; the
+duck measures 4.455 radii and 52 ticks of itself at its full pace, at every
+aspect. A course that fails is drawn
+again, up to sixteen times, before the fixed fallback course. Only Parkour's
+check allows a jump from the edge or a climb, so the other patterns' courses
+are unchanged.
+
 ## Live controls
 
 Press **Start** on the controller, **P/Esc** or **C/F1** on the keyboard, or tap
@@ -5247,14 +5319,23 @@ ordinary Meltdown or Rain joins the current arena without resetting the event,
 its moving objects, water, floor or event ID. An active visual event continues;
 starting from idle opens a seeded course. With an automatic Duck already present,
 the button takes control of that same visit; only developer water-lab previews are
-recovered/replaced. The player drives the **same dry movement actuator, gravity,
-jump impulse and circular body shape** used by Careful/Flowing AI. Those brains,
-movement tuning and automatic event duration are unchanged. Full stick/D-pad
-intent retains the previous pace; holding Run raises the player's target speed
-to **1.5×** that pace with the same bounded acceleration. Jump height is
-unchanged, so a running jump covers more distance. Letting go brakes
-through the same acceleration limit, including airborne braking. Horizontal
-input is screen-relative even when the entrance/course is mirrored. A physical
+recovered/replaced. The player's duck has the **same gravity, jump impulse and
+circular body shape** as the Careful/Flowing AI, whose brains, movement and
+automatic event duration are unchanged. Its move is a push rather than their
+speed target. On the ground the push works against drag, which grows with
+speed, and the floor's friction, which does not. A full stick/D-pad push
+settles at the automatic duck's running pace, and holding Run raises that to
+**1.5×**; a partial push settles lower. A push under about a tenth of full
+(9%, or 6% with Run) cannot move a standing duck, and a duck that nothing
+pushes stops from a run within half a second at its full pace. In the air the
+push and drag act at a fifth of their strength, so a jump keeps its speed while
+a full push holds, and steers slowly. The push, the drag and the friction keep
+their shape at the duck's pace, as its other moves do. Jump height is
+unchanged, so a running jump covers more distance. The
+duck turns to face a push that moves it; on the floor, a push too weak to beat
+the friction leaves it facing as it was. A brain that trains the duck plays
+by the same rules. Horizontal input is screen-relative even when the
+entrance/course is mirrored. A physical
 rear wall keeps the player in view. The opposite exit appears after entry closes;
 walk through it to finish. Missing a gap ends the visit too.
 
@@ -5285,14 +5366,18 @@ the Careful/Flowing decision algorithms are unchanged. Takeover switches the
 command source and adds the player's entrance safety wall, not a replacement
 physics world. Dry automatic visits still have one dynamic body and do no water
 queries. Tests cover both entrance directions/profiles, opening/running/jumping/
-exiting, exact body/contact continuity, normal bounded braking, controller-neutral
-gating, event composition and cleanup. Raster captures compare the takeover frame
+exiting, exact body/contact continuity, the air's drag after an airborne takeover,
+controller-neutral gating, event composition and cleanup. Raster captures compare the takeover frame
 pixel-for-pixel on Picade, HyperPixel and portrait layouts.
 
 **Ledges:** Hold Jump to catch a reachable course edge or door-flap tip. Release
 Jump to keep hanging, then press it again to pull up. Down drops and takes priority
-over Jump while attached; release Jump before trying another catch. There is no
-hang stamina timer or sideways shimmy. Real support loss or disruption still
+over Jump while attached; release Jump before trying another catch. A full grip
+holds on for four seconds at the duck's full pace, 7.8 s on the three displays,
+and the duck lets go when it runs out; climbing spends none. Standing for half
+as long refills a spent grip, and a yellow meter above the duck shows what is
+left, above the dive's when both show. A spent grip cannot
+catch. There is no sideways shimmy. Real support loss or disruption still
 releases the duck. A held catch/climb input never becomes an automatic ground jump.
 Taking over a hanging duck retains its anchor; a committed safe climb can finish.
 Pause, disconnect and takeover retain the usual neutral-input gate.
@@ -6826,7 +6911,7 @@ accepts its phases (`descending`, `crossing`, `climbing`, `crawling`,
 the visit rather than the timed event, as a crow's are.
 
 `navigation.planning` adds `pattern` (`platforms`, `terraces`, `two-jump`,
-`shortcut`), surface count, current physical support (null when
+`shortcut`, `parkour`), surface count, current physical support (null when
 airborne or despawned), generation attempts/fallback status, measured acceleration,
 confirmed landings, undershoots, overshoots, wrong-surface landings and rejected
 plans. The rejection reason is `too-narrow`, `too-high`, `out-of-range`, or

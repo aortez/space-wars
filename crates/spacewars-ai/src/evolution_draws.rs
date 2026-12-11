@@ -1,4 +1,5 @@
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 
 /// Keyed counters pin the draw algorithm without serializing an RNG library's
 /// internal layout. Each candidate has its own stream, independent of scheduling.
@@ -37,6 +38,22 @@ impl EvolutionDraws {
     }
     pub fn index(&mut self, count: usize) -> usize {
         (self.next() % count as u64) as usize
+    }
+    /// A standard normal draw, by the Box–Muller transform.
+    pub fn normal(&mut self) -> f32 {
+        let radius = (-2.0 * (1.0 - self.unit()).ln()).sqrt();
+        radius * (std::f32::consts::TAU * self.unit()).cos()
+    }
+    /// `count` distinct indices below `domain`, ascending, by Floyd's algorithm.
+    pub fn distinct(&mut self, domain: usize, count: usize) -> Vec<usize> {
+        let mut chosen = BTreeSet::new();
+        for last in domain - count.min(domain)..domain {
+            let index = self.index(last + 1);
+            if !chosen.insert(index) {
+                chosen.insert(last);
+            }
+        }
+        chosen.into_iter().collect()
     }
     /// Iterate in the genome format's canonical parameter order.
     pub fn mutate<'a>(

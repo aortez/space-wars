@@ -14,6 +14,8 @@ pub(in crate::events::duck) struct Automatic {
     pub stats: ClockDuckAutoLedgeState,
     caught: bool,
     climbs_before: u32,
+    /// Attempts that were not planned climbs.
+    near_misses: u32,
 }
 
 impl DuckEvent {
@@ -59,14 +61,18 @@ impl DuckEvent {
             }
             return;
         }
+        // A planned climb is not a near miss, and neither the limit nor the
+        // cooldown of near-miss attempts applies to it.
+        let planned = self.controller.climbing();
         if self.ledge_attached()
             || self.ledge.detour.active()
             || self.grounded(world)
             || !self.controller.ledge_ready()
             || self.water_report.submerged_fraction >= 0.15
             || self.ledge.stats.cooldown_ticks > 0
-            || self.ledge.automatic.stats.cooldown_ticks > 0
-            || self.ledge.automatic.stats.attempts >= MAX_ATTEMPTS
+            || (!planned
+                && (self.ledge.automatic.stats.cooldown_ticks > 0
+                    || self.ledge.automatic.near_misses >= MAX_ATTEMPTS))
             || self.tick + self.paced(ATTEMPT_TICKS) >= DUCK_TICKS - RESET_TICKS
         {
             return;
@@ -85,6 +91,7 @@ impl DuckEvent {
         auto.stats.active = true;
         auto.stats.target_body = Some(edge.body.entity.value());
         auto.stats.attempts += 1;
+        auto.near_misses += u32::from(!self.controller.climbing());
         auto.stats.attempt_ticks = 1;
         auto.stats.hang_ticks = 0;
         auto.stats.outcome = None;

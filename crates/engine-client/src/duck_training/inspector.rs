@@ -204,14 +204,6 @@ impl View {
                     }
                 }
             }
-            if i == 0
-                && !paired
-                && let Some(p) = slot
-            {
-                w.set_duck_archived_sample(
-                    self.saved_sample_generation == Some(p.source.generation),
-                );
-            }
         }
 
         if focused.is_some_and(|i| self.playing[i].is_none()) {

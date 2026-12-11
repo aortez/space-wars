@@ -305,7 +305,19 @@ impl SurfaceSortieState {
                     .progress(post.capture_progress),
                 );
             }
-            if o.position.distance_to(o.access_position) <= BOARDING_RANGE
+            // A press goes to the tank `tank_target` names rather than to the
+            // ship, so the prompt names that tank, once the press would board
+            // it or ask it to wait.
+            if let Some(tank) = self.tank_target(player) {
+                if matches!(
+                    self.tank_boarding_readiness(player, tank),
+                    TransferResult::Ready
+                        | TransferResult::MustBeSupported
+                        | TransferResult::TankNotSettled
+                ) {
+                    return Some(HudPrompt::new("At your tank's hatch", "B: board"));
+                }
+            } else if o.position.distance_to(o.access_position) <= BOARDING_RANGE
                 && self.vehicle_accessible(player)
                 && o.landing.phase == LandingPhase::Landed
             {
