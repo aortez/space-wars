@@ -1,0 +1,6 @@
+# Local builds use the compiler that CI builds and tests with. Rust 1.94.0 and
+# 1.94.1 miscompile the Clock duck's training score in optimized builds and
+# count some exits as none. Keep this the toolchain that `.github/workflows`
+# installs.
+[toolchain]
+channel = "1.89.0"

@@ -55,33 +55,30 @@ fn automatic_clock_training_resumes_the_saved_run_and_leaves_completed_runs_visi
 }
 
 #[test]
-fn a_run_from_another_build_continues_in_a_new_run_from_its_population() {
+fn runs_from_another_build_are_deleted_and_this_builds_last_run_reopens() {
     slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
     let root = tempfile::tempdir().unwrap();
     let runs = root.path().join("duck-clock");
-    let old = runs.join("run-old");
-    let mut trainer = engine_agent::trainer::Trainer::new(
-        engine_agent::trainer::TrainerConfig {
-            population: 2,
-            tournament: 2,
-            cases_per_generation: 1,
-            generations: 3,
-            workers: 1,
-            ..Default::default()
-        },
-        old.clone(),
-    )
-    .unwrap();
-    trainer.run_generation().unwrap();
-    drop(trainer);
-    // Pretend that another executable wrote the run.
-    let manifest = old.join("checkpoint.json");
+    let config = engine_agent::trainer::TrainerConfig {
+        population: 2,
+        tournament: 2,
+        cases_per_generation: 1,
+        generations: 3,
+        workers: 1,
+        ..Default::default()
+    };
+    for name in ["run-old", "run-mine"] {
+        let mut trainer =
+            engine_agent::trainer::Trainer::new(config.clone(), runs.join(name)).unwrap();
+        trainer.run_generation().unwrap();
+    }
+    // Pretend that another executable wrote one run.
+    let manifest = runs.join("run-old/checkpoint.json");
     let mut checkpoint: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
     checkpoint["runtime"] = "another build".into();
-    let written = serde_json::to_vec(&checkpoint).unwrap();
-    std::fs::write(&manifest, &written).unwrap();
-    std::fs::write(runs.join("last-run"), "run-old").unwrap();
+    std::fs::write(&manifest, serde_json::to_vec(&checkpoint).unwrap()).unwrap();
+    std::fs::write(runs.join("last-run"), "run-mine").unwrap();
 
     let window = MainWindow::new().unwrap();
     window.set_launcher_visible(true);
@@ -97,17 +94,10 @@ fn a_run_from_another_build_continues_in_a_new_run_from_its_population() {
         slint::platform::update_timers_and_animations();
     }
     assert!(window.get_training_can_resume());
-    let id = std::fs::read_to_string(runs.join("last-run")).unwrap();
-    assert_ne!(id, "run-old");
-    let directory = runs.join(&id);
     let snapshot: serde_json::Value =
         serde_json::from_str(&window.get_training_snapshot()).unwrap();
-    assert_eq!(snapshot["run_dir"], directory.to_str().unwrap());
-    let carried: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(directory.join("checkpoint.json")).unwrap()).unwrap();
-    assert_eq!(carried["population"], checkpoint["population"]);
-    assert_eq!(carried["completed"], 0);
-    assert_eq!(std::fs::read(&manifest).unwrap(), written);
+    assert_eq!(snapshot["run_dir"], runs.join("run-mine").to_str().unwrap());
+    assert!(!runs.join("run-old").exists());
 }
 
 #[test]
@@ -146,11 +136,11 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
     // Four genomes visit two courses from both doors.
     assert!(window.get_training_worker_status().contains("/16 visits"));
     activate("training.duck.steer");
-    activate("training.duck.scale.next");
+    activate("training.duck.sigma.next");
     assert!(window.get_duck_edit_status().contains("generation 2"));
     let proposed: serde_json::Value =
         serde_json::from_str(&window.get_training_snapshot()).unwrap();
-    let expected_scale = proposed["pending"][0]["mutation_scale"].as_f64().unwrap() as f32;
+    let expected_sigma = proposed["pending"][0]["sigma"].as_f64().unwrap() as f32;
     activate("training.duck.steer");
     wait(&|| window.get_duck_current_frame().size().width > 0);
     assert_eq!(window.get_training_preview_mode(), 1);
@@ -197,7 +187,7 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
     wait(&|| window.get_duck_best_details() != terminal);
     assert_eq!(window.get_training_status_code(), "completed");
     assert_eq!(window.get_training_points().row_count(), 2);
-    assert_eq!(window.get_duck_terms().row_count(), 5);
+    assert_eq!(window.get_duck_terms().row_count(), 6);
     let output = std::env::var_os("SPACEWARS_PREVIEW_ARTIFACTS").map(std::path::PathBuf::from);
     if let Some(path) = &output {
         std::fs::create_dir_all(path).unwrap();
@@ -280,17 +270,17 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
     assert_eq!(saved.completed(), 2);
     let history = saved.history().unwrap();
     assert_eq!(
-        history[0].config.mutation_scale,
-        engine_agent::trainer::TrainerConfig::default().mutation_scale
+        history[0].config.sigma,
+        engine_agent::trainer::TrainerConfig::default().sigma
     );
-    assert_ne!(history[0].config.mutation_scale, expected_scale);
-    assert_eq!(history[1].config.mutation_scale, expected_scale);
+    assert_ne!(history[0].config.sigma, expected_sigma);
+    assert_eq!(history[1].config.sigma, expected_sigma);
 
-    // A viewer can follow a historical winner while the job directory has an owner.
+    // A viewer can follow a historical champion while the job directory has an owner.
     let archive = engine_agent::trainer::Trainer::read_replay(&path, Some(1)).unwrap();
-    let winner = archive.0.best_genome[..8].to_owned();
+    let winner = archive.0.champion.genome[..8].to_owned();
     let scored = archive.0.best.clone();
-    let expected_doors = archive.0.door_exits.unwrap();
+    let expected_doors = archive.0.door_exits;
     let viewer = MainWindow::new().unwrap();
     viewer
         .window()

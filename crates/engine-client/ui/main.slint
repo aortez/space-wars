@@ -839,14 +839,12 @@ export component MainWindow inherits Window {
     out property <int> training-preview-height: Math.max(48, Math.min(root.height / 1px - 24, 520) - 386);
     in property <bool> duck-job;
     in property <bool> duck-can-edit;
-    in property <bool> duck-archived-sample;
-    private property <string> duck-latest-label: root.duck-archived-sample ? "Saved sample" : "Latest";
     out property <bool> duck-can-follow: root.duck-inspect < 0 && !root.duck-steering &&
         (root.training-status-code == "starting" || root.training-status-code == "running" ||
          root.training-status-code == "pause_requested" || root.training-status-code == "paused" ||
          root.training-status-code == "stop_requested");
     in-out property <bool> duck-steering;
-    in-out property <int> duck-term: 2;
+    in-out property <int> duck-term: 0;
     in property <image> duck-current-frame;
     in property <image> duck-best-frame;
     in property <string> duck-current-id;
@@ -874,7 +872,7 @@ export component MainWindow inherits Window {
     in property <[float]> duck-mix-changes;
     in property <image> duck-plot;
     in property <string> duck-plot-top;
-    in property <string> duck-plot-champion: "Champion";
+
     // The plot is drawn at its own size in physical pixels.
     callback duck-plot-resized(length, length);
     in property <string> duck-score-label;
@@ -3147,7 +3145,7 @@ export component MainWindow inherits Window {
                 x: 5px; y: 4px; width: parent.width - 10px; height: parent.height - 8px;
                 spacing: root.duck-wide ? 6px : 4px;
                 if !root.duck-steering: DuckRailTitle { text: root.duck-compare ? "Entrance" : "Replay"; height: 17px; }
-                for label[index] in root.duck-steering ? [] : [root.duck-compare ? "Left door" : root.duck-latest-label, root.duck-compare ? "Right door" : "Best"]: DuckRailButton {
+                for label[index] in root.duck-steering ? [] : [root.duck-compare ? "Left door" : "Latest", root.duck-compare ? "Right door" : "Best"]: DuckRailButton {
                     height: rail.button-height; text: label; primary: root.training-preview-mode == index + 1;
                     selected: root.training-focus == index + (root.duck-inspect >= 0 ? 10 : 4);
                     activated => { root.training-command(index == 0 ? "training.preview.current" : "training.preview.best"); }
@@ -3195,7 +3193,7 @@ export component MainWindow inherits Window {
         }
         if !root.duck-steering && (root.duck-paired || root.training-preview-mode != 2): DuckReplayPane {
             x: parent.work-x; y: parent.top; width: root.duck-pane-width; height: parent.deck-height;
-            heading: root.duck-compare ? "Left door" : root.duck-archived-sample ? "Saved sample" : "Latest replay";
+            heading: root.duck-compare ? "Left door" : "Latest replay";
             accent: #86d6ed; frame: root.duck-current-frame;
             outputs: root.duck-current-outputs; inspecting: root.duck-inspect == 0; brain-focus: root.training-focus == 10 && root.duck-inspect < 0;
             inspect => { root.training-command("training.duck.brain.current"); }
@@ -3217,12 +3215,12 @@ export component MainWindow inherits Window {
                 background: #101e2b; border-radius: 6px;
                 Text {
                     x: 10px; y: 4px; width: parent.width - 102px; height: 24px;
-                    text: "Fitness per course"; color: #eef4f6; font-size: root.duck-wide ? 17px : 14px;
+                    text: "Worse door by generation"; color: #eef4f6; font-size: root.duck-wide ? 17px : 14px;
                     font-weight: 600; vertical-alignment: center;
                 }
                 MenuButton {
                     x: parent.width - 91px; y: 3px; width: 85px; height: 27px;
-                    text: ["Exits", "Wall tags", "Clears", "Survival", "Ticks"][root.duck-term] + " ›";
+                    text: ["Exits", "Crossings", "Gaps", "Gap reached", "Progress", "Ticks"][root.duck-term] + " ›";
                     selected: root.training-focus == 6; text-size: 12px; text-padding: 3px;
                     activated => { root.training-command("training.duck.term"); }
                 }
@@ -3260,7 +3258,7 @@ export component MainWindow inherits Window {
                     x: 11px; y: parent.height - 23px; width: parent.width - 22px; height: 19px; spacing: 5px;
                     Text { text: root.duck-chart-range; color: #b4c8d2; font-size: 11px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                     Rectangle { width: 10px; Rectangle { y: parent.height / 2 - 1px; height: 2px; background: #b9c3cb; } }
-                    Text { text: root.duck-plot-champion; color: #b4c8d2; font-size: 11px; vertical-alignment: center; }
+                    Text { text: "Best"; color: #b4c8d2; font-size: 11px; vertical-alignment: center; }
                     Rectangle { width: 10px; Rectangle { y: parent.height / 2 - 1px; height: 2px; background: #66bbff; } }
                     Text { text: "Mean"; color: #b4c8d2; font-size: 11px; vertical-alignment: center; }
                     Rectangle { width: 7px; Rectangle { y: parent.height / 2 - 3.5px; width: 7px; height: 7px; border-radius: 3.5px; background: #ff4fa3; } }
@@ -3291,7 +3289,7 @@ export component MainWindow inherits Window {
         }
         if !root.duck-steering && root.duck-inspect >= 0: DuckBrainPanel {
             x: parent.stats-x; y: parent.stats-y; width: parent.stats-width; height: parent.bottom - self.y;
-            identity: root.duck-compare ? (root.duck-inspect == 0 ? "Left door" : "Right door") : root.duck-inspect == 0 ? root.duck-latest-label : "Best";
+            identity: root.duck-compare ? (root.duck-inspect == 0 ? "Left door" : "Right door") : root.duck-inspect == 0 ? "Latest" : "Best";
             action: ["Move","Jump","Run","Dive"][root.duck-action];
             status: root.duck-inspect-status; polar: root.duck-polar;
             units: root.duck-units; unit-scale: root.duck-unit-scale; signal: root.duck-signal; signal-scale: root.duck-signal-scale;
@@ -3300,13 +3298,13 @@ export component MainWindow inherits Window {
             x: parent.work-x; y: parent.top; width: root.duck-work-width; height: parent.bottom - parent.top;
             Text { x: 0px; y: 0px; width: parent.width; height: 29px; text: "Generation settings"; color: white; font-weight: 700; font-size: 21px; }
             Text { y: 32px; width: parent.width; height: 20px; text: root.duck-edit-status; color: #edbd70; font-size: 13px; overflow: elide; }
-            for label[index] in ["Population", "Mutation probability", "Mutation scale", "Tournament", "Course mix"]: ChoiceRow {
+            for label[index] in ["Population", "Perturbations", "Sigma", "Tournament", "Course mix"]: ChoiceRow {
                 x: 0px; y: 58px + index * min(52px, (parent.height - 58px) / 5);
                 width: parent.width; height: min(46px, (parent.height - 58px) / 5 - 3px);
                 label: label; value: root.duck-settings[index]; selected: root.training-focus == index;
                 enabled: root.duck-can-edit;
-                previous => { root.training-command("training.duck." + ["population","probability","scale","tournament","mix"][index] + ".previous"); }
-                next => { root.training-command("training.duck." + ["population","probability","scale","tournament","mix"][index] + ".next"); }
+                previous => { root.training-command("training.duck." + ["population","perturbations","sigma","tournament","mix"][index] + ".previous"); }
+                next => { root.training-command("training.duck." + ["population","perturbations","sigma","tournament","mix"][index] + ".next"); }
             }
         }
         Text {

@@ -139,10 +139,6 @@ pub(crate) struct DuckEvent {
     jumps: u32,
     outcome: Option<ClockDuckOutcome>,
     player: Option<PlayerControl>,
-    /// A training visit keeps its exit shut until the duck has touched the
-    /// far wall and then the entrance wall. The live Clock and a player's
-    /// visit leave the exit to its timer.
-    awaiting_lap: bool,
     flaps: flaps::Flaps,
     ledge: ledge::Ledge,
 }
@@ -392,7 +388,6 @@ impl DuckEvent {
             jumps: 0,
             outcome: None,
             player: None,
-            awaiting_lap: false,
             flaps: flaps::Flaps::default(),
             ledge: ledge::Ledge::default(),
         }
@@ -453,6 +448,15 @@ impl DuckEvent {
         self.player.as_ref().is_some_and(|p| p.session.is_none())
     }
 
+    /// Opens a brain's exit from this tick on. It has no timer: its episode
+    /// opens it once the duck has been to the far wall and back.
+    pub(crate) fn open_exit(&mut self) {
+        let tick = self.tick;
+        if let Some(player) = self.player.as_mut().filter(|p| p.session.is_none()) {
+            player.exit_at_tick = player.exit_at_tick.min(tick);
+        }
+    }
+
     fn insert_entrance_wall(&self, world: &mut PhysicsWorld) {
         // A physical screen-edge wall replaces the bot's turnaround rule. The
         // floor runs on past the edge, so without it the duck walks off view.
@@ -484,6 +488,20 @@ impl DuckEvent {
                 ..BodySpec::default()
             },
             &[wall],
+        ));
+    }
+
+    /// Open a brain's far wall at its doorway. The wall above the door stays,
+    /// so the only way out is through the door, under its open flap.
+    fn open_far_doorway(&self, world: &mut PhysicsWorld) {
+        let entity = PhysicsId::new(canonical::FAR_WALL.start);
+        let top = self.layout.bounds_max.y;
+        let lintel = self.doorway_top(self.width);
+        let middle = (self.layout.bounds_min.y + top) * 0.5;
+        assert!(world.set_cuboid(
+            ColliderId::new(entity, ColliderRole::PRIMARY, 0),
+            Vec2::new(self.radius, (top - lintel) * 0.5),
+            Vec2::new(0.0, (top + lintel) * 0.5 - middle),
         ));
     }
 
@@ -713,15 +731,18 @@ impl DuckEvent {
         } else if let Some(player) = &mut self.player {
             // Translate screen input into the controller's entrance-relative convention.
             let axis = f32::from(player.move_milli) / 1000.0 * self.direction;
-            if axis != 0.0 {
+            let gait = if player.run_held {
+                Gait::Sprint(axis.abs())
+            } else {
+                Gait::Pace(axis.abs())
+            };
+            // The duck turns to face a push that moves it. On the floor, a
+            // push too weak to beat the friction leaves it facing as it was.
+            if axis != 0.0 && (!grounded || self.movement.push_beats_floor(gait)) {
                 player.facing = axis.signum();
             }
             Command {
-                gait: if player.run_held {
-                    Gait::Sprint(axis.abs())
-                } else {
-                    Gait::Pace(axis.abs())
-                },
+                gait,
                 direction: axis.signum(),
                 jump: std::mem::take(&mut player.jump_pending),
             }
@@ -740,7 +761,11 @@ impl DuckEvent {
             self.controller
                 .decide(observed, &self.terrain.obstacles, self.width, self.radius)
         };
-        let mut delta = self.movement.velocity_delta(observed, &command);
+        let mut delta = if self.player.is_some() {
+            self.movement.push_delta(observed, &command)
+        } else {
+            self.movement.velocity_delta(observed, &command)
+        };
         self.paddling = false;
         if self.water_report.submerged_fraction > 0.05 && !grounded {
             // In water, input supplies a bounded paddling acceleration instead
@@ -830,11 +855,12 @@ impl DuckEvent {
         }
         if self.phase == EventPhase::Running && self.exit_visible() {
             self.enter(EventPhase::Exiting);
-            // A player's far end is always open. A brain's opens with the exit.
+            // A player's far end is always open. A brain's opens with the
+            // exit, and only at its door.
             if self.brain_driven()
                 && let Some(world) = arena.held_mut(Owner::Visit)
             {
-                world.remove_entity(PhysicsId::new(canonical::FAR_WALL.start));
+                self.open_far_doorway(world);
             }
         }
         if let Some(world) = arena.held_mut(Owner::Visit) {
@@ -939,12 +965,11 @@ impl DuckEvent {
     }
 
     pub fn exit_visible(&self) -> bool {
-        !self.awaiting_lap
-            && self.tick
-                >= self
-                    .player
-                    .as_ref()
-                    .map_or(OPENING_TICKS + EXIT_DELAY_TICKS, |p| p.exit_at_tick)
+        self.tick
+            >= self
+                .player
+                .as_ref()
+                .map_or(OPENING_TICKS + EXIT_DELAY_TICKS, |p| p.exit_at_tick)
     }
 
     /// Character facing is independent of the entrance-side course transform.

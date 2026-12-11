@@ -1,33 +1,93 @@
 use super::*;
 
 #[test]
-fn sorted_terms_keep_each_primary_goal_ahead_of_all_lower_ones() {
-    let progress = |outcome, wall_tags, cleared, tick| {
-        Score::from_terminal(DuckProgress {
+fn progress_outranks_survival_and_a_fall_keeps_what_it_earned() {
+    use ClockDuckOutcome::*;
+    let visit = |crossings, cleared, gap_reached, crossing_milli, tick, outcome| {
+        Score::of(DuckProgress {
             tick,
-            wall_tags,
+            crossings,
+            crossing_milli,
             cleared,
-            landings: 0,
+            gap_reached,
             outcome: Some(outcome),
+            ..Default::default()
         })
     };
-    let scores = [
-        progress(ClockDuckOutcome::Fell, [0, 0], 0, 1),
-        progress(ClockDuckOutcome::Fell, [0, 0], 0, 2000),
-        progress(ClockDuckOutcome::TimedOut, [0, 0], 0, 2000),
-        progress(ClockDuckOutcome::Fell, [0, 0], 5, 100),
-        progress(ClockDuckOutcome::Fell, [1, 0], 0, 100),
-        progress(ClockDuckOutcome::Exited, [0, 0], 0, 1),
-    ];
-    assert!(scores.windows(2).all(|w| w[0] < w[1]));
+    // Walking toward the goal and into the first gap outranks standing still.
+    let fell_in_the_first_gap = visit(0, 0, true, 200, 300, Fell);
+    assert!(fell_in_the_first_gap > visit(0, 0, false, 28, VISIT_TICKS, TimedOut));
+    // A cleared gap outranks getting further without landing beyond one.
+    let fell_after_a_gap = visit(0, 1, true, 300, 400, Fell);
     assert_eq!(
-        scores.into_iter().sum::<Score>().terms(),
-        [1, 1, 5, 2, 4202]
+        fell_after_a_gap,
+        Score {
+            gaps: 1,
+            gap_reached: 1,
+            progress: 300,
+            ticks: 400,
+            ..Default::default()
+        }
+    );
+    assert!(fell_after_a_gap > visit(0, 0, true, 900, VISIT_TICKS, TimedOut));
+    assert!(visit(1, 1, false, 0, 900, Fell) > visit(0, 3, true, 990, VISIT_TICKS, TimedOut));
+    // An exit counts as the whole visit.
+    let exited = visit(1, 3, false, 0, 1500, Exited);
+    assert_eq!((exited.exits, exited.ticks), (1, VISIT_TICKS));
+    assert!(exited > visit(4, 9, true, 500, VISIT_TICKS, TimedOut));
+}
+
+#[test]
+fn milestones_from_both_doors_come_before_either_doors_measures() {
+    let gaps = |gaps| Score {
+        gaps,
+        ..Default::default()
+    };
+    // Learning one door outranks learning neither, from either door.
+    let one_door = merged([[gaps(3), gaps(0)]]);
+    assert!(one_door > merged([[gaps(0), gaps(0)]]));
+    assert_eq!(one_door, merged([[gaps(0), gaps(3)]]));
+    // Doing better from both doors outranks doing well from one.
+    assert!(merged([[gaps(1), gaps(1)]]) > merged([[gaps(9), gaps(0)]]));
+    // A gap cleared from one door outranks walking further from the other.
+    let walked = |progress| Score {
+        gap_reached: 1,
+        progress,
+        ticks: 300,
+        ..Default::default()
+    };
+    let cleared = Score {
+        gaps: 1,
+        ..walked(400)
+    };
+    assert!(merged([[walked(250), cleared]]) > merged([[walked(260), walked(260)]]));
+    // Walking to a gap from both doors outranks exiting by one door while
+    // standing at the other's wall.
+    let stood = Score {
+        progress: 28,
+        ticks: VISIT_TICKS,
+        ..Default::default()
+    };
+    let exited = Score {
+        exits: 1,
+        crossings: 1,
+        gaps: 3,
+        ticks: VISIT_TICKS,
+        ..Default::default()
+    };
+    assert!(merged([[walked(250), walked(250)]]) > merged([[stood, exited]]));
+    // Each door totals its visits.
+    assert_eq!(
+        merged([[gaps(1), gaps(0)], [gaps(1), gaps(4)]]),
+        Fitness {
+            worse: gaps(1) + gaps(1),
+            better: gaps(0) + gaps(4),
+        }
     );
 }
 
 #[test]
-fn seeded_case_partitions_and_mirrored_worlds_are_reproducible() {
+fn seeded_course_sets_and_mirrored_worlds_are_reproducible_and_disjoint() {
     let cases = training_cases(1, 1, &PATTERNS, 64).unwrap();
     assert_eq!(cases, training_cases(1, 1, &PATTERNS, 64).unwrap());
     assert_ne!(cases, training_cases(1, 2, &PATTERNS, 64).unwrap());
@@ -41,13 +101,13 @@ fn seeded_case_partitions_and_mirrored_worlds_are_reproducible() {
             .iter()
             .any(|[c, _]| c.clock_second != cases[0][0].clock_second)
     );
-    let validation = held_out_cases(1, Partition::Validation, 12);
-    let qualification = held_out_cases(1, Partition::Qualification, 12);
-    assert_eq!(
-        qualification,
-        held_out_cases(1, Partition::Qualification, 12)
-    );
-    for [left, right] in cases.iter().chain(&validation) {
+    let robust: Vec<_> = (0..3)
+        .flat_map(|sample| robust_cases(1, 1, sample, &PATTERNS, 4).unwrap())
+        .collect();
+    assert_eq!(robust[4..8], robust_cases(1, 1, 1, &PATTERNS, 4).unwrap());
+    let qualification = qualification_cases(1, 12, &PATTERNS);
+    assert_eq!(qualification, qualification_cases(1, 12, &PATTERNS));
+    for [left, right] in cases.iter().chain(&robust).chain(&qualification) {
         assert!(!left.entrance_right && right.entrance_right);
         assert_eq!(
             *left,
@@ -57,27 +117,24 @@ fn seeded_case_partitions_and_mirrored_worlds_are_reproducible() {
             }
         );
     }
-    for [left, _] in &validation {
-        assert!(!cases.iter().any(|[c, _]| c.seed == left.seed));
-        assert!(!qualification.iter().any(|q| q[0].seed == left.seed));
-    }
-    // A run validates on the courses of its own patterns, in partition order.
-    assert_eq!(validation_cases(1, &PATTERNS, 12), validation);
-    let platforms: Vec<_> = held_out_cases(1, Partition::Validation, 200)
-        .into_iter()
-        .filter(|[c, _]| c.pattern == ClockDuckCoursePattern::Platforms)
-        .take(12)
-        .collect();
+    let seeds = |set: &[[DuckCase; 2]]| set.iter().map(|[c, _]| c.seed).collect::<Vec<_>>();
+    let mut all = [seeds(&cases), seeds(&robust), seeds(&qualification)].concat();
+    let count = all.len();
+    all.sort();
+    all.dedup();
+    assert_eq!(all.len(), count);
+    let platforms = qualification_cases(1, 12, &[ClockDuckCoursePattern::Platforms]);
     assert_eq!(platforms.len(), 12);
-    assert_eq!(
-        validation_cases(1, &[ClockDuckCoursePattern::Platforms], 12),
+    assert!(
         platforms
+            .iter()
+            .all(|[c, _]| c.pattern == ClockDuckCoursePattern::Platforms)
     );
 }
 
 #[test]
 fn random_controls_replay_and_the_scripted_baseline_repeats_from_both_doors() {
-    let pairs = held_out_cases(1, Partition::Validation, 1);
+    let pairs = qualification_cases(1, 1, &PATTERNS);
     let scripted = || {
         suite(&pairs, None, |case| {
             run_reference(case, Reference::Scripted, false)
@@ -86,10 +143,17 @@ fn random_controls_replay_and_the_scripted_baseline_repeats_from_both_doors() {
     };
     let result = scripted();
     assert_eq!(result, scripted());
-    assert_eq!(result.episodes, 2);
-    assert_eq!(result.score.terms(), [1, 2, 12, 1, 2575]);
-    let pair = &result.pairs[0];
-    assert_eq!(result.score, pair.left.score.min(pair.right.score));
+    assert_eq!(
+        (
+            result.episodes,
+            result.exits,
+            result.falls,
+            result.both_doors_exited
+        ),
+        (2, 2, 0, 1)
+    );
+    let [left, right] = &result.pairs[0];
+    assert_eq!(result.fitness, merged([[left.score, right.score]]));
     for case in pairs[0] {
         let visit = run_reference(case, Reference::Random, true).unwrap();
         visit.validate_replay().unwrap();
@@ -109,39 +173,39 @@ fn sampled_jump_inputs_reach_narrow_landings_from_both_doors() {
             entrance_right,
             ..DuckCase::seeded(0)
         };
+        // The first crossing, with the controls sampled every `cadence` ticks.
+        // The duck runs from the start, to have its speed before it jumps, and
+        // presses Jump from tick 85 on.
         let run = |cadence: u64, pulse: u64| {
             let mut visit = DuckEpisode::new(case, DuckDriver::External).unwrap();
             let mut held = DuckControls::default();
             loop {
                 let tick = visit.progress().tick;
-                // The jump rhythm follows the absolute tick, so this start
+                // The jump rhythm follows the absolute tick, so its start
                 // fixes where in the rhythm the duck meets the narrow landing.
-                if tick.is_multiple_of(cadence) && tick > 1256 {
+                if tick.is_multiple_of(cadence) {
                     held = DuckControls {
                         move_milli: if entrance_right { -1000 } else { 1000 },
-                        jump: tick % 15 < pulse,
+                        jump: tick >= 85 && tick % 15 < pulse,
                         run: true,
                         dive: false,
                     };
                 }
                 let progress = visit.step(held);
-                if progress.outcome.is_some() {
+                if progress.outcome.is_some() || progress.crossings == 1 {
                     return progress;
                 }
             }
         };
-        // One crossing reaches the far wall and waits there: without a lap
-        // the exit stays shut until the visit times out.
-        let crossed = |p: DuckProgress| {
-            p.outcome == Some(ClockDuckOutcome::TimedOut) && p.wall_tags.iter().sum::<u32>() == 1
-        };
+        // At the far wall every gap of the crossing lies behind the duck.
+        let crossed = |p: DuckProgress| p.outcome.is_none() && p.crossings == 1;
         // A six-tick button hold on this narrow obstacle can reach the farther
         // platform when sampled every third tick. Rounding its edges to the
-        // next sixth tick misses the landing.
+        // next twelfth tick, six at the duck's full pace, misses the landing.
         let sampled = run(3, 6);
         assert_eq!(run(1, 6), sampled);
         assert!(crossed(sampled), "{sampled:?}");
-        assert_eq!(run(6, 6).outcome, Some(ClockDuckOutcome::Fell));
+        assert_eq!(run(12, 6).outcome, Some(ClockDuckOutcome::Fell));
         let every_tick = run(1, 1);
         let every_decision = run(u64::from(DECISION_TICKS), 1);
         for result in [every_tick, every_decision] {

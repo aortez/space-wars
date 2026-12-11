@@ -4575,6 +4575,8 @@ two visible lower liner bodies retain water beneath course gaps. New player
 visits use the Aquarium panels. Dismissal removes the character, and the
 visit's claim stays with its terrain for rejoining. Completion, replacement and
 cancellation remove only event-owned resources, preserving a continuing duck.
+The draining water can carry a duck that its player leaves alone down the
+drain, which ends its visit.
 The crow's existing water sensors cause it to leave a wet perch.
 
 One event-owned fixed body provides cuboid colliders for every visible lit cell,
@@ -5247,14 +5249,23 @@ ordinary Meltdown or Rain joins the current arena without resetting the event,
 its moving objects, water, floor or event ID. An active visual event continues;
 starting from idle opens a seeded course. With an automatic Duck already present,
 the button takes control of that same visit; only developer water-lab previews are
-recovered/replaced. The player drives the **same dry movement actuator, gravity,
-jump impulse and circular body shape** used by Careful/Flowing AI. Those brains,
-movement tuning and automatic event duration are unchanged. Full stick/D-pad
-intent retains the previous pace; holding Run raises the player's target speed
-to **1.5×** that pace with the same bounded acceleration. Jump height is
-unchanged, so a running jump covers more distance. Letting go brakes
-through the same acceleration limit, including airborne braking. Horizontal
-input is screen-relative even when the entrance/course is mirrored. A physical
+recovered/replaced. The player's duck has the **same gravity, jump impulse and
+circular body shape** as the Careful/Flowing AI, whose brains, movement and
+automatic event duration are unchanged. Its move is a push rather than their
+speed target. On the ground the push works against drag, which grows with
+speed, and the floor's friction, which does not. A full stick/D-pad push
+settles at the automatic duck's running pace, and holding Run raises that to
+**1.5×**; a partial push settles lower. A push under about a tenth of full
+(9%, or 6% with Run) cannot move a standing duck, and a duck that nothing
+pushes stops from a run within half a second at its full pace. In the air the
+push and drag act at a fifth of their strength, so a jump keeps its speed while
+a full push holds, and steers slowly. The push, the drag and the friction keep
+their shape at the duck's pace, as its other moves do. Jump height is
+unchanged, so a running jump covers more distance. The
+duck turns to face a push that moves it; on the floor, a push too weak to beat
+the friction leaves it facing as it was. A brain that trains the duck plays
+by the same rules. Horizontal input is screen-relative even when the
+entrance/course is mirrored. A physical
 rear wall keeps the player in view. The opposite exit appears after entry closes;
 walk through it to finish. Missing a gap ends the visit too.
 
@@ -5285,8 +5296,8 @@ the Careful/Flowing decision algorithms are unchanged. Takeover switches the
 command source and adds the player's entrance safety wall, not a replacement
 physics world. Dry automatic visits still have one dynamic body and do no water
 queries. Tests cover both entrance directions/profiles, opening/running/jumping/
-exiting, exact body/contact continuity, normal bounded braking, controller-neutral
-gating, event composition and cleanup. Raster captures compare the takeover frame
+exiting, exact body/contact continuity, the air's drag after an airborne takeover,
+controller-neutral gating, event composition and cleanup. Raster captures compare the takeover frame
 pixel-for-pixel on Picade, HyperPixel and portrait layouts.
 
 **Ledges:** Hold Jump to catch a reachable course edge or door-flap tip. Release

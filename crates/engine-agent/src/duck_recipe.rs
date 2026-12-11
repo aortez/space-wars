@@ -1,22 +1,28 @@
-//! Arrival on the Clock's Platforms course. Every policy uses the same visit and scorer.
+//! Arrival on the Clock's duck courses. Every policy uses the same visit and
+//! score.
 use crate::{evolution::EvolutionError, training_workers::EpisodePool};
 use engine_common::{
     ClockDuckCoursePattern, ClockDuckOutcome,
     brain_controls::{BodyProfile, CreatureControls, CreatureDecision},
 };
 pub use scenario_clock::duck_training::{DuckCase, DuckControls};
-use scenario_clock::duck_training::{DuckDriver, DuckEpisode, DuckProgress};
+use scenario_clock::duck_training::{DuckDriver, DuckEpisode, DuckProgress, VISIT_TICKS};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use spacewars_ai::{
     c3::{C3Genome, DECISION_TICKS},
     evolution_draws::EvolutionDraws,
 };
-use std::{iter::Sum, ops::Add};
+use std::{cmp::Ordering, ops::Add};
 
-/// Version 2 opens the exit only after a lap of the course.
-pub const RECIPE: &str = "clock_duck_arrival_v2";
-pub const SCORE: &str = "exit_wall_tags_clears_no_fall_time_v1";
+/// Version 5 moves a brain's duck by a push against drag and the floor's
+/// friction. A full push still settles at the gait's speed, a weak one does
+/// not move the duck, and it steers slowly in the air. Version 6 opens a
+/// brain's exit when its duck has been to the far wall and back, and no
+/// longer on a timer. Version 7 weakens the floor's friction from a quarter of
+/// the drag at run speed to a tenth.
+pub const RECIPE: &str = "clock_duck_arrival_v7";
+pub const SCORE: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v1";
 pub const PATTERNS: [ClockDuckCoursePattern; 4] = [
     ClockDuckCoursePattern::Platforms,
     ClockDuckCoursePattern::Terraces,
@@ -24,35 +30,68 @@ pub const PATTERNS: [ClockDuckCoursePattern; 4] = [
     ClockDuckCoursePattern::Shortcut,
 ];
 
+/// A visit's score, compared term by term in field order. The first four
+/// terms count what the duck achieved, and the last two measure how far it got
+/// toward the next and how long it lived. Progress, including the part of a
+/// crossing under way, comes before survival. Every gap on a
+/// course is there from the first tick, and if a duck that walks toward the
+/// goal and falls ranked below one that stands still, standing still would
+/// win. A fall only ends the visit: the duck keeps what it earned and loses
+/// the time it had left. DirtSim can multiply a dead duck's points by the
+/// square of the share of the visit it lived, because its floor starts empty
+/// and any obstacles arrive one at a time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Score {
-    pub exits: u64,
-    pub wall_tags: u64,
-    pub clears: u64,
-    pub no_fall: u64,
+    pub exits: u32,
+    /// Arrivals at the wall opposite the one last touched.
+    pub crossings: u32,
+    /// Gaps cleared, each at most once per crossing.
+    pub gaps: u32,
+    /// 1 once the crossing under way has brought the duck to the edge of the
+    /// gap ahead.
+    pub gap_reached: u32,
+    /// The furthest point of the crossing under way, in thousandths of the
+    /// way across.
+    pub progress: u32,
+    /// Ticks alive. Only a fall cuts them short: an exit counts as the whole
+    /// visit.
     pub ticks: u64,
 }
 
 impl Score {
-    fn from_terminal(progress: DuckProgress) -> Self {
+    pub fn of(progress: DuckProgress) -> Self {
+        let exited = progress.outcome == Some(ClockDuckOutcome::Exited);
         Self {
-            exits: u64::from(progress.outcome == Some(ClockDuckOutcome::Exited)),
-            wall_tags: progress.wall_tags.into_iter().map(u64::from).sum(),
-            clears: u64::from(progress.cleared),
-            no_fall: u64::from(progress.outcome != Some(ClockDuckOutcome::Fell)),
-            ticks: progress.tick,
+            exits: u32::from(exited),
+            crossings: progress.crossings,
+            gaps: progress.cleared,
+            gap_reached: u32::from(progress.gap_reached),
+            progress: progress.crossing_milli,
+            ticks: if exited { VISIT_TICKS } else { progress.tick },
         }
     }
 
-    pub fn terms(self) -> [u64; 5] {
+    /// The terms in order, for reports and plots.
+    pub fn terms(self) -> [f64; 6] {
         [
-            self.exits,
-            self.wall_tags,
-            self.clears,
-            self.no_fall,
-            self.ticks,
+            f64::from(self.exits),
+            f64::from(self.crossings),
+            f64::from(self.gaps),
+            f64::from(self.gap_reached),
+            f64::from(self.progress),
+            self.ticks as f64,
         ]
+    }
+
+    /// What the visit achieved.
+    fn milestones(self) -> [u32; 4] {
+        [self.exits, self.crossings, self.gaps, self.gap_reached]
+    }
+
+    /// How far the duck got toward its next milestone, and how long it lived.
+    fn measures(self) -> (u32, u64) {
+        (self.progress, self.ticks)
     }
 }
 impl Add for Score {
@@ -60,35 +99,78 @@ impl Add for Score {
     fn add(self, rhs: Self) -> Self {
         Self {
             exits: self.exits + rhs.exits,
-            wall_tags: self.wall_tags + rhs.wall_tags,
-            clears: self.clears + rhs.clears,
-            no_fall: self.no_fall + rhs.no_fall,
+            crossings: self.crossings + rhs.crossings,
+            gaps: self.gaps + rhs.gaps,
+            gap_reached: self.gap_reached + rhs.gap_reached,
+            progress: self.progress + rhs.progress,
             ticks: self.ticks + rhs.ticks,
         }
     }
 }
-impl Sum for Score {
-    fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
-        iter.fold(Self::default(), Self::add)
+
+/// A genome's fitness on courses that it visits from both doors, from each
+/// door's total. The worse door's milestones decide, as DirtSim keeps the
+/// worse of a duck's two sides. The better door's milestones come next, and
+/// then each door's measures. The two doors meet their gaps from opposite
+/// sides, and a duck learns to clear them from one door first. If the worse
+/// door's progress came before the better door's milestones, a duck that
+/// clears a gap from one door would lose to one that clears none and walks a
+/// little further from the other, and a jump would survive only by chance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fitness {
+    /// The door whose total ranks lower, term by term.
+    pub worse: Score,
+    pub better: Score,
+}
+
+impl Ord for Fitness {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let key = |f: &Self| {
+            (
+                f.worse.milestones(),
+                f.better.milestones(),
+                f.worse.measures(),
+                f.better.measures(),
+            )
+        };
+        key(self).cmp(&key(other))
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Partition {
-    Validation,
-    Qualification,
+impl PartialOrd for Fitness {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
-// Reserve two high bits so no training seed can become a held-out case, even
-// across different run seeds or generations. Both doors share the same world.
-fn case_seed(run: u64, generation: u64, index: usize, partition: u64) -> u64 {
+/// Totals each door's visits. Each pair is one course, left door first.
+pub fn merged(pairs: impl IntoIterator<Item = [Score; 2]>) -> Fitness {
+    let [left, right] = pairs
+        .into_iter()
+        .fold([Score::default(); 2], |[left, right], [a, b]| {
+            [left + a, right + b]
+        });
+    Fitness {
+        worse: left.min(right),
+        better: left.max(right),
+    }
+}
+
+// The top two bits of a course seed name its set, so no training course can
+// be a robust or qualification course, across run seeds and generations.
+// Both doors share the same world.
+const TRAINING: u64 = 0;
+const ROBUST: u64 = 1;
+const QUALIFICATION: u64 = 2;
+
+fn case_seed(run: u64, generation: u64, index: usize, set: u64) -> u64 {
     let mut hash = Sha256::new();
     hash.update(b"spacewars.clock_duck_cases.v1\0");
-    for term in [run, generation, index as u64, partition] {
+    for term in [run, generation, index as u64, set] {
         hash.update(term.to_le_bytes());
     }
-    (u64::from_le_bytes(hash.finalize()[..8].try_into().unwrap()) >> 2) | (partition << 62)
+    (u64::from_le_bytes(hash.finalize()[..8].try_into().unwrap()) >> 2) | (set << 62)
 }
 
 /// One course entered from the left, then from the right.
@@ -105,18 +187,34 @@ fn mirrored(case: DuckCase) -> [DuckCase; 2] {
     ]
 }
 
-/// A course's score is the worse of its two visits, so a genome that exits
-/// by only one door scores like one that exits by neither.
-pub fn worse(visits: impl IntoIterator<Item = Score>) -> Score {
-    visits.into_iter().min().unwrap_or_default()
-}
-
 /// A generation's training courses, each visited from both doors.
 pub fn training_cases(
     seed: u64,
     generation: u64,
     mix: &[ClockDuckCoursePattern],
     count: usize,
+) -> Result<Vec<[DuckCase; 2]>, EvolutionError> {
+    courses(seed, generation, 0, mix, count, TRAINING)
+}
+
+/// Fresh courses for one sample of a generation's robust check.
+pub fn robust_cases(
+    seed: u64,
+    generation: u64,
+    sample: usize,
+    mix: &[ClockDuckCoursePattern],
+    count: usize,
+) -> Result<Vec<[DuckCase; 2]>, EvolutionError> {
+    courses(seed, generation, sample * count, mix, count, ROBUST)
+}
+
+fn courses(
+    seed: u64,
+    generation: u64,
+    first: usize,
+    mix: &[ClockDuckCoursePattern],
+    count: usize,
+    set: u64,
 ) -> Result<Vec<[DuckCase; 2]>, EvolutionError> {
     if count == 0
         || mix.is_empty()
@@ -127,43 +225,26 @@ pub fn training_cases(
             "Choose at least one training case and distinct course patterns".into(),
         ));
     }
-    Ok((0..count)
+    Ok((first..first + count)
         .map(|i| {
-            let mut case = DuckCase::seeded(case_seed(seed, generation, i, 0));
+            let mut case = DuckCase::seeded(case_seed(seed, generation, i, set));
             case.pattern = mix[(case.seed % mix.len() as u64) as usize];
             mirrored(case)
         })
         .collect())
 }
 
-/// The run's fixed validation courses that use its training patterns.
-pub fn validation_cases(
+/// Courses that no run trains or checks on, for judging a genome afterward.
+pub fn qualification_cases(
     seed: u64,
-    mix: &[ClockDuckCoursePattern],
-    count: usize,
-) -> Vec<[DuckCase; 2]> {
-    held_out_cases_matching(seed, Partition::Validation, count, mix)
-}
-
-pub fn held_out_cases(seed: u64, partition: Partition, count: usize) -> Vec<[DuckCase; 2]> {
-    held_out_cases_matching(seed, partition, count, &PATTERNS)
-}
-
-fn held_out_cases_matching(
-    seed: u64,
-    partition: Partition,
     count: usize,
     patterns: &[ClockDuckCoursePattern],
 ) -> Vec<[DuckCase; 2]> {
-    let tag = match partition {
-        Partition::Validation => 1,
-        Partition::Qualification => 2,
-    };
     if patterns.is_empty() {
         return Vec::new();
     }
     (0..)
-        .map(|i| DuckCase::seeded(case_seed(seed, 0, i, tag)))
+        .map(|i| DuckCase::seeded(case_seed(seed, 0, i, QUALIFICATION)))
         .filter(|case| patterns.contains(&case.pattern))
         .take(count)
         .map(mirrored)
@@ -177,7 +258,7 @@ pub enum Reference {
     Random,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Visit {
     pub case: DuckCase,
@@ -207,7 +288,7 @@ impl Visit {
         if !terminal
             || self.decision_ticks != DECISION_TICKS
             || self.controls.len() != expected
-            || self.score != Score::from_terminal(self.progress)
+            || self.score != Score::of(self.progress)
             || self
                 .controls
                 .iter()
@@ -300,33 +381,29 @@ fn run(
         case,
         reference,
         progress,
-        score: Score::from_terminal(progress),
+        score: Score::of(progress),
         invalid_decisions,
         decision_ticks: DECISION_TICKS,
         controls: trace,
     })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PairedScores {
-    pub left: Visit,
-    pub right: Visit,
-    pub worse: Score,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SuiteResult {
-    pub exits: u64,
     pub episodes: usize,
+    pub exits: usize,
+    pub falls: usize,
     pub both_doors_exited: usize,
-    pub score: Score,
-    pub pairs: Vec<PairedScores>,
+    /// The total from the worse door, then from the better door.
+    pub fitness: Fitness,
+    /// Each course's visits from the left and right doors.
+    pub pairs: Vec<[Visit; 2]>,
 }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HeldOutReport {
     pub recipe: String,
     pub scoring: String,
     pub decision_ticks: u32,
-    pub partition: Partition,
     pub pattern: Option<ClockDuckCoursePattern>,
     pub seed: u64,
     pub genome: String,
@@ -348,27 +425,35 @@ fn suite(
     let mut visits = visits.into_iter();
     let mut pairs = Vec::new();
     while let Some(left) = visits.next() {
-        let left = left?;
-        let right = visits.next().expect("paired cases")?;
-        let worse = left.score.min(right.score);
-        pairs.push(PairedScores { left, right, worse });
+        pairs.push([left?, visits.next().expect("paired cases")?]);
     }
-    Ok(SuiteResult {
-        exits: pairs
+    let ended = |outcome| {
+        pairs
             .iter()
-            .map(|p| p.left.score.exits + p.right.score.exits)
-            .sum(),
+            .flatten()
+            .filter(|v| v.progress.outcome == Some(outcome))
+            .count()
+    };
+    Ok(SuiteResult {
         episodes: pairs.len() * 2,
-        both_doors_exited: pairs.iter().filter(|p| p.worse.exits == 1).count(),
-        score: pairs.iter().map(|p| p.worse).sum(),
+        exits: ended(ClockDuckOutcome::Exited),
+        falls: ended(ClockDuckOutcome::Fell),
+        both_doors_exited: pairs
+            .iter()
+            .filter(|pair| {
+                pair.iter()
+                    .all(|v| v.progress.outcome == Some(ClockDuckOutcome::Exited))
+            })
+            .count(),
+        fitness: merged(pairs.iter().map(|pair| pair.each_ref().map(|v| v.score))),
         pairs,
     })
 }
 
+/// Scores a genome, the scripted duck and random play on qualification courses.
 pub fn evaluate_held_out(
     model: &C3Genome,
     seed: u64,
-    partition: Partition,
     count: usize,
     pattern: Option<ClockDuckCoursePattern>,
     pool: Option<&EpisodePool>,
@@ -379,12 +464,11 @@ pub fn evaluate_held_out(
         ));
     }
     let patterns = pattern.map_or(PATTERNS.to_vec(), |p| vec![p]);
-    let cases = held_out_cases_matching(seed, partition, count, &patterns);
+    let cases = qualification_cases(seed, count, &patterns);
     Ok(HeldOutReport {
         recipe: RECIPE.into(),
         scoring: SCORE.into(),
         decision_ticks: DECISION_TICKS,
-        partition,
         pattern,
         seed,
         genome: model.id().into(),
