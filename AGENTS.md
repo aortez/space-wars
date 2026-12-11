@@ -6,8 +6,8 @@ These apply to every agent and person working in this repository.
 
 The repository holds code, prose and the small files that code reads.
 Experiment results, raw run data and device records stay on the owner's
-workstation, and documents summarize them in prose. Private data is local only;
-there is no private repository for it.
+workstation, and documents summarize them in prose. Raw evidence and recovery
+exports stay on the workstation.
 
 - Under `docs/`, a data file (JSON, CSV, text, HTML, a compressed archive and
   the like) stays under 256 KiB unless code reads it, and the check looks for
@@ -21,6 +21,9 @@ there is no private repository for it.
 - `docs/data` keeps the files code already reads and small summaries of the
   last few experiments. Delete old results rather than adding to them; a
   deleted file stays in git history, and the document that cited it says so.
+- Keep the current per-device fleet inventory and install schedules in the
+  owner’s private notes. Public OTA docs summarize supported hardware,
+  published releases and qualification results.
 - OTA run records (`ota-<subject>-<date>.json`) live outside the repository.
   The OTA documents name them so the owner can find them locally.
 
