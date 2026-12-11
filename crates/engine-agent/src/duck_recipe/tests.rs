@@ -31,9 +31,11 @@ fn progress_outranks_survival_and_a_fall_keeps_what_it_earned() {
     );
     assert!(fell_after_a_gap > visit(0, 0, true, 900, VISIT_TICKS, TimedOut));
     assert!(visit(1, 1, false, 0, 900, Fell) > visit(0, 3, true, 990, VISIT_TICKS, TimedOut));
-    // An exit counts as the whole visit.
+    // An exit counts the whole visit and the ticks it had left, so a sooner
+    // exit ranks higher.
     let exited = visit(1, 3, false, 0, 1500, Exited);
-    assert_eq!((exited.exits, exited.ticks), (1, VISIT_TICKS));
+    assert_eq!((exited.exits, exited.ticks), (1, 2 * VISIT_TICKS - 1500));
+    assert!(visit(1, 3, false, 0, 1400, Exited) > exited);
     assert!(exited > visit(4, 9, true, 500, VISIT_TICKS, TimedOut));
 }
 

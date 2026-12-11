@@ -20,9 +20,11 @@ use std::{cmp::Ordering, ops::Add};
 /// not move the duck, and it steers slowly in the air. Version 6 opens a
 /// brain's exit when its duck has been to the far wall and back, and no
 /// longer on a timer. Version 7 weakens the floor's friction from a quarter of
-/// the drag at run speed to a tenth.
-pub const RECIPE: &str = "clock_duck_arrival_v7";
-pub const SCORE: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v1";
+/// the drag at run speed to a tenth. Version 8 counts nothing after the third
+/// crossing, which ends by the open exit, so another lap before leaving no
+/// longer scores. Version 9 ranks a sooner exit higher.
+pub const RECIPE: &str = "clock_duck_arrival_v9";
+pub const SCORE: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v2";
 pub const PATTERNS: [ClockDuckCoursePattern; 4] = [
     ClockDuckCoursePattern::Platforms,
     ClockDuckCoursePattern::Terraces,
@@ -32,19 +34,27 @@ pub const PATTERNS: [ClockDuckCoursePattern; 4] = [
 
 /// A visit's score, compared term by term in field order. The first four
 /// terms count what the duck achieved, and the last two measure how far it got
-/// toward the next and how long it lived. Progress, including the part of a
-/// crossing under way, comes before survival. Every gap on a
-/// course is there from the first tick, and if a duck that walks toward the
-/// goal and falls ranked below one that stands still, standing still would
-/// win. A fall only ends the visit: the duck keeps what it earned and loses
+/// toward the next and how long it lived. A visit counts no crossings, gaps or
+/// progress after its third crossing, which ends by the open exit. Progress,
+/// including the part of a crossing under way, comes before survival. Every
+/// gap on a course is there from the first tick, and if a duck that walks
+/// toward the goal and falls ranked below one that stands still, standing
+/// still would win. A fall only ends the visit: the duck keeps what it earned and loses
 /// the time it had left. DirtSim can multiply a dead duck's points by the
 /// square of the share of the visit it lived, because its floor starts empty
 /// and any obstacles arrive one at a time.
+///
+/// An exit also counts the ticks the duck had left, so of two ducks that do
+/// equally well the faster ranks higher, and a perfect visit is not the top
+/// score. A champion keeps the median score of its promotion check, as in
+/// DirtSim; if a perfect visit were the top, a duck that played its check
+/// perfectly by luck could never be replaced. DirtSim's score has no top
+/// either, because a faster duck earns more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Score {
     pub exits: u32,
-    /// Arrivals at the wall opposite the one last touched.
+    /// Arrivals at the wall opposite the one last touched, at most three.
     pub crossings: u32,
     /// Gaps cleared, each at most once per crossing.
     pub gaps: u32,
@@ -54,8 +64,8 @@ pub struct Score {
     /// The furthest point of the crossing under way, in thousandths of the
     /// way across.
     pub progress: u32,
-    /// Ticks alive. Only a fall cuts them short: an exit counts as the whole
-    /// visit.
+    /// Ticks alive. Only a fall cuts them short. An exit counts the whole
+    /// visit and the ticks it had left, so a sooner exit ranks higher.
     pub ticks: u64,
 }
 
@@ -68,7 +78,11 @@ impl Score {
             gaps: progress.cleared,
             gap_reached: u32::from(progress.gap_reached),
             progress: progress.crossing_milli,
-            ticks: if exited { VISIT_TICKS } else { progress.tick },
+            ticks: if exited {
+                VISIT_TICKS + VISIT_TICKS.saturating_sub(progress.tick)
+            } else {
+                progress.tick
+            },
         }
     }
 

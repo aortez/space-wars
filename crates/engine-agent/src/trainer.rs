@@ -43,7 +43,8 @@ pub struct TrainerConfig {
     pub adaptive_mutation: bool,
     pub tournament: usize,
     pub case_mix: Vec<ClockDuckCoursePattern>,
-    /// Training courses per generation, each visited from both doors.
+    /// Training courses per generation, each visited from both doors. Each
+    /// promotion check plays three more sets of this many.
     pub cases_per_generation: usize,
     pub workers: usize,
 }
@@ -64,7 +65,11 @@ impl Default for TrainerConfig {
             adaptive_mutation: true,
             tournament: 3,
             case_mix: duck_recipe::PATTERNS.to_vec(),
-            cases_per_generation: 2,
+            // DirtSim scores four visits, two from each door, but its score
+            // grows with how fast and how far a duck gets. Ours mostly counts
+            // whether the duck left, and four visits rank ducks too poorly to
+            // promote the right champion.
+            cases_per_generation: 6,
             workers: 0,
         }
     }

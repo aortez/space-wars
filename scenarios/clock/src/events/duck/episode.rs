@@ -52,13 +52,18 @@ const WALL_ZONE_RADII: f32 = 3.3;
 /// The crossings that open a brain's exit: to the far wall and back.
 const LAP_CROSSINGS: u32 = 2;
 
+/// The crossings a visit counts: the lap, then the crossing to the exit at the
+/// far end.
+const COUNTED_CROSSINGS: u32 = LAP_CROSSINGS + 1;
+
 /// What a visit's score counts. Crossings run from the wall zone touched last
 /// to the opposite one; the duck enters from the entrance, which counts as
-/// touched.
+/// touched. Crossings, gaps and progress stop at the third crossing, so another
+/// lap before leaving earns nothing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DuckProgress {
     pub tick: u64,
-    /// Completed wall-to-wall crossings.
+    /// Completed wall-to-wall crossings, at most three.
     pub crossings: u32,
     /// The furthest point of the crossing under way, in thousandths of the
     /// distance between the wall zones.
@@ -234,7 +239,8 @@ impl DuckEpisode {
             .expect("episode stops on outcome before reset ends");
         self.progress.tick = duck.tick;
         self.progress.outcome = duck.outcome;
-        if let Some(world) = self.state.arena.held(Owner::Visit)
+        if self.progress.crossings < COUNTED_CROSSINGS
+            && let Some(world) = self.state.arena.held(Owner::Visit)
             && let Some(position) = duck.position(world)
         {
             let gaps = duck
@@ -264,35 +270,39 @@ impl DuckEpisode {
                 let milli = (fraction.clamp(0., 1.) * 1000.) as u32;
                 self.progress.crossing_milli = self.progress.crossing_milli.max(milli);
             }
-            let support = course_surface(duck, world);
-            if let Some(index) = support {
-                if !self.on_floor && self.last_surface.is_some() {
-                    self.progress.landings += 1;
+            // Nothing counts toward a fourth crossing, from the tick that
+            // ends the third.
+            if self.progress.crossings < COUNTED_CROSSINGS {
+                let support = course_surface(duck, world);
+                if let Some(index) = support {
+                    if !self.on_floor && self.last_surface.is_some() {
+                        self.progress.landings += 1;
+                    }
+                    self.last_surface = Some(index);
+                    let passed = match self.last_wall {
+                        Wall::Entrance => index.saturating_sub(self.furthest_surface),
+                        Wall::Far => self.furthest_surface.saturating_sub(index),
+                    };
+                    if passed > 0 {
+                        self.progress.cleared += passed as u32;
+                        self.progress.gap_reached = false;
+                        self.furthest_surface = index;
+                    }
                 }
-                self.last_surface = Some(index);
-                let passed = match self.last_wall {
-                    Wall::Entrance => index.saturating_sub(self.furthest_surface),
-                    Wall::Far => self.furthest_surface.saturating_sub(index),
+                self.on_floor = support.is_some();
+                let gap_ahead = match self.last_wall {
+                    Wall::Entrance => self.furthest_surface < gaps,
+                    Wall::Far => self.furthest_surface > 0,
                 };
-                if passed > 0 {
-                    self.progress.cleared += passed as u32;
-                    self.progress.gap_reached = false;
-                    self.furthest_surface = index;
+                if gap_ahead
+                    && let Some(surface) = (duck.terrain.course.as_ref())
+                        .and_then(|course| course.surfaces.get(self.furthest_surface))
+                {
+                    self.progress.gap_reached |= match self.last_wall {
+                        Wall::Entrance => position.x + duck.radius >= surface.end,
+                        Wall::Far => position.x - duck.radius <= surface.start,
+                    };
                 }
-            }
-            self.on_floor = support.is_some();
-            let gap_ahead = match self.last_wall {
-                Wall::Entrance => self.furthest_surface < gaps,
-                Wall::Far => self.furthest_surface > 0,
-            };
-            if gap_ahead
-                && let Some(surface) = (duck.terrain.course.as_ref())
-                    .and_then(|course| course.surfaces.get(self.furthest_surface))
-            {
-                self.progress.gap_reached |= match self.last_wall {
-                    Wall::Entrance => position.x + duck.radius >= surface.end,
-                    Wall::Far => position.x - duck.radius <= surface.start,
-                };
             }
         }
         // A brain's exit opens once its duck has been to the far wall and back.
@@ -454,6 +464,23 @@ mod tests {
             };
             while !open(&episode) {
                 assert_eq!(episode.step(DuckControls::default()).outcome, None);
+            }
+            // The third crossing ends at the far end, by the exit. Nothing on
+            // another lap counts: not the gaps behind the duck, the way back or
+            // the entrance wall. The duck can still leave.
+            place(&mut episode, true, 3.0 * radius);
+            let counted = episode.step(DuckControls::default());
+            assert_eq!(counted.crossings, 3);
+            for inset in [6.0, 2.5] {
+                place(&mut episode, false, inset * radius);
+                for _ in 0..10 {
+                    let progress = episode.step(DuckControls::default());
+                    assert_eq!(
+                        (progress.outcome, progress.crossings, progress.cleared),
+                        (None, 3, counted.cleared)
+                    );
+                    assert_eq!((progress.crossing_milli, progress.gap_reached), (0, false));
+                }
             }
             // From the far end's floor the duck walks out through its door.
             place(&mut episode, true, 6.0 * radius);

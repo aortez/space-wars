@@ -44,10 +44,10 @@ crossing and a wait at the far wall, and no champion left by its worse door.
 A duck that pushes the same way from both doors makes that crossing from one
 of them.
 
-Export wall and exit positions in world coordinates. The episode counts
-crossings, cleared gaps and landings from the duck's position and support, the
-same way for every driver. Replay a case with the same controls and check the
-same events, ticks and terminal outcome.
+Export wall and exit positions in world coordinates. Until the third crossing,
+the episode counts crossings, cleared gaps and landings from the duck's
+position and support, the same way for every driver. Replay a case with the
+same controls and check the same events, ticks and terminal outcome.
 [#750](https://github.com/aortez/space-wars/issues/750)
 
 ## Creature controls and brain compatibility
@@ -163,7 +163,8 @@ out of one.
 
 Each visit scores six whole numbers, compared in this order. The first four
 are milestones, which count what the duck achieved. The last two are
-measures of how far it got toward the next milestone and how long it lived.
+measures of how far it got toward the next milestone, and how long it lived
+or how soon it left.
 
 1. **Exits:** 1 for leaving through the exit.
 2. **Crossings:** arrivals at the wall opposite the one the duck last
@@ -173,8 +174,21 @@ measures of how far it got toward the next milestone and how long it lived.
    front to the edge of the gap ahead.
 5. **Progress:** the furthest point of the crossing under way, in
    thousandths of the way across.
-6. **Ticks alive:** only a fall cuts them short. An exit counts as the whole
-   visit.
+6. **Ticks:** ticks alive, which only a fall cuts short. An exit counts the
+   whole visit and the ticks the duck had left, so a sooner exit ranks
+   higher.
+
+The third crossing ends by the open exit, and a visit counts no crossings,
+gaps or progress after it. Another lap before leaving earns nothing, and a
+fall on that lap still costs the time the duck had left.
+
+The ticks left at the exit keep a perfect visit from being the top score. A
+champion keeps the median score of its promotion check, and only a leader
+that scores above it is checked. If a perfect visit were the top, a duck
+that played its check perfectly by luck would stay champion for good, and
+the run would stay at the stuck mutation. DirtSim's score has no top either:
+it pays for crossings and cleared obstacles per 100 seconds, so a faster
+duck earns more.
 
 Progress comes before survival, and moving toward the goal is progress.
 Every gap on a Clock course is there from the first tick, so a duck that
@@ -314,9 +328,23 @@ crossed the course from its worse door, they went from 2.0 to 2.3 and 2.4.
 `engine-agent edit` with `--perturbations 50 --resets 0 --sigma 0.02
 --adaptive-mutation false` gives a running population the smaller steps.
 
-With 50 kept genomes on two courses, as the app's new-run form and the idle
-autostart set, a generation is 400 visits, plus 12 for a robust check.
-`--cases-per-generation 1` halves both.
+A generation plays six courses by default. DirtSim scores four visits, two
+from each side, but its score grows with how fast and how far a duck gets,
+where ours mostly counts whether the duck left. Eight runs on Garden
+continued the v7 screen run's population for four hours, with two or six
+courses per generation, with and without raising the mutation, on two seeds.
+With two courses no run found a better champion in 190 to 253 generations,
+and one seed promoted a worse one: it left by both doors in 53 of the 100
+held-out Platforms pairs, against the starting champion's 65. With six
+courses every run promoted a better champion by generation 21, and after
+four hours the champions left by both doors in 69 to 82 pairs. The genomes
+the runs kept improved about as much either way. The runs are
+`plateau-c2-adapt-s11` to `plateau-c6-const-s12` in `~/duck-experiments/runs`
+on garden.
+
+With 50 kept genomes on six courses, as the app's new-run form and the idle
+autostart set, a generation is 1,200 visits, plus 36 for a robust check.
+`--cases-per-generation 2` makes both a third as long.
 
 ## Lessons from DirtSim
 
@@ -486,7 +514,7 @@ switches between the synchronized visits.
 [#756](https://github.com/aortez/space-wars/issues/756)
 
 The fitness plot shows one term of each genome's worse-door total: exits,
-crossings, gaps, gap reached, progress or ticks alive. The button beside its
+crossings, gaps, gap reached, progress or ticks. The button beside its
 title moves to the next term. After DirtSim's plot, the gray **Best** line is
 the generation leader's total, the blue **Mean** line is the population's mean, and a pink marker shows each
 generation that promoted a new champion. The scale runs from zero to the run's largest value.
@@ -658,17 +686,26 @@ All but one of its other visits fell, 32 of them before the exit opened, and
 the last hung from the open flap's end until time ran out. Until generation
 1487 no leader's robust fitness beat its two exits from each door, and from
 generation 274 the run read as stuck. The leader that beat it then tied on
-exits and crossed more often. Crossings count past the lap, so a duck that
-runs another lap before it leaves outranks one that leaves. On the same pairs
+exits and crossed more often. Crossings counted past the lap, so a duck that
+ran another lap before it left outranked one that left. On the same pairs
 the new champion exited 85 times from the left and 43 from the right, and
 from both doors in 43 pairs. From the right, half its exits came after
 another lap, and 13 of the 18 visits that ran out of time had crossed five
-times. The same build learned much less on other seeds. After 200 generations
+times. The v7 build learned much less on other seeds. After 200 generations
 the seed-3 champion crossed no held-out course, and the seed-2 champion
 pushed screen-left from both doors, so from the left door it stood at the
 entrance wall. Raising the mutation helped: kept at DirtSim's baseline, the
 seed-1 and seed-3 populations cleared 2.0 and 0 gaps per course from their
 worse door in generations 141 to 150, against 3.2 and 1.9 with raising.
+
+`clock_duck_arrival_v8` counts nothing after the third crossing, so another
+lap no longer scores. That made a perfect visit the top score. Garden's
+screen run on seed 1 promoted a champion in generation 177 that played two
+of its check's three course sets perfectly, and no leader could be checked
+after that. On the same 100 Platforms pairs it exited 46 times from the left
+and 47 from the right, and from both doors in 25 pairs. Most of its other
+visits fell on the first two crossings. `clock_duck_arrival_v9` counts the
+ticks a duck had left when it exits.
 
 ## Falling
 

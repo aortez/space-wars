@@ -36,7 +36,7 @@ const TERM_NAMES: [&str; 6] = [
     "Gaps",
     "Gap reached",
     "Progress",
-    "Ticks alive",
+    "Ticks + spare",
 ];
 const FIELDS: [&str; 5] = ["population", "perturbations", "sigma", "tournament", "mix"];
 
