@@ -11,6 +11,8 @@ use engine_rapier::world::{
     RayCastOptions,
 };
 
+mod acceptance;
+
 const OWN: Allegiance = Allegiance::Player(PlayerId::PLAYER_1);
 const THEIRS: Allegiance = Allegiance::Player(PlayerId::PLAYER_2);
 
@@ -73,10 +75,16 @@ fn stand_beside(state: &mut SurfaceSortieState, seat: usize, tank: TankId, side:
     let chassis = chassis(state, tank);
     let hatch = chassis.position + Vec2::new(3.2 * side, -1.0).rotate_radians(chassis.angle);
     let up = (hatch - state.world.planets[0].position).normalized();
+    stand_at(state, seat, hatch + up * 0.6, up);
+}
+
+/// Puts seat `seat`'s pilot, aboard its ship, out on foot at `position`,
+/// upright against `up`, and lets it settle there.
+fn stand_at(state: &mut SurfaceSortieState, seat: usize, position: Vec2, up: Vec2) {
     let mut body = SpacelingAssembly::insert(
         &mut state.world.physics.world,
         pilot_physics_id(PlayerId::from_index(seat).unwrap()),
-        hatch + up * 0.6,
+        position,
         rotation_for_direction(up),
         SurfaceSortieState::spec(),
     )
@@ -449,25 +457,40 @@ fn a_request_ends_on_a_second_press_a_walk_away_or_the_tanks_loss() {
     assert_eq!(state.location(0), PilotLocation::OnFoot);
 }
 
-/// A pilot boards no tank of another side, nor its own tank while another
-/// pilot holds it. Its press goes to its ship, as if the tank weren't there.
+/// A pilot boards no tank of another side, though its side holds the planet
+/// the tank stands on, nor its own tank while another pilot waits to board it
+/// or rides it. Its press goes to its ship, as if the tank weren't there.
 #[test]
 fn a_pilot_boards_no_tank_of_another_side_nor_one_another_pilot_holds() {
-    for (allegiance, held) in [
-        (Allegiance::INITIAL_GOVERNMENT, false),
-        (THEIRS, false),
-        (OWN, true),
+    // How seat 1's pilot holds the tank, if it does.
+    enum Held {
+        Waits,
+        Rides,
+    }
+    for (allegiance, owned, held) in [
+        (Allegiance::INITIAL_GOVERNMENT, false, None),
+        (Allegiance::INITIAL_GOVERNMENT, true, None),
+        (THEIRS, false, None),
+        (OWN, false, Some(Held::Waits)),
+        (OWN, false, Some(Held::Rides)),
     ] {
         let mut state = round();
+        if owned {
+            state.world.planets[0].owner_id = Some(state.pilots[0].owner.index());
+        }
         let tank = place(&mut state, Vec2::X, allegiance);
-        if held {
-            let other = state.pilots[1].id;
-            let physics = &mut state.world.physics;
-            assert!(
-                physics
-                    .tanks
-                    .lease_to(&mut physics.world, tank, TankLease::Boarding(other))
-            );
+        match held {
+            Some(Held::Waits) => {
+                let other = state.pilots[1].id;
+                let physics = &mut state.world.physics;
+                assert!(physics.tanks.lease_to(
+                    &mut physics.world,
+                    tank,
+                    TankLease::Boarding(other)
+                ));
+            }
+            Some(Held::Rides) => ride(&mut state, 1, tank),
+            None => {}
         }
         let before = lease(&state, tank);
         stand_beside(&mut state, 0, tank, 1.0);
@@ -477,6 +500,7 @@ fn a_pilot_boards_no_tank_of_another_side_nor_one_another_pilot_holds() {
         assert_eq!(state.pilots[0].last_transfer, TransferResult::TooFar);
         assert_eq!(state.location(0), PilotLocation::OnFoot);
         assert_eq!(lease(&state, tank), before);
+        assert_eq!(state.world.planets[0].owner_id.is_some(), owned);
     }
 }
 
@@ -686,6 +710,30 @@ fn a_pilot_nearer_its_ships_entrance_than_its_tanks_hatch_boards_its_ship() {
     assert_eq!(state.location(0), PilotLocation::Aboard(ship));
 }
 
+/// A pilot boards its tank only from within 2 units of the floor at one of
+/// its hatches, nearer than the 3 units a ship's entrance reaches. Until
+/// then, the HUD doesn't prompt it to board.
+#[test]
+fn a_pilot_boards_its_tank_only_from_within_two_units_of_a_hatch() {
+    let mut state = round();
+    // The pilot's side holds the planet, so no prompt to claim it shows.
+    state.world.planets[0].owner_id = Some(state.pilots[0].owner.index());
+    let tank = place(&mut state, Vec2::X, OWN);
+    // Out a little over 2 units beyond hatch 0's floor.
+    stand_beside(&mut state, 0, tank, 1.6);
+    let exclude = Some(pilot_physics_id(PlayerId::PLAYER_1));
+    let floor = state.tank_hatches(tank, exclude).unwrap().1[0].unwrap();
+    let pilot = state.spaceling_snapshot(0).unwrap().motion.position;
+    let reach = pilot.distance_to(floor.point);
+    assert!(reach > 2.0 && reach < 3.0, "{reach}");
+    assert_eq!(state.tank_target(0), Some(tank));
+    assert_eq!(state.player_hud(0).prompt.map(|prompt| prompt.title), None);
+    interact(&mut state);
+    assert_eq!(state.pilots[0].last_transfer, TransferResult::TooFar);
+    assert_eq!(state.location(0), PilotLocation::OnFoot);
+    assert_eq!(lease(&state, tank), Some(TankLease::Ai));
+}
+
 /// A press from a pilot hopping beside its still tank asks the tank to wait,
 /// and the pilot boards once it has landed and settled.
 #[test]
@@ -757,6 +805,57 @@ fn a_pilot_gets_out_through_the_other_hatch_while_another_stands_at_one() {
     assert!((out - hull.position).dot(right) < 0.0);
 }
 
+/// A pilot whose tank's hatches are both blocked stays in while another
+/// pilot stands on the roof nearer the room over the hull than a pilot's
+/// height, though clear of it, and gets out there once the other has gone.
+#[test]
+fn a_pilot_stays_in_while_another_stands_beside_the_room_over_its_hull() {
+    let (mut state, tank) = beside_own_tank(round());
+    interact(&mut state);
+    assert_eq!(state.location(0), PilotLocation::InTank(tank));
+    let spec = SurfaceSortieState::spec();
+    let roof = physics::tank_spec().chassis_half_height;
+    // Where a pilot gets out over the hull, which stands upright, the way up
+    // there, and the way across the hull.
+    let over = |state: &SurfaceSortieState| {
+        let hull = chassis(state, tank);
+        let up = planet_up(state, hull.position);
+        let spot = hull.position + up * (roof + spec.half_height() + 0.12);
+        (spot, up, Vec2::new(up.y, -up.x))
+    };
+    let (spot, up, across) = over(&state);
+    stand_at(&mut state, 1, spot + across * 0.6, up);
+    // The blocks stay fixed as the planet turns, so they go beyond the hull's
+    // ends only now, steps before the ground could carry the tank against one.
+    block(&mut state, tank, &[(3.5, -0.4), (-3.5, -0.4)]);
+    idle(&mut state, 2);
+    let (spot, up, across) = over(&state);
+    let other = state.spaceling_snapshot(1).unwrap().motion.position;
+    let apart = (other - spot).dot(across).abs();
+    assert!(apart > spec.radius * 2.0 + 0.04, "{apart}");
+    assert!(
+        other.distance_to(spot) < spec.half_height() * 2.0,
+        "{other:?}"
+    );
+    assert!(state.world.physics.world.capsule_is_clear(
+        spot,
+        rotation_for_direction(up),
+        spec.half_segment,
+        spec.radius + 0.04,
+        spec.collision_groups,
+    ));
+    interact(&mut state);
+    assert_eq!(state.pilots[0].last_transfer, TransferResult::ExitBlocked);
+    assert_eq!(state.location(0), PilotLocation::InTank(tank));
+    back_aboard(&mut state, 1);
+    idle(&mut state, 2);
+    interact(&mut state);
+    assert_eq!(state.pilots[0].last_transfer, TransferResult::Exited);
+    let (spot, _, across) = over(&state);
+    let out = state.spaceling_snapshot(0).unwrap().motion.position;
+    assert!((out - spot).dot(across).abs() < 0.5, "{out:?}");
+}
+
 /// A destroyed tank lying on its roof puts its pilot out above its hull,
 /// upright, rather than into the ground under its roof.
 #[test]
@@ -783,7 +882,8 @@ fn a_destroyed_tank_on_its_roof_puts_its_pilot_out_above_it() {
     assert!(snapshot.grounded(), "{:?}", state.observation(0));
 }
 
-/// A pilot gets out of its tank lying still on its roof.
+/// A pilot gets out of its tank lying still on its roof, and boards it
+/// again there.
 #[test]
 fn a_pilot_gets_out_of_its_tank_lying_on_its_roof() {
     let mut state = round();
@@ -801,6 +901,45 @@ fn a_pilot_gets_out_of_its_tank_lying_on_its_roof() {
         "{:?}",
         state.observation(0)
     );
+    assert_eq!(state.tank_target(0), Some(tank));
+    assert_eq!(state.transfer_readiness(0), TransferResult::Ready);
+    interact(&mut state);
+    assert_eq!(state.pilots[0].last_transfer, TransferResult::Boarded);
+    assert_eq!(state.location(0), PilotLocation::InTank(tank));
+}
+
+/// A tank resting on its end has no floor beside either hatch, so its pilot
+/// gets out over its hull but can't board it again.
+#[test]
+fn a_pilot_gets_out_of_its_tank_resting_on_its_end_but_cannot_board_it() {
+    let mut state = round();
+    let tank = place(&mut state, Vec2::X, OWN);
+    turn_tank(&mut state, tank, std::f32::consts::FRAC_PI_2, 1.5);
+    idle(&mut state, 300);
+    let hull = chassis(&state, tank);
+    let up = planet_up(&state, hull.position);
+    let roof = Vec2::Y.rotate_radians(hull.angle);
+    assert!(roof.dot(up).abs() < 0.1, "{hull:?}");
+    assert!(state.tank_still(tank, false));
+    assert!(
+        state
+            .tank_hatches(tank, None)
+            .unwrap()
+            .1
+            .iter()
+            .all(Option::is_none)
+    );
+    ride(&mut state, 0, tank);
+    interact(&mut state);
+    assert_eq!(state.pilots[0].last_transfer, TransferResult::Exited);
+    let out = state.spaceling_snapshot(0).unwrap().motion.position;
+    let reach = physics::tank_spec().chassis_half_width;
+    assert!((out - hull.position).dot(up) > reach, "{out:?}");
+    idle(&mut state, 60);
+    assert_eq!(state.tank_target(0), None);
+    interact(&mut state);
+    assert_eq!(state.location(0), PilotLocation::OnFoot);
+    assert_eq!(lease(&state, tank), Some(TankLease::Ai));
 }
 
 /// A pilot whose tank's hatches are both blocked gets out over its hull, and
@@ -903,6 +1042,25 @@ fn a_pilot_cannot_get_out_in_a_step_in_which_the_ground_changed() {
     assert_eq!(state.pilots[0].last_transfer, TransferResult::Exited);
 }
 
+/// A pilot in a moving tank hears in a step in which the ground changed that
+/// its exit is blocked, as it would in a resting tank, whose contacts with
+/// the changed ground can't be found in that step.
+#[test]
+fn a_pilot_in_a_moving_tank_hears_its_exit_is_blocked_as_the_ground_changes() {
+    let (mut state, tank) = beside_own_tank(round());
+    interact(&mut state);
+    assert_eq!(state.location(0), PilotLocation::InTank(tank));
+    idle(&mut state, 30);
+    lift(&mut state, tank);
+    assert_eq!(state.transfer_readiness(0), TransferResult::TankNotSettled);
+    state.world.physics.material_queries_dirty = true;
+    assert_eq!(state.transfer_readiness(0), TransferResult::ExitBlocked);
+    interact(&mut state);
+    assert_eq!(state.pilots[0].last_transfer, TransferResult::ExitBlocked);
+    assert_eq!(state.location(0), PilotLocation::InTank(tank));
+    assert_eq!(state.player_hud(0).prompt.unwrap().title, "Exit blocked");
+}
+
 /// A pilot can't get out of its tank in the air, though the tank hangs still
 /// at the top of its flight.
 #[test]
@@ -994,7 +1152,8 @@ fn a_destroyed_tank_with_no_room_over_its_hull_puts_its_pilot_out_at_a_hatch() {
 
 /// A pilot boards at the nearest entrance or hatch it stands within reach
 /// of, or if it stands within reach of none, at the one it stands nearest to
-/// reaching.
+/// reaching. Of two as near, it boards its ship, then the tank weighed
+/// first.
 #[test]
 fn a_pilot_boards_the_nearest_within_reach_or_else_the_nearest_to_reaching() {
     use super::super::tank_access::{Approach, TANK_BOARDING_RANGE};
@@ -1009,6 +1168,22 @@ fn a_pilot_boards_the_nearest_within_reach_or_else_the_nearest_to_reaching() {
     // hatch.
     assert!(ship(3.2).before(tank(2.5)));
     assert!(tank(2.1).before(ship(3.5)));
+    // Of two as near, neither comes before the other.
+    assert!(!tank(1.5).before(ship(1.5)));
+    assert!(!tank(2.5).before(ship(3.5)));
+    assert!(!tank(1.0).before(tank(1.0)));
+    // The press goes to the tank that comes before the ship and every other
+    // tank, or else to the ship. Of two as near, the ship comes first, then
+    // the tank weighed first.
+    let choose = |ship, tanks: &[(Approach, u8)]| Approach::choose(ship, tanks.iter().copied());
+    assert_eq!(
+        choose(Some(ship(1.5)), &[(tank(1.0), 1), (tank(0.5), 2)]),
+        Some(2)
+    );
+    assert_eq!(choose(Some(ship(0.5)), &[(tank(1.0), 1)]), None);
+    assert_eq!(choose(None, &[(tank(2.5), 1)]), Some(1));
+    assert_eq!(choose(Some(ship(1.5)), &[(tank(1.5), 1)]), None);
+    assert_eq!(choose(None, &[(tank(1.0), 1), (tank(1.0), 2)]), Some(1));
 }
 
 /// A pilot sliding along the ground beside its tank must settle before it
