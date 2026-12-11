@@ -575,9 +575,10 @@ fn mixed_event_smoke() {
                 // Retain the strong recovery/landing/exit checks using known
                 // recovery fixtures for this geometry, not weaker assertions.
                 // Every old seed-42 case remains in the full 240-visit matrix.
-                // At each display's pace both ducks of seed 2 recover, land
-                // and exit on every layout.
-                seed: 2,
+                // At each display's pace, with Parkour among the courses,
+                // both ducks of seed 14 recover, land and exit on every
+                // layout.
+                seed: 14,
                 profile,
                 amount: ClockRainAmount::Heavy,
                 sequence: Sequence::Mixed,

@@ -81,6 +81,10 @@ struct RunStats {
     chains: u32,
     chained_directions: [u32; 2],
     skipped_directions: [u32; 2],
+    /// Takeoffs of jumps from an edge, and of planned climbs.
+    edge_jumps: u32,
+    climb_jumps: u32,
+    ledge_climbs: u32,
 }
 
 fn run(event: TestDuck, label: &str) -> (u32, u64) {
@@ -131,8 +135,13 @@ fn run_stats(mut event: TestDuck, label: &str) -> RunStats {
             }
         }
         assert!(event.physics_counts().0 <= planner::MAX_SURFACES + 1 + event.flap_body_count());
+        stats.ledge_climbs = stats.ledge_climbs.max(event.ledge_state().climbs);
         if after.jumps > before.jumps {
             assert!(before.grounded, "{label}: airborne jump");
+            if let Some(plan) = event.controller.navigator.plan {
+                stats.edge_jumps += u32::from(plan.edge);
+                stats.climb_jumps += u32::from(plan.climb);
+            }
             chained_flight = false;
             if let Some(plan) = planning.plan
                 && plan.running_takeoff
@@ -376,6 +385,7 @@ fn pattern_matrix(seeds: std::ops::Range<u64>) {
         ClockDuckCoursePattern::Terraces,
         ClockDuckCoursePattern::TwoJump,
         ClockDuckCoursePattern::Shortcut,
+        ClockDuckCoursePattern::Parkour,
     ] {
         for aspect in ASPECTS {
             for seed in seeds.clone() {
@@ -878,4 +888,182 @@ fn planner_rejects_unreachable_narrow_and_obstructed_landings() {
         planner::plan(&course, 0, 2, 8.0, capabilities).unwrap_err(),
         Rejection::Obstructed
     );
+}
+
+/// A course from spans in radii on a course a hundred radii wide. The first
+/// surface starts, and the last ends, eight radii beyond the view.
+fn parkour_course(event: &TestDuck, spans: &[(f32, f32, f32)]) -> Course {
+    let r = event.radius;
+    assert_eq!(event.width, r * 100.0);
+    let mut surfaces: Vec<_> = spans
+        .iter()
+        .map(|&(start, end, height)| Surface {
+            start: start * r,
+            end: end * r,
+            height: height * r,
+        })
+        .collect();
+    surfaces.first_mut().unwrap().start = -r * 8.0;
+    surfaces.last_mut().unwrap().end = event.width + r * 8.0;
+    Course {
+        surfaces,
+        pattern: ClockDuckCoursePattern::Parkour,
+        attempts: 0,
+        fallback: false,
+    }
+}
+
+#[test]
+fn scripted_duck_jumps_long_gaps_from_the_edge_and_climbs_towers_both_ways() {
+    // Spans in radii, then the long gaps and the towers on the course.
+    let courses: [(&str, &[(f32, f32, f32)], u32, u32); 3] = [
+        (
+            "the widest level gap",
+            &[(0.0, 27.0, 0.0), (48.0, 100.0, 0.0)],
+            1,
+            0,
+        ),
+        (
+            "a gap up to a rest, then a tower that drops to the runway",
+            &[
+                (0.0, 26.0, 0.0),
+                (46.0, 62.0, 0.5),
+                (64.0, 72.0, 6.5),
+                (72.0, 100.0, 0.0),
+            ],
+            1,
+            1,
+        ),
+        (
+            "a tower beyond a wide gap, then one that rises from the rest",
+            &[
+                (0.0, 26.0, 0.0),
+                (32.0, 40.0, 5.5),
+                (46.0, 60.0, 0.0),
+                (60.0, 66.0, 6.0),
+                (66.0, 100.0, 0.0),
+            ],
+            0,
+            2,
+        ),
+    ];
+    for (label, spans, long_gaps, towers) in courses {
+        for aspect in [0.6, 800.0 / 480.0] {
+            for direction in [1.0, -1.0] {
+                for profile in [ClockDuckJumpProfile::Careful, ClockDuckJumpProfile::Flowing] {
+                    let mut event = TestDuck::new_platforms(Layout::new(aspect), 42);
+                    event.face(direction);
+                    event.terrain.course = Some(parkour_course(&event, spans));
+                    event.select_jump_profile(Some(profile));
+                    let label =
+                        format!("{label}: aspect={aspect} direction={direction} {profile:?}");
+                    let stats = run_stats(event, &label);
+                    // The first crossing takes every gap and tower once. A
+                    // drop from a tower may take a jump from its edge too.
+                    assert!(stats.edge_jumps >= long_gaps, "{label}: {stats:?}");
+                    assert!(stats.climb_jumps >= towers, "{label}: {stats:?}");
+                    // Every planned climb catches the edge and climbs it,
+                    // and nothing else does.
+                    assert_eq!(stats.ledge_climbs, stats.climb_jumps, "{label}: {stats:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn edge_jumps_and_climbs_cover_only_what_a_plain_jump_cannot() {
+    let r = 8.0;
+    // What the duck measures of itself on a course a hundred radii wide.
+    let capabilities = Capabilities {
+        height: r * 4.455,
+        flight: 52.0 / 60.0,
+        speed: r * 20.0,
+        acceleration: r * 120.0,
+    };
+    let course = |spans: &[(f32, f32, f32)]| Course {
+        surfaces: spans
+            .iter()
+            .map(|&(start, end, height)| Surface {
+                start: start * r,
+                end: end * r,
+                height: height * r,
+            })
+            .collect(),
+        pattern: ClockDuckCoursePattern::Parkour,
+        attempts: 0,
+        fallback: false,
+    };
+    let level = |gap: f32| course(&[(0.0, 30.0, 0.0), (30.0 + gap, 60.0 + gap, 0.0)]);
+    assert!(planner::plan(&level(8.0), 0, 1, r, capabilities).is_ok());
+    assert!(planner::plan(&level(21.0), 0, 1, r, capabilities).is_err());
+    let long = planner::edge_jump(&level(21.0), 0, 1, r, capabilities).unwrap();
+    assert!(long.edge && long.running && long.cruise > capabilities.speed);
+    // It takes off half a radius from the edge, and a tick's travel sooner
+    // would still land half a radius inside the landing's margin.
+    assert!((long.takeoff.x - r * 29.5).abs() < 1e-3);
+    let early = long.landing.x - long.cruise * DT;
+    assert!((early - r * (51.0 + 1.5 + 0.5)).abs() < 1e-2, "{long:?}");
+    assert_eq!(
+        planner::edge_jump(&level(24.0), 0, 1, r, capabilities).unwrap_err(),
+        Rejection::Range
+    );
+    let step = |height: f32| course(&[(0.0, 30.0, 0.0), (32.0, 50.0, height)]);
+    assert!(planner::plan(&step(3.0), 0, 1, r, capabilities).is_ok());
+    assert_eq!(
+        planner::climb(&step(3.0), 0, 1, r, capabilities).unwrap_err(),
+        Rejection::Range
+    );
+    assert!(planner::plan(&step(6.5), 0, 1, r, capabilities).is_err());
+    let climb = planner::climb(&step(6.5), 0, 1, r, capabilities).unwrap();
+    assert!(climb.climb && !climb.running && !climb.edge);
+    // It stops short of the wall, in reach of the edge.
+    assert!((climb.landing.x - r * (32.0 - 1.3)).abs() < 1e-3);
+    assert_eq!(
+        planner::climb(&step(7.5), 0, 1, r, capabilities).unwrap_err(),
+        Rejection::High
+    );
+}
+
+#[test]
+fn parkour_challenges_stay_inside_the_measured_limits() {
+    for aspect in ASPECTS {
+        let event = TestDuck::new_platforms(Layout::new(aspect), 42);
+        let (width, r) = (event.width, event.radius);
+        // Long gaps, towers, and courses with both.
+        let mut counts = [0; 3];
+        for seed in 0..256 {
+            let course = Course::varied(width, r, seed, Some(ClockDuckCoursePattern::Parkour));
+            assert_eq!(course.pattern, ClockDuckCoursePattern::Parkour);
+            assert!(!course.fallback);
+            let surfaces = &course.surfaces;
+            let (first, last) = (surfaces[0], *surfaces.last().unwrap());
+            assert_eq!((first.height, last.height), (0.0, 0.0));
+            assert!((width * 0.24..=width * 0.27).contains(&first.end));
+            assert!(last.start <= width * 0.8);
+            let (mut long, mut towers) = (0, 0);
+            for pair in surfaces.windows(2) {
+                let gap = pair[1].start - pair[0].end;
+                let rise = pair[1].height - pair[0].height;
+                let label = format!("aspect={aspect} seed={seed} {surfaces:?}");
+                if gap >= width * 0.19 {
+                    // Too wide for a walking jump, and nearly level.
+                    assert!(gap <= width * 0.21 && rise.abs() <= r * 0.6, "{label}");
+                    long += 1;
+                } else if rise.abs() >= r * 5.5 {
+                    // Too high for a jump, from a gap a duck can catch it across.
+                    assert!(rise.abs() <= r * 6.5 + 1e-3 && gap <= r * 6.0, "{label}");
+                    towers += usize::from(rise > 0.0);
+                } else {
+                    // Everything else is within a walking jump.
+                    assert!(rise.abs() <= r * 2.6 && gap <= width * 0.06, "{label}");
+                }
+            }
+            assert!((1..=2).contains(&(long + towers)));
+            counts[0] += usize::from(long > 0 && towers == 0);
+            counts[1] += usize::from(towers > 0 && long == 0);
+            counts[2] += usize::from(long > 0 && towers > 0);
+        }
+        assert!(counts.iter().all(|&count| count >= 32), "{counts:?}");
+    }
 }

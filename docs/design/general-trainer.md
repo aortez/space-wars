@@ -2,8 +2,8 @@
 
 Training is a launcher mode that runs scenarios. Pick a trainee, a recipe and a
 compatible brain, start a population, watch it play, and steer the next
-generation. The first recipe trains a duck to cross the Clock's Platforms
-course. The second runs the NES game Falling. Both use the same job, history
+generation. The first recipe trains a duck to cross the Clock's Parkour
+courses. The second runs the NES game Falling. Both use the same job, history
 and replay controls. [Trainer roadmap #748](https://github.com/aortez/space-wars/issues/748)
 
 The scenario owns physics, ordinary controls and the facts an observer can
@@ -15,7 +15,7 @@ watch any of the three.
 
 ## Seeded Clock visit
 
-A case fixes the seed, Platforms pattern, entrance side, clock reading and
+A case fixes the seed, course pattern, entrance side, clock reading and
 screen shape. Shape affects movement speed in body lengths, so a replay uses
 the case dimensions even on a differently sized display. Start a duck-only
 Clock and step its ordinary physics at 60 Hz. Use the automatic visit's opening
@@ -253,7 +253,7 @@ stayed at the wall for 98 generations.
 [DirtSim side merge](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/evolution/FitnessModelBundle.cpp#L225-L244)
 
 Training, robust checks and qualification draw courses from separate seed
-sets. Vary course pattern and clock reading in training, with other events
+sets. Vary the course and clock reading in training, with other events
 disabled. Score the scripted duck on the same cases for a reproducible
 reference. For the learning check, start evolution with random genomes and
 compare its champion's exit rate with random play on the same held-out cases,
@@ -328,7 +328,7 @@ crossed the course from its worse door, they went from 2.0 to 2.3 and 2.4.
 `engine-agent edit` with `--perturbations 50 --resets 0 --sigma 0.02
 --adaptive-mutation false` gives a running population the smaller steps.
 
-A generation plays six courses by default. DirtSim scores four visits, two
+A generation plays four courses by default. DirtSim scores four visits, two
 from each side, but its score grows with how fast and how far a duck gets,
 where ours mostly counts whether the duck left. Eight runs on Garden
 continued the v7 screen run's population for four hours, with two or six
@@ -342,9 +342,28 @@ the runs kept improved about as much either way. The runs are
 `plateau-c2-adapt-s11` to `plateau-c6-const-s12` in `~/duck-experiments/runs`
 on garden.
 
-With 50 kept genomes on six courses, as the app's new-run form and the idle
-autostart set, a generation is 1,200 visits, plus 36 for a robust check.
-`--cases-per-generation 2` makes both a third as long.
+Six more runs on Garden trained from random genomes on Parkour for 500
+generations, with two, four or six courses per generation on two seeds. Each
+run's champion was scored along the way on the same 100 held-out Parkour
+pairs. For the same number of visits, four courses were never behind six and
+were usually well ahead. After 200,000 visits a four-course champion left in
+15 of its 200 visits, and neither six-course champion had left at all. On
+seed 2, six courses took 600,000 visits to match the champion that four
+reached in 400,000; both left 12 times by each door. Two courses learned
+fastest on seed 3, but on seed 2 they fell behind four, and their champion
+left 7 times by one door and twice by the other. The seed mattered more than
+the number of courses. A seed fixes the starting genomes, and each seed grew
+the same kind of duck with every number of courses. Seed 2's champions left in
+12 seconds on average, half the scripted duck's time, but on 22 courses they
+waited at the first obstacle from both doors. Seed 3's champions set out on
+every course but almost never left. The runs are `courses2-seed2` to
+`courses6-seed3` in `~/duck-experiments/runs` on garden, on the build before
+[#894](https://github.com/aortez/space-wars/issues/894) moved the duck to the
+world's pace.
+
+With 50 kept genomes on four courses, as the app's new-run form and the idle
+autostart set, a generation is 800 visits, plus 24 for a robust check.
+`--cases-per-generation 2` makes both half as long.
 
 ## Lessons from DirtSim
 
@@ -526,7 +545,7 @@ plot is drawn into an image because the software
 renderer, which the tests and the kiosk's software recovery use, does not
 draw Slint paths.
 
-Open **Training** from the launcher, choose **Clock duck · Platforms**, set a
+Open **Training** from the launcher, choose **Clock duck · Parkour**, set a
 generation budget up to **9,999**, and start the run. **Steer** changes settings
 for the next generation. To watch a scored headless run, pass its directory
 to the client. This command plays generation 56 and shows the history through that
@@ -600,7 +619,7 @@ checkpoints it and releases workers. Resume is explicit.
 Run the normal `engine-client` application on the training machine. In App
 Settings → Auto-start, choose **Clock training**. After the idle delay it opens
 the native Training view and resumes the saved Clock run. With no saved job,
-it starts a Platforms population of 50 with a 9,999-generation budget and the
+it starts a population of 50 on Parkour courses with a 9,999-generation budget and the
 normal automatic worker target. A completed run stays visible for review.
 Pause and stop stay effective while the Training view is open. This uses the
 existing local trainer and UI callbacks.

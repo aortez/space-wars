@@ -25,11 +25,12 @@ use std::{cmp::Ordering, ops::Add};
 /// longer scores. Version 9 ranks a sooner exit higher.
 pub const RECIPE: &str = "clock_duck_arrival_v9";
 pub const SCORE: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v2";
-pub const PATTERNS: [ClockDuckCoursePattern; 4] = [
+pub const PATTERNS: [ClockDuckCoursePattern; 5] = [
     ClockDuckCoursePattern::Platforms,
     ClockDuckCoursePattern::Terraces,
     ClockDuckCoursePattern::TwoJump,
     ClockDuckCoursePattern::Shortcut,
+    ClockDuckCoursePattern::Parkour,
 ];
 
 /// A visit's score, compared term by term in field order. The first four

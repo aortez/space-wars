@@ -64,12 +64,16 @@ impl Default for TrainerConfig {
             sigma: 0.05,
             adaptive_mutation: true,
             tournament: 3,
-            case_mix: duck_recipe::PATTERNS.to_vec(),
+            // The duck trains on Parkour, the courses with challenges. The
+            // other patterns stay available to a run's mix.
+            case_mix: vec![ClockDuckCoursePattern::Parkour],
             // DirtSim scores four visits, two from each door, but its score
             // grows with how fast and how far a duck gets. Ours mostly counts
             // whether the duck left, and four visits rank ducks too poorly to
-            // promote the right champion.
-            cases_per_generation: 6,
+            // promote the right champion. Six courses rank them no better
+            // than four for the visits they cost, as general-trainer.md
+            // describes.
+            cases_per_generation: 4,
             workers: 0,
         }
     }
