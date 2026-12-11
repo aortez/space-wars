@@ -65,7 +65,7 @@ fn responsive_floor_ignores_digit_weight_and_defers_atomically_when_full() {
         engine_water::WaterConfig {
             max_parcels: 2,
             exit_y: f64::from(layout.bounds_min.y),
-            ..engine_water::WaterConfig::default()
+            ..crate::floor::responsive::water_config(layout)
         },
         shape.pools().into(),
     )

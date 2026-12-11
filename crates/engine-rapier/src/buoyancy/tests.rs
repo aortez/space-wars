@@ -14,7 +14,7 @@ fn tank(gravity: f32) -> (PhysicsWorld, WaterWorld) {
         vec![PoolSpec {
             left: -200.0,
             column_width: 400.0 / 128.0,
-            bed: vec![-100.0; 128],
+            bed: vec![-50.0; 128],
             boundaries: [Boundary::Closed; 2],
         }],
     )
@@ -24,7 +24,7 @@ fn tank(gravity: f32) -> (PhysicsWorld, WaterWorld) {
             .add_to_pool(
                 0,
                 -200.0 + (i as f64 + 0.5) * 400.0 / 128.0,
-                40_000.0 / 128.0,
+                20_000.0 / 128.0,
             )
             .unwrap();
     }

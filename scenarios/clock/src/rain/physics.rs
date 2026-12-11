@@ -170,7 +170,7 @@ impl FloatWorld {
 mod tests {
     use super::*;
     use crate::floor::test_drain;
-    use engine_water::{Boundary, PoolSpec, WaterConfig};
+    use engine_water::{Boundary, PoolSpec};
     const COLUMNS: usize = 128;
     const PARCELS: usize = 128;
 
@@ -193,7 +193,7 @@ mod tests {
     fn passive_hull_floats_without_inventing_horizontal_motion() {
         let layout = Layout::new(1024.0 / 768.0);
         let mut water = WaterWorld::new(
-            WaterConfig::default(),
+            crate::floor::responsive::water_config(layout),
             vec![PoolSpec {
                 left: -320.0,
                 column_width: 5.0,

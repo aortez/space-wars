@@ -6,8 +6,7 @@ const DT: f64 = 1.0 / 60.0;
 pub(super) fn tank(columns: usize) -> WaterWorld {
     let mut w = WaterWorld::new(
         WaterConfig {
-            gravity: 40.0,
-            damping: 2.0,
+            damping: 1.34,
             ..WaterConfig::default()
         },
         vec![PoolSpec {
@@ -53,7 +52,7 @@ pub(super) fn conserved(w: &WaterWorld) {
 }
 
 pub(super) fn settle(w: &mut WaterWorld, expected: f64) {
-    for _ in 0..3600 {
+    for _ in 0..5400 {
         w.step(DT).unwrap();
         conserved(w);
     }
@@ -111,10 +110,10 @@ fn repeated_entry_exit_and_translation_make_bounded_ripples_without_volume_drift
         let mut a = tank(128);
         let mut b = tank(128);
         let mut peak: f64 = 0.0;
-        let count = (24.0 / dt) as usize;
+        let count = (36.0 / dt) as usize;
         let ptr = a.pools[0].displaced.as_ptr();
         for tick in 0..count {
-            let phase = std::f64::consts::TAU * tick as f64 * dt / 4.0;
+            let phase = std::f64::consts::TAU * tick as f64 * dt / 6.0;
             let mut hull = body((20.0 + 12.0 * phase.cos()) as f32);
             hull.center.x = (15.0 * phase.sin()) as f32;
             for w in [&mut a, &mut b] {
@@ -286,8 +285,8 @@ fn rotating_entry_exit_replays_conserves_and_reuses_storage() {
         let mut a = tank(128);
         let mut b = tank(128);
         let ptr = a.pools[0].displaced.as_ptr();
-        for tick in 0..(12.0 / dt) as usize {
-            let phase = tick as f64 * dt * std::f64::consts::TAU / 4.0;
+        for tick in 0..(18.0 / dt) as usize {
+            let phase = tick as f64 * dt * std::f64::consts::TAU / 6.0;
             let pose = DisplacementBox {
                 center: Vec2::new(
                     (15.0 * phase.sin()) as f32,

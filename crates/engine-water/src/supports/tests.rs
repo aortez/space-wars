@@ -10,8 +10,8 @@ fn world(capacity: usize) -> WaterWorld {
             ..WaterConfig::default()
         },
         vec![
-            spec(-10.0, 20.0, vec![40.0; 2], [Boundary::Closed; 2]),
-            spec(-100.0, 200.0, vec![0.0; 8], [Boundary::Closed; 2]),
+            spec(-2.0, 4.0, vec![8.0; 2], [Boundary::Closed; 2]),
+            spec(-20.0, 40.0, vec![0.0; 8], [Boundary::Closed; 2]),
         ],
     )
     .unwrap()
@@ -20,8 +20,8 @@ fn world(capacity: usize) -> WaterWorld {
 #[test]
 fn removing_and_restoring_support_transfers_volume_without_injection_or_ghosts() {
     let mut world = world(32);
-    world.add_to_pool(0, -5.0, 20.0).unwrap();
-    world.add_to_pool(0, 5.0, 30.0).unwrap();
+    world.add_to_pool(0, -1.0, 0.8).unwrap();
+    world.add_to_pool(0, 1.0, 1.2).unwrap();
     let before = world.stats();
     world.set_pool_supports(&[false, true]).unwrap();
     let released = world.stats();
@@ -29,22 +29,22 @@ fn removing_and_restoring_support_transfers_volume_without_injection_or_ghosts()
     assert_eq!(released.reclaimed, 0.0);
     assert_eq!(released.drained, 0.0);
     assert_eq!(released.pooled, 0.0);
-    assert_eq!(released.in_flight, 50.0);
+    assert_eq!(released.in_flight, 2.0);
     assert_eq!(released.parcels, 2);
     assert_eq!(world.pools()[0].columns().count(), 0);
-    assert_eq!(world.pools()[0].columns_in_range(-20.0, 20.0).count(), 0);
-    assert!(world.sample(Vec2::new(0.0, 40.5)).is_none());
+    assert_eq!(world.pools()[0].columns_in_range(-4.0, 4.0).count(), 0);
+    assert!(world.sample(Vec2::new(0.0, 8.1)).is_none());
     assert_eq!(
         world.add_to_pool(0, 0.0, 1.0),
         Err(WaterError::InvalidInput)
     );
     world.set_pool_supports(&[false, true]).unwrap();
     assert_eq!(world.stats(), released, "idempotent removal");
-    for _ in 0..120 {
+    for _ in 0..260 {
         world.step(DT).unwrap();
         assert_accounting(&world);
     }
-    assert!((world.pools()[1].columns().map(|c| c.volume).sum::<f64>() - 50.0).abs() < 1e-9);
+    assert!((world.pools()[1].columns().map(|c| c.volume).sum::<f64>() - 2.0).abs() < 4e-11);
     world.set_pool_supports(&[true, true]).unwrap();
     assert!(
         world.pools()[0]
@@ -53,19 +53,19 @@ fn removing_and_restoring_support_transfers_volume_without_injection_or_ghosts()
     );
     world
         .add_falling(Parcel {
-            position: Vec2::new(0.0, 50.0),
-            velocity: Vec2::new(0.0, -20.0),
-            volume: 5.0,
+            position: Vec2::new(0.0, 10.0),
+            velocity: Vec2::new(0.0, -2.0),
+            volume: 0.25,
             duration: DT,
             horizontal_bounds: None,
         })
         .unwrap();
-    for _ in 0..30 {
+    for _ in 0..65 {
         world.step(DT).unwrap();
     }
     assert_eq!(
         world.pools()[0].columns().map(|c| c.volume).sum::<f64>(),
-        5.0
+        0.25
     );
     assert_accounting(&world);
 }
@@ -73,8 +73,8 @@ fn removing_and_restoring_support_transfers_volume_without_injection_or_ghosts()
 #[test]
 fn failed_batch_leaves_every_support_and_volume_unchanged() {
     let mut world = world(1);
-    world.add_to_pool(0, -5.0, 20.0).unwrap();
-    world.add_to_pool(1, 10.0, 30.0).unwrap();
+    world.add_to_pool(0, -1.0, 0.8).unwrap();
+    world.add_to_pool(1, 2.0, 1.2).unwrap();
     let before = world.stats();
     let pools = world.pools().to_vec();
     assert_eq!(
@@ -92,13 +92,13 @@ fn failed_batch_leaves_every_support_and_volume_unchanged() {
 #[test]
 fn disabled_support_does_not_catch_rain_and_resets_displacement() {
     let mut world = world(32);
-    world.add_to_pool(0, 0.0, 10.0).unwrap();
+    world.add_to_pool(0, 0.0, 0.4).unwrap();
     world
         .set_displacer(
             0,
             Some(displacement::DisplacementBox {
-                center: Vec2::new(0.0, 40.0),
-                half_extents: Vec2::new(1.0, 1.0),
+                center: Vec2::new(0.0, 8.0),
+                half_extents: Vec2::new(0.2, 0.2),
                 angle: 0.0,
             }),
         )
@@ -109,17 +109,17 @@ fn disabled_support_does_not_catch_rain_and_resets_displacement() {
     assert_eq!(world.set_displacers(0, &[]), Err(WaterError::InvalidInput));
     world
         .add_falling(Parcel {
-            position: Vec2::new(0.0, 60.0),
-            velocity: Vec2::new(0.0, -20.0),
-            volume: 5.0,
+            position: Vec2::new(0.0, 12.0),
+            velocity: Vec2::new(0.0, -2.0),
+            volume: 0.2,
             duration: DT,
             horizontal_bounds: None,
         })
         .unwrap();
-    for _ in 0..120 {
+    for _ in 0..260 {
         world.step(DT).unwrap();
     }
-    assert!((world.stats().pooled - 15.0).abs() < 1e-9);
+    assert!((world.stats().pooled - 0.6).abs() < 4e-11);
     world.set_pool_supports(&[true, true]).unwrap();
     assert_eq!(world.stats().displaced, 0.0);
     assert_accounting(&world);

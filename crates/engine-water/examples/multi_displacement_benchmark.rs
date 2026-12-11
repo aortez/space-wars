@@ -25,8 +25,7 @@ fn main() {
                 for enabled in [false, true] {
                     let mut water = WaterWorld::new(
                         WaterConfig {
-                            gravity: 40.0,
-                            damping: 2.0,
+                            damping: 1.34,
                             ..WaterConfig::default()
                         },
                         vec![PoolSpec {
@@ -52,7 +51,7 @@ fn main() {
                     let mut max_error: f64 = 0.0;
                     let mut peak_displaced: f64 = 0.0;
                     for tick in 0..TICKS + WARMUP {
-                        let phase = tick as f32 * DT as f32;
+                        let phase = tick as f32 * DT as f32 / 1.5;
                         let bodies =
                             std::array::from_fn::<_, MAX_DISPLACERS, _>(|i| DisplacementBody {
                                 center: Vec2::new(

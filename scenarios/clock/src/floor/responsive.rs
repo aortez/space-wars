@@ -34,16 +34,18 @@ pub(crate) fn drain_splash(seed: u64, layout: Layout) -> SplashConfig {
     }
 }
 
-/// Water that falls at the room's pull. The engine's damping and speed limit
-/// were set for the room's old pull of 400 units a second squared, 85 m/s² on
-/// the cabinet; they are 0.8 and 1000 slowed by sqrt(85 / 18), 2.17, so that
-/// the water keeps its shape at the world's 18 m/s², and go with the room's
-/// pace on another display.
+/// Water that falls at the room's pull and leaves at the bottom of the room,
+/// in the room's units. Its damping and speed limit, 0.8 a second and 1000
+/// units a second at a pull of 400 units a second squared, 85 m/s² on the
+/// cabinet, are slowed by sqrt(85 / 18), 2.17, so that the water keeps its
+/// shape at the world's 18 m/s², and go with the room's pace on another
+/// display.
 pub(crate) fn water_config(layout: Layout) -> WaterConfig {
     let pace = f64::from(layout.room_pace());
     WaterConfig {
         gravity: f64::from(crate::arena::gravity(layout)),
         damping: 0.369 * pace,
+        exit_y: f64::from(layout.bounds_min.y),
         max_speed: 461.0 * pace,
         ..WaterConfig::default()
     }

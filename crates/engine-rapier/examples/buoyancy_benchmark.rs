@@ -21,14 +21,14 @@ fn main() {
             vec![PoolSpec {
                 left: 0.0,
                 column_width: width / 128.0,
-                bed: vec![-100.0; 128],
+                bed: vec![-50.0; 128],
                 boundaries: [Boundary::Closed; 2],
             }],
         )
         .unwrap();
         for i in 0..128 {
             water
-                .add_to_pool(0, (i as f64 + 0.5) * width / 128.0, width * 100.0 / 128.0)
+                .add_to_pool(0, (i as f64 + 0.5) * width / 128.0, width * 50.0 / 128.0)
                 .unwrap();
         }
         let before = water.stats();

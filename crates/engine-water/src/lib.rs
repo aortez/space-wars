@@ -66,8 +66,11 @@ pub struct WaterConfig {
     /// Outlets keep their vertical wet face and mix on their convex pieces.
     /// Off by default for the original shallow-stream representation.
     pub retain_spill_shapes: bool,
-    /// Positive downward acceleration; all pools share this gravity direction.
+    /// Positive downward acceleration, in m/s²; all pools share this gravity
+    /// direction.
     pub gravity: f64,
+    /// How fast pool surface velocities decay, per second: each substep
+    /// divides a face's velocity by 1 + damping * dt.
     pub damping: f64,
     /// Optional fraction of downward parcel speed redirected into local
     /// outward surface motion. Scaled by incoming/receiving liquid volume;
@@ -75,9 +78,12 @@ pub struct WaterConfig {
     /// Bounded to [0, 1]. Zero (default) preserves volume-only deposition.
     /// This is a damped impact approximation, not full momentum coupling.
     pub impact_response: f64,
+    /// Height, in meters, at or below which falling water leaves as drained.
+    /// Every pool bed lies above it.
     pub exit_y: f64,
-    /// Pool horizontal-speed and parcel downward-speed cap. Incoming source
-    /// velocity magnitude is also checked against this limit.
+    /// Pool horizontal-speed and parcel downward-speed cap, in meters a
+    /// second. Incoming source velocity magnitude is also checked against
+    /// this limit.
     pub max_speed: f64,
     pub max_parcels: usize,
     /// Slots withheld from ordinary sources/outlets for atomic support removal.
@@ -90,17 +96,26 @@ pub struct WaterConfig {
     pub spill_channel: Option<[f64; 2]>,
 }
 
+/// Water in meters and seconds at the world scale's surface pull, 18 m/s²,
+/// which is `engine_rapier::SURFACE_GRAVITY`; this crate can't name it. See
+/// docs/design/world-scale.md. The damping, speed cap and exit are those of
+/// the water tuned for Clock's room on the cabinet, 102 m tall at 85.2 m/s²,
+/// with its times slowed by sqrt(85.2 / 18), 2.18, so that the water keeps its
+/// shape at 18 m/s².
 impl Default for WaterConfig {
     fn default() -> Self {
         Self {
             splash: None,
             mix_spills: true,
             retain_spill_shapes: false,
-            gravity: 400.0,
-            damping: 0.8,
+            gravity: 18.0,
+            // 0.8 a second at 85.2 m/s², slowed by 2.18.
+            damping: 0.368,
             impact_response: 0.0,
-            exit_y: -240.0,
-            max_speed: 1000.0,
+            // The bottom of that room, centered on the origin.
+            exit_y: -51.1,
+            // 213 m/s at 85.2 m/s², slowed by 2.18.
+            max_speed: 97.9,
             max_parcels: 128,
             reserved_release_parcels: 0,
             spill_channel: None,

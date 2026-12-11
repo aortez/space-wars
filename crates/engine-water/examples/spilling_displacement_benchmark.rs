@@ -1,5 +1,5 @@
 //! Matched open/closed basins, with and without displacement feedback.
-//! Reset the fixture every ten simulated seconds OUTSIDE the timer so outflow
+//! Reset the fixture every fifteen simulated seconds OUTSIDE the timer so outflow
 //! remains exercised. No hidden refill, physics, rendering or timing assertions.
 use engine_core::Vec2;
 use engine_water::{
@@ -9,16 +9,15 @@ use engine_water::{
 };
 use std::{hint::black_box, time::Instant};
 
-const CYCLE: usize = 600;
-const TICKS: usize = 6000;
+const CYCLE: usize = 900;
+const TICKS: usize = 9000;
 const DT: f64 = 1.0 / 60.0;
 
 fn fixture(columns: usize, open: bool) -> WaterWorld {
     let per_pool = columns / 2;
     let mut water = WaterWorld::new(
         WaterConfig {
-            gravity: 40.0,
-            damping: 2.0,
+            damping: 1.34,
             exit_y: -120.0,
             max_parcels: 512,
             ..WaterConfig::default()
@@ -82,7 +81,7 @@ fn main() {
                         if cycle_tick == 0 && tick > 0 {
                             water = fixture(columns, open);
                         }
-                        let phase = cycle_tick as f32 * DT as f32;
+                        let phase = cycle_tick as f32 * DT as f32 / 1.5;
                         let bodies =
                             std::array::from_fn::<_, MAX_DISPLACERS, _>(|i| DisplacementBody {
                                 center: Vec2::new(

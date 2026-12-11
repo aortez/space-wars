@@ -215,9 +215,9 @@ fn changed_flap_failed_catch_and_late_return_block_end_the_single_attempt() {
 }
 
 pub(super) fn flood(duck: &TestDuck) -> WaterWorld {
-    use engine_water::{Boundary, PoolSpec, WaterConfig};
+    use engine_water::{Boundary, PoolSpec};
     let mut water = WaterWorld::new(
-        WaterConfig::default(),
+        crate::floor::responsive::water_config(duck.layout),
         vec![PoolSpec {
             left: f64::from(-duck.width * 0.5),
             column_width: f64::from(duck.width) / 64.0,

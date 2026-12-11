@@ -5,8 +5,8 @@ use crate::{Boundary, SolidBox, WaterWorld};
 fn source() -> Parcel {
     Parcel {
         position: Vec2::ZERO,
-        velocity: Vec2::new(60.0, -20.0),
-        volume: 12.0,
+        velocity: Vec2::new(6.0, -2.0),
+        volume: 0.12,
         duration: 1.0 / 60.0,
         horizontal_bounds: None,
     }
@@ -15,10 +15,10 @@ fn source() -> Parcel {
 fn varied(seed: u64) -> WaterConfig {
     WaterConfig {
         splash: Some(SplashConfig {
-            interval: 0.25,
+            interval: 0.55,
             variation: Some(SplashVariation {
                 seed,
-                max_interval: 0.55,
+                max_interval: 1.2,
             }),
             ..SplashConfig::default()
         }),
@@ -35,7 +35,7 @@ fn sequence(seed: u64, rejected: bool) -> Vec<([Parcel; 3], f64)> {
         let impact = Impact {
             position: Vec2::ZERO,
             normal: Vec2::ZERO,
-            speed: 60.0,
+            speed: 6.0,
         };
         if rejected {
             assert!(!state.split(&mut p, impact, 10, config));
@@ -43,7 +43,7 @@ fn sequence(seed: u64, rejected: bool) -> Vec<([Parcel; 3], f64)> {
             assert!(!state.split(
                 &mut p,
                 Impact {
-                    speed: 1.0,
+                    speed: 0.1,
                     ..impact
                 },
                 32,
@@ -52,7 +52,7 @@ fn sequence(seed: u64, rejected: bool) -> Vec<([Parcel; 3], f64)> {
         }
         assert!(state.split(&mut p, impact, 32, config));
         result.push((state.take().unwrap(), state.cooldown));
-        state.begin_step(0.55);
+        state.begin_step(1.2);
     }
     result
 }
@@ -64,21 +64,21 @@ fn seeded_bursts_replay_vary_and_ignore_rejected_attempts() {
     assert_eq!(a, sequence(7, true));
     assert_ne!(a, sequence(19, false));
     let intervals: Vec<_> = a.iter().map(|(_, interval)| *interval).collect();
-    assert!(intervals.iter().all(|t| (0.25..=0.55).contains(t)));
+    assert!(intervals.iter().all(|t| (0.55..=1.2).contains(t)));
     assert!(
         intervals.iter().copied().reduce(f64::max).unwrap()
             - intervals.iter().copied().reduce(f64::min).unwrap()
-            > 0.15
+            > 0.33
     );
     for (drops, _) in a {
-        assert!((drops.iter().map(|d| d.volume).sum::<f64>() - 12.0 * 0.12).abs() < 1e-12);
+        assert!((drops.iter().map(|d| d.volume).sum::<f64>() - 0.12 * 0.12).abs() < 1e-14);
         assert!(drops.iter().all(|d| d.velocity.y > 0.0));
     }
 }
 
 #[test]
 fn fixed_and_varied_fans_stay_in_free_space_and_inside_water_energy_and_speed_budgets() {
-    for max_speed in [80.0, 1000.0] {
+    for max_speed in [8.0, 100.0] {
         for seed in [None, Some(0), Some(7), Some(19), Some(u64::MAX)] {
             for tilt in [-0.5_f32, -0.25, 0.0, 0.25, 0.5] {
                 for sign in [-1.0, 1.0] {
@@ -101,29 +101,29 @@ fn fixed_and_varied_fans_stay_in_free_space_and_inside_water_energy_and_speed_bu
                             Impact {
                                 position: Vec2::ZERO,
                                 normal,
-                                speed: 60.0
+                                speed: 6.0
                             },
                             32,
                             config
                         ));
                         let drops = state.take().unwrap();
                         assert!(
-                            (p.volume + drops.iter().map(|p| p.volume).sum::<f64>() - 12.0).abs()
-                                < 1e-12
+                            (p.volume + drops.iter().map(|p| p.volume).sum::<f64>() - 0.12).abs()
+                                < 1e-14
                         );
                         assert!(
                             drops.iter().all(|p| p.volume > 0.0
                                 && p.velocity.y > 0.0
                                 && p.velocity.dot(normal) >= 0.0
-                                && p.velocity.length() <= max_speed as f32 + 0.0001),
+                                && p.velocity.length() <= max_speed as f32 + 0.00001),
                             "seed={seed:?} normal={normal:?} max_speed={max_speed}: {drops:?}"
                         );
                         let energy: f64 = drops
                             .iter()
                             .map(|p| p.volume * f64::from(p.velocity.length_squared()) * 0.5)
                             .sum();
-                        assert!(energy <= 0.5 * 12.0 * 60.0_f64.powi(2) * 0.75);
-                        state.begin_step(0.55);
+                        assert!(energy <= 0.5 * 0.12 * 6.0_f64.powi(2) * 0.75);
+                        state.begin_step(1.2);
                     }
                 }
             }
@@ -162,18 +162,18 @@ fn spray_uses_existing_volume_and_at_most_the_lost_energy() {
             Impact {
                 position: Vec2::ZERO,
                 normal,
-                speed: 60.0
+                speed: 6.0
             },
             32,
             config
         ));
         let drops = state.take().unwrap();
-        assert!((p.volume + drops.iter().map(|p| p.volume).sum::<f64>() - 12.0).abs() < 1.0e-12);
+        assert!((p.volume + drops.iter().map(|p| p.volume).sum::<f64>() - 0.12).abs() < 1.0e-14);
         let energy: f64 = drops
             .iter()
             .map(|p| p.volume * f64::from(p.velocity.length_squared()) * 0.5)
             .sum();
-        assert!(energy <= 0.5 * 12.0 * 60.0_f64.powi(2) * 0.75);
+        assert!(energy <= 0.5 * 0.12 * 6.0_f64.powi(2) * 0.75);
         assert!(
             drops
                 .iter()
@@ -184,7 +184,7 @@ fn spray_uses_existing_volume_and_at_most_the_lost_energy() {
             Impact {
                 position: Vec2::ZERO,
                 normal,
-                speed: 60.0
+                speed: 6.0
             },
             32,
             config
@@ -194,7 +194,7 @@ fn spray_uses_existing_volume_and_at_most_the_lost_energy() {
 
 #[test]
 fn quiet_impacts_disabled_spray_and_capacity_exhaustion_leave_sources_intact() {
-    for (enabled, speed, free) in [(false, 60.0, 32), (true, 10.0, 32), (true, 60.0, 10)] {
+    for (enabled, speed, free) in [(false, 6.0, 32), (true, 1.0, 32), (true, 6.0, 10)] {
         let config = WaterConfig {
             splash: enabled.then(SplashConfig::default),
             ..WaterConfig::default()
@@ -277,15 +277,15 @@ fn actual_wall_and_opposed_outfalls_keep_storage_accounting_and_rate_bounded() {
         for hz in [30, 60, 120] {
             for wall in [false, true] {
                 let mut specs = vec![spec(
-                    -30.0,
-                    30.0,
+                    -6.0,
+                    6.0,
                     vec![0.0],
                     [Boundary::Closed, Boundary::Spill { lip: 0.0 }],
                 )];
                 if !wall {
                     specs.push(spec(
-                        8.0,
-                        30.0,
+                        1.6,
+                        6.0,
                         vec![0.0],
                         [Boundary::Spill { lip: 0.0 }, Boundary::Closed],
                     ));
@@ -300,8 +300,8 @@ fn actual_wall_and_opposed_outfalls_keep_storage_accounting_and_rate_bounded() {
                 .unwrap();
                 if wall {
                     w.set_solid_boxes(&[SolidBox::new(
-                        Vec2::new(9.0, -30.0),
-                        Vec2::new(1.0, 30.0),
+                        Vec2::new(1.8, -6.0),
+                        Vec2::new(0.2, 6.0),
                         0.0,
                     )
                     .unwrap()])
@@ -309,11 +309,11 @@ fn actual_wall_and_opposed_outfalls_keep_storage_accounting_and_rate_bounded() {
                 }
                 let ptrs = (w.parcels.as_ptr(), w.spills.as_ptr());
                 let mut peak = 0;
-                for tick in 0..hz * 8 {
-                    if tick < hz * 4 {
+                for tick in 0..hz * 18 {
+                    if tick < hz * 9 {
                         for pool in 0..w.pools().len() {
                             let c = w.pools()[pool].columns().next().unwrap();
-                            let missing = (10.0 * c.width - c.volume).max(0.0);
+                            let missing = (2.0 * c.width - c.volume).max(0.0);
                             if missing > 0.0 {
                                 w.add_to_pool(pool, c.left + c.width * 0.5, missing)
                                     .unwrap();
@@ -332,10 +332,10 @@ fn actual_wall_and_opposed_outfalls_keep_storage_accounting_and_rate_bounded() {
                                 .floor() as u64
                     );
                     if wall {
-                        assert!(w.parcels.iter().all(|p| p.position.x < 8.001
-                            || p.position.x > 9.999
-                            || p.position.y < -59.999
-                            || p.position.y > -0.001));
+                        assert!(w.parcels.iter().all(|p| p.position.x < 1.6002
+                            || p.position.x > 1.9998
+                            || p.position.y < -11.9998
+                            || p.position.y > -0.0002));
                     }
                 }
                 assert!(w.stats().splash_bursts > 0, "{hz} Hz wall={wall}");

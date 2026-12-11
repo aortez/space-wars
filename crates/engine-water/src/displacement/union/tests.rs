@@ -222,8 +222,8 @@ fn moving_mixed_bodies_replay_conserve_and_reuse_bounded_scratch() {
         let mut a = tank(128);
         let mut b = tank(128);
         let mut storage = None;
-        for tick in 0..(8.0 / dt) as usize {
-            let phase = tick as f32 * dt as f32;
+        for tick in 0..(12.0 / dt) as usize {
+            let phase = tick as f32 * dt as f32 / 1.5;
             let mut bodies = [square(0.0, 0.0, 1.0, 0.0); MAX_DISPLACERS];
             for (i, body) in bodies.iter_mut().enumerate() {
                 *body = DisplacementBody {
@@ -243,7 +243,7 @@ fn moving_mixed_bodies_replay_conserve_and_reuse_bounded_scratch() {
                 };
             }
             // Removal/recreation exercises complete snapshots, including empty.
-            let len = if tick % 80 < 10 { 0 } else { MAX_DISPLACERS };
+            let len = if tick % 120 < 15 { 0 } else { MAX_DISPLACERS };
             for water in [&mut a, &mut b] {
                 water.set_displacers(0, &bodies[..len]).unwrap();
                 water.step(dt).unwrap();
