@@ -257,7 +257,9 @@ fn clock_generation_selector_wraps_and_starts_a_long_run() {
     activate("training.stop");
     // Stop takes effect when the generation in progress has been scored, and
     // the first generation also re-checks its winner on the validation courses.
-    pump_worker_for(&window, Duration::from_secs(180), || {
+    // That takes minutes on a shared runner, so the wait only catches a run
+    // that doesn't stop.
+    pump_worker_for(&window, Duration::from_secs(600), || {
         window.get_training_status_code() == "stopped"
     });
     let snapshot: serde_json::Value =

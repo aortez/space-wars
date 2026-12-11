@@ -179,7 +179,9 @@ the match's second step, before either player can reach the planet, at the
 site farthest from both ships whose ground can take it. While it lives it is an
 opposing surface force to both players, wherever it is on the planet, upright
 or overturned, so neither can lower or raise a flag there. Either player can
-take the other two planets as before.
+take the other two planets as before. The tank fights for no player, so no
+pilot can board it; [Boarding a pilot's own tank](tank-boarding.md) gives the
+rules for a tank of the pilot's side.
 
 The tank fires its cannon at either player's pilots, pods and ships, landed or
 flying, within 120 units of its barrel, one round at a time. It drives only for
