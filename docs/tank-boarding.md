@@ -4,9 +4,15 @@ A pilot on foot can board a tank of its own side and get out of it again
 ([#250](https://github.com/aortez/space-wars/issues/250)). In the
 `spacewars-tank-control` lab, each pilot starts aboard a ship a short
 walk from a friendly tank. Land, get out, walk to its hatch and board.
+The lab always enables loose dirt with the selected grain shape. A hit
+on the ground throws material up from the crater.
+
+The lab uses the 4.4 m Spacewars tank. Clock hosts the Scorched Earth
+duel with its 3.7 m tank. [#766](https://github.com/aortez/space-wars/issues/766)
+tracks the move to one tank at Scorched Earth's size.
+
 Outpost production (#233) will supply friendly tanks in ordinary matches.
-The government's
-garrison tank fights for no player, so no pilot can board it.
+The government's garrison tank fights for no player, so no pilot can board it.
 
 ## What a pilot occupies
 
@@ -61,22 +67,31 @@ though no floor can be found in it. Each ending returns the tank, if it is
 left, to its own control.
 
 **Riding.** Boarding applies the brake and preserves cannon settings. Release
-held controls before driving. The cannon faces the last direction commanded
-with the drive control. Each shot uses the tank's ordinary power limits and
-reload time.
+held controls before driving. Left and right drive along the surface. Changing
+direction reverses the wheels and swings the barrel to that side without
+flipping the hull. The barrel follows the drive input even when the tank
+can't move, and keeps that facing when you stop.
+
+Hold the ship's wing button to aim. Steering adjusts elevation without
+driving or changing which side the barrel points to. Thrust increases power
+and brake decreases it. Both ship fire buttons fire the same round with the
+tank's ordinary power limits and reload time.
 
 | Action | Assigned gamepad | P1 keyboard | P2 keyboard |
 | --- | --- | --- | --- |
 | Drive | Left stick or D-pad left/right | A / D | Numpad 4 / 6 |
 | Brake | D-pad down | S | Numpad 5 |
-| Lower / raise elevation | Right stick left/right | Left / Right | Numpad 7 / 9 |
-| Increase / decrease power | Right stick up/down | Up / Down | PageUp / PageDown |
-| Fire | RT or LB | E | End |
+| Hold to aim | RB | J | PageDown |
+| Lower / raise elevation while aiming | Left stick or D-pad left/right | A / D | Numpad 4 / 6 |
+| Increase / decrease power while aiming | A / D-pad down | Space / S | Numpad 8 / 5 |
+| Fire | RT, LB or X | E or K | End or Home |
 | Exit or board | B | X | Numpad 2 |
 
-Hold RB to use the D-pad for elevation and power. Disconnecting the pad
-brakes the tank. Release controls on reconnect. After the pilot gets out,
-the guard defends the place the pilot left it.
+With RB held, up and down on the left stick or D-pad also adjust power.
+The right stick and P1's arrow keys aim directly, even while driving.
+Left and right adjust elevation, and up and down adjust power.
+Disconnecting the pad brakes the tank. Release controls on reconnect.
+After the pilot gets out, the guard defends the place the pilot left it.
 
 The camera and HUD follow the tank. The HUD shows the tank's identity, tank
 and pilot health, cannon elevation and power, and whether the pilot can exit.
@@ -172,6 +187,11 @@ acceptance cases in its `acceptance` module. Two guard tests are in
 - **The prompts.** In the material lab, a pilot walking from its ship's hatch to
   its tank's hears the ship's prompt, then the tank's, including where both are
   within reach. Just beyond a hatch's reach, no prompt shows.
+- **Manual control.** Both pilots board through the client and adjust the
+  settings shown on their HUDs. A driver reverses, aims, fires and moves
+  the tank before leaving it to guard its new position. For both round and
+  angular grains, a ground hit conserves the excavated material and sends
+  grains upward relative to the rotating surface.
 - **Two pilots.** Both seats' requests in one step, and two pilots getting out
   onto one spot in one step in either seat order.
 - **The ground changing.** Real terrain edits at a tank's hatches under a riding

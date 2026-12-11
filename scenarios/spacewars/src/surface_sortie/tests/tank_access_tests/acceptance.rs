@@ -560,7 +560,8 @@ fn a_paused_or_cloned_round_keeps_its_requests_and_riders() {
 
 #[test]
 fn tank_control_lab_runs_from_ship_to_manual_drive_and_local_defense() {
-    let mut state = SurfaceSortieScenario::init_tank_control_lab(42).unwrap();
+    let mut state =
+        SurfaceSortieScenario::init_tank_control_lab(42, engine_common::DirtMode::Round).unwrap();
     wait(&mut state, 200);
     let tank = state
         .world
@@ -635,6 +636,7 @@ fn tank_control_lab_runs_from_ship_to_manual_drive_and_local_defense() {
     command(&mut state, drive, false, tick);
     let after = state.world.tank_snapshot(tank).unwrap().command;
     assert_eq!(after.drive, 1.0);
+    assert_eq!(after.facing, 1.0);
     assert!(after.elevation > before.command.elevation && after.power > before.command.power);
     assert_eq!(state.world.tank_shots(tank).count(), 1);
     assert_eq!(state.world.tank_shots(other).count(), 0);
@@ -645,6 +647,23 @@ fn tank_control_lab_runs_from_ship_to_manual_drive_and_local_defense() {
     assert_eq!(state.location(0), PilotLocation::InTank(tank));
     assert_eq!(state.world.tank_snapshot(tank).unwrap().command, stopped);
     command(&mut state, pad, false, tick);
+    command(
+        &mut state,
+        SurfaceTankAction { drive: -1.0, ..pad },
+        false,
+        tick,
+    );
+    let left = state.world.tank_snapshot(tank).unwrap().command;
+    assert_eq!((left.drive, left.facing), (-1.0, -1.0));
+    command(
+        &mut state,
+        SurfaceTankAction { aim: 1.0, ..pad },
+        false,
+        tick,
+    );
+    let aiming = state.world.tank_snapshot(tank).unwrap().command;
+    assert_eq!((aiming.drive, aiming.facing), (0.0, -1.0));
+    assert!(aiming.elevation > left.elevation);
     let local = |state: &SurfaceSortieState| {
         let frame = state.planet_motion(0);
         (chassis(state, tank).position - frame.position).rotate_radians(-frame.angle)
@@ -686,4 +705,68 @@ fn tank_control_lab_runs_from_ship_to_manual_drive_and_local_defense() {
     assert!(resumed.plans > guard.plans);
     assert!(resumed.from_post.abs() < 1.0);
     assert_eq!(resumed.fired, guard.fired);
+}
+
+#[test]
+fn tank_control_lab_throws_dirt_from_a_round_into_the_ground() {
+    use engine_common::DirtMode;
+    for mode in [DirtMode::Round, DirtMode::Angular] {
+        let mut state = SurfaceSortieScenario::init_tank_control_lab(42, mode).unwrap();
+        wait(&mut state, 200);
+        let tank = state
+            .world
+            .tank_ids()
+            .find(|&id| state.world.physics.tanks.allegiance(id) == Some(OWN))
+            .unwrap();
+        ride(&mut state, 0, tank);
+        let sample = |state: &mut SurfaceSortieState, input: SurfaceTankAction| {
+            SurfaceSortieScenario::step(
+                state,
+                &[input.encode(PlayerId::PLAYER_1)],
+                Duration::from_secs_f64(1.0 / 60.0),
+            );
+        };
+        sample(&mut state, SurfaceTankAction::default());
+        // Keep the shot close enough to fall back onto this planet.
+        for _ in 0..100 {
+            sample(
+                &mut state,
+                SurfaceTankAction {
+                    power: -1.0,
+                    ..Default::default()
+                },
+            );
+        }
+        let before = state.terrain_diagnostics();
+        assert_eq!(before.loose_cells, 0);
+        sample(
+            &mut state,
+            SurfaceTankAction {
+                fire: true,
+                ..Default::default()
+            },
+        );
+        for _ in 0..240 {
+            sample(&mut state, SurfaceTankAction::default());
+            if !state.world.loose_terrain().unwrap().is_empty() {
+                break;
+            }
+        }
+        let after = state.terrain_diagnostics();
+        assert_eq!(after.cannon_hits, before.cannon_hits + 1);
+        assert!(after.loose_cells > 0, "{mode:?}: {after:?}");
+        assert_eq!(
+            after.occupied_cells + after.loose_cells as u64,
+            before.occupied_cells
+        );
+        let ground = motion::SurfaceFrame::read(&state.world.physics, 0);
+        assert!(
+            state.world.loose_terrain().unwrap().iter().any(|grain| {
+                let body = state.world.physics.world.motion(grain.body()).unwrap();
+                let relative = body.linear_velocity - motion::point_velocity(ground, body.position);
+                relative.dot((body.position - ground.position).normalized()) > 1.0
+            }),
+            "{mode:?}: no grains flying up from the crater"
+        );
+    }
 }

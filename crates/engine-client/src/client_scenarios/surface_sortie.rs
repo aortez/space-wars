@@ -33,10 +33,10 @@ pub(super) use mission::{
 
 use super::{
     ClientScenario, RenderBackend, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError,
-    ScenarioRegistration, ScenarioStartMode, spaceling_lab::spaceling_controls,
+    ScenarioRegistration, ScenarioStartMode,
 };
 use crate::{
-    input::{ClientInput, GameKey},
+    input::ClientInput,
     render::{FrameLayout, Viewport},
 };
 
@@ -106,14 +106,22 @@ pub(super) const TERRAIN_REGISTRATION: ScenarioRegistration = ScenarioRegistrati
 
 pub(super) const TANK_CONTROL_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     id: "spacewars-tank-control",
-    controls_help: "Two human pilots, each with a friendly tank near their ship. Exit and board at a hatch with B (P1 X, P2 numpad 2). Release controls after transfer. Drive with left stick or D-pad (A/D, numpad 4/6), brake with Down (S, numpad 5). Right stick horizontal adjusts elevation, vertical adjusts power. Hold RB to aim with the D-pad. P1 uses arrows for aim and power, P2 numpad 7/9 and PageUp/PageDown. RT or LB fires (E, End). Stop and exit to leave the tank guarding its new position.",
-    create: |seed, _, _, _, _| {
-        let state = SurfaceSortieScenario::init_tank_control_lab(seed).ok_or_else(|| {
-            ScenarioCreateError::RuntimeInitialization {
-                name: "spacewars-tank-control",
-                detail: "No supported tank placement near a ship".into(),
-            }
-        })?;
+    controls_help: concat!(
+        "Exit or board at a hatch with B (X / Num 2). Release controls after boarding.\n",
+        "Drive and face left/right. Brake with Down. Either ship fire button shoots.\n",
+        "Hold Wings to aim. Steer left/right to lower/raise elevation.\n",
+        "Use thrust/brake for more/less power. Right stick or P1 arrows also aim.\n",
+        "Pad   RB + left stick, D-pad or A/Down. Fire RT, LB or X.\n",
+        "P1    J + A/D and Space/S. Fire E or K.\n",
+        "P2    PageDown + Num 4/6 and 8/5. Fire End or Home.",
+    ),
+    create: |seed, settings, _, _, _| {
+        let state =
+            SurfaceSortieScenario::init_tank_control_lab(seed, settings.material_combat.dirt_mode)
+                .ok_or_else(|| ScenarioCreateError::RuntimeInitialization {
+                    name: "spacewars-tank-control",
+                    detail: "No supported tank placement near a ship".into(),
+                })?;
         let mut scenario = SurfaceSortieClientScenario::new(state);
         scenario.tank_control_lab = true;
         Ok(Box::new(scenario))
@@ -824,32 +832,23 @@ impl ClientScenario for SurfaceSortieClientScenario {
         result
     }
     fn map_input(&self, input: &mut ClientInput, _benchmark: bool) -> Vec<Action> {
-        let mut actions: Vec<_> = (0..self.state.player_count())
-            .map(|player| {
-                let (horizontal, primary_held, interact_held) = surface_controls(input, player);
-                SurfaceSortieAction {
-                    horizontal,
-                    primary_held,
-                    interact_held,
-                    brake_held: input.surface_sortie_brake_held(player),
-                }
-                .encode(PlayerId::from_index(player).expect("bounded player seat"))
-            })
-            .collect();
+        let mut actions = Vec::with_capacity(self.state.player_count());
+        for player in 0..self.state.player_count() {
+            let owner = PlayerId::from_index(player).expect("bounded player seat");
+            let in_tank = matches!(self.state.location(player), PilotLocation::InTank(_));
+            let pilot = input.surface_pilot_input(player, in_tank);
+            actions.push(pilot.encode(owner));
+            if in_tank {
+                actions.push(input.surface_tank_input(player, pilot).encode(owner));
+            }
+        }
         if self.state.has_material_ground() {
             for player in 0..self.state.player_count() {
-                if matches!(self.state.location(player), PilotLocation::InTank(_)) {
-                    actions.push(
-                        input
-                            .surface_tank_input(player)
-                            .encode(PlayerId::from_index(player).expect("bounded seat")),
-                    );
-                }
+                let (aim, held, cycle) = input.surface_mining_input(player);
                 if self.state.combat_enabled() {
-                    let (_, laser, _) = input.surface_mining_input(player);
                     actions.push(
                         SurfaceWeaponAction {
-                            laser,
+                            laser: held,
                             cannon: input.surface_impact_held(player),
                         }
                         .encode(PlayerId::from_index(player).expect("bounded seat")),
@@ -874,7 +873,6 @@ impl ClientScenario for SurfaceSortieClientScenario {
                     }
                     .encode(PlayerId::from_index(player).expect("bounded seat")),
                 );
-                let (aim, held, cycle) = input.surface_mining_input(player);
                 actions.push(
                     SurfaceMiningAction { aim, held, cycle }
                         .encode(PlayerId::from_index(player).expect("bounded seat")),
@@ -997,29 +995,6 @@ impl SurfaceSortieClientScenario {
     }
 }
 
-fn surface_controls(input: &ClientInput, player: usize) -> (f32, bool, bool) {
-    if player == 0 {
-        return spaceling_controls(input);
-    }
-    let (gamepad_walk, gamepad_primary, gamepad_interact) = input.spaceling_gamepad_input(player);
-    let horizontal = match (
-        input.is_pressed(GameKey::P2TurnLeft),
-        input.is_pressed(GameKey::P2TurnRight),
-    ) {
-        (true, false) => -1.0,
-        (false, true) => 1.0,
-        (true, true) => 0.0,
-        (false, false) => gamepad_walk,
-    };
-    (
-        horizontal,
-        input.is_pressed(GameKey::P2Thrust)
-            || input.is_pressed(GameKey::P2Laser)
-            || gamepad_primary,
-        input.is_pressed(GameKey::P2Reverse) || gamepad_interact,
-    )
-}
-
 #[cfg(test)]
 mod culling_tests;
 
@@ -1091,6 +1066,27 @@ mod tests {
                 "seat {seat}: {:?}",
                 host.state.player_hud(seat)
             );
+        }
+        // Exercise the same keys used for wing sweep, brake and steering
+        // aboard the ships, through the simulation and both HUDs.
+        let previous = [0, 1].map(|seat| host.state.player_hud(seat).note);
+        let aim = [
+            GameKey::P1Wing,
+            GameKey::P1Brake,
+            GameKey::P2Wing,
+            GameKey::P2TurnRight,
+        ];
+        for key in aim {
+            input.press(key);
+        }
+        advance(host, &mut input, 30);
+        for key in aim {
+            input.release(key);
+        }
+        for (seat, note) in previous.iter().enumerate() {
+            let current = host.state.player_hud(seat).note;
+            assert!(current.contains("Pwr"));
+            assert_ne!(&current, note);
         }
         input.press(GameKey::NesRight);
         pads.borrow_mut().set_seat(

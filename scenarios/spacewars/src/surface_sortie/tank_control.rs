@@ -68,9 +68,13 @@ impl SurfaceTankAction {
 impl SurfaceSortieScenario {
     /// Starts two pilots in their ships, each a short walk from a friendly
     /// guard on the same rotating material planet.
-    pub fn init_tank_control_lab(seed: u64) -> Option<SurfaceSortieState> {
+    pub fn init_tank_control_lab(
+        seed: u64,
+        dirt: engine_common::DirtMode,
+    ) -> Option<SurfaceSortieState> {
         let mut state =
             Self::init_material_surface(seed, 2, engine_terrain::TerrainSurface::Interpolated);
+        state.enable_dirt_mode(dirt);
         state.enable_pilot_combat();
         state.enable_match_rules();
         state.set_match_time_limit(None);
