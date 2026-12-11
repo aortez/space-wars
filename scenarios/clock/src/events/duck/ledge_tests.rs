@@ -66,7 +66,7 @@ fn normal_jump_catches_hangs_and_climbs_the_fully_open_flap() {
             catch_flap(&mut duck);
             assert_eq!(duck.jumps, 1);
             assert!(!duck.grounded(), "hanging is not ground support");
-            for _ in 0..600 {
+            for _ in 0..180 {
                 duck.step();
                 assert_eq!(duck.diagnostics().ledge.phase, Phase::Hanging);
                 assert_eq!(

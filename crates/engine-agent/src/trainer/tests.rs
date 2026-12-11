@@ -102,7 +102,7 @@ fn kept_genomes_play_the_childrens_courses_and_the_fittest_stay() {
 fn a_leader_becomes_champion_only_when_its_robust_median_beats_the_champions() {
     let root = tempfile::tempdir().unwrap();
     let config = TrainerConfig {
-        seed: 5,
+        seed: 4,
         ..small(4, 8)
     };
     let mut job = Trainer::new(config.clone(), root.path().into()).unwrap();

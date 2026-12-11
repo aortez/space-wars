@@ -8,7 +8,7 @@ fn saved_genome_reproduces_tournament_draws_and_mutation() {
     assert_eq!(parent.id(), restored.id());
     assert_eq!(
         parent.id(),
-        "4e01d97014080916dde5f152fa47118b7a940d28d0b5983e509bd01aa7967c4e"
+        "38b8d45097da7b9921916809e3900ca6a4774ad7dfccfe5b9000c83521eccdd2"
     );
     assert_ne!(parent.id(), C3Genome::random(42, 1).id());
     let offspring = |genome: &C3Genome| {
@@ -93,7 +93,7 @@ fn masked_objects_do_not_affect_actions_and_inputs_are_checked() {
 
 fn observation() -> CreatureObservation {
     CreatureObservation {
-        self_goal: [0.; 30],
+        self_goal: [0.; CREATURE_SELF_FEATURES.len()],
         geometry: PolicyGeometry {
             cells: vec![[0., 0.]; 1472],
             rays: vec![[0.; 4]; 128],

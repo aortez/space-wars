@@ -216,6 +216,12 @@ impl DuckEvent {
         ))
     }
 
+    /// A person's or a brain's grip while it is less than full.
+    pub fn grip_meter(&self) -> Option<f32> {
+        let grip = self.grip_fraction();
+        (self.player.is_some() && grip < 1.0).then_some(grip)
+    }
+
     pub fn adopt_course(&mut self, geometry: &arena::CourseGeometry) {
         assert_eq!(self.tick, 0);
         assert!(self.player.is_some());

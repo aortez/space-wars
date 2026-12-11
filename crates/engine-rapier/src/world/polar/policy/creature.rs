@@ -3,7 +3,7 @@ use super::*;
 /// The first sixteen columns are the shared motion block. Distances and speeds
 /// in that block use the local sensor scales. Body dimensions and jump height
 /// are in body lengths. The four previous outputs follow creature profile order.
-pub const CREATURE_SELF_FEATURES: [&str; 30] = [
+pub const CREATURE_SELF_FEATURES: [&str; 31] = [
     "goal_com_x",
     "goal_com_y",
     "target_minus_com_velocity_x",
@@ -23,6 +23,7 @@ pub const CREATURE_SELF_FEATURES: [&str; 30] = [
     "remaining_time",
     "health_fraction",
     "grounded",
+    "grip_fraction",
     "body_width",
     "body_height",
     "top_speed",
@@ -63,6 +64,9 @@ pub struct CreatureBody {
     pub gravity: Vec2,
     pub health_fraction: f32,
     pub support: Option<SurfaceContact>,
+    /// The share of its time on a ledge the body has left, from 0 to 1. A body
+    /// that cannot hang has a full grip.
+    pub grip_fraction: f32,
     pub can_run: bool,
     pub can_dive: bool,
 }
@@ -87,6 +91,7 @@ impl CreatureBody {
         classify: impl Fn(BodyId) -> ObjectKind,
     ) -> Result<CreatureObservation, &'static str> {
         if !(0.0..=1.0).contains(&self.health_fraction)
+            || !(0.0..=1.0).contains(&self.grip_fraction)
             || !(-1.0..=1.0).contains(&context.previous_move)
             || ![self.body_length, self.width, self.height]
                 .into_iter()
@@ -128,6 +133,7 @@ impl CreatureBody {
             context.remaining_seconds / TIME_SCALE,
             self.health_fraction,
             f32::from(self.support.is_some()),
+            self.grip_fraction,
             self.width / self.body_length,
             self.height / self.body_length,
             self.top_speed / (SPEED_SCALE * self.body_length),

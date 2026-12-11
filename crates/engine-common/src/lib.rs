@@ -2353,6 +2353,8 @@ pub enum ClockDuckLedgeReason {
     ClimbBlocked,
     CaptureFailed,
     ClimbTimeout,
+    /// The duck held on until its grip ran out.
+    OutOfGrip,
 }
 
 /// One authoritative attachment, fixed-size counters, and per-tick query work.

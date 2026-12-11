@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const CREATURE_PROFILE: &str = "creature_controls_v1";
-pub const CREATURE_SENSES: &str = "creature_polar_v1";
+pub const CREATURE_SENSES: &str = "creature_polar_v2";
 pub const CREATURE_SLOTS: [&str; 4] = ["move", "jump", "run", "dive"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
