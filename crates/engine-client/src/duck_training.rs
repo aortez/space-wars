@@ -111,7 +111,7 @@ impl State {
     fn label(self) -> &'static str {
         match self {
             Self::Starting => "Starting",
-            Self::Running => "Training",
+            Self::Running => "Running",
             Self::Pausing => "Pausing after this generation",
             Self::Paused => "Paused",
             Self::Stopping => "Saving after this generation",
@@ -267,6 +267,8 @@ impl Client {
         if matches!(id, "training.preview.current" | "training.preview.best")
             && w.get_duck_inspect() < 0
         {
+            // Latest and Best also close Steer's settings.
+            w.set_duck_steering(false);
             let index = usize::from(id.ends_with(".best"));
             if w.get_training_preview_mode() != index as i32 + 1
                 && w.get_training_preview_follow()
@@ -296,9 +298,12 @@ impl Client {
                 view.close_inspector(w);
                 w.set_duck_steering(!w.get_duck_steering());
                 w.set_training_focus(match (w.get_duck_steering(), w.get_duck_can_edit()) {
-                    (true, true) => 0,
-                    (true, false) => 9,
-                    (false, _) => 7,
+                    (true, true) => navigation::SETTINGS_FOCUS,
+                    (true, false) => 7,
+                    // Focus goes back to the replay on show, so Steer
+                    // doesn't stay lit once its settings close.
+                    (false, _) if w.get_training_preview_mode() == 2 => 5,
+                    (false, _) => 4,
                 });
             }
             "training.pause" => {
@@ -538,7 +543,10 @@ impl View {
         );
         if self.workers.is_none() {
             w.set_training_worker_status(
-                if matches!(self.state, State::Completed | State::Stopped) {
+                if matches!(
+                    self.state,
+                    State::Completed | State::Stopped | State::Paused
+                ) {
                     format!(
                         "0 active workers · Last generation {:.1} visits/s",
                         self.rate

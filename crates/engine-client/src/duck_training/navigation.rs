@@ -18,6 +18,10 @@ const ACTIONS: [&str; 12] = [
     "training.duck.brain.best",
 ];
 
+/// The focus of Steer's first settings row. The rail keeps its own focus
+/// numbers while Steer shows.
+pub(super) const SETTINGS_FOCUS: i32 = 20;
+
 const BRAIN_ACTIONS: [(&str, &str); 8] = [
     ("training.duck.brain.move", "Inspect move output"),
     ("training.duck.brain.jump", "Inspect jump output"),
@@ -41,10 +45,7 @@ fn enabled(w: &MainWindow, id: &str) -> bool {
         "training.new" => w.get_training_can_start(),
         "training.preview.follow" => w.get_duck_can_follow(),
         "training.preview.speed" | "training.duck.term" => scores,
-        "training.preview.current"
-        | "training.preview.best"
-        | "training.duck.brain.current"
-        | "training.duck.brain.best" => !w.get_duck_steering(),
+        "training.duck.brain.current" | "training.duck.brain.best" => !w.get_duck_steering(),
         "training.duck.replay.toggle" => scores && w.get_training_points().row_count() > 0,
         "training.duck.brain.compare" => {
             w.get_duck_compare() || w.get_training_points().row_count() > 0
@@ -115,7 +116,7 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
     ] {
         controls.push(UiControl::new(id, label, enabled(w, id)));
     }
-    if w.get_duck_result() && !w.get_duck_steering() {
+    if w.get_duck_result() {
         controls.push(UiControl::new(
             "training.duck.replay.toggle",
             if w.get_duck_replay_paused() {
@@ -123,7 +124,7 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
             } else {
                 "Pause replay"
             },
-            w.get_training_points().row_count() > 0,
+            !w.get_duck_steering() && w.get_training_points().row_count() > 0,
         ));
     }
     if !w.get_duck_steering() && w.get_duck_inspect() >= 0 {
@@ -160,44 +161,44 @@ fn focus_id(w: &MainWindow, focus: i32) -> &'static str {
             .get(focus - ACTIONS.len())
             .map_or("training.duck.brain.close", |action| action.0);
     }
-    let action = if w.get_duck_steering() {
-        if focus < 5 {
-            return [
-                "training.duck.population.next",
-                "training.duck.probability.next",
-                "training.duck.scale.next",
-                "training.duck.tournament.next",
-                "training.duck.mix.next",
-            ][focus];
-        }
-        [0, 1, 2, 3, 7, 8, 9]
-            .get(focus.saturating_sub(5))
-            .copied()
-            .unwrap_or(3)
-    } else {
-        focus
-    };
-    if action == 0 && w.get_training_can_resume() {
+    if w.get_duck_steering()
+        && let Some(row) = focus.checked_sub(SETTINGS_FOCUS as usize)
+        && row < FIELDS.len()
+    {
+        return [
+            "training.duck.population.next",
+            "training.duck.probability.next",
+            "training.duck.scale.next",
+            "training.duck.tournament.next",
+            "training.duck.mix.next",
+        ][row];
+    }
+    if focus == 0 && w.get_training_can_resume() {
         "training.resume"
-    } else if action == 1 && w.get_duck_result() {
+    } else if focus == 1 && w.get_duck_result() {
         "training.duck.replay.toggle"
     } else {
-        ACTIONS.get(action).copied().unwrap_or("training.back")
+        ACTIONS.get(focus).copied().unwrap_or("training.back")
     }
 }
 
 pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
     let focus = w.get_training_focus();
     let steer = w.get_duck_steering();
+    let settings = SETTINGS_FOCUS..SETTINGS_FOCUS + FIELDS.len() as i32;
     match action {
-        UiAction::Left | UiAction::Right if steer && (0..5).contains(&focus) => {
+        UiAction::Left | UiAction::Right if steer && settings.contains(&focus) => {
             let direction = if action == UiAction::Left {
                 "previous"
             } else {
                 "next"
             };
             w.invoke_training_command(
-                format!("training.duck.{}.{direction}", FIELDS[focus as usize]).into(),
+                format!(
+                    "training.duck.{}.{direction}",
+                    FIELDS[(focus - SETTINGS_FOCUS) as usize]
+                )
+                .into(),
             );
         }
         UiAction::Left | UiAction::Right | UiAction::Up | UiAction::Down => {
@@ -207,11 +208,18 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
                 1
             };
             let selected_best = w.get_training_preview_mode() == 2;
+            // An ended run's replay toggle sits with the Replay buttons.
+            let replay_rail: &[i32] = if w.get_duck_result() {
+                &[4, 5, 8, 1, 9, 7, 0, 2, 3]
+            } else {
+                &[4, 5, 8, 9, 7, 0, 1, 2, 3]
+            };
+            let settings_rows: Vec<i32> = settings.collect();
             let (rail, content): (&[i32], &[i32]) = if steer {
                 (
-                    &[9, 5, 6, 7, 8],
+                    replay_rail,
                     if w.get_duck_can_edit() {
-                        &[0, 1, 2, 3, 4]
+                        &settings_rows
                     } else {
                         &[]
                     },
@@ -219,10 +227,7 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
             } else if w.get_duck_inspect() >= 0 {
                 (&[10, 11, 12, 13, 14, 15, 16, 17, 18, 19], &[])
             } else {
-                (
-                    &[4, 5, 8, 9, 7, 0, 1, 2, 3],
-                    if selected_best { &[11, 6] } else { &[10, 6] },
-                )
+                (replay_rail, if selected_best { &[11, 6] } else { &[10, 6] })
             };
             let next = if action == UiAction::Right && rail.contains(&focus) && !content.is_empty()
             {

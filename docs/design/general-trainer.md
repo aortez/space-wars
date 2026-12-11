@@ -546,8 +546,15 @@ renderer, which the tests and the kiosk's software recovery use, does not
 draw Slint paths.
 
 Open **Training** from the launcher, choose **Clock duck · Parkour**, set a
-generation budget up to **9,999**, and start the run. **Steer** changes settings
-for the next generation. To watch a scored headless run, pass its directory
+generation budget up to **9,999**, and start the run. **Steer** shows the
+settings for the next generation in place of the replay. The rail keeps its
+buttons, and Back, **Steer** again, **Latest** or **Best** returns to the
+replays.
+A badge at the top right shows the run's state: green while it runs, amber
+while it is paused or a pause or save waits for the generation to end, and
+gray once it is saved or complete. **Pause run** reads **Pausing…** until the
+generation ends and then **Resume run**, and **Save & stop** reads
+**Saving…**. To watch a scored headless run, pass its directory
 to the client. This command plays generation 56 and shows the history through that
 generation. Omit the generation to watch the latest winner. Replay opens
 read-only and can also run while another process owns the job.
