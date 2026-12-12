@@ -76,6 +76,45 @@ fn auto_uses_headroom_deadband_and_bounds_and_fixed_ignores_load() {
     let snap = pool.control.snapshot();
     assert_eq!(snap.allowed, 3);
     assert_eq!(snap.machine_cpu_percent, Some(30.0));
+
+    // After an idle period, stale host health clears on snapshot without UI I/O
+    // and refreshes on the worker thread when the next batch begins.
+    {
+        let mut s = pool.control.0.state.lock().unwrap();
+        s.system = SystemMetrics {
+            load_1m: Some(9.5),
+            mem_used_mib: Some(4096),
+            mem_total_mib: Some(16384),
+            temp_celsius: Some(40.0),
+        };
+        s.started = None;
+        s.last_end = Instant::now() - SAMPLE_INTERVAL - Duration::from_secs(1);
+    }
+    let idle_snap = pool.control.snapshot();
+    assert_eq!(idle_snap.system, SystemMetrics::default());
+    assert!(idle_snap.machine_cpu_percent.is_none());
+
+    // Starting a new batch after an idle gap refreshes host metrics before
+    // publishing the batch rather than re-exposing stale values.
+    {
+        let mut s = pool.control.0.state.lock().unwrap();
+        s.system = SystemMetrics {
+            load_1m: Some(999.0),
+            mem_used_mib: Some(1),
+            mem_total_mib: Some(1),
+            temp_celsius: Some(40.0),
+        };
+        s.last_end = Instant::now() - SAMPLE_INTERVAL - Duration::from_secs(1);
+    }
+    let mut refreshed_on_start = None;
+    pool.map_with_start(
+        &[1],
+        || {
+            refreshed_on_start = Some(pool.control.snapshot().system);
+        },
+        |&x| x,
+    );
+    assert_ne!(refreshed_on_start.unwrap().load_1m, Some(999.0));
 }
 
 #[test]

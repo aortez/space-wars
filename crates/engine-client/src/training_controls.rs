@@ -180,10 +180,12 @@ fn install_inner(
                 return;
             }
             "training.back" => {
+                duck_commands.disarm_stop(&window);
                 window.set_training_visible(false);
                 return;
             }
             "training.new" => {
+                duck_commands.disarm_stop(&window);
                 window.set_training_setup(true);
                 window.set_training_focus(0);
                 publish_setup(&window);

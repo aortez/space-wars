@@ -9,7 +9,10 @@ mod plot;
 use crate::{DuckScoreTerm, MainWindow, TrainingPoint};
 use engine_agent::{
     duck_recipe::PATTERNS,
-    trainer::{GenerationSummary, LatestVisit, Mutation, Phase, Replay, Trainer, TrainerConfig},
+    trainer::{
+        EditOutcome, GenerationSummary, LatestVisit, Mutation, Phase, Replay, Trainer,
+        TrainerConfig,
+    },
     training_workers::{SystemMetrics, WorkerConfig, WorkerControl, WorkerSnapshot},
 };
 use engine_common::ClockDuckCoursePattern as Pattern;
@@ -260,11 +263,12 @@ impl Client {
             }
         }
         if view.selected {
-            if view
-                .stop_armed_until
-                .is_some_and(|until| Instant::now() >= until)
+            if (!w.get_training_visible()
+                || view
+                    .stop_armed_until
+                    .is_some_and(|until| Instant::now() >= until))
+                && view.stop_armed_until.take().is_some()
             {
-                view.stop_armed_until = None;
                 w.set_duck_stop_armed(false);
             }
             if let Some(replay) = view.live_visits.as_ref().and_then(LatestVisit::take) {
@@ -325,9 +329,18 @@ impl Client {
 
     pub(super) fn deselect(&self, w: &MainWindow) {
         if self.view.borrow().selected {
-            self.view.borrow_mut().selected = false;
+            let mut view = self.view.borrow_mut();
+            view.selected = false;
+            view.stop_armed_until = None;
+            w.set_duck_stop_armed(false);
             w.set_duck_job(false);
             let _ = self.sender.send(Command::Deselect);
+        }
+    }
+
+    pub(super) fn disarm_stop(&self, w: &MainWindow) {
+        if self.view.borrow_mut().stop_armed_until.take().is_some() {
+            w.set_duck_stop_armed(false);
         }
     }
 
@@ -580,7 +593,7 @@ impl View {
             self.state,
             State::Starting | State::Running | State::Pausing | State::Stopping
         );
-        let can_persist = matches!(self.state, State::Running | State::Paused)
+        let can_persist = matches!(self.state, State::Running | State::Pausing | State::Paused)
             && self.generation < self.config.generations;
         if can_persist {
             let directory = self
@@ -588,21 +601,23 @@ impl View {
                 .as_deref()
                 .ok_or("The run is still opening")?;
             let mut accepted = None;
-            match Trainer::modify_edit(directory, |config| {
+            match Trainer::try_modify_edit(directory, |config| {
                 apply_worker_config(config, next_wc);
                 accepted = Some(config.clone());
                 Ok(())
-            }) {
-                Ok(generation) => {
+            })? {
+                EditOutcome::Scheduled(generation) => {
                     self.pending = accepted.map(|config| (config, generation));
                     self.live_workers_override = live_running.then_some((next_wc, generation));
                 }
-                Err(_) if live_running && self.workers.is_some() => {
+                EditOutcome::NoFutureGeneration if live_running && self.workers.is_some() => {
                     // The final generation was already reserved in `active-generation.json`;
                     // still apply the throttle live without writing a future edit.
                     self.live_workers_override = Some((next_wc, u32::MAX));
                 }
-                Err(err) => return Err(err),
+                EditOutcome::NoFutureGeneration => {
+                    return Err("Completed run cannot accept edits".into());
+                }
             }
         } else if live_running && self.workers.is_some() {
             self.live_workers_override = Some((next_wc, u32::MAX));
@@ -1424,7 +1439,7 @@ mod tests {
         duck_recipe::{Fitness, Score},
         trainer::{Champion, Phase},
     };
-    use slint::Model;
+    use slint::{ComponentHandle, Model};
 
     fn summary_with_worse(worse: Score, door_exits: [[u32; 2]; 2]) -> GenerationSummary {
         let config = TrainerConfig::default();
@@ -1951,5 +1966,159 @@ mod tests {
         view.stop_armed_until = Some(Instant::now() - Duration::from_millis(1));
         view.publish(&w);
         assert!(!w.get_duck_stop_armed());
+    }
+
+    #[test]
+    fn failed_workers_save_returns_error_and_does_not_override_later_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("run-lock-fail");
+        let cfg = TrainerConfig {
+            population: 2,
+            tournament: 2,
+            generations: 5,
+            cases_per_generation: 1,
+            workers: 0,
+            target_cpu_percent: 75,
+            ..TrainerConfig::default()
+        };
+        let trainer = Trainer::new(cfg.clone(), dir.clone()).unwrap();
+        let pool = trainer.worker_control();
+        let (w, mut view) = make_test_view();
+        view.event(
+            &w,
+            Event::Opened {
+                path: dir.clone(),
+                config: cfg.clone(),
+                pending: None,
+                completed: 0,
+                history: vec![],
+            },
+        );
+        view.event(
+            &w,
+            Event::Scoring(1, cfg.clone(), pool.clone(), LatestVisit::default()),
+        );
+        view.publish(&w);
+
+        // Sabotage `edit.lock` with a directory so persistence fails with an I/O error.
+        let lock_path = dir.join("edit.lock");
+        let _ = std::fs::remove_file(&lock_path);
+        std::fs::create_dir(&lock_path).unwrap();
+        assert!(view.adjust_workers(&w, 1).is_err());
+        assert!(view.live_workers_override.is_none());
+        assert_eq!(pool.snapshot().config, cfg.worker_config());
+        assert_eq!(Trainer::read_config(&dir).unwrap().target_cpu_percent, 75);
+
+        // Restore `edit.lock`, persist an external 60% target, and verify
+        // Scoring(2) uses 60% rather than being clobbered by the failed 90% edit.
+        std::fs::remove_dir(&lock_path).unwrap();
+        Trainer::modify_edit(&dir, |c| {
+            c.target_cpu_percent = 60;
+            Ok(())
+        })
+        .unwrap();
+        let mut cfg60 = cfg.clone();
+        cfg60.target_cpu_percent = 60;
+        pool.configure(cfg60.worker_config()).unwrap();
+        view.event(
+            &w,
+            Event::Scoring(2, cfg60.clone(), pool.clone(), LatestVisit::default()),
+        );
+        assert_eq!(pool.snapshot().config, cfg60.worker_config());
+    }
+
+    #[test]
+    fn workers_edit_during_pausing_persists_across_pause_and_resume() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("run-pausing-workers");
+        let cfg = TrainerConfig {
+            population: 2,
+            tournament: 2,
+            generations: 5,
+            cases_per_generation: 1,
+            workers: 0,
+            target_cpu_percent: 75,
+            ..TrainerConfig::default()
+        };
+        let trainer = Trainer::new(cfg.clone(), dir.clone()).unwrap();
+        let pool = trainer.worker_control();
+        let (w, mut view) = make_test_view();
+        view.event(
+            &w,
+            Event::Opened {
+                path: dir.clone(),
+                config: cfg.clone(),
+                pending: None,
+                completed: 0,
+                history: vec![],
+            },
+        );
+        view.event(
+            &w,
+            Event::Scoring(1, cfg.clone(), pool.clone(), LatestVisit::default()),
+        );
+        view.state = State::Pausing;
+        view.publish(&w);
+        assert!(!w.get_duck_can_edit());
+        assert!(w.get_duck_can_edit_workers());
+
+        view.adjust_workers(&w, 1).unwrap();
+        assert_eq!(
+            pool.snapshot().config,
+            WorkerConfig::Auto {
+                target_cpu_percent: 90,
+                max_workers: 0,
+            }
+        );
+        assert_eq!(Trainer::read_config(&dir).unwrap().target_cpu_percent, 90);
+
+        view.event(&w, Event::Paused);
+        view.publish(&w);
+        assert_eq!(w.get_duck_settings().row_data(5).unwrap(), "Auto 90%");
+    }
+
+    #[test]
+    fn crowded_header_badges_keep_run_status_visible_at_short_wide_viewports() {
+        let (w, _view) = make_test_view();
+        w.set_launcher_visible(true);
+        w.set_training_visible(true);
+        w.set_training_setup(false);
+        w.set_training_history(false);
+        w.set_duck_job(true);
+        w.set_training_status_code("pause_requested".into());
+        w.set_training_status("Pausing after this generation".into());
+        w.set_duck_curriculum_badge("2D Auto · T1 Overhangs (2/3→T2)".into());
+        w.set_duck_phase_badge("Stuck 23g · mut 500 · 17s/gen".into());
+        w.set_duck_phase_tone(2);
+        w.set_duck_system_visible(true);
+        w.set_duck_system_health_label("L 12.1 · 1.7G · 77°C".into());
+        w.set_duck_system_badge("CPU 76% · W 12/16 · 77°C".into());
+        w.show().unwrap();
+
+        for (width, height) in [(920u32, 600u32), (1024, 600), (1024, 768), (1440, 900)] {
+            w.window()
+                .set_size(slint::LogicalSize::new(width as f32, height as f32));
+            let snap = slint::ComponentHandle::window(&w).take_snapshot().unwrap();
+            let pad = if width >= 1440 { 22 } else { 18 };
+            // The right-aligned status pill ("Pausing after this generation")
+            // sits at the far right of the header; count warm amber text pixels
+            // across its ~220 px label span to ensure it was not crushed to "...".
+            let x0 = width.saturating_sub(pad + 225);
+            let x1 = width.saturating_sub(pad + 10);
+            let mut amber = 0usize;
+            let slice = snap.as_slice();
+            for y in 12..52 {
+                for x in x0..x1 {
+                    let p = slice[(y * width + x) as usize];
+                    if p.r > 210 && p.g > 180 && p.b > 120 {
+                        amber += 1;
+                    }
+                }
+            }
+            assert!(
+                amber > 450,
+                "Run status text should render untruncated at {width}×{height} (found {amber} bright amber pixels)"
+            );
+        }
     }
 }

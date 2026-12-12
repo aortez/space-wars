@@ -178,6 +178,7 @@ impl WorkerControl {
         // and cannot change the scheduler's sampling cadence.
         if s.started.is_none() && s.last_end.elapsed() >= SAMPLE_INTERVAL {
             s.cpu_percent = None;
+            s.system = SystemMetrics::default();
         }
         let elapsed = s.elapsed + s.started.map_or(Duration::ZERO, |t| t.elapsed());
         WorkerSnapshot {
@@ -286,6 +287,7 @@ impl EpisodePool {
             if s.last_end.elapsed() >= SAMPLE_INTERVAL {
                 s.sampler = cpu::Sampler::new();
                 s.cpu_percent = None;
+                s.system = s.sampler.sample_system();
                 s.last_sample = Instant::now();
                 if matches!(s.config, WorkerConfig::Auto { .. }) {
                     s.allowed = 1;

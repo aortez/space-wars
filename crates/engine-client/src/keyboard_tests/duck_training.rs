@@ -121,7 +121,17 @@ fn runs_from_another_build_are_deleted_and_this_builds_last_run_reopens() {
         );
     }
 
-    // The UI Stop button requires a second press within 3s to confirm.
+    // The UI Stop button requires a second press within 3s to confirm, and
+    // leaving the training screen via Back disarms it.
+    window.invoke_training_open();
+    assert!(ui_activation::activate(
+        &window,
+        "training.duck.stop_button"
+    ));
+    assert!(window.get_duck_stop_armed());
+    assert!(ui_activation::activate(&window, "training.back"));
+    assert!(!window.get_training_visible());
+    assert!(!window.get_duck_stop_armed());
     window.invoke_training_open();
     assert!(ui_activation::activate(
         &window,
