@@ -3746,11 +3746,14 @@ fn ceiling_moving_blocker(name: &'static str, renderer: &'static str) {
                 .as_ref()
                 .and_then(|d| d.duck.position_milli)
                 .expect("controlled solid remains present")[0];
+            // Use the actual span in millimeters. The entering pose is
+            // just inside the right edge, the crossing near the center.
+            // Leave room to coast while the client handles the pause.
+            let span = b - a;
             let reached = match stage {
-                0 => x > b + 16000,
-                1 => x < b - 4000,
-                2 => x < (a + b) / 2 + 4000,
-                3 => x > b + 16000,
+                0 | 3 => x > b + span / 2,
+                1 => x < b - span / 8,
+                2 => x < (a + b) / 2 + span / 8,
                 _ => unreachable!(),
             };
             if reached {
@@ -3786,9 +3789,8 @@ fn ceiling_moving_blocker(name: &'static str, renderer: &'static str) {
                 stage += 1;
                 stage_started = Instant::now();
             }
-            // The short released leases can stop against retained soil's real
-            // six-unit lip. Jump with the public East button, then steer during
-            // ordinary airborne physics; never synthesize contact or motion.
+            // A short press can stop at the lip of the retained soil.
+            // Jump with the public East button and steer in the air.
             let duck = &s.player_duck.as_ref().unwrap().duck;
             write_json(
                 &h.run_path().join("ceiling-moving-progress.json"),
@@ -3801,7 +3803,7 @@ fn ceiling_moving_blocker(name: &'static str, renderer: &'static str) {
                 stage_started.elapsed() < Duration::from_secs(30),
                 "controlled blocker made no stage progress; stage={stage}; see ceiling-moving-progress.json"
             );
-            if stage == 1 && duck.grounded && x < b + 10000 {
+            if stage == 1 && duck.grounded && x < b + span / 3 {
                 hops += 1;
                 assert!(hops <= 6, "bounded soil lip jump attempts");
                 ceiling_drive_input(h, spacewars_control::InputButton::East);
