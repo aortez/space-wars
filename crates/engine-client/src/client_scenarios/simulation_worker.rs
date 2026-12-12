@@ -8,7 +8,9 @@
 //!
 //! When the UI thread reports taking each picture, the worker also keeps its
 //! updates in step with those takes (see `Alignment`), so that every update
-//! has a whole display refresh to finish its picture in.
+//! has a whole display refresh to finish its picture in. After publishing an
+//! update, the worker lets the simulation do ahead what it can of the next
+//! (see `Simulation::prepare`), so that work no longer holds back a picture.
 
 use std::any::Any;
 use std::io;
@@ -87,6 +89,12 @@ pub(crate) trait Simulation: Send + 'static {
     /// Long work, such as building a frame, belongs before taking the lock.
     fn publish(&mut self, published: &Mutex<Self::Published>, after: Boundary);
 
+    /// Work toward the next update that reads only what the last one left.
+    /// The worker calls it after publishing an update and applying any
+    /// requests made meanwhile, when it would otherwise wait for the next
+    /// update. The next update must come out as it would without it.
+    fn prepare(&mut self) {}
+
     /// True once updates can no longer change the simulation, such as after a
     /// round ends. The worker then waits for commands as if paused.
     fn finished(&self) -> bool {
@@ -116,7 +124,8 @@ struct Control<C> {
     /// Commands accepted and applied; synchronous requests wait on these.
     queued: u64,
     applied: u64,
-    /// An update is advancing time. Pausing waits for its boundary.
+    /// An update, or the preparation after it, is under way. Pausing waits
+    /// for both to end.
     updating: bool,
     error: Option<String>,
     /// Test pacing: updates run only when requested, never by the clock.
@@ -393,14 +402,7 @@ fn run<S: Simulation>(simulation: &mut S, shared: &Shared<S>, dt: Duration, alig
             Next::Commands => {
                 let commands = std::mem::take(&mut control.commands);
                 drop(control);
-                let count = commands.len() as u64;
-                for command in commands {
-                    simulation.apply(command);
-                }
-                simulation.publish(&shared.published, Boundary::Commands);
-                let mut control = lock(&shared.control);
-                control.applied += count;
-                shared.changed.notify_all();
+                apply(simulation, shared, commands);
             }
             Next::Update { paced } => {
                 control.updating = true;
@@ -428,11 +430,43 @@ fn run<S: Simulation>(simulation: &mut S, shared: &Shared<S>, dt: Duration, alig
                         }
                     }
                 }
+                prepare(simulation, shared);
                 let mut control = lock(&shared.control);
                 control.updating = false;
                 shared.changed.notify_all();
             }
         }
+    }
+}
+
+/// Applies `commands` in order and publishes after them.
+fn apply<S: Simulation>(simulation: &mut S, shared: &Shared<S>, commands: Vec<S::Command>) {
+    let count = commands.len() as u64;
+    for command in commands {
+        simulation.apply(command);
+    }
+    simulation.publish(&shared.published, Boundary::Commands);
+    let mut control = lock(&shared.control);
+    control.applied += count;
+    shared.changed.notify_all();
+}
+
+/// After an update, has the simulation do ahead what it can of the next. The
+/// screen may be waiting on a request made during the update, so requests
+/// are applied first.
+fn prepare<S: Simulation>(simulation: &mut S, shared: &Shared<S>) {
+    let commands = {
+        let mut control = lock(&shared.control);
+        if control.mode == Mode::Stopped {
+            return;
+        }
+        std::mem::take(&mut control.commands)
+    };
+    if !commands.is_empty() {
+        apply(simulation, shared, commands);
+    }
+    if !simulation.finished() {
+        simulation.prepare();
     }
 }
 
@@ -715,6 +749,7 @@ fn wait_timeout_on<'a, T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
 
     /// Counts its updates and stops changing at `limit`.
     struct Counter {
@@ -813,6 +848,58 @@ mod tests {
             }
         );
         assert_eq!(worker.updates(), 3);
+    }
+
+    #[test]
+    fn a_request_made_during_an_update_is_applied_before_the_preparation() {
+        /// Logs its calls; each update waits for the test's release.
+        struct Ordered {
+            log: Vec<&'static str>,
+            started: mpsc::Sender<()>,
+            release: mpsc::Receiver<()>,
+        }
+        impl Simulation for Ordered {
+            type Command = ();
+            type Published = ();
+            const NAME: &'static str = "Ordered";
+            fn first_publication(&mut self) {}
+            fn update(&mut self, _dt: Duration) {
+                self.log.push("update");
+                self.started.send(()).unwrap();
+                self.release.recv().unwrap();
+            }
+            fn apply(&mut self, _command: ()) {
+                self.log.push("apply");
+            }
+            fn publish(&mut self, _published: &Mutex<()>, _after: Boundary) {}
+            fn prepare(&mut self) {
+                self.log.push("prepare");
+            }
+        }
+        let (started, update_started) = mpsc::channel();
+        let (release_update, release) = mpsc::channel();
+        let mut worker = SimulationWorker::spawn(
+            Ordered {
+                log: Vec::new(),
+                started,
+                release,
+            },
+            DT,
+        )
+        .unwrap();
+        worker.use_manual_pacing();
+        worker.set_paused(false);
+        // A request made while the update runs, which then finishes.
+        let requester = &worker;
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                update_started.recv().unwrap();
+                requester.submit((), false);
+                release_update.send(()).unwrap();
+            });
+            worker.advance(1);
+        });
+        assert_eq!(worker.stop().unwrap().log, ["update", "apply", "prepare"]);
     }
 
     #[test]
