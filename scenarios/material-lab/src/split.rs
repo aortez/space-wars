@@ -18,7 +18,7 @@ use serde::Serialize;
 pub const GAP: f32 = 1.0 / 16.0;
 pub const STRIKER_SPEED: f32 = 16.0;
 /// The striker's motion energy, 474, charges about a fifth of the whole wood.
-pub const STRIKER_MASS: f32 = 3.7;
+pub const STRIKER_VOLUME: f32 = 0.4625;
 /// The fragment takes the back quarter of the wood's volume.
 pub const FRACTION: f32 = 0.25;
 const VOLUME: f32 = 20.0;

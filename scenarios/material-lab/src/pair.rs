@@ -87,7 +87,7 @@ impl MaterialLabState {
         });
         Some(Pair {
             bodies,
-            initial_energy: setup.iter().map(|b| kinetic(b.mass, b.velocity)).sum(),
+            initial_energy: setup.iter().map(|b| kinetic(b.mass(), b.velocity)).sum(),
             numerical_defect: self.summary().charge_error
                 + self
                     .world

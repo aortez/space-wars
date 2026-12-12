@@ -198,8 +198,8 @@ fn platen(f: &mut RenderFrame, s: &MaterialLabState, a: &DynamicCompressionSumma
         ("Elastic energy", format!("{:.3}", a.elastic_energy)),
         ("Motion energy", format!("{:.3}", a.kinetic_energy)),
         ("Viscous loss", format!("{:.3}", a.viscous_loss)),
-        ("Gravity work", format!("{:.3}", a.gravity_work)),
-        ("Gravity impulse", format!("{:.3}", s.gravity_impulse())),
+        ("Load work", format!("{:.3}", a.gravity_work)),
+        ("Load impulse", format!("{:.3}", s.gravity_impulse())),
     ];
     if let Some(e) = &failure {
         rows.push(("Collapse loss", format!("{:.3}", e.dissipated())));
