@@ -29,12 +29,52 @@ impl Branch {
             )
         }
     }
+    /// A shoot catches snow on its actual fan. These massless surfaces
+    /// belong to the existing wood body, so an off-center hit also twists
+    /// that branch. The beam already includes the foliage's own mass.
+    fn snow_surfaces(&self, world: &mut PhysicsWorld, enabled: bool) {
+        let local = Frame::of(world, self.body);
+        let pose = self.frame(world);
+        let specs: Vec<_> = self
+            .foliage
+            .iter()
+            .filter(|t| enabled && t.role == Role::Shoot)
+            .enumerate()
+            .map(|(i, t)| {
+                let points = render::spray(self, pose, t)
+                    .into_iter()
+                    .map(|p| local.local(p))
+                    .collect();
+                ColliderSpec {
+                    density: 0.,
+                    friction: 1.0,
+                    solver_groups: crate::events::snow::CATCH,
+                    ..ColliderSpec::convex_polygon(
+                        ColliderId::new(self.body.entity, FOLIAGE, i as u16),
+                        points,
+                    )
+                }
+            })
+            .collect();
+        assert!(world.replace_colliders(self.body, FOLIAGE, &specs));
+    }
+
     fn beam(&self) -> Beam {
         Beam::new(self.shape.width, self.shape.width, self.shape.length)
     }
 }
 
 impl Evergreen {
+    pub(crate) fn catch_snow(&mut self, world: &mut PhysicsWorld, enabled: bool) {
+        if self.catches_snow == enabled {
+            return;
+        }
+        self.catches_snow = enabled;
+        for b in self.wood.values().filter(|b| !b.foliage.is_empty()) {
+            b.snow_surfaces(world, enabled);
+        }
+    }
+
     pub(super) fn place(&mut self, world: &mut PhysicsWorld, origin: Vec2) {
         let dirt = ColliderSpec {
             density: 1.6,
@@ -85,6 +125,7 @@ impl Evergreen {
             let shape = bed::wood_shape(cell, t, parent, &on);
             let foliage = on.into_iter().cloned().collect();
             if let Some(b) = self.wood.get_mut(&t.id) {
+                let changed = b.shape != shape || b.foliage != foliage;
                 b.foliage = foliage;
                 if b.shape != shape {
                     b.shape = shape;
@@ -99,6 +140,9 @@ impl Evergreen {
                             .reshape_connection(b.hinge(), b.beam())
                             .expect("wood only thickens");
                     }
+                }
+                if changed && self.catches_snow {
+                    b.snow_surfaces(world, true);
                 }
                 continue;
             }
@@ -146,6 +190,9 @@ impl Evergreen {
                     },
                 )
                 .expect("fresh wood hinge");
+            if self.catches_snow && !b.foliage.is_empty() {
+                b.snow_surfaces(world, true);
+            }
             self.wood.insert(t.id, b);
         }
     }

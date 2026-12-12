@@ -24,7 +24,7 @@ use engine_rapier::world::PhysicsId;
 use engine_water::{WaterConfig, WaterWorld};
 use fish::School;
 pub(crate) use fish::{Fish, Species};
-use navigation::Obstacle;
+pub(super) use navigation::Obstacle;
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
 pub const FILL_TICKS: u64 = 6 * 60;
@@ -185,39 +185,7 @@ impl AquariumEvent {
     pub fn synchronize(&mut self, display: DisplaySnapshot, segments: &mut [SegmentState]) {
         digits::apply_snapshot(segments, display);
         let mut obstacles = self.supports.clone();
-        let half = Vec2::new(self.layout.pitch * 0.4, self.layout.pitch * 0.4);
-        for segment in segments.iter().filter(|s| s.lit) {
-            for cell in segment.cells() {
-                let center = self.layout.cell_center(segment.id, cell);
-                obstacles.push(Obstacle {
-                    min: center - half,
-                    max: center + half,
-                });
-            }
-        }
-        // The blinking colon still has visible dim cells between flashes.
-        for y in COLON_ROWS {
-            let center = Vec2::new(
-                self.layout.face_origin.x + 15.0 * self.layout.pitch,
-                self.layout.face_origin.y + y * self.layout.pitch,
-            );
-            obstacles.push(Obstacle {
-                min: center - half,
-                max: center + half,
-            });
-        }
-        if let Some(label) = display.meridiem {
-            for glyph in crate::meridiem::Glyph::for_label(label) {
-                let half = Vec2::splat(self.layout.pitch * crate::meridiem::PIXEL_SIZE * 0.5);
-                for cell in glyph.cells() {
-                    let center = glyph.cell_center(self.layout, cell);
-                    obstacles.push(Obstacle {
-                        min: center - half,
-                        max: center + half,
-                    });
-                }
-            }
-        }
+        append_face_cells(&mut obstacles, self.layout, display, segments);
         self.glyphs.clear();
         self.glyphs
             .extend_from_slice(&obstacles[self.supports.len()..]);
@@ -422,6 +390,48 @@ impl AquariumEvent {
             drained_microunits: units(s.drained),
             reclaimed_microunits: units(s.reclaimed),
             water_limited_ticks: s.capacity_limited_ticks,
+        }
+    }
+}
+
+/// The lit font, both colon blocks and the meridiem in physical meters.
+pub(super) fn append_face_cells(
+    obstacles: &mut Vec<Obstacle>,
+    layout: Layout,
+    display: DisplaySnapshot,
+    segments: &[SegmentState],
+) {
+    let half = Vec2::new(layout.pitch * 0.4, layout.pitch * 0.4);
+    for segment in segments.iter().filter(|s| s.lit) {
+        for cell in segment.cells() {
+            let center = layout.cell_center(segment.id, cell);
+            obstacles.push(Obstacle {
+                min: center - half,
+                max: center + half,
+            });
+        }
+    }
+    // The blinking colon still has visible dim cells between flashes.
+    for y in COLON_ROWS {
+        let center = Vec2::new(
+            layout.face_origin.x + 15.0 * layout.pitch,
+            layout.face_origin.y + y * layout.pitch,
+        );
+        obstacles.push(Obstacle {
+            min: center - half,
+            max: center + half,
+        });
+    }
+    if let Some(label) = display.meridiem {
+        for glyph in crate::meridiem::Glyph::for_label(label) {
+            let half = Vec2::splat(layout.pitch * crate::meridiem::PIXEL_SIZE * 0.5);
+            for cell in glyph.cells() {
+                let center = glyph.cell_center(layout, cell);
+                obstacles.push(Obstacle {
+                    min: center - half,
+                    max: center + half,
+                });
+            }
         }
     }
 }

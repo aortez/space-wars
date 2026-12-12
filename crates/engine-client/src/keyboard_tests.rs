@@ -1150,14 +1150,14 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     assert_eq!(focus(), 8);
     key(&window, Key::Return);
     assert_eq!((adjusted.get(), played.get()), (Some((2, -1)), Some(8)));
-    // Up passes over the Visitors heading, and after Rain come Back and How
+    // Up passes over the Visitors heading, and after Snow come Back and How
     // often.
     window.set_ingame_clock_focus_index(12);
     key(&window, Key::UpArrow);
     assert_eq!(focus(), 10);
-    window.set_ingame_clock_focus_index(20);
+    window.set_ingame_clock_focus_index(21);
     key(&window, Key::DownArrow);
-    assert_eq!(focus(), 21);
+    assert_eq!(focus(), 22);
     key(&window, Key::DownArrow);
     assert_eq!(focus(), 0);
     // Back returns to the top page on Events. A on Look opens it, and A on
@@ -1218,7 +1218,7 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     key(&window, Key::Return);
     assert_eq!((page(), focus()), (Page::Start, 0));
     key(&window, Key::UpArrow);
-    assert_eq!(focus(), 13);
+    assert_eq!(focus(), 14);
     key(&window, Key::Return);
     assert_eq!((page(), focus()), (Page::Activities, 3));
     // More holds Controls, Restart, Return to Launcher and App Settings, then

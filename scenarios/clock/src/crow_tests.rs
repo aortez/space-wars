@@ -270,6 +270,7 @@ fn crow_only_schedule_blocks_duplicates_then_obeys_departure_cooldown() {
         coins: false,
         tanks: false,
         chess: false,
+        snow: false,
     };
     state.configure(settings);
     assert!(state.automatic_events_suspended());

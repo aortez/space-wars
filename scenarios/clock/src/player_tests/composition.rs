@@ -69,6 +69,7 @@ fn next_event_cycles_compatible_events_and_blocked_previews_do_not_evict_anythin
     settings.events.cell_swap = true;
     settings.events.grass = true;
     settings.events.coins = true;
+    settings.events.snow = true;
     state.configure(settings);
     let session = state.player_duck_state();
     for cycle in 0..3 {

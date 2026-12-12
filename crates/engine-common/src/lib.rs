@@ -804,10 +804,11 @@ pub enum ClockEventKind {
     Coins = 14,
     Tanks = 15,
     Chess = 16,
+    Snow = 17,
 }
 
 impl ClockEventKind {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Falling,
         Self::ColorCycle,
         Self::Meltdown,
@@ -825,6 +826,7 @@ impl ClockEventKind {
         Self::Coins,
         Self::Tanks,
         Self::Chess,
+        Self::Snow,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -846,6 +848,7 @@ impl ClockEventKind {
             Self::Coins => "coins",
             Self::Tanks => "tanks",
             Self::Chess => "chess",
+            Self::Snow => "snow",
         }
     }
 
@@ -868,8 +871,41 @@ impl ClockEventKind {
             Self::Coins => "Coins",
             Self::Tanks => "Tanks",
             Self::Chess => "Chess",
+            Self::Snow => "Snow",
         }
     }
+}
+
+/// Physical snow and the water it became. Areas are millionths of a square
+/// meter of meltwater, including the equivalent carried by frozen parcels.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockSnowState {
+    pub ticks: u64,
+    pub finished: bool,
+    pub interrupted: bool,
+    pub emitted: usize,
+    pub airborne: usize,
+    pub on_digits: usize,
+    pub on_floor: usize,
+    pub on_tree: usize,
+    pub on_actor: usize,
+    pub tree_load_kg: u64,
+    pub peak_tree_load_kg: u64,
+    pub shed: u64,
+    pub peak_live: usize,
+    pub peak_contacts: usize,
+    pub peak_water_parcels: usize,
+    pub throttled: u64,
+    pub deferred: u64,
+    pub admitted: u64,
+    pub frozen: u64,
+    pub exited: u64,
+    pub melted: u64,
+    pub pooled: u64,
+    pub in_flight: u64,
+    pub drained: u64,
+    pub reclaimed_water: u64,
+    pub reclaimed_snow: u64,
 }
 
 /// Automatic event selection. Explicit previews also work for disabled events.
@@ -893,6 +929,7 @@ pub struct ClockEvents {
     pub coins: bool,
     pub tanks: bool,
     pub chess: bool,
+    pub snow: bool,
 }
 
 impl Default for ClockEvents {
@@ -915,6 +952,7 @@ impl Default for ClockEvents {
             coins: true,
             tanks: true,
             chess: true,
+            snow: true,
         }
     }
 }
@@ -939,6 +977,7 @@ impl ClockEvents {
             ClockEventKind::Coins => self.coins,
             ClockEventKind::Tanks => self.tanks,
             ClockEventKind::Chess => self.chess,
+            ClockEventKind::Snow => self.snow,
         }
     }
 }

@@ -231,6 +231,7 @@ fn scheduled_meltdown_starts_without_an_extra_player_tick() {
         coins: false,
         tanks: false,
         chess: false,
+        snow: false,
     };
     state.configure(settings);
     ticks(&mut state, crate::events::COOLDOWN_TICKS as usize);

@@ -126,7 +126,10 @@ fn check_flock(state: &ClockState, context: &str) {
         );
         if crow.phase == Phase::Perched {
             assert!(
-                on_a_lit_cell(state, crow.target, *at),
+                on_a_lit_cell(state, crow.target, *at)
+                    || (state.event_kind() == Some(ClockEventKind::Snow)
+                        && crow::body::crow(crow.member as usize)
+                            .on_snow(state.arena.world().unwrap())),
                 "{context}: {crow:?}"
             );
         }
@@ -406,6 +409,7 @@ fn a_flock_carries_on_through_busy_requests_event_cycling_and_setting_changes() 
         coins: false,
         tanks: false,
         chess: false,
+        snow: false,
     };
     let mut settings = state.settings();
     settings.events = only(true, false);

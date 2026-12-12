@@ -3163,6 +3163,7 @@ mod tests {
                     | ClockEventKind::DigitSlide
                     | ClockEventKind::CellSwap
                     | ClockEventKind::Rain
+                    | ClockEventKind::Snow
                     | ClockEventKind::Crow
                     | ClockEventKind::Explosion
                     | ClockEventKind::Aquarium

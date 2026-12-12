@@ -32,6 +32,14 @@ pub(crate) const BUDGET: Population = Population {
     joints: MAX_WOOD + MAX_ROOTS,
 };
 
+const FOLIAGE: ColliderRole = ColliderRole::new(1);
+
+/// Needle fans already have optical polygons with tissue identities.
+/// Their temporary solver shapes must not shade their own receivers.
+pub(crate) fn needle_catcher(id: ColliderId) -> bool {
+    EVERGREEN.contains(&id.entity.value()) && id.role == FOLIAGE
+}
+
 const BALL: BodyId = body(0);
 const PLATE: BodyId = body(1);
 const HALF: Vec2 = Vec2::new(2.5, 3.5);
@@ -103,6 +111,7 @@ pub(crate) struct Evergreen {
     breaks: usize,
     growth: [u64; 3],
     queries: usize,
+    catches_snow: bool,
     wet: usize,
 }
 
@@ -186,6 +195,9 @@ impl ClockState {
         let mut tree = Evergreen::new(support)?;
         let world = self.arena.claim_resident(Owner::Evergreen, layout);
         tree.place(world, origin);
+        if matches!(self.active_event, Some(crate::events::ActiveEvent::Snow(_))) {
+            tree.catch_snow(world, true);
+        }
         self.evergreen = Some(tree);
         self.sync_event_schedule();
         Ok(())
@@ -326,6 +338,7 @@ impl Evergreen {
             breaks: 0,
             growth: [0; 3],
             queries: 0,
+            catches_snow: false,
             wet: 0,
         })
     }
