@@ -586,6 +586,7 @@ mod tests {
         };
         state.arena = Some(ClockArenaState {
             evergreen: None,
+            additional_evergreens: Vec::new(),
             accounting: ClockArenaAccounting {
                 claims: 3,
                 residents: 2,

@@ -1,4 +1,4 @@
-//! One resident evergreen. The arena owns all rigid motion, including
+//! One resident grove. The arena owns all rigid motion, including
 //! the soil around its roots. Tissue cells are in the root plate's
 //! resting frame, one meter apart as in Garden Lab.
 use crate::{
@@ -26,10 +26,16 @@ pub const MAX_ROOTS: usize = 35;
 pub const MAX_FOLIAGE: usize = 64;
 pub const MAX_TISSUES: usize = MAX_WOOD + MAX_ROOTS + MAX_FOLIAGE;
 pub const MAX_LIGHT_QUERIES: usize = MAX_FOLIAGE + tree::MAX_PROBES;
+/// One new seed per second. These rates apply only until the first snow.
+const START_RATES: [u64; 3] = [32, 28, 24];
+pub const MAX_TREES: usize = START_RATES.len();
+const CROWN_HEIGHT: f32 = 16.;
+const CROWN_RADIUS: f32 = 7.;
+const BODIES_PER_TREE: usize = MAX_WOOD + 2;
 pub(crate) const BUDGET: Population = Population {
-    bodies: MAX_WOOD + 2,
-    colliders: MAX_WOOD + 2,
-    joints: MAX_WOOD + MAX_ROOTS,
+    bodies: MAX_TREES * BODIES_PER_TREE,
+    colliders: MAX_TREES * BODIES_PER_TREE,
+    joints: MAX_TREES * (MAX_WOOD + MAX_ROOTS),
 };
 
 const FOLIAGE: ColliderRole = ColliderRole::new(1);
@@ -40,8 +46,6 @@ pub(crate) fn needle_catcher(id: ColliderId) -> bool {
     EVERGREEN.contains(&id.entity.value()) && id.role == FOLIAGE
 }
 
-const BALL: BodyId = body(0);
-const PLATE: BodyId = body(1);
 const HALF: Vec2 = Vec2::new(2.5, 3.5);
 const OFFSET: Vec2 = Vec2::new(0., -3.);
 /// The root collar is at grade. Only the half-meter of soil above it
@@ -49,12 +53,12 @@ const OFFSET: Vec2 = Vec2::new(0., -3.);
 /// below the bank, with the mass and anchors of the entire soil volume.
 const SURFACE: Vec2 = Vec2::new(HALF.x, (HALF.y + OFFSET.y) * 0.5);
 const SOIL_CENTER: Vec2 = Vec2::new(0., SURFACE.y - HALF.y);
-const fn body(slot: usize) -> BodyId {
-    BodyId::new(
-        PhysicsId::new(EVERGREEN.start + slot as u64),
-        BodyRole::PRIMARY,
-    )
+/// Each planting keeps its own range even if a neighbour leaves.
+fn root_body(slot: usize) -> u64 {
+    assert!(slot < MAX_TREES);
+    EVERGREEN.start + (slot * BODIES_PER_TREE) as u64
 }
+
 fn cell([x, y]: [i32; 2]) -> Vec2 {
     Vec2::new(x as f32, y as f32)
 }
@@ -70,13 +74,6 @@ impl Frame {
         Self {
             at: motion.position,
             angle: motion.angle,
-        }
-    }
-    fn soil(world: &PhysicsWorld) -> Self {
-        let surface = Self::of(world, BALL);
-        Self {
-            at: surface.point(SOIL_CENTER),
-            ..surface
         }
     }
     fn point(self, v: Vec2) -> Vec2 {
@@ -111,25 +108,55 @@ impl Branch {
 
 pub(crate) const GROW_TICKS: u64 = 10 * crate::FIXED_HZ as u64;
 
-/// The introduction owns the fast clock. Dropping it leaves the plant
-/// exactly where it was, even if another event interrupts growth.
+/// Only this event owns the remaining sites and the fast clock. An
+/// interruption leaves the trees already planted and cancels the rest.
 pub(crate) struct GrowIn {
     pub elapsed: u64,
-    ticks_per_second: u64,
+    sites: Vec<f32>,
 }
 
 impl GrowIn {
-    pub fn new(ticks_per_second: u64) -> Self {
-        Self {
-            elapsed: 0,
-            ticks_per_second,
+    fn new(layout: Layout, first: f32, seed: u64) -> Self {
+        // Bit zero chose the first bank. When headroom is tight, the
+        // two gaps are the only planting sites.
+        let count = MAX_TREES - ((seed >> 1) % MAX_TREES as u64) as usize;
+        let mut sites = vec![first];
+        if count > 1 {
+            if layout.floor_y + CROWN_HEIGHT > layout.digit_band()[0] {
+                sites.push(-first);
+            } else {
+                // Step in from the opposite entrance, keeping the left
+                // crown near the lamp outside the leading zero's shadow.
+                let inset = if first > 0. { 2. } else { 4. };
+                sites.push(-first + first.signum() * inset);
+                if count == 3 {
+                    // The leading zero on the hours can shade the same
+                    // patch all morning. The minutes keep opening gaps.
+                    let gap = layout.digit_origin(3).x - layout.pitch * 0.5;
+                    sites.push(gap + ((seed >> 3) % 3) as f32);
+                }
+            }
         }
+        Self { elapsed: 0, sites }
     }
 
-    fn step(&mut self, tree: &mut Evergreen, world: &mut PhysicsWorld) {
-        let ticks = |frame| frame * self.ticks_per_second / u64::from(crate::FIXED_HZ);
-        for _ in ticks(self.elapsed)..ticks(self.elapsed + 1) {
-            tree.grow_tick(world);
+    fn due(&self) -> Option<(usize, f32)> {
+        let hz = u64::from(crate::FIXED_HZ);
+        if self.elapsed == 0 || self.elapsed % hz != 0 {
+            return None;
+        }
+        let slot = (self.elapsed / hz) as usize;
+        Some((slot, *self.sites.get(slot)?))
+    }
+
+    fn step(&mut self, grove: &mut [Evergreen], world: &mut PhysicsWorld) {
+        let hz = u64::from(crate::FIXED_HZ);
+        for tree in grove {
+            let local = self.elapsed - tree.slot as u64 * hz;
+            let rate = START_RATES[tree.slot];
+            for _ in local * rate / hz..(local + 1) * rate / hz {
+                tree.grow_tick(world);
+            }
         }
         self.elapsed += 1;
     }
@@ -141,6 +168,7 @@ enum Planting {
 }
 
 pub(crate) struct Evergreen {
+    slot: usize,
     initial_age: u64,
     plants: Plants,
     tree: Tree,
@@ -188,9 +216,43 @@ pub struct EvergreenState {
     pub submerged_parts: usize,
 }
 
+fn site_clear(
+    world: Option<&PhysicsWorld>,
+    duck: Option<&crate::events::duck::DuckEvent>,
+    floor: f32,
+    x: f32,
+) -> bool {
+    // Leave room for the full crown before disturbing the bank.
+    if let Some(duck) = duck {
+        // A course can have a pit below an otherwise clear crown.
+        for offset in [-HALF.x, 0., HALF.x] {
+            if duck
+                .terrain
+                .support_at(x + offset)
+                .is_none_or(|y| (y - floor).abs() > 0.01)
+            {
+                return false;
+            }
+        }
+    }
+    world.is_none_or(|world| {
+        let top = floor + CROWN_HEIGHT;
+        let bottom = floor + 0.01;
+        world.current_cuboid_is_clear(
+            Vec2::new(x, (top + bottom) * 0.5),
+            0.,
+            Vec2::new(CROWN_RADIUS, (top - bottom) * 0.5),
+            CollisionGroups::ALL,
+            // The face catches snow only. On a shallow display the
+            // crown's narrow tip sits in a gap between these cells.
+            &[PhysicsId::new(
+                crate::arena::ids::canonical::SNOW_DIGITS.start,
+            )],
+        )
+    })
+}
+
 impl ClockState {
-    /// Advance just the newly planted resident. Neighbours keep their own
-    /// light, supply and elapsed time. Losing the plant ends its boost.
     pub(super) fn advance_grow_in(&mut self) -> bool {
         let Some(crate::events::ActiveEvent::Snow(storm)) = &mut self.active_event else {
             return false;
@@ -198,11 +260,25 @@ impl ClockState {
         let Some(growth) = &mut storm.growth else {
             return false;
         };
-        let Some(tree) = &mut self.evergreen else {
+        let Some(first) = self.grove.first() else {
             storm.growth = None;
             return false;
         };
-        growth.step(tree, self.arena.held_mut(Owner::Evergreen).unwrap());
+        let world = self.arena.held_mut(Owner::Evergreen).unwrap();
+        if let Some((slot, x)) = growth.due() {
+            // A visitor can enter after the first seed. Skip a newly
+            // occupied site without disturbing a tree that already grew.
+            let floor = Layout::new(self.config.aspect_ratio).floor_y;
+            if site_clear(Some(world), self.duck_visit.as_deref(), floor, x)
+                && let Ok(mut tree) =
+                    Evergreen::new(slot, first.tree.support.generation, Planting::Seed)
+            {
+                tree.place(world, Vec2::new(x, floor));
+                tree.catch_snow(world, true);
+                self.grove.push(tree);
+            }
+        }
+        growth.step(&mut self.grove, world);
         if growth.elapsed == GROW_TICKS {
             storm.growth = None;
         }
@@ -220,7 +296,9 @@ impl ClockState {
         // The top fits below the cabinet face. On shallower displays
         // the gap between the hours stays clear even with all cells lit.
         let outside = layout.bounds_min.x + layout.frame_width + 8.;
-        if layout.floor_y + 16.0 > layout.digit_band()[0] && outside + 7. > layout.face_origin.x {
+        if layout.floor_y + CROWN_HEIGHT > layout.digit_band()[0]
+            && outside + CROWN_RADIUS > layout.face_origin.x
+        {
             layout.digit_origin(1).x - layout.pitch * 0.5
         } else {
             outside
@@ -238,40 +316,22 @@ impl ClockState {
     }
 
     fn bank_clear(&self, x: f32) -> bool {
-        // Leave room for the full crown before disturbing the bank.
-        let floor = Layout::new(self.aspect_ratio()).floor_y;
-        if let Some(duck) = &self.duck_visit {
-            // A course can have a pit below an otherwise clear crown.
-            for offset in [-HALF.x, 0., HALF.x] {
-                if duck
-                    .terrain
-                    .support_at(x + offset)
-                    .is_none_or(|y| (y - floor).abs() > 0.01)
-                {
-                    return false;
-                }
-            }
-        }
-        self.arena.world().is_none_or(|world| {
-            let top = floor + 16.;
-            let bottom = floor + 0.01;
-            world.current_cuboid_is_clear(
-                Vec2::new(x, (top + bottom) * 0.5),
-                0.,
-                Vec2::new(7., (top - bottom) * 0.5),
-                CollisionGroups::ALL,
-                &[],
-            )
-        })
+        site_clear(
+            self.arena.world(),
+            self.duck_visit.as_deref(),
+            Layout::new(self.aspect_ratio()).floor_y,
+            x,
+        )
     }
 
-    pub(crate) fn plant_evergreen(&mut self, seed: u64) -> Result<(), Unavailable> {
+    pub(crate) fn plant_evergreen(&mut self, seed: u64) -> Result<GrowIn, Unavailable> {
         let x = self.seed_site(seed).ok_or(Unavailable::Placement)?;
-        self.plant_at(x, Planting::Seed)
+        self.plant_at(x, Planting::Seed)?;
+        Ok(GrowIn::new(Layout::new(self.aspect_ratio()), x, seed))
     }
 
     fn plant_at(&mut self, x: f32, planting: Planting) -> Result<(), Unavailable> {
-        if self.evergreen.is_some() {
+        if !self.grove.is_empty() {
             self.arena.count_refusal();
             return Err(Unavailable::Residents);
         }
@@ -284,25 +344,60 @@ impl ClockState {
             self.arena.count_refusal();
             return Err(Unavailable::Placement);
         }
-        let support = Support {
-            body: EVERGREEN.start,
-            generation: self.arena.accounting().granted + 1,
-        };
-        let mut tree = Evergreen::new(support, planting)?;
+        let mut tree = Evergreen::new(0, self.arena.accounting().granted + 1, planting)?;
         let world = self.arena.claim_resident(Owner::Evergreen, layout);
         tree.place(world, origin);
         if matches!(self.active_event, Some(crate::events::ActiveEvent::Snow(_))) {
             tree.catch_snow(world, true);
         }
-        self.evergreen = Some(tree);
+        self.grove.push(tree);
         self.sync_event_schedule();
         Ok(())
     }
 
+    /// The first surviving tree, including the single-tree lab fixture.
     pub fn evergreen(&self) -> Option<EvergreenState> {
-        let tree = self.evergreen.as_ref()?;
-        let world = self.arena.held(Owner::Evergreen)?;
-        let biology = tree.plants.observe();
+        Some(
+            self.grove
+                .first()?
+                .inspect(self.arena.held(Owner::Evergreen)?),
+        )
+    }
+
+    pub fn evergreens(&self) -> Vec<EvergreenState> {
+        self.grove
+            .iter()
+            .map(|tree| tree.inspect(self.arena.held(Owner::Evergreen).unwrap()))
+            .collect()
+    }
+}
+
+impl Evergreen {
+    fn body(&self, index: usize) -> BodyId {
+        BodyId::new(
+            PhysicsId::new(self.tree.support.body + index as u64),
+            BodyRole::PRIMARY,
+        )
+    }
+
+    fn ball(&self) -> BodyId {
+        self.body(0)
+    }
+
+    fn plate(&self) -> BodyId {
+        self.body(1)
+    }
+
+    fn soil(&self, world: &PhysicsWorld) -> Frame {
+        let surface = Frame::of(world, self.ball());
+        Frame {
+            at: surface.point(SOIL_CENTER),
+            ..surface
+        }
+    }
+
+    fn inspect(&self, world: &PhysicsWorld) -> EvergreenState {
+        let biology = self.plants.observe();
         let part = |body, tissue, half, attached, alive| Part {
             body,
             tissue,
@@ -312,19 +407,19 @@ impl ClockState {
             motion: world.motion(body).unwrap(),
             mass: world.body_mass(body).unwrap(),
         };
-        Some(EvergreenState {
-            imported: tree.imported.clone(),
-            age: tree.initial_age + biology.tick,
-            paid_growth: tree.growth,
-            ball: part(BALL, None, SURFACE, false, false),
+        EvergreenState {
+            imported: self.imported.clone(),
+            age: self.initial_age + biology.tick,
+            paid_growth: self.growth,
+            ball: part(self.ball(), None, SURFACE, false, false),
             plate: part(
-                PLATE,
-                Some(tree.imported.tissues[0]),
+                self.plate(),
+                Some(self.imported.tissues[0]),
                 Vec2::ZERO,
-                !tree.anchors.is_empty(),
-                tree.roots.iter().any(|t| t.health > 0),
+                !self.anchors.is_empty(),
+                self.roots.iter().any(|t| t.health > 0),
             ),
-            wood: tree
+            wood: self
                 .wood
                 .iter()
                 .map(|(&id, b)| {
@@ -337,22 +432,20 @@ impl ClockState {
                     )
                 })
                 .collect(),
-            anchors: tree
+            anchors: self
                 .anchors
                 .iter()
                 .map(|(&id, &joint)| (id, joint))
                 .collect(),
-            pulled: tree.pulled.len(),
-            breaks: tree.breaks,
-            fallen: tree.fallen,
-            light_queries: tree.queries,
-            submerged_parts: tree.wet,
+            pulled: self.pulled.len(),
+            breaks: self.breaks,
+            fallen: self.fallen,
+            light_queries: self.queries,
+            submerged_parts: self.wet,
             biology,
-        })
+        }
     }
-}
 
-impl Evergreen {
     pub(crate) fn summary(&self) -> engine_common::ClockEvergreen {
         let o = self.plants.observe();
         let mut reserves = [0; 3];
@@ -362,6 +455,7 @@ impl Evergreen {
             }
         }
         engine_common::ClockEvergreen {
+            body: self.tree.support.body,
             organism: self.imported.organism,
             age: self.initial_age + o.tick,
             living: o.tissues.iter().filter(|t| t.health > 0).count(),
@@ -416,7 +510,11 @@ impl Evergreen {
             .map_err(|_| Unavailable::Placement)
     }
 
-    fn new(support: Support, planting: Planting) -> Result<Self, Unavailable> {
+    fn new(slot: usize, generation: u64, planting: Planting) -> Result<Self, Unavailable> {
+        let support = Support {
+            body: root_body(slot),
+            generation,
+        };
         let mut config = plants::grass::physiology();
         config.max_tissues = MAX_TISSUES;
         // Every broken hinge may leave a separate living fragment.
@@ -444,6 +542,7 @@ impl Evergreen {
             Planting::Established => (Self::established(&mut plants, support)?, tree::GROWN_TICK),
         };
         Ok(Self {
+            slot,
             initial_age,
             plants,
             tree,

@@ -205,6 +205,9 @@ pub struct ClockArenaAccounting {
 /// nutrients, water and energy, in the plant runtime's integer units.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockEvergreen {
+    /// The tree's root ball in the shared arena. Organism IDs are local to a tree.
+    #[serde(default)]
+    pub body: u64,
     pub organism: u64,
     pub age: u64,
     pub living: usize,
@@ -230,6 +233,9 @@ pub struct ClockEvergreen {
 pub struct ClockArenaState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evergreen: Option<ClockEvergreen>,
+    /// Later plantings in the same grove, in planting order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_evergreens: Vec<ClockEvergreen>,
     pub accounting: ClockArenaAccounting,
     /// The owners holding the arena, in the order they claimed it.
     pub claims: Vec<ClockArenaClaim>,

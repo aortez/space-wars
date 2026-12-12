@@ -262,17 +262,17 @@ fn arena_side_walls_keep_falling_cell_geometry_inside_the_view() {
     }
 }
 
-/// At the end of an event only the resident tree and its floor may remain.
+/// At the end of an event only the resident grove and its floor may remain.
 pub(crate) fn assert_cleanup(state: &ClockState, kind: ClockEventKind) {
     if kind == ClockEventKind::Evergreen {
         assert_eq!(state.arena.owners(), [arena::Owner::Evergreen]);
-        let tree = state.evergreen().unwrap();
+        let trees = state.evergreens();
         let world = state.arena.world().unwrap();
         let floor = world
             .body_ids()
             .filter(|body| arena::ids::canonical::ARENA_FLOOR.contains(&body.entity.value()))
             .count();
-        let parts = tree.wood.len() + 2 + floor;
+        let parts = trees.iter().map(|t| t.wood.len() + 2).sum::<usize>() + floor;
         assert_eq!((state.body_count(), state.collider_count()), (parts, parts));
     } else {
         assert_eq!((state.body_count(), state.collider_count()), (0, 0));
@@ -281,9 +281,9 @@ pub(crate) fn assert_cleanup(state: &ClockState, kind: ClockEventKind) {
 
 /// Compare the entire face with a bare Clock, even after planting.
 pub(crate) fn bare_frame(state: &mut ClockState) -> RenderFrame {
-    let resident = state.evergreen.take();
+    let resident = std::mem::take(&mut state.grove);
     let frame = ClockScenario::render_frame(state);
-    state.evergreen = resident;
+    state.grove = resident;
     frame
 }
 
@@ -491,7 +491,7 @@ fn mixed_events_replay_schedule_color_and_physics_exactly() {
         assert_eq!(a.chess_state(), b.chess_state());
         assert_eq!(a.snow_state(), b.snow_state());
         if a.simulation_tick().is_multiple_of(60) {
-            assert_eq!(a.evergreen(), b.evergreen());
+            assert_eq!(a.evergreens(), b.evergreens());
         }
         if let Some(kind) = a.event_kind() {
             seen[kind as usize] = true;

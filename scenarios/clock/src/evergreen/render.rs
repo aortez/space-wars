@@ -24,9 +24,9 @@ fn block(frame: &mut RenderFrame, pose: Frame, half: Vec2, color: Color) {
 }
 impl Evergreen {
     fn draw_roots(&self, world: &PhysicsWorld, frame: &mut RenderFrame) {
-        let ball = Frame::soil(world);
+        let ball = self.soil(world);
         block(frame, ball, HALF, Color::rgb(0.35, 0.21, 0.13));
-        let roots = Frame::of(world, PLATE);
+        let roots = Frame::of(world, self.plate());
         for &(a, b) in &self.root_links {
             let normal = Vec2::new(b.y - a.y, a.x - b.x).normalized();
             draw(
@@ -66,7 +66,7 @@ impl Evergreen {
         }
         // The bank hides the roots. A low ridge of soil meets the trunk
         // and travels with the surface that supports it.
-        let soil = Frame::of(world, BALL);
+        let soil = Frame::of(world, self.ball());
         let Vec2 { x, y } = SURFACE;
         draw(
             frame,

@@ -4383,7 +4383,7 @@ recovery while allowing the intended drain closure below it.
 
 In Clock, open **Settings → Events → Snow**. Play works even when automatic
 snow is off. A storm can start on a bare floor or during a duck visit.
-Choose [Evergreen](#growing-an-evergreen) to grow a tree and see its first
+Choose [Evergreen](#growing-an-evergreen) to grow a grove and see its first
 storm. Snow alone leaves an empty bank empty. To start with the established
 tree from Garden Lab, launch the client with the tree fixture and open Clock.
 
@@ -4433,8 +4433,8 @@ panels have an 8 m maximum drop and a 1.8 m maximum half-gap. A visit that
 already owns the floor keeps its geometry. New panels favor the other entrance
 if a root ball blocks the chosen one and the other side is clear.
 
-The root ball and wood take the load directly. Up to 64 massless needle
-fans attach to the branches for the storm. Their shapes follow growth,
+The root balls and wood take the load directly. Up to 64 massless needle
+fans per tree attach to branches for the storm. Their shapes follow growth,
 motion and breakage. The solver applies the clump's weight once through
 those contacts. The same foliage supplies shade throughout the visit, and
 snow adds its own shadow. Dead wood can hold snow. A storm can leave the
@@ -4447,7 +4447,8 @@ falls with the square of the time left. The panels respond to that change
 before the event releases the floor, so the last step back to level is small.
 
 **Reading the result.** `clock state --json` keeps `snow` through cooldown
-and until the next storm or restart. `on_tree` includes supported stacks.
+and until the next storm or restart. `on_tree` counts clumps on all the
+trees, including supported stacks.
 `tree_load_kg` is their mass, while `shed` counts distinct clumps that
 dropped at least one clump height clear of the tree. The contact scan has
 a budget of 10,240 per tick. The water system has 384 parcel slots.
@@ -6693,18 +6694,18 @@ Known limits:
 
 ### Growing an evergreen
 
-Open Clock and choose **Events → Evergreen**. Watch the ground on either
-side of the face. One seed puts down roots, grows a trunk and fills out its
-branches. Ten seconds later the first snow falls. The tree stays when the
-snow melts. Later storms can leave it with broken branches.
+Open Clock and choose **Events → Evergreen**. Watch both banks. One to
+three conifers take root a second apart. Snow starts ten seconds after
+the first seed. The trees stay when it melts, along with any broken
+branches. The next storm falls on the same trees.
 
 | One second | Five seconds | Ten seconds |
 | --- | --- | --- |
-| ![First shoots](screenshots/clock/grow-picade-60.png) | ![Branches spreading out](screenshots/clock/grow-picade-300.png) | ![Crown before the first snow](screenshots/clock/grow-picade-600.png) |
+| ![First shoots](screenshots/clock/grow-picade-60.png) | ![Three saplings growing at different rates](screenshots/clock/grow-picade-300.png) | ![The grove before the first snow](screenshots/clock/grow-picade-600.png) |
 
-| Snow resting on the crown | The same tree after drainage |
+| Snow settling | After drainage |
 | --- | --- |
-| ![Snow on the tree and digits](screenshots/clock/grow-picade-1679.png) | ![The tree on level ground after the melt](screenshots/clock/grow-picade-3000.png) |
+| ![Snow on branches and digits](screenshots/clock/grow-picade-1679.png) | ![The grove back on level ground](screenshots/clock/grow-picade-3000.png) |
 
 With Clock open, the CLI can follow the first event from planting to snowfall.
 
@@ -6715,32 +6716,73 @@ spacewars-cli clock wait --event evergreen --phase snowing --timeout 15s
 spacewars-cli clock state --json
 ```
 
-**Placement.** The event seed picks which bank to try first. The root
-ball needs level ground and the crown needs a clear space 14 m across
-and 16 m high. If neither bank fits, Clock leaves the scene alone.
-The tree takes one resident slot. Events that need the whole floor clear,
-including Tanks, remain unavailable while it occupies the bank. Switch
-Evergreen off under **Settings → Events** to keep it out of future
-automatic selections. A restart clears the tree.
+**Placement.** The event seed picks a first bank and a count. The
+first seed needs a level site with room for a crown 14 m across and
+16 m high. If neither bank fits, Clock leaves the scene alone. On a
+roomy floor a second seed goes near the other edge, 2 m farther in
+on the left or 4 m on the right to leave the duck an entrance. The left
+crown stays close to its lamp. The third seed goes near the gap between
+the minute digits. Their changing shadows let light reach it through
+the morning, when the leading zero can shade one spot for hours.
+Shallow rooms like 16:9 have space for two tips in the gaps between
+digits. Clock checks the ground again as each seed comes due. A visitor
+can block a later seed without disturbing the trees already growing.
+
+The grove takes one resident slot. Events that need the whole floor
+clear, including Tanks, remain unavailable while it occupies the bank.
+Switch Evergreen off under **Settings → Events** to keep it out of future
+automatic selections. A restart clears the grove.
 
 **Growth.** Evergreen is periodic event 18. The first visit holds one
 event slot through 10 seconds of `growing` and the 40 seconds of
 [Snow](#snow-on-the-digits-and-evergreen). Its automatic reuse delay is
-45 seconds. The new conifer runs at 32 biology steps per second in full
-light. Roots touching soil have full water and nutrient availability.
-Garden Lab's conifer policy still decides where to grow and the plant
-pays for every tissue. The arena continues to step at 60 Hz. Grass and
+45 seconds. During establishment each seed gets full light and its roots
+have full water and nutrient availability where they touch soil. Garden
+Lab's conifer policy decides where to grow. Each tree pays for its own
+tissue. The arena steps once per frame for the whole grove. Grass and
 moss keep their ordinary pace and light.
 
-At step 320 the tree joins the ordinary six-second plant timer and uses
-the room's light and soil supply. Pausing stops both clocks. Interrupting
-growth leaves the sapling at its current age and ends the boost. Both
-Evergreen and Snow start directly with snowfall when a tree remains,
-even if only dead wood is left. Neither repairs the tree or tops up its
-reserves. In the CLI, `arena.evergreen` reports age and reserves across
-visits. The counters in `snow` start at zero and stay there through growth.
+| Planting | Starts at | Plant steps per second | Age when snow starts |
+| --- | --- | --- | --- |
+| First | 0 s | 32 | 320 |
+| Second | 1 s | 28 | 252 |
+| Third | 2 s | 24 | 192 |
 
-**Storm damage.** A workstation comparison grew a fresh tree at 12:34 for
+As the snow starts, all the trees join the six-second plant timer.
+Each samples the room's light through the same snapshot of the digits,
+wood, grass and needles before any tree grows. Each root ball draws on
+the soil supply. Pausing stops both clocks. Interrupting growth leaves
+each sapling at its current age and cancels any unplanted seeds.
+Evergreen and Snow start directly with snowfall while any tree remains,
+even if only dead wood is left. Neither repairs the trees or tops up
+their reserves.
+
+**Inspecting the grove.** The CLI lists the trees in planting order.
+In JSON, `arena.evergreen` is the first remaining tree. If there are
+more, `arena.additional_evergreens` lists them. Use `body` to follow
+a tree as other trees leave. The organism and tissue numbers are local
+to each tree. The counters in `snow` cover the whole grove. They start
+at zero and stay there through growth.
+
+**A day with the grove.** A workstation check started a storm at 12:34
+with seeds 42 and 43 on each of the four layouts below. Four more runs
+used seeds 7, 13, 19 and 25 on the 5:3 layout to check the left entrance.
+The 34 trees kept 1,654 of their 1,802 living wood segments attached
+through the storms. No joints broke during the last two seconds of
+cleanup or the two seconds that followed.
+
+After the storm the check advanced the reading once per minute, with
+ten biology steps and ten physics steps per minute, through the next
+12:34. All 34 trees still had living wood and needles. This tests a day
+of light and growth with less time for motion than on the shelf.
+On the 5:3 layout with seed 13 the second tree went from 54 attached
+wood segments to 33 during the storm and grew back to 45 by evening.
+Later break counts were sensitive to playback speed. From 07:30 to
+12:34 that tree had 12 more breaks. Replaying those hours with 12
+physics steps per plant step gave six more breaks. Both runs ended
+with 46 living wood segments attached and 14 living needle clusters.
+
+**Storm damage.** A single-tree comparison grew a fresh tree at 12:34 for
 each of six seeds (1, 9, 13, 31, 42 and 4242) on each of four layouts
 (4:3, 5:3, 16:9 and 3:5). Each run included two seconds after the floor
 returned to level. One broken joint can take several pieces of wood with
@@ -6772,7 +6814,7 @@ of plant time. Under the second hour digit it had yet to replace it
 after 90 minutes. The reading, lamp positions and shape of the crown
 all affect which tips get enough light.
 
-**First night.** A workstation check with seed 9 grew the tree at 22:00
+**First night.** Before the grove, a check with seed 9 grew one tree at 22:00
 and ran the storm at normal speed. From then on the check advanced the
 reading once per minute, with ten biology steps and ten physics steps
 per minute through 07:30. It sampled the lighting and plant response over
@@ -6852,19 +6894,21 @@ Completely dead wood retains its hinges, mass and any surviving root
 anchors. Broken branches keep their motion and their share of the stores.
 The arena still steps once per moving frame. A pause advances neither timer.
 
-**Limits.** One claim covers the ball, sensor plate, live wood and all
-fragments. A second admission returns `residents`, even after death.
-An occupied site returns `placement`. A resize translates the parts
-together. The whole claim is released when everything has fallen below
-the room or the run ends.
+**Limits.** The fixture uses a single tree. A second admission returns
+`residents`, even after death. An occupied site returns `placement`.
+The same arena claim covers the entire grove in the event. It reserves
+294 bodies, 294 colliders and 393 joints, with up to 192 extra needle
+colliders during snow. A resize translates the trees and fallen wood
+together. A tree that falls entirely below the room leaves on its own.
+The last one out releases the claim.
 
-| Work | Limit |
+| Work | Limit per tree |
 | --- | --- |
 | Wood, including shed and detached segments | 96 bodies over the stay, with at most 96 hinges |
 | Roots | 35 cells in the ball, at most 35 anchors |
 | Shoots and cones together | 64, including retained foliage on shed wood |
 | Tissue | 195 across all pieces, with the conifer policy's own 160 limit |
-| Arena reservation | 98 bodies, 98 colliders and 131 joints, available only to this owner |
+| Arena reservation | 98 bodies, 98 colliders and 131 joints |
 | Light per biological second | 64 living needle tips and 64 candidate sites, in batches of up to 64 |
 | Immersion per moving frame with water | One box query per solid, at most 97 |
 

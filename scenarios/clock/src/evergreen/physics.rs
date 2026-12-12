@@ -84,10 +84,10 @@ impl Evergreen {
                 inertia: mass * HALF.length_squared() / 3.,
             }),
             friction: 0.8,
-            ..ColliderSpec::cuboid(collider(BALL), SURFACE.x, SURFACE.y)
+            ..ColliderSpec::cuboid(collider(self.ball()), SURFACE.x, SURFACE.y)
         };
         assert!(world.insert_body(
-            BALL,
+            self.ball(),
             BodySpec {
                 kind: BodyKind::Dynamic,
                 position: origin + OFFSET - SOIL_CENTER,
@@ -153,7 +153,7 @@ impl Evergreen {
             }
             assert!(self.wood.len() + self.fallen < MAX_WOOD);
             let b = Branch {
-                body: body(2 + self.wood.len() + self.fallen),
+                body: self.body(2 + self.wood.len() + self.fallen),
                 parent: parent.id,
                 shape,
                 foliage,
@@ -163,7 +163,7 @@ impl Evergreen {
                 .wood
                 .get(&parent.id)
                 .map(|p| (p.body, p.frame(world)))
-                .unwrap_or_else(|| (PLATE, Frame::of(world, PLATE)));
+                .unwrap_or_else(|| (self.plate(), Frame::of(world, self.plate())));
             let center = frame.point(shape.rest.0);
             assert!(world.insert_body(
                 b.body,
@@ -177,9 +177,9 @@ impl Evergreen {
             ));
             // The boxes overlap at their hinges. Once a broken branch
             // has cleared this piece it can land on the rest of the tree.
-            world.join_piece(b.body.entity, PLATE.entity.value());
-            if holder == PLATE {
-                world.pass_through(b.body.entity, BALL.entity);
+            world.join_piece(b.body.entity, self.plate().entity.value());
+            if holder == self.plate() {
+                world.pass_through(b.body.entity, self.ball().entity);
             }
             let root = frame.point(cell(parent.cell));
             world
@@ -216,14 +216,14 @@ impl Evergreen {
                 mass_properties: Some(structure::root_mass(cell, Vec2::ZERO, roots)),
                 sensor: true,
                 collision_groups: CollisionGroups::NONE,
-                ..ColliderSpec::cuboid(collider(PLATE), 0.25, 0.25)
+                ..ColliderSpec::cuboid(collider(self.plate()), 0.25, 0.25)
             };
             if self.roots.is_empty() {
-                let origin = Frame::soil(world).point(-OFFSET);
-                assert!(world.insert_body(PLATE, dynamic(origin), &[plate]));
+                let origin = self.soil(world).point(-OFFSET);
+                assert!(world.insert_body(self.plate(), dynamic(origin), &[plate]));
             } else {
-                assert!(world.replace_colliders(PLATE, ColliderRole::PRIMARY, &[plate]));
-                world.refresh_mass_properties(PLATE);
+                assert!(world.replace_colliders(self.plate(), ColliderRole::PRIMARY, &[plate]));
+                world.refresh_mass_properties(self.plate());
             }
         }
         self.root_links = roots
@@ -240,8 +240,8 @@ impl Evergreen {
             world.remove_connection(*joint);
             false
         });
-        let plate = Frame::of(world, PLATE);
-        let ball = Frame::soil(world);
+        let plate = Frame::of(world, self.plate());
+        let ball = self.soil(world);
         for &(t, parent) in roots {
             let at = plate.point(cell(t.cell));
             if self.anchors.contains_key(&t.id)
@@ -251,7 +251,7 @@ impl Evergreen {
                 continue;
             }
             let joint = (1..=MAX_ROOTS as u32)
-                .map(|i| JointId::new(PLATE.entity, JointRole::new(i)))
+                .map(|i| JointId::new(self.plate().entity, JointRole::new(i)))
                 .find(|j| !world.contains_joint(*j))
                 .unwrap();
             let axis = parent
@@ -261,8 +261,8 @@ impl Evergreen {
                 .insert_anchor(
                     joint,
                     AnchorSpec {
-                        support: BALL,
-                        body: PLATE,
+                        support: self.ball(),
+                        body: self.plate(),
                         at,
                         axis,
                         connection: structure::root_grip(t.size),
@@ -284,7 +284,7 @@ impl Evergreen {
         use engine_rapier::buoyancy::{BuoyancyConfig, BuoyantBody};
         self.wet = 0;
         let Some(water) = water else { return };
-        for body in std::iter::once(BALL).chain(self.wood.values().map(|b| b.body)) {
+        for body in std::iter::once(self.ball()).chain(self.wood.values().map(|b| b.body)) {
             let report = BuoyantBody::apply_box_forces(
                 world,
                 body,
@@ -298,9 +298,17 @@ impl Evergreen {
         }
     }
 
+    pub(crate) fn remove(&self, world: &mut PhysicsWorld) {
+        for b in self.wood.values() {
+            world.remove_entity(b.body.entity);
+        }
+        world.remove_entity(self.plate().entity);
+        world.remove_entity(self.ball().entity);
+    }
+
     pub(crate) fn observe(&mut self, world: &mut PhysicsWorld, layout: Layout) -> bool {
         if self.wet != 0 {
-            world.clear_body_forces(BALL);
+            world.clear_body_forces(self.ball());
             for b in self.wood.values() {
                 world.clear_body_forces(b.body);
             }
@@ -312,10 +320,9 @@ impl Evergreen {
         if self.breaks > 0 {
             self.settle_fragments(world, below);
         }
-        // The rest of the owner leaves together. A standing dead tree
-        // still holds the claim, as does its root ball without the trunk.
-        Frame::soil(world).at.y + HALF.length() < below
-            && Frame::of(world, PLATE).at.y + 7. < below
+        // Retire this tree only when the entire assembly has left the room.
+        self.soil(world).at.y + HALF.length() < below
+            && Frame::of(world, self.plate()).at.y + 7. < below
             && self.wood.values().all(|b| {
                 world
                     .body_solid_bounds(b.body)
@@ -437,7 +444,7 @@ impl Evergreen {
             world,
             &TreeBody {
                 organism: self.imported.organism,
-                roots: PLATE,
+                roots: self.plate(),
                 foot: Vec2::ZERO,
                 up: Vec2::Y,
                 cell: 1.,

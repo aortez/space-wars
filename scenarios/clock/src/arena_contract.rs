@@ -1588,6 +1588,7 @@ fn arena_contract_publishes_what_each_owner_and_the_floor_have() {
         state.arena_state(),
         ClockArenaState {
             evergreen: None,
+            additional_evergreens: Vec::new(),
             accounting: ArenaAccounting::default(),
             claims: Vec::new(),
             floor: Population::NONE,

@@ -389,11 +389,19 @@ fn both_adapters_draw_the_evergreen_growing_and_staying() {
             }
             let frames = run.render_frames(RenderBackend::Raster, viewport);
             assert_eq!(frames, run.render_frames(RenderBackend::Vector, viewport));
-            let tree = run.state.evergreen().unwrap();
-            assert!(
-                tree.wood.iter().any(|part| part.alive && part.attached),
-                "{name} {tick}"
-            );
+            let trees = run.state.evergreens();
+            let count = match (target, name) {
+                (60, _) => 1,
+                (_, "wide") => 2,
+                _ => 3,
+            };
+            assert_eq!(trees.len(), count, "{name} {tick}");
+            for tree in trees {
+                assert!(
+                    tree.wood.iter().any(|part| part.alive && part.attached),
+                    "{name} {tick}"
+                );
+            }
             if let Some(dir) = std::env::var_os("SPACEWARS_CLOCK_ARTIFACTS") {
                 let dir = std::path::PathBuf::from(dir);
                 std::fs::create_dir_all(&dir).unwrap();
