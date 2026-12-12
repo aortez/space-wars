@@ -6834,6 +6834,53 @@ Later break counts were sensitive to playback speed. From 07:30 to
 physics steps per plant step gave six more breaks. Both runs ended
 with 46 living wood segments attached and 14 living needle clusters.
 
+**Repeated snow.** With other events off, a second check grew the grove at
+12:34 and sent snow every 4 hours 48 minutes, five storms per day including
+the first. Each storm minute ran all 3,600 physics steps. Between storms
+the reading advanced once a minute with ten plant steps and ten physics
+steps per minute. These are accelerated runs. They give the trees less
+time to sway between storms than they have on the shelf.
+
+All 17 trees in six four-day runs kept roots, living wood and needles.
+The counts below include new growth and exclude detached branches. The
+first four runs used seed 42.
+
+| Layout | Trees | Living wood before snow | Living wood after 20 storms | Needle clusters after 20 storms |
+| --- | ---: | ---: | ---: | ---: |
+| 4:3 | 3 | 157 | 141 | 119 |
+| 5:3 | 3 | 158 | 138 | 113 |
+| 16:9 | 2 | 108 | 100 | 81 |
+| 3:5 | 3 | 162 | 137 | 111 |
+| 5:3, seed 43 | 3 | 158 | 139 | 115 |
+| 5:3, four physics steps per plant step between storms | 3 | 158 | 143 | 120 |
+
+With just the first storm, the 5:3 grove on seed 42 ended day four
+with 156 living wood segments. More time for motion between storms
+also mattered. The youngest tree broke 15 joints at one physics step
+per plant step and three at four steps.
+
+Two longer runs repeated the 5:3 and 3:5 trials with seed 42 for
+12 days at one physics step per plant step between storms. All six
+trees still had live roots, wood and needles after 60 storms. The
+5:3 grove ended with 138 living wood segments and 113 needle clusters.
+The portrait grove had 136 and 109.
+
+The portrait run showed how much regrowth a count of living wood
+can hide. The left tree had 46 living segments before
+storm 50, 44 just after it and 48 within the next hour. By storm 53
+it had 45. Over that stretch 13 joints broke, several between storms,
+and the tree grew 22 new wood segments. Its lifetime count rose from
+63 to 85 of the 96 allowed.
+
+On day 12, three hours after the start of storm 56, the first sample
+at the limit showed 45 living wood segments and 34 needle clusters.
+There were 89 pieces of wood still in the room and seven that had
+left it. All 96 count against the allowance in
+[`Evergreen::develop`](../scenarios/clock/src/evergreen/biology.rs).
+That tree can keep living, but it cannot grow another wood segment.
+The next check is to replay that stretch with more physics steps
+between plant steps and track which joints break.
+
 **Storm damage.** A single-tree comparison grew a fresh tree at 12:34 for
 each of six seeds (1, 9, 13, 31, 42 and 4242) on each of four layouts
 (4:3, 5:3, 16:9 and 3:5). Each run included two seconds after the floor
