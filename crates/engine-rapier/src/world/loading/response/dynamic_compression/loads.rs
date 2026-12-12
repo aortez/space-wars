@@ -1,4 +1,4 @@
-//! Piecewise-constant normal gravity with one retained work/momentum history.
+//! Piecewise-constant normal loading with one retained work/momentum history.
 use super::*;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -113,7 +113,23 @@ impl History {
     }
 }
 
+enum Adjustment {
+    Gravity(f32),
+    Force(f32),
+}
+
 impl PhysicsWorld {
+    /// Replace the applied normal force on an enrolled platen over a fixed
+    /// support. Positive force presses into the layer. Negative force can
+    /// counterbalance the platen up to its weight. Gravity stays unchanged.
+    /// The net load shares the acceleration command's limits and history.
+    pub fn set_material_dynamic_compression_force(
+        &mut self,
+        force: f32,
+    ) -> Result<(), compression::CompressionRejection> {
+        self.change_compression_load(Adjustment::Force(force))
+    }
+
     /// Change normal gravity for an already active dynamic-compression history.
     ///
     /// Acceleration is along the admitted contact normal, with 0 <= mass*a <= 2Y
@@ -132,6 +148,10 @@ impl PhysicsWorld {
         &mut self,
         acceleration: f32,
     ) -> Result<(), compression::CompressionRejection> {
+        self.change_compression_load(Adjustment::Gravity(acceleration))
+    }
+
+    fn change_compression_load(&mut self, command: Adjustment) -> Result<(), R> {
         let saved = self
             .loading
             .as_ref()
@@ -140,6 +160,20 @@ impl PhysicsWorld {
         if saved.active().is_none() || !saved.valid_for(self) {
             return Err(R::StaleContinuation);
         }
+        let (scene, owner) = saved.active().unwrap();
+        let normal = Vector::new(scene.plates.normal[0], scene.plates.normal[1]);
+        let handle = self
+            .body_handle(scene.plates.bodies[0])
+            .ok_or(R::UnsupportedScene)?;
+        let acceleration = match command {
+            Adjustment::Gravity(g) if (0.0..=1e6).contains(&g) => {
+                g + self.raw.bodies[handle].user_force().dot(normal) / scene.mass
+            }
+            Adjustment::Force(force) if saved.history.moving.is_none() => {
+                self.raw.gravity.dot(normal) + force / scene.mass
+            }
+            _ => return Err(R::InvalidCommand),
+        };
         if !saved.history.accepts_acceleration(acceleration) {
             return Err(R::InvalidCommand);
         }
@@ -151,10 +185,8 @@ impl PhysicsWorld {
             return Err(R::Limit);
         }
         let mut next = saved.clone();
-        let (scene, owner) = saved.active().unwrap();
         let mut scene = scene.clone();
         scene.acceleration = acceleration;
-        let normal = Vector::new(scene.plates.normal[0], scene.plates.normal[1]);
         let pending_support = matches!(
             &saved.status,
             Status::Falling(a) | Status::ChangingLoad(a) if a.pending_support
@@ -176,12 +208,19 @@ impl PhysicsWorld {
         if !next.history.valid() {
             return Err(R::Numerical);
         }
-        self.raw.gravity = normal * acceleration;
+        match command {
+            Adjustment::Gravity(g) => self.raw.gravity = normal * g,
+            Adjustment::Force(force) => {
+                let driver = &mut self.raw.bodies[handle];
+                driver.reset_forces(false);
+                driver.add_force(normal * force, false);
+            }
+        }
         self.loading.as_mut().unwrap().dynamic_compression = Some(next);
         Ok(())
     }
 
-    /// Integral of normal weight over elapsed time, including all load changes.
+    /// Integral of the net normal load over elapsed time, including all load changes.
     /// Together with reaction impulse and initial momentum this closes the
     /// momentum balance. Retained even after continuation is invalidated.
     pub fn material_dynamic_compression_gravity_impulse(&self) -> Option<f64> {
