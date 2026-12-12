@@ -86,6 +86,7 @@ default-filter = '''
         | test(=spacewars_terrain::material_travel_launch_pause_restart_and_both_renderers)
         | test(=spacewars_terrain::planetary_tank_drive_and_pause_smoke)
         | test(=spacewars_terrain::spacewars_terrain_launch_pause_restart_and_both_renderers)
+        | test(=stations::stations_require_approval_and_track_three_clients_across_page_changes)
         | test(=terrain_lab::scorched_earth_launch_pause_restart_and_both_renderers)
         | test(=terrain_lab::terrain_grains_launch_pause_restart_and_both_renderers)
         | test(=terrain_lab::terrain_lab_launch_pause_restart_and_both_renderers)

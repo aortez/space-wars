@@ -1,0 +1,76 @@
+# Stations on a home network
+
+Open **App Settings → Stations** on both devices. Choose the other station by
+name. The person there checks the request and presses **Accept** or **Decline**.
+A request expires after a minute. Only accept requests you expect. Display
+names and saved addresses do not prove identity, and the connection is
+unencrypted. Use a trusted home network.
+
+The station that accepts hosts the session. A third station can ask that host
+to join. If the host is playing or showing the Clock, a notice directs the
+person to Stations. The request cannot open a menu, pause a game or start a
+scenario. This page establishes the session. Individual games still need
+their own multiplayer support.
+
+**Back** keeps a connected session. **Leave session** on the host disconnects
+everyone. A guest can leave on its own. Losing the host ends the session. A
+fresh connection always needs another press.
+
+## Finding stations
+
+Linux clients use the Avahi daemon through `avahi-browse` and
+`avahi-publish-service`. The host advertises `_spacewars._tcp` while it can
+take a guest. A guest or a full host withdraws its advertisement and closes
+its listener. With Stations closed and no session, the client has no station
+sockets. The default port is TCP 43587. This first implementation accepts
+private and link-local IPv4 addresses.
+
+Each client keeps up to twelve recent peers in `recent-stations.json` beside
+its settings. If discovery is unavailable, use a saved entry. To configure
+a station before its first connection, create `stations.toml` in the same
+directory. All fields are optional.
+
+- `name` defaults to the short hostname on Linux. Choose a distinct name of
+  up to 32 ASCII letters, digits, hyphens or underscores, starting with a
+  letter or digit.
+- `port` selects a listening port from 1024 through 65535.
+- Each of up to twenty `[[saved]]` tables has a `name` and an `address` string containing
+  the peer's IPv4 address and port, separated by a colon.
+- `loopback_only = true` restricts local tests to the same computer and
+  disables Avahi. Use separate configuration directories and ports.
+
+Keep these files on the device. A saved address changes neither the version
+check nor the requirement to accept on the host.
+
+## Session behavior
+
+Each guest has one ordered TCP connection to the host. Both ends send a
+versioned greeting first. On mismatch both identify the older station.
+The host publishes a numbered membership list for every join or departure.
+Readers reject invalid ordering, duplicate names and records over 1024 bytes.
+The wire format currently carries only session messages. Scenario payloads,
+frame inputs and replaceable pictures are separate follow-up work.
+
+On the kiosk the Stations worker takes the OS manager's renewable setup hold
+before opening a socket. It releases the hold after closing the session and
+its Avahi helpers. The idle probe still counts every listener. Automatic
+installation sees no idle time while the page is open or a session is active.
+
+## Checks
+
+The control API exposes `launcher.stations` and `pause.stations`. Activate
+`settings.stations` from App Settings. Read the current controls for the
+join or response ID. A response belongs to one request.
+
+Run the three-client test on Linux with a virtual display.
+
+```sh
+xvfb-run -a cargo test --locked -p engine-client --test ui_control_functional -- --ignored stations::
+```
+
+This uses saved addresses on loopback. On hardware, repeat with Avahi on
+each pair of devices. Verify that a third station can join, both guests
+notice host loss, and the listener disappears after the last session and
+page close. Check Wi-Fi retention in partial offline mode, automatic
+installation deferral and subsequent idle detection. Exercise both renderers
+and the physical controls on each screen.

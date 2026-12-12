@@ -47,6 +47,14 @@ pub(crate) fn activate(window: &MainWindow, control_id: &str) -> bool {
         window.invoke_training_command(control_id.into());
         return true;
     }
+    if window.get_stations_visible()
+        && crate::station_controls::inventory(window)
+            .iter()
+            .any(|control| control.id == control_id && control.enabled)
+    {
+        window.invoke_stations_command(control_id.into());
+        return true;
+    }
     if window.get_network_visible()
         && crate::network_controls::inventory(window)
             .iter()
@@ -171,6 +179,7 @@ fn activation_target(
         "settings.device-info" => sound(3, UiAction::Confirm),
         "settings.autostart" => sound(4, UiAction::Confirm),
         "settings.controllers" => sound(7, UiAction::Confirm),
+        "settings.stations" => sound(10, UiAction::Confirm),
         "settings.network" => sound(8, UiAction::Confirm),
         "settings.updates" => sound(9, UiAction::Confirm),
         "sound.back" => sound(5, UiAction::Confirm),

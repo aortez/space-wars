@@ -1626,6 +1626,7 @@ fn ui_state(
         device_info: window.get_device_info_visible(),
         controllers: window.get_controllers_visible(),
         network: window.get_network_visible(),
+        stations: window.get_stations_visible(),
         autostart: window.get_autostart_settings_visible(),
         launcher: window.get_launcher_visible(),
         training: window.get_training_visible(),
@@ -1702,6 +1703,8 @@ fn ui_state(
                 Vec::new()
             },
             network_focus: window.get_network_focus_index(),
+            station_controls: crate::station_controls::inventory(window),
+            station_focus: window.get_stations_focus_index(),
             device_info_controls: if matches!(screen, UiScreen::LauncherInfo | UiScreen::PauseInfo)
             {
                 crate::device_info::inventory(window)

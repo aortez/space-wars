@@ -1,0 +1,134 @@
+use super::*;
+use std::io::Write;
+use std::time::Instant;
+
+fn station(name: &str) -> Station {
+    Station {
+        name: name.into(),
+        address: Address::new(Ipv4Addr::LOCALHOST, 43587),
+    }
+}
+
+fn peer(session: &mut Session, outgoing: bool) -> TcpStream {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (socket, _) = listener.accept().unwrap();
+    session
+        .attach(socket, station("Peer"), &station("Here"), outgoing)
+        .unwrap();
+    stream
+}
+
+fn pump(session: &mut Session, until: impl Fn(&Session) -> bool) {
+    let start = Instant::now();
+    while !until(session) {
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{}",
+            session.status
+        );
+        session.tick(&station("Here"));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+const HELLO: &str = r#"{"type":"hello","name":"Peer","port":43587,"version":1}"#;
+
+#[test]
+fn untrusted_input_cannot_admit_a_station() {
+    for data in [
+        "not JSON\n".into(),
+        "a".repeat(1024),
+        "{\"type\":\"join\"}\n".into(),
+        format!("{HELLO}\n{HELLO}\n"),
+        format!("{HELLO}\n{{\"type\":\"members\",\"revision\":1,\"names\":[\"Peer\",\"Here\"]}}\n"),
+        format!("{HELLO}\n{{\"type\":\"start_scenario\"}}\n"),
+        format!("{}\n", HELLO.replace("Peer", "bad\\nname")),
+        format!("{}\n", HELLO.replace("43587", "80")),
+        format!("{}\n", HELLO.replace("Peer", &"b".repeat(33))),
+    ] {
+        let mut session = Session::default();
+        let mut socket = peer(&mut session, false);
+        socket.write_all(data.as_bytes()).unwrap();
+        pump(&mut session, Session::idle);
+        assert!(session.request().is_none());
+        assert!(session.members().is_empty());
+        assert!(session.accepted.is_none());
+    }
+}
+
+#[test]
+fn both_directions_name_the_older_station_before_join() {
+    for guest in [true, false] {
+        for (version, older) in [(0, "Peer"), (2, "Here")] {
+            let mut session = Session::default();
+            let mut socket = peer(&mut session, guest);
+            writeln!(
+                socket,
+                "{}",
+                HELLO.replace("version\":1", &format!("version\":{version}"))
+            )
+            .unwrap();
+            pump(&mut session, Session::idle);
+            assert_eq!(session.status, format!("{older} needs an update"));
+            assert!(session.members().is_empty());
+        }
+    }
+}
+
+#[test]
+fn earlier_confirmation_does_not_admit_a_replacement() {
+    let mut session = Session::default();
+    let join = format!("{HELLO}\n{{\"type\":\"join\"}}\n");
+    let mut first = peer(&mut session, false);
+    first.write_all(join.as_bytes()).unwrap();
+    pump(&mut session, |s| s.request().is_some());
+    let old = session.request().unwrap().0;
+    session.decide(old, false, &station("Here"));
+    let mut second = peer(&mut session, false);
+    second.write_all(join.as_bytes()).unwrap();
+    pump(&mut session, |s| s.request().is_some());
+    session.decide(old, true, &station("Here"));
+    assert!(session.members().is_empty());
+    assert_ne!(session.request().unwrap().0, old);
+}
+
+#[test]
+fn ordered_membership_is_host_only_and_cannot_skip_or_replay() {
+    for revision in [0, 1, 3] {
+        let mut session = Session::default();
+        let mut socket = peer(&mut session, true);
+        let roster =
+            |n| format!("{{\"type\":\"members\",\"revision\":{n},\"names\":[\"Peer\",\"Here\"]}}");
+        writeln!(socket, "{HELLO}\n{}", roster(1)).unwrap();
+        pump(&mut session, |s| s.members().len() == 2);
+        writeln!(socket, "{}", roster(revision)).unwrap();
+        pump(&mut session, Session::idle);
+        assert!(session.members().is_empty());
+    }
+}
+
+#[test]
+fn saved_addresses_are_local_and_capped() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stations.toml");
+    for text in [
+        "port = 80",
+        "name = 'bad name'",
+        "x = true",
+        "[[saved]]\nname = 'Other'\naddress = '127.0.0.1:3456'",
+    ] {
+        std::fs::write(&path, text).unwrap();
+        assert!(Room::open(dir.path().into()).is_err());
+    }
+    std::fs::write(&path, "loopback_only = true").unwrap();
+    let mut room = Room::open(dir.path().into()).unwrap();
+    for n in 1..=20 {
+        let mut other = station(&format!("Guest{n}"));
+        other.address.set_port(4000 + n);
+        room.remember(other).unwrap();
+    }
+    let room = Room::open(dir.path().into()).unwrap();
+    assert_eq!(room.saved.len(), 12);
+    assert_eq!(room.saved[0].name, "Guest20");
+}

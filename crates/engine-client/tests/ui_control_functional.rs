@@ -54,6 +54,8 @@ mod controllers;
 
 #[path = "ui_control_functional/network.rs"]
 mod network;
+#[path = "ui_control_functional/stations.rs"]
+mod stations;
 
 #[path = "ui_control_functional/performance.rs"]
 mod performance;

@@ -1005,6 +1005,20 @@ export component MainWindow inherits Window {
     callback updates-automatic-adjust(int, int);
     callback updates-automatic-close();
     in-out property <bool> sound-visible: false;
+    in-out property <bool> stations-visible: false;
+    in property <bool> stations-active;
+    in property <string> stations-notice;
+    in property <string> stations-name;
+    in property <string> stations-status;
+    in property <[NetworkRow]> stations-rows;
+    in-out property <int> stations-focus-index: 0;
+    callback stations-open();
+    callback stations-command(string);
+    callback stations-visibility-changed();
+    changed stations-visible => {
+        root.stations-visibility-changed();
+        launcher-shortcuts.focus();
+    }
     in-out property <bool> network-visible: false;
     in-out property <int> network-focus-index: 0;
     in property <[NetworkRow]> network-rows;
@@ -1217,6 +1231,7 @@ export component MainWindow inherits Window {
             root.device-info-visible = false;
             root.controllers-visible = false;
             root.network-visible = false;
+            root.stations-visible = false;
         }
         launcher-shortcuts.focus();
     }
@@ -3633,7 +3648,7 @@ export component MainWindow inherits Window {
         }
     }
 
-    if root.sound-visible && !root.updates-visible && !root.network-visible && !root.controllers-visible && !root.device-info-visible && !root.autostart-settings-visible && (root.launcher-visible || root.ingame-menu-visible): Rectangle {
+    if root.sound-visible && !root.updates-visible && !root.stations-visible && !root.network-visible && !root.controllers-visible && !root.device-info-visible && !root.autostart-settings-visible && (root.launcher-visible || root.ingame-menu-visible): Rectangle {
         width: parent.width;
         height: parent.height;
         background: #050514;
@@ -3650,11 +3665,11 @@ export component MainWindow inherits Window {
                 x: 24px; y: 82px; width: parent.width - 48px; height: parent.height - 214px;
                 viewport-width: self.width;
                 viewport-height: settings-body.height;
-                property <int> focused-item: root.sound-focus-index == 9 ? 7 : root.sound-focus-index == 8 ? 6 : root.sound-focus-index == 7 ? 5 : root.sound-focus-index == 5 || root.sound-focus-index == 6 ? -1 : root.sound-focus-index;
+                property <int> focused-item: root.sound-focus-index == 9 ? 8 : root.sound-focus-index == 10 ? 7 : root.sound-focus-index == 8 ? 6 : root.sound-focus-index == 7 ? 5 : root.sound-focus-index == 5 || root.sound-focus-index == 6 ? -1 : root.sound-focus-index;
                 property <length> row-height: parent.row-height;
                 property <length> scroll-limit: Math.max(0px, self.viewport-height - self.height);
                 function reveal-focus() {
-                    if self.focused-item >= 0 && self.focused-item < 8 {
+                    if self.focused-item >= 0 && self.focused-item < 9 {
                         let top = self.focused-item * (self.row-height + 10px);
                         let bottom = top + self.row-height;
                         if -self.viewport-y > top { self.viewport-y = -top; }
@@ -3667,7 +3682,7 @@ export component MainWindow inherits Window {
                 init => { self.reveal-focus(); }
                 settings-body := Rectangle {
                     x: 0px; y: 0px;
-                    width: settings-scroll.width; height: 8 * settings-scroll.row-height + 70px;
+                    width: settings-scroll.width; height: 9 * settings-scroll.row-height + 80px;
                     VolumeRow {
                         x: 0px; y: 0px;
                         width: parent.width; height: settings-scroll.row-height;
@@ -3714,6 +3729,12 @@ export component MainWindow inherits Window {
                     SettingsRow {
                         y: 7 * (settings-scroll.row-height + 10px);
                         width: parent.width; height: settings-scroll.row-height;
+                        label: "Stations"; navigation: true; selected: root.sound-focus-index == 10;
+                        activated => { root.stations-open(); }
+                    }
+                    SettingsRow {
+                        y: 8 * (settings-scroll.row-height + 10px);
+                        width: parent.width; height: settings-scroll.row-height;
                         label: "Updates"; navigation: true; selected: root.sound-focus-index == 9;
                         activated => { root.updates-open(); }
                     }
@@ -3755,6 +3776,41 @@ export component MainWindow inherits Window {
                 text: "Retry Save";
                 selected: root.sound-focus-index == 6;
                 activated => { root.sound-retry(); }
+            }
+        }
+    }
+
+    if root.stations-visible && root.sound-visible && (root.launcher-visible || root.ingame-menu-visible): Rectangle {
+        width: parent.width; height: parent.height; background: #050514;
+        TouchArea { width: parent.width; height: parent.height; }
+        MenuPage {
+            available-width: parent.width; available-height: parent.height;
+            height: Math.min(self.available-height - 24px, 680px);
+            heading: "Stations";
+            subtitle: root.stations-name == "" ? "Local network" : "This station · " + root.stations-name;
+            hint: "Up / Down select · A / Enter confirm · B / Esc back";
+            Text {
+                x: 24px; y: 82px; width: parent.width - 48px; height: 76px;
+                text: root.stations-status; color: #d8e8f8; font-size: 16px;
+                wrap: word-wrap; overflow: elide;
+            }
+            Flickable {
+                x: 24px; y: 164px; width: parent.width - 48px; height: parent.height - 202px;
+                viewport-width: self.width; viewport-height: root.stations-rows.length * 60px;
+                property <int> focused: root.stations-focus-index;
+                property <length> limit: Math.max(0px, self.viewport-height - self.height);
+                function reveal() {
+                    let top = self.focused * 60px;
+                    self.viewport-y = Math.max(-self.limit, Math.min(0px, -top, Math.max(self.viewport-y, self.height - top - 52px)));
+                }
+                changed focused => { self.reveal(); }
+                changed limit => { self.reveal(); }
+                for row[index] in root.stations-rows: MenuButton {
+                    x: 0px; y: index * 60px; width: parent.width; height: 52px;
+                    text: row.label; detail: row.detail;
+                    selected: root.stations-focus-index == index;
+                    activated => { root.stations-command(row.id); }
+                }
             }
         }
     }
@@ -4231,6 +4287,15 @@ export component MainWindow inherits Window {
                 text: "Back"; selected: root.updates-automatic-focus == 2;
                 activated => { root.updates-automatic-close(); }
             }
+        }
+    }
+
+    if root.stations-notice != "" && !root.stations-visible && !root.updates-visible && !root.install-fenced: Rectangle {
+        width: parent.width; height: 56px; background: #101827ec;
+        Text {
+            x: 12px; width: parent.width - 24px; height: parent.height;
+            text: root.stations-notice; color: #d7efff; font-size: 15px;
+            horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap;
         }
     }
 

@@ -60,6 +60,8 @@ pub enum UiScreen {
     LauncherControllers,
     #[serde(rename = "launcher.network")]
     LauncherNetwork,
+    #[serde(rename = "launcher.stations")]
+    LauncherStations,
     #[serde(rename = "launcher.settings")]
     LauncherSettings,
     #[serde(rename = "launcher.clock-look")]
@@ -86,6 +88,8 @@ pub enum UiScreen {
     PauseControllers,
     #[serde(rename = "pause.network")]
     PauseNetwork,
+    #[serde(rename = "pause.stations")]
+    PauseStations,
     #[serde(rename = "pause.controls")]
     PauseControls,
     /// The Clock's More page: Controls, Restart, Return to Launcher and App
@@ -127,6 +131,7 @@ impl UiScreen {
             Self::LauncherAutostart => "launcher.autostart",
             Self::LauncherControllers => "launcher.controllers",
             Self::LauncherNetwork => "launcher.network",
+            Self::LauncherStations => "launcher.stations",
             Self::LauncherSettings => "launcher.settings",
             Self::LauncherClockLook => "launcher.clock-look",
             Self::LauncherClockEvents => "launcher.clock-events",
@@ -140,6 +145,7 @@ impl UiScreen {
             Self::PauseAutostart => "pause.autostart",
             Self::PauseControllers => "pause.controllers",
             Self::PauseNetwork => "pause.network",
+            Self::PauseStations => "pause.stations",
             Self::PauseControls => "pause.controls",
             Self::PauseMore => "pause.more",
             Self::PausePlay => "pause.play",
@@ -169,6 +175,7 @@ impl UiScreen {
                 | Self::LauncherClockFonts
                 | Self::LauncherClockLook
                 | Self::LauncherNetwork
+                | Self::LauncherStations
                 | Self::LauncherSettings
                 | Self::LauncherControls
                 | Self::LauncherTouchTest

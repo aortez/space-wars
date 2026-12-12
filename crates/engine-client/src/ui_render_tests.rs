@@ -2163,3 +2163,62 @@ fn menu_lifecycles_match_full_repaints_and_preserve_root_state() {
         }
     }
 }
+
+#[test]
+fn stations_request_keyboard_and_touch_on_cabinet_and_clock_layouts() {
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+    let windows = Rc::new(RefCell::new(Vec::new()));
+    slint::platform::set_platform(Box::new(TestPlatform(windows.clone()))).unwrap();
+    let ui = MainWindow::new().unwrap();
+    crate::install_ui_navigation(&ui);
+    crate::install_keyboard_navigation(&ui, crate::input::new_shared_input().0);
+    let pressed = Rc::new(RefCell::new(String::new()));
+    let result = pressed.clone();
+    ui.on_stations_command(move |id| *result.borrow_mut() = id.to_string());
+    ui.show().unwrap();
+    ui.set_launcher_visible(true);
+    ui.set_sound_visible(true);
+    ui.set_stations_visible(true);
+    for (width, height) in [(800, 480), (1024, 768), (480, 800)] {
+        windows.borrow()[0].set_size(PhysicalSize::new(width, height));
+        crate::station_controls::publish(
+            &ui,
+            &crate::stations::View {
+                name: "Arcade".into(),
+                request: Some((7, "Clock".into())),
+                ..Default::default()
+            },
+        );
+        ui.set_stations_focus_index(0);
+        for key in [Key::DownArrow, Key::Return] {
+            ui.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+            ui.window()
+                .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        }
+        assert_eq!(pressed.borrow().as_str(), "stations.accept.7");
+        slint::platform::update_timers_and_animations();
+        let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
+        windows.borrow()[0].request_redraw();
+        windows.borrow()[0].draw_if_needed(|renderer| {
+            renderer.render(pixels.make_mut_slice(), width as usize);
+        });
+        if let Some(dir) = std::env::var_os("SPACEWARS_STATION_ARTIFACTS") {
+            crate::thruster_visual_tests::write_png(
+                &std::path::PathBuf::from(dir).join(format!("request-{width}x{height}.png")),
+                &pixels,
+            );
+        }
+        let top = (height as f32 - (height as f32 - 24.).min(680.)) / 2.;
+        let position = slint::LogicalPosition::new(width as f32 / 2., top + 164. + 26.);
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        });
+        assert_eq!(pressed.borrow().as_str(), "stations.decline.7");
+    }
+}
