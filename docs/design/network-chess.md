@@ -1,9 +1,15 @@
 # Chess between stations
 
 Design for [#876](https://github.com/aortez/space-wars/issues/876), the
-first game to use [Stations](../stations.md) (#875). This is a plan for
-LAN play. [Standalone chess](../chess-standalone.md) describes the game
-available today.
+first game to use [Stations](../stations.md) (#875).
+[Standalone chess](../chess-standalone.md) describes the game available
+today.
+
+The network checkpoint and the client worker implement the protocol below.
+The menu, board, live clock and computer players still need to use it.
+Worker tests supply actions and elapsed time directly. They exercise the
+real TCP transport and files. Graphical and hardware qualification of
+network play is pending.
 
 ## Decisions for play
 
@@ -67,7 +73,7 @@ on both clients. Expose invitations, replacement, resume and retry through
 the same controls that taps reach. Use a short board notice such as
 “Apart” or “Waiting” and put the full station name on the menu.
 
-## Proposed turn protocol
+## Turn protocol
 
 The Stations host routes typed messages between two accepted members,
 including two guests. Bind the sender to the connection. A third station

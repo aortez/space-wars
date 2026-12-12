@@ -1,5 +1,6 @@
 //! LAN sessions exist only while the Stations page is open or a session
 //! survives it. Socket I/O, Avahi and the kiosk lease live off the UI thread.
+pub mod chess;
 mod discovery;
 mod session;
 #[cfg(test)]
@@ -21,7 +22,7 @@ use session::Session;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Station {
+pub struct Station {
     pub name: String,
     pub address: Address,
 }
@@ -70,22 +71,24 @@ fn read(path: &Path) -> io::Result<String> {
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
-pub(crate) struct View {
+pub struct View {
     pub name: String,
     pub status: String,
     pub stations: Vec<(Station, bool)>,
     pub members: Vec<String>,
     pub request: Option<(u64, String)>,
     pub waiting: bool,
+    pub chess: chess::View,
 }
 
-pub(crate) enum Command {
+pub enum Command {
     Join(Station),
     Decide(u64, bool),
     Leave,
+    Chess(chess::Command),
 }
 
-pub(crate) struct Worker {
+pub struct Worker {
     visible: Arc<AtomicBool>,
     commands: async_channel::Sender<Command>,
     state: Arc<Mutex<View>>,
@@ -176,6 +179,7 @@ async fn run(
 struct Room {
     local: Station,
     session: Session,
+    chess: chess::Controller,
     saved: Vec<Station>,
     recent: Vec<Station>,
     path: PathBuf,
@@ -219,6 +223,7 @@ impl Room {
                 address: Address::new(ip, port),
             },
             session: Session::default(),
+            chess: chess::Controller::open(dir),
             saved: config.saved,
             recent,
             path,
@@ -277,6 +282,7 @@ impl Room {
         let mut view = View {
             name: self.local.name.clone(),
             status: self.session.status.clone(),
+            chess: self.chess.view.clone(),
             members: self.session.members().to_vec(),
             request: self.session.request().map(|(id, name)| (id, name.into())),
             waiting: !self.session.idle() && self.session.members().is_empty(),
@@ -315,6 +321,7 @@ impl Room {
 
     fn command(&mut self, command: Command) {
         match command {
+            Command::Chess(command) => self.chess.command(command, &mut self.session, &self.local),
             Command::Leave => self.session.leave(),
             Command::Decide(id, accept) => self.session.decide(id, accept, &self.local),
             Command::Join(station)
@@ -357,6 +364,7 @@ async fn serve(
         room.listen()
             .map_err(|_| "Cannot listen. Check the station port and try again.")?;
         room.session.tick(&room.local);
+        room.chess.tick(&mut room.session, &room.local);
         if let Some(station) = room.session.accepted.take()
             && room.remember(station).is_err()
         {

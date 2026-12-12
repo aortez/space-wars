@@ -1,7 +1,7 @@
 //! Host-authoritative membership. Each prompt is tied to a particular
 //! connection, never to a display name or the position of a row.
-use super::Station;
 use super::wire::{Message, VERSION, Wire, valid_name};
+use super::{Station, chess::Packet};
 use std::io;
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
@@ -19,6 +19,7 @@ struct Link {
     wire: Wire,
     station: Station,
     phase: Phase,
+    joined_at: u64,
     started: Instant,
 }
 
@@ -29,6 +30,8 @@ pub(super) struct Session {
     links: Vec<Link>,
     revision: u64,
     roster: Vec<String>,
+    // At most one record per guest between worker ticks.
+    pub inbox: Vec<(String, Packet)>,
     pub status: String,
     pub accepted: Option<Station>,
 }
@@ -81,6 +84,7 @@ impl Session {
             wire,
             station: remote,
             phase: Phase::Hello,
+            joined_at: 0,
             started: Instant::now(),
         });
         self.status.clear();
@@ -96,6 +100,7 @@ impl Session {
         };
         if allow {
             self.links[index].phase = Phase::Connected;
+            self.links[index].joined_at = self.revision + 1;
             self.announce(local);
             self.accepted = self
                 .links
@@ -110,6 +115,7 @@ impl Session {
 
     pub fn leave(&mut self) {
         self.links.clear();
+        self.inbox.clear();
         self.roster.clear();
         self.guest = false;
         self.revision = 0;
@@ -148,6 +154,30 @@ impl Session {
                 }
             }
         }
+    }
+
+    pub fn send_chess(&mut self, local: &Station, to: &str, packet: Packet) -> Result<(), String> {
+        self.route(&local.name, to, Box::new(packet))
+    }
+
+    fn route(&mut self, from: &str, to: &str, packet: Box<Packet>) -> Result<(), String> {
+        if from == to || !self.roster.iter().any(|name| name == to) {
+            return Err("Station is not connected".into());
+        }
+        let link = self
+            .links
+            .iter_mut()
+            .find(|link| link.phase == Phase::Connected && (self.guest || link.station.name == to))
+            .ok_or("Missing station connection")?;
+        let message = Message::Chess {
+            revision: self.revision,
+            from: from.into(),
+            to: to.into(),
+            packet,
+        };
+        link.wire
+            .send(&message)
+            .map_err(|_| "Could not send chess message".into())
     }
 
     fn handle(&mut self, i: usize, message: Message, local: &Station) -> Result<(), String> {
@@ -220,6 +250,47 @@ impl Session {
                 self.revision = revision;
                 self.roster = names;
                 link.phase = Phase::Connected;
+            }
+            (
+                Phase::Connected,
+                Message::Chess {
+                    revision,
+                    from,
+                    to,
+                    packet,
+                },
+            ) => {
+                // Only the host can forward for someone else. Old membership
+                // cannot address a replacement with the same display name.
+                // A third member joining or leaving while a move is in
+                // flight is harmless if both endpoints are unchanged.
+                if !self.guest
+                    && revision < self.revision
+                    && (revision < self.links[i].joined_at
+                        || (to != local.name
+                            && !self.links.iter().any(|l| {
+                                l.phase == Phase::Connected
+                                    && l.station.name == to
+                                    && l.joined_at <= revision
+                            })))
+                {
+                    return Ok(());
+                }
+                if revision > self.revision
+                    || (self.guest && revision != self.revision)
+                    || from == to
+                    || !self.roster.contains(&from)
+                    || !self.roster.contains(&to)
+                    || (!self.guest && from != self.links[i].station.name)
+                    || (self.guest && to != local.name)
+                {
+                    return Err(invalid());
+                }
+                if to == local.name {
+                    self.inbox.push((from, *packet));
+                } else {
+                    self.route(&from, &to, packet)?;
+                }
             }
             (Phase::Waiting | Phase::Connected, Message::Pulse {}) => {}
             _ => return Err(invalid()),

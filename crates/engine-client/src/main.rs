@@ -56,7 +56,7 @@ mod sound_controls;
 #[cfg(test)]
 mod spider_visual_tests;
 mod station_controls;
-mod stations;
+use engine_client::stations;
 #[cfg(test)]
 mod thruster_visual_tests;
 mod training_controls;
