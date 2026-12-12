@@ -56,7 +56,7 @@ surface pulls 18 m/s².
 | Rover Lab | Meters, 18 | At the scale. |
 | Garden Lab | Meters, 18 | At the scale. |
 | Terrain Lab and Spaceling Lab | Meters, 18, with Spacewars' spaceling | At the scale. |
-| Clock | Meters, 18. Each digit block is 4 m wide. The [room](../clock.md#layout) fits the camera around the same 120 × 36 m face on every display. | At the scale. The chess board is sized for legibility. |
+| Clock | Its room's units on the camera's ruler: a meter is a quarter of the face's pitch, 4.69 units on the cabinet, and the room pulls 18 m/s². Everything in it falls at that pull, the Tanks it hosts among them, and what it made for another keeps its shape there, slowed as a fall is on each display: by 2.17 on the cabinet, 1.95 on the HyperPixel and 3.24 in portrait. Its coordinates and some of its sizes are still in room units, so a few things differ by display, the Digit Slide's weights among them. Its spaceling is Spacewars' pilot, 0.9 m tall. | Moving: its sizes and coordinates next. |
 | Material Lab | Its branch cases are in meters and tonnes, at 18. Its platen presses with a gravity of its own, 50 to 400 m/s² along its axis, and its free pairs' masses are chosen for each collision rather than taken from density and volume. engine-rapier's material compression takes bodies of 5 to 80 t only: pressing at 18 would take a platen of 103 to 822 t, and an armor block of the pairs' volume weighs 160 t. | The branch cases are at the scale. The platen and the free pairs are still moving. |
 | The material library's fixtures | 18 | At the scale. |
 | Pizza | Meters, 18. Its balls are discs of wood 3.54 m deep, a depth at which Spacewars' constant pulls them as Pizza's own did. | At the scale. |
