@@ -309,6 +309,12 @@ impl Simulation for MatchSimulation {
         self.scenario.step(&self.controls, dt);
     }
 
+    /// The bots sense the next update while the screen shows this one, so
+    /// that a survey tick's sensing doesn't hold back its picture.
+    fn prepare(&mut self) {
+        self.scenario.sense_ahead();
+    }
+
     fn apply(&mut self, command: Command) {
         match command {
             Command::Controls(controls) => self.controls = controls,
@@ -484,6 +490,8 @@ mod tests {
         for _ in 0..240 {
             direct.step(&[], DT);
         }
+        // The worker's bots have already sensed the update after its last.
+        direct.sense_ahead();
         let mut worker = manual_worker(new_match(&bot_settings()));
         worker.advance(240);
         assert_eq!(worker.updates(), 240);
@@ -499,6 +507,48 @@ mod tests {
         let simulation = worker.stop().unwrap();
         assert_eq!(simulation.scenario.sortie.state.tick(), 240);
         assert_eq!(snapshot(&simulation.scenario), snapshot(&direct));
+    }
+
+    #[test]
+    fn sensing_ahead_keeps_the_picture_and_the_next_update() {
+        // The cabinet's bots, which survey ground on foot from tick 2,220 of
+        // this seed and a landing objective from tick 3,030.
+        let mut settings = Settings::default();
+        settings.spacewars.player_1_controller = SpacewarsController::ValueBot;
+        settings.spacewars.player_2_controller = SpacewarsController::RecoveryBot;
+        let mut inline = new_match(&settings);
+        let mut ahead = new_match(&settings);
+        let (mut ground, mut objective) = (0, 0);
+        for tick in 0..3_300 {
+            ahead.sense_ahead();
+            // A picture built between updates, such as after a resize, on
+            // ticks that meet every phase of the bots' 30-tick survey rhythm.
+            if tick % 11 == 0 {
+                assert_eq!(
+                    format!("{:?}", ahead.frames(VIEWPORT)),
+                    format!("{:?}", inline.frames(VIEWPORT)),
+                    "tick {tick}"
+                );
+            }
+            inline.step(&[], DT);
+            ahead.step(&[], DT);
+            for seat in ahead
+                .profile
+                .latest_sample()
+                .unwrap()
+                .seats
+                .iter()
+                .flatten()
+            {
+                ground += usize::from(seat.ground_nodes() > 0);
+                objective += usize::from(seat.objective());
+            }
+            if tick % 300 == 0 {
+                assert_eq!(snapshot(&ahead), snapshot(&inline), "tick {tick}");
+            }
+        }
+        assert_eq!(snapshot(&ahead), snapshot(&inline));
+        assert!(ground > 0 && objective > 0, "{ground} {objective}");
     }
 
     #[test]

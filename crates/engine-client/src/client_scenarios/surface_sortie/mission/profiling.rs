@@ -42,6 +42,18 @@ impl Seat {
             objective: o.local.landing_objective.is_some(),
         }
     }
+
+    /// The nodes of the bot's ground map, when it was on foot.
+    #[cfg(test)]
+    pub(super) fn ground_nodes(&self) -> usize {
+        self.ground_nodes
+    }
+
+    /// Whether the bot held a landing objective.
+    #[cfg(test)]
+    pub(super) fn objective(&self) -> bool {
+        self.objective
+    }
 }
 
 #[derive(Clone, Copy, Default)]
