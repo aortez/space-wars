@@ -24,7 +24,7 @@ mod tests;
 use std::time::Duration;
 
 use engine_chess::Color;
-use engine_chess_save::TimeControl;
+use engine_chess_save::{TimeControl, station::Preset};
 use engine_common::RenderPoint;
 
 use crate::keys::{Button, Buttons, Keys};
@@ -83,20 +83,12 @@ impl Mode {
 /// The time controls of a new game for people, in the order that its Time
 /// row offers them: none, then from the fastest.
 pub const TIMES: [Option<TimeControl>; 5] = [
-    None,
-    Some(timed(3, 2)),
-    Some(timed(5, 3)),
-    Some(timed(10, 5)),
-    Some(timed(15, 10)),
+    Preset::Off.control(),
+    Preset::ThreePlusTwo.control(),
+    Preset::FivePlusThree.control(),
+    Preset::TenPlusFive.control(),
+    Preset::FifteenPlusTen.control(),
 ];
-
-/// `minutes` for each player, and `seconds` more with each of their moves.
-const fn timed(minutes: u64, seconds: u64) -> TimeControl {
-    TimeControl {
-        base: Duration::from_secs(minutes * 60),
-        increment: Duration::from_secs(seconds),
-    }
-}
 
 /// What the menu's pages have chosen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
