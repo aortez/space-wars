@@ -3,17 +3,39 @@ use super::*;
 use crate::floor::responsive::ResponsiveFloor;
 
 pub(super) fn slab(frame: &mut RenderFrame, min: Vec2, max: Vec2, layout: Layout, opacity: f32) {
-    surface(
+    slab_on_layer(frame, min, max, layout, opacity, ARENA_LAYER);
+}
+
+pub(super) fn slab_on_layer(
+    frame: &mut RenderFrame,
+    min: Vec2,
+    max: Vec2,
+    layout: Layout,
+    opacity: f32,
+    layer: i32,
+) {
+    surface_on_layer(
         frame,
         [min, Vec2::new(max.x, min.y), max, Vec2::new(min.x, max.y)],
         layout,
         opacity,
+        layer,
     );
 }
 
 // Flat banks, duck platforms and hinged drain panels share one material. All
 // detailing stays inside the supplied solid, so gaps remain actual openings.
 fn surface(frame: &mut RenderFrame, points: [Vec2; 4], layout: Layout, opacity: f32) {
+    surface_on_layer(frame, points, layout, opacity, ARENA_LAYER);
+}
+
+fn surface_on_layer(
+    frame: &mut RenderFrame,
+    points: [Vec2; 4],
+    layout: Layout,
+    opacity: f32,
+    layer: i32,
+) {
     if opacity <= 0.0 {
         return;
     }
@@ -30,7 +52,7 @@ fn surface(frame: &mut RenderFrame, points: [Vec2; 4], layout: Layout, opacity: 
     let down = down / depth;
     let mut quad = |points: [Vec2; 4], color: RenderColor| {
         frame.push_primitive(
-            ARENA_LAYER,
+            layer,
             RenderPrimitive::Polygon(RenderPolygon::filled(
                 points.map(|p| RenderPoint::new(p.x, p.y)).to_vec(),
                 RenderColor {

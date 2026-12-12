@@ -3,7 +3,9 @@
 Training is a launcher mode that runs scenarios. Pick a trainee, a recipe and a
 compatible brain, start a population, watch it play, and steer the next
 generation. The first recipe trains a duck to cross the Clock's Parkour
-courses. The second runs the NES game Falling. Both use the same job, history
+courses (extended to 2D multi-tier courses, magic door portals and progressive
+curriculum in [2D duck courses](duck-2d-courses.md)). The second runs the NES
+game Falling. Both use the same job, history
 and replay controls. [Trainer roadmap #748](https://github.com/aortez/space-wars/issues/748)
 
 The scenario owns physics, ordinary controls and the facts an observer can

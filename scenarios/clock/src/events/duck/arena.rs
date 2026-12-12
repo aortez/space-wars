@@ -29,14 +29,16 @@ impl CourseGeometry {
         Vec2::new((p.x - self.width * 0.5) * self.direction, p.y)
     }
 
-    /// The course's solid columns, from the bottom of the view up to each
-    /// surface, as a visit's terrain inserts them.
+    /// The course's solid slabs/columns, as a visit's terrain inserts them.
     pub fn slabs(&self) -> Vec<(Vec2, Vec2)> {
         self.course
             .surfaces
             .iter()
             .map(|surface| {
-                let a = self.screen_position(Vec2::new(surface.start, self.layout.bounds_min.y));
+                let a = self.screen_position(Vec2::new(
+                    surface.start,
+                    surface.bottom_y(self.layout.floor_y, self.layout.bounds_min.y),
+                ));
                 let b = self
                     .screen_position(Vec2::new(surface.end, self.layout.floor_y + surface.height));
                 (Vec2::new(a.x.min(b.x), a.y), Vec2::new(a.x.max(b.x), b.y))
@@ -44,13 +46,18 @@ impl CourseGeometry {
             .collect()
     }
 
-    /// Exactly the visible/collidable top of each slab, with gaps left open.
-    /// Higher adjacent slabs are spill lips, not permeable vertical walls.
+    /// Exactly the visible/collidable top of each ground bank, with gaps left open.
+    /// Higher adjacent slabs are spill lips, not permeable vertical walls. On 2D
+    /// portal courses, only horizontally disjoint ground floor columns (`bottom.is_none()`)
+    /// form water pools so rising floor water can never vertically overlap a
+    /// floating slab's water volume and double-count buoyancy.
     pub fn water_pools(&self) -> Vec<PoolSpec> {
+        let portal = self.course.is_portal_course();
         let mut spans: Vec<_> = self
             .course
             .surfaces
             .iter()
+            .filter(|s| !portal || s.bottom.is_none())
             .map(|s| {
                 let a = self.screen_position(Vec2::new(s.start.max(0.0), 0.0)).x;
                 let b = self

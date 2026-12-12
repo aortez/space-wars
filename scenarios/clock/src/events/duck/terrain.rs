@@ -77,10 +77,15 @@ impl ArenaTerrain {
     }
 
     pub(super) fn spawn_position(&self) -> Vec2 {
-        self.render_position(Vec2::new(
-            self.radius * 6.0,
-            self.layout.floor_y + self.radius * 1.05,
-        ))
+        let course_pos = if let Some(course) = &self.course
+            && let Some(portals) = course.portals
+        {
+            let top = self.layout.floor_y + course.surfaces[portals.entrance.surface].height;
+            Vec2::new(portals.entrance.x, top + self.radius * 1.05)
+        } else {
+            Vec2::new(self.radius * 6.0, self.layout.floor_y + self.radius * 1.05)
+        };
+        self.render_position(course_pos)
     }
 
     pub fn panels_mut(&mut self) -> Option<&mut ResponsiveFloor> {
@@ -129,7 +134,7 @@ impl ArenaTerrain {
                     (
                         surface.start,
                         surface.end,
-                        self.layout.bounds_min.y,
+                        surface.bottom_y(floor, self.layout.bounds_min.y),
                         floor + surface.height,
                     )
                 })
@@ -279,39 +284,54 @@ impl ArenaTerrain {
             soil.set_surfaces(crate::grass::surfaces::terrain(self), state);
             // Only retained material on the actual fixed course inherits course
             // identity. Drain/panel contacts and foreign bodies keep their own rules.
-            if state == crate::grass::SoilSupportState::Course {
-                if let Some(course) = &self.course {
+            if state == crate::grass::SoilSupportState::Course
+                && let Some(course) = &self.course
+            {
+                let cell = soil.cell();
+                let portal = course.is_portal_course();
+                let patches: Vec<_> = soil
+                    .quads()
+                    .into_iter()
+                    .filter_map(|q| {
+                        let min = q[0];
+                        let max = q[2];
+                        let a = min.x * self.direction + self.width * 0.5;
+                        let b = max.x * self.direction + self.width * 0.5;
+                        course
+                            .surfaces
+                            .iter()
+                            .position(|s| {
+                                (!portal || s.bottom.is_none())
+                                    // The layer is inset, so retained material
+                                    // fills the surface's own top rows: its top
+                                    // is the surface line, never above it.
+                                    && s.start <= a.min(b) + 0.01
+                                    && a.max(b) <= s.end + 0.01
+                                    && min.y
+                                        >= self.layout.floor_y + s.height
+                                            - cell * crate::grass::SOIL_DEPTH_CELLS as f32
+                                            - 0.01
+                                    && max.y <= self.layout.floor_y + s.height + 0.01
+                            })
+                            .map(|owner| (owner, min, max, a.min(b), a.max(b)))
+                    })
+                    .collect();
+                if portal {
+                    // On 2D portal courses, inset floor soil never changes slab
+                    // bottoms, divider walls, or canonical surface indices that
+                    // portals and waypoints reference. Keep the original 2D
+                    // course verbatim and attach soil contact boxes to their
+                    // canonical ground-column owners.
+                    for (owner, min, max, _, _) in &patches {
+                        self.soil_supports.push((*owner, *min, *max));
+                    }
+                    self.soil_navigation_owners = (0..course.surfaces.len()).collect();
+                    self.soil_course = Some(course.clone());
+                } else {
                     // Split only at actual material edges. Keeping one bank
                     // at a single raised height invents support beyond a patch.
                     // Stable left-to-right order retains deterministic planning.
                     const MAX_SOIL_NAV_SURFACES: usize = 64;
-                    let cell = soil.cell();
-                    let patches: Vec<_> = soil
-                        .quads()
-                        .into_iter()
-                        .filter_map(|q| {
-                            let min = q[0];
-                            let max = q[2];
-                            let a = min.x * self.direction + self.width * 0.5;
-                            let b = max.x * self.direction + self.width * 0.5;
-                            course
-                                .surfaces
-                                .iter()
-                                .position(|s| {
-                                    // The layer is inset, so retained material
-                                    // fills the surface's own top rows: its top
-                                    // is the surface line, never above it.
-                                    s.start <= a.min(b) + 0.01
-                                        && a.max(b) <= s.end + 0.01
-                                        && min.y
-                                            >= self.layout.floor_y + s.height
-                                                - cell * crate::grass::SOIL_DEPTH_CELLS as f32
-                                                - 0.01
-                                        && max.y <= self.layout.floor_y + s.height + 0.01
-                                })
-                                .map(|owner| (owner, min, max, a.min(b), a.max(b)))
-                        })
-                        .collect();
                     let mut navigation = course.clone();
                     navigation.surfaces.clear();
                     let mut owners = Vec::new();
@@ -346,6 +366,7 @@ impl ArenaTerrain {
                                     start: pair[0],
                                     end: pair[1],
                                     height,
+                                    bottom: surface.bottom,
                                 });
                                 owners.push(owner);
                             }

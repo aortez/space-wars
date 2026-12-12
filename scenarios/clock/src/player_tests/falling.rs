@@ -233,11 +233,7 @@ fn contact_fixture() -> (ClockState, BodyId) {
     state.configure(settings);
     toggle(&mut state, 1);
     let duck = state.duck_visit.as_mut().unwrap();
-    duck.terrain.course.as_mut().unwrap().surfaces = vec![Surface {
-        start: 0.0,
-        end: duck.width,
-        height: 0.0,
-    }];
+    duck.terrain.course.as_mut().unwrap().surfaces = vec![Surface::column(0.0, duck.width, 0.0)];
     ticks(&mut state, 90);
     let bar = state
         .segments

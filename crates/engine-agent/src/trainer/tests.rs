@@ -278,6 +278,8 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
                 spread_terms: [0.; 6],
                 elapsed_seconds: 0.1,
                 episodes_per_second: 10.0,
+                curriculum_tier: None,
+                curriculum_graduation: None,
             },
             current: current.clone(),
             best: best_replay.clone(),
@@ -291,6 +293,8 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
                 &kept,
                 fitness,
                 job.state.phase.clone(),
+                None,
+                None,
                 None,
             )
             .unwrap();
@@ -627,4 +631,297 @@ fn the_leaders_terms_and_door_exits_match_its_visits() {
     assert_eq!(record.best_terms, merged(&visits).worse.terms());
     let saved = Trainer::read_replay(root.path(), Some(1)).unwrap().0;
     assert_eq!(saved.summary(), record.summary());
+}
+
+#[test]
+fn auto_curriculum_2d_runs_checkpoints_and_resumes_cleanly() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let config = TrainerConfig {
+        population: 2,
+        tournament: 2,
+        generations: 2,
+        cases_per_generation: 2,
+        workers: 1,
+        ..TrainerConfig::curriculum_2d()
+    };
+    let mut job = Trainer::new(config, dir.into()).unwrap();
+    let g1 = job.run_generation().unwrap();
+    assert_eq!(g1.curriculum_tier, Some(0));
+    assert_eq!(g1.config.case_mix, vec![ClockDuckCoursePattern::Steps]);
+    assert!(g1.config.auto_curriculum);
+    assert!(g1.current.progress.portal_course);
+    drop(job);
+
+    let mut resumed = Trainer::resume(dir.into()).unwrap();
+    let g2 = resumed.run_generation().unwrap();
+    assert_eq!(g2.generation, 2);
+    assert!(g2.curriculum_tier.is_some());
+    assert!(g2.current.progress.portal_course);
+    let saved = Trainer::read_replay(dir, Some(2)).unwrap().0;
+    assert_eq!(saved.summary(), g2.summary());
+}
+
+#[test]
+fn curriculum_graduation_rebaselines_champion_and_advances_next_generation_tier() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let config = TrainerConfig {
+        population: 2,
+        tournament: 2,
+        generations: 3,
+        cases_per_generation: 2,
+        workers: 1,
+        ..TrainerConfig::curriculum_2d()
+    };
+    let bad = TrainerConfig {
+        auto_curriculum: true,
+        case_mix: vec![ClockDuckCoursePattern::Parkour],
+        ..TrainerConfig::default()
+    };
+    assert!(bad.validate().is_err());
+
+    let mut job = Trainer::new(config.clone(), dir.into()).unwrap();
+    let g1 = job.run_generation().unwrap();
+    assert_eq!(g1.curriculum_tier, Some(0));
+
+    // Simulate graduating from Tier 0 -> Tier 1 with a re-baselined champion
+    // benchmark on Tier 1 (e.g., worse than an old Tier 0 perfect score so Tier 1
+    // leaders can promote cleanly instead of being locked behind Tier 0's record).
+    let champ = Arc::new(Trainer::read_genome(dir, &g1.champion.genome).unwrap());
+    let (rebaselined, visited) = job
+        .rebaseline_champion(&config, 1, Some(1), &champ)
+        .unwrap();
+    assert_eq!(visited, ROBUST_SAMPLES * config.cases_per_generation * 2);
+    job.state.curriculum_tier = Some(1);
+    job.state.champion_override = Some(rebaselined);
+    job.state.phase = selection::PhaseTracker::default();
+    job.state.save(dir).unwrap();
+    drop(job);
+
+    // Resume at the tier boundary: generation 2 must advance to Tier 1 (`Overhangs`)
+    // and remain checkpoint/replay consistent.
+    let mut resumed = Trainer::resume(dir.into()).unwrap();
+    let g2 = resumed.run_generation().unwrap();
+    assert_eq!(g2.curriculum_tier, Some(1));
+    assert_eq!(g2.config.case_mix, vec![ClockDuckCoursePattern::Overhangs]);
+    assert!(g2.config.auto_curriculum);
+    let saved = Trainer::read_replay(dir, Some(2)).unwrap().0;
+    assert_eq!(saved.summary(), g2.summary());
+}
+
+#[test]
+fn sparse_edit_after_graduation_preserves_tier_and_case_count_edit_rebaselines_before_graduation() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let config = TrainerConfig {
+        population: 2,
+        tournament: 2,
+        generations: 4,
+        cases_per_generation: 4,
+        workers: 1,
+        ..TrainerConfig::curriculum_2d()
+    };
+    let mut job = Trainer::new(config.clone(), dir.into()).unwrap();
+    let g1 = job.run_generation().unwrap();
+    assert_eq!(g1.curriculum_tier, Some(0));
+
+    // Seed an incumbent Tier 0 champion with 2/4 exits (below 3/4 graduation on
+    // 4 cases, but >= 2/2 if a case-count reduction failed to re-baseline!).
+    let two_of_four = Fitness {
+        worse: Score {
+            exits: 2,
+            ticks: 16_000,
+            ..Default::default()
+        },
+        better: Score {
+            exits: 2,
+            ticks: 16_000,
+            ..Default::default()
+        },
+    };
+    if let Some(latest) = job.latest.as_mut() {
+        latest.report.champion.fitness = two_of_four;
+    }
+
+    // Reduce cases_per_generation 4 -> 2 via sparse edit. Because evaluation
+    // scale changed, score_generation must re-baseline the incumbent on 2 cases
+    // before checking graduation, so a 2/4 champion does NOT falsely graduate!
+    Trainer::modify_edit(dir, |settings| {
+        settings.cases_per_generation = 2;
+        Ok(())
+    })
+    .unwrap();
+    let g2 = job.run_generation().unwrap();
+    assert_eq!(g2.config.cases_per_generation, 2);
+    assert_eq!(g2.curriculum_tier, Some(0));
+    assert!(
+        g2.curriculum_graduation.is_none(),
+        "reducing case count must re-baseline the 2/4 incumbent rather than falsely graduating"
+    );
+
+    // Now simulate a genuine graduation into Tier 1 (`Overhangs`) recorded in
+    // checkpoint.curriculum_tier while checkpoint.config still reflects G2 (`Steps`).
+    let champ = Arc::new(Trainer::read_genome(dir, &g2.champion.genome).unwrap());
+    let (rebaselined, _) = job
+        .rebaseline_champion(&g2.config, 2, Some(1), &champ)
+        .unwrap();
+    job.state.curriculum_tier = Some(1);
+    job.state.champion_override = Some(rebaselined);
+    job.state.save(dir).unwrap();
+
+    // Queue a sparse sigma-only edit while Generation 3 (Overhangs) is scoring,
+    // then stop & resume before Generation 4: Generation 4 must stay on Tier 1
+    // (`Overhangs`) AND apply the sigma edit (never reverting to `Steps`!).
+    let applied = AtomicU32::new(0);
+    let g3 = job
+        .run_generation_with(|_| {
+            applied.store(
+                Trainer::modify_edit(dir, |settings| {
+                    settings.sigma = 0.12;
+                    Ok(())
+                })
+                .unwrap(),
+                Ordering::Relaxed,
+            );
+        })
+        .unwrap();
+    assert_eq!(applied.load(Ordering::Relaxed), 4);
+    assert_eq!(g3.curriculum_tier, Some(1));
+    assert_eq!(g3.config.case_mix, vec![ClockDuckCoursePattern::Overhangs]);
+    drop(job);
+
+    let mut resumed = Trainer::resume(dir.into()).unwrap();
+    let g4 = resumed.run_generation().unwrap();
+    assert_eq!(g4.curriculum_tier, Some(1));
+    assert_eq!(g4.config.case_mix, vec![ClockDuckCoursePattern::Overhangs]);
+    assert!((g4.config.sigma - 0.12).abs() < 1e-6);
+}
+
+#[test]
+fn explicit_mix_edit_does_not_contaminate_later_sparse_edit_after_graduation() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let config = TrainerConfig {
+        population: 2,
+        tournament: 2,
+        generations: 3,
+        cases_per_generation: 2,
+        workers: 1,
+        case_mix: vec![ClockDuckCoursePattern::Parkour],
+        auto_curriculum: false,
+        ..TrainerConfig::default()
+    };
+    let mut job = Trainer::new(config, dir.into()).unwrap();
+    let g1 = job.run_generation().unwrap();
+    assert_eq!(g1.curriculum_tier, None);
+
+    // Explicitly switch from Parkour -> 2D Auto Curriculum (Steps) for Gen 2.
+    let gen_for_mix = Trainer::modify_edit(dir, |settings| {
+        settings.auto_curriculum = true;
+        settings.case_mix = vec![ClockDuckCoursePattern::Steps];
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(gen_for_mix, 2);
+
+    // While Gen 2 is actively running (so the explicit Gen-2 edit is still in
+    // the mailbox), submit a sigma-only sparse edit for Gen 3.
+    let gen_for_sigma = AtomicU32::new(0);
+    let g2 = job
+        .run_generation_with(|_| {
+            gen_for_sigma.store(
+                Trainer::modify_edit(dir, |settings| {
+                    settings.sigma = 0.08;
+                    Ok(())
+                })
+                .unwrap(),
+                Ordering::Relaxed,
+            );
+        })
+        .unwrap();
+    assert_eq!(gen_for_sigma.load(Ordering::Relaxed), 3);
+    assert_eq!(g2.curriculum_tier, Some(0));
+
+    // Simulate Gen 2 graduating to Tier 1 (`Overhangs`) and persist checkpoint.
+    let champ = Arc::new(Trainer::read_genome(dir, &g2.champion.genome).unwrap());
+    let (rebaselined, _) = job
+        .rebaseline_champion(&g2.config, 2, Some(1), &champ)
+        .unwrap();
+    job.state.curriculum_tier = Some(1);
+    job.state.champion_override = Some(rebaselined);
+    job.state.save(dir).unwrap();
+    drop(job);
+
+    // Both `read_config()` and `resumed.pending()` must resolve the non-explicit
+    // Gen-3 sigma edit against Tier 1 (`Overhangs`), not stale `Steps`.
+    assert_eq!(
+        Trainer::read_config(dir).unwrap().case_mix,
+        vec![ClockDuckCoursePattern::Overhangs]
+    );
+    let mut resumed = Trainer::resume(dir.into()).unwrap();
+    assert_eq!(
+        resumed.pending().unwrap().case_mix,
+        vec![ClockDuckCoursePattern::Overhangs]
+    );
+    let g3 = resumed.run_generation().unwrap();
+    assert_eq!(g3.curriculum_tier, Some(1));
+    assert_eq!(g3.config.case_mix, vec![ClockDuckCoursePattern::Overhangs]);
+    assert!((g3.config.sigma - 0.08).abs() < 1e-6);
+}
+
+#[test]
+fn explicit_tier_revert_during_active_override_is_preserved() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let config = TrainerConfig {
+        population: 2,
+        tournament: 2,
+        generations: 3,
+        cases_per_generation: 2,
+        workers: 1,
+        case_mix: vec![ClockDuckCoursePattern::Overhangs],
+        auto_curriculum: true,
+        ..TrainerConfig::curriculum_2d()
+    };
+    let mut job = Trainer::new(config, dir.into()).unwrap();
+    let g1 = job.run_generation().unwrap();
+    assert_eq!(g1.curriculum_tier, Some(1));
+
+    // Explicitly override Gen 2 to Forks (tier 2).
+    assert_eq!(
+        Trainer::modify_edit(dir, |settings| {
+            settings.case_mix = vec![ClockDuckCoursePattern::Forks];
+            Ok(())
+        })
+        .unwrap(),
+        2
+    );
+
+    // While Gen 2 (Forks) is running, explicitly revert Gen 3 back to Overhangs
+    // alongside a sigma edit.
+    let applied = AtomicU32::new(0);
+    let g2 = job
+        .run_generation_with(|_| {
+            applied.store(
+                Trainer::modify_edit(dir, |settings| {
+                    settings.case_mix = vec![ClockDuckCoursePattern::Overhangs];
+                    settings.sigma = 0.08;
+                    Ok(())
+                })
+                .unwrap(),
+                Ordering::Relaxed,
+            );
+        })
+        .unwrap();
+    assert_eq!(applied.load(Ordering::Relaxed), 3);
+    assert_eq!(g2.curriculum_tier, Some(2));
+    assert_eq!(g2.config.case_mix, vec![ClockDuckCoursePattern::Forks]);
+    drop(job);
+
+    let mut resumed = Trainer::resume(dir.into()).unwrap();
+    let g3 = resumed.run_generation().unwrap();
+    assert_eq!(g3.curriculum_tier, Some(1));
+    assert_eq!(g3.config.case_mix, vec![ClockDuckCoursePattern::Overhangs]);
+    assert!((g3.config.sigma - 0.08).abs() < 1e-6);
 }

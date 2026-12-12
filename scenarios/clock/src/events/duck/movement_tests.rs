@@ -6,11 +6,7 @@ use planner::Surface;
 fn flat_player(aspect: f32, direction: f32) -> TestDuck {
     let mut duck = TestDuck::new_player(Layout::new(aspect), 42, None, 1, 1);
     duck.face(direction);
-    duck.terrain.course.as_mut().unwrap().surfaces = vec![Surface {
-        start: 0.0,
-        end: duck.width,
-        height: 0.0,
-    }];
+    duck.terrain.course.as_mut().unwrap().surfaces = vec![Surface::column(0.0, duck.width, 0.0)];
     duck.spawn_motion = Some((
         duck.physics_position(Vec2::new(
             duck.width * 0.25,
@@ -293,16 +289,8 @@ fn swim_can_clear_a_low_bank_that_paddling_alone_cannot() {
             duck.face(direction);
             let bank = duck.width * 0.6;
             duck.terrain.course.as_mut().unwrap().surfaces = vec![
-                Surface {
-                    start: 0.0,
-                    end: bank,
-                    height: 0.0,
-                },
-                Surface {
-                    start: bank,
-                    end: duck.width,
-                    height: duck.radius * 3.0,
-                },
+                Surface::column(0.0, bank, 0.0),
+                Surface::column(bank, duck.width, duck.radius * 3.0),
             ];
             duck.spawn_motion = Some((
                 duck.physics_position(Vec2::new(

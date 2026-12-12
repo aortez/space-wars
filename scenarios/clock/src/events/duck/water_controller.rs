@@ -133,20 +133,14 @@ mod tests {
         });
         let course = Course {
             surfaces: vec![
-                planner::Surface {
-                    start: 0.0,
-                    end: 100.0,
-                    height: 0.0,
-                },
-                planner::Surface {
-                    start: 110.0,
-                    end: 200.0,
-                    height: 100.0,
-                },
+                planner::Surface::column(0.0, 100.0, 0.0),
+                planner::Surface::column(110.0, 200.0, 100.0),
             ],
             pattern: ClockDuckCoursePattern::Platforms,
             attempts: 1,
             fallback: false,
+            portals: None,
+            waypoints: Vec::new(),
         };
         let obstacles = [Obstacle {
             start: 100.0,
@@ -159,6 +153,7 @@ mod tests {
             width: 200.0,
             radius: 2.0,
             floor: 0.0,
+            portal_target: None,
         };
         let mut observed = Observation {
             support_velocity: Vec2::ZERO,

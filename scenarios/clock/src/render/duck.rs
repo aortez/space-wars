@@ -19,6 +19,7 @@ pub(super) fn render_with_course(
     if opacity <= 0.0 {
         return;
     }
+    render_portals_and_waypoints(frame, event, opacity, layout);
     render_actor(frame, event, debug, opacity, layout);
 }
 
@@ -33,6 +34,11 @@ pub(super) fn render_arena(frame: &mut RenderFrame, terrain: &ArenaTerrain, opac
     }
     let layout = terrain.layout;
     if let Some(course) = &terrain.course {
+        let layer = if course.portals.is_some() {
+            LABEL_LAYER
+        } else {
+            ARENA_LAYER
+        };
         let spans = course.surfaces.iter().map(|surface| {
             let a = terrain
                 .render_position(Vec2::new(surface.start.max(0.0), 0.0))
@@ -40,9 +46,14 @@ pub(super) fn render_arena(frame: &mut RenderFrame, terrain: &ArenaTerrain, opac
             let b = terrain
                 .render_position(Vec2::new(surface.end.min(terrain.width), 0.0))
                 .x;
-            (a.min(b), a.max(b), surface.height)
+            (
+                a.min(b),
+                a.max(b),
+                surface.bottom_y(layout.floor_y, layout.bounds_min.y),
+                layout.floor_y + surface.height,
+            )
         });
-        course_slabs(frame, layout, opacity, spans);
+        course_slabs_on_layer(frame, layout, opacity, layer, spans);
     } else {
         let pit = terrain.obstacles[1];
         for (start, end) in [(0.0, pit.start), (pit.end, terrain.width)] {
@@ -61,6 +72,168 @@ pub(super) fn render_arena(frame: &mut RenderFrame, terrain: &ArenaTerrain, opac
                 Vec2::new(obstacle.start, layout.floor_y),
                 Vec2::new(obstacle.end, layout.floor_y + obstacle.height),
                 opacity,
+            );
+        }
+    }
+}
+
+fn render_portals_and_waypoints(
+    frame: &mut RenderFrame,
+    event: &DuckView<'_>,
+    opacity: f32,
+    _layout: Layout,
+) {
+    let Some(course) = &event.terrain.course else {
+        return;
+    };
+    let Some(portals) = course.portals else {
+        return;
+    };
+    let place = |point: Vec2| event.render_position(point);
+    let r = event.radius;
+    let floor = event.layout.floor_y;
+    let (ent_open, exit_open) = event.door_openness();
+
+    let draw_portal = |frame: &mut RenderFrame,
+                       x: f32,
+                       slab_top: f32,
+                       open: f32,
+                       frame_color: RenderColor,
+                       glow_color: RenderColor,
+                       closed_hint: bool| {
+        if open <= 0.0 && !closed_hint {
+            return;
+        }
+        let half_w = r * 1.45;
+        let height = r * 3.85;
+        let border = r * 0.24;
+        if closed_hint && open <= 0.0 {
+            // Subtle closed outline showing where the exit portal will materialize.
+            let hint_alpha = opacity * 0.28;
+            rect(
+                frame,
+                &place,
+                Vec2::new(x - half_w, slab_top),
+                Vec2::new(x - half_w + border, slab_top + height),
+                frame_color,
+                SHOT_LAYER,
+                hint_alpha,
+            );
+            rect(
+                frame,
+                &place,
+                Vec2::new(x + half_w - border, slab_top),
+                Vec2::new(x + half_w, slab_top + height),
+                frame_color,
+                SHOT_LAYER,
+                hint_alpha,
+            );
+            rect(
+                frame,
+                &place,
+                Vec2::new(x - half_w, slab_top + height - border),
+                Vec2::new(x + half_w, slab_top + height),
+                frame_color,
+                SHOT_LAYER,
+                hint_alpha,
+            );
+            return;
+        }
+        let scale = open.clamp(0.0, 1.0);
+        let w = half_w * (0.2 + 0.8 * scale);
+        let h = height * (0.2 + 0.8 * scale);
+        // Outer magic frame + inner luminous doorway.
+        rect(
+            frame,
+            &place,
+            Vec2::new(x - w, slab_top),
+            Vec2::new(x + w, slab_top + h),
+            frame_color,
+            SHOT_LAYER,
+            opacity * (0.4 + 0.55 * scale),
+        );
+        rect(
+            frame,
+            &place,
+            Vec2::new(x - (w - border).max(0.0), slab_top + border * 0.5),
+            Vec2::new(x + (w - border).max(0.0), slab_top + (h - border).max(0.0)),
+            glow_color,
+            SHOT_LAYER,
+            opacity * (0.35 + 0.55 * scale),
+        );
+    };
+
+    if let Some(s) = course.surfaces.get(portals.entrance.surface) {
+        draw_portal(
+            frame,
+            portals.entrance.x,
+            floor + s.height,
+            ent_open,
+            RenderColor::rgb(0.92, 0.64, 0.18),
+            RenderColor::rgb(0.28, 0.19, 0.08),
+            false,
+        );
+    }
+    if let Some(s) = course.surfaces.get(portals.exit.surface) {
+        draw_portal(
+            frame,
+            portals.exit.x,
+            floor + s.height,
+            exit_open,
+            RenderColor::rgb(0.22, 0.92, 0.72),
+            RenderColor::rgb(0.08, 0.36, 0.34),
+            true,
+        );
+    }
+
+    let active = event.active_waypoint();
+    for (idx, wp) in course.waypoints.iter().enumerate() {
+        if idx < active {
+            continue;
+        }
+        let Some(s) = course.surfaces.get(wp.surface) else {
+            continue;
+        };
+        let top = floor + s.height;
+        if idx == active {
+            // Active waypoint: bright gold beacon hovering above its platform.
+            rect(
+                frame,
+                &place,
+                Vec2::new(wp.x - r * 0.12, top),
+                Vec2::new(wp.x + r * 0.12, top + r * 1.15),
+                RenderColor::rgb(0.85, 0.65, 0.15),
+                SHOT_LAYER,
+                opacity * 0.85,
+            );
+            let center = Vec2::new(wp.x, top + r * 1.45);
+            let size = r * 0.55;
+            let pts = [
+                place(center + Vec2::new(0.0, size)),
+                place(center + Vec2::new(size, 0.0)),
+                place(center + Vec2::new(0.0, -size)),
+                place(center + Vec2::new(-size, 0.0)),
+            ];
+            frame.push_primitive(
+                SHOT_LAYER,
+                RenderPrimitive::Polygon(RenderPolygon::filled(
+                    pts.map(|p| RenderPoint::new(p.x, p.y)).to_vec(),
+                    RenderColor {
+                        a: opacity * 0.95,
+                        ..YELLOW
+                    },
+                )),
+            );
+        } else {
+            // Upcoming waypoint pip.
+            rect(
+                frame,
+                &place,
+                Vec2::new(wp.x - r * 0.25, top + r * 0.9),
+                Vec2::new(wp.x + r * 0.25, top + r * 1.4),
+                RenderColor::rgb(0.75, 0.62, 0.22),
+                SHOT_LAYER,
+                opacity * 0.45,
             );
         }
     }
@@ -135,9 +308,14 @@ fn render_actor(
             opacity,
         );
     }
+    let actor_layer = if event.uses_portals() {
+        CREATURE_LAYER
+    } else {
+        ACTIVE_CELL_LAYER
+    };
     let ledge = event.ledge_state();
     let attached = event.ledge_anchor().is_some();
-    silhouette(
+    silhouette_on_layer(
         frame,
         &Pose {
             position,
@@ -152,6 +330,7 @@ fn render_actor(
             lean: 0.0,
             hop: 0.0,
         },
+        actor_layer,
         &place,
     );
     // Pose-only wings meet the authoritative anchor; they add no collision hull
@@ -177,7 +356,7 @@ fn render_actor(
             let from = event.render_position(from);
             let to = event.render_position(to);
             frame.push_primitive(
-                ACTIVE_CELL_LAYER,
+                actor_layer,
                 RenderPrimitive::Line(engine_common::RenderLine::new(
                     RenderPoint::new(from.x, from.y),
                     RenderPoint::new(to.x, to.y),
@@ -191,7 +370,7 @@ fn render_actor(
             hand - Vec2::splat(pixel * 0.5),
             hand + Vec2::splat(pixel * 0.5),
             ORANGE,
-            ACTIVE_CELL_LAYER,
+            actor_layer,
             1.0,
         );
     }
@@ -248,6 +427,15 @@ pub(super) struct Pose {
 /// mirrored. Code-native pixel art renders identically through both
 /// presentation paths.
 pub(super) fn silhouette(frame: &mut RenderFrame, pose: &Pose, place: &impl Fn(Vec2) -> Vec2) {
+    silhouette_on_layer(frame, pose, ACTIVE_CELL_LAYER, place);
+}
+
+fn silhouette_on_layer(
+    frame: &mut RenderFrame,
+    pose: &Pose,
+    layer: i32,
+    place: &impl Fn(Vec2) -> Vec2,
+) {
     let (position, radius) = (pose.position, pose.radius);
     let pixel = radius * PIXEL;
     let rise = pose.hop * pixel;
@@ -277,7 +465,7 @@ pub(super) fn silhouette(frame: &mut RenderFrame, pose: &Pose, place: &impl Fn(V
                 min,
                 min + Vec2::new(pixel, pixel),
                 color,
-                ACTIVE_CELL_LAYER,
+                layer,
                 1.0,
             );
         }
@@ -304,7 +492,7 @@ pub(super) fn silhouette(frame: &mut RenderFrame, pose: &Pose, place: &impl Fn(V
             min,
             min + Vec2::new(pixel * 2.0, pixel),
             ORANGE,
-            ACTIVE_CELL_LAYER,
+            layer,
             1.0,
         );
     }
@@ -317,6 +505,7 @@ pub(super) fn shared_course(
     geometry: &crate::events::duck::arena::CourseGeometry,
     opacity: f32,
 ) {
+    let layout = geometry.layout;
     let spans = geometry.course.surfaces.iter().map(|surface| {
         let a = geometry
             .screen_position(Vec2::new(surface.start.max(0.0), 0.0))
@@ -324,24 +513,31 @@ pub(super) fn shared_course(
         let b = geometry
             .screen_position(Vec2::new(surface.end.min(geometry.width), 0.0))
             .x;
-        (a.min(b), a.max(b), surface.height)
+        (
+            a.min(b),
+            a.max(b),
+            surface.bottom_y(layout.floor_y, layout.bounds_min.y),
+            layout.floor_y + surface.height,
+        )
     });
-    course_slabs(frame, geometry.layout, opacity, spans);
+    course_slabs_on_layer(frame, layout, opacity, ARENA_LAYER, spans);
 }
 
-fn course_slabs(
+fn course_slabs_on_layer(
     frame: &mut RenderFrame,
     layout: Layout,
     opacity: f32,
-    spans: impl Iterator<Item = (f32, f32, f32)>,
+    layer: i32,
+    spans: impl Iterator<Item = (f32, f32, f32, f32)>,
 ) {
-    for (left, right, height) in spans {
-        floor::slab(
+    for (left, right, bottom, top) in spans {
+        floor::slab_on_layer(
             frame,
-            Vec2::new(left, layout.bounds_min.y),
-            Vec2::new(right, layout.floor_y + height),
+            Vec2::new(left, bottom),
+            Vec2::new(right, top),
             layout,
             opacity,
+            layer,
         );
     }
 }

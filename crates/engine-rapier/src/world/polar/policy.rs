@@ -3,7 +3,7 @@ use super::*;
 
 mod creature;
 pub use creature::{
-    CREATURE_OBJECT_WIDTH, CREATURE_SELF_FEATURES, CreatureBody, CreatureContext,
+    CREATURE_OBJECT_WIDTH, CREATURE_SELF_FEATURES, CreatureBody, CreatureContext, CreatureLandmark,
     CreatureObservation,
 };
 

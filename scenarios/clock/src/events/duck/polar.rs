@@ -1,7 +1,7 @@
 use super::*;
 use engine_rapier::world::polar::{
     PolarSensor,
-    policy::{CreatureBody, CreatureContext, CreatureObservation, ObjectKind},
+    policy::{CreatureBody, CreatureContext, CreatureLandmark, CreatureObservation, ObjectKind},
 };
 
 impl crate::ClockState {
@@ -46,7 +46,33 @@ impl crate::ClockState {
             can_run: true,
             can_dive: true,
         };
-        body.observe(world, sensor, context, |id| {
+        let mut landmarks = Vec::with_capacity(2);
+        if let Some(course) = &duck.terrain.course
+            && let Some(portals) = course.portals
+        {
+            let (ent_open, _) = duck.door_openness();
+            if ent_open > 0.0 {
+                let top = duck.layout.floor_y + course.surfaces[portals.entrance.surface].height;
+                landmarks.push(CreatureLandmark {
+                    kind: ObjectKind::ClockEntrance,
+                    position: duck
+                        .render_position(Vec2::new(portals.entrance.x, top + duck.radius * 2.0)),
+                    velocity: Vec2::ZERO,
+                    radius: duck.radius * 1.8,
+                });
+            }
+            if duck.exit_visible() {
+                let top = duck.layout.floor_y + course.surfaces[portals.exit.surface].height;
+                landmarks.push(CreatureLandmark {
+                    kind: ObjectKind::ClockExit,
+                    position: duck
+                        .render_position(Vec2::new(portals.exit.x, top + duck.radius * 2.0)),
+                    velocity: Vec2::ZERO,
+                    radius: duck.radius * 1.8,
+                });
+            }
+        }
+        body.observe_with_landmarks(world, sensor, context, &landmarks, |id| {
             if id == flaps::body(0) {
                 ObjectKind::ClockEntrance
             } else if id == flaps::body(1) && duck.exit_visible() {

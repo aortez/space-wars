@@ -14,15 +14,13 @@ fn perched(
     let width = duck.width;
     duck.terrain.course = Some(planner::Course {
         surfaces: [(0.0, 0.4), (0.48, 0.64), (0.72, 1.0)]
-            .map(|(start, end)| planner::Surface {
-                start: start * width,
-                end: end * width,
-                height: 0.0,
-            })
+            .map(|(start, end)| planner::Surface::column(start * width, end * width, 0.0))
             .to_vec(),
         pattern: ClockDuckCoursePattern::Platforms,
         attempts: 1,
         fallback: false,
+        portals: None,
+        waypoints: Vec::new(),
     });
     // Supply already measured capabilities; the regression concerns recovery,
     // not whether a duck can calibrate while perched on a foreign body.

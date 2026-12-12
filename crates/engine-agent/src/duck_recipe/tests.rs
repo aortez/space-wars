@@ -296,3 +296,114 @@ fn malformed_outputs_release_controls_and_count_the_invalid_decisions() {
     damaged.controls.pop();
     assert!(damaged.validate_replay().is_err());
 }
+
+#[test]
+fn portal_2d_exits_zero_crossings_so_mixed_tier_waypoint_counts_rank_on_speed_alone() {
+    let one_wp_fast = Score::of(DuckProgress {
+        tick: 1100,
+        crossings: 1,
+        cleared: 2,
+        crossing_cleared: 0,
+        crossing_milli: 0,
+        gap_reached: true,
+        landings: 2,
+        outcome: Some(ClockDuckOutcome::Exited),
+        portal_course: true,
+    });
+    let three_wp_slower = Score::of(DuckProgress {
+        tick: 1500,
+        crossings: 3,
+        cleared: 6,
+        crossing_cleared: 0,
+        crossing_milli: 0,
+        gap_reached: true,
+        landings: 6,
+        outcome: Some(ClockDuckOutcome::Exited),
+        portal_course: true,
+    });
+    assert_eq!(one_wp_fast.crossings, 0);
+    assert_eq!(three_wp_slower.crossings, 0);
+    assert!(
+        one_wp_fast > three_wp_slower,
+        "faster 2D exit must outrank slower exit regardless of waypoint count"
+    );
+
+    // Non-exited 2D visits still rank waypoints claimed ahead of graph hops and progress.
+    let two_wps = Score::of(DuckProgress {
+        tick: 2000,
+        crossings: 2,
+        crossing_cleared: 0,
+        crossing_milli: 100,
+        portal_course: true,
+        ..Default::default()
+    });
+    let one_wp = Score::of(DuckProgress {
+        tick: 4050,
+        crossings: 1,
+        crossing_cleared: 3,
+        crossing_milli: 900,
+        portal_course: true,
+        ..Default::default()
+    });
+    assert!(two_wps > one_wp);
+
+    // Mixed 1D/2D batches must never ratchet on how many 1D courses were drawn.
+    let legacy_exit_slower = Score::of(DuckProgress {
+        tick: 1500,
+        crossings: 3,
+        cleared: 9,
+        outcome: Some(ClockDuckOutcome::Exited),
+        portal_course: false,
+        ..Default::default()
+    });
+    assert_eq!(legacy_exit_slower.crossings, 0);
+    let more_2d_faster = merged([
+        [one_wp_fast, one_wp_fast],
+        [one_wp_fast, one_wp_fast],
+        [one_wp_fast, one_wp_fast],
+        [legacy_exit_slower, legacy_exit_slower],
+    ]);
+    let more_1d_slower = merged([
+        [legacy_exit_slower, legacy_exit_slower],
+        [legacy_exit_slower, legacy_exit_slower],
+        [legacy_exit_slower, legacy_exit_slower],
+        [three_wp_slower, three_wp_slower],
+    ]);
+    assert!(
+        more_2d_faster > more_1d_slower,
+        "faster mixed 1D/2D exits must outrank slower batches regardless of 1D/2D draw ratio"
+    );
+}
+
+#[test]
+fn curriculum_courses_mix_current_tier_with_earlier_review_tiers() {
+    let t0 = curriculum_training_cases(7, 1, 0, 4).unwrap();
+    assert_eq!(t0.len(), 4);
+    assert!(
+        t0.iter()
+            .all(|[l, r]| l.pattern == ClockDuckCoursePattern::Steps
+                && r.pattern == ClockDuckCoursePattern::Steps)
+    );
+
+    for tier in 1..=4u8 {
+        let primary = ClockDuckCoursePattern::from_tier_2d(tier).unwrap();
+        let cases = curriculum_training_cases(7, 1, tier, 4).unwrap();
+        assert_eq!(cases.len(), 4);
+        let primary_count = cases.iter().filter(|[c, _]| c.pattern == primary).count();
+        let review_count = cases
+            .iter()
+            .filter(|[c, _]| c.pattern.tier_2d().is_some_and(|t| t < tier))
+            .count();
+        assert_eq!(primary_count, 3, "tier {tier} should draw 75% primary");
+        assert_eq!(review_count, 1, "tier {tier} should draw 25% review");
+    }
+
+    // Qualification suites work on 2D patterns as well.
+    let qual = qualification_cases(9, 4, &[ClockDuckCoursePattern::Overhangs]);
+    assert_eq!(qual.len(), 4);
+    assert!(
+        qual.iter()
+            .all(|[l, r]| l.pattern == ClockDuckCoursePattern::Overhangs
+                && r.pattern == ClockDuckCoursePattern::Overhangs)
+    );
+}

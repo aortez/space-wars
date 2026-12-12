@@ -71,6 +71,16 @@ pub struct CreatureBody {
     pub can_dive: bool,
 }
 
+/// An observable non-solid landmark (such as an open magic door portal)
+/// included in the creature object list without adding a solid ray collider.
+#[derive(Debug, Clone, Copy)]
+pub struct CreatureLandmark {
+    pub kind: ObjectKind,
+    pub position: Vec2,
+    pub velocity: Vec2,
+    pub radius: f32,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct CreatureObservation {
     pub self_goal: [f32; CREATURE_SELF_FEATURES.len()],
@@ -90,6 +100,17 @@ impl CreatureBody {
         context: CreatureContext,
         classify: impl Fn(BodyId) -> ObjectKind,
     ) -> Result<CreatureObservation, &'static str> {
+        self.observe_with_landmarks(world, sensor, context, &[], classify)
+    }
+
+    pub fn observe_with_landmarks(
+        &self,
+        world: &PhysicsWorld,
+        sensor: &PolarSensor,
+        context: CreatureContext,
+        landmarks: &[CreatureLandmark],
+        classify: impl Fn(BodyId) -> ObjectKind,
+    ) -> Result<CreatureObservation, &'static str> {
         if !(0.0..=1.0).contains(&self.health_fraction)
             || !(0.0..=1.0).contains(&self.grip_fraction)
             || !(-1.0..=1.0).contains(&context.previous_move)
@@ -102,6 +123,12 @@ impl CreatureBody {
             || ![self.gravity, context.goal, context.goal_velocity]
                 .into_iter()
                 .all(finite_vec2)
+            || !landmarks.iter().all(|l| {
+                finite_vec2(l.position)
+                    && finite_vec2(l.velocity)
+                    && l.radius.is_finite()
+                    && l.radius >= 0.0
+            })
         {
             return Err("invalid creature measurements or decision context");
         }
@@ -155,6 +182,10 @@ impl CreatureBody {
             },
         )?;
 
+        enum ObjectSource {
+            Body(BodyMotionRecord),
+            Landmark(usize, CreatureLandmark),
+        }
         let mut candidates = Vec::new();
         for record in world.motions().filter(|r| r.id.entity != self.id.entity) {
             let Some(radius) = world.body_solid_radius(record.id) else {
@@ -162,35 +193,77 @@ impl CreatureBody {
             };
             let kind = classify(record.id);
             let clearance = (record.motion.position - observer.origin).length() - radius;
-            candidates.push((kind, clearance, record, radius));
+            candidates.push((kind, clearance, radius, ObjectSource::Body(record)));
+        }
+        for (index, &landmark) in landmarks.iter().enumerate() {
+            let clearance = (landmark.position - observer.origin).length() - landmark.radius;
+            candidates.push((
+                landmark.kind,
+                clearance,
+                landmark.radius,
+                ObjectSource::Landmark(index, landmark),
+            ));
         }
         candidates.sort_by(|a, b| {
             (a.0 == ObjectKind::OtherSolid)
                 .cmp(&(b.0 == ObjectKind::OtherSolid))
                 .then_with(|| a.1.total_cmp(&b.1))
-                .then(a.2.id.cmp(&b.2.id))
+                .then_with(|| match (&a.3, &b.3) {
+                    (ObjectSource::Body(ra), ObjectSource::Body(rb)) => ra.id.cmp(&rb.id),
+                    (ObjectSource::Body(_), ObjectSource::Landmark(_, _)) => {
+                        std::cmp::Ordering::Less
+                    }
+                    (ObjectSource::Landmark(_, _), ObjectSource::Body(_)) => {
+                        std::cmp::Ordering::Greater
+                    }
+                    (ObjectSource::Landmark(ia, _), ObjectSource::Landmark(ib, _)) => ia.cmp(ib),
+                })
         });
         let support = self.support.and_then(|c| world.collider_body(c.collider));
+        let distance_scale = DISTANCE_SCALE * self.body_length;
         let mut objects = [[0.0; CREATURE_OBJECT_WIDTH]; OBJECT_CAPACITY];
         let mut object_sources = [None; OBJECT_CAPACITY];
-        for (index, (kind, _, record, radius)) in
+        for (index, (kind, _, radius, source)) in
             candidates.into_iter().take(OBJECT_CAPACITY).enumerate()
         {
-            object_sources[index] = Some(record.id);
             let row = &mut objects[index];
             row[0] = 1.0;
             row[kind as usize] = 1.0;
-            row[OBJECT_MOTION_START..].copy_from_slice(&observer.object_inputs(
-                world,
-                record,
-                ObjectExtent {
-                    radius,
-                    distance_scale: DISTANCE_SCALE * self.body_length,
-                    hazard_radius: 0.,
-                    hazard_enabled: false,
-                    active_frame: Some(record.id) == support,
-                },
-            )?);
+            match source {
+                ObjectSource::Body(record) => {
+                    object_sources[index] = Some(record.id);
+                    row[OBJECT_MOTION_START..].copy_from_slice(&observer.object_inputs(
+                        world,
+                        record,
+                        ObjectExtent {
+                            radius,
+                            distance_scale,
+                            hazard_radius: 0.,
+                            hazard_enabled: false,
+                            active_frame: Some(record.id) == support,
+                        },
+                    )?);
+                }
+                ObjectSource::Landmark(_, landmark) => {
+                    let position =
+                        observer.local(landmark.position - observer.origin) / distance_scale;
+                    let velocity = observer.speed(landmark.velocity - observer.origin_velocity);
+                    let angle = -observer.angle;
+                    row[OBJECT_MOTION_START..].copy_from_slice(&[
+                        position.x,
+                        position.y,
+                        velocity.x,
+                        velocity.y,
+                        angle.sin(),
+                        angle.cos(),
+                        0.0,
+                        radius / distance_scale,
+                        0.0,
+                        0.0,
+                        0.0,
+                    ]);
+                }
+            }
         }
         let observation = CreatureObservation {
             self_goal,

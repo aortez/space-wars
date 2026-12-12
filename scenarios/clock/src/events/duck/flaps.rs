@@ -124,7 +124,11 @@ impl DuckEvent {
     }
 
     pub fn door_openness(&self) -> (f32, f32) {
-        (self.flaps.panels[0].open, self.flaps.panels[1].open)
+        if self.uses_portals() {
+            (self.portal_openness[0], self.portal_openness[1])
+        } else {
+            (self.flaps.panels[0].open, self.flaps.panels[1].open)
+        }
     }
 
     // The shared ledge actuator registers one generation-checked local anchor.
@@ -196,8 +200,32 @@ impl DuckEvent {
         self.flaps.generation += 1;
     }
 
+    /// Advances non-physical magic portal animation independently of arena
+    /// ownership so portals finish closing cleanly during `EventPhase::Resetting`.
+    pub(super) fn advance_portals(&mut self) {
+        let (entrance, exit) = self.requested_door_openness();
+        for (side, requested) in [entrance, exit].into_iter().enumerate() {
+            let old = self.portal_openness[side];
+            let closing = requested < old;
+            let step = if closing || side == 1 {
+                self.flap_step()
+            } else {
+                1.0 / OPENING_TICKS as f32
+            };
+            let mut open = old + (requested - old).clamp(-step, step);
+            if (open - requested).abs() < 1e-6 {
+                open = requested;
+            }
+            self.portal_openness[side] = open;
+        }
+    }
+
     pub(super) fn advance_flaps(&mut self, world: &mut PhysicsWorld) {
         let (entrance, exit) = self.requested_door_openness();
+        if self.uses_portals() {
+            self.advance_portals();
+            return;
+        }
         if self
             .flaps
             .attachment

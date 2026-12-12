@@ -4,6 +4,8 @@
 pub(crate) mod arena;
 mod controller;
 #[cfg(test)]
+mod courses_2d_tests;
+#[cfg(test)]
 mod debris_tests;
 mod drain;
 pub mod episode;
@@ -140,6 +142,10 @@ pub(crate) struct DuckEvent {
     outcome: Option<ClockDuckOutcome>,
     player: Option<PlayerControl>,
     flaps: flaps::Flaps,
+    /// Entrance/exit openness for 2D magic door portals (`[0..1]`).
+    pub(super) portal_openness: [f32; 2],
+    /// Active waypoint index into `terrain.course.waypoints` on 2D portal courses.
+    pub(super) active_waypoint: usize,
     ledge: ledge::Ledge,
 }
 
@@ -384,8 +390,41 @@ impl DuckEvent {
             outcome: None,
             player: None,
             flaps: flaps::Flaps::default(),
+            portal_openness: [0.0; 2],
+            active_waypoint: 0,
             ledge: ledge::Ledge::default(),
         }
+    }
+
+    pub fn uses_portals(&self) -> bool {
+        self.terrain
+            .course
+            .as_ref()
+            .is_some_and(|c| c.portals.is_some())
+    }
+
+    pub fn active_waypoint(&self) -> usize {
+        self.active_waypoint
+    }
+
+    /// Current 2D portal course objective: `(surface, x)` of the active
+    /// waypoint, or the exit portal once all waypoints are claimed.
+    pub fn portal_target(&self) -> Option<(usize, f32)> {
+        let course = self.terrain.course.as_ref()?;
+        let portals = course.portals?;
+        if let Some(wp) = course.waypoints.get(self.active_waypoint) {
+            Some((wp.surface, wp.x))
+        } else {
+            Some((portals.exit.surface, portals.exit.x))
+        }
+    }
+
+    /// World-space position of the active 2D portal/waypoint target.
+    pub fn portal_goal_world(&self) -> Option<Vec2> {
+        let course = self.terrain.course.as_ref()?;
+        let (surface, x) = self.portal_target()?;
+        let top = self.layout.floor_y + course.surfaces.get(surface)?.height;
+        Some(self.render_position(Vec2::new(x, top + self.radius * 1.5)))
     }
 
     /// The visit builds the arena on its first step, or when an event claims
@@ -412,6 +451,8 @@ impl DuckEvent {
             .map_or(5, |course| course.surfaces.len() + 1);
         let count = if self.terrain.responsive_floor.is_some() {
             4
+        } else if self.uses_portals() {
+            count + 2
         } else {
             count + usize::from(self.player.is_some()) + usize::from(self.brain_driven())
         };
@@ -425,15 +466,24 @@ impl DuckEvent {
         debug_assert_eq!(world.gravity().y, -self.movement.gravity);
         world.reserve(count + 2, count + 2, 0);
         self.terrain.insert_bodies(world);
-        if self.player.is_some() {
+        if self.uses_portals() {
             self.insert_entrance_wall(world);
-        }
-        if self.brain_driven() {
             self.insert_edge_wall(
                 world,
                 PhysicsId::new(canonical::FAR_WALL.start),
                 self.width + self.radius,
             );
+        } else {
+            if self.player.is_some() {
+                self.insert_entrance_wall(world);
+            }
+            if self.brain_driven() {
+                self.insert_edge_wall(
+                    world,
+                    PhysicsId::new(canonical::FAR_WALL.start),
+                    self.width + self.radius,
+                );
+            }
         }
         world
     }
@@ -745,6 +795,7 @@ impl DuckEvent {
                 width: self.width,
                 radius: self.radius,
                 floor: self.layout.floor_y,
+                portal_target: self.portal_target(),
             };
             self.controller
                 .decide_water(observed, self.water_report.submerged_fraction, context)
@@ -753,7 +804,7 @@ impl DuckEvent {
             self.controller
                 .decide(observed, &self.terrain.obstacles, self.width, self.radius)
         };
-        let mut delta = if self.player.is_some() {
+        let mut delta = if self.player.is_some() || self.uses_portals() {
             self.movement.push_delta(observed, &command)
         } else {
             self.movement.velocity_delta(observed, &command)
@@ -848,14 +899,17 @@ impl DuckEvent {
         if self.phase == EventPhase::Running && self.exit_visible() {
             self.enter(EventPhase::Exiting);
             // A player's far end is always open. A brain's opens with the
-            // exit, and only at its door.
+            // exit, and only at its door. Portal courses keep room walls closed.
             if self.brain_driven()
+                && !self.uses_portals()
                 && let Some(world) = arena.held_mut(Owner::Visit)
             {
                 self.open_far_doorway(world);
             }
         }
-        if let Some(world) = arena.held_mut(Owner::Visit) {
+        if self.uses_portals() {
+            self.advance_portals();
+        } else if let Some(world) = arena.held_mut(Owner::Visit) {
             self.advance_flaps(world);
         }
         match self.phase {
@@ -913,6 +967,15 @@ impl DuckEvent {
                         }
                 {
                     self.reset(Some(world), ClockDuckOutcome::Fell);
+                } else if self.uses_portals() {
+                    let exited = self.check_portal_progress(world, position);
+                    if exited {
+                        self.reset(Some(world), ClockDuckOutcome::Exited);
+                    } else if self.player_session().is_none()
+                        && self.tick >= DUCK_TICKS - RESET_TICKS
+                    {
+                        self.reset(Some(world), ClockDuckOutcome::TimedOut);
+                    }
                 } else if self.exit_visible()
                     && position.x
                         > self.width
@@ -957,11 +1020,51 @@ impl DuckEvent {
     }
 
     pub fn exit_visible(&self) -> bool {
+        if let Some(course) = &self.terrain.course
+            && course.portals.is_some()
+        {
+            return self.active_waypoint >= course.waypoints.len();
+        }
         self.tick
             >= self
                 .player
                 .as_ref()
                 .map_or(OPENING_TICKS + EXIT_DELAY_TICKS, |p| p.exit_at_tick)
+    }
+
+    /// Advances 2D waypoint claims and checks magic exit portal entry.
+    /// Returns true when the duck has entered the open exit portal.
+    fn check_portal_progress(&mut self, world: &PhysicsWorld, position: Vec2) -> bool {
+        let Some(course) = &self.terrain.course else {
+            return false;
+        };
+        let Some(portals) = course.portals else {
+            return false;
+        };
+        let floor = self.layout.floor_y;
+        let support = self.supported_surface(world);
+        if let Some(&wp) = course.waypoints.get(self.active_waypoint) {
+            let slab_top = floor + course.surfaces[wp.surface].height;
+            let horiz = (position.x - wp.x).abs() <= self.radius * 2.2;
+            let same_side = support == Some(wp.surface)
+                || (position.y >= slab_top - self.radius * 0.1
+                    && position.y <= slab_top + self.radius * 3.5);
+            if horiz && same_side {
+                self.active_waypoint += 1;
+            }
+        }
+        if self.active_waypoint >= course.waypoints.len() {
+            let exit = portals.exit;
+            let slab_top = floor + course.surfaces[exit.surface].height;
+            let horiz = (position.x - exit.x).abs() <= self.radius * 1.8;
+            let same_side = support == Some(exit.surface)
+                || (position.y >= slab_top - self.radius * 0.1
+                    && position.y <= slab_top + self.radius * 4.25);
+            if horiz && same_side {
+                return true;
+            }
+        }
+        false
     }
 
     /// Character facing is independent of the entrance-side course transform.
@@ -980,9 +1083,15 @@ impl DuckEvent {
         }
         let plan = self.controller.navigator.plan?;
         let capabilities = self.controller.capabilities()?;
+        let portal = self.uses_portals();
         Some(std::array::from_fn(|i| {
-            plan.sample(capabilities, i as f32 / 24.0)
-                + Vec2::new(0.0, self.layout.floor_y + self.radius)
+            let frac = i as f32 / 24.0;
+            let point = if portal {
+                planner::graph::sample_push(plan, self.radius, capabilities, frac)
+            } else {
+                plan.sample(capabilities, frac)
+            };
+            point + Vec2::new(0.0, self.layout.floor_y + self.radius)
         }))
     }
 
