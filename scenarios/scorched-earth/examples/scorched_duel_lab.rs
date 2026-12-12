@@ -20,7 +20,7 @@ struct Args {
     torque: f32,
     #[arg(long, default_value_t = WheelTuning::default().motor_damping)]
     motor_damping: f32,
-    #[arg(long, default_value_t = 0.65)]
+    #[arg(long, default_value_t = WheelTuning::default().radius)]
     radius: f32,
     #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(0..=30))]
     delay: u32,

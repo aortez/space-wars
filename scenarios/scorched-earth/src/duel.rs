@@ -280,9 +280,9 @@ impl Duel {
             selected: if config.hillside || config.roof { 1 } else { 0 },
             previous: Controls::default(),
             driving,
-            course_goal: config
-                .course
-                .map(|course| driving_lab::TravelGoal::new(course.finish_x(), 2.5)),
+            course_goal: config.course.map(|course| {
+                driving_lab::TravelGoal::new(course.finish_x(), engine_rapier::tank::DRIVE_SPEED)
+            }),
             course_decision: None,
             running_gear,
             manual_drive_armed: false,

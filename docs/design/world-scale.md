@@ -20,10 +20,12 @@ still moving to the scale.
 | Gravity | 18 m/s² at the ground | `engine_rapier::SURFACE_GRAVITY`. A tank's cannon is tuned to it. |
 
 Each thing has one size. Spacewars' pilot is the spaceling, and a scenario
-doesn't shrink or grow it, or anything else, to suit its camera. Spacewars,
-Scorched Earth and Clock are to share one tank, at Scorched Earth's size, so
-Spacewars' own tank, 4.4 m long, moves to it.
-[#766](https://github.com/aortez/space-wars/issues/766) tracks it.
+doesn't shrink or grow it, or anything else, to suit its camera.
+Scorched Earth and the duel Clock hosts take their sprung chassis from
+`engine_rapier::tank`. It measures 3.7 m over the wheels and weighs about
+34.64 t at world scale. Spacewars still fields its 4.4 m tank.
+[#766](https://github.com/aortez/space-wars/issues/766) tracks the move to
+the smaller tank, including shared armor and artwork.
 
 Clock's creatures, the spider and the duck among them, are magic beings.
 They grow giant in the clock, where they draw their power from, and outside

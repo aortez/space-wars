@@ -2,6 +2,7 @@
 //! native inspection, replay, material auditing and trace capture are untimed.
 use clap::{Parser, ValueEnum};
 use engine_common::Scenario;
+use engine_rapier::tank::DRIVE_SPEED;
 use engine_rapier::terrain::GrainShape;
 use scenario_scorched_earth::{
     BankStrength, DrivingCourse, FIXED_HZ, ScorchedConfig, ScorchedScenario, ScorchedState,
@@ -55,7 +56,7 @@ struct Args {
     /// Retain the original slow-on-all-rough-ground goal policy for comparisons.
     #[arg(long, requires = "goal")]
     reference_goal: bool,
-    #[arg(long, requires = "goal", default_value_t = 2.5)]
+    #[arg(long, requires = "goal", default_value_t = DRIVE_SPEED)]
     cruise_speed: f32,
     /// Fork after 60 consecutive ticks in 'blocked ground', within 30 seconds.
     #[arg(long)]
@@ -337,9 +338,11 @@ fn main() -> Result<(), String> {
             .wheel_radius
             .is_some_and(|v| !v.is_finite() || !(0.5..=1.0).contains(&v))
         || !args.cruise_speed.is_finite()
-        || !(0.1..=2.5).contains(&args.cruise_speed)
+        || !(0.1..=DRIVE_SPEED).contains(&args.cruise_speed)
     {
-        return Err("choose torque 30..480, motor damping 1..2400, radius 0.5..1.0 and cruise speed 0.1..2.5".into());
+        return Err(format!(
+            "choose torque 30..480, motor damping 1..2400, radius 0.5..1.0 and cruise speed 0.1..{DRIVE_SPEED}"
+        ));
     }
     let start = capture(&args)?;
     let player = usize::from(args.player - 1);

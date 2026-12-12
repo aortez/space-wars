@@ -63,7 +63,7 @@ fn capture(args: &Args) -> Result<(ScorchedState, TravelGoal), String> {
     for _ in 0..120 {
         step_support_trial(&mut state, 0, Some(0.0), SupportCheck::Reference);
     }
-    let mut goal = TravelGoal::new(course.finish_x(), 2.5);
+    let mut goal = TravelGoal::new(course.finish_x(), engine_rapier::tank::DRIVE_SPEED);
     for _ in 0..30 * FIXED_HZ {
         if !args.stalled_prefix
             && !SupportCheck::Reference.supported(&state, 0)
