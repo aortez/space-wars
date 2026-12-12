@@ -7360,7 +7360,8 @@ non-finite point, or overlaps another group.
 Tests compare every vertex and index with `prepared`'s through cache hits, zoom
 templates, misses, culled pieces and the resident path, and the lazy plan's
 scenes, once projected, with the other plans'. The
-[match notes](picade-late-match-physics.md) give its measurements.
+[match notes](picade-late-match-physics.md#cached-terrain-projected-only-when-read--december-12)
+give its measurements on the cabinet.
 
 ## CPU mesh expansion experiment
 
