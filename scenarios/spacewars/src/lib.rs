@@ -7208,8 +7208,8 @@ fn blend_color(from: RenderColor, to: RenderColor, t: f32) -> RenderColor {
 
 /// A government's tanks are olive.
 const GOVERNMENT_TANK_COLOR: Color = Color::rgb(0.60, 0.68, 0.32);
-/// How far a tank's health bar floats above its chassis's center, `wu`.
-const TANK_HEALTH_BAR_HEIGHT: f32 = 3.2;
+/// Float the bar clear of the muzzle even when the turret points straight up.
+const TANK_HEALTH_BAR_HEIGHT: f32 = cannon::PIVOT_HEIGHT + cannon::BARREL_LENGTH + 0.5;
 
 /// A tank takes the color of the player it fights for, or the government's
 /// olive, so its side reads at a glance.
@@ -7226,50 +7226,17 @@ fn tank_color(state: &SpacewarsState, allegiance: Allegiance) -> Color {
 fn render_tank(frame: &mut RenderFrame, tank: &tanks::TankSnapshot, color: RenderColor) {
     let spec = physics::tank_spec();
     let outline = RenderColor::rgb(0.07, 0.09, 0.06);
-    for wheel in tank.assembly.wheels {
-        frame.push_primitive(
-            ROVER_LAYER,
-            RenderPrimitive::Circle(RenderCircle {
-                center: render_point(wheel.position),
-                radius: spec.wheel_radius,
-                fill: Some(Fill::new(outline)),
-                stroke: Some(Stroke::new(color, 0.2)),
-            }),
-        );
-    }
     let chassis = tank.assembly.chassis;
-    let points = [
-        Vec2::new(-spec.chassis_half_width, -spec.chassis_half_height),
-        Vec2::new(spec.chassis_half_width, -spec.chassis_half_height),
-        Vec2::new(spec.chassis_half_width, spec.chassis_half_height),
-        Vec2::new(-spec.chassis_half_width, spec.chassis_half_height),
-    ]
-    .map(|p| render_point(chassis.position + p.rotate_radians(chassis.angle)));
-    frame.push_primitive(
-        ROVER_LAYER,
-        RenderPrimitive::Polygon(RenderPolygon {
-            points: points.to_vec(),
-            fill: Some(Fill::new(color)),
-            stroke: Some(Stroke::new(outline, 0.2)),
-        }),
-    );
-    frame.push_primitive(
-        ROVER_LAYER + 1,
-        RenderPrimitive::Line(engine_common::RenderLine::new(
-            render_point(tank.mount_position),
-            render_point(tank.muzzle_position),
-            Stroke::new(color, 0.5),
-        )),
-    );
-    frame.push_primitive(
-        ROVER_LAYER + 1,
-        RenderPrimitive::Circle(RenderCircle {
-            center: render_point(tank.mount_position),
-            radius: 0.65,
-            fill: Some(Fill::new(color)),
-            stroke: Some(Stroke::new(outline, 0.2)),
-        }),
-    );
+    engine_core::tank::Drawing {
+        center: chassis.position,
+        angle: chassis.angle,
+        half_extents: Vec2::new(spec.chassis_half_width, spec.chassis_half_height),
+        wheels: tank.assembly.wheels.map(|w| (w.position, w.angle)),
+        wheel_radius: spec.wheel_radius,
+        barrel: [tank.mount_position, tank.muzzle_position],
+        color,
+    }
+    .draw(frame, ROVER_LAYER);
     let up = if tank.local_gravity.length() > 0.0 {
         -tank.local_gravity.normalized()
     } else {

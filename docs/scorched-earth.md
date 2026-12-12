@@ -808,6 +808,20 @@ from edge to edge. Each has its own spring and damper on
 `engine_rapier::rover::RoverAssembly`. The native joint model
 provides spring travel and torque-limited rotation ([Rapier joint documentation](https://rapier.rs/docs/user_guides/rust/joints/)).
 
+Scorched Earth, Clock and Spacewars draw the sprung tank with
+`engine_core::tank::Drawing`. The sloped ends and shaded lower plate follow
+the hull. Each wheel follows its own spring and angle, and the turret
+points along the barrel the simulation reports. The picture fits the
+body in play, including Spacewars' wider chassis and the comparison
+lab's different wheel sizes. The rigid test hull keeps its tracks.
+
+These frames show the three games on seed 42. In Spacewars, the pilot
+is driving forward with the turret pointing back.
+
+| Scorched Earth | Clock | Spacewars |
+| --- | --- | --- |
+| ![Two tanks at different heights on the hills](screenshots/scorched-earth/shared-tank.png) | ![The same tanks fighting under the clock face](screenshots/clock/shared-tank.png) | ![The red tank driving forward with its turret aimed left](screenshots/spacewars/shared-tank.png) |
+
 To check the move into shared code for [#766](https://github.com/aortez/space-wars/issues/766),
 we ran `scorched_cpu_lab --seconds 60 --footing --replay` on seeds 7, 42
 and 91 with both round and angular grains. All six reports matched the

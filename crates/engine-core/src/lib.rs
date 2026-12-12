@@ -12,6 +12,7 @@ pub mod physics;
 pub mod planning;
 pub mod plants;
 pub mod rng;
+pub mod tank;
 pub mod transform;
 
 pub use bounds::{Bounds2, BoundsList, Circle, Line, triangle_high_bounds, triangle_low_bound};
