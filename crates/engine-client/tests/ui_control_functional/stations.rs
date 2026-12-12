@@ -41,7 +41,7 @@ fn assert_withdrawn() {
     let until = Instant::now() + TRANSITION_TIMEOUT;
     loop {
         let output = Command::new("avahi-browse")
-            .args(["-cpk", "_spacewars._tcp"])
+            .args(["-cp", "_spacewars._tcp"])
             .output()
             .unwrap();
         assert!(output.status.success());

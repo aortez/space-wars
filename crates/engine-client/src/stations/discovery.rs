@@ -98,7 +98,9 @@ impl Discovery {
     }
 
     fn browse() -> Option<Helper> {
-        spawn("avahi-browse", &["-prk", "-d", "local", SERVICE], true).ok()
+        // The kiosk builds Avahi without its optional service type database,
+        // so avahi-browse has no -k switch. Our private type needs no lookup.
+        spawn("avahi-browse", &["-pr", "-d", "local", SERVICE], true).ok()
     }
 
     fn publish(local: &Station) -> Option<Helper> {

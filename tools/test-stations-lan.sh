@@ -38,9 +38,9 @@ exec unshare --user --map-root-user --net --mount --uts --pid --fork --kill-chil
     printf "[server]\nuse-ipv6=no\nallow-interfaces=swtest\n" > /run/avahi-daemon/test.conf
     avahi-daemon --no-drop-root --no-chroot --no-rlimits -f /run/avahi-daemon/test.conf &
     for i in {1..50}; do
-        if avahi-browse -ck _spacewars._tcp >/dev/null 2>&1; then break; fi
+        if avahi-browse -c _spacewars._tcp >/dev/null 2>&1; then break; fi
         sleep .1
     done
-    avahi-browse -ck _spacewars._tcp >/dev/null
+    avahi-browse -c _spacewars._tcp >/dev/null
     timeout 120 xvfb-run -a "$1" --ignored --exact stations::stations_require_approval_and_track_three_clients_across_page_changes
 ' "$test_bin"
