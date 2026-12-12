@@ -13,6 +13,8 @@ mod cpu;
 #[cfg(test)]
 mod tests;
 
+pub use cpu::SystemMetrics;
+
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_WORKERS: usize = 64;
 
@@ -73,6 +75,8 @@ pub struct WorkerSnapshot {
     pub queued: usize,
     /// None means unavailable or not yet sampled, never an assumed idle CPU.
     pub machine_cpu_percent: Option<f64>,
+    /// Lightweight host health metrics sampled on the worker cadence.
+    pub system: SystemMetrics,
     pub completed_episodes: u64,
     /// Returned tasks in this batch; remains at the final count until the next batch starts.
     pub batch_completed: usize,
@@ -98,6 +102,7 @@ struct State {
     sampler: cpu::Sampler,
     last_sample: Instant,
     cpu_percent: Option<f64>,
+    system: SystemMetrics,
 }
 
 impl State {
@@ -126,7 +131,8 @@ impl State {
     fn sample(&mut self) {
         if self.started.is_some() && self.last_sample.elapsed() >= SAMPLE_INTERVAL {
             self.last_sample = Instant::now();
-            let percent = self.sampler.sample();
+            let (percent, system) = self.sampler.sample();
+            self.system = system;
             self.observe(percent);
         }
     }
@@ -146,14 +152,21 @@ impl WorkerControl {
         config.check()?;
         let mut s = self.0.state.lock().unwrap();
         if s.config != config {
+            let was_auto = matches!(s.config, WorkerConfig::Auto { .. });
+            let is_auto = matches!(config, WorkerConfig::Auto { .. });
             s.config = config;
             s.allowed = match config {
+                WorkerConfig::Auto { .. } if was_auto => {
+                    s.allowed.clamp(1, config.limit(s.capacity))
+                }
                 WorkerConfig::Auto { .. } => 1,
                 WorkerConfig::Fixed { .. } => config.limit(s.capacity),
             };
-            s.sampler = cpu::Sampler::new();
-            s.cpu_percent = None;
-            s.last_sample = Instant::now();
+            if !(was_auto && is_auto) {
+                s.sampler = cpu::Sampler::new();
+                s.cpu_percent = None;
+                s.last_sample = Instant::now();
+            }
         }
         self.0.wake.notify_all();
         Ok(())
@@ -174,6 +187,7 @@ impl WorkerControl {
             active: s.active,
             queued: s.total - s.next,
             machine_cpu_percent: s.cpu_percent,
+            system: s.system,
             completed_episodes: s.completed,
             batch_completed: s.batch_completed,
             batch_size: s.batch_size,
@@ -206,6 +220,8 @@ impl EpisodePool {
             .stack_size(16 * 1024 * 1024)
             .build()
             .map_err(|e| EvolutionError(format!("training workers: {e}")))?;
+        let sampler = cpu::Sampler::new();
+        let system = sampler.sample_system();
         let control = WorkerControl(Arc::new(Shared {
             state: Mutex::new(State {
                 config,
@@ -223,9 +239,10 @@ impl EpisodePool {
                 elapsed: Duration::ZERO,
                 started: None,
                 last_end: Instant::now(),
-                sampler: cpu::Sampler::new(),
+                sampler,
                 last_sample: Instant::now(),
                 cpu_percent: None,
+                system,
             }),
             wake: Condvar::new(),
         }));

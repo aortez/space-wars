@@ -925,3 +925,29 @@ fn explicit_tier_revert_during_active_override_is_preserved() {
     assert_eq!(g3.config.case_mix, vec![ClockDuckCoursePattern::Overhangs]);
     assert!((g3.config.sigma - 0.08).abs() < 1e-6);
 }
+
+#[test]
+fn target_cpu_percent_validates_and_drives_auto_worker_config() {
+    let mut cfg = TrainerConfig::default();
+    assert_eq!(cfg.target_cpu_percent, 75);
+    assert_eq!(
+        cfg.worker_config(),
+        crate::training_workers::WorkerConfig::Auto {
+            target_cpu_percent: 75,
+            max_workers: 0,
+        }
+    );
+    cfg.target_cpu_percent = 90;
+    assert!(cfg.validate().is_ok());
+    assert_eq!(
+        cfg.worker_config(),
+        crate::training_workers::WorkerConfig::Auto {
+            target_cpu_percent: 90,
+            max_workers: 0,
+        }
+    );
+    cfg.target_cpu_percent = 0;
+    assert!(cfg.validate().is_err());
+    cfg.target_cpu_percent = 101;
+    assert!(cfg.validate().is_err());
+}

@@ -150,6 +150,7 @@ fn training_setup_progress_and_errors_render_with_working_back_controls() {
             active: 0,
             queued: 0,
             machine_cpu_percent: Some(68.0),
+            system: Default::default(),
             completed_episodes: 4608,
             episodes_per_second: 345.0,
         }),
