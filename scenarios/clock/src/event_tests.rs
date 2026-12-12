@@ -27,6 +27,7 @@ fn ready(profile: ClockEventProfile, seed: u64) -> ClockState {
                 tanks: false,
                 chess: false,
                 snow: false,
+                evergreen: false,
             },
             ..ClockConfig::default()
         },
@@ -261,6 +262,31 @@ fn arena_side_walls_keep_falling_cell_geometry_inside_the_view() {
     }
 }
 
+/// At the end of an event only the resident tree and its floor may remain.
+pub(crate) fn assert_cleanup(state: &ClockState, kind: ClockEventKind) {
+    if kind == ClockEventKind::Evergreen {
+        assert_eq!(state.arena.owners(), [arena::Owner::Evergreen]);
+        let tree = state.evergreen().unwrap();
+        let world = state.arena.world().unwrap();
+        let floor = world
+            .body_ids()
+            .filter(|body| arena::ids::canonical::ARENA_FLOOR.contains(&body.entity.value()))
+            .count();
+        let parts = tree.wood.len() + 2 + floor;
+        assert_eq!((state.body_count(), state.collider_count()), (parts, parts));
+    } else {
+        assert_eq!((state.body_count(), state.collider_count()), (0, 0));
+    }
+}
+
+/// Compare the entire face with a bare Clock, even after planting.
+pub(crate) fn bare_frame(state: &mut ClockState) -> RenderFrame {
+    let resident = state.evergreen.take();
+    let frame = ClockScenario::render_frame(state);
+    state.evergreen = resident;
+    frame
+}
+
 #[test]
 fn timed_events_obey_the_same_lifecycle_and_cleanup_contract() {
     // Resident visitors have independent admission/cooldown contracts, covered
@@ -309,12 +335,12 @@ fn timed_events_obey_the_same_lifecycle_and_cleanup_contract() {
         assert_eq!(state.event_kind(), None);
         assert_eq!(state.event_phase(), None);
         assert_eq!(state.palette(), DigitPalette::default());
-        assert_eq!((state.body_count(), state.collider_count()), (0, 0));
+        assert_cleanup(&state, kind);
         let mut reference = ready(ClockEventProfile::Off, 9);
         ClockScenario::step(&mut reference, &[reading], Duration::ZERO);
         assert_eq!(state.segments(), reference.segments());
         assert_eq!(
-            ClockScenario::render_frame(&state),
+            bare_frame(&mut state),
             ClockScenario::render_frame(&reference)
         );
 
@@ -330,7 +356,7 @@ fn timed_events_obey_the_same_lifecycle_and_cleanup_contract() {
         assert_eq!(state.event_kind(), Some(kind));
         state.set_aspect_ratio(0.75);
         assert_eq!(state.lifecycle(), EventLifecycle::Cooldown);
-        assert_eq!((state.body_count(), state.collider_count()), (0, 0));
+        assert_cleanup(&state, kind);
         assert_eq!(state.palette(), DigitPalette::default());
         assert!(
             state
@@ -405,8 +431,10 @@ fn mixed_events_replay_schedule_color_and_physics_exactly() {
         event_profile: ClockEventProfile::Demo,
         ..ClockConfig::default()
     };
-    let mut a = ClockScenario::init(config, 42);
-    let mut b = ClockScenario::init(config, 42);
+    // The hills need a clear floor. This seed visits them before a
+    // permanent resident can occupy either bank.
+    let mut a = ClockScenario::init(config, 20);
+    let mut b = ClockScenario::init(config, 20);
     let reading = ClockAction::set_reading(ClockReading::new(23, 58, 0).unwrap());
     ClockScenario::step(&mut a, std::slice::from_ref(&reading), Duration::ZERO);
     ClockScenario::step(&mut b, &[reading], Duration::ZERO);
@@ -461,6 +489,10 @@ fn mixed_events_replay_schedule_color_and_physics_exactly() {
         assert_eq!(a.marquee_state(), b.marquee_state());
         assert_eq!(a.cell_swap_state(), b.cell_swap_state());
         assert_eq!(a.chess_state(), b.chess_state());
+        assert_eq!(a.snow_state(), b.snow_state());
+        if a.simulation_tick().is_multiple_of(60) {
+            assert_eq!(a.evergreen(), b.evergreen());
+        }
         if let Some(kind) = a.event_kind() {
             seen[kind as usize] = true;
         }
@@ -939,6 +971,7 @@ fn slot_machine_reports_a_preview_only_when_a_person_asked_for_one() {
         tanks: false,
         chess: false,
         snow: false,
+        evergreen: false,
     };
     let mut state = ready(ClockEventProfile::Demo, 7);
     let mut settings = state.settings();

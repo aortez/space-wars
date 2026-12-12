@@ -504,3 +504,245 @@ fn switching_playback_preserves_fractional_plant_time() {
     assert_eq!(s.evergreen().unwrap().age, age + 2);
     assert_eq!(s.plants().pending_ns(), 0);
 }
+
+#[test]
+fn one_seed_grows_before_the_first_snow_and_keeps_the_damage() {
+    use crate::EventPhase;
+    let mut s = clock();
+    s.preview_event(Event::Evergreen);
+    let id = s.event_id();
+    assert_eq!(s.event_kind(), Some(Event::Evergreen));
+    assert_eq!(s.event_phase(), Some(EventPhase::Growing));
+    let seed = s.evergreen().unwrap();
+    assert_eq!(seed.age, 0);
+    assert_eq!(seed.biology.tissues.len(), 1);
+    assert_eq!(seed.biology.tissues[0].role, Role::Root);
+    assert!(seed.wood.is_empty());
+    advance(&mut s, 180);
+    let sapling = s.evergreen().unwrap();
+    assert_eq!(sapling.age, 96);
+    assert!(!sapling.wood.is_empty());
+    read(&mut s, 35);
+    assert_eq!(s.evergreen().unwrap(), sapling);
+    assert_eq!(s.phase_tick(), 180);
+    advance(&mut s, 419);
+    assert_eq!(s.event_phase(), Some(EventPhase::Growing));
+    assert_eq!(s.snow_state().unwrap().emitted, 0);
+    advance(&mut s, 1);
+    assert_eq!(s.event_phase(), Some(EventPhase::Snowing));
+    assert_eq!((s.event_id(), s.phase_tick()), (id, 0));
+    let grown = s.evergreen().unwrap();
+    assert_eq!(grown.age, 320);
+    assert_eq!(grown.imported, seed.imported);
+    assert!(grown.wood.len() > sapling.wood.len());
+    assert!(grown.anchors.len() > sapling.anchors.len());
+    assert!(
+        grown
+            .biology
+            .tissues
+            .iter()
+            .any(|t| t.role == Role::Shoot && t.health > 0)
+    );
+    assert!(grown.paid_growth.into_iter().all(|n| n > 0));
+    assert!(grown.wood.iter().all(|b| b.attached && b.alive));
+    assert_eq!(grown.pulled, 0);
+    advance(&mut s, crate::events::snow::TICKS as usize);
+    assert_eq!(s.event_kind(), None);
+    let end = s.snow_state().unwrap();
+    assert!(end.finished && end.peak_tree_load_kg > 0 && end.drained > 0);
+    assert_eq!((end.frozen, end.pooled, end.in_flight), (0, 0, 0));
+    assert_eq!(s.evergreen().unwrap().age, 327);
+    assert_eq!(s.arena.owners(), [Owner::Evergreen]);
+    advance(&mut s, 121);
+    for event in [Event::Evergreen, Event::Snow] {
+        let survivor = s.evergreen().unwrap();
+        assert_eq!(survivor.imported, seed.imported);
+        assert!(survivor.wood.iter().any(|b| b.attached && b.alive));
+        s.preview_event(event);
+        assert_eq!(s.event_kind(), Some(event));
+        assert_eq!(s.event_phase(), Some(EventPhase::Snowing));
+        assert_eq!(s.evergreen().unwrap(), survivor);
+        advance(&mut s, 60);
+        assert!(s.snow_state().unwrap().emitted > 0);
+    }
+}
+
+#[test]
+fn the_boost_belongs_only_to_the_new_tree_and_ends_on_interruption() {
+    let mut s = clock();
+    s.config.lamp_plant_light = false;
+    s.preview_event(Event::Evergreen);
+    s.admit_soil();
+    s.plant_grass(100).unwrap();
+    assert!(s.set_plant_conditions(0, [0; 2]));
+    advance(&mut s, 360);
+    let tree = s.evergreen().unwrap();
+    assert_eq!(tree.age, 192);
+    assert!(tree.wood.len() > 10);
+    assert_eq!(s.plants().plants.observe().tick, 1);
+    assert_eq!(s.plants().availability, [0; 2]);
+    assert_eq!(s.plants().intensity, 0);
+    s.preview_event(Event::ColorCycle);
+    assert_eq!(s.evergreen().unwrap(), tree);
+    assert!(s.snow_state().unwrap().interrupted);
+    advance(&mut s, 360);
+    let after = s.evergreen().unwrap();
+    assert_eq!(s.plants().plants.observe().tick, 2);
+    assert_eq!(after.age, tree.age + 1);
+    assert_eq!(after.biology.ledger.intake, [0; 3]);
+    assert!(after.light_queries > 0);
+    s.preview_event(Event::Evergreen);
+    assert_eq!(s.event_phase(), Some(crate::EventPhase::Snowing));
+    assert_eq!(s.evergreen().unwrap(), after);
+}
+
+#[test]
+fn a_seed_uses_the_other_bank_or_leaves_occupied_ground_alone() {
+    use crate::arena_fixture::FixtureBall;
+    for both in [false, true] {
+        let mut s = clock();
+        let left = s.left_bank();
+        let floor = Layout::new(s.aspect_ratio()).floor_y;
+        let ball = |x| FixtureBall {
+            position: Vec2::new(x, floor + 2.),
+            velocity: Vec2::ZERO,
+        };
+        let mut balls = vec![ball(left)];
+        if both {
+            balls.push(ball(-left));
+        }
+        s.admit_arena_fixture(&balls).unwrap();
+        let before = s.arena_fixtures();
+        assert_eq!(
+            s.event_blocked_by_arena(Event::Evergreen),
+            both.then_some(Unavailable::Placement)
+        );
+        s.preview_event(Event::Evergreen);
+        assert_eq!(s.arena_fixtures(), before);
+        if both {
+            assert!(s.evergreen().is_none());
+            assert!(s.event_kind().is_none());
+            assert_eq!(s.arena.owners(), [Owner::Fixture(0)]);
+        } else {
+            assert_eq!(s.evergreen().unwrap().plate.motion.position.x, -left);
+            assert_eq!(s.event_kind(), Some(Event::Evergreen));
+        }
+    }
+}
+
+#[test]
+fn the_second_hour_digit_shades_the_crown_at_noon() {
+    let energy = |x| {
+        let mut s = clock();
+        s.config.lamps = engine_common::ClockLampMode::Steady;
+        read(&mut s, 0);
+        s.admit_evergreen_at(x).unwrap();
+        advance(&mut s, 60);
+        plant_ticks(&mut s, 1);
+        s.evergreen().unwrap().biology.ledger.intake[2]
+    };
+    let s = clock();
+    let layout = Layout::new(s.aspect_ratio());
+    let bank = energy(s.left_bank());
+    let under_two = energy(layout.digit_origin(1).x + 2.5 * layout.pitch);
+    assert!(bank > under_two, "bank {bank}, under the 2 {under_two}");
+}
+
+#[test]
+fn a_fallen_tip_frees_its_growth_site_but_keeps_its_wood() {
+    let mut s = clock();
+    s.config.lamps = engine_common::ClockLampMode::Steady;
+    s.preview_event(Event::Evergreen);
+    advance(&mut s, GROW_TICKS as usize);
+    s.finish_event();
+
+    // The outside of the right bank receives enough light for a new tip.
+    let crown = s.evergreen().unwrap();
+    let tip = crown
+        .biology
+        .tissues
+        .iter()
+        .filter(|t| t.role == Role::Wood)
+        .max_by_key(|t| t.cell[0])
+        .unwrap();
+    let tree = s.evergreen.as_mut().unwrap();
+    let branch = &tree.wood[&tip.id];
+    let old_body = branch.body;
+    tree.separate(s.arena.world_mut().unwrap(), branch.hinge());
+    advance(&mut s, 120);
+    let fallen = s.evergreen().unwrap();
+    assert!(
+        fallen
+            .biology
+            .tissues
+            .iter()
+            .any(|t| t.id == tip.id && t.organism != tip.organism && t.health > 0)
+    );
+    let paid = fallen.paid_growth;
+    // A half-hour of ordinary biology, with a new reading each minute.
+    for minute in 0..30 {
+        read(&mut s, minute);
+        plant_ticks(&mut s, 10);
+    }
+    let after = s.evergreen().unwrap();
+    let new = after
+        .biology
+        .tissues
+        .iter()
+        .find(|t| t.cell == tip.cell && t.organism == tip.organism && t.role == Role::Wood)
+        .expect("a new tip in the freed cell");
+    assert_ne!(new.id, tip.id);
+    assert!(after.biology.tissues.iter().all(|t| t.id != tip.id));
+    assert!(after.paid_growth[2] > paid[2]);
+    assert!(
+        after
+            .wood
+            .iter()
+            .any(|p| p.body == old_body && !p.attached && !p.alive)
+    );
+    assert!(
+        after
+            .wood
+            .iter()
+            .any(|p| p.tissue == Some(new.id) && p.body != old_body && p.attached && p.alive)
+    );
+}
+
+#[test]
+fn the_last_of_the_meltwater_leaves_the_panels_level_without_a_kick() {
+    let mut s = ClockScenario::init(
+        ClockConfig {
+            aspect_ratio: 16. / 9.,
+            event_profile: ClockEventProfile::Off,
+            ..Default::default()
+        },
+        4242,
+    );
+    read(&mut s, 34);
+    s.preview_event(Event::Evergreen);
+    let end = GROW_TICKS + crate::events::snow::TICKS;
+    advance(&mut s, end as usize - 120);
+    let before = s.evergreen().unwrap();
+    assert!(s.snow_state().unwrap().peak_tree_load_kg > 0);
+    // One broken hinge can take a whole branch with it. Count only the
+    // wood that still belongs to the rooted tree.
+    let crown = before
+        .biology
+        .tissues
+        .iter()
+        .filter(|t| t.organism == before.imported.organism && t.role == Role::Wood && t.health > 0)
+        .count();
+    assert!(crown >= 50, "{crown} living segments left on the tree");
+    let lip_drop = |s: &ClockState| {
+        let panels = s.arena.vacant.as_ref().unwrap().responsive_floor().unwrap();
+        panels.opening * panels.shape.max_drop
+    };
+    assert!(lip_drop(&s) > 0.1);
+    advance(&mut s, 119);
+    assert!(lip_drop(&s) < 0.001);
+    advance(&mut s, 121);
+    let after = s.evergreen().unwrap();
+    assert_eq!(after.breaks, before.breaks);
+    assert_eq!(after.pulled, before.pulled);
+    assert!(s.snow_state().unwrap().finished);
+}

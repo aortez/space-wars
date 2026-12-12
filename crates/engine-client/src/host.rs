@@ -3157,6 +3157,18 @@ mod tests {
         );
         let mut controls = ScenarioControls::default();
         controls.publish_clock_state(&scenario, 7, false);
+        // This course occupies both planting sites. A storm alone can
+        // share it, but planting must wait until a bank is free.
+        let state = controls.clock_state().unwrap();
+        let planting = state
+            .events
+            .iter()
+            .find(|e| e.kind == ClockEventKind::Evergreen)
+            .unwrap();
+        assert_eq!(
+            planting.blocked_by_arena,
+            Some(engine_common::ClockArenaUnavailable::Placement)
+        );
         // The spider waits for the player's duck, as a second duck does.
         for event in ClockEventKind::ALL {
             let expected = matches!(

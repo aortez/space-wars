@@ -29,6 +29,7 @@ fn ready(aspect: f32, seed: u64) -> ClockState {
                 tanks: false,
                 chess: false,
                 snow: false,
+                evergreen: false,
                 ..Default::default()
             },
             ..Default::default()
@@ -316,6 +317,7 @@ fn disabled_events_and_off_profile_do_not_disable_player_visits_or_change_prefer
         tanks: false,
         chess: false,
         snow: false,
+        evergreen: false,
     };
     ClockScenario::step(
         &mut state,
@@ -531,6 +533,6 @@ fn replacing_events_and_player_visits_resize_and_repeated_cleanup_are_bounded() 
     ticks(&mut state, 60);
     state.set_aspect_ratio(0.6);
     assert!(state.player_duck_state().is_none());
-    assert_eq!((state.body_count(), state.collider_count()), (0, 0));
+    crate::event_tests::assert_cleanup(&state, ClockEventKind::Evergreen);
     assert_eq!(state.floor_mode(), ClockFloorMode::Closed);
 }

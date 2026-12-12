@@ -263,6 +263,7 @@ fn automatic_rain_and_wet_digit_changes_preserve_the_visit_settings_and_volume()
         tanks: false,
         chess: false,
         snow: false,
+        evergreen: false,
     };
     state.configure(settings);
     let session = state.player_duck_session();

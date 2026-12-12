@@ -16,6 +16,7 @@ fn catalog_covers_every_kind_once_and_has_bounded_timing() {
             ClockEventKind::Crow => 33 * 60,
             ClockEventKind::Tanks => tanks::MAX_TICKS,
             ClockEventKind::Snow => 40 * 60,
+            ClockEventKind::Evergreen => 50 * 60,
             ClockEventKind::Rain => 66 * 60,
             ClockEventKind::Meltdown => 19 * 60,
             ClockEventKind::Aquarium => 81 * 60,
@@ -77,6 +78,7 @@ fn automatic_selection_respects_enablement_and_each_events_reuse_delay() {
             tanks: kind == ClockEventKind::Tanks,
             chess: kind == ClockEventKind::Chess,
             snow: kind == ClockEventKind::Snow,
+            evergreen: kind == ClockEventKind::Evergreen,
         };
         let mut schedule = EventSchedule::new(ClockEventProfile::Demo, enabled, 2);
         let wait = schedule.next_event_tick.unwrap();
@@ -124,6 +126,7 @@ fn off_and_an_empty_enabled_set_never_schedule_automatic_events() {
                 tanks: false,
                 chess: false,
                 snow: false,
+                evergreen: false,
             },
         ),
     ] {
@@ -179,6 +182,7 @@ fn slide_only_configuration_never_schedules_periodic_work() {
         tanks: false,
         chess: false,
         snow: false,
+        evergreen: false,
     };
     let mut schedule = EventSchedule::new(ClockEventProfile::Calm, events, 4);
     assert_eq!(schedule.next_event_tick, None);
@@ -244,6 +248,7 @@ fn demo_smoke_seed_resident_id_does_not_imply_active_lifecycle() {
     enabled.tanks = false;
     enabled.chess = false;
     enabled.snow = false;
+    enabled.evergreen = false;
     let mut schedule = EventSchedule::new(ClockEventProfile::Demo, enabled, 4242);
     advance(&mut schedule, 420);
     assert_eq!(schedule.due_event(true), Some(ClockEventKind::ColorCycle));

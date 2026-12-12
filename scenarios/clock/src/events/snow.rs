@@ -8,10 +8,11 @@ use crate::{
     DisplaySnapshot, SegmentState,
     arena::{ClockArena, Owner, Population, ids::canonical::*},
     digits,
+    evergreen::GrowIn,
     floor::responsive::{FloorShape, ResponsiveFloor, water_config},
     layout::Layout,
 };
-use engine_common::{ClockEventKind::Snow as KIND, ClockSnowState};
+use engine_common::{ClockEventKind, ClockSnowState};
 use engine_core::Vec2;
 use engine_rapier::world::*;
 use engine_water::{Parcel, WaterError, WaterWorld};
@@ -30,11 +31,13 @@ const CLEAR: u64 = DRAIN + 10 * 60;
 pub const TICKS: u64 = CLEAR + 2 * 60;
 const DT: f64 = 1.0 / 60.0;
 
-// Meters, one meter deep, a quarter the density of water. The same mass
-// presses on the solver's contacts and later leaves as meltwater.
+// Keep the visible pile size and give each clump the density of loose
+// snow. With one meter of depth the water-equivalent area determines both
+// the mass that loads a branch and the volume that reaches the floor.
 pub(crate) const HALF: Vec2 = Vec2::new(0.8, 0.4);
-const VOLUME: f64 = 0.32;
-const UNIT: u64 = 320_000;
+const UNIT: u64 = 160_000;
+const VOLUME: f64 = UNIT as f64 / 1e6;
+const DENSITY: f32 = VOLUME as f32 / (4.0 * HALF.x * HALF.y);
 const DIGITS: PhysicsId = PhysicsId::new(SNOW_DIGITS.start);
 const FACE: BodyId = BodyId::new(DIGITS, BodyRole::PRIMARY);
 
@@ -73,7 +76,15 @@ pub(crate) struct Flake {
     tree_contact: TreeContact,
 }
 
+pub(crate) enum Start {
+    Snow,
+    Seed,
+    Resident,
+}
+
 pub(crate) struct Snow {
+    pub kind: ClockEventKind,
+    pub growth: Option<GrowIn>,
     layout: Layout,
     tick: u64,
     rng: StdRng,
@@ -85,6 +96,7 @@ pub(crate) struct Snow {
 
 impl Snow {
     pub fn new(
+        start: Start,
         arena: &mut ClockArena,
         mut duck: Option<&mut DuckEvent>,
         layout: Layout,
@@ -92,8 +104,12 @@ impl Snow {
         display: DisplaySnapshot,
         segments: &mut [SegmentState],
     ) -> Self {
+        let kind = match start {
+            Start::Snow => ClockEventKind::Snow,
+            Start::Seed | Start::Resident => ClockEventKind::Evergreen,
+        };
         if let Some(actor) = duck.as_deref_mut() {
-            actor.claim_arena(arena, KIND);
+            actor.claim_arena(arena, kind);
         } else {
             ArenaTerrain::lease_panels(
                 arena,
@@ -108,7 +124,7 @@ impl Snow {
                     0.0,
                 ),
             );
-            arena.claim(Owner::Event(KIND));
+            arena.claim(Owner::Event(kind));
         }
         let terrain = duck::leased_terrain(duck, &mut arena.vacant);
         let panels = terrain.responsive_floor();
@@ -128,6 +144,8 @@ impl Snow {
             floor.shape.configure_at(&mut water, floor.opening);
         }
         let mut snow = Self {
+            kind,
+            growth: matches!(start, Start::Seed).then(|| GrowIn::new(32)),
             layout,
             tick: 0,
             rng: StdRng::seed_from_u64(seed),
@@ -187,6 +205,9 @@ impl Snow {
     }
 
     pub fn phase(&self) -> (EventPhase, u64) {
+        if let Some(growth) = &self.growth {
+            return (EventPhase::Growing, growth.elapsed);
+        }
         match self.tick {
             t if t < FALL => (EventPhase::Snowing, t),
             t if t < MELT => (EventPhase::Settling, t - FALL),
@@ -238,7 +259,7 @@ impl Snow {
         let entity = PhysicsId::new(SNOW.start + self.stats.emitted as u64);
         let body = BodyId::new(entity, BodyRole::PRIMARY);
         let collider = ColliderSpec {
-            density: 0.25,
+            density: DENSITY,
             friction: 1.0,
             restitution: 0.0,
             solver_groups: FLAKE,
@@ -306,6 +327,9 @@ impl Snow {
     }
 
     pub fn step(&mut self, player: Option<&mut DuckEvent>, arena: &mut ClockArena) -> bool {
+        if self.growth.is_some() {
+            return false;
+        }
         let world = arena.world_mut().unwrap();
         if self.tick < FALL {
             self.emit(world);
@@ -324,6 +348,15 @@ impl Snow {
         let hull = player
             .as_deref()
             .and_then(|duck| duck.clearance_hull(world));
+        if self.tick >= CLEAR {
+            // Ease the load to zero before moving the panels. With n steps
+            // left, retain (n - 1)²/n² of the remaining water. The last
+            // drops then move the floor very little before lease release.
+            let n = (TICKS - self.tick) as f64;
+            self.water
+                .reclaim_fraction((2.0 * n - 1.0) / (n * n))
+                .unwrap();
+        }
         if self.tick >= DRAIN {
             let terrain = duck::leased_terrain(player, &mut arena.vacant);
             if let Some(floor) = terrain.panels_mut() {
@@ -336,11 +369,6 @@ impl Snow {
                 .stats
                 .peak_water_parcels
                 .max(self.water.parcels().len());
-        }
-        if self.tick >= CLEAR {
-            self.water
-                .reclaim_fraction(1.0 / (TICKS - self.tick) as f64)
-                .unwrap();
         }
         self.tick += 1;
         self.tick == TICKS
@@ -455,7 +483,7 @@ impl Snow {
             .world_mut()
             .unwrap()
             .replace_solver_groups(ORDINARY, CollisionGroups::ALL);
-        duck::end_lease(player, arena, KIND);
+        duck::end_lease(player, arena, self.kind);
     }
 }
 

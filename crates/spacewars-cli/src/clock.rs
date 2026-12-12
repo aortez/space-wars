@@ -38,7 +38,7 @@ pub enum ClockCommand {
     },
     /// Preview an event from idle, including with Off or that event disabled.
     Trigger {
-        /// Event ID: falling, color-cycle, meltdown, duck, marquee, digit-slide, rain, crow, explosion, aquarium, cell-swap, grass, slot-machine, spider, coins, tanks, chess or snow.
+        /// Event ID: falling, color-cycle, meltdown, duck, marquee, digit-slide, rain, crow, explosion, aquarium, cell-swap, grass, slot-machine, spider, coins, tanks, chess, snow or evergreen.
         #[arg(value_parser = parse_event)]
         event: ClockEventKind,
         /// Reject a stale Clock instance; defaults to the current instance.
@@ -62,7 +62,7 @@ pub enum ClockCommand {
         /// arriving, opening, placing, playing, clearing, closing and
         /// leaving. Other events share some of these names, so --event chess
         /// waits for the visit's.
-        #[arg(long, value_parser = ["falling", "reforming", "cycling", "melting", "draining", "opening", "running", "exiting", "resetting", "presenting", "sliding", "snowing", "raining", "clearing", "entering", "perched", "hopping", "flying", "leaving", "warning", "exploding", "filling", "swimming", "spinning", "descending", "crossing", "climbing", "crawling", "swinging", "recovering", "minting", "cascading", "gathering", "raising", "beam-down", "settling", "fighting", "finishing-shots", "blowing-up", "aftermath", "beam-up", "withdrawing", "arriving", "placing", "playing", "closing"])]
+        #[arg(long, value_parser = ["falling", "reforming", "cycling", "melting", "draining", "opening", "running", "exiting", "resetting", "presenting", "sliding", "growing", "snowing", "raining", "clearing", "entering", "perched", "hopping", "flying", "leaving", "warning", "exploding", "filling", "swimming", "spinning", "descending", "crossing", "climbing", "crawling", "swinging", "recovering", "minting", "cascading", "gathering", "raising", "beam-down", "settling", "fighting", "finishing-shots", "blowing-up", "aftermath", "beam-up", "withdrawing", "arriving", "placing", "playing", "closing"])]
         phase: Option<String>,
         #[arg(long, value_parser = parse_event)]
         event: Option<ClockEventKind>,
@@ -1467,7 +1467,7 @@ mod tests {
             .is_ok()
         );
         for phase in [
-            "snowing", "settling", "melting", "raining", "draining", "clearing",
+            "growing", "snowing", "settling", "melting", "raining", "draining", "clearing",
         ] {
             assert!(
                 Args::try_parse_from([
@@ -1475,7 +1475,11 @@ mod tests {
                     "clock",
                     "wait",
                     "--event",
-                    if phase == "raining" { "rain" } else { "snow" },
+                    match phase {
+                        "growing" => "evergreen",
+                        "raining" => "rain",
+                        _ => "snow",
+                    },
                     "--phase",
                     phase
                 ])

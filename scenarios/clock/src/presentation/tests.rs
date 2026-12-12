@@ -464,7 +464,7 @@ fn resize_and_preview_replacement_release_content_and_restore_latest_time() {
         state.set_aspect_ratio(0.75);
         assert_eq!(state.marquee_state(), None);
         assert_eq!(state.event_kind(), None);
-        assert_eq!((state.body_count(), state.collider_count()), (0, 0));
+        crate::event_tests::assert_cleanup(&state, kind);
         assert!(
             state
                 .segments()

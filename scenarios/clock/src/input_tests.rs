@@ -107,6 +107,7 @@ fn no_enabled_events_is_a_bounded_noop_and_feedback_expires_only_while_running()
         tanks: false,
         chess: false,
         snow: false,
+        evergreen: false,
     };
     next(&mut state);
     assert_eq!(state.event_id(), 0);
@@ -162,6 +163,7 @@ fn replacing_each_live_event_recovers_its_resources_and_keeps_the_latest_time() 
             tanks: false,
             chess: false,
             snow: false,
+            evergreen: false,
         };
         ClockScenario::step(
             &mut state,
@@ -222,7 +224,7 @@ fn replacing_each_live_event_recovers_its_resources_and_keeps_the_latest_time() 
                 state.arena.world().unwrap().body_count()
             );
         } else {
-            assert_eq!((state.body_count(), state.collider_count()), (0, 0));
+            crate::event_tests::assert_cleanup(&state, kind);
         }
         assert!(state.meltdown_state().is_none());
         assert!(state.rain_state().is_none());
@@ -268,6 +270,7 @@ fn next_after_automatic_or_preview_events_follows_the_last_started_kind() {
             tanks: true,
             chess: true,
             snow: true,
+            evergreen: true,
         };
         ClockScenario::step(
             &mut state,

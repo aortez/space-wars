@@ -1010,19 +1010,10 @@ impl TreeBed {
             return;
         }
         let o = self.plants.observe();
-        let withered: Vec<u64> = (self.wood.fallen.keys().copied())
-            .filter(|&organism| {
-                let mut own = o.tissues.iter().filter(|t| t.organism == organism);
-                own.all(|t| t.health == 0)
-            })
-            .collect();
+        let (withered, gone) = tree::withered_fragments(&o, self.wood.fallen.keys().copied());
         if withered.is_empty() {
             return;
         }
-        let gone: Vec<u64> = (o.tissues.iter())
-            .filter(|t| withered.contains(&t.organism))
-            .map(|t| t.id)
-            .collect();
         let (mut drawings, _) = self.grey(&o, &gone);
         for d in &mut self.wood.dead {
             if d.fallen
