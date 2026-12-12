@@ -127,6 +127,74 @@ actors or directly setting ownership. Separate regression tests cover same-tick
 support removal, detached footing, contested players, paused edits, held input,
 recovery interruption, and cloned continuation through queued damage.
 
+## Physical bases in the material match
+
+The first physical base (#242) needs an explicit request. In a material match,
+call `state.request_base(planet)` once. Step the match as usual and read
+`state.base_search(planet)` while it waits. Once the scaffold appears,
+`state.base(planet)` reports the live pose, velocity, ID, scaffold finish,
+support and settling time. A fallen base keeps its home planet's slot until
+`retire_base(id)`. A fresh match starts empty. No player action builds a base
+yet. The old three-cell berth below and the circular outpost have separate rules.
+
+Each request tries four bearings per tick, starting beside the current flag
+and alternating sides. With no flag it starts around the planet's local +X
+axis. After 128 attempts it waits 60 ticks. A changed flag or field revision
+restarts the search. For each candidate, fresh rays fit the pads to retained
+material and check the full width at 0.225 m intervals. A final clearance
+test checks the proposed footings, room, roof and 0.1 m
+above the roof against current solids. Admission leaves 0.025 m under the
+pads for settling. It never edits the site or moves an occupant.
+
+One dynamic body carries six rectangles at 2.4 tonnes per square metre.
+The 2.7 m by 1.8 m shell is three pilot heights wide and two high. Openings
+at both ends leave 1.16 m for the 0.9 m pilot. The floor, roof, lintels and
+pads use the same rectangles for collision and drawing. The cutaway shows
+a dim truss behind the walkable room. Amber stripes mark the scaffold.
+`complete_base(id)` can change the finish while a pilot occupies the room.
+Physical usability is independent of construction. Damage,
+ownership, construction progress, resources and services follow separately.
+
+Gravity and the contact solver move the base after it inherits ground motion
+at its center of mass. Both pads must have bottom contacts on retained home
+material spanning that center along the local horizontal. Each step allows
+64 contact pairs, manifolds and points in total. Exhaustion fails closed.
+The upright limit is 20° from local up. Speed relative to the ground at each
+contact must stay at or below 0.45 m/s and relative spin at or below 10°/s.
+After 0.5 continuous seconds the base is usable. Losing a condition clears
+the timer on that step.
+
+The seed 42 block fixture cuts a one-metre layer out from under both pads
+four times. The same body falls and settles again after each cut. A deeper
+cut under one pad flips it onto its roof. A cut across the planet behind the
+pads leaves the building resting on a real detached slab, physically supported
+but ineligible for services. Run the fixtures and the separate timing check with
+
+```sh
+cargo test --locked --profile ci -p scenario-spacewars --lib surface_sortie::tests::bases
+cargo test --locked --profile ci -p scenario-spacewars --lib paired_base_cost -- --ignored --nocapture
+```
+
+The workstation comparison used Rust 1.89.0 on a Ryzen 7 9800X3D. Each run
+alternated two copies of the ordinary seed 42 match with idle seats, one with
+a scaffold on planet 0. After 120 warmup ticks it measured 600 steps and
+construction of the first player's 1024 × 768 view. The table gives the
+median of ten runs for each statistic, in microseconds for timings.
+
+| Measure | Empty | One scaffold |
+| --- | ---: | ---: |
+| Bodies / colliders at end | 10 / 144 | 11 / 150 |
+| Step median | 185 | 234 |
+| Step p95 | 296 | 373 |
+| Step plus frame median | 253 | 304 |
+| Step plus frame p95 | 399 | 483 |
+
+Workstation load varied. Within each pair the increase in median step plus
+frame time ranged from 47 to 86 µs, with a median increase of 55 µs.
+Support consumed at most 19 of the 64 work units in these samples. The
+comparison excludes admission, rasterization and display. It measures one
+workstation fixture. Pi frame pacing remains unmeasured.
+
 ## Historical terrain stress fixtures
 
 The following cannon/rover/base descriptions and measurements refer to the

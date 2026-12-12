@@ -83,6 +83,7 @@ impl ShotBody {
             MechanicalEntity::Debris(id) => DebrisId::from_value(id).map(Self::Debris),
             MechanicalEntity::World
             | MechanicalEntity::Body(_)
+            | MechanicalEntity::Base(_)
             | MechanicalEntity::TerrainFragment(_) => None,
         }
     }

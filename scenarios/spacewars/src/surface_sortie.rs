@@ -11,7 +11,9 @@ use engine_rapier::{
 use crate::tanks::{TankId, TankLease};
 
 pub mod asteroids;
+mod base_sites;
 pub mod camera;
+pub use base_sites::{BaseSearch, SiteStatus};
 mod claim;
 pub mod claim_footing;
 pub mod combat;
@@ -222,6 +224,7 @@ pub struct SurfaceSortieState {
     pilots: Vec<SurfacePilot>,
     outposts: Vec<outpost::SurfaceOutpost>,
     claims: Vec<claim::SurfacePlanetClaim>,
+    base_sites: base_sites::Requests,
     surface_forces: surface_forces::SurfaceForces,
     mining: Option<material::SurfaceMining>,
     damage: impact::SurfaceDamageState,
@@ -1159,6 +1162,7 @@ impl Scenario for SurfaceSortieScenario {
         state.update_planet_claims(Duration::from_secs_f32(dt));
         state.update_recovery(Duration::from_secs_f32(dt));
         state.update_mining();
+        state.update_base_sites();
         state.finish_round(true);
         result
     }
@@ -1237,6 +1241,7 @@ impl SurfaceSortieScenario {
             pilots: vec![SurfacePilot::new(PlayerId::PLAYER_1, planet_index, false)],
             outposts,
             claims: Vec::new(),
+            base_sites: Default::default(),
             surface_forces: Default::default(),
             mining: None,
             damage: impact::SurfaceDamageState::default(),

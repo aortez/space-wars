@@ -4,6 +4,7 @@
 //! collision response, damage, debris, asteroids, weapons, exhaust trails, and
 //! escape pods. Sounds, scoring, and final HUD polish land in later slices.
 
+pub mod bases;
 mod contact_charges;
 pub mod guard_fixture;
 pub mod integrity;
@@ -206,6 +207,7 @@ const GRAVITY_ROVER_FRAME_TAG: u64 = 6;
 const GRAVITY_SURFACE_PILOT_TAG: u64 = 7;
 const GRAVITY_TERRAIN_FRAGMENT_TAG: u64 = 8;
 const GRAVITY_TANK_TAG: u64 = 9;
+const GRAVITY_BASE_TAG: u64 = 10;
 const ROVER_BODY_COUNT: u64 = 3;
 
 pub const SPACEWARS_PLAYER_COUNT: usize = 2;
@@ -2381,7 +2383,7 @@ fn resolve_laser_hits(
                 };
                 LaserTarget::Debris(debris)
             }
-            Some(MechanicalEntity::World) | None => continue,
+            Some(MechanicalEntity::World | MechanicalEntity::Base(_)) | None => continue,
         };
         let hit = LaserHit {
             shooter,
@@ -2834,6 +2836,16 @@ fn apply_world_gravity_with_pilots(
                 )
             }),
     );
+    for (&home, base) in &physics.bases.live {
+        gravity_participants.push(GravityParticipant::target(
+            tagged_gravity_id(GRAVITY_BASE_TAG, home as u64),
+            physics
+                .world
+                .center_of_mass(base.id.body())
+                .expect("base body"),
+            1.0,
+        ));
+    }
     let tank_bodies = physics.tanks.bodies();
     for (index, body) in tank_bodies.iter().enumerate() {
         gravity_participants.push(GravityParticipant::target(
@@ -2938,11 +2950,18 @@ fn apply_world_gravity_with_pilots(
         if output.velocity_delta == Vec2::ZERO
             && tag != GRAVITY_ROVER_TAG
             && tag != GRAVITY_TANK_TAG
+            && tag != GRAVITY_BASE_TAG
             && tag != GRAVITY_SURFACE_PILOT_TAG
         {
             continue;
         }
         match tag {
+            GRAVITY_BASE_TAG => {
+                let base = physics.bases.live.get_mut(&(payload as usize)).unwrap();
+                base.gravity = output.velocity_delta / dt;
+                let body = base.id.body();
+                assert!(physics.apply_gravity_delta(body, output.velocity_delta, dt));
+            }
             GRAVITY_TANK_TAG => {
                 physics
                     .tanks
@@ -6567,6 +6586,7 @@ fn render_state_with_camera(
         }
     }
 
+    state.physics.bases.draw(&state.physics.world, &mut frame);
     for id in state.tank_ids() {
         if let Some(tank) = state.tank_snapshot(id) {
             render_tank(
