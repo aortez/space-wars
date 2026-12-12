@@ -47,10 +47,17 @@ pub struct TrainerConfig {
     /// promotion check plays three more sets of this many.
     pub cases_per_generation: usize,
     pub workers: usize,
+    /// Soft machine CPU target (%) when `workers == 0` (`WorkerConfig::Auto`).
+    #[serde(default = "default_target_cpu_percent")]
+    pub target_cpu_percent: u8,
     /// Advance automatically through the 2D course curriculum (Tiers 0–4) when
     /// the champion's robust median reaches >= 75% worse-door exits.
     #[serde(default)]
     pub auto_curriculum: bool,
+}
+
+fn default_target_cpu_percent() -> u8 {
+    75
 }
 
 impl Default for TrainerConfig {
@@ -79,6 +86,7 @@ impl Default for TrainerConfig {
             // describes.
             cases_per_generation: 4,
             workers: 0,
+            target_cpu_percent: default_target_cpu_percent(),
             auto_curriculum: false,
         }
     }
@@ -106,8 +114,11 @@ impl TrainerConfig {
         if !(1..=10000).contains(&self.generations)
             || !(1..=32).contains(&self.cases_per_generation)
             || self.workers > 64
+            || !(1..=100).contains(&self.target_cpu_percent)
         {
-            return Err("Choose 1–10000 generations, 1–32 cases and 0–64 workers".into());
+            return Err(
+                "Choose 1–10000 generations, 1–32 cases, 0–64 workers and 1–100% CPU target".into(),
+            );
         }
         if self.perturbations > 100_000
             || self.resets > 100_000
@@ -149,9 +160,12 @@ impl TrainerConfig {
         Ok(())
     }
 
-    fn worker_config(&self) -> WorkerConfig {
+    pub fn worker_config(&self) -> WorkerConfig {
         if self.workers == 0 {
-            WorkerConfig::default()
+            WorkerConfig::Auto {
+                target_cpu_percent: self.target_cpu_percent,
+                max_workers: 0,
+            }
         } else {
             WorkerConfig::Fixed {
                 workers: self.workers,

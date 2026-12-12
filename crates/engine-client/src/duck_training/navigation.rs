@@ -5,7 +5,7 @@ use spacewars_control::{UiAction, UiControl};
 
 const ACTIONS: [&str; 12] = [
     "training.pause",
-    "training.stop",
+    "training.duck.stop_button",
     "training.new",
     "training.back",
     "training.preview.current",
@@ -41,7 +41,7 @@ fn enabled(w: &MainWindow, id: &str) -> bool {
     match id {
         "training.pause" => w.get_training_can_pause(),
         "training.resume" => w.get_training_can_resume(),
-        "training.stop" => w.get_training_can_stop(),
+        "training.stop" | "training.duck.stop_button" => w.get_training_can_stop(),
         "training.new" => w.get_training_can_start(),
         "training.preview.follow" => w.get_duck_can_follow(),
         "training.preview.speed" | "training.duck.term" => scores,
@@ -82,6 +82,14 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
         ("training.pause", "Pause"),
         ("training.resume", "Resume"),
         ("training.stop", "Save and stop"),
+        (
+            "training.duck.stop_button",
+            if w.get_duck_stop_armed() {
+                "Confirm stop"
+            } else {
+                "Save & stop"
+            },
+        ),
         ("training.new", "New run"),
         ("training.back", "Back"),
         ("training.preview.current", first),
@@ -167,10 +175,11 @@ fn focus_id(w: &MainWindow, focus: i32) -> &'static str {
     {
         return [
             "training.duck.population.next",
-            "training.duck.probability.next",
-            "training.duck.scale.next",
+            "training.duck.perturbations.next",
+            "training.duck.sigma.next",
             "training.duck.tournament.next",
             "training.duck.mix.next",
+            "training.duck.workers.next",
         ][row];
     }
     if focus == 0 && w.get_training_can_resume() {

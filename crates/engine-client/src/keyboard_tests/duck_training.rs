@@ -100,6 +100,26 @@ fn runs_from_another_build_are_deleted_and_this_builds_last_run_reopens() {
         serde_json::from_str(&window.get_training_snapshot()).unwrap();
     assert_eq!(snapshot["run_dir"], runs.join("run-mine").to_str().unwrap());
     assert!(!runs.join("run-old").exists());
+
+    // The UI Stop button requires a second press within 3s to confirm.
+    window.invoke_training_open();
+    assert!(ui_activation::activate(
+        &window,
+        "training.duck.stop_button"
+    ));
+    assert!(window.get_duck_stop_armed());
+    assert_eq!(window.get_training_status_code(), "paused");
+    assert!(ui_activation::activate(
+        &window,
+        "training.duck.stop_button"
+    ));
+    assert!(!window.get_duck_stop_armed());
+    let stop_deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while window.get_training_status_code() != "stopped" {
+        assert!(std::time::Instant::now() < stop_deadline);
+        std::thread::sleep(Duration::from_millis(5));
+        slint::platform::update_timers_and_animations();
+    }
 }
 
 #[test]
@@ -139,7 +159,21 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
     wait(&|| window.get_training_can_pause());
     // Four genomes visit four courses from both doors.
     assert!(window.get_training_worker_status().contains("/32 visits"));
+    assert!(window.get_duck_system_visible());
+    assert!(!window.get_duck_system_workers_label().is_empty());
+    assert!(window.get_duck_system_sparkline().size().width > 0);
+    // First Stop button press arms confirmation; another command disarms it.
+    activate("training.duck.stop_button");
+    assert!(window.get_duck_stop_armed());
+    assert_eq!(window.get_training_status_code(), "running");
     activate("training.duck.steer");
+    assert!(!window.get_duck_stop_armed());
+    assert_eq!(window.get_duck_settings().row_count(), 6);
+    assert_eq!(window.get_duck_settings().row_data(5).unwrap(), "Auto 75%");
+    activate("training.duck.workers.next");
+    assert_eq!(window.get_duck_settings().row_data(5).unwrap(), "Auto 90%");
+    activate("training.duck.workers.previous");
+    assert_eq!(window.get_duck_settings().row_data(5).unwrap(), "Auto 75%");
     activate("training.duck.sigma.next");
     assert!(window.get_duck_edit_status().contains("generation 2"));
     let proposed: serde_json::Value =
@@ -209,6 +243,7 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
     activate("training.duck.replay.toggle");
     wait(&|| window.get_duck_best_details() != terminal);
     assert_eq!(window.get_training_status_code(), "completed");
+    assert!(!window.get_duck_phase_badge().is_empty());
     assert_eq!(window.get_training_points().row_count(), 2);
     assert_eq!(window.get_duck_terms().row_count(), 6);
     let output = std::env::var_os("SPACEWARS_PREVIEW_ARTIFACTS").map(std::path::PathBuf::from);

@@ -51,6 +51,31 @@ fn auto_uses_headroom_deadband_and_bounds_and_fixed_ignores_load() {
             })
             .is_err()
     );
+    // Changing between two Auto CPU targets preserves the current allowed count
+    // and recent CPU reading instead of resetting to 1 worker.
+    pool.control
+        .configure(WorkerConfig::Auto {
+            target_cpu_percent: 75,
+            max_workers: 0,
+        })
+        .unwrap();
+    {
+        let mut s = pool.control.0.state.lock().unwrap();
+        s.total = 10;
+        s.next = 0;
+        s.observe(Some(30.0));
+        s.observe(Some(30.0));
+        assert_eq!(s.allowed, 3);
+    }
+    pool.control
+        .configure(WorkerConfig::Auto {
+            target_cpu_percent: 90,
+            max_workers: 0,
+        })
+        .unwrap();
+    let snap = pool.control.snapshot();
+    assert_eq!(snap.allowed, 3);
+    assert_eq!(snap.machine_cpu_percent, Some(30.0));
 }
 
 #[test]
