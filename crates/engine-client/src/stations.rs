@@ -177,6 +177,7 @@ struct Room {
     local: Station,
     session: Session,
     saved: Vec<Station>,
+    recent: Vec<Station>,
     path: PathBuf,
     listener: Option<(TcpListener, Option<Discovery>)>,
     discovery_ok: bool,
@@ -184,24 +185,24 @@ struct Room {
 
 impl Room {
     fn open(dir: PathBuf) -> io::Result<Self> {
-        let mut config: Config = toml::from_str(&read(&dir.join("stations.toml"))?)
+        let config: Config = toml::from_str(&read(&dir.join("stations.toml"))?)
             .map_err(|_| io::ErrorKind::InvalidData)?;
         if config.saved.len() > 20 {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let path = dir.join("recent-stations.json");
-        let recent = read(&path)?;
-        if !recent.is_empty() {
-            config
-                .saved
-                .extend(serde_json::from_str::<Vec<Station>>(&recent)?);
-        }
+        let data = read(&path)?;
+        let recent: Vec<Station> = if data.is_empty() {
+            Vec::new()
+        } else {
+            serde_json::from_str(&data)?
+        };
         let name = config.name.unwrap_or_else(hostname);
         let port = config.port.unwrap_or(43587);
         if !wire::valid_name(&name)
             || port < 1024
-            || config.saved.len() > 32
-            || config.saved.iter().any(|s| {
+            || recent.len() > 12
+            || config.saved.iter().chain(&recent).any(|s| {
                 !wire::valid_name(&s.name) || !valid_address(s.address, config.loopback_only)
             })
         {
@@ -219,6 +220,7 @@ impl Room {
             },
             session: Session::default(),
             saved: config.saved,
+            recent,
             path,
             listener: None,
             discovery_ok: false,
@@ -226,14 +228,14 @@ impl Room {
     }
 
     fn remember(&mut self, station: Station) -> io::Result<()> {
-        self.saved
+        self.recent
             .retain(|s| s.address != station.address && s.name != station.name);
-        self.saved.insert(0, station);
-        self.saved.truncate(12);
+        self.recent.insert(0, station);
+        self.recent.truncate(12);
         let dir = self.path.parent().unwrap();
         std::fs::create_dir_all(dir)?;
         let mut file = tempfile::NamedTempFile::new_in(dir)?;
-        serde_json::to_writer(&mut file, &self.saved)?;
+        serde_json::to_writer(&mut file, &self.recent)?;
         file.persist(&self.path)?;
         Ok(())
     }
@@ -290,7 +292,7 @@ impl Room {
                     }
                 }
             }
-            for s in &self.saved {
+            for s in self.saved.iter().chain(&self.recent) {
                 if !view
                     .stations
                     .iter()

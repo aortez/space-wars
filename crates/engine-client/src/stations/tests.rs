@@ -129,6 +129,32 @@ fn saved_addresses_are_local_and_capped() {
         room.remember(other).unwrap();
     }
     let room = Room::open(dir.path().into()).unwrap();
-    assert_eq!(room.saved.len(), 12);
-    assert_eq!(room.saved[0].name, "Guest20");
+    assert_eq!(room.recent.len(), 12);
+    assert_eq!(room.recent[0].name, "Guest20");
+}
+
+#[test]
+fn configured_stations_do_not_become_recent_without_joining() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stations.toml");
+    let config = format!(
+        "loopback_only = true\n[[saved]]\nname = 'Pinned'\naddress = '{}:4000'",
+        Ipv4Addr::LOCALHOST
+    );
+    std::fs::write(&path, config).unwrap();
+    let mut room = Room::open(dir.path().into()).unwrap();
+    let mut guest = station("Guest");
+    room.remember(guest.clone()).unwrap();
+    let mut room = Room::open(dir.path().into()).unwrap();
+    assert_eq!(room.recent, [guest.clone()]);
+    for port in 5000..5013 {
+        guest.name = format!("Guest{port}");
+        guest.address.set_port(port);
+        room.remember(guest.clone()).unwrap();
+    }
+    assert_eq!(room.view().stations.len(), 13);
+    assert_eq!(room.view().stations[0].0.name, "Pinned");
+    std::fs::write(&path, "loopback_only = true").unwrap();
+    let room = Room::open(dir.path().into()).unwrap();
+    assert!(room.view().stations.iter().all(|(s, _)| s.name != "Pinned"));
 }

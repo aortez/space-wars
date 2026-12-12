@@ -743,7 +743,7 @@ fn launch(
         "--raster-scale".into(),
         "1.0".into(),
     ];
-    let mut command = Command::new(env!("CARGO_BIN_EXE_engine-client"));
+    let mut command = Command::new(stations::client_executable(test_name));
     command
         .args(&arguments)
         .current_dir(workspace_root())
@@ -813,6 +813,7 @@ fn launch(
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(stderr_log));
+    stations::configure_test_bus(test_name, &mut command);
     let child = OwnedChild(
         command
             .spawn()

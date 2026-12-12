@@ -19,16 +19,20 @@ fresh connection always needs another press.
 ## Finding stations
 
 Linux clients use the Avahi daemon through `avahi-browse` and
-`avahi-publish-service`. The host advertises `_spacewars._tcp` while it can
+`avahi-publish-service`. If a host discovered over IPv4 resolves to an IPv6
+address, the client asks `avahi-resolve-host-name` for its IPv4 address.
+If the list stays empty, the client checks again after four seconds and
+every thirty seconds after that. The host advertises `_spacewars._tcp` while it can
 take a guest. A guest or a full host withdraws its advertisement and closes
 its listener. With Stations closed and no session, the client has no station
 sockets. The default port is TCP 43587. This first implementation accepts
 private and link-local IPv4 addresses.
 
 Each client keeps up to twelve recent peers in `recent-stations.json` beside
-its settings. If discovery is unavailable, use a saved entry. To configure
-a station before its first connection, create `stations.toml` in the same
-directory. All fields are optional.
+its settings. Only accepted sessions add entries. Manually configured
+stations have a separate list. If discovery is unavailable, use a saved
+entry. To configure a station before its first connection, create
+`stations.toml` in the same directory. All fields are optional.
 
 - `name` defaults to the short hostname on Linux. Choose a distinct name of
   up to 32 ASCII letters, digits, hyphens or underscores, starting with a
@@ -68,9 +72,18 @@ Run the three-client test on Linux with a virtual display.
 xvfb-run -a cargo test --locked -p engine-client --test ui_control_functional -- --ignored stations::
 ```
 
-This uses saved addresses on loopback. On hardware, repeat with Avahi on
-each pair of devices. Verify that a third station can join, both guests
-notice host loss, and the listener disappears after the last session and
-page close. Check Wi-Fi retention in partial offline mode, automatic
+This uses saved addresses on loopback. To exercise discovery, run
+[`tools/test-stations-lan.sh`](../tools/test-stations-lan.sh) on Linux with
+unprivileged user namespaces, `iproute2`, `jq`, Xvfb, D-Bus, the Avahi daemon
+and its command-line utilities installed. The script runs the same workflow
+with an isolated network interface and a private bus and daemon. The clients
+start without saved addresses. The test checks that guests and a full host
+stop listening and advertising, and that the host can take a request while
+showing the Clock. Pass a path to a client built with a newer station protocol
+to also check that both ends identify the older station and refuse the join.
+
+On hardware, repeat with Avahi on each pair of devices. Verify that a third
+station can join, both guests notice host loss, and the listener disappears
+after the last session and page close. Check Wi-Fi retention in partial offline mode, automatic
 installation deferral and subsequent idle detection. Exercise both renderers
 and the physical controls on each screen.
