@@ -2040,7 +2040,7 @@ mod tests {
             target_cpu_percent: 75,
             ..TrainerConfig::default()
         };
-        let trainer = Trainer::new(cfg.clone(), dir.clone()).unwrap();
+        let mut trainer = Trainer::new(cfg.clone(), dir.clone()).unwrap();
         let pool = trainer.worker_control();
         let (w, mut view) = make_test_view();
         view.event(
@@ -2053,28 +2053,71 @@ mod tests {
                 history: vec![],
             },
         );
-        view.event(
-            &w,
-            Event::Scoring(1, cfg.clone(), pool.clone(), LatestVisit::default()),
-        );
-        view.state = State::Pausing;
-        view.publish(&w);
-        assert!(!w.get_duck_can_edit());
-        assert!(w.get_duck_can_edit_workers());
-
-        view.adjust_workers(&w, 1).unwrap();
-        assert_eq!(
-            pool.snapshot().config,
-            WorkerConfig::Auto {
-                target_cpu_percent: 90,
-                max_workers: 0,
-            }
-        );
+        // Reserve and run generation 1 while pausing, editing Workers mid-gen.
+        let gen1 = trainer
+            .run_generation_observed(
+                |g, active_cfg| {
+                    assert_eq!(g, 1);
+                    view.event(
+                        &w,
+                        Event::Scoring(g, active_cfg.clone(), pool.clone(), LatestVisit::default()),
+                    );
+                    view.state = State::Pausing;
+                    view.publish(&w);
+                    assert!(!w.get_duck_can_edit());
+                    assert!(w.get_duck_can_edit_workers());
+                    view.adjust_workers(&w, 1).unwrap();
+                    assert_eq!(
+                        pool.snapshot().config,
+                        WorkerConfig::Auto {
+                            target_cpu_percent: 90,
+                            max_workers: 0,
+                        }
+                    );
+                },
+                |_| {},
+            )
+            .unwrap();
         assert_eq!(Trainer::read_config(&dir).unwrap().target_cpu_percent, 90);
-
+        view.event(&w, Event::Finished(Box::new(gen1)));
         view.event(&w, Event::Paused);
         view.publish(&w);
         assert_eq!(w.get_duck_settings().row_data(5).unwrap(), "Auto 90%");
+        drop(trainer);
+
+        // Resuming applies the persisted 90% target to generation 2 and clears pending.
+        let mut resumed = Trainer::resume(dir.clone()).unwrap();
+        let resumed_pool = resumed.worker_control();
+        let mut gen2_cfg = None;
+        let gen2 = resumed
+            .run_generation_observed(
+                |g, active_cfg| {
+                    assert_eq!(g, 2);
+                    gen2_cfg = Some(active_cfg.clone());
+                    assert_eq!(
+                        resumed_pool.snapshot().config,
+                        WorkerConfig::Auto {
+                            target_cpu_percent: 90,
+                            max_workers: 0,
+                        }
+                    );
+                    view.event(
+                        &w,
+                        Event::Scoring(
+                            g,
+                            active_cfg.clone(),
+                            resumed_pool.clone(),
+                            LatestVisit::default(),
+                        ),
+                    );
+                },
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(gen2.config.target_cpu_percent, 90);
+        assert_eq!(gen2_cfg.unwrap().target_cpu_percent, 90);
+        assert!(view.pending.is_none());
+        assert!(view.live_workers_override.is_none());
     }
 
     #[test]
@@ -2120,5 +2163,34 @@ mod tests {
                 "Run status text should render untruncated at {width}×{height} (found {amber} bright amber pixels)"
             );
         }
+
+        // A restored/saved view without system metrics still shows both
+        // curriculum and phase badges at 1024×768.
+        w.set_training_status_code("paused".into());
+        w.set_training_status("Paused".into());
+        w.set_duck_system_visible(false);
+        w.set_duck_system_badge("".into());
+        w.window().set_size(slint::LogicalSize::new(1024., 768.));
+        let restored = slint::ComponentHandle::window(&w).take_snapshot().unwrap();
+        let slice = restored.as_slice();
+        // Curriculum pill (#c7ecff sky) and stuck phase pill (#ffd2ca coral)
+        // occupy the middle-right of the 1024px header ahead of "Paused".
+        let mut sky = 0usize;
+        let mut coral = 0usize;
+        for y in 12..50 {
+            for x in 380..900 {
+                let p = slice[(y * 1024 + x) as usize];
+                if p.b > 220 && p.g > 200 && p.r > 160 && p.b > p.r + 25 {
+                    sky += 1;
+                }
+                if p.r > 220 && p.g > 170 && p.b > 170 && p.r > p.b + 20 {
+                    coral += 1;
+                }
+            }
+        }
+        assert!(
+            sky > 120 && coral > 120,
+            "Restored 1024×768 header should show curriculum ({sky} sky px) and phase ({coral} coral px) badges"
+        );
     }
 }
