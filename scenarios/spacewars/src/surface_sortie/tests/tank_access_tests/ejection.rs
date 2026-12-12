@@ -218,6 +218,14 @@ fn losing_the_parked_ship_does_not_interrupt_driving_and_recovery_waits_for_foot
     assert!(state.world.ships[0].dead);
     assert_eq!(state.damage_observation(0), damage);
     assert!(state.pilots[0].controls_armed);
+    let driver = state.mission_observation(0, None);
+    let p = &driver.local.combat.recovery.flight.pilot;
+    assert!(!p.ship_available);
+    assert_eq!(p.location, PilotLocation::InTank(tank));
+    assert!(driver.tanks[0].station.is_some());
+    let observer = state.mission_observation(1, None);
+    assert_eq!(observer.opponent.unwrap().tank, Some(tank));
+    assert_eq!(observer.local.combat.target.unwrap().tank, Some(tank));
     assert_eq!(state.location(0), PilotLocation::InTank(tank));
     assert_eq!(vitals(&state).protected_until_tick, 0);
     idle(&mut state, 500);

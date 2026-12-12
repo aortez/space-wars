@@ -259,6 +259,9 @@ fn a_pilot_boards_its_own_still_tank_at_once_and_gets_out_as_it_was() {
     assert!(state.world.command_tank(tank, free));
     assert_eq!(state.tank_target(0), Some(tank));
     assert_eq!(state.transfer_readiness(0), TransferResult::Ready);
+    let p = state.pilot_observation(0, None);
+    assert_eq!(p.transfer_tank, Some(tank));
+    assert!(!p.ship_transfer_ready());
     let body = state.pilots[0].body().unwrap().body();
     let charge = state.pilots[0].body().unwrap().jetpack().unwrap().charge;
     interact(&mut state);
@@ -336,6 +339,22 @@ fn a_press_beside_a_sliding_tank_brakes_it_and_boards_once_it_is_still() {
     );
     let requested = state.pilots[0].last_transfer_tick.unwrap();
     let id = state.pilots[0].id;
+    let view = state.mission_observation(0, None);
+    let p = &view.local.combat.recovery.flight.pilot;
+    assert_eq!(p.location, PilotLocation::OnFoot);
+    assert_eq!(p.transfer_tank, Some(tank));
+    assert_eq!(view.tanks[0].lease, TankLease::Boarding(id));
+    assert!(
+        view.tanks[0]
+            .station
+            .unwrap()
+            .hatches
+            .iter()
+            .any(Option::is_some)
+    );
+    let opponent = state.mission_observation(1, None);
+    assert!(opponent.opponent.unwrap().tank.is_none());
+    assert!(opponent.local.combat.target.unwrap().tank.is_none());
     while state.location(0) == PilotLocation::OnFoot {
         assert_eq!(lease(&state, tank), Some(TankLease::Boarding(id)));
         assert!(state.world.tank_snapshot(tank).unwrap().command.brake);
@@ -622,10 +641,9 @@ fn a_ship_whose_pilot_rides_a_tank_keeps_its_wings_open_and_senses_no_rounds() {
     assert!(state.projectile_diagnostics(0).is_none());
 }
 
-/// An opponent in its tank has no armed ship for the camera to frame, and the
-/// bots see it neither as a target nor as an opponent on their mission.
+/// Framing is for ships. The shared bot observations follow the driver.
 #[test]
-fn an_opponent_in_its_tank_is_neither_framed_nor_a_target() {
+fn an_opponent_in_its_tank_is_one_target_at_the_chassis() {
     let mut state = round();
     let tank = place(&mut state, -Vec2::X, THEIRS);
     for player in 0..2 {
@@ -636,8 +654,37 @@ fn an_opponent_in_its_tank_is_neither_framed_nor_a_target() {
     assert!(state.mission_observation(0, None).opponent.is_some());
     ride(&mut state, 1, tank);
     assert!(!SurfaceSortieScenario::camera_target(&state, 0, false).framed_opponent);
-    assert!(state.combat_observation(0, None).target.is_none());
-    assert!(state.mission_observation(0, None).opponent.is_none());
+    let o = state.mission_observation(0, None);
+    let opponent = o.opponent.unwrap();
+    let target = o.local.combat.target.unwrap();
+    let [defender] = o.tanks.as_slice() else {
+        panic!("one tank")
+    };
+    assert_eq!(defender.id, tank);
+    assert_eq!(defender.lease, TankLease::Crewed(state.pilots[1].id));
+    assert!(defender.station.is_none());
+    assert_eq!(opponent.tank, Some(tank));
+    assert_eq!(target.tank, Some(tank));
+    assert_eq!(target.ship_form, None);
+    assert_eq!(opponent.motion, defender.motion);
+    assert_eq!(target.motion, defender.motion);
+    assert_eq!(target.health_fraction, defender.health_fraction);
+    assert_eq!(target.visible, defender.visible);
+    assert_eq!(target.owner, PlayerId::PLAYER_2);
+    assert_eq!(target.owner, opponent.owner);
+    assert_ne!(opponent.motion.position, state.world.ships[1].position);
+    destroy(&mut state, tank);
+    idle(&mut state, 1);
+    let released = state.mission_observation(0, None);
+    assert!(released.tanks.is_empty());
+    let target = released.local.combat.target.unwrap();
+    assert_eq!(target.tank, None);
+    assert_eq!(target.ship_form, None);
+    assert_eq!(target.motion, released.opponent.unwrap().motion);
+    assert_eq!(
+        target.motion.position,
+        state.spaceling_snapshot(1).unwrap().motion.position
+    );
 }
 
 /// A tipped pod whose pilot rides a tank can't lift itself upright.
@@ -966,6 +1013,11 @@ fn a_pilot_gets_out_over_the_hull_when_both_hatches_are_blocked() {
     assert_eq!(state.pilots[0].last_transfer, TransferResult::ExitBlocked);
     assert_eq!(state.location(0), PilotLocation::InTank(tank));
     assert_eq!(state.player_hud(0).prompt.unwrap().title, "Exit blocked");
+    let view = state.mission_observation(0, None);
+    let p = &view.local.combat.recovery.flight.pilot;
+    assert_eq!(p.transfer_tank, Some(tank));
+    assert_eq!(p.transfer, TransferResult::ExitBlocked);
+    assert_eq!(view.tanks[0].station.unwrap().hatches, [None; 2]);
     // The pilot hears as much while its ship stands anything but landed.
     state.pilots[0].landing.phase = LandingPhase::Flying;
     assert_eq!(state.player_hud(0).prompt.unwrap().title, "Exit blocked");

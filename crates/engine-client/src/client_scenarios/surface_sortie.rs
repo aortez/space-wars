@@ -107,6 +107,7 @@ pub(super) const TERRAIN_REGISTRATION: ScenarioRegistration = ScenarioRegistrati
 pub(super) const TANK_CONTROL_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     id: "spacewars-tank-control",
     controls_help: concat!(
+        "Choose Human or a bot per seat in Spacewars settings. Bots visit their tank.\n",
         "Exit or board at a hatch with B (X / Num 2). Release controls after boarding.\n",
         "Right drives forward, left reverses. Release to coast. Down brakes.\n",
         "Aim with the right stick or P1 arrows. Pan left/right through straight up.\n",
@@ -122,9 +123,7 @@ pub(super) const TANK_CONTROL_REGISTRATION: ScenarioRegistration = ScenarioRegis
                     name: "spacewars-tank-control",
                     detail: "No supported tank placement near a ship".into(),
                 })?;
-        let mut scenario = SurfaceSortieClientScenario::new(state);
-        scenario.tank_control_lab = true;
-        Ok(Box::new(scenario))
+        Ok(mission::tank_lab(state, seed, settings))
     },
     ..TERRAIN_REGISTRATION
 };

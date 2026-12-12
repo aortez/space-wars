@@ -122,7 +122,7 @@ pub struct TankLoss {
 
 /// Who commands a tank. A tank has one lease at a time, so a pilot's commands
 /// and the tank's own control never both reach it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub enum TankLease {
     /// The tank's own control: its guard, if it has one, or whatever else
     /// commands it.

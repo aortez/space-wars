@@ -170,7 +170,10 @@ hatches, fight and recover using the same action interface as humans. With no
 other planet to take for now, a bot burns the tanks that hold one with its
 laser from beyond their reach, and then claims the planet. A bot keeps its ship
 out of the reach of every hostile tank but one it is attacking: it routes round
-a tank's reach, lands clear of it and follows no opponent into it.
+a tank's reach, lands clear of it and follows no opponent into it. A pilot
+boarding a tank ends a ship pursuit. The bots recognize the pilot and the
+tank as one defender. In the [two-seat tank lab](tank-boarding.md#player-bots),
+a bot can also visit its own tank and return to its ship.
 
 ### The government garrison
 

@@ -127,6 +127,9 @@ pub struct PilotObservationV1 {
     pub hatch: Option<Vec2>,
     /// Independently measured clear entrances; neither grants transfer permission.
     pub boarding_hatches: [Option<Vec2>; 2],
+    /// Tank selected for boarding or exit. The ship's hatches stay separate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transfer_tank: Option<TankId>,
     pub transfer: TransferResult,
     pub last_transfer: TransferResult,
     pub transfers: u64,
@@ -141,6 +144,11 @@ pub struct PilotObservationV1 {
 }
 
 impl PilotObservationV1 {
+    /// Ready at a tank hatch does not authorize a ship or pod transfer.
+    pub fn ship_transfer_ready(&self) -> bool {
+        self.transfer_tank.is_none() && self.transfer == TransferResult::Ready
+    }
+
     pub fn nearest_boarding_hatch(&self, point: Vec2) -> Option<Vec2> {
         self.boarding_hatches
             .into_iter()
@@ -205,6 +213,11 @@ impl SurfaceSortieState {
         } else {
             Vec::new()
         };
+        let (transfer_tank, transfer) = if ready {
+            self.transfer_target(player)
+        } else {
+            (None, TransferResult::ExitBlocked)
+        };
         PilotObservationV1 {
             version: PILOT_OBSERVATION_VERSION,
             tick: self.world.tick,
@@ -245,11 +258,8 @@ impl SurfaceSortieState {
             boarding_hatches: self
                 .boarding_access(player)
                 .map(|entry| entry.map(|(point, _)| point)),
-            transfer: if ready {
-                self.transfer_readiness(player)
-            } else {
-                TransferResult::ExitBlocked
-            },
+            transfer_tank,
+            transfer,
             last_transfer: pilot.last_transfer,
             transfers: pilot.transfers,
             recovery: pilot.recovery.as_ref().map(|r| r.observation()),

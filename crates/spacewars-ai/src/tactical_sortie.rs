@@ -637,7 +637,7 @@ impl TacticalSortiePilot {
         }
         if self.commit_descent
             && p.landing.phase == scenario_spacewars::surface_sortie::LandingPhase::Landed
-            && p.transfer == TransferResult::Ready
+            && p.ship_transfer_ready()
         {
             if let Some(required) = self.required_site
                 && !p.sites.iter().any(|site| {

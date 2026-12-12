@@ -11,7 +11,7 @@ use engine_common::CombatBreakSettings;
 use scenario_spacewars::{
     ShipForm,
     surface_sortie::{
-        PilotLocation, TransferResult,
+        PilotLocation,
         combat::TacticalSortieObservationV1,
         landing_objective::{LandingObjective, ObjectivePlanning},
         pilot::LandingSiteId,
@@ -343,7 +343,7 @@ impl TacticalCapturePilot {
             let controls = ground.step(&o.combat.recovery);
             if ground.is_crossing()
                 || ground.telemetry().goal != GroundGoal::Arrived
-                    && (!owned || p.transfer != TransferResult::Ready)
+                    && (!owned || !p.ship_transfer_ready())
             {
                 intent.flight.controls = controls;
             }

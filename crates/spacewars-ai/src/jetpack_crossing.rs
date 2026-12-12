@@ -6,7 +6,7 @@ use scenario_spacewars::surface_sortie::jetpack::flight::{
     FlightPhase, FlightSample, LAUNCH_CHARGE, flight_command,
 };
 use scenario_spacewars::surface_sortie::{
-    PilotLocation, SurfaceSortieAction, TransferResult,
+    PilotLocation, SurfaceSortieAction,
     jetpack::{
         CROSSING_ARRIVAL_RANGE, CrossingAnchor, CrossingDirection, CrossingPlan,
         JetpackCrossingObservation,
@@ -183,9 +183,7 @@ impl JetpackCrossingPilot {
             if self.telemetry.crossings == 2 && self.telemetry.goal == CrossingGoal::Board {
                 self.telemetry.goal = CrossingGoal::Complete;
                 self.telemetry.completed_tick = Some(p.tick);
-            } else if self.telemetry.goal == CrossingGoal::Exit
-                && p.transfer == TransferResult::Ready
-            {
+            } else if self.telemetry.goal == CrossingGoal::Exit && p.ship_transfer_ready() {
                 a.interact_held = true;
             }
             return a;
@@ -194,7 +192,7 @@ impl JetpackCrossingPilot {
             self.telemetry.goal = CrossingGoal::Survey;
         }
         if self.telemetry.goal == CrossingGoal::Board {
-            if p.transfer == TransferResult::Ready {
+            if p.ship_transfer_ready() {
                 a.interact_held = true;
             } else if let (Some(actor), Some(hatch)) = (
                 p.actor,
