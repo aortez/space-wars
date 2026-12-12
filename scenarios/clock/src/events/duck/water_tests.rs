@@ -166,12 +166,12 @@ fn neutral_player_moves_with_real_water_flow_instead_of_braking_it_away() {
     duck.arena
         .world_mut()
         .unwrap()
-        .set_pose(DUCK_BODY, Vec2::new(-100.0, y), 0.0, true);
+        .set_pose(DUCK_BODY, Vec2::new(-21.3, y), 0.0, true);
     // A water-height gradient creates the current through the real pool solver.
     for column in 0..64 {
         let c = water.pools()[0].columns().nth(column).unwrap();
         water
-            .add_to_pool(0, c.left + c.width * 0.5, c.width * 10.0)
+            .add_to_pool(0, c.left + c.width * 0.5, c.width * 2.13)
             .unwrap();
     }
     let start = duck
@@ -192,10 +192,10 @@ fn neutral_player_moves_with_real_water_flow_instead_of_braking_it_away() {
     let current = duck.player_diagnostics().unwrap();
     assert_eq!(current.move_milli, 0);
     assert!(!duck.feet_moving(), "passive drift does not paddle");
-    assert!(force > 1.0);
+    assert!(force > 1.0, "force={force}");
     let end = current.duck.position_milli.unwrap()[0] as f32 / 1000.0;
     assert!(
-        end > start + 2.0,
+        end > start + duck.radius * 0.3,
         "current should carry a neutral duck: {start} -> {end}"
     );
 }
@@ -216,7 +216,7 @@ fn leaving_water_restores_dry_controls_and_does_not_leave_a_stale_lift_force() {
     let current = duck.player_diagnostics().unwrap();
     assert_eq!(current.submerged_milli, 0);
     assert!(current.duck.grounded);
-    assert!(current.duck.position_milli.unwrap()[1] < start - 10000);
+    assert!(current.duck.position_milli.unwrap()[1] < start - (duck.radius * 1500.0) as i32);
     duck.set_player_input(0, true, false, false);
     duck.step();
     assert_eq!(duck.player_diagnostics().unwrap().duck.jumps, 1);

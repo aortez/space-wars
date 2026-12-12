@@ -157,7 +157,6 @@ impl DrainFixture {
             thickness: units(40.0),
             columns: 32,
             load_depth: units(8.0),
-            unit: scene_unit(),
         };
         let mut water = WaterWorld::new(
             WaterConfig {

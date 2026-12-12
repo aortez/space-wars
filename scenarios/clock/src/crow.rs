@@ -329,7 +329,7 @@ impl Crow {
     /// The highest a crow's feet go while it crosses the face, which leaves
     /// room under the canopy for its raised wings.
     fn ceiling(layout: Layout) -> f32 {
-        layout.canopy_y - layout.pitch * 1.6 - 8.0 * layout.room_unit()
+        layout.canopy_y - layout.pitch * 1.6 - 1.7
     }
 
     /// How far a flock's entry lanes may rise above the cruising height: as

@@ -770,9 +770,9 @@ fn a_bar_that_comes_down_on_it_kills_it_and_it_turns_to_dirt_where_grass_takes_r
 
 #[test]
 fn killed_it_goes_limp_and_its_remains_come_to_rest_where_the_blow_leaves_them() {
-    // Seed 16's bar kills it with one blow, which would have sent it gliding
+    // Seed 14's bar kills it with one blow, which would have sent it gliding
     // along the floor with no grip but its controller's.
-    let mut state = falling_on_the_floor(16, -218.4);
+    let mut state = falling_on_the_floor(14, -218.4);
     until_phase(&mut state, Phase::Dead, 10 * 60);
     let world = state.arena.held(Owner::Stranded).unwrap();
     assert_eq!(

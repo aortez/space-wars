@@ -2134,10 +2134,10 @@ impl ClockState {
     fn bury_stranded(&mut self, x: f32) {
         let layout = Layout::new(self.aspect_ratio());
         // The soil's cell, or the one soil made now would have.
-        let cell = self.soil.as_ref().map_or(
-            grass::SOIL_CELL_SIZE * layout.room_unit(),
-            grass::SoilHabitat::cell,
-        );
+        let cell = self
+            .soil
+            .as_ref()
+            .map_or(grass::SOIL_CELL_SIZE, grass::SoilHabitat::cell);
         let reach = stranded::REMAINS_REACH as f32 * cell;
         // A blow can throw its remains against a wall, under the frame.
         let inset = layout.frame_width + reach + cell;
@@ -2750,12 +2750,10 @@ impl ClockState {
             self.arena.bind_soil(soil, layout);
         }
         // So does the floor under resting residents, which keeps the layout
-        // they last fitted while they do not fit the view, and so do the
-        // world's settings.
+        // they last fitted while they do not fit the view.
         let fitted = self.arena.floor_layout(layout);
         self.arena
             .bind_floor(self.active_event.as_ref(), self.floor.geometry(fitted));
-        self.arena.bind_settings(fitted);
         // The crows' perches take the face as the step will find it, and each
         // crow's body the velocity it chose after the last step.
         if let Some(crow) = &mut self.crow_visit {

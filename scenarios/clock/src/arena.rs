@@ -121,16 +121,6 @@ impl Owner {
         )
     }
 
-    /// An owner that brings no world of its own, so the world keeps the
-    /// settings it would be built with while only such owners hold it.
-    fn worldless(self) -> bool {
-        self.resident()
-            || matches!(
-                self,
-                Self::Spider | Self::Crow | Self::Stranded | Self::Chess
-            )
-    }
-
     /// Whether the entity `id` is one of this owner's.
     fn declares(self, id: u64) -> bool {
         self.ranges().iter().any(|range| range.contains(&id))
@@ -811,9 +801,7 @@ impl ClockArena {
     /// enough to lie within them, and one whose bottom lies under the face
     /// rests on the floor and rises or sinks as far as the floor does. Each
     /// keeps its angle and motion, so the world creates, heals and resets
-    /// nothing. What lies on the face stays. The world takes the new layout's
-    /// gravity, and the solver's length unit becomes its meter, as a world
-    /// built for it would have. Soil keeps its own coordinates across and
+    /// nothing. What lies on the face stays. Soil keeps its coordinates and
     /// accounts what a narrower view loses.
     ///
     /// A resident that could only move by landing in another resident, in
@@ -904,8 +892,6 @@ impl ClockArena {
                 assert!(world.set_pose(body, motion.position + shift, motion.angle, false));
                 moved += 1;
             }
-            let config = mechanics_config(layout);
-            assert!(world.set_gravity(config.gravity) && world.set_length_unit(config.length_unit));
             self.fitted = None;
             if moved == 0 {
                 Remap::Exact
@@ -971,21 +957,6 @@ impl ClockArena {
         }
         if let Some(Support::Panels(floor)) = support {
             floor.move_panels_at(world, ids::canonical::ARENA_FLOOR.start);
-        }
-    }
-
-    /// While only residents, the spider and the crow hold the arena, its
-    /// world has the settings they would build it with: the room's gravity
-    /// and a meter as its length unit, both of `layout`, the one they last
-    /// fitted. The run calls this once per tick that moves time, just before
-    /// the arena's step.
-    pub fn bind_settings(&mut self, layout: Layout) {
-        let Some(world) = &mut self.world else {
-            return;
-        };
-        if self.owners.iter().all(|owner| owner.worldless()) {
-            let config = mechanics_config(layout);
-            assert!(world.set_gravity(config.gravity) && world.set_length_unit(config.length_unit));
         }
     }
 

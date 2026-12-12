@@ -60,23 +60,21 @@ pub(crate) struct FloorShape {
     pub thickness: f64,
     pub columns: usize,
     pub load_depth: f64,
-    /// One of the room's own units, `Layout::room_unit`, in which the
-    /// clearance around the panels is written.
-    pub unit: f64,
 }
+
+/// Clearance around a moving panel in meters.
+const PANEL_CLEARANCE: f64 = 0.213;
 
 impl FloorShape {
     pub fn clock(layout: Layout) -> Self {
-        let unit = f64::from(layout.room_unit());
         Self {
             half_width: f64::from(layout.bounds_max.x),
             floor_y: f64::from(layout.floor_y),
             max_gap: f64::from(layout.drain_half_width()),
-            max_drop: f64::from(layout.pitch * 0.35).min(12.0 * unit),
-            thickness: f64::from(layout.floor_y - layout.bounds_min.y) + 20.0 * unit,
+            max_drop: f64::from(layout.pitch * 0.35),
+            thickness: f64::from(layout.floor_y - layout.bounds_min.y) + 4.25,
             columns: MAX_COLUMNS,
             load_depth: f64::from(layout.pitch),
-            unit,
         }
     }
 
@@ -332,10 +330,10 @@ impl ResponsiveFloor {
             // A closed seam is a supporting floor, not an occupied passage.
             // Standing there must not open the hatch in an otherwise dry room.
             self.opening > 1e-6
-                && (p.x as f64).abs() < self.opening * s.max_gap + radius + 2.0 * s.unit
-                && p.y as f64 - radius < s.floor_y + 2.0 * s.unit
+                && (p.x as f64).abs() < self.opening * s.max_gap + radius + 2.0 * PANEL_CLEARANCE
+                && p.y as f64 - radius < s.floor_y + 2.0 * PANEL_CLEARANCE
                 && p.y as f64 + radius
-                    > s.floor_y - self.opening * s.max_drop - s.thickness - 2.0 * s.unit
+                    > s.floor_y - self.opening * s.max_drop - s.thickness - 2.0 * PANEL_CLEARANCE
         });
         // A handful of vanishing residual films must not repeatedly extend the
         // delay at the storm's peak opening. Measurable nearby runoff still
@@ -347,7 +345,7 @@ impl ResponsiveFloor {
             self.hold = (self.hold - dt).max(0.0);
             target = target.max(self.opening);
             if let Some((_, radius)) = clearance {
-                target = target.max(((radius + s.unit) / s.max_gap).min(1.0));
+                target = target.max(((radius + PANEL_CLEARANCE) / s.max_gap).min(1.0));
                 self.clearance_holds += 1;
             }
         }

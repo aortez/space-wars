@@ -331,7 +331,10 @@ fn clock_moss_contract_contact_damage_support_loss_and_replacement_retire_the_ma
         &[ClockAction::preview_event(ClockEventKind::Duck)],
         Duration::ZERO,
     );
-    seconds(&mut s, 30);
+    // The duck crosses a second time before it leaves. Measure the
+    // survivors after the visit so that regrowth sees no further trampling.
+    seconds(&mut s, 70);
+    assert!(s.duck_state().is_none());
     let trampled = s.grass_state().moss_tissues;
     assert!(trampled < MAX_MOSS_TISSUES, "{trampled}");
     assert!(s.soil().unwrap().accounting().exported > 0);

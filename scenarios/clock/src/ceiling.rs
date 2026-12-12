@@ -207,7 +207,7 @@ impl Ceiling {
     /// One `(index, center, full width)` per seated opening, left to right.
     fn seats(&self, layout: Layout) -> Vec<(usize, f32, f32)> {
         let corridors = Self::corridors(layout);
-        let minimum = MIN_OPENING_CELLS * crate::grass::SOIL_CELL_SIZE * layout.room_unit();
+        let minimum = MIN_OPENING_CELLS * crate::grass::SOIL_CELL_SIZE;
         let mut seats = Vec::with_capacity(self.openings.len());
         for (side, &(start, end)) in corridors.iter().enumerate() {
             let corridor = (end - start).max(0.0);

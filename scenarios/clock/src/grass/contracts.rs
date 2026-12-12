@@ -198,7 +198,7 @@ fn clock_grass_contract_developed_shoots_do_not_return_after_drain_export() {
     // Grow the drained patch alone before adding an unchanged bank resident.
     s.plants = ClockPlants::new(215);
     s.set_plant_conditions(1000, [1000; 2]);
-    s.plant_grass(200).unwrap();
+    s.plant_grass(160).unwrap();
     for _ in 0..240 {
         s.plants.advance(
             Duration::from_secs(1),
@@ -296,7 +296,7 @@ fn clock_grass_contract_developed_shoots_do_not_return_after_drain_export() {
             .iter()
             .all(|t| !lost.iter().any(|old| old.id == t.id))
     );
-    let new_seed = s.plant_grass(200).unwrap();
+    let new_seed = s.plant_grass(160).unwrap();
     assert!(!lost.iter().any(|t| t.id == new_seed));
     let current = s.plants().plants.observe();
     assert_eq!(
@@ -349,7 +349,7 @@ fn clock_grass_contract_all_floor_adapters_and_shared_arena_preserve_material_id
             assert_ne!(soil.support_state(), SoilSupportState::AwaitingAdapter);
             let a = soil.accounting();
             assert_eq!(a.added, a.retained as u64 + a.exported);
-            assert_eq!(a.added, 1200);
+            assert_eq!(a.added, 960);
             if let Some(world) =
                 crate::arena::canonical_world(&s.active_event, s.duck_visit.is_some(), &s.arena)
             {

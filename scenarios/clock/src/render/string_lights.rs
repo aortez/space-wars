@@ -69,8 +69,13 @@ pub(super) fn hang(layout: Layout) -> Hang {
         .round()
         .clamp(2.0, MAX_SWAGS as f32) as usize;
     let width = (right - left) / swags as f32;
-    let sag = unit * SWAG_SAG;
+
     let y = layout.canopy_y - (unit * PIN_DROP).max(clip_radius(layout) * 2.0);
+    // On a short wall, hang a shallower arc so even the outer halo
+    // stays above the face. The rails and bulbs keep their size.
+    let clearance =
+        y - layout.digit_band()[1] - unit * (SOCKET_HEIGHT + BULB_HALF_HEIGHT + HALOS[0].0);
+    let sag = (unit * SWAG_SAG).min(clearance.max(0.0));
     let pins: Vec<Vec2> = (0..=swags)
         .map(|i| Vec2::new(left + width * i as f32, y))
         .collect();

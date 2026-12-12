@@ -35,7 +35,6 @@ fn shape() -> FloorShape {
         thickness: units(4.0),
         columns: N,
         load_depth: units(8.0),
-        unit: scene_unit(),
     }
 }
 

@@ -71,7 +71,7 @@ impl WaterLab {
                     supports.push((
                         Vec2::new(
                             (spec.left + first as f64 * spec.column_width) as f32,
-                            spec.bed[first] as f32 - 4.0 * unit,
+                            spec.bed[first] as f32 - 0.85,
                         ),
                         Vec2::new(
                             (spec.left + end as f64 * spec.column_width) as f32,
@@ -105,8 +105,8 @@ impl WaterLab {
                 };
                 if top > bed as f32 {
                     supports.push((
-                        Vec2::new(x as f32 - 2.0 * unit, bed as f32 - 4.0 * unit),
-                        Vec2::new(x as f32 + 2.0 * unit, top),
+                        Vec2::new(x as f32 - 0.425, bed as f32 - 0.85),
+                        Vec2::new(x as f32 + 0.425, top),
                     ));
                 }
             }
@@ -263,7 +263,7 @@ impl WaterLab {
                 displacement_pools: if spilling { 2 } else { 1 },
             };
         }
-        let pitch = layout.pitch.max(12.0 * unit);
+        let pitch = layout.pitch;
         let upper = water.pools()[0].spec();
         let lower = water.pools()[1].spec();
         let x = upper.left + upper.column_width * upper.bed.len() as f64 * 0.4;

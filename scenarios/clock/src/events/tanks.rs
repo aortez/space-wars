@@ -93,7 +93,7 @@ const LIE_TICKS: u64 = FIXED_HZ as u64;
 /// surrendered with its head under it. The battlefield is drawn above it
 /// too, behind the face.
 pub fn field_top(layout: Layout) -> f32 {
-    layout.face_origin.y - 4.0 * layout.room_unit()
+    layout.face_origin.y - 0.85
 }
 
 pub fn config(shape: GrainShape, seed: u64) -> ScorchedConfig {

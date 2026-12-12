@@ -133,18 +133,14 @@ fn insert_slab(
 /// Falling's two walls, just beyond the sides of the view, from entity
 /// `first`. They hold its bars in view, and let the birds through.
 pub(crate) fn insert_walls(world: &mut PhysicsWorld, layout: Layout, first: u64) {
-    let unit = layout.room_unit();
     let walls = [
         (
-            Vec2::new(layout.bounds_min.x - 20.0 * unit, layout.bounds_min.y),
-            Vec2::new(layout.bounds_min.x, layout.bounds_max.y + 100.0 * unit),
+            Vec2::new(layout.bounds_min.x - 4.25, layout.bounds_min.y),
+            Vec2::new(layout.bounds_min.x, layout.bounds_max.y + 21.3),
         ),
         (
             Vec2::new(layout.bounds_max.x, layout.bounds_min.y),
-            Vec2::new(
-                layout.bounds_max.x + 20.0 * unit,
-                layout.bounds_max.y + 100.0 * unit,
-            ),
+            Vec2::new(layout.bounds_max.x + 4.25, layout.bounds_max.y + 21.3),
         ),
     ];
     for (index, (min, max)) in walls.into_iter().enumerate() {

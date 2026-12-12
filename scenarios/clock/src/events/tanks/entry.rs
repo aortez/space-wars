@@ -76,7 +76,7 @@ pub fn lanes(
                     return None;
                 }
                 let x = (direction * LANDING_X * scale).clamp(low, high);
-                let bottom = layout.floor_y + 0.5 * layout.room_unit();
+                let bottom = layout.floor_y + 0.1065;
                 let top = layout.bounds_max.y;
                 if world.is_some_and(|w| {
                     !w.current_cuboid_is_clear(
@@ -105,8 +105,8 @@ const HILLS_TOP: f32 = ORIGIN + 0.1;
 
 /// Full-width terrain at the camera's scale, with two supported, unobstructed
 /// transport lanes. The tanks are their own size on every display, so a
-/// display whose hills would not stand wholly under the field's top, 4
-/// world units under the face's underside, has no Tanks. Nor has a room more
+/// display whose hills would not stand wholly under the field's top, 0.85 m
+/// under the face's underside, has no Tanks. Nor has a room more
 /// than 160 pitches tall, 640 m, as on a display of 1:4 or narrower, which
 /// would draw its tanks too small.
 pub fn placement(
@@ -126,7 +126,7 @@ pub fn placement(
     if terrain_width > scenario_scorched_earth::host::MAX_TERRAIN_WIDTH {
         return None;
     }
-    let low = Vec2::new(-width * 0.5, layout.floor_y + 0.5 * layout.room_unit());
+    let low = Vec2::new(-width * 0.5, layout.floor_y + 0.1065);
     let high = Vec2::new(width * 0.5, layout.floor_y + HILLS_TOP * scale);
     if world.is_some_and(|w| {
         !w.current_cuboid_is_clear(

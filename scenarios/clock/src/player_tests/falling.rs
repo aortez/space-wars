@@ -300,7 +300,10 @@ fn actual_dynamic_falling_bar_is_a_grounded_jump_surface() {
     let action = input(&state, 0, true);
     tick(&mut state, &[action]);
     assert_eq!(state.player_duck_state().unwrap().duck.jumps, 1);
-    assert!(world(&state).motion(CHARACTER).unwrap().linear_velocity.y > 40.0);
+    assert!(
+        world(&state).motion(CHARACTER).unwrap().linear_velocity.y
+            > 0.5 * (2.0 * engine_rapier::SURFACE_GRAVITY * r * 4.5).sqrt()
+    );
     ticks(&mut state, 100);
     assert_eq!(
         state.player_duck_state().unwrap().duck.jumps,

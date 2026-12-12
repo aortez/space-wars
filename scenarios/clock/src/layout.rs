@@ -38,13 +38,19 @@ impl Layout {
     /// height each, and the face and a cell more take what is left after
     /// 18% for the AM/PM letters and the characters.
     pub fn new(aspect_ratio: f32) -> Self {
-        let margin = (aspect_ratio * 0.06).max(1.0 / 30.0);
-        let height = (FACE_WIDTH_UNITS * PITCH / (aspect_ratio - margin * 2.0))
-            .max((FACE_HEIGHT_UNITS + 1.0) * PITCH / (1.0 - FRAME_HEIGHT_FRACTION * 2.0 - 0.18));
-        let width = height * aspect_ratio;
+        let face = FACE_WIDTH_UNITS * PITCH;
+        let min_height =
+            (FACE_HEIGHT_UNITS + 1.0) * PITCH / (1.0 - FRAME_HEIGHT_FRACTION * 2.0 - 0.18);
+        // Solve for width directly. Where the 6% margins set the view,
+        // all displays get exactly the same floor and course coordinates.
+        let width = (face / 0.88)
+            .max(face * aspect_ratio / (aspect_ratio - 2.0 / 30.0))
+            .max(min_height * aspect_ratio);
+        let height = width / aspect_ratio;
         let bounds_min = RenderPoint::new(-width * 0.5, -height * 0.5);
         let bounds_max = RenderPoint::new(width * 0.5, height * 0.5);
-        let frame_width = width.min(height) * 0.022;
+        // The rails and hinged door panels share one thickness in meters.
+        let frame_width = 2.25;
         let floor_y = bounds_min.y + height * FRAME_HEIGHT_FRACTION;
         let canopy_y = bounds_max.y - height * FRAME_HEIGHT_FRACTION;
         let face_origin = RenderPoint::new(
@@ -127,7 +133,7 @@ impl Layout {
     }
 
     pub fn drain_half_width(self) -> f32 {
-        (self.pitch * 0.85).max(10.0 * self.room_unit())
+        self.pitch * 0.85
     }
 }
 
