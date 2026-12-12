@@ -55,6 +55,8 @@ mod settings_writer;
 mod sound_controls;
 #[cfg(test)]
 mod spider_visual_tests;
+mod station_controls;
+mod stations;
 #[cfg(test)]
 mod thruster_visual_tests;
 mod training_controls;
@@ -553,6 +555,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         settings_writer.clone(),
     );
     network_controls::install(&window);
+    station_controls::install(&window, config_directory.to_owned());
     let _updates = updates::install(
         &window,
         Arc::clone(&settings),
@@ -1423,6 +1426,8 @@ fn handle_ui_action(window: &MainWindow, action: UiAction) {
         training_controls::handle_action(window, action);
     } else if window.get_clock_fonts_visible() {
         clock_fonts::handle_action(window, action);
+    } else if window.get_stations_visible() && window.get_sound_visible() {
+        station_controls::handle_action(window, action);
     } else if window.get_network_visible() && window.get_sound_visible() {
         network_controls::handle_action(window, action);
     } else if window.get_controllers_visible() && window.get_sound_visible() {

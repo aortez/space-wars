@@ -23,13 +23,17 @@ fn controllers_are_reachable_from_launcher_and_pause_without_resuming() {
         // Settings rows participate in controller-only navigation and scrolling.
         let network = h.press_guarded(UiAction::Down, &settings);
         assert_eq!(selected_control(&network), "settings.network");
-        let updates = h.press_guarded(UiAction::Down, &network);
+        let stations = h.press_guarded(UiAction::Down, &network);
+        assert_eq!(selected_control(&stations), "settings.stations");
+        let updates = h.press_guarded(UiAction::Down, &stations);
         assert_eq!(selected_control(&updates), "settings.updates");
         let back = h.press_guarded(UiAction::Down, &updates);
         assert_eq!(selected_control(&back), "sound.back");
         let updates = h.press_guarded(UiAction::Up, &back);
         assert_eq!(selected_control(&updates), "settings.updates");
-        let network = h.press_guarded(UiAction::Up, &updates);
+        let stations = h.press_guarded(UiAction::Up, &updates);
+        assert_eq!(selected_control(&stations), "settings.stations");
+        let network = h.press_guarded(UiAction::Up, &stations);
         assert_eq!(selected_control(&network), "settings.network");
         let settings = h.press_guarded(UiAction::Up, &network);
         assert_eq!(selected_control(&settings), "settings.controllers");
