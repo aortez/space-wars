@@ -250,6 +250,17 @@ interval of local wall-clock time in minutes after midnight with an exclusive
 end. It may cross midnight, and equal ends are refused. Selecting a channel
 never changes the mode.
 
+When there is no installation offer, **Updates** shows what the download
+service is doing. **Check for updates** requests a check on the selected
+channel. If a saved Wi-Fi profile change blocks downloads, **Resume network
+control** accepts the current settings. The service rejects the request if
+the network revision has changed since the panel read it. This action is
+never offered for a failed or uncertain radio command. Opening the page
+does not start a download or resume network control.
+When a download finishes, the panel requests a fresh installation offer
+with the cursor back on **Back**. Installing still requires the usual
+confirmation or a separately scheduled automatic install.
+
 On the Updates panel, the **Automatic install** button beside Back names the
 saved setting, Off or the window, and opens a page with two rows. **Mode**
 switches between Ask first and Automatic. **Daily window** moves the whole
@@ -3211,9 +3222,11 @@ history. Its fixed state-path constant is
 locked, checksummed and atomically flushed storage implementation; the time
 schedule's serialized format remains unchanged.
 
-Normal networking permits one startup check and then one automatic attempt per
-24 hours of boot time. Partial offline mode admits a due automatic attempt only
-when the coordinator supplies an existing connection or time-check opportunity.
+The first automatic check is due at startup. It stays due until the network
+coordinator reports a usable connection, even if Wi-Fi takes several minutes
+to connect. In partial offline mode a fresh time-check handoff can also
+supply the opportunity. Once admitted, a check consumes the automatic
+allowance for 24 hours of boot time.
 Mode toggles and failed NTP retries do not replenish OTA's allowance. A new boot
 offers one startup check; service/client restarts within that boot retain the
 daily allowance. Both installation policies use this schedule: it contains no
@@ -3227,10 +3240,14 @@ worker notification cannot renew preparation or incorrectly reject an on-time
 transition; the original total deadline still applies. The HTTPS session owns
 the separate sixty-second no-progress limit and request/redirect budgets.
 
-The daily allowance is committed before any connection request. Success,
-ineligibility, cancellation and failure retain that next due time. Reopening
-terminates an interrupted combined session rather than granting it new network
-budgets. Partial staging bytes remain available for a later eligible or explicit
+The schedule reserves the daily allowance before any connection request.
+If network admission fails before the deadline, the worker releases its
+reservation. Once release is confirmed, it saves a retry time five minutes
+after the refusal. A refused manual check keeps any later automatic deadline.
+The retry still needs a fresh network opportunity. Preparation errors,
+timeouts, cancellations, uncertain cleanup and every admitted download
+retain the daily deadline. Reopening terminates an interrupted session and
+preserves its deadline. Partial staging bytes remain available for a later eligible or explicit
 attempt. Switching Release/Nightly cancels old work, advances a selection revision
 and makes the new feed due; queued old-selection requests and old attempt callbacks
 cannot complete replacement work. The worker must join cancelled IO before

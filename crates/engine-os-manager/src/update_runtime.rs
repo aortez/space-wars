@@ -40,6 +40,8 @@ pub enum Reason {
     PreparationUnavailable,
     MaintenanceBusy,
     NetworkUnavailable,
+    NetworkSuspended,
+    PartialOffline,
     DownloadFailed,
     TimeUnavailable,
     Interrupted,
@@ -56,6 +58,10 @@ pub struct Status {
     pub progress: Option<Progress>,
     pub ready: Option<ImageDescriptor>,
     pub manual_pending: bool,
+    /// The exact network policy revision the owner may acknowledge for a
+    /// saved-profile change. Never offered for radio command faults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_generation: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -230,6 +236,30 @@ impl Handle {
             status.phase = Phase::Idle;
             status.reason = Some(Reason::TimeUnavailable);
             status.ready = None;
+        }
+        if status.phase == Phase::Idle && !status.manual_pending {
+            drop(shared);
+            let network = self.inputs.network(&now);
+            if let Some(n) = &network
+                && !n.status.usable()
+                && let Some(suspension) = n.status.suspended
+            {
+                status.reason = Some(Reason::NetworkSuspended);
+                if suspension == crate::network_controller::Suspension::ProfilesChanged
+                    && n.status.pending.is_none()
+                    && n.status.deferred == Some(crate::network_controller::Deferred::Suspended)
+                {
+                    status.resume_generation = Some(status_of(n).generation);
+                }
+            } else if status.schedule.as_ref().is_some_and(|s| s.due)
+                && !network.as_ref().is_some_and(connected)
+            {
+                status.phase = Phase::WaitingForNetwork;
+                status.reason = network
+                    .as_ref()
+                    .filter(|n| status_of(n).policy.partial_offline && n.status.owned_off)
+                    .map(|_| Reason::PartialOffline);
+            }
         }
         Ok(status)
     }
@@ -449,6 +479,7 @@ fn spawn_with<B: Backend>(path: PathBuf, backend: B) -> Result<Runtime> {
                 progress: None,
                 ready: None,
                 manual_pending: false,
+                resume_generation: None,
             },
             observed: now,
             manual_pending: None,
@@ -848,17 +879,22 @@ impl<B: Backend> Runner<B> {
                 }
             }
             let network = self.backend.network(&now);
-            let opportunity = if offer.as_ref().is_some_and(|o| o.valid(&now)) {
-                Opportunity::TimeCheck
-            } else if network.as_ref().is_some_and(connected) {
+            let offer = offer.filter(|o| o.valid(&now));
+            let opportunity = if network.as_ref().is_some_and(connected) {
                 Opportunity::Connected
+            } else if offer.is_some()
+                && network
+                    .as_ref()
+                    .is_some_and(|n| status_of(n).policy.partial_offline && available_policy(n))
+            {
+                // Only partial offline needs to share a radio wake with NTP.
+                Opportunity::TimeCheck
             } else {
                 Opportunity::None
             };
-            let partial = network
-                .as_ref()
-                .is_none_or(|n| n.status.policy.policy.partial_offline);
-            let status = self.schedule.automatic(&now, partial, opportunity)?;
+            // Wait for a usable route even with partial offline disabled.
+            // Booting faster than Wi-Fi must not spend the day's check.
+            let status = self.schedule.automatic(&now, opportunity)?;
             if self.preparation_retry.as_ref().is_some_and(|retry| {
                 status
                     .active
@@ -894,21 +930,20 @@ impl<B: Backend> Runner<B> {
                             .as_ref()
                             .is_some_and(|radio| !radio.startup)
                         && (active.trigger == schedule::Trigger::Manual
-                            || !partial
                             || opportunity != Opportunity::None)
                     {
                         // Policy can be known before NM supplies its first
                         // usable radio observation. Wait within this attempt's
                         // original deadline before preparing or requesting a hold.
                         // A previous time offer is not authority for a later
-                        // partial-offline wake. Require a fresh opportunity.
+                        // wake. Require a fresh opportunity.
                         self.start(active, &status, &network, offer.as_ref(), handle)?;
                     }
                 }
             }
         }
         now = self.backend.clock()?;
-        let status = self.schedule.automatic(&now, true, Opportunity::None)?;
+        let status = self.schedule.automatic(&now, Opportunity::None)?;
         if status.active.is_none() {
             self.preparation_retry = None;
         }
@@ -1096,9 +1131,13 @@ impl<B: Backend> Runner<B> {
                 %refusal,
                 "update download admission failed"
             );
-            let _ = self.backend.release(&token);
+            let released = self.backend.release(&token).is_ok();
             self.admitting = None;
-            self.schedule.finish(&now, active.id, Completion::Failed)?;
+            if admitted.is_err() && released && control.active() {
+                self.schedule.refused(&now, active.id)?;
+            } else {
+                self.schedule.finish(&now, active.id, Completion::Failed)?;
+            }
             self.reason = Some(Reason::NetworkUnavailable);
             return Ok(());
         }
@@ -1287,6 +1326,7 @@ fn publish(
             progress,
             ready: ready.as_ref().map(|r| r.0.image().clone()),
             manual_pending: shared.manual_pending.is_some(),
+            resume_generation: None,
         };
         shared.ready = ready;
     }

@@ -980,6 +980,8 @@ export component MainWindow inherits Window {
     in-out property <bool> updates-visible: false;
     in property <string> updates-message;
     in property <string> updates-confirm-label: "Install & restart";
+    in property <string> updates-check-id;
+    in property <string> updates-check-label: updates-check-id == "updates.resume" ? "Resume network control" : "Check for updates";
     in property <bool> updates-can-confirm: false;
     in property <bool> updates-can-cancel: true;
     in-out property <int> updates-focus: 1;
@@ -989,6 +991,7 @@ export component MainWindow inherits Window {
     in property <string> updates-notice: "";
     callback updates-open();
     callback updates-confirm();
+    callback updates-check();
     callback updates-cancel();
     callback updates-activity();
     callback updates-interrupted();
@@ -4173,8 +4176,13 @@ export component MainWindow inherits Window {
             }
             MenuButton {
                 x: 24px; y: parent.height - 140px; width: parent.width - 48px; height: 48px;
-                text: root.updates-confirm-label; selected: root.updates-focus == 0; enabled: root.updates-can-confirm;
-                activated => { root.updates-confirm(); }
+                property <bool> check: root.updates-check-id != "" && !root.install-fenced;
+                text: self.check ? root.updates-check-label : root.updates-confirm-label;
+                selected: root.updates-focus == 0; enabled: self.check || root.updates-can-confirm;
+                activated => {
+                    if self.check { root.updates-check(); }
+                    else { root.updates-confirm(); }
+                }
             }
             if !root.install-fenced: MenuButton {
                 x: 24px; y: parent.height - 84px; width: (parent.width - 60px) / 2; height: 48px;
