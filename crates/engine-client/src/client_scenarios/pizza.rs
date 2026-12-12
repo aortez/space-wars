@@ -42,7 +42,7 @@ fn create(
     let setup = settings.pizza.normalized();
     let bounds = PizzaBounds::from_aspect_ratio(viewport.aspect_ratio());
     let config = match mode {
-        ScenarioStartMode::Normal => PizzaConfig {
+        ScenarioStartMode::Normal | ScenarioStartMode::Live => PizzaConfig {
             live_ball_limit: setup.live_ball_limit as usize,
             desired_ball_count: setup.desired_balls as usize,
             ball_spawn_rate: setup.ball_spawn_rate,
@@ -87,7 +87,7 @@ fn create(
     } else {
         None
     };
-    if !mode.is_benchmark() && simulation_worker_requested() {
+    if mode == ScenarioStartMode::Live && simulation_worker_requested() {
         let worker = super::pizza_worker::PizzaWorkerClientScenario::spawn(
             state,
             lab,
@@ -102,7 +102,7 @@ fn create(
     Ok(Box::new(PizzaClientScenario { state, lab }))
 }
 
-/// Normal play advances on a dedicated simulation thread unless
+/// Live play advances on a dedicated simulation thread unless
 /// SPACEWARS_PIZZA_SIMULATION_WORKER=0. Unit tests step directly unless it is
 /// 1, so they can drive updates synchronously; the worker has its own tests.
 fn simulation_worker_requested() -> bool {

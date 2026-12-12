@@ -801,57 +801,7 @@ impl ClientScenario for SurfaceSortieClientScenario {
         result
     }
     fn map_input(&self, input: &mut ClientInput, _benchmark: bool) -> Vec<Action> {
-        let mut actions: Vec<_> = (0..self.state.player_count())
-            .map(|player| {
-                let (horizontal, primary_held, interact_held) = surface_controls(input, player);
-                SurfaceSortieAction {
-                    horizontal,
-                    primary_held,
-                    interact_held,
-                    brake_held: input.surface_sortie_brake_held(player),
-                }
-                .encode(PlayerId::from_index(player).expect("bounded player seat"))
-            })
-            .collect();
-        if self.state.has_material_ground() {
-            for player in 0..self.state.player_count() {
-                if self.state.combat_enabled() {
-                    let (_, laser, _) = input.surface_mining_input(player);
-                    actions.push(
-                        SurfaceWeaponAction {
-                            laser,
-                            cannon: input.surface_impact_held(player),
-                        }
-                        .encode(PlayerId::from_index(player).expect("bounded seat")),
-                    );
-                } else {
-                    actions.push(
-                        SurfaceImpactAction {
-                            held: input.surface_impact_held(player),
-                            kind: if input.surface_wings_held(player) {
-                                ImpactKind::Heavy
-                            } else {
-                                ImpactKind::Light
-                            },
-                            oblique: false,
-                        }
-                        .encode(PlayerId::from_index(player).expect("bounded seat")),
-                    );
-                }
-                actions.push(
-                    SurfaceWingAction {
-                        closed: input.surface_wings_held(player),
-                    }
-                    .encode(PlayerId::from_index(player).expect("bounded seat")),
-                );
-                let (aim, held, cycle) = input.surface_mining_input(player);
-                actions.push(
-                    SurfaceMiningAction { aim, held, cycle }
-                        .encode(PlayerId::from_index(player).expect("bounded seat")),
-                );
-            }
-        }
-        actions
+        self.controls().actions(input)
     }
     fn render_frames(&self, _renderer: RenderBackend, viewport: Viewport) -> Vec<RenderFrame> {
         self.frames_for_view(viewport, true)
@@ -908,6 +858,14 @@ impl SurfaceSortieClientScenario {
         Self { state, cameras }
     }
 
+    fn controls(&self) -> SortieControls {
+        SortieControls {
+            players: self.state.player_count(),
+            material_ground: self.state.has_material_ground(),
+            combat: self.state.combat_enabled(),
+        }
+    }
+
     fn frames_for_view(&self, viewport: Viewport, cull: bool) -> Vec<RenderFrame> {
         self.frames_with_storage(viewport, cull, None)
     }
@@ -960,6 +918,72 @@ impl SurfaceSortieClientScenario {
         }
         frames.push(hud::frame(&self.state, viewport));
         frames
+    }
+}
+
+/// The controls a sortie reads for each update. They are fixed when it
+/// starts, so the input can be mapped away from the sortie's state.
+#[derive(Clone, Copy)]
+struct SortieControls {
+    players: usize,
+    material_ground: bool,
+    combat: bool,
+}
+
+impl SortieControls {
+    /// The state of every seat's controls now, as one update's actions.
+    fn actions(self, input: &ClientInput) -> Vec<Action> {
+        let mut actions: Vec<_> = (0..self.players)
+            .map(|player| {
+                let (horizontal, primary_held, interact_held) = surface_controls(input, player);
+                SurfaceSortieAction {
+                    horizontal,
+                    primary_held,
+                    interact_held,
+                    brake_held: input.surface_sortie_brake_held(player),
+                }
+                .encode(PlayerId::from_index(player).expect("bounded player seat"))
+            })
+            .collect();
+        if self.material_ground {
+            for player in 0..self.players {
+                if self.combat {
+                    let (_, laser, _) = input.surface_mining_input(player);
+                    actions.push(
+                        SurfaceWeaponAction {
+                            laser,
+                            cannon: input.surface_impact_held(player),
+                        }
+                        .encode(PlayerId::from_index(player).expect("bounded seat")),
+                    );
+                } else {
+                    actions.push(
+                        SurfaceImpactAction {
+                            held: input.surface_impact_held(player),
+                            kind: if input.surface_wings_held(player) {
+                                ImpactKind::Heavy
+                            } else {
+                                ImpactKind::Light
+                            },
+                            oblique: false,
+                        }
+                        .encode(PlayerId::from_index(player).expect("bounded seat")),
+                    );
+                }
+                actions.push(
+                    SurfaceWingAction {
+                        closed: input.surface_wings_held(player),
+                    }
+                    .encode(PlayerId::from_index(player).expect("bounded seat")),
+                );
+                let (aim, held, cycle) = input.surface_mining_input(player);
+                actions.push(
+                    SurfaceMiningAction { aim, held, cycle }
+                        .encode(PlayerId::from_index(player).expect("bounded seat")),
+                );
+            }
+        }
+        actions
     }
 }
 

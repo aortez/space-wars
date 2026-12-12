@@ -1,6 +1,12 @@
 # Picade late-match physics investigation
 
-The latest follow-up shares compound thickness across the complete physics
+The latest work, for #194 and #883, runs the match's updates on a simulation
+worker. On `sw-picade.local` it roughly halved the gaps over 50 ms and all but
+ended those over 100 ms, but the frame rate rose only to 44–46 frames a
+second, because drawing is now the UI thread's limit. See "Simulation worker
+for the match — December 5" at the end.
+
+The October follow-up shares compound thickness across the complete physics
 step, saving a further 27.6% and 20.4% of physics time in the same two retained
 Pi cases. These are isolated headless comparisons against the per-pass cache,
 not live FPS measurements. The shipping candidate is now installed on
@@ -678,3 +684,100 @@ scripts are retained at `spacewars-handoffs/terrain-clip-live-20261011/`
 (working copy `target/terrain-clip-live.JOhhD7pY/`). The optimized app remains
 in unpaused autoplay for observation. No further runtime change is included
 in this publication step.
+
+## Simulation worker for the match — December 5
+
+For #194 and the first round of #883, the match's updates run on a simulation
+worker, as Pizza's do (`docs/pizza-simulation-worker.md`). The UI thread sends
+the held controls and the screen's size, and presents each picture the worker
+builds. `SPACEWARS_MATCH_SIMULATION_WORKER=0` steps the match on the UI
+thread.
+
+### Method
+
+One Yocto build of main at `d44fec18` with the worker ran every run on
+`sw-picade.local` (Pi 4 at 1.5 GHz, 1024×768, GPU scene), as the kiosk
+service, with the worker switched off or on. Each run was one whole bot match
+at the cabinet's saved preset: a value bot against a recovery bot, a
+900-second limit, dirt and light asteroids. It started from the launcher's
+Play with a fixed seed and ended with the round. `tools/match-live-capture.sh`
+read the client's status every second, with the display's flip traces and
+each thread's CPU. Runs went off, on, on, off, two minutes apart, at 65–75 °C
+with no under-voltage. The runs are kept on the owner's workstation, in
+`match-worker-20261205`.
+
+In both seeds' sets, all four runs ended on the same tick with the same
+result, the same physics counts and window averages, and final screenshots
+identical to the pixel. Samples that two runs took at the same tick hold the
+same 36 state fields, wall-clock timings aside.
+
+### Results
+
+| Seed, ticks | Worker | Frames a second | Refreshes without a new picture | Gaps over 50 ms / over 100 ms | UI thread | Whole process |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 12616578969279246616, 15,611 | off | 40.6, 40.1 | 33%, 35% | 525 / 16, 576 / 14 | 93% | 94% |
+| | on | 45.7, 44.2 | 24%, 27% | 163 / 1, 173 / 1 | 79–80% | 128% |
+| 271828, 26,128 | off | 44.4, 44.2 | 27%, 28% | 655 / 13, 629 / 20 | 94% | 95% |
+| | on | 45.1, 44.9 | 25%, 25% | 308 / 0, 314 / 1 | 76% | 122% |
+
+The game ran at real time in every run. Thirteen more matches with the
+worker on, one seed each, ran at 42–57 frames a second, with a median of 46.
+
+- The UI thread's own work fell from 21.4 to 16.7 ms a frame (seed 271828,
+  traced frames). Gaps over 50 ms fell by half to two-thirds, and those over
+  100 ms all but ended.
+- The frame rate rose only 1–5 frames a second, because drawing is now the UI
+  thread's limit: it took 12.8 ms of the UI thread's 16.7 ms of CPU time a
+  frame with the worker, against 10.8 ms without, and the traced frames held
+  12% more shapes with the worker. Drawing's wall time, 15.5 and 12.1 ms, also
+  counts its wait for the display's previous flip, 2.4 and 1.1 ms.
+- Pictures that the worker builds skip the GPU scene's pooled sources, so the
+  UI thread frees each one: 1.2 ms a frame, against 0.3 ms.
+- The worker does not shorten a heavy update. In one of the thirteen matches,
+  mean updates of 13–21 ms around ticks 5,000 and 18,000–21,000, with up to
+  199 bodies, made it drop 98 backlogs.
+
+### The CPU's clock
+
+The cabinet's governor is `ondemand` at the kernel's `up_threshold` of 95.
+With the worker, the CPU held its top clock in 65–71% of the readings, against
+84–89% without. A paired set of the worker build at 95 and at 50, the value
+Raspberry Pi OS uses (seed 271828, in the order 95, 50, 50, 95), held the top
+clock in 98–99% of the readings at 50 and 66–70% at 95. It ran at 45.6–46.1
+frames a second at both, with 23–24% of refreshes without a new picture. At 50
+the UI thread's CPU time fell 3%, from 16.6 to 16.1 ms a frame, and drawing
+took 15.4 ms of wall time at both, its wait for the display included. All four runs ended alike. The clock does
+not explain the small gain, and the cabinet keeps 95.
+
+### Limits
+
+No seed tried on the cabinet ran past 26,128 ticks: 14 bot matches on this
+build ended after 3,748–26,128 ticks. The late match past tick 35,000 that
+began this investigation is not covered. An update still holds back the
+picture while it runs, and the next rounds of #883 take up the drawing.
+
+### Reproduction
+
+Build with `node yocto/scripts/build.mjs --target spacewars`. Copy
+`engine-client`, `spacewars-cli` and `tools/match-live-capture.sh` to the Pi,
+then run, as the administrator, one capture at a time and two minutes apart:
+
+```sh
+sudo bash match-live-capture.sh /tmp/spacewars-match-NAME RUN direct|worker \
+  SEED 1500 [CLIENT]
+```
+
+The capture copies the cabinet's saved settings with its automatic matches off,
+and restores the installed kiosk when it ends. `CLIENT` names another copied
+build in the same directory, for comparing two builds. Copy each completed run
+into one directory per comparison, named `GROUP-rN`, then:
+
+```sh
+python3 tools/match-live-summary.py /path/to/runs
+python3 tools/match-frame-trace.py columns /path/to/runs
+python3 tools/match-frame-trace.py cost-model /path/to/runs worker
+```
+
+The summary prints the whole runs, each part of the match and the final state,
+and compares the final pictures. The frame-trace tool also sorts frames by
+scene size and tests the refreshes without a new picture for a rhythm.

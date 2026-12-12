@@ -30,6 +30,7 @@ mod learned_transfer_matches;
 mod profiling;
 #[cfg(test)]
 mod recovery_tests;
+mod worker;
 
 pub(crate) const MATCH_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     id: "spacewars",
@@ -278,17 +279,29 @@ fn with_seats(
 fn create_match(
     seed: u64,
     settings: &Settings,
-    _: Viewport,
-    _: ScenarioStartMode,
+    viewport: Viewport,
+    mode: ScenarioStartMode,
     _: &ScenarioAsset,
 ) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
-    Ok(create_with_seats(
+    let scenario = with_seats(
+        SurfaceSortieScenario::init_material_match(seed),
         seed,
         settings,
         bot_seats(settings),
         true,
         &MATCH_REGISTRATION,
-    ))
+    );
+    if mode == ScenarioStartMode::Live && worker::requested() {
+        let worker =
+            worker::MatchWorkerClientScenario::spawn(scenario, viewport).map_err(|error| {
+                ScenarioCreateError::RuntimeInitialization {
+                    name: "spacewars",
+                    detail: format!("could not start the simulation worker: {error}"),
+                }
+            })?;
+        return Ok(Box::new(worker));
+    }
+    Ok(Box::new(scenario))
 }
 /// The normal match without its garrison, for tests that replay or compare
 /// with matches that had none, or need every planet open to the bots.
@@ -460,10 +473,8 @@ impl ClientScenario for MaterialMissionClientScenario {
     fn map_input(&self, input: &mut ClientInput, benchmark: bool) -> Vec<Action> {
         human_seat_actions(&self.sortie.map_input(input, benchmark), self.bots)
     }
-    fn render_frames(&self, renderer: RenderBackend, viewport: Viewport) -> Vec<RenderFrame> {
-        let mut frames = self.sortie.render_frames(renderer, viewport);
-        self.append_controller_hud(&mut frames, viewport);
-        frames
+    fn render_frames(&self, _renderer: RenderBackend, viewport: Viewport) -> Vec<RenderFrame> {
+        self.frames(viewport)
     }
     fn render_frames_pooled(
         &self,
@@ -579,6 +590,13 @@ impl ClientScenario for MaterialMissionClientScenario {
     }
 }
 impl MaterialMissionClientScenario {
+    /// The picture of the match, which both renderers draw.
+    fn frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
+        let mut frames = self.sortie.frames_for_view(viewport, true);
+        self.append_controller_hud(&mut frames, viewport);
+        frames
+    }
+
     fn learned_diagnostic(&self, seat: usize) -> String {
         match &self.learned {
             Some(host) if self.pilots[seat].learned_transfer() => {

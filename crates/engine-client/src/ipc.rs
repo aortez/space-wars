@@ -1105,6 +1105,16 @@ fn handle_request(
                 request
                     .response
                     .error("camera-zoom requires an active Spacewars scene");
+            } else if mode != crate::camera_probe::ZoomMode::Off
+                && window
+                    .get_runtime_diagnostics()
+                    .lines()
+                    .any(|line| line == "match_simulation_worker=1")
+            {
+                // The probe steers cameras drawn on the UI thread.
+                request.response.error(
+                    "camera-zoom requires the match on the UI thread; start the client with SPACEWARS_MATCH_SIMULATION_WORKER=0",
+                );
             } else {
                 crate::camera_probe::request(window, mode);
                 request.response.ok(format!(
