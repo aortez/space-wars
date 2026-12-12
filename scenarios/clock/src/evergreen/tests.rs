@@ -629,3 +629,120 @@ fn a_seed_uses_the_other_bank_or_leaves_occupied_ground_alone() {
         }
     }
 }
+
+#[test]
+fn the_second_hour_digit_shades_the_crown_at_noon() {
+    let energy = |x| {
+        let mut s = clock();
+        s.config.lamps = engine_common::ClockLampMode::Steady;
+        read(&mut s, 0);
+        s.admit_evergreen_at(x).unwrap();
+        advance(&mut s, 60);
+        plant_ticks(&mut s, 1);
+        s.evergreen().unwrap().biology.ledger.intake[2]
+    };
+    let s = clock();
+    let layout = Layout::new(s.aspect_ratio());
+    let bank = energy(s.left_bank());
+    let under_two = energy(layout.digit_origin(1).x + 2.5 * layout.pitch);
+    assert!(bank > under_two, "bank {bank}, under the 2 {under_two}");
+}
+
+#[test]
+fn a_fallen_tip_frees_its_growth_site_but_keeps_its_wood() {
+    let mut s = clock();
+    s.config.lamps = engine_common::ClockLampMode::Steady;
+    s.preview_event(Event::Evergreen);
+    advance(&mut s, GROW_TICKS as usize);
+    s.finish_event();
+
+    // The outside of the right bank receives enough light for a new tip.
+    let crown = s.evergreen().unwrap();
+    let tip = crown
+        .biology
+        .tissues
+        .iter()
+        .filter(|t| t.role == Role::Wood)
+        .max_by_key(|t| t.cell[0])
+        .unwrap();
+    let tree = s.evergreen.as_mut().unwrap();
+    let branch = &tree.wood[&tip.id];
+    let old_body = branch.body;
+    tree.separate(s.arena.world_mut().unwrap(), branch.hinge());
+    advance(&mut s, 120);
+    let fallen = s.evergreen().unwrap();
+    assert!(
+        fallen
+            .biology
+            .tissues
+            .iter()
+            .any(|t| t.id == tip.id && t.organism != tip.organism && t.health > 0)
+    );
+    let paid = fallen.paid_growth;
+    // A half-hour of ordinary biology, with a new reading each minute.
+    for minute in 0..30 {
+        read(&mut s, minute);
+        plant_ticks(&mut s, 10);
+    }
+    let after = s.evergreen().unwrap();
+    let new = after
+        .biology
+        .tissues
+        .iter()
+        .find(|t| t.cell == tip.cell && t.organism == tip.organism && t.role == Role::Wood)
+        .expect("a new tip in the freed cell");
+    assert_ne!(new.id, tip.id);
+    assert!(after.biology.tissues.iter().all(|t| t.id != tip.id));
+    assert!(after.paid_growth[2] > paid[2]);
+    assert!(
+        after
+            .wood
+            .iter()
+            .any(|p| p.body == old_body && !p.attached && !p.alive)
+    );
+    assert!(
+        after
+            .wood
+            .iter()
+            .any(|p| p.tissue == Some(new.id) && p.body != old_body && p.attached && p.alive)
+    );
+}
+
+#[test]
+fn the_last_of_the_meltwater_leaves_the_panels_level_without_a_kick() {
+    let mut s = ClockScenario::init(
+        ClockConfig {
+            aspect_ratio: 16. / 9.,
+            event_profile: ClockEventProfile::Off,
+            ..Default::default()
+        },
+        4242,
+    );
+    read(&mut s, 34);
+    s.preview_event(Event::Evergreen);
+    let end = GROW_TICKS + crate::events::snow::TICKS;
+    advance(&mut s, end as usize - 120);
+    let before = s.evergreen().unwrap();
+    assert!(s.snow_state().unwrap().peak_tree_load_kg > 0);
+    // One broken hinge can take a whole branch with it. Count only the
+    // wood that still belongs to the rooted tree.
+    let crown = before
+        .biology
+        .tissues
+        .iter()
+        .filter(|t| t.organism == before.imported.organism && t.role == Role::Wood && t.health > 0)
+        .count();
+    assert!(crown >= 50, "{crown} living segments left on the tree");
+    let lip_drop = |s: &ClockState| {
+        let panels = s.arena.vacant.as_ref().unwrap().responsive_floor().unwrap();
+        panels.opening * panels.shape.max_drop
+    };
+    assert!(lip_drop(&s) > 0.1);
+    advance(&mut s, 119);
+    assert!(lip_drop(&s) < 0.001);
+    advance(&mut s, 121);
+    let after = s.evergreen().unwrap();
+    assert_eq!(after.breaks, before.breaks);
+    assert_eq!(after.pulled, before.pulled);
+    assert!(s.snow_state().unwrap().finished);
+}

@@ -218,12 +218,23 @@ impl Evergreen {
         self.plants
             .tick(o.tick, false, 1, &intents, &env)
             .expect("one paid evergreen boundary");
-        for (sum, spent) in self
-            .growth
-            .iter_mut()
-            .zip(self.plants.observe().ledger.growth)
-        {
+        let after = self.plants.observe();
+        for (sum, spent) in self.growth.iter_mut().zip(after.ledger.growth) {
             *sum = sum.saturating_add(spent);
+        }
+        if self.breaks > 0 {
+            // A fragment lives on its own reserves until it withers.
+            // Its rigid wood stays where it fell, but its old cells on
+            // the tree can host new growth, just as in Garden Lab.
+            let fragments = after
+                .tissues
+                .iter()
+                .map(|t| t.organism)
+                .filter(|&id| id != self.imported.organism);
+            let (_, gone) = tree::withered_fragments(&after, fragments);
+            if !gone.is_empty() {
+                self.plants.remove_many(&gone).unwrap();
+            }
         }
         self.sync(world);
     }

@@ -234,6 +234,11 @@ fn a_full_water_queue_keeps_each_body_until_its_own_transfer() {
     for x in [-7., 7.] {
         snow.insert(world, Vec2::new(x, 1.));
     }
+    for flake in &snow.flakes {
+        let mass = world.body_mass(flake.body).unwrap();
+        assert!((mass - 0.160).abs() < 1e-6);
+        assert_eq!((mass * 1e6).round() as u64, UNIT);
+    }
     snow.tick = DRAIN;
     snow.melt(world);
     let id = snow.flakes[0].body;

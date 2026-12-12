@@ -4419,7 +4419,7 @@ the event to end.
 | 38–40 | `clearing` | Residual pools recede and the event releases its claim. |
 
 **Weight and support.** A clump measures 1.6 × 0.8 m. At one meter deep and
-0.25 tonnes per cubic meter it weighs 320 kg. It becomes 0.32 m² of water.
+0.125 tonnes per cubic meter it weighs 160 kg. It becomes 0.16 m² of water.
 All 256 emission slots share one budget. Each slot tries up to six positions.
 The aim is at most half a cell pitch on a digit and one and a half pitches on
 the floor. Wind, collisions and a passing duck can move snow into deeper
@@ -4440,6 +4440,11 @@ those contacts. The same foliage supplies shade throughout the visit, and
 snow adds its own shadow. Dead wood can hold snow. A storm can leave the
 tree leaning, damaged or toppled. Ending it never repairs the tree or
 replenishes its stores.
+
+**Returning to level.** The panels tilt to drain the pool. The tree rides
+the soil as it moves. Over the last two seconds the remaining water load
+falls with the square of the time left. The panels respond to that change
+before the event releases the floor, so the last step back to level is small.
 
 **Reading the result.** `clock state --json` keeps `snow` through cooldown
 and until the next storm or restart. `on_tree` includes supported stacks.
@@ -4476,12 +4481,12 @@ work was running on the workstation.
 
 | Scene | Update (µs) | Frame construction (µs) | Peak bodies of snow | Peak contact checks | Peak water parcels |
 | --- | --- | --- | --- | --- | --- |
-| Bare floor | 91 / 320 / 452 | 71 / 93 / 131 | 246 | 1,852 | 267 |
-| Evergreen | 213 / 448 / 3,465 | 88 / 114 / 154 | 245 | 2,015 | 270 |
+| Bare floor | 132 / 446 / 8,612 | 96 / 133 / 3,796 | 245 | 1,858 | 275 |
+| Evergreen | 327 / 674 / 5,361 | 116 / 152 / 3,101 | 243 | 1,836 | 277 |
 
-In the second run the tree held up to 1,920 kg. Of 81.92 m² admitted,
-5.76 m² left as snow and 76.16 m² melted. The drain carried off 48.84 m²
-and cleanup recovered 27.32 m². A full cycle on Picade still needs timing.
+In the second run the tree held up to 1,920 kg. Of 40.96 m² admitted,
+3.68 m² left as snow and 37.28 m² melted. The drain carried off 21.94 m²
+and cleanup recovered 15.34 m². A full cycle on Picade still needs timing.
 
 ### Rain and the rubber duck
 
@@ -6699,7 +6704,7 @@ snow melts. Later storms can leave it with broken branches.
 
 | Snow resting on the crown | The same tree after drainage |
 | --- | --- |
-| ![Snow on the tree and digits](screenshots/clock/grow-picade-1679.png) | ![Broken branches on the floor](screenshots/clock/grow-picade-3000.png) |
+| ![Snow on the tree and digits](screenshots/clock/grow-picade-1679.png) | ![The tree on level ground after the melt](screenshots/clock/grow-picade-3000.png) |
 
 With Clock open, the CLI can follow the first event from planting to snowfall.
 
@@ -6735,14 +6740,46 @@ even if only dead wood is left. Neither repairs the tree or tops up its
 reserves. In the CLI, `arena.evergreen` reports age and reserves across
 visits. The counters in `snow` start at zero and stay there through growth.
 
+**Storm damage.** A workstation comparison grew a fresh tree at 12:34 for
+each of six seeds (1, 9, 13, 31, 42 and 4242) on each of four layouts
+(4:3, 5:3, 16:9 and 3:5). Each run included two seconds after the floor
+returned to level. One broken joint can take several pieces of wood with
+it. Each tree started with 54 living wood segments.
+
+| Snow and floor return | Mean broken joints per tree | Mean living wood still attached | Storms without a break |
+| --- | --- | --- | --- |
+| 320 kg clumps, linear cleanup | 5.88 | 69% | 2 of 24 |
+| 160 kg clumps, gradual return | 0.79 | 96% | 14 of 24 |
+
+Both showers averaged 254 clumps. With the heavier snow, 36 joints broke
+as the event released the floor or in the next two seconds. With the
+lighter snow and gradual return, the lip was within 0.4 mm of level one
+frame before release and no joints broke during that interval.
+
+**Light and regrowth.** A detached branch lives on its reserves. Once all
+its tissue dies, the shared Garden Lab rule frees the cells it grew in.
+The fallen wood stays on the floor. The conifer can spend its own stores
+to grow into the opening if the surviving tips have enough light and
+support. A dead tree stays dead.
+
+The lit strokes of the digits cast shade. With steady lamps at noon on
+the 4:3 face, the same tree near the left corner received about twelve
+times as much light at its needles as it did under the second hour digit.
+Under the first hour digit it received nearly as much as in the corner.
+These averages cover 18 minutes after cutting the same outer tip on each
+tree. On the right bank the conifer replaced that tip after 19 minutes
+of plant time. Under the second hour digit it had yet to replace it
+after 90 minutes. The reading, lamp positions and shape of the crown
+all affect which tips get enough light.
+
 **First night.** A workstation check with seed 9 grew the tree at 22:00
 and ran the storm at normal speed. From then on the check advanced the
 reading once per minute, with ten biology steps and ten physics steps
 per minute through 07:30. It sampled the lighting and plant response over
 the night, with less time for physical motion than on the shelf. The trees
 on all four layouts had living wood at dawn and regained energy in daylight.
-At 4:3 the tree kept all 47 needle clusters. At 16:9 it lost branches and
-had 22 living clusters at dawn. Its stored energy rose from 1,981 to 4,270
+At dawn the tree had 44 living needle clusters on the 5:3 layout and all
+47 on the other three. At 16:9 its stored energy rose from 2,130 to 4,381
 units in the next hour.
 
 ### An evergreen on the left bank

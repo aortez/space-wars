@@ -18,6 +18,28 @@ pub fn grown_conifer() -> Established {
     serde_json::from_str(GROWN_CONIFER).expect("the saved conifer")
 }
 
+/// Fallen pieces still use their original growth cells until all their
+/// tissue dies. Return the spent organisms and the tissue to retire, so
+/// the host can keep the physical wood without reserving those cells.
+pub fn withered_fragments(
+    o: &Observation,
+    fragments: impl IntoIterator<Item = OrganismId>,
+) -> (BTreeSet<OrganismId>, Vec<TissueId>) {
+    let mut withered: BTreeSet<_> = fragments.into_iter().collect();
+    for t in &o.tissues {
+        if t.health > 0 {
+            withered.remove(&t.organism);
+        }
+    }
+    let gone = o
+        .tissues
+        .iter()
+        .filter(|t| withered.contains(&t.organism))
+        .map(|t| t.id)
+        .collect();
+    (withered, gone)
+}
+
 /// Tree policy version 1.
 pub const POLICY: u64 = 0x7472_6565_0000_0001;
 /// The most empty cells a host measures light at per decision: one lighting
