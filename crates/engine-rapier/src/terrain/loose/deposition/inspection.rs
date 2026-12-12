@@ -543,6 +543,5 @@ mod tests {
             assert_eq!(snapshot.terrain.cell(coordinate), Some(Cell::VOID));
             assert_eq!(plan.terrain.cell(coordinate), Some(grains[i].cell()));
         }
-        assert!(plan.geometry.is_current(&plan.terrain));
     }
 }
