@@ -1,7 +1,10 @@
 //! Versioned CPU inference for the C3 learned-flight experiment. The caller owns
 //! goals, observations and physical outcome evaluation; no native fallback.
 pub use crate::c3::encoder::Tensor;
-use crate::c3::encoder::{self, Encoder, Inputs};
+use crate::c3::{
+    encoder::{self, CompiledEncoder, Inputs},
+    layers::{DenseLinear, PackedLinear},
+};
 use scenario_spacewars::surface_sortie::{
     flight_environment::FlightAction,
     flight_policy_observation::{FlightPolicyInputs, schema},
@@ -23,8 +26,10 @@ pub struct FlightPolicyFile {
 }
 
 pub struct FlightPolicy {
-    weights: BTreeMap<String, Tensor>,
-    goal_residual: bool,
+    encoder: CompiledEncoder,
+    actor: DenseLinear,
+    critic: DenseLinear,
+    goal_residual: Option<(PackedLinear, DenseLinear)>,
     /// Actor heads: three for the flight and v1 and v2 navigation policies,
     /// four for a v3 navigation policy with its turn sense.
     heads: usize,
@@ -80,8 +85,31 @@ impl FlightPolicy {
                 return Err("invalid flight policy tensor");
             }
         }
+        let encoder = CompiledEncoder::new(&file.weights)?;
+        let actor =
+            DenseLinear::from_tensors(&file.weights["actor.weight"], &file.weights["actor.bias"])?;
+        let critic = DenseLinear::from_tensors(
+            &file.weights["critic.weight"],
+            &file.weights["critic.bias"],
+        )?;
+        let goal_residual = if goal_residual {
+            Some((
+                PackedLinear::from_tensors(
+                    &file.weights["goal_hidden.weight"],
+                    &file.weights["goal_hidden.bias"],
+                )?,
+                DenseLinear::from_tensors(
+                    &file.weights["goal_output.weight"],
+                    &file.weights["goal_output.bias"],
+                )?,
+            ))
+        } else {
+            None
+        };
         Ok(Self {
-            weights: file.weights,
+            encoder,
+            actor,
+            critic,
             goal_residual,
             heads,
         })
@@ -126,24 +154,28 @@ impl FlightPolicy {
         &self,
         inputs: &FlightPolicyInputs,
     ) -> Result<(Vec<f32>, f32), &'static str> {
-        let encoder = Encoder(&self.weights);
-        let x = encoder.encode(Inputs {
+        let x = self.encoder.encode(Inputs {
             self_goal: &inputs.self_goal,
             cells: &inputs.cells,
             rays: &inputs.rays,
             nearest: &inputs.nearest,
             objects: &inputs.objects,
         })?;
-        let mut actor = encoder.linear("actor", &x, false);
-        if self.goal_residual {
+        let mut actor = vec![0.0_f32; self.actor.out_dim()];
+        self.actor.run_into(&x, &mut actor, false);
+        if let Some((goal_hidden, goal_output)) = &self.goal_residual {
             let goal = [inputs.self_goal[0] * 25.0, inputs.self_goal[1] * 25.0];
-            let goal = encoder.linear("goal_hidden", &goal, true);
-            let correction = encoder.linear("goal_output", &goal, false);
+            let mut hidden = [0.0_f32; 16];
+            goal_hidden.run_into(&goal, &mut hidden, true);
+            let mut correction = [0.0_f32; 3];
+            goal_output.run_into(&hidden, &mut correction, false);
             for (output, delta) in actor.iter_mut().zip(correction) {
                 *output += delta;
             }
         }
-        let value = encoder.linear("critic", &x, false)[0];
+        let mut value = [0.0_f32; 1];
+        self.critic.run_into(&x, &mut value, false);
+        let value = value[0];
         if !actor
             .iter()
             .chain(std::iter::once(&value))
