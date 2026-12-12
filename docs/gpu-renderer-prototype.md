@@ -13,7 +13,7 @@ The supported configuration is:
 | --- | --- |
 | Pi output | LinuxKMS / FemtoVG / Mesa V3D |
 | 1× geometry scenes | Cached ordered triangles (`retained-culled`) |
-| Geometry preparation | Prepared transforms and bounded scratch/source pools |
+| Geometry preparation | Prepared transforms, cached groups projected only when read, and bounded scratch/source pools |
 | Upload buffers | Bounded per-pass bucketed buffers |
 | Outlines | Conservative offscreen rejection, exact joins, `bulk-static` writer |
 | UI text | CPU-shaped glyph masks, cached and composed by the GPU |
@@ -7341,6 +7341,26 @@ It is left on GPU Clock with prepared plans and the existing geometry/stream/tex
 experiments. Source pooling remains selected but is unapplied for Clock, with
 zero retained source storage. Trace clocks are inactive. Production defaults
 and other devices are unchanged.
+
+### Projecting cached groups only when read
+
+`gpu-plan lazy`, now the default, is `prepared` that leaves a
+placed group without draws. Before projecting a layer, the plan makes the
+checks it otherwise makes afterwards: the hinted range lies in the layer, the
+overview filter keeps all of it, the placement is valid, and every world point
+and style is bit for bit the hint's. A group that passes is placed with the
+prepared camera, the hint's position and the sine and cosine its check used.
+The renderer makes the group's draws from these, exactly as the plan would
+have, only when it reads them: on a cache miss and for a zoom template's
+fallback pieces. An exact cache hit, nearly every terrain chunk in a match,
+reads none. The plan projects a layer whole, as `prepared` does, where a placed
+group only equals its hint (a zero of the other sign), might project to a
+non-finite point, or overlaps another group.
+
+Tests compare every vertex and index with `prepared`'s through cache hits, zoom
+templates, misses, culled pieces and the resident path, and the lazy plan's
+scenes, once projected, with the other plans'. The
+[match notes](picade-late-match-physics.md) give its measurements.
 
 ## CPU mesh expansion experiment
 

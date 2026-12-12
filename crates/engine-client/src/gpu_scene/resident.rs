@@ -401,6 +401,7 @@ mod tests {
             scale: 1.,
             angle: 0.37,
             translation: RenderPoint::new(20., 30.),
+            unprojected: None,
             definition: Arc::new(
                 PolygonGeometry::new(vec![RenderPolygon {
                     points: vec![

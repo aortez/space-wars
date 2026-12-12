@@ -2297,6 +2297,7 @@ mod tests {
             crate::gpu_scene::PlanMode::Reserved,
             crate::gpu_scene::PlanMode::Scratch,
             crate::gpu_scene::PlanMode::Prepared,
+            crate::gpu_scene::PlanMode::Lazy,
         ] {
             assert!(
                 matches!(parse_command(&format!("host gpu-plan\n{}\n", mode.name())),
