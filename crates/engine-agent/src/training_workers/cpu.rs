@@ -88,52 +88,93 @@ fn read() -> Option<Counters> {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn discover_thermal_path() -> Option<std::path::PathBuf> {
-    // Prefer dedicated CPU package hwmon sensors (AMD k10temp/zenpower, Intel
-    // coretemp, Raspberry Pi cpu_thermal) over generic thermal zones.
-    if let Ok(entries) = std::fs::read_dir("/sys/class/hwmon") {
-        let mut candidates: Vec<std::path::PathBuf> = entries.flatten().map(|e| e.path()).collect();
-        candidates.sort();
-        for dir in candidates {
+fn hwmon_temp_index(name: &str) -> Option<u32> {
+    name.strip_prefix("temp")?
+        .strip_suffix("_input")?
+        .parse()
+        .ok()
+}
+
+/// Discovers candidate thermal sensor files ranked from dedicated CPU package
+/// `hwmon` sensors down to CPU-specific `thermal_zone`s and generic `acpitz`.
+fn discover_thermal_paths_in(
+    hwmon_root: &std::path::Path,
+    thermal_root: &std::path::Path,
+) -> Vec<std::path::PathBuf> {
+    let mut ranked = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(hwmon_root) {
+        let mut dirs: Vec<std::path::PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        dirs.sort();
+        for dir in dirs {
             let Ok(name) = std::fs::read_to_string(dir.join("name")) else {
                 continue;
             };
-            let name = name.trim();
-            if matches!(
-                name,
+            if !matches!(
+                name.trim(),
                 "k10temp" | "coretemp" | "zenpower" | "cpu_thermal" | "soc_thermal"
             ) {
-                let temp = dir.join("temp1_input");
-                if temp.is_file() {
-                    return Some(temp);
-                }
+                continue;
             }
+            let Ok(files) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            let mut inputs: Vec<(u32, std::path::PathBuf)> = files
+                .flatten()
+                .filter_map(|e| {
+                    let path = e.path();
+                    if !path.is_file() {
+                        return None;
+                    }
+                    let idx = hwmon_temp_index(e.file_name().to_str()?)?;
+                    Some((idx, path))
+                })
+                .collect();
+            inputs.sort_by_key(|(idx, _)| *idx);
+            ranked.extend(inputs.into_iter().map(|(_, p)| p));
         }
     }
-    if let Ok(entries) = std::fs::read_dir("/sys/class/thermal") {
+    let mut cpu_zones = Vec::new();
+    let mut generic_zones = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(thermal_root) {
         let mut zones: Vec<std::path::PathBuf> = entries.flatten().map(|e| e.path()).collect();
         zones.sort();
         for dir in zones {
             let Ok(kind) = std::fs::read_to_string(dir.join("type")) else {
                 continue;
             };
-            let kind = kind.trim();
-            if matches!(
-                kind,
-                "x86_pkg_temp" | "cpu-thermal" | "soc-thermal" | "acpitz"
-            ) {
-                let temp = dir.join("temp");
-                if temp.is_file() {
-                    return Some(temp);
-                }
+            let temp = dir.join("temp");
+            if !temp.is_file() {
+                continue;
+            }
+            match kind.trim() {
+                "x86_pkg_temp" | "cpu-thermal" | "soc-thermal" => cpu_zones.push(temp),
+                "acpitz" => generic_zones.push(temp),
+                _ => {}
             }
         }
     }
-    None
+    ranked.extend(cpu_zones);
+    ranked.extend(generic_zones);
+    ranked
 }
 
-fn read_system(thermal: Option<&std::path::Path>) -> SystemMetrics {
+fn read_temp_celsius(candidates: &[std::path::PathBuf]) -> Option<f32> {
+    candidates.iter().find_map(|p| {
+        std::fs::read_to_string(p)
+            .ok()
+            .and_then(|s| parse_millidegrees(&s))
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn discover_thermal_paths() -> Vec<std::path::PathBuf> {
+    discover_thermal_paths_in(
+        std::path::Path::new("/sys/class/hwmon"),
+        std::path::Path::new("/sys/class/thermal"),
+    )
+}
+
+fn read_system(thermal: &[std::path::PathBuf]) -> SystemMetrics {
     #[cfg(target_os = "linux")]
     {
         let load_1m = std::fs::read_to_string("/proc/loadavg")
@@ -143,9 +184,7 @@ fn read_system(thermal: Option<&std::path::Path>) -> SystemMetrics {
             .ok()
             .and_then(|s| parse_meminfo(&s))
             .map_or((None, None), |(u, t)| (Some(u), Some(t)));
-        let temp_celsius = thermal
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| parse_millidegrees(&s));
+        let temp_celsius = read_temp_celsius(thermal);
         SystemMetrics {
             load_1m,
             mem_used_mib,
@@ -162,26 +201,26 @@ fn read_system(thermal: Option<&std::path::Path>) -> SystemMetrics {
 
 pub(super) struct Sampler {
     previous: Option<Counters>,
-    thermal_path: Option<std::path::PathBuf>,
+    thermal_paths: Vec<std::path::PathBuf>,
 }
 impl Sampler {
     pub(super) fn new() -> Self {
         #[cfg(target_os = "linux")]
-        let thermal_path = discover_thermal_path();
+        let thermal_paths = discover_thermal_paths();
         #[cfg(not(target_os = "linux"))]
-        let thermal_path = None;
+        let thermal_paths = Vec::new();
         Self {
             previous: read(),
-            thermal_path,
+            thermal_paths,
         }
     }
     pub(super) fn sample(&mut self) -> (Option<f64>, SystemMetrics) {
         let cpu = self.update(read());
-        let sys = read_system(self.thermal_path.as_deref());
+        let sys = read_system(&self.thermal_paths);
         (cpu, sys)
     }
     pub(super) fn sample_system(&self) -> SystemMetrics {
-        read_system(self.thermal_path.as_deref())
+        read_system(&self.thermal_paths)
     }
     fn update(&mut self, current: Option<Counters>) -> Option<f64> {
         let previous = std::mem::replace(&mut self.previous, current)?;
@@ -201,7 +240,7 @@ mod tests {
         let b = parse("cpu 30 0 20 120 30 0 0 0 999 999").unwrap();
         let mut sampler = Sampler {
             previous: None,
-            thermal_path: None,
+            thermal_paths: Vec::new(),
         };
         assert_eq!(sampler.update(Some(a)), None);
         assert_eq!(sampler.update(Some(b)), Some(30.0));
@@ -232,5 +271,33 @@ mod tests {
         assert_eq!(parse_millidegrees("77000\n"), Some(77.0));
         assert_eq!(parse_millidegrees("999000\n"), None);
         assert_eq!(parse_millidegrees("nope"), None);
+    }
+
+    #[test]
+    fn thermal_discovery_ranks_cpu_sensors_ahead_of_acpitz_and_skips_invalid_inputs() {
+        let root = tempfile::tempdir().unwrap();
+        let hwmon = root.path().join("hwmon");
+        let thermal = root.path().join("thermal");
+        std::fs::create_dir_all(thermal.join("thermal_zone0")).unwrap();
+        std::fs::create_dir_all(thermal.join("thermal_zone1")).unwrap();
+        std::fs::write(thermal.join("thermal_zone0/type"), "acpitz\n").unwrap();
+        std::fs::write(thermal.join("thermal_zone0/temp"), "23000\n").unwrap();
+        std::fs::write(thermal.join("thermal_zone1/type"), "x86_pkg_temp\n").unwrap();
+        std::fs::write(thermal.join("thermal_zone1/temp"), "78000\n").unwrap();
+
+        let paths = discover_thermal_paths_in(&hwmon, &thermal);
+        assert_eq!(read_temp_celsius(&paths), Some(78.0));
+
+        // Invalid first hwmon input falls through to the next valid hwmon input.
+        std::fs::create_dir_all(hwmon.join("hwmon0")).unwrap();
+        std::fs::write(hwmon.join("hwmon0/name"), "k10temp\n").unwrap();
+        std::fs::write(hwmon.join("hwmon0/temp1_input"), "not-a-number\n").unwrap();
+        std::fs::write(hwmon.join("hwmon0/temp2_input"), "79000\n").unwrap();
+        let paths = discover_thermal_paths_in(&hwmon, &thermal);
+        assert_eq!(read_temp_celsius(&paths), Some(79.0));
+
+        // If all hwmon inputs become invalid, falls through to x86_pkg_temp.
+        std::fs::write(hwmon.join("hwmon0/temp2_input"), "999000\n").unwrap();
+        assert_eq!(read_temp_celsius(&paths), Some(78.0));
     }
 }

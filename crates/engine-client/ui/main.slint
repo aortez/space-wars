@@ -848,6 +848,7 @@ export component MainWindow inherits Window {
     out property <int> training-preview-height: Math.max(48, Math.min(root.height / 1px - 24, 520) - 386);
     in property <bool> duck-job;
     in property <bool> duck-can-edit;
+    in property <bool> duck-can-edit-workers;
     out property <bool> duck-can-follow: root.duck-inspect < 0 && !root.duck-steering && root.duck-live-replays;
     // New replays arrive while the run is open.
     private property <bool> duck-live-replays: root.training-status-code == "starting" || root.training-status-code == "running" ||
@@ -3161,7 +3162,7 @@ export component MainWindow inherits Window {
         }
     }
 
-    if root.training-visible && root.launcher-visible && root.duck-job && !root.training-setup && !root.training-history: Rectangle {
+    if root.training-visible && root.launcher-visible && root.duck-job && !root.training-setup && !root.training-history: duck-view := Rectangle {
         width: parent.width; height: parent.height; background: #0b1420;
         private property <length> pad: root.duck-pad;
         private property <length> body-width: self.width - 2 * self.pad;
@@ -3172,23 +3173,45 @@ export component MainWindow inherits Window {
         private property <length> stats-x: root.duck-wide ? self.work-x : self.work-x + root.duck-deck-width + root.duck-gap;
         private property <length> stats-y: root.duck-wide ? self.top + self.deck-height + root.duck-gap : self.top;
         private property <length> stats-width: self.width - self.pad - self.stats-x;
+        private property <length> rail-button-height: root.duck-xl ? 42px : root.duck-wide ? 36px : 30px;
+        private property <length> rail-title-height: root.duck-xl ? 22px : 17px;
+        private property <length> rail-spacing: root.duck-wide ? 6px : 4px;
+        private property <length> system-card-height: root.duck-xl
+            ? (root.duck-system-health-label != "" ? 130px : 107px)
+            : (root.duck-system-health-label != "" ? 106px : 88px);
+        private property <int> rail-buttons: 5
+            + (root.duck-result ? 1 : 0)
+            + (root.duck-live-replays ? 1 : 0)
+            + (root.duck-run-live ? 1 : 0)
+            + (root.duck-run-live && !root.duck-result ? 1 : 0)
+            + (root.training-can-start ? 1 : 0);
+        private property <length> rail-system-min-height: 8px
+            + self.rail-buttons * self.rail-button-height
+            + 2 * self.rail-title-height
+            + 2px
+            + self.system-card-height
+            + (self.rail-buttons + 5) * self.rail-spacing;
+        private property <bool> show-rail-system: root.duck-wide
+            && root.duck-inspect < 0
+            && root.duck-system-visible
+            && (self.height - self.top - self.pad) >= self.rail-system-min-height;
         Text {
-            x: parent.pad; y: root.duck-xl ? 12px : root.duck-wide ? 15px : 5px;
-            width: root.duck-xl ? 400px : root.duck-wide ? 320px : parent.width * 0.50;
-            height: root.duck-xl ? 40px : 34px;
+            x: parent.pad; y: root.duck-xl ? 12px : root.duck-wide ? 10px : 3px;
+            width: root.duck-xl ? 400px : root.duck-wide ? 340px : parent.width * 0.50;
+            height: root.duck-xl ? 40px : root.duck-wide ? 38px : 30px;
             text: "Training  /  Clock duck"; color: #f1f6f8;
             font-size: root.duck-xl ? 29px : root.duck-wide ? 27px : 22px; font-weight: 700;
-            vertical-alignment: center; overflow: elide;
+            vertical-alignment: center;
         }
         Text {
-            x: parent.pad; y: root.duck-xl ? 54px : root.duck-wide ? 47px : 30px;
-            width: parent.body-width; height: root.duck-xl ? 24px : 20px;
+            x: parent.pad; y: root.duck-xl ? 54px : root.duck-wide ? 49px : 32px;
+            width: parent.body-width; height: root.duck-xl ? 24px : root.duck-wide ? 22px : 20px;
             text: root.training-progress-label + " · " + root.training-worker-status;
             color: #a6bac9; font-size: root.duck-xl ? 15px : root.duck-wide ? 14px : 12px; vertical-alignment: center; overflow: elide;
         }
         HorizontalLayout {
-            x: root.duck-xl ? parent.pad + 404px : root.duck-wide ? parent.pad + 324px : parent.width * 0.42;
-            y: root.duck-xl ? 16px : root.duck-wide ? 16px : 4px;
+            x: root.duck-xl ? parent.pad + 404px : root.duck-wide ? parent.pad + 344px : parent.width * 0.42;
+            y: root.duck-xl ? 16px : root.duck-wide ? 14px : 4px;
             width: parent.width - self.x - parent.pad;
             height: root.duck-xl ? 34px : root.duck-wide ? 32px : 24px;
             alignment: end;
@@ -3220,7 +3243,7 @@ export component MainWindow inherits Window {
                     }
                 }
             }
-            if !root.duck-wide && root.duck-system-badge != "": Rectangle {
+            if !duck-view.show-rail-system && root.duck-system-badge != "": Rectangle {
                 background: [#112533, #352b15, #3b1c1a][root.duck-system-tone];
                 border-color: [#366278, #9c7a38, #a85249][root.duck-system-tone];
                 border-width: 1px; border-radius: self.height / 2;
@@ -3229,7 +3252,7 @@ export component MainWindow inherits Window {
                     Text {
                         text: root.duck-system-badge;
                         color: [#cce6f2, #ffe3ad, #ffd2ca][root.duck-system-tone];
-                        font-size: 11px; font-weight: 600;
+                        font-size: root.duck-wide ? 12px : 11px; font-weight: 600;
                         vertical-alignment: center; overflow: elide;
                     }
                 }
@@ -3269,11 +3292,11 @@ export component MainWindow inherits Window {
         rail := Rectangle {
             x: parent.pad; y: parent.top; width: root.duck-rail-width; height: parent.height - self.y - parent.pad;
             background: #101e2b; border-radius: 6px;
-            private property <length> button-height: root.duck-xl ? 42px : root.duck-wide ? 36px : 30px;
+            private property <length> button-height: duck-view.rail-button-height;
             private property <length> button-text-size: root.duck-xl ? 15px : 13px;
             VerticalLayout {
                 x: 5px; y: 4px; width: parent.width - 10px; height: parent.height - 8px;
-                spacing: root.duck-wide ? 6px : 4px;
+                spacing: duck-view.rail-spacing;
                 // The rail keeps its buttons while Steer shows. Latest and Best
                 // close Steer, and the lit button names what the main area shows.
                 DuckRailTitle { text: root.duck-compare ? "Entrance" : "Replay"; height: root.duck-xl ? 22px : 17px; font-size: root.duck-xl ? 13px : 12px; }
@@ -3332,10 +3355,8 @@ export component MainWindow inherits Window {
                     activated => { root.training-command("training.new"); }
                 }
                 Rectangle { vertical-stretch: 1; }
-                if root.duck-wide && root.duck-inspect < 0 && root.duck-system-visible && rail.height >= 440px: Rectangle {
-                    height: root.duck-xl
-                        ? (root.duck-system-health-label != "" ? 130px : 107px)
-                        : (root.duck-system-health-label != "" ? 106px : 88px);
+                if duck-view.show-rail-system: Rectangle {
+                    height: duck-view.system-card-height;
                     background: #0c1723; border-color: #263a4d; border-width: 1px; border-radius: 5px;
                     VerticalLayout {
                         padding: root.duck-xl ? 7px : 6px;
@@ -3531,7 +3552,7 @@ export component MainWindow inherits Window {
                 width: parent.width; height: min(46px, (parent.height - 58px) / 6 - 4px);
                 // Focus 20 to 25, past the rail's.
                 label: label; value: root.duck-settings[index]; selected: root.training-focus == 20 + index;
-                enabled: root.duck-can-edit;
+                enabled: index == 5 ? root.duck-can-edit-workers : root.duck-can-edit;
                 previous => { root.training-command("training.duck." + ["population","perturbations","sigma","tournament","mix","workers"][index] + ".previous"); }
                 next => { root.training-command("training.duck." + ["population","perturbations","sigma","tournament","mix","workers"][index] + ".next"); }
             }
