@@ -3397,7 +3397,16 @@ fn resolve_physics_collisions(
                 );
                 let impact_damage = speed * DEBRIS_BODY_DAMAGE_SCALAR;
                 let body_damage = speed * PLANET_DAMAGE_SCALAR;
-                let damage = impact_damage + body_damage;
+                // Sparks mark an impact, as a ship's do: they come on the
+                // contact's first step, sized by how fast it closed. A lasting
+                // contact makes none, since its impulse is support and
+                // positional correction rather than a blow.
+                let sparks = if contact.started {
+                    contact.closing_speed.max(0.0)
+                        * (DEBRIS_BODY_DAMAGE_SCALAR + PLANET_DAMAGE_SCALAR)
+                } else {
+                    0.0
+                };
                 let normal = contact.normal;
                 let intercept = contact
                     .point
@@ -3429,7 +3438,7 @@ fn resolve_physics_collisions(
                     debris.position,
                     intercept,
                     debris.color,
-                    damage,
+                    sparks,
                     5.0,
                     0xDEB0_B0D0 ^ debris_index as u64 ^ ((body.order as u64) << 16),
                 );
@@ -12501,6 +12510,56 @@ mod tests {
             state.particles.len() - particles,
             (speed * 0.1 * 10.0).ceil() as usize
         );
+    }
+
+    #[test]
+    fn debris_sparks_on_a_body_only_when_it_strikes_it() {
+        let mut state = init_rover_world(123);
+        let planet = largest_rover_planet(&state);
+        let surface = state.planets[planet].position + Vec2::X * state.planets[planet].radius;
+        state.debris.push(DebrisState::new(
+            DebrisKind::Asteroid,
+            surface + Vec2::X * 10.0,
+            Vec2::ZERO,
+            2.0,
+            ASTEROID_DAMAGE_SCALAR,
+            Color::DIM_GREY,
+        ));
+        let _ = reconcile_physics(&mut state, 1.0 / 60.0);
+        let rock = state.debris[0].physics_id;
+        assert_ne!(rock, 0);
+        state.particles.clear();
+        let masses = DebrisMasses::before_damage(&state.debris);
+        let sparks = |started: bool, closing_speed: f32| {
+            let mut state = state.clone();
+            resolve_physics_collisions(
+                &mut state,
+                &[MechanicalContact {
+                    a: MechanicalEntity::Body(BodyId::Planet(planet)),
+                    b: MechanicalEntity::Debris(rock),
+                    point: Some(surface),
+                    normal: Vec2::X,
+                    // As hard as a lasting contact pushed an asteroid sunk
+                    // into a planet in a bot match.
+                    impulse_magnitude: 2_400.0,
+                    closing_speed,
+                    started,
+                }],
+                &BTreeSet::new(),
+                &masses,
+            );
+            assert_eq!(state.debris_body_collisions.len(), 1);
+            state.particles.len()
+        };
+
+        // A strike at 25 m/s sparks as 1.5 damage, five particles a point,
+        // rounded up.
+        assert_eq!(sparks(true, 25.0), 8);
+        // A contact that starts without closing, or that goes on, makes none,
+        // however hard its impulse.
+        assert_eq!(sparks(true, 0.0), 0);
+        assert_eq!(sparks(false, 0.0), 0);
+        assert_eq!(sparks(false, 25.0), 0);
     }
 
     #[test]
