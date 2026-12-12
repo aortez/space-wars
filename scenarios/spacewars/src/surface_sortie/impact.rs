@@ -303,7 +303,7 @@ impl SurfaceSortieState {
             }
             let rising = action.held && !self.damage.held[seat];
             self.damage.held[seat] = action.held;
-            if !rising || !self.pilots[seat].controls_armed {
+            if !rising || !self.pilots[seat].controls_armed || self.pilots[seat].tank().is_some() {
                 continue;
             }
             if self.pilots[seat]

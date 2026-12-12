@@ -117,9 +117,11 @@ a tank whose armor fails breaks up.
 ### Tank fire
 
 A tank's command aims its cannon and holds its trigger. `TankCommand` gives the
-barrel's `elevation`, 5° to 85° above the horizontal; its `facing`, 1 for the
-side clockwise of the tank's up and -1 for the other; the `power` a round
-leaves at, 12 to 48 relative to the hull; and whether `fire` is held. Each
+barrel's `elevation` above the horizontal. Autonomous commands range from 5°
+to 85°. A [pilot aboard](tank-boarding.md) can pan through 90° to the other
+side. The barrel's `facing` is 1 for the side clockwise of the tank's up
+and -1 for the other. The command also gives the `power` a round leaves at,
+12 to 48 relative to the hull, and whether `fire` is held. Each
 value is held to its range, and a command with a value that isn't a finite
 number is refused. Up is against the gravity the tank's chassis feels, or the
 hull's up where it feels none, so a tilted tank aims as a level one does. A

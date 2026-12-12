@@ -511,6 +511,7 @@ impl SurfaceSortieState {
         }
         let id = self.pilots[player].id;
         self.world.physics.tanks.release_lease(tank, id);
+        self.world.resume_tank_defense(tank);
         TransferResult::Exited
     }
 

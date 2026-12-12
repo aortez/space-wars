@@ -158,15 +158,19 @@ impl SurfaceSortieScenario {
         starts: &[(PlayerId, MaterialFlightStart)],
     ) -> SurfaceSortieState {
         let mut state = Self::init_material_flight(seed, 2, starts);
-        state.enable_jetpacks();
-        for pilot in &mut state.pilots {
-            pilot.combat = Some(CombatSeat::default());
-            state.world.ships[pilot.vehicle.0].enable_weapon_supply();
-        }
+        state.enable_pilot_combat();
         state
     }
 }
 impl SurfaceSortieState {
+    pub(super) fn enable_pilot_combat(&mut self) {
+        self.enable_jetpacks();
+        for pilot in &mut self.pilots {
+            pilot.combat = Some(CombatSeat::default());
+            self.world.ships[pilot.vehicle.0].enable_weapon_supply();
+        }
+    }
+
     pub fn tactical_sortie_observation(
         &self,
         player: usize,

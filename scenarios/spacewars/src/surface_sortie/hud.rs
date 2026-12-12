@@ -105,7 +105,12 @@ impl SurfaceSortieState {
                 fraction: ship.life / ship.life_max.max(1.0),
             }
         };
-        let resource = if on_foot {
+        let resource = if tank.is_some() {
+            observation.pilot_vitals.map(|pilot| HudMeter {
+                label: "Pilot",
+                fraction: pilot.health / 100.0,
+            })
+        } else if on_foot {
             self.pilots[player]
                 .body()
                 .and_then(|body| body.jetpack())
@@ -121,6 +126,25 @@ impl SurfaceSortieState {
         };
         let note = if dead {
             "Pilot lost".into()
+        } else if let Some((id, cmd)) =
+            tank.and_then(|id| Some((id, self.world.physics.tanks.current_command(id)?)))
+        {
+            let forward = Vec2::X.rotate_radians(observation.angle);
+            let speed = observation.motion.relative_velocity.dot(forward);
+            let speed = if speed.abs() < 0.05 { 0.0 } else { speed };
+            let degrees = cmd.elevation.to_degrees().round();
+            let side = if degrees == 90.0 {
+                ""
+            } else if cmd.facing < 0.0 {
+                "L"
+            } else {
+                "R"
+            };
+            format!(
+                "T{} {side}{degrees:.0}° Pwr {:.0} {speed:+.1}m/s",
+                id.number(),
+                cmd.power
+            )
         } else if aboard && ship.form == ShipForm::EscapePod && observation.pilot_vitals.is_some() {
             format!(
                 "Pilot {:.0}% · protected",
@@ -128,7 +152,7 @@ impl SurfaceSortieState {
             )
         } else if ship.dead || ship.form == ShipForm::EscapePod {
             "Ship lost".into()
-        } else if on_foot || tank.is_some() {
+        } else if on_foot {
             format!("Ship {:.0}%", ship.life / ship.life_max.max(1.0) * 100.0)
         } else if let Some(supply) = supply
             .filter(|s| s.laser_recharging || s.reload_progress.is_some() || s.rounds_loaded < 2)
@@ -285,7 +309,20 @@ impl SurfaceSortieState {
             return transfer;
         }
         if matches!(o.location, PilotLocation::InTank(_)) {
-            return Some(HudPrompt::new("In your tank", "B / X to get out"));
+            return Some(match self.transfer_readiness(player) {
+                TransferResult::TankNotSettled => HudPrompt::new("Tank moving", "Brake to get out"),
+                TransferResult::ExitBlocked => {
+                    HudPrompt::warning("Exit blocked", "Find clear ground")
+                }
+                _ => HudPrompt::new(
+                    "In your tank",
+                    if player == 0 {
+                        "B / X to get out"
+                    } else {
+                        "B / Num 2 to get out"
+                    },
+                ),
+            });
         }
         if o.location == PilotLocation::OnFoot {
             if let Some(claim) = &o.planet_claim {

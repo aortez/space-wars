@@ -250,7 +250,7 @@ impl SurfaceSortieState {
         input: SurfaceSortieAction,
         dt: Duration,
     ) -> bool {
-        let available = self.vehicle_available(player);
+        let available = self.pilots[player].tank().is_none() && self.vehicle_available(player);
         let Some(recovery) = self.pilots[player].recovery.as_mut() else {
             return false;
         };
