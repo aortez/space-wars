@@ -129,10 +129,20 @@ impl SurfaceSortieState {
         } else if let Some((id, cmd)) =
             tank.and_then(|id| Some((id, self.world.physics.tanks.current_command(id)?)))
         {
+            let forward = Vec2::X.rotate_radians(observation.angle);
+            let speed = observation.motion.relative_velocity.dot(forward);
+            let speed = if speed.abs() < 0.05 { 0.0 } else { speed };
+            let degrees = cmd.elevation.to_degrees().round();
+            let side = if degrees == 90.0 {
+                ""
+            } else if cmd.facing < 0.0 {
+                "L"
+            } else {
+                "R"
+            };
             format!(
-                "T{} · {:.0}° · Pwr {:.0}",
+                "T{} {side}{degrees:.0}° Pwr {:.0} {speed:+.1}m/s",
                 id.number(),
-                cmd.elevation.to_degrees(),
                 cmd.power
             )
         } else if aboard && ship.form == ShipForm::EscapePod && observation.pilot_vitals.is_some() {

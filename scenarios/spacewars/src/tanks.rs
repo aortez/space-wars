@@ -159,7 +159,8 @@ pub struct TankCommand {
     pub drive: f32,
     pub brake: bool,
     /// How far the barrel aims above the horizontal, in radians, from
-    /// [`cannon::MIN_ELEVATION`] to [`cannon::MAX_ELEVATION`]. The horizontal
+    /// [`cannon::MIN_ELEVATION`] to [`cannon::MAX_ELEVATION`] for a guard.
+    /// A pilot can pan through vertical to the other side. The horizontal
     /// is square to the tank's up, against the gravity its chassis feels.
     pub elevation: f32,
     /// The side the barrel aims toward: 1 for the side clockwise of the
@@ -517,11 +518,15 @@ impl Tanks {
         if tank.lease != lease || matches!(lease, TankLease::Boarding(_)) {
             return false;
         }
+        let max_elevation = match lease {
+            TankLease::Crewed(_) => std::f32::consts::FRAC_PI_2,
+            _ => cannon::MAX_ELEVATION,
+        };
         let command = TankCommand {
             drive: command.drive.clamp(-1.0, 1.0),
             elevation: command
                 .elevation
-                .clamp(cannon::MIN_ELEVATION, cannon::MAX_ELEVATION),
+                .clamp(cannon::MIN_ELEVATION, max_elevation),
             facing: if command.facing >= 0.0 { 1.0 } else { -1.0 },
             power: command.power.clamp(cannon::MIN_POWER, cannon::MAX_POWER),
             ..command

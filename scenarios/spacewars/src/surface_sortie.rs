@@ -244,7 +244,7 @@ pub(super) struct SurfacePilot {
     flight_input: Option<SurfaceFlightAction>,
     interact_was_held: bool,
     controls_armed: bool,
-    tank_pad_connected: Option<bool>,
+    tank_input: tank_control::TankInputSource,
     wing_input: bool,
     flight_enabled: bool,
     flight_control_mode: flight::FlightControlMode,
@@ -306,7 +306,7 @@ impl SurfacePilot {
             flight_input: None,
             interact_was_held: false,
             controls_armed: false,
-            tank_pad_connected: None,
+            tank_input: tank_control::TankInputSource::default(),
             wing_input: false,
             flight_enabled: false,
             flight_control_mode: flight::FlightControlMode::default(),
@@ -1019,12 +1019,7 @@ impl Scenario for SurfaceSortieScenario {
         {
             let input = state.pilots[player].input;
             let tank_input = tank_inputs[player];
-            let pilot = &mut state.pilots[player];
-            let connection = tank_input.map(|input| input.pad_connected);
-            if pilot.tank().is_some() && pilot.tank_pad_connected != connection {
-                pilot.controls_armed = false;
-            }
-            pilot.tank_pad_connected = connection;
+            state.pilots[player].update_tank_input_source(tank_input);
             let mut transfer = None;
             if !state.pilots[player].controls_armed {
                 state.pilots[player].controls_armed = input == SurfaceSortieAction::default()

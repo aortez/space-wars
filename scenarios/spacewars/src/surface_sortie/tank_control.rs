@@ -2,17 +2,52 @@
 use super::*;
 use crate::tanks::TankCommand;
 use engine_rapier::world::RayCastOptions;
+use std::f32::consts::{FRAC_PI_2, PI};
 
 const TANK_ACTION: u32 = 0x5355_0007;
+const PAN_RATE: f32 = 40.0_f32.to_radians();
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SurfaceTankAction {
+    /// Signed wheel throttle. Neutral lets the wheels roll freely.
     pub drive: f32,
+    /// Pan left (-1) or right (+1) across the whole arc above the ground.
     pub aim: f32,
     pub power: f32,
     pub brake: bool,
     pub fire: bool,
     pub pad_connected: bool,
+}
+
+/// A neutral keyboard sample and an unplugged pad both have pad_connected
+/// clear. Only the latter should leave the brake on until the driver returns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum TankInputSource {
+    #[default]
+    Missing,
+    Keyboard,
+    Pad,
+    Disconnected,
+}
+
+impl SurfacePilot {
+    pub(super) fn update_tank_input_source(&mut self, input: Option<SurfaceTankAction>) {
+        use TankInputSource::*;
+        if self.tank().is_none() {
+            self.tank_input = Missing;
+            return;
+        }
+        let source = match input {
+            None => Missing,
+            Some(sample) if sample.pad_connected => Pad,
+            Some(_) if matches!(self.tank_input, Pad | Disconnected) => Disconnected,
+            Some(_) => Keyboard,
+        };
+        if source != self.tank_input {
+            self.controls_armed = false;
+            self.tank_input = source;
+        }
+    }
 }
 
 impl SurfaceTankAction {
@@ -116,7 +151,7 @@ impl SurfaceSortieState {
         input: Option<SurfaceTankAction>,
         dt: f32,
     ) {
-        let pilot = &self.pilots[player];
+        let pilot = &mut self.pilots[player];
         let Some(id) = pilot.tank() else { return };
         let physics = &mut self.world.physics;
         let Some(previous) = physics.tanks.current_command(id) else {
@@ -128,16 +163,24 @@ impl SurfaceSortieState {
                 brake: true,
                 ..Default::default()
             });
+        let drive = if control.brake { 0.0 } else { control.drive };
+        if pilot.tank_input == TankInputSource::Disconnected && drive != 0.0 {
+            pilot.tank_input = TankInputSource::Keyboard;
+        }
+        // On the right, panning right lowers the barrel. On the left it
+        // raises it. Carry any travel past vertical onto the opposite side.
+        let elevation = previous.elevation - previous.facing * control.aim * dt * PAN_RATE;
+        let (elevation, facing) = if elevation > FRAC_PI_2 {
+            (PI - elevation, -previous.facing)
+        } else {
+            (elevation, previous.facing)
+        };
         let command = TankCommand {
-            drive: if control.brake { 0.0 } else { control.drive },
-            brake: control.brake || (!control.pad_connected && control.drive == 0.0),
-            elevation: previous.elevation + control.aim * dt * 40.0_f32.to_radians(),
+            drive,
+            brake: control.brake || pilot.tank_input == TankInputSource::Disconnected,
+            elevation,
             power: previous.power + control.power * dt * 12.0,
-            facing: if control.drive != 0.0 {
-                control.drive.signum()
-            } else {
-                previous.facing
-            },
+            facing,
             fire: control.fire,
             target: None,
         };

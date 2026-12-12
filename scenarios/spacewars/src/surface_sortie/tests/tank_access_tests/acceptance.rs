@@ -4,6 +4,8 @@
 //! round.
 use super::*;
 use crate::surface_sortie::tank_access::TANK_BOARDING_RANGE;
+use engine_common::DirtMode;
+use engine_rapier::cannon;
 use engine_terrain::{Brush, CellCoord, EditMode, TerrainEdit};
 
 const NEUTRAL: SurfaceSortieAction = SurfaceSortieAction {
@@ -560,8 +562,7 @@ fn a_paused_or_cloned_round_keeps_its_requests_and_riders() {
 
 #[test]
 fn tank_control_lab_runs_from_ship_to_manual_drive_and_local_defense() {
-    let mut state =
-        SurfaceSortieScenario::init_tank_control_lab(42, engine_common::DirtMode::Round).unwrap();
+    let mut state = SurfaceSortieScenario::init_tank_control_lab(42, DirtMode::Round).unwrap();
     wait(&mut state, 200);
     let tank = state
         .world
@@ -619,7 +620,7 @@ fn tank_control_lab_runs_from_ship_to_manual_drive_and_local_defense() {
     };
     let drive = SurfaceTankAction {
         drive: 1.0,
-        aim: 1.0,
+        aim: -1.0,
         power: 1.0,
         fire: true,
         ..pad
@@ -643,6 +644,8 @@ fn tank_control_lab_runs_from_ship_to_manual_drive_and_local_defense() {
     command(&mut state, SurfaceTankAction::default(), false, tick);
     let stopped = state.world.tank_snapshot(tank).unwrap().command;
     assert!(stopped.brake && !stopped.fire && stopped.drive == 0.0);
+    command(&mut state, SurfaceTankAction::default(), false, tick);
+    assert_eq!(state.world.tank_snapshot(tank).unwrap().command, stopped);
     command(&mut state, drive, true, tick);
     assert_eq!(state.location(0), PilotLocation::InTank(tank));
     assert_eq!(state.world.tank_snapshot(tank).unwrap().command, stopped);
@@ -653,8 +656,9 @@ fn tank_control_lab_runs_from_ship_to_manual_drive_and_local_defense() {
         false,
         tick,
     );
-    let left = state.world.tank_snapshot(tank).unwrap().command;
-    assert_eq!((left.drive, left.facing), (-1.0, -1.0));
+    let reversing = state.world.tank_snapshot(tank).unwrap().command;
+    assert_eq!((reversing.drive, reversing.facing), (-1.0, 1.0));
+    assert_eq!(reversing.elevation, after.elevation);
     command(
         &mut state,
         SurfaceTankAction { aim: 1.0, ..pad },
@@ -662,8 +666,8 @@ fn tank_control_lab_runs_from_ship_to_manual_drive_and_local_defense() {
         tick,
     );
     let aiming = state.world.tank_snapshot(tank).unwrap().command;
-    assert_eq!((aiming.drive, aiming.facing), (0.0, -1.0));
-    assert!(aiming.elevation > left.elevation);
+    assert_eq!((aiming.drive, aiming.facing), (0.0, 1.0));
+    assert!(aiming.elevation < reversing.elevation);
     let local = |state: &SurfaceSortieState| {
         let frame = state.planet_motion(0);
         (chassis(state, tank).position - frame.position).rotate_radians(-frame.angle)
@@ -707,29 +711,164 @@ fn tank_control_lab_runs_from_ship_to_manual_drive_and_local_defense() {
     assert_eq!(resumed.fired, guard.fired);
 }
 
+fn ride_lab_tank(mode: DirtMode) -> (SurfaceSortieState, TankId) {
+    let mut state = SurfaceSortieScenario::init_tank_control_lab(42, mode).unwrap();
+    wait(&mut state, 200);
+    let tank = state
+        .world
+        .tank_ids()
+        .find(|&id| state.world.physics.tanks.allegiance(id) == Some(OWN))
+        .unwrap();
+    ride(&mut state, 0, tank);
+    (state, tank)
+}
+
+fn tank_step(state: &mut SurfaceSortieState, input: SurfaceTankAction) {
+    SurfaceSortieScenario::step(
+        state,
+        &[input.encode(PlayerId::PLAYER_1)],
+        Duration::from_secs_f64(1.0 / 60.0),
+    );
+}
+
+#[test]
+fn tank_coasts_then_reverses_under_power_without_turning_its_turret() {
+    for pad_connected in [false, true] {
+        let (mut state, tank) = ride_lab_tank(DirtMode::Round);
+        let neutral = SurfaceTankAction {
+            pad_connected,
+            ..Default::default()
+        };
+        tank_step(&mut state, neutral);
+        let initial = state.world.tank_snapshot(tank).unwrap().command;
+        let speed = |state: &SurfaceSortieState| {
+            let o = state.observation(0);
+            o.motion
+                .relative_velocity
+                .dot(Vec2::X.rotate_radians(o.angle))
+        };
+        for _ in 0..60 {
+            tank_step(
+                &mut state,
+                SurfaceTankAction {
+                    drive: 1.0,
+                    ..neutral
+                },
+            );
+        }
+        assert!(speed(&state) > 1.0);
+        for _ in 0..6 {
+            tank_step(&mut state, neutral);
+        }
+        let rolling = state.world.tank_snapshot(tank).unwrap().command;
+        assert!(!rolling.brake && rolling.drive == 0.0);
+        let coast = speed(&state);
+        assert!(coast > 0.5, "coast {coast}");
+        let reverse = SurfaceTankAction {
+            drive: -1.0,
+            ..neutral
+        };
+        tank_step(&mut state, reverse);
+        let slowing = speed(&state);
+        assert!(
+            slowing > 0.0 && slowing < coast,
+            "coast {coast}, slowing {slowing}"
+        );
+        for _ in 0..60 {
+            tank_step(&mut state, reverse);
+        }
+        assert!(speed(&state) < -1.0);
+        let backwards = state.world.tank_snapshot(tank).unwrap().command;
+        assert_eq!(backwards.facing, initial.facing);
+        assert_eq!(backwards.elevation, initial.elevation);
+        for _ in 0..60 {
+            tank_step(
+                &mut state,
+                SurfaceTankAction {
+                    brake: true,
+                    ..neutral
+                },
+            );
+        }
+        assert!(speed(&state).abs() < 0.5);
+    }
+}
+
+#[test]
+fn keyboard_can_drive_and_coast_after_a_pad_disconnect() {
+    let (mut state, tank) = ride_lab_tank(DirtMode::Round);
+    let keyboard = SurfaceTankAction::default();
+    let pad = SurfaceTankAction {
+        pad_connected: true,
+        ..keyboard
+    };
+    let drive = SurfaceTankAction {
+        drive: 1.0,
+        ..keyboard
+    };
+    let command = |state: &SurfaceSortieState| state.world.tank_snapshot(tank).unwrap().command;
+    tank_step(&mut state, pad);
+    // A held key at disconnect must be released before taking over.
+    tank_step(&mut state, drive);
+    assert!(command(&state).brake);
+    tank_step(&mut state, keyboard);
+    assert!(command(&state).brake);
+    tank_step(&mut state, drive);
+    assert_eq!(command(&state).drive, 1.0);
+    tank_step(&mut state, keyboard);
+    assert!(!command(&state).brake);
+    assert_eq!(command(&state).drive, 0.0);
+}
+
+#[test]
+fn turret_pans_smoothly_overhead_and_stops_on_either_side() {
+    let (mut state, tank) = ride_lab_tank(DirtMode::Round);
+    let neutral = SurfaceTankAction::default();
+    tank_step(&mut state, neutral);
+    // Measure the actual barrel angle from local up as the planet turns.
+    let pan = |state: &SurfaceSortieState| {
+        let s = state.world.tank_snapshot(tank).unwrap();
+        let right = Vec2::new(s.up.y, -s.up.x);
+        s.muzzle_direction
+            .dot(right)
+            .atan2(s.muzzle_direction.dot(s.up))
+            .to_degrees()
+    };
+    let limit = 90.0 - cannon::MIN_ELEVATION.to_degrees();
+    for aim in [-1.0, 1.0] {
+        let start = pan(&state);
+        for tick in 1..=270 {
+            tank_step(&mut state, SurfaceTankAction { aim, ..neutral });
+            let expected = (start + aim * tick as f32 * 40.0 / 60.0).clamp(-limit, limit);
+            let actual = pan(&state);
+            assert!(
+                (actual - expected).abs() < 0.001,
+                "tick {tick}: {actual} vs {expected}"
+            );
+        }
+        tank_step(
+            &mut state,
+            SurfaceTankAction {
+                drive: -aim,
+                ..neutral
+            },
+        );
+        let moving = state.world.tank_snapshot(tank).unwrap().command;
+        assert_eq!(
+            (moving.facing, moving.elevation),
+            (aim, cannon::MIN_ELEVATION)
+        );
+    }
+}
+
 #[test]
 fn tank_control_lab_throws_dirt_from_a_round_into_the_ground() {
-    use engine_common::DirtMode;
     for mode in [DirtMode::Round, DirtMode::Angular] {
-        let mut state = SurfaceSortieScenario::init_tank_control_lab(42, mode).unwrap();
-        wait(&mut state, 200);
-        let tank = state
-            .world
-            .tank_ids()
-            .find(|&id| state.world.physics.tanks.allegiance(id) == Some(OWN))
-            .unwrap();
-        ride(&mut state, 0, tank);
-        let sample = |state: &mut SurfaceSortieState, input: SurfaceTankAction| {
-            SurfaceSortieScenario::step(
-                state,
-                &[input.encode(PlayerId::PLAYER_1)],
-                Duration::from_secs_f64(1.0 / 60.0),
-            );
-        };
-        sample(&mut state, SurfaceTankAction::default());
+        let (mut state, _) = ride_lab_tank(mode);
+        tank_step(&mut state, SurfaceTankAction::default());
         // Keep the shot close enough to fall back onto this planet.
         for _ in 0..100 {
-            sample(
+            tank_step(
                 &mut state,
                 SurfaceTankAction {
                     power: -1.0,
@@ -739,7 +878,7 @@ fn tank_control_lab_throws_dirt_from_a_round_into_the_ground() {
         }
         let before = state.terrain_diagnostics();
         assert_eq!(before.loose_cells, 0);
-        sample(
+        tank_step(
             &mut state,
             SurfaceTankAction {
                 fire: true,
@@ -747,7 +886,7 @@ fn tank_control_lab_throws_dirt_from_a_round_into_the_ground() {
             },
         );
         for _ in 0..240 {
-            sample(&mut state, SurfaceTankAction::default());
+            tank_step(&mut state, SurfaceTankAction::default());
             if !state.world.loose_terrain().unwrap().is_empty() {
                 break;
             }

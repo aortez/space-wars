@@ -67,34 +67,36 @@ though no floor can be found in it. Each ending returns the tank, if it is
 left, to its own control.
 
 **Riding.** Boarding applies the brake and preserves cannon settings. Release
-held controls before driving. Left and right drive along the surface. Changing
-direction reverses the wheels and swings the barrel to that side without
-flipping the hull. The barrel follows the drive input even when the tank
-can't move, and keeps that facing when you stop.
+held controls before driving. Right powers the wheels forward and left
+powers them in reverse. Release the throttle to coast, or brake to stop.
+Applying reverse while rolling forward slows the tank before it backs up.
+The turret holds its aim throughout.
 
-Hold the ship's wing button to aim. Steering adjusts elevation without
-driving or changing which side the barrel points to. Thrust increases power
-and brake decreases it. Both ship fire buttons fire the same round with the
-tank's ordinary power limits and reload time.
+Pan left or right to sweep the turret over the top of the tank. Each end
+of the arc stops 5° above the local horizon. The right stick and P1's
+arrow keys let you pan and change power while driving. Alternatively, hold
+the ship's wing button to use the drive controls for panning, thrust to
+increase power and brake to decrease it. Both ship fire buttons fire the
+same round with the tank's ordinary power limits and reload time.
 
 | Action | Assigned gamepad | P1 keyboard | P2 keyboard |
 | --- | --- | --- | --- |
-| Drive | Left stick or D-pad left/right | A / D | Numpad 4 / 6 |
+| Reverse / forward | Left stick or D-pad left/right | A / D | Numpad 4 / 6 |
 | Brake | D-pad down | S | Numpad 5 |
 | Hold to aim | RB | J | PageDown |
-| Lower / raise elevation while aiming | Left stick or D-pad left/right | A / D | Numpad 4 / 6 |
+| Pan left / right while aiming | Left stick or D-pad left/right | A / D | Numpad 4 / 6 |
 | Increase / decrease power while aiming | A / D-pad down | Space / S | Numpad 8 / 5 |
 | Fire | RT, LB or X | E or K | End or Home |
 | Exit or board | B | X | Numpad 2 |
 
 With RB held, up and down on the left stick or D-pad also adjust power.
-The right stick and P1's arrow keys aim directly, even while driving.
-Left and right adjust elevation, and up and down adjust power.
 Disconnecting the pad brakes the tank. Release controls on reconnect.
 After the pilot gets out, the guard defends the place the pilot left it.
 
 The camera and HUD follow the tank. The HUD shows the tank's identity, tank
-and pilot health, cannon elevation and power, and whether the pilot can exit.
+and pilot health, turret side and elevation, power, and whether the pilot
+can exit. Speed in m/s is relative to the rotating ground. Positive means
+forward and negative means reverse, whichever way the turret points.
 The ship stays where the pilot left it with its wings open.
 
 **Getting out.** From a tank resting still, however it lies, a pilot gets out on
@@ -188,7 +190,9 @@ acceptance cases in its `acceptance` module. Two guard tests are in
   its tank's hears the ship's prompt, then the tank's, including where both are
   within reach. Just beyond a hatch's reach, no prompt shows.
 - **Manual control.** Both pilots board through the client and adjust the
-  settings shown on their HUDs. A driver reverses, aims, fires and moves
+  settings shown on their HUDs. Keyboard and pad drivers coast, reverse and
+  brake with a steady turret. The turret sweeps through vertical in both
+  directions and holds at both limits. A driver aims, fires and moves
   the tank before leaving it to guard its new position. For both round and
   angular grains, a ground hit conserves the excavated material and sends
   grains upward relative to the rotating surface.

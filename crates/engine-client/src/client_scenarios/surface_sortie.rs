@@ -108,12 +108,12 @@ pub(super) const TANK_CONTROL_REGISTRATION: ScenarioRegistration = ScenarioRegis
     id: "spacewars-tank-control",
     controls_help: concat!(
         "Exit or board at a hatch with B (X / Num 2). Release controls after boarding.\n",
-        "Drive and face left/right. Brake with Down. Either ship fire button shoots.\n",
-        "Hold Wings to aim. Steer left/right to lower/raise elevation.\n",
-        "Use thrust/brake for more/less power. Right stick or P1 arrows also aim.\n",
-        "Pad   RB + left stick, D-pad or A/Down. Fire RT, LB or X.\n",
-        "P1    J + A/D and Space/S. Fire E or K.\n",
-        "P2    PageDown + Num 4/6 and 8/5. Fire End or Home.",
+        "Right drives forward, left reverses. Release to coast. Down brakes.\n",
+        "Aim with the right stick or P1 arrows. Pan left/right through straight up.\n",
+        "Up/down changes power. Hold Wings to aim with drive and thrust/brake.\n",
+        "Pad   Left stick or D-pad, A/Down, RB for Wings. Fire RT, LB or X.\n",
+        "P1    A/D, Space/S, J for Wings. Fire E or K.\n",
+        "P2    Num 4/6, 8/5, PageDown for Wings. Fire End or Home.",
     ),
     create: |seed, settings, _, _, _| {
         let state =
@@ -1069,7 +1069,6 @@ mod tests {
         }
         // Exercise the same keys used for wing sweep, brake and steering
         // aboard the ships, through the simulation and both HUDs.
-        let previous = [0, 1].map(|seat| host.state.player_hud(seat).note);
         let aim = [
             GameKey::P1Wing,
             GameKey::P1Brake,
@@ -1083,12 +1082,19 @@ mod tests {
         for key in aim {
             input.release(key);
         }
-        for (seat, note) in previous.iter().enumerate() {
+        for (seat, expected) in ["R45° Pwr 24", "R25° Pwr 30"].into_iter().enumerate() {
             let current = host.state.player_hud(seat).note;
-            assert!(current.contains("Pwr"));
-            assert_ne!(&current, note);
+            assert!(
+                current.contains(expected) && current.ends_with("m/s"),
+                "{current}"
+            );
         }
-        input.press(GameKey::NesRight);
+        // Keep driving forward as the turret pans over to the left.
+        input.press(GameKey::P1TurnRight);
+        input.press(GameKey::NesLeft);
+        advance(host, &mut input, 135);
+        let current = host.state.player_hud(0).note;
+        assert!(current.contains("L45° Pwr 24 +"), "{current}");
         pads.borrow_mut().set_seat(
             1,
             GamepadSeatInput {
@@ -1103,7 +1109,8 @@ mod tests {
             .filter_map(SurfaceTankAction::decode)
             .collect();
         assert_eq!(manual.len(), 2);
-        assert_eq!((manual[0].0, manual[0].1.aim), (PlayerId::PLAYER_1, 1.0));
+        assert_eq!((manual[0].0, manual[0].1.aim), (PlayerId::PLAYER_1, -1.0));
+        assert_eq!(manual[0].1.drive, 1.0);
         assert_eq!((manual[1].0, manual[1].1.power), (PlayerId::PLAYER_2, 1.0));
         assert_eq!(
             human_pilot_actions(&actions)
