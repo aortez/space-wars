@@ -49,6 +49,7 @@ fn duck_fixture() -> ClockState {
         },
         4242,
     );
+    s.set_plant_playback(crate::grass::PlantPlayback::OnePerSecond);
     ClockScenario::step(
         &mut s,
         &[

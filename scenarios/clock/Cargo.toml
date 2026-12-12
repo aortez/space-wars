@@ -12,7 +12,6 @@ engine-chess-board = { workspace = true }
 engine-common = { workspace = true }
 engine-core = { workspace = true }
 engine-material.workspace = true
-scenario-garden-lab.workspace = true
 engine-rapier = { workspace = true }
 engine-terrain = { workspace = true }
 engine-water = { workspace = true }

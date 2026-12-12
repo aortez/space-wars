@@ -25,6 +25,7 @@ fn fixture() -> ClockState {
         },
         4242,
     );
+    s.set_plant_playback(crate::grass::PlantPlayback::OnePerSecond);
     ClockScenario::step(
         &mut s,
         &[
@@ -392,6 +393,7 @@ fn picade_fixture(seed: u64) -> ClockState {
         },
         seed,
     );
+    s.set_plant_playback(crate::grass::PlantPlayback::OnePerSecond);
     ClockScenario::step(
         &mut s,
         &[

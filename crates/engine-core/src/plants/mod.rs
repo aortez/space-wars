@@ -897,9 +897,15 @@ impl Plants {
         for group in self.components() {
             let mut pool = self.total(&group);
             let mut capacity = [0; 3];
+            let mut crown =
+                (self.tissues[&group[0]].policy == tree::POLICY).then(tree::Whole::default);
             for id in &group {
                 add(&mut capacity, self.capacity(*id));
+                if let Some(crown) = &mut crown {
+                    crown.sample(&self.config, &self.tissues[id], samples[id]);
+                }
             }
+            let metabolism = crown.map(|c| c.metabolism()).unwrap_or_default();
             for id in &group {
                 let t = &self.tissues[id];
                 let e = samples[id];
@@ -942,6 +948,7 @@ impl Plants {
                     }
                 }
                 intake[2] = match t.role {
+                    Role::Shoot if metabolism == tree::Metabolism::Dormant => 0,
                     Role::Shoot => {
                         self.config.shoot_energy_per_size * u64::from(t.size) * u64::from(e.light)
                             / 1000
@@ -966,6 +973,16 @@ impl Plants {
             order.sort_by_key(|id| (std::cmp::Reverse(self.tissues[id].allocation), *id));
             for id in order {
                 let t = self.tissues.get_mut(&id).unwrap();
+                t.bare_ticks = if t.role == Role::Root && !samples[&id].dirt_contact {
+                    t.bare_ticks.saturating_add(1)
+                } else {
+                    0
+                };
+                if !metabolism.charge(self.tick) {
+                    t.shade_ticks = 0;
+                    self.ledger.waiting.insert(id, WaitReason::Idle);
+                    continue;
+                }
                 let cost = self.config.maintenance(t.role, t.size);
                 let mut shortage = false;
                 for i in 0..3 {
@@ -985,14 +1002,10 @@ impl Plants {
                     Role::Moss => Some(self.config.moss_light_threshold),
                     Role::Root | Role::Runner | Role::Wood | Role::Cone => None,
                 };
-                let shade = threshold.is_some_and(|limit| samples[&id].light < limit);
+                let shade = metabolism == tree::Metabolism::Active
+                    && threshold.is_some_and(|limit| samples[&id].light < limit);
                 t.shade_ticks = if shade {
                     t.shade_ticks.saturating_add(1)
-                } else {
-                    0
-                };
-                t.bare_ticks = if t.role == Role::Root && !samples[&id].dirt_contact {
-                    t.bare_ticks.saturating_add(1)
                 } else {
                     0
                 };

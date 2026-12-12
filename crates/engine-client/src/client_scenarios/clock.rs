@@ -194,6 +194,7 @@ fn live(
         seed,
     );
     if grass_fixture == "shortage-v1" {
+        state.set_plant_playback(scenario_clock::grass::PlantPlayback::OnePerSecond);
         state.set_plant_conditions(0, [0; 2]);
     }
     let now = ClockTime::now(&time);

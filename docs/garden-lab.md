@@ -1505,7 +1505,7 @@ lives.
 
 A host that cannot wait for a tree to grow takes in one that grew here. The
 bed's conifer, grown at rest from seed 42 to tick 600, the tree in the
-pictures above, is saved in `scenarios/garden-lab/assets/grown-conifer.json`
+pictures above, is saved in `crates/engine-core/assets/grown-conifer.json`
 as an [established organism](plants.md#established-organisms-229): each of its
 tissues on a line of its own, at its cell relative to its seed's, then each
 tissue's link to the one it grew from. It has 119 tissues, all at full health:
@@ -1515,12 +1515,18 @@ and spans 13 columns, and its roots reach 6 cells below the seed and 2 to
 either side. It brings reserves of 6,422 nutrients, 6,326 water and 6,326
 energy.
 
+Clock and Garden Lab use the [same growth and low-light rules](plants.md#rest-in-low-light).
+To watch the tree spend reserves, switch Light to dark at tick 600 and
+leave the roots supplied. At tick 1,024 the conifer pays a full round of
+upkeep. Switch Light back to full sun to see its stores recover. The lab's
+playback speed remains independent of Clock's six-second plant step.
+
 `grown_conifer` reads the file, and `grow_conifer` grows the conifer again in
 a fresh bed. A test checks that the two agree, line for line. A change to the
 plants or the bed that grows a different conifer fails it. To save the new one,
 run the test with `SPACEWARS_SAVE_GROWN_CONIFER` naming the file:
 
 ```sh
-SPACEWARS_SAVE_GROWN_CONIFER=$PWD/scenarios/garden-lab/assets/grown-conifer.json \
+SPACEWARS_SAVE_GROWN_CONIFER=$PWD/crates/engine-core/assets/grown-conifer.json \
   cargo test --locked --profile ci -p scenario-garden-lab --lib -- the_saved_conifer
 ```

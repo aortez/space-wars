@@ -403,7 +403,7 @@ fn intact_dead_wood_still_carries_snow() {
     advance(&mut s, 60);
     s.set_plant_conditions(0, [0; 2]);
     for _ in 0..260 {
-        s.advance_plants(Duration::from_secs(1));
+        s.advance_plants(crate::grass::PLANT_INTERVAL);
     }
     let tree = s.evergreen().unwrap();
     assert!(tree.wood.iter().all(|b| !b.alive));

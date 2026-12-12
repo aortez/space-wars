@@ -4,6 +4,9 @@
 //! support's root uptake, and the host's measure of the tree's body while the
 //! host holds its wood as bodies. Placement and physiology use
 //! `GrassEnvironment`, so the tree lives by the rules grass does.
+mod structure;
+pub use structure::*;
+
 use crate::{
     plant_light::PlantLight,
     root_uptake::RootUptake,

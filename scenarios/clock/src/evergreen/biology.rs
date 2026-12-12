@@ -101,7 +101,7 @@ impl Evergreen {
         let o = self.plants.observe();
         let mut env = Habitat {
             plate: Frame::of(world, PLATE),
-            dirt: Frame::of(world, BALL),
+            dirt: Frame::soil(world),
             bare: self.pulled.clone(),
             supply: host.availability,
             mechanics: self.mechanics(world, &o),

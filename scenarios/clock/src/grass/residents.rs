@@ -14,7 +14,10 @@ use engine_rapier::{
 };
 use std::{collections::BTreeMap, time::Duration};
 
+/// Duration modelled by an uptake step, independent of playback.
 pub const BIOLOGY_TICK_MS: u64 = 1000;
+/// Elapsed Clock time for one plant step on the shelf.
+pub const PLANT_INTERVAL: Duration = Duration::from_secs(6);
 /// Grass's own population bound, which the measured reference sequence fills.
 /// Moss holds a separate budget, so a retained mat never shrinks a grass patch.
 pub const MAX_GRASS_TISSUES: usize = 64;
@@ -30,13 +33,17 @@ pub const MAX_SHOOT_HEIGHT_CELLS: usize = 8;
 pub enum PlantPlayback {
     #[default]
     Normal,
+    /// Reference pace for the one-second establishment experiments.
+    OnePerSecond,
+    /// Sixteen plant steps per elapsed second for inspection.
     Preview16,
 }
 impl PlantPlayback {
     fn multiplier(self) -> u128 {
         match self {
             Self::Normal => 1,
-            Self::Preview16 => 16,
+            Self::OnePerSecond => PLANT_INTERVAL.as_secs() as u128,
+            Self::Preview16 => 16 * Self::OnePerSecond.multiplier(),
         }
     }
 }
@@ -93,7 +100,7 @@ pub struct ClockPlants {
     pub admitted_at: BTreeMap<u64, u64>,
     pub dropped_biology_ms: u64,
     pub optical_refusals: u64,
-    pending_ns: u128,
+    phase: u128,
     pub(crate) host_polygons: Vec<Vec<Vec2>>,
 }
 impl ClockPlants {
@@ -116,12 +123,12 @@ impl ClockPlants {
             admitted_at: BTreeMap::new(),
             dropped_biology_ms: 0,
             optical_refusals: 0,
-            pending_ns: 0,
+            phase: 0,
             host_polygons: Vec::new(),
         }
     }
     pub fn pending_ns(&self) -> u128 {
-        self.pending_ns
+        self.phase / PlantPlayback::OnePerSecond.multiplier()
     }
     pub(crate) fn plant(
         &mut self,
@@ -322,14 +329,17 @@ impl ClockPlants {
             return 0;
         }
         let incoming = dt.as_nanos().saturating_mul(self.playback.multiplier());
-        let total = self.pending_ns.saturating_add(incoming);
-        let cap = (MAX_BIOLOGY_STEPS_PER_UPDATE as u128 + 1) * 1_000_000_000 - 1;
-        self.pending_ns = total.min(cap);
+        // Keep the fraction across speed changes without rounding each frame.
+        let period = PLANT_INTERVAL.as_nanos();
+        let total = self.phase.saturating_add(incoming);
+        let cap = (MAX_BIOLOGY_STEPS_PER_UPDATE as u128 + 1) * period - 1;
+        self.phase = total.min(cap);
+        let dropped_ms = (total - self.phase) * BIOLOGY_TICK_MS as u128 / period;
         self.dropped_biology_ms = self
             .dropped_biology_ms
-            .saturating_add(((total - self.pending_ns) / 1_000_000).min(u64::MAX as u128) as u64);
-        let steps = self.pending_ns / 1_000_000_000;
-        self.pending_ns %= 1_000_000_000;
+            .saturating_add(dropped_ms.min(u64::MAX as u128) as u64);
+        let steps = self.phase / period;
+        self.phase %= period;
         steps as usize
     }
 

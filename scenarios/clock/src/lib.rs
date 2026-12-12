@@ -3317,6 +3317,7 @@ impl Scenario for ClockScenario {
     fn init(config: Self::Config, seed: u64) -> Self::State {
         let mut plants = grass::ClockPlants::new(seed);
         if config.favorable_grass_fixture {
+            plants.playback = grass::PlantPlayback::OnePerSecond;
             plants.intensity = 1000;
             // Full-sun ambient feeds the whole habitat, so no opening gates it.
             plants.light_bounded = false;

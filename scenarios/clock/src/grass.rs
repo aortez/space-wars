@@ -63,7 +63,7 @@ pub use habitat::{
 };
 pub use residents::{
     BIOLOGY_TICK_MS, ClockPlants, MAX_BIOLOGY_STEPS_PER_UPDATE, MAX_GRASS_TISSUES,
-    MAX_PLANT_TISSUES, PlantPlayback,
+    MAX_PLANT_TISSUES, PLANT_INTERVAL, PlantPlayback,
 };
 
 /// Meters per cell. The standard 136.36 m floor holds 320 columns.

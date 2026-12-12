@@ -23,8 +23,8 @@ fn block(frame: &mut RenderFrame, pose: Frame, half: Vec2, color: Color) {
     )
 }
 impl Evergreen {
-    pub(crate) fn draw(&self, world: &PhysicsWorld, frame: &mut RenderFrame) {
-        let ball = Frame::of(world, BALL);
+    fn draw_roots(&self, world: &PhysicsWorld, frame: &mut RenderFrame) {
+        let ball = Frame::soil(world);
         block(frame, ball, HALF, Color::rgb(0.35, 0.21, 0.13));
         let roots = Frame::of(world, PLATE);
         for &(a, b) in &self.root_links {
@@ -58,6 +58,29 @@ impl Evergreen {
                 },
             );
         }
+    }
+
+    pub(crate) fn draw(&self, world: &PhysicsWorld, frame: &mut RenderFrame, inspect: bool) {
+        if inspect {
+            self.draw_roots(world, frame);
+        }
+        // The bank hides the roots. A low ridge of soil meets the trunk
+        // and travels with the surface that supports it.
+        let soil = Frame::of(world, BALL);
+        let Vec2 { x, y } = SURFACE;
+        draw(
+            frame,
+            &[
+                Vec2::new(-x, -y),
+                Vec2::new(x, -y),
+                Vec2::new(x * 0.65, y * 0.6),
+                Vec2::new(x * 0.25, y),
+                Vec2::new(-x * 0.4, y),
+                Vec2::new(-x * 0.75, 0.),
+            ]
+            .map(|p| soil.point(p)),
+            Color::rgb(0.38, 0.24, 0.14),
+        );
         for b in self.wood.values() {
             let color = if b.alive {
                 Color::rgb(0.56, 0.34, 0.17)
@@ -94,10 +117,12 @@ pub(super) fn spray(b: &Branch, pose: Frame, t: &Tissue) -> Vec<Vec2> {
     let end = b.shape.rest.0 + (Vec2::Y * b.shape.length * 0.5).rotate_radians(b.shape.rest.1);
     let along = (center - end).normalized();
     let across = Vec2::new(along.y, -along.x);
-    let (base, span, reach) = if t.role == Role::Cone {
-        (center - along * 0.4, 0.27, 0.36)
+    let (base, center, span, reach) = if t.role == Role::Cone {
+        let radii = engine_rapier::tree::cone_radii(t, &plants::grass::physiology());
+        let top = end + along * (0.5 * b.shape.width);
+        (top, top + along * radii.y, radii.x, radii.y)
     } else {
-        (end, 0.52, 0.15 * f32::from(t.size))
+        (end, center, 0.52, 0.15 * f32::from(t.size))
     };
     [
         center + across * span,

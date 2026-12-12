@@ -699,6 +699,7 @@ fn clock_grass_contract_randomised_openings_each_grow_their_own_patch() {
             },
             seed,
         );
+        s.set_plant_playback(crate::grass::PlantPlayback::OnePerSecond);
         ClockScenario::step(
             &mut s,
             &[

@@ -35,7 +35,8 @@ fn grass_admission_smoke(name: &'static str, renderer: &'static str) {
         assert_eq!(initial.profile, "off");
         assert_eq!(initial.grass.as_ref().unwrap().soil_retained, 0);
         h.clock_trigger_event(&initial, ClockEventKind::Grass);
-        let deadline = Instant::now() + Duration::from_secs(15);
+        // The ordinary shelf runs one biology tick every six seconds.
+        let deadline = Instant::now() + Duration::from_secs(70);
         let early = loop {
             let current = h.clock_state();
             assert!(current.player_duck.is_none());

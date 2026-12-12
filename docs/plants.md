@@ -726,7 +726,7 @@ reserves it brought and its tissues' summed sizes by role, apart from intake
 and paid growth.
 
 Garden Lab saves the tree bed's conifer, grown from seed 42 to tick 600, in
-`scenarios/garden-lab/assets/grown-conifer.json`. `grown_conifer` reads it;
+`crates/engine-core/assets/grown-conifer.json`. `grown_conifer` reads it;
 see [Garden Lab](garden-lab.md#the-saved-conifer-229).
 
 ## Tree (#743)
@@ -750,6 +750,38 @@ needles less than half. `Tree::transmits` gives a host each tissue's share for
 `PlantLight::publish_with_probes`; another plant's tissue gets 0 and stays
 opaque. A needle under one tier keeps 1000 × 0.75 × 0.6 = 450 of full sun,
 enough to grow there, and one under two tiers 202, which is shade.
+
+### Rest in low light
+
+The runtime measures each connected living part separately. A crown slows
+down when more than half of its needles are below the local light threshold
+and its energy intake falls short of normal upkeep. It needs wood, roots
+taking up both nutrients and water, and at least one full charge of stored
+energy. A severed branch cannot live on its former tree's reserves.
+
+| Light across that crown | Photosynthesis | Upkeep | Growth decisions |
+| --- | --- | --- | --- |
+| Some needles still lit | Every step | At the reduced rate below | On charge steps |
+| All needles shaded | Paused | Every 512th step | Paused |
+
+A partly lit crown allows time to earn twice one charge at the current
+light level. It rounds the interval up to the next power of two, up to
+512 steps. At 170 energy per step and 383 upkeep, that gives eight steps.
+The growth policy compares income with average upkeep per step, so a
+tree with enough stored energy can still ripen a cone in partial light.
+The runtime takes the full charge before paying for any growth.
+Charges use the runtime tick, so a change of light never resets a countdown.
+One charge costs full upkeep. Between charges there is no healing. Roots
+still sense soil and collect supplies, and the physical tree can still
+break. The tree stops counting local shade while resting. In normal light
+it sheds persistently shaded needles as before. When supplies fail or the
+last charge is spent, normal upkeep and shortage damage resume.
+
+Garden Lab can reproduce the transition in the tree bed. Grow seed 42 to
+tick 600, set the sun overhead and light to zero, then return to full light
+from the left after 512 ticks. The same 36 needles remain and the energy
+store recovers. Clock changes the pace and the environment while using
+this same physiology.
 
 ### Growth points and bids
 
