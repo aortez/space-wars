@@ -12,8 +12,10 @@ use std::collections::BTreeMap;
 
 pub use crate::evolution_draws::EvolutionDraws;
 pub(crate) mod encoder;
-mod layers;
-use encoder::{Encoder, Inputs, Tensor};
+pub(crate) mod layers;
+use encoder::{CompiledEncoder, Inputs, Tensor};
+use layers::DenseLinear;
+use std::sync::Arc;
 
 pub const ARCHITECTURE: &str = "polar-conv8x8-coordinates-set-attention32-mlp64x64-v1";
 pub const DECISION_TICKS: u32 = 1;
@@ -34,6 +36,13 @@ struct GenomeFile {
 pub struct C3Genome {
     file: GenomeFile,
     id: String,
+    compiled: Arc<CompiledGenome>,
+}
+
+#[derive(Debug)]
+struct CompiledGenome {
+    encoder: CompiledEncoder,
+    actor: DenseLinear,
 }
 
 /// Signed contributions to each actor preactivation, before its output tanh.
@@ -113,9 +122,14 @@ impl C3Genome {
         let mut hash = Sha256::new();
         hash.update(b"spacewars.c3_genome.v1\0");
         hash.update(bytes);
+        let encoder = CompiledEncoder::new(&file.weights).expect("validated C3 encoder weights");
+        let actor =
+            DenseLinear::from_tensors(&file.weights["actor.weight"], &file.weights["actor.bias"])
+                .expect("validated C3 actor weights");
         Self {
             file,
             id: format!("{:x}", hash.finalize()),
+            compiled: Arc::new(CompiledGenome { encoder, actor }),
         }
     }
 
@@ -251,16 +265,17 @@ impl C3Genome {
     /// unit's signed terms for the replay inspector.
     pub fn inspect(&self, observation: &CreatureObservation) -> Result<ActionTrace, ModelError> {
         let (hidden, outputs) = self.forward(observation)?;
-        let weights = &self.file.weights["actor.weight"].values;
+        let weights = self.compiled.actor.weights();
         let contributions = std::array::from_fn(|action| {
             let row = &weights[action * hidden.len()..][..hidden.len()];
             std::array::from_fn(|unit| hidden[unit] * row[unit])
         });
         Ok(ActionTrace {
             outputs,
-            biases: self.file.weights["actor.bias"]
-                .values
-                .as_slice()
+            biases: self
+                .compiled
+                .actor
+                .bias()
                 .try_into()
                 .expect("validated actor bias shape"),
             contributions,
@@ -270,9 +285,10 @@ impl C3Genome {
     fn forward(
         &self,
         observation: &CreatureObservation,
-    ) -> Result<(Vec<f32>, [f32; 4]), ModelError> {
-        let encoder = Encoder(&self.file.weights);
-        let encoded = encoder
+    ) -> Result<([f32; 64], [f32; 4]), ModelError> {
+        let encoded = self
+            .compiled
+            .encoder
             .encode(Inputs {
                 self_goal: &observation.self_goal,
                 cells: &observation.geometry.cells,
@@ -281,11 +297,9 @@ impl C3Genome {
                 objects: &observation.objects,
             })
             .map_err(|err| ModelError(err.into()))?;
-        let actions = encoder.linear("actor", &encoded, true);
-        Ok((
-            encoded,
-            actions.try_into().expect("validated action head shape"),
-        ))
+        let mut actions = [0.0_f32; 4];
+        self.compiled.actor.run_into(&encoded, &mut actions, true);
+        Ok((encoded, actions))
     }
 }
 

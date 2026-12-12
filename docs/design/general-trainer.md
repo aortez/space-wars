@@ -104,12 +104,14 @@ Those two transfer tests change body and world separately.
 [#752](https://github.com/aortez/space-wars/issues/752)
 
 The [Clock benchmark](../../scenarios/clock/examples/duck_polar_benchmark.rs)
-samples a scripted Platforms visit every six ticks. Across three runs of 110
-observations each, the median full observation took 0.343–0.350 ms on a Ryzen
-7 9800X3D and 2.368–2.379 ms on sw-picade-2 (Pi 4). The respective p95 ranges
-were 0.93–3.30 ms and 2.63–2.70 ms. These are single-worker measurements of
-sensing and encoding with the optimized CI profile. The timer excludes
-scenario stepping, sensor construction, inference and rendering.
+samples a scripted Platforms visit every six ticks. In the initial per-subcell
+BVH implementation, across three runs of 110 observations each, the median full
+observation took 0.343–0.350 ms on a Ryzen 7 9800X3D and 2.368–2.379 ms on
+sw-picade-2 (Pi 4), with p95 ranges of 0.93–3.30 ms and 2.63–2.70 ms under the
+optimized CI profile. After broad-phase collider gathering, radial/angular AABB
+culling and exact 2D SAT for axis-aligned cuboids, median full observation on
+the workstation dropped to ~30 µs (`ci` profile) and ~19 µs (`release`). The
+timer excludes scenario stepping, sensor construction, inference and rendering.
 
 ## Evolving the polar network
 
@@ -142,14 +144,21 @@ lips and shortens edge-triggered re-jump latency. The genome and replay record
 the cadence. [C3 inference](../../crates/spacewars-ai/src/c3.rs)
 · [#753](https://github.com/aortez/space-wars/issues/753)
 
-The creature C3 has 39,028 parameters. The closed-loop benchmark drives
-one random genome through two Platforms cases from both doors. Those four
-short visits took 567 physics ticks and 142 decisions on each host. Across
-three single-worker runs with the optimized CI profile, median inference
-took 72–73 µs on a Ryzen 7 9800X3D and 622–630 µs on sw-picade-2 (Pi 4).
-Throughput including sensing and physics was 14.7–23.8 episodes/s on the
-desktop and 6.92–7.13 episodes/s on the Pi. Episode throughput varies with
-the time each candidate stays alive. [Clock C3 benchmark](../../crates/spacewars-ai/examples/duck_c3_benchmark.rs)
+The creature C3 currently has 39,124 parameters. The closed-loop benchmark drives
+one random genome through two Platforms cases from both doors. In an earlier
+20 Hz (`39,028`-parameter) measurement, those four short visits took 567 physics
+ticks and 142 decisions on each host: across three single-worker runs with the
+optimized CI profile, median inference took 72–73 µs on a Ryzen 7 9800X3D and
+622–630 µs on sw-picade-2 (Pi 4), with throughput of 14.7–23.8 episodes/s on the
+desktop and 6.92–7.13 episodes/s on the Pi. At 60 Hz under the current 68-second
+visit budget, the four visits run ~11,800 physics ticks (~11,700 decisions):
+after pre-compiling packed weights, folding `conv1`'s constant radial-coordinate
+channels, vectorizing `tanh`, and optimizing the polar sensor, single-worker
+workstation throughput improved from 0.61 to 3.96 episodes/s in `ci` (~34 µs
+median inference) and from 0.93 to 6.19 episodes/s in `release` (~19 µs median
+inference, ~55 µs/tick end-to-end).
+Episode throughput varies with the time each candidate stays alive.
+[Clock C3 benchmark](../../crates/spacewars-ai/examples/duck_c3_benchmark.rs)
 
 ## Duck arrival recipe
 

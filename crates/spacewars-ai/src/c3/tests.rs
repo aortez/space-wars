@@ -134,3 +134,182 @@ fn contributions_and_bias_reconstruct_every_inferred_action() {
         assert_eq!(latent.tanh(), trace.outputs[action]);
     }
 }
+
+#[test]
+fn compiled_encoder_matches_unpacked_reference_forward_pass() {
+    use engine_rapier::world::polar::policy::{BAND_EDGES_BODY_LENGTHS, DISTANCE_SCALE};
+
+    fn ref_linear(x: &[f32], w: &Tensor, b: &Tensor, act: bool) -> Vec<f32> {
+        w.values
+            .chunks_exact(x.len())
+            .zip(&b.values)
+            .map(|(row, bias)| {
+                let v = row.iter().zip(x).fold(*bias, |s, (wi, xi)| s + wi * xi);
+                if act { v.tanh() } else { v }
+            })
+            .collect()
+    }
+    fn ref_conv<const W: usize>(
+        x: &[f32],
+        ch: usize,
+        h: usize,
+        w: &Tensor,
+        b: &Tensor,
+    ) -> Vec<f32> {
+        let oh = h.div_ceil(2);
+        let ow = W / 2;
+        let mut out = vec![0.0; 8 * oh * ow];
+        for (c, plane) in out.chunks_exact_mut(oh * ow).enumerate() {
+            let filter = &w.values[c * ch * 9..][..ch * 9];
+            for (r, sums) in plane.chunks_exact_mut(ow).enumerate() {
+                sums.fill(b.values[c]);
+                for (ic, kernel) in filter.chunks_exact(9).enumerate() {
+                    for (kr, weights) in kernel.chunks_exact(3).enumerate() {
+                        let Some(y) = (r * 2 + kr).checked_sub(1).filter(|&y| y < h) else {
+                            continue;
+                        };
+                        let row = &x[(ic * h + y) * W..][..W];
+                        for (a, sum) in sums.iter_mut().enumerate() {
+                            let col = a * 2;
+                            *sum += weights[0] * row[(col + W - 1) % W];
+                            *sum += weights[1] * row[col];
+                            *sum += weights[2] * row[col + 1];
+                        }
+                    }
+                }
+                for s in sums {
+                    *s = s.tanh();
+                }
+            }
+        }
+        out
+    }
+
+    let genome = C3Genome::random(99, 1)
+        .mutated(
+            &mut EvolutionDraws::new(99, 1, 0, b"offspring"),
+            500,
+            20,
+            0.25,
+        )
+        .unwrap();
+    let mut obs = observation();
+    for (i, v) in obs.self_goal.iter_mut().enumerate() {
+        *v = ((i as f32) * 0.37).sin();
+    }
+    for (i, cell) in obs.geometry.cells.iter_mut().enumerate() {
+        cell[0] = ((i % 5) as f32) * 0.25;
+        cell[1] = (((i + 2) % 5) as f32) * 0.25;
+    }
+    for (i, ray) in obs.geometry.rays.iter_mut().enumerate() {
+        *ray = [1.0, (i as f32) / 128.0, ((i as f32) * 0.1).cos(), -0.25];
+    }
+    obs.geometry.nearest = [1.0, 0.12, 0.08, -0.09, 0.02, -0.01];
+    for obj_i in [0, 5, 19, 31] {
+        obs.objects[obj_i][0] = 1.0;
+        for j in 1..18 {
+            obs.objects[obj_i][j] = ((obj_i * 19 + j) as f32 * 0.23).sin();
+        }
+    }
+
+    let w = &genome.file.weights;
+    let mut map = vec![0.0; 4 * 23 * 64];
+    for r in 0..23 {
+        for a in 0..64 {
+            let i = r * 64 + a;
+            map[i] = obs.geometry.cells[i][0];
+            map[23 * 64 + i] = obs.geometry.cells[i][1];
+            map[2 * 23 * 64 + i] = BAND_EDGES_BODY_LENGTHS[r] / DISTANCE_SCALE;
+            map[3 * 23 * 64 + i] = BAND_EDGES_BODY_LENGTHS[r + 1] / DISTANCE_SCALE;
+        }
+    }
+    let m1 = ref_conv::<64>(&map, 4, 23, &w["conv1.weight"], &w["conv1.bias"]);
+    let m2 = ref_conv::<32>(&m1, 8, 12, &w["conv2.weight"], &w["conv2.bias"]);
+    let mut pooled = Vec::with_capacity(192);
+    for c in 0..8 {
+        for r in 0..3 {
+            for a in 0..8 {
+                let i = (c * 6 + r * 2) * 16 + a * 2;
+                pooled.push((m2[i] + m2[i + 1] + m2[i + 16] + m2[i + 17]) * 0.25);
+            }
+        }
+    }
+    let mf = ref_linear(&pooled, &w["map_fc.weight"], &w["map_fc.bias"], true);
+    let rf = ref_linear(
+        obs.geometry.rays.as_flattened(),
+        &w["rays_fc.weight"],
+        &w["rays_fc.bias"],
+        true,
+    );
+    let q = ref_linear(&obs.self_goal, &w["query.weight"], &w["query.bias"], false);
+    let mut objs = Vec::new();
+    let mut sc = Vec::new();
+    for row in &obs.objects {
+        if row[0] == 0.0 {
+            continue;
+        }
+        let h = ref_linear(
+            &row[1..],
+            &w["object_fc1.weight"],
+            &w["object_fc1.bias"],
+            true,
+        );
+        let o = ref_linear(&h, &w["object_fc2.weight"], &w["object_fc2.bias"], true);
+        sc.push(o.iter().zip(&q).map(|(a, b)| a * b).sum::<f32>() / (32.0_f32).sqrt());
+        objs.push(o);
+    }
+    let max = sc.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let ew: Vec<_> = sc.iter().map(|s| (s - max).exp()).collect();
+    let tot: f32 = ew.iter().sum();
+    let mut op = vec![0.0; 32];
+    for (o, weight) in objs.iter().zip(ew) {
+        for (dst, v) in op.iter_mut().zip(o) {
+            *dst += v * (weight / tot);
+        }
+    }
+    let mut x = obs.self_goal.to_vec();
+    x.extend(mf);
+    x.extend(rf);
+    x.extend(obs.geometry.nearest);
+    x.extend(op);
+    let f1 = ref_linear(&x, &w["fusion1.weight"], &w["fusion1.bias"], true);
+    let f2 = ref_linear(&f1, &w["fusion2.weight"], &w["fusion2.bias"], true);
+    let expected = ref_linear(&f2, &w["actor.weight"], &w["actor.bias"], true);
+
+    let actual = genome.infer(&obs).unwrap();
+    for (i, (a, e)) in actual.iter().zip(&expected).enumerate() {
+        assert!(
+            (a - e).abs() < 1e-6,
+            "action {i} mismatch: compiled={a} reference={e} (diff={})",
+            (a - e).abs()
+        );
+    }
+}
+
+#[test]
+fn fast_tanh_matches_std_tanh_within_single_precision_tolerance() {
+    use super::layers::fast_tanh;
+
+    assert_eq!(fast_tanh(0.0), 0.0);
+    assert_eq!(fast_tanh(f32::INFINITY), 1.0);
+    assert_eq!(fast_tanh(f32::NEG_INFINITY), -1.0);
+    assert!(fast_tanh(f32::NAN).is_nan());
+    for i in -12000..=12000 {
+        let x = i as f32 * 0.001;
+        let err = (fast_tanh(x) - x.tanh()).abs();
+        assert!(err < 5e-7, "fast_tanh({x}) error {err}");
+    }
+    for x in [
+        5.7402925_f32,
+        -5.7402925_f32,
+        9.0,
+        -9.0,
+        f32::MIN_POSITIVE,
+        -f32::MIN_POSITIVE,
+        f32::MAX,
+        f32::MIN,
+    ] {
+        let err = (fast_tanh(x) - x.tanh()).abs();
+        assert!(err < 5e-7, "fast_tanh({x}) error {err}");
+    }
+}
