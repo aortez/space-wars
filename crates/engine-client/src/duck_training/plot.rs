@@ -393,8 +393,44 @@ mod tests {
         let empty = system_sparkline(&[], Some(0.75), 60, 24, 1.);
         assert!(empty.as_slice().iter().all(|p| p.a == 0));
 
-        let samples = vec![(Some(0.4), 0.25), (Some(0.75), 0.5), (Some(0.8), 0.75)];
-        let img = system_sparkline(&samples, Some(0.75), 80, 28, 1.);
-        assert!(img.as_slice().iter().any(|p| p.a > 0));
+        // Keep CPU (0.9), target (0.7), and workers (0.15) well separated from
+        // the 0.5 gridline so each color channel appears distinctly.
+        let samples = vec![(Some(0.9), 0.15), (Some(0.9), 0.15), (Some(0.9), 0.15)];
+        let img = system_sparkline(&samples, Some(0.7), 80, 40, 1.);
+        let pixels = img.as_slice();
+        assert!(
+            pixels
+                .iter()
+                .any(|p| p.a > 200 && p.b > p.r.saturating_add(80)),
+            "expected distinct blue CPU series pixels"
+        );
+        assert!(
+            pixels
+                .iter()
+                .any(|p| p.a > 200 && p.r > p.b.saturating_add(80) && p.g > p.b.saturating_add(40)),
+            "expected distinct gold worker series pixels"
+        );
+        assert!(
+            pixels
+                .iter()
+                .any(|p| p.a > 120 && p.g > p.r.saturating_add(40) && p.b > p.r.saturating_add(30)),
+            "expected distinct teal target guide pixels"
+        );
+
+        // Missing CPU samples draw the worker curve without blue CPU pixels.
+        let no_cpu = system_sparkline(&[(None, 0.2), (None, 0.2)], None, 60, 30, 1.);
+        let pixels = no_cpu.as_slice();
+        assert!(
+            pixels
+                .iter()
+                .any(|p| p.a > 200 && p.r > p.b.saturating_add(80) && p.g > p.b.saturating_add(40)),
+            "expected worker pixels when CPU readings are unavailable"
+        );
+        assert!(
+            !pixels
+                .iter()
+                .any(|p| p.a > 200 && p.b > p.r.saturating_add(80)),
+            "unexpected CPU pixels when CPU readings are None"
+        );
     }
 }

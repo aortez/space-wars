@@ -101,6 +101,26 @@ fn runs_from_another_build_are_deleted_and_this_builds_last_run_reopens() {
     assert_eq!(snapshot["run_dir"], runs.join("run-mine").to_str().unwrap());
     assert!(!runs.join("run-old").exists());
 
+    // On short wide viewports, a paused run with system metrics falls back to
+    // the compact header badge so the rail Back button stays clickable.
+    window.invoke_training_open();
+    window.set_duck_system_visible(true);
+    window.set_duck_system_health_label("L 8.0 · 1.4G · 70°C".into());
+    for (width, height, pad, rail_w, btn_h) in
+        [(1024., 600., 18., 136., 36.), (1440., 720., 22., 176., 42.)]
+    {
+        window.set_training_visible(true);
+        window
+            .window()
+            .set_size(slint::LogicalSize::new(width, height));
+        window.window().take_snapshot().unwrap();
+        click(&window, pad + rail_w / 2., height - pad - 4. - btn_h / 2.);
+        assert!(
+            !window.get_training_visible(),
+            "Back must remain reachable on a paused run at {width}×{height}"
+        );
+    }
+
     // The UI Stop button requires a second press within 3s to confirm.
     window.invoke_training_open();
     assert!(ui_activation::activate(
@@ -172,8 +192,11 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
     assert_eq!(window.get_duck_settings().row_data(5).unwrap(), "Auto 75%");
     activate("training.duck.workers.next");
     assert_eq!(window.get_duck_settings().row_data(5).unwrap(), "Auto 90%");
-    activate("training.duck.workers.previous");
-    assert_eq!(window.get_duck_settings().row_data(5).unwrap(), "Auto 75%");
+    assert!(
+        window.get_duck_system_workers_label().contains("Auto 90%"),
+        "live pool should immediately adopt Auto 90%, got {}",
+        window.get_duck_system_workers_label()
+    );
     activate("training.duck.sigma.next");
     assert!(window.get_duck_edit_status().contains("generation 2"));
     let proposed: serde_json::Value =
@@ -261,6 +284,28 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
             slint::platform::update_timers_and_animations();
         }
     };
+    let assert_title_visible = |pixels: &slint::SharedPixelBuffer<slint::Rgba8Pixel>,
+                                width: u32,
+                                height: u32,
+                                x0: u32,
+                                y0: u32,
+                                x1: u32,
+                                y1: u32| {
+        let mut bright = 0usize;
+        let slice = pixels.as_slice();
+        for y in y0..y1.min(height) {
+            for x in x0..x1.min(width) {
+                let p = slice[(y * width + x) as usize];
+                if p.r > 180 && p.g > 180 && p.b > 180 {
+                    bright += 1;
+                }
+            }
+        }
+        assert!(
+            bright > 200,
+            "Training heading should be visible at {width}×{height} (found {bright} bright pixels)"
+        );
+    };
     for (width, height, chart_x, chart_y, plot) in [
         (800, 480, 742., 78., (186, 124)),
         (1024, 768, 532., 540., (358, 147)),
@@ -268,7 +313,8 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
         window
             .window()
             .set_size(slint::LogicalSize::new(width as f32, height as f32));
-        window.window().take_snapshot().unwrap();
+        let snap = window.window().take_snapshot().unwrap();
+        assert_title_visible(&snap, width, height, 8, 2, 340, 48);
         assert_eq!(plot_size(plot), plot, "plot image at {width}×{height}");
         let before = window.get_duck_term();
         click(&window, chart_x, chart_y);
@@ -323,6 +369,23 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
     scale(2.);
     assert_eq!(plot_size((716, 295)), (716, 295));
     scale(1.);
+    // Verify the large-display (duck-xl) layout renders the heading cleanly too.
+    window
+        .window()
+        .set_size(slint::LogicalSize::new(1440., 900.));
+    let xl_snap = window.window().take_snapshot().unwrap();
+    assert_title_visible(&xl_snap, 1440, 900, 16, 8, 420, 56);
+    if let Some(path) = &output {
+        let file = std::fs::File::create(path.join("clock-duck-training-1440x900.png")).unwrap();
+        let mut encoder = png::Encoder::new(file, xl_snap.width(), xl_snap.height());
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(xl_snap.as_bytes())
+            .unwrap();
+    }
     drop(job);
     let saved = engine_agent::trainer::Trainer::resume(path.clone()).unwrap();
     assert_eq!(saved.completed(), 2);
@@ -333,6 +396,9 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
     );
     assert_ne!(history[0].config.sigma, expected_sigma);
     assert_eq!(history[1].config.sigma, expected_sigma);
+    assert_eq!(history[0].config.target_cpu_percent, 75);
+    assert_eq!(history[1].config.target_cpu_percent, 90);
+    assert_eq!(saved.config().target_cpu_percent, 90);
 
     // A viewer can follow a historical champion while the job directory has an owner.
     let archive = engine_agent::trainer::Trainer::read_replay(&path, Some(1)).unwrap();

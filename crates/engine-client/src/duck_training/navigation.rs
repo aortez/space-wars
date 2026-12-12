@@ -50,6 +50,14 @@ fn enabled(w: &MainWindow, id: &str) -> bool {
         "training.duck.brain.compare" => {
             w.get_duck_compare() || w.get_training_points().row_count() > 0
         }
+        "training.duck.workers.next" | "training.duck.workers.previous" => {
+            w.get_duck_can_edit_workers()
+        }
+        id if id.starts_with("training.duck.")
+            && (id.ends_with(".next") || id.ends_with(".previous")) =>
+        {
+            w.get_duck_can_edit()
+        }
         _ => true,
     }
 }
@@ -146,11 +154,16 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
     }
     if w.get_duck_steering() {
         for field in FIELDS {
+            let field_enabled = if field == "workers" {
+                w.get_duck_can_edit_workers()
+            } else {
+                w.get_duck_can_edit()
+            };
             for direction in ["next", "previous"] {
                 controls.push(UiControl::new(
                     format!("training.duck.{field}.{direction}"),
                     field,
-                    w.get_duck_can_edit(),
+                    field_enabled,
                 ));
             }
         }
@@ -223,16 +236,15 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
             } else {
                 &[4, 5, 8, 9, 7, 0, 1, 2, 3]
             };
-            let settings_rows: Vec<i32> = settings.collect();
+            let settings_rows: Vec<i32> = if w.get_duck_can_edit() {
+                settings.collect()
+            } else if w.get_duck_can_edit_workers() {
+                vec![SETTINGS_FOCUS + 5]
+            } else {
+                Vec::new()
+            };
             let (rail, content): (&[i32], &[i32]) = if steer {
-                (
-                    replay_rail,
-                    if w.get_duck_can_edit() {
-                        &settings_rows
-                    } else {
-                        &[]
-                    },
-                )
+                (replay_rail, &settings_rows)
             } else if w.get_duck_inspect() >= 0 {
                 (&[10, 11, 12, 13, 14, 15, 16, 17, 18, 19], &[])
             } else {
