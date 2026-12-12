@@ -628,7 +628,7 @@ pub struct ClockState {
     // Residents of the arena for checking its standard, admitted only on
     // request.
     arena_fixtures: Vec<arena_fixture::ArenaFixture>,
-    evergreen: Option<evergreen::Evergreen>,
+    grove: Vec<evergreen::Evergreen>,
     // The spider in the arena, admitted only on request, and what became of
     // the spiders the run has had.
     spider: Option<spider::SpiderFixture>,
@@ -861,7 +861,7 @@ impl ClockState {
             return;
         }
         let growing = self.advance_grow_in();
-        if self.soil.is_none() && self.evergreen.is_none() {
+        if self.soil.is_none() && self.grove.is_empty() {
             return;
         }
         let actors = render::plant_actor_polygons(self);
@@ -880,12 +880,12 @@ impl ClockState {
         self.plants.host_polygons = render::plant_face_polygons(self);
         self.plants.host_polygons.extend(actors);
         for _ in 0..steps {
-            // Both canopies see the other as it stood before either paid
-            // for growth this second.
+            // Copy the grass before it grows, so all the plants see the
+            // same shade at the start of their biology step.
             let grass_shade = self
-                .evergreen
+                .soil
                 .as_ref()
-                .and(self.soil.as_ref())
+                .filter(|_| !self.grove.is_empty() && !growing)
                 .map(|soil| grass::residents::tissue_polygons(&self.plants.plants.observe(), soil))
                 .unwrap_or_default();
             if let Some(soil) = self.soil.as_ref() {
@@ -904,17 +904,20 @@ impl ClockState {
                     .collect();
                 let geometry = world.map(|w| w.query_snapshot());
                 let host = self.plants.host_polygons.len();
-                if let (Some(tree), Some(world)) = (&self.evergreen, self.arena.world()) {
-                    self.plants
-                        .host_polygons
-                        .extend(tree.foliage(world).into_iter().map(|(_, p)| p));
+                if let Some(world) = self.arena.world() {
+                    for tree in &self.grove {
+                        self.plants
+                            .host_polygons
+                            .extend(tree.foliage(world).into_iter().map(|(_, p)| p));
+                    }
                 }
                 self.plants
                     .tick(soil, geometry.as_ref(), &transparent, Vec::new());
                 self.plants.host_polygons.truncate(host);
             }
-            if !growing && let Some(tree) = &mut self.evergreen {
-                tree.tick(
+            if !growing && !self.grove.is_empty() {
+                evergreen::Evergreen::tick_grove(
+                    &mut self.grove,
                     self.arena.held_mut(arena::Owner::Evergreen).unwrap(),
                     &mut self.plants,
                     self.soil.as_ref(),
@@ -1361,7 +1364,9 @@ impl ClockState {
     /// The run's arena as Clock's state publishes it.
     pub fn arena_state(&self) -> engine_common::ClockArenaState {
         let mut state = self.arena.state();
-        state.evergreen = self.evergreen.as_ref().map(evergreen::Evergreen::summary);
+        let mut trees = self.grove.iter().map(evergreen::Evergreen::summary);
+        state.evergreen = trees.next();
+        state.additional_evergreens = trees.collect();
         state
     }
 
@@ -1796,7 +1801,7 @@ impl ClockState {
             ClockEventKind::Crow => vec![arena::Owner::Crow],
             ClockEventKind::Chess => vec![arena::Owner::Chess],
             ClockEventKind::Tanks => vec![arena::Owner::Event(kind)],
-            ClockEventKind::Evergreen if self.evergreen.is_none() => vec![
+            ClockEventKind::Evergreen if self.grove.is_empty() => vec![
                 arena::Owner::Visit,
                 arena::Owner::Event(kind),
                 arena::Owner::Evergreen,
@@ -1842,9 +1847,7 @@ impl ClockState {
         {
             return Some(Unavailable::LayoutIncompatible);
         }
-        if kind == ClockEventKind::Evergreen
-            && self.evergreen.is_none()
-            && self.seed_site(0).is_none()
+        if kind == ClockEventKind::Evergreen && self.grove.is_empty() && self.seed_site(0).is_none()
         {
             return Some(Unavailable::Placement);
         }
@@ -2595,23 +2598,25 @@ impl ClockState {
             use events::snow::Start;
             let start = if kind == ClockEventKind::Snow {
                 Start::Snow
-            } else if self.evergreen.is_some() {
+            } else if !self.grove.is_empty() {
                 Start::Resident
             } else {
-                if let Err(reason) = self.plant_evergreen(seed) {
-                    self.schedule.finish(kind);
-                    self.event_notice = Some((reason.notice(), self.schedule.tick + 120));
-                    self.sync_event_schedule();
-                    return;
+                match self.plant_evergreen(seed) {
+                    Ok(growth) => Start::Seed(growth),
+                    Err(reason) => {
+                        self.schedule.finish(kind);
+                        self.event_notice = Some((reason.notice(), self.schedule.tick + 120));
+                        self.sync_event_schedule();
+                        return;
+                    }
                 }
-                Start::Seed
             };
             if self.duck_visit.is_some() {
                 self.floor.acquire_visit_event(kind);
             } else {
                 self.floor.acquire(kind);
             }
-            if let Some(tree) = &mut self.evergreen {
+            for tree in &mut self.grove {
                 tree.catch_snow(self.arena.world_mut().unwrap(), true);
             }
             self.last_snow = None;
@@ -2741,10 +2746,10 @@ impl ClockState {
             if kind == ClockEventKind::Grass {
                 self.event_notice = None;
             }
-            if matches!(event, ActiveEvent::Snow(_))
-                && let Some(tree) = &mut self.evergreen
-            {
-                tree.catch_snow(self.arena.world_mut().unwrap(), false);
+            if matches!(event, ActiveEvent::Snow(_)) {
+                for tree in &mut self.grove {
+                    tree.catch_snow(self.arena.world_mut().unwrap(), false);
+                }
             }
             event.release_arena(self.duck_visit.as_deref_mut(), &mut self.arena);
             if let ActiveEvent::Snow(snow) = &event {
@@ -2923,7 +2928,7 @@ impl ClockState {
                 .expect("the chess visit's claim keeps a world");
             visit.drive(world);
         }
-        if let Some(tree) = &mut self.evergreen {
+        for tree in &mut self.grove {
             tree.water(
                 self.arena.held_mut(arena::Owner::Evergreen).unwrap(),
                 Self::event_water(self.active_event.as_ref()),
@@ -2931,15 +2936,18 @@ impl ClockState {
         }
         // The arena's one rigid step this tick, whoever holds it.
         self.arena.step(events::duck::DT);
-        let tree_left = self.evergreen.as_mut().is_some_and(|tree| {
-            tree.observe(
-                self.arena.held_mut(arena::Owner::Evergreen).unwrap(),
-                layout,
-            )
-        });
-        if tree_left {
-            self.evergreen = None;
-            self.arena.release(arena::Owner::Evergreen);
+        let trees = self.grove.len();
+        if let Some(world) = self.arena.held_mut(arena::Owner::Evergreen) {
+            self.grove.retain_mut(|tree| {
+                if tree.observe(world, layout) {
+                    tree.remove(world);
+                    return false;
+                }
+                true
+            });
+            if self.grove.is_empty() {
+                self.arena.release(arena::Owner::Evergreen);
+            }
         }
         if let Some(spider) = &mut self.spider {
             spider.observe();
@@ -2969,7 +2977,7 @@ impl ClockState {
         if self.spider_visit.as_ref().is_some_and(|visit| visit.done()) {
             self.finish_spider_visit();
         }
-        if fixture_left || tree_left {
+        if fixture_left || self.grove.len() < trees {
             self.sync_event_schedule();
         }
         self.update_crow(true);
@@ -3380,7 +3388,7 @@ impl Scenario for ClockScenario {
             duck_visit: None,
             arena: arena::ClockArena::default(),
             arena_fixtures: Vec::new(),
-            evergreen: None,
+            grove: Vec::new(),
             spider: None,
             spider_visit: None,
             spider_accounting: spider::SpiderAccounting::default(),

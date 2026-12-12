@@ -85,7 +85,10 @@ impl Evergreen {
         for b in self.wood.values() {
             let frame = b.frame(world);
             for t in &b.foliage {
-                polygons.push((LightId(EVERGREEN.start, t.id), render::spray(b, frame, t)));
+                polygons.push((
+                    LightId(self.tree.support.body, t.id),
+                    render::spray(b, frame, t),
+                ));
             }
         }
         polygons
@@ -93,8 +96,8 @@ impl Evergreen {
 
     fn habitat(&self, world: &PhysicsWorld, o: &Observation, supply: [u16; 2]) -> Habitat {
         Habitat {
-            plate: Frame::of(world, PLATE),
-            dirt: Frame::soil(world),
+            plate: Frame::of(world, self.plate()),
+            dirt: self.soil(world),
             bare: self.pulled.clone(),
             supply,
             mechanics: self.mechanics(world, o),
@@ -118,16 +121,15 @@ impl Evergreen {
         self.develop(world, o, env);
     }
 
-    pub(crate) fn tick(
-        &mut self,
+    /// All trees share the same view of the room at the start of this
+    /// step. A new branch cannot shade its neighbours until the next one.
+    pub(crate) fn tick_grove(
+        grove: &mut [Self],
         world: &mut PhysicsWorld,
         host: &mut ClockPlants,
         soil: Option<&SoilHabitat>,
         grass_shade: Vec<(LightId, Vec<Vec2>)>,
     ) {
-        let o = self.plants.observe();
-        let mut env = self.habitat(world, &o, host.availability);
-        let probes = self.tree.probes(&o, &env);
         let mut polygons = optical_polygons(
             host.host_polygons
                 .iter()
@@ -135,29 +137,9 @@ impl Evergreen {
                 .chain(soil.into_iter().flat_map(|s| s.quads()).map(|q| q.to_vec())),
         );
         polygons.extend(grass_shade);
-        let foliage = self.foliage(world);
-        let living: BTreeSet<_> = o
-            .tissues
-            .iter()
-            .filter(|t| t.role == Role::Shoot && t.health > 0)
-            .map(|t| t.id)
-            .collect();
-        let mut receivers: Vec<_> = foliage
-            .iter()
-            .filter(|(id, _)| living.contains(&id.1))
-            .map(|(id, p)| Receiver {
-                position: p[1],
-                surface: Some(*id),
-            })
-            .collect();
-        let leaves = receivers.len();
-        receivers.extend(probes.iter().map(|&c| Receiver {
-            position: env.plate.point(cell(c)),
-            surface: None,
-        }));
-        polygons.extend(foliage);
-        self.queries = receivers.len();
-        debug_assert!(self.queries <= MAX_LIGHT_QUERIES);
+        for tree in grove.iter() {
+            polygons.extend(tree.foliage(world));
+        }
         let geometry = world.query_snapshot();
         let transparent: Vec<_> = world
             .collider_ids()
@@ -169,6 +151,37 @@ impl Evergreen {
             geometry: Some(&geometry),
             transparent: &transparent,
         };
+        for tree in grove {
+            tree.tick(world, host, &scene);
+        }
+    }
+
+    fn tick(&mut self, world: &mut PhysicsWorld, host: &mut ClockPlants, scene: &OpticalScene<'_>) {
+        let o = self.plants.observe();
+        let mut env = self.habitat(world, &o, host.availability);
+        let probes = self.tree.probes(&o, &env);
+        let living: BTreeSet<_> = o
+            .tissues
+            .iter()
+            .filter(|t| t.role == Role::Shoot && t.health > 0)
+            .map(|t| t.id)
+            .collect();
+        let mut receivers: Vec<_> = scene
+            .polygons
+            .iter()
+            .filter(|(id, _)| id.0 == self.tree.support.body && living.contains(&id.1))
+            .map(|(id, p)| Receiver {
+                position: p[1],
+                surface: Some(*id),
+            })
+            .collect();
+        let leaves = receivers.len();
+        receivers.extend(probes.iter().map(|&c| Receiver {
+            position: env.plate.point(cell(c)),
+            surface: None,
+        }));
+        self.queries = receivers.len();
+        debug_assert!(self.queries <= MAX_LIGHT_QUERIES);
         for (batch, chunk) in receivers.chunks(MAX_RECEIVERS).enumerate() {
             let Ok(samples) = scene.query_light_with_lamps(
                 o.tick,

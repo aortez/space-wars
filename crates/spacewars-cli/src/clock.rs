@@ -854,10 +854,10 @@ fn print_arena(arena: &ClockArenaState) {
         limits.capacity.joints,
         arena.floor.bodies
     );
-    if let Some(t) = &arena.evergreen {
+    for t in arena.evergreen.iter().chain(&arena.additional_evergreens) {
         println!(
             "Evergreen {} at age {} has {}/{} living tissues, {}/{} live wood segments and {} anchors ({} pulled, {} breaks, {} fallen, {} immersed)",
-            t.organism,
+            t.body,
             t.age,
             t.living,
             t.tissues,

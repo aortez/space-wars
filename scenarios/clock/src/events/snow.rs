@@ -78,7 +78,7 @@ pub(crate) struct Flake {
 
 pub(crate) enum Start {
     Snow,
-    Seed,
+    Seed(GrowIn),
     Resident,
 }
 
@@ -106,7 +106,7 @@ impl Snow {
     ) -> Self {
         let kind = match start {
             Start::Snow => ClockEventKind::Snow,
-            Start::Seed | Start::Resident => ClockEventKind::Evergreen,
+            Start::Seed(_) | Start::Resident => ClockEventKind::Evergreen,
         };
         if let Some(actor) = duck.as_deref_mut() {
             actor.claim_arena(arena, kind);
@@ -145,7 +145,10 @@ impl Snow {
         }
         let mut snow = Self {
             kind,
-            growth: matches!(start, Start::Seed).then(|| GrowIn::new(32)),
+            growth: match start {
+                Start::Seed(growth) => Some(growth),
+                _ => None,
+            },
             layout,
             tick: 0,
             rng: StdRng::seed_from_u64(seed),

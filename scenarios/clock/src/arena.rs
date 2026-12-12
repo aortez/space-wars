@@ -393,7 +393,10 @@ const _: () = assert!(
 
 fn snow_surfaces(owners: &[Owner]) -> Population {
     if has_snow(owners) && owners.contains(&Owner::Evergreen) {
-        Population::new(0, crate::evergreen::MAX_FOLIAGE)
+        Population::new(
+            0,
+            crate::evergreen::MAX_TREES * crate::evergreen::MAX_FOLIAGE,
+        )
     } else {
         Population::NONE
     }
@@ -1198,6 +1201,7 @@ impl ClockArena {
         let metrics = self.metrics;
         ClockArenaState {
             evergreen: None,
+            additional_evergreens: Vec::new(),
             accounting: self.accounting(),
             claims: self
                 .owners
@@ -1665,7 +1669,7 @@ pub(crate) mod ids {
         pub(crate) const CHESS_DUCK: Range<u64> = 8802..8803;
         /// The crow that flies in to play at the chess board.
         pub(crate) const CHESS_CROW: Range<u64> = 8803..8804;
-        /// The root ball, plate and a never-reused slot per wood body.
+        /// Each tree has a separate range for its soil, root plate and wood.
         pub(crate) const EVERGREEN: Range<u64> =
             10_000..10_000 + crate::evergreen::BUDGET.bodies as u64;
         /// A single batch of snow with a compound of live face cells.

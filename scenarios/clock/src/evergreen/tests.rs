@@ -1,4 +1,5 @@
 use super::*;
+mod grove;
 use crate::{
     ClockAction, ClockConfig, ClockReading, ClockScenario, arena_fixture::FixtureStart,
     grass::PlantPlayback,
@@ -210,7 +211,7 @@ fn broken_wood_keeps_its_motion_and_only_its_share_of_the_stores() {
     let mut s = grown();
     advance(&mut s, 30);
     let before = s.evergreen().unwrap();
-    let tree = s.evergreen.as_mut().unwrap();
+    let tree = s.grove.first_mut().unwrap();
     let world = s.arena.world_mut().unwrap();
     let b = tree.wood.values().last().unwrap();
     let (body, hinge) = (b.body, b.hinge());
@@ -321,7 +322,7 @@ fn immersion_uses_the_current_solids_and_clears_when_the_pool_leaves() {
     for i in 0..64 {
         water.add_to_pool(0, -79.5 + f64::from(i), 10.).unwrap();
     }
-    let tree = s.evergreen.as_mut().unwrap();
+    let tree = s.grove.first_mut().unwrap();
     let world = s.arena.world_mut().unwrap();
     tree.water(world, Some(&water));
     assert!(tree.wet > 1 && tree.wet < tree.wood.len() + 1);
@@ -341,7 +342,7 @@ fn immersion_uses_the_current_solids_and_clears_when_the_pool_leaves() {
 fn a_piece_out_of_view_retires_without_freeing_the_tree_slot() {
     let mut s = grown();
     advance(&mut s, 60);
-    let tree = s.evergreen.as_mut().unwrap();
+    let tree = s.grove.first_mut().unwrap();
     let world = s.arena.world_mut().unwrap();
     let b = tree.wood.values().last().unwrap();
     let (body, joint) = (b.body, b.hinge());
@@ -417,7 +418,7 @@ fn planted_at_grade_with_one_step_per_six_seconds() {
     let original = s.evergreen().unwrap();
     assert!((original.plate.motion.position.y - floor).abs() < 0.001);
     assert!((original.ball.mass - 56.).abs() < 0.01);
-    let soil = Frame::soil(s.arena.world().unwrap());
+    let soil = s.grove[0].soil(s.arena.world().unwrap());
     assert_eq!(soil.at.y + HALF.y, floor + 0.5);
     assert_eq!(soil.at.y - HALF.y, floor - 6.5);
     s.admit_soil();
@@ -665,7 +666,7 @@ fn a_fallen_tip_frees_its_growth_site_but_keeps_its_wood() {
         .filter(|t| t.role == Role::Wood)
         .max_by_key(|t| t.cell[0])
         .unwrap();
-    let tree = s.evergreen.as_mut().unwrap();
+    let tree = s.grove.first_mut().unwrap();
     let branch = &tree.wood[&tip.id];
     let old_body = branch.body;
     tree.separate(s.arena.world_mut().unwrap(), branch.hinge());
