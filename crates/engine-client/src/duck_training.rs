@@ -60,6 +60,8 @@ pub(super) struct Client {
     view: Rc<RefCell<View>>,
     /// The plot's logical size. A resize can arrive while the view is busy.
     plot_size: Rc<Cell<(f32, f32)>>,
+    #[cfg(test)]
+    cases_per_generation: Option<usize>,
 }
 
 pub(super) fn install(root: PathBuf, restore: bool) -> std::io::Result<Job> {
@@ -74,6 +76,8 @@ pub(super) fn install(root: PathBuf, restore: bool) -> std::io::Result<Job> {
         sender,
         view: Rc::new(RefCell::new(View::new(receiver, plot_size.clone()))),
         plot_size,
+        #[cfg(test)]
+        cases_per_generation: None,
     };
     Ok(Job {
         client,
@@ -235,12 +239,23 @@ impl Client {
         view.selected
     }
 
+    #[cfg(test)]
+    pub(super) fn set_cases_per_generation(&mut self, cases: usize) {
+        self.cases_per_generation = Some(cases);
+    }
+
     pub(super) fn start(&self, w: &MainWindow, workers: usize) -> Result<(), String> {
+        #[cfg(test)]
+        let cases_per_generation = self
+            .cases_per_generation
+            .unwrap_or_else(|| TrainerConfig::default().cases_per_generation);
         let config = TrainerConfig {
             seed: w.get_training_seed() as u64,
             generations: w.get_training_generations() as u32,
             population: w.get_training_population() as usize,
             workers,
+            #[cfg(test)]
+            cases_per_generation,
             ..Default::default()
         };
         self.sender
@@ -700,9 +715,21 @@ impl View {
 fn door_caption(record: &GenerationSummary) -> String {
     let [left, right] = record.door_exits;
     let worse = record.champion.fitness.worse;
+    let score = if worse.crossings == 0 {
+        format!("{} exits, {} gaps", worse.exits, worse.gaps)
+    } else if worse.exits > 0
+        && worse.crossings == worse.exits * 3
+        && worse.gaps == 0
+        && worse.gap_reached == 0
+        && worse.progress == 0
+    {
+        format!("{} exits, {} tick score", worse.exits, worse.ticks)
+    } else {
+        format!("{} exits, {} crossings", worse.exits, worse.crossings)
+    };
     format!(
-        "Exits by door   L {}/{} · R {}/{}   ·   Champion of G{}: worse door {} exits, {} gaps",
-        left[0], left[1], right[0], right[1], record.champion.generation, worse.exits, worse.gaps
+        "Exits L {}/{} · R {}/{} · Champ G{}: {score}",
+        left[0], left[1], right[0], right[1], record.champion.generation
     )
 }
 
@@ -771,5 +798,86 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32) {
                 vec![PATTERNS[(new - 1) as usize]]
             };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_agent::{
+        duck_recipe::{Fitness, Score},
+        trainer::{Champion, Phase},
+    };
+
+    fn summary_with_worse(worse: Score, door_exits: [[u32; 2]; 2]) -> GenerationSummary {
+        let config = TrainerConfig::default();
+        GenerationSummary {
+            run_id: "0".repeat(64),
+            generation: 10,
+            mutation: config.mutation(),
+            config,
+            best_terms: worse.terms(),
+            door_exits,
+            robust: None,
+            champion: Champion {
+                genome: "1".repeat(64),
+                generation: 7,
+                fitness: Fitness {
+                    worse,
+                    better: worse,
+                },
+            },
+            phase: Phase::Normal,
+            mean_terms: [0.; 6],
+            spread_terms: [0.; 6],
+            elapsed_seconds: 1.,
+            episodes_per_second: 1.,
+        }
+    }
+
+    #[test]
+    fn door_caption_formats_gaps_crossings_and_tick_score_for_complete_and_mixed_batches() {
+        let early = summary_with_worse(
+            Score {
+                gaps: 5,
+                ticks: 900,
+                ..Default::default()
+            },
+            [[0, 4], [0, 4]],
+        );
+        assert_eq!(
+            door_caption(&early),
+            "Exits L 0/4 · R 0/4 · Champ G7: 0 exits, 5 gaps"
+        );
+
+        // Three exits plus a timeout after the third crossing leaves all
+        // remaining progress terms at zero, but crossings (12) exceeds 3 * exits.
+        let mixed = summary_with_worse(
+            Score {
+                exits: 3,
+                crossings: 12,
+                ticks: 22_000,
+                ..Default::default()
+            },
+            [[3, 4], [4, 4]],
+        );
+        assert_eq!(
+            door_caption(&mixed),
+            "Exits L 3/4 · R 4/4 · Champ G7: 3 exits, 12 crossings"
+        );
+
+        let complete = summary_with_worse(
+            Score {
+                exits: 4,
+                crossings: 12,
+                ticks: 25_200,
+                ..Default::default()
+            },
+            [[4, 4], [4, 4]],
+        );
+        assert_eq!(
+            door_caption(&complete),
+            "Exits L 4/4 · R 4/4 · Champ G7: 4 exits, 25200 tick score"
+        );
     }
 }

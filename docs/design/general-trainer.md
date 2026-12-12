@@ -19,7 +19,7 @@ A case fixes the seed, course pattern, entrance side, clock reading and
 screen shape. Shape affects movement speed in body lengths, so a replay uses
 the case dimensions even on a differently sized display. Start a duck-only
 Clock and step its ordinary physics at 60 Hz. Use the automatic visit's opening
-and 35-second visit budget, including its reset ticks. The training duck takes
+and 68-second visit budget, including its 30 reset ticks (4,050 scored ticks). The training duck takes
 move, jump, run and dive as a person's duck does, so a brain and a person play
 by the same [push, jump and ledge rules](../clock.md#player-controlled-duck-visits).
 The player visit has an earlier exit and its own lifetime. Keep the choice of
@@ -131,17 +131,15 @@ durable. Bound weights per genome and bytes per checkpoint. A missing genome
 makes resume fail with its ID. Keep the existing dense checkpoint reader for
 the arrival recipes. [Evolution storage](../../crates/engine-agent/src/evolution.rs)
 
-The creature v1 takes one observation and decision every three simulation
-ticks and holds the controls between decisions. Physics, contacts and falls
-advance every tick. The initial six-tick interval missed a landing on
-Platforms from both doors when running and holding jump for six ticks out of
-each fifteen. Per-tick control reached the far wall at tick 1440 with four
-clears. With six-tick decisions the duck fell at tick 1375 after one clear.
-At three ticks the outcomes and landings matched per-tick control on all four
-course patterns from both doors, for both one- and six-tick jump pulses. These
-ticks predate [#894](https://github.com/aortez/space-wars/issues/894), which
-moved the duck to the world's pace, about half its full pace. The genome and
-replay record the cadence. [C3 inference](../../crates/spacewars-ai/src/c3.rs)
+The creature v1 takes one observation and decision every simulation tick
+(60 Hz), matching physics, contacts and falls. Earlier runs used a three-tick
+interval (20 Hz), after a six-tick interval missed a narrow landing on
+Platforms while three ticks matched per-tick control on Platforms' scripted
+jump pulses (prior to [#894](https://github.com/aortez/space-wars/issues/894),
+which moved the duck to the world's pace, about half its full pace). Moving to
+per-tick control removes the ~0.8-radius sprint takeoff quantization at Parkour
+lips and shortens edge-triggered re-jump latency. The genome and replay record
+the cadence. [C3 inference](../../crates/spacewars-ai/src/c3.rs)
 · [#753](https://github.com/aortez/space-wars/issues/753)
 
 The creature C3 has 39,028 parameters. The closed-loop benchmark drives
@@ -169,7 +167,8 @@ or how soon it left.
 1. **Exits:** 1 for leaving through the exit.
 2. **Crossings:** arrivals at the wall opposite the one the duck last
    touched.
-3. **Gaps:** gaps cleared, each once per crossing.
+3. **Gaps:** gaps cleared on the crossing under way, reset to zero when a
+   crossing finishes and zero on an exited visit.
 4. **Gap reached:** 1 once the crossing under way has brought the duck's
    front to the edge of the gap ahead.
 5. **Progress:** the furthest point of the crossing under way, in
@@ -182,7 +181,12 @@ The third crossing ends by the open exit, and a visit counts no crossings,
 gaps or progress after it. Another lap before leaving earns nothing, and a
 fall on that lap still costs the time the duck had left.
 
-The ticks left at the exit keep a perfect visit from being the top score. A
+The ticks left at the exit keep a perfect visit from being the top score.
+Completed crossings already count in **Crossings**, so **Gaps** counts only
+the crossing under way and resets to zero when a crossing finishes or the duck
+exits. Counting gaps from completed crossings let course draws with more
+surfaces outrank faster exits across generations, which ratcheted the stored
+champion onto rare high-gap draws and locked the run in the stuck phase. A
 champion keeps the median score of its promotion check, and only a leader
 that scores above it is checked. If a perfect visit were the top, a duck
 that played its check perfectly by luck would stay champion for good, and
@@ -572,15 +576,15 @@ The run header counts completed visits in the batch in progress, the
 generation's training visits or its robust check, and workers currently
 evaluating a visit. The score panel reports the generation leader's
 worse-door total by term. Below it are the leader's exits and visits from
-each entrance, and the champion's generation and the exits and gaps of its
-robust check's worse door.
+each entrance, and the champion's generation and worse-door robust score
+(exits with gaps, crossings, or tick score).
 
 Each replay shows Move, Jump, Run and Dive. The bars show the network's
 signed outputs, with zero at the center. The labels show the movement or
 held buttons passed to the body. Choose **Brain** on a pane to pin the replay
 and inspect its latest decision. **Pause replay** holds the scene while
 training continues. **Step decision** advances to the next applied decision
-(three physics ticks during active play).
+(one physics tick during active play).
 
 The polar map centers the duck, draws nearby geometry in cyan and points a
 gold arrow toward the current goal. Select an output to see its last 32
@@ -730,8 +734,22 @@ screen run on seed 1 promoted a champion in generation 177 that played two
 of its check's three course sets perfectly, and no leader could be checked
 after that. On the same 100 Platforms pairs it exited 46 times from the left
 and 47 from the right, and from both doors in 25 pairs. Most of its other
-visits fell on the first two crossings. `clock_duck_arrival_v9` counts the
-ticks a duck had left when it exits.
+visits fell on the first two crossings. `clock_duck_arrival_v9` counts the ticks a duck had left when it exits. On
+Parkour, where a course has either three or four gaps per crossing, Garden's
+9,999-generation run on seed 1 evolved a generation-6,348 champion that exited
+190 of 200 held-out visits (95 from each door, 90 of 100 courses from both,
+averaging 30.9 seconds to the scripted duck's 48.5), with zero courses failed
+from both doors. Because `v9` still accumulated gaps across completed crossings
+ahead of ticks, promotions after 4/4 exits ratcheted on lucky high-gap course
+draws (41 to 44 to 45 to 47 of 48 maximum), promoting a slower and weaker
+generation-3,891 champion (135 of 200 held-out exits) along the way and locking
+out all promotions for the final 3,651 generations: 3,363 of 3,591 4/4 leaders
+were skipped before their robust check and all 100 4/4 robust medians failed on
+gap count alone. Jumping straight into a wall zone without landing short of it
+also skipped the final gap's credit. `clock_duck_arrival_v10` credits remaining
+gaps when a crossing reaches the opposite wall and counts only the crossing
+under way in `Score::gaps`, so equal-crossing exits (including fully exited
+training batches) compare on ticks alone.
 
 ## Falling
 

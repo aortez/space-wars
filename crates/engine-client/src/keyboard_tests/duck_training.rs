@@ -23,8 +23,8 @@ fn automatic_clock_training_resumes_the_saved_run_and_leaves_completed_runs_visi
     let window = MainWindow::new().unwrap();
     window.set_launcher_visible(true);
     let _job = training_controls::install(&window, root.path().to_owned()).unwrap();
-    let wait = |state: &str| {
-        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let wait = |state: &str, budget: Duration| {
+        let deadline = std::time::Instant::now() + budget;
         while window.get_training_status_code() != state {
             assert!(
                 std::time::Instant::now() < deadline,
@@ -35,12 +35,14 @@ fn automatic_clock_training_resumes_the_saved_run_and_leaves_completed_runs_visi
             slint::platform::update_timers_and_animations();
         }
     };
-    wait("paused");
+    wait("paused", Duration::from_secs(60));
     let id = window.get_training_run_id();
     training_controls::autostart_clock(&window);
     assert!(window.get_training_visible());
     assert!(!window.get_training_setup());
-    wait("completed");
+    // Generation 2 and its possible robust re-check can take minutes in an
+    // unoptimized debug build on a busy runner.
+    wait("completed", Duration::from_secs(600));
     assert_eq!(window.get_training_run_id(), id);
     window.set_training_visible(false);
     training_controls::autostart_clock(&window);
@@ -237,7 +239,7 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
         click(&window, chart_x, chart_y);
         assert_eq!(
             window.get_duck_term(),
-            (before + 1) % 5,
+            (before + 1) % 6,
             "Chart term must be touchable at {width}×{height}"
         );
         while window.get_duck_term() != before {
@@ -363,7 +365,10 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
     command("training.duck.brain.step");
     wait(&|| decision_tick() == start + u64::from(spacewars_ai::c3::DECISION_TICKS));
     command("training.duck.brain.current");
-    assert_eq!(decision_tick(), start + 3);
+    assert_eq!(
+        decision_tick(),
+        start + u64::from(spacewars_ai::c3::DECISION_TICKS)
+    );
     command("training.duck.brain.move");
     assert_eq!(viewer.get_duck_action(), 0);
     assert!(viewer.get_duck_signal().row_count() >= 2);

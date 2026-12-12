@@ -212,13 +212,19 @@ fn training_replays_keep_results_identical_and_support_pinning_speed_and_navigat
 
 #[test]
 fn clock_generation_selector_wraps_and_starts_a_long_run() {
+    // Warm the cached executable hash before timed UI waits; hashing a ~1 GiB
+    // unstripped debug test binary can otherwise exceed the startup deadline.
+    let _ = engine_agent::evolution::runtime_id().unwrap();
     slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
     let window = MainWindow::new().unwrap();
     window
         .window()
         .set_size(slint::LogicalSize::new(800., 480.));
     let directory = tempfile::tempdir().unwrap();
-    let _job = training_controls::install(&window, directory.path().to_owned()).unwrap();
+    // One course per generation keeps the single generation this selector test
+    // waits on short even on a single-core runner.
+    let _job = training_controls::install_with_duck_cases(&window, directory.path().to_owned(), 1)
+        .unwrap();
     install_ui_navigation(&window);
     window.set_launcher_visible(true);
     window.show().unwrap();
@@ -239,8 +245,9 @@ fn clock_generation_selector_wraps_and_starts_a_long_run() {
     assert_eq!(window.get_training_population(), 64);
     activate("training.population.previous");
     assert_eq!(window.get_training_population(), 50);
-    // Eight genomes keep the generation that this test waits for short.
-    window.set_training_population(8);
+    // Three genomes fit the default tournament size while keeping the waited
+    // generation short.
+    window.set_training_population(3);
 
     window.set_training_focus(2);
     training_controls::handle_action(&window, UiAction::Left);
@@ -253,7 +260,9 @@ fn clock_generation_selector_wraps_and_starts_a_long_run() {
     assert_eq!(window.get_training_generations(), 1);
     activate("training.generations.previous");
     activate("training.start");
-    pump_worker_until(&window, || window.get_training_can_stop());
+    pump_worker_for(&window, Duration::from_secs(60), || {
+        window.get_training_can_stop()
+    });
     activate("training.stop");
     // Stop takes effect when the generation in progress has been scored, and
     // the first generation also re-checks its winner on the validation courses.
