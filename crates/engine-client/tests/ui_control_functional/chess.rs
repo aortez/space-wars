@@ -4,17 +4,19 @@
 
 use super::*;
 
-/// Chess's line of `status`.
-fn status(h: &mut FunctionalHarness) -> Value {
+/// The gameplay screen can appear one update before Chess publishes its
+/// controls and status. Wait for the first snapshot at startup only.
+fn snapshot(h: &mut FunctionalHarness) -> Option<Value> {
     let text = h
         .client
         .request_before("status\n", request_deadline())
         .unwrap();
-    let json = text
-        .lines()
-        .find_map(|line| line.strip_prefix("chess="))
-        .expect("chess's line of status");
-    serde_json::from_str(json).unwrap()
+    let json = text.lines().find_map(|line| line.strip_prefix("chess="))?;
+    Some(serde_json::from_str(json).unwrap())
+}
+
+fn status(h: &mut FunctionalHarness) -> Value {
+    snapshot(h).expect("chess's line of status")
 }
 
 /// Activates chess's control `name` on the screen and revision that `state`
@@ -55,7 +57,15 @@ fn chess_starts_plays_and_resigns_through_its_controls_smoke() {
 
         // Chess opens on its menu, which sets up a game against the computer
         // at Easy.
-        let menu = until(h, "menu", json!("entry"));
+        let deadline = Instant::now() + TRANSITION_TIMEOUT;
+        let menu = loop {
+            if let Some(first) = snapshot(h) {
+                assert_eq!(first["menu"], "entry");
+                break h.state();
+            }
+            assert!(Instant::now() < deadline, "Chess did not publish status");
+            thread::sleep(POLL_INTERVAL);
+        };
         assert_eq!(
             control_ids(&menu),
             ["gameplay.chess.new-game", "gameplay.chess.watch"]
