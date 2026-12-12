@@ -152,7 +152,16 @@ pub(super) fn advance(
             // subdivision avoids repeatedly rounding both translating centers.
             staged.raw.integration_parameters.num_solver_iterations = 1;
         }
+        // The midpoint velocity already includes the applied load. Drift
+        // without applying it again, then restore it for the next interval.
+        let force = staged.raw.bodies[handle].user_force();
+        if force != Vector::ZERO {
+            staged.raw.bodies[handle].reset_forces(false);
+        }
         gravity::phase::auxiliary_step(&mut staged, h, &CompliantPair);
+        if force != Vector::ZERO {
+            staged.raw.bodies[handle].add_force(force, false);
+        }
         staged.raw.integration_parameters.num_solver_iterations = iterations;
         let mut after = Scene::read(&staged)?;
         let mut expected = current.clone();

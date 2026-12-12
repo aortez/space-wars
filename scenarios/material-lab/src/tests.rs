@@ -1748,3 +1748,38 @@ fn shell_case_saves_keep_their_own_layout_and_replay_the_flight() {
         11_u32.to_le_bytes()
     );
 }
+
+#[test]
+fn press_loads_change_the_ram_force_at_surface_gravity() {
+    let mut s = MaterialLabState::new(Case::LoadRelease);
+    let g = -engine_core::Vec2::Y * SURFACE_GRAVITY;
+    assert_eq!(s.world.gravity(), g);
+    s.advance();
+    for load in [Load::Released, Load::Light, Load::Heavy] {
+        s.set_load(load).unwrap();
+        s = restored(&s);
+        assert_eq!(s.world.gravity(), g);
+        let before = s.gravity_impulse();
+        s.advance();
+        let impulse = s.gravity_impulse() - before;
+        assert_eq!(impulse, f64::from(load.weight()) * f64::from(PHYSICS_DT));
+    }
+}
+
+#[test]
+fn free_bodies_carry_their_material_and_the_rigid_backing_only() {
+    for case in [Case::WoodWood, Case::WoodArmor, Case::PairFailure] {
+        let s = MaterialLabState::new(case);
+        for (i, setup) in case.free_pair().unwrap().into_iter().enumerate() {
+            let face = scene::pair_region(setup);
+            let mass = face.mass() + setup.backing * ROCK.density;
+            assert_eq!(s.world.body_mass(scene::body(i as u64)), Some(mass));
+            assert!((5.0..=80.0).contains(&mass));
+        }
+    }
+    let split = MaterialLabState::new(Case::RegionSplit);
+    assert_eq!(
+        split.world.body_mass(scene::body(0)),
+        Some(scene::striker().mass())
+    );
+}

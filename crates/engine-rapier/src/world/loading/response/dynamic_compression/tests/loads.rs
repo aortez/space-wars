@@ -336,3 +336,72 @@ fn changing_load_saves_validate_source_integrals_and_discriminators() {
         }
     }
 }
+
+#[test]
+fn a_normal_force_and_weight_drive_one_load_history_through_release_and_restore() {
+    let mut press = world();
+    let mass = press.body_mass(body(11)).unwrap();
+    let g = crate::SURFACE_GRAVITY;
+    let mut reference = press.clone();
+    for w in [&mut press, &mut reference] {
+        w.set_pose(body(11), -Vec2::X / 16.0, 0.0, true);
+    }
+    reference.set_gravity(Vec2::X * 50.0);
+    press.set_gravity(Vec2::X * g);
+    assert!(press.apply_force(body(11), Vec2::X * (mass * (50.0 - g)), true));
+    for (step, a) in [(0, 50.0), (1, 0.0), (2, 400.0)] {
+        if step > 0 {
+            press
+                .set_material_dynamic_compression_force(mass * (a - g))
+                .unwrap();
+            reference
+                .set_material_dynamic_compression_acceleration(a)
+                .unwrap();
+        }
+        let bytes = press.snapshot_bytes().unwrap();
+        press = PhysicsWorld::from_snapshot_bytes(&bytes).unwrap();
+        assert_eq!(press.gravity(), Vec2::X * g);
+        for _ in 0..128 {
+            assert_eq!(
+                press
+                    .step_material_dynamic_compression(1.0 / 4096.0)
+                    .unwrap(),
+                reference
+                    .step_material_dynamic_compression(1.0 / 4096.0)
+                    .unwrap()
+            );
+        }
+        assert_eq!(
+            press.material_dynamic_compression_gravity_impulse(),
+            reference.material_dynamic_compression_gravity_impulse()
+        );
+    }
+}
+
+#[test]
+fn a_press_refuses_side_loads_and_invalid_changes_without_losing_history() {
+    let mut sideways = world();
+    assert!(sideways.apply_force(body(11), Vec2::Y, true));
+    let bytes = sideways.snapshot_bytes().unwrap();
+    assert_eq!(
+        sideways.step_material_dynamic_compression(0.001),
+        Err(R::UnsupportedScene)
+    );
+    assert_eq!(sideways.snapshot_bytes().unwrap(), bytes);
+
+    let mut w = falling::samples().remove(0);
+    let bytes = w.snapshot_bytes().unwrap();
+    for force in [f32::NAN, f32::INFINITY, -1001.0, 1.0e9] {
+        assert_eq!(
+            w.set_material_dynamic_compression_force(force),
+            Err(R::InvalidCommand)
+        );
+        assert_eq!(w.snapshot_bytes().unwrap(), bytes);
+    }
+    w.set_material_dynamic_compression_force(250.0).unwrap();
+    w.clear_forces();
+    assert_eq!(
+        w.set_material_dynamic_compression_force(250.0),
+        Err(R::StaleContinuation)
+    );
+}
