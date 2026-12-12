@@ -104,12 +104,14 @@ Those two transfer tests change body and world separately.
 [#752](https://github.com/aortez/space-wars/issues/752)
 
 The [Clock benchmark](../../scenarios/clock/examples/duck_polar_benchmark.rs)
-samples a scripted Platforms visit every six ticks. Across three runs of 110
-observations each, the median full observation took 0.343–0.350 ms on a Ryzen
-7 9800X3D and 2.368–2.379 ms on sw-picade-2 (Pi 4). The respective p95 ranges
-were 0.93–3.30 ms and 2.63–2.70 ms. These are single-worker measurements of
-sensing and encoding with the optimized CI profile. The timer excludes
-scenario stepping, sensor construction, inference and rendering.
+samples a scripted Platforms visit every six ticks. In the initial per-subcell
+BVH implementation, across three runs of 110 observations each, the median full
+observation took 0.343–0.350 ms on a Ryzen 7 9800X3D and 2.368–2.379 ms on
+sw-picade-2 (Pi 4), with p95 ranges of 0.93–3.30 ms and 2.63–2.70 ms under the
+optimized CI profile. After broad-phase collider gathering, radial/angular AABB
+culling and exact 2D SAT for axis-aligned cuboids, median full observation on
+the workstation dropped to ~30 µs (`ci` profile) and ~19 µs (`release`). The
+timer excludes scenario stepping, sensor construction, inference and rendering.
 
 ## Evolving the polar network
 
