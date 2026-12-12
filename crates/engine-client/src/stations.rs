@@ -163,6 +163,16 @@ async fn run(
     #[cfg(all(target_os = "linux", feature = "pi-kiosk"))]
     {
         use spacewars_control::network::{SETUP_RENEW_INTERVAL, SetupHold};
+        // Loopback worker tests also run in the GPU job, without the Pi
+        // device service. A shipped kiosk always takes the setup hold.
+        #[cfg(test)]
+        if read(&dir.join("stations.toml"))
+            .ok()
+            .and_then(|text| toml::from_str::<Config>(&text).ok())
+            .is_some_and(|config| config.loopback_only)
+        {
+            return serve(dir, rx, state, visible).await;
+        }
         let hold = SetupHold::new().map_err(|_| "Cannot request Wi-Fi protection")?;
         let result = if hold.admit().await.is_ok() {
             futures_lite::future::or(serve(dir, rx, state, visible), async {

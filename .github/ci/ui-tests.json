@@ -56,6 +56,14 @@
   ],
   "full_only": [
     {
+      "test": "stations::recovery::restart_either_client_on_each_colours_turn",
+      "reason": "Four independent process restarts in one timed match. The PR smoke test covers playing a timed game without a restart."
+    },
+    {
+      "test": "stations::refusal::chess_refuses_invalid_turns_from_an_accepted_station",
+      "reason": "Replays invalid turns from a loopback peer through a graphical client. The library tests exercise validation on every PR."
+    },
+    {
       "test": "stations::chess_station_timeout_draw_claim_and_computer_turns",
       "reason": "Two clients time out, claim a draw by naming a move and start two computers. The timed match smoke covers the common board and controls."
     },
