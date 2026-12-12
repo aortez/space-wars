@@ -60,6 +60,7 @@ default-filter = '''
         | test(=clock::marquee_message_guards_validation_and_save_failure_retry)
         | test(=clock::marquee_preview_settings_and_recovery_smoke)
         | test(=clock::meltdown_pools_drains_previews_and_cleans_up_through_the_real_client)
+        | test(=clock::snow_preview_pause_enablement_and_restart_use_the_public_ui)
         | test(=compact_hud::compact_hud_renders_with_bottom_instruments_in_both_backends)
         | test(=controllers::controllers_are_reachable_from_launcher_and_pause_without_resuming)
         | test(=device_info::device_info_is_shared_read_only_scrollable_and_returns_to_its_parent)
