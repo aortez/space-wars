@@ -2,7 +2,7 @@
 //! trunk never snaps upright when its root ball tips.
 use super::*;
 use engine_common::{
-    RenderColor as Color, RenderFrame, RenderPoint, RenderPolygon, RenderPrimitive,
+    RenderCircle, RenderColor as Color, RenderFrame, RenderPoint, RenderPolygon, RenderPrimitive,
 };
 
 fn draw(frame: &mut RenderFrame, points: &[Vec2], color: Color) {
@@ -60,7 +60,13 @@ impl Evergreen {
         }
     }
 
-    pub(crate) fn draw(&self, world: &PhysicsWorld, frame: &mut RenderFrame, inspect: bool) {
+    pub(crate) fn draw(
+        &self,
+        world: &PhysicsWorld,
+        frame: &mut RenderFrame,
+        inspect: bool,
+        lights: f32,
+    ) {
         if inspect {
             self.draw_roots(world, frame);
         }
@@ -94,6 +100,7 @@ impl Evergreen {
                 color,
             );
         }
+        let mut bulbs = Vec::new();
         for b in self.wood.values() {
             let pose = b.frame(world);
             for t in &b.foliage {
@@ -105,7 +112,77 @@ impl Evergreen {
                     Color::rgb(0.09, 0.43 + 0.09 * f32::from(t.size), 0.33)
                 };
                 draw(frame, &spray(b, pose, t), color);
+                if lights > 0.0
+                    && b.alive
+                    && t.health > 0
+                    && t.role == Role::Shoot
+                    && self.has_bulb(b, t.cell)
+                    && self.connected(world, b)
+                {
+                    bulbs.push(pose.point(cell(t.cell)));
+                }
             }
+        }
+        if !bulbs.is_empty() {
+            glow(frame, &bulbs, lights);
+        }
+    }
+
+    /// The trunk carries one light on its tip. Count across the boughs
+    /// skipping the trunk column, offsetting every third light by tier and
+    /// tree. Using resting cells keeps the pattern stable as limbs come and go.
+    fn has_bulb(&self, branch: &Branch, [x, y]: [i32; 2]) -> bool {
+        if branch.shape.rest.0.x == 0.0 {
+            return x == 0;
+        }
+        let column = x - i32::from(x > 0);
+        (column + y / 2 + self.slot as i32) % 3 == 0
+    }
+
+    /// A broken limb can stay green on its reserves. Even its outer twigs
+    /// lose power at the break, before the next six-second plant step.
+    fn connected<'a>(&'a self, world: &PhysicsWorld, mut branch: &'a Branch) -> bool {
+        if self.breaks == 0 {
+            return true;
+        }
+        loop {
+            if !world.contains_joint(branch.hinge()) {
+                return false;
+            }
+            let Some(parent) = self.wood.get(&branch.parent) else {
+                return true;
+            };
+            branch = parent;
+        }
+    }
+}
+
+/// Lay the amber light over the foliage first, then the little warm-white
+/// centers, all behind the snow. Radii are in the same meters as the fans.
+fn glow(frame: &mut RenderFrame, bulbs: &[Vec2], lights: f32) {
+    const AMBER: Color = Color::rgb(1.0, 0.54, 0.10);
+    const GOLD: Color = Color::rgb(1.0, 0.73, 0.24);
+    const WARM_WHITE: Color = Color::rgb(1.0, 0.97, 0.79);
+    for (radius, alpha, color) in [
+        (1.70, 0.055, AMBER),
+        (1.10, 0.095, AMBER),
+        (0.64, 0.20, AMBER),
+        (0.34, 0.94, GOLD),
+        (0.19, 0.98, WARM_WHITE),
+    ] {
+        let fill = Color {
+            a: alpha * lights,
+            ..color
+        };
+        for bulb in bulbs {
+            frame.push_primitive(
+                crate::render::INACTIVE_CELL_LAYER,
+                RenderPrimitive::Circle(RenderCircle::filled(
+                    RenderPoint::new(bulb.x, bulb.y),
+                    radius,
+                    fill,
+                )),
+            );
         }
     }
 }
