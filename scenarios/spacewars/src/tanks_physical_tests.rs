@@ -49,7 +49,11 @@ fn solid(
     body
 }
 fn course(angle: f32) -> (PhysicsWorld, Tanks, TankId) {
-    let (mut world, mut tanks, id) = unsettled_course(angle);
+    settled_course_built(angle, crate::physics::tank_spec())
+}
+
+fn settled_course_built(angle: f32, spec: RoverSpec) -> (PhysicsWorld, Tanks, TankId) {
+    let (mut world, mut tanks, id) = unsettled_course_built(angle, spec);
     for _ in 0..120 {
         step(&mut tanks, &mut world);
     }
@@ -79,7 +83,7 @@ fn unsettled_course_built(angle: f32, spec: RoverSpec) -> (PhysicsWorld, Tanks, 
         .insert(
             &mut world,
             RoverSpawnPose {
-                wheel_center: Vec2::Y.rotate_radians(angle) * (0.5 + 0.75 + 0.08),
+                wheel_center: Vec2::Y.rotate_radians(angle) * (0.5 + spec.wheel_radius + 0.08),
                 up_angle: std::f32::consts::FRAC_PI_2 + angle,
             },
             spec,
@@ -98,8 +102,18 @@ fn unsettled_course_built(angle: f32, spec: RoverSpec) -> (PhysicsWorld, Tanks, 
 }
 #[test]
 fn real_slopes_drive_and_brake_in_the_contact_frame() {
+    check_drive_and_brake(crate::physics::tank_spec());
+}
+
+#[test]
+fn shared_tank_drives_and_brakes_on_the_same_slopes() {
+    let groups = crate::physics::tank_spec().collision_groups;
+    check_drive_and_brake(engine_rapier::tank::spec(groups));
+}
+
+fn check_drive_and_brake(spec: RoverSpec) {
     for angle in [-0.35, 0.0, 0.35] {
-        let (mut world, mut tanks, id) = course(angle);
+        let (mut world, mut tanks, id) = settled_course_built(angle, spec);
         let start = tanks.snapshot(&world, id).unwrap();
         assert!(start.support.is_some());
         let tangent = Vec2::X.rotate_radians(angle);
@@ -134,8 +148,20 @@ fn real_slopes_drive_and_brake_in_the_contact_frame() {
                 ..Default::default()
             },
         );
-        for _ in 0..120 {
+        for tick in 1..=120 {
             step(&mut tanks, &mut world);
+            // On this fixed course, the guard must count the tank still
+            // for the whole last half-second, including both endpoints.
+            if tick >= 120 - STILL_TICKS {
+                let stopped = tanks.snapshot(&world, id).unwrap();
+                let chassis = stopped.assembly.chassis;
+                assert!(stopped.assembly.is_grounded(), "slope={angle} tick={tick}");
+                assert!(
+                    chassis.linear_velocity.length() <= STILL_SPEED
+                        && chassis.angular_velocity.abs() <= STILL_SPIN,
+                    "slope={angle} tick={tick} chassis={chassis:?}"
+                );
+            }
         }
         let braked = tanks.snapshot(&world, id).unwrap();
         let support = braked.support.unwrap();

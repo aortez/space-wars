@@ -797,11 +797,25 @@ planning checks and final controller mode with `--diagnostics`.
 
 ### Sprung-wheel comparison
 
-The next prototype uses two larger physical wheels per tank, each on its own
-spring and damper. It reuses `engine_rapier::rover::RoverAssembly`, with mass and
-motor response configurable for the heavier tank. Existing Rover Lab and
-Spacewars rover settings keep their original defaults. The native joint model
+The playable duel and Clock's hosted duel use `engine_rapier::tank::spec`
+for the sprung chassis, wheels and motors. At world scale the chassis
+weighs 28.8 t and each wheel weighs about 2.92 t. The wheels span 3.7 m
+from edge to edge. Each has its own spring and damper on
+`engine_rapier::rover::RoverAssembly`. The native joint model
 provides spring travel and torque-limited rotation ([Rapier joint documentation](https://rapier.rs/docs/user_guides/rust/joints/)).
+
+To check the move into shared code for [#766](https://github.com/aortez/space-wars/issues/766),
+we ran `scorched_cpu_lab --seconds 60 --footing --replay` on seeds 7, 42
+and 91 with both round and angular grains. All six reports matched the
+originals byte for byte, including the driving traces and shot histories.
+
+Spacewars' slope test also runs the shared chassis alongside its own
+4.4 m tank. On level ground and on both 0.35 rad slopes, both tanks kept
+support for all three seconds of driving. After two seconds of braking
+on the slopes the shared chassis still crept downhill at about 0.19 m/s,
+against 0.01 to 0.02 m/s for the larger tank. Both stayed within the
+guard's speed and rotation limits for the last half-second. Check drift
+on a rotating planet before switching the match to the smaller chassis.
 
 The wheel radius is 0.65 world units, versus the old decorative wheel radius of
 0.30. Suspension rests at 0.55 with ±0.22 travel; stiffness is 3,500, damping 300,

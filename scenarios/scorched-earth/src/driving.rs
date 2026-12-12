@@ -1,5 +1,6 @@
 use super::*;
 use engine_rapier::rover::RoverControl;
+use engine_rapier::tank::DRIVE_SPEED;
 use engine_rapier::world::SurfaceDrive;
 mod footing;
 mod support;
@@ -7,7 +8,6 @@ pub use footing::FootingTarget;
 mod goal;
 pub use goal::{GoalDecision, TravelGoal};
 
-const DRIVE_SPEED: f32 = 2.5;
 const DRIVE_ACCELERATION: f32 = 5.0;
 /// How far a tank driving at full speed rolls on once it brakes.
 pub(crate) const BRAKING_DISTANCE: f32 = DRIVE_SPEED * DRIVE_SPEED / (2.0 * DRIVE_ACCELERATION);
