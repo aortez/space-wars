@@ -798,12 +798,6 @@ impl TreeBed {
         let seed = tree && scene.seeds.contains(&t.organism);
         let mut drawn = Vec::new();
         let center = p(t.cell);
-        // How far a needle or cone has grown toward size three.
-        let grown = || {
-            let target = o.config.development_per_size.iter().sum::<u64>().max(1);
-            let progress = t.development.iter().sum::<u64>() as f32 / target as f32;
-            f32::from(t.size - 1) + progress
-        };
         match (tree, t.role) {
             // A seed lies on the soil above its cell.
             _ if seed => drawn.push((
@@ -835,7 +829,7 @@ impl TreeBed {
             // which lengthen as it matures. On the trunk's line it
             // stands upright.
             (true, Role::Shoot) => {
-                let grown = grown();
+                let grown = engine_rapier::tree::foliage_growth(t, &o.config);
                 let wood = parent(t.id);
                 let from = wood.map_or(center, |q| p(q.cell));
                 let (gx, gy) = if from == center {
@@ -873,13 +867,13 @@ impl TreeBed {
                 let top = parent(t.id).map_or(center.y + 0.5, |q| {
                     p(q.cell).y - 0.25 * f32::from(q.size).sqrt()
                 });
-                let length = 0.4 + 0.25 * grown();
+                let radii = engine_rapier::tree::cone_radii(t, &o.config);
                 drawn.push((
                     3,
                     oval(
-                        RenderPoint::new(center.x, top - 0.5 * length),
-                        0.12 + 0.12 * length,
-                        0.5 * length,
+                        RenderPoint::new(center.x, top - radii.y),
+                        radii.x,
+                        radii.y,
                         color,
                     ),
                 ));

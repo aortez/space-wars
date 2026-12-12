@@ -238,9 +238,9 @@ fn broken_wood_keeps_its_motion_and_only_its_share_of_the_stores() {
     assert_eq!(s.admit_evergreen(), Err(Unavailable::Residents));
 }
 
-fn seconds(s: &mut ClockState, n: usize) {
+fn plant_ticks(s: &mut ClockState, n: usize) {
     for _ in 0..n {
-        s.advance_plants(Duration::from_secs(1));
+        s.advance_plants(crate::grass::PLANT_INTERVAL);
     }
 }
 
@@ -249,21 +249,21 @@ fn a_short_drought_can_end_but_dead_wood_never_regrows() {
     let mut s = grown();
     advance(&mut s, 60);
     s.set_plant_conditions(0, [0; 2]);
-    seconds(&mut s, 8);
+    plant_ticks(&mut s, 8);
     let dry = s.evergreen().unwrap();
     s.set_plant_conditions(1000, [1000; 2]);
-    seconds(&mut s, 40);
+    plant_ticks(&mut s, 40);
     let wet = s.evergreen().unwrap();
     assert!(stores(&wet)[0] > stores(&dry)[0]);
     assert!(wet.paid_growth.iter().any(|&x| x > 0));
     s.set_plant_conditions(0, [0; 2]);
-    seconds(&mut s, 240);
+    plant_ticks(&mut s, 240);
     let dead = s.evergreen().unwrap();
     assert!(dead.biology.tissues.iter().all(|t| t.health == 0));
     assert!(!dead.anchors.is_empty());
     assert!(!dead.wood.is_empty() && dead.wood.iter().all(|b| !b.alive));
     s.set_plant_conditions(1000, [1000; 2]);
-    seconds(&mut s, 30);
+    plant_ticks(&mut s, 30);
     let still = s.evergreen().unwrap();
     assert_eq!(stores(&still), [0; 3]);
     assert_eq!(still.biology.ledger.maintenance, [0; 3]);
@@ -408,4 +408,99 @@ fn admission_on_an_occupied_site_leaves_the_other_owner_alone() {
     s.admit_evergreen().unwrap();
     advance(&mut s, 60);
     assert_eq!(s.arena_accounting().residents, 2);
+}
+
+#[test]
+fn planted_at_grade_with_one_step_per_six_seconds() {
+    let mut s = grown();
+    let floor = Layout::new(s.aspect_ratio()).floor_y;
+    let original = s.evergreen().unwrap();
+    assert!((original.plate.motion.position.y - floor).abs() < 0.001);
+    assert!((original.ball.mass - 56.).abs() < 0.01);
+    let soil = Frame::soil(s.arena.world().unwrap());
+    assert_eq!(soil.at.y + HALF.y, floor + 0.5);
+    assert_eq!(soil.at.y - HALF.y, floor - 6.5);
+    s.admit_soil();
+    s.plant_grass(100).unwrap();
+    advance(&mut s, 359);
+    read(&mut s, 35);
+    assert_eq!(s.evergreen().unwrap().age, original.age);
+    assert_eq!(s.plants().plants.observe().tick, 0);
+    advance(&mut s, 1);
+    let settled = s.evergreen().unwrap();
+    assert_eq!(settled.age, original.age + 1);
+    assert_eq!(s.plants().plants.observe().tick, 1);
+    assert!((settled.plate.motion.position.y - floor).abs() < 0.1);
+    assert_eq!((settled.breaks, settled.pulled), (0, 0));
+}
+
+/// Advance biology against the actual lamps, face and settled tree. Only
+/// the reading changes between samples. A separate test checks frame pacing.
+#[test]
+fn the_established_crown_survives_the_night_and_refills_in_daylight() {
+    for aspect in [16. / 9., 4. / 3., 5. / 3., 0.6] {
+        let mut s = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: aspect,
+                event_profile: ClockEventProfile::Off,
+                ..Default::default()
+            },
+            9,
+        );
+        let at = |s: &mut ClockState, minute: u64| {
+            let reading =
+                ClockReading::new(((minute / 60) % 24) as u8, (minute % 60) as u8, 0).unwrap();
+            ClockScenario::step(s, &[ClockAction::set_reading(reading)], Duration::ZERO);
+        };
+        at(&mut s, 22 * 60);
+        s.admit_evergreen().unwrap();
+        advance(&mut s, 60);
+        let needles = |t: &EvergreenState| {
+            t.biology
+                .tissues
+                .iter()
+                .filter(|t| t.role == Role::Shoot && t.health > 0)
+                .map(|t| t.id)
+                .collect::<Vec<_>>()
+        };
+        let original = s.evergreen().unwrap();
+        let per_minute = 60 / crate::grass::PLANT_INTERVAL.as_secs() as usize;
+        // The half-hour fades are part of the test. An intermediate lamp
+        // setting can leave just a few needles above the shade threshold.
+        for minute in 22 * 60..(24 + 6) * 60 + 30 {
+            at(&mut s, minute);
+            plant_ticks(&mut s, per_minute);
+        }
+        let dawn = s.evergreen().unwrap();
+        assert_eq!(needles(&dawn), needles(&original), "aspect {aspect}");
+        let low = stores(&dawn)[2];
+        assert!(low > 0 && low < stores(&original)[2], "{aspect}: {low}");
+        for minute in 390..450 {
+            at(&mut s, minute);
+            plant_ticks(&mut s, per_minute);
+        }
+        let day = s.evergreen().unwrap();
+        assert_eq!(needles(&day), needles(&original), "aspect {aspect}");
+        assert!(stores(&day)[2] > low);
+        assert_eq!(s.plants.optical_refusals, 0);
+        assert!(day.paid_growth.iter().all(|&amount| amount > 0));
+        let mut cones = day.biology.tissues.iter().filter(|t| t.role == Role::Cone);
+        assert_eq!(cones.clone().count(), 2);
+        assert!(cones.any(|t| t.size == 3));
+    }
+}
+
+#[test]
+fn switching_playback_preserves_fractional_plant_time() {
+    let mut s = grown();
+    let age = s.evergreen().unwrap().age;
+    s.advance_plants(Duration::from_secs(3));
+    assert_eq!(s.plants().pending_ns(), 500_000_000);
+    s.set_plant_playback(PlantPlayback::Preview16);
+    s.advance_plants(Duration::from_micros(31_250));
+    assert_eq!(s.evergreen().unwrap().age, age + 1);
+    s.set_plant_playback(PlantPlayback::Normal);
+    s.advance_plants(Duration::from_secs(6));
+    assert_eq!(s.evergreen().unwrap().age, age + 2);
+    assert_eq!(s.plants().pending_ns(), 0);
 }

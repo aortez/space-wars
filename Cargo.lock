@@ -1684,6 +1684,7 @@ dependencies = [
  "engine-common",
  "rand 0.9.4",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -5330,7 +5331,6 @@ dependencies = [
  "engine-water",
  "fontdue",
  "rand 0.9.4",
- "scenario-garden-lab",
  "scenario-scorched-earth",
  "serde",
  "serde_json",

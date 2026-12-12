@@ -15,24 +15,8 @@
 //! joined, through the wood it grew on, to roots that have not gone over:
 //! fallen wood lies where it fell.
 use super::*;
-use engine_material::{Beam, Connection, FailureMode, Material};
+pub use engine_rapier::tree::{CONE_SAIL, GRIP, NEEDLE_SAIL, ROOT_MASS, root_mass};
 
-/// The dirt's grip on a root, as the material of an anchor whose beam is the
-/// root's own section over one cell. It is a hundredth as stiff as wood and a
-/// twelfth as strong, so a root gives an eighth of a cell and then pulls out
-/// of the dirt, long before it would snap, and a loaded tree rocks on its
-/// roots before they let go. Dirt yields where wood snaps. An anchor's
-/// springs do not damp, so that the anchors share a load by where they hold:
-/// the dirt soaks up the plate's motion instead, by `DIRT_DAMPING`.
-pub const GRIP: Material = Material {
-    name: "grip",
-    density: 1.0,
-    stiffness: 3.7e3,
-    strength: 440.0,
-    toughness: 37.0,
-    damping: 0.0,
-    mode: FailureMode::Ductile,
-};
 /// A new root takes hold of the bed's dirt over this many seconds. Its
 /// anchor joins where its tree has carried it, and its hold moves at an even
 /// pace to where its cell lies in the bed, so a root grown while its tree
@@ -44,9 +28,6 @@ pub const GRIP_SECONDS: f32 = 4.0;
 /// plate whose roots of size 2 all grip loses its motion at 100 per second,
 /// besides the air's drag.
 pub const DIRT_DAMPING: f32 = 30.0;
-/// The mass of a root tissue per size: a cell's length of wood as wide as
-/// wood of its size.
-pub const ROOT_MASS: f32 = 0.15;
 /// Each wind's name and its push per unit of sail.
 pub const WINDS: [(&str, f32); 3] = [("calm", 0.0), ("breeze", 3.7), ("gale", 11.0)];
 /// The wind rises and drops by the gale's whole push in this many seconds,
@@ -55,10 +36,6 @@ pub const WIND_SECONDS: f32 = 3.0;
 /// The wind is still at the dirt and reaches its full push this many cells
 /// above it, so what lies on the dirt stays there.
 pub const WIND_RISE: f32 = 4.0;
-/// The sail a needle or cone tissue adds, per size, to the wood it grows on.
-/// A cell of the thinnest wood, side on, is 0.5.
-pub const NEEDLE_SAIL: f32 = 0.15;
-pub const CONE_SAIL: f32 = 0.05;
 /// A dead tree whose roots have turned this far from where they grew has
 /// gone over, and the wind no longer pushes it.
 pub const FALLEN: f32 = std::f32::consts::FRAC_PI_4;
@@ -181,29 +158,6 @@ fn rooted(o: &plants::Observation) -> BTreeMap<u64, Rooted<'_>> {
         }
     }
     trees
-}
-
-/// Mass and inertia about the seed for the whole plate of woody roots.
-pub fn root_mass(
-    at: impl Fn([i32; 2]) -> Vec2,
-    rest: Vec2,
-    roots: &[(&Tissue, Option<&Tissue>)],
-) -> ColliderMassProperties {
-    let parts: Vec<(f32, Vec2)> = roots
-        .iter()
-        .map(|(t, _)| (ROOT_MASS * f32::from(t.size), at(t.cell) - rest))
-        .collect();
-    let mass: f32 = parts.iter().map(|p| p.0).sum();
-    let center = parts.iter().fold(Vec2::ZERO, |sum, p| sum + p.1 * p.0) / mass;
-    let inertia = parts
-        .iter()
-        .map(|&(m, at)| m / 6.0 + m * (at - center).length_squared())
-        .sum();
-    ColliderMassProperties {
-        center,
-        mass,
-        inertia,
-    }
 }
 
 impl TreeBed {
@@ -345,7 +299,6 @@ impl TreeBed {
         let at = moved.map_or(rest, |m| m.apply(rest));
         let along = parent.map_or(Vec2::new(0.0, -1.0), |p| rest - self.at(p.cell));
         let axis = along.rotate_radians(moved.map_or(0.0, |m| m.turn()));
-        let width = 0.5 * f32::from(t.size).sqrt();
         let joint = JointId::new(plate.entity, JointRole::new(plate.joints + 1));
         let body = plate.body();
         self.world
@@ -356,8 +309,7 @@ impl TreeBed {
                     body,
                     at,
                     axis,
-                    connection: Connection::new(GRIP, Beam::new(width, width, 1.0))
-                        .expect("a root's beam"),
+                    connection: engine_rapier::tree::root_grip(t.size),
                 },
             )
             .expect("a fresh anchor between the dirt and a root plate");

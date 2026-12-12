@@ -1411,3 +1411,30 @@ fn a_grove_from_one_seed_replays_exactly() {
     assert!(a.last().unwrap().parents.len() >= 2);
     assert_eq!(a, b);
 }
+
+#[test]
+fn even_a_watered_tree_exhausts_its_last_charge_in_darkness() {
+    let config = grass::physiology();
+    let mut saved = grown_conifer();
+    for t in &mut saved.tissues {
+        t.stores[2] = config.maintenance(t.role, t.size)[2];
+    }
+    let mut plants = Plants::new(config, GROWN_SEED).unwrap();
+    let dark = Bed::new(&plants.observe(), (0, [1000; 2]));
+    plants.admit(&saved, ORIGIN, Some(SUPPORT), &dark).unwrap();
+    let full = total(&plants.observe())[2];
+    for i in 0..511 {
+        plants.tick(i, false, 1, &[], &dark).unwrap();
+    }
+    assert_eq!(total(&plants.observe())[2], full);
+    plants.tick(511, false, 1, &[], &dark).unwrap();
+    let depleted = plants.observe();
+    assert_eq!(depleted.ledger.maintenance[2], full);
+    assert_eq!(total(&depleted)[2], 0);
+    plants.tick(512, false, 1, &[], &dark).unwrap();
+    assert_eq!(plants.observe().ledger.unmet[2], full);
+    for i in 513..720 {
+        plants.tick(i, false, 1, &[], &dark).unwrap();
+    }
+    assert!(plants.observe().tissues.iter().all(|t| t.health == 0));
+}

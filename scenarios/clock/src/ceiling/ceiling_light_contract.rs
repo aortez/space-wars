@@ -13,6 +13,7 @@ fn fixture() -> ClockState {
         },
         4242,
     );
+    s.set_plant_playback(PlantPlayback::OnePerSecond);
     ClockScenario::step(
         &mut s,
         &[
@@ -389,6 +390,7 @@ fn ceiling_light_contract_readings_fonts_and_layouts_keep_paid_growth() {
                     },
                     4242,
                 );
+                s.set_plant_playback(crate::grass::PlantPlayback::OnePerSecond);
                 ClockScenario::step(
                     &mut s,
                     &[

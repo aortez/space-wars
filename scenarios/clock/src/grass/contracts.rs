@@ -29,6 +29,7 @@ fn fixture_in(aspect_ratio: f32, column: i32) -> ClockState {
         },
         215,
     );
+    s.set_plant_playback(PlantPlayback::OnePerSecond);
     ClockScenario::step(
         &mut s,
         &[ClockAction::set_reading(
@@ -197,6 +198,7 @@ fn clock_grass_contract_developed_shoots_do_not_return_after_drain_export() {
     let mut s = fixture();
     // Grow the drained patch alone before adding an unchanged bank resident.
     s.plants = ClockPlants::new(215);
+    s.set_plant_playback(PlantPlayback::OnePerSecond);
     s.set_plant_conditions(1000, [1000; 2]);
     s.plant_grass(160).unwrap();
     for _ in 0..240 {

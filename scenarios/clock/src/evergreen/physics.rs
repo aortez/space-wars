@@ -2,7 +2,7 @@
 //! dirt it touches. No connection goes to a floor or to the world.
 use super::*;
 use engine_material::{Beam, Connection, WOOD};
-use engine_rapier::tree::{TreeBody, measure};
+use engine_rapier::tree::{self as structure, TreeBody, measure};
 
 fn collider(body: BodyId) -> ColliderId {
     ColliderId::new(body.entity, ColliderRole::PRIMARY, 0)
@@ -11,8 +11,8 @@ fn dynamic(position: Vec2) -> BodySpec {
     BodySpec {
         kind: BodyKind::Dynamic,
         position,
-        linear_damping: bed::DRAG,
-        angular_damping: bed::DRAG,
+        linear_damping: structure::DRAG,
+        angular_damping: structure::DRAG,
         // The tree's island gets Garden Lab's eight solver iterations.
         additional_solver_iterations: 4,
         ..Default::default()
@@ -76,16 +76,21 @@ impl Evergreen {
     }
 
     pub(super) fn place(&mut self, world: &mut PhysicsWorld, origin: Vec2) {
+        let mass = 1.6 * 4. * HALF.x * HALF.y;
         let dirt = ColliderSpec {
-            density: 1.6,
+            mass_properties: Some(ColliderMassProperties {
+                center: SOIL_CENTER,
+                mass,
+                inertia: mass * HALF.length_squared() / 3.,
+            }),
             friction: 0.8,
-            ..ColliderSpec::cuboid(collider(BALL), HALF.x, HALF.y)
+            ..ColliderSpec::cuboid(collider(BALL), SURFACE.x, SURFACE.y)
         };
         assert!(world.insert_body(
             BALL,
             BodySpec {
                 kind: BodyKind::Dynamic,
-                position: origin + OFFSET,
+                position: origin + OFFSET - SOIL_CENTER,
                 ..Default::default()
             },
             &[dirt]
@@ -122,7 +127,7 @@ impl Evergreen {
                         && parents.get(&c.id).is_some_and(|p| p.id == t.id)
                 })
                 .collect();
-            let shape = bed::wood_shape(cell, t, parent, &on);
+            let shape = structure::wood_shape(cell, t, parent, &on);
             let foliage = on.into_iter().cloned().collect();
             if let Some(b) = self.wood.get_mut(&t.id) {
                 let changed = b.shape != shape || b.foliage != foliage;
@@ -208,13 +213,13 @@ impl Evergreen {
                 .any(|((t, _), old)| (t.id, t.size) != (old.id, old.size));
         if changed {
             let plate = ColliderSpec {
-                mass_properties: Some(bed::root_mass(cell, Vec2::ZERO, roots)),
+                mass_properties: Some(structure::root_mass(cell, Vec2::ZERO, roots)),
                 sensor: true,
                 collision_groups: CollisionGroups::NONE,
                 ..ColliderSpec::cuboid(collider(PLATE), 0.25, 0.25)
             };
             if self.roots.is_empty() {
-                let origin = Frame::of(world, BALL).point(-OFFSET);
+                let origin = Frame::soil(world).point(-OFFSET);
                 assert!(world.insert_body(PLATE, dynamic(origin), &[plate]));
             } else {
                 assert!(world.replace_colliders(PLATE, ColliderRole::PRIMARY, &[plate]));
@@ -236,7 +241,7 @@ impl Evergreen {
             false
         });
         let plate = Frame::of(world, PLATE);
-        let ball = Frame::of(world, BALL);
+        let ball = Frame::soil(world);
         for &(t, parent) in roots {
             let at = plate.point(cell(t.cell));
             if self.anchors.contains_key(&t.id)
@@ -249,7 +254,6 @@ impl Evergreen {
                 .map(|i| JointId::new(PLATE.entity, JointRole::new(i)))
                 .find(|j| !world.contains_joint(*j))
                 .unwrap();
-            let width = 0.5 * f32::from(t.size).sqrt();
             let axis = parent
                 .map_or(-Vec2::Y, |p| cell(t.cell) - cell(p.cell))
                 .rotate_radians(plate.angle);
@@ -261,8 +265,7 @@ impl Evergreen {
                         body: PLATE,
                         at,
                         axis,
-                        connection: Connection::new(bed::GRIP, Beam::new(width, width, 1.))
-                            .unwrap(),
+                        connection: structure::root_grip(t.size),
                     },
                 )
                 .expect("root inside dirt");
@@ -311,7 +314,7 @@ impl Evergreen {
         }
         // The rest of the owner leaves together. A standing dead tree
         // still holds the claim, as does its root ball without the trunk.
-        Frame::of(world, BALL).at.y + HALF.length() < below
+        Frame::soil(world).at.y + HALF.length() < below
             && Frame::of(world, PLATE).at.y + 7. < below
             && self.wood.values().all(|b| {
                 world

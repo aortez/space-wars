@@ -244,7 +244,7 @@ fn clock_state_publishes_the_arena_and_why_it_refuses_an_event() {
 }
 
 #[test]
-fn both_adapters_draw_the_evergreen_and_its_root_ball_at_room_scale() {
+fn both_adapters_draw_the_evergreen_at_grade_and_hide_buried_roots() {
     for (name, viewport) in [
         ("hyperpixel", Viewport::new(800., 480.)),
         ("picade", Viewport::new(1024., 768.)),
@@ -263,10 +263,28 @@ fn both_adapters_draw_the_evergreen_and_its_root_ball_at_room_scale() {
         };
         let background = plain.render_frames(RenderBackend::Vector, viewport);
         let tree = run.state.evergreen().unwrap();
-        assert!(paths(&frames) >= paths(&background) + tree.wood.len() + tree.anchors.len() + 1);
+        let shoots = tree
+            .biology
+            .tissues
+            .iter()
+            .filter(|t| t.role == engine_core::plants::Role::Shoot)
+            .count();
+        assert!(paths(&frames) >= paths(&background) + tree.wood.len() + shoots + 1);
         let pixels = raster(&frames[0], viewport);
         let bare = raster(&background[0], viewport);
         let scale = viewport.height / scenario_clock::room_height(viewport.aspect_ratio());
+        // A cross section of the bank through the roots looks like the
+        // undisturbed floor in the ordinary view.
+        let at = tree.plate.motion.position;
+        let row = (viewport.height * 0.5 - (at.y - 3.) * scale) as usize;
+        let x = (viewport.width * 0.5 + at.x * scale) as usize;
+        let i = row * pixels.width() as usize + x;
+        let r = (2. * scale) as usize;
+        assert_eq!(
+            pixels.as_slice()[i - r..=i + r],
+            bare.as_slice()[i - r..=i + r],
+            "{name}"
+        );
         for part in [&tree.ball, tree.wood.last().unwrap()] {
             let center = part.motion.position;
             let x = viewport.width * 0.5 + center.x * scale;

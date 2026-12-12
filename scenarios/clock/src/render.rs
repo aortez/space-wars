@@ -338,7 +338,7 @@ fn compose(state: &ClockState) -> RenderFrame {
         chess::render(&mut frame, visit, &state.chess);
     }
     if let (Some(tree), Some(world)) = (&state.evergreen, state.arena.world()) {
-        tree.draw(world, &mut frame);
+        tree.draw(world, &mut frame, state.config.grass_inspection);
     }
     for fixture in state.arena_fixtures() {
         for ball in &fixture.balls {

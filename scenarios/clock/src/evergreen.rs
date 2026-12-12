@@ -13,8 +13,8 @@ use engine_core::{
         tree::{self, Conifer, Tree},
     },
 };
+use engine_rapier::tree::Shape as WoodShape;
 use engine_rapier::world::*;
-use scenario_garden_lab::tree_bed::{self as bed, WoodShape};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod biology;
@@ -44,6 +44,11 @@ const BALL: BodyId = body(0);
 const PLATE: BodyId = body(1);
 const HALF: Vec2 = Vec2::new(2.5, 3.5);
 const OFFSET: Vec2 = Vec2::new(0., -3.);
+/// The root collar is at grade. Only the half-meter of soil above it
+/// meets the floor, other residents and water. The remaining depth lives
+/// below the bank, with the mass and anchors of the entire soil volume.
+const SURFACE: Vec2 = Vec2::new(HALF.x, (HALF.y + OFFSET.y) * 0.5);
+const SOIL_CENTER: Vec2 = Vec2::new(0., SURFACE.y - HALF.y);
 const fn body(slot: usize) -> BodyId {
     BodyId::new(
         PhysicsId::new(EVERGREEN.start + slot as u64),
@@ -65,6 +70,13 @@ impl Frame {
         Self {
             at: motion.position,
             angle: motion.angle,
+        }
+    }
+    fn soil(world: &PhysicsWorld) -> Self {
+        let surface = Self::of(world, BALL);
+        Self {
+            at: surface.point(SOIL_CENTER),
+            ..surface
         }
     }
     fn point(self, v: Vec2) -> Vec2 {
@@ -152,7 +164,7 @@ impl ClockState {
         // The top fits below the cabinet face. On shallower displays
         // the gap between the hours stays clear even with all cells lit.
         let outside = layout.bounds_min.x + layout.frame_width + 8.;
-        let x = if layout.floor_y + 22.0 > layout.digit_band()[0]
+        let x = if layout.floor_y + 16.0 > layout.digit_band()[0]
             && outside + 7. > layout.face_origin.x
         {
             layout.digit_origin(1).x - layout.pitch * 0.5
@@ -171,7 +183,7 @@ impl ClockState {
         let mut owners = self.arena_owners();
         owners.push(Owner::Evergreen);
         self.arena.admit(&owners)?;
-        let origin = Vec2::new(x, layout.floor_y + HALF.y - OFFSET.y);
+        let origin = Vec2::new(x, layout.floor_y);
         // Admission starts clear of the current course, actors and
         // residents. A trial at an occupied site never edits their world.
         if self.arena.world().is_some_and(|world| {
@@ -218,9 +230,9 @@ impl ClockState {
         };
         Some(EvergreenState {
             imported: tree.imported.clone(),
-            age: bed::GROWN_TICK + biology.tick,
+            age: tree::GROWN_TICK + biology.tick,
             paid_growth: tree.growth,
-            ball: part(BALL, None, HALF, false, false),
+            ball: part(BALL, None, SURFACE, false, false),
             plate: part(
                 PLATE,
                 Some(tree.imported.tissues[0]),
@@ -267,7 +279,7 @@ impl Evergreen {
         }
         engine_common::ClockEvergreen {
             organism: self.imported.organism,
-            age: bed::GROWN_TICK + o.tick,
+            age: tree::GROWN_TICK + o.tick,
             living: o.tissues.iter().filter(|t| t.health > 0).count(),
             tissues: o.tissues.len(),
             wood: self.wood.len(),
@@ -291,9 +303,9 @@ impl Evergreen {
         config.max_tissues = MAX_TISSUES;
         // Every broken hinge may leave a separate living fragment.
         config.max_organisms = MAX_WOOD + 1;
-        let mut plants = Plants::new(config, bed::GROWN_SEED).unwrap();
+        let mut plants = Plants::new(config, tree::GROWN_SEED).unwrap();
         let tree = Tree::new(tree::Traits::default(), [0, 0], [0, 1], support).unwrap();
-        let saved = bed::grown_conifer();
+        let saved = tree::grown_conifer();
         if saved.policy != tree::POLICY
             || saved
                 .tissues

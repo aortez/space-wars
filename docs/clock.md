@@ -599,7 +599,9 @@ By day, with a clear path, the resting lamp and room light together give the
 grass along its corridor at least the 500 a full patch needs on the cabinet,
 HyperPixel and portrait displays. A very tall room can put the floor beyond
 that threshold. On a 1:4 display the light travels over 540 m to the floor.
-In the original lighting measurements, in the 12:34 reference at 800×480 every one of its 18 shoots keeps
+The original lighting measurements below use the reference pace of one plant
+step per second. The shelf now takes [six seconds per step](#an-evergreen-on-the-left-bank).
+In the 12:34 reference at 800×480 every one of its 18 shoots keeps
 full health for four minutes after the ceiling closes, where without the lamps
 they are all gone within three ([sunlight opportunity](clock-ceiling.md)). In
 a one-off run on for two hours at 12:34, the patch stayed as it was when the
@@ -6698,9 +6700,9 @@ SPACEWARS_CLOCK_ARENA_FIXTURE=evergreen cargo run --release -p engine-client
 spacewars-cli clock state --json
 ```
 
-![The tree standing on its root ball beside the Clock face](screenshots/clock/evergreen-picade.png)
+![The evergreen rooted in the bank beside the Clock face](screenshots/clock/evergreen-picade.png)
 
-The same tree is 22 m tall including the dirt on the
+The same tree stands about 15 m above ground on the
 [HyperPixel](screenshots/clock/evergreen-hyperpixel.png),
 [wide](screenshots/clock/evergreen-wide.png) and
 [portrait](screenshots/clock/evergreen-portrait.png) layouts. The pictures
@@ -6720,24 +6722,39 @@ living and retained tissue, anchors, breaks, fallen wood and immersion.
 `ClockState::evergreen()` adds the tissue graph and each part's body ID,
 pose, velocity, dimensions and mass.
 
-**What holds it up.** A cohesive 5 m by 7 m block contains the roots, one
-meter deep into the scene. It weighs 56 tonnes at 1.6 tonnes per cubic
-meter. Each root grips this moving body through Garden Lab's finite
-material connection. The block rests on the actual floor and can slide,
-tip or fall. Closing a drain adds no anchor. Only roots still in the
-block that have not pulled out take up nutrients and water. No root
-anchors to the floor beneath the block. During wet events the existing
-pool model supplies buoyancy and drag to the dirt and wood.
+**What holds it up.** The trunk starts at floor level. The roots occupy a
+5 m wide, 7 m high volume of soil, 6.5 m below grade and 0.5 m above.
+Its full mass of 56 tonnes, center of mass and inertia travel with the
+bank. Clock models contact at the exposed half-meter of soil. That is
+the part that can slide, tip or fall with a panel and displace water.
+The buried portion supplies roots and holds their anchors without a
+second collision surface inside the floor. Closing a drain adds no
+anchor. Only roots still gripping the soil take up nutrients and water.
+Set `SPACEWARS_CLOCK_GRASS_INSPECT=1` to see the buried roots in cutaway.
+The two hosts use the same root grip, wood section, mass and drag in
+`engine_rapier::tree`.
 
 **What changes.** The same Clock timer advances the tree and the floor
-plants, once a second or at 16× preview speed. Both see the room, ceiling
-and lamps and each other's shade before that second's growth. The conifer
-brain senses the plate's balance and each connection's load. In the dim
-room some tissue dies. Restoring light and supplies can support new paid
-growth while tissue survives. Completely dead wood retains its hinges,
-mass and any surviving root anchors. Broken branches keep their motion
-and their share of the stores. The arena still steps once per moving
-frame. A pause advances neither timer.
+plants once every six unpaused seconds, or 600 steps per hour. Garden Lab
+keeps its own pace. Clock's reference experiments run at one step per
+second and preview runs at 16 steps per second. A step always buys the
+same amount of biological time. Changing speed keeps a partial step.
+The tree and floor plants see each other's shade before either grows.
+
+The conifer senses the plate's balance and each connection's load. Its
+[low-light response](plants.md#rest-in-low-light) lets it draw on stored
+energy overnight. The Clock test holds the settled tree still, advances
+the reading minute by minute from 22:00 to 07:30, and runs ten plant
+steps per minute. It checks both half-hour fades and all eight hours at
+night output. All 36 original needle clusters survived in the four
+layouts above. Each tree drew down its energy reserves overnight, then
+refilled them and paid for growth. In the midday experiment at 12:34 a
+second cone appeared and both cones ripened within 20 simulated minutes.
+
+A real impact, a lost anchor or a long drought can still kill tissue.
+Completely dead wood retains its hinges, mass and any surviving root
+anchors. Broken branches keep their motion and their share of the stores.
+The arena still steps once per moving frame. A pause advances neither timer.
 
 **Limits.** One claim covers the ball, sensor plate, live wood and all
 fragments. A second admission returns `residents`, even after death.
@@ -6765,7 +6782,7 @@ cargo test --locked --profile ci -p engine-client --bin engine-client -- evergre
 cargo test --locked --profile ci -p scenario-clock --lib idle_evergreen_cost -- --ignored --nocapture --test-threads=1
 ```
 
-On an AMD Ryzen 7 9800X3D workstation with Linux and Rust 1.89.0, the
+Before burial, on an AMD Ryzen 7 9800X3D workstation with Linux and Rust 1.89.0, the
 `ci` profile took a median 124 µs per Clock tick with the tree, including
 57 µs in the arena step. Bare Clock took 3.5 µs. These are the medians
 of five runs of 1,800 ticks after 120 warm-up ticks at 4∶3, Clock seed 9,

@@ -20,6 +20,7 @@ fn clock(seed: u64, hour: u8, minute: u8) -> ClockState {
         },
         seed,
     );
+    state.set_plant_playback(grass::PlantPlayback::OnePerSecond);
     read(&mut state, hour, minute);
     state
 }
