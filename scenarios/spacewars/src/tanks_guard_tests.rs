@@ -1273,6 +1273,8 @@ fn a_guard_chooses_by_the_power_its_rounds_have_scaled() {
     let ship = Some(ShotBody::Ship(0));
     let mut rewritten = Vec::new();
     let hang = |state: &mut SpacewarsState, _| {
+        // Keep the alternative available for the full choice test.
+        state.physics.tanks.actors.get_mut(&other).unwrap().health = TANK_HEALTH;
         hang_ship(state, 2.0, 17.25);
         let Some(id) = state.tank_guard(guard).unwrap().pending else {
             return;
@@ -1535,7 +1537,8 @@ fn a_guard_on_a_planet_that_orbits_the_sun_learns_from_each_round() {
             &mut state,
             guard,
             2400,
-            |_| {},
+            // Keep the target for all four lessons, even after three hits.
+            |state| state.physics.tanks.actors.get_mut(&target).unwrap().health = TANK_HEALTH,
             |_, lessons| lessons.len() >= 4,
         );
         assert_eq!(lessons.len(), 4, "{orbit}: {lessons:?}");
@@ -3030,13 +3033,14 @@ fn a_guard_strikes_a_tank_clear_of_a_ship_beside_its_tank() {
         fly(state, Vec2::new(-9.0, 8.0), Vec2::ZERO);
         park(state, 1);
     };
-    let (rounds, _) = engage(&mut state, guard, ShotBody::Tank(guard), 600, hanging);
+    let (rounds, _) = engage(&mut state, guard, ShotBody::Tank(far), 600, hanging);
     let at_far = rounds
         .iter()
         .all(|&(target, _)| target == Some(ShotBody::Tank(far)));
     assert!(rounds.len() >= 2 && at_far, "{rounds:?}");
+    // The far tank may already have broken up.
+    assert!(rounds.iter().any(|&(_, struck)| struck), "{rounds:?}");
     let health = |tank| state.tank_snapshot(tank).unwrap().health;
-    assert!(health(far) < TANK_HEALTH, "{rounds:?}");
     assert_eq!(health(near), TANK_HEALTH, "{rounds:?}");
     assert_eq!(health(guard), TANK_HEALTH, "{rounds:?}");
 }
@@ -3613,16 +3617,21 @@ fn a_guard_fights_a_driving_tank_where_it_stands() {
     hold_post(&mut state, guard);
     let mut fastest = 0.0f32;
     let driving = |state: &mut SpacewarsState, tick: usize| {
+        let Some(motion) = state.shot_target_motion(ShotBody::Tank(other)) else {
+            // The guard can destroy the moving target before the run ends.
+            assert!(state.tank_snapshot(other).is_none());
+            return;
+        };
         let drive = if (tick / 100) % 2 == 0 { -1.0 } else { 1.0 };
         let command = TankCommand {
             drive,
             ..TankCommand::default()
         };
         assert!(state.command_tank(other, command));
-        let motion = state.shot_target_motion(ShotBody::Tank(other)).unwrap();
         fastest = fastest.max(motion.velocity.length());
     };
-    let (_, seen) = engage(&mut state, guard, ShotBody::Tank(other), 600, driving);
+    let (rounds, seen) = engage(&mut state, guard, ShotBody::Tank(other), 600, driving);
+    assert!(rounds.iter().any(|&(_, struck)| struck), "{rounds:?}");
     assert!(fastest > 2.0, "{fastest}");
     let at = Some(ShotBody::Tank(other));
     assert!(seen.iter().filter(|seen| seen.target == at).count() > 300);

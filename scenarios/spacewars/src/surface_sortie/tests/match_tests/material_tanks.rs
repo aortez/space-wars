@@ -105,11 +105,11 @@ fn shine(state: &mut SurfaceSortieState) {
     SurfaceSortieScenario::step(state, &[action], Duration::from_nanos(16_666_667));
 }
 
-/// A round costs a fresh tank 14.14 and fails it on the eighth hit, which
+/// A round costs a fresh tank 21.99 and fails it on the fifth hit, which
 /// destroys it. Each hit names the seat whose round it was, or no side for a
 /// round no seat fired.
 #[test]
-fn rounds_fail_a_tank_on_the_eighth_hit_and_name_the_seat_that_fired() {
+fn rounds_fail_a_tank_on_the_fifth_hit_and_name_the_seat_that_fired() {
     let (mut state, tank) = fixture();
     let target = MechanicalEntity::Tank(tank.entity());
     // A round shoves a tank about 13 u/s. So the tank is held where it was
@@ -163,11 +163,11 @@ fn rounds_fail_a_tank_on_the_eighth_hit_and_name_the_seat_that_fired() {
             break;
         }
     }
-    // Twice a ship's four, each but the last costing the same.
-    assert_eq!(hits.len(), 8, "{hits:?}");
-    let full = &hits[..7];
+    // One hit beyond a ship's four, each but the last costing the same.
+    assert_eq!(hits.len(), 5, "{hits:?}");
+    let full = &hits[..4];
     assert!(
-        full.iter().all(|hit| (hit - 14.14).abs() < 0.01),
+        full.iter().all(|hit| (hit - 21.99).abs() < 0.01),
         "{hits:?}"
     );
     assert!(state.world.tank_snapshot(tank).is_none());
@@ -225,7 +225,7 @@ fn a_blast_charges_a_tank_beside_it_as_a_round_and_names_the_seat_that_fired() {
     assert_eq!(last.tick, state.world.tick);
 }
 
-/// From 40 units off, the laser fails a tank in 9.33 seconds, sooner than the
+/// From 40 units off, the laser fails a tank in 6.0 seconds, sooner than the
 /// 13.87 it takes to fail a ship's hull. A round's work grows with the depth
 /// of plate behind the face it strikes, and a beam's does not.
 #[test]
@@ -249,7 +249,7 @@ fn the_laser_fails_a_tank_and_names_the_seat_that_fired() {
         );
     }
     let seconds = (state.world.tick - start) as f32 / 60.0;
-    assert!((seconds - 9.33).abs() < 0.05, "{seconds}");
+    assert!((seconds - 6.0).abs() < 0.05, "{seconds}");
     let last = last_damage(&state, tank).unwrap();
     assert_eq!(last.cause, TankDamageCause::Laser);
     assert_eq!(last.source, Some(FIRST_SEAT));
@@ -539,7 +539,7 @@ fn settling_driving_braking_bumps_and_hops_cost_a_tank_nothing() {
     }
 }
 
-/// A tank thrown down onto the planet at 50 u/s loses 12.89, what its charges
+/// A tank thrown down onto the planet at 50 u/s loses 20.05, what its charges
 /// priced, and its last hit names a contact and no side.
 #[test]
 fn a_hard_landing_wears_a_tank_by_what_its_charges_priced() {
@@ -558,7 +558,7 @@ fn a_hard_landing_wears_a_tank_by_what_its_charges_priced() {
             .sum::<f32>();
     }
     let lost = TANK_HEALTH - health(&state, tank);
-    assert!((lost - 12.89).abs() < 0.01, "{lost}");
+    assert!((lost - 20.05).abs() < 0.01, "{lost}");
     assert!((lost - charged).abs() < 1.0e-3, "{lost} {charged}");
     let last = last_damage(&state, tank).unwrap();
     assert_eq!(last.cause, TankDamageCause::Contact);

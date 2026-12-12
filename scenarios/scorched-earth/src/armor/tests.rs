@@ -280,7 +280,7 @@ fn a_shell_stopped_by_terrain_reports_its_hit_without_charging_it() {
 #[test]
 fn a_tank_is_as_thick_as_the_blast_front_is_deep() {
     // A tank thinner than the front would let part of every blast past it.
-    assert_eq!(TANK_THICKNESS, cannon::BLAST.height);
+    assert_eq!(ARMOR_SECTION.thickness, cannon::BLAST.height);
 }
 
 #[test]

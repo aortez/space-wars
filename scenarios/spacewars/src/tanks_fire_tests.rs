@@ -540,10 +540,13 @@ fn a_direct_hit_and_a_blast_name_the_side_of_the_tank_that_fired() {
             panic!("{shooter:?} {blasts:?}");
         };
         assert_eq!(blast.side, Some(shooter));
-        // The hit itself is charged after its blast.
-        let last = state.tank_snapshot(victim).unwrap().last_damage.unwrap();
+        // The impact and burst each cost armor once, in that order.
+        let victim = state.tank_snapshot(victim).unwrap();
+        assert!(shot > 0.0 && blast.health > 0.0);
+        assert!((TANK_HEALTH - victim.health - shot - blast.health).abs() < 1.0e-4);
+        let last = victim.last_damage.unwrap();
         assert_eq!(last.cause, TankDamageCause::Round);
-        assert_eq!(last.amount, shot);
+        assert_eq!(last.amount, blast.health);
         assert_eq!(last.source, Some(shooter));
         // Lobbed at 45°, it clears the other tank's hull by more than a unit,
         // comes down about 3 units past it and bursts on the ground, and its

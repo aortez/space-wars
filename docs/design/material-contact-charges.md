@@ -383,8 +383,10 @@ and the probe below gives its reasons.
   [weapon sources](material-sources.md#spacewars-bodies), at a fixed depth:
   the health it brought into the step, less what the step's earlier impacts
   consumed. A hull meets others with a radius of 1, an estimate. A pilot meets
-  them with the capsule's radius, each of a rover's or a tank's bodies with
-  its wheels' 0.75, and debris with its own radius. The sun and the planets
+  them with the capsule's radius, each rover body with its wheels' 0.75,
+  and debris with its own radius. Tanks use Scorched's rule. The hull
+  meets other bodies at a corner of radius 0.5 m and each wheel at its
+  own radius, currently 0.75 m in Spacewars. The sun and the planets
   are rock as a half-space, with their own radius, holding as much as a
   region can so that nothing wears them.
 - **Shielding.** The sun and the planets are always shielded. So are a pod

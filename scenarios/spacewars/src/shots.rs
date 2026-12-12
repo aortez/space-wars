@@ -6,8 +6,8 @@
 //! and its source charges that body's region by the impact law: the shell's
 //! mass and speed against the body's motion, and the shell's own material
 //! against the body's. The body's [`HealthMap`] turns that work into the health
-//! it costs. The contact rules take that health where they took a shell's
-//! damage, so a hit's records and deaths follow as before. Its sparks keep the
+//! it costs. A tank takes the hit and burst in delivery order. For the other
+//! bodies the contact rules take the hit's health. Its sparks keep the
 //! old shell's size, so a hit that costs nothing still throws them.
 //!
 //! A shell's first hard contact stops it. Whatever it meets outside the
@@ -176,6 +176,23 @@ pub(super) fn settle(
         let shell = bodies.debris(source);
         shell.is_some_and(|shell| shell.tank_round.is_some())
     };
+    // A tank shares one armor region across the hit and burst. Apply them
+    // in delivery order, including the last bit of health when the region
+    // fails. Subtracting the two rounded amounts in reverse can leave a
+    // tank alive after the material has run out.
+    let mut charge = |source: u64, key: u64, work: f32, failed: bool| {
+        let health = bodies.health(key).map_or(0.0, |(map, _)| map.health(work));
+        let Some(id) = physics.tanks.by_entity(key) else {
+            return health;
+        };
+        let damage = tanks::TankDamage {
+            tick: state.tick + 1,
+            cause: tanks::TankDamageCause::Round,
+            amount: if failed { tanks::TANK_HEALTH } else { health },
+            source: bodies.debris(source).and_then(|shell| shell.side()),
+        };
+        physics.tanks.damage(id, damage)
+    };
     for event in events {
         match event {
             WeaponEvent::Stopped { source, body, .. } if round(source) => {
@@ -188,9 +205,7 @@ pub(super) fn settle(
                 outcome,
             } => {
                 // The shot is slot 0 of its hard hit and the body slot 1.
-                let health = bodies
-                    .health(key)
-                    .map_or(0.0, |(map, _)| map.health(outcome.consumed[1]));
+                let health = charge(source, key, outcome.consumed[1], outcome.failed[1]);
                 if let Some(target) = physics::classify_entity(entity) {
                     shot_hits.insert(source, ShotHit { target, health });
                 }
@@ -247,9 +262,7 @@ pub(super) fn settle(
             } => {
                 // The body is slot 0 of a blast's share, which follows the
                 // blast's burst.
-                let health = bodies
-                    .health(key)
-                    .map_or(0.0, |(map, _)| map.health(outcome.consumed[0]));
+                let health = charge(source, key, outcome.consumed[0], outcome.failed[0]);
                 if let (Some(target), Some(&center)) =
                     (physics::classify_entity(entity), centers.get(&source))
                 {
@@ -372,10 +385,9 @@ fn carry_pushes(
     }
 }
 
-/// Charges each body a blast reached what its share cost it, by the rules
-/// that charge a laser's hit: a ship its life, and a rover, a tank or a piece
-/// of debris its health. A match's pods and pilots on foot take theirs from
-/// the match rules.
+/// Charges ships, rovers and debris for their shares of a blast. Tanks
+/// already took theirs in delivery order. A match's pods and pilots on
+/// foot take theirs from the match rules.
 fn charge_blasts(state: &mut SpacewarsState) {
     for at in 0..state.blast_hits.len() {
         let hit = state.blast_hits[at];
@@ -397,18 +409,6 @@ fn charge_blasts(state: &mut SpacewarsState) {
                 if let Some(rover) = state.rovers.iter_mut().find(|rover| rover.id == id) {
                     rover.apply_damage(hit.health);
                 }
-            }
-            MechanicalEntity::Tank(entity) => {
-                let Some(id) = state.physics.tanks.by_entity(entity) else {
-                    continue;
-                };
-                let damage = tanks::TankDamage {
-                    tick: state.tick + 1,
-                    cause: tanks::TankDamageCause::Round,
-                    amount: hit.health,
-                    source: hit.side,
-                };
-                state.physics.tanks.damage(id, damage);
             }
             MechanicalEntity::Debris(id) => {
                 if let Some(debris) = state.debris.iter().position(|item| item.physics_id == id) {

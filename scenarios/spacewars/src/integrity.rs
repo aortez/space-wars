@@ -30,16 +30,13 @@
 //! pod's hull, as the old laser did. A round closing at 300 still kills one on
 //! the first hit, but one closing slower than about 236 does not.
 //!
-//! A tank's armor is plate as deep as a hull's around its chassis, in the
-//! reference armor with only its toughness raised (#238). In the same fixture,
-//! with the tank held still before each round, a round fails a fresh tank on
-//! the eighth hit, twice the ship's four. A round's work grows with the depth
-//! of plate behind the face it strikes and a beam's does not, so the laser
-//! fails a tank sooner than a ship. Armor is stronger than planet rock, so a
-//! tank's settling, driving, bumps and hops cost it nothing, though a hard
-//! enough crash does.
+//! A tank carries the same armor as Scorched Earth and Clock. The chassis
+//! and wheels share one region. Spacewars stores its integrity as health
+//! and records the cause and side of the last damage.
 use super::*;
-use engine_material::{ARMOR, HULL, Material, ROCK, Region, SHELL, SOFT_TISSUE, Section};
+use engine_material::{HULL, Material, ROCK, Region, SHELL, SOFT_TISSUE, Section};
+use engine_rapier::tank;
+pub use engine_rapier::tank::ARMOR as TANK_ARMOR;
 use surface_sortie::match_rules::{PILOT_HEALTH, POD_HULL_HEALTH};
 use tanks::TANK_HEALTH;
 
@@ -64,10 +61,6 @@ const SHIP_HEALTH: f32 = 100.0;
 const POD_HULL_VOLUME: f32 = POD_HULL_PERIMETER * PLATE_DEPTH * POD_THICKNESS;
 /// A rover built with `ROVER_LIFE_MAX` health has this much hull.
 const ROVER_HULL_VOLUME: f32 = ROVER_HULL_PERIMETER * PLATE_DEPTH * THICKNESS;
-/// Perimeter of a tank's chassis, `wu`.
-const TANK_CHASSIS_PERIMETER: f32 = 11.2;
-/// A tank placed with `TANK_HEALTH` health has this much armor.
-const TANK_ARMOR_VOLUME: f32 = TANK_CHASSIS_PERIMETER * PLATE_DEPTH * THICKNESS;
 /// A pilot is as deep into the screen as the capsule is wide.
 const PILOT_THICKNESS: f32 = 2.0 * spaceling_geometry::RADIUS;
 /// Area of the pilot's capsule, `wu^2`.
@@ -108,14 +101,6 @@ pub const ASTEROID_ROCK: Material = Material {
     name: "asteroid rock",
     toughness: 1_750.0,
     ..ROCK
-};
-/// A tank's armor: the reference armor's stiffness and strength, tough enough
-/// that a supplied round fails a fresh tank on the eighth hit in the match
-/// tests' fixture, twice a ship's four.
-pub const TANK_ARMOR: Material = Material {
-    name: "tank armor",
-    toughness: 13_000.0,
-    ..ARMOR
 };
 
 /// A body's material at full health, and the health that stands for it. A hull
@@ -174,12 +159,12 @@ impl HealthMap {
         }
     }
 
-    /// A tank's armor: plate around the chassis, as deep as a hull's.
+    /// The shared tank's armor, independent of the chassis a scenario fields.
     pub fn tank_armor() -> Self {
         Self {
             material: TANK_ARMOR,
-            section: Section::new(THICKNESS, PLATE_DEPTH),
-            volume: TANK_ARMOR_VOLUME,
+            section: tank::ARMOR_SECTION,
+            volume: tank::ARMOR_VOLUME,
             full_health: TANK_HEALTH,
         }
     }
@@ -361,17 +346,14 @@ mod tests {
         let chassis = 4.0 * (rover.chassis_half_width + rover.chassis_half_height);
         assert!((chassis - ROVER_HULL_PERIMETER).abs() < 1.0e-5);
         let tank = physics::tank_spec();
-        let chassis = 4.0 * (tank.chassis_half_width + tank.chassis_half_height);
-        assert!((chassis - TANK_CHASSIS_PERIMETER).abs() < 1.0e-5);
         // Plate on the chassis's top and its bottom leaves room between them.
-        assert!(PLATE_DEPTH < tank.chassis_half_height);
+        assert!(tank::ARMOR_SECTION.depth < tank.chassis_half_height);
         assert!((PILOT_AREA - 0.250_686).abs() < 1.0e-5);
         // Each section is the plate or tissue the volume counts.
         let hulls = [
             (HealthMap::ship_hull(SHIP_HEALTH), SHIP_HULL_PERIMETER),
             (HealthMap::pod_hull(), POD_HULL_PERIMETER),
             (HealthMap::rover_hull(ROVER_LIFE_MAX), ROVER_HULL_PERIMETER),
-            (HealthMap::tank_armor(), TANK_CHASSIS_PERIMETER),
         ];
         for (map, perimeter) in hulls {
             let plate = perimeter * map.section.depth * map.section.thickness;
@@ -382,13 +364,29 @@ mod tests {
     }
 
     #[test]
+    fn tank_health_accounts_for_the_same_work_as_the_duel() {
+        let map = HealthMap::tank_armor();
+        let mut armor = tank::armor();
+        assert_eq!(map.section, tank::ARMOR_SECTION);
+        assert_eq!(map.region(TANK_HEALTH), Some(armor));
+        let mut health = TANK_HEALTH;
+        for work in [625.0, 7_891.25, 3_000.0, 30_000.0] {
+            let unspent = armor.absorb(work).unwrap();
+            health = (health - map.health(work - unspent)).max(0.0);
+            assert!((health - armor.normalized_health()).abs() < 1.0e-5);
+            let restored = map.region(health).unwrap();
+            assert!((restored.remaining_precise() - armor.remaining_precise()).abs() < 0.005);
+        }
+        assert!(armor.failed());
+    }
+
+    #[test]
     fn calibration_changes_only_toughness() {
         for (calibrated, reference) in [
             (SHIP_HULL, HULL),
             (POD_HULL, HULL),
             (PILOT_TISSUE, SOFT_TISSUE),
             (ASTEROID_ROCK, ROCK),
-            (TANK_ARMOR, ARMOR),
         ] {
             let restored = Material {
                 name: reference.name,
@@ -415,7 +413,7 @@ mod tests {
                 358.4,
                 (2.0, 0.2),
             ),
-            (HealthMap::tank_armor(), 58_240.0, 582.4, (2.0, 0.2)),
+            (HealthMap::tank_armor(), 37_440.0, 374.4, (2.0, 0.2)),
             (asteroid(3.0).health_map(), 13_195.0, 1_400.0, (2.0, 1.0)),
             (shell().health_map(), 4_712.4, 4_712.4, (2.0, 2.0)),
             (round().health_map(), 375.0, 375.0, (2.0, 2.0)),
