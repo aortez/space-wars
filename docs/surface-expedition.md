@@ -469,10 +469,14 @@ plan at which:
   has moved less than a quarter unit along the ground in 30 ticks, counted from
   the move's start, as against ground it can't climb, however it shakes. Then
   the guard makes no move that way until the tank stands a unit from there;
-- the tank stands 12 along the ground from its post, where it first settled
-  under the guard, in the turning frame of its planet, the way the move goes;
+- the tank reaches the last 0.25 m of its 12 m leash in the direction of
+  travel. The guard allows one planning interval at full speed for braking.
+  It measures from where the tank first settled in the turning frame of
+  its planet;
 - the guard has driven the tank 30 in all;
-- the move has lasted 240 ticks.
+- the move has lasted 300 ticks (5 seconds). The lower chassis sees a
+  tank across the smooth proving ground at about 27 m. From 37 m away
+  the guard needs just over four seconds to drive into sight and stop.
 
 Then the tank brakes, and the guard neither fires nor moves until the tank has
 stood still for 30 ticks from then. It fights from there, or holds its fire as
@@ -598,7 +602,7 @@ ground smooth, as a match's is. There, a guard:
   of the gap again once the tank stands 3 back;
 - drives no farther than its leash from its post, nor 30 in all, as ships
   that follow the tank hang too close above it on either side, and ends each
-  move by 240 ticks;
+  move by 300 ticks;
 - makes no move toward its leash from within a unit of it;
 - makes no more than 8 moves for an opponent beyond its horizon that moves to
   the tank's other side during each, settling before each;
@@ -656,7 +660,7 @@ none of their rounds, and all survive. Scene by scene, a guard:
 - `tank`: reads its first round at a player's tank as short, since the script
   slows each of its rounds as a weak charge would, finds the power that
   strikes the tank, and strikes it with its first round once the tank is
-  carried to the other side;
+  carried from 18 m on one side of the guard to 21 m on the other;
 - `rover`: attacks a player's patrol rover as it drives by. Its rounds miss,
   since a guard leads only what flies;
 - `ship`: strikes a landed ship;
@@ -686,7 +690,7 @@ cargo run --release -p scenario-spacewars --example planetary_guard_lab -- \
   --shape round --case crowd
 ```
 
-On the Pi 4 `sw-picade` with its kiosk running, the lab timed a step's plans in
+With the earlier 4.4 m chassis on the Pi 4 `sw-picade`, the lab timed plans in
 the `crowd` scene at 0.84 ms at the median and 1.8 ms at the 99th percentile,
 0.36 and 0.75 ms a plan. The whole step took 16 to 19 ms at the median there,
 nearly all of it outside the guards. In `pass`, one guard's plan took 0.30 ms
@@ -913,11 +917,23 @@ ground it counts against both seats there, as any government tank does. A tank's
 routes and placements keep clear of everything its bodies meet but the world's
 edge, which lies far beyond any ground a tank stands on.
 
-A tank runs on a rover's chassis and wheels at four times a rover's density and
-weighs about 32, about what a ship does. Its suspension, motors and brakes are
-four times what they would be at a rover's weight, so on fixed ground it
-settles, drives and brakes exactly as it would at that weight, but an asteroid
-moves it far less and so wears it more. In 200 five-minute matches with a
+The tank uses [Scorched Earth's sprung chassis](scorched-earth.md#sprung-wheel-comparison).
+It measures 3.7 m over the wheels and weighs about 34.64 t. On fixed ground
+it follows the same path as a control with one quarter of the mass, spring
+forces and motor torques. An asteroid that throws the control more than 20 m
+off the ground lifts the stock tank less than 5 m.
+
+In the loose dirt test we release one layer of half-meter cells onto a
+flat surface and place the wheels 8 cm above the layer. In three seconds
+the tank travels 0.54 m forward or 0.73 m in reverse on round grains.
+On angular grains it travels 6.27 m forward or 6.02 m in reverse. The
+starting position matters. Dropping the tank with its wheel centers at
+3.7 m scatters the round grains. In that test the tank slid back 1.55 m
+in three seconds under forward drive.
+
+The following measurements used the earlier 4.4 m tank, which weighed
+about 32 t and ran on a rover's chassis at four times its density.
+In 200 five-minute matches with a
 garrison, seeds 0 to 199, under mixed asteroids every 3 seconds, the
 garrison's tank left its planet for good in 5, none into space, where one of a
 rover's weight left in 14, 5 into space. In 3 of each, a planet passing close
@@ -1351,7 +1367,7 @@ the script. The script fires:
 
 - a 45° lob at power 13.2 onto player 1's tank, 14 units clockwise along the
   surface, and one at power 18.3 onto player 2's, 26.5 units clockwise. They
-  land after 94 and 139 steps and cost the tanks 22.1 and 21.8 health, which
+  land after 93 and 137 steps and cost the tanks 32.0 and 32.9 health, which
   name the government as their source.
 - its flattest shot, 5° at power 20, at seat 0's ship, which has come down 52
   units the other way and stands there on its tail, held by nothing but the
@@ -1361,15 +1377,14 @@ the script. The script fires:
   a unit under its surface. The round bursts on the ground half way there, 26
   units from its tank, and digs the run's one crater.
 - a 40° lob at power 24 over that horizon onto the same ship, which it strikes
-  after 243 steps for 9.5 life.
+  after 235 steps for 9.63 life with round grains or 9.66 with angular grains.
 - a 33° shot at power 35 at seat 1's ship, which the script carries round the
   planet at 8 units a second, its hull about 24 units up. The round meets it
-  after 65 steps for 7.9 life.
+  after 65 steps for 8.6 life.
 
-Each aim has room on both sides: the lobs at the tanks and the landed ship hit
-across about 2 units of power, and the shot at the flying ship across 15. The
-proving ground's rover drives behind the landed ship, 21 units from it at the
-nearest, and no burst reaches it. The fixture's checks, which its unit test,
+These are the seed 42 results for `planetary-tank-237-v7`. Both dirt shapes
+replay all five shots. The proving ground's rover drives behind the landed
+ship and no burst reaches it. The fixture's checks, which its unit test,
 the lab example and the launcher entries all run, hold for both dirt shapes:
 
 - every shot ended as its record tells, its target lost in that step what the

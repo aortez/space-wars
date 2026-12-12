@@ -828,7 +828,7 @@ fn a_tank_on_detached_terrain_stops_counting_and_the_capture_leaves_it_intact() 
         source: Some(FIRST),
     };
     state.world.physics.tanks.damage(tank, laser);
-    // Cut a column through the planet a few cells beneath the tank, so the cap
+    // Cut a column through the planet 10 m beneath the chassis, so the cap
     // it rests on breaks away as a fragment.
     let frame = motion::SurfaceFrame::read(&state.world.physics, 0);
     let chassis = state
@@ -841,7 +841,7 @@ fn a_tank_on_detached_terrain_stops_counting_and_the_capture_leaves_it_intact() 
     let local = (chassis - frame.position).rotate_radians(-frame.angle);
     assert!(local.x < -50.0, "the far side is local -X: {local:?}");
     let field = &state.world.terrain.planets[&0].field;
-    let column = field.local_to_cell(local + Vec2::X * 6.0).unwrap().x;
+    let column = field.local_to_cell(local + Vec2::X * 10.0).unwrap().x;
     let top = field.height() as i32 - 1;
     state
         .world

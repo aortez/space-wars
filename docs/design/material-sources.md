@@ -370,17 +370,19 @@ toughness raised, for the laser, as [Lasers as beams](#lasers-as-beams) says.
   destroys one. The plate depths and the depths into the screen are estimates
   from each body's size, which the toughness absorbs.
 - **Tank armor.** In the match fixture the tank is held still before
-  each round. A fresh tank loses 21.99 health per hit and breaks up on
-  the fifth hit. A ship in the same test breaks up on the fourth.
-  The previous Spacewars tank carried 4.48 m³ at toughness 13,000, with
-  capacity 58,240. It lost 14.14 health per hit and broke up on the eighth.
-  The change in capacity alone accounts for the difference. This test
-  still uses Spacewars' 4.4 m chassis.
+  each round. The 3.7 m tank loses 19.84 health per full hit and breaks
+  up on the sixth. A ship in the same test breaks up on the fourth.
+  The laser from 40 m away takes 6.05 seconds to destroy the tank.
+  For comparison, the 4.4 m tank with the same 37,440 capacity lost 21.99
+  health per hit, broke up on the fifth and lasted 6.0 seconds under the
+  laser. Before the armor change it carried 4.48 m³ at toughness 13,000,
+  with capacity 58,240, and broke up on the eighth hit.
 - **Landings.** Armor is twice as strong as planet rock, so the rock gives
   way first. Settling, driving, braking, bumping another tank and landing
   from hops at up to 16 m/s cost the tank nothing. A hard landing at
-  50 m/s costs 20.05 health, up from 12.89. When the armor fails, six
-  fragments share the bodies' mass and carry their momentum.
+  50 m/s costs 10.34 health, down from 20.05 on the larger chassis. Six
+  fragments share the bodies' mass and carry their momentum when the
+  armor fails.
 
 ### Cannon shells as shots
 

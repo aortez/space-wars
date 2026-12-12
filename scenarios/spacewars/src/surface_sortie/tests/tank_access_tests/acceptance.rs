@@ -310,7 +310,7 @@ fn a_pilot_between_its_ship_and_its_tank_hears_which_its_press_boards() {
     // reaches together. A pilot walking from one to the other passes where
     // only the entrance reaches it, then where both do, then where only the
     // hatch does.
-    let up = from_entrance(&state, -6.8);
+    let up = from_entrance(&state, -6.5);
     let tank = place(&mut state, up, OWN);
     // The pilot's side holds the planet, so no prompt to claim it shows.
     state.world.planets[0].owner_id = Some(state.pilots[0].owner.index());
@@ -404,7 +404,7 @@ fn two_pilots_getting_out_onto_one_spot_in_one_step_do_not_both_stand_there() {
         let up = planet_up(&state, exit);
         let tank = place(
             &mut state,
-            up.rotate_radians(-2.8_f32.to_radians()),
+            up.rotate_radians(-2.3_f32.to_radians()),
             [OWN, THEIRS][rider],
         );
         ride(&mut state, rider, tank);
