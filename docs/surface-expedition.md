@@ -101,6 +101,11 @@ grace alone. Ships require current landing-foot contact; applying thrust clears
 membership immediately. Approach frames and gravity selection never establish
 surface membership.
 
+When an occupied tank breaks up, its living pilot takes its place in the
+capture check that step. The last supported position and elapsed gap follow
+the pilot. Contact with a detached platform on the final step ends membership
+as usual. An airborne crew gets no new grace interval from ejection.
+
 The HUD shows ownership, lowering/raising progress and why progress is blocked.
 Minimap planet colors show completed ownership; triangles locate flags, even
 while raising or lowering. A rising flag does not prematurely recolor the

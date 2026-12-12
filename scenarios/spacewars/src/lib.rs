@@ -1393,7 +1393,7 @@ impl Scenario for SpacewarsScenario {
     }
 
     fn step(state: &mut Self::State, actions: &[Action], dt: Duration) -> StepResult {
-        Self::step_with_surface_pilots(state, actions, dt, &mut [], None, None, false, None)
+        Self::step_with_surface_pilots(state, actions, dt, &mut [], None, None, false, None, None)
     }
 
     fn observe(state: &Self::State) -> Observation {
@@ -1432,6 +1432,7 @@ impl SpacewarsScenario {
         asteroid_pressure: Option<&mut surface_sortie::asteroids::AsteroidPressure>,
         passive_pilots: bool,
         garrison: Option<&mut surface_sortie::garrison::Garrison>,
+        surface_forces: Option<&mut surface_sortie::surface_forces::SurfaceForces>,
     ) -> StepResult {
         let experimental = !surface_pilots.is_empty() && !passive_pilots;
         state.last_step_metrics = SpacewarsStepMetrics::default();
@@ -1642,7 +1643,10 @@ impl SpacewarsScenario {
         surface_sortie::match_rules::apply_heat(state, surface_pilots, dt);
         handle_ship_deaths_with_surface_pilots(state, surface_pilots);
         handle_rover_deaths(state);
-        handle_tank_deaths(state);
+        if let Some(forces) = surface_forces {
+            forces.record_crew_support(state, surface_pilots);
+        }
+        handle_tank_deaths(state, surface_pilots);
         state.finish_tank_shots();
         surface_sortie::combat::record_hits(state, surface_pilots);
         surface_sortie::impact::record_contacts(state, surface_pilots);
@@ -5075,7 +5079,7 @@ fn handle_rover_deaths(state: &mut SpacewarsState) {
 /// Breaks up each tank whose armor has failed. It leaves the world once, as six
 /// ownerless fragments in its side's color that keep its bodies' motion and
 /// share their mass, and nothing replaces it.
-fn handle_tank_deaths(state: &mut SpacewarsState) {
+fn handle_tank_deaths(state: &mut SpacewarsState, pilots: &mut [surface_sortie::SurfacePilot]) {
     let wrecks = state.physics.tanks.remove_failed(&mut state.physics.world);
     state.tank_losses = wrecks.iter().map(|wreck| wreck.loss).collect();
     for wreck in wrecks {
@@ -5095,7 +5099,16 @@ fn handle_tank_deaths(state: &mut SpacewarsState) {
             state.tick,
             0xDEAD_7A4C ^ wreck.loss.id.entity(),
         );
-        state.debris.extend(fragments);
+        // Wreckage enters Rapier next step. Let the actual occupant test the
+        // six new shapes before committing its release and these pieces.
+        if let Some(pilot) = pilots
+            .iter_mut()
+            .find(|pilot| pilot.tank() == Some(wreck.loss.id))
+        {
+            pilot.pending_wreck = fragments;
+        } else {
+            state.debris.extend(fragments);
+        }
     }
 }
 

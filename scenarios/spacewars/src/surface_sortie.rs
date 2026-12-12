@@ -276,6 +276,8 @@ pub(super) struct SurfacePilot {
     occupancy: Occupancy,
     /// The pilot's request to board its tank, while it waits.
     tank_boarding: Option<tank_access::TankBoarding>,
+    /// The six pieces awaiting this seat's release at the end of the damage step.
+    pub(super) pending_wreck: Vec<DebrisState>,
     control: SpacelingControl,
     gravity: Vec2,
     facing: f32,
@@ -294,6 +296,7 @@ impl SurfacePilot {
             travel_enabled,
             occupancy: Occupancy::Ship,
             tank_boarding: None,
+            pending_wreck: Vec::new(),
             control: SpacelingControl::default(),
             gravity: Vec2::ZERO,
             facing: 1.0,
@@ -1112,11 +1115,14 @@ impl Scenario for SurfaceSortieScenario {
             Some(&mut state.asteroids),
             false,
             state.garrison.as_mut(),
+            Some(&mut state.surface_forces),
         );
+        // Charge the actor that entered this damage step before a lost pod
+        // or tank puts the same pilot back on foot.
+        state.record_surface_damage(damage_before);
         state.release_destroyed_pods();
         state.release_lost_tank_crews();
         state.reconcile_recovery_vehicles();
-        state.record_surface_damage(damage_before);
         state.advance_match_time(match_dt);
         if state.finish_round(false) {
             return result;
