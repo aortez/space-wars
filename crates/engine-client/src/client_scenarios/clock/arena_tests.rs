@@ -54,7 +54,7 @@ fn both_adapters_draw_the_fixture_where_it_rests() {
             settled(viewport, FixtureStart::TwoOwners),
             settled(viewport, FixtureStart::None),
         );
-        let scale = viewport.height / 480.0;
+        let scale = viewport.height / scenario_clock::room_height(viewport.aspect_ratio());
         // Each ball's center in pixels, and its radius.
         let balls: Vec<_> = fixture
             .state
@@ -149,13 +149,12 @@ fn both_adapters_draw_the_fixture_where_it_rests() {
     }
 }
 
-/// Clock's state names the arena's residents, and gives each event the arena
-/// would refuse its reason, as a resize the residents do not fit leaves them.
-#[test]
-fn clock_state_publishes_the_arena_and_why_it_refuses_an_event() {
+/// A run at `viewport` two seconds after a fixture of two balls dropped at
+/// `x`, in meters.
+fn crowded(viewport: Viewport, x: [f32; 2]) -> ClockClientScenario {
     let mut state = ClockScenario::init(
         ClockConfig {
-            aspect_ratio: Viewport::new(800.0, 480.0).aspect_ratio(),
+            aspect_ratio: viewport.aspect_ratio(),
             event_profile: ClockEventProfile::Off,
             ..Default::default()
         },
@@ -168,14 +167,12 @@ fn clock_state_publishes_the_arena_and_why_it_refuses_an_event() {
         )],
         Duration::ZERO,
     );
-    // Two balls near the right edge, which a square view could only take by
-    // bringing them into each other.
     let height = state.default_arena_fixture()[0].position.y;
-    let crowded = [300.0, 330.0].map(|x| FixtureBall {
+    let balls = x.map(|x| FixtureBall {
         position: Vec2::new(x, height),
         velocity: Vec2::ZERO,
     });
-    assert_eq!(state.admit_arena_fixture(&crowded), Ok(0));
+    assert_eq!(state.admit_arena_fixture(&balls), Ok(0));
     let mut scenario = ClockClientScenario {
         state,
         time: super::TimeSource::Host,
@@ -185,6 +182,15 @@ fn clock_state_publishes_the_arena_and_why_it_refuses_an_event() {
     for _ in 0..120 {
         ClockScenario::step(&mut scenario.state, &[], Duration::from_millis(16));
     }
+    scenario
+}
+
+/// Clock's state names the arena's residents, and gives each event the arena
+/// would refuse its reason, as a resize the residents do not fit leaves them.
+#[test]
+fn clock_state_publishes_the_arena_and_why_it_refuses_an_event() {
+    // Two balls near the right edge of the HyperPixel's room, 68 m out.
+    let scenario = crowded(Viewport::new(800.0, 480.0), [51.0, 56.0]);
     let clock = scenario.clock_state().unwrap();
     let arena = clock.arena.as_ref().expect("the arena");
     assert_eq!(arena.claims.len(), 1);
@@ -203,6 +209,11 @@ fn clock_state_publishes_the_arena_and_why_it_refuses_an_event() {
         );
     }
 
+    // The 4:1 strip's room is 242 m wide, and every view from 5:9 to 9:4 is
+    // 136 m wide, so a resize narrows the room only from the strip. Two balls
+    // beyond a square view's right edge, which it could only take by bringing
+    // them into each other.
+    let mut scenario = crowded(Viewport::new(1920.0, 480.0), [84.0, 92.0]);
     scenario.set_viewport(Viewport::new(480.0, 480.0));
     let clock = scenario.clock_state().unwrap();
     let arena = clock.arena.as_ref().expect("the arena");
@@ -230,4 +241,108 @@ fn clock_state_publishes_the_arena_and_why_it_refuses_an_event() {
         spacewars_control::ClockState::from_json(&clock.to_json().unwrap()).unwrap(),
         clock
     );
+}
+
+#[test]
+fn both_adapters_draw_the_evergreen_and_its_root_ball_at_room_scale() {
+    for (name, viewport) in [
+        ("hyperpixel", Viewport::new(800., 480.)),
+        ("picade", Viewport::new(1024., 768.)),
+        ("portrait", Viewport::new(480., 800.)),
+        ("wide", Viewport::new(1280., 720.)),
+    ] {
+        let run = settled(viewport, FixtureStart::Evergreen);
+        let plain = settled(viewport, FixtureStart::None);
+        let frames = run.render_frames(RenderBackend::Raster, viewport);
+        assert_eq!(frames, run.render_frames(RenderBackend::Vector, viewport));
+        let paths = |frames: &[engine_common::RenderFrame]| {
+            crate::render::scene_primitives_from_frames(frames, viewport)
+                .into_iter()
+                .map(|shape| shape.commands.matches('M').count())
+                .sum::<usize>()
+        };
+        let background = plain.render_frames(RenderBackend::Vector, viewport);
+        let tree = run.state.evergreen().unwrap();
+        assert!(paths(&frames) >= paths(&background) + tree.wood.len() + tree.anchors.len() + 1);
+        let pixels = raster(&frames[0], viewport);
+        let bare = raster(&background[0], viewport);
+        let scale = viewport.height / scenario_clock::room_height(viewport.aspect_ratio());
+        for part in [&tree.ball, tree.wood.last().unwrap()] {
+            let center = part.motion.position;
+            let x = viewport.width * 0.5 + center.x * scale;
+            let y = viewport.height * 0.5 - center.y * scale;
+            assert!(
+                pixels
+                    .as_slice()
+                    .iter()
+                    .zip(bare.as_slice())
+                    .enumerate()
+                    .any(|(i, (a, b))| {
+                        let dx = (i % pixels.width() as usize) as f32 - x;
+                        let dy = (i / pixels.width() as usize) as f32 - y;
+                        dx.hypot(dy) < scale && a != b
+                    }),
+                "{name} part at {center:?}"
+            );
+        }
+        if let Some(dir) = std::env::var_os("SPACEWARS_CLOCK_ARTIFACTS") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            write_png(&dir.join(format!("evergreen-{name}.png")), &pixels);
+            std::fs::write(
+                dir.join(format!("evergreen-{name}.svg")),
+                svg(&frames[0], viewport),
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[test]
+fn both_adapters_draw_snow_from_first_flakes_through_recovery() {
+    for (name, viewport) in [
+        ("hyperpixel", Viewport::new(800., 480.)),
+        ("picade", Viewport::new(1024., 768.)),
+        ("portrait", Viewport::new(480., 800.)),
+        ("wide", Viewport::new(1280., 720.)),
+    ] {
+        let mut run = settled(viewport, FixtureStart::Evergreen);
+        ClockScenario::step(
+            &mut run.state,
+            &[ClockAction::trigger_event(
+                engine_common::ClockEventKind::Snow,
+            )],
+            Duration::ZERO,
+        );
+        let mut tick = 0;
+        for (target, phase) in [
+            (600, "snowing"),
+            (1079, "settled"),
+            (1470, "melting"),
+            (1840, "draining"),
+            (2400, "clear"),
+        ] {
+            while tick < target {
+                ClockScenario::step(&mut run.state, &[], Duration::from_nanos(16_666_667));
+                tick += 1;
+            }
+            let frames = run.render_frames(RenderBackend::Raster, viewport);
+            let vector = run.render_frames(RenderBackend::Vector, viewport);
+            assert_eq!(frames, vector);
+            let pixels = raster(&frames[0], viewport);
+            let paths = svg(&vector[0], viewport);
+            let state = run.clock_state().unwrap();
+            let snow = state.snow.unwrap();
+            assert_eq!(snow.ticks, tick);
+            assert_eq!(snow.finished, target == 2400);
+            assert!(state.arena.unwrap().evergreen.is_some());
+            assert!(paths.len() > 1000);
+            if let Some(dir) = std::env::var_os("SPACEWARS_CLOCK_ARTIFACTS") {
+                let dir = std::path::PathBuf::from(dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                write_png(&dir.join(format!("snow-{name}-{phase}.png")), &pixels);
+                std::fs::write(dir.join(format!("snow-{name}-{phase}.svg")), paths).unwrap();
+            }
+        }
+    }
 }

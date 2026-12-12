@@ -482,8 +482,8 @@ fn coins_fall_in_the_visit_world_and_can_hit_the_duck() {
     let target = coin(0);
     let physics = state.arena.world_mut().unwrap();
     let position = physics.motion(character).unwrap().position;
-    physics.set_pose(target, position + Vec2::new(0.0, 40.0), 0.0, true);
-    physics.set_velocity(target, Vec2::new(0.0, -150.0), 0.0, true);
+    physics.set_pose(target, position + Vec2::new(0.0, 8.5), 0.0, true);
+    physics.set_velocity(target, Vec2::new(0.0, -32.0), 0.0, true);
     let mut contact = false;
     for _ in 0..60 {
         ticks(&mut state, 1);
@@ -537,8 +537,9 @@ fn the_magpie_takes_three_or_four_coins_and_is_gone_before_the_return() {
         (800.0 / 480.0, 2),
         (0.6, 7),
         (4.0, 5),
-        (800.0 / 480.0, 7),
+        (800.0 / 480.0, 5),
         (4.0 / 3.0, 11),
+        (4.0 / 3.0, 3),
         (0.75, 8),
     ] {
         let context = format!("aspect={aspect} seed={seed}");

@@ -2,23 +2,26 @@
 
 `PhysicsWorld::set_material_dynamic_compression_acceleration(a)` changes normal
 gravity at a public-call boundary of an active dynamic-compression history.
-The next `step_material_dynamic_compression(dt)` uses that acceleration. The
-same body, material, permanent indentation, contact owner and numerical allowances
-continue through the change. No pose, velocity or material capacity is reset.
+`PhysicsWorld::set_material_dynamic_compression_force(f)` replaces the applied
+force on the platen along the contact normal, in kN. A positive force presses
+into the support. A negative force can counterbalance the platen's weight.
+Before the first step, use `apply_force` to set the initial force.
 
 This extends [dynamic support](material-dynamic-compression.md),
 [rebound](material-rebound.md) and [falling impact/support](material-impact-support.md).
-It retains their two-body, fixed-support, full-face rectangle, refreshed-mass and
-quarter-turn restrictions. Only the support has finite material. The new command
-changes the gravity force on the existing mass; it does not add mass, apply an
-instantaneous impulse, or represent a moving driver or contact-network load.
+The same two-body geometry, fixed support, refreshed mass and quarter-turn
+restrictions apply. Only the support has finite material. A command keeps the
+body, motion, plastic set, material capacity, contact owner and error allowances.
 
 ## Command and work contract
 
 Enrollment still requires an ordinary positive dynamic-compression step.
-Acceleration is along the admitted contact normal, including in turned frames.
+The net normal acceleration is `a = g + f / mass`, including in turned frames.
+Rapier stores the applied force on the body. The midpoint solve includes it
+once, so the subsequent drift suspends it along with gravity. The solver
+restores the force before checking the new state.
 Each new value must satisfy `0 <= a <= 1e6` and `mass*a <= 2Y`, where `Y` is the
-initial layer's yield force. Negative/tangential forces remain unsupported.
+initial layer's yield force. Tangential force, torque and a net pull away from the layer are unsupported.
 An actual change switches to the signed unilateral solve, including for an older
 monotone-overload or exact-equilibrium history. Release, separation and renewed
 loading therefore retain plastic set and remaining capacity.
@@ -32,9 +35,10 @@ Ordinary gravity edits and other stepping retain their existing invalidation
 behavior. The explicit API cannot revive an invalidated history.
 
 For each constant-force segment, accumulate `W * displacement` and `W * duration`
-with that segment's weight, rather than multiplying total displacement or elapsed
-time by the newest weight. Force changes themselves perform no work. The balances
-are:
+with that segment's net load `W = mass * a`. The existing `gravity_work` and
+`gravity_impulse` fields include both weight and the applied force. Changing
+the setting itself performs no work. The energy, impulse and position balances
+below use the accumulated totals.
 
 ```
 K0 + E0 + gravity_work = kinetic_energy + elastic_energy + damage_work
@@ -66,7 +70,7 @@ still skips incoming-motion and changing-load fields. Its required extension
 contains optional initial incoming motion, a bounded count and the force-change
 records. Restore checks the count before allocating records, then validates
 ordered times, equal-time positions, acceleration bounds, source work/impulse,
-live gravity, material, motion, owner phase and cumulative error allowances.
+live net load, material, motion, owner phase and cumulative error allowances.
 
 Unchanged histories retain v15/v16/v17 selection and bytes, including no-op force
 commands. Frozen serializers cover the old field layouts and continued replay.

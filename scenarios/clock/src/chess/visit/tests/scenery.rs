@@ -215,11 +215,11 @@ fn a_ball_that_rolls_in_while_the_birds_play_has_them_pack_up_and_rolls_on_over_
     assert_eq!(own(&state), []);
     assert_eq!(state.arena.owners(), [arena::Owner::Fixture(0)]);
     let ball = on_the_floor(&state, "as the visit left");
-    assert!(ball.velocity.x * away > 1.0, "{ball:?}");
+    assert!(ball.velocity.x * away > layout.room_unit(), "{ball:?}");
     ticks(&mut state, 60);
     let later = on_the_floor(&state, "a second on");
     assert!(
-        (later.position.x - ball.position.x) * away > 1.0,
+        (later.position.x - ball.position.x) * away > layout.room_unit(),
         "{later:?}"
     );
 }

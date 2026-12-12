@@ -106,6 +106,7 @@ fn no_enabled_events_is_a_bounded_noop_and_feedback_expires_only_while_running()
         coins: false,
         tanks: false,
         chess: false,
+        snow: false,
     };
     next(&mut state);
     assert_eq!(state.event_id(), 0);
@@ -160,6 +161,7 @@ fn replacing_each_live_event_recovers_its_resources_and_keeps_the_latest_time() 
             coins: false,
             tanks: false,
             chess: false,
+            snow: false,
         };
         ClockScenario::step(
             &mut state,
@@ -265,6 +267,7 @@ fn next_after_automatic_or_preview_events_follows_the_last_started_kind() {
             coins: true,
             tanks: true,
             chess: true,
+            snow: true,
         };
         ClockScenario::step(
             &mut state,
@@ -279,7 +282,7 @@ fn next_after_automatic_or_preview_events_follows_the_last_started_kind() {
         let expected = match kind {
             ClockEventKind::SlotMachine => ClockEventKind::Coins,
             ClockEventKind::Spider => ClockEventKind::ColorCycle,
-            ClockEventKind::Tanks => ClockEventKind::Falling,
+            ClockEventKind::Tanks => ClockEventKind::Snow,
             ClockEventKind::Chess => ClockEventKind::Chess,
             _ => ClockEventKind::ALL[(kind as usize + 1) % ClockEventKind::ALL.len()],
         };

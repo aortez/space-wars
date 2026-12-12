@@ -42,7 +42,16 @@ pub(crate) fn install(
     window: &MainWindow,
     root: PathBuf,
 ) -> Result<Training, engine_agent::evolution::EvolutionError> {
-    install_with_replay(window, root, None)
+    install_inner(window, root, None, None)
+}
+
+#[cfg(test)]
+pub(crate) fn install_with_duck_cases(
+    window: &MainWindow,
+    root: PathBuf,
+    cases_per_generation: usize,
+) -> Result<Training, engine_agent::evolution::EvolutionError> {
+    install_inner(window, root, None, Some(cases_per_generation))
 }
 
 pub(crate) fn install_with_replay(
@@ -54,7 +63,37 @@ pub(crate) fn install_with_replay(
         Vec<engine_agent::trainer::GenerationSummary>,
     )>,
 ) -> Result<Training, engine_agent::evolution::EvolutionError> {
+    #[cfg(test)]
+    {
+        install_inner(window, root, archive, None)
+    }
+    #[cfg(not(test))]
+    {
+        install_inner(window, root, archive)
+    }
+}
+
+fn install_inner(
+    window: &MainWindow,
+    root: PathBuf,
+    archive: Option<(
+        PathBuf,
+        engine_agent::trainer::Generation,
+        Vec<engine_agent::trainer::GenerationSummary>,
+    )>,
+    #[cfg(test)] duck_cases: Option<usize>,
+) -> Result<Training, engine_agent::evolution::EvolutionError> {
     let manager = TrainingManager::new(root.clone())?;
+    #[cfg(test)]
+    let duck = {
+        let mut duck = crate::duck_training::install(root.clone(), archive.is_none())
+            .map_err(|e| engine_agent::evolution::EvolutionError(e.to_string()))?;
+        if let Some(cases) = duck_cases {
+            duck.client.set_cases_per_generation(cases);
+        }
+        duck
+    };
+    #[cfg(not(test))]
     let duck = crate::duck_training::install(root.clone(), archive.is_none())
         .map_err(|e| engine_agent::evolution::EvolutionError(e.to_string()))?;
     let history = crate::training_history::install(window, root)

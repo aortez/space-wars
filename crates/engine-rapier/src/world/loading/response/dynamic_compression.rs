@@ -30,6 +30,7 @@ pub struct DynamicCompressionSummary {
     /// Relative kinetic energy; reduced mass is used for a moving support.
     pub kinetic_energy: f64,
     pub elastic_energy: f64,
+    /// Work of the net normal load, including any applied platen force.
     pub gravity_work: f64,
     pub damage_work: f64,
     pub viscous_loss: f64,
@@ -61,6 +62,7 @@ pub struct DynamicCompressionInterval {
     /// The incoming body's material load, when both bodies carry material.
     /// `load` remains the support load; their work sums to the pair's work.
     pub other_load: Option<CompressionLoad>,
+    /// Work of the net normal load, including any applied platen force.
     pub gravity_work: f64,
     /// Relative kinetic-energy change (reduced mass for a moving support).
     pub kinetic_change: f64,
@@ -138,14 +140,21 @@ impl Scene {
             compression::scene::Scene::read_dynamic(world)?
         };
         let n = Vector::new(plates.normal[0], plates.normal[1]);
-        let acceleration = world.raw.gravity.dot(n);
+        let gravity = world.raw.gravity.dot(n);
+        let driver = world
+            .body_handle(plates.bodies[0])
+            .ok_or(R::UnsupportedScene)?;
+        let force = world.raw.bodies[driver].user_force();
         let mass = Self::mass(world, plates.bodies[0])?;
         if moving {
             Self::mass(world, plates.bodies[1])?;
         }
+        let acceleration = gravity + force.dot(n) / mass;
         if !acceleration.is_finite()
             || !(0.0..=1e6).contains(&acceleration)
-            || world.raw.gravity != n * acceleration
+            || !(0.0..=1e6).contains(&gravity)
+            || world.raw.gravity != n * gravity
+            || force != n * force.dot(n)
         {
             return Err(R::UnsupportedScene);
         }
@@ -453,9 +462,10 @@ impl PhysicsWorld {
     /// Uses the driven-compression rectangle/source/section/frame restrictions,
     /// with one dynamic, rotation-locked, nonsleeping body of refreshed mass
     /// `[5,80]` and gravity scale 1. The support alone has a material. Gravity is
-    /// along local +x, including zero for release or incoming motion. Once
-    /// enrolled, `set_material_dynamic_compression_acceleration` can change it
-    /// while retaining the same physical history and numerical allowances.
+    /// along local +x. A signed force on the platen along the same axis can
+    /// augment or balance its weight. The limits and work ledger apply to
+    /// the net load. Set the initial force with `apply_force`. Once enrolled,
+    /// change it with `set_material_dynamic_compression_force`.
     /// Resting touching/preloaded starts retain their v15/v16 contracts.
     /// Revision 3 also admits -depth/4 <= x0 <= 0 with normal speed `[0,64]`
     /// and weight <= 2Y. A detached start needs positive speed or gravity;
@@ -485,7 +495,7 @@ impl PhysicsWorld {
     /// elastic/viscous timescales. Actual intervals sum exactly to dt. Physical
     /// and numerical limits refuse atomically. Pause clears ephemeral output
     /// without enrollment. Public edits/other stepping permanently invalidate
-    /// retained history, except the explicit acceleration API for fixed supports.
+    /// retained history, except the explicit load commands for fixed supports.
     /// Snapshot v20 retains paired materials and both motion histories;
     /// earlier modes keep their v1-v19 layouts and stepping behavior.
     pub fn step_material_dynamic_compression(

@@ -25,7 +25,7 @@ use crate::{
     },
 };
 
-pub const GUARD_FIXTURE_VERSION: &str = "planetary-guard-240-v3";
+pub const GUARD_FIXTURE_VERSION: &str = "planetary-guard-240-v5";
 /// The steps each scene takes, once built, before its guards begin.
 const WARMUP_STEPS: usize = 60;
 const GOVERNMENT: Allegiance = Allegiance::INITIAL_GOVERNMENT;
@@ -37,7 +37,7 @@ const PARKED: [Vec2; 2] = [Vec2::new(250.0, 850.0), Vec2::new(750.0, 850.0)];
 /// Where a scene puts things, in units along the planet's surface clockwise of
 /// its top, as the planet turns.
 const SPACELING_ARC: f32 = 14.0;
-const CALIBRATION_ARCS: [f32; 2] = [18.0, -22.0];
+const CALIBRATION_ARCS: [f32; 2] = [18.0, -21.0];
 const LANDED_SHIP_ARC: f32 = -20.0;
 /// The covered opponent, the friend that covers it and the open opponent of
 /// the choice scene, and where the friend goes.
@@ -80,7 +80,9 @@ const WEAK_CHARGE: f32 = 0.8;
 const MOVE_OFF_STEP: usize = 600;
 const FRIEND_GOES_STEP: usize = 1500;
 const COMES_OUT_STEP: usize = 240;
-const GOES_BACK_STEP: usize = 780;
+// Hide again between the second and third hits. The third now
+// exhausts the shared armor, leaving no live opponent to remember.
+const GOES_BACK_STEP: usize = 540;
 /// How often the harried guard's tank is knocked, and its opponents move on to
 /// their next places.
 const KNOCK_STEPS: usize = 200;

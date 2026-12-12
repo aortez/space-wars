@@ -212,13 +212,19 @@ fn training_replays_keep_results_identical_and_support_pinning_speed_and_navigat
 
 #[test]
 fn clock_generation_selector_wraps_and_starts_a_long_run() {
+    // Warm the cached executable hash before timed UI waits; hashing a ~1 GiB
+    // unstripped debug test binary can otherwise exceed the startup deadline.
+    let _ = engine_agent::evolution::runtime_id().unwrap();
     slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
     let window = MainWindow::new().unwrap();
     window
         .window()
         .set_size(slint::LogicalSize::new(800., 480.));
     let directory = tempfile::tempdir().unwrap();
-    let _job = training_controls::install(&window, directory.path().to_owned()).unwrap();
+    // One course per generation keeps the single generation this selector test
+    // waits on short even on a single-core runner.
+    let _job = training_controls::install_with_duck_cases(&window, directory.path().to_owned(), 1)
+        .unwrap();
     install_ui_navigation(&window);
     window.set_launcher_visible(true);
     window.show().unwrap();
@@ -239,8 +245,9 @@ fn clock_generation_selector_wraps_and_starts_a_long_run() {
     assert_eq!(window.get_training_population(), 64);
     activate("training.population.previous");
     assert_eq!(window.get_training_population(), 50);
-    // Eight genomes keep the generation that this test waits for short.
-    window.set_training_population(8);
+    // Three genomes fit the default tournament size while keeping the waited
+    // generation short.
+    window.set_training_population(3);
 
     window.set_training_focus(2);
     training_controls::handle_action(&window, UiAction::Left);
@@ -253,7 +260,9 @@ fn clock_generation_selector_wraps_and_starts_a_long_run() {
     assert_eq!(window.get_training_generations(), 1);
     activate("training.generations.previous");
     activate("training.start");
-    pump_worker_until(&window, || window.get_training_can_stop());
+    pump_worker_for(&window, Duration::from_secs(60), || {
+        window.get_training_can_stop()
+    });
     activate("training.stop");
     // Stop takes effect when the generation in progress has been scored, and
     // the first generation also re-checks its winner on the validation courses.
@@ -1150,14 +1159,14 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     assert_eq!(focus(), 8);
     key(&window, Key::Return);
     assert_eq!((adjusted.get(), played.get()), (Some((2, -1)), Some(8)));
-    // Up passes over the Visitors heading, and after Rain come Back and How
+    // Up passes over the Visitors heading, and after Snow come Back and How
     // often.
     window.set_ingame_clock_focus_index(12);
     key(&window, Key::UpArrow);
     assert_eq!(focus(), 10);
-    window.set_ingame_clock_focus_index(20);
+    window.set_ingame_clock_focus_index(21);
     key(&window, Key::DownArrow);
-    assert_eq!(focus(), 21);
+    assert_eq!(focus(), 22);
     key(&window, Key::DownArrow);
     assert_eq!(focus(), 0);
     // Back returns to the top page on Events. A on Look opens it, and A on
@@ -1218,7 +1227,7 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     key(&window, Key::Return);
     assert_eq!((page(), focus()), (Page::Start, 0));
     key(&window, Key::UpArrow);
-    assert_eq!(focus(), 13);
+    assert_eq!(focus(), 14);
     key(&window, Key::Return);
     assert_eq!((page(), focus()), (Page::Activities, 3));
     // More holds Controls, Restart, Return to Launcher and App Settings, then

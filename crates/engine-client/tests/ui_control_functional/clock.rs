@@ -466,6 +466,47 @@ fn cell_swap_preview_and_saved_switch_use_the_public_controls() {
 
 #[test]
 #[ignore = "requires an explicit display; CI runs this test under Xvfb"]
+fn snow_preview_pause_enablement_and_restart_use_the_public_ui() {
+    run_functional_test("clock-snow", |harness| {
+        let page = harness.wait_until_ready();
+        let page = harness.activate_until_scenario("clock", page);
+        let page = harness.activate_guarded("launcher.settings", &page);
+        let page = harness
+            .activate_launcher_clock("launcher.settings.clock.event-profile.previous", &page);
+        let page = harness.activate_launcher_clock("launcher.settings.clock.snow", &page);
+        assert_eq!(
+            control_value(&page, "launcher.settings.clock.snow"),
+            Some("Off")
+        );
+        harness.activate_guarded("launcher.settings.start", &page);
+        let gameplay = harness.wait_clock_screen(UiScreen::Gameplay, page.revision);
+        let page = harness.open_clock_settings(&gameplay, UiScreen::PauseClock);
+        let page = harness.activate_guarded("pause.clock.events", &page);
+        let initial = harness.clock_state();
+        harness.activate_guarded("pause.clock.snow.play", &page);
+        let gameplay = harness.wait_clock_screen(UiScreen::Gameplay, page.revision);
+        let falling = harness.clock_wait(&initial, "snowing", 1, 60);
+        assert!(falling.snow.unwrap().emitted > 0);
+        assert!(!falling.settings.events.snow);
+        let page = harness.open_clock_settings(&gameplay, UiScreen::PauseClockEvents);
+        let paused = harness.clock_state();
+        harness.assert_clock_stays_paused(&paused);
+        let page = harness.change_clock_setting("pause.clock.snow", "On", &page);
+        let configured = harness.clock_state();
+        assert!(configured.settings.events.snow);
+        assert_eq!(paused.snow, configured.snow);
+        let page = harness.leave_clock_controls(&page);
+        harness.clock_more("pause.restart", &page);
+        harness.wait_clock_screen(UiScreen::Gameplay, page.revision);
+        let restarted = harness.clock_state();
+        assert_ne!(restarted.scenario_revision, initial.scenario_revision);
+        assert!(restarted.snow.is_none());
+        assert_eq!(restarted.settings, configured.settings);
+    });
+}
+
+#[test]
+#[ignore = "requires an explicit display; CI runs this test under Xvfb"]
 fn aquarium_preview_pause_enablement_and_restart_use_the_public_ui() {
     run_functional_test("clock-aquarium", |harness| {
         let page = harness.wait_until_ready();
@@ -1449,7 +1490,8 @@ fn activity_pages_invite_play_and_start_events_through_the_real_client() {
             let events = h.activate_guarded("pause.events", &menu);
             assert_eq!(events.screen, UiScreen::PauseEvents);
             let ids = control_ids(&events);
-            assert_eq!(ids.len(), 14);
+            assert_eq!(ids.len(), 15);
+            assert_eq!(control_value(&events, "pause.events.snow"), Some("Start"));
             assert_eq!(ids.last(), Some(&"pause.events.back"));
             assert!(ids.contains(&"pause.events.rain") && !ids.contains(&"pause.events.crow"));
             assert_eq!(control_value(&events, "pause.events.rain"), Some("Start"));
@@ -2122,6 +2164,7 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             "coins",
             "tanks",
             "chess",
+            "snow",
         ] {
             page = harness.change_clock_setting(&format!("pause.clock.{event}"), "Off", &page);
         }
@@ -2664,6 +2707,10 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
                     assert!(active.body_count <= coins.max_cells as usize + 5);
                     assert!(active.collider_count <= coins.max_cells as usize + 34);
                 }
+                ClockEventKind::Snow => {
+                    let snow = active.snow.unwrap();
+                    assert!(snow.peak_live <= 256);
+                }
                 ClockEventKind::Rain | ClockEventKind::Meltdown | ClockEventKind::Aquarium => {
                     // Two panels plus the one bounded retained-soil body;
                     // its derived geometry uses at most 30 compound colliders.
@@ -2729,6 +2776,7 @@ fn color_cycle_preview_preserves_time_and_resets_after_pause_restart_and_relaunc
             "launcher.settings.clock.coins",
             "launcher.settings.clock.tanks",
             "launcher.settings.clock.chess",
+            "launcher.settings.clock.snow",
         ] {
             assert_eq!(control_value(&state, id), Some("On"));
             state = harness.activate_guarded(id, &state);
@@ -3360,17 +3408,17 @@ fn arena_residents_share_a_visit_refuse_what_has_no_room_and_end_with_the_run() 
         let arena = resting.arena.as_ref().unwrap();
         assert_eq!(arena.claims, initial.arena.as_ref().unwrap().claims);
         assert!(arena.last_step.is_some());
-        // The residents rest along the floor, where the hills would rise and
-        // where the chess board and its birds' ways would be, so Tanks and
-        // Chess alone are refused, by placement.
+        // The residents occupy the hills and board sites. Snow reserves
+        // the visit's panels even before the first duck arrives.
         for event in &resting.events {
-            let placed = matches!(event.kind, ClockEventKind::Tanks | ClockEventKind::Chess);
-            assert_eq!(
-                event.blocked_by_arena,
-                placed.then_some(ClockArenaUnavailable::Placement),
-                "{:?}",
-                event.kind
-            );
+            let expected = match event.kind {
+                ClockEventKind::Tanks | ClockEventKind::Chess => {
+                    Some(ClockArenaUnavailable::Placement)
+                }
+                ClockEventKind::Snow => Some(ClockArenaUnavailable::Capacity),
+                _ => None,
+            };
+            assert_eq!(event.blocked_by_arena, expected, "{:?}", event.kind);
         }
         harness.capture_screenshot("clock-arena-residents.png");
 
@@ -3414,6 +3462,7 @@ fn arena_residents_share_a_visit_refuse_what_has_no_room_and_end_with_the_run() 
                         | ClockEventKind::Explosion
                         | ClockEventKind::Coins
                         | ClockEventKind::Meltdown
+                        | ClockEventKind::Snow
                         | ClockEventKind::Spider
                 )
                 .then_some(ClockArenaUnavailable::Capacity)
@@ -3746,11 +3795,14 @@ fn ceiling_moving_blocker(name: &'static str, renderer: &'static str) {
                 .as_ref()
                 .and_then(|d| d.duck.position_milli)
                 .expect("controlled solid remains present")[0];
+            // Use the actual span in millimeters. The entering pose is
+            // just inside the right edge, the crossing near the center.
+            // Leave room to coast while the client handles the pause.
+            let span = b - a;
             let reached = match stage {
-                0 => x > b + 16000,
-                1 => x < b - 4000,
-                2 => x < (a + b) / 2 + 4000,
-                3 => x > b + 16000,
+                0 | 3 => x > b + span / 2,
+                1 => x < b - span / 8,
+                2 => x < (a + b) / 2 + span / 8,
                 _ => unreachable!(),
             };
             if reached {
@@ -3786,9 +3838,8 @@ fn ceiling_moving_blocker(name: &'static str, renderer: &'static str) {
                 stage += 1;
                 stage_started = Instant::now();
             }
-            // The short released leases can stop against retained soil's real
-            // six-unit lip. Jump with the public East button, then steer during
-            // ordinary airborne physics; never synthesize contact or motion.
+            // A short press can stop at the lip of the retained soil.
+            // Jump with the public East button and steer in the air.
             let duck = &s.player_duck.as_ref().unwrap().duck;
             write_json(
                 &h.run_path().join("ceiling-moving-progress.json"),
@@ -3801,7 +3852,7 @@ fn ceiling_moving_blocker(name: &'static str, renderer: &'static str) {
                 stage_started.elapsed() < Duration::from_secs(30),
                 "controlled blocker made no stage progress; stage={stage}; see ceiling-moving-progress.json"
             );
-            if stage == 1 && duck.grounded && x < b + 10000 {
+            if stage == 1 && duck.grounded && x < b + span / 3 {
                 hops += 1;
                 assert!(hops <= 6, "bounded soil lip jump attempts");
                 ceiling_drive_input(h, spacewars_control::InputButton::East);
@@ -4134,6 +4185,7 @@ fn chess_schedule_switch_trigger_and_restart_through_the_real_client() {
         coins: false,
         tanks: false,
         chess: true,
+        snow: false,
     };
     run_functional_test_with_settings(
         "clock-chess-schedule",

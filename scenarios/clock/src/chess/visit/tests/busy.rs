@@ -73,6 +73,7 @@ impl Rival {
                 | ClockEventKind::Marquee
                 | ClockEventKind::DigitSlide
                 | ClockEventKind::Rain
+                | ClockEventKind::Snow
                 | ClockEventKind::Explosion
                 | ClockEventKind::Aquarium
                 | ClockEventKind::CellSwap
@@ -100,6 +101,7 @@ impl Rival {
                 | ClockEventKind::Marquee
                 | ClockEventKind::DigitSlide
                 | ClockEventKind::Rain
+                | ClockEventKind::Snow
                 | ClockEventKind::Explosion
                 | ClockEventKind::Aquarium
                 | ClockEventKind::CellSwap

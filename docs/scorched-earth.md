@@ -75,6 +75,10 @@ with the velocity the hull gives the pivot, its spin as well as its motion.
 ## Armor and shells
 
 A tank's health is the integrity of one armor region, on a 0 to 100 scale.
+Scorched, Clock and Spacewars take that region from `engine_rapier::tank`.
+The hull and both wheels draw on its 37,440 capacity. The
+[armor comparison](design/material-sources.md#spacewars-bodies) records
+how much longer Spacewars' previous armor lasted.
 Shells charge it through the [material laws](design/material-damage.md) as
 [weapon sources](design/material-sources.md#scorched-tanks), which replaced
 the rule of `42 × (1 − d / 6)` health within six units of a tank's middle in
@@ -797,25 +801,37 @@ planning checks and final controller mode with `--diagnostics`.
 
 ### Sprung-wheel comparison
 
-The playable duel and Clock's hosted duel use `engine_rapier::tank::spec`
+The playable duel, Clock and Spacewars use `engine_rapier::tank::spec`
 for the sprung chassis, wheels and motors. At world scale the chassis
 weighs 28.8 t and each wheel weighs about 2.92 t. The wheels span 3.7 m
 from edge to edge. Each has its own spring and damper on
 `engine_rapier::rover::RoverAssembly`. The native joint model
 provides spring travel and torque-limited rotation ([Rapier joint documentation](https://rapier.rs/docs/user_guides/rust/joints/)).
 
+Scorched Earth, Clock and Spacewars draw the sprung tank with
+`engine_core::tank::Drawing`. The sloped ends and shaded lower plate follow
+the hull. Each wheel follows its own spring and angle, and the turret
+points along the barrel the simulation reports. The picture fits the
+body in play, including the comparison lab's different wheel sizes. The
+rigid test hull keeps its tracks.
+
+These frames show the three games on seed 42. In Spacewars, the pilot
+is driving forward with the turret pointing back.
+
+| Scorched Earth | Clock | Spacewars |
+| --- | --- | --- |
+| ![Two tanks at different heights on the hills](screenshots/scorched-earth/shared-tank.png) | ![The same tanks fighting under the clock face](screenshots/clock/shared-tank.png) | ![The red tank driving forward with its turret aimed left](screenshots/spacewars/shared-tank.png) |
+
 To check the move into shared code for [#766](https://github.com/aortez/space-wars/issues/766),
 we ran `scorched_cpu_lab --seconds 60 --footing --replay` on seeds 7, 42
 and 91 with both round and angular grains. All six reports matched the
 originals byte for byte, including the driving traces and shot histories.
 
-Spacewars' slope test also runs the shared chassis alongside its own
-4.4 m tank. On level ground and on both 0.35 rad slopes, both tanks kept
-support for all three seconds of driving. After two seconds of braking
-on the slopes the shared chassis still crept downhill at about 0.19 m/s,
-against 0.01 to 0.02 m/s for the larger tank. Both stayed within the
-guard's speed and rotation limits for the last half-second. Check drift
-on a rotating planet before switching the match to the smaller chassis.
+In Spacewars the shared tank kept support for three seconds of driving on
+level ground and on both 0.35 rad slopes. On four turning, orbiting planets
+(seeds 5, 6, 7 and 9), the braked tank moved 0.20 to 0.31 m relative to
+the ground in ten seconds. Both wheels stayed grounded at the end of each
+run. The shared brakes and springs kept their Scorched Earth settings.
 
 The wheel radius is 0.65 world units, versus the old decorative wheel radius of
 0.30. Suspension rests at 0.55 with ±0.22 travel; stiffness is 3,500, damping 300,

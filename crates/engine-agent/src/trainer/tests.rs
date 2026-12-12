@@ -106,6 +106,7 @@ fn a_leader_becomes_champion_only_when_its_robust_median_beats_the_champions() {
     let config = TrainerConfig {
         seed: 1,
         case_mix: duck_recipe::PATTERNS.to_vec(),
+        workers: std::thread::available_parallelism().map_or(1, |n| n.get().min(4)),
         ..small(4, 8)
     };
     let mut job = Trainer::new(config.clone(), root.path().into()).unwrap();
@@ -191,12 +192,128 @@ fn a_stuck_run_raises_its_mutation_only_when_it_adapts() {
 fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("run");
-    let mut job = Trainer::new(small(2, 35), path.clone()).unwrap();
-    job.run_generation().unwrap();
+    let config = TrainerConfig {
+        workers: std::thread::available_parallelism().map_or(1, |n| n.get().min(4)),
+        ..small(2, 35)
+    };
+    let mut job = Trainer::new(config.clone(), path.clone()).unwrap();
+    let first_gen = job.run_generation().unwrap();
     let pinned = Trainer::read_replay(&path, Some(1)).unwrap().0.current;
-    for _ in 1..34 {
-        job.run_generation().unwrap();
+
+    // Exercise the 32-generation replay window and archive/genome pruning with
+    // lightweight valid replays, then run a real generation before recovery.
+    let synthetic_replay = |generation: u32, genome: &Arc<C3Genome>| {
+        let progress = scenario_clock::duck_training::DuckProgress {
+            tick: 1,
+            outcome: Some(ClockDuckOutcome::Fell),
+            ..Default::default()
+        };
+        let visit = Visit {
+            case: DuckCase::seeded(u64::from(generation)),
+            reference: None,
+            progress,
+            score: Score::of(progress),
+            invalid_decisions: 0,
+            decision_ticks: spacewars_ai::c3::DECISION_TICKS,
+            controls: vec![DuckControls::default()],
+        };
+        Replay {
+            generation,
+            genome_id: genome.id().to_owned(),
+            live_genome: Some(Arc::clone(genome)),
+            visit,
+        }
+    };
+    let mut champion = first_gen.champion.clone();
+    let mut best_replay = first_gen.best.clone();
+    let mut pinned_evicted = None;
+    let mut archived_only_genome = None;
+    for generation in 2..=34_u32 {
+        let child = Arc::new(C3Genome::random(900 + u64::from(generation), 1));
+        store::save_genome(&path, &child).unwrap();
+        let kept = job.population.clone();
+        let fitness = job.state.fitness.clone();
+        // Promote at G3 and replace at G4 so G3's genome becomes archive-only
+        // once G3's replay expires after G35.
+        let promoted = matches!(generation, 3 | 4 | 10 | 20 | 30);
+        if generation == 3 {
+            archived_only_genome = Some(child.id().to_owned());
+        }
+        let robust = promoted.then(|| {
+            let score = Score {
+                gaps: generation,
+                ticks: 100,
+                ..Default::default()
+            };
+            let f = Fitness {
+                worse: score,
+                better: score,
+            };
+            champion = Champion {
+                genome: child.id().to_owned(),
+                generation,
+                fitness: f,
+            };
+            best_replay = synthetic_replay(generation, &child);
+            RobustCheck {
+                genome: child.id().to_owned(),
+                samples: vec![f; ROBUST_SAMPLES],
+                fitness: f,
+                promoted: true,
+            }
+        });
+        let current = synthetic_replay(generation, &child);
+        let record = Generation {
+            report: GenerationSummary {
+                run_id: job.state.run_id.clone(),
+                generation,
+                config: config.clone(),
+                best_terms: fitness[0].worse.terms(),
+                door_exits: [[0, 1], [0, 1]],
+                robust,
+                champion: champion.clone(),
+                mutation: job.state.mutation,
+                phase: job.state.phase.phase(),
+                mean_terms: [0.; 6],
+                spread_terms: [0.; 6],
+                elapsed_seconds: 0.1,
+                episodes_per_second: 10.0,
+            },
+            current: current.clone(),
+            best: best_replay.clone(),
+            last_finished: current,
+        };
+        job.state = job
+            .state
+            .commit(
+                &path,
+                &record,
+                &kept,
+                fitness,
+                job.state.phase.clone(),
+                None,
+            )
+            .unwrap();
+        job.state.prune(&path).unwrap();
+        job.latest = Some(record);
+        if generation == 2 {
+            pinned_evicted = Some(Trainer::read_replay(&path, Some(2)).unwrap().0.current);
+        }
     }
+
+    let pinned_evicted = pinned_evicted.unwrap();
+    assert!(
+        !path
+            .join("genomes")
+            .join(format!("{}.json", pinned_evicted.genome_id))
+            .exists(),
+        "expired non-archived genome should be evicted from disk"
+    );
+    assert_eq!(
+        pinned_evicted.live_genome().unwrap().id(),
+        pinned_evicted.genome_id
+    );
+
     assert_eq!(job.history().unwrap().len(), 34);
     assert_eq!(fs::read_dir(path.join("replays")).unwrap().count(), 32);
     assert!(
@@ -233,8 +350,24 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
     );
     let expected = job.run_generation().unwrap();
     let expected_population = job.state.population.clone();
+    // After G35, G3's replay has expired, so G3's genome is retained solely
+    // because it lives in the promoted-champion archive.
+    assert!(!path.join("replays/3.json").exists());
+    let archived_only_genome = archived_only_genome.unwrap();
+    assert!(
+        path.join("genomes")
+            .join(format!("{archived_only_genome}.json"))
+            .exists(),
+        "archive-only promoted champion genome must survive replay expiration"
+    );
     drop(job);
     let reopened = Trainer::resume(path.clone()).unwrap();
+    assert!(
+        path.join("genomes")
+            .join(format!("{archived_only_genome}.json"))
+            .exists(),
+        "archive-only promoted champion genome must survive resume pruning"
+    );
     assert_eq!(reopened.state.population, expected_population);
     assert_eq!(reopened.latest().unwrap().champion, expected.champion);
     assert_eq!(reopened.history().unwrap().len(), 35);

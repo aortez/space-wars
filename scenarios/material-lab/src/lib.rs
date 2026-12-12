@@ -3,7 +3,7 @@
 //! weapon source.
 use bincode::Options;
 use engine_common::{Action, Observation, RenderFrame, Scenario, StepResult, TickModel};
-use engine_material::{ARMOR, Material, WOOD};
+use engine_material::{ARMOR, Material, ROCK, WOOD};
 use engine_rapier::world::{
     PhysicsWorld,
     loading::response::compression::CompressionRejection,
@@ -67,12 +67,19 @@ pub enum Case {
 #[derive(Clone, Copy)]
 pub(crate) struct BodySetup {
     pub material: Material,
-    /// Represented material volume; body mass is specified independently.
+    /// Volume of the deformable face in cubic meters.
     pub volume: f32,
-    pub mass: f32,
+    /// Rigid rock backing in cubic meters, outside the contact layer.
+    pub backing: f32,
     pub position: f32,
     pub velocity: f32,
 }
+impl BodySetup {
+    fn mass(self) -> f32 {
+        self.material.density * self.volume + ROCK.density * self.backing
+    }
+}
+
 impl Case {
     pub const ALL: [Self; 13] = [
         Self::Elastic,
@@ -124,32 +131,32 @@ impl Case {
     /// The two free bodies of a paired collision, incoming body first. Both
     /// carry material, start 1/16 apart and feel no external force.
     pub(crate) fn free_pair(self) -> Option<[BodySetup; 2]> {
-        let body = |material, mass, position, velocity| BodySetup {
+        let body = |material, volume, backing, position, velocity| BodySetup {
             material,
-            volume: 20.0,
-            mass,
+            volume,
+            backing,
             position,
             velocity,
         };
         match self {
-            // A light body strikes a heavier one at rest and rebounds from it.
-            Self::WoodWood => Some([
-                body(WOOD, 37.0, -0.5 - 1.0 / 16.0, 6.0),
-                body(WOOD, 74.0, 0.5, 0.0),
-            ]),
-            // Equal masses meet head-on. Armor forces small solver steps; mass
-            // 80, the solver's largest, needs the fewest and so stays inside the
-            // solver's fixed error allowances.
+            // Keep the same moving mass when only the thin facing can fail.
+            // The backing carries momentum but does no compression work.
+            Self::WoodWood | Self::PairFailure => {
+                let (face, backing) = if self == Self::PairFailure {
+                    (0.5, 14.68)
+                } else {
+                    (20.0, 10.0)
+                };
+                Some([
+                    body(WOOD, face, backing, -0.5 - 1.0 / 16.0, 6.0),
+                    body(WOOD, 20.0, 24.8, 0.5, 0.0),
+                ])
+            }
+            // The solid armor block and backed wood each weigh 80 t,
+            // the upper limit of the free-pair solver.
             Self::WoodArmor => Some([
-                body(WOOD, 80.0, -0.5 - 1.0 / 32.0, 2.0),
-                body(ARMOR, 80.0, 0.5 + 1.0 / 32.0, -2.0),
-            ]),
-            Self::PairFailure => Some([
-                BodySetup {
-                    volume: 0.5,
-                    ..body(WOOD, 37.0, -0.5 - 1.0 / 16.0, 6.0)
-                },
-                body(WOOD, 74.0, 0.5, 0.0),
+                body(WOOD, 20.0, 27.2, -0.5 - 1.0 / 32.0, 2.0),
+                body(ARMOR, 10.0, 0.0, 0.5 + 1.0 / 32.0, -2.0),
             ]),
             _ => None,
         }
@@ -183,7 +190,7 @@ pub enum Load {
     Heavy,
 }
 impl Load {
-    /// The platen's weight, in the lab's own units.
+    /// Net force into the support, in kN.
     pub fn weight(self) -> f32 {
         match self {
             Self::Released => 0.0,
@@ -350,12 +357,14 @@ impl MaterialLabState {
     fn ordinary(&self) -> bool {
         self.case.is_branch() || [Case::RegionSplit, Case::ShellThroughMoss].contains(&self.case)
     }
-    /// The platen's weight, or the rock's load on the branch, kN.
+    /// The net platen load or the rock's load on the branch, in kN.
     pub fn weight(&self) -> f32 {
         if self.case.is_branch() {
             return self.branch_weight();
         }
-        -self.world.gravity().y * scene::PLATEN_MASS
+        self.load_changes
+            .last()
+            .map_or_else(|| self.case.parameters().0, |change| change.load.weight())
     }
     pub fn gravity_impulse(&self) -> f64 {
         self.world
@@ -387,7 +396,7 @@ impl MaterialLabState {
         }
         let changed = self.weight() != load.weight();
         self.world
-            .set_material_dynamic_compression_acceleration(load.weight() / scene::PLATEN_MASS)
+            .set_material_dynamic_compression_force(scene::ram_force(load.weight()))
             .map_err(|reason| {
                 if reason == CompressionRejection::Limit {
                     "Load-change limit reached. Restart the case for a new run.".into()

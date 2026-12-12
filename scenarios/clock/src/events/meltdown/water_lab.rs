@@ -57,6 +57,7 @@ pub(crate) struct WaterLab {
 
 impl WaterLab {
     pub fn new(water: &WaterWorld, layout: Layout, mode: ClockWaterLab) -> Self {
+        let unit = layout.room_unit();
         let displacement = mode.is_tank();
         let spilling = mode.is_spilling_tank();
         let initial_level = water.pools()[0].columns().next().unwrap().surface as f32;
@@ -70,7 +71,7 @@ impl WaterLab {
                     supports.push((
                         Vec2::new(
                             (spec.left + first as f64 * spec.column_width) as f32,
-                            spec.bed[first] as f32 - 4.0,
+                            spec.bed[first] as f32 - 0.85,
                         ),
                         Vec2::new(
                             (spec.left + end as f64 * spec.column_width) as f32,
@@ -104,8 +105,8 @@ impl WaterLab {
                 };
                 if top > bed as f32 {
                     supports.push((
-                        Vec2::new(x as f32 - 2.0, bed as f32 - 4.0),
-                        Vec2::new(x as f32 + 2.0, top),
+                        Vec2::new(x as f32 - 0.425, bed as f32 - 0.85),
+                        Vec2::new(x as f32 + 0.425, top),
                     ));
                 }
             }
@@ -262,7 +263,7 @@ impl WaterLab {
                 displacement_pools: if spilling { 2 } else { 1 },
             };
         }
-        let pitch = layout.pitch.max(12.0);
+        let pitch = layout.pitch;
         let upper = water.pools()[0].spec();
         let lower = water.pools()[1].spec();
         let x = upper.left + upper.column_width * upper.bed.len() as f64 * 0.4;
@@ -288,7 +289,7 @@ impl WaterLab {
                 0.55,
                 Vec2::new(
                     (lower.left + lower.column_width * lower.bed.len() as f64 * 0.28) as f32,
-                    -226.0 + pitch * 1.2,
+                    -226.0 * unit + pitch * 1.2,
                 ),
                 0.0,
             ),
@@ -300,7 +301,7 @@ impl WaterLab {
                 1.8,
                 Vec2::new(
                     (lower.left + lower.column_width * lower.bed.len() as f64 * 0.70) as f32,
-                    -226.0 + pitch * 1.3,
+                    -226.0 * unit + pitch * 1.3,
                 ),
                 0.2,
             ),

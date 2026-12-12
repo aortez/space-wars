@@ -941,10 +941,9 @@ fn next_sends_the_birds_home_and_starts_nothing_until_they_have_gone() {
         (departure.ending, departure.cut_short),
         (Ending::Next, None)
     );
-    // Once they have gone, Next goes on from Chess, the catalog's last, to
-    // its first.
+    // Once they have gone, Next goes on from Chess to Snow.
     ClockScenario::step(&mut state, &[next], Duration::ZERO);
-    assert_eq!(state.event_kind(), Some(ClockEventKind::Falling));
+    assert_eq!(state.event_kind(), Some(ClockEventKind::Snow));
 }
 
 #[test]

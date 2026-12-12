@@ -30,7 +30,7 @@ fn rain_emits_below_the_canopy_and_above_the_centered_digits_without_extra_physi
                 assert!(drop.position.y - half_height > -layout.face_origin.y);
                 assert_eq!(
                     drop.velocity,
-                    Vec2::new(0.0, -(DROP_SPEED * layout.room_pace()))
+                    Vec2::new(0.0, -(DROP_SPEED * layout.room_pace() * layout.room_unit()))
                 );
             }
             assert_eq!(event.physics_counts(), (0, 0));

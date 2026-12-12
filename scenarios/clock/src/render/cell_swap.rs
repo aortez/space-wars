@@ -29,6 +29,7 @@ pub(super) fn render(
             }
             super::render_square(
                 frame,
+                layout.room_unit(),
                 position.center(layout),
                 layout.pitch,
                 0.0,
@@ -45,6 +46,7 @@ pub(super) fn render(
         for exchange in &event.exchanges {
             super::render_square(
                 frame,
+                layout.room_unit(),
                 exchange.centre(layout, event.progress()),
                 layout.pitch,
                 0.0,

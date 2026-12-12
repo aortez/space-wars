@@ -183,6 +183,29 @@ fn rooted(o: &plants::Observation) -> BTreeMap<u64, Rooted<'_>> {
     trees
 }
 
+/// Mass and inertia about the seed for the whole plate of woody roots.
+pub fn root_mass(
+    at: impl Fn([i32; 2]) -> Vec2,
+    rest: Vec2,
+    roots: &[(&Tissue, Option<&Tissue>)],
+) -> ColliderMassProperties {
+    let parts: Vec<(f32, Vec2)> = roots
+        .iter()
+        .map(|(t, _)| (ROOT_MASS * f32::from(t.size), at(t.cell) - rest))
+        .collect();
+    let mass: f32 = parts.iter().map(|p| p.0).sum();
+    let center = parts.iter().fold(Vec2::ZERO, |sum, p| sum + p.1 * p.0) / mass;
+    let inertia = parts
+        .iter()
+        .map(|&(m, at)| m / 6.0 + m * (at - center).length_squared())
+        .sum();
+    ColliderMassProperties {
+        center,
+        mass,
+        inertia,
+    }
+}
+
 impl TreeBed {
     /// The mass of `roots` about a plate that rests at `rest`: each root a
     /// cell of wood at its own cell.
@@ -191,21 +214,7 @@ impl TreeBed {
         rest: Vec2,
         roots: &[(&Tissue, Option<&Tissue>)],
     ) -> ColliderMassProperties {
-        let parts: Vec<(f32, Vec2)> = roots
-            .iter()
-            .map(|(t, _)| (ROOT_MASS * f32::from(t.size), self.at(t.cell) - rest))
-            .collect();
-        let mass: f32 = parts.iter().map(|p| p.0).sum();
-        let center = parts.iter().fold(Vec2::ZERO, |sum, p| sum + p.1 * p.0) / mass;
-        let inertia = parts
-            .iter()
-            .map(|&(m, at)| m / 6.0 + m * (at - center).length_squared())
-            .sum();
-        ColliderMassProperties {
-            center,
-            mass,
-            inertia,
-        }
+        root_mass(|cell| self.at(cell), rest, roots)
     }
 
     /// The dirt a root at `cell` grips, which its plate has carried to `at`:

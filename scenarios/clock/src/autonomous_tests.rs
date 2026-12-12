@@ -141,6 +141,7 @@ fn ordinary_demo_schedule_can_rain_on_an_existing_automatic_duck() {
         coins: false,
         tanks: false,
         chess: false,
+        snow: false,
     };
     state.configure(settings);
     for _ in 0..800 {

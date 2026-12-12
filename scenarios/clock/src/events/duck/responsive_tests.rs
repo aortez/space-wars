@@ -33,7 +33,7 @@ fn moving_panel_grounding_and_single_edge_jump_work_in_both_directions() {
         }
         assert!(grounded > 170);
         assert!(
-            duck.position().unwrap().x > start_x + 1.0,
+            duck.position().unwrap().x > start_x + duck.radius * 0.15,
             "neutral rides the closing panel"
         );
         assert!(duck.terrain.responsive_floor().unwrap().opening < before);
@@ -48,7 +48,7 @@ fn moving_panel_grounding_and_single_edge_jump_work_in_both_directions() {
                 .unwrap()
                 .linear_velocity
                 .y
-                > 40.0
+                > 8.5
         );
         for _ in 0..120 {
             duck.step();

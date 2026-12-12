@@ -135,14 +135,15 @@ fn custom_message_is_latched_and_shared_by_every_text_recipe() {
             .collect();
         assert!(!cells.is_empty() && cells.len() <= MAX_CONTENT_CELLS);
         let layout = crate::layout::Layout::new(state.aspect_ratio());
+        let viewport = crate::events::marquee::viewport(layout);
         for primitive in cells {
             let RenderPrimitive::Polygon(polygon) = primitive else {
                 panic!()
             };
             for p in &polygon.points {
                 assert!(p.x.is_finite() && p.y.is_finite());
-                assert!(p.x >= layout.bounds_min.x + 7.9999 && p.x <= layout.bounds_max.x - 7.9999);
-                assert!(p.y >= layout.floor_y + 7.9999 && p.y <= layout.canopy_y - 7.9999);
+                assert!(p.x >= viewport.min.x - 1e-4 && p.x <= viewport.max.x + 1e-4);
+                assert!(p.y >= viewport.min.y - 1e-4 && p.y <= viewport.max.y + 1e-4);
             }
         }
         step(&mut state, MARQUEE_TICKS / 2);
@@ -348,11 +349,7 @@ fn all_recipes_are_bounded_deterministic_clipped_and_restore_the_exact_face() {
                         .sum::<usize>()
                         < 1800
                 );
-                let layout = crate::layout::Layout::new(aspect);
-                let bounds = Bounds {
-                    min: Vec2::new(layout.bounds_min.x + 8.0, layout.floor_y + 8.0),
-                    max: Vec2::new(layout.bounds_max.x - 8.0, layout.canopy_y - 8.0),
-                };
+                let bounds = crate::events::marquee::viewport(crate::layout::Layout::new(aspect));
                 for layer in &frame.layers {
                     for primitive in &layer.primitives {
                         let polygon = match primitive {

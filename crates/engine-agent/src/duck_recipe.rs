@@ -22,9 +22,11 @@ use std::{cmp::Ordering, ops::Add};
 /// longer on a timer. Version 7 weakens the floor's friction from a quarter of
 /// the drag at run speed to a tenth. Version 8 counts nothing after the third
 /// crossing, which ends by the open exit, so another lap before leaving no
-/// longer scores. Version 9 ranks a sooner exit higher.
-pub const RECIPE: &str = "clock_duck_arrival_v9";
-pub const SCORE: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v2";
+/// longer scores. Version 9 ranks a sooner exit higher. Version 10 counts only
+/// gaps cleared on the crossing under way in `Score::gaps`, so course layouts
+/// with more surfaces do not outrank faster exits.
+pub const RECIPE: &str = "clock_duck_arrival_v10";
+pub const SCORE: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v3";
 pub const PATTERNS: [ClockDuckCoursePattern; 5] = [
     ClockDuckCoursePattern::Platforms,
     ClockDuckCoursePattern::Terraces,
@@ -47,7 +49,11 @@ pub const PATTERNS: [ClockDuckCoursePattern; 5] = [
 ///
 /// An exit also counts the ticks the duck had left, so of two ducks that do
 /// equally well the faster ranks higher, and a perfect visit is not the top
-/// score. A champion keeps the median score of its promotion check, as in
+/// score. Gaps on completed crossings already count in `crossings`, so `gaps`
+/// tracks only the crossing under way and is zero on an exited visit; otherwise
+/// a course set that happened to draw more surfaces would outrank a faster exit
+/// across generations and lock promotion onto high-gap draws. A champion keeps
+/// the median score of its promotion check, as in
 /// DirtSim; if a perfect visit were the top, a duck that played its check
 /// perfectly by luck could never be replaced. DirtSim's score has no top
 /// either, because a faster duck earns more.
@@ -57,7 +63,8 @@ pub struct Score {
     pub exits: u32,
     /// Arrivals at the wall opposite the one last touched, at most three.
     pub crossings: u32,
-    /// Gaps cleared, each at most once per crossing.
+    /// Gaps cleared on the crossing under way. Zero when a crossing finishes
+    /// and on an exited visit.
     pub gaps: u32,
     /// 1 once the crossing under way has brought the duck to the edge of the
     /// gap ahead.
@@ -76,9 +83,13 @@ impl Score {
         Self {
             exits: u32::from(exited),
             crossings: progress.crossings,
-            gaps: progress.cleared,
-            gap_reached: u32::from(progress.gap_reached),
-            progress: progress.crossing_milli,
+            gaps: if exited { 0 } else { progress.crossing_cleared },
+            gap_reached: if exited {
+                0
+            } else {
+                u32::from(progress.gap_reached)
+            },
+            progress: if exited { 0 } else { progress.crossing_milli },
             ticks: if exited {
                 VISIT_TICKS + VISIT_TICKS.saturating_sub(progress.tick)
             } else {

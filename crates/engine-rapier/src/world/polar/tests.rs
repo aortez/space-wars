@@ -404,6 +404,44 @@ fn bad_configurations_and_poses_are_errors_not_empty_space() {
     ] {
         assert!(PolarSensor::new(config).is_err());
     }
+    // Extreme narrow bands at large radii either succeed cleanly with valid
+    // subcells or return an Err rather than panicking in any build profile.
+    for (config, expect_err) in [
+        (
+            PolarConfig {
+                sectors: 64,
+                radial_edges: vec![0., 16000., 16000.016],
+                angular_samples: 2,
+                radial_samples: 8,
+            },
+            false,
+        ),
+        (
+            PolarConfig {
+                sectors: 64,
+                radial_edges: vec![0., 40000., 40000.016],
+                angular_samples: 2,
+                radial_samples: 8,
+            },
+            true,
+        ),
+    ] {
+        match PolarSensor::new(config) {
+            Ok(built) => {
+                assert!(!expect_err, "expected unrepresentable subcell error");
+                let obs = built
+                    .observe(
+                        &PhysicsWorld::new(Default::default()),
+                        Vec2::ZERO,
+                        0.0,
+                        Default::default(),
+                    )
+                    .unwrap();
+                assert_eq!(obs.cells.len(), 64 * 2);
+            }
+            Err(_) => {}
+        }
+    }
     assert!(
         sensor()
             .observe(
@@ -414,4 +452,538 @@ fn bad_configurations_and_poses_are_errors_not_empty_space() {
             )
             .is_err()
     );
+}
+
+fn brute_force_observe(
+    sensor: &PolarSensor,
+    world: &PhysicsWorld,
+    origin: Vec2,
+    angle: f32,
+    options: PolarFilter<'_>,
+) -> PolarObservation {
+    let predicate = |_: ColliderHandle, c: &Collider| {
+        decode_collider(c.user_data).is_none_or(|id| !options.excluded.contains(&id.entity))
+    };
+    let filter = QueryFilter {
+        flags: if options.include_sensors {
+            QueryFilterFlags::empty()
+        } else {
+            QueryFilterFlags::EXCLUDE_SENSORS
+        },
+        groups: Some(options.groups.to_rapier()),
+        predicate: Some(&predicate),
+        ..Default::default()
+    };
+    let query = world.raw.query_pipeline_with_filter(filter);
+    let frame = Pose::new(to_rapier(origin), angle);
+    let per_cell = sensor.per_cell;
+    let mut cells = Vec::new();
+    for samples in sensor.subcells.chunks_exact(per_cell) {
+        let mut points = 0;
+        let mut overlaps = 0;
+        for s in samples {
+            let point = frame * s.center_rapier;
+            let pt_hit = query.intersect_point(point).next().is_some();
+            points += usize::from(pt_hit);
+            let pose = frame * s.pose;
+            overlaps += usize::from(
+                pt_hit
+                    || query
+                        .intersect_shape(pose, s.shape.as_ref())
+                        .next()
+                        .is_some(),
+            );
+        }
+        cells.push(PolarCell {
+            sampled_occupancy: points as f32 / per_cell as f32,
+            overlap_coverage: overlaps as f32 / per_cell as f32,
+        });
+    }
+    let velocity_at = |id: ColliderId, point: Vec2| {
+        let body = world.collider_body(id).unwrap();
+        world.velocity_at_point(body, point).unwrap()
+    };
+    let range = sensor.range;
+    let count = sensor.rays.len();
+    let rays = (0..count)
+        .map(|i| {
+            let bearing = sensor.rays[i].bearing;
+            let direction = Vector::new((angle + bearing).cos(), (angle + bearing).sin());
+            let hit = query
+                .intersect_ray(Ray::new(to_rapier(origin), direction), range, true)
+                .filter_map(|(_, collider, hit)| {
+                    Some((decode_collider(collider.user_data)?, hit.time_of_impact))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+            let surface_velocity = hit.map(|(id, d)| {
+                let point = origin + Vec2::new(direction.x, direction.y) * d;
+                velocity_at(id, point)
+            });
+            PolarRay {
+                bearing,
+                distance: hit.map(|(_, d)| d),
+                collider: hit.map(|(id, _)| id),
+                surface_velocity,
+            }
+        })
+        .collect();
+    let nearest = query
+        .project_point(to_rapier(origin), range, true)
+        .and_then(|(_, p)| {
+            let distance = (p.point - to_rapier(origin)).length();
+            let bounds = Aabb::new(
+                to_rapier(origin) - Vector::splat(distance + 0.001),
+                to_rapier(origin) + Vector::splat(distance + 0.001),
+            );
+            query
+                .intersect_aabb_conservative(bounds)
+                .filter_map(|(_, collider)| {
+                    let id = decode_collider(collider.user_data)?;
+                    let point = collider.shape().project_point(
+                        collider.position(),
+                        to_rapier(origin),
+                        true,
+                    );
+                    let point = from_rapier(point.point);
+                    let distance = point.distance_to(origin);
+                    (distance <= range).then_some((id, point, distance))
+                })
+                .min_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.0.cmp(&b.0)))
+        });
+    PolarObservation {
+        version: 2,
+        config: sensor.config.clone(),
+        origin,
+        angle,
+        cells,
+        rays,
+        nearest_distance: nearest.map(|(_, _, d)| d),
+        nearest_point: nearest.map(|(_, p, _)| p),
+        nearest_collider: nearest.map(|(id, _, _)| id),
+        nearest_surface_velocity: nearest.map(|(id, p, _)| velocity_at(id, p)),
+        native_queries: 0,
+        max_arc_overreach: sensor.max_arc_overreach,
+    }
+}
+
+fn assert_matches_bruteforce(sensor: &PolarSensor, world: &PhysicsWorld, origin: Vec2, angle: f32) {
+    let fast = sensor
+        .observe(world, origin, angle, PolarFilter::default())
+        .unwrap();
+    let reference = brute_force_observe(sensor, world, origin, angle, PolarFilter::default());
+    assert!(
+        fast.cells
+            .iter()
+            .all(|c| c.overlap_coverage >= c.sampled_occupancy),
+        "overlap_coverage must upper-bound sampled_occupancy at {origin:?}"
+    );
+    assert_eq!(
+        fast.cells, reference.cells,
+        "cells mismatch at {origin:?} angle={angle}"
+    );
+    assert_eq!(
+        fast.nearest_collider, reference.nearest_collider,
+        "nearest collider at {origin:?} angle={angle}"
+    );
+    assert_eq!(fast.nearest_point, reference.nearest_point);
+    assert_eq!(fast.nearest_distance, reference.nearest_distance);
+    match (
+        fast.nearest_surface_velocity,
+        reference.nearest_surface_velocity,
+    ) {
+        (Some(va), Some(vb)) => {
+            assert!(
+                (va - vb).length() < 1e-4,
+                "nearest velocity mismatch: {va:?} vs {vb:?}"
+            );
+        }
+        (None, None) => {}
+        other => panic!("nearest velocity presence mismatch: {other:?}"),
+    }
+    for (i, (a, b)) in fast.rays.iter().zip(&reference.rays).enumerate() {
+        assert_eq!(
+            a.collider, b.collider,
+            "ray {i} collider at {origin:?} angle={angle}"
+        );
+        match (a.distance, b.distance) {
+            (Some(da), Some(db)) => {
+                assert!((da - db).abs() < 1e-4, "ray {i}: {da} vs {db}");
+            }
+            (None, None) => {}
+            other => panic!("ray {i} hit mismatch: {other:?}"),
+        }
+        match (a.surface_velocity, b.surface_velocity) {
+            (Some(va), Some(vb)) => {
+                assert!(
+                    (va - vb).length() < 1e-4,
+                    "ray {i} velocity mismatch: {va:?} vs {vb:?}"
+                );
+            }
+            (None, None) => {}
+            other => panic!("ray {i} velocity presence mismatch: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn optimized_observe_matches_bruteforce_bvh_queries() {
+    let creature = PolarSensor::for_body_length(0.5).unwrap();
+    for twin_order in [[3_u64, 4_u64], [4_u64, 3_u64]] {
+        let mut w = PhysicsWorld::new(Default::default());
+        // Mix of fixed platforms, thin seam-straddling wall, tie-breaking twins,
+        // ball, moving/spinning body, compound, and polyline.
+        block(&mut w, 1, Vec2::new(3.5, -1.2), Vec2::new(2.0, 0.3));
+        block(&mut w, 2, Vec2::new(-4.0, 0.0), Vec2::new(1.5, 0.01));
+        for id in twin_order {
+            let entity = PhysicsId::new(id);
+            let mut spec =
+                ColliderSpec::cuboid(ColliderId::new(entity, ColliderRole::PRIMARY, 0), 0.4, 0.8);
+            spec.solver_groups = CollisionGroups::NONE;
+            assert!(w.insert_body(
+                BodyId::new(entity, BodyRole::PRIMARY),
+                BodySpec {
+                    position: Vec2::new(2.0, 2.5),
+                    can_sleep: false,
+                    ..Default::default()
+                },
+                &[spec]
+            ));
+        }
+        let ball_id = PhysicsId::new(5);
+        assert!(w.insert_body(
+            BodyId::new(ball_id, BodyRole::PRIMARY),
+            BodySpec {
+                position: Vec2::new(-1.0, 1.5),
+                kind: BodyKind::Fixed,
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(
+                ColliderId::new(ball_id, ColliderRole::PRIMARY, 0),
+                0.7,
+            )]
+        ));
+        let mover_id = PhysicsId::new(6);
+        assert!(w.insert_body(
+            BodyId::new(mover_id, BodyRole::PRIMARY),
+            BodySpec {
+                position: Vec2::new(-2.5, -2.0),
+                linear_velocity: Vec2::new(1.2, -0.7),
+                angular_velocity: 0.65,
+                can_sleep: false,
+                ..Default::default()
+            },
+            &[ColliderSpec::cuboid(
+                ColliderId::new(mover_id, ColliderRole::PRIMARY, 0),
+                0.5,
+                0.3,
+            )]
+        ));
+        let compound_id = PhysicsId::new(7);
+        let mut compound_spec = ColliderSpec::cuboid(
+            ColliderId::new(compound_id, ColliderRole::PRIMARY, 0),
+            0.1,
+            0.1,
+        );
+        compound_spec.shape = ColliderShape::Compound {
+            children: vec![
+                CompoundChild {
+                    shape: ColliderShape::Cuboid {
+                        half_width: 0.6,
+                        half_height: 0.25,
+                    },
+                    position: Vec2::new(-0.3, 0.0),
+                    angle: 0.3,
+                },
+                CompoundChild {
+                    shape: ColliderShape::Ball { radius: 0.35 },
+                    position: Vec2::new(0.4, 0.2),
+                    angle: 0.0,
+                },
+            ],
+        };
+        assert!(w.insert_body(
+            BodyId::new(compound_id, BodyRole::PRIMARY),
+            BodySpec {
+                position: Vec2::new(1.8, -2.6),
+                linear_velocity: Vec2::new(-0.5, 0.8),
+                angular_velocity: -0.4,
+                can_sleep: false,
+                ..Default::default()
+            },
+            &[compound_spec]
+        ));
+        let poly_id = PhysicsId::new(8);
+        assert!(w.insert_body(
+            BodyId::new(poly_id, BodyRole::PRIMARY),
+            BodySpec {
+                position: Vec2::new(-0.4, 3.4),
+                kind: BodyKind::Fixed,
+                ..Default::default()
+            },
+            &[ColliderSpec::polyline(
+                ColliderId::new(poly_id, ColliderRole::PRIMARY, 0),
+                vec![
+                    Vec2::new(-1.5, -0.2),
+                    Vec2::new(0.0, 0.4),
+                    Vec2::new(1.5, -0.1),
+                ],
+            )]
+        ));
+        w.step(1. / 60.);
+        for id in twin_order {
+            let body = BodyId::new(PhysicsId::new(id), BodyRole::PRIMARY);
+            assert!(w.set_velocity(
+                body,
+                Vec2::new(0.0, if id == 3 { 1.5 } else { -1.5 }),
+                0.0,
+                false,
+            ));
+        }
+
+        for (origin, angle) in [
+            (Vec2::ZERO, 0.0_f32),
+            (Vec2::new(1.25, -0.5), 0.0),
+            (Vec2::new(-1.0, 1.5), 0.0), // origin inside ball
+            (Vec2::new(0.3, -0.7), 1.17),
+            (Vec2::new(-2.1, 0.9), -2.4),
+        ] {
+            assert_matches_bruteforce(&creature, &w, origin, angle);
+        }
+    }
+}
+
+#[test]
+fn composite_and_polyline_ray_ties_ignore_insertion_order() {
+    let s = sensor();
+
+    type SpecBuilder = fn(ColliderId) -> ColliderSpec;
+    // Overlapping single-child and multichild compounds (outside and inside hits)
+    // plus overlapping polylines, each with opposite Y velocities per ID.
+    let cases: [(&str, Vec2, SpecBuilder); 4] = [
+        ("single_child_compound", Vec2::ZERO, |cid| {
+            let mut spec = ColliderSpec::cuboid(cid, 1.0, 1.0);
+            spec.shape = ColliderShape::Compound {
+                children: vec![CompoundChild {
+                    shape: ColliderShape::Cuboid {
+                        half_width: 2.0,
+                        half_height: 3.0,
+                    },
+                    position: Vec2::ZERO,
+                    angle: 0.0,
+                }],
+            };
+            spec
+        }),
+        ("multichild_rotated_compound", Vec2::ZERO, |cid| {
+            let mut spec = ColliderSpec::cuboid(cid, 1.0, 1.0);
+            spec.shape = ColliderShape::Compound {
+                children: vec![
+                    CompoundChild {
+                        shape: ColliderShape::Cuboid {
+                            half_width: 2.0,
+                            half_height: 1.5,
+                        },
+                        position: Vec2::new(-0.5, -1.0),
+                        angle: 0.25,
+                    },
+                    CompoundChild {
+                        shape: ColliderShape::Cuboid {
+                            half_width: 1.8,
+                            half_height: 2.0,
+                        },
+                        position: Vec2::new(0.2, 1.0),
+                        angle: -0.35,
+                    },
+                ],
+            };
+            spec
+        }),
+        ("inside_compound_zero_toi", Vec2::new(15.0, 0.0), |cid| {
+            let mut spec = ColliderSpec::cuboid(cid, 1.0, 1.0);
+            spec.shape = ColliderShape::Compound {
+                children: vec![CompoundChild {
+                    shape: ColliderShape::Cuboid {
+                        half_width: 2.0,
+                        half_height: 3.0,
+                    },
+                    position: Vec2::ZERO,
+                    angle: 0.0,
+                }],
+            };
+            spec
+        }),
+        ("overlapping_polyline", Vec2::ZERO, |cid| {
+            ColliderSpec::polyline(
+                cid,
+                vec![
+                    Vec2::new(-2.0, -3.5),
+                    Vec2::new(-2.0, 0.0),
+                    Vec2::new(-2.0, 3.5),
+                ],
+            )
+        }),
+    ];
+
+    for (label, origin, make_spec) in cases {
+        let mut observations = Vec::new();
+        for order in [[2_u64, 1_u64], [1_u64, 2_u64]] {
+            let mut world = PhysicsWorld::new(Default::default());
+            for id in order {
+                let entity = PhysicsId::new(id);
+                let cid = ColliderId::new(entity, ColliderRole::PRIMARY, 0);
+                let mut spec = make_spec(cid);
+                spec.solver_groups = CollisionGroups::NONE;
+                assert!(world.insert_body(
+                    BodyId::new(entity, BodyRole::PRIMARY),
+                    BodySpec {
+                        position: Vec2::new(15.0, 0.0),
+                        can_sleep: false,
+                        ..Default::default()
+                    },
+                    &[spec]
+                ));
+            }
+            world.step(1.0 / 60.0);
+            for id in order {
+                let body = BodyId::new(PhysicsId::new(id), BodyRole::PRIMARY);
+                assert!(world.set_velocity(
+                    body,
+                    Vec2::new(0.0, if id == 1 { 1.0 } else { -1.0 }),
+                    0.0,
+                    false,
+                ));
+            }
+            assert_matches_bruteforce(&s, &world, origin, 0.0);
+            let obs = s.observe(&world, origin, 0.0, Default::default()).unwrap();
+            let hit_rays: Vec<_> = obs.rays.iter().filter(|r| r.collider.is_some()).collect();
+            assert!(
+                !hit_rays.is_empty(),
+                "{label}: expected at least one ray hit"
+            );
+            assert!(
+                hit_rays
+                    .iter()
+                    .all(|r| r.collider.unwrap().entity == PhysicsId::new(1)),
+                "{label} order {order:?}: expected ID 1 to win all ray ties"
+            );
+            assert!(
+                hit_rays.iter().all(|r| r.surface_velocity.unwrap().y > 0.5),
+                "{label} order {order:?}: expected ID 1 velocity"
+            );
+            observations.push(obs);
+        }
+        assert_eq!(observations[0], observations[1], "{label}");
+    }
+}
+
+#[test]
+fn translated_rotated_grazing_and_nearest_ties_match_bruteforce() {
+    let sensor = PolarSensor::for_body_length(8.0).unwrap();
+
+    // Translated, rotated grazing cuboid at 0°, 90°, and 180° relative rotations.
+    let origin = Vec2::new(2500.0, 1200.0);
+    let angle = 1.599_000_1_f32;
+    for rel_rot in [0.0_f32, std::f32::consts::FRAC_PI_2, PI] {
+        let mut world = PhysicsWorld::new(Default::default());
+        let entity = PhysicsId::new(1);
+        assert!(world.insert_body(
+            BodyId::new(entity, BodyRole::PRIMARY),
+            BodySpec {
+                position: Vec2::new(2494.7175, 1299.8605),
+                angle: angle + rel_rot,
+                kind: BodyKind::Fixed,
+                ..Default::default()
+            },
+            &[ColliderSpec::cuboid(
+                ColliderId::new(entity, ColliderRole::PRIMARY, 0),
+                0.01,
+                0.01,
+            )]
+        ));
+        world.step(1.0 / 60.0);
+        assert_matches_bruteforce(&sensor, &world, origin, angle);
+        let obs = sensor
+            .observe(&world, origin, angle, Default::default())
+            .unwrap();
+        assert!(
+            obs.rays[0].distance.is_some(),
+            "rel_rot={rel_rot}: ray 0 must hit the translated grazing cuboid"
+        );
+    }
+
+    // Translated, rotated nearest-collider tie across both insertion orders,
+    // using elongated rotated rectangles matching the original pruning counterexample.
+    let mut nearest_obs = Vec::new();
+    for order in [[2_u64, 1_u64], [1_u64, 2_u64]] {
+        let mut world = PhysicsWorld::new(Default::default());
+        for id in order {
+            let entity = PhysicsId::new(id);
+            let mut spec =
+                ColliderSpec::cuboid(ColliderId::new(entity, ColliderRole::PRIMARY, 0), 0.1, 2.0);
+            spec.solver_groups = CollisionGroups::NONE;
+            assert!(world.insert_body(
+                BodyId::new(entity, BodyRole::PRIMARY),
+                BodySpec {
+                    position: Vec2::new(2599.2603, 1212.14),
+                    angle: 0.1217,
+                    can_sleep: false,
+                    ..Default::default()
+                },
+                &[spec]
+            ));
+        }
+        world.step(1.0 / 60.0);
+        for id in order {
+            let body = BodyId::new(PhysicsId::new(id), BodyRole::PRIMARY);
+            assert!(world.set_velocity(
+                body,
+                Vec2::new(0.0, if id == 1 { 2.0 } else { -2.0 }),
+                0.0,
+                false,
+            ));
+        }
+        assert_matches_bruteforce(&sensor, &world, origin, 0.1217);
+        let obs = sensor
+            .observe(&world, origin, 0.1217, Default::default())
+            .unwrap();
+        assert_eq!(obs.nearest_collider.unwrap().entity, PhysicsId::new(1));
+        assert!(obs.nearest_surface_velocity.unwrap().y > 1.0);
+        nearest_obs.push(obs);
+    }
+    assert_eq!(nearest_obs[0], nearest_obs[1]);
+
+    // Translated axis-aligned cuboid lying directly on a subcell center boundary
+    // must match native world-space containment in sampled occupancy.
+    let creature = PolarSensor::for_body_length(0.5).unwrap();
+    for half in [0.125_f32, 0.125_000_1_f32] {
+        let mut world = PhysicsWorld::new(Default::default());
+        block(
+            &mut world,
+            1,
+            Vec2::new(11.937_481, -39.998_466),
+            Vec2::splat(half),
+        );
+        world.step(1.0 / 60.0);
+        assert_matches_bruteforce(&creature, &world, Vec2::new(12.0, -40.0), 0.0);
+    }
+
+    // Large unwrapped observer angles must preserve native ray hits when
+    // `angle + bearing` rounds relative to `bearing`.
+    for large_angle in [512.0_f32, 4096.0_f32] {
+        let mut world = PhysicsWorld::new(Default::default());
+        let ray0_dir = {
+            let a = large_angle + sensor.rays[0].bearing;
+            Vec2::new(a.cos(), a.sin())
+        };
+        block(&mut world, 1, ray0_dir * 250.0, Vec2::splat(0.01));
+        world.step(1.0 / 60.0);
+        assert_matches_bruteforce(&sensor, &world, Vec2::ZERO, large_angle);
+        let obs = sensor
+            .observe(&world, Vec2::ZERO, large_angle, Default::default())
+            .unwrap();
+        assert!(
+            obs.rays[0].distance.is_some(),
+            "angle={large_angle}: ray 0 must hit target on native ray direction"
+        );
+    }
 }

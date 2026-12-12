@@ -9,6 +9,7 @@ use engine_core::Vec2;
 use engine_water::{DripConfig, Parcel, WaterError};
 use rand::{SeedableRng, rngs::StdRng};
 
+/// A cell's pitch, and half a lit cell's side, in the cabinet's room units.
 const PITCH: f32 = 12.0;
 const HALF: f32 = PITCH * 0.4;
 const DT: f64 = 1.0 / 60.0;
@@ -27,10 +28,15 @@ pub struct DigitRainFixture {
     half_width: f32,
 }
 
+/// `length` of the cabinet's room units, in meters.
+fn units32(length: f32) -> f32 {
+    units(f64::from(length)) as f32
+}
+
 fn center(cell: GridCell) -> Vec2 {
     Vec2::new(
-        (f32::from(cell.x) - 2.5) * PITCH,
-        (f32::from(cell.y) - 4.0) * PITCH,
+        (f32::from(cell.x) - 2.5) * units32(PITCH),
+        (f32::from(cell.y) - 4.0) * units32(PITCH),
     )
 }
 
@@ -54,6 +60,7 @@ impl DigitRainFixture {
     fn build(digits: &[u8], seed: u64, drips: bool) -> Self {
         let half_width = 72.0 + (digits.len() - 1) as f32 * 42.0;
         let floor_columns = ((half_width - 6.0) / 3.0) as usize;
+        let half_width = units32(half_width);
         let cells: Vec<_> = SegmentKind::ALL
             .into_iter()
             .flat_map(|kind| digits::cells(kind).iter().map(move |&cell| (kind, cell)))
@@ -61,24 +68,25 @@ impl DigitRainFixture {
         let mut specs = vec![
             PoolSpec {
                 left: -f64::from(half_width),
-                column_width: 3.0,
-                bed: vec![-84.0; floor_columns],
-                boundaries: [Boundary::Closed, Boundary::Spill { lip: -84.0 }],
+                column_width: units(3.0),
+                bed: vec![units(-84.0); floor_columns],
+                boundaries: [Boundary::Closed, Boundary::Spill { lip: units(-84.0) }],
             },
             PoolSpec {
-                left: 6.0,
-                column_width: 3.0,
-                bed: vec![-84.0; floor_columns],
-                boundaries: [Boundary::Spill { lip: -84.0 }, Boundary::Closed],
+                left: units(6.0),
+                column_width: units(3.0),
+                bed: vec![units(-84.0); floor_columns],
+                boundaries: [Boundary::Spill { lip: units(-84.0) }, Boundary::Closed],
             },
         ];
         for slot in 0..digits.len() {
             for &(_, cell) in &cells {
                 let p = center(cell) + Vec2::new(Self::slot_x(slot, digits.len()), 0.0);
-                let top = f64::from(p.y + HALF);
+                let half = units32(HALF);
+                let top = f64::from(p.y + half);
                 specs.push(PoolSpec {
-                    left: f64::from(p.x - HALF),
-                    column_width: f64::from(HALF),
+                    left: f64::from(p.x - half),
+                    column_width: f64::from(half),
                     bed: vec![top; 2],
                     boundaries: [Boundary::Spill { lip: top }; 2],
                 });
@@ -87,7 +95,7 @@ impl DigitRainFixture {
         let cell_count = cells.len() * digits.len();
         let mut water = WaterWorld::new(
             WaterConfig {
-                exit_y: -130.0,
+                exit_y: units(-130.0),
                 max_parcels: PARCELS,
                 reserved_release_parcels: cell_count * 2,
                 ..bed_water()
@@ -101,7 +109,7 @@ impl DigitRainFixture {
                     .set_drip_config(
                         pool,
                         Some(DripConfig {
-                            target_volume: 3.0,
+                            target_volume: area(3.0),
                             max_delay: 0.6,
                         }),
                     )
@@ -124,7 +132,7 @@ impl DigitRainFixture {
     }
 
     fn slot_x(slot: usize, slots: usize) -> f32 {
-        (slot as f32 - (slots - 1) as f32 * 0.5) * 84.0
+        (slot as f32 - (slots - 1) as f32 * 0.5) * units32(84.0)
     }
 
     pub fn digit(&self) -> u8 {
@@ -165,7 +173,7 @@ impl DigitRainFixture {
     pub fn step(&mut self, raining: bool) {
         self.tick += 1;
         if raining {
-            self.scheduled += 2.0 * self.digits.len() as f64;
+            self.scheduled += area(2.0) * self.digits.len() as f64;
         }
         // Attempt the final scheduled remainder when the source is stopped,
         // even when that falls between randomized batches (as in live Rain).
@@ -187,13 +195,13 @@ impl DigitRainFixture {
                         .add_falling(Parcel {
                             position: Vec2::new(
                                 (self.source.next_fraction() * 2.0 - 1.0)
-                                    * (self.half_width - 24.0),
-                                82.0,
+                                    * (self.half_width - units32(24.0)),
+                                units32(82.0),
                             ),
                             // Rain's drop: 70 units a second and 0.04 s at
                             // the room's old pull, slowed by 2.17 as the fall
                             // is.
-                            velocity: Vec2::new(0.0, -32.3),
+                            velocity: Vec2::new(0.0, units32(-32.3)),
                             volume,
                             duration: 0.087,
                             horizontal_bounds: Some([
@@ -211,7 +219,10 @@ impl DigitRainFixture {
     }
 
     pub fn frame(&self) -> RenderFrame {
-        let mut frame = RenderFrame::new(Camera2::new(RenderPoint::new(0.0, -15.0), 210.0));
+        let mut frame = RenderFrame::new(Camera2::new(
+            RenderPoint::new(0.0, units32(-15.0)),
+            units32(210.0),
+        ));
         for (pool_index, pool) in self.water.pools().iter().take(2).enumerate() {
             let spec = pool.spec();
             let right = spec.left + spec.column_width * spec.bed.len() as f64;
@@ -219,10 +230,10 @@ impl DigitRainFixture {
                 0,
                 RenderPrimitive::Polygon(RenderPolygon::filled(
                     vec![
-                        RenderPoint::new(spec.left as f32, -120.0),
-                        RenderPoint::new(right as f32, -120.0),
-                        RenderPoint::new(right as f32, -84.0),
-                        RenderPoint::new(spec.left as f32, -84.0),
+                        RenderPoint::new(spec.left as f32, units32(-120.0)),
+                        RenderPoint::new(right as f32, units32(-120.0)),
+                        RenderPoint::new(right as f32, units32(-84.0)),
+                        RenderPoint::new(spec.left as f32, units32(-84.0)),
                     ],
                     RenderColor::rgb(0.075, 0.105, 0.145),
                 )),
@@ -234,12 +245,13 @@ impl DigitRainFixture {
                 crate::render::water_fixture_cell(
                     &mut frame,
                     center(cell) + Vec2::new(Self::slot_x(slot, self.digits.len()), 0.0),
-                    PITCH,
+                    units32(PITCH),
                     self.water.pools()[slot * self.cells.len() + i + 2].enabled(),
+                    units32(1.0),
                 );
             }
         }
-        crate::render::water_fixture(&mut frame, &self.water);
+        crate::render::water_fixture(&mut frame, &self.water, units32(1.0));
         frame
     }
 }

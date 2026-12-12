@@ -153,12 +153,10 @@ impl Observer {
         sensor: &PolarSensor,
         filter: PolarFilter<'_>,
     ) -> Result<PolicyGeometry, &'static str> {
-        if !finite_vec2(self.origin_velocity)
-            || sensor.config() != &PolarConfig::body_relative(self.body_length)
-        {
+        if !finite_vec2(self.origin_velocity) || !sensor.matches_body_length(self.body_length) {
             return Err("incompatible observer or polar sensor scale");
         }
-        let geometry = sensor.observe(world, self.origin, self.angle, filter)?;
+        let geometry = sensor.observe_without_config(world, self.origin, self.angle, filter)?;
         let distance = DISTANCE_SCALE * self.body_length;
         let mut rays = Vec::with_capacity(geometry.rays.len());
         let mut ray_sources = Vec::with_capacity(geometry.rays.len());

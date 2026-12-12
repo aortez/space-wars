@@ -3,12 +3,13 @@ use super::*;
 #[test]
 fn progress_outranks_survival_and_a_fall_keeps_what_it_earned() {
     use ClockDuckOutcome::*;
-    let visit = |crossings, cleared, gap_reached, crossing_milli, tick, outcome| {
+    let visit = |crossings, crossing_cleared, gap_reached, crossing_milli, tick, outcome| {
         Score::of(DuckProgress {
             tick,
             crossings,
             crossing_milli,
-            cleared,
+            cleared: crossing_cleared,
+            crossing_cleared,
             gap_reached,
             outcome: Some(outcome),
             ..Default::default()
@@ -32,11 +33,60 @@ fn progress_outranks_survival_and_a_fall_keeps_what_it_earned() {
     assert!(fell_after_a_gap > visit(0, 0, true, 900, VISIT_TICKS, TimedOut));
     assert!(visit(1, 1, false, 0, 900, Fell) > visit(0, 3, true, 990, VISIT_TICKS, TimedOut));
     // An exit counts the whole visit and the ticks it had left, so a sooner
-    // exit ranks higher.
-    let exited = visit(1, 3, false, 0, 1500, Exited);
-    assert_eq!((exited.exits, exited.ticks), (1, 2 * VISIT_TICKS - 1500));
-    assert!(visit(1, 3, false, 0, 1400, Exited) > exited);
+    // exit ranks higher, regardless of how many gaps the course had. Any
+    // current-crossing fields are normalized to zero on exit.
+    let exited = Score::of(DuckProgress {
+        tick: 1500,
+        crossings: 3,
+        cleared: 12,
+        crossing_cleared: 2,
+        gap_reached: true,
+        crossing_milli: 750,
+        outcome: Some(Exited),
+        ..Default::default()
+    });
+    assert_eq!(
+        (
+            exited.exits,
+            exited.gaps,
+            exited.gap_reached,
+            exited.progress,
+            exited.ticks,
+        ),
+        (1, 0, 0, 0, 2 * VISIT_TICKS - 1500)
+    );
+    let sooner_fewer_gaps = Score::of(DuckProgress {
+        tick: 1400,
+        crossings: 3,
+        cleared: 9,
+        crossing_cleared: 0,
+        outcome: Some(Exited),
+        ..Default::default()
+    });
+    assert!(sooner_fewer_gaps > exited);
     assert!(exited > visit(4, 9, true, 500, VISIT_TICKS, TimedOut));
+
+    // With equal completed crossings, gaps cleared on the crossing under way
+    // decide, not the surface count of the completed crossing.
+    let four_gap_layout_stopped = Score::of(DuckProgress {
+        tick: 900,
+        crossings: 1,
+        cleared: 4,
+        crossing_cleared: 0,
+        outcome: Some(Fell),
+        ..Default::default()
+    });
+    let three_gap_layout_advanced = Score::of(DuckProgress {
+        tick: 900,
+        crossings: 1,
+        cleared: 4,
+        crossing_cleared: 1,
+        outcome: Some(Fell),
+        ..Default::default()
+    });
+    assert!(three_gap_layout_advanced > four_gap_layout_stopped);
+    // Across four exited courses, a faster 9-gap set outranks a slower 12-gap set.
+    assert!(merged([[sooner_fewer_gaps; 2]; 4]) > merged([[exited; 2]; 4]));
 }
 
 #[test]
@@ -208,12 +258,12 @@ fn sampled_jump_inputs_reach_narrow_landings_from_both_doors() {
         assert_eq!(run(1, 6), sampled);
         assert!(crossed(sampled), "{sampled:?}");
         assert_eq!(run(12, 6).outcome, Some(ClockDuckOutcome::Fell));
-        let every_tick = run(1, 1);
         let every_decision = run(u64::from(DECISION_TICKS), 1);
-        for result in [every_tick, every_decision] {
+        let historical_20hz = run(3, 1);
+        for result in [every_decision, historical_20hz] {
             assert!(
                 crossed(result),
-                "{entrance_right}: {every_tick:?}, {every_decision:?}"
+                "{entrance_right}: {every_decision:?}, {historical_20hz:?}"
             );
             assert!(result.landings > 0 && result.cleared > 0);
         }

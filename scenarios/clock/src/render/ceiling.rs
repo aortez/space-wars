@@ -74,6 +74,7 @@ impl HostOptics {
 }
 
 pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout) {
+    let unit = layout.room_unit();
     if state.ceiling.phase == crate::ceiling::Phase::Opening {
         let progress = state.ceiling.fraction();
         let openings = state.ceiling.sources(layout);
@@ -103,8 +104,8 @@ pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout
             frame.push_primitive(
                 PARCEL_LAYER,
                 rectangle(
-                    RenderPoint::new(x - 0.8, y - 0.8),
-                    RenderPoint::new(x + 0.8, y + 0.8),
+                    RenderPoint::new(x - 0.8 * unit, y - 0.8 * unit),
+                    RenderPoint::new(x + 0.8 * unit, y + 0.8 * unit),
                     super::SOIL_COLOR,
                     None,
                 ),
@@ -185,14 +186,15 @@ pub(crate) fn optical_evidence(state: &ClockState) -> Option<engine_common::Cloc
     // interiors. The budget is shared, so more openings sample each in less
     // detail rather than exceeding MAX_RECEIVERS.
     let per_opening = (32 / sources.len()).max(2);
-    let receivers: Vec<_> = [layout.floor_y + 10.0, layout.floor_y + 30.0]
+    let unit = layout.room_unit();
+    let receivers: Vec<_> = [layout.floor_y + 10.0 * unit, layout.floor_y + 30.0 * unit]
         .into_iter()
         .flat_map(|y| {
             sources.iter().flat_map(move |source| {
                 (0..per_opening).map(move |i| Receiver {
                     position: Vec2::new(
-                        source.left - 2.0
-                            + (source.right - source.left + 4.0) * i as f32
+                        source.left - 2.0 * unit
+                            + (source.right - source.left + 4.0 * unit) * i as f32
                                 / (per_opening - 1) as f32,
                         y,
                     ),

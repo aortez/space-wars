@@ -69,9 +69,13 @@ pub struct DuckProgress {
     /// The furthest point of the crossing under way, in thousandths of the
     /// distance between the wall zones.
     pub crossing_milli: u32,
-    /// Gaps cleared. A landing on a course surface clears the gaps between it
-    /// and the furthest surface reached on this crossing.
+    /// Gaps cleared across the counted crossings. A landing on a course surface
+    /// or reaching the opposite wall clears the gaps ahead of the furthest
+    /// surface reached on this crossing.
     pub cleared: u32,
+    /// Gaps cleared on the crossing under way. Resets to zero when a crossing
+    /// finishes, and stays zero once three crossings are done.
+    pub crossing_cleared: u32,
     /// The crossing under way has brought the duck's front to the edge of the
     /// gap ahead.
     pub gap_reached: bool,
@@ -255,7 +259,13 @@ impl DuckEpisode {
                 Wall::Far => position.x <= zone,
             };
             if reached {
+                let remaining = match self.last_wall {
+                    Wall::Entrance => gaps.saturating_sub(self.furthest_surface),
+                    Wall::Far => self.furthest_surface,
+                };
+                self.progress.cleared += remaining as u32;
                 self.progress.crossings += 1;
+                self.progress.crossing_cleared = 0;
                 self.progress.crossing_milli = 0;
                 self.progress.gap_reached = false;
                 (self.last_wall, self.furthest_surface) = match self.last_wall {
@@ -286,6 +296,7 @@ impl DuckEpisode {
                     };
                     if passed > 0 {
                         self.progress.cleared += passed as u32;
+                        self.progress.crossing_cleared += passed as u32;
                         self.progress.gap_reached = false;
                         self.furthest_surface = index;
                     }
@@ -480,7 +491,14 @@ mod tests {
                         (progress.outcome, progress.crossings, progress.cleared),
                         (None, 3, counted.cleared)
                     );
-                    assert_eq!((progress.crossing_milli, progress.gap_reached), (0, false));
+                    assert_eq!(
+                        (
+                            progress.crossing_cleared,
+                            progress.crossing_milli,
+                            progress.gap_reached,
+                        ),
+                        (0, 0, false)
+                    );
                 }
             }
             // From the far end's floor the duck walks out through its door.
@@ -578,9 +596,15 @@ mod tests {
                 if progress.crossings > previous.crossings {
                     // Each finished crossing cleared every gap once.
                     assert_eq!(progress.cleared, gaps * progress.crossings, "{case:?}");
+                    assert_eq!(progress.crossing_cleared, 0);
                     assert_eq!(progress.crossing_milli, 0);
                     assert!(!progress.gap_reached);
                 } else {
+                    assert_eq!(
+                        progress.cleared,
+                        gaps * progress.crossings + progress.crossing_cleared,
+                        "{case:?}"
+                    );
                     assert!(progress.crossing_milli >= previous.crossing_milli);
                     assert!(progress.cleared <= gaps * (progress.crossings + 1));
                     if progress.cleared > previous.cleared {
@@ -595,6 +619,86 @@ mod tests {
             assert_eq!(progress.outcome, Some(ClockDuckOutcome::Exited), "{case:?}");
             assert_eq!(progress.crossings, 3, "{case:?}: {progress:?}");
             assert_eq!(progress.cleared, gaps * progress.crossings);
+            assert_eq!(progress.crossing_cleared, 0);
+        }
+    }
+
+    #[test]
+    fn reaching_the_wall_zone_in_midair_credits_the_final_gap_and_resets_crossing_cleared() {
+        for entrance_right in [false, true] {
+            let case = DuckCase {
+                entrance_right,
+                pattern: ClockDuckCoursePattern::Platforms,
+                ..DuckCase::seeded(LAP_SEED)
+            };
+            let mut episode = DuckEpisode::new(case, DuckDriver::External).unwrap();
+            while duck_x(&episode).is_none() {
+                episode.step(DuckControls::default());
+            }
+            let (width, radius, floor_y, gaps, first_height, mid_x, mid_height, far_height) = {
+                let duck = episode.state.duck_visit.as_ref().unwrap();
+                let surfaces = &duck.terrain.course.as_ref().unwrap().surfaces;
+                let gaps = surfaces.len() as u32 - 1;
+                assert!(gaps >= 2, "expected at least two gaps on Platforms");
+                let mid = &surfaces[1];
+                (
+                    duck.width,
+                    duck.radius,
+                    duck.layout.floor_y,
+                    gaps,
+                    surfaces[0].height,
+                    (mid.start + mid.end) * 0.5,
+                    mid.height,
+                    surfaces.last().unwrap().height,
+                )
+            };
+            // Place the duck in the air inside the far wall zone without first
+            // landing on the final runway.
+            let place_at = |episode: &mut DuckEpisode, x: f32, y: f32| {
+                let pos = episode
+                    .state
+                    .duck_visit
+                    .as_ref()
+                    .unwrap()
+                    .physics_position(Vec2::new(x, y));
+                let world = episode.state.arena.held_mut(Owner::Visit).unwrap();
+                assert!(world.set_pose(DUCK_BODY, pos, 0.0, true));
+                assert!(world.set_velocity(DUCK_BODY, Vec2::ZERO, 0.0, true));
+            };
+            place_at(
+                &mut episode,
+                width - 2.0 * radius,
+                floor_y + far_height + radius * 3.0,
+            );
+            let progress = episode.step(DuckControls::default());
+            assert_eq!(progress.crossings, 1);
+            assert_eq!(progress.cleared, gaps);
+            assert_eq!(progress.crossing_cleared, 0);
+
+            // On the return crossing (Wall::Far -> Wall::Entrance), earn
+            // partial gap credit on an intermediate surface, then enter the
+            // entrance wall zone airborne without landing on the first runway.
+            place_at(&mut episode, mid_x, floor_y + mid_height + radius * 1.05);
+            let mut partial = progress;
+            for _ in 0..30 {
+                partial = episode.step(DuckControls::default());
+                if partial.crossing_cleared > 0 {
+                    break;
+                }
+            }
+            assert!(
+                partial.crossing_cleared > 0 && partial.crossing_cleared < gaps,
+                "expected partial return-crossing credit before wall zone: {partial:?}"
+            );
+            place_at(
+                &mut episode,
+                2.0 * radius,
+                floor_y + first_height + radius * 3.0,
+            );
+            let progress = episode.step(DuckControls::default());
+            assert_eq!(progress.crossings, 2);
+            assert_eq!(progress.cleared, 2 * gaps);
+            assert_eq!(progress.crossing_cleared, 0);
         }
     }
 

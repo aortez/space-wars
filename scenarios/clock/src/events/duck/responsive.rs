@@ -12,7 +12,6 @@ impl DuckEvent {
     ) -> Self {
         // No obstacle generation/planning is needed to join existing panels.
         let mut duck = Self::with_player(Self::new(layout, seed), session_id, seat);
-        duck.fit_character();
         duck.terrain.direction = facing;
         duck.terrain.responsive_floor = Some(floor);
         duck.adopt_frame();

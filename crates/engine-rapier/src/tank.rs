@@ -1,8 +1,38 @@
-//! The sprung tank from Scorched Earth, also used by Clock's hosted duel.
+//! The sprung tank from Scorched Earth and the armor all three games share.
 //! The host chooses collision groups and placement. The rover assembly
 //! supplies the wheel joints, suspension and motors.
 
-use crate::{rover::RoverSpec, world::CollisionGroups};
+use crate::{
+    rover::{ROVER_CHASSIS_BODY_ROLE, RoverSpec},
+    world::{BodyRole, CollisionGroups},
+};
+use engine_material::{Material, Region, Section};
+
+/// Health is the percentage of the tank's one armor region still intact.
+pub const FULL_HEALTH: f32 = 100.0;
+pub const ARMOR: Material = engine_material::ARMOR;
+/// Thickness into the screen and plate depth behind a struck face, in meters.
+pub const ARMOR_SECTION: Section = Section::new(2.0, 0.2);
+/// Scorched's original 9.36 m hull perimeter sets the amount of plate.
+/// Changing the running gear or collision outline leaves that amount alone.
+pub const ARMOR_VOLUME: f32 = 9.36 * ARMOR_SECTION.depth * ARMOR_SECTION.thickness;
+
+/// Contact radius at a corner, from Scorched's 0.4 by 0.5 m chamfer.
+pub const HULL_RADIUS: f32 = 0.5;
+
+/// The chassis meets the ground at a corner. Each wheel meets it on its rim.
+pub fn contact_radius(role: BodyRole, wheel_radius: f32) -> f32 {
+    if role == ROVER_CHASSIS_BODY_ROLE {
+        HULL_RADIUS
+    } else {
+        wheel_radius
+    }
+}
+
+/// The chassis and both wheels draw on the same region.
+pub fn armor() -> Region {
+    Region::new(ARMOR, ARMOR_VOLUME).expect("valid tank armor")
+}
 
 /// Tangential speed at the rim of a fully powered wheel, in m/s.
 pub const DRIVE_SPEED: f32 = 2.5;
@@ -44,6 +74,17 @@ mod tests {
     use engine_core::Vec2;
 
     #[test]
+    fn armor_health_tracks_the_work_left_in_one_region() {
+        let mut region = armor();
+        assert_eq!(region.normalized_health(), FULL_HEALTH);
+        assert_eq!(region.capacity(), 37_440.0);
+        assert_eq!(region.absorb(9_360.0).unwrap(), 0.0);
+        assert_eq!(region.normalized_health(), 75.0);
+        assert_eq!(region.absorb(28_081.0).unwrap(), 1.0);
+        assert!(region.failed());
+    }
+
+    #[test]
     fn assembled_tank_has_the_scorched_wheel_span_and_mass() {
         let mut world = PhysicsWorld::new(Default::default());
         let spec = spec(CollisionGroups::ALL);
@@ -58,6 +99,13 @@ mod tests {
         )
         .unwrap();
         let [chassis, left, right] = tank.bodies();
+        assert_eq!(contact_radius(chassis.role, spec.wheel_radius), HULL_RADIUS);
+        for wheel in [left, right] {
+            assert_eq!(
+                contact_radius(wheel.role, spec.wheel_radius),
+                spec.wheel_radius
+            );
+        }
         let wheelbase = world
             .motion(left)
             .unwrap()

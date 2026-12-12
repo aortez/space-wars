@@ -46,6 +46,7 @@ impl FloorManager {
             ClockEventKind::Meltdown
             | ClockEventKind::Duck
             | ClockEventKind::Rain
+            | ClockEventKind::Snow
             | ClockEventKind::Aquarium => ClockFloorMode::EventOwned,
             ClockEventKind::ColorCycle
             | ClockEventKind::Marquee
@@ -80,6 +81,7 @@ impl FloorManager {
             | ClockEventKind::Meltdown
             | ClockEventKind::Explosion
             | ClockEventKind::Coins
+            | ClockEventKind::Snow
             | ClockEventKind::Aquarium),
         )) = self.owner
         {
@@ -126,6 +128,7 @@ impl FloorManager {
                 | ClockEventKind::Meltdown
                 | ClockEventKind::Explosion
                 | ClockEventKind::Coins
+                | ClockEventKind::Snow
                 | ClockEventKind::Aquarium
         ));
         let Some(FloorOwner::VisitArena { event, .. }) = &mut self.owner else {

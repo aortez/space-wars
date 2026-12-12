@@ -4,7 +4,7 @@
 //! surfaces after the step, from the motion the bodies brought into it. The
 //! duel binds its tanks and its terrain, and keeps their surfaces:
 //!
-//! - A tank's hull and wheels are its armor, plate `PLATE_DEPTH` deep. A hull
+//! - A tank's hull and wheels are its armor, with the same plate depth. A hull
 //!   meets others with a corner of radius `HULL_RADIUS`, and a wheel with its
 //!   own radius.
 //! - Terrain, attached or fallen, is rock as a half-space, which no impact
@@ -44,6 +44,7 @@
 use super::*;
 use crate::host::{Contact, ContactDiagnostics, ContactTimes};
 use engine_material::ROCK;
+use engine_rapier::tank::HULL_RADIUS;
 use engine_rapier::world::loading::charges::{
     ContactCharge, ContactSurface, ContactSurfaces, Depth,
 };
@@ -51,13 +52,6 @@ use engine_rapier::world::loading::{
     CaptureConfig, ContactSource, EpisodeTransition, RegionId, RegionToken,
 };
 
-/// The radius of curvature a hull meets others with at a corner, about that
-/// of the rigid hull's chamfered ends, which are 0.4 by 0.5. An estimate, and
-/// what a blow on one corner costs follows it. The corner's patch on flat
-/// rock is half as wide, and the energy the rock takes before the plate
-/// yields grows with the square of that width: 390 here, the rigid tank's
-/// whole mass at 4.5 u/s.
-const HULL_RADIUS: f32 = 0.5;
 /// The rock behind the terrain's surface: the most a region holds, so that no
 /// impact uses it up.
 const UNWORN_VOLUME: f32 = 1.0e12;
@@ -192,7 +186,11 @@ fn armor_at(armor: &Region, scale: f32) -> Option<(Region, f64)> {
     if scale == 1.0 {
         return Some((*armor, 1.0));
     }
-    seen(armor, scaled(ARMOR, scale), ARMOR_VOLUME * scale.powi(3))
+    seen(
+        armor,
+        scaled(armor.material(), scale),
+        armor.volume() * scale.powi(3),
+    )
 }
 
 /// A host's region as the duel sees it at `scale`: its material at that
@@ -252,7 +250,7 @@ impl<H: ContactSurfaces> ContactSurfaces for Surfaces<'_, H> {
             Part::Ground => {
                 return Some(ContactSurface {
                     region: Region::new(scaled(ROCK, scale), UNWORN_VOLUME).ok()?,
-                    thickness: TANK_THICKNESS * scale,
+                    thickness: ARMOR_SECTION.thickness * scale,
                     depth: Depth::Patch(None),
                     radius: None,
                 });

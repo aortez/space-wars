@@ -72,7 +72,7 @@ Scorched, 4,479 in Clock and 8,219 in Spacewars.
   | Spacewars ship | 88,455 | 884.6 |
   | Spacewars escape pod | 17,724 | 177.2 |
   | Spacewars pilot on foot | 2,632 | 26.3 |
-  | Scorched tank | 37,440 | 374.4 |
+  | Scorched and Spacewars tank | 37,440 | 374.4 |
   | Clock tank at 16:9 | 4.85 million | 48,481 |
   | Clock tank at 4:3 | 16.0 million | 160,000 |
 

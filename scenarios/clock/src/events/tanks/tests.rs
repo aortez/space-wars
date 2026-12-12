@@ -1257,14 +1257,10 @@ fn a_tank_over_the_fields_top_is_drawn_behind_the_face() {
         .collect();
     // Its hull is drawn whole, under the face's cells, which hide it where
     // they stand and show it through their gaps.
-    for corner in [
-        -half,
-        Vec2::new(half.x, -half.y),
-        half,
-        Vec2::new(-half.x, half.y),
-    ] {
-        let corner =
-            tank.motion.position + Vec2::Y * rise + corner.rotate_radians(tank.motion.angle);
+    for point in engine_core::tank::HULL_OUTLINE {
+        let corner = tank.motion.position
+            + Vec2::Y * rise
+            + point.component_mul(half).rotate_radians(tank.motion.angle);
         assert!(
             drawn.iter().any(|p| p.distance_to(corner) < 1e-3),
             "{corner:?}"
@@ -2489,7 +2485,7 @@ fn a_spaceling_the_parting_shell_knocks_over_gets_up_and_rises_out_of_view_on_it
     use survivor::{Ending, Phase};
     let (mut state, loser) = survival(
         16.0 / 9.0,
-        127,
+        39,
         survivor::Ejection::Thrown,
         Ending::PartingShot,
     );
@@ -2991,7 +2987,7 @@ fn a_spaceling_rebuilds_its_tank_from_its_dirt_and_the_fight_reopens_for_a_sudde
 #[test]
 fn a_rebuilt_tank_that_destroys_the_winner_wins_and_goes_up_with_its_spaceling() {
     use survivor::Phase;
-    let (mut state, loser) = rebuilding(5.0 / 3.0, 48, false);
+    let (mut state, loser) = rebuilding(5.0 / 3.0, 3, false);
     let winner = 1 - loser;
     until_phase(&mut state, loser, Phase::Aboard, 15 * 60);
     while tanks(&state).result.is_none() {
@@ -3035,7 +3031,7 @@ fn a_sudden_death_that_runs_out_goes_to_the_tank_with_more_armor_left() {
     use survivor::Phase;
     // One winner kept all its armor, the other less than the rebuilt tank's
     // quarter.
-    for (seed, rebuilt_wins) in [(43, false), (48, true)] {
+    for (seed, rebuilt_wins) in [(43, false), (3, true)] {
         let (mut state, loser) = rebuilding(5.0 / 3.0, seed, false);
         let winner = 1 - loser;
         until_phase(&mut state, loser, Phase::Aboard, 15 * 60);

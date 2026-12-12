@@ -27,6 +27,7 @@ mod crow_flock_tests;
 mod crow_group_tests;
 #[cfg(test)]
 mod crow_tests;
+pub mod evergreen;
 pub use calendar::ClockDate;
 #[cfg(test)]
 mod digit_slide_tests;
@@ -134,6 +135,12 @@ pub fn event_duration_ticks(kind: ClockEventKind, aspect_ratio: f32) -> u64 {
 /// cabinet at the room's pace, `Layout::room_ticks`.
 pub fn room_ticks(aspect_ratio: f32, ticks: u64) -> u64 {
     Layout::new(aspect_ratio).room_ticks(ticks)
+}
+
+/// How tall the room is on a display of `aspect_ratio`: the height of the
+/// view, which the display's height shows.
+pub fn room_height(aspect_ratio: f32) -> f32 {
+    Layout::new(aspect_ratio).room_height()
 }
 
 pub const CLOCK_ACTION_VERSION: u16 = 16;
@@ -367,6 +374,7 @@ impl ClockAction {
                         coins: on(ClockEventKind::Coins),
                         tanks: on(ClockEventKind::Tanks),
                         chess: on(ClockEventKind::Chess),
+                        snow: on(ClockEventKind::Snow),
                     },
                     marquee_preset: *ClockMarqueePreset::ALL.get(usize::from(payload[8]))?,
                     rain_amount: *ClockRainAmount::ALL.get(usize::from(payload[9]))?,
@@ -619,6 +627,7 @@ pub struct ClockState {
     // Residents of the arena for checking its standard, admitted only on
     // request.
     arena_fixtures: Vec<arena_fixture::ArenaFixture>,
+    evergreen: Option<evergreen::Evergreen>,
     // The spider in the arena, admitted only on request, and what became of
     // the spiders the run has had.
     spider: Option<spider::SpiderFixture>,
@@ -632,6 +641,7 @@ pub struct ClockState {
     crow_visit_size: Option<usize>,
     // The match the crow and the duck play over their visits, kept for the
     // run.
+    last_snow: Option<engine_common::ClockSnowState>,
     chess: chess::Exhibition,
     // The visit to the board, from its admission until its birds and its
     // board have gone.
@@ -846,32 +856,67 @@ impl ClockState {
     }
 
     fn advance_plants(&mut self, dt: Duration) {
-        if dt.is_zero() {
+        if dt.is_zero() || (self.soil.is_none() && self.evergreen.is_none()) {
             return;
         }
-        let Some(soil) = self.soil.as_ref() else {
-            return;
-        };
-        let world =
-            arena::canonical_world(&self.active_event, self.duck_visit.is_some(), &self.arena);
-        if let Some(world) = world {
-            self.plants.crush(soil, world);
-        }
-        let transparent: Vec<_> = world
-            .into_iter()
-            .flat_map(|w| w.collider_ids())
-            .filter(|id| id.entity.value() == grass::SOIL_PHYSICS_ID)
-            .collect();
-        let geometry = world.map(|w| w.query_snapshot());
         let actors = render::plant_actor_polygons(self);
-        let soil = self.soil.as_ref().unwrap();
-        self.plants.crush_polygons(soil, &actors);
-        if self.plants.biology_due(dt) {
-            self.plants.host_polygons = render::plant_face_polygons(self);
-            self.plants.host_polygons.extend(actors);
+        if let Some(soil) = self.soil.as_ref() {
+            if let Some(world) =
+                arena::canonical_world(&self.active_event, self.duck_visit.is_some(), &self.arena)
+            {
+                self.plants.crush(soil, world);
+            }
+            self.plants.crush_polygons(soil, &actors);
         }
-        self.plants
-            .advance(dt, soil, geometry.as_ref(), &transparent, Vec::new());
+        let steps = self.plants.steps(dt);
+        if steps == 0 {
+            return;
+        }
+        self.plants.host_polygons = render::plant_face_polygons(self);
+        self.plants.host_polygons.extend(actors);
+        for _ in 0..steps {
+            // Both canopies see the other as it stood before either paid
+            // for growth this second.
+            let grass_shade = self
+                .evergreen
+                .as_ref()
+                .and(self.soil.as_ref())
+                .map(|soil| grass::residents::tissue_polygons(&self.plants.plants.observe(), soil))
+                .unwrap_or_default();
+            if let Some(soil) = self.soil.as_ref() {
+                let world = arena::canonical_world(
+                    &self.active_event,
+                    self.duck_visit.is_some(),
+                    &self.arena,
+                );
+                let transparent: Vec<_> = world
+                    .into_iter()
+                    .flat_map(|w| w.collider_ids())
+                    .filter(|id| {
+                        id.entity.value() == grass::SOIL_PHYSICS_ID
+                            || evergreen::needle_catcher(*id)
+                    })
+                    .collect();
+                let geometry = world.map(|w| w.query_snapshot());
+                let host = self.plants.host_polygons.len();
+                if let (Some(tree), Some(world)) = (&self.evergreen, self.arena.world()) {
+                    self.plants
+                        .host_polygons
+                        .extend(tree.foliage(world).into_iter().map(|(_, p)| p));
+                }
+                self.plants
+                    .tick(soil, geometry.as_ref(), &transparent, Vec::new());
+                self.plants.host_polygons.truncate(host);
+            }
+            if let Some(tree) = &mut self.evergreen {
+                tree.tick(
+                    self.arena.held_mut(arena::Owner::Evergreen).unwrap(),
+                    &mut self.plants,
+                    self.soil.as_ref(),
+                    grass_shade,
+                );
+            }
+        }
     }
     pub fn soil(&self) -> Option<&grass::SoilHabitat> {
         self.soil.as_ref()
@@ -1005,7 +1050,14 @@ impl ClockState {
             return;
         }
         let (surfaces, kind) = self.soil_surfaces();
+        // The soil lies in the floor the arena keeps, which keeps the layout
+        // resting residents last fitted while they do not fit the view.
+        let floor_y = self
+            .arena
+            .floor_layout(Layout::new(self.aspect_ratio()))
+            .floor_y;
         let soil = self.soil.as_mut().unwrap();
+        soil.follow_floor(floor_y);
         soil.set_surfaces(surfaces, kind);
         self.plants.revalidate(soil);
     }
@@ -1303,7 +1355,9 @@ impl ClockState {
 
     /// The run's arena as Clock's state publishes it.
     pub fn arena_state(&self) -> engine_common::ClockArenaState {
-        self.arena.state()
+        let mut state = self.arena.state();
+        state.evergreen = self.evergreen.as_ref().map(evergreen::Evergreen::summary);
+        state
     }
 
     /// Timings and populations from this tick's arena step, or none on a
@@ -1521,6 +1575,11 @@ impl ClockState {
         if let Some(refusal) = self.chess_refusal() {
             return Err(refusal);
         }
+        // While the residents do not fit the view, the world keeps a floor
+        // of another height than the view's, so no stage is looked for on it.
+        if self.arena.layout_incompatible() {
+            return Err(chess::Refusal::Arena(Unavailable::LayoutIncompatible));
+        }
         let layout = Layout::new(self.aspect_ratio());
         let stage = self.chess_stage(layout).map_err(chess::Refusal::Stage)?;
         let mut owners = self.arena_owners();
@@ -1651,7 +1710,7 @@ impl ClockState {
                     Some(points) => points,
                     None => {
                         let center = soil.world_point(tissue.cell)?;
-                        let half = engine_core::Vec2::splat(grass::SOIL_CELL_SIZE * 0.5);
+                        let half = engine_core::Vec2::splat(soil.cell() * 0.5);
                         vec![center - half, center + half]
                     }
                 };
@@ -1670,6 +1729,7 @@ impl ClockState {
         match event {
             Some(ActiveEvent::Aquarium(event)) => Some(&event.water),
             Some(ActiveEvent::Rain(rain)) => Some(&rain.water),
+            Some(ActiveEvent::Snow(event)) => Some(&event.water),
             Some(ActiveEvent::Meltdown(melt)) => Some(&melt.water),
             _ => None,
         }
@@ -1731,6 +1791,7 @@ impl ClockState {
             ClockEventKind::Crow => vec![arena::Owner::Crow],
             ClockEventKind::Chess => vec![arena::Owner::Chess],
             ClockEventKind::Tanks => vec![arena::Owner::Event(kind)],
+            ClockEventKind::Snow => vec![arena::Owner::Visit, arena::Owner::Event(kind)],
             ClockEventKind::Aquarium
             | ClockEventKind::Explosion
             | ClockEventKind::Coins
@@ -1762,7 +1823,11 @@ impl ClockState {
     /// residents do not fit the view, so that its floor would be one they do
     /// not stand on.
     pub fn event_blocked_by_arena(&self, kind: ClockEventKind) -> Option<Unavailable> {
-        if self.arena.layout_incompatible() && EVENT_CATALOG[kind as usize].uses_floor() {
+        // The birds' board stands on the floor too, and a stage is looked for
+        // on the view's floor, which the world does not have meanwhile.
+        if self.arena.layout_incompatible()
+            && (EVENT_CATALOG[kind as usize].uses_floor() || kind == ClockEventKind::Chess)
+        {
             return Some(Unavailable::LayoutIncompatible);
         }
         if kind == ClockEventKind::Tanks
@@ -2110,10 +2175,15 @@ impl ClockState {
     /// Grass is on and no grass grows yet: as the Grass event's seeds, it is
     /// the clock's grass while it lives.
     fn bury_stranded(&mut self, x: f32) {
-        let reach = stranded::REMAINS_REACH as f32 * grass::SOIL_CELL_SIZE;
-        // A blow can throw its remains against a wall, under the frame.
         let layout = Layout::new(self.aspect_ratio());
-        let inset = layout.frame_width + reach + grass::SOIL_CELL_SIZE;
+        // The soil's cell, or the one soil made now would have.
+        let cell = self
+            .soil
+            .as_ref()
+            .map_or(grass::SOIL_CELL_SIZE, grass::SoilHabitat::cell);
+        let reach = stranded::REMAINS_REACH as f32 * cell;
+        // A blow can throw its remains against a wall, under the frame.
+        let inset = layout.frame_width + reach + cell;
         let x = x.clamp(layout.bounds_min.x + inset, layout.bounds_max.x - inset);
         self.admit_soil_where(|site| site.min.x - reach <= x && x < site.max.x + reach);
         let Some(soil) = &self.soil else {
@@ -2153,6 +2223,14 @@ impl ClockState {
     }
     pub fn can_trigger_event(&self) -> bool {
         self.heard_the_time() && self.lifecycle() == EventLifecycle::Idle
+    }
+
+    /// The live ledger, or the last one closed by completion or interruption.
+    pub fn snow_state(&self) -> Option<engine_common::ClockSnowState> {
+        match &self.active_event {
+            Some(ActiveEvent::Snow(snow)) => Some(snow.diagnostics()),
+            _ => self.last_snow,
+        }
     }
 
     pub fn rain_state(&self) -> Option<engine_common::ClockRainState> {
@@ -2495,6 +2573,26 @@ impl ClockState {
             self.sync_event_schedule();
             return;
         }
+        if kind == ClockEventKind::Snow {
+            if self.duck_visit.is_some() {
+                self.floor.acquire_visit_event(kind);
+            } else {
+                self.floor.acquire(kind);
+            }
+            if let Some(tree) = &mut self.evergreen {
+                tree.catch_snow(self.arena.world_mut().unwrap(), true);
+            }
+            self.last_snow = None;
+            self.active_event = Some(ActiveEvent::Snow(Box::new(events::snow::Snow::new(
+                &mut self.arena,
+                self.duck_visit.as_deref_mut(),
+                layout,
+                seed,
+                self.display,
+                &mut self.segments,
+            ))));
+            return;
+        }
         if kind == ClockEventKind::Rain
             && let Some(duck) = &self.duck_visit
         {
@@ -2610,7 +2708,15 @@ impl ClockState {
             if kind == ClockEventKind::Grass {
                 self.event_notice = None;
             }
+            if kind == ClockEventKind::Snow
+                && let Some(tree) = &mut self.evergreen
+            {
+                tree.catch_snow(self.arena.world_mut().unwrap(), false);
+            }
             event.release_arena(self.duck_visit.as_deref_mut(), &mut self.arena);
+            if let ActiveEvent::Snow(snow) = &event {
+                self.last_snow = Some(snow.diagnostics());
+            }
             if let ActiveEvent::Rain(rain) = &event
                 && let Some(floor) = rain.responsive_floor()
                 && let Some(duck) = &mut self.duck_visit
@@ -2704,6 +2810,7 @@ impl ClockState {
                 }
                 Some(&rain.water)
             }
+            Some(ActiveEvent::Snow(event)) => Some(&event.water),
             Some(ActiveEvent::Aquarium(event)) if shared.is_some() => Some(&event.water),
             Some(ActiveEvent::Meltdown(event)) if shared.is_some() => Some(&event.water),
             _ => None,
@@ -2723,12 +2830,10 @@ impl ClockState {
             self.arena.bind_soil(soil, layout);
         }
         // So does the floor under resting residents, which keeps the layout
-        // they last fitted while they do not fit the view, and so do the
-        // world's settings.
+        // they last fitted while they do not fit the view.
         let fitted = self.arena.floor_layout(layout);
         self.arena
             .bind_floor(self.active_event.as_ref(), self.floor.geometry(fitted));
-        self.arena.bind_settings(fitted);
         // The crows' perches take the face as the step will find it, and each
         // crow's body the velocity it chose after the last step.
         if let Some(crow) = &mut self.crow_visit {
@@ -2785,8 +2890,24 @@ impl ClockState {
                 .expect("the chess visit's claim keeps a world");
             visit.drive(world);
         }
+        if let Some(tree) = &mut self.evergreen {
+            tree.water(
+                self.arena.held_mut(arena::Owner::Evergreen).unwrap(),
+                Self::event_water(self.active_event.as_ref()),
+            );
+        }
         // The arena's one rigid step this tick, whoever holds it.
         self.arena.step(events::duck::DT);
+        let tree_left = self.evergreen.as_mut().is_some_and(|tree| {
+            tree.observe(
+                self.arena.held_mut(arena::Owner::Evergreen).unwrap(),
+                layout,
+            )
+        });
+        if tree_left {
+            self.evergreen = None;
+            self.arena.release(arena::Owner::Evergreen);
+        }
         if let Some(spider) = &mut self.spider {
             spider.observe();
         }
@@ -2815,7 +2936,7 @@ impl ClockState {
         if self.spider_visit.as_ref().is_some_and(|visit| visit.done()) {
             self.finish_spider_visit();
         }
-        if fixture_left {
+        if fixture_left || tree_left {
             self.sync_event_schedule();
         }
         self.update_crow(true);
@@ -2908,7 +3029,7 @@ impl ClockState {
             return;
         }
         let layout = Layout::new(self.aspect_ratio());
-        let lift = grass::SOIL_CELL_SIZE * 0.5;
+        let lift = self.soil.as_ref().map_or(0.0, |soil| soil.cell() * 0.5);
         let (surfaces, _) = self.soil_surfaces();
         let spacing = layout.pitch * lamps::light::FLOOR_SPACING_CELLS;
         for (stretch, surface) in surfaces.iter().enumerate() {
@@ -2973,16 +3094,18 @@ impl ClockState {
     fn update_crow(&mut self, advance: bool) {
         let kind = self.event_kind();
         let environment = crow::Environment {
-            water: match &self.active_event {
-                Some(ActiveEvent::Aquarium(event)) => Some(&event.water),
-                Some(ActiveEvent::Rain(rain)) => Some(&rain.water),
-                Some(ActiveEvent::Meltdown(melt)) => Some(&melt.water),
-                _ => None,
-            },
+            water: Self::event_water(self.active_event.as_ref()),
             // A course or moving panel is not the ordinary level ground. The
             // crow yields immediately instead of standing on imaginary support.
             ground_available: self.duck_visit.is_none()
                 && (self.floor.mode() == engine_common::ClockFloorMode::Closed
+                    || (matches!(self.active_event, Some(ActiveEvent::Snow(_)))
+                        && self
+                            .arena
+                            .vacant
+                            .as_ref()
+                            .and_then(events::duck::ArenaTerrain::responsive_floor)
+                            .is_some_and(|floor| floor.opening <= 1e-6))
                     || matches!(&self.active_event, Some(ActiveEvent::Aquarium(event)) if event.floor.opening <= 1e-6)
                     || matches!(&self.active_event, Some(ActiveEvent::Rain(rain))
                         if rain.responsive_floor().is_some_and(|floor| floor.opening <= 1e-6))),
@@ -3137,6 +3260,9 @@ impl ClockState {
         if let Some(ActiveEvent::Aquarium(event)) = &mut self.active_event {
             event.synchronize(self.display, &mut self.segments);
         }
+        if let Some(ActiveEvent::Snow(event)) = &mut self.active_event {
+            event.synchronize(self.display, &mut self.segments, &mut self.arena);
+        }
         if let Some(ActiveEvent::Rain(event)) = &mut self.active_event {
             // A control-only update may transfer wet support into free water,
             // but never advances time, consumes rain RNG, or integrates motion.
@@ -3177,7 +3303,9 @@ impl ClockScenario {
         );
         state.apply_reading(ClockReading::new(12, 34, 0).unwrap(), false);
         let mut frame = Self::render_frame(&state);
-        frame.camera = engine_common::Camera2::new(engine_common::RenderPoint::ZERO, 320.0);
+        // Two thirds of the room's height, close in on the face.
+        let view = Layout::new(state.aspect_ratio()).room_height() / 1.5;
+        frame.camera = engine_common::Camera2::new(engine_common::RenderPoint::ZERO, view);
         frame
     }
 }
@@ -3218,11 +3346,13 @@ impl Scenario for ClockScenario {
             duck_visit: None,
             arena: arena::ClockArena::default(),
             arena_fixtures: Vec::new(),
+            evergreen: None,
             spider: None,
             spider_visit: None,
             spider_accounting: spider::SpiderAccounting::default(),
             crow_visit: None,
             crow_visit_size: None,
+            last_snow: None,
             chess: chess::Exhibition::with_fixture(
                 seed ^ 0x4348_4553_5300_0000,
                 config.chess_fixture,
@@ -3241,6 +3371,11 @@ impl Scenario for ClockScenario {
             font_rotation_pending: false,
         };
         let layout = Layout::new(state.aspect_ratio());
+        if state.config.arena_fixture == arena_fixture::FixtureStart::Evergreen {
+            state
+                .admit_evergreen()
+                .expect("the grown evergreen fits an empty room");
+        }
         for balls in state.config.arena_fixture.owners(layout) {
             state
                 .admit_arena_fixture(&balls)

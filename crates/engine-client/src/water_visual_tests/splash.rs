@@ -191,7 +191,10 @@ fn drain_splash_lab_renders_and_exports_comparisons() {
                         continue;
                     }
                     let mut frame = fixture.frame();
-                    frame.camera = Camera2::new(RenderPoint::new(0.0, -5.0), 110.0);
+                    frame.camera = Camera2::new(
+                        RenderPoint::new(0.0, super::units(-5.0)),
+                        super::units(110.0),
+                    );
                     let pixels = raster(&frame, Viewport::new(640.0, 480.0));
                     let stats = fixture.water.stats();
                     if let Some(path) = &directory {
@@ -213,8 +216,8 @@ fn drain_splash_lab_renders_and_exports_comparisons() {
                             ("portrait", 480.0, 800.0),
                         ] {
                             frame.camera = Camera2::new(
-                                RenderPoint::new(0.0, -5.0),
-                                (110.0_f32).max(80.0 * height / width),
+                                RenderPoint::new(0.0, super::units(-5.0)),
+                                super::units((110.0_f32).max(80.0 * height / width)),
                             );
                             let viewport = Viewport::new(width, height);
                             let vector = render::scene_primitives_from_frames(
@@ -337,7 +340,10 @@ fn drain_splash_lab_profile() {
                         let step = start.elapsed().as_secs_f64() * 1e6;
                         let start = Instant::now();
                         let mut frame = fixture.frame();
-                        frame.camera = Camera2::new(RenderPoint::new(0.0, -5.0), 110.0);
+                        frame.camera = Camera2::new(
+                            RenderPoint::new(0.0, super::units(-5.0)),
+                            super::units(110.0),
+                        );
                         let scene = start.elapsed().as_secs_f64() * 1e6;
                         let start = Instant::now();
                         black_box(renderer.image_from_frames_with_layout(

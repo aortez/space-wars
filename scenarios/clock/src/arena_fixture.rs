@@ -34,13 +34,16 @@ pub enum FixtureStart {
     /// The ordinary fixture and a second owner with two balls of its own.
     /// Beside a visit they leave no room for Meltdown, Explosion or Aquarium.
     TwoOwners,
+    /// The grown Garden Lab tree on the left bank.
+    Evergreen,
 }
 
 impl FixtureStart {
     /// The fixtures `SPACEWARS_CLOCK_ARENA_FIXTURE` names: `default` or
-    /// `two-owners`.
+    /// `two-owners` or `evergreen`.
     pub fn from_override(value: Option<&str>) -> Self {
         match value {
+            Some("evergreen") => Self::Evergreen,
             Some("default") => Self::Default,
             Some("two-owners") => Self::TwoOwners,
             _ => Self::None,
@@ -50,7 +53,7 @@ impl FixtureStart {
     /// Each owner's balls at `layout`, in the order they are admitted.
     pub(crate) fn owners(self, layout: Layout) -> Vec<Vec<FixtureBall>> {
         match self {
-            Self::None => Vec::new(),
+            Self::None | Self::Evergreen => Vec::new(),
             Self::Default => vec![ArenaFixture::default_balls(layout)],
             Self::TwoOwners => vec![
                 ArenaFixture::default_balls(layout),

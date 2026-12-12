@@ -136,7 +136,9 @@ impl Scene {
                 || b.angvel() != 0.0
                 || !b.linvel().is_finite()
                 || !b.translation().is_finite()
-                || b.user_force() != Vector::ZERO
+                // Only a dynamic platen over a fixed support can carry a
+                // press force. The dynamic solver checks its axis and load.
+                || (b.user_force() != Vector::ZERO && (!dynamic || moving || role != 0))
                 || b.user_torque() != 0.0
                 || b.linear_damping() != 0.0
                 || b.angular_damping() != 0.0

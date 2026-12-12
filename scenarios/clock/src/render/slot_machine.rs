@@ -23,6 +23,7 @@ pub(super) fn render(
         for cell in guides.cells() {
             super::render_square(
                 frame,
+                layout.room_unit(),
                 centre(layout, slot, cell),
                 layout.pitch,
                 0.0,
@@ -55,7 +56,15 @@ pub(super) fn render(
                 {
                     super::digit_slide::clipped_cell(frame, at, layout, palette);
                 } else {
-                    super::render_square(frame, at, layout.pitch, 0.0, 1.0, palette);
+                    super::render_square(
+                        frame,
+                        layout.room_unit(),
+                        at,
+                        layout.pitch,
+                        0.0,
+                        1.0,
+                        palette,
+                    );
                 }
             }
         }
@@ -76,6 +85,7 @@ fn payout(frame: &mut RenderFrame, event: &SlotMachineEvent, layout: Layout, bas
         let (palette, brightness) = event.payout_light(base, *cell);
         super::render_square(
             frame,
+            layout.room_unit(),
             Vec2::new(
                 layout.face_origin.x + cell.center.x * layout.pitch,
                 layout.face_origin.y + cell.center.y * layout.pitch,

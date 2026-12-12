@@ -42,6 +42,22 @@ fn ticks(state: &mut ClockState, count: u64) {
 }
 
 #[test]
+fn a_resize_changes_the_room_but_keeps_the_visitors_and_the_floor_at_world_scale() {
+    for aspect in [0.25, 0.6, 4.0 / 3.0, 5.0 / 3.0, 16.0 / 9.0, 4.0] {
+        let layout = Layout::new(aspect);
+        let visit = DuckEvent::new_course(layout, 42, None);
+        let config = crate::arena::mechanics_config(layout);
+        assert_eq!(config.gravity, -Vec2::Y * engine_rapier::SURFACE_GRAVITY);
+        assert_eq!(config.length_unit, 1.0);
+        assert_eq!(layout.frame_width, 2.25);
+        assert_eq!(layout.drain_half_width(), 3.4);
+        assert!((crate::grass::SoilHabitat::new(layout).cell() - 0.426136).abs() < 1e-6);
+        assert!((visit.radius - 1.363636).abs() < 1e-6);
+        assert_eq!(visit.movement.ticks(ledge::GRIP_TICKS), 467);
+    }
+}
+
+#[test]
 fn duck_stays_in_the_course_and_tags_both_walls_before_the_exit_is_due() {
     let mut state = ready(800.0 / 480.0, 42);
     ticks(&mut state, OPENING_TICKS);
@@ -54,10 +70,15 @@ fn duck_stays_in_the_course_and_tags_both_walls_before_the_exit_is_due() {
         let x = duck.position_milli.unwrap()[0] as f32 / 1000.0;
         // Ignore the initial warm-up near the entrance: both ends must be
         // visited after a complete outward crossing.
-        if x * (if entrance_on_left { 1.0 } else { -1.0 }) > 320.0 {
+        if x * (if entrance_on_left { 1.0 } else { -1.0 })
+            > 0.4 * state.duck_visit.as_ref().unwrap().width
+        {
             touched[1] = true;
         }
-        if touched[1] && x * (if entrance_on_left { 1.0 } else { -1.0 }) < -320.0 {
+        if touched[1]
+            && x * (if entrance_on_left { 1.0 } else { -1.0 })
+                < -0.4 * state.duck_visit.as_ref().unwrap().width
+        {
             touched[0] = true;
         }
         ticks(&mut state, 1);

@@ -26,6 +26,7 @@ fn ready(profile: ClockEventProfile, seed: u64) -> ClockState {
                 coins: false,
                 tanks: false,
                 chess: false,
+                snow: false,
             },
             ..ClockConfig::default()
         },
@@ -894,12 +895,12 @@ fn clock_grass_contract_ground_cover_greens_the_floor_then_recedes_to_the_openin
         "cover receded to the openings: {settled} of {fresh}"
     );
     let openings = s.ceiling.sources(layout);
+    let cell = s.soil().unwrap().cell();
     for &(low, high) in &strips {
         assert!(
             openings
                 .iter()
-                .any(|a| a.left - crate::grass::SOIL_CELL_SIZE <= low
-                    && high <= a.right + crate::grass::SOIL_CELL_SIZE),
+                .any(|a| a.left - cell <= low && high <= a.right + cell),
             "a surviving strip ({low}, {high}) lies over no opening"
         );
     }
@@ -936,6 +937,7 @@ fn slot_machine_reports_a_preview_only_when_a_person_asked_for_one() {
         coins: false,
         tanks: false,
         chess: false,
+        snow: false,
     };
     let mut state = ready(ClockEventProfile::Demo, 7);
     let mut settings = state.settings();

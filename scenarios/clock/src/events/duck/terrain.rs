@@ -34,7 +34,9 @@ impl ArenaTerrain {
     pub fn new(layout: Layout, seed: u64) -> Self {
         let mut rng = StdRng::seed_from_u64(seed);
         let width = layout.bounds_max.x - layout.bounds_min.x;
-        let radius = (width / 100.0).min(8.0);
+        // One visiting duck, including on the widest and tallest displays.
+        // Its 1.364 m radius fits the standard room 100 times across.
+        let radius = 15.0 / 11.0;
         let mut hurdle = |fraction: f32| {
             let start = width * (fraction + rng.random_range(-0.015..0.015));
             Obstacle {
@@ -72,6 +74,17 @@ impl ArenaTerrain {
 
     pub fn render_position(&self, position: Vec2) -> Vec2 {
         Vec2::new((position.x - self.width * 0.5) * self.direction, position.y)
+    }
+
+    pub(super) fn spawn_position(&self) -> Vec2 {
+        self.render_position(Vec2::new(
+            self.radius * 6.0,
+            self.layout.floor_y + self.radius * 1.05,
+        ))
+    }
+
+    pub fn panels_mut(&mut self) -> Option<&mut ResponsiveFloor> {
+        self.responsive_floor.as_mut()
     }
 
     pub fn responsive_floor(&self) -> Option<&ResponsiveFloor> {
@@ -272,6 +285,7 @@ impl ArenaTerrain {
                     // at a single raised height invents support beyond a patch.
                     // Stable left-to-right order retains deterministic planning.
                     const MAX_SOIL_NAV_SURFACES: usize = 64;
+                    let cell = soil.cell();
                     let patches: Vec<_> = soil
                         .quads()
                         .into_iter()
@@ -291,8 +305,7 @@ impl ArenaTerrain {
                                         && a.max(b) <= s.end + 0.01
                                         && min.y
                                             >= self.layout.floor_y + s.height
-                                                - crate::grass::SOIL_CELL_SIZE
-                                                    * crate::grass::SOIL_DEPTH_CELLS as f32
+                                                - cell * crate::grass::SOIL_DEPTH_CELLS as f32
                                                 - 0.01
                                         && max.y <= self.layout.floor_y + s.height + 0.01
                                 })
@@ -306,7 +319,12 @@ impl ArenaTerrain {
                         let mut edges = vec![surface.start, surface.end];
                         for (index, _, _, a, b) in &patches {
                             if *index == owner {
-                                edges.extend([*a, *b]);
+                                // A soil edge can lie a fraction of a millimeter
+                                // beyond its support after rounding. Keep the course's
+                                // exact endpoints when splitting the surface.
+                                edges.extend([*a, *b].into_iter().filter(|&edge| {
+                                    edge > surface.start + 0.01 && edge < surface.end - 0.01
+                                }));
                             }
                         }
                         edges.sort_by(f32::total_cmp);

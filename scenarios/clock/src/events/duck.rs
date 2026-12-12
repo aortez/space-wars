@@ -319,7 +319,6 @@ impl DuckEvent {
         pattern: Option<engine_common::ClockDuckCoursePattern>,
     ) -> Self {
         let mut event = Self::new(layout, seed);
-        event.fit_character();
         event.terrain.course = Some(planner::Course::varied(
             event.width,
             event.radius,
@@ -327,16 +326,6 @@ impl DuckEvent {
             pattern,
         ));
         event
-    }
-
-    fn fit_character(&mut self) {
-        // Preserve room for the full jump arc below the clock on very wide
-        // displays. Standard device layouts keep the existing duck size.
-        self.terrain.radius = self
-            .radius
-            .min((self.layout.face_origin.y - self.layout.floor_y - 4.0) / 10.5);
-        self.adopt_frame();
-        self.fit_movement();
     }
 
     /// Move as a duck of this frame does. A player's duck, new to it, has a
@@ -513,13 +502,10 @@ impl DuckEvent {
 
     fn spawn(&mut self, arena: &mut ClockArena) {
         let world = self.ensure_world(arena);
-        let floor = self.layout.floor_y;
-        let (position, linear_velocity) = self.spawn_motion.take().unwrap_or_else(|| {
-            (
-                self.physics_position(Vec2::new(self.radius * 6.0, floor + self.radius * 1.05)),
-                Vec2::ZERO,
-            )
-        });
+        let (position, linear_velocity) = self
+            .spawn_motion
+            .take()
+            .unwrap_or_else(|| (self.terrain.spawn_position(), Vec2::ZERO));
         let spec = BodySpec {
             position,
             linear_velocity,

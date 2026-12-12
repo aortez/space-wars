@@ -117,9 +117,9 @@ fn at_night_both_lamps_at_their_brightest_leave_every_grass_shoot_in_shade() {
 }
 
 #[test]
-fn by_day_a_resting_lamp_with_nothing_in_its_way_pays_a_full_grass_patch_along_its_corridor() {
+fn daylight_reaches_the_floor_at_a_fixed_range_as_the_room_grows_taller() {
     // A full patch under even light holds at 500 and starves below 450.
-    const PAYS: f32 = 550.0;
+    const PAYS: f32 = 500.0;
     for aspect in ASPECTS {
         let layout = Layout::new(aspect);
         for (lamp, (left, right)) in Ceiling::corridors(layout).into_iter().enumerate() {
@@ -131,8 +131,11 @@ fn by_day_a_resting_lamp_with_nothing_in_its_way_pays_a_full_grass_patch_along_i
                 .collect();
             let light = given(&sources(lamp, Look::STEADY, &layout, 1.0), &points);
             let least = light.iter().copied().fold(f32::INFINITY, f32::min);
-            assert!(
+            assert_eq!(sources(lamp, Look::STEADY, &layout, 1.0)[0].range, 639.0);
+            // At 1:4 the floor is over 540 m below the lamp.
+            assert_eq!(
                 least + DIM_ROOM >= PAYS,
+                aspect != 0.25,
                 "aspect {aspect}, lamp {lamp}: {least}"
             );
         }

@@ -38,6 +38,7 @@ pub(super) fn render(
                 if !event.changed[slot] {
                     super::render_square(
                         frame,
+                        layout.room_unit(),
                         center,
                         layout.pitch,
                         0.0,
@@ -46,7 +47,15 @@ pub(super) fn render(
                     );
                     continue;
                 }
-                super::render_square(frame, center, layout.pitch, 0.0, 0.0, palette);
+                super::render_square(
+                    frame,
+                    layout.room_unit(),
+                    center,
+                    layout.pitch,
+                    0.0,
+                    0.0,
+                    palette,
+                );
                 for (glyph, offset) in [(from, outgoing), (to, incoming)] {
                     if glyph.contains(cell) {
                         clipped_cell(
@@ -73,7 +82,10 @@ pub(super) fn clipped_cell(
 ) {
     let [lower, upper] = layout.digit_band();
     let half = layout.pitch * 0.4;
-    let stroke_half = (layout.pitch * 0.045).max(0.8) * 0.5;
+    // Half the width at which `render_square` strokes a cell's edge, as a
+    // length in the room.
+    let unit = layout.room_unit();
+    let stroke_half = (layout.pitch * 0.045 / unit).max(0.8) * unit * 0.5;
     let min = RenderPoint::new(center.x - half, (center.y - half).max(lower));
     let max = RenderPoint::new(center.x + half, (center.y + half).min(upper));
     if max.y <= min.y {

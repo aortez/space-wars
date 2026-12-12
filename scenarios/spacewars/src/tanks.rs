@@ -55,8 +55,7 @@ pub use guard::{
 };
 
 pub const MAX_TANKS: usize = 16;
-/// A tank's health when placed, with its armor whole.
-pub const TANK_HEALTH: f32 = 100.0;
+pub use engine_rapier::tank::FULL_HEALTH as TANK_HEALTH;
 const CONTACT_BUDGET: usize = 128;
 const SPATIAL_BUDGET: usize = 8192;
 const ADMISSION_BUDGET: usize = 8192;
@@ -406,21 +405,22 @@ impl Tanks {
     }
 
     /// Takes `hit.amount` from tank `id`'s health, never more than it has,
-    /// and records the hit with what it took. A hit that takes nothing, or
+    /// and records and returns what it took. A hit that takes nothing, or
     /// whose amount is not a finite number, records nothing.
-    pub(crate) fn damage(&mut self, id: TankId, hit: TankDamage) {
+    pub(crate) fn damage(&mut self, id: TankId, hit: TankDamage) -> f32 {
         let Some(tank) = self.actors.get_mut(&id) else {
-            return;
+            return 0.0;
         };
         if !hit.amount.is_finite() {
-            return;
+            return 0.0;
         }
         let amount = hit.amount.min(tank.health);
         if amount <= 0.0 {
-            return;
+            return 0.0;
         }
         tank.health -= amount;
         tank.last_damage = Some(TankDamage { amount, ..hit });
+        amount
     }
 
     /// Each live tank's chassis, its colliders with the chassis's first, and

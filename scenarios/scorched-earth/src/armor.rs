@@ -29,25 +29,16 @@
 use super::*;
 use crate::host::Placement;
 use engine_material::{
-    ARMOR, ContactGeometry, Face, Impact, MAX_LENGTH, MIN_LENGTH, Projectile, Section, Share,
-    Source, SourceId, SourceSpec, Target, blast_center, blast_reach, patch_width_from_radii,
+    ContactGeometry, Face, Impact, MAX_LENGTH, MIN_LENGTH, Projectile, Section, Share, Source,
+    SourceId, SourceSpec, Target, blast_center, blast_reach, patch_width_from_radii,
     sweep_crossings,
 };
+pub(crate) use engine_rapier::tank::armor;
+use engine_rapier::tank::{ARMOR_SECTION, FULL_HEALTH};
 use engine_rapier::world::RayHit;
 use engine_rapier::world::weapon::{Reachable, Recipient, Recipients, pay_push, projectile_impact};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Represented depth of a tank into the screen, as deep as the cannon's blast
-/// front, `cannon::BLAST.height`, so a tank stops the whole front wherever it
-/// lies across it.
-const TANK_THICKNESS: f32 = 2.0;
-/// Depth of armor plate behind a struck face.
-const PLATE_DEPTH: f32 = 0.2;
-/// The armor's material quantity: plate `PLATE_DEPTH` deep around the rigid
-/// hull's 9.36 perimeter, `TANK_THICKNESS` into the screen. Both running
-/// gears carry the same armor.
-const ARMOR_VOLUME: f32 = 9.36 * PLATE_DEPTH * TANK_THICKNESS;
-const ARMOR_SECTION: Section = Section::new(TANK_THICKNESS, PLATE_DEPTH);
 /// Circles standing in for the rigid hull, in its body's frame. Like the
 /// chassis's, they lie within the collider, so a shell bursting off the hull
 /// is outside them.
@@ -64,18 +55,14 @@ const CHASSIS: [(Vec2, f32); 3] = [
     (Vec2::new(1.15, 0.0), 0.45),
 ];
 
-/// A fresh tank's armor.
-pub(crate) fn armor() -> Region {
-    Region::new(ARMOR, ARMOR_VOLUME).expect("the armor's volume is in the law's range")
-}
-
 /// A tank's armor with `health` left on the 0 to 100 scale.
 pub(crate) fn armor_left(health: f32) -> Region {
-    let capacity = f64::from(armor().capacity());
+    let full = armor();
+    let capacity = f64::from(full.capacity());
     Region::with_remaining(
-        ARMOR,
-        ARMOR_VOLUME,
-        (capacity * f64::from(health) / 100.0).clamp(0.0, capacity),
+        full.material(),
+        full.volume(),
+        (capacity * f64::from(health) / f64::from(FULL_HEALTH)).clamp(0.0, capacity),
     )
     .expect("the armor's volume is in the law's range")
 }
@@ -299,7 +286,7 @@ impl Duel {
                 key: slot as u64,
                 center,
                 radius,
-                thickness: TANK_THICKNESS,
+                thickness: ARMOR_SECTION.thickness,
             };
             for (offset, radius) in circles {
                 targets.push(target(

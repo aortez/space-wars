@@ -5,10 +5,12 @@ use engine_common::{ClockGrassInspection, RenderLine};
 pub(crate) const LAYER: i32 = 40;
 
 pub(crate) fn bounds(layout: Layout) -> (Vec2, Vec2) {
+    let unit = layout.room_unit();
     let width =
-        (layout.bounds_max.x - layout.bounds_min.x - 2.0 * layout.frame_width - 12.0).min(220.0);
-    let height = (layout.face_origin.y - layout.floor_y - 12.0).min(80.0);
-    let bottom = layout.floor_y + 4.0;
+        (layout.bounds_max.x - layout.bounds_min.x - 2.0 * layout.frame_width - 12.0 * unit)
+            .min(220.0 * unit);
+    let height = (layout.face_origin.y - layout.floor_y - 12.0 * unit).min(80.0 * unit);
+    let bottom = layout.floor_y + 4.0 * unit;
     (
         Vec2::new(-width * 0.5, bottom),
         Vec2::new(width * 0.5, bottom + height),
@@ -17,6 +19,7 @@ pub(crate) fn bounds(layout: Layout) -> (Vec2, Vec2) {
 
 pub(super) fn render(frame: &mut RenderFrame, view: &ClockGrassInspection, layout: Layout) {
     let (min, max) = bounds(layout);
+    let unit = layout.room_unit();
     let width = max.x - min.x;
     let height = max.y - min.y;
     let bottom = min.y;
@@ -50,13 +53,13 @@ pub(super) fn render(frame: &mut RenderFrame, view: &ClockGrassInspection, layou
         .max()
         .unwrap_or(3)
         .max(3);
-    let scale = ((width - 8.0) / (max_x - min_x + 2) as f32)
-        .min((height - 20.0) / (max_y + 2) as f32)
-        .min(10.0);
+    let scale = ((width - 8.0 * unit) / (max_x - min_x + 2) as f32)
+        .min((height - 20.0 * unit) / (max_y + 2) as f32)
+        .min(10.0 * unit);
     let center = |cell: [i32; 2]| {
         Vec2::new(
             (cell[0] as f32 - (min_x + max_x) as f32 * 0.5) * scale,
-            bottom + 4.0 + (cell[1] as f32 + 0.5) * scale,
+            bottom + 4.0 * unit + (cell[1] as f32 + 0.5) * scale,
         )
     };
     for &cell in &view.soil_cells {
@@ -114,7 +117,7 @@ pub(super) fn render(frame: &mut RenderFrame, view: &ClockGrassInspection, layou
     frame.push_primitive(
         LAYER + 3,
         RenderPrimitive::Text(RenderText {
-            position: RenderPoint::new(0.0, bottom + height - 8.0),
+            position: RenderPoint::new(0.0, bottom + height - 8.0 * unit),
             text: match view.organism {
                 // A focused organism is all of one kind, so a mat in focus
                 // needs its own legend rather than the root/runner key.

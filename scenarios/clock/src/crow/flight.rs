@@ -9,10 +9,9 @@ use engine_core::Vec2;
 mod tests;
 
 pub(crate) const DT: f32 = 1.0 / 60.0;
-/// The pull a bird of the room's pitch flies against, which its controller
-/// brings: the world's gravity does not act on a bird's body, but the
-/// room's pull is this one. A bird of another pitch takes
-/// [`Flight::gravity`].
+/// The pull every bird flies against, whatever its size, which its
+/// controller brings: the world's gravity does not act on a bird's body, but
+/// the room's pull is this one.
 pub(crate) fn gravity(layout: Layout) -> f32 {
     crate::arena::gravity(layout)
 }
@@ -165,10 +164,10 @@ impl Flight {
         (ticks as f32 / self.pace() + 0.5) as u64
     }
 
-    /// The room's pull, for the bird flown at `layout`'s pitch, in its units
-    /// a second squared.
+    /// The room's pull, in meters a second squared, for a bird of any size:
+    /// in its own pitches, it pulls a larger bird less.
     pub fn gravity(&self, layout: Layout) -> f32 {
-        gravity(layout) * self.room
+        gravity(layout)
     }
 
     /// How fast across the bird cruises in the room at `layout`, in its

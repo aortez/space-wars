@@ -130,51 +130,36 @@ pub(super) fn terrain_spec() -> engine_rapier::terrain::TerrainSpec {
     }
 }
 
-/// How many times as dense as a rover's a tank's bodies are. A tank runs on a
-/// rover's chassis and wheels, which at a rover's density weigh about a
-/// quarter of a ship, light enough for an asteroid to throw off its planet. At
-/// four times the density a tank weighs about what a ship does. Its
-/// suspension, motors and brakes are four times what they would be at a
-/// rover's weight, so that on fixed ground it drives, brakes and rides as it
-/// would at that weight. A power of two scales each mass and force exactly.
-pub(super) const TANK_MASS_SCALE: f32 = 4.0;
-
+/// The same sprung tank as Scorched and Clock, colliding with Spacewars' solids.
 pub(super) fn tank_spec() -> RoverSpec {
-    scaled_tank_spec(TANK_MASS_SCALE)
+    engine_rapier::tank::spec(CollisionGroups::new(
+        GROUP_TANK,
+        GROUP_MATERIAL
+            | GROUP_SUN
+            | GROUP_ALL_SHIPS
+            | GROUP_DEBRIS
+            | GROUP_WORLD
+            | GROUP_TANK
+            | GROUP_SPACELING
+            | GROUP_BODY,
+    ))
 }
 
-/// A tank whose bodies are `scale` times as dense as a rover's, and whose
-/// suspension, motors and brakes are `scale` times what they are at a rover's
-/// density.
-pub(super) fn scaled_tank_spec(scale: f32) -> RoverSpec {
-    let rover = spacewars_rover_spec();
-    RoverSpec {
-        chassis_density: rover.chassis_density * scale,
-        wheel_density: rover.wheel_density * scale,
-        suspension_stiffness: rover.suspension_stiffness * scale,
-        suspension_damping: rover.suspension_damping * scale,
-        suspension_max_force: rover.suspension_max_force * scale,
-        wheel_target_speed: 2.5 / 0.75,
-        // Force-based damping must resist the tangential component of planetary
-        // gravity as well as accelerate the assembly. Torque caps alone do not
-        // hold a wheel: the motor produces damping * relative speed error.
-        wheel_motor_damping: 100.0 * scale,
-        wheel_brake_damping: Some(1000.0 * scale),
-        wheel_motor_torque: 3000.0 * scale,
-        wheel_brake_torque: 5000.0 * scale,
-        collision_groups: CollisionGroups::new(
-            GROUP_TANK,
-            GROUP_MATERIAL
-                | GROUP_SUN
-                | GROUP_ALL_SHIPS
-                | GROUP_DEBRIS
-                | GROUP_WORLD
-                | GROUP_TANK
-                | GROUP_SPACELING
-                | GROUP_BODY,
-        ),
-        ..rover
-    }
+/// A light control for the driving and asteroid tests. A power of two
+/// scales the masses and forces exactly, leaving the geometry alone.
+#[cfg(test)]
+pub(super) fn light_tank_spec() -> RoverSpec {
+    let mut spec = tank_spec();
+    spec.chassis_density *= 0.25;
+    spec.wheel_density *= 0.25;
+    spec.suspension_stiffness *= 0.25;
+    spec.suspension_damping *= 0.25;
+    spec.suspension_max_force *= 0.25;
+    spec.wheel_motor_damping *= 0.25;
+    spec.wheel_brake_damping = spec.wheel_brake_damping.map(|d| d * 0.25);
+    spec.wheel_motor_torque *= 0.25;
+    spec.wheel_brake_torque *= 0.25;
+    spec
 }
 
 pub(super) fn tank_material_groups() -> CollisionGroups {

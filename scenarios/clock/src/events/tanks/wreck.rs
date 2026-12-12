@@ -10,6 +10,7 @@
 //! dirt where it has come to rest. A piece that leaves the view retires there,
 //! and its share of the dirt with it.
 use super::*;
+pub use engine_core::tank::{BARREL_WIDTH, TURRET_RADIUS};
 use engine_rapier::world::{BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use scenario_scorched_earth::host::{RunningGear, SCENERY, TankState};
@@ -36,10 +37,6 @@ const REST_SPEED: f32 = 0.5;
 const REST_SPIN: f32 = 1.5;
 /// How often a burning piece leaves a puff of smoke behind it.
 const TRAIL_TICKS: u64 = 6;
-/// The radius of the turret's dome, in the duel's units, as it is drawn.
-pub const TURRET_RADIUS: f32 = 0.65;
-/// The width of the barrel, in the duel's units, as it is drawn.
-pub const BARREL_WIDTH: f32 = 0.45;
 /// The collision group of the pieces, and of the spacelings and pods that
 /// get out, none of which meets another.
 const WRECK: u32 = 1 << 30;

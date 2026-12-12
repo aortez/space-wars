@@ -16,7 +16,7 @@
 //! A ship's hull lasts about as long in the beam as it did in the old laser,
 //! about 14 seconds from 40 units off. A pod's thinner hull lasts about 6
 //! seconds and a pilot on foot about 3, where they lasted about 7 and 4. A
-//! tank's armor lasts about 29.
+//! tank's shared armor lasts about 6 seconds.
 //!
 //! The beam passes through its own ship. In a match, pods and pilots on foot
 //! take hits unless their ejection protection covers them. Outside a match,

@@ -7,8 +7,8 @@ at this scale, and any scenario can take it in as it is, with no conversion.
 A scenario chooses its camera: how much of the world it shows, and where. It
 doesn't choose its own units or gravity. Another scale is a deliberate
 exception, named below with its reason, never a default.
-[#894](https://github.com/aortez/space-wars/issues/894) tracks the scenarios
-still moving to the scale.
+[#894](https://github.com/aortez/space-wars/issues/894) tracks the work
+across scenarios.
 
 ## The scale
 
@@ -21,11 +21,11 @@ still moving to the scale.
 
 Each thing has one size. Spacewars' pilot is the spaceling, and a scenario
 doesn't shrink or grow it, or anything else, to suit its camera.
-Scorched Earth and the duel Clock hosts take their sprung chassis from
+Spacewars, Scorched Earth and the duel Clock hosts take their chassis from
 `engine_rapier::tank`. It measures 3.7 m over the wheels and weighs about
-34.64 t at world scale. Spacewars still fields its 4.4 m tank.
-[#766](https://github.com/aortez/space-wars/issues/766) tracks the move to
-the smaller tank, including shared armor and artwork.
+34.64 t at world scale. All three games use the same
+[armor](material-sources.md#scorched-tanks) and
+[drawing](../scorched-earth.md#sprung-wheel-comparison).
 
 Clock's creatures, the spider and the duck among them, are magic beings.
 They grow giant in the clock, where they draw their power from, and outside
@@ -43,6 +43,11 @@ surface pulls 18 m/s².
 - **Spacewars' arcade game.** Its units are the world's, but its planets pull
   about 39 times as hard at their surfaces, and its flight is tuned to that.
 
+- **Clock's chess board and its cast.** The birds set out a board that fits
+  between the floor and the digits. A board that fits in widescreen would be
+  too small to read in portrait. Its pieces and the duck that walks on it
+  follow the board's size. They share the room's gravity.
+
 ## Where each scenario stands
 
 | Scenario | Today | Status |
@@ -53,8 +58,8 @@ surface pulls 18 m/s².
 | Rover Lab | Meters, 18 | At the scale. |
 | Garden Lab | Meters, 18 | At the scale. |
 | Terrain Lab and Spaceling Lab | Meters, 18, with Spacewars' spaceling | At the scale. |
-| Clock | Its room's units on the camera's ruler: a meter is a quarter of the face's pitch, 4.69 units on the cabinet, and the room pulls 18 m/s². Everything in it falls at that pull, the Tanks it hosts among them, and what it made for another keeps its shape there, slowed as a fall is on each display: by 2.17 on the cabinet, 1.95 on the HyperPixel and 3.24 in portrait. Its coordinates and some of its sizes are still in room units, so a few things differ by display, the Digit Slide's weights among them. Its spaceling is Spacewars' pilot, 0.9 m tall. | Moving: its sizes and coordinates next. |
-| Material Lab | Its branch cases are in meters and tonnes, at 18. Its platen presses with a gravity of its own, 50 to 400 m/s² along its axis, and its free pairs' masses are chosen for each collision rather than taken from density and volume. engine-rapier's material compression takes bodies of 5 to 80 t only: pressing at 18 would take a platen of 103 to 822 t, and an armor block of the pairs' volume weighs 160 t. | The branch cases are at the scale. The platen and the free pairs are still moving. |
+| Clock | Meters, 18. Each digit block is 4 m wide. The [room](../clock.md#layout) fits the camera around the same 120 × 36 m face on every display. | At the scale. The chess board is sized for legibility. |
+| Material Lab | The [press](material-lab.md#platen-cases-and-playback) and branches use 18 m/s². A ram changes the load. Free collisions use density and volume for their masses and have no external load. | At the scale. |
 | The material library's fixtures | 18 | At the scale. |
 | Pizza | Meters, 18. Its balls are discs of wood 3.54 m deep, a depth at which Spacewars' constant pulls them as Pizza's own did. | At the scale. |
-| Chess, Line Mover, the NES games and Null | No physics | |
+| Chess, Line Mover, the NES games (including Falling) and Null | No shared physical world | |

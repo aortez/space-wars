@@ -22,6 +22,7 @@
     "clock::marquee_message_guards_validation_and_save_failure_retry",
     "clock::marquee_preview_settings_and_recovery_smoke",
     "clock::meltdown_pools_drains_previews_and_cleans_up_through_the_real_client",
+    "clock::snow_preview_pause_enablement_and_restart_use_the_public_ui",
     "compact_hud::compact_hud_renders_with_bottom_instruments_in_both_backends",
     "controllers::controllers_are_reachable_from_launcher_and_pause_without_resuming",
     "device_info::device_info_is_shared_read_only_scrollable_and_returns_to_its_parent",

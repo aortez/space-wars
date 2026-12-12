@@ -1,6 +1,6 @@
 //! Shared C3 feature extraction. The profile sizes its self block, masked
 //! object records and output head. Every profile uses the same polar geometry.
-use super::layers::{conv, linear, pool};
+use super::layers::{PackedLinear, conv1_into, conv2_into, pool_into};
 use engine_rapier::world::polar::policy::{BAND_EDGES_BODY_LENGTHS, DISTANCE_SCALE};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -46,84 +46,247 @@ pub(crate) struct Inputs<'a, const N: usize> {
     pub objects: &'a [[f32; N]],
 }
 
-pub(crate) struct Encoder<'a>(pub &'a BTreeMap<String, Tensor>);
+const MAX_SELF_WIDTH: usize = 64;
+const MAX_FUSION_INPUT: usize = MAX_SELF_WIDTH + 102;
 
-impl Encoder<'_> {
-    pub(crate) fn linear(&self, name: &str, x: &[f32], activation: bool) -> Vec<f32> {
-        linear(
-            x,
-            &self.0[&format!("{name}.weight")],
-            &self.0[&format!("{name}.bias")],
-            activation,
-        )
+/// Pre-indexed, packed C3 encoder built once from immutable weights so
+/// inference runs without map lookups or heap allocations.
+#[derive(Debug, Clone)]
+pub(crate) struct CompiledEncoder {
+    self_width: usize,
+    object_payload_width: usize,
+    conv1_weight: [[[[f32; 3]; 3]; 2]; 8],
+    conv1_bias: [f32; 8],
+    /// Pre-folded contribution of the two constant radial-coordinate channels
+    /// (`BAND_EDGES_BODY_LENGTHS[y]` and `[y + 1]` divided by `DISTANCE_SCALE`)
+    /// for each output `(channel, row)`.
+    conv1_coord_bias: [[f32; 12]; 8],
+    conv2_weight: [[[[f32; 3]; 3]; 8]; 8],
+    conv2_bias: [f32; 8],
+    map_fc: PackedLinear,
+    rays_fc: PackedLinear,
+    object_fc1: PackedLinear,
+    object_fc2: PackedLinear,
+    query: PackedLinear,
+    fusion1: PackedLinear,
+    fusion2: PackedLinear,
+}
+
+impl CompiledEncoder {
+    pub(crate) fn new(weights: &BTreeMap<String, Tensor>) -> Result<Self, &'static str> {
+        let get = |name: &str| weights.get(name).ok_or("missing C3 encoder tensor");
+        let packed = |name: &str| {
+            PackedLinear::from_tensors(
+                get(&format!("{name}.weight"))?,
+                get(&format!("{name}.bias"))?,
+            )
+        };
+
+        let conv1_w = get("conv1.weight")?;
+        let conv1_b = get("conv1.bias")?;
+        if conv1_w.shape != [8, 4, 3, 3] || conv1_b.shape != [8] {
+            return Err("invalid conv1 tensor shape");
+        }
+        let mut conv1_weight = [[[[0.0_f32; 3]; 3]; 2]; 8];
+        let mut conv1_coord_bias = [[0.0_f32; 12]; 8];
+        for ch in 0..8 {
+            let filter = &conv1_w.values[ch * 36..(ch + 1) * 36];
+            for ic in 0..2 {
+                for kr in 0..3 {
+                    let base = ic * 9 + kr * 3;
+                    conv1_weight[ch][ic][kr] = [filter[base], filter[base + 1], filter[base + 2]];
+                }
+            }
+            for r in 0_usize..12 {
+                let mut offset = 0.0_f32;
+                for ic in 2_usize..4 {
+                    for kr in 0_usize..3 {
+                        let Some(y) = (r * 2 + kr).checked_sub(1).filter(|&y| y < 23) else {
+                            continue;
+                        };
+                        let edge = BAND_EDGES_BODY_LENGTHS[y + (ic - 2)] / DISTANCE_SCALE;
+                        let base = ic * 9 + kr * 3;
+                        offset += filter[base] * edge;
+                        offset += filter[base + 1] * edge;
+                        offset += filter[base + 2] * edge;
+                    }
+                }
+                conv1_coord_bias[ch][r] = offset;
+            }
+        }
+        let conv1_bias: [f32; 8] = conv1_b
+            .values
+            .as_slice()
+            .try_into()
+            .map_err(|_| "invalid conv1 bias")?;
+
+        let conv2_w = get("conv2.weight")?;
+        let conv2_b = get("conv2.bias")?;
+        if conv2_w.shape != [8, 8, 3, 3] || conv2_b.shape != [8] {
+            return Err("invalid conv2 tensor shape");
+        }
+        let mut conv2_weight = [[[[0.0_f32; 3]; 3]; 8]; 8];
+        for (ch, ch_dst) in conv2_weight.iter_mut().enumerate() {
+            let filter = &conv2_w.values[ch * 72..(ch + 1) * 72];
+            for (ic, ic_dst) in ch_dst.iter_mut().enumerate() {
+                for (kr, kr_dst) in ic_dst.iter_mut().enumerate() {
+                    let base = ic * 9 + kr * 3;
+                    *kr_dst = [filter[base], filter[base + 1], filter[base + 2]];
+                }
+            }
+        }
+        let conv2_bias: [f32; 8] = conv2_b
+            .values
+            .as_slice()
+            .try_into()
+            .map_err(|_| "invalid conv2 bias")?;
+
+        let map_fc = packed("map_fc")?;
+        let rays_fc = packed("rays_fc")?;
+        let object_fc1 = packed("object_fc1")?;
+        let object_fc2 = packed("object_fc2")?;
+        let query = packed("query")?;
+        let fusion1 = packed("fusion1")?;
+        let fusion2 = packed("fusion2")?;
+        let self_width = query.in_dim();
+        if self_width > MAX_SELF_WIDTH || fusion1.in_dim() != self_width + 102 {
+            return Err("unsupported C3 self feature width");
+        }
+
+        Ok(Self {
+            self_width,
+            object_payload_width: object_fc1.in_dim(),
+            conv1_weight,
+            conv1_bias,
+            conv1_coord_bias,
+            conv2_weight,
+            conv2_bias,
+            map_fc,
+            rays_fc,
+            object_fc1,
+            object_fc2,
+            query,
+            fusion1,
+            fusion2,
+        })
     }
 
     pub(crate) fn encode<const N: usize>(
         &self,
         inputs: Inputs<'_, N>,
-    ) -> Result<Vec<f32>, &'static str> {
-        if inputs.self_goal.len() != self.0["query.weight"].shape[1]
-            || N != self.0["object_fc1.weight"].shape[1] + 1
+    ) -> Result<[f32; 64], &'static str> {
+        if inputs.self_goal.len() != self.self_width
+            || N != self.object_payload_width + 1
             || inputs.cells.len() != 1472
             || inputs.rays.len() != 128
             || inputs.objects.len() != 32
-            || !inputs
-                .self_goal
-                .iter()
-                .chain(inputs.cells.iter().flatten())
-                .chain(inputs.rays.iter().flatten())
-                .chain(inputs.nearest)
-                .chain(inputs.objects.iter().flatten())
-                .all(|v| v.is_finite())
+            || !inputs.self_goal.iter().all(|v| v.is_finite())
+            || !inputs.cells.as_flattened().iter().all(|v| v.is_finite())
+            || !inputs.rays.as_flattened().iter().all(|v| v.is_finite())
+            || !inputs.nearest.iter().all(|v| v.is_finite())
+            || !inputs.objects.as_flattened().iter().all(|v| v.is_finite())
         {
             return Err("invalid polar policy input shape or value");
         }
         if inputs.objects.iter().any(|o| o[0] != 0.0 && o[0] != 1.0) {
             return Err("invalid object mask");
         }
-        let mut map = vec![0.0; 4 * 23 * 64];
+
+        let mut map_in = [[[0.0_f32; 65]; 23]; 2];
+        let [ch0_plane, ch1_plane] = &mut map_in;
         for r in 0..23 {
-            for a in 0..64 {
-                let i = r * 64 + a;
-                map[i] = inputs.cells[i][0];
-                map[23 * 64 + i] = inputs.cells[i][1];
-                map[2 * 23 * 64 + i] = BAND_EDGES_BODY_LENGTHS[r] / DISTANCE_SCALE;
-                map[3 * 23 * 64 + i] = BAND_EDGES_BODY_LENGTHS[r + 1] / DISTANCE_SCALE;
+            let row_cells = &inputs.cells[r * 64..(r + 1) * 64];
+            let ch0 = &mut ch0_plane[r];
+            let ch1 = &mut ch1_plane[r];
+            for (a, cell) in row_cells.iter().enumerate() {
+                ch0[a + 1] = cell[0];
+                ch1[a + 1] = cell[1];
             }
+            ch0[0] = ch0[64];
+            ch1[0] = ch1[64];
         }
-        let map = conv::<64>(&map, 4, 23, &self.0["conv1.weight"], &self.0["conv1.bias"]);
-        let map = conv::<32>(&map, 8, 12, &self.0["conv2.weight"], &self.0["conv2.bias"]);
-        let map = self.linear("map_fc", &pool(&map), true);
-        let rays = self.linear("rays_fc", inputs.rays.as_flattened(), true);
-        let query = self.linear("query", inputs.self_goal, false);
-        let mut objects = Vec::new();
-        let mut scores = Vec::new();
+
+        let mut conv1_out = [[[0.0_f32; 33]; 12]; 8];
+        conv1_into(
+            &map_in,
+            &self.conv1_weight,
+            &self.conv1_bias,
+            &self.conv1_coord_bias,
+            &mut conv1_out,
+        );
+
+        let mut conv2_out = [[[0.0_f32; 16]; 6]; 8];
+        conv2_into(
+            &conv1_out,
+            &self.conv2_weight,
+            &self.conv2_bias,
+            &mut conv2_out,
+        );
+
+        let mut pooled_map = [0.0_f32; 192];
+        pool_into(&conv2_out, &mut pooled_map);
+
+        let mut map_feat = [0.0_f32; 32];
+        self.map_fc.run_into(&pooled_map, &mut map_feat, true);
+
+        let mut rays_feat = [0.0_f32; 32];
+        self.rays_fc
+            .run_into(inputs.rays.as_flattened(), &mut rays_feat, true);
+
+        let mut query = [0.0_f32; 32];
+        self.query.run_into(inputs.self_goal, &mut query, false);
+
+        let mut objects = [[0.0_f32; 32]; 32];
+        let mut scores = [0.0_f32; 32];
+        let mut obj_hidden = [0.0_f32; 32];
+        let mut obj_count = 0_usize;
+        let inv_sqrt_32 = 1.0 / (32.0_f32).sqrt();
         for row in inputs.objects {
             if row[0] == 0.0 {
                 continue;
             }
-            let x = self.linear("object_fc1", &row[1..], true);
-            let x = self.linear("object_fc2", &x, true);
-            scores.push(x.iter().zip(&query).map(|(a, b)| a * b).sum::<f32>() / (32.0_f32).sqrt());
-            objects.push(x);
+            self.object_fc1.run_into(&row[1..], &mut obj_hidden, true);
+            let dst = &mut objects[obj_count];
+            self.object_fc2.run_into(&obj_hidden, dst, true);
+            scores[obj_count] =
+                dst.iter().zip(&query).map(|(a, b)| a * b).sum::<f32>() * inv_sqrt_32;
+            obj_count += 1;
         }
-        let mut pooled = vec![0.0; 32];
-        if !scores.is_empty() {
-            let max = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-            let weights: Vec<_> = scores.iter().map(|s| (s - max).exp()).collect();
-            let total: f32 = weights.iter().sum();
-            for (x, w) in objects.iter().zip(weights) {
-                for (out, v) in pooled.iter_mut().zip(x) {
-                    *out += v * (w / total);
+
+        let mut pooled = [0.0_f32; 32];
+        if obj_count > 0 {
+            let active_scores = &scores[..obj_count];
+            let max = active_scores
+                .iter()
+                .copied()
+                .fold(f32::NEG_INFINITY, f32::max);
+            let mut weights = [0.0_f32; 32];
+            let mut total = 0.0_f32;
+            for (dst, &score) in weights[..obj_count].iter_mut().zip(active_scores) {
+                let w = (score - max).exp();
+                *dst = w;
+                total += w;
+            }
+            for (obj, &w) in objects[..obj_count].iter().zip(&weights[..obj_count]) {
+                let norm = w / total;
+                for (dst, &v) in pooled.iter_mut().zip(obj) {
+                    *dst += v * norm;
                 }
             }
         }
-        let mut x = inputs.self_goal.to_vec();
-        x.extend(map);
-        x.extend(rays);
-        x.extend(inputs.nearest);
-        x.extend(pooled);
-        let x = self.linear("fusion1", &x, true);
-        Ok(self.linear("fusion2", &x, true))
+
+        let mut fusion_in = [0.0_f32; MAX_FUSION_INPUT];
+        let s = self.self_width;
+        fusion_in[..s].copy_from_slice(inputs.self_goal);
+        fusion_in[s..s + 32].copy_from_slice(&map_feat);
+        fusion_in[s + 32..s + 64].copy_from_slice(&rays_feat);
+        fusion_in[s + 64..s + 70].copy_from_slice(inputs.nearest);
+        fusion_in[s + 70..s + 102].copy_from_slice(&pooled);
+
+        let mut h1 = [0.0_f32; 64];
+        self.fusion1.run_into(&fusion_in[..s + 102], &mut h1, true);
+        let mut h2 = [0.0_f32; 64];
+        self.fusion2.run_into(&h1, &mut h2, true);
+        Ok(h2)
     }
 }

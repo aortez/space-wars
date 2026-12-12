@@ -26,9 +26,10 @@ pub(crate) struct FaceDraw {
 
 /// The part of the view a takeover draws its content in.
 pub(crate) fn viewport(layout: Layout) -> Bounds {
+    let inset = 8.0 * layout.room_unit();
     Bounds {
-        min: Vec2::new(layout.bounds_min.x + 8.0, layout.floor_y + 8.0),
-        max: Vec2::new(layout.bounds_max.x - 8.0, layout.canopy_y - 8.0),
+        min: Vec2::new(layout.bounds_min.x + inset, layout.floor_y + inset),
+        max: Vec2::new(layout.bounds_max.x - inset, layout.canopy_y - inset),
     }
 }
 
