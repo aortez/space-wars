@@ -124,8 +124,8 @@ fn actual_rain_collection_keeps_the_gaps_between_clock_pixels_open() {
         };
         water
             .add_falling(Parcel {
-                position: Vec2::new(x as f32, (spec.bed[0] + 4.0) as f32),
-                velocity: Vec2::new(0.0, -120.0),
+                position: Vec2::new(x as f32, spec.bed[0] as f32 + 4.0 * layout.room_unit()),
+                velocity: Vec2::new(0.0, -120.0 * layout.room_unit()),
                 volume: 1.0,
                 duration: 1.0 / 60.0,
                 horizontal_bounds: None,

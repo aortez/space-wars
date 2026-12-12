@@ -226,8 +226,20 @@ fn arena_contract_no_world_steps_while_nothing_holds_the_arena() {
 
 /// Where a fixture ball rests on the closed floor.
 fn resting(x: f32) -> Vec2 {
-    let layout = Layout::new(ASPECT);
+    resting_on(ASPECT, x)
+}
+
+/// Where a fixture ball rests on the closed floor of the view at
+/// `aspect_ratio`.
+fn resting_on(aspect_ratio: f32, x: f32) -> Vec2 {
+    let layout = Layout::new(aspect_ratio);
     Vec2::new(x, layout.floor_y + ArenaFixture::radius(layout))
+}
+
+/// A length in the room's own units at `ASPECT`, a 480th of its height,
+/// which the scenes here are laid out in.
+fn room(length: f32) -> f32 {
+    length * Layout::new(ASPECT).room_unit()
 }
 
 fn at_rest(position: Vec2) -> FixtureBall {
@@ -284,10 +296,7 @@ fn settings(state: &ClockState) -> Option<(Vec2, f32)> {
 
 /// The settings residents build the arena's world with at `aspect_ratio`.
 fn residents_settings(aspect_ratio: f32) -> Option<(Vec2, f32)> {
-    Some((
-        Vec2::new(0.0, -room_gravity(aspect_ratio)),
-        Layout::new(aspect_ratio).meter(),
-    ))
+    Some((Vec2::new(0.0, -room_gravity(aspect_ratio)), 1.0))
 }
 
 /// One frame with `actions`, in which every fixture's every ball keeps its
@@ -354,10 +363,10 @@ fn arena_contract_fixture_falls_rests_and_keeps_rolling_while_the_face_changes()
     let mut state = plain();
     assert_eq!(
         state.admit_arena_fixture(&[
-            at_rest(resting(250.0) + Vec2::new(0.0, 60.0)),
+            at_rest(resting(room(250.0)) + Vec2::new(0.0, room(60.0))),
             FixtureBall {
-                position: resting(-300.0),
-                velocity: Vec2::new(15.0, 0.0),
+                position: resting(room(-300.0)),
+                velocity: Vec2::new(room(15.0), 0.0),
             },
         ]),
         Ok(0)
@@ -375,7 +384,7 @@ fn arena_contract_fixture_falls_rests_and_keeps_rolling_while_the_face_changes()
     let dropped = balls(&state)[0];
     let gravity = room_gravity(ASPECT);
     assert!((dropped.velocity.y + gravity * 10.0 * DT).abs() < 1e-3);
-    let drop = resting(250.0).y + 60.0 - dropped.position.y;
+    let drop = resting(0.0).y + room(60.0) - dropped.position.y;
     let unit = gravity * DT * DT;
     assert!((45.0 * unit..=55.0 * unit).contains(&drop), "fell {drop}");
     assert_eq!(own_floor(&state), 1, "the closed floor");
@@ -386,11 +395,11 @@ fn arena_contract_fixture_falls_rests_and_keeps_rolling_while_the_face_changes()
     let [dropped, rolling] = balls(&state)[..] else {
         panic!("two balls");
     };
-    assert!(dropped.position.distance_to(resting(250.0)) < 0.1);
-    assert!(dropped.velocity.length() < 0.01);
-    assert!((rolling.position.y - resting(0.0).y).abs() < 0.1);
+    assert!(dropped.position.distance_to(resting(room(250.0))) < room(0.1));
+    assert!(dropped.velocity.length() < room(0.01));
+    assert!((rolling.position.y - resting(0.0).y).abs() < room(0.1));
     let speed = rolling.velocity.x;
-    assert!(speed > 5.0, "rolling at {speed}");
+    assert!(speed > room(5.0), "rolling at {speed}");
 
     // It keeps rolling, through idle time, a face-only event and its finish,
     // another that a third cancels, and a minute change.
@@ -417,13 +426,13 @@ fn arena_contract_fixture_falls_rests_and_keeps_rolling_while_the_face_changes()
         panic!("two balls");
     };
     assert_eq!((still.slot, rolled.slot), (0, 1));
-    assert!(still.position.distance_to(resting(250.0)) < 0.1);
+    assert!(still.position.distance_to(resting(room(250.0))) < room(0.1));
     assert!(
         (rolled.velocity.x - speed).abs() < speed * 0.05,
         "rolling at {} after {speed}",
         rolled.velocity.x
     );
-    assert!(rolled.position.x > rolling.position.x + 100.0);
+    assert!(rolled.position.x > rolling.position.x + room(100.0));
 }
 
 #[test]
@@ -451,7 +460,7 @@ fn arena_contract_fixture_keeps_to_the_banks_through_falling_and_a_player_who_le
     assert_eq!(keep(&mut state, 120, "a standalone Falling"), [(0, 1)]);
     assert_eq!(own_floor(&state), 2, "the banks");
     for ball in balls(&state) {
-        assert!(ball.position.distance_to(landed[ball.slot].position) < 0.05);
+        assert!(ball.position.distance_to(landed[ball.slot].position) < room(0.05));
     }
     while state.event_kind().is_some() {
         keep(&mut state, 1, "Falling ending");
@@ -495,8 +504,8 @@ fn arena_contract_fixture_keeps_to_the_banks_through_falling_and_a_player_who_le
     assert_eq!(slots(&state), [0, 2]);
     assert_eq!(own_floor(&state), 1);
     for ball in balls(&state) {
-        assert!((ball.position.y - resting(0.0).y).abs() < 0.1);
-        assert!(ball.velocity.length() < 0.5);
+        assert!((ball.position.y - resting(0.0).y).abs() < room(0.1));
+        assert!(ball.velocity.length() < room(0.5));
     }
     let arena = state.arena_accounting();
     assert_eq!(
@@ -579,7 +588,7 @@ fn arena_contract_fixture_stays_when_an_automatic_visit_departs() {
     let on = |raised: bool| {
         let (min, max) = course
             .iter()
-            .find(|(_, max)| (max.y > layout.floor_y + 1.0) == raised)
+            .find(|(_, max)| (max.y > layout.floor_y + room(1.0)) == raised)
             .expect("the course's ground");
         Vec2::new((min.x + max.x) * 0.5, max.y + radius)
     };
@@ -589,7 +598,7 @@ fn arena_contract_fixture_stays_when_an_automatic_visit_departs() {
         Ok(0)
     );
     keep(&mut state, 10, "the visit's last fade");
-    assert!(balls(&state)[0].position.distance_to(level) < 0.1);
+    assert!(balls(&state)[0].position.distance_to(level) < room(0.1));
     assert_eq!(own_floor(&state), 0, "the course is the floor");
 
     // The visit lets the arena go, and the closed floor takes the course's
@@ -603,8 +612,8 @@ fn arena_contract_fixture_stays_when_an_automatic_visit_departs() {
     let [first, second] = balls(&state)[..] else {
         panic!("both balls stay");
     };
-    assert!(first.position.distance_to(level) < 0.1);
-    assert!(second.position.distance_to(resting(raised.x)) < 0.1);
+    assert!(first.position.distance_to(level) < room(0.1));
+    assert!(second.position.distance_to(resting(raised.x)) < room(0.1));
     assert_eq!(state.arena_accounting().claims, 1, "only the fixture");
     assert_eq!(
         settings(&state),
@@ -617,7 +626,7 @@ fn arena_contract_fixture_stays_when_an_automatic_visit_departs() {
 fn arena_contract_fixture_rides_moving_panels_and_falls_through_their_opening() {
     let mut state = plain();
     assert_eq!(
-        state.admit_arena_fixture(&[at_rest(resting(-100.0))]),
+        state.admit_arena_fixture(&[at_rest(resting(room(-100.0)))]),
         Ok(0)
     );
     keep(&mut state, 30, "at rest");
@@ -685,7 +694,10 @@ fn arena_contract_fixture_falls_at_the_rooms_gravity_in_a_visits_world() {
     let layout = Layout::new(1.0);
     let room = room_gravity(1.0);
     assert_eq!(
-        state.admit_arena_fixture(&[at_rest(Vec2::new(0.0, layout.floor_y + 300.0))]),
+        state.admit_arena_fixture(&[at_rest(Vec2::new(
+            0.0,
+            layout.floor_y + 300.0 * layout.room_unit()
+        ))]),
         Ok(0)
     );
     toggle(&mut state, 1);
@@ -738,8 +750,8 @@ fn arena_contract_fixture_takes_its_floor_with_its_last_ball() {
 /// none of them touch.
 fn second_fixture() -> [FixtureBall; 2] {
     [
-        at_rest(resting(-330.0) + Vec2::new(0.0, 40.0)),
-        at_rest(resting(330.0) + Vec2::new(0.0, 40.0)),
+        at_rest(resting(room(-330.0)) + Vec2::new(0.0, room(40.0))),
+        at_rest(resting(room(330.0)) + Vec2::new(0.0, room(40.0))),
     ]
 }
 
@@ -970,14 +982,14 @@ fn arena_contract_holds_no_more_residents_than_its_limit() {
     let mut state = plain();
     // Soil's place is reserved, so one fewer fixture fits.
     for index in 0..MAX_RESIDENT_CLAIMS - 1 {
-        let x = -300.0 + 150.0 * index as f32;
+        let x = room(-300.0 + 150.0 * index as f32);
         assert_eq!(state.admit_arena_fixture(&[at_rest(resting(x))]), Ok(index));
     }
     keep(&mut state, 10, "three fixtures");
     let before = untouched(&state);
     let arena = state.arena_accounting();
     assert_eq!(
-        state.admit_arena_fixture(&[at_rest(resting(300.0))]),
+        state.admit_arena_fixture(&[at_rest(resting(room(300.0)))]),
         Err(Unavailable::Residents)
     );
     assert_eq!(untouched(&state), before);
@@ -1095,9 +1107,25 @@ fn arena_contract_the_crow_comes_and_goes_in_room_of_its_own() {
     );
 }
 
-/// A view 480 wide, narrower than the ordinary 800, so that balls resting
-/// beyond 240 to either side lie outside it.
-const NARROW: f32 = 1.0;
+/// The 4:1 strip, 242 m wide. Every view from 5:9 to 9:4 is 136 m wide, so
+/// the resizes here narrow the view from this one.
+const WIDE: f32 = 4.0;
+
+/// The HyperPixel's view, 136 m wide, so that balls resting beyond 68 m to
+/// either side of the strip's floor lie outside it. Its taller room has its
+/// floor 9 m lower.
+const NARROW: f32 = ASPECT;
+
+/// Where a ball rests on the strip's closed floor.
+fn resting_wide(x: f32) -> Vec2 {
+    resting_on(WIDE, x)
+}
+
+/// How far the floor of the view at `aspect_ratio` reaches to either side.
+fn reach(aspect_ratio: f32) -> Option<(f32, f32)> {
+    let layout = Layout::new(aspect_ratio);
+    Some((layout.bounds_min.x, layout.bounds_max.x))
+}
 
 /// How far the arena's own floor reaches to either side.
 fn floor_reach(state: &ClockState) -> Option<(f32, f32)> {
@@ -1112,16 +1140,16 @@ fn floor_reach(state: &ClockState) -> Option<(f32, f32)> {
 
 #[test]
 fn arena_contract_fixture_comes_within_a_narrower_view_as_it_is() {
-    let mut state = plain();
+    let mut state = plain_at(WIDE);
     let rolling = |x: f32, speed: f32| FixtureBall {
-        position: resting(x),
+        position: resting_wide(x),
         velocity: Vec2::new(speed, 0.0),
     };
     assert_eq!(
         state.admit_arena_fixture(&[
-            rolling(-320.0, 30.0),
-            at_rest(resting(0.0)),
-            rolling(320.0, -30.0)
+            rolling(-110.0, 5.0),
+            at_rest(resting_wide(0.0)),
+            rolling(110.0, -5.0)
         ]),
         Ok(0)
     );
@@ -1136,9 +1164,12 @@ fn arena_contract_fixture_comes_within_a_narrower_view_as_it_is() {
     state.set_aspect_ratio(NARROW);
     assert!(!state.has_duck_visit(), "a resize still finishes the visit");
     let after = balls(&state);
-    let radius = ArenaFixture::radius(Layout::new(ASPECT));
+    let radius = ArenaFixture::radius(Layout::new(WIDE));
     let edge = Layout::new(NARROW).bounds_max.x - radius;
     let expected = [-edge, before[1].position.x, edge];
+    // The floor they rest on goes down with the taller room, and takes them
+    // with it.
+    let fall = Layout::new(NARROW).floor_y - Layout::new(WIDE).floor_y;
     for ((ball, was), x) in after.iter().zip(&before).zip(expected) {
         assert_eq!(ball.slot, was.slot);
         assert!(
@@ -1147,9 +1178,9 @@ fn arena_contract_fixture_comes_within_a_narrower_view_as_it_is() {
             ball.slot,
             ball.position
         );
-        assert_eq!(
-            ball.position.y, was.position.y,
-            "ball {} keeps its height",
+        assert!(
+            (ball.position.y - (was.position.y + fall)).abs() < 1.0e-4,
+            "ball {} goes down with the floor",
             ball.slot
         );
         assert_eq!(
@@ -1158,48 +1189,59 @@ fn arena_contract_fixture_comes_within_a_narrower_view_as_it_is() {
             ball.slot
         );
     }
-    assert_eq!(after[1], before[1], "the ball within the view stays put");
+    assert_eq!(
+        after[1].position.x, before[1].position.x,
+        "the ball within the view stays where it is across"
+    );
     let resized = state.arena_accounting();
-    assert_eq!(resized.last_remap, Some(Remap::Clamped { moved: 2 }));
+    assert_eq!(resized.last_remap, Some(Remap::Clamped { moved: 3 }));
     assert!(!resized.layout_incompatible);
     assert_eq!(resized.worlds, arena.worlds, "the same world");
     assert_eq!(state.arena.owners(), [Owner::Fixture(0)]);
     // The floor follows the view from the next tick, and the balls roll on.
     assert!(keep(&mut state, 60, "in the narrower view").is_empty());
-    assert_eq!(floor_reach(&state), Some((-240.0, 240.0)));
+    assert_eq!(floor_reach(&state), reach(NARROW));
     assert_eq!(
         state.arena.world().map(|world| world.length_unit()),
-        Some(Layout::new(NARROW).meter())
+        Some(1.0)
     );
+    let narrow = Layout::new(NARROW).bounds_max.x;
     assert!(
         balls(&state)
             .iter()
-            .all(|ball| ball.position.x.abs() < 240.0)
+            .all(|ball| ball.position.x.abs() < narrow)
     );
 
-    // A wider view has room for everything where it is.
+    // A wider view has room for everything across, and its floor brings the
+    // balls up with it.
     let before = balls(&state);
-    state.set_aspect_ratio(ASPECT);
-    assert_eq!(balls(&state), before);
-    assert_eq!(state.arena_accounting().last_remap, Some(Remap::Exact));
+    state.set_aspect_ratio(WIDE);
+    for (ball, was) in balls(&state).iter().zip(&before) {
+        assert_eq!(ball.position.x, was.position.x);
+        assert!((ball.position.y - (was.position.y - fall)).abs() < 1.0e-4);
+    }
+    assert_eq!(
+        state.arena_accounting().last_remap,
+        Some(Remap::Clamped { moved: 3 })
+    );
     assert!(keep(&mut state, 30, "in the wider view").is_empty());
-    assert_eq!(floor_reach(&state), Some((-400.0, 400.0)));
+    assert_eq!(floor_reach(&state), reach(WIDE));
     assert_eq!(state.arena_accounting().worlds, arena.worlds);
 }
 
-/// Two balls beyond the narrower view's right edge, which would come in to
-/// the same place, and one within it.
+/// On the strip's floor, two balls beyond the narrower view's right edge,
+/// which would come in to the same place, and one within it.
 fn crowded_edge() -> [FixtureBall; 3] {
     [
-        at_rest(resting(-100.0)),
-        at_rest(resting(300.0)),
-        at_rest(resting(330.0)),
+        at_rest(resting_wide(-20.0)),
+        at_rest(resting_wide(84.0)),
+        at_rest(resting_wide(92.0)),
     ]
 }
 
 #[test]
 fn arena_contract_keeps_its_world_when_the_fixture_cannot_come_in_as_it_is() {
-    let mut state = plain();
+    let mut state = plain_at(WIDE);
     assert_eq!(state.admit_arena_fixture(&crowded_edge()), Ok(0));
     assert!(keep(&mut state, 30, "settling").is_empty());
     let arena = state.arena_accounting();
@@ -1213,7 +1255,7 @@ fn arena_contract_keeps_its_world_when_the_fixture_cannot_come_in_as_it_is() {
     assert_eq!(declined.worlds, arena.worlds, "the same world");
     // The world keeps the floor the balls stand on, out of the view.
     assert!(keep(&mut state, 60, "beyond the view").is_empty());
-    assert_eq!(floor_reach(&state), Some((-400.0, 400.0)));
+    assert_eq!(floor_reach(&state), reach(WIDE));
     assert_eq!(balls(&state).len(), 3);
 
     // Nothing that uses the floor starts meanwhile, nor the spider, the crow
@@ -1242,8 +1284,8 @@ fn arena_contract_keeps_its_world_when_the_fixture_cannot_come_in_as_it_is() {
     toggle(&mut state, 1);
     assert_eq!(untouched(&state), before, "no player");
     assert_eq!(state.arena_accounting().refused, refused + 2);
-    // Nor do the birds come to the chess board, though they have a stage
-    // in the view.
+    // Nor do the birds come to the chess board, whose stage would stand on
+    // a floor the world does not have.
     assert_eq!(
         state.admit_chess_visit(),
         Err(chess::Refusal::Arena(Unavailable::LayoutIncompatible))
@@ -1254,14 +1296,15 @@ fn arena_contract_keeps_its_world_when_the_fixture_cannot_come_in_as_it_is() {
     state.preview_event(ClockEventKind::ColorCycle);
     assert_eq!(state.event_kind(), Some(ClockEventKind::ColorCycle));
     assert_eq!(
-        state.admit_arena_fixture(&[at_rest(resting(0.0) + Vec2::new(0.0, 40.0))]),
+        state.admit_arena_fixture(&[at_rest(resting_wide(0.0) + Vec2::new(0.0, 3.0))]),
         Ok(1)
     );
     assert!(keep(&mut state, 60, "a second fixture").is_empty());
 
-    // A view the balls fit, even narrowed, ends it.
+    // A view the balls fit, even narrowed, ends it. The 3:1 view's room is
+    // as tall as the strip's, so its floor lies where theirs does.
     let before = balls(&state);
-    state.set_aspect_ratio(1.4);
+    state.set_aspect_ratio(3.0);
     assert_eq!(
         state.arena_accounting().last_remap,
         Some(Remap::Clamped { moved: 1 })
@@ -1271,7 +1314,7 @@ fn arena_contract_keeps_its_world_when_the_fixture_cannot_come_in_as_it_is() {
     assert_eq!((after[0], after[1]), (before[0], before[1]));
     assert!(after[2].position.x < before[2].position.x);
     assert!(keep(&mut state, 30, "in a view they fit").is_empty());
-    assert_eq!(floor_reach(&state), Some((-336.0, 336.0)));
+    assert_eq!(floor_reach(&state), reach(3.0));
     assert_eq!(state.event_blocked_by_arena(ClockEventKind::Duck), None);
     toggle(&mut state, 1);
     assert!(state.player_duck_session().is_some(), "the player joins");
@@ -1279,17 +1322,17 @@ fn arena_contract_keeps_its_world_when_the_fixture_cannot_come_in_as_it_is() {
 
 #[test]
 fn arena_contract_keeps_its_world_rather_than_bring_a_falling_ball_into_the_floor() {
-    let mut state = plain();
+    let mut state = plain_at(WIDE);
     let rolling_off = FixtureBall {
-        position: resting(395.0),
-        velocity: Vec2::new(60.0, 0.0),
+        position: resting_wide(118.0),
+        velocity: Vec2::new(10.0, 0.0),
     };
     assert_eq!(
-        state.admit_arena_fixture(&[at_rest(resting(0.0)), rolling_off]),
+        state.admit_arena_fixture(&[at_rest(resting_wide(0.0)), rolling_off]),
         Ok(0)
     );
     // The ball rolls off the floor's end and falls beside it.
-    let floor_y = Layout::new(ASPECT).floor_y;
+    let floor_y = Layout::new(WIDE).floor_y;
     while balls(&state)[1].position.y > floor_y {
         assert!(keep(&mut state, 1, "rolling off").is_empty());
     }
@@ -1304,7 +1347,7 @@ fn arena_contract_keeps_its_world_rather_than_bring_a_falling_ball_into_the_floo
     }
     assert_eq!(fell, [(0, 1)]);
     assert!(state.arena_accounting().layout_incompatible);
-    state.set_aspect_ratio(ASPECT);
+    state.set_aspect_ratio(WIDE);
     assert_eq!(state.arena_accounting().last_remap, Some(Remap::Exact));
     assert!(!state.arena_accounting().layout_incompatible);
 }
@@ -1312,7 +1355,7 @@ fn arena_contract_keeps_its_world_rather_than_bring_a_falling_ball_into_the_floo
 #[test]
 fn arena_contract_schedule_starts_nothing_that_uses_the_floor_while_residents_do_not_fit() {
     let mut state = ready(ClockConfig {
-        aspect_ratio: ASPECT,
+        aspect_ratio: WIDE,
         event_profile: ClockEventProfile::Demo,
         events: ClockEvents {
             falling: true,
@@ -1349,7 +1392,7 @@ fn arena_contract_schedule_starts_nothing_that_uses_the_floor_while_residents_do
     // The schedule starts Falling every six to ten seconds otherwise.
     assert!(keep(&mut state, 11 * 60, "no Falling").is_empty());
     assert_eq!(state.event_kind(), None);
-    state.set_aspect_ratio(ASPECT);
+    state.set_aspect_ratio(WIDE);
     assert!(state.next_event_tick().is_some());
     let mut ticks = 0;
     while state.event_kind().is_none() {
@@ -1362,7 +1405,7 @@ fn arena_contract_schedule_starts_nothing_that_uses_the_floor_while_residents_do
 
 #[test]
 fn arena_contract_a_declined_resize_ends_with_the_residents_that_did_not_fit() {
-    let mut state = plain();
+    let mut state = plain_at(WIDE);
     state.admit_soil();
     assert_eq!(state.admit_arena_fixture(&crowded_edge()), Ok(0));
     assert!(keep(&mut state, 30, "settling").is_empty());
@@ -1481,7 +1524,7 @@ fn arena_contract_a_run_can_start_with_its_fixtures() {
     assert!(keep(&mut state, 120, "the fixtures settling").is_empty());
     for (ball, at) in every_ball(&state) {
         assert!(
-            (at.position.y - resting(0.0).y).abs() < 0.1 && at.velocity.length() < 0.01,
+            (at.position.y - resting(0.0).y).abs() < room(0.1) && at.velocity.length() < room(0.01),
             "{ball:?} at rest on the closed floor: {at:?}"
         );
     }
@@ -1652,7 +1695,7 @@ mod audit {
     #[should_panic(expected = "more than")]
     fn arena_contract_audit_finds_an_owner_over_its_budget() {
         let mut state = plain();
-        let fixture = [-150.0, -50.0, 50.0, 150.0].map(|x| at_rest(resting(x)));
+        let fixture = [-150.0, -50.0, 50.0, 150.0].map(|x| at_rest(resting(room(x))));
         assert_eq!(state.admit_arena_fixture(&fixture), Ok(0));
         keep(&mut state, 1, "a full fixture");
         let ball = state.arena.world().and_then(|world| {

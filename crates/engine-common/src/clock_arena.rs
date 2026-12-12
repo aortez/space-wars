@@ -121,11 +121,13 @@ impl ClockArenaUnavailable {
 pub enum ClockArenaRemap {
     /// Every resting resident lies within the new view, so none moved.
     Exact,
-    /// `moved` resting residents lay beyond the new view's edges and came in
-    /// just far enough to lie within them.
+    /// `moved` resting residents moved: in from beyond the new view's edges,
+    /// just far enough to lie within them, or up or down with the floor they
+    /// rest on.
     Clamped { moved: usize },
-    /// A resting resident could not come in without landing in another
-    /// resident or in the floor, or is wider than the view. Nothing moved.
+    /// A resting resident could not move without landing in another
+    /// resident, the floor or the face, or is wider than the view. Nothing
+    /// moved.
     Declined,
 }
 

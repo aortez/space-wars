@@ -14,12 +14,14 @@ use scenario_clock::chess::{Bird, Ending, Exhibition, Fixture, Phase, Pose, Show
 use slint::{Rgb8Pixel, SharedPixelBuffer};
 
 /// The sizes the board is qualified at, and the desktop's window, where the
-/// board is the least whose pieces can be read.
-const VIEWPORTS: [(&str, Viewport); 4] = [
-    ("800x480", Viewport::new(800.0, 480.0)),
-    ("1024x768", Viewport::new(1024.0, 768.0)),
-    ("480x800", Viewport::new(480.0, 800.0)),
-    ("1280x720", Viewport::new(1280.0, 720.0)),
+/// board is the least whose pieces can be read. The last number counts
+/// shapes the open door adds to a closed rail. With a fixed rail thickness
+/// the door cuts extra grain marks in portrait and at 16:9.
+const VIEWPORTS: [(&str, Viewport, usize); 4] = [
+    ("800x480", Viewport::new(800.0, 480.0), 14),
+    ("1024x768", Viewport::new(1024.0, 768.0), 14),
+    ("480x800", Viewport::new(480.0, 800.0), 16),
+    ("1280x720", Viewport::new(1280.0, 720.0), 16),
 ];
 
 const TICK: Duration = Duration::from_nanos(16_666_667);
@@ -85,7 +87,7 @@ type Drawn = [(&'static str, SharedPixelBuffer<Rgb8Pixel>); 2];
 
 /// Where a rectangle of the Clock's world lies in `viewport`.
 fn pixels_of(rect: RenderRect, viewport: Viewport) -> Pixels {
-    let scale = viewport.height / 480.0;
+    let scale = viewport.height / scenario_clock::room_height(viewport.aspect_ratio());
     [
         viewport.width * 0.5 + rect.min.x * scale,
         viewport.height * 0.5 - rect.max.y * scale,
@@ -381,7 +383,6 @@ const MOMENTS: [Moment; 17] = [
 /// closed wall.
 const CROW_SHAPES: usize = 74;
 const DUCK_SHAPES: usize = 57;
-const DOOR_SHAPES: usize = 14;
 
 /// A visit is drawn by the CPU raster and the vector paths where its stage
 /// stands, at every size the board is qualified at: the crow flying in over
@@ -400,7 +401,7 @@ fn a_chess_visit_draws_its_board_and_its_birds_below_the_digits_on_both_render_p
     if let Some(output) = &output {
         std::fs::create_dir_all(output).unwrap();
     }
-    for (name, viewport) in VIEWPORTS {
+    for (name, viewport, door_shapes) in VIEWPORTS {
         let mut plain = clock(viewport);
         let mut visited = clock(viewport);
         visited.state.admit_chess_visit().expect("a visit");
@@ -466,7 +467,7 @@ fn a_chess_visit_draws_its_board_and_its_birds_below_the_digits_on_both_render_p
                 (true, None) => CROW_SHAPES - 1,
                 (true, Some(_)) => CROW_SHAPES,
             };
-            let birds = crows + DUCK_SHAPES + door.map_or(0, |_| DOOR_SHAPES);
+            let birds = crows + DUCK_SHAPES + door.map_or(0, |_| door_shapes);
             assert!(
                 added <= MAX_PRIMITIVES + birds,
                 "{name} {moment}: {added} shapes"
@@ -783,7 +784,7 @@ fn a_chess_visit_to_a_crowded_board_a_mate_and_a_draw_draws_on_both_render_paths
         ),
     ];
     for (fixture_name, fixture, hour, format) in fixtures {
-        for (view, viewport) in VIEWPORTS {
+        for (view, viewport, _) in VIEWPORTS {
             let name = format!("{fixture_name} {view}");
             let mut plain = clock_with(viewport, Fixture::None, hour, format);
             let mut visited = clock_with(viewport, fixture, hour, format);

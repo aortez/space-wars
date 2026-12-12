@@ -2,21 +2,23 @@
 use super::*;
 use crate::floor::responsive::ResponsiveFloor;
 
-pub(super) fn slab(frame: &mut RenderFrame, min: Vec2, max: Vec2, pitch: f32, opacity: f32) {
+pub(super) fn slab(frame: &mut RenderFrame, min: Vec2, max: Vec2, layout: Layout, opacity: f32) {
     surface(
         frame,
         [min, Vec2::new(max.x, min.y), max, Vec2::new(min.x, max.y)],
-        pitch,
+        layout,
         opacity,
     );
 }
 
 // Flat banks, duck platforms and hinged drain panels share one material. All
 // detailing stays inside the supplied solid, so gaps remain actual openings.
-fn surface(frame: &mut RenderFrame, points: [Vec2; 4], pitch: f32, opacity: f32) {
+fn surface(frame: &mut RenderFrame, points: [Vec2; 4], layout: Layout, opacity: f32) {
     if opacity <= 0.0 {
         return;
     }
+    let pitch = layout.pitch;
+    let unit = layout.room_unit();
     let edge = points[2] - points[3];
     let down = points[0] - points[3];
     let length = edge.length();
@@ -39,7 +41,9 @@ fn surface(frame: &mut RenderFrame, points: [Vec2; 4], pitch: f32, opacity: f32)
         );
     };
     quad(points, FLOOR_COLOR);
-    let lip = (pitch * 0.10).clamp(1.5, 3.0).min(depth * 0.25);
+    let lip = (pitch * 0.10)
+        .clamp(1.5 * unit, 3.0 * unit)
+        .min(depth * 0.25);
     for (near, far, color) in [
         (0.0, lip * 0.4, FLOOR_EDGE_COLOR),
         (lip * 0.4, lip, RenderColor::rgb(0.10, 0.063, 0.035)),
@@ -54,7 +58,7 @@ fn surface(frame: &mut RenderFrame, points: [Vec2; 4], pitch: f32, opacity: f32)
             color,
         );
     }
-    let count = (length / 48.0).ceil().clamp(1.0, 32.0) as usize;
+    let count = (length / (48.0 * unit)).ceil().clamp(1.0, 32.0) as usize;
     let spacing = length / count as f32;
     let grain_depth = (pitch * 0.30).min(depth * 0.7);
     for i in 0..count {
@@ -80,7 +84,7 @@ pub(super) fn responsive(
         surface(
             frame,
             floor.shape.panel_points(side, floor.opening),
-            layout.pitch,
+            layout,
             opacity,
         );
     }
@@ -88,7 +92,7 @@ pub(super) fn responsive(
     render_floor(
         frame,
         crate::floor::FloorGeometry::closed(layout),
-        layout.pitch,
+        layout,
         1.0 - opacity,
     );
 }

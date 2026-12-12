@@ -150,7 +150,8 @@ mod soil_tests {
             let mut soil = crate::grass::SoilHabitat::new(layout);
             let plan = soil.admit(&[(-duck.width * 0.5, duck.width * 0.5)], |site| {
                 // An actual short bank, leaving most course surfaces bare.
-                site.min.x < -duck.width * 0.5 + 20.0 || site.max.x > -duck.width * 0.5 + 80.0
+                site.min.x < -duck.width * 0.5 + duck.radius * 2.5
+                    || site.max.x > -duck.width * 0.5 + duck.radius * 10.0
             });
             assert!(!plan.sites.is_empty());
             let accounting = soil.accounting();

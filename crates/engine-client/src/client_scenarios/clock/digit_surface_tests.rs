@@ -117,7 +117,7 @@ fn raster_frames_put_markers_on_the_lit_cells_they_ride() {
         std::fs::create_dir_all(output).unwrap();
     }
     let viewport = Viewport::new(800.0, 480.0);
-    let scale = viewport.height / 480.0;
+    let scale = viewport.height / scenario_clock::room_height(viewport.aspect_ratio());
     let to_pixel = |point: engine_core::Vec2| {
         (
             viewport.width * 0.5 + point.x * scale,

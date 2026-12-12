@@ -3,16 +3,21 @@ use engine_core::Vec2;
 
 use crate::{SegmentId, digits};
 
-pub(crate) const CAMERA_HEIGHT: f32 = 480.0;
+/// The room's height in its own units: one of them is a 480th of it,
+/// [`Layout::room_unit`].
+pub(crate) const ROOM_UNITS: f32 = 480.0;
 pub(crate) const FACE_WIDTH_UNITS: f32 = 30.0;
 const FACE_HEIGHT_UNITS: f32 = 9.0;
+/// A cell of the face, a digit block's side, in meters. The face is 120 m
+/// wide and 36 m tall on every display.
+pub(crate) const PITCH: f32 = 4.0;
 const FRAME_HEIGHT_FRACTION: f32 = 0.08;
 pub(crate) const DIGIT_ORIGINS: [f32; 4] = [0.0, 7.0, 17.0, 24.0];
 /// The cabinet's display, 4:3, on which what Clock made for the room's old
 /// pull has the speeds and times written for it.
 pub(crate) const CABINET_ASPECT: f32 = 4.0 / 3.0;
 
-/// The rendered cells and their colliders use the same geometry.
+/// The rendered cells and their colliders use the same geometry, in meters.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Layout {
     pub bounds_min: RenderPoint,
@@ -26,28 +31,36 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
+    /// The room at `aspect_ratio`. The face is the same size on every
+    /// display, so the room is as tall as the face needs: across, the face
+    /// fills it between margins of 6% of its width, or a 30th of its height
+    /// where that is more; up and down, the frame's bands take 8% of its
+    /// height each, and the face and a cell more take what is left after
+    /// 18% for the AM/PM letters and the characters.
     pub fn new(aspect_ratio: f32) -> Self {
-        let world_width = CAMERA_HEIGHT * aspect_ratio;
-        let bounds_min = RenderPoint::new(-world_width * 0.5, -CAMERA_HEIGHT * 0.5);
-        let bounds_max = RenderPoint::new(world_width * 0.5, CAMERA_HEIGHT * 0.5);
-        let frame_width = world_width.min(CAMERA_HEIGHT) * 0.022;
-        let floor_y = bounds_min.y + CAMERA_HEIGHT * FRAME_HEIGHT_FRACTION;
-        let canopy_y = bounds_max.y - CAMERA_HEIGHT * FRAME_HEIGHT_FRACTION;
-        let horizontal_margin = (world_width * 0.06).max(16.0);
-        // Symmetric inner margins retain the previous size budget (66% of
-        // screen height), including space for AM/PM and character activity.
-        let face_height = canopy_y - floor_y - CAMERA_HEIGHT * 0.18;
-        let pitch = ((world_width - horizontal_margin * 2.0) / FACE_WIDTH_UNITS)
-            .min(face_height / (FACE_HEIGHT_UNITS + 1.0))
-            .max(2.0);
+        let face = FACE_WIDTH_UNITS * PITCH;
+        let min_height =
+            (FACE_HEIGHT_UNITS + 1.0) * PITCH / (1.0 - FRAME_HEIGHT_FRACTION * 2.0 - 0.18);
+        // Solve for width directly. Where the 6% margins set the view,
+        // all displays get exactly the same floor and course coordinates.
+        let width = (face / 0.88)
+            .max(face * aspect_ratio / (aspect_ratio - 2.0 / 30.0))
+            .max(min_height * aspect_ratio);
+        let height = width / aspect_ratio;
+        let bounds_min = RenderPoint::new(-width * 0.5, -height * 0.5);
+        let bounds_max = RenderPoint::new(width * 0.5, height * 0.5);
+        // The rails and hinged door panels share one thickness in meters.
+        let frame_width = 2.25;
+        let floor_y = bounds_min.y + height * FRAME_HEIGHT_FRACTION;
+        let canopy_y = bounds_max.y - height * FRAME_HEIGHT_FRACTION;
         let face_origin = RenderPoint::new(
-            -FACE_WIDTH_UNITS * pitch * 0.5,
-            -FACE_HEIGHT_UNITS * pitch * 0.5,
+            -FACE_WIDTH_UNITS * PITCH * 0.5,
+            -FACE_HEIGHT_UNITS * PITCH * 0.5,
         );
         Self {
             bounds_min,
             bounds_max,
-            pitch,
+            pitch: PITCH,
             face_origin,
             frame_width,
             floor_y,
@@ -55,22 +68,30 @@ impl Layout {
         }
     }
 
-    /// A meter, in room units. The camera makes a digit block 4 m on every
-    /// display, so the face is 120 m wide and 36 m tall.
-    pub fn meter(self) -> f32 {
-        self.pitch * 0.25
+    /// The room's height, all of which the camera shows. What is sized to the
+    /// view rather than to the face reads it here.
+    pub fn room_height(self) -> f32 {
+        self.bounds_max.y - self.bounds_min.y
+    }
+
+    /// One of the room's own units, a 480th of its height. Strokes are in
+    /// them: the renderer takes a stroke's width in pixels, and Clock sized
+    /// its strokes to the view, so a width `w` long in the room is drawn
+    /// `w / room_unit()` wide.
+    pub fn room_unit(self) -> f32 {
+        self.room_height() / ROOM_UNITS
     }
 
     /// How quickly what Clock made for the room's old pull goes here, against
-    /// the cabinet. The room pulled 400 units a second squared, which was
-    /// 85 m/s² on the cabinet, 68 on the HyperPixel and 189 in portrait. At
-    /// the world's 18 m/s² what was made for it keeps its shape, slowed as a
-    /// fall is by the square root of how much stronger the old pull was:
-    /// 2.17, 1.95 and 3.24 times. Its speeds and times are written for the
-    /// cabinet, so here its speeds and rates go as this, 1, 1.12 and 0.67,
-    /// its times as one over it and its accelerations as its square.
+    /// the cabinet. The room pulled 400 of its own units a second squared,
+    /// which was 85 m/s² on the cabinet, 68 on the HyperPixel and 189 in
+    /// portrait. At the world's 18 m/s² what was made for it keeps its shape,
+    /// slowed as a fall is by the square root of how much stronger the old
+    /// pull was: 2.17, 1.95 and 3.24 times. Its speeds and times are written
+    /// for the cabinet, so here its speeds and rates go as this, 1, 1.12 and
+    /// 0.67, its times as one over it and its accelerations as its square.
     pub fn room_pace(self) -> f32 {
-        (self.meter() / Self::new(CABINET_ASPECT).meter()).sqrt()
+        (Self::new(CABINET_ASPECT).room_height() / self.room_height()).sqrt()
     }
 
     /// The ticks here of what takes `ticks` on the cabinet at the room's pace.
@@ -112,7 +133,7 @@ impl Layout {
     }
 
     pub fn drain_half_width(self) -> f32 {
-        (self.pitch * 0.85).max(10.0)
+        self.pitch * 0.85
     }
 }
 
@@ -126,7 +147,9 @@ mod tests {
         for aspect in [0.25, 0.6, 0.75, 1024.0 / 768.0, 800.0 / 480.0, 4.0] {
             let layout = Layout::new(aspect);
             assert_eq!(layout.floor_y, -layout.canopy_y);
-            assert!((layout.floor_y - layout.bounds_min.y - CAMERA_HEIGHT * 0.08).abs() < 1e-4);
+            assert!(
+                (layout.floor_y - layout.bounds_min.y - layout.room_height() * 0.08).abs() < 1e-4
+            );
             assert_eq!(
                 layout.face_origin.x + FACE_WIDTH_UNITS * layout.pitch * 0.5,
                 0.0
@@ -147,8 +170,11 @@ mod tests {
     }
 
     #[test]
-    fn framing_keeps_existing_cell_sizes_and_horizontal_anchors() {
-        for (aspect, pitch) in [
+    fn framing_keeps_the_rooms_proportions_around_a_face_120_m_wide() {
+        // The cells the room's own units gave the face before the room was
+        // in meters, 480 of them tall: the face now has cells of 4 m, so the
+        // room is 4 m for each of those units the cell was.
+        for (aspect, pitch_in_room_units) in [
             (0.25, 88.0 / 30.0),
             (0.6, 8.448),
             (1024.0 / 768.0, 18.773_333),
@@ -156,7 +182,14 @@ mod tests {
             (4.0, 31.68),
         ] {
             let layout = Layout::new(aspect);
-            assert!((layout.pitch - pitch).abs() < 1e-4, "aspect={aspect}");
+            assert_eq!(layout.pitch, 4.0);
+            let height = ROOM_UNITS * 4.0 / pitch_in_room_units;
+            assert!(
+                (layout.room_height() / height - 1.0).abs() < 1e-5,
+                "aspect={aspect}: {} m against {height} m",
+                layout.room_height()
+            );
+            assert!((layout.room_unit() * pitch_in_room_units - 4.0).abs() < 1e-4);
             for (slot, origin) in DIGIT_ORIGINS.into_iter().enumerate() {
                 assert_eq!(
                     layout.digit_origin(slot).x,

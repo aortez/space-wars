@@ -605,10 +605,10 @@ fn controlled_sequence(gap: u32) {
         let duck = s.player_duck_state().unwrap().duck;
         let x = duck.position_milli.unwrap()[0];
         let reached = match stage {
-            0 => x > b + 16000,
-            1 => x < b - 4000,
-            2 => x < (a + b) / 2 + 4000,
-            3 => x > b + 16000,
+            0 => x > b + 3400,
+            1 => x < b - 850,
+            2 => x < (a + b) / 2 + 850,
+            3 => x > b + 3400,
             _ => unreachable!(),
         };
         if reached {
@@ -652,7 +652,7 @@ fn controlled_sequence(gap: u32) {
             }
             stage += 1;
         }
-        if stage == 1 && duck.grounded && x < b + 10000 {
+        if stage == 1 && duck.grounded && x < b + 2130 {
             hops += 1;
             assert!(hops <= 6, "bounded soil lip jump attempts");
             control_lease(&mut s, 0, true, 6, gap);

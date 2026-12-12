@@ -83,10 +83,10 @@ impl FloatWorld {
         let walls = [-1.0, 1.0].map(|side| {
             let mut c = ColliderSpec::cuboid(
                 ColliderId::new(id, ColliderRole::PRIMARY, u16::from(side > 0.0)),
-                2.0,
+                0.426,
                 (layout.bounds_max.y - layout.bounds_min.y) * 0.5,
             );
-            c.local_position = Vec2::new(side * (layout.bounds_max.x + 2.0), 0.0);
+            c.local_position = Vec2::new(side * (layout.bounds_max.x + 0.426), 0.0);
             c
         });
         assert!(world.insert_body(

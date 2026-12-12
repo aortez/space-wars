@@ -442,7 +442,9 @@ fn generated_platform_courses_have_confirmed_landings_and_bounded_exits() {
 fn wide_course_can_depart_without_completing_a_return_crossing() {
     // The exit opens while the duck heads back to its entrance, after an odd
     // number of tags, and it leaves without tagging the entrance again.
-    let event = TestDuck::new_platforms(Layout::new(4.0), 79);
+    let mut event =
+        TestDuck::new_course(Layout::new(4.0), 0, Some(ClockDuckCoursePattern::Parkour));
+    event.select_jump_profile(Some(ClockDuckJumpProfile::Careful));
     let stats = run_stats(event, "wide departure during a return crossing");
     let opened = stats.tags_at_open.expect("the exit opened");
     assert_eq!(opened % 2, 1, "the exit opened on a return crossing");
@@ -894,7 +896,7 @@ fn planner_rejects_unreachable_narrow_and_obstructed_landings() {
 /// surface starts, and the last ends, eight radii beyond the view.
 fn parkour_course(event: &TestDuck, spans: &[(f32, f32, f32)]) -> Course {
     let r = event.radius;
-    assert_eq!(event.width, r * 100.0);
+    assert!((event.width - r * 100.0).abs() < 1.0e-4);
     let mut surfaces: Vec<_> = spans
         .iter()
         .map(|&(start, end, height)| Surface {

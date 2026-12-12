@@ -107,7 +107,7 @@ impl Light {
             throw: brightness * (1.0 - narrow),
             spread: beam.spread,
             reach: mix(
-                CAMERA_HEIGHT * THROW_REACH,
+                layout.room_height() * THROW_REACH,
                 beam.distance + beam.pool_radius * 0.2,
             ),
             beam: brightness * narrow,
@@ -129,8 +129,7 @@ impl Light {
 /// is as strong as the light the plants are given there (see `lamps::light`),
 /// in proportion to full sun, so at night, when the lamps give 3% of their
 /// day's light, it all but vanishes.
-pub(super) fn floor_light(frame: &mut RenderFrame, samples: &[FloorSample]) {
-    let cell = crate::grass::SOIL_CELL_SIZE;
+pub(super) fn floor_light(frame: &mut RenderFrame, samples: &[FloorSample], cell: f32) {
     for stretch in samples.chunk_by(|a, b| a.stretch == b.stretch) {
         let (first, last) = (stretch[0], stretch[stretch.len() - 1]);
         let along = Vec2::new(first.angle.cos(), first.angle.sin());
@@ -303,7 +302,7 @@ pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout
     for lamp in 0..2 {
         let look = state.lamps.look(lamp);
         let light = Light::new(lamp, look, layout, state.lamp_output());
-        throw(frame, &light);
+        throw(frame, &light, layout);
         beam(frame, &light, layout);
         if let Some(pool) = light.pool {
             pool_of_light(frame, pool);
@@ -387,7 +386,7 @@ fn sparks(frame: &mut RenderFrame, light: &Light, layout: Layout, tick: u32) {
                 RenderPrimitive::Line(engine_common::RenderLine::new(
                     position((time - 0.045 * slowing).max(0.0)),
                     position(time),
-                    Stroke::new(color, (width * thickness).max(0.8)),
+                    Stroke::new(color, (width * thickness / layout.room_unit()).max(0.8)),
                 )),
             );
         }
@@ -495,11 +494,11 @@ fn smooth(t: f32) -> f32 {
 /// aim, small and close together near the bulb, wider and fainter as the
 /// light spreads, so it has no edge to speak of. Behind the cells, like the
 /// ceiling's sunlight.
-fn throw(frame: &mut RenderFrame, light: &Light) {
+fn throw(frame: &mut RenderFrame, light: &Light, layout: Layout) {
     if light.throw <= 0.0 {
         return;
     }
-    let reach = CAMERA_HEIGHT * THROW_REACH;
+    let reach = layout.room_height() * THROW_REACH;
     let along = Vec2::new(light.aim.cos(), light.aim.sin());
     for disc in 0..THROW_DISCS {
         let t = (disc as f32 + 0.5) / THROW_DISCS as f32;
@@ -587,7 +586,8 @@ fn glow(frame: &mut RenderFrame, light: &Light, layout: Layout) {
         return;
     }
     let center = RenderPoint::new(light.center.x, light.center.y);
-    let radius = ((layout.bounds_max.x - layout.bounds_min.x) * 0.22).min(96.0);
+    let radius =
+        ((layout.bounds_max.x - layout.bounds_min.x) * 0.22).min(96.0 * layout.room_unit());
     for shell in (1..=12).rev() {
         frame.push_primitive(
             LAMP_LAYER,
@@ -648,7 +648,7 @@ fn head(frame: &mut RenderFrame, light: &Light, layout: Layout) {
             fill: Some(Fill::new(RenderColor::rgb(0.42, 0.29, 0.13))),
             stroke: Some(Stroke::new(
                 RenderColor::rgb(0.66, 0.47, 0.22),
-                (width * 0.06).max(0.6),
+                (width * 0.06 / layout.room_unit()).max(0.6),
             )),
         }),
     );

@@ -10,9 +10,16 @@ fn wet_player(aspect: f32, seed: u64) -> ClockState {
     toggle(&mut state, 1);
     ticks(&mut state, 90);
     // The entrance closes behind the duck at its pace.
-    while !state.entrance_closed() {
+    for _ in 0..state.duck_ticks(120) {
+        if state.entrance_closed() {
+            break;
+        }
         ticks(&mut state, 1);
     }
+    assert!(
+        state.entrance_closed(),
+        "entrance still open at aspect={aspect} seed={seed}"
+    );
     state.preview_event(ClockEventKind::Rain);
     state
 }

@@ -4,8 +4,7 @@ use engine_common::{
 };
 
 use crate::{
-    ClockState, DigitPalette, REFORMING_TICKS, SegmentRepresentation, digits,
-    layout::{CAMERA_HEIGHT, Layout},
+    ClockState, DigitPalette, REFORMING_TICKS, SegmentRepresentation, digits, layout::Layout,
 };
 use engine_core::Vec2;
 
@@ -82,13 +81,24 @@ const LABEL_COLOR: RenderColor = crate::theme::Appearance::NORMAL.label;
 const COLON_X_UNITS: f32 = 14.5;
 const COLON_Y_UNITS: [f32; 2] = [2.25, 5.75];
 
-pub(crate) fn water_fixture(frame: &mut RenderFrame, water: &engine_water::WaterWorld) {
-    meltdown::render_water(frame, water, ACTIVE_CELL_LAYER, 1.0);
+/// The water of a fixture's scene, which is laid out in room units of `unit`
+/// meters.
+pub(crate) fn water_fixture(frame: &mut RenderFrame, water: &engine_water::WaterWorld, unit: f32) {
+    meltdown::render_water(frame, water, unit, ACTIVE_CELL_LAYER, 1.0);
 }
 
-pub(crate) fn water_fixture_cell(frame: &mut RenderFrame, center: Vec2, pitch: f32, lit: bool) {
+/// A digit cell in a water fixture's scene, which is laid out in room units
+/// of `unit` meters.
+pub(crate) fn water_fixture_cell(
+    frame: &mut RenderFrame,
+    center: Vec2,
+    pitch: f32,
+    lit: bool,
+    unit: f32,
+) {
     render_square(
         frame,
+        unit,
         center,
         pitch,
         0.0,
@@ -123,13 +133,13 @@ pub(crate) fn render_unlit(state: &ClockState) -> RenderFrame {
 
 fn compose(state: &ClockState) -> RenderFrame {
     let layout = Layout::new(state.aspect_ratio());
-    let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, CAMERA_HEIGHT));
+    let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, layout.room_height()));
     // A notice stands in for the date line, so it wears the date line's color.
     if let Some((message, _)) = state.event_notice {
         frame.push_primitive(
             100,
             RenderPrimitive::Text(RenderText {
-                position: RenderPoint::new(0.0, layout.bounds_max.y - 24.0),
+                position: RenderPoint::new(0.0, layout.bounds_max.y - 24.0 * layout.room_unit()),
                 text: message.into(),
                 color: state.appearance().label,
                 // RenderText sizes are logical pixels on both render paths.
@@ -167,7 +177,7 @@ fn compose(state: &ClockState) -> RenderFrame {
     }
     ceiling::render(&mut frame, state, layout);
     if let Some(crate::events::ActiveEvent::Aquarium(event)) = &state.active_event {
-        aquarium::water(&mut frame, event);
+        aquarium::water(&mut frame, event, layout);
         floor::responsive(&mut frame, &event.floor, layout, 1.0);
     }
     if let Some(terrain) = shared_mechanics_arena(state) {
@@ -181,7 +191,7 @@ fn compose(state: &ClockState) -> RenderFrame {
             render_floor(
                 &mut frame,
                 crate::floor::FloorGeometry::closed(layout),
-                layout.pitch,
+                layout,
                 1.0 - opacity,
             );
             duck::render_arena(&mut frame, terrain, opacity);
@@ -199,7 +209,7 @@ fn compose(state: &ClockState) -> RenderFrame {
         render_floor(
             &mut frame,
             crate::floor::FloorGeometry::closed(layout),
-            layout.pitch,
+            layout,
             1.0 - opacity,
         );
         duck::shared_course(&mut frame, course, opacity);
@@ -224,7 +234,7 @@ fn compose(state: &ClockState) -> RenderFrame {
         render_floor(
             &mut frame,
             crate::floor::FloorGeometry::closed(layout),
-            layout.pitch,
+            layout,
             1.0 - event.arena_opacity(),
         );
     } else if let Some(crate::events::ActiveEvent::Meltdown(event)) = &state.active_event {
@@ -232,7 +242,7 @@ fn compose(state: &ClockState) -> RenderFrame {
             floor::responsive(&mut frame, floor, layout, event.floor_opacity());
         }
     } else {
-        render_floor(&mut frame, state.floor.geometry(layout), layout.pitch, 1.0);
+        render_floor(&mut frame, state.floor.geometry(layout), layout, 1.0);
     }
     if let Some(soil) = &state.soil {
         for quad in soil.quads() {
@@ -247,7 +257,7 @@ fn compose(state: &ClockState) -> RenderFrame {
         ground_cover(&mut frame, state, soil);
         // The lamps' light shows on a floor with soil, where it is the plants'
         // light, behind them. A bare floor keeps the Clock's usual look.
-        lamp::floor_light(&mut frame, &state.floor_light);
+        lamp::floor_light(&mut frame, &state.floor_light, soil.cell());
         let observation = state.plants.plants.observe();
         // Each living plant is drawn by the light it was last given. One grown
         // since has none yet, and a dead one is given none, so both keep
@@ -379,7 +389,8 @@ fn compose(state: &ClockState) -> RenderFrame {
 /// arrives and recedes to the openings as unlit soil withers, so a hole reads
 /// as the thing keeping its own patch alive. Simulated grass draws over it.
 fn ground_cover(frame: &mut RenderFrame, state: &ClockState, soil: &crate::grass::SoilHabitat) {
-    use crate::grass::{CLOCK_DIRT, SOIL_CELL_SIZE, SOIL_DEPTH_CELLS};
+    use crate::grass::{CLOCK_DIRT, SOIL_DEPTH_CELLS};
+    let cell = soil.cell();
     let Some(age) = state.ceiling.cover_age() else {
         return;
     };
@@ -397,7 +408,7 @@ fn ground_cover(frame: &mut RenderFrame, state: &ClockState, soil: &crate::grass
             return;
         }
         let vitality = f32::from(band) / 3.0;
-        let height = SOIL_CELL_SIZE * (0.45 + 0.95 * vitality);
+        let height = cell * (0.45 + 0.95 * vitality);
         let mut points: Vec<RenderPoint> = Vec::with_capacity(run.len() * 2 + 2);
         for (index, &(base, angle)) in run.iter().enumerate() {
             // A blade tip and a notch per column give the strip a cut edge
@@ -408,15 +419,15 @@ fn ground_cover(frame: &mut RenderFrame, state: &ClockState, soil: &crate::grass
                 height * 0.62
             };
             for offset in [
-                Vec2::new(-SOIL_CELL_SIZE * 0.25, tall),
-                Vec2::new(SOIL_CELL_SIZE * 0.25, tall * 0.35),
+                Vec2::new(-cell * 0.25, tall),
+                Vec2::new(cell * 0.25, tall * 0.35),
             ] {
                 let p = base + offset.rotate_radians(angle);
                 points.push(RenderPoint::new(p.x, p.y));
             }
         }
         for &(base, angle) in run.iter().rev() {
-            let p = base + Vec2::new(0.0, -SOIL_CELL_SIZE * 0.1).rotate_radians(angle);
+            let p = base + Vec2::new(0.0, -cell * 0.1).rotate_radians(angle);
             points.push(RenderPoint::new(p.x, p.y));
         }
         frame.push_primitive(
@@ -681,7 +692,11 @@ fn render_player_and_course(frame: &mut RenderFrame, state: &ClockState, layout:
     }
     stranded::render(frame, &state.stranded, state.simulation_tick(), layout);
     if let Some(fixture) = &state.spider {
-        spider::render(frame, &fixture.state(&state.arena, &state.published));
+        spider::render(
+            frame,
+            &fixture.state(&state.arena, &state.published),
+            layout,
+        );
     }
     if let Some(visit) = &state.chess_visit {
         chess::render_birds(frame, visit);
@@ -694,16 +709,25 @@ fn render_player_and_course(frame: &mut RenderFrame, state: &ClockState, layout:
             || shared_mechanics_arena(state).is_some()
             || event.terrain.responsive_floor().is_some()
         {
-            duck::render_with_course(frame, &event, state.config.duck_debug_overlay, false);
+            duck::render_with_course(
+                frame,
+                &event,
+                state.config.duck_debug_overlay,
+                false,
+                layout,
+            );
         } else {
-            duck::render(frame, &event, state.config.duck_debug_overlay);
+            duck::render(frame, &event, state.config.duck_debug_overlay, layout);
         }
     }
     if let Some((_, player)) = state.player_duck_session() {
         frame.push_primitive(
             100,
             RenderPrimitive::Text(RenderText {
-                position: RenderPoint::new(layout.bounds_max.x - 60.0, layout.bounds_max.y - 24.0),
+                position: RenderPoint::new(
+                    layout.bounds_max.x - 60.0 * layout.room_unit(),
+                    layout.bounds_max.y - 24.0 * layout.room_unit(),
+                ),
                 text: format!("P{player} DUCK"),
                 color: state.appearance().label,
                 size: 14.0,
@@ -732,14 +756,14 @@ fn shared_mechanics_arena(state: &ClockState) -> Option<&crate::events::duck::Ar
 fn render_floor(
     frame: &mut RenderFrame,
     floor: crate::floor::FloorGeometry,
-    pitch: f32,
+    layout: Layout,
     opacity: f32,
 ) {
     if opacity <= 0.0 {
         return;
     }
     for (min, max) in floor.slabs() {
-        floor::slab(frame, min, max, pitch, opacity);
+        floor::slab(frame, min, max, layout, opacity);
     }
 }
 
@@ -761,7 +785,9 @@ fn render_canopy(frame: &mut RenderFrame, layout: Layout) {
             RenderPoint::new(layout.bounds_min.x, layout.canopy_y),
             RenderPoint::new(
                 layout.bounds_max.x,
-                layout.canopy_y + (layout.pitch * 0.10).clamp(1.5, 3.0),
+                layout.canopy_y
+                    + (layout.pitch * 0.10)
+                        .clamp(1.5 * layout.room_unit(), 3.0 * layout.room_unit()),
             ),
             RenderColor::rgb(0.17, 0.13, 0.085),
             None,
@@ -822,6 +848,7 @@ fn render_segments(frame: &mut RenderFrame, state: &ClockState, layout: Layout) 
             };
             render_square(
                 frame,
+                layout.room_unit(),
                 layout.cell_center(segment.id, cell),
                 layout.pitch,
                 0.0,
@@ -834,6 +861,7 @@ fn render_segments(frame: &mut RenderFrame, state: &ClockState, layout: Layout) 
                 for (cell, ink) in event.return_ink(index) {
                     render_square(
                         frame,
+                        layout.room_unit(),
                         position
                             + (layout.cell_center(segment.id, cell) - anchor).rotate_radians(angle),
                         layout.pitch,
@@ -864,6 +892,7 @@ fn render_segments(frame: &mut RenderFrame, state: &ClockState, layout: Layout) 
                 let center = layout.cell_center(segment.id, cell);
                 render_square(
                     frame,
+                    layout.room_unit(),
                     position + (center - anchor).rotate_radians(angle),
                     layout.pitch,
                     angle,
@@ -876,7 +905,15 @@ fn render_segments(frame: &mut RenderFrame, state: &ClockState, layout: Layout) 
     // The digits Tanks' shells have damaged, and the cells they knocked loose.
     if let Some(crate::events::ActiveEvent::Tanks(event)) = &state.active_event {
         for (center, side, angle) in event.face_cells() {
-            render_square(frame, center, side / 0.8, angle, 1.0, palette);
+            render_square(
+                frame,
+                layout.room_unit(),
+                center,
+                side / 0.8,
+                angle,
+                1.0,
+                palette,
+            );
         }
     }
 }
@@ -885,6 +922,7 @@ fn render_colon(frame: &mut RenderFrame, state: &ClockState, layout: Layout) {
     for y in COLON_Y_UNITS {
         render_cell(
             frame,
+            layout.room_unit(),
             RenderPoint::new(
                 layout.face_origin.x + COLON_X_UNITS * layout.pitch,
                 layout.face_origin.y + y * layout.pitch,
@@ -902,6 +940,7 @@ fn render_meridiem(frame: &mut RenderFrame, state: &ClockState, layout: Layout) 
 
 fn render_cell(
     frame: &mut RenderFrame,
+    unit: f32,
     lower_left: RenderPoint,
     pitch: f32,
     lit: bool,
@@ -909,6 +948,7 @@ fn render_cell(
 ) {
     render_square(
         frame,
+        unit,
         Vec2::new(lower_left.x + pitch * 0.5, lower_left.y + pitch * 0.5),
         pitch,
         0.0,
@@ -919,6 +959,7 @@ fn render_cell(
 
 fn render_square(
     frame: &mut RenderFrame,
+    unit: f32,
     center: Vec2,
     pitch: f32,
     angle: f32,
@@ -944,7 +985,7 @@ fn render_square(
                 a: brightness,
                 ..palette.edge
             },
-            (pitch * 0.045).max(0.8),
+            (pitch * 0.045 / unit).max(0.8),
         )
     });
     let half = pitch * 0.4;

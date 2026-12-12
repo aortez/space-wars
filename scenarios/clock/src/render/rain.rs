@@ -8,7 +8,13 @@ pub(super) fn render(frame: &mut RenderFrame, event: &RainEvent) {
     let opacity = event.opacity();
     // Digit ledges and released water share the face's layer, above dim anchors.
     // The colon/AM-PM are display-only and drawn afterwards, remaining legible.
-    meltdown::render_water(frame, &event.water, ACTIVE_CELL_LAYER, opacity);
+    meltdown::render_water(
+        frame,
+        &event.water,
+        event.layout.room_unit(),
+        ACTIVE_CELL_LAYER,
+        opacity,
+    );
     let pitch = event.layout.pitch;
     if let Some((floor, open)) = event.door() {
         let half = pitch * 0.8;
@@ -19,7 +25,10 @@ pub(super) fn render(frame: &mut RenderFrame, event: &RainEvent) {
                 RenderPoint::new(left, floor),
                 RenderPoint::new(event.entry_x + half, floor + pitch * 1.25),
                 RenderColor::rgb(0.025, 0.045, 0.085),
-                Some(Stroke::new(FLOOR_EDGE_COLOR, pitch * 0.06)),
+                Some(Stroke::new(
+                    FLOOR_EDGE_COLOR,
+                    pitch * 0.06 / event.layout.room_unit(),
+                )),
             ),
         );
         if open < 1.0 {

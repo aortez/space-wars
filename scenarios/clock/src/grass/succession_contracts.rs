@@ -271,7 +271,7 @@ fn clock_moss_contract_contact_damage_support_loss_and_replacement_retire_the_ma
     // uses. Roots stay protected by actual soil; a mat has none above it.
     let cell = settled[0].1;
     let center = s.soil().unwrap().world_point(cell).unwrap();
-    let half = SOIL_CELL_SIZE * 0.5;
+    let half = s.soil().unwrap().cell() * 0.5;
     let square = vec![
         center + Vec2::new(-half, -half),
         center + Vec2::new(half, -half),
@@ -331,7 +331,10 @@ fn clock_moss_contract_contact_damage_support_loss_and_replacement_retire_the_ma
         &[ClockAction::preview_event(ClockEventKind::Duck)],
         Duration::ZERO,
     );
-    seconds(&mut s, 30);
+    // The duck crosses a second time before it leaves. Measure the
+    // survivors after the visit so that regrowth sees no further trampling.
+    seconds(&mut s, 70);
+    assert!(s.duck_state().is_none());
     let trampled = s.grass_state().moss_tissues;
     assert!(trampled < MAX_MOSS_TISSUES, "{trampled}");
     assert!(s.soil().unwrap().accounting().exported > 0);

@@ -152,10 +152,10 @@ impl Ceiling {
         [
             (
                 layout.bounds_min.x + layout.frame_width,
-                layout.face_origin.x - 2.0,
+                layout.face_origin.x - 2.0 * layout.room_unit(),
             ),
             (
-                -layout.face_origin.x + 2.0,
+                -layout.face_origin.x + 2.0 * layout.room_unit(),
                 layout.bounds_max.x - layout.frame_width,
             ),
         ]

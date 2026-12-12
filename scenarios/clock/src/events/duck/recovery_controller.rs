@@ -130,10 +130,14 @@ fn clear_target(
         .filter(|(left, right)| left <= right)
         .map(|(left, right)| desired.clamp(left, right))
         .min_by(|a, b| {
-            (a - desired)
-                .abs()
-                .total_cmp(&(b - desired).abs())
-                .then_with(|| (b * direction).total_cmp(&(a * direction)))
+            let (da, db) = ((a - desired).abs(), (b - desired).abs());
+            // A centered obstruction can acquire a tiny offset when its
+            // bounds are mirrored. Break ties in the route direction.
+            if (da - db).abs() <= 1e-3 {
+                (b * direction).total_cmp(&(a * direction))
+            } else {
+                da.total_cmp(&db)
+            }
         })
 }
 

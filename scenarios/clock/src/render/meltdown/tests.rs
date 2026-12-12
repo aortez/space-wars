@@ -93,7 +93,7 @@ fn accelerating_ribbons_thin_and_preserve_volume_before_clipping() {
                     duration: dt,
                     horizontal_bounds: None,
                 };
-                let points = ribbon(p);
+                let points = ribbon(p, 1.0, engine_rapier::SURFACE_GRAVITY);
                 assert!(
                     (area(&points) - volume).abs() < volume * 2e-3,
                     "{p:?}: rendered={}",
@@ -111,13 +111,17 @@ fn accelerating_ribbons_thin_and_preserve_volume_before_clipping() {
 fn channel_clipping_keeps_convex_ribbons_inside_banks_without_shearing_them() {
     for x in [-30.0, -10.0, 0.0, 10.0, 30.0] {
         for vx in [-100.0, 0.0, 100.0] {
-            let points = ribbon(Parcel {
-                position: Vec2::new(x, -20.0),
-                velocity: Vec2::new(vx, -100.0),
-                volume: 10.0,
-                duration: 1.0 / 60.0,
-                horizontal_bounds: Some([-10.0, 10.0]),
-            });
+            let points = ribbon(
+                Parcel {
+                    position: Vec2::new(x, -20.0),
+                    velocity: Vec2::new(vx, -100.0),
+                    volume: 10.0,
+                    duration: 1.0 / 60.0,
+                    horizontal_bounds: Some([-10.0, 10.0]),
+                },
+                1.0,
+                engine_rapier::SURFACE_GRAVITY,
+            );
             let clipped: Vec<_> = clip_channel(points, Some([-10.0, 10.0]))
                 .into_iter()
                 .map(|p| Vec2::new(p.x, p.y))

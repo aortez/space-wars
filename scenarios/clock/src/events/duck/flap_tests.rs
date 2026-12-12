@@ -377,13 +377,10 @@ fn a_player_can_jump_onto_a_rigid_flap_from_the_real_course_floor() {
     // catch the rigid surface as it closes. It stops while supporting them;
     // unlike the horizontal fixture above, a sloping flap can be slid off.
     // Their ticks are at the duck's full pace.
-    for (aspect, jump_at, approach_at) in [(5.0 / 3.0, 7, 11), (4.0 / 3.0, 9, 14), (0.6, 11, 19)] {
+    for aspect in [5.0 / 3.0, 4.0 / 3.0, 0.6] {
         for direction in [-1.0, 1.0] {
             let mut duck = open_player(aspect, direction);
-            let (jump_at, approach_at) = (
-                duck.movement.ticks(jump_at),
-                duck.movement.ticks(approach_at),
-            );
+            let (jump_at, approach_at) = (duck.movement.ticks(9), duck.movement.ticks(14));
             let mut landed = false;
             for tick in 0..duck.movement.ticks(90) {
                 let approach =

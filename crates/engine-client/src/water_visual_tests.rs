@@ -15,7 +15,13 @@ use scenario_clock::{ClockAction, ClockConfig, ClockReading, ClockScenario};
 use slint::{Rgb8Pixel, SharedPixelBuffer};
 use std::time::Duration;
 
-// Four pixels per world unit, showing both lips and the outgoing jet. These
+/// `length` of the cabinet's room units, which the water test beds' scenes
+/// are laid out in, in meters.
+fn units(length: f32) -> f32 {
+    length * scenario_clock::water_fixture::scene_unit() as f32
+}
+
+// Four pixels per room unit, showing both lips and the outgoing jet. These
 // checks always run in normal CI; no window, artifact export, or golden PNGs.
 fn opposed_pixels(depths: [f64; 2], mixing: bool) -> SharedPixelBuffer<Rgb8Pixel> {
     let mut fixture = OpposedFixture::new(depths, mixing, false);
@@ -23,7 +29,7 @@ fn opposed_pixels(depths: [f64; 2], mixing: bool) -> SharedPixelBuffer<Rgb8Pixel
         fixture.step(1.0 / 60.0, [true; 2]);
     }
     let mut frame = fixture.frame();
-    frame.camera = Camera2::new(RenderPoint::new(0.0, -35.0), 100.0);
+    frame.camera = Camera2::new(RenderPoint::new(0.0, units(-35.0)), units(100.0));
     raster(&frame, Viewport::new(480.0, 400.0))
 }
 
@@ -61,9 +67,10 @@ fn drain_wall_lab_keeps_rendered_water_outside_the_panels() {
                 write_png(&output.join(format!("{name}.png")), &pixels);
                 std::fs::write(output.join(format!("{name}.svg")), svg(&frame, viewport)).unwrap();
             }
-            // Camera is 120 units tall, centered at (0,-25). The rasterizer
-            // fills inclusive floor/ceil x spans, reaching up to 1.5 pixels
-            // beyond an edge. Exact polygon clipping is checked separately.
+            // Camera is 120 room units tall, centered at (0,-25). The
+            // rasterizer fills inclusive floor/ceil x spans, reaching up to 1.5
+            // pixels beyond an edge. Exact polygon clipping is checked
+            // separately.
             let inside = pixels
                 .as_slice()
                 .iter()
@@ -72,10 +79,10 @@ fn drain_wall_lab_keeps_rendered_water_outside_the_panels() {
                     is_water(**pixel)
                         && fixture.inside_panel(
                             engine_core::Vec2::new(
-                                (*i % 800) as f32 / 5.0 + 0.1 - 80.0,
-                                35.0 - (*i / 800) as f32 / 5.0 - 0.1,
+                                units((*i % 800) as f32 / 5.0 + 0.1 - 80.0),
+                                units(35.0 - (*i / 800) as f32 / 5.0 - 0.1),
                             ),
-                            0.31,
+                            units(0.31),
                         )
                 })
                 .count();
@@ -107,7 +114,7 @@ fn responsive_floor_lab_captures_load_opening_and_passive_hull_exit() {
             continue;
         }
         let mut frame = fixture.frame();
-        frame.camera = Camera2::new(RenderPoint::new(0.0, -10.0), 110.0);
+        frame.camera = Camera2::new(RenderPoint::new(0.0, units(-10.0)), units(110.0));
         let vector = render::scene_primitives_from_frames(std::slice::from_ref(&frame), viewport);
         assert!(vector.len() < 1500);
         assert!(
@@ -120,7 +127,7 @@ fn responsive_floor_lab_captures_load_opening_and_passive_hull_exit() {
             assert!(pixels.as_slice().iter().filter(|p| is_water(**p)).count() > 100);
         }
         if tick == 260 {
-            // Central merged jet, world y=-15..-50. A previously detached
+            // Central merged jet, room units y=-15..-50. A previously detached
             // collision slice left several completely dry pixel rows here.
             // 2 s in at the room's old pull, 2.17 times as far at the world's.
             for row in 360..=570 {
@@ -220,7 +227,7 @@ fn water_impact_response_changes_visible_surface_without_extra_water_or_draw_ite
     );
 }
 
-/// Scan world y=-40..-60, below the junction but above the receiving pool.
+/// Scan room units y=-40..-60, below the junction but above the receiving pool.
 /// Every row must contain one connected jet, also connected to the next row.
 /// Allow one pixel of discretization, not large holes or two crossing streams.
 fn outgoing_jet(
@@ -258,7 +265,8 @@ fn outgoing_jet(
 }
 
 fn assert_both_sources_visible(pixels: &SharedPixelBuffer<Rgb8Pixel>) {
-    // World x=+-22, y=2: inside both source pools, just behind the spill lips.
+    // Room units x=+-22, y=2: inside both source pools, just behind the spill
+    // lips.
     for x in [152, 328] {
         assert!(
             is_water(pixels.as_slice()[52 * 480 + x]),
@@ -391,7 +399,11 @@ fn digit_runoff_is_visible_without_rain_crossing_the_pixel_probe() {
     };
     assert_eq!(runoff_pixels(&raster(&fixture.frame(), viewport)), 0);
     // Pool 2 is the first top-row cell, x=-18 in the real seven-segment layout.
-    fixture.water.add_to_pool(2, -18.0, 6.0).unwrap();
+    let unit = scenario_clock::water_fixture::scene_unit();
+    fixture
+        .water
+        .add_to_pool(2, -18.0 * unit, 6.0 * unit * unit)
+        .unwrap();
     let mut visible = 0;
     for tick in 1..=120 {
         fixture.step(false);
@@ -606,6 +618,7 @@ fn water_edge_lab_captures_production_renderers() {
                         // A near-lip scan in actual output pixels. Leave one
                         // pixel for discretization; this is not an SVG oracle.
                         let surface = fixture.water.pools()[0].columns().next().unwrap().surface;
+                        let surface = surface / scenario_clock::water_fixture::scene_unit();
                         let top = ((30.0 - surface) * 6.0).ceil() as usize;
                         let x = if mirrored { 898 } else { 301 };
                         let wet = (top..180)

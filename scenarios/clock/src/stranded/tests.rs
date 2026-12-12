@@ -607,13 +607,16 @@ fn the_birds_at_the_chess_board_wait_for_it_to_go() {
     assert_eq!(state.admit_chess_visit(), Ok(()));
 }
 
-/// A spaceling the fight at `seed` left, down on the floor at `x` as Falling
-/// begins.
+/// A spaceling the fight at `seed` left, down on the floor at `x`, in the
+/// room's own units, as Falling begins.
 fn falling_on_the_floor(seed: u64, x: f32) -> ClockState {
     let mut state = stranded(5.0 / 3.0, seed);
     until_phase(&mut state, Phase::Standing, 10 * 60);
-    let floor = Layout::new(state.aspect_ratio()).floor_y;
-    send(&mut state, Place::Floor(Vec2::new(x, floor)));
+    let layout = Layout::new(state.aspect_ratio());
+    send(
+        &mut state,
+        Place::Floor(Vec2::new(x * layout.room_unit(), layout.floor_y)),
+    );
     act(
         &mut state,
         ClockAction::preview_event(ClockEventKind::Falling),
@@ -767,9 +770,9 @@ fn a_bar_that_comes_down_on_it_kills_it_and_it_turns_to_dirt_where_grass_takes_r
 
 #[test]
 fn killed_it_goes_limp_and_its_remains_come_to_rest_where_the_blow_leaves_them() {
-    // Seed 16's bar kills it with one blow, which would have sent it gliding
+    // Seed 14's bar kills it with one blow, which would have sent it gliding
     // along the floor with no grip but its controller's.
-    let mut state = falling_on_the_floor(16, -218.4);
+    let mut state = falling_on_the_floor(14, -218.4);
     until_phase(&mut state, Phase::Dead, 10 * 60);
     let world = state.arena.held(Owner::Stranded).unwrap();
     assert_eq!(

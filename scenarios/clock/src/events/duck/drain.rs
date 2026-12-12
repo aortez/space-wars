@@ -16,7 +16,6 @@ impl DuckEvent {
     ) -> Self {
         let layout = drain.layout();
         let mut duck = Self::with_player(Self::new(layout, seed), session, seat);
-        duck.fit_character();
         let lip = layout.drain_half_width();
         duck.terrain.course = Some(planner::Course {
             surfaces: vec![

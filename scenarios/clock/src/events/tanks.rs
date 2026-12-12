@@ -87,12 +87,13 @@ const OPENING_TICKS: u64 = 12 * FIXED_HZ as u64;
 /// How long the cells a parting shell knocks loose lie before they go home.
 const LIE_TICKS: u64 = FIXED_HZ as u64;
 
-/// The top of Tanks' field, 4 world units under the face's underside. The
+/// The top of Tanks' field, 4 of the room's units under the face's underside,
+/// `Layout::room_unit`. The
 /// hills stand under it, and the winner's beam carries a spaceling that
 /// surrendered with its head under it. The battlefield is drawn above it
 /// too, behind the face.
 pub fn field_top(layout: Layout) -> f32 {
-    layout.face_origin.y - 4.0
+    layout.face_origin.y - 0.85
 }
 
 pub fn config(shape: GrainShape, seed: u64) -> ScorchedConfig {

@@ -43,6 +43,11 @@ surface pulls 18 m/s².
 - **Spacewars' arcade game.** Its units are the world's, but its planets pull
   about 39 times as hard at their surfaces, and its flight is tuned to that.
 
+- **Clock's chess board and its cast.** The birds set out a board that fits
+  between the floor and the digits. A board that fits in widescreen would be
+  too small to read in portrait. Its pieces and the duck that walks on it
+  follow the board's size. They share the room's gravity.
+
 ## Where each scenario stands
 
 | Scenario | Today | Status |

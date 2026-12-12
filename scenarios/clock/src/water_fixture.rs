@@ -28,6 +28,23 @@ pub fn bed_water() -> WaterConfig {
     crate::floor::responsive::water_config(crate::layout::Layout::new(4.0 / 3.0))
 }
 
+/// The test beds' scenes are laid out in the cabinet's room units, as the
+/// cabinet's room once was: this is one of them, a 480th of its room's
+/// height, in meters.
+pub fn scene_unit() -> f64 {
+    f64::from(crate::layout::Layout::new(4.0 / 3.0).room_unit())
+}
+
+/// `length` of the cabinet's room units, in meters.
+fn units(length: f64) -> f64 {
+    length * scene_unit()
+}
+
+/// `volume` of the cabinet's room units squared, in square meters.
+fn area(volume: f64) -> f64 {
+    volume * scene_unit().powi(2)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Profile {
     Ledge,
@@ -52,24 +69,30 @@ pub struct WaterFixture {
 }
 
 impl WaterFixture {
+    /// A ledge, steps or a ramp holding water `depth` deep, in the cabinet's
+    /// room units, over a collector.
     pub fn new(depth: f64, mirrored: bool, profile: Profile) -> Self {
         assert!(depth.is_finite() && depth > 0.0 && depth <= 30.0);
-        let mut bed = match profile {
+        let depth = units(depth);
+        let mut bed: Vec<f64> = match profile {
             Profile::Ledge => vec![0.0],
             Profile::Steps => vec![9.0, 6.0, 3.0, 0.0],
             Profile::Ramp => vec![0.0; 16],
-        };
+        }
+        .into_iter()
+        .map(units)
+        .collect();
         let boundaries = if mirrored {
             bed.reverse();
             [Boundary::Spill { lip: 0.0 }, Boundary::Closed]
         } else {
             [Boundary::Closed, Boundary::Spill { lip: 0.0 }]
         };
-        let dx = 40.0 / bed.len() as f64;
-        let left = if mirrored { 0.0 } else { -40.0 };
+        let dx = units(40.0) / bed.len() as f64;
+        let left = if mirrored { 0.0 } else { units(-40.0) };
         let mut water = WaterWorld::new(
             WaterConfig {
-                exit_y: -100.0,
+                exit_y: units(-100.0),
                 max_parcels: BED_PARCELS,
                 ..bed_water()
             },
@@ -81,9 +104,9 @@ impl WaterFixture {
                     boundaries,
                 },
                 PoolSpec {
-                    left: if mirrored { -160.0 } else { 0.0 },
-                    column_width: 5.0,
-                    bed: vec![-60.0; 32],
+                    left: if mirrored { units(-160.0) } else { 0.0 },
+                    column_width: units(5.0),
+                    bed: vec![units(-60.0); 32],
                     boundaries: [Boundary::Closed; 2],
                 },
             ],
@@ -92,9 +115,9 @@ impl WaterFixture {
         if matches!(profile, Profile::Ramp) {
             let at = |i: usize| {
                 if mirrored {
-                    i as f64 * 0.4
+                    i as f64 * units(0.4)
                 } else {
-                    (16 - i) as f64 * 0.4
+                    (16 - i) as f64 * units(0.4)
                 }
             };
             let edges: Vec<_> = (0..16).map(|i| [at(i), at(i + 1)]).collect();
@@ -136,7 +159,7 @@ impl WaterFixture {
 
     pub fn frame(&self) -> RenderFrame {
         let center_x = if self.mirrored { -50.0 } else { 50.0 };
-        frame(&self.water, center_x, -25.0, 110.0)
+        frame(&self.water, scene_unit(), center_x, -25.0, 110.0)
     }
 }
 
@@ -148,44 +171,50 @@ pub struct OpposedFixture {
 }
 
 impl OpposedFixture {
+    /// Two ledges holding water `depths` deep, in the cabinet's room units.
     pub fn new(depths: [f64; 2], mix_spills: bool, channel: bool) -> Self {
         assert!(
             depths
                 .iter()
                 .all(|d| d.is_finite() && *d > 0.0 && *d <= 30.0)
         );
+        let depths = depths.map(units);
         let mut water = WaterWorld::new(
             WaterConfig {
                 mix_spills,
                 max_parcels: BED_PARCELS,
-                exit_y: -130.0,
-                spill_channel: channel.then_some([-18.0, 18.0]),
+                exit_y: units(-130.0),
+                spill_channel: channel.then_some([units(-18.0), units(18.0)]),
                 ..bed_water()
             },
             vec![
                 PoolSpec {
-                    left: -58.0,
-                    column_width: 40.0,
+                    left: units(-58.0),
+                    column_width: units(40.0),
                     bed: vec![0.0],
                     boundaries: [Boundary::Closed, Boundary::Spill { lip: 0.0 }],
                 },
                 PoolSpec {
-                    left: 18.0,
-                    column_width: 40.0,
+                    left: units(18.0),
+                    column_width: units(40.0),
                     bed: vec![0.0],
                     boundaries: [Boundary::Spill { lip: 0.0 }, Boundary::Closed],
                 },
                 PoolSpec {
-                    left: -110.0,
-                    column_width: 5.0,
-                    bed: vec![-90.0; 44],
+                    left: units(-110.0),
+                    column_width: units(5.0),
+                    bed: vec![units(-90.0); 44],
                     boundaries: [Boundary::Closed; 2],
                 },
             ],
         )
         .unwrap();
-        water.add_to_pool(0, -38.0, depths[0] * 40.0).unwrap();
-        water.add_to_pool(1, 38.0, depths[1] * 40.0).unwrap();
+        water
+            .add_to_pool(0, units(-38.0), depths[0] * units(40.0))
+            .unwrap();
+        water
+            .add_to_pool(1, units(38.0), depths[1] * units(40.0))
+            .unwrap();
         Self { water, depths }
     }
 
@@ -205,15 +234,20 @@ impl OpposedFixture {
     }
 
     pub fn frame(&self) -> RenderFrame {
-        frame(&self.water, 0.0, -35.0, 140.0)
+        frame(&self.water, scene_unit(), 0.0, -35.0, 140.0)
     }
 }
 
-fn frame(water: &WaterWorld, x: f32, y: f32, height: f32) -> RenderFrame {
-    let mut frame = RenderFrame::new(Camera2::new(RenderPoint::new(x, y), height));
+/// `water` and the beds it lies on, through a camera at `x` and `y` and
+/// `height` tall, in room units of `unit` meters.
+fn frame(water: &WaterWorld, unit: f64, x: f64, y: f64, height: f64) -> RenderFrame {
+    let mut frame = RenderFrame::new(Camera2::new(
+        RenderPoint::new((x * unit) as f32, (y * unit) as f32),
+        (height * unit) as f32,
+    ));
     for pool in water.pools() {
         for c in pool.columns() {
-            let thickness = 4.0 * c.bed_slope().hypot(1.0);
+            let thickness = 4.0 * unit * c.bed_slope().hypot(1.0);
             frame.push_primitive(
                 -1,
                 RenderPrimitive::Polygon(RenderPolygon::filled(
@@ -231,6 +265,6 @@ fn frame(water: &WaterWorld, x: f32, y: f32, height: f32) -> RenderFrame {
             );
         }
     }
-    crate::render::water_fixture(&mut frame, water);
+    crate::render::water_fixture(&mut frame, water, unit as f32);
     frame
 }

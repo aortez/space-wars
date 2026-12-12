@@ -66,11 +66,15 @@ pub use residents::{
     MAX_PLANT_TISSUES, PlantPlayback,
 };
 
-/// World units; three rows leave finite underground runner/root space, cut into
-/// the supporting floor so the surface row's top rests on the floor line.
-pub const SOIL_CELL_SIZE: f32 = 2.0;
+/// Meters per cell. The standard 136.36 m floor holds 320 columns.
+/// The soil sits inside the floor, with its top row flush with the surface.
+pub const SOIL_CELL_SIZE: f32 = 75.0 / 176.0;
 pub const SOIL_DEPTH_CELLS: usize = 3;
-/// Covers the widest supported Clock layout (1920 units) at the target depth.
+/// How far apart, in meters, a soil cell's edge and a support's or an
+/// opening's edge may lie and still meet. Soil often fits its floor exactly,
+/// and rounding leaves the edges that meet there a little apart.
+pub const SOIL_EDGE_SLACK: f32 = 1.0e-3;
+/// Budget for 960 columns, including retained soil across room resizes.
 pub const MAX_SOIL_CELLS: usize = 2880;
 pub const MAX_SOIL_ADMISSIONS: usize = 2880;
 pub const MAX_SOIL_SITE_QUERIES: usize = 2880;
@@ -129,6 +133,7 @@ pub fn plan_soil_admission(
     left: f32,
     right: f32,
     floor_y: f32,
+    cell: f32,
     supports: &[(f32, f32)],
     owned_cells: usize,
     mut occupancy: impl FnMut(SoilSite) -> SoilOccupancy,
@@ -138,7 +143,7 @@ pub fn plan_soil_admission(
         || !right.is_finite()
         || !floor_y.is_finite()
         || right <= left
-        || right - left > MAX_SOIL_CELLS as f32 * SOIL_CELL_SIZE / SOIL_DEPTH_CELLS as f32
+        || right - left > MAX_SOIL_CELLS as f32 * cell / SOIL_DEPTH_CELLS as f32
         || supports.len() > MAX_SOIL_SITE_QUERIES
         || supports
             .iter()
@@ -148,13 +153,13 @@ pub fn plan_soil_admission(
         return plan;
     }
     let capacity = MAX_SOIL_CELLS.saturating_sub(owned_cells);
-    let columns = ((right - left) / SOIL_CELL_SIZE).floor() as usize;
+    let columns = ((right - left + SOIL_EDGE_SLACK) / cell).floor() as usize;
     for column in 0..columns {
-        let x = left + column as f32 * SOIL_CELL_SIZE;
+        let x = left + column as f32 * cell;
         // Require the entire cell to have support: no bridge across a drain.
         if !supports
             .iter()
-            .any(|&(a, b)| a <= x && x + SOIL_CELL_SIZE <= b)
+            .any(|&(a, b)| a <= x + SOIL_EDGE_SLACK && x + cell <= b + SOIL_EDGE_SLACK)
         {
             continue;
         }
@@ -163,12 +168,12 @@ pub fn plan_soil_admission(
                 break;
             }
             // Inset: the surface row's top is the floor line, not its bottom.
-            let y = floor_y - (SOIL_DEPTH_CELLS - row) as f32 * SOIL_CELL_SIZE;
+            let y = floor_y - (SOIL_DEPTH_CELLS - row) as f32 * cell;
             let site = SoilSite {
                 column,
                 row,
                 min: Vec2::new(x, y),
-                max: Vec2::new(x + SOIL_CELL_SIZE, y + SOIL_CELL_SIZE),
+                max: Vec2::new(x + cell, y + cell),
             };
             plan.queries += 1;
             match occupancy(site) {
@@ -210,6 +215,7 @@ mod tests {
             layout.bounds_min.x,
             layout.bounds_max.x,
             layout.floor_y,
+            SOIL_CELL_SIZE,
             &supports,
             0,
             |_| SoilOccupancy::Empty,
@@ -220,61 +226,100 @@ mod tests {
             assert!(
                 supports
                     .iter()
-                    .any(|&(a, b)| a <= site.min.x && site.max.x <= b)
+                    .any(|&(a, b)| a <= site.min.x + SOIL_EDGE_SLACK
+                        && site.max.x <= b + SOIL_EDGE_SLACK)
             );
             // Inset: the layer fills the floor's top rows, not the space above.
-            assert!(site.min.y >= layout.floor_y - 6.0);
-            assert!(site.max.y <= layout.floor_y);
+            assert!(
+                site.min.y
+                    >= layout.floor_y - SOIL_DEPTH_CELLS as f32 * SOIL_CELL_SIZE - SOIL_EDGE_SLACK
+            );
+            assert!(site.max.y <= layout.floor_y + SOIL_EDGE_SLACK);
         }
     }
 
     #[test]
     fn clock_grass_contract_soil_plan_reuses_cells_and_protects_residents() {
-        let first = plan_soil_admission(0.0, 8.0, 0.0, &[(0.0, 8.0)], 0, |s| {
-            if s.column == 1 {
-                SoilOccupancy::Protected
-            } else {
-                SoilOccupancy::Empty
-            }
-        });
+        let first = plan_soil_admission(
+            0.0,
+            4.0 * SOIL_CELL_SIZE,
+            0.0,
+            SOIL_CELL_SIZE,
+            &[(0.0, 4.0 * SOIL_CELL_SIZE)],
+            0,
+            |s| {
+                if s.column == 1 {
+                    SoilOccupancy::Protected
+                } else {
+                    SoilOccupancy::Empty
+                }
+            },
+        );
         assert_eq!(first.sites.len(), 9);
-        let second = plan_soil_admission(0.0, 8.0, 0.0, &[(0.0, 8.0)], 9, |s| {
-            if s.column == 1 {
-                SoilOccupancy::Protected
-            } else {
-                SoilOccupancy::RetainedDirt
-            }
-        });
+        let second = plan_soil_admission(
+            0.0,
+            4.0 * SOIL_CELL_SIZE,
+            0.0,
+            SOIL_CELL_SIZE,
+            &[(0.0, 4.0 * SOIL_CELL_SIZE)],
+            9,
+            |s| {
+                if s.column == 1 {
+                    SoilOccupancy::Protected
+                } else {
+                    SoilOccupancy::RetainedDirt
+                }
+            },
+        );
         assert!(second.sites.is_empty());
         assert_eq!(second.retained, 9);
         assert_eq!(second.refusal, Some(SoilRefusal::NoAdmissibleSpace));
-        let full = plan_soil_admission(0.0, 8.0, 0.0, &[(0.0, 8.0)], MAX_SOIL_CELLS, |_| {
-            SoilOccupancy::Empty
-        });
+        let full = plan_soil_admission(
+            0.0,
+            4.0 * SOIL_CELL_SIZE,
+            0.0,
+            SOIL_CELL_SIZE,
+            &[(0.0, 4.0 * SOIL_CELL_SIZE)],
+            MAX_SOIL_CELLS,
+            |_| SoilOccupancy::Empty,
+        );
         assert_eq!(full.refusal, Some(SoilRefusal::Capacity));
         assert!(full.sites.is_empty());
     }
 
     #[test]
     fn clock_grass_contract_soil_plan_bounds_work_and_rejects_bad_geometry() {
-        let plan = plan_soil_admission(-960.0, 960.0, 0.0, &[(-960.0, 960.0)], 0, |_| {
-            SoilOccupancy::Empty
-        });
+        let plan = plan_soil_admission(
+            -480.0 * SOIL_CELL_SIZE,
+            480.0 * SOIL_CELL_SIZE,
+            0.0,
+            SOIL_CELL_SIZE,
+            &[(-480.0 * SOIL_CELL_SIZE, 480.0 * SOIL_CELL_SIZE)],
+            0,
+            |_| SoilOccupancy::Empty,
+        );
         assert_eq!(plan.sites.len(), MAX_SOIL_CELLS);
         assert_eq!(plan.queries, MAX_SOIL_SITE_QUERIES);
         for (left, right) in [
             (f32::NAN, 1.0),
             (0.0, f32::INFINITY),
             (2.0, 1.0),
-            (0.0, 1922.0),
+            (0.0, 961.0 * SOIL_CELL_SIZE),
         ] {
-            let invalid = plan_soil_admission(left, right, 0.0, &[], 0, |_| {
+            let invalid = plan_soil_admission(left, right, 0.0, SOIL_CELL_SIZE, &[], 0, |_| {
                 panic!("invalid geometry queried")
             });
             assert_eq!(invalid.refusal, Some(SoilRefusal::InvalidGeometry));
         }
-        let missing =
-            plan_soil_admission(0.0, 8.0, 0.0, &[], 0, |_| panic!("missing support queried"));
+        let missing = plan_soil_admission(
+            0.0,
+            4.0 * SOIL_CELL_SIZE,
+            0.0,
+            SOIL_CELL_SIZE,
+            &[],
+            0,
+            |_| panic!("missing support queried"),
+        );
         assert_eq!(missing.queries, 0);
         assert_eq!(missing.refusal, Some(SoilRefusal::NoAdmissibleSpace));
     }

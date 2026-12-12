@@ -1283,11 +1283,13 @@ fn a_resize_cancels_the_spider_and_keeps_the_residents_as_they_were() {
     let claims = state.arena_state().claims;
     assert_eq!(claims.len(), 1);
     assert_eq!(claims[0].owner, ClockArenaOwner::Fixture { index: 0 });
-    // The balls came in as a resize brings residents in, and no more.
+    // The balls came in as a resize brings residents in, and no more: they
+    // rest on the floor, so they move as far as it does.
+    let fall = Layout::new(4.0 / 3.0).floor_y - layout.floor_y;
     let after = state.arena_fixtures();
     assert_eq!(after[0].balls.len(), balls[0].balls.len());
     for (before, after) in balls[0].balls.iter().zip(&after[0].balls) {
-        assert!((before.position.y - after.position.y).abs() < 1e-3);
+        assert!((after.position.y - before.position.y - fall).abs() < 1e-3);
     }
     // And the spider is welcome again in the new view.
     let layout = Layout::new(4.0 / 3.0);
@@ -1425,7 +1427,7 @@ fn a_visit_beside_the_spider_keeps_the_arenas_own_settings() {
     }
     assert_eq!(state.admit_spider(on_floor_clear_of_balls(layout)), Ok(()));
     drive_until(&mut state, 60, grip(), on_floor_still, "lands");
-    let own = (-crate::arena::gravity(layout), layout.meter());
+    let own = (-crate::arena::gravity(layout), 1.0);
     let settings = |state: &ClockState| {
         let world = state.arena.world().expect("the fixture keeps the world");
         (world.gravity().y, world.length_unit())

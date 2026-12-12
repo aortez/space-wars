@@ -452,7 +452,7 @@ impl Visit {
     /// crow's is not excepted: it has no business there.
     fn clear(&self, world: &PhysicsWorld) -> bool {
         let own = [PhysicsId::new(canonical::CHESS_BOARD.start), duck::ENTITY];
-        self.stage.board.is_clear_in(world, &own)
+        self.stage.board.is_clear_in(world, &own, self.stage.unit())
     }
 
     /// Whether the duck's way out in `world` is clear of every body but the
@@ -467,7 +467,7 @@ impl Visit {
             Side::Right => (x.max(room.min.x), edge),
         };
         let ahead = Area::new(Vec2::new(left, room.min.y), Vec2::new(right, room.max.y));
-        ahead.width() <= 0.0 || ahead.is_clear_in(world, &OWN)
+        ahead.width() <= 0.0 || ahead.is_clear_in(world, &OWN, self.stage.unit())
     }
 
     /// Whether the visit looks at what stands on its stage at this tick's

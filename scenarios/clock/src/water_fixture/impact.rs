@@ -15,23 +15,25 @@ impl ImpactFixture {
                 ..bed_water()
             },
             vec![PoolSpec {
-                left: -62.5,
-                column_width: 5.0,
+                left: units(-62.5),
+                column_width: units(5.0),
                 bed: vec![0.0; 25],
                 boundaries: [Boundary::Closed; 2],
             }],
         )
         .unwrap();
         for i in 0..25 {
-            water.add_to_pool(0, -60.0 + i as f64 * 5.0, 30.0).unwrap();
+            water
+                .add_to_pool(0, units(-60.0 + i as f64 * 5.0), area(30.0))
+                .unwrap();
         }
         water
             .add_falling(Parcel {
-                position: Vec2::new(0.0, 34.0),
+                position: Vec2::new(0.0, units(34.0) as f32),
                 // 180 units a second at the room's old pull, slowed by 2.17 as
                 // the fall is.
-                velocity: Vec2::new(0.0, -83.0),
-                volume: 12.5,
+                velocity: Vec2::new(0.0, units(-83.0) as f32),
+                volume: area(12.5),
                 duration: 1.0 / 60.0,
                 horizontal_bounds: None,
             })
@@ -44,6 +46,6 @@ impl ImpactFixture {
     }
 
     pub fn frame(&self) -> RenderFrame {
-        frame(&self.water, 0.0, 12.0, 60.0)
+        frame(&self.water, scene_unit(), 0.0, 12.0, 60.0)
     }
 }

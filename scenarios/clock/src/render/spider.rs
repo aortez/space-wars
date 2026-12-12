@@ -24,7 +24,8 @@ const HATCH_EDGE: RenderColor = RenderColor::rgb(0.24, 0.19, 0.12);
 /// a lit edge down either side. Drawn only while there is a spider.
 pub(super) fn render_hatch(frame: &mut RenderFrame, layout: Layout) {
     let half = crate::spider::HATCH_WIDTH_PITCH * layout.pitch * 0.5;
-    let edge = (layout.pitch * 0.08).clamp(1.0, 2.5);
+    let unit = layout.room_unit();
+    let edge = (layout.pitch * 0.08).clamp(unit, 2.5 * unit);
     frame.push_primitive(
         ARENA_LAYER,
         rectangle(
@@ -49,7 +50,8 @@ pub(super) fn render_hatch(frame: &mut RenderFrame, layout: Layout) {
 }
 
 /// The spider at `state`, facing the way it last crawled.
-pub(super) fn render(frame: &mut RenderFrame, state: &SpiderFixtureState) {
+pub(super) fn render(frame: &mut RenderFrame, state: &SpiderFixtureState, layout: Layout) {
+    let unit = layout.room_unit();
     let spider = &state.spider;
     let r = spider.radius;
     let center = spider.position;
@@ -60,7 +62,7 @@ pub(super) fn render(frame: &mut RenderFrame, state: &SpiderFixtureState) {
             RenderPrimitive::Line(RenderLine::new(
                 point(center),
                 point(line.anchor),
-                Stroke::new(SILK, (0.16 * r).max(0.8)),
+                Stroke::new(SILK, (0.16 * r / unit).max(0.8)),
             )),
         );
     }
@@ -70,7 +72,7 @@ pub(super) fn render(frame: &mut RenderFrame, state: &SpiderFixtureState) {
             RenderPrimitive::Line(RenderLine::new(
                 point(center),
                 point(shot.tip),
-                Stroke::new(SILK, (0.1 * r).max(0.6)),
+                Stroke::new(SILK, (0.1 * r / unit).max(0.6)),
             )),
         );
     }
@@ -108,7 +110,7 @@ pub(super) fn render(frame: &mut RenderFrame, state: &SpiderFixtureState) {
                 RenderPrimitive::Polygon(RenderPolygon {
                     points: vec![point(center), point(knee), point(foot)],
                     fill: None,
-                    stroke: Some(Stroke::new(LEGS, (0.18 * r).max(0.8))),
+                    stroke: Some(Stroke::new(LEGS, (0.18 * r / unit).max(0.8))),
                 }),
             );
         }
@@ -127,7 +129,7 @@ pub(super) fn render(frame: &mut RenderFrame, state: &SpiderFixtureState) {
             CREATURE_LAYER,
             RenderPrimitive::Circle(RenderCircle::filled(
                 point(head + side * (facing * 0.22 * r) + up * (eye * 0.18 * r)),
-                (0.1 * r).max(0.5),
+                (0.1 * r).max(0.5 * unit),
                 EYES,
             )),
         );

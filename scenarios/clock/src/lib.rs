@@ -136,6 +136,12 @@ pub fn room_ticks(aspect_ratio: f32, ticks: u64) -> u64 {
     Layout::new(aspect_ratio).room_ticks(ticks)
 }
 
+/// How tall the room is on a display of `aspect_ratio`: the height of the
+/// view, which the display's height shows.
+pub fn room_height(aspect_ratio: f32) -> f32 {
+    Layout::new(aspect_ratio).room_height()
+}
+
 pub const CLOCK_ACTION_VERSION: u16 = 16;
 pub const CLOCK_ACTION_SET_READING: u32 = 1;
 pub const CLOCK_ACTION_TRIGGER_EVENT: u32 = 3;
@@ -1005,7 +1011,14 @@ impl ClockState {
             return;
         }
         let (surfaces, kind) = self.soil_surfaces();
+        // The soil lies in the floor the arena keeps, which keeps the layout
+        // resting residents last fitted while they do not fit the view.
+        let floor_y = self
+            .arena
+            .floor_layout(Layout::new(self.aspect_ratio()))
+            .floor_y;
         let soil = self.soil.as_mut().unwrap();
+        soil.follow_floor(floor_y);
         soil.set_surfaces(surfaces, kind);
         self.plants.revalidate(soil);
     }
@@ -1521,6 +1534,11 @@ impl ClockState {
         if let Some(refusal) = self.chess_refusal() {
             return Err(refusal);
         }
+        // While the residents do not fit the view, the world keeps a floor
+        // of another height than the view's, so no stage is looked for on it.
+        if self.arena.layout_incompatible() {
+            return Err(chess::Refusal::Arena(Unavailable::LayoutIncompatible));
+        }
         let layout = Layout::new(self.aspect_ratio());
         let stage = self.chess_stage(layout).map_err(chess::Refusal::Stage)?;
         let mut owners = self.arena_owners();
@@ -1651,7 +1669,7 @@ impl ClockState {
                     Some(points) => points,
                     None => {
                         let center = soil.world_point(tissue.cell)?;
-                        let half = engine_core::Vec2::splat(grass::SOIL_CELL_SIZE * 0.5);
+                        let half = engine_core::Vec2::splat(soil.cell() * 0.5);
                         vec![center - half, center + half]
                     }
                 };
@@ -1762,7 +1780,11 @@ impl ClockState {
     /// residents do not fit the view, so that its floor would be one they do
     /// not stand on.
     pub fn event_blocked_by_arena(&self, kind: ClockEventKind) -> Option<Unavailable> {
-        if self.arena.layout_incompatible() && EVENT_CATALOG[kind as usize].uses_floor() {
+        // The birds' board stands on the floor too, and a stage is looked for
+        // on the view's floor, which the world does not have meanwhile.
+        if self.arena.layout_incompatible()
+            && (EVENT_CATALOG[kind as usize].uses_floor() || kind == ClockEventKind::Chess)
+        {
             return Some(Unavailable::LayoutIncompatible);
         }
         if kind == ClockEventKind::Tanks
@@ -2110,10 +2132,15 @@ impl ClockState {
     /// Grass is on and no grass grows yet: as the Grass event's seeds, it is
     /// the clock's grass while it lives.
     fn bury_stranded(&mut self, x: f32) {
-        let reach = stranded::REMAINS_REACH as f32 * grass::SOIL_CELL_SIZE;
-        // A blow can throw its remains against a wall, under the frame.
         let layout = Layout::new(self.aspect_ratio());
-        let inset = layout.frame_width + reach + grass::SOIL_CELL_SIZE;
+        // The soil's cell, or the one soil made now would have.
+        let cell = self
+            .soil
+            .as_ref()
+            .map_or(grass::SOIL_CELL_SIZE, grass::SoilHabitat::cell);
+        let reach = stranded::REMAINS_REACH as f32 * cell;
+        // A blow can throw its remains against a wall, under the frame.
+        let inset = layout.frame_width + reach + cell;
         let x = x.clamp(layout.bounds_min.x + inset, layout.bounds_max.x - inset);
         self.admit_soil_where(|site| site.min.x - reach <= x && x < site.max.x + reach);
         let Some(soil) = &self.soil else {
@@ -2723,12 +2750,10 @@ impl ClockState {
             self.arena.bind_soil(soil, layout);
         }
         // So does the floor under resting residents, which keeps the layout
-        // they last fitted while they do not fit the view, and so do the
-        // world's settings.
+        // they last fitted while they do not fit the view.
         let fitted = self.arena.floor_layout(layout);
         self.arena
             .bind_floor(self.active_event.as_ref(), self.floor.geometry(fitted));
-        self.arena.bind_settings(fitted);
         // The crows' perches take the face as the step will find it, and each
         // crow's body the velocity it chose after the last step.
         if let Some(crow) = &mut self.crow_visit {
@@ -2908,7 +2933,7 @@ impl ClockState {
             return;
         }
         let layout = Layout::new(self.aspect_ratio());
-        let lift = grass::SOIL_CELL_SIZE * 0.5;
+        let lift = self.soil.as_ref().map_or(0.0, |soil| soil.cell() * 0.5);
         let (surfaces, _) = self.soil_surfaces();
         let spacing = layout.pitch * lamps::light::FLOOR_SPACING_CELLS;
         for (stretch, surface) in surfaces.iter().enumerate() {
@@ -3177,7 +3202,9 @@ impl ClockScenario {
         );
         state.apply_reading(ClockReading::new(12, 34, 0).unwrap(), false);
         let mut frame = Self::render_frame(&state);
-        frame.camera = engine_common::Camera2::new(engine_common::RenderPoint::ZERO, 320.0);
+        // Two thirds of the room's height, close in on the face.
+        let view = Layout::new(state.aspect_ratio()).room_height() / 1.5;
+        frame.camera = engine_common::Camera2::new(engine_common::RenderPoint::ZERO, view);
         frame
     }
 }

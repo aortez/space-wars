@@ -356,7 +356,7 @@ fn hardy_crow_tolerates_ten_times_the_spray_but_eventually_gets_soaked() {
         water
             .add_falling(Parcel {
                 position: crow.position + Vec2::new(0.0, crow.layout.pitch * 0.6),
-                velocity: Vec2::new(0.0, -200.0),
+                velocity: Vec2::new(0.0, -40.0),
                 volume: f64::from(crow.layout.pitch).powi(2) * 0.03,
                 duration: 1.0 / 60.0,
                 horizontal_bounds: None,
@@ -604,7 +604,7 @@ fn brief_spray_dries_but_sustained_local_spray_makes_the_crow_leave() {
     water
         .add_falling(Parcel {
             position: crow.position + Vec2::new(0.0, crow.layout.pitch * 0.6),
-            velocity: Vec2::new(0.0, -200.0),
+            velocity: Vec2::new(0.0, -40.0),
             volume: f64::from(crow.layout.pitch).powi(2) * 0.03,
             duration: 1.0 / 60.0,
             horizontal_bounds: None,

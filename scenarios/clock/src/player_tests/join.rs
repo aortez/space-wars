@@ -129,6 +129,28 @@ fn adopted_falling_preserves_trajectories_and_steps_once_during_door_opening() {
         let soil = PhysicsId::new(crate::grass::SOIL_PHYSICS_ID);
         world.collider_ids().filter(|id| id.entity == soil).count()
     };
+    let contacts = |joined: &ClockState,
+                    baseline: &ClockState,
+                    contacted: &mut std::collections::HashSet<PhysicsId>| {
+        // A flap can change the pile enough that a bar contacts it
+        // only in the baseline. Free flight requires both paths clear.
+        for world in [
+            joined.arena.world(),
+            baseline
+                .active_event
+                .as_ref()
+                .and_then(|event| event.own_world()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for id in world.collider_ids() {
+                if world.surface_contacts(id).next().is_some() {
+                    contacted.insert(id.entity);
+                }
+            }
+        }
+    };
     let mut free_flight_samples = 0;
     let mut contacts_kept = 0;
     // Soil keeps the arena as a resident once it has material. The event's
@@ -174,12 +196,7 @@ fn adopted_falling_preserves_trajectories_and_steps_once_during_door_opening() {
             }
             let mut contacted = std::collections::HashSet::new();
             for step in 0..35 {
-                let world = joined.arena.world().unwrap();
-                for id in world.collider_ids() {
-                    if world.surface_contacts(id).next().is_some() {
-                        contacted.insert(id.entity);
-                    }
-                }
+                contacts(&joined, &baseline, &mut contacted);
                 tick(&mut baseline, &[]);
                 tick(&mut joined, &[]);
                 assert_eq!(
@@ -193,12 +210,7 @@ fn adopted_falling_preserves_trajectories_and_steps_once_during_door_opening() {
                 if soil && step > 0 {
                     continue;
                 }
-                let world = joined.arena.world().unwrap();
-                for id in world.collider_ids() {
-                    if world.surface_contacts(id).next().is_some() {
-                        contacted.insert(id.entity);
-                    }
-                }
+                contacts(&joined, &baseline, &mut contacted);
                 for (a, b) in joined.segments.iter().zip(&baseline.segments) {
                     // Free flight proves momentum and one gravity step survive
                     // handoff. Physical flaps introduce new contacts and solver
@@ -218,9 +230,7 @@ fn adopted_falling_preserves_trajectories_and_steps_once_during_door_opening() {
                     ) = (&a.representation, &b.representation)
                     {
                         free_flight_samples += 1;
-                        // Equivalent gravity is factored as g * body scale on
-                        // portrait layouts. Bound accumulated free-flight
-                        // rounding differences well below a pixel.
+                        // Bound accumulated free-flight rounding below a pixel.
                         let tolerance = if step == 0 {
                             0.0001
                         } else {

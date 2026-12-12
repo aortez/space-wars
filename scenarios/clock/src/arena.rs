@@ -55,7 +55,7 @@ use crate::{
     },
     floor::{FloorGeometry, responsive::ResponsiveFloor},
     grass::{MAX_SOIL_BODIES, MAX_SOIL_CHUNK_COLLIDERS, SoilHabitat},
-    layout::Layout,
+    layout::{FACE_WIDTH_UNITS, Layout},
 };
 
 // The arena publishes its counts, refusals and remaps as they are.
@@ -119,16 +119,6 @@ impl Owner {
                 | Self::Chess
                 | Self::Event(ClockEventKind::Falling)
         )
-    }
-
-    /// An owner that brings no world of its own, so the world keeps the
-    /// settings it would be built with while only such owners hold it.
-    fn worldless(self) -> bool {
-        self.resident()
-            || matches!(
-                self,
-                Self::Spider | Self::Crow | Self::Stranded | Self::Chess
-            )
     }
 
     /// Whether the entity `id` is one of this owner's.
@@ -476,21 +466,19 @@ impl PanelAuthority {
     }
 }
 
-/// How hard the ground pulls in the room at `layout`, in its units a second
-/// squared: the world scale's [`engine_rapier::SURFACE_GRAVITY`] at a meter of
-/// `layout`. Every arena world pulls at it, whoever holds it.
-pub(crate) fn gravity(layout: Layout) -> f32 {
-    engine_rapier::SURFACE_GRAVITY * layout.meter()
+/// How hard the ground pulls in the room, in meters a second squared: the
+/// world scale's [`engine_rapier::SURFACE_GRAVITY`], on every display. Every
+/// arena world pulls at it, whoever holds it.
+pub(crate) fn gravity(_layout: Layout) -> f32 {
+    engine_rapier::SURFACE_GRAVITY
 }
 
 /// The settings every arena world is built with, whoever builds it: the
-/// room's gravity, and a meter of `layout` as the solver's length unit. The
-/// world keeps them, whoever holds it, until resting residents fit a new
-/// layout.
+/// room's gravity, and a meter as the solver's length unit.
 pub(crate) fn mechanics_config(layout: Layout) -> PhysicsWorldConfig {
     PhysicsWorldConfig {
         gravity: Vec2::new(0.0, -gravity(layout)),
-        length_unit: layout.meter(),
+        length_unit: 1.0,
         max_ccd_substeps: 2,
         collect_events: false,
         ..PhysicsWorldConfig::default()
@@ -810,14 +798,14 @@ impl ClockArena {
     /// The arena's part of a resize to `floor`'s layout from `previous`, once
     /// visits and events have finished and only residents hold it. A resting
     /// resident that lies beyond the new view's edges moves in just far
-    /// enough to lie within them, keeping its height, angle and motion, so
-    /// the world creates, heals and resets nothing. The world takes the new
-    /// layout's gravity, and the solver's length unit becomes its meter, as a
-    /// world built for it would have. Soil keeps its own coordinates and
+    /// enough to lie within them, and one whose bottom lies under the face
+    /// rests on the floor and rises or sinks as far as the floor does. Each
+    /// keeps its angle and motion, so the world creates, heals and resets
+    /// nothing. What lies on the face stays. Soil keeps its coordinates and
     /// accounts what a narrower view loses.
     ///
-    /// A resident that could only come in by landing in another resident or
-    /// in `floor`, or that is wider than the view, cannot come in that way.
+    /// A resident that could only move by landing in another resident, in
+    /// `floor` or in the face, or that is wider than the view, cannot move.
     /// The arena then declines the remap and keeps the world exactly as it
     /// was, with the floor of the layout its residents last fitted. The view
     /// shows the part of that world within its bounds, and the arena takes no
@@ -833,7 +821,12 @@ impl ClockArena {
             "a resize finishes visits and events first: {:?}",
             self.owners
         );
-        // Each resting body's box, and how far it moves to lie within the view.
+        // The floor the residents rest on, and how far the new one lies above
+        // it.
+        let rested = self.fitted.unwrap_or(previous);
+        let rise = layout.floor_y - rested.floor_y;
+        // Each resting body's box, and how far it moves to lie within the view
+        // and on the floor.
         let mut bodies = Vec::new();
         let mut fits = true;
         for owner in self.owners.iter().filter(|owner| owner.rests()) {
@@ -844,12 +837,17 @@ impl ClockArena {
                         continue;
                     };
                     fits &= max.x - min.x <= layout.bounds_max.x - layout.bounds_min.x;
-                    let shift = if min.x < layout.bounds_min.x {
+                    let across = if min.x < layout.bounds_min.x {
                         layout.bounds_min.x - min.x
                     } else {
                         (layout.bounds_max.x - max.x).min(0.0)
                     };
-                    bodies.push((body, min, max, shift));
+                    let up = if min.y < rested.face_origin.y {
+                        rise
+                    } else {
+                        0.0
+                    };
+                    bodies.push((body, min, max, Vec2::new(across, up)));
                 }
             }
         }
@@ -860,37 +858,40 @@ impl ClockArena {
             a_max.x.min(b_max.x) - a_min.x.max(b_min.x) > slack
                 && a_max.y.min(b_max.y) - a_min.y.max(b_min.y) > slack
         };
-        let landed = |&(_, min, max, shift): &(BodyId, Vec2, Vec2, f32)| {
-            let shift = Vec2::new(shift, 0.0);
-            (min + shift, max + shift)
-        };
+        let landed =
+            |&(_, min, max, shift): &(BodyId, Vec2, Vec2, Vec2)| (min + shift, max + shift);
         let slabs: Vec<_> = floor.support().collect();
+        let [face_bottom, face_top] = layout.digit_band();
+        let face = (
+            Vec2::new(layout.face_origin.x, face_bottom),
+            Vec2::new(
+                layout.face_origin.x + FACE_WIDTH_UNITS * layout.pitch,
+                face_top,
+            ),
+        );
         // Each body that moves lands clear of the floor and of every body that
-        // moves otherwise. Bodies that move together, as a stack does, keep
-        // their places to each other. Boxes stand in for shapes, so a remap
-        // can decline balls that would have come in clear, but never lands
-        // one in another.
-        fits &= bodies.iter().filter(|body| body.3 != 0.0).all(|moving| {
-            let place = landed(moving);
-            !slabs.iter().any(|slab| meet(place, *slab))
-                && !bodies
-                    .iter()
-                    .any(|other| other.3 != moving.3 && meet(place, landed(other)))
-        });
+        // moves otherwise, and one that moves with the floor clear of the face.
+        // Bodies that move together, as a stack does, keep their places to
+        // each other. Boxes stand in for shapes, so a remap can decline balls
+        // that would have come in clear, but never lands one in another.
+        fits &= bodies
+            .iter()
+            .filter(|body| body.3 != Vec2::ZERO)
+            .all(|moving| {
+                let place = landed(moving);
+                !slabs.iter().any(|slab| meet(place, *slab))
+                    && (moving.3.y == 0.0 || !meet(place, face))
+                    && !bodies
+                        .iter()
+                        .any(|other| other.3 != moving.3 && meet(place, landed(other)))
+            });
         let remap = if fits {
             let mut moved = 0;
-            for &(body, _, _, shift) in bodies.iter().filter(|body| body.3 != 0.0) {
+            for &(body, _, _, shift) in bodies.iter().filter(|body| body.3 != Vec2::ZERO) {
                 let motion = world.motion(body).expect("a resting resident's body");
-                assert!(world.set_pose(
-                    body,
-                    motion.position + Vec2::new(shift, 0.0),
-                    motion.angle,
-                    false
-                ));
+                assert!(world.set_pose(body, motion.position + shift, motion.angle, false));
                 moved += 1;
             }
-            let config = mechanics_config(layout);
-            assert!(world.set_gravity(config.gravity) && world.set_length_unit(config.length_unit));
             self.fitted = None;
             if moved == 0 {
                 Remap::Exact
@@ -902,6 +903,12 @@ impl ClockArena {
             Remap::Declined
         };
         self.last_remap = Some(remap);
+        if !matches!(remap, Remap::Declined) {
+            // The residents rest on the new floor now, so the world has it at
+            // once, not only from the next tick's binding: a resize that moves
+            // the floor leaves the old one where the residents have gone.
+            self.bind_floor(None, floor);
+        }
         remap
     }
 
@@ -950,21 +957,6 @@ impl ClockArena {
         }
         if let Some(Support::Panels(floor)) = support {
             floor.move_panels_at(world, ids::canonical::ARENA_FLOOR.start);
-        }
-    }
-
-    /// While only residents, the spider and the crow hold the arena, its
-    /// world has the settings they would build it with: the room's gravity
-    /// and a meter as its length unit, both of `layout`, the one they last
-    /// fitted. The run calls this once per tick that moves time, just before
-    /// the arena's step.
-    pub fn bind_settings(&mut self, layout: Layout) {
-        let Some(world) = &mut self.world else {
-            return;
-        };
-        if self.owners.iter().all(|owner| owner.worldless()) {
-            let config = mechanics_config(layout);
-            assert!(world.set_gravity(config.gravity) && world.set_length_unit(config.length_unit));
         }
     }
 
@@ -1312,11 +1304,9 @@ mod tests {
 
     #[test]
     fn a_resize_brings_residents_in_together_or_keeps_the_world_as_it_was() {
-        let (wide, narrow, narrower) = (
-            Layout::new(800.0 / 480.0),
-            Layout::new(1.0),
-            Layout::new(0.5),
-        );
+        // Every view from 5:9 to 9:4 is 136 m wide, so the views narrow here
+        // from the 4:1 strip's 242 m.
+        let (wide, narrow, narrower) = (Layout::new(4.0), Layout::new(3.0), Layout::new(1.0));
         let mut arena = ClockArena::default();
         assert_eq!(
             arena.remap(FloorGeometry::closed(narrow), wide),
@@ -1327,23 +1317,27 @@ mod tests {
         arena.claim_resident(Owner::Fixture(0), wide);
         // One box resting on another, overlapping it, both beyond the right
         // edge of the narrower view. They move together.
-        let half = Vec2::new(10.0, 10.0);
-        let lower = resident_box(&mut arena, 0, Vec2::new(300.0, 0.0), half);
-        let upper = resident_box(&mut arena, 1, Vec2::new(300.0, 15.0), half);
+        let half = Vec2::new(2.0, 2.0);
+        let lower = resident_box(&mut arena, 0, Vec2::new(100.0, 0.0), half);
+        let upper = resident_box(&mut arena, 1, Vec2::new(100.0, 3.0), half);
         assert_eq!(
             arena.remap(FloorGeometry::closed(narrow), wide),
             Remap::Clamped { moved: 2 }
         );
         let world = arena.world().expect("the world");
         let at = |body| world.motion(body).expect("a resident").position;
-        assert_eq!(
-            (at(lower), at(upper)),
-            (Vec2::new(230.0, 0.0), Vec2::new(230.0, 15.0))
-        );
+        let edge = narrow.bounds_max.x - half.x;
+        for (body, y) in [(lower, 0.0), (upper, 3.0)] {
+            assert!(
+                at(body).distance_to(Vec2::new(edge, y)) < 1e-4,
+                "{:?}",
+                at(body)
+            );
+        }
         assert!(!arena.layout_incompatible());
 
         // A resident wider than the view cannot come in, so nothing moves.
-        let wide_box = resident_box(&mut arena, 2, Vec2::new(0.0, 100.0), Vec2::new(130.0, 5.0));
+        let wide_box = resident_box(&mut arena, 2, Vec2::new(0.0, 20.0), Vec2::new(75.0, 1.0));
         let poses = |arena: &ClockArena| {
             let world = arena.world().expect("the world");
             [lower, upper, wide_box].map(|body| world.motion(body).expect("a resident").position)
@@ -1370,7 +1364,7 @@ mod tests {
         // A further resize that still does not fit keeps the layout the
         // residents last fitted.
         assert_eq!(
-            arena.remap(FloorGeometry::closed(Layout::new(0.4)), narrower),
+            arena.remap(FloorGeometry::closed(Layout::new(0.6)), narrower),
             Remap::Declined
         );
         assert_eq!(
@@ -1382,6 +1376,63 @@ mod tests {
         arena.release(Owner::Fixture(0));
         assert!(!arena.layout_incompatible());
         assert_eq!(arena.admissible(&[Owner::Soil, Owner::Visit]), Ok(()));
+    }
+
+    #[test]
+    fn a_resize_that_moves_the_floor_carries_what_rests_on_it() {
+        // A shorter room has its floor higher: the HyperPixel's floor lies
+        // above the cabinet's, and the 4:1 strip's above that.
+        let (before, raised, higher) = (
+            Layout::new(4.0 / 3.0),
+            Layout::new(800.0 / 480.0),
+            Layout::new(4.0),
+        );
+        let mut arena = ClockArena::default();
+        arena.claim_resident(Owner::Soil, before);
+        arena.claim_resident(Owner::Fixture(0), before);
+        // A stack of two boxes 12 m tall on the floor under the face, and a
+        // box on the face.
+        let half = Vec2::new(2.0, 2.0);
+        let lower = resident_box(&mut arena, 0, Vec2::new(0.0, before.floor_y + 2.01), half);
+        let upper = resident_box(
+            &mut arena,
+            1,
+            Vec2::new(0.0, before.floor_y + 8.0),
+            Vec2::new(2.0, 4.2),
+        );
+        let on_face = resident_box(
+            &mut arena,
+            2,
+            Vec2::new(0.0, before.digit_band()[1] + 2.0),
+            half,
+        );
+        let poses = |arena: &ClockArena| {
+            let world = arena.world().expect("the world");
+            [lower, upper, on_face].map(|body| world.motion(body).expect("a resident").position)
+        };
+        let start = poses(&arena);
+        assert_eq!(
+            arena.remap(FloorGeometry::closed(raised), before),
+            Remap::Clamped { moved: 2 }
+        );
+        let rise = Vec2::new(0.0, raised.floor_y - before.floor_y);
+        assert_eq!(
+            poses(&arena),
+            [start[0] + rise, start[1] + rise, start[2]],
+            "the stack rises with the floor, and the face keeps its box"
+        );
+        assert!(!arena.layout_incompatible());
+
+        // A floor that would lift the stack into the face cannot carry it, so
+        // nothing moves, and the residents keep the floor they rest on.
+        let carried = poses(&arena);
+        assert_eq!(
+            arena.remap(FloorGeometry::closed(higher), raised),
+            Remap::Declined
+        );
+        assert_eq!(poses(&arena), carried);
+        assert!(arena.layout_incompatible());
+        assert_eq!(arena.floor_layout(higher).floor_y, raised.floor_y);
     }
 
     /// Debug builds catch a claim nobody admitted.

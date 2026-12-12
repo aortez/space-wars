@@ -134,7 +134,7 @@ pub(super) fn render(frame: &mut RenderFrame, magpie: &Magpie, layout: Layout) {
                 fill: Some(Fill::new(coins::COIN_FILL)),
                 stroke: Some(Stroke::new(
                     coins::COIN_EDGE,
-                    (layout.pitch * 0.045).max(0.8),
+                    (layout.pitch * 0.045 / layout.room_unit()).max(0.8),
                 )),
             }),
         );

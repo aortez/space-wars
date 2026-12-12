@@ -14,8 +14,8 @@ use crate::{
 };
 
 /// How Falling's bars and AM/PM letters leave the face to fall at the room's
-/// pull: up to this fast sideways and between these speeds upward, in room
-/// units a second, up to this fast spinning, in radians a second, and damped
+/// pull: up to this fast sideways and between these speeds upward, in the
+/// room's own units a second, `Layout::room_unit`, up to this fast spinning, in radians a second, and damped
 /// at these rates a second. They are those of the room's old pull, 85 m/s²
 /// on the cabinet, slowed by sqrt(85 / 18), 2.17, so the bars' paths keep
 /// their shapes there at the world's 18 m/s². Another display's room slows
@@ -135,12 +135,12 @@ fn insert_slab(
 pub(crate) fn insert_walls(world: &mut PhysicsWorld, layout: Layout, first: u64) {
     let walls = [
         (
-            Vec2::new(layout.bounds_min.x - 20.0, layout.bounds_min.y),
-            Vec2::new(layout.bounds_min.x, layout.bounds_max.y + 100.0),
+            Vec2::new(layout.bounds_min.x - 4.25, layout.bounds_min.y),
+            Vec2::new(layout.bounds_min.x, layout.bounds_max.y + 21.3),
         ),
         (
             Vec2::new(layout.bounds_max.x, layout.bounds_min.y),
-            Vec2::new(layout.bounds_max.x + 20.0, layout.bounds_max.y + 100.0),
+            Vec2::new(layout.bounds_max.x + 4.25, layout.bounds_max.y + 21.3),
         ),
     ];
     for (index, (min, max)) in walls.into_iter().enumerate() {
@@ -166,6 +166,7 @@ impl FallingBodies {
                 .sum::<usize>();
         world.reserve(lit.count() + letters.len(), collider_count, 0);
         let pace = layout.room_pace();
+        let unit = layout.room_unit();
         for segment in segments.iter_mut().filter(|segment| segment.lit) {
             let id = body_id(segment.id);
             let position = layout.segment_center(segment.id);
@@ -191,7 +192,8 @@ impl FallingBodies {
                     linear_velocity: Vec2::new(
                         rng.random_range(-LAUNCH_SIDEWAYS..LAUNCH_SIDEWAYS),
                         rng.random_range(LAUNCH_UP)
-                    ) * pace,
+                    ) * pace
+                        * unit,
                     angular_velocity: rng.random_range(-LAUNCH_SPIN..LAUNCH_SPIN) * pace,
                     linear_damping: LINEAR_DAMPING * pace,
                     angular_damping: ANGULAR_DAMPING * pace,
@@ -233,7 +235,8 @@ impl FallingBodies {
                     linear_velocity: Vec2::new(
                         rng.random_range(-LAUNCH_SIDEWAYS..LAUNCH_SIDEWAYS),
                         rng.random_range(LAUNCH_UP)
-                    ) * pace,
+                    ) * pace
+                        * unit,
                     angular_velocity: rng.random_range(-LAUNCH_SPIN..LAUNCH_SPIN) * pace,
                     linear_damping: LINEAR_DAMPING * pace,
                     angular_damping: ANGULAR_DAMPING * pace,

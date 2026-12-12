@@ -27,8 +27,36 @@ dimly for it (#634).
 
 The fixed four-slot digit face is centered on both screen axes. Empty leading
 hour slots keep their position in 12-hour mode, so a reading change does not
-recenter the clock. AM/PM remains just below the face's right edge. Digit cell
-sizes and horizontal spacing retain the previous responsive size budget.
+recenter the clock. AM/PM remains just below the face's right edge.
+The room uses [Spacewars' meters, tonnes and seconds](design/world-scale.md).
+The solver's length unit is 1 m and gravity is 18 m/s². One digit block is
+4 m across. The face spans 120 × 36 m on every display. The camera shows the
+whole room, leaving at least 6% of the width on each side of the face and
+enough height for the frame, letters and visitors.
+
+| Display | Width (m) | Height (m) |
+| --- | ---: | ---: |
+| Cabinet (4:3) | 136.36 | 102.27 |
+| HyperPixel (5:3) | 136.36 | 81.82 |
+| Widescreen (16:9) | 136.36 | 76.70 |
+| Portrait (3:5) | 136.36 | 227.27 |
+| Strip (4:1) | 242.42 | 60.61 |
+
+Compare the same duck visit on the [cabinet](screenshots/clock/meters-cabinet.png),
+[in portrait](screenshots/clock/meters-portrait.png) and
+[on a strip](screenshots/clock/meters-strip.png). The duck has a radius of
+1.36 m in all three rooms.
+
+The rails and hinged doors are 2.25 m thick. The floor drain opens to
+6.8 m across. A soil cell is 0.426 m on a side, so the standard floor takes
+320 columns of three cells each. When a resize moves the floor, soil and
+residents resting on it move with it. Residents on the face stay there.
+A resize that would force residents into one another or into the face
+keeps the last floor they fit until there is room again.
+
+The renderer measures strokes against a view 480 logical pixels high.
+Diagnostic positions ending in `_milli` are millimeters and velocities are
+millimeters per second. Fractions such as the door opening remain thousandths.
 
 A shaded header and wooden base occupy the top and bottom **8%** of the display.
 The floor was previously 16% high; its actual surface, colliders, course anchors
@@ -558,7 +586,7 @@ time keeps the day. The room's own dim light of 50 stays on under theirs.
 A lamp's light enters the room under its head, half a rail width below the top
 band, so the ceiling the spider spins across that band does not hide it. Its
 steady light goes every way, at full sun (1000) where it enters, falling off
-gently to nothing 3000 world units away. As the lamp narrows into a spotlight,
+gently to nothing 639 m away. As the lamp narrows into a spotlight,
 that share of its light goes into a cone along the beam it draws instead:
 whole within 40% of the beam's half angle and fading to nothing at its edge, so
 the plants in the pool get it and the rest of its side gets less. A flare past
@@ -567,11 +595,11 @@ plants' light model shades the lamps' light as it does the sun's: the digits,
 the colon and the meridiem label, the actors, the soil and anything else solid
 between a plant and the lamp block it (see [shared direct lighting](lighting.md)).
 
-By day a resting lamp gives the grass in the corridor on its side the 500 or
-more that a full patch needs to pay its way. With the room's light its shoots
-read 760 to 806 at 800×480, 4:3, 4.0 and 0.25, and up to 1000 where the other
-lamp's light reaches past the face too. So a patch the ceiling planted outlives
-the ceiling: in the 12:34 reference at 800×480 every one of its 18 shoots keeps
+By day, with a clear path, the resting lamp and room light together give the
+grass along its corridor at least the 500 a full patch needs on the cabinet,
+HyperPixel and portrait displays. A very tall room can put the floor beyond
+that threshold. On a 1:4 display the light travels over 540 m to the floor.
+In the original lighting measurements, in the 12:34 reference at 800×480 every one of its 18 shoots keeps
 full health for four minutes after the ceiling closes, where without the lamps
 they are all gone within three ([sunlight opportunity](clock-ceiling.md)). In
 a one-off run on for two hours at 12:34, the patch stayed as it was when the
@@ -966,7 +994,7 @@ The string runs from one side rail to the other just under the canopy. It is
 tied to each rail and pinned to the wall between swags by small clips, so it
 never moves. Nothing of it touches the canopy, so neither the spider's hatch
 nor the ceiling's openings, which come and go there, ever leave it hanging
-from a hole. Its swags are about seven rail widths wide and 1.4 deep, with
+from a hole. Its swags are about seven rail widths wide and up to 1.4 deep, with
 three bulbs to a swag, red, gold, green and blue in turn. A room gets 2 to 16
 swags, so the string draws at most 16 wires, 15 clips and 48 bulbs. Each bulb
 is a three-step glow, a socket, the bulb and its hot core, so the string adds
@@ -1204,11 +1232,11 @@ cooldown; deliberate previews may bypass reuse delays.
 The hills span the entire inner clock width, with a cell size independent of
 that width. The tanks are their own size on every display, at the camera's
 scale of a digit block to 4 m. Scorched Earth's hills crest at most 12.1 m over
-the floor, and Tanks needs them wholly under its field's top, 4 world units
+the floor, and Tanks needs them wholly under its field's top, 0.85 m
 under the face's underside. The face's underside stands 25 m over the floor on
 the cabinet, 16.4 m on the HyperPixel, 14.2 m at 16:9 and 77.5 m in portrait. A
 display wider than about 1.86:1, such as 2:1 or 4:1, has no Tanks, nor does one
-of 1:4 or narrower, where a meter would come to under 0.75 world units. The
+whose room is taller than 640 m, as at 1:4. The
 battlefield is drawn behind the face, up to the canopy. A tank on one of the
 higher crests can reach over the field's top on the HyperPixel and at 16:9, and
 one that reaches the face passes behind the digits, hidden by their cells and
@@ -5138,9 +5166,8 @@ The course fades over that half second and keeps the
 last outcome until the fixed 68-second visit envelope ends. Rain/Falling/Meltdown
 retain their course/material until their own cleanup. Resize finishes both the
 visit and the event, and restart ends the run; compatible previews preserve the
-visit. Narrow
-layouts scale the duck and jump height down; wider layouts increase running
-speed and horizontal course spacing while keeping the action below the face.
+visit. The visiting duck has a fixed radius of
+1.36 m. Wider rooms increase running speed and horizontal course spacing.
 
 The duck's moves were made for a pull of 50 of its radii a second squared, at
 which it moves at its full pace. At the room's pull, 18 m/s², they keep their
@@ -5148,10 +5175,8 @@ shape and slow as a fall does, as those of the
 [duck at the board](#the-duck-at-the-board) do: its speeds go as the square
 root of the pull, its accelerations as the pull, and its stunts' windows, its
 doors' swings while it is in, the reach of its plans and a player's dive last
-as long in its own time. Its radius is 1.36 m on the three displays, where it
-moves at 0.51 of its full pace, so the visit and the wait for its exit, made as
-35 s and 20 s at its full pace, last 68 s and 39 s on every display; a smaller
-duck, as at 4:1, moves faster and has more of its own time. Its plans check an
+as long in its own time. It moves at 0.51 of its full pace, so the visit and the wait for its exit, made as
+35 s and 20 s at its full pace, last 68 s and 39 s on every display. Its plans check an
 arc as often along it as at its full pace. The entrance's opening, the fades
 and the reset keep their ticks, and once the duck has gone its doors close as
 fast as at its full pace.
@@ -6414,8 +6439,7 @@ Its module comment states the rules, and `arena_contract.rs` holds them:
   builds the world and the last to let go takes it away. Each owner's bodies
   take identities from its own ranges in `arena::ids::canonical`, and an owner
   that lets go takes only those. The world pulls at the world scale's
-  18 m/s² in the room's meters, and the solver's length unit is a meter of
-  the room, whoever holds it.
+  18 m/s², and the solver's length unit stays at 1 m across handoffs and resizes.
 - **Claims are bounded.** Each owner declares a budget of bodies, colliders
   and joints. The arena holds at most **289 bodies / 321 colliders** and one
   joint, the spider's line: a visit, the largest event, a crow visit, a
