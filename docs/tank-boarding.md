@@ -163,27 +163,38 @@ within the crew compartment.
 
 ## Player bots
 
-The guard can drive a tank, but the player bots cannot board one yet.
-`MissionObservationV1.tanks` lists live tanks, including occupied ones. An
-opponent riding in one drops out of the pilot and combat target lists, so
-the bots cannot tell who is driving it. The learned flight bot shares the
-mission planner with the scripted bots. Its trained policies fly transfer
-and climb legs.
+The two-seat `spacewars-tank-control` lab uses the player controllers in
+Spacewars settings. Choose **Human** for either seat you want to drive.
+Choose **Legacy bot** for one seat and **Learned flight bot v1** for the other
+to watch them make the same trip. Both seats default to Human.
 
-After the [shared tank](https://github.com/aortez/space-wars/issues/766)
-settles, use the two-seat lab to test both kinds of player bot before the
-ordinary match offers tanks.
+Each bot waits for its ship to land, gets out and walks to a clear hatch on
+its own tank. It lets a pending boarding request finish. Once aboard, it drives
+away from the ship for one second, pans toward 60° on the right and adjusts
+power to 34. It brakes, waits for the exit to clear and gets out. If the tank
+stands between the pilot and the ship, the pilot jumps over it. The guard
+takes over on exit. The pilot walks back to the ship, boards it and resumes
+its regular mission.
 
-1. Let both bots recognize an occupied tank and its pilot as one opponent.
-   Give a pilot the same hatch, seat, speed, turret, power and exit readings
-   a human gets. Keep the parked ship distinct.
-2. Start with a scripted trip from a ship through boarding, driving and
-   returning control to the guard. Use the pilot's transfer action and
-   `SurfaceTankAction` so the usual brakes, release checks and limits apply.
-3. Run the same trip with the learned flight bot. Compare the two on the
-   same seeds, including blocked hatches, loose ground and losing a vehicle.
-   Use the scripted trip as the baseline for a trained tank policy. Keep
-   existing flight checkpoints usable and check matches without tanks too.
+Both bots use the same scripted ground decisions. The learned flight stack
+flies transfer and climb legs only. This short trip exercises the handoff
+without a flight leg. Choosing targets, firing from the tank and training a
+tank policy are future work. In ordinary matches the bots still plan their
+usual missions. Outpost production in #233 will supply player tanks.
+
+`MissionObservationV1.tanks` records who holds each seat. A braking request
+leaves the pilot on foot. Once the pilot boards, the opponent and combat
+target refer to the same tank by ID and share its motion and armor. The
+parked ship keeps its own position and entrances. A pilot can see the two
+clear hatch floors, signed speed, turret orientation and power of a friendly
+tank. The transfer reading identifies the selected tank, so ship recovery
+can keep walking when the nearest usable hatch belongs to a tank.
+
+To replay both seats on round and angular ground for seeds 42 and 43, run
+`cargo test --locked -p spacewars-ai --lib tank_trip`. The test compares
+return ticks between the scripted and learned flight configurations. For a
+mixed human and bot game, the client test is
+`cargo test --locked -p engine-client --bin engine-client tank_lab_bots`.
 
 ## Code
 

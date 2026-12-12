@@ -203,7 +203,7 @@ impl MaterialMissionPilot {
                 })
             {
                 let t = self.capture.as_ref().unwrap().telemetry();
-                if p.transfer == scenario_spacewars::surface_sortie::TransferResult::Ready
+                if p.ship_transfer_ready()
                     && t.goal == crate::tactical_sortie::TacticalGoal::Surface
                     && t.landing.landed_tick.is_some()
                 {
@@ -301,6 +301,7 @@ mod tests {
                             motion: p.ship,
                             health: 100.0,
                             health_fraction: 1.0,
+                            tank: None,
                             ship_form: Some(ShipForm::Ship),
                             visible: true,
                             ground_occluded: false,

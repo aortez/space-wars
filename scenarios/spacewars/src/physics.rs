@@ -1426,6 +1426,17 @@ impl SpacewarsPhysics {
         direction: Vec2,
         max_distance: f32,
     ) -> Option<LaserTrace> {
+        self.trace_sight(ship_entity(shooter), origin, direction, max_distance)
+    }
+
+    /// A sight line ignores only the observing body and its assembly.
+    pub(super) fn trace_sight(
+        &self,
+        observer: PhysicsId,
+        origin: Vec2,
+        direction: Vec2,
+        max_distance: f32,
+    ) -> Option<LaserTrace> {
         let hit = self.world.cast_ray(
             origin,
             direction,
@@ -1434,7 +1445,7 @@ impl SpacewarsPhysics {
                 solid: false,
                 include_sensors: false,
                 collision_groups: LASER_GROUPS,
-                exclude_entity: Some(ship_entity(shooter)),
+                exclude_entity: Some(observer),
             },
         )?;
         Some(LaserTrace {

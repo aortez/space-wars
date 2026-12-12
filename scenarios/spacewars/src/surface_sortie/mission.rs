@@ -136,6 +136,11 @@ pub const MISSION_TANK_SIGHT: f32 = 260.0;
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct MissionTank {
     pub id: crate::tanks::TankId,
+    /// A braking request holds the seat without moving the pilot into it.
+    pub lease: TankLease,
+    /// Local controls and hatch floors are only for the tank's own side.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub station: Option<TankStation>,
     /// Whether the tank opposes the seat. A government's tanks oppose both
     /// seats.
     pub hostile: bool,
@@ -147,9 +152,8 @@ pub struct MissionTank {
     pub mount: Vec2,
     /// Out of a full tank's health.
     pub health_fraction: f32,
-    /// Whether the first solid along the line from the seat's ship to the
-    /// chassis is the tank. Asked only while the seat is aboard a ship whose
-    /// queries are ready, within [`MISSION_TANK_SIGHT`] of the tank.
+    /// A crewed opponent shares the combat target's first-solid sight line.
+    /// Other tanks are surveyed from the ship within [`MISSION_TANK_SIGHT`].
     pub visible: bool,
 }
 
@@ -157,6 +161,21 @@ pub struct MissionTank {
 pub struct MissionOpponent {
     pub owner: PlayerId,
     pub motion: PilotMotion,
+    /// A reference to the same defender in the tank list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tank: Option<TankId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct TankStation {
+    /// Clear ground at the two hatches. Only the transfer gate gives permission.
+    pub hatches: [Option<Vec2>; 2],
+    /// Signed hull speed along the chassis relative to the moving surface.
+    pub speed: f32,
+    /// Radians above the horizontal, on the side named by facing.
+    pub elevation: f32,
+    pub facing: f32,
+    pub power: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -639,7 +658,7 @@ impl SurfaceSortieState {
                 .unwrap()
                 .vehicle_continuation = Some(continuation);
         }
-        let tanks = self.mission_tanks(player, &local.combat.recovery.flight.pilot);
+        let tanks = self.mission_tanks(player, &local.combat);
         MissionObservationV1 {
             destination_cover: request
                 .destination_cover
@@ -658,11 +677,8 @@ impl SurfaceSortieState {
                 radius: self.world.config.universe_radius as f32,
             },
             opponent: self.pilots.iter().find_map(|other| {
-                // The bots have no answer to a tank yet, so an opponent in one
-                // is none to them, as it is no combat target.
                 if other.owner == self.pilots[player].owner
                     || other.vitals.is_some_and(|v| !v.alive())
-                    || other.tank().is_some()
                 {
                     return None;
                 }
@@ -672,6 +688,7 @@ impl SurfaceSortieState {
                 let motion = self.world.physics.world.motion(self.occupied_body(other))?;
                 Some(MissionOpponent {
                     owner: other.owner,
+                    tank: other.tank(),
                     motion: PilotMotion {
                         position: motion.position,
                         velocity: motion.linear_velocity,
@@ -684,8 +701,13 @@ impl SurfaceSortieState {
         }
     }
 
-    /// The live tanks as seat `player`, observed as `pilot`, sees them.
-    fn mission_tanks(&self, player: usize, pilot: &pilot::PilotObservationV1) -> Vec<MissionTank> {
+    /// The live tanks as seat `player` sees them.
+    fn mission_tanks(
+        &self,
+        player: usize,
+        combat: &combat::CombatObservationV2,
+    ) -> Vec<MissionTank> {
+        let pilot = &combat.recovery.flight.pilot;
         let forces = self.surface_force_observations();
         let owner = self.pilots[player].owner;
         let aboard = pilot.queries_ready
@@ -697,30 +719,55 @@ impl SurfaceSortieState {
                 let tank = self.world.tank_snapshot(id)?;
                 let chassis = tank.assembly.chassis;
                 let delta = chassis.position - pilot.ship.position;
-                let visible = aboard
-                    && delta.length() > 0.01
-                    && delta.length() <= MISSION_TANK_SIGHT
-                    && self
-                        .world
-                        .physics
-                        .cast_laser(
-                            pilot.vehicle.0,
-                            pilot.ship.position,
-                            delta.normalized(),
-                            delta.length(),
-                        )
-                        .is_some_and(|hit| {
-                            matches!(
-                                hit.target,
-                                Some(physics::MechanicalEntity::Tank(entity))
-                                    if crate::tanks::TankId::of_entity(entity) == Some(id)
+                // The occupied hull has already had its first-solid ray.
+                let visible = if let Some(target) = combat.target.filter(|t| t.tank == Some(id)) {
+                    target.visible
+                } else {
+                    aboard
+                        && delta.length() > 0.01
+                        && delta.length() <= MISSION_TANK_SIGHT
+                        && self
+                            .world
+                            .physics
+                            .cast_laser(
+                                pilot.vehicle.0,
+                                pilot.ship.position,
+                                delta.normalized(),
+                                delta.length(),
                             )
-                        });
+                            .is_some_and(|hit| {
+                                hit.target == Some(physics::MechanicalEntity::Tank(id.entity()))
+                            })
+                };
                 let force = surface_forces::SurfaceForceId::Ground(
                     engine_rapier::world::PhysicsId::new(id.entity()),
                 );
+                let station = (tank.allegiance == Allegiance::Player(owner)).then(|| {
+                    let hatches = if pilot.queries_ready {
+                        self.tank_hatches(id, Some(pilot_physics_id(owner)))
+                            .map(|(_, hits)| hits.map(|h| h.map(|hit| hit.point)))
+                            .unwrap_or_default()
+                    } else {
+                        [None; 2]
+                    };
+                    let planet = self
+                        .nearest_planet(chassis.position)
+                        .unwrap_or(pilot.planet.index);
+                    let frame = motion::SurfaceFrame::read(&self.world.physics, planet);
+                    let relative =
+                        chassis.linear_velocity - motion::point_velocity(frame, chassis.position);
+                    TankStation {
+                        hatches,
+                        speed: relative.dot(Vec2::X.rotate_radians(chassis.angle)),
+                        elevation: tank.command.elevation,
+                        facing: tank.command.facing,
+                        power: tank.command.power,
+                    }
+                });
                 Some(MissionTank {
                     id,
+                    lease: tank.lease,
+                    station,
                     hostile: tank.allegiance.opposes(owner),
                     planet: forces.iter().find(|f| f.id == force).map(|f| f.planet),
                     motion: PilotMotion {

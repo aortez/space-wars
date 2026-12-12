@@ -179,6 +179,35 @@ fn create_layout_match(
     )
 }
 
+pub(super) fn tank_lab(
+    state: SurfaceSortieState,
+    seed: u64,
+    settings: &Settings,
+) -> Box<dyn ClientScenario> {
+    let bots = bot_seats(settings);
+    if !bots.contains(&true) {
+        let mut scenario = SurfaceSortieClientScenario::new(state);
+        scenario.tank_control_lab = true;
+        return Box::new(scenario);
+    }
+    let mut host = with_seats(
+        state,
+        seed,
+        settings,
+        bots,
+        false,
+        &TANK_CONTROL_REGISTRATION,
+    );
+    host.sortie.tank_control_lab = true;
+    for seat in (0..2).filter(|&seat| bots[seat]) {
+        let view = host.sortie.state.mission_observation(seat, None);
+        if let Some(tank) = view.tanks.iter().find(|tank| tank.station.is_some()) {
+            host.pilots[seat].request_tank_trip(tank.id);
+        }
+    }
+    Box::new(host)
+}
+
 fn with_seats(
     mut state: SurfaceSortieState,
     seed: u64,
@@ -191,16 +220,21 @@ fn with_seats(
         let seconds = settings.spacewars_match.normalized().time_limit_seconds;
         state.set_match_time_limit((seconds != 0).then(|| Duration::from_secs(seconds.into())));
     }
-    state.set_asteroid_pressure(settings.material_combat.asteroids);
-    if settings.material_combat.loose_dirt {
-        state.enable_dirt_mode(settings.material_combat.dirt_mode);
+    // The lab has already selected its dirt and its two nearby tanks.
+    let tank_lab = registration.id == TANK_CONTROL_REGISTRATION.id;
+    if !tank_lab {
+        state.set_asteroid_pressure(settings.material_combat.asteroids);
+        if settings.material_combat.loose_dirt {
+            state.enable_dirt_mode(settings.material_combat.dirt_mode);
+        }
     }
+    let uses_controllers = tank_lab || registration.id == MATCH_REGISTRATION.id;
     let controllers = [
         settings.spacewars.player_1_controller,
         settings.spacewars.player_2_controller,
     ];
     let recovery_profiles = controllers.map(|controller| {
-        if registration.id == MATCH_REGISTRATION.id
+        if uses_controllers
             && matches!(
                 controller,
                 engine_common::SpacewarsController::RecoveryBot
@@ -216,8 +250,7 @@ fn with_seats(
     // legs flown by the retained v2 stack; the stack loads only when a seat
     // uses it.
     let learned_seats = controllers.map(|controller| {
-        registration.id == MATCH_REGISTRATION.id
-            && controller == engine_common::SpacewarsController::LearnedFlightBot
+        uses_controllers && controller == engine_common::SpacewarsController::LearnedFlightBot
     });
     MaterialMissionClientScenario {
         sortie: SurfaceSortieClientScenario::new(state),
@@ -241,7 +274,7 @@ fn with_seats(
             .then(|| FlagSurveyPlanner::new(2)),
         pilots: std::array::from_fn(|seat| {
             MissionBot::new(
-                if registration.id == MATCH_REGISTRATION.id {
+                if uses_controllers {
                     match controllers[seat] {
                         engine_common::SpacewarsController::PlannerBot => MissionPolicy::Planner,
                         engine_common::SpacewarsController::DestinationBot => {
@@ -599,6 +632,64 @@ mod tests {
     use scenario_spacewars::surface_sortie::garrison::GarrisonStatus;
     use scenario_spacewars::surface_sortie::match_rules::{MatchEndReason, MatchOutcome};
     use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn tank_lab_bots_control_only_their_seats_and_give_the_tanks_back() {
+        let viewport = Viewport::new(800.0, 480.0);
+        for (first, second) in [
+            (RuleBot, LearnedFlightBot),
+            (Human, RuleBot),
+            (LearnedFlightBot, Human),
+        ] {
+            let mut settings = Settings::default();
+            settings.spacewars.player_1_controller = first;
+            settings.spacewars.player_2_controller = second;
+            let mut scenario = TANK_CONTROL_REGISTRATION
+                .create(42, &settings, viewport, ScenarioStartMode::Normal)
+                .unwrap();
+            assert_eq!(scenario.registration().id, TANK_CONTROL_REGISTRATION.id);
+            let host = scenario
+                .as_any_mut()
+                .downcast_mut::<MaterialMissionClientScenario>()
+                .unwrap();
+            let bots = [first != Human, second != Human];
+            assert_eq!(host.bots, bots);
+            assert_eq!(
+                host.learned.is_some(),
+                [first, second].contains(&LearnedFlightBot)
+            );
+            let tick = host.sortie.state.tick();
+            host.step(&[], Duration::ZERO);
+            assert_eq!(tick, host.sortie.state.tick());
+            let mut visited = [false; 2];
+            let mut returned = [false; 2];
+            // Even directly supplied brake and thrust cannot steer a bot seat.
+            let noisy: Vec<_> = (0..2)
+                .filter(|&seat| bots[seat])
+                .map(|seat| {
+                    SurfaceSortieAction {
+                        primary_held: true,
+                        brake_held: true,
+                        ..Default::default()
+                    }
+                    .encode(PlayerId::from_index(seat).unwrap())
+                })
+                .collect();
+            for _ in 0..720 {
+                host.step(&noisy, Duration::from_nanos(16_666_667));
+                for seat in 0..2 {
+                    let location = host.sortie.state.location(seat);
+                    visited[seat] |= matches!(location, PilotLocation::InTank(_));
+                    returned[seat] |= visited[seat] && matches!(location, PilotLocation::Aboard(_));
+                }
+                if returned == bots {
+                    break;
+                }
+            }
+            assert_eq!(visited, bots);
+            assert_eq!(returned, bots);
+        }
+    }
 
     #[test]
     fn alternative_surveys_preserve_live_v9_v10_controls_and_physical_round() {

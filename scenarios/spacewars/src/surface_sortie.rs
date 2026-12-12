@@ -771,13 +771,19 @@ impl SurfaceSortieState {
 
     /// Shared by the action gate and read-only controller sensors.
     fn transfer_readiness(&self, player: usize) -> TransferResult {
+        self.transfer_target(player).1
+    }
+
+    /// A transfer on foot can be ready at a tank even when the ship is
+    /// unavailable. Report which one the next press would actually reach.
+    fn transfer_target(&self, player: usize) -> (Option<TankId>, TransferResult) {
         match self.pilots[player].occupancy {
             Occupancy::OnFoot(_) => match self.tank_target(player) {
-                Some(tank) => self.tank_boarding_readiness(player, tank),
-                None => self.ship_readiness(player),
+                Some(tank) => (Some(tank), self.tank_boarding_readiness(player, tank)),
+                None => (None, self.ship_readiness(player)),
             },
-            Occupancy::Ship => self.ship_readiness(player),
-            Occupancy::Tank(tank) => self.tank_exit_readiness(tank),
+            Occupancy::Ship => (None, self.ship_readiness(player)),
+            Occupancy::Tank(tank) => (Some(tank), self.tank_exit_readiness(tank)),
         }
     }
 

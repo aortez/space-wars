@@ -204,7 +204,7 @@ impl RulePilotV1 {
                 .is_some_and(|c| c.owner == Some(o.owner));
             if owned {
                 self.telemetry.claimed_tick.get_or_insert(o.tick);
-                if o.transfer == TransferResult::Ready {
+                if o.ship_transfer_ready() {
                     self.goal(PilotGoal::Board, o.tick);
                     action.interact_held = !self.was_interacting;
                 } else if let (Some(actor), Some(hatch)) = (
@@ -291,7 +291,7 @@ impl RulePilotV1 {
         if o.landing.phase == LandingPhase::Landed {
             self.telemetry.landed_tick.get_or_insert(o.tick);
             self.goal(PilotGoal::Exit, o.tick);
-            if o.transfer == TransferResult::Ready {
+            if o.ship_transfer_ready() {
                 action.interact_held = !self.was_interacting;
                 return action;
             }
