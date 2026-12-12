@@ -1375,6 +1375,7 @@ fn arena_contract_schedule_starts_nothing_that_uses_the_floor_while_residents_do
             coins: false,
             tanks: false,
             chess: false,
+            snow: false,
         },
         ..ClockConfig::default()
     });
@@ -1536,7 +1537,8 @@ fn arena_contract_a_run_can_start_with_its_fixtures() {
     for kind in ClockEventKind::ALL {
         let largest = matches!(
             kind,
-            ClockEventKind::Aquarium
+            ClockEventKind::Snow
+                | ClockEventKind::Aquarium
                 | ClockEventKind::Explosion
                 | ClockEventKind::Coins
                 | ClockEventKind::Meltdown

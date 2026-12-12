@@ -25,6 +25,7 @@ fn events(enabled: impl Fn(ClockEventKind) -> bool) -> ClockEvents {
         coins: enabled(ClockEventKind::Coins),
         tanks: enabled(ClockEventKind::Tanks),
         chess: enabled(ClockEventKind::Chess),
+        snow: enabled(ClockEventKind::Snow),
     }
 }
 
@@ -509,7 +510,11 @@ fn a_visit_carries_on_over_the_dashes_when_the_time_is_lost() {
 /// alive while the face shows `--:--`, and leave the dashes as they are.
 #[test]
 fn the_rest_of_the_scene_carries_on_while_the_time_is_unknown() {
-    let mut state = clock(all_enabled(ClockEventProfile::Demo), 6);
+    // Keep the original three-minute visit mix. With Snow added, this seed
+    // opens on a chess visit that can last ten minutes on its own.
+    let mut config = all_enabled(ClockEventProfile::Demo);
+    config.events.snow = false;
+    let mut state = clock(config, 6);
     act(&mut state, ClockAction::set_time_unknown());
     let mut started = Vec::new();
     for tick in 0..3 * 60 * 60 {

@@ -148,6 +148,17 @@ impl Bird {
             .map(|motion| (motion.position, motion.linear_velocity))
     }
 
+    pub(crate) fn on_snow(self, world: &PhysicsWorld) -> bool {
+        let work = std::cell::Cell::new(64);
+        world
+            .surface_contacts_bounded(self.collider(), &work)
+            .any(|c| {
+                canonical::SNOW.contains(&c.collider.entity.value())
+                    && c.normal.y > 0.4
+                    && c.separation < 0.05
+            })
+    }
+
     /// Whether something held the bird up in the last step against `pull`,
     /// the room's pull in its units a second squared: what it touches pushed
     /// it up, as a floor, a perch or a heap of coins does under its feet, and

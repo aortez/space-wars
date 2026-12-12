@@ -163,7 +163,7 @@ impl BuoyantBody {
 
     /// One sample for an existing solid box, including a box that may
     /// have been reshaped since the previous step. The hull is derived
-    /// from its only collider and cannot outlive it.
+    /// from its single massive collider and cannot outlive it.
     pub fn apply_box_forces(
         world: &mut PhysicsWorld,
         body: BodyId,

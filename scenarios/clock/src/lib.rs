@@ -374,6 +374,7 @@ impl ClockAction {
                         coins: on(ClockEventKind::Coins),
                         tanks: on(ClockEventKind::Tanks),
                         chess: on(ClockEventKind::Chess),
+                        snow: on(ClockEventKind::Snow),
                     },
                     marquee_preset: *ClockMarqueePreset::ALL.get(usize::from(payload[8]))?,
                     rain_amount: *ClockRainAmount::ALL.get(usize::from(payload[9]))?,
@@ -640,6 +641,7 @@ pub struct ClockState {
     crow_visit_size: Option<usize>,
     // The match the crow and the duck play over their visits, kept for the
     // run.
+    last_snow: Option<engine_common::ClockSnowState>,
     chess: chess::Exhibition,
     // The visit to the board, from its admission until its birds and its
     // board have gone.
@@ -890,7 +892,10 @@ impl ClockState {
                 let transparent: Vec<_> = world
                     .into_iter()
                     .flat_map(|w| w.collider_ids())
-                    .filter(|id| id.entity.value() == grass::SOIL_PHYSICS_ID)
+                    .filter(|id| {
+                        id.entity.value() == grass::SOIL_PHYSICS_ID
+                            || evergreen::needle_catcher(*id)
+                    })
                     .collect();
                 let geometry = world.map(|w| w.query_snapshot());
                 let host = self.plants.host_polygons.len();
@@ -1724,6 +1729,7 @@ impl ClockState {
         match event {
             Some(ActiveEvent::Aquarium(event)) => Some(&event.water),
             Some(ActiveEvent::Rain(rain)) => Some(&rain.water),
+            Some(ActiveEvent::Snow(event)) => Some(&event.water),
             Some(ActiveEvent::Meltdown(melt)) => Some(&melt.water),
             _ => None,
         }
@@ -1785,6 +1791,7 @@ impl ClockState {
             ClockEventKind::Crow => vec![arena::Owner::Crow],
             ClockEventKind::Chess => vec![arena::Owner::Chess],
             ClockEventKind::Tanks => vec![arena::Owner::Event(kind)],
+            ClockEventKind::Snow => vec![arena::Owner::Visit, arena::Owner::Event(kind)],
             ClockEventKind::Aquarium
             | ClockEventKind::Explosion
             | ClockEventKind::Coins
@@ -2218,6 +2225,14 @@ impl ClockState {
         self.heard_the_time() && self.lifecycle() == EventLifecycle::Idle
     }
 
+    /// The live ledger, or the last one closed by completion or interruption.
+    pub fn snow_state(&self) -> Option<engine_common::ClockSnowState> {
+        match &self.active_event {
+            Some(ActiveEvent::Snow(snow)) => Some(snow.diagnostics()),
+            _ => self.last_snow,
+        }
+    }
+
     pub fn rain_state(&self) -> Option<engine_common::ClockRainState> {
         match self.active_event.as_ref()? {
             ActiveEvent::Rain(event) => Some(event.diagnostics()),
@@ -2558,6 +2573,26 @@ impl ClockState {
             self.sync_event_schedule();
             return;
         }
+        if kind == ClockEventKind::Snow {
+            if self.duck_visit.is_some() {
+                self.floor.acquire_visit_event(kind);
+            } else {
+                self.floor.acquire(kind);
+            }
+            if let Some(tree) = &mut self.evergreen {
+                tree.catch_snow(self.arena.world_mut().unwrap(), true);
+            }
+            self.last_snow = None;
+            self.active_event = Some(ActiveEvent::Snow(Box::new(events::snow::Snow::new(
+                &mut self.arena,
+                self.duck_visit.as_deref_mut(),
+                layout,
+                seed,
+                self.display,
+                &mut self.segments,
+            ))));
+            return;
+        }
         if kind == ClockEventKind::Rain
             && let Some(duck) = &self.duck_visit
         {
@@ -2673,7 +2708,15 @@ impl ClockState {
             if kind == ClockEventKind::Grass {
                 self.event_notice = None;
             }
+            if kind == ClockEventKind::Snow
+                && let Some(tree) = &mut self.evergreen
+            {
+                tree.catch_snow(self.arena.world_mut().unwrap(), false);
+            }
             event.release_arena(self.duck_visit.as_deref_mut(), &mut self.arena);
+            if let ActiveEvent::Snow(snow) = &event {
+                self.last_snow = Some(snow.diagnostics());
+            }
             if let ActiveEvent::Rain(rain) = &event
                 && let Some(floor) = rain.responsive_floor()
                 && let Some(duck) = &mut self.duck_visit
@@ -2767,6 +2810,7 @@ impl ClockState {
                 }
                 Some(&rain.water)
             }
+            Some(ActiveEvent::Snow(event)) => Some(&event.water),
             Some(ActiveEvent::Aquarium(event)) if shared.is_some() => Some(&event.water),
             Some(ActiveEvent::Meltdown(event)) if shared.is_some() => Some(&event.water),
             _ => None,
@@ -3050,16 +3094,18 @@ impl ClockState {
     fn update_crow(&mut self, advance: bool) {
         let kind = self.event_kind();
         let environment = crow::Environment {
-            water: match &self.active_event {
-                Some(ActiveEvent::Aquarium(event)) => Some(&event.water),
-                Some(ActiveEvent::Rain(rain)) => Some(&rain.water),
-                Some(ActiveEvent::Meltdown(melt)) => Some(&melt.water),
-                _ => None,
-            },
+            water: Self::event_water(self.active_event.as_ref()),
             // A course or moving panel is not the ordinary level ground. The
             // crow yields immediately instead of standing on imaginary support.
             ground_available: self.duck_visit.is_none()
                 && (self.floor.mode() == engine_common::ClockFloorMode::Closed
+                    || (matches!(self.active_event, Some(ActiveEvent::Snow(_)))
+                        && self
+                            .arena
+                            .vacant
+                            .as_ref()
+                            .and_then(events::duck::ArenaTerrain::responsive_floor)
+                            .is_some_and(|floor| floor.opening <= 1e-6))
                     || matches!(&self.active_event, Some(ActiveEvent::Aquarium(event)) if event.floor.opening <= 1e-6)
                     || matches!(&self.active_event, Some(ActiveEvent::Rain(rain))
                         if rain.responsive_floor().is_some_and(|floor| floor.opening <= 1e-6))),
@@ -3214,6 +3260,9 @@ impl ClockState {
         if let Some(ActiveEvent::Aquarium(event)) = &mut self.active_event {
             event.synchronize(self.display, &mut self.segments);
         }
+        if let Some(ActiveEvent::Snow(event)) = &mut self.active_event {
+            event.synchronize(self.display, &mut self.segments, &mut self.arena);
+        }
         if let Some(ActiveEvent::Rain(event)) = &mut self.active_event {
             // A control-only update may transfer wet support into free water,
             // but never advances time, consumes rain RNG, or integrates motion.
@@ -3303,6 +3352,7 @@ impl Scenario for ClockScenario {
             spider_accounting: spider::SpiderAccounting::default(),
             crow_visit: None,
             crow_visit_size: None,
+            last_snow: None,
             chess: chess::Exhibition::with_fixture(
                 seed ^ 0x4348_4553_5300_0000,
                 config.chess_fixture,

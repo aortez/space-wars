@@ -101,6 +101,14 @@ pub(crate) enum Owner {
 }
 
 impl Owner {
+    fn in_arena(self, owners: &[Owner]) -> Population {
+        if self == Owner::Evergreen {
+            self.budget().plus(snow_surfaces(owners))
+        } else {
+            self.budget()
+        }
+    }
+
     /// A resident keeps the arena for the rest of the run, whoever else comes
     /// and goes.
     fn resident(self) -> bool {
@@ -145,6 +153,7 @@ impl Owner {
                     + count(&ids::canonical::FLAPS);
                 Population::new(bodies, bodies)
             }
+            Self::Event(ClockEventKind::Snow) => crate::events::snow::BUDGET,
             // The duel's own budget, and a fixed compound of the face's cells.
             Self::Event(ClockEventKind::Tanks) => crate::events::tanks::POPULATION,
             // A fixed compound of its solid digit cells and two liner panels.
@@ -232,6 +241,7 @@ impl Owner {
                 FALLING_WALLS,
                 FLAPS,
             ],
+            Self::Event(ClockEventKind::Snow) => &[SNOW, SNOW_DIGITS],
             Self::Event(ClockEventKind::Aquarium) => &[AQUARIUM_LINER, AQUARIUM_DIGITS],
             Self::Event(ClockEventKind::Explosion) => &[EXPLOSION_CELLS],
             Self::Event(ClockEventKind::Coins) => &[COIN_CELLS, MAGPIE],
@@ -297,7 +307,10 @@ const LARGEST_EVENT: Population = {
     let mut largest = Population::NONE;
     let mut index = 0;
     while index < ClockEventKind::ALL.len() {
-        if !matches!(ClockEventKind::ALL[index], ClockEventKind::Tanks) {
+        if !matches!(
+            ClockEventKind::ALL[index],
+            ClockEventKind::Tanks | ClockEventKind::Snow
+        ) {
             largest = largest.max(Owner::Event(ClockEventKind::ALL[index]).budget());
         }
         index += 1;
@@ -315,9 +328,9 @@ const LARGEST_EVENT: Population = {
 /// starts, and a stranded spaceling in its beam, so their room is kept for
 /// them, as [`admits`] says, and so is the chess visit's. Everything Clock
 /// ships fits, so only residents beyond those make the arena refuse a claim.
-pub const ARENA_CAPACITY: Population = Owner::Visit
+pub const ARENA_CAPACITY: Population = SHARED.plus(LARGEST_EVENT);
+const SHARED: Population = Owner::Visit
     .budget()
-    .plus(LARGEST_EVENT)
     .plus(Owner::Crow.budget())
     .plus(Owner::Stranded.budget())
     .plus(Owner::Chess.budget())
@@ -344,13 +357,18 @@ const TANKS_CAPACITY: Population = crate::events::tanks::POPULATION
 fn capacity(owners: &[Owner]) -> Population {
     let ordinary = if owners.contains(&Owner::Event(ClockEventKind::Tanks)) {
         TANKS_CAPACITY
+    } else if owners.contains(&Owner::Event(ClockEventKind::Snow)) {
+        // Snow alone can spend the extra room for its batch and the face.
+        SHARED.plus(crate::events::snow::BUDGET)
     } else {
         ARENA_CAPACITY
     };
     // The tree's reservation belongs only to its wood and dirt. Other
     // residents cannot spend it when no tree is present.
     if owners.contains(&Owner::Evergreen) {
-        ordinary.plus(Owner::Evergreen.budget())
+        ordinary
+            .plus(Owner::Evergreen.budget())
+            .plus(snow_surfaces(owners))
     } else {
         ordinary
     }
@@ -361,6 +379,14 @@ const _: () = assert!(
         && Owner::Spider.budget().colliders <= LARGEST_EVENT.colliders,
     "the spider takes no more room than the largest event"
 );
+
+fn snow_surfaces(owners: &[Owner]) -> Population {
+    if owners.contains(&Owner::Event(ClockEventKind::Snow)) && owners.contains(&Owner::Evergreen) {
+        Population::new(0, crate::evergreen::MAX_FOLIAGE)
+    } else {
+        Population::NONE
+    }
+}
 
 /// The most residents that hold the arena at once, soil included.
 pub const MAX_RESIDENT_CLAIMS: usize = 4;
@@ -426,7 +452,8 @@ pub(crate) fn admits(owners: &[Owner]) -> Result<(), Unavailable> {
     };
     let need = held
         .iter()
-        .fold(floor, |need, owner| need.plus(owner.need(visit)));
+        .fold(floor, |need, owner| need.plus(owner.need(visit)))
+        .plus(snow_surfaces(&held));
     if need.within(capacity(&held)) {
         Ok(())
     } else {
@@ -468,6 +495,7 @@ impl PanelAuthority {
     /// its own water moves the panels that water sits on.
     pub(crate) fn of(event: Option<&ActiveEvent>) -> Self {
         match event {
+            Some(ActiveEvent::Snow(_)) => Self::Event(ClockEventKind::Snow),
             Some(ActiveEvent::Rain(_)) => Self::Event(ClockEventKind::Rain),
             Some(event @ (ActiveEvent::Aquarium(_) | ActiveEvent::Meltdown(_)))
                 if event.shares_visit_arena() =>
@@ -1028,6 +1056,9 @@ impl ClockArena {
         #[cfg(debug_assertions)]
         self.audit();
         let world = self.world.as_mut().expect("a held arena");
+        if self.owners.contains(&Owner::Event(ClockEventKind::Snow)) {
+            crate::events::snow::prepare_contacts(world);
+        }
         self.metrics = world.step_with_surface_drives(dt, &self.surface_drives);
         self.surface_drives.clear();
         self.steps += 1;
@@ -1082,7 +1113,7 @@ impl ClockArena {
         }
         let (populations, floor) = self.populations();
         for (owner, population) in self.owners.iter().zip(&populations) {
-            let budget = owner.budget();
+            let budget = owner.in_arena(&self.owners);
             assert!(
                 population.within(budget),
                 "{owner:?} has {population:?}, more than {budget:?}"
@@ -1165,7 +1196,7 @@ impl ClockArena {
                     owner: owner.into(),
                     resident: owner.resident(),
                     population,
-                    budget: owner.budget(),
+                    budget: owner.in_arena(&self.owners),
                 })
                 .collect(),
             floor,
@@ -1256,7 +1287,8 @@ mod tests {
             ];
             let largest = matches!(
                 kind,
-                ClockEventKind::Aquarium
+                ClockEventKind::Snow
+                    | ClockEventKind::Aquarium
                     | ClockEventKind::Explosion
                     | ClockEventKind::Coins
                     | ClockEventKind::Meltdown
@@ -1624,6 +1656,9 @@ pub(crate) mod ids {
         /// The root ball, plate and a never-reused slot per wood body.
         pub(crate) const EVERGREEN: Range<u64> =
             10_000..10_000 + crate::evergreen::BUDGET.bodies as u64;
+        /// A single batch of snow with a compound of live face cells.
+        pub(crate) const SNOW: Range<u64> = 11_000..11_000 + crate::events::snow::LIMIT as u64;
+        pub(crate) const SNOW_DIGITS: Range<u64> = 11_300..11_301;
         /// The duel, its monotonic material allocator and reserved conversion tail.
         pub(crate) const TANKS: Range<u64> = 20_000..60_000;
         /// Retained soil, the one resident today that outlives its admitting
@@ -1696,6 +1731,8 @@ pub(crate) mod ids {
             ("MELTDOWN_CELLS", MELTDOWN_CELLS),
             ("EXPLOSION_CELLS", EXPLOSION_CELLS),
             ("COIN_CELLS", COIN_CELLS),
+            ("SNOW", SNOW),
+            ("SNOW_DIGITS", SNOW_DIGITS),
             ("TANKS", TANKS),
             ("AQUARIUM_LINER", AQUARIUM_LINER),
             ("AQUARIUM_DIGITS", AQUARIUM_DIGITS),

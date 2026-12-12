@@ -33,6 +33,7 @@ mod rain;
 mod slot_machine;
 #[cfg(test)]
 mod slot_machine_contract;
+mod snow;
 mod spider;
 mod stranded;
 mod string_lights;
@@ -374,6 +375,9 @@ fn compose(state: &ClockState) -> RenderFrame {
     }
     if let Some(crate::events::ActiveEvent::Meltdown(event)) = &state.active_event {
         meltdown::render(&mut frame, event, layout, state.appearance());
+    }
+    if let Some(crate::events::ActiveEvent::Snow(event)) = &state.active_event {
+        snow::render(&mut frame, event, layout);
     }
     render_colon(&mut frame, state, layout);
     render_meridiem(&mut frame, state, layout);

@@ -1164,7 +1164,7 @@ restart and a relaunch.
 ## Events
 
 Choose **Clock → Settings → Event Profile** using touch, keyboard, or gamepad.
-The **Falling**, **Color Cycle**, **Meltdown**, **Duck**, **Crow**, **Marquee**, **Rain**, **Explosion**, **Aquarium**, **Cell Swap**, **Grass**, **Slot Machine**, **Spider**, **Coins**, **Tanks**, and **Chess** controls select the periodic event mix.
+The **Falling**, **Color Cycle**, **Meltdown**, **Duck**, **Crow**, **Marquee**, **Rain**, **Explosion**, **Aquarium**, **Cell Swap**, **Grass**, **Slot Machine**, **Spider**, **Coins**, **Tanks**, **Chess**, and **Snow** controls select the periodic event mix.
 **Digit Slide** enables minute-change transitions. All switches
 default to On and are saved with the other Clock settings. These values
 can also be changed live through **Pause → Settings → Events**, without relaunching.
@@ -4373,6 +4373,109 @@ The real-client Rain workflow also checks the floor state through preview,
 paused controls, cleanup and restart. Rendering tests retain exact clock-face
 recovery while allowing the intended drain closure below it.
 
+### Snow on the digits and evergreen
+
+In Clock, open **Settings → Events → Snow**. Play works even when automatic
+snow is off. A storm can start on a bare floor or during a duck visit. To
+try it with the [evergreen](#an-evergreen-on-the-left-bank), start the client
+with the tree fixture and open Clock.
+
+```sh
+SPACEWARS_CLOCK_ARENA_FIXTURE=evergreen cargo run --locked --profile ci -p engine-client
+# In a second terminal with the matching CLI
+spacewars-cli clock trigger snow
+spacewars-cli clock wait --event snow --phase settling --timeout 25s
+spacewars-cli clock state --json
+```
+
+![Snow gathering on the live digits and evergreen](screenshots/clock/snow-picade-snowing.png)
+
+Follow the same scene through [settling](screenshots/clock/snow-picade-settled.png),
+[melting](screenshots/clock/snow-picade-melting.png),
+[drainage](screenshots/clock/snow-picade-draining.png) and
+[the end of the storm](screenshots/clock/snow-picade-clear.png).
+The pictures come from the client render test at 1024 × 768. It also exercises
+[800 × 480](screenshots/clock/snow-hyperpixel-settled.png),
+[portrait](screenshots/clock/snow-portrait-settled.png) and 1280 × 720.
+
+**Timing.** Snow is periodic event 17. It holds one slot through cleanup.
+The usual cooldown applies and another automatic storm must wait 45 seconds.
+Pausing stops the storm. The reading stays live and a font change waits for
+the event to end.
+
+| Seconds | Phase | What happens |
+| --- | --- | --- |
+| 0–15 | `snowing` | A seeded shower falls from the canopy. |
+| 15–18 | `settling` | Emission stops. Loose snow can still fall or slide. |
+| 18–28 | `melting` | Each clump thaws at its own time and location. |
+| 28–38 | `draining` | The water load opens the panels. A course keeps its gaps. |
+| 38–40 | `clearing` | Residual pools recede and the event releases its claim. |
+
+**Weight and support.** A clump measures 1.6 × 0.8 m. At one meter deep and
+0.25 tonnes per cubic meter it weighs 320 kg. It becomes 0.32 m² of water.
+All 256 emission slots share one budget. Each slot tries up to six positions.
+The aim is at most half a cell pitch on a digit and one and a half pitches on
+the floor. Wind, collisions and a passing duck can move snow into deeper
+piles. A rejected slot adds no mass and leaves no backlog.
+
+The lit cells, colon and meridiem catch clumps. When a cell goes dark,
+anything it held can fall onto the next ledge. The arena steps once for snow,
+duck, crow and tree together. A player can take over a visit or leave and
+rejoin while the terrain stays in place. On an otherwise empty floor the
+panels have an 8 m maximum drop and a 1.8 m maximum half-gap. A visit that
+already owns the floor keeps its geometry. New panels favor the other entrance
+if a root ball blocks the chosen one and the other side is clear.
+
+The root ball and wood take the load directly. Up to 64 massless needle
+fans attach to the branches for the storm. Their shapes follow growth,
+motion and breakage. The solver applies the clump's weight once through
+those contacts. The same foliage supplies shade throughout the visit, and
+snow adds its own shadow. Dead wood can hold snow. A storm can leave the
+tree leaning, damaged or toppled. Ending it never repairs the tree or
+replenishes its stores.
+
+**Reading the result.** `clock state --json` keeps `snow` through cooldown
+and until the next storm or restart. `on_tree` includes supported stacks.
+`tree_load_kg` is their mass, while `shed` counts distinct clumps that
+dropped at least one clump height clear of the tree. The contact scan has
+a budget of 10,240 per tick. The water system has 384 parcel slots.
+A full queue leaves a clump solid for another attempt. `interrupted`
+distinguishes a replacement or resize from the full 2,400 ticks.
+
+The area fields count square millimeters of meltwater, including the water
+still in snow. The first sum closes exactly. The second allows 2 mm² for
+rounding each water quantity independently.
+
+```text
+admitted = frozen + exited + melted + reclaimed_snow
+melted   = pooled + in_flight + drained + reclaimed_water
+```
+
+**Reproduction.** Set `SPACEWARS_CLOCK_ARTIFACTS` to a directory outside
+the checkout to save both PNG and SVG frames from the render test.
+
+```sh
+cargo test --locked --profile ci -p scenario-clock --lib events::snow
+cargo test --locked --profile ci -p engine-client --bin engine-client -- both_adapters_draw_snow
+cargo test --locked --profile ci -p scenario-clock --lib profile_snow -- --ignored --nocapture --test-threads=1
+```
+
+**Workstation measurement.** On the Ryzen 7 9800X3D workstation running
+Linux x86-64 and Rust 1.89.0, `profile_snow` used the CI profile, seed 9,
+the 4:3 face at 12:34 and all 2,400 ticks. Times are microseconds for the
+median, 95th percentile and maximum tick. Frame construction ends at
+`render_frame` and excludes rasterization and display. Other build and test
+work was running on the workstation.
+
+| Scene | Update (µs) | Frame construction (µs) | Peak bodies of snow | Peak contact checks | Peak water parcels |
+| --- | --- | --- | --- | --- | --- |
+| Bare floor | 91 / 320 / 452 | 71 / 93 / 131 | 246 | 1,852 | 267 |
+| Evergreen | 213 / 448 / 3,465 | 88 / 114 / 154 | 245 | 2,015 | 270 |
+
+In the second run the tree held up to 1,920 kg. Of 81.92 m² admitted,
+5.76 m² left as snow and 76.16 m² melted. The drain carried off 48.84 m²
+and cleanup recovered 27.32 m². A full cycle on Picade still needs timing.
+
 ### Rain and the rubber duck
 
 Choose **Rain: Off / Varied / Light / Medium / Heavy** in the launcher settings
@@ -6581,9 +6684,9 @@ Known limits:
 Set `SPACEWARS_CLOCK_ARENA_FIXTURE=evergreen` when starting the client, then
 open Clock. This is the placement fixture for
 [#229](https://github.com/aortez/space-wars/issues/229). Ordinary starts
-leave the bank empty. The lowering entrance and snow belong to
-[#221](https://github.com/aortez/space-wars/issues/221) and
-[#230](https://github.com/aortez/space-wars/issues/230).
+leave the bank empty. Try [Snow](#snow-on-the-digits-and-evergreen) while the
+tree is present. The lowering entrance remains in
+[#221](https://github.com/aortez/space-wars/issues/221).
 
 ```sh
 SPACEWARS_CLOCK_ARENA_FIXTURE=evergreen cargo run --release -p engine-client
@@ -6972,10 +7075,10 @@ captures, run wait and screenshot in the same SSH session; do not manually race
 the animation or sleep a guessed duration. A screenshot captures the next
 available rendered frame, not an exact simulation tick.
 
-`clock state` uses schema version **33** and reports scenario-instance revision,
+`clock state` uses schema version **34** and reports scenario-instance revision,
 event ID, lifecycle (`idle`, `active`, `cooldown`), active event kind, event-local
 phase (`falling`, `reforming`, `cycling`, `melting`, `draining`, `opening`, `running`,
-`exiting`, `resetting`, `presenting`, `sliding`, `raining`, `clearing`, `warning`, `exploding`), pause state, profile, schedule, current
+`exiting`, `resetting`, `presenting`, `sliding`, `raining`, `snowing`, `settling`, `clearing`, `warning`, `exploding`), pause state, profile, schedule, current
 reading/target digits, active font, palette RGB, physics counts, floor ownership mode, the run's `arena`, its `digit_surfaces`, and typed live `settings`.
 Kind and phase are null
 outside an active event. `phase_tick` counts ticks in the event's current phase,
@@ -7105,7 +7208,7 @@ arena's counts, claims, run totals and last step, and `clock events` shows each
 event's refusal.
 
 `clock message TEXT` requires a paused active Clock. Its raw request includes
-schema version 33, `message`, `expected_scenario_revision`, and `expected_message`.
+schema version 34, `message`, `expected_scenario_revision`, and `expected_message`.
 The CLI fetches both guards automatically; `--expect-scenario-revision` can pin
 the instance explicitly. Only the message is changed, using the latest values
 for other settings. Invalid text, a changed instance/message, an unpaused or
@@ -7122,7 +7225,7 @@ a pending trigger. `clock wait` binds to the current instance by default and
 fails if it changes. `--timeout` bounds the entire CLI operation. Structured
 failures retain the current Clock state when available, including on timeout.
 Wait predicates can combine lifecycle, kind, phase, event ID, and minimum phase
-tick. A raw `clock trigger` request must include schema version 33, `event`
+tick. A raw `clock trigger` request must include schema version 34, `event`
 (`falling`, `color-cycle`, `meltdown`, `duck`, `marquee`, `digit-slide`, `rain`, `crow`, `explosion`, `aquarium`, `cell-swap`, `grass`, `slot-machine`, `spider`, `coins`, `tanks`, or `chess`), `expected_scenario_revision`, and
 `expected_event_id`. Unknown events, missing guards, and old schemas are rejected.
 
