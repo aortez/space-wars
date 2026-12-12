@@ -13,7 +13,7 @@ use engine_chess_save::station::{Match, Play};
 use engine_common::ClockChessColor;
 use scenario_chess::{
     menu::{StationChoice, StationGame, Stations},
-    station::Request,
+    station::{Activity, Request},
 };
 use std::{
     cell::Cell,
@@ -244,7 +244,14 @@ impl Network {
         } else {
             Some("Other station")
         };
-        state.update_station(m, enabled, note);
+        let activity = if enabled {
+            Activity::Playing
+        } else if v.connected {
+            Activity::Held
+        } else {
+            Activity::Apart
+        };
+        state.update_station(m, activity, note);
         if enabled && v.peer_resigning && !state.menu().is_open() {
             state.return_resignation();
         }

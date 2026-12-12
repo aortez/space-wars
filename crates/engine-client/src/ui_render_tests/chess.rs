@@ -291,7 +291,11 @@ fn screens(view: View) -> Vec<(&'static str, ChessState)> {
     )
     .unwrap();
     state.open_station(&m);
-    state.update_station(&m, true, Some("Other station"));
+    state.update_station(
+        &m,
+        scenario_chess::station::Activity::Playing,
+        Some("Other station"),
+    );
     screens.push(("station-black", state));
     screens
 }

@@ -37,9 +37,11 @@ stays on screen until you leave the board.
 **Menu** or the client's pause stops both clocks. A broken connection
 stops them when Stations detects the loss. The time already spent on a
 turn still counts. The other station estimates the running clock until a
-move or pause reports the actual time. Only the player on move can run out
-of time. While apart you can still make one move in an untimed game if
-it's your turn. The move waits for the other station.
+move or pause reports the actual time. While disconnected, that display
+holds its estimate. The two displays can differ until they reconnect.
+Only the player on move can run out of time. While apart you can still
+make one move in an untimed game if it's your turn. The move waits for
+the other station.
 
 **Menu → Leave board** returns to Chess's first page. **Station Game**
 opens the single network save, even while the other station is away.

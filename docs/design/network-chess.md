@@ -7,7 +7,11 @@ today.
 
 The Chess menu, board, clocks and computer players use the Stations
 worker and a separate checkpoint. Graphical tests exercise two clients
-over loopback. Qualification on real cabinets over Wi-Fi remains open.
+over loopback. A temporary Pi kiosk build completed timed games over Wi-Fi
+on two Picades and on a Picade paired with a HyperPixel Clock. In each
+game the players rejoined after a Wi-Fi disconnect, resumed the same
+position and finished with matching histories, results and clock balances.
+The checks used the control API to operate the visible menus and boards.
 
 ## Decisions for play
 
@@ -119,7 +123,9 @@ Opening Chess's menu, pausing the client, leaving Chess or detecting a
 lost link holds play. Send a hold when possible. The mover stops on local
 hold, receipt of the peer's hold or detection of loss, whichever comes
 first. Stations currently allows 12 seconds of silence before declaring
-a lost link. Save the partial turn locally and resume only after both
+a lost link. While apart, the remote clock freezes its last estimate.
+Reconcile it with the mover’s elapsed time when the stations rejoin.
+Save the partial turn locally and resume only after both
 sides are ready on the same revision. A hard kill can lose time since the
 last successful save, as in local chess.
 

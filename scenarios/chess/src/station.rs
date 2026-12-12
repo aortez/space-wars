@@ -11,6 +11,15 @@ pub(crate) struct Board {
     pub note: Option<&'static str>,
 }
 
+/// A connected hold can receive a clock correction. While apart only the
+/// mover has a reliable time, so the remote display freezes its estimate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Activity {
+    Playing,
+    Held,
+    Apart,
+}
+
 #[derive(Debug)]
 pub enum Request {
     Menu(menu::StationChoice),
@@ -85,13 +94,16 @@ impl ChessState {
         self.menu.entry(self.kept.saved());
     }
 
-    pub fn update_station(&mut self, m: &Match, running: bool, note: Option<&'static str>) {
+    pub fn update_station(&mut self, m: &Match, activity: Activity, note: Option<&'static str>) {
         let Some(station) = self.station.as_mut() else {
             return;
         };
         if station.tip.game != m.tip().game {
             return;
         }
+        let running = activity == Activity::Playing;
+        let remote_sync = m.local() != m.on_move()
+            && (activity == Activity::Held || (running && !station.running));
         let changed = station.tip != m.tip();
         let partial = Duration::from_millis(m.partial_ms());
         if changed {
@@ -99,9 +111,9 @@ impl ChessState {
             station.tip = m.tip();
             self.clocks = m.clocks();
             station.elapsed = partial;
-        } else if partial > station.elapsed || (!running && m.local() != m.on_move()) {
+        } else if partial > station.elapsed || remote_sync {
             // A remote countdown is only a display estimate. Reconcile with
-            // the mover's saved time on a hold. Never refund local time.
+            // the mover on a connected hold or return. Never refund local time.
             self.clocks = m.clocks();
             station.elapsed = partial;
         }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::station::Request;
+use crate::station::{Activity, Request};
 use engine_chess_save::station::{
     Entry, Match, Play, Preset, Seat, Side, Terms, Turn as NetworkTurn,
 };
@@ -24,7 +24,7 @@ fn black_sits_at_the_bottom_and_only_plays_black() {
     let mut net = game(Side::Black, Seat::Human);
     let mut state = opened(Players::HOT_SEAT, VIEWS[0]);
     state.open_station(&net);
-    state.update_station(&net, true, None);
+    state.update_station(&net, Activity::Playing, None);
     assert_eq!(state.controls().cursor(), square("e7"));
     for view in VIEWS {
         state.set_view(view);
@@ -52,7 +52,7 @@ fn black_sits_at_the_bottom_and_only_plays_black() {
         },
     })
     .unwrap();
-    state.update_station(&net, true, None);
+    state.update_station(&net, Activity::Playing, None);
     tap_square(&mut state, square("e7"));
     tap_square(&mut state, square("e5"));
     let Some(Request::Play(turn)) = state.take_station_request() else {
@@ -62,7 +62,7 @@ fn black_sits_at_the_bottom_and_only_plays_black() {
     assert_eq!(turn.entry.play, GameAction::Move(mv("e7e5")).into());
     assert_eq!(state.game().revision().actions, 1);
     net.commit(&turn).unwrap();
-    state.update_station(&net, false, None);
+    state.update_station(&net, Activity::Held, None);
     assert_eq!(state.game().revision().actions, 2);
     state.close_station();
     assert_eq!(
@@ -77,15 +77,15 @@ fn only_the_mover_can_flag_and_holds_keep_elapsed_time() {
         let m = game(side, Seat::Human);
         let mut state = opened(Players::HOT_SEAT, VIEWS[0]);
         state.open_station(&m);
-        state.update_station(&m, true, None);
+        state.update_station(&m, Activity::Playing, None);
         ChessScenario::step(&mut state, &[], Duration::from_secs(7));
-        state.update_station(&m, false, Some("Apart"));
+        state.update_station(&m, Activity::Apart, Some("Apart"));
         ChessScenario::step(&mut state, &[], Duration::from_secs(200));
         assert!(state.take_station_request().is_none());
         if side == Side::White {
             assert_eq!(state.partial_ms(), 7000);
         }
-        state.update_station(&m, true, None);
+        state.update_station(&m, Activity::Playing, None);
         ChessScenario::step(&mut state, &[], Duration::from_secs(200));
         if side == Side::Black {
             assert!(state.take_station_request().is_none());
@@ -108,7 +108,7 @@ fn computers_search_only_for_their_own_seat_and_do_not_rematch() {
         state.open_station(m);
         step(&mut state, &[]);
         assert!(state.search().is_none());
-        state.update_station(m, true, None);
+        state.update_station(m, Activity::Playing, None);
         state
     });
     for i in 0..600 {
@@ -130,8 +130,8 @@ fn computers_search_only_for_their_own_seat_and_do_not_rematch() {
         other.receive(&turn).unwrap();
         local.acknowledge(other.tip()).unwrap();
         assert_eq!(local.game(), other.game());
-        board.update_station(local, true, None);
-        remote.update_station(other, true, None);
+        board.update_station(local, Activity::Playing, None);
+        remote.update_station(other, Activity::Playing, None);
         if local.game().outcome().is_some() {
             break;
         }
@@ -139,4 +139,26 @@ fn computers_search_only_for_their_own_seat_and_do_not_rematch() {
     assert!(white.game().outcome().is_some());
     assert_eq!(a.next_game_in(), None);
     assert_eq!(b.next_game_in(), None);
+}
+
+#[test]
+fn apart_freezes_the_remote_estimate_until_the_mover_reports_again() {
+    for actual in [6400, 7200] {
+        let mut m = game(Side::Black, Seat::Human);
+        let mut state = opened(Players::HOT_SEAT, VIEWS[0]);
+        state.open_station(&m);
+        state.update_station(&m, Activity::Playing, None);
+        ChessScenario::step(&mut state, &[], Duration::from_secs(7));
+        let frozen = state.clocks().unwrap();
+        assert_eq!(frozen.white, Duration::from_secs(173));
+        for _ in 0..3 {
+            state.update_station(&m, Activity::Apart, Some("Apart"));
+            ChessScenario::step(&mut state, &[], Duration::from_secs(8));
+            assert_eq!(state.clocks(), Some(frozen));
+            assert_eq!(state.running(), None);
+        }
+        m.hold(actual).unwrap();
+        state.update_station(&m, Activity::Playing, None);
+        assert_eq!(state.clocks(), m.clocks());
+    }
 }
