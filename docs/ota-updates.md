@@ -17,7 +17,6 @@ experiment's "not installed" or "remaining" statement is not the current fleet
 status. Do not replay a retained operator script without rechecking its source,
 device identity and current transaction state.
 
-All three units take signed root filesystem updates through the same path.
 `crates/engine-ota` holds the shared verification and image-eligibility
 contract, the recovery journal, the Linux boot adapters and the verified
 inactive-root writer; `engine-os-manager` is the device service with the time,
@@ -34,9 +33,8 @@ install is a press unless the owner saves the Automatic mode
 ([Install policy setting](#install-policy-setting)). The service then also
 installs a ready update by itself, at night, from an idle launcher or Clock
 ([Automatic installation](#automatic-installation)). The default is Ask.
-`sw-picade-2` is the only unit with Automatic saved, and there generation 27
-installed generation 28 by itself on 2026-11-10, the first automatic
-installation on hardware.
+Generation 27 installed generation 28 automatically on a Pi 4 Picade on
+2026-11-10, the first automatic installation on hardware.
 
 Publication is owner-local. Each Nightly generation is built on the workstation
 from the selected `main` commit in the pinned kas container and qualified
@@ -47,16 +45,14 @@ renews the feed's timestamp before it expires. The hosted image workflow runs
 on manual dispatch only and has never completed a build; see
 [Publication](#publication) below.
 
-### Fleet and feed state
+### Feed and hardware qualification
 
-The fleet was read on 2026-12-05 and 2026-12-06.
+Feed metadata version 46, published on 2026-12-06, lists Nightly generations
+1 through 33 and Release generations 18, 20, 25, 26, 29 and 31.
 
-| Unit | Medium and kernel | Image | Channel | Latest records |
-| --- | --- | --- | --- | --- |
-| `spacewars.local`, Pi 5 / HyperPixel | 32 GB SD card since 2026-11-07, Linux 6.12 | Release generation 31 on a normal boot | Release | `ota-pi5-sd-bootstrap-20261107`, `ota-pi5-generation26-install-20261109`, `ota-pi5-generation31-install-20261206` |
-| `sw-picade.local`, primary Pi 4 / Picade | 32 GB SD card since 2026-11-07, Linux 6.12 | Release generation 31 on a normal boot | Release | `ota-picade-sd-bootstrap-20261107`, `ota-picade-generation31-install-20261206` |
-| `sw-picade-2.local`, second Pi 4 / Picade | 32 GB SD card since 2026-11-02, Linux 6.12 since 2026-11-06 | Nightly generation 31 on a normal boot | Nightly | `ota-picade2-sd-approval-20261103`, `ota-picade2-kernel612-upgrade-20261106`, `ota-picade2-generation29-automatic-install-20261122`, `ota-picade2-generation31-install-20261205` |
-| Owner feed | Metadata version 45 | Release: generations 31, 29, 26, 25, 20 and 18; Nightly: generations 1 to 32 | | `ota-release-generation29-20261122`, `ota-release-generation31-20261205` |
+Nightly generation 33 added Pi 5 Picade support (#933). On 2026-12-10 a
+Pi 5 Picade with SD storage completed the supervised bootstrap into signed
+Nightly updates, including the trial boot and both normal boots.
 
 Release rollout so far:
 
@@ -497,8 +493,7 @@ test unit and a fresh candidate are available.
    on screen, and the Updates panel's controls for the setting. The pilot on
    `sw-picade-2`'s Nightly channel, with a window inside its powered hours,
    installed generation 28 by itself on 2026-11-10
-   ([Automatic installation](#automatic-installation)); the household units
-   stay on Release and Ask.
+   ([Automatic installation](#automatic-installation)).
 4. Publication (#262): the hosted image workflow keeps manual dispatch only;
    a dispatch succeeds only once the cold build fits the runner or reuses a
    cache, which nobody needs while the workstation builds in minutes. Signing

@@ -127,85 +127,44 @@ those shown by the application's Controls menu. In Clock, HAT Button 3 / West st
 the next enabled event. Button 4 / North starts or dismisses a player duck;
 the joystick moves it, Button 2 / East jumps/swims, and Button 1 / South runs.
 Hold joystick Down to dive for up to four seconds; release at the surface
-to recover. Physical positions differ between cabinets; see the verified
-layouts below. Use Escape
-or Start to pause, then choose Clock
-Controls or Launcher. Enter confirms menu selections;
+to recover. Physical positions depend on the cabinet wiring. Use Escape or Start to pause,
+then choose Clock Controls or Launcher. Enter confirms menu selections;
 Coin/Select opens controls help. Use **App Settings → Controllers** to compensate
 for front-panel wiring differences without changing the overlay or rebooting;
-see [controller profiles](controller-profiles.md). The table above and measured
-layouts below describe the raw defaults, before a custom profile is applied.
+see [controller profiles](controller-profiles.md). The connector table gives the raw defaults before a custom profile is applied.
 
 NES Library and Falling use Nintendo-style bindings: **HAT Button 2 / East =
 NES A**, **HAT Button 1 / South = NES B**. In Super Mario Bros., those are Jump
 and Run respectively. This swaps the previous NES-only A/B assignments on both
-cabinets; menu confirm/back and Clock controls are unchanged. The tables' A/B
+cabinets; menu confirm/back and Clock controls are unchanged. The table’s A/B
 labels refer to the common host controls, not to the emulated NES buttons.
 
 ### Record the physical button layout
 
-Connector numbers and button colors do not prove front-panel positions. The
-layouts below are viewed from the player's position. HAT input names are derived
-from the captured Linux codes and configured overlay, not an inspection of the
-internal wiring. Do not copy one cabinet's positional mapping to another.
+Record each button from the player's position. The same HAT connector can
+be wired to a different front-panel position on another cabinet. For example,
+if the top-right press reports `308 / BTN_WEST`, record **top right → HAT
+Button 3 → West** for that cabinet. Record its color separately.
 
-#### sw-picade-2
+Run `python3 tools/capture-picade-buttons.py --host <cabinet-hostname>` from the
+workstation. It discovers only the two Picade input devices, reads them over SSH,
+and prints a guided capture: top row left/middle/right, bottom row
+left/middle/right, then left/right utility. Press/release each once, about one
+second apart; never press Power. It installs nothing, changes no configuration,
+and stops after eight buttons or a bounded timeout. The application still sees
+the input. Start from Clock; utility keys may pause/resume it.
+Use `--address <known-IP>` for an mDNS fallback while retaining the named SSH
+host identity. Capture each cabinet separately and record the verified position,
+color, connector, Linux event code and logical input in your cabinet notes. `--raw` prints
+individual press/release codes without assigning positions, useful for isolating
+a missing button. If a button produces no output, record its physical position
+explicitly instead of shifting the remaining sequence labels. The guided capture
+expects eight working buttons and cannot complete with a non-reporting button.
 
-Recorded on 2026-09-19; bottom-left and bottom-middle rechecked on 2026-09-26.
+#### Clock controls
 
-| Physical position | Color | HAT connector | Linux code | Logical input |
-| --- | --- | --- | --- | --- |
-| Top left | Yellow | Button 6 | 311 / BTN_TR | Right shoulder |
-| Top middle | Pink | Button 5 | 310 / BTN_TL | Left shoulder |
-| Top right | Blue | Button 3 | 308 / BTN_WEST | West / Clock Next Event |
-| Bottom left | Pink | Button 1 | 304 / BTN_SOUTH | South / A / Clock Run |
-| Bottom middle | Yellow | Button 2 | 305 / BTN_EAST | East / B / Clock jump |
-| Bottom right | Blue | Button 4 | 307 / BTN_NORTH | North / Clock player duck |
-| Left side utility | Black | Escape | 1 / KEY_ESC | Pause / menu back |
-| Right side utility | Black | Enter | 28 / KEY_ENTER | Menu confirm |
-
-The original capture did not report bottom-left pink. On 2026-09-26, isolated
-physical presses established its South/A mapping. A kernel-timestamped capture
-recorded one uninterrupted 4.668-second hold, then exactly three short presses
-(456, 620, and 832 ms), each with its matching release and no extra transitions.
-Earlier untimed attempts had inconsistent counts; the controlled tests did not
-reproduce a missing or doubled press. No input configuration or wiring was changed.
-This establishes that the switch currently registers, not that an intermittent
-fault has been diagnosed or repaired. Investigation: [#125](https://github.com/aortez/space-wars/issues/125).
-
-#### sw-picade
-
-All six front buttons were captured on 2026-09-26, including presses and releases.
-Unlike `sw-picade-2`, both rows are yellow/pink/blue, and West, North and South
-occupy different positions.
-
-![sw-picade joystick and six front buttons, viewed from the player's position](images/picade/sw-picade-buttons-2026-09-26.jpg)
-
-| Physical position | Color | HAT connector | Linux code | Logical input |
-| --- | --- | --- | --- | --- |
-| Top left | Yellow | Button 6 | 311 / BTN_TR | Right shoulder |
-| Top middle | Pink | Button 5 | 310 / BTN_TL | Left shoulder |
-| Top right | Blue | Button 4 | 307 / BTN_NORTH | North / Clock player duck |
-| Bottom left | Yellow | Button 3 | 308 / BTN_WEST | West / Clock Next Event |
-| Bottom middle | Pink | Button 2 | 305 / BTN_EAST | East / B / Clock jump |
-| Bottom right | Blue | Button 1 | 304 / BTN_SOUTH | South / A / Clock Run |
-
-Utility-button positions were not verified in this cabinet's capture. Both
-cabinets had the same Picade overlay, kernel version, and active button GPIO/code
-bindings on 2026-09-26; the different front-panel layouts do not require different
-logical button mappings. South/A registered on both. Clock now uses South for
-Run and East for Jump/swim; use the remapping UI to choose consistent physical
-positions between cabinets. These A/B names describe host controls; on the
-Nintendo-layout SN30 Pro, South is printed B and East is printed A.
-The current in-app Picade position/color hints describe `sw-picade-2`; use this
-cabinet's table instead on `sw-picade`.
-
-#### Clock behavior shared by both cabinets
-
-Use the logical inputs in the tables: North starts/dismisses a player duck,
-the joystick moves it, East jumps/swims, and South runs/paddles faster. On the
-default Picade 2 layout, hold bottom-left pink to Run and tap bottom-middle
-yellow to Jump. Hold Jump to catch a reachable ledge; release it and press again
+North starts or dismisses a player duck, the joystick moves it, East jumps or
+swims, and South runs or paddles faster. Hold Jump to catch a reachable ledge; release it and press again
 to climb, or use Down to drop. Held Jump cannot immediately re-catch after a drop;
 release it first. A valid hang has no stamina timer. In water, holding Jump repeats strokes and holding Down dives
 for up to four seconds; releasing Down restores floating. The allowance
@@ -232,21 +191,6 @@ new obstacle course, cleared water or reset blocks. The current floor stays afte
 the event ends. New automatic duck visits and developer water-lab previews wait
 until the player leaves. Saved event
 settings are not changed.
-
-Run `python3 tools/capture-picade-buttons.py --host sw-picade-2.local` from the
-workstation. It discovers only the two Picade input devices, reads them over SSH,
-and prints a guided capture: top row left/middle/right, bottom row
-left/middle/right, then left/right utility. Press/release each once, about one
-second apart; never press Power. It installs nothing, changes no configuration,
-and stops after eight buttons or a bounded timeout. The application still sees
-the input. Start from Clock; utility keys may pause/resume it.
-Use `--address <known-IP>` for an mDNS fallback while retaining the named SSH
-host identity. Capture each cabinet separately and record the verified position,
-color, connector, Linux event code and logical input here. `--raw` prints
-individual press/release codes without assigning positions, useful for isolating
-a missing button. If a button produces no output, record its physical position
-explicitly instead of shifting the remaining sequence labels. The guided capture
-expects eight working buttons and cannot complete with a non-reporting button.
 
 ### Simulated button verification
 

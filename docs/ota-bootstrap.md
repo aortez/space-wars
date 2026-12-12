@@ -55,9 +55,8 @@ metadata version 8 with Release empty; the Pi 5 ran generation 6, the owner-sele
 second Picade generation 7 and the primary Picade generation 2. The
 generation-6 (`ota-picade2-profile-image-20261018`) and generation-7
 (`ota-picade2-review-fixes-20261018`) second-Picade records cover its later
-signed trials, normal boots and installed radio/time/OTA checks. The fleet and
-feed state since then is in the
-[active OTA plan](ota-updates.md#fleet-and-feed-state).
+signed trials, normal boots and installed radio/time/OTA checks. Later publications and verified hardware are listed in the
+[active OTA plan](ota-updates.md#feed-and-hardware-qualification).
 **Remaining:** none of this document's work. The primary-Picade rollout and the
 install-service integration are complete, and the rest of the failure matrix
 is tracked in the plan as accepted risk. A bootstrap package is not a signed
