@@ -3196,13 +3196,15 @@ export component MainWindow inherits Window {
             && root.duck-inspect < 0
             && root.duck-system-visible
             && (self.height - self.top - self.pad) >= self.rail-system-min-height;
+        private property <bool> show-header-system: !self.show-rail-system
+            && root.duck-system-badge != "";
         private property <bool> show-header-curriculum: root.duck-wide
             && root.duck-curriculum-badge != ""
-            && (self.show-rail-system || root.width >= 1140px);
+            && (!self.show-header-system || root.width >= 1140px);
         private property <bool> show-header-phase: root.duck-wide
             && root.duck-phase-badge != ""
             && (root.width >= 1280px
-                || (self.show-rail-system && root.width >= 1024px
+                || (!self.show-header-system && root.width >= 1024px
                     && root.training-status-code != "pause_requested"
                     && root.training-status-code != "stop_requested"));
         Text {
@@ -3253,7 +3255,7 @@ export component MainWindow inherits Window {
                     }
                 }
             }
-            if !duck-view.show-rail-system && root.duck-system-badge != "": Rectangle {
+            if duck-view.show-header-system: Rectangle {
                 background: [#112533, #352b15, #3b1c1a][root.duck-system-tone];
                 border-color: [#366278, #9c7a38, #a85249][root.duck-system-tone];
                 border-width: 1px; border-radius: self.height / 2;
