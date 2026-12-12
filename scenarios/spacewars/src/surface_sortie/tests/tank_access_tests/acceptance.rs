@@ -732,6 +732,94 @@ fn tank_step(state: &mut SurfaceSortieState, input: SurfaceTankAction) {
 }
 
 #[test]
+fn a_quick_exit_and_reboard_keeps_damage_reload_and_the_round_in_flight() {
+    let (mut state, tank) = ride_lab_tank(DirtMode::Round);
+    let player = PlayerId::PLAYER_1;
+    let damage = TankDamage {
+        tick: state.world.tick,
+        cause: TankDamageCause::Contact,
+        amount: 17.0,
+        source: None,
+    };
+    state.world.physics.tanks.damage(tank, damage);
+    state.pilots[0].vitals.as_mut().unwrap().health = 73.0;
+    let neutral = SurfaceTankAction::default();
+    let fire = SurfaceTankAction {
+        fire: true,
+        ..neutral
+    };
+    tank_step(&mut state, neutral);
+    // The same seat also sends the ship's controls. Only the tank responds.
+    let dt = Duration::from_secs_f64(1.0 / 60.0);
+    SurfaceSortieScenario::step(
+        &mut state,
+        &[
+            fire.encode(player),
+            SurfaceSortieAction {
+                primary_held: true,
+                horizontal: 1.0,
+                ..NEUTRAL
+            }
+            .encode(player),
+            combat::SurfaceWeaponAction {
+                laser: true,
+                cannon: true,
+            }
+            .encode(player),
+        ],
+        dt,
+    );
+    let ship = &state.world.ships[0];
+    assert!(!ship.dead && !ship.laser_firing && !ship.cannon_firing);
+    assert_eq!((ship.thrust, ship.turn), (0.0, 0.0));
+    let shot = state.world.tank_shots(tank).next().unwrap().clone();
+    assert_eq!(shot.allegiance, OWN);
+    SurfaceSortieScenario::step(
+        &mut state,
+        &[neutral.encode(player), PRESS.encode(player)],
+        dt,
+    );
+    assert_eq!(state.location(0), PilotLocation::OnFoot);
+    assert_eq!(
+        SurfaceSortieScenario::camera_target(&state, 0, false).focus,
+        camera::CameraFocus::Spaceling
+    );
+    // The fire buttons are still down. Release them before boarding again.
+    step(&mut state, &[NEUTRAL]);
+    assert!(!state.observation(0).controls_armed);
+    SurfaceSortieScenario::step(
+        &mut state,
+        &[combat::SurfaceWeaponAction::default().encode(player)],
+        dt,
+    );
+    wait(&mut state, 30);
+    step(&mut state, &[PRESS]);
+    assert_eq!(state.location(0), PilotLocation::InTank(tank));
+    step(&mut state, &[NEUTRAL]);
+    tank_step(&mut state, neutral);
+    let held = state.world.tank_snapshot(tank).unwrap();
+    assert_eq!(
+        (held.health, held.last_damage),
+        (TANK_HEALTH - damage.amount, Some(damage))
+    );
+    assert_eq!(state.observation(0).pilot_vitals.unwrap().health, 73.0);
+    let flying = state.world.tank_shots(tank).next().unwrap();
+    assert_eq!(
+        (flying.id, flying.tank, flying.allegiance),
+        (shot.id, tank, OWN)
+    );
+    assert!(flying.end.is_none() && flying.flight.steps > shot.flight.steps);
+    let ready = shot.launch.tick + cannon::RELOAD_TICKS;
+    assert!(state.world.tick < ready);
+    while state.world.tick < ready {
+        tank_step(&mut state, fire);
+        assert_eq!(state.world.tank_shots(tank).count(), 1);
+    }
+    tank_step(&mut state, fire);
+    assert_eq!(state.world.tank_shots(tank).count(), 2);
+}
+
+#[test]
 fn tank_coasts_then_reverses_under_power_without_turning_its_turret() {
     for pad_connected in [false, true] {
         let (mut state, tank) = ride_lab_tank(DirtMode::Round);

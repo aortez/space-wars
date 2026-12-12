@@ -153,8 +153,29 @@ find.
   tanks. Until then there are no unfinished tanks to refuse, and a destroyed
   tank leaves debris rather than a tank, so no press boards it.
 
-The bots don't use tanks. Their combat observation and the mission's opponent
-leave out an opponent in a tank.
+## Player bots
+
+The guard can drive a tank, but the player bots cannot board one yet.
+`MissionObservationV1.tanks` lists live tanks, including occupied ones. An
+opponent riding in one drops out of the pilot and combat target lists, so
+the bots cannot tell who is driving it. The learned flight bot shares the
+mission planner with the scripted bots. Its trained policies fly transfer
+and climb legs.
+
+After the [shared tank](https://github.com/aortez/space-wars/issues/766)
+settles, use the two-seat lab to test both kinds of player bot before the
+ordinary match offers tanks.
+
+1. Let both bots recognize an occupied tank and its pilot as one opponent.
+   Give a pilot the same hatch, seat, speed, turret, power and exit readings
+   a human gets. Keep the parked ship distinct.
+2. Start with a scripted trip from a ship through boarding, driving and
+   returning control to the guard. Use the pilot's transfer action and
+   `SurfaceTankAction` so the usual brakes, release checks and limits apply.
+3. Run the same trip with the learned flight bot. Compare the two on the
+   same seeds, including blocked hatches, loose ground and losing a vehicle.
+   Use the scripted trip as the baseline for a trained tank policy. Keep
+   existing flight checkpoints usable and check matches without tanks too.
 
 ## Code
 
@@ -193,9 +214,11 @@ acceptance cases in its `acceptance` module. Two guard tests are in
   settings shown on their HUDs. Keyboard and pad drivers coast, reverse and
   brake with a steady turret. The turret sweeps through vertical in both
   directions and holds at both limits. A driver aims, fires and moves
-  the tank before leaving it to guard its new position. For both round and
-  angular grains, a ground hit conserves the excavated material and sends
-  grains upward relative to the rotating surface.
+  the tank before leaving it to guard its new position. A quick exit and
+  reboard preserves damage, reload time and the identity of a round still
+  in flight. With both round and angular grains, a ground hit conserves
+  the excavated material and sends grains upward relative to the rotating
+  surface.
 - **Two pilots.** Both seats' requests in one step, and two pilots getting out
   onto one spot in one step in either seat order.
 - **The ground changing.** Real terrain edits at a tank's hatches under a riding
