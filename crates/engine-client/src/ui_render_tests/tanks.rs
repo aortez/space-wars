@@ -761,7 +761,7 @@ fn tanks_spacelings_stow_away_or_surrender() {
 fn tanks_the_winner_takes_a_parting_shot_and_the_spaceling_flees() {
     use engine_common::{ClockTanksEnding as Ending, ClockTanksSurvivorPhase as Phase};
     let camera = Camera::new();
-    let seed = 109;
+    let seed = 1325;
     // At both sizes this fight's loser is thrown clear and draws the parting
     // shot, so the winner fires one last shell at its spaceling, which dodges
     // it, then runs off the side of the battlefield at 4:3, and rises out of
