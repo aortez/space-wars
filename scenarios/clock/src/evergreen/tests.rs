@@ -1,0 +1,411 @@
+use super::*;
+use crate::{
+    ClockAction, ClockConfig, ClockReading, ClockScenario, arena_fixture::FixtureStart,
+    grass::PlantPlayback,
+};
+use engine_common::{ClockArenaOwner, ClockEventKind as Event, ClockEventProfile, Scenario};
+use engine_rapier::world::physics_activity;
+use std::time::Duration;
+const FRAME: Duration = Duration::from_nanos(16_666_667);
+fn clock() -> ClockState {
+    let mut state = ClockScenario::init(
+        ClockConfig {
+            aspect_ratio: 4. / 3.,
+            event_profile: ClockEventProfile::Off,
+            ..Default::default()
+        },
+        9,
+    );
+    read(&mut state, 34);
+    state
+}
+fn read(state: &mut ClockState, minute: u8) {
+    ClockScenario::step(
+        state,
+        &[ClockAction::set_reading(
+            ClockReading::new(12, minute, 0).unwrap(),
+        )],
+        Duration::ZERO,
+    );
+}
+fn advance(s: &mut ClockState, n: usize) {
+    for _ in 0..n {
+        let before = s.arena_accounting().steps;
+        ClockScenario::step(s, &[], FRAME);
+        assert_eq!(s.arena_accounting().steps, before + 1);
+    }
+}
+fn toggle(state: &mut ClockState) {
+    ClockScenario::step(state, &[ClockAction::toggle_player_duck(1)], Duration::ZERO);
+}
+fn grown() -> ClockState {
+    let mut s = clock();
+    s.admit_evergreen().unwrap();
+    s
+}
+fn stores(t: &EvergreenState) -> [u64; 3] {
+    let mut total = [0; 3];
+    for tissue in &t.biology.tissues {
+        for (sum, value) in total.iter_mut().zip(tissue.stores) {
+            *sum += value
+        }
+    }
+    total
+}
+
+#[test]
+fn admission_pause_playback_and_the_grass_share_one_timeline() {
+    let mut s = grown();
+    assert_eq!(
+        FixtureStart::from_override(Some("evergreen")),
+        FixtureStart::Evergreen
+    );
+    let t = s.evergreen().unwrap();
+    assert_eq!(
+        (
+            t.age,
+            t.biology.tissues.len(),
+            t.wood.len(),
+            t.anchors.len()
+        ),
+        (600, 119, 54, 28)
+    );
+    assert_eq!(t.paid_growth, [0; 3]);
+    assert_eq!(stores(&t), t.imported.reserves);
+    assert!(t.ball.mass > 0. && t.plate.mass > 0.);
+    assert_eq!(s.arena_state().claims[0].owner, ClockArenaOwner::Evergreen);
+    assert_eq!(s.admit_evergreen(), Err(Unavailable::Residents));
+    read(&mut s, 35);
+    assert_eq!(s.evergreen().unwrap(), t);
+    s.admit_soil();
+    s.plant_grass(100).unwrap();
+    s.set_plant_playback(PlantPlayback::Preview16);
+    let before = physics_activity();
+    advance(&mut s, 60);
+    assert_eq!(physics_activity().steps, before.steps + 60);
+    let after = s.evergreen().unwrap();
+    assert_eq!(after.age, 616);
+    assert_eq!(s.plants().plants.observe().tick, after.biology.tick);
+    assert!(!s.plants().plants.observe().tissues.is_empty());
+    assert!(after.light_queries > 0 && after.light_queries <= MAX_LIGHT_QUERIES);
+    assert_eq!(s.plants.optical_refusals, 0);
+    assert_eq!((after.breaks, after.pulled), (0, 0));
+    assert_eq!(after.ball.body, t.ball.body);
+    assert_eq!(after.imported, t.imported);
+    assert!(after.biology.ledger.intake[0] > 0 && after.biology.ledger.intake[2] > 0);
+    let dropped = physics_activity().dropped;
+    drop(s);
+    assert_eq!(physics_activity().dropped, dropped + 1);
+    assert!(clock().evergreen().is_none());
+}
+
+#[test]
+fn an_event_a_player_and_an_automatic_visit_leave_the_tree_in_place() {
+    let mut s = grown();
+    let original = s.evergreen().unwrap();
+    advance(&mut s, 90);
+    s.preview_event(Event::Falling);
+    advance(&mut s, 30);
+    let joined = s.evergreen().unwrap();
+    toggle(&mut s);
+    assert!(s.duck_visit.is_some());
+    assert_eq!(joined, s.evergreen().unwrap());
+    advance(&mut s, 60);
+    toggle(&mut s);
+    for _ in 0..300 {
+        if s.duck_visit.is_none() {
+            break;
+        }
+        advance(&mut s, 1);
+    }
+    assert!(s.arena.vacant.is_some());
+    toggle(&mut s);
+    assert!(s.duck_visit.is_some());
+    advance(&mut s, 30);
+    toggle(&mut s);
+    for _ in 0..1500 {
+        if s.duck_visit.is_none() && s.event_kind().is_none() {
+            break;
+        }
+        advance(&mut s, 1);
+    }
+    assert!(s.duck_visit.is_none() && s.event_kind().is_none());
+    assert_eq!(s.arena_accounting().claims, 1);
+    read(&mut s, 35);
+    s.preview_event(Event::Rain);
+    advance(&mut s, 15);
+    s.preview_event(Event::Duck);
+    assert!(s.duck_visit.is_some());
+    for _ in 0..=crate::DUCK_TICKS {
+        if s.duck_visit.is_none() {
+            break;
+        }
+        advance(&mut s, 1);
+    }
+    assert!(s.duck_visit.is_none());
+    advance(&mut s, 60);
+    let after = s.evergreen().unwrap();
+    assert_eq!(after.imported, original.imported);
+    assert_eq!(after.ball.body, original.ball.body);
+    assert!(after.age > joined.age);
+    assert_eq!(s.arena_accounting().claims, 1);
+}
+
+#[test]
+fn resize_moves_all_the_joints_together() {
+    let mut s = grown();
+    advance(&mut s, 120);
+    for ratio in [0.6, 16. / 9., 4. / 3.] {
+        let old = s.evergreen().unwrap();
+        s.set_aspect_ratio(ratio);
+        assert!(!s.arena.layout_incompatible());
+        let new = s.evergreen().unwrap();
+        assert_eq!(old.biology, new.biology);
+        let delta = new.ball.motion.position - old.ball.motion.position;
+        assert!(delta.length() > 1.);
+        for (a, b) in old
+            .wood
+            .iter()
+            .chain([&old.plate])
+            .zip(new.wood.iter().chain([&new.plate]))
+        {
+            assert_eq!(a.body, b.body);
+            assert_eq!(a.motion.linear_velocity, b.motion.linear_velocity);
+            assert!((a.motion.position + delta - b.motion.position).length() < 0.001);
+        }
+        advance(&mut s, 60);
+        let t = s.evergreen().unwrap();
+        assert_eq!((t.breaks, t.pulled), (0, 0));
+    }
+}
+
+#[test]
+fn the_bank_supports_the_ball_and_the_open_drain_does_not() {
+    for x in [-47., 0.] {
+        let mut s = clock();
+        s.admit_evergreen_at(x).unwrap();
+        advance(&mut s, 90);
+        let from = s.evergreen().unwrap().ball.motion.position;
+        s.preview_event(Event::Falling);
+        advance(&mut s, 36);
+        let to = s.evergreen().unwrap().ball.motion.position;
+        if x == 0. {
+            assert!(to.y < from.y - 1.0, "{from:?} -> {to:?}");
+        } else {
+            assert!((to.y - from.y).abs() < 0.05);
+        }
+    }
+    let mut s = clock();
+    s.admit_evergreen_at(-24.).unwrap();
+    advance(&mut s, 60);
+    let ball = s.evergreen().unwrap().ball.motion;
+    s.preview_event(Event::Rain);
+    advance(&mut s, 180);
+    let moved = s.evergreen().unwrap().ball.motion;
+    assert!(moved.position.distance_to(ball.position) > 0.1, "{moved:?}");
+}
+
+#[test]
+fn broken_wood_keeps_its_motion_and_only_its_share_of_the_stores() {
+    let mut s = grown();
+    advance(&mut s, 30);
+    let before = s.evergreen().unwrap();
+    let tree = s.evergreen.as_mut().unwrap();
+    let world = s.arena.world_mut().unwrap();
+    let b = tree.wood.values().last().unwrap();
+    let (body, hinge) = (b.body, b.hinge());
+    let motion = world.motion(body);
+    tree.separate(world, hinge);
+    assert_eq!(world.motion(body), motion);
+    assert!(!world.contains_joint(hinge));
+    let joint = *tree.anchors.values().next().unwrap();
+    tree.separate(world, joint);
+    let split = s.evergreen().unwrap();
+    assert_eq!(stores(&split), stores(&before));
+    assert!(
+        split
+            .biology
+            .tissues
+            .iter()
+            .any(|t| t.organism != split.imported.organism)
+    );
+    assert_eq!((split.breaks, split.pulled), (1, 1));
+    advance(&mut s, 120);
+    let after = s.evergreen().unwrap();
+    assert_eq!(after.pulled, 1);
+    assert!(s.arena.world().unwrap().motion(body).unwrap().position.y < motion.unwrap().position.y);
+    assert!(after.wood.len() <= MAX_WOOD);
+    assert_eq!(s.admit_evergreen(), Err(Unavailable::Residents));
+}
+
+fn seconds(s: &mut ClockState, n: usize) {
+    for _ in 0..n {
+        s.advance_plants(Duration::from_secs(1));
+    }
+}
+
+#[test]
+fn a_short_drought_can_end_but_dead_wood_never_regrows() {
+    let mut s = grown();
+    advance(&mut s, 60);
+    s.set_plant_conditions(0, [0; 2]);
+    seconds(&mut s, 8);
+    let dry = s.evergreen().unwrap();
+    s.set_plant_conditions(1000, [1000; 2]);
+    seconds(&mut s, 40);
+    let wet = s.evergreen().unwrap();
+    assert!(stores(&wet)[0] > stores(&dry)[0]);
+    assert!(wet.paid_growth.iter().any(|&x| x > 0));
+    s.set_plant_conditions(0, [0; 2]);
+    seconds(&mut s, 240);
+    let dead = s.evergreen().unwrap();
+    assert!(dead.biology.tissues.iter().all(|t| t.health == 0));
+    assert!(!dead.anchors.is_empty());
+    assert!(!dead.wood.is_empty() && dead.wood.iter().all(|b| !b.alive));
+    s.set_plant_conditions(1000, [1000; 2]);
+    seconds(&mut s, 30);
+    let still = s.evergreen().unwrap();
+    assert_eq!(stores(&still), [0; 3]);
+    assert_eq!(still.biology.ledger.maintenance, [0; 3]);
+    assert_eq!(still.wood, dead.wood);
+    assert_eq!(still.anchors, dead.anchors);
+    assert_eq!(still.paid_growth, dead.paid_growth);
+    assert_eq!(s.admit_evergreen(), Err(Unavailable::Residents));
+    s.arena
+        .world_mut()
+        .unwrap()
+        .apply_impulse(dead.wood[0].body, Vec2::X * 10., true);
+    advance(&mut s, 2);
+    assert_ne!(s.evergreen().unwrap().wood[0].motion, dead.wood[0].motion);
+}
+
+#[test]
+#[ignore = "workstation timing, run alone with --ignored --nocapture"]
+fn idle_evergreen_cost() {
+    for (name, mut s) in [("bare", clock()), ("evergreen", grown())] {
+        for _ in 0..120 {
+            ClockScenario::step(&mut s, &[], FRAME);
+        }
+        let mut physics = Duration::ZERO;
+        let start = std::time::Instant::now();
+        for _ in 0..1800 {
+            ClockScenario::step(&mut s, &[], FRAME);
+            physics += s.arena.metrics().wall_time;
+        }
+        let elapsed = start.elapsed().as_secs_f64();
+        eprintln!(
+            "{name} {:.2} us/tick, {:.2} us physics, {} arena steps",
+            elapsed * 1e6 / 1800.,
+            physics.as_secs_f64() * 1e6 / 1800.,
+            s.arena_accounting().steps
+        );
+    }
+}
+
+#[test]
+fn immersion_uses_the_current_solids_and_clears_when_the_pool_leaves() {
+    use engine_water::{Boundary, PoolSpec, WaterWorld};
+    let mut s = grown();
+    advance(&mut s, 60);
+    let layout = Layout::new(s.aspect_ratio());
+    let mut water = WaterWorld::new(
+        crate::floor::responsive::water_config(layout),
+        vec![PoolSpec {
+            left: -80.,
+            column_width: 1.,
+            bed: vec![f64::from(layout.floor_y); 64],
+            boundaries: [Boundary::Closed; 2],
+        }],
+    )
+    .unwrap();
+    for i in 0..64 {
+        water.add_to_pool(0, -79.5 + f64::from(i), 10.).unwrap();
+    }
+    let tree = s.evergreen.as_mut().unwrap();
+    let world = s.arena.world_mut().unwrap();
+    tree.water(world, Some(&water));
+    assert!(tree.wet > 1 && tree.wet < tree.wood.len() + 1);
+    world.step(crate::events::duck::DT);
+    tree.observe(world, layout);
+    tree.water(world, None);
+    assert_eq!(tree.wet, 0);
+    let summary = s.arena_state().evergreen.unwrap();
+    assert_eq!(summary.reserves, stores(&s.evergreen().unwrap()));
+    assert_eq!(
+        summary.imported_sizes,
+        s.evergreen().unwrap().imported.sizes
+    );
+}
+
+#[test]
+fn a_piece_out_of_view_retires_without_freeing_the_tree_slot() {
+    let mut s = grown();
+    advance(&mut s, 60);
+    let tree = s.evergreen.as_mut().unwrap();
+    let world = s.arena.world_mut().unwrap();
+    let b = tree.wood.values().last().unwrap();
+    let (body, joint) = (b.body, b.hinge());
+    tree.separate(world, joint);
+    world.set_pose(body, Vec2::new(0., -200.), 0., true);
+    advance(&mut s, 1);
+    assert!(!s.arena.world().unwrap().contains_body(body));
+    let t = s.evergreen().unwrap();
+    assert_eq!(t.fallen, 1);
+    assert_eq!(s.admit_evergreen(), Err(Unavailable::Residents));
+    let world = s.arena.world_mut().unwrap();
+    for b in t.wood.iter().chain([&t.ball, &t.plate]) {
+        world.set_pose(
+            b.body,
+            b.motion.position - Vec2::Y * 200.,
+            b.motion.angle,
+            true,
+        );
+    }
+    advance(&mut s, 1);
+    assert!(s.evergreen().is_none());
+    assert_eq!(s.arena_accounting().released, 1);
+    assert!(s.arena.world().is_none());
+}
+
+#[test]
+fn an_impact_can_exhaust_a_real_hinge() {
+    let mut s = grown();
+    advance(&mut s, 60);
+    let t = s.evergreen().unwrap();
+    let branch = t.wood.last().unwrap();
+    s.arena
+        .world_mut()
+        .unwrap()
+        .apply_impulse(branch.body, Vec2::X * 20., true);
+    advance(&mut s, 12);
+    let broken = s.evergreen().unwrap();
+    assert!(broken.breaks > 0);
+    assert!(broken.wood.iter().any(|b| !b.attached));
+    assert!(
+        broken
+            .biology
+            .tissues
+            .iter()
+            .any(|t| t.organism != broken.imported.organism)
+    );
+}
+
+#[test]
+fn admission_on_an_occupied_site_leaves_the_other_owner_alone() {
+    use crate::arena_fixture::FixtureBall;
+    let mut s = clock();
+    let layout = Layout::new(s.aspect_ratio());
+    s.admit_arena_fixture(&[FixtureBall {
+        position: Vec2::new(0., layout.floor_y + 2.),
+        velocity: Vec2::ZERO,
+    }])
+    .unwrap();
+    let before = s.arena_fixtures();
+    assert_eq!(s.admit_evergreen_at(0.), Err(Unavailable::Placement));
+    assert_eq!(s.arena_fixtures(), before);
+    assert_eq!(s.arena_accounting().claims, 1);
+    assert!(s.evergreen().is_none());
+    s.admit_evergreen().unwrap();
+    advance(&mut s, 60);
+    assert_eq!(s.arena_accounting().residents, 2);
+}

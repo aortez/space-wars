@@ -79,6 +79,8 @@ pub(crate) enum Owner {
     /// One of the arena fixture's owners, each with balls of its own: a
     /// resident that rests on whatever actually supports it.
     Fixture(u8),
+    /// A root ball, its plate and all wood, including broken branches.
+    Evergreen,
     /// The spider: a temporary actor with its body, its silk line, the frame
     /// it climbs and a proxy for each digit cell it may hold. It comes and
     /// goes like a visit, and a resize cancels it.
@@ -102,7 +104,7 @@ impl Owner {
     /// A resident keeps the arena for the rest of the run, whoever else comes
     /// and goes.
     fn resident(self) -> bool {
-        matches!(self, Self::Soil | Self::Fixture(_))
+        matches!(self, Self::Soil | Self::Fixture(_) | Self::Evergreen)
     }
 
     /// An owner that rests on the floor, so the arena keeps a floor under it
@@ -113,6 +115,7 @@ impl Owner {
         matches!(
             self,
             Self::Fixture(_)
+                | Self::Evergreen
                 | Self::Spider
                 | Self::Crow
                 | Self::Stranded
@@ -127,7 +130,7 @@ impl Owner {
     }
 
     /// The most bodies, colliders and joints this owner has in the arena at
-    /// once. Only the spider has a joint: its silk line.
+    /// once, including the tree’s hinges and root anchors.
     pub(crate) const fn budget(self) -> Population {
         match self {
             // A character, a course of at most `MAX_SURFACES` surfaces with
@@ -167,6 +170,7 @@ impl Owner {
                 Population::new(MAX_MELTDOWN_CELLS, MAX_MELTDOWN_CELLS)
             }
             Self::Event(_) => Population::NONE,
+            Self::Evergreen => crate::evergreen::BUDGET,
             Self::Soil => Population::new(MAX_SOIL_BODIES, MAX_SOIL_CHUNK_COLLIDERS),
             Self::Fixture(_) => Population::new(MAX_FIXTURE_BALLS, MAX_FIXTURE_BALLS),
             // Its body, the frame's parts and its proxies for the digit
@@ -244,6 +248,7 @@ impl Owner {
             Self::Event(ClockEventKind::Meltdown) => &[MELTDOWN_CELLS],
             Self::Event(_) => &[],
             Self::Soil => &[SOIL],
+            Self::Evergreen => &[EVERGREEN],
             Self::Fixture(index) => &FIXTURE_OWNER_BALLS[index as usize],
             Self::Spider => &[SPIDER, SPIDER_FRAME, SPIDER_SURFACES],
             Self::Crow => &[CROW, CROW_PERCHES],
@@ -259,6 +264,7 @@ impl From<Owner> for ClockArenaOwner {
             Owner::Visit => Self::Visit,
             Owner::Event(event) => Self::Event { event },
             Owner::Soil => Self::Soil,
+            Owner::Evergreen => Self::Evergreen,
             Owner::Fixture(index) => Self::Fixture { index },
             Owner::Spider => Self::Spider,
             Owner::Crow => Self::Crow,
@@ -336,10 +342,17 @@ const TANKS_CAPACITY: Population = crate::events::tanks::POPULATION
     .plus(Owner::Fixture(0).budget());
 
 fn capacity(owners: &[Owner]) -> Population {
-    if owners.contains(&Owner::Event(ClockEventKind::Tanks)) {
+    let ordinary = if owners.contains(&Owner::Event(ClockEventKind::Tanks)) {
         TANKS_CAPACITY
     } else {
         ARENA_CAPACITY
+    };
+    // The tree's reservation belongs only to its wood and dirt. Other
+    // residents cannot spend it when no tree is present.
+    if owners.contains(&Owner::Evergreen) {
+        ordinary.plus(Owner::Evergreen.budget())
+    } else {
+        ordinary
     }
 }
 
@@ -710,9 +723,25 @@ impl ClockArena {
     /// `owner` brings `world`, which becomes the arena's world as it is, with
     /// its contacts and settings. Residents that already keep a world move
     /// their bodies into it, which leaves only their contact history behind.
+    /// With a jointed resident, the loose batch moves instead.
     pub fn adopt(&mut self, owner: Owner, mut world: PhysicsWorld) -> &mut PhysicsWorld {
         assert!(!self.holds(owner), "{owner:?} already holds the arena");
         self.debug_assert_admitted(owner);
+        if self.holds(Owner::Evergreen) {
+            // A hinge's rest angle and accumulated work belong to this
+            // world. Falling brings only loose bars, banks and walls.
+            self.floor = KeptFloor::None;
+            let kept = self.claim(owner);
+            remove_floor(kept);
+            let entities: Vec<_> = world.entity_ids().collect();
+            for entity in entities {
+                assert!(
+                    world.transfer_entity(entity, kept),
+                    "a loose Falling entity"
+                );
+            }
+            return kept;
+        }
         if let Some(mut kept) = self.world.take() {
             let entities: Vec<_> = kept.entity_ids().collect();
             for entity in entities {
@@ -830,10 +859,16 @@ impl ClockArena {
         let mut bodies = Vec::new();
         let mut fits = true;
         for owner in self.owners.iter().filter(|owner| owner.rests()) {
+            let first = bodies.len();
             for range in owner.ranges() {
                 for id in range.clone() {
                     let body = BodyId::new(PhysicsId::new(id), BodyRole::PRIMARY);
-                    let Some((min, max)) = world.body_solid_bounds(body) else {
+                    // The root plate is a mass sensor. It must take the same
+                    // translation as the solids hinged to it.
+                    let Some((min, max)) = world.body_solid_bounds(body).or_else(|| {
+                        let at = world.motion(body)?.position;
+                        Some((at, at))
+                    }) else {
                         continue;
                     };
                     fits &= max.x - min.x <= layout.bounds_max.x - layout.bounds_min.x;
@@ -848,6 +883,22 @@ impl ClockArena {
                         0.0
                     };
                     bodies.push((body, min, max, Vec2::new(across, up)));
+                }
+            }
+            if *owner == Owner::Evergreen {
+                // Move the assembly as a unit, including fallen wood.
+                // The crown is behind the digits, the root ball on the floor.
+                let parts = &mut bodies[first..];
+                let left = parts.iter().map(|p| p.1.x).fold(f32::INFINITY, f32::min);
+                let right = parts
+                    .iter()
+                    .map(|p| p.2.x)
+                    .fold(f32::NEG_INFINITY, f32::max);
+                let across =
+                    (layout.bounds_min.x - left).max(0.) + (layout.bounds_max.x - right).min(0.);
+                fits &= right - left <= layout.bounds_max.x - layout.bounds_min.x;
+                for part in parts {
+                    part.3 = Vec2::new(across, rise);
                 }
             }
         }
@@ -880,7 +931,9 @@ impl ClockArena {
             .all(|moving| {
                 let place = landed(moving);
                 !slabs.iter().any(|slab| meet(place, *slab))
-                    && (moving.3.y == 0.0 || !meet(place, face))
+                    && (moving.3.y == 0.0
+                        || Owner::Evergreen.declares(moving.0.entity.value())
+                        || !meet(place, face))
                     && !bodies
                         .iter()
                         .any(|other| other.3 != moving.3 && meet(place, landed(other)))
@@ -1102,6 +1155,7 @@ impl ClockArena {
         let micros = |time: Duration| time.as_micros() as u64;
         let metrics = self.metrics;
         ClockArenaState {
+            evergreen: None,
             accounting: self.accounting(),
             claims: self
                 .owners
@@ -1567,6 +1621,9 @@ pub(crate) mod ids {
         pub(crate) const CHESS_DUCK: Range<u64> = 8802..8803;
         /// The crow that flies in to play at the chess board.
         pub(crate) const CHESS_CROW: Range<u64> = 8803..8804;
+        /// The root ball, plate and a never-reused slot per wood body.
+        pub(crate) const EVERGREEN: Range<u64> =
+            10_000..10_000 + crate::evergreen::BUDGET.bodies as u64;
         /// The duel, its monotonic material allocator and reserved conversion tail.
         pub(crate) const TANKS: Range<u64> = 20_000..60_000;
         /// Retained soil, the one resident today that outlives its admitting
@@ -1647,6 +1704,7 @@ pub(crate) mod ids {
             ("TANKS_PIECES", TANKS_PIECES),
             ("TANKS_SURVIVORS", TANKS_SURVIVORS),
             ("FIXTURE_BALLS", FIXTURE_BALLS),
+            ("EVERGREEN", EVERGREEN),
             ("SPIDER", SPIDER),
             ("SPIDER_FRAME", SPIDER_FRAME),
             ("SPIDER_SURFACES", SPIDER_SURFACES),

@@ -161,6 +161,29 @@ impl BuoyantBody {
         water.set_displacers(pool, &[self.displacement(world)?])
     }
 
+    /// One sample for an existing solid box, including a box that may
+    /// have been reshaped since the previous step. The hull is derived
+    /// from its only collider and cannot outlive it.
+    pub fn apply_box_forces(
+        world: &mut PhysicsWorld,
+        body: BodyId,
+        water: &WaterWorld,
+        config: BuoyancyConfig,
+        dt: f64,
+    ) -> Option<BuoyancyReport> {
+        let half = world.centered_box(body)?;
+        let shape = HullShape::Box {
+            half_width: half.x,
+            half_height: half.y,
+        };
+        Self {
+            body,
+            shape,
+            hull: WaterHull::new(shape).ok()?,
+        }
+        .apply_forces(world, water, config, dt)
+    }
+
     /// Call once after `world.clear_forces()` and before each physics step.
     /// Adds forces alongside other force fields; never clears another force.
     /// Gravity must point downward, matching

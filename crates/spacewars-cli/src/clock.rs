@@ -815,6 +815,31 @@ fn print_arena(arena: &ClockArenaState) {
         limits.capacity.joints,
         arena.floor.bodies
     );
+    if let Some(t) = &arena.evergreen {
+        println!(
+            "Evergreen {} at age {} has {}/{} living tissues, {}/{} live wood segments and {} anchors ({} pulled, {} breaks, {} fallen, {} immersed)",
+            t.organism,
+            t.age,
+            t.living,
+            t.tissues,
+            t.live_wood,
+            t.wood,
+            t.anchors,
+            t.pulled,
+            t.breaks,
+            t.fallen,
+            t.submerged_parts
+        );
+        println!(
+            "Imported sizes {:?}, reserves {:?}. Current reserves {:?}, last intake {:?}, paid growth {:?}, {} light probes",
+            t.imported_sizes,
+            t.imported_reserves,
+            t.reserves,
+            t.intake,
+            t.paid_growth,
+            t.light_queries
+        );
+    }
     let claims: Vec<_> = arena
         .claims
         .iter()
@@ -822,6 +847,7 @@ fn print_arena(arena: &ClockArenaState) {
             let owner = match claim.owner {
                 ClockArenaOwner::Visit => "visit".into(),
                 ClockArenaOwner::Event { event } => format!("event {}", event.as_str()),
+                ClockArenaOwner::Evergreen => "evergreen".into(),
                 ClockArenaOwner::Soil => "soil".into(),
                 ClockArenaOwner::Fixture { index } => format!("fixture {index}"),
                 ClockArenaOwner::Spider => "spider".into(),

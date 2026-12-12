@@ -1602,6 +1602,24 @@ impl PhysicsWorld {
         Some(motion)
     }
 
+    /// The half extents of a single, centered box on the body's axes.
+    /// Water uses the current collider even when a growing body has changed.
+    pub(crate) fn centered_box(&self, id: BodyId) -> Option<Vec2> {
+        let body = self.raw.bodies.get(self.body_handle(id)?)?;
+        let [handle] = body.colliders() else {
+            return None;
+        };
+        let collider = self.raw.colliders.get(*handle)?;
+        if !body.is_dynamic()
+            || !collider.is_enabled()
+            || collider.is_sensor()
+            || collider.position_wrt_parent().copied().unwrap_or_default() != Pose::default()
+        {
+            return None;
+        }
+        Some(from_rapier(collider.shape().as_cuboid()?.half_extents))
+    }
+
     /// Current world-space min/max of one body's enabled solid colliders.
     /// Allocation-free and local to that body's parts; sensors do not enlarge
     /// physical support. Uses the current body pose even before the next step.
@@ -1917,6 +1935,17 @@ impl PhysicsWorld {
             self.invalidate_gravity(GravityInvalidation::ExternalEdit);
         }
         true
+    }
+
+    /// End a body's force interval without clearing any other owner's inputs.
+    pub fn clear_body_forces(&mut self, id: BodyId) {
+        if let Some(body) = self.body_mut(id)
+            && (body.user_force() != Vector::ZERO || body.user_torque() != 0.)
+        {
+            body.reset_forces(false);
+            body.reset_torques(false);
+            self.invalidate_gravity(GravityInvalidation::ExternalEdit);
+        }
     }
 
     pub fn clear_forces(&mut self) {
