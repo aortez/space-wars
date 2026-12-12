@@ -555,7 +555,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         settings_writer.clone(),
     );
     network_controls::install(&window);
-    station_controls::install(&window, config_directory.to_owned());
+    station_controls::install(
+        &window,
+        config_directory.to_owned(),
+        scenario_controls.borrow().stations.clone(),
+    );
     let _updates = updates::install(
         &window,
         Arc::clone(&settings),

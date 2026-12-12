@@ -91,6 +91,14 @@ fn join(h: &mut FunctionalHarness, name: &str) {
 }
 
 fn open(name: &'static str, host: Option<u16>) -> (FunctionalHarness, u16) {
+    open_with_game(name, host, None)
+}
+
+fn open_with_game(
+    name: &'static str,
+    host: Option<u16>,
+    game: Option<engine_chess_save::station::Match>,
+) -> (FunctionalHarness, u16) {
     let backend = if name == "Second" {
         "winit-femtovg"
     } else {
@@ -116,6 +124,9 @@ fn open(name: &'static str, host: Option<u16>) -> (FunctionalHarness, u16) {
         ));
     }
     fs::write(h.run_path().join("config/stations.toml"), config).unwrap();
+    if let Some(m) = game {
+        m.save(&h.run_path().join("config")).unwrap();
+    }
     let settings = h.activate_guarded("launcher.sound", &launcher);
     h.activate_guarded("settings.stations", &settings);
     let state = wait(&h, |s| control_value(s, "stations.name") == Some(name));
@@ -267,4 +278,283 @@ fn stations_require_approval_and_track_three_clients_across_page_changes() {
     assert_closed(port);
     assert_closed(second_port);
     assert_withdrawn();
+}
+
+fn open_chess(h: &mut FunctionalHarness) {
+    let state = status(h, "Connected");
+    let settings = h.activate_guarded("stations.back", &state);
+    let launcher = h.activate_guarded("sound.back", &settings);
+    let game = h.activate_until_scenario("chess", launcher);
+    h.activate_guarded("launcher.start", &game);
+    wait(h, |s| control_ids(s).contains(&"gameplay.chess.new-game"));
+}
+
+fn tap_chess(h: &mut FunctionalHarness, name: &str) {
+    let id = format!("gameplay.chess.{name}");
+    wait(h, |s| s.controls.iter().any(|c| c.id == id));
+    h.activate(&id, Some(UiScreen::Gameplay), None);
+}
+
+fn chess_status(h: &FunctionalHarness, predicate: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + TRANSITION_TIMEOUT;
+    loop {
+        let response = h
+            .client
+            .request_before("status\n", request_deadline())
+            .unwrap();
+        let value: Value = serde_json::from_str(
+            response
+                .lines()
+                .find_map(|l| l.strip_prefix("chess="))
+                .unwrap(),
+        )
+        .unwrap();
+        if predicate(&value) {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "Chess timed out. {value}");
+        thread::sleep(POLL_INTERVAL);
+    }
+}
+
+#[test]
+#[ignore = "two graphical clients with separate configuration directories on loopback"]
+fn chess_two_clients_play_timed_moves_and_pause() {
+    let (mut white, port) = open("Host", None);
+    let (mut black, _) = open("Second", Some(port));
+    join(&mut black, "Host");
+    choose(&mut white, "stations.accept.");
+    open_chess(&mut white);
+    open_chess(&mut black);
+    for control in ["new-game", "station-new", "time.next", "invite"] {
+        tap_chess(&mut white, control);
+    }
+    tap_chess(&mut black, "invitation");
+    assert_eq!(selected_control(&black.state()), "gameplay.chess.back");
+    assert_eq!(
+        control_value(&black.state(), "gameplay.chess.accept"),
+        Some("Chess invitation · Host · Human · You play Black · 3+2")
+    );
+    black.capture_screenshot("chess-invitation.png");
+    tap_chess(&mut black, "accept");
+    for (h, color, opponent) in [(&white, "white", "Second"), (&black, "black", "Host")] {
+        let v = chess_status(h, |s| {
+            s["station"]["apart"] == false && s["clock"]["running"] == "white"
+        });
+        assert_eq!(v["station"]["local"], color);
+        assert_eq!(v["station"]["opponent"], opponent);
+    }
+    assert_eq!(selected_control(&black.state()), "gameplay.chess.square.e7");
+    black.capture_screenshot("chess-black.png");
+    white.capture_screenshot("chess-white.png");
+    tap_chess(&mut black, "square.e2");
+    assert_eq!(
+        control_value(&black.state(), "gameplay.chess.square.e2"),
+        Some("White pawn")
+    );
+    tap_chess(&mut black, "menu");
+    let held = chess_status(&white, |s| {
+        s["station"]["peer_paused"] == true && s["clock"]["running"].is_null()
+    });
+    chess_status(&black, |s| {
+        s["clock"]["white_ms"] == held["clock"]["white_ms"]
+    });
+    thread::sleep(Duration::from_millis(180));
+    assert_eq!(chess_status(&white, |_| true)["clock"], held["clock"]);
+    tap_chess(&mut black, "back-to-game");
+    chess_status(&white, |s| s["clock"]["running"] == "white");
+    for (i, text) in ["f2f3", "e7e5", "g2g4", "d8h4"].into_iter().enumerate() {
+        let h = if i % 2 == 0 { &mut white } else { &mut black };
+        for square in [&text[..2], &text[2..]] {
+            tap_chess(h, &format!("square.{square}"));
+        }
+        let done = |s: &Value| s["actions"] == i + 1 && s["station"]["pending"] == false;
+        let w = chess_status(&white, done);
+        let b = chess_status(&black, done);
+        assert_eq!(w["position"], b["position"]);
+        assert_eq!(w["last_move"], text);
+        if i == 3 {
+            assert_eq!(w["result"], json!({"winner":"black","by":"checkmate"}));
+            assert_eq!(w["clock"], b["clock"]);
+        }
+    }
+    for h in [&white, &black] {
+        let dir = h.run_path().join("config");
+        assert!(!dir.join("chess-game.json").exists());
+        assert!(dir.join("chess-station-game.json").exists());
+    }
+}
+
+fn reopen_stations(h: &mut FunctionalHarness) {
+    h.restart_client();
+    let launcher = h.wait_until_ready();
+    let settings = h.activate_guarded("launcher.sound", &launcher);
+    h.activate_guarded("settings.stations", &settings);
+    wait(h, |v| {
+        control_value(v, "stations.name") == Some(h.test_name)
+    });
+}
+
+#[test]
+#[ignore = "two graphical clients rejoining from their saved configuration"]
+fn chess_restarts_with_one_queued_move_and_keeps_the_local_game() {
+    let (mut white, port) = open("Host", None);
+    let (mut black, _) = open("Second", Some(port));
+    join(&mut black, "Host");
+    choose(&mut white, "stations.accept.");
+    open_chess(&mut white);
+    open_chess(&mut black);
+    for id in [
+        "new-game",
+        "mode.next",
+        "start",
+        "square.d2",
+        "square.d4",
+        "menu",
+    ] {
+        tap_chess(&mut white, id);
+    }
+    chess_status(&white, |s| s["save"] == "saved");
+    let path = white.run_path().join("config/chess-game.json");
+    let original = fs::read(&path).unwrap();
+    for id in ["new-game", "station-new", "side.next", "invite"] {
+        tap_chess(&mut black, id);
+    }
+    tap_chess(&mut white, "invitation");
+    tap_chess(&mut white, "accept");
+    for h in [&white, &black] {
+        chess_status(h, |s| s["station"]["apart"] == false);
+    }
+    black.terminate_child();
+    chess_status(&white, |s| s["station"]["apart"] == true);
+    for id in ["square.e2", "square.e4"] {
+        tap_chess(&mut white, id);
+    }
+    chess_status(&white, |s| {
+        s["actions"] == 1 && s["station"]["pending"] == true
+    });
+    reopen_stations(&mut white);
+    reopen_stations(&mut black);
+    join(&mut black, "Host");
+    choose(&mut white, "stations.accept.");
+    for h in [&mut white, &mut black] {
+        open_chess(h);
+        tap_chess(h, "station-game");
+        tap_chess(h, "resume-station");
+    }
+    for h in [&white, &black] {
+        let game = chess_status(h, |s| {
+            s["station"]["apart"] == false && s["station"]["pending"] == false && s["actions"] == 1
+        });
+        assert_eq!(game["last_move"], "e2e4");
+    }
+    tap_chess(&mut white, "resign");
+    tap_chess(&mut white, "dialog.resign");
+    for h in [&white, &black] {
+        let game = chess_status(h, |s| {
+            s["result"]["by"] == "resignation" && s["station"]["pending"] == false
+        });
+        assert_eq!(game["result"]["winner"], "black");
+    }
+    assert_eq!(fs::read(path).unwrap(), original);
+    for id in ["menu", "close-station", "continue"] {
+        tap_chess(&mut white, id);
+    }
+    let local = chess_status(&white, |s| s["kept_on_board"] == true);
+    assert_eq!(local["last_move"], "d2d4");
+    assert!(local["station"].is_null());
+}
+
+// A saved turn close to its deadline exercises the live timeout without a
+// three-minute sleep. Rematches use only menu choices and the live board.
+#[test]
+#[ignore = "two graphical clients playing a timeout, claim and computer match"]
+fn chess_station_timeout_draw_claim_and_computer_turns() {
+    use engine_chess_save::station::{Match, Preset, Seat, Side, Terms};
+    let fixture = |side, name: &str| {
+        let mut m = Match::new(
+            Terms {
+                game: 901,
+                seed: 42,
+                white: Seat::Human,
+                black: Seat::Human,
+                time: Preset::ThreePlusTwo,
+            },
+            side,
+            name.into(),
+        )
+        .unwrap();
+        m.hold(179500).unwrap();
+        Some(m)
+    };
+    let (mut a, port) = open_with_game("Host", None, fixture(Side::White, "Second"));
+    let (mut b, _) = open_with_game("Second", Some(port), fixture(Side::Black, "Host"));
+    join(&mut b, "Host");
+    choose(&mut a, "stations.accept.");
+    for h in [&mut a, &mut b] {
+        open_chess(h);
+        tap_chess(h, "station-game");
+        tap_chess(h, "resume-station");
+    }
+    for h in [&a, &b] {
+        let ended = chess_status(h, |s| {
+            s["result"]["by"] == "timeout" && s["station"]["pending"] == false
+        });
+        assert_eq!(ended["result"]["winner"], "black");
+        assert_eq!(ended["clock"]["white_ms"], 0);
+    }
+    let rematch = |a: &mut FunctionalHarness, b: &mut FunctionalHarness, computers: bool| {
+        for h in [&mut *a, &mut *b] {
+            tap_chess(h, "menu");
+            tap_chess(h, "close-station");
+            wait(h, |s| control_ids(s).contains(&"gameplay.chess.new-game"));
+        }
+        tap_chess(a, "new-game");
+        tap_chess(a, "station-new");
+        if computers {
+            tap_chess(a, "station-player.next");
+        }
+        tap_chess(a, "invite");
+        tap_chess(b, "invitation");
+        if computers {
+            tap_chess(b, "station-player.next");
+        }
+        tap_chess(b, "accept");
+        for h in [a, b] {
+            chess_status(h, |s| {
+                s["station"]["apart"] == false && s["result"].is_null()
+            });
+        }
+    };
+    rematch(&mut a, &mut b, false);
+    for (i, mv) in ["g1f3", "g8f6", "f3g1", "f6g8", "g1f3", "g8f6", "f3g1"]
+        .into_iter()
+        .enumerate()
+    {
+        let h = if i % 2 == 0 { &mut a } else { &mut b };
+        for square in [&mv[..2], &mv[2..]] {
+            tap_chess(h, &format!("square.{square}"));
+        }
+        for h in [&a, &b] {
+            chess_status(h, |s| {
+                s["actions"] == i + 1 && s["station"]["pending"] == false
+            });
+        }
+    }
+    for id in ["claim-draw", "square.f6", "square.g8"] {
+        tap_chess(&mut b, id);
+    }
+    for h in [&a, &b] {
+        let result = chess_status(h, |s| {
+            s["result"]["by"] == "threefold-claim" && s["station"]["pending"] == false
+        });
+        assert_eq!(result["last_move"], "f3g1");
+        assert_eq!(result["actions"], 8);
+    }
+    rematch(&mut a, &mut b, true);
+    for h in [&a, &b] {
+        let live = chess_status(h, |s| s["actions"].as_u64().is_some_and(|n| n >= 2));
+        assert_eq!(live["white"]["level"], "easy");
+        assert_eq!(live["black"]["level"], "easy");
+    }
 }

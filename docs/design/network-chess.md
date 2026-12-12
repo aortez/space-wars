@@ -5,11 +5,9 @@ first game to use [Stations](../stations.md) (#875).
 [Standalone chess](../chess-standalone.md) describes the game available
 today.
 
-The network checkpoint and the client worker implement the protocol below.
-The menu, board, live clock and computer players still need to use it.
-Worker tests supply actions and elapsed time directly. They exercise the
-real TCP transport and files. Graphical and hardware qualification of
-network play is pending.
+The Chess menu, board, clocks and computer players use the Stations
+worker and a separate checkpoint. Graphical tests exercise two clients
+over loopback. Qualification on real cabinets over Wi-Fi remains open.
 
 ## Decisions for play
 
@@ -22,7 +20,7 @@ network play is pending.
 
 ## Starting and returning
 
-The proposed menu has two ways back to a game. **Continue Game** opens the
+The menu has two ways back to a game. **Continue Game** opens the
 local save. **Station Game** opens the one network save, showing the
 opponent, local colour, turn and connection state. If the opponent is away,
 the player can still see the board. Show a finished result until dismissed,

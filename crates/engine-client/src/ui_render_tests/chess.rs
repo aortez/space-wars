@@ -238,6 +238,61 @@ fn screens(view: View) -> Vec<(&'static str, ChessState)> {
     let mut state = hot_seat(START, "e2e4 e7e5", view);
     tap_action(&mut state, ActionKind::Menu);
     screens.push(("menu-over-game", state));
+    use engine_chess_save::station::{Match, Preset, Seat, Side, Terms};
+    use scenario_chess::{Target, menu::Stations};
+    let activate = |state: &mut ChessState, row| {
+        step(state, &[ChessAction::Activate(Target::Row(row)).encode()])
+    };
+    let mut state = opened();
+    state.set_stations(Stations {
+        peers: vec!["Kitchen".into(), "Library".into()],
+        ..Default::default()
+    });
+    activate(&mut state, Row::NewGame);
+    activate(&mut state, Row::StationNew);
+    screens.push(("station-setup", state));
+    let incoming = || {
+        let mut state = opened();
+        state.set_stations(Stations {
+            incoming: Some((
+                3,
+                "Kitchen".into(),
+                Color::White,
+                Preset::FifteenPlusTen,
+                Player::Computer(Level::Hard),
+            )),
+            saved: Some(scenario_chess::menu::StationGame {
+                id: 5,
+                opponent: "Library".into(),
+                local: Color::Black,
+                turn: Some(Color::White),
+            }),
+            replace: true,
+            ..Default::default()
+        });
+        activate(&mut state, Row::Invitation);
+        state
+    };
+    screens.push(("station-invitation", incoming()));
+    let mut state = incoming();
+    activate(&mut state, Row::Accept);
+    screens.push(("station-replace", state));
+    let mut state = opened();
+    let m = Match::new(
+        Terms {
+            game: 4,
+            seed: 1,
+            white: Seat::Human,
+            black: Seat::Human,
+            time: Preset::FivePlusThree,
+        },
+        Side::Black,
+        "Kitchen".into(),
+    )
+    .unwrap();
+    state.open_station(&m);
+    state.update_station(&m, true, Some("Other station"));
+    screens.push(("station-black", state));
     screens
 }
 

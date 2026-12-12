@@ -79,6 +79,7 @@ pub struct View {
     pub request: Option<(u64, String)>,
     pub waiting: bool,
     pub chess: chess::View,
+    pub processed: u64,
 }
 
 pub enum Command {
@@ -90,7 +91,7 @@ pub enum Command {
 
 pub struct Worker {
     visible: Arc<AtomicBool>,
-    commands: async_channel::Sender<Command>,
+    commands: async_channel::Sender<(u64, Command)>,
     state: Arc<Mutex<View>>,
 }
 
@@ -130,7 +131,15 @@ impl Worker {
     }
 
     pub fn send(&self, command: Command) -> bool {
-        self.commands.try_send(command).is_ok()
+        self.submit(command).is_some()
+    }
+
+    /// The snapshot bearing this number includes the result of the command.
+    pub fn submit(&self, command: Command) -> Option<u64> {
+        use std::sync::atomic::AtomicU64;
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        self.commands.try_send((id, command)).ok().map(|_| id)
     }
 
     // Closing the page cannot be lost behind a full queue.
@@ -147,7 +156,7 @@ type Result = std::result::Result<(), &'static str>;
 
 async fn run(
     dir: PathBuf,
-    rx: async_channel::Receiver<Command>,
+    rx: async_channel::Receiver<(u64, Command)>,
     state: &Mutex<View>,
     visible: &AtomicBool,
 ) -> Result {
@@ -346,14 +355,16 @@ impl Room {
 
 async fn serve(
     dir: PathBuf,
-    rx: async_channel::Receiver<Command>,
+    rx: async_channel::Receiver<(u64, Command)>,
     state: &Mutex<View>,
     visible: &AtomicBool,
 ) -> Result {
     let mut room =
         Room::open(dir).map_err(|_| "Check the local station name and saved addresses.")?;
+    let mut processed = 0;
     loop {
-        if let Ok(command) = rx.try_recv() {
+        if let Ok((id, command)) = rx.try_recv() {
+            processed = id;
             room.command(command);
         }
         if rx.is_closed() || (!visible.load(Ordering::Acquire) && room.session.members().is_empty())
@@ -370,7 +381,9 @@ async fn serve(
         {
             room.session.status = "Could not save this station".into();
         }
-        *state.lock().unwrap() = room.view();
+        let mut view = room.view();
+        view.processed = processed;
+        *state.lock().unwrap() = view;
         async_io::Timer::after(Duration::from_millis(40)).await;
     }
 }

@@ -10,6 +10,7 @@
 //! is given its clocks as they stand then, too.
 
 mod controls;
+mod network;
 
 use std::cell::Cell;
 use std::path::Path;
@@ -47,12 +48,13 @@ pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
         captures_gamepad_start: false,
         captures_gamepad_select: false,
     },
-    controls_help: "Chess: the menu starts a game for one player against the computer at Easy, Normal or Hard, or for two players sharing the screen and one cursor, or a game between two computers to watch. A game for people may be timed, with 3 to 15 minutes a side and a few seconds more for each move. Chess keeps the last game that people played, and the menu offers to continue it while it is unfinished, even after the client restarts. Whoever is to move plays with the keyboard, either controller or a tap. Arrows, d-pad or left stick move the cursor, and Left and Right change a choice on the menu. Enter, Space, Z or the bottom/South face button picks up a piece, then plays it on a square it may reach. X, Esc or the right/East face button puts the piece down, closes a choice or goes back a page of the menu. A tap on a square or a button does what moving there and confirming would. Claim draw, Resign and Menu wait beside or below the board. Esc pauses when there is nothing to put down, close or go back from; P or Start always pauses.",
+    controls_help: "Chess: the menu starts a game for one player against the computer at Easy, Normal or Hard, or for two players sharing the screen and one cursor, or a game between two computers to watch. A game for people may be timed, with 3 to 15 minutes a side and a few seconds more for each move. Chess keeps the last game that people played, and the menu offers to continue it while it is unfinished, even after the client restarts. Join another station in App Settings → Stations, then choose New Game → Play a station to invite it. Station Game opens the separate network save. Whoever is to move plays with the keyboard, either controller or a tap. Arrows, d-pad or left stick move the cursor, and Left and Right change a choice on the menu. Enter, Space, Z or the bottom/South face button picks up a piece, then plays it on a square it may reach. X, Esc or the right/East face button puts the piece down, closes a choice or goes back a page of the menu. A tap on a square or a button does what moving there and confirming would. Claim draw, Resign and Menu wait beside or below the board. Esc pauses when there is nothing to put down, close or go back from; P or Start always pauses.",
     create,
 };
 
 pub(crate) struct ChessClientScenario {
     state: ChessState,
+    network: network::Network,
     /// The view the screen is laid out for.
     viewport: Viewport,
     /// Escape, taken while Back meant something to the game, to go with
@@ -196,6 +198,8 @@ pub(crate) struct ChessStatus {
     /// `saving` while a write is under way, or `failed` until a write
     /// succeeds.
     pub save: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    station: Option<network::Status>,
 }
 
 /// Who plays a side.
@@ -298,6 +302,10 @@ impl ChessStatus {
                 Page::NewGame => "new-game",
                 Page::Watch => "watch",
                 Page::Replace => "replace",
+                Page::Station => "station",
+                Page::Invitation => "invitation",
+                Page::SavedStation => "saved-station",
+                Page::ReplaceStation => "replace-station",
             }),
             setup: SetupStatus {
                 mode: match setup.mode {
@@ -313,6 +321,7 @@ impl ChessStatus {
             kept,
             kept_on_board: state.is_kept(),
             save,
+            station: None,
         }
     }
 }
@@ -422,6 +431,10 @@ fn create(
         interrupted: Cell::new(false),
         paused: Cell::new(false),
         saving,
+        network: network::Network::new(match asset {
+            ScenarioAsset::Chess(directory) => Some(directory.as_path()),
+            _ => None,
+        }),
         on_board,
     }))
 }
@@ -482,6 +495,7 @@ impl Drop for ChessClientScenario {
     /// Waits a little, as chess closes, for the kept game to reach the disk,
     /// with its clocks as they stand.
     fn drop(&mut self) {
+        self.network.leave(&self.state);
         self.state.keep_clocks();
         if let Some(saving) = &self.saving {
             saving.give(self.state.kept());
@@ -500,6 +514,8 @@ impl ClientScenario for ChessClientScenario {
     }
 
     fn step(&mut self, actions: &[Action], dt: Duration) -> StepResult {
+        self.network.poll(&mut self.state);
+        let was_menu = self.state.menu().is_open();
         let mut taken = Vec::with_capacity(actions.len() + 2);
         if self.interrupted.take() {
             // The pause gave the file the kept game's clocks as they stood,
@@ -512,6 +528,7 @@ impl ClientScenario for ChessClientScenario {
         }
         taken.extend_from_slice(actions);
         let result = ChessScenario::step(&mut self.state, &taken, dt);
+        self.network.handle(&mut self.state, was_menu);
         self.log_new_game();
         self.save();
         result
@@ -543,6 +560,10 @@ impl ClientScenario for ChessClientScenario {
         // chess anew, which reads the file, before this chess closes, and
         // the host pauses this chess first, even for R in play.
         let was_paused = self.paused.replace(paused);
+        if was_paused != paused {
+            self.network
+                .pause(&self.state, paused || self.state.menu().is_open());
+        }
         if paused
             && !was_paused
             && let Some(saving) = &self.saving
@@ -554,8 +575,21 @@ impl ClientScenario for ChessClientScenario {
         }
     }
 
+    fn bind_stations(&mut self, link: crate::station_controls::Link) {
+        self.network.link = link;
+        self.network.poll(&mut self.state);
+    }
+
     fn chess_status(&self) -> Option<ChessStatus> {
-        Some(ChessStatus::of(&self.state, self.saving.as_ref()))
+        let mut status = ChessStatus::of(&self.state, self.saving.as_ref());
+        status.station = self.network.status(&self.state, self.paused.get());
+        if status.station.is_some()
+            && self.paused.get()
+            && let Some(clock) = &mut status.clock
+        {
+            clock.running = None;
+        }
+        Some(status)
     }
 
     fn chess_controls(&self) -> Option<ChessControls> {

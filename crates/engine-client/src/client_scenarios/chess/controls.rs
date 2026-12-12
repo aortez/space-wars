@@ -5,7 +5,7 @@
 
 use engine_chess::{Color, Piece, PieceKind, Position, Square};
 use scenario_chess::layout::{ActionKind, DialogButton};
-use scenario_chess::menu::{Row, Setup};
+use scenario_chess::menu::{Menu, Page, Row};
 use scenario_chess::{ChessState, PROMOTIONS, Target, screen};
 use spacewars_control::UiControl;
 
@@ -15,7 +15,7 @@ pub(crate) struct ChessControls {
     targets: Vec<Target>,
     focused: Target,
     /// What the menu's pages have chosen, which their rows say.
-    setup: Setup,
+    menu: Menu,
     /// Whether a claim waits for its move, which Claim draw's label says.
     claiming: bool,
     /// The pieces on the board, which the squares' values name, and the
@@ -29,7 +29,7 @@ impl ChessControls {
         Self {
             targets: state.targets(),
             focused: state.focused(),
-            setup: state.menu().setup(),
+            menu: state.menu().clone(),
             claiming: state.controls().claiming(),
             position: state.game().position().clone(),
             picked_up: state.controls().selection(),
@@ -66,10 +66,18 @@ impl ChessControls {
         let named = |label: &str| UiControl::new(id(target), label, true);
         match target {
             Target::Row(row) if row.is_choice() => {
-                named("›").with_value(screen::row_label(row, self.setup))
+                named("›").with_value(screen::menu_label(row, &self.menu))
             }
-            Target::Previous(row) => named("‹").with_value(screen::row_label(row, self.setup)),
-            Target::Row(row) => named(&screen::row_label(row, self.setup)),
+            Target::Previous(row) => named("‹").with_value(screen::menu_label(row, &self.menu)),
+            Target::Row(row) => {
+                let control = named(&screen::menu_label(row, &self.menu));
+                let page = match row {
+                    Row::Invitation | Row::Accept => Page::Invitation,
+                    Row::StationGame | Row::ResumeStation => Page::SavedStation,
+                    _ => return control,
+                };
+                control.with_value(screen::headings(page, &self.menu).join(" · "))
+            }
             Target::Square(square) => {
                 let control = named(&square.to_string());
                 match self.position.piece_at(square) {
@@ -109,6 +117,18 @@ fn id(target: Target) -> String {
 
 fn row_name(row: Row) -> &'static str {
     match row {
+        Row::StationNew => "station-new",
+        Row::StationGame => "station-game",
+        Row::Opponent => "opponent",
+        Row::StationPlayer => "station-player",
+        Row::Invite => "invite",
+        Row::Invitation => "invitation",
+        Row::Accept => "accept",
+        Row::Decline => "decline",
+        Row::CancelInvite => "cancel-invite",
+        Row::ResumeStation => "resume-station",
+        Row::CloseStation => "close-station",
+        Row::RetryStation => "retry-station",
         Row::Continue => "continue",
         Row::NewGame => "new-game",
         Row::Watch => "watch",

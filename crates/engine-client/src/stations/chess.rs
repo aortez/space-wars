@@ -113,6 +113,11 @@ pub enum Command {
         paused: bool,
         partial_ms: u64,
     },
+    /// Freeze the local clock when a remote hold or loss is observed.
+    SaveTime {
+        tip: Tip,
+        partial_ms: u64,
+    },
     Play(Turn),
     /// Explicitly queue one untimed move after losing the other station.
     /// Reconnecting will deliver it through the normal revision handshake.
@@ -296,6 +301,18 @@ impl View {
                 self.save_time(tip, partial_ms)?;
                 self.paused = paused;
                 self.state(false)
+            }
+            Command::SaveTime { tip, partial_ms } => {
+                let game = self.game()?;
+                if game.tip() != tip || game.on_move() != game.local() {
+                    return Err("Wrong turn for clock hold");
+                }
+                self.change()?.hold(partial_ms)?;
+                if self.active {
+                    self.state(false)
+                } else {
+                    Ok(None)
+                }
             }
             Command::QueueWhileApart(turn) => {
                 let game = self.game()?;

@@ -48,12 +48,21 @@
     "spacewars_terrain::material_travel_launch_pause_restart_and_both_renderers",
     "spacewars_terrain::planetary_tank_drive_and_pause_smoke",
     "spacewars_terrain::spacewars_terrain_launch_pause_restart_and_both_renderers",
+    "stations::chess_two_clients_play_timed_moves_and_pause",
     "stations::stations_require_approval_and_track_three_clients_across_page_changes",
     "terrain_lab::scorched_earth_launch_pause_restart_and_both_renderers",
     "terrain_lab::terrain_grains_launch_pause_restart_and_both_renderers",
     "terrain_lab::terrain_lab_launch_pause_restart_and_both_renderers"
   ],
   "full_only": [
+    {
+      "test": "stations::chess_station_timeout_draw_claim_and_computer_turns",
+      "reason": "Two clients time out, claim a draw by naming a move and start two computers. The timed match smoke covers the common board and controls."
+    },
+    {
+      "test": "stations::chess_restarts_with_one_queued_move_and_keeps_the_local_game",
+      "reason": "Restarts both graphical clients and reconnects them after a move made offline. The timed match smoke covers invitations, pause and normal play."
+    },
     {
       "test": "autostart::autostart_bot_matches_use_match_results_repeat_fresh_worlds_and_preserve_humans",
       "reason": "Three automatic bot rounds; basic autostart and separate scoreboard/rematch smoke stay on PRs."

@@ -57,9 +57,9 @@ which checks the sender against its connection and the destination against
 session membership. Two guests can play through a host that has no copy of
 their game. Earlier builds need an update to join a version 2 session.
 
-The [network Chess implementation](design/network-chess.md) currently
-ends at the client worker. Its commands cover invitations, consent, moves,
-clock charges and recovery. The Chess screen still offers local play only.
+[Chess](chess-standalone.md#playing-another-station) offers a connected
+station under **New Game → Play a station**. Joining allows invitations.
+Starting a match still needs acceptance inside Chess.
 
 On the kiosk the Stations worker takes the OS manager's renewable setup hold
 before opening a socket. It releases the hold after closing the session and
@@ -78,7 +78,7 @@ The loopback tests use temporary configuration directories. One restarts
 two workers in separate processes with a saved move still to send. Another
 routes between two guests and interrupts a write before acknowledgement.
 
-Run the three-client test on Linux with a virtual display.
+Run the three-client session test and the two-client Chess tests on Linux with a virtual display.
 
 ```sh
 xvfb-run -a cargo test --locked -p engine-client --test ui_control_functional -- --ignored stations::
