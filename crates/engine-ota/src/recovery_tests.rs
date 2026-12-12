@@ -812,7 +812,7 @@ fn journal_reopen_keeps_attempt_floor_and_lock_excludes_a_second_owner() {
         Action::WriteInactive { slot: Slot::B, .. }
     ));
     drop(store);
-    let mut store = crate::RecoveryStore::open(&path).unwrap();
+    let mut store = crate::test_support::reopen_recovery(&path);
     assert_eq!(
         store.record().image_history().highest_attempted_generation,
         2
@@ -988,7 +988,10 @@ fn uncommitted_temporary_file_never_supersedes_the_last_complete_journal() {
         serde_json::to_vec(&pending.record).unwrap(),
     )
     .unwrap();
-    assert_eq!(crate::RecoveryStore::open(&path).unwrap().record(), &record);
+    assert_eq!(
+        crate::test_support::reopen_recovery(&path).record(),
+        &record
+    );
 }
 
 #[cfg(unix)]

@@ -118,7 +118,7 @@ fn actual_journal_orders_health_selector_commit_and_watchdog_completion() {
     assert_eq!(progress.last(), Some(&RecoveryStage::RebootRequested));
     assert!(!backend.events.contains(&"normal-reboot"));
     drop(store);
-    let mut store = RecoveryStore::open(&directory.path().join("recovery")).unwrap();
+    let mut store = crate::test_support::reopen_recovery(&directory.path().join("recovery"));
     assert_eq!(
         store.record().transaction().unwrap().phase,
         Phase::Committed
@@ -160,7 +160,7 @@ fn failed_confirming_reboot_reports_healthy_with_the_reason_and_a_normal_boot_as
     );
     // The confirming normal boot: no tryboot flag, same default, nothing to do.
     drop(store);
-    let mut store = RecoveryStore::open(&directory.path().join("recovery")).unwrap();
+    let mut store = crate::test_support::reopen_recovery(&directory.path().join("recovery"));
     backend.events.clear();
     backend.boot.boot_id = "33333333-3333-3333-3333-333333333333".into();
     backend.boot.tryboot = false;
@@ -234,7 +234,7 @@ fn selector_error_leaves_durable_proof_and_restart_reconciles_actual_choice() {
     );
     assert!(!backend.events.contains(&"stop-watchdog"));
     drop(store);
-    let mut store = RecoveryStore::open(&directory.path().join("recovery")).unwrap();
+    let mut store = crate::test_support::reopen_recovery(&directory.path().join("recovery"));
     backend.events.clear();
     recover(&mut store, &mut backend, |_| {}).unwrap();
     assert_eq!(backend.events, ["stop-watchdog", "confirming-reboot"]);
