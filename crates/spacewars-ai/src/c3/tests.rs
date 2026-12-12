@@ -8,7 +8,7 @@ fn saved_genome_reproduces_tournament_draws_and_mutation() {
     assert_eq!(parent.id(), restored.id());
     assert_eq!(
         parent.id(),
-        "38b8d45097da7b9921916809e3900ca6a4774ad7dfccfe5b9000c83521eccdd2"
+        "253c2e41ca6a11ddbcb6d33f2cafe18559e07cb2f3706b4831cce82fffd135cc"
     );
     assert_ne!(parent.id(), C3Genome::random(42, 1).id());
     let offspring = |genome: &C3Genome| {
@@ -64,7 +64,7 @@ fn stored_shape_schema_cadence_and_range_are_checked() {
         match field {
             "shape" => file.weights.get_mut("query.weight").unwrap().shape[1] -= 1,
             "value" => file.weights.get_mut("query.bias").unwrap().values[1] = PARAMETER_LIMIT + 1.,
-            "cadence" => file.cadence_ticks = 1,
+            "cadence" => file.cadence_ticks = DECISION_TICKS + 1,
             "senses" => file.binding.senses.push('2'),
             _ => file.binding.required_controls.clear(),
         }

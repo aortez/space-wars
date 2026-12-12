@@ -25,7 +25,10 @@ pub(super) const MANIFEST: &str = "checkpoint.json";
 const HISTORY: &str = "generations.jsonl";
 const MAILBOX: &str = "pending-edit.json";
 const MANIFEST_LIMIT: usize = 1024 * 1024;
-const RECORD_LIMIT: usize = 1024 * 1024;
+/// Worst-case 60 Hz generation (three traces at the 4,080-tick replay ceiling
+/// plus robust check, while live visits finish by tick 4,050) serializes to
+/// ~708 KiB; 2 MiB leaves headroom for metadata or longer visits.
+const RECORD_LIMIT: usize = 2 * 1024 * 1024;
 const MODEL_LIMIT: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -416,4 +419,101 @@ pub(super) fn modify_edit(
     };
     write(&dir.join(MAILBOX), &e, 16384)?;
     Ok(e)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        duck_recipe::{DuckCase, DuckControls, Fitness, Score, Visit},
+        trainer::{Champion, Phase, Replay, RobustCheck},
+    };
+    use engine_common::ClockDuckOutcome;
+    use scenario_clock::{DUCK_TICKS, duck_training::DuckProgress};
+
+    #[test]
+    fn worst_case_60hz_generation_fits_record_limit_and_round_trips() {
+        let ticks = DUCK_TICKS;
+        let control_count = ticks.div_ceil(u64::from(DECISION_TICKS)) as usize;
+        let progress = DuckProgress {
+            tick: ticks,
+            crossings: 3,
+            cleared: 12,
+            outcome: Some(ClockDuckOutcome::TimedOut),
+            ..Default::default()
+        };
+        let score = Score::of(progress);
+        // In JSON, `false` is one byte longer than `true`.
+        let worst_control = DuckControls {
+            move_milli: -1000,
+            jump: false,
+            run: false,
+            dive: false,
+        };
+        let visit = Visit {
+            case: DuckCase::seeded(1),
+            reference: None,
+            progress,
+            score,
+            invalid_decisions: 0,
+            decision_ticks: DECISION_TICKS,
+            controls: vec![worst_control; control_count],
+        };
+        let genome_id = "a".repeat(64);
+        let replay = Replay {
+            generation: 1,
+            genome_id: genome_id.clone(),
+            live_genome: None,
+            visit,
+        };
+        let fitness = Fitness {
+            worse: score,
+            better: score,
+        };
+        let record = Generation {
+            report: GenerationSummary {
+                run_id: "b".repeat(64),
+                generation: 1,
+                config: TrainerConfig::default(),
+                best_terms: score.terms(),
+                door_exits: [[4, 4], [4, 4]],
+                robust: Some(RobustCheck {
+                    genome: genome_id.clone(),
+                    samples: vec![fitness; 3],
+                    fitness,
+                    promoted: true,
+                }),
+                champion: Champion {
+                    genome: genome_id,
+                    generation: 1,
+                    fitness,
+                },
+                mutation: TrainerConfig::default().mutation(),
+                phase: Phase::Normal,
+                mean_terms: score.terms(),
+                spread_terms: [0.; 6],
+                elapsed_seconds: 12.5,
+                episodes_per_second: 16.0,
+            },
+            current: replay.clone(),
+            best: replay.clone(),
+            last_finished: replay,
+        };
+
+        let bytes = serde_json::to_vec(&record).unwrap();
+        assert!(
+            bytes.len() <= RECORD_LIMIT,
+            "worst-case 60 Hz generation ({} bytes) exceeded RECORD_LIMIT ({RECORD_LIMIT})",
+            bytes.len()
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("1.json");
+        write(&path, &record, RECORD_LIMIT).unwrap();
+        let loaded: Generation = read(&path, RECORD_LIMIT).unwrap();
+        for replay in [&loaded.current, &loaded.best, &loaded.last_finished] {
+            replay.validate_replay().unwrap();
+            assert_eq!(replay.controls.len(), control_count);
+        }
+    }
 }

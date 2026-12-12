@@ -16,7 +16,7 @@ mod layers;
 use encoder::{Encoder, Inputs, Tensor};
 
 pub const ARCHITECTURE: &str = "polar-conv8x8-coordinates-set-attention32-mlp64x64-v1";
-pub const DECISION_TICKS: u32 = 3;
+pub const DECISION_TICKS: u32 = 1;
 pub const PARAMETER_LIMIT: f32 = 8.0;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
