@@ -30,7 +30,7 @@ class ImagePolicyTests(unittest.TestCase):
         expected = policy.from_source(self.root, self.source)
         self.assertEqual(expected['build_inputs_sha256'], hashlib.sha256(raw).hexdigest())
         self.assertEqual(expected['source_commit'], self.source)
-        self.assertEqual(expected['rust_version'], '1.94.0')
+        self.assertEqual(expected['rust_version'], '1.89.0')
         self.assertEqual(expected['cc_version_line'], 'aarch64-poky-linux-gcc (GCC) 13.5.0')
         # Policy derives pins from reviewed source; it does not query or execute
         # potentially stale or compromised builder layer checkouts.
