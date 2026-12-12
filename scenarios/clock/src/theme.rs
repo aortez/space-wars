@@ -59,9 +59,8 @@ pub(crate) struct Appearance {
     pub digits: DigitPalette,
     /// The date line and the AM/PM mark.
     pub label: RenderColor,
-    /// How much of the string of lights shows under the canopy, from none at
-    /// 0 to all of it at 1. The string is art only: nothing in it is a body, a
-    /// light source or a surface anything stands on.
+    /// Opacity of the canopy string and the bulbs on the evergreens.
+    /// Both are decorative and contribute no light to plant growth.
     pub lights: f32,
 }
 
@@ -73,7 +72,7 @@ impl Appearance {
     };
 
     /// Warm-white digits over pine-dark cells, a holly-red date line and the
-    /// string of lights.
+    /// lights under the canopy and in the grove.
     pub const CHRISTMAS: Self = Self {
         digits: DigitPalette {
             fill: RenderColor::rgb(1.0, 0.91, 0.76),

@@ -339,7 +339,7 @@ fn compose(state: &ClockState) -> RenderFrame {
     }
     if let Some(world) = state.arena.world() {
         for tree in &state.grove {
-            tree.draw(world, &mut frame, state.config.grass_inspection);
+            tree.draw(world, &mut frame, state.config.grass_inspection, lights);
         }
     }
     for fixture in state.arena_fixtures() {

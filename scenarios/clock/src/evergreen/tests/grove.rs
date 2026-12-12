@@ -1,6 +1,6 @@
 use super::*;
 
-fn start(seed: u64, aspect_ratio: f32) -> ClockState {
+pub(super) fn start(seed: u64, aspect_ratio: f32) -> ClockState {
     let mut s = ClockScenario::init(
         ClockConfig {
             aspect_ratio,

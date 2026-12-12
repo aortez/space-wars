@@ -1,5 +1,6 @@
 use super::*;
 mod grove;
+mod lights;
 use crate::{
     ClockAction, ClockConfig, ClockReading, ClockScenario, arena_fixture::FixtureStart,
     grass::PlantPlayback,

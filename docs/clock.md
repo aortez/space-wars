@@ -947,8 +947,9 @@ never finishes its answer holding the first frame up only briefly, and
 A theme is the look the Clock wears. **Normal** is the cyan face the Clock has
 always had. **Christmas** (#460) makes the digits warm white over pine-dark
 cells, turns the date line and the AM/PM mark holly red, and hangs a string of
-colored lights in swags just under the canopy. The wall, the floor, the
-frame's wood, the lamps and everything in the room keep their own colors.
+colored lights in swags just under the canopy. If there's a
+[grove](#growing-an-evergreen), warm white lights glow among the branches.
+The wall, floor, wood and lamps keep their own colors.
 
 Which theme shows comes from a choice and the latest reading. **Auto** wears a
 season's theme on that season's nights, from 18:00 until 06:00 the next
@@ -963,8 +964,8 @@ reading's theme, and no missed night is made up.
 
 **Changing theme (#457).** A new theme fades in over half a second of the
 Clock's own time, 30 ticks. The digits, their dark cells, the date line and the
-AM/PM mark mix from the colors on show to the new theme's, and the string of
-lights fades in or out with them. The fade moves only while the Clock runs, so
+AM/PM mark mix from the colors on show to the new theme's. The canopy string
+and tree lights fade with them. The fade moves only while the Clock runs, so
 a pause holds it where it is and play carries it on. A reading or a choice that
 leaves the theme as it is doesn't start it again, and a change partway through
 turns back from the colors on show, so nothing jumps. The Clock opens on its
@@ -1136,7 +1137,9 @@ The string's tests hold:
 - the string coming down with the night, after its fade.
 
 In the client, `theme_tests` rasterizes Normal, Christmas and a 12-hour
-Christmas and finds every bulb color only in Christmas, and
+Christmas and finds every bulb color only in Christmas. It also checks both
+render adapters and looks for gold pixels in each crown at the start of
+snowfall and as the snow settles on four layouts.
 `ui_render_tests::clock_themes_dress_the_date_line_through_native_text_overlay`
 draws each theme's 12-hour face with its date line in real Slint text, red only
 in Christmas.
@@ -6706,6 +6709,22 @@ branches. The next storm falls on the same trees.
 | Snow settling | After drainage |
 | --- | --- |
 | ![Snow on branches and digits](screenshots/clock/grow-picade-1679.png) | ![The grove back on level ground](screenshots/clock/grow-picade-3000.png) |
+
+**Christmas lights.** Choose **Pause → Settings → Look → Theme → Christmas** to
+see them now, or leave **Auto** on for December nights. At 18:00 the
+lights fade in with the face. They stay steady until the fade at 06:00.
+Changing the theme leaves the same trees in place.
+
+Small gold lights appear in staggered rows as the boughs grow. When a
+needle fan crowns the tip, it gets a light of its own. Each bulb moves
+with its fan as the wood bends. Snow can hide it until the thaw. If a
+branch snaps, all the lights beyond the break go out together, even
+while the needles are still green. New shoots can light up as the tree
+regrows. The warm glow adds no heat, weight or light for growth.
+
+| First snow at 21:34 on Christmas Eve | Snow settling on the same trees |
+| --- | --- |
+| ![Warm lights in three conifers below the face](screenshots/clock/theme-800x480-grove-600.png) | ![Snow covering some of the lights on the boughs](screenshots/clock/theme-800x480-grove-1679.png) |
 
 With Clock open, the CLI can follow the first event from planting to snowfall.
 
