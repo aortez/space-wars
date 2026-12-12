@@ -1490,7 +1490,8 @@ fn activity_pages_invite_play_and_start_events_through_the_real_client() {
             let events = h.activate_guarded("pause.events", &menu);
             assert_eq!(events.screen, UiScreen::PauseEvents);
             let ids = control_ids(&events);
-            assert_eq!(ids.len(), 14);
+            assert_eq!(ids.len(), 15);
+            assert_eq!(control_value(&events, "pause.events.snow"), Some("Start"));
             assert_eq!(ids.last(), Some(&"pause.events.back"));
             assert!(ids.contains(&"pause.events.rain") && !ids.contains(&"pause.events.crow"));
             assert_eq!(control_value(&events, "pause.events.rain"), Some("Start"));
@@ -3407,17 +3408,17 @@ fn arena_residents_share_a_visit_refuse_what_has_no_room_and_end_with_the_run() 
         let arena = resting.arena.as_ref().unwrap();
         assert_eq!(arena.claims, initial.arena.as_ref().unwrap().claims);
         assert!(arena.last_step.is_some());
-        // The residents rest along the floor, where the hills would rise and
-        // where the chess board and its birds' ways would be, so Tanks and
-        // Chess alone are refused, by placement.
+        // The residents occupy the hills and board sites. Snow reserves
+        // the visit's panels even before the first duck arrives.
         for event in &resting.events {
-            let placed = matches!(event.kind, ClockEventKind::Tanks | ClockEventKind::Chess);
-            assert_eq!(
-                event.blocked_by_arena,
-                placed.then_some(ClockArenaUnavailable::Placement),
-                "{:?}",
-                event.kind
-            );
+            let expected = match event.kind {
+                ClockEventKind::Tanks | ClockEventKind::Chess => {
+                    Some(ClockArenaUnavailable::Placement)
+                }
+                ClockEventKind::Snow => Some(ClockArenaUnavailable::Capacity),
+                _ => None,
+            };
+            assert_eq!(event.blocked_by_arena, expected, "{:?}", event.kind);
         }
         harness.capture_screenshot("clock-arena-residents.png");
 
@@ -3461,6 +3462,7 @@ fn arena_residents_share_a_visit_refuse_what_has_no_room_and_end_with_the_run() 
                         | ClockEventKind::Explosion
                         | ClockEventKind::Coins
                         | ClockEventKind::Meltdown
+                        | ClockEventKind::Snow
                         | ClockEventKind::Spider
                 )
                 .then_some(ClockArenaUnavailable::Capacity)
