@@ -139,11 +139,15 @@ impl Evergreen {
         self.queries = receivers.len();
         debug_assert!(self.queries <= MAX_LIGHT_QUERIES);
         let geometry = world.query_snapshot();
+        let transparent: Vec<_> = world
+            .collider_ids()
+            .filter(|id| needle_catcher(*id))
+            .collect();
         let scene = OpticalScene {
             footprints: &[],
             polygons: &polygons,
             geometry: Some(&geometry),
-            transparent: &[],
+            transparent: &transparent,
         };
         for (batch, chunk) in receivers.chunks(MAX_RECEIVERS).enumerate() {
             let Ok(samples) = scene.query_light_with_lamps(

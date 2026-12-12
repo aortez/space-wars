@@ -6,6 +6,38 @@
 use super::*;
 use engine_common::ClockEventKind;
 
+impl ArenaTerrain {
+    /// A timed event can start with occupied panels but no character. The
+    /// first player takes exactly the same route as a player returning.
+    pub(crate) fn lease_panels(
+        arena: &mut ClockArena,
+        layout: Layout,
+        seed: u64,
+        floor: ResponsiveFloor,
+    ) {
+        let mut terrain = Self::new(layout, seed);
+        terrain.responsive_floor = Some(floor);
+        let world = arena.claim_resident(Owner::Visit, layout);
+        // A resident's root ball can occupy the entrance. Choose the
+        // vacant side once, before making panels or admitting a player.
+        let clear = |p| {
+            world.current_cuboid_is_clear(
+                p,
+                0.,
+                Vec2::splat(terrain.radius),
+                engine_rapier::world::CollisionGroups::ALL,
+                &[],
+            )
+        };
+        let spawn = terrain.spawn_position();
+        if !clear(spawn) && clear(Vec2::new(-spawn.x, spawn.y)) {
+            terrain.direction *= -1.;
+        }
+        terrain.insert_bodies(world);
+        assert!(arena.vacant.replace(terrain).is_none());
+    }
+}
+
 /// The leased arena's terrain, under its character or left vacant.
 pub(crate) fn leased_terrain<'a>(
     player: Option<&'a mut DuckEvent>,

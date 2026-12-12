@@ -8,6 +8,7 @@ pub(crate) mod falling;
 pub(crate) mod marquee;
 pub(crate) mod meltdown;
 pub(crate) mod slot_machine;
+pub(crate) mod snow;
 pub(crate) mod tanks;
 #[cfg(test)]
 mod tests;
@@ -64,6 +65,7 @@ pub enum EventPhase {
     Swapping,
     Reconciling,
     Raining,
+    Snowing,
     Clearing,
     Warning,
     Exploding,
@@ -122,6 +124,7 @@ impl EventPhase {
             Self::Swapping => "swapping",
             Self::Reconciling => "reconciling",
             Self::Raining => "raining",
+            Self::Snowing => "snowing",
             Self::Clearing => "clearing",
             Self::Warning => "warning",
             Self::Exploding => "exploding",
@@ -195,6 +198,7 @@ impl EventDefinition {
             ClockEventKind::Falling
                 | ClockEventKind::Meltdown
                 | ClockEventKind::Duck
+                | ClockEventKind::Snow
                 | ClockEventKind::Rain
                 | ClockEventKind::Explosion
                 | ClockEventKind::Aquarium
@@ -340,6 +344,13 @@ pub const EVENT_CATALOG: [EventDefinition; ClockEventKind::ALL.len()] = [
         duration_ticks: crate::chess::VISIT_TICKS,
         cooldown_ticks: crate::chess::REUSE_TICKS,
     },
+    EventDefinition {
+        kind: ClockEventKind::Snow,
+        trigger: ClockEventTrigger::Periodic,
+        effect: EventEffect::Arena,
+        duration_ticks: snow::TICKS,
+        cooldown_ticks: 45 * 60,
+    },
 ];
 
 pub(super) struct EventContext<'a> {
@@ -361,6 +372,7 @@ pub(super) enum ActiveEvent {
     SlotMachine(Box<SlotMachineEvent>),
     CellSwap(Box<cell_swap::CellSwapEvent>),
     Rain(Box<crate::rain::RainEvent>),
+    Snow(Box<snow::Snow>),
     Explosion(ExplosionEvent),
     /// Explosion's batch as round pieces that drop; see `explosion::Debris`.
     Coins(ExplosionEvent),
@@ -393,6 +405,7 @@ impl ActiveEvent {
         preview: bool,
     ) -> Self {
         match kind {
+            ClockEventKind::Snow => unreachable!("Snow always leases the arena"),
             ClockEventKind::Tanks => {
                 unreachable!("Tanks attaches to the canonical arena at admission")
             }
@@ -456,6 +469,7 @@ impl ActiveEvent {
         match self {
             Self::Aquarium(_) => ClockEventKind::Aquarium,
             Self::Grass(_) => ClockEventKind::Grass,
+            Self::Snow(_) => ClockEventKind::Snow,
             Self::Tanks(_) => ClockEventKind::Tanks,
             Self::Falling(_) => ClockEventKind::Falling,
             Self::Explosion(_) => ClockEventKind::Explosion,
@@ -472,7 +486,7 @@ impl ActiveEvent {
 
     pub fn shares_visit_arena(&self) -> bool {
         match self {
-            Self::Tanks(_) => true,
+            Self::Tanks(_) | Self::Snow(_) => true,
             Self::Aquarium(event) => event.shares_visit_arena(),
             Self::Falling(event) => event.shares_visit_arena(),
             Self::Explosion(event) | Self::Coins(event) => event.shares_visit_arena(),
@@ -564,6 +578,7 @@ impl ActiveEvent {
 
     pub fn release_arena(&mut self, player: Option<&mut duck::DuckEvent>, arena: &mut ClockArena) {
         match self {
+            Self::Snow(event) => event.release(player, arena),
             Self::Tanks(event) => event.release(arena),
             Self::Aquarium(event) => event.release(player, arena),
             Self::Falling(event) => event.release(player, arena),
@@ -584,6 +599,7 @@ impl ActiveEvent {
         arena: &mut ClockArena,
     ) -> bool {
         match self {
+            Self::Snow(event) => event.step(visit, arena),
             Self::Grass(event) => event.step(),
             Self::Tanks(event) => event.step(arena, context.display, context.surfaces),
             Self::Aquarium(event) => event.step(context, visit, arena),
@@ -619,6 +635,7 @@ impl ActiveEvent {
         debug_assert!(self.shares_visit_arena());
         match self {
             Self::Aquarium(event) => event.observe(visit, arena),
+            Self::Snow(event) => event.observe(arena),
             Self::Tanks(event) => event.observe(context, arena),
             Self::Falling(event) => event.observe(context, arena),
             Self::Explosion(event) | Self::Coins(event) => {
@@ -649,6 +666,7 @@ impl ActiveEvent {
                     EventPhase::Reconciling
                 }
             }
+            Self::Snow(event) => event.phase().0,
             Self::Rain(event) => event.phase(),
         }
     }
@@ -674,6 +692,7 @@ impl ActiveEvent {
                         cell_swap::CELL_SWAP_TICKS
                     })
             }
+            Self::Snow(event) => event.phase().1,
             Self::Rain(event) => event.phase_tick(),
         }
     }
@@ -682,7 +701,7 @@ impl ActiveEvent {
     /// whoever is using it, and a standalone Aquarium has no rigid world.
     pub fn physics_counts(&self) -> (usize, usize) {
         match self {
-            Self::Grass(_) | Self::Aquarium(_) | Self::Tanks(_) => (0, 0),
+            Self::Snow(_) | Self::Grass(_) | Self::Aquarium(_) | Self::Tanks(_) => (0, 0),
             Self::Falling(event) => event.physics_counts(),
             Self::Explosion(event) | Self::Coins(event) => event.physics_counts(),
             Self::Meltdown(event) => event.physics_counts(),
@@ -769,7 +788,7 @@ impl ActiveEvent {
     }
 
     pub fn holds_lit_segments(&self) -> bool {
-        matches!(self, Self::Rain(_) | Self::Aquarium(_))
+        matches!(self, Self::Snow(_) | Self::Rain(_) | Self::Aquarium(_))
             || matches!(
                 self.phase(),
                 EventPhase::Falling

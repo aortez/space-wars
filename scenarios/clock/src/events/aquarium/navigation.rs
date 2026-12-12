@@ -8,7 +8,7 @@ pub(super) const ROWS: usize = 64;
 pub(super) const CELLS: usize = COLS * ROWS;
 
 #[derive(Clone, Copy, PartialEq)]
-pub(super) struct Obstacle {
+pub(in crate::events) struct Obstacle {
     pub min: Vec2,
     pub max: Vec2,
 }

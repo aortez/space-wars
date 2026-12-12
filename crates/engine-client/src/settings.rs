@@ -613,6 +613,7 @@ enabled = true
                 coins: false,
                 tanks: false,
                 chess: false,
+                snow: false,
             };
             save_settings(&loaded.settings, &path).unwrap();
             assert_eq!(
@@ -780,6 +781,7 @@ enabled = true
                         | engine_common::ClockEventKind::Coins
                         | engine_common::ClockEventKind::Tanks
                         | engine_common::ClockEventKind::Chess
+                        | engine_common::ClockEventKind::Snow
                 )
             );
         }
@@ -811,6 +813,7 @@ enabled = true
                         | engine_common::ClockEventKind::Coins
                         | engine_common::ClockEventKind::Tanks
                         | engine_common::ClockEventKind::Chess
+                        | engine_common::ClockEventKind::Snow
                 )
             );
         }

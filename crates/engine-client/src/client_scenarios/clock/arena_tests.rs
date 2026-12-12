@@ -297,3 +297,52 @@ fn both_adapters_draw_the_evergreen_and_its_root_ball_at_room_scale() {
         }
     }
 }
+
+#[test]
+fn both_adapters_draw_snow_from_first_flakes_through_recovery() {
+    for (name, viewport) in [
+        ("hyperpixel", Viewport::new(800., 480.)),
+        ("picade", Viewport::new(1024., 768.)),
+        ("portrait", Viewport::new(480., 800.)),
+        ("wide", Viewport::new(1280., 720.)),
+    ] {
+        let mut run = settled(viewport, FixtureStart::Evergreen);
+        ClockScenario::step(
+            &mut run.state,
+            &[ClockAction::trigger_event(
+                engine_common::ClockEventKind::Snow,
+            )],
+            Duration::ZERO,
+        );
+        let mut tick = 0;
+        for (target, phase) in [
+            (600, "snowing"),
+            (1079, "settled"),
+            (1470, "melting"),
+            (1840, "draining"),
+            (2400, "clear"),
+        ] {
+            while tick < target {
+                ClockScenario::step(&mut run.state, &[], Duration::from_nanos(16_666_667));
+                tick += 1;
+            }
+            let frames = run.render_frames(RenderBackend::Raster, viewport);
+            let vector = run.render_frames(RenderBackend::Vector, viewport);
+            assert_eq!(frames, vector);
+            let pixels = raster(&frames[0], viewport);
+            let paths = svg(&vector[0], viewport);
+            let state = run.clock_state().unwrap();
+            let snow = state.snow.unwrap();
+            assert_eq!(snow.ticks, tick);
+            assert_eq!(snow.finished, target == 2400);
+            assert!(state.arena.unwrap().evergreen.is_some());
+            assert!(paths.len() > 1000);
+            if let Some(dir) = std::env::var_os("SPACEWARS_CLOCK_ARTIFACTS") {
+                let dir = std::path::PathBuf::from(dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                write_png(&dir.join(format!("snow-{name}-{phase}.png")), &pixels);
+                std::fs::write(dir.join(format!("snow-{name}-{phase}.svg")), paths).unwrap();
+            }
+        }
+    }
+}

@@ -502,13 +502,10 @@ impl DuckEvent {
 
     fn spawn(&mut self, arena: &mut ClockArena) {
         let world = self.ensure_world(arena);
-        let floor = self.layout.floor_y;
-        let (position, linear_velocity) = self.spawn_motion.take().unwrap_or_else(|| {
-            (
-                self.physics_position(Vec2::new(self.radius * 6.0, floor + self.radius * 1.05)),
-                Vec2::ZERO,
-            )
-        });
+        let (position, linear_velocity) = self
+            .spawn_motion
+            .take()
+            .unwrap_or_else(|| (self.terrain.spawn_position(), Vec2::ZERO));
         let spec = BodySpec {
             position,
             linear_velocity,

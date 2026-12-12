@@ -26,7 +26,7 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
             ClockEventProfile::Calm,
             ClockEventProfile::Demo,
         ] {
-            for bits in 0..2048 {
+            for bits in (0..2048).chain([1 << 17, (1 << 18) - 1]) {
                 for marquee_preset in ClockMarqueePreset::ALL {
                     let settings = ClockSettings {
                         fonts: Default::default(),
@@ -58,6 +58,7 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
                             coins: bits & 16384 != 0,
                             tanks: bits & 32768 != 0,
                             chess: bits & 65536 != 0,
+                            snow: bits & 131072 != 0,
                         },
                     };
                     assert_eq!(
@@ -127,7 +128,7 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
     for (offset, invalid) in [
         (2, 13),
         (3, 3),
-        (6, 3),
+        (6, 4),
         (7, 0x80),
         (8, 255),
         (9, 4),
@@ -191,6 +192,7 @@ fn live_settings_preserve_falling_physics_and_reform_to_the_new_format() {
             coins: false,
             tanks: false,
             chess: false,
+            snow: false,
         },
         marquee_preset: ClockMarqueePreset::default(),
         rain_amount: ClockRainAmount::Varied,
@@ -262,6 +264,7 @@ fn live_cadence_changes_reschedule_only_when_needed_and_preserve_cooldowns() {
     settings.events.coins = false;
     settings.events.tanks = false;
     settings.events.chess = false;
+    settings.events.snow = false;
     ClockScenario::step(
         &mut state,
         &[ClockAction::configure(settings)],

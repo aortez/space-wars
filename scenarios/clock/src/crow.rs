@@ -257,6 +257,7 @@ pub(crate) struct Crow {
     wetness: f32,
     water_tolerance: WaterTolerance,
     wet_departures: u32,
+    on_snow: bool,
 }
 
 impl Crow {
@@ -310,6 +311,7 @@ impl Crow {
             wetness: 0.0,
             water_tolerance: WaterTolerance::new(water_tolerance, seed),
             wet_departures: 0,
+            on_snow: false,
         };
         let target = visit.choose(candidates, false, environment);
         if let Some(target) = target {
@@ -586,6 +588,21 @@ impl Crow {
             self.flight.velocity = velocity;
         }
         let footing = self.body.footing(world, self.flight.gravity(self.layout));
+        // A perch stays on its digit. Let the snow carry the crow above it
+        // only while the actual disc has a load-bearing contact. No extra
+        // perch is inserted under a pile, so a slip or thaw can evict it.
+        let was_on_snow = self.on_snow;
+        self.on_snow = event == Some(ClockEventKind::Snow) && self.body.on_snow(world);
+        if let Some(Target::Digit(p)) = self.target {
+            if self.on_snow
+                && self.position.y > p.feet.y
+                && (self.position.x - p.feet.x).abs() < self.layout.pitch * SPOT_REACH
+            {
+                self.to.y = self.position.y;
+            } else if was_on_snow {
+                self.to.y = p.feet.y;
+            }
+        }
         self.synchronize(segments, event, environment);
         self.age += 1;
         if self.age >= CROW_TICKS {
@@ -607,7 +624,19 @@ impl Crow {
             self.leave();
         }
         self.phase_tick += 1;
-        if matches!(self.phase, Phase::Perched | Phase::Pecking) && self.knocked_off(footing) {
+        // A landing on a bare cell during a storm needs actual contact
+        // there. A predicted contact with a passing flake is not a perch.
+        let supported = event != Some(ClockEventKind::Snow)
+            || self.on_snow
+            || self
+                .target
+                .is_some_and(|p| (self.position.y - p.feet().y).abs() < self.layout.pitch * 0.01);
+        let slipped = (was_on_snow && !self.on_snow && !footing)
+            || !supported
+            || (event == Some(ClockEventKind::Snow) && !self.on_spot());
+        if matches!(self.phase, Phase::Perched | Phase::Pecking)
+            && (slipped || self.knocked_off(footing))
+        {
             // Something pushed the crow off its spot. It takes to the air
             // for a perch, as it does when one goes from under it.
             self.escapes += 1;
@@ -662,7 +691,10 @@ impl Crow {
         if self.phase == Phase::Hopping {
             if self.phase_tick < self.duration {
                 self.hop();
-            } else if self.on_spot() {
+            } else if self.on_spot()
+                && supported
+                && (event != Some(ClockEventKind::Snow) || footing)
+            {
                 self.land();
             } else if let Some(target) = self.target {
                 // Something stopped the hop short. The wings take it the rest
@@ -673,7 +705,7 @@ impl Crow {
         }
         let leaving = self.phase == Phase::Leaving;
         if footing {
-            if !leaving && self.on_spot() && self.flight.touchdown(self.layout) {
+            if !leaving && supported && self.on_spot() && self.flight.touchdown(self.layout) {
                 self.land();
                 return false;
             }

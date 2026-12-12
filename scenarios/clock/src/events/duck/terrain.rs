@@ -76,6 +76,17 @@ impl ArenaTerrain {
         Vec2::new((position.x - self.width * 0.5) * self.direction, position.y)
     }
 
+    pub(super) fn spawn_position(&self) -> Vec2 {
+        self.render_position(Vec2::new(
+            self.radius * 6.0,
+            self.layout.floor_y + self.radius * 1.05,
+        ))
+    }
+
+    pub fn panels_mut(&mut self) -> Option<&mut ResponsiveFloor> {
+        self.responsive_floor.as_mut()
+    }
+
     pub fn responsive_floor(&self) -> Option<&ResponsiveFloor> {
         self.responsive_floor.as_ref()
     }

@@ -12,8 +12,18 @@ use std::time::Duration;
 const TICK: Duration = Duration::from_nanos(16_666_667);
 
 fn clock(profile: ClockEventProfile, lamps: ClockLampMode, seed: u64) -> ClockState {
+    clock_with_events(profile, lamps, seed, ClockEvents::default())
+}
+
+fn clock_with_events(
+    profile: ClockEventProfile,
+    lamps: ClockLampMode,
+    seed: u64,
+    events: ClockEvents,
+) -> ClockState {
     let mut state = ClockScenario::init(
         ClockConfig {
+            events,
             event_profile: profile,
             lamps,
             ..ClockConfig::default()
@@ -243,9 +253,22 @@ fn a_bulb_goes_out_after_long_bright_work_and_the_lamps_never_move_the_scene() {
     // minutes, as 9 of the first 80 seeds do at the HyperPixel's pace. Its
     // run holds no Tanks fight, so tuning the duel cannot move it.
     let seed = 5;
-    let mut lively = clock(ClockEventProfile::Demo, ClockLampMode::Lively, seed);
-    let mut again = clock(ClockEventProfile::Demo, ClockLampMode::Lively, seed);
-    let mut steady = clock(ClockEventProfile::Demo, ClockLampMode::Steady, seed);
+    // Fix the initial catalog as well as the seed. Changing it after
+    // startup draws another deadline and loses the original hot spell.
+    let run = |mode| {
+        clock_with_events(
+            ClockEventProfile::Demo,
+            mode,
+            seed,
+            ClockEvents {
+                snow: false,
+                ..Default::default()
+            },
+        )
+    };
+    let mut lively = run(ClockLampMode::Lively);
+    let mut again = run(ClockLampMode::Lively);
+    let mut steady = run(ClockLampMode::Steady);
     let mut before = lively.lamps_state();
     let mut followed: [std::collections::VecDeque<bool>; 2] = Default::default();
     let mut hot_in_events = 0;
