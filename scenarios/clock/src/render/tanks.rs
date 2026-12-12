@@ -5,12 +5,13 @@ use crate::{
         tanks::{
             BEAM_DOWN_TICKS, BEAM_UP_TICKS, TanksEvent,
             survivor::{self, Phase, Survivor},
-            wreck::{BARREL_WIDTH, Blast, Puff, Shape, TURRET_RADIUS},
+            wreck::{Blast, Puff, Shape},
         },
     },
     presentation::Bounds,
 };
 use engine_common::ClockTanksRebuildStage as Stage;
+use engine_core::tank::{self, TIRE};
 use engine_rapier::world::{BodyMotion, PhysicsWorld};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -20,7 +21,6 @@ pub(super) const TEAMS: [RenderColor; 2] = [
     RenderColor::rgb(0.35, 0.85, 0.68),
     RenderColor::rgb(0.98, 0.51, 0.27),
 ];
-const TIRE: RenderColor = RenderColor::rgb(0.08, 0.11, 0.12);
 /// A blown-up tank's iron as it cools: white-hot, orange, deep red, then
 /// charred.
 const GLOW: [RenderColor; 4] = [
@@ -183,29 +183,26 @@ pub(super) fn strip(
     );
 }
 
-/// A wheel turned to `angle`: its tire, and its spokes and hub in `color`.
-fn wheel(
-    frame: &mut RenderFrame,
-    center: Vec2,
-    angle: f32,
-    radius: f32,
-    [tire, color]: [RenderColor; 2],
+/// Keep the shared drawing behind the frame as the tank enters and leaves.
+struct Arena<'a> {
+    frame: &'a mut RenderFrame,
     bounds: Bounds,
-) {
-    disc(frame, ARENA_LAYER, center, radius, bounds, tire);
-    for spoke in 0..3 {
-        let direction = Vec2::from_radians(angle + spoke as f32 * TAU / 3.0);
-        strip(
-            frame,
+}
+
+impl tank::Canvas for Arena<'_> {
+    fn polygon(&mut self, vertices: &[Vec2], color: RenderColor) {
+        polygon(
+            self.frame,
             ARENA_LAYER,
-            center,
-            center + direction * 0.8 * radius,
-            0.2 * radius,
-            bounds,
+            vertices.to_vec(),
+            self.bounds,
             color,
         );
     }
-    disc(frame, ARENA_LAYER, center, 0.3 * radius, bounds, color);
+
+    fn disc(&mut self, center: Vec2, radius: f32, color: RenderColor) {
+        disc(self.frame, ARENA_LAYER, center, radius, self.bounds, color);
+    }
 }
 
 /// The losers blown apart: the smoke rising from each blast and trailing
@@ -241,13 +238,13 @@ fn wreck(frame: &mut RenderFrame, event: &TanksEvent, world: &PhysicsWorld, boun
                     color,
                 );
             }
-            Shape::Wheel { radius } => wheel(
-                frame,
+            Shape::Wheel { radius } => tank::wheel(
+                &mut Arena { frame, bounds },
                 motion.position,
                 motion.angle,
                 *radius,
-                [mix(TIRE, GLOW[1], heat), color],
-                bounds,
+                mix(TIRE, GLOW[1], heat),
+                color,
             ),
             Shape::Hull { corners } => {
                 polygon(frame, ARENA_LAYER, corners.map(at).to_vec(), bounds, color);
@@ -917,27 +914,27 @@ pub(super) fn render(
             }
             let local =
                 |p: Vec2| tank.motion.position + (p * scale).rotate_radians(tank.motion.angle);
-            // Clock's tanks run on sprung wheels: the hull's box, and each
-            // wheel where its spring holds it, its spokes turning as it rolls.
             let gear = event
                 .duel
                 .running_gear(world, slot)
                 .expect("a present tank's running gear");
-            let half = gear.hull_half_extents;
-            polygon(
-                frame,
-                ARENA_LAYER,
-                [
-                    Vec2::new(-half.x, -half.y),
-                    Vec2::new(half.x, -half.y),
-                    half,
-                    Vec2::new(-half.x, half.y),
-                ]
-                .map(|p| tank.motion.position + p.rotate_radians(tank.motion.angle))
-                .to_vec(),
-                tank_bounds,
+            let drawing = tank::Drawing {
+                center: tank.motion.position,
+                angle: tank.motion.angle,
+                half_extents: gear.hull_half_extents,
+                wheels: gear.wheels.map(|w| (w.position, w.angle)),
+                wheel_radius: gear.wheel_radius,
+                barrel: if event.phase == EventPhase::BeamDown {
+                    [local(Vec2::Y), local(Vec2::Y * 3.5)]
+                } else {
+                    tank.barrel
+                },
                 color,
-            );
+            };
+            drawing.hull(&mut Arena {
+                frame,
+                bounds: tank_bounds,
+            });
             // A tank rebuilt from its dirt shows the dirt in patches across
             // its hull, where the cells went back in.
             if event
@@ -950,18 +947,19 @@ pub(super) fn render(
                     if unit(event.seed, index) >= 0.45 {
                         continue;
                     }
+                    // Keep the two outer patches inside the sloping ends.
                     let middle = Vec2::new(
-                        -1.25 + 0.5 * (index % 6) as f32,
+                        -1.0 + 0.4 * (index % 6) as f32,
                         if index < 6 { -0.25 } else { 0.25 },
                     );
                     polygon(
                         frame,
                         ARENA_LAYER,
                         [
-                            Vec2::new(-0.22, -0.2),
-                            Vec2::new(0.22, -0.2),
-                            Vec2::new(0.22, 0.2),
-                            Vec2::new(-0.22, 0.2),
+                            Vec2::new(-0.18, -0.2),
+                            Vec2::new(0.18, -0.2),
+                            Vec2::new(0.18, 0.2),
+                            Vec2::new(-0.18, 0.2),
                         ]
                         .map(|corner| local(middle + corner))
                         .to_vec(),
@@ -970,39 +968,10 @@ pub(super) fn render(
                     );
                 }
             }
-            let tire = faded(TIRE, color.a);
-            for motion in gear.wheels {
-                wheel(
-                    frame,
-                    motion.position,
-                    motion.angle,
-                    gear.wheel_radius,
-                    [tire, color],
-                    tank_bounds,
-                );
-            }
-            let barrel = if event.phase == EventPhase::BeamDown {
-                [local(Vec2::Y), local(Vec2::Y * 3.5)]
-            } else {
-                tank.barrel
-            };
-            disc(
+            drawing.gear(&mut Arena {
                 frame,
-                ARENA_LAYER,
-                barrel[0],
-                TURRET_RADIUS * scale,
-                tank_bounds,
-                color,
-            );
-            strip(
-                frame,
-                ARENA_LAYER,
-                barrel[0],
-                barrel[1],
-                BARREL_WIDTH * scale,
-                tank_bounds,
-                color,
-            );
+                bounds: tank_bounds,
+            });
         }
     }
     wreck(frame, event, world, bounds);

@@ -59,11 +59,8 @@ fn text(
     );
 }
 fn line(frame: &mut RenderFrame, a: Vec2, b: Vec2, color: RenderColor, width: f32) {
-    line_at(frame, 5, a, b, color, width);
-}
-fn line_at(frame: &mut RenderFrame, layer: i32, a: Vec2, b: Vec2, color: RenderColor, width: f32) {
     frame.push_primitive(
-        layer,
+        5,
         RenderPrimitive::Line(RenderLine::new(
             point(a),
             point(b),
@@ -189,7 +186,7 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
     }
     for (i, tank) in state.tanks.iter().enumerate() {
         let m = state.physics.motion(tank.body).unwrap();
-        let local = |x, y| m.position + Vec2::new(x, y).rotate_radians(m.angle);
+        let Barrel { pivot, muzzle } = state.barrel(i);
         let color = if tank.health > 0.0 {
             TEAMS[i]
         } else {
@@ -198,44 +195,18 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
         if let Some(gear) = &state.running_gear[i] {
             let spec = suspension::spec(state.config.wheel_tuning);
             let snapshot = gear.snapshot(&state.physics).unwrap();
-            polygon(
-                &mut frame,
-                4,
-                [
-                    local(-spec.chassis_half_width, -spec.chassis_half_height),
-                    local(spec.chassis_half_width, -spec.chassis_half_height),
-                    local(spec.chassis_half_width, spec.chassis_half_height),
-                    local(-spec.chassis_half_width, spec.chassis_half_height),
-                ],
+            engine_core::tank::Drawing {
+                center: m.position,
+                angle: m.angle,
+                half_extents: Vec2::new(spec.chassis_half_width, spec.chassis_half_height),
+                wheels: snapshot.wheels.map(|w| (w.position, w.angle)),
+                wheel_radius: spec.wheel_radius,
+                barrel: [pivot, muzzle],
                 color,
-            );
-            for (wheel, anchor) in snapshot.wheels.iter().zip(snapshot.suspension_anchors) {
-                line(&mut frame, anchor, wheel.position, INK, 1.5);
-                frame.push_primitive(
-                    6,
-                    RenderPrimitive::Circle(RenderCircle {
-                        center: point(wheel.position),
-                        radius: spec.wheel_radius,
-                        fill: Some(Fill::new(RenderColor::rgb(0.08, 0.11, 0.12))),
-                        stroke: Some(Stroke::new(RenderColor::rgb(0.35, 0.43, 0.43), 1.0)),
-                    }),
-                );
-                for spoke in 0..3 {
-                    let direction = Vec2::from_radians(
-                        wheel.angle + spoke as f32 * std::f32::consts::TAU / 3.0,
-                    );
-                    line_at(
-                        &mut frame,
-                        7,
-                        wheel.position,
-                        wheel.position + direction * spec.wheel_radius * 0.75,
-                        color,
-                        1.0,
-                    );
-                }
-                circle(&mut frame, wheel.position, 0.14, color);
             }
+            .draw(&mut frame, 4);
         } else {
+            let local = |x, y| m.position + Vec2::new(x, y).rotate_radians(m.angle);
             polygon(
                 &mut frame,
                 4,
@@ -257,10 +228,9 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
                     RenderColor::rgb(0.08, 0.11, 0.12),
                 );
             }
+            circle(&mut frame, pivot, 0.7, color);
+            line(&mut frame, pivot, muzzle, color, 5.0);
         }
-        let Barrel { pivot, muzzle } = state.barrel(i);
-        circle(&mut frame, pivot, 0.7, color);
-        line(&mut frame, pivot, muzzle, color, 5.0);
         text(
             &mut frame,
             m.position

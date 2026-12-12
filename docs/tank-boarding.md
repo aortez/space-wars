@@ -9,7 +9,9 @@ on the ground throws material up from the crater.
 
 The lab uses the 4.4 m Spacewars tank. Clock hosts the Scorched Earth
 duel with its 3.7 m tank. All three games use the same
-[armor](design/material-sources.md#scorched-tanks).
+[armor](design/material-sources.md#scorched-tanks) and
+[drawing](scorched-earth.md#sprung-wheel-comparison). The spokes show how
+fast the wheels turn, even when the tank slips on loose dirt.
 [#766](https://github.com/aortez/space-wars/issues/766)
 tracks the move to one tank at Scorched Earth's size.
 

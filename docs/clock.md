@@ -1221,10 +1221,14 @@ to 20 s and 33 s more to finish leaving.
 
 ### Tanks
 
-Tanks uses the shared Scorched duel in Clock's existing physics world, and its
-tanks ride sprung wheels, as Scorched Earth's own duels do. Enable
-**Tanks** in scenario settings or the pause menu's Settings; press its **Play**
-there, or run `spacewars-cli clock trigger tanks`. It participates in Calm and Demo's
+Clock hosts Scorched Earth's duel in its own physics world. It clips the
+[shared tank drawing](scorched-earth.md#sprung-wheel-comparison) to the room
+as each tank beams in and out. A rebuilt tank shows patches of dirt between
+its wheels and turret.
+
+Enable **Tanks** in scenario settings or the pause menu's Settings.
+Press **Play** there or run `spacewars-cli clock trigger tanks`.
+The event participates in Calm and Demo's
 ordinary periodic selection. Off permits manual requests only. Completion and
 cancellation start its 120-second reuse delay and the ordinary two-second event
 cooldown; deliberate previews may bypass reuse delays.

@@ -227,7 +227,12 @@ fn tank_allegiance_is_claimant_relative_readable_and_adds_no_seat() {
         .filter(|layer| layer.z == ROVER_LAYER)
         .flat_map(|layer| &layer.primitives)
         .filter_map(|primitive| match primitive {
-            RenderPrimitive::Polygon(chassis) => chassis.fill.map(|fill| fill.color),
+            // The hull has clipped ends. The trim and spokes are quads.
+            RenderPrimitive::Polygon(chassis)
+                if chassis.points.len() == engine_core::tank::HULL_OUTLINE.len() =>
+            {
+                chassis.fill.map(|fill| fill.color)
+            }
             _ => None,
         })
         .collect();
@@ -293,7 +298,8 @@ fn a_tank_health_bar_shows_what_is_left_above_it_even_on_its_back() {
             .unwrap();
         assert!((filled - left).abs() < 1.0e-5, "{tank:?}: {filled}");
         let above = middle.distance_to(center) - chassis.position.distance_to(center);
-        assert!(above > 2.0, "{tank:?}: {above}");
+        let reach = engine_rapier::cannon::PIVOT_HEIGHT + engine_rapier::cannon::BARREL_LENGTH;
+        assert!(above > reach, "{tank:?}: {above}");
     }
 }
 

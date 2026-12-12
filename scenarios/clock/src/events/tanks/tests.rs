@@ -1257,14 +1257,10 @@ fn a_tank_over_the_fields_top_is_drawn_behind_the_face() {
         .collect();
     // Its hull is drawn whole, under the face's cells, which hide it where
     // they stand and show it through their gaps.
-    for corner in [
-        -half,
-        Vec2::new(half.x, -half.y),
-        half,
-        Vec2::new(-half.x, half.y),
-    ] {
-        let corner =
-            tank.motion.position + Vec2::Y * rise + corner.rotate_radians(tank.motion.angle);
+    for point in engine_core::tank::HULL_OUTLINE {
+        let corner = tank.motion.position
+            + Vec2::Y * rise
+            + point.component_mul(half).rotate_radians(tank.motion.angle);
         assert!(
             drawn.iter().any(|p| p.distance_to(corner) < 1e-3),
             "{corner:?}"
