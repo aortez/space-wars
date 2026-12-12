@@ -446,12 +446,22 @@ pub(super) fn modify_edit(
     dir: &Path,
     modify: impl FnOnce(&mut TrainerConfig) -> Result<(), String>,
 ) -> Result<Edit, String> {
+    try_modify_edit(dir, modify)?.ok_or_else(|| "Completed run cannot accept edits".into())
+}
+
+/// Applies `modify` to the next editable generation under the generation
+/// boundary lock. Returns `Ok(None)` exclusively when the run has no remaining
+/// unscheduled generation to edit; I/O, lock, and validation failures return `Err`.
+pub(super) fn try_modify_edit(
+    dir: &Path,
+    modify: impl FnOnce(&mut TrainerConfig) -> Result<(), String>,
+) -> Result<Option<Edit>, String> {
     let _lock = boundary_lock(dir)?;
     let state = Checkpoint::load(dir)?;
     let effective_generation =
         active(dir, &state)?.map_or(state.completed + 1, |s| s.generation + 1);
     if effective_generation > state.config.generations {
-        return Err("Completed run cannot accept edits".into());
+        return Ok(None);
     }
     let (previous, mut config, prev_explicit_mix) = match state.edit(dir)? {
         Some(edit) => {
@@ -478,7 +488,7 @@ pub(super) fn modify_edit(
         explicit_mix,
     };
     write(&dir.join(MAILBOX), &e, 16384)?;
-    Ok(e)
+    Ok(Some(e))
 }
 
 #[cfg(test)]

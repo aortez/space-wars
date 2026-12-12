@@ -22,6 +22,16 @@ mod tests;
 
 pub use selection::{Mutation, Phase};
 
+/// Outcome of attempting to persist a generation edit under the boundary lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditOutcome {
+    /// Edit persisted for the given effective generation.
+    Scheduled(u32),
+    /// No future unscheduled generation remains (for example, the final
+    /// generation is already reserved or completed).
+    NoFutureGeneration,
+}
+
 /// Course sets a robust check plays, as DirtSim's robustFitnessEvaluationCount.
 const ROBUST_SAMPLES: usize = 3;
 
@@ -468,6 +478,18 @@ impl Trainer {
         modify: impl FnOnce(&mut TrainerConfig) -> Result<(), String>,
     ) -> Result<u32, String> {
         store::modify_edit(dir, modify).map(|edit| edit.effective_generation)
+    }
+    /// Like [`Self::modify_edit`], but distinguishes a reserved/completed final
+    /// generation (`Ok(EditOutcome::NoFutureGeneration)`) from I/O, lock, or
+    /// validation failures (`Err`).
+    pub fn try_modify_edit(
+        dir: &Path,
+        modify: impl FnOnce(&mut TrainerConfig) -> Result<(), String>,
+    ) -> Result<EditOutcome, String> {
+        Ok(match store::try_modify_edit(dir, modify)? {
+            Some(edit) => EditOutcome::Scheduled(edit.effective_generation),
+            None => EditOutcome::NoFutureGeneration,
+        })
     }
     pub fn queue_edit(&mut self, config: TrainerConfig) -> Result<(), String> {
         self.pending = Some(store::submit_edit(&self.dir, config)?);

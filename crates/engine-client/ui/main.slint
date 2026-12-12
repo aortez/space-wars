@@ -3196,6 +3196,15 @@ export component MainWindow inherits Window {
             && root.duck-inspect < 0
             && root.duck-system-visible
             && (self.height - self.top - self.pad) >= self.rail-system-min-height;
+        private property <bool> show-header-curriculum: root.duck-wide
+            && root.duck-curriculum-badge != ""
+            && (self.show-rail-system || root.width >= 1140px);
+        private property <bool> show-header-phase: root.duck-wide
+            && root.duck-phase-badge != ""
+            && (root.width >= 1280px
+                || (self.show-rail-system && root.width >= 1024px
+                    && root.training-status-code != "pause_requested"
+                    && root.training-status-code != "stop_requested"));
         Text {
             x: parent.pad; y: root.duck-xl ? 12px : root.duck-wide ? 10px : 3px;
             width: root.duck-xl ? 400px : root.duck-wide ? 340px : parent.width * 0.50;
@@ -3217,7 +3226,7 @@ export component MainWindow inherits Window {
             height: root.duck-xl ? 34px : root.duck-wide ? 32px : 24px;
             alignment: end;
             spacing: root.duck-wide ? 8px : 6px;
-            if root.duck-wide && root.duck-curriculum-badge != "": Rectangle {
+            if duck-view.show-header-curriculum: Rectangle {
                 background: #152b3b;
                 border-color: #3f7696;
                 border-width: 1px; border-radius: self.height / 2;
@@ -3230,7 +3239,7 @@ export component MainWindow inherits Window {
                     }
                 }
             }
-            if root.duck-wide && root.duck-phase-badge != "": Rectangle {
+            if duck-view.show-header-phase: Rectangle {
                 background: [#123338, #382c14, #3d1d1c, #152b42][root.duck-phase-tone];
                 border-color: [#357c85, #9c7a38, #aa534b, #447eb0][root.duck-phase-tone];
                 border-width: 1px; border-radius: self.height / 2;
@@ -3281,7 +3290,7 @@ export component MainWindow inherits Window {
                     }
                     Text {
                         text: root.training-status; color: [#c9f6e9, #ffe4b0, #d8e2ea, #ffd3ca][root.duck-run-tone];
-                        font-size: root.duck-xl ? 16px : root.duck-wide ? 15px : 13px; font-weight: 700; vertical-alignment: center; overflow: elide;
+                        font-size: root.duck-xl ? 16px : root.duck-wide ? 15px : 13px; font-weight: 700; vertical-alignment: center;
                     }
                 }
             }
