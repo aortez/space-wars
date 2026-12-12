@@ -166,7 +166,10 @@ impl Producer {
                 field: field.clone(),
                 geometry: geometry.clone(),
             }];
-            for center in [CellCoord::new(64, 64), CellCoord::new(31, 60)] {
+            // The first removal crosses one chunk border and only touches the
+            // next, so it also changes two chunks' rings of neighbouring cells
+            // without changing their own. The second straddles four chunks.
+            for center in [CellCoord::new(70, 64), CellCoord::new(31, 60)] {
                 field.apply(TerrainEdit {
                     brush: Brush::Circle { center, radius: 6 },
                     mode: EditMode::Remove,
