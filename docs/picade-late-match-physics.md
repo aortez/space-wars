@@ -1141,10 +1141,16 @@ settings.
   workstation, the lazy plan took 56–61% less time than the prepared plan at
   every tick, 0.103 against 0.264 ms at tick 900, which predicted about 1.6 ms.
 - The UI thread's CPU time a frame fell by 1.14 and 0.97 ms in those two
-  stretches, and by 0.3–0.5 ms elsewhere. Its other stages took 0–10% longer,
-  the text drawing that this change doesn't touch as much as the scene's
-  encoding: with less to do, the CPU held its top clock in 37–42% of the
-  readings, against 43–44%.
+  stretches, and by 0.3–0.5 ms elsewhere: its other stages took 0–10% longer.
+  With less to do, the CPU held its top clock in 37–42% of the readings,
+  against 43–44%, and the text drawing, which this change doesn't touch, took
+  3–9% longer.
+- The scene's encoding now also makes the draws that the plan no longer makes.
+  While the views zoom in, the renderer draws thousands of polygons a frame
+  from their draws rather than their zoom templates. In the frames with 1,500
+  or more such polygons, 2,700 on average, encoding took 13.7–14.3 ms against
+  12.1–12.3 ms, though the whole frame took 25.3–26.0 ms against
+  27.3–27.4 ms.
 - In the traces, the UI frames of 16 ms or more fell from 1,582 to 887 over
   each pair of runs, and the refreshes missed after them from 495 to 303.
   Those missed after lighter frames fell from 543 to 413.
