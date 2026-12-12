@@ -13,6 +13,9 @@ game that people played, for them to continue later
 ([The kept game](#the-kept-game)). The launcher offers chess, and the client
 saves the kept game ([In the client](#in-the-client)).
 
+[Chess between stations](design/network-chess.md) describes the proposed
+LAN mode for #876. The play and saves described here are local.
+
 ![A middlegame with White's knight picked up, and a check after a tap on a piece of the player not to move, on an 800×480 screen](screenshots/chess-standalone/play-800x480.png)
 
 ## The screen
