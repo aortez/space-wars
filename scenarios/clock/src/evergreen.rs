@@ -1,5 +1,5 @@
-//! One established evergreen. The arena owns all rigid motion, including
-//! the soil the tree arrived in. Tissue cells are in the root plate's
+//! One resident evergreen. The arena owns all rigid motion, including
+//! the soil around its roots. Tissue cells are in the root plate's
 //! resting frame, one meter apart as in Garden Lab.
 use crate::{
     ClockState,
@@ -109,7 +109,39 @@ impl Branch {
     }
 }
 
+pub(crate) const GROW_TICKS: u64 = 10 * crate::FIXED_HZ as u64;
+
+/// The introduction owns the fast clock. Dropping it leaves the plant
+/// exactly where it was, even if another event interrupts growth.
+pub(crate) struct GrowIn {
+    pub elapsed: u64,
+    ticks_per_second: u64,
+}
+
+impl GrowIn {
+    pub fn new(ticks_per_second: u64) -> Self {
+        Self {
+            elapsed: 0,
+            ticks_per_second,
+        }
+    }
+
+    fn step(&mut self, tree: &mut Evergreen, world: &mut PhysicsWorld) {
+        let ticks = |frame| frame * self.ticks_per_second / u64::from(crate::FIXED_HZ);
+        for _ in ticks(self.elapsed)..ticks(self.elapsed + 1) {
+            tree.grow_tick(world);
+        }
+        self.elapsed += 1;
+    }
+}
+
+enum Planting {
+    Seed,
+    Established,
+}
+
 pub(crate) struct Evergreen {
+    initial_age: u64,
     plants: Plants,
     tree: Tree,
     brain: Conifer,
@@ -157,24 +189,88 @@ pub struct EvergreenState {
 }
 
 impl ClockState {
+    /// Advance just the newly planted resident. Neighbours keep their own
+    /// light, supply and elapsed time. Losing the plant ends its boost.
+    pub(super) fn advance_grow_in(&mut self) -> bool {
+        let Some(crate::events::ActiveEvent::Snow(storm)) = &mut self.active_event else {
+            return false;
+        };
+        let Some(growth) = &mut storm.growth else {
+            return false;
+        };
+        let Some(tree) = &mut self.evergreen else {
+            storm.growth = None;
+            return false;
+        };
+        growth.step(tree, self.arena.held_mut(Owner::Evergreen).unwrap());
+        if growth.elapsed == GROW_TICKS {
+            storm.growth = None;
+        }
+        true
+    }
+
     /// Deterministic placement on the left bank. A tree never replaces
     /// another tree, even one whose last living tissue has died.
     pub fn admit_evergreen(&mut self) -> Result<(), Unavailable> {
+        self.admit_evergreen_at(self.left_bank())
+    }
+
+    fn left_bank(&self) -> f32 {
         let layout = Layout::new(self.aspect_ratio());
         // The top fits below the cabinet face. On shallower displays
         // the gap between the hours stays clear even with all cells lit.
         let outside = layout.bounds_min.x + layout.frame_width + 8.;
-        let x = if layout.floor_y + 16.0 > layout.digit_band()[0]
-            && outside + 7. > layout.face_origin.x
-        {
+        if layout.floor_y + 16.0 > layout.digit_band()[0] && outside + 7. > layout.face_origin.x {
             layout.digit_origin(1).x - layout.pitch * 0.5
         } else {
             outside
-        };
-        self.admit_evergreen_at(x)
+        }
     }
 
     fn admit_evergreen_at(&mut self, x: f32) -> Result<(), Unavailable> {
+        self.plant_at(x, Planting::Established)
+    }
+
+    pub(crate) fn seed_site(&self, seed: u64) -> Option<f32> {
+        let x = self.left_bank();
+        let first = if seed & 1 == 0 { x } else { -x };
+        [first, -first].into_iter().find(|&x| self.bank_clear(x))
+    }
+
+    fn bank_clear(&self, x: f32) -> bool {
+        // Leave room for the full crown before disturbing the bank.
+        let floor = Layout::new(self.aspect_ratio()).floor_y;
+        if let Some(duck) = &self.duck_visit {
+            // A course can have a pit below an otherwise clear crown.
+            for offset in [-HALF.x, 0., HALF.x] {
+                if duck
+                    .terrain
+                    .support_at(x + offset)
+                    .is_none_or(|y| (y - floor).abs() > 0.01)
+                {
+                    return false;
+                }
+            }
+        }
+        self.arena.world().is_none_or(|world| {
+            let top = floor + 16.;
+            let bottom = floor + 0.01;
+            world.current_cuboid_is_clear(
+                Vec2::new(x, (top + bottom) * 0.5),
+                0.,
+                Vec2::new(7., (top - bottom) * 0.5),
+                CollisionGroups::ALL,
+                &[],
+            )
+        })
+    }
+
+    pub(crate) fn plant_evergreen(&mut self, seed: u64) -> Result<(), Unavailable> {
+        let x = self.seed_site(seed).ok_or(Unavailable::Placement)?;
+        self.plant_at(x, Planting::Seed)
+    }
+
+    fn plant_at(&mut self, x: f32, planting: Planting) -> Result<(), Unavailable> {
         if self.evergreen.is_some() {
             self.arena.count_refusal();
             return Err(Unavailable::Residents);
@@ -184,19 +280,7 @@ impl ClockState {
         owners.push(Owner::Evergreen);
         self.arena.admit(&owners)?;
         let origin = Vec2::new(x, layout.floor_y);
-        // Admission starts clear of the current course, actors and
-        // residents. A trial at an occupied site never edits their world.
-        if self.arena.world().is_some_and(|world| {
-            let top = origin.y + 16.;
-            let bottom = layout.floor_y + 0.01;
-            !world.current_cuboid_is_clear(
-                Vec2::new(x, (top + bottom) * 0.5),
-                0.,
-                Vec2::new(7., (top - bottom) * 0.5),
-                CollisionGroups::ALL,
-                &[],
-            )
-        }) {
+        if !self.bank_clear(x) {
             self.arena.count_refusal();
             return Err(Unavailable::Placement);
         }
@@ -204,7 +288,7 @@ impl ClockState {
             body: EVERGREEN.start,
             generation: self.arena.accounting().granted + 1,
         };
-        let mut tree = Evergreen::new(support)?;
+        let mut tree = Evergreen::new(support, planting)?;
         let world = self.arena.claim_resident(Owner::Evergreen, layout);
         tree.place(world, origin);
         if matches!(self.active_event, Some(crate::events::ActiveEvent::Snow(_))) {
@@ -230,7 +314,7 @@ impl ClockState {
         };
         Some(EvergreenState {
             imported: tree.imported.clone(),
-            age: tree::GROWN_TICK + biology.tick,
+            age: tree.initial_age + biology.tick,
             paid_growth: tree.growth,
             ball: part(BALL, None, SURFACE, false, false),
             plate: part(
@@ -279,7 +363,7 @@ impl Evergreen {
         }
         engine_common::ClockEvergreen {
             organism: self.imported.organism,
-            age: tree::GROWN_TICK + o.tick,
+            age: self.initial_age + o.tick,
             living: o.tissues.iter().filter(|t| t.health > 0).count(),
             tissues: o.tissues.len(),
             wood: self.wood.len(),
@@ -298,13 +382,7 @@ impl Evergreen {
         }
     }
 
-    fn new(support: Support) -> Result<Self, Unavailable> {
-        let mut config = plants::grass::physiology();
-        config.max_tissues = MAX_TISSUES;
-        // Every broken hinge may leave a separate living fragment.
-        config.max_organisms = MAX_WOOD + 1;
-        let mut plants = Plants::new(config, tree::GROWN_SEED).unwrap();
-        let tree = Tree::new(tree::Traits::default(), [0, 0], [0, 1], support).unwrap();
+    fn established(plants: &mut Plants, support: Support) -> Result<Admitted, Unavailable> {
         let saved = tree::grown_conifer();
         if saved.policy != tree::POLICY
             || saved
@@ -328,15 +406,45 @@ impl Evergreen {
         {
             return Err(Unavailable::Capacity);
         }
-        let imported = plants
+        plants
             .admit(
                 &saved,
                 [0, 0],
                 Some(support),
                 &biology::Habitat::at_rest(support),
             )
-            .map_err(|_| Unavailable::Placement)?;
+            .map_err(|_| Unavailable::Placement)
+    }
+
+    fn new(support: Support, planting: Planting) -> Result<Self, Unavailable> {
+        let mut config = plants::grass::physiology();
+        config.max_tissues = MAX_TISSUES;
+        // Every broken hinge may leave a separate living fragment.
+        config.max_organisms = MAX_WOOD + 1;
+        let mut plants = Plants::new(config, tree::GROWN_SEED).unwrap();
+        let tree = Tree::new(tree::Traits::default(), [0, 0], [0, 1], support).unwrap();
+        let (imported, initial_age) = match planting {
+            Planting::Seed => {
+                let id = tree
+                    .plant(&mut plants, &biology::Habitat::at_rest(support))
+                    .map_err(|_| Unavailable::Placement)?;
+                let root = &plants.observe().tissues[0];
+                let mut sizes = [0; 6];
+                sizes[Role::Root.index()] = u64::from(root.size);
+                (
+                    Admitted {
+                        organism: root.organism,
+                        tissues: vec![id],
+                        reserves: root.stores,
+                        sizes,
+                    },
+                    0,
+                )
+            }
+            Planting::Established => (Self::established(&mut plants, support)?, tree::GROWN_TICK),
+        };
         Ok(Self {
+            initial_age,
             plants,
             tree,
             brain: Conifer::default(),

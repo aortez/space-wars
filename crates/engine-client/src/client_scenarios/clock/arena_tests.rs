@@ -364,3 +364,44 @@ fn both_adapters_draw_snow_from_first_flakes_through_recovery() {
         }
     }
 }
+
+#[test]
+fn both_adapters_draw_the_evergreen_growing_and_staying() {
+    for (name, viewport) in [
+        ("hyperpixel", Viewport::new(800., 480.)),
+        ("picade", Viewport::new(1024., 768.)),
+        ("portrait", Viewport::new(480., 800.)),
+        ("wide", Viewport::new(1280., 720.)),
+    ] {
+        let mut run = settled(viewport, FixtureStart::None);
+        ClockScenario::step(
+            &mut run.state,
+            &[ClockAction::trigger_event(
+                engine_common::ClockEventKind::Evergreen,
+            )],
+            Duration::ZERO,
+        );
+        let mut tick = 0;
+        for target in [60, 300, 600, 1679, 3000] {
+            while tick < target {
+                ClockScenario::step(&mut run.state, &[], Duration::from_nanos(16_666_667));
+                tick += 1;
+            }
+            let frames = run.render_frames(RenderBackend::Raster, viewport);
+            assert_eq!(frames, run.render_frames(RenderBackend::Vector, viewport));
+            let tree = run.state.evergreen().unwrap();
+            assert!(
+                tree.wood.iter().any(|part| part.alive && part.attached),
+                "{name} {tick}"
+            );
+            if let Some(dir) = std::env::var_os("SPACEWARS_CLOCK_ARTIFACTS") {
+                let dir = std::path::PathBuf::from(dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                write_png(
+                    &dir.join(format!("grow-{name}-{tick}.png")),
+                    &raster(&frames[0], viewport),
+                );
+            }
+        }
+    }
+}

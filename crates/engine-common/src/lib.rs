@@ -805,10 +805,11 @@ pub enum ClockEventKind {
     Tanks = 15,
     Chess = 16,
     Snow = 17,
+    Evergreen = 18,
 }
 
 impl ClockEventKind {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Falling,
         Self::ColorCycle,
         Self::Meltdown,
@@ -827,6 +828,7 @@ impl ClockEventKind {
         Self::Tanks,
         Self::Chess,
         Self::Snow,
+        Self::Evergreen,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -849,6 +851,7 @@ impl ClockEventKind {
             Self::Tanks => "tanks",
             Self::Chess => "chess",
             Self::Snow => "snow",
+            Self::Evergreen => "evergreen",
         }
     }
 
@@ -872,6 +875,7 @@ impl ClockEventKind {
             Self::Tanks => "Tanks",
             Self::Chess => "Chess",
             Self::Snow => "Snow",
+            Self::Evergreen => "Evergreen",
         }
     }
 }
@@ -930,6 +934,7 @@ pub struct ClockEvents {
     pub tanks: bool,
     pub chess: bool,
     pub snow: bool,
+    pub evergreen: bool,
 }
 
 impl Default for ClockEvents {
@@ -953,6 +958,7 @@ impl Default for ClockEvents {
             tanks: true,
             chess: true,
             snow: true,
+            evergreen: true,
         }
     }
 }
@@ -978,6 +984,7 @@ impl ClockEvents {
             ClockEventKind::Tanks => self.tanks,
             ClockEventKind::Chess => self.chess,
             ClockEventKind::Snow => self.snow,
+            ClockEventKind::Evergreen => self.evergreen,
         }
     }
 }

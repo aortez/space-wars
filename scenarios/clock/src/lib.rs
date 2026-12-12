@@ -375,6 +375,7 @@ impl ClockAction {
                         tanks: on(ClockEventKind::Tanks),
                         chess: on(ClockEventKind::Chess),
                         snow: on(ClockEventKind::Snow),
+                        evergreen: on(ClockEventKind::Evergreen),
                     },
                     marquee_preset: *ClockMarqueePreset::ALL.get(usize::from(payload[8]))?,
                     rain_amount: *ClockRainAmount::ALL.get(usize::from(payload[9]))?,
@@ -856,7 +857,11 @@ impl ClockState {
     }
 
     fn advance_plants(&mut self, dt: Duration) {
-        if dt.is_zero() || (self.soil.is_none() && self.evergreen.is_none()) {
+        if dt.is_zero() {
+            return;
+        }
+        let growing = self.advance_grow_in();
+        if self.soil.is_none() && self.evergreen.is_none() {
             return;
         }
         let actors = render::plant_actor_polygons(self);
@@ -908,7 +913,7 @@ impl ClockState {
                     .tick(soil, geometry.as_ref(), &transparent, Vec::new());
                 self.plants.host_polygons.truncate(host);
             }
-            if let Some(tree) = &mut self.evergreen {
+            if !growing && let Some(tree) = &mut self.evergreen {
                 tree.tick(
                     self.arena.held_mut(arena::Owner::Evergreen).unwrap(),
                     &mut self.plants,
@@ -1791,7 +1796,14 @@ impl ClockState {
             ClockEventKind::Crow => vec![arena::Owner::Crow],
             ClockEventKind::Chess => vec![arena::Owner::Chess],
             ClockEventKind::Tanks => vec![arena::Owner::Event(kind)],
-            ClockEventKind::Snow => vec![arena::Owner::Visit, arena::Owner::Event(kind)],
+            ClockEventKind::Evergreen if self.evergreen.is_none() => vec![
+                arena::Owner::Visit,
+                arena::Owner::Event(kind),
+                arena::Owner::Evergreen,
+            ],
+            ClockEventKind::Snow | ClockEventKind::Evergreen => {
+                vec![arena::Owner::Visit, arena::Owner::Event(kind)]
+            }
             ClockEventKind::Aquarium
             | ClockEventKind::Explosion
             | ClockEventKind::Coins
@@ -1829,6 +1841,12 @@ impl ClockState {
             && (EVENT_CATALOG[kind as usize].uses_floor() || kind == ClockEventKind::Chess)
         {
             return Some(Unavailable::LayoutIncompatible);
+        }
+        if kind == ClockEventKind::Evergreen
+            && self.evergreen.is_none()
+            && self.seed_site(0).is_none()
+        {
+            return Some(Unavailable::Placement);
         }
         if kind == ClockEventKind::Tanks
             && events::tanks::placement(
@@ -2573,7 +2591,21 @@ impl ClockState {
             self.sync_event_schedule();
             return;
         }
-        if kind == ClockEventKind::Snow {
+        if matches!(kind, ClockEventKind::Snow | ClockEventKind::Evergreen) {
+            use events::snow::Start;
+            let start = if kind == ClockEventKind::Snow {
+                Start::Snow
+            } else if self.evergreen.is_some() {
+                Start::Resident
+            } else {
+                if let Err(reason) = self.plant_evergreen(seed) {
+                    self.schedule.finish(kind);
+                    self.event_notice = Some((reason.notice(), self.schedule.tick + 120));
+                    self.sync_event_schedule();
+                    return;
+                }
+                Start::Seed
+            };
             if self.duck_visit.is_some() {
                 self.floor.acquire_visit_event(kind);
             } else {
@@ -2584,6 +2616,7 @@ impl ClockState {
             }
             self.last_snow = None;
             self.active_event = Some(ActiveEvent::Snow(Box::new(events::snow::Snow::new(
+                start,
                 &mut self.arena,
                 self.duck_visit.as_deref_mut(),
                 layout,
@@ -2708,7 +2741,7 @@ impl ClockState {
             if kind == ClockEventKind::Grass {
                 self.event_notice = None;
             }
-            if kind == ClockEventKind::Snow
+            if matches!(event, ActiveEvent::Snow(_))
                 && let Some(tree) = &mut self.evergreen
             {
                 tree.catch_snow(self.arena.world_mut().unwrap(), false);

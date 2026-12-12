@@ -591,8 +591,12 @@ impl Crow {
         // A perch stays on its digit. Let the snow carry the crow above it
         // only while the actual disc has a load-bearing contact. No extra
         // perch is inserted under a pile, so a slip or thaw can evict it.
+        let storm = matches!(
+            event,
+            Some(ClockEventKind::Snow | ClockEventKind::Evergreen)
+        );
         let was_on_snow = self.on_snow;
-        self.on_snow = event == Some(ClockEventKind::Snow) && self.body.on_snow(world);
+        self.on_snow = storm && self.body.on_snow(world);
         if let Some(Target::Digit(p)) = self.target {
             if self.on_snow
                 && self.position.y > p.feet.y
@@ -626,14 +630,13 @@ impl Crow {
         self.phase_tick += 1;
         // A landing on a bare cell during a storm needs actual contact
         // there. A predicted contact with a passing flake is not a perch.
-        let supported = event != Some(ClockEventKind::Snow)
+        let supported = !storm
             || self.on_snow
             || self
                 .target
                 .is_some_and(|p| (self.position.y - p.feet().y).abs() < self.layout.pitch * 0.01);
-        let slipped = (was_on_snow && !self.on_snow && !footing)
-            || !supported
-            || (event == Some(ClockEventKind::Snow) && !self.on_spot());
+        let slipped =
+            (was_on_snow && !self.on_snow && !footing) || !supported || (storm && !self.on_spot());
         if matches!(self.phase, Phase::Perched | Phase::Pecking)
             && (slipped || self.knocked_off(footing))
         {
@@ -691,10 +694,7 @@ impl Crow {
         if self.phase == Phase::Hopping {
             if self.phase_tick < self.duration {
                 self.hop();
-            } else if self.on_spot()
-                && supported
-                && (event != Some(ClockEventKind::Snow) || footing)
-            {
+            } else if self.on_spot() && supported && (!storm || footing) {
                 self.land();
             } else if let Some(target) = self.target {
                 // Something stopped the hop short. The wings take it the rest

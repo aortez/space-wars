@@ -3164,6 +3164,7 @@ mod tests {
                     | ClockEventKind::CellSwap
                     | ClockEventKind::Rain
                     | ClockEventKind::Snow
+                    | ClockEventKind::Evergreen
                     | ClockEventKind::Crow
                     | ClockEventKind::Explosion
                     | ClockEventKind::Aquarium

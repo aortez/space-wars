@@ -120,6 +120,7 @@ impl ClockState {
             tanks: enabled(ClockEventKind::Tanks),
             chess: enabled(ClockEventKind::Chess),
             snow: enabled(ClockEventKind::Snow),
+            evergreen: enabled(ClockEventKind::Evergreen),
         };
         self.schedule
             .configure(self.config.event_profile, effective);

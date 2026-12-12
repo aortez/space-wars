@@ -65,6 +65,7 @@ pub enum EventPhase {
     Swapping,
     Reconciling,
     Raining,
+    Growing,
     Snowing,
     Clearing,
     Warning,
@@ -124,6 +125,7 @@ impl EventPhase {
             Self::Swapping => "swapping",
             Self::Reconciling => "reconciling",
             Self::Raining => "raining",
+            Self::Growing => "growing",
             Self::Snowing => "snowing",
             Self::Clearing => "clearing",
             Self::Warning => "warning",
@@ -199,6 +201,7 @@ impl EventDefinition {
                 | ClockEventKind::Meltdown
                 | ClockEventKind::Duck
                 | ClockEventKind::Snow
+                | ClockEventKind::Evergreen
                 | ClockEventKind::Rain
                 | ClockEventKind::Explosion
                 | ClockEventKind::Aquarium
@@ -351,6 +354,13 @@ pub const EVENT_CATALOG: [EventDefinition; ClockEventKind::ALL.len()] = [
         duration_ticks: snow::TICKS,
         cooldown_ticks: 45 * 60,
     },
+    EventDefinition {
+        kind: ClockEventKind::Evergreen,
+        trigger: ClockEventTrigger::Periodic,
+        effect: EventEffect::Arena,
+        duration_ticks: crate::evergreen::GROW_TICKS + snow::TICKS,
+        cooldown_ticks: 45 * 60,
+    },
 ];
 
 pub(super) struct EventContext<'a> {
@@ -405,7 +415,9 @@ impl ActiveEvent {
         preview: bool,
     ) -> Self {
         match kind {
-            ClockEventKind::Snow => unreachable!("Snow always leases the arena"),
+            ClockEventKind::Snow | ClockEventKind::Evergreen => {
+                unreachable!("Snow always leases the arena")
+            }
             ClockEventKind::Tanks => {
                 unreachable!("Tanks attaches to the canonical arena at admission")
             }
@@ -469,7 +481,7 @@ impl ActiveEvent {
         match self {
             Self::Aquarium(_) => ClockEventKind::Aquarium,
             Self::Grass(_) => ClockEventKind::Grass,
-            Self::Snow(_) => ClockEventKind::Snow,
+            Self::Snow(event) => event.kind,
             Self::Tanks(_) => ClockEventKind::Tanks,
             Self::Falling(_) => ClockEventKind::Falling,
             Self::Explosion(_) => ClockEventKind::Explosion,

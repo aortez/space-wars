@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     ClockAction, ClockConfig, ClockReading, ClockScenario, ClockState, events::ActiveEvent,
 };
+use engine_common::ClockEventKind::Snow as KIND;
 use engine_common::{ClockEventKind as Event, ClockEventProfile, Scenario};
 use std::time::Duration;
 const FRAME: Duration = Duration::from_nanos(16_666_667);

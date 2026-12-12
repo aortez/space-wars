@@ -91,6 +91,33 @@ impl Evergreen {
         polygons
     }
 
+    fn habitat(&self, world: &PhysicsWorld, o: &Observation, supply: [u16; 2]) -> Habitat {
+        Habitat {
+            plate: Frame::of(world, PLATE),
+            dirt: Frame::soil(world),
+            bare: self.pulled.clone(),
+            supply,
+            mechanics: self.mechanics(world, o),
+            ..Habitat::at_rest(self.tree.support)
+        }
+    }
+
+    /// Full light at every tip and full supply wherever roots actually
+    /// touch soil. The conifer must still pay for and support every part.
+    pub(super) fn grow_tick(&mut self, world: &mut PhysicsWorld) {
+        let o = self.plants.observe();
+        let mut env = self.habitat(world, &o, [1000; 2]);
+        for c in self.tree.probes(&o, &env) {
+            env.probes.insert(c, 1000);
+        }
+        for t in &o.tissues {
+            if t.role == Role::Shoot && t.health > 0 {
+                env.light.insert(t.id, 1000);
+            }
+        }
+        self.develop(world, o, env);
+    }
+
     pub(crate) fn tick(
         &mut self,
         world: &mut PhysicsWorld,
@@ -99,14 +126,7 @@ impl Evergreen {
         grass_shade: Vec<(LightId, Vec<Vec2>)>,
     ) {
         let o = self.plants.observe();
-        let mut env = Habitat {
-            plate: Frame::of(world, PLATE),
-            dirt: Frame::soil(world),
-            bare: self.pulled.clone(),
-            supply: host.availability,
-            mechanics: self.mechanics(world, &o),
-            ..Habitat::at_rest(self.tree.support)
-        };
+        let mut env = self.habitat(world, &o, host.availability);
         let probes = self.tree.probes(&o, &env);
         let mut polygons = optical_polygons(
             host.host_polygons
@@ -170,6 +190,10 @@ impl Evergreen {
                 }
             }
         }
+        self.develop(world, o, env);
+    }
+
+    fn develop(&mut self, world: &mut PhysicsWorld, o: Observation, env: Habitat) {
         let mut intents = self.tree.plan(&o, &env, &env, &mut self.brain).intents;
         let mut wood = MAX_WOOD - self.wood.len() - self.fallen;
         let mut roots = MAX_ROOTS - self.roots.len();

@@ -8,10 +8,11 @@ use crate::{
     DisplaySnapshot, SegmentState,
     arena::{ClockArena, Owner, Population, ids::canonical::*},
     digits,
+    evergreen::GrowIn,
     floor::responsive::{FloorShape, ResponsiveFloor, water_config},
     layout::Layout,
 };
-use engine_common::{ClockEventKind::Snow as KIND, ClockSnowState};
+use engine_common::{ClockEventKind, ClockSnowState};
 use engine_core::Vec2;
 use engine_rapier::world::*;
 use engine_water::{Parcel, WaterError, WaterWorld};
@@ -73,7 +74,15 @@ pub(crate) struct Flake {
     tree_contact: TreeContact,
 }
 
+pub(crate) enum Start {
+    Snow,
+    Seed,
+    Resident,
+}
+
 pub(crate) struct Snow {
+    pub kind: ClockEventKind,
+    pub growth: Option<GrowIn>,
     layout: Layout,
     tick: u64,
     rng: StdRng,
@@ -85,6 +94,7 @@ pub(crate) struct Snow {
 
 impl Snow {
     pub fn new(
+        start: Start,
         arena: &mut ClockArena,
         mut duck: Option<&mut DuckEvent>,
         layout: Layout,
@@ -92,8 +102,12 @@ impl Snow {
         display: DisplaySnapshot,
         segments: &mut [SegmentState],
     ) -> Self {
+        let kind = match start {
+            Start::Snow => ClockEventKind::Snow,
+            Start::Seed | Start::Resident => ClockEventKind::Evergreen,
+        };
         if let Some(actor) = duck.as_deref_mut() {
-            actor.claim_arena(arena, KIND);
+            actor.claim_arena(arena, kind);
         } else {
             ArenaTerrain::lease_panels(
                 arena,
@@ -108,7 +122,7 @@ impl Snow {
                     0.0,
                 ),
             );
-            arena.claim(Owner::Event(KIND));
+            arena.claim(Owner::Event(kind));
         }
         let terrain = duck::leased_terrain(duck, &mut arena.vacant);
         let panels = terrain.responsive_floor();
@@ -128,6 +142,8 @@ impl Snow {
             floor.shape.configure_at(&mut water, floor.opening);
         }
         let mut snow = Self {
+            kind,
+            growth: matches!(start, Start::Seed).then(|| GrowIn::new(32)),
             layout,
             tick: 0,
             rng: StdRng::seed_from_u64(seed),
@@ -187,6 +203,9 @@ impl Snow {
     }
 
     pub fn phase(&self) -> (EventPhase, u64) {
+        if let Some(growth) = &self.growth {
+            return (EventPhase::Growing, growth.elapsed);
+        }
         match self.tick {
             t if t < FALL => (EventPhase::Snowing, t),
             t if t < MELT => (EventPhase::Settling, t - FALL),
@@ -306,6 +325,9 @@ impl Snow {
     }
 
     pub fn step(&mut self, player: Option<&mut DuckEvent>, arena: &mut ClockArena) -> bool {
+        if self.growth.is_some() {
+            return false;
+        }
         let world = arena.world_mut().unwrap();
         if self.tick < FALL {
             self.emit(world);
@@ -455,7 +477,7 @@ impl Snow {
             .world_mut()
             .unwrap()
             .replace_solver_groups(ORDINARY, CollisionGroups::ALL);
-        duck::end_lease(player, arena, KIND);
+        duck::end_lease(player, arena, self.kind);
     }
 }
 

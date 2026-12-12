@@ -508,6 +508,51 @@ fn snow_preview_pause_enablement_and_restart_use_the_public_ui() {
 
 #[test]
 #[ignore = "requires an explicit display; CI runs this test under Xvfb"]
+fn evergreen_preview_pauses_with_the_seedling_and_restart_clears_the_bank() {
+    run_functional_test("clock-evergreen", |harness| {
+        let page = harness.wait_until_ready();
+        let page = harness.activate_until_scenario("clock", page);
+        let page = harness.activate_guarded("launcher.settings", &page);
+        let page = harness
+            .activate_launcher_clock("launcher.settings.clock.event-profile.previous", &page);
+        let page = harness.activate_launcher_clock("launcher.settings.clock.evergreen", &page);
+        assert_eq!(
+            control_value(&page, "launcher.settings.clock.evergreen"),
+            Some("Off")
+        );
+        harness.activate_guarded("launcher.settings.start", &page);
+        let gameplay = harness.wait_clock_screen(UiScreen::Gameplay, page.revision);
+        let page = harness.open_clock_settings(&gameplay, UiScreen::PauseClock);
+        let page = harness.activate_guarded("pause.clock.events", &page);
+        let initial = harness.clock_state();
+        harness.activate_guarded("pause.clock.evergreen.play", &page);
+        let gameplay = harness.wait_clock_screen(UiScreen::Gameplay, page.revision);
+        let growing = harness.clock_wait(&initial, "growing", 1, 120);
+        assert_eq!(growing.event_kind, Some(ClockEventKind::Evergreen));
+        assert_eq!(growing.snow.unwrap().emitted, 0);
+        assert!(!growing.settings.events.evergreen);
+        let page = harness.open_clock_settings(&gameplay, UiScreen::PauseClockEvents);
+        let paused = harness.clock_state();
+        harness.assert_clock_stays_paused(&paused);
+        let page = harness.change_clock_setting("pause.clock.evergreen", "On", &page);
+        let configured = harness.clock_state();
+        assert!(configured.settings.events.evergreen);
+        let tree = |state: &ClockState| state.arena.as_ref().and_then(|a| a.evergreen.clone());
+        let sapling = tree(&paused).unwrap();
+        assert!(sapling.age >= 64 && sapling.age < 320);
+        assert_eq!(tree(&configured).unwrap(), sapling);
+        let page = harness.leave_clock_controls(&page);
+        harness.clock_more("pause.restart", &page);
+        harness.wait_clock_screen(UiScreen::Gameplay, page.revision);
+        let restarted = harness.clock_state();
+        assert_ne!(restarted.scenario_revision, initial.scenario_revision);
+        assert!(tree(&restarted).is_none() && restarted.snow.is_none());
+        assert_eq!(restarted.settings, configured.settings);
+    });
+}
+
+#[test]
+#[ignore = "requires an explicit display; CI runs this test under Xvfb"]
 fn aquarium_preview_pause_enablement_and_restart_use_the_public_ui() {
     run_functional_test("clock-aquarium", |harness| {
         let page = harness.wait_until_ready();
@@ -1491,8 +1536,12 @@ fn activity_pages_invite_play_and_start_events_through_the_real_client() {
             let events = h.activate_guarded("pause.events", &menu);
             assert_eq!(events.screen, UiScreen::PauseEvents);
             let ids = control_ids(&events);
-            assert_eq!(ids.len(), 15);
+            assert_eq!(ids.len(), 16);
             assert_eq!(control_value(&events, "pause.events.snow"), Some("Start"));
+            assert_eq!(
+                control_value(&events, "pause.events.evergreen"),
+                Some("Start")
+            );
             assert_eq!(ids.last(), Some(&"pause.events.back"));
             assert!(ids.contains(&"pause.events.rain") && !ids.contains(&"pause.events.crow"));
             assert_eq!(control_value(&events, "pause.events.rain"), Some("Start"));
@@ -1896,14 +1945,15 @@ fn activity_menu_makes_every_choice_it_offers_through_the_real_client() {
                 state.player_duck.is_none() && state.duck.is_none()
             });
 
-            // Each event in turn, Tanks last, in place of the one before.
+            // Plant last so the earlier events still have both banks.
             let events = open_from_play(h, "pause.events");
             let mut ids: Vec<String> = control_ids(&events)
                 .into_iter()
                 .filter(|id| *id != "pause.events.back")
                 .map(str::to_owned)
                 .collect();
-            assert_eq!(ids.len(), 13);
+            assert_eq!(ids.len(), 15);
+            ids.retain(|id| id != "pause.events.evergreen");
             ids.sort_by_key(|id| id == "pause.events.tanks");
             resume_from(h, &events, "pause.events.back");
             for id in &ids {
@@ -1954,6 +2004,12 @@ fn activity_menu_makes_every_choice_it_offers_through_the_real_client() {
                 state.event_kind == Some(ClockEventKind::Rain) && state.event_id > before.event_id
             });
             assert_eq!(rain.settings, initial.settings);
+            choose_from_play(h, "pause.events", &[], "pause.events.evergreen");
+            let growing = h.clock_until("the seedling", TRANSITION_TIMEOUT, |state| {
+                state.event_kind == Some(ClockEventKind::Evergreen)
+                    && state.event_id > rain.event_id
+            });
+            assert!(growing.arena.as_ref().unwrap().evergreen.is_some());
         },
     );
 }
@@ -2166,6 +2222,7 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             "tanks",
             "chess",
             "snow",
+            "evergreen",
         ] {
             page = harness.change_clock_setting(&format!("pause.clock.{event}"), "Off", &page);
         }
@@ -2637,6 +2694,9 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
             control_value(&state, "launcher.settings.clock.spider"),
             Some("Off")
         );
+        // This smoke checks for an empty arena between events. Evergreen
+        // keeps a resident until restart, covered by its own smoke test.
+        let state = harness.activate_launcher_clock("launcher.settings.clock.evergreen", &state);
         // A visit to the chess board holds the slot for up to ten minutes,
         // longer than this smoke waits for an event. Headless tests cover its
         // schedule.
@@ -2669,6 +2729,7 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
                         | ClockEventKind::Crow
                         | ClockEventKind::Spider
                         | ClockEventKind::Chess
+                        | ClockEventKind::Evergreen
                 ))));
         assert!((360..=600).contains(&initial.next_event_tick.unwrap()));
         let mut previous = None;
@@ -2734,7 +2795,8 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
                 | ClockEventKind::Crow
                 | ClockEventKind::Spider
                 | ClockEventKind::DigitSlide
-                | ClockEventKind::Chess => {
+                | ClockEventKind::Chess
+                | ClockEventKind::Evergreen => {
                     panic!("a kind this smoke switches off was admitted: {kind:?}");
                 }
             }
@@ -2778,6 +2840,7 @@ fn color_cycle_preview_preserves_time_and_resets_after_pause_restart_and_relaunc
             "launcher.settings.clock.tanks",
             "launcher.settings.clock.chess",
             "launcher.settings.clock.snow",
+            "launcher.settings.clock.evergreen",
         ] {
             assert_eq!(control_value(&state, id), Some("On"));
             state = harness.activate_guarded(id, &state);
@@ -3413,7 +3476,7 @@ fn arena_residents_share_a_visit_refuse_what_has_no_room_and_end_with_the_run() 
         // the visit's panels even before the first duck arrives.
         for event in &resting.events {
             let expected = match event.kind {
-                ClockEventKind::Tanks | ClockEventKind::Chess => {
+                ClockEventKind::Tanks | ClockEventKind::Chess | ClockEventKind::Evergreen => {
                     Some(ClockArenaUnavailable::Placement)
                 }
                 ClockEventKind::Snow => Some(ClockArenaUnavailable::Capacity),
@@ -3454,7 +3517,10 @@ fn arena_residents_share_a_visit_refuse_what_has_no_room_and_end_with_the_run() 
         // The spider's room is Meltdown's, so it is refused with them; Tanks
         // and Chess are refused by placement before their rooms are counted.
         for event in &refused.events {
-            let expected = if matches!(event.kind, ClockEventKind::Tanks | ClockEventKind::Chess) {
+            let expected = if matches!(
+                event.kind,
+                ClockEventKind::Tanks | ClockEventKind::Chess | ClockEventKind::Evergreen
+            ) {
                 Some(ClockArenaUnavailable::Placement)
             } else {
                 matches!(
@@ -4187,6 +4253,7 @@ fn chess_schedule_switch_trigger_and_restart_through_the_real_client() {
         tanks: false,
         chess: true,
         snow: false,
+        evergreen: false,
     };
     run_functional_test_with_settings(
         "clock-chess-schedule",

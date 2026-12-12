@@ -688,10 +688,10 @@ fn clock_stays_live_while_raining_or_draining_and_pause_resize_replace_clean_up(
         assert!(matches!(state.active_event, Some(ActiveEvent::Rain(_))));
         state.set_aspect_ratio(0.6);
         assert!(state.rain_state().is_none());
-        assert_eq!((state.body_count(), state.collider_count()), (0, 0));
+        crate::event_tests::assert_cleanup(&state, ClockEventKind::Evergreen);
         reference.set_aspect_ratio(0.6);
         assert_eq!(
-            ClockScenario::render_frame(&state),
+            crate::event_tests::bare_frame(&mut state),
             ClockScenario::render_frame(&reference)
         );
     }

@@ -4382,9 +4382,10 @@ recovery while allowing the intended drain closure below it.
 ### Snow on the digits and evergreen
 
 In Clock, open **Settings → Events → Snow**. Play works even when automatic
-snow is off. A storm can start on a bare floor or during a duck visit. To
-try it with the [evergreen](#an-evergreen-on-the-left-bank), start the client
-with the tree fixture and open Clock.
+snow is off. A storm can start on a bare floor or during a duck visit.
+Choose [Evergreen](#growing-an-evergreen) to grow a tree and see its first
+storm. Snow alone leaves an empty bank empty. To start with the established
+tree from Garden Lab, launch the client with the tree fixture and open Clock.
 
 ```sh
 SPACEWARS_CLOCK_ARENA_FIXTURE=evergreen cargo run --locked --profile ci -p engine-client
@@ -6685,14 +6686,72 @@ Known limits:
   Soil has its own checks. The evergreen samples its own arena and the floor
   plants' shade. Its foliage continues to shade the floor plants too.
 
+### Growing an evergreen
+
+Open Clock and choose **Events → Evergreen**. Watch the ground on either
+side of the face. One seed puts down roots, grows a trunk and fills out its
+branches. Ten seconds later the first snow falls. The tree stays when the
+snow melts. Later storms can leave it with broken branches.
+
+| One second | Five seconds | Ten seconds |
+| --- | --- | --- |
+| ![First shoots](screenshots/clock/grow-picade-60.png) | ![Branches spreading out](screenshots/clock/grow-picade-300.png) | ![Crown before the first snow](screenshots/clock/grow-picade-600.png) |
+
+| Snow resting on the crown | The same tree after drainage |
+| --- | --- |
+| ![Snow on the tree and digits](screenshots/clock/grow-picade-1679.png) | ![Broken branches on the floor](screenshots/clock/grow-picade-3000.png) |
+
+With Clock open, the CLI can follow the first event from planting to snowfall.
+
+```sh
+spacewars-cli clock trigger evergreen
+spacewars-cli clock wait --event evergreen --phase growing --min-phase-tick 60 --timeout 5s
+spacewars-cli clock wait --event evergreen --phase snowing --timeout 15s
+spacewars-cli clock state --json
+```
+
+**Placement.** The event seed picks which bank to try first. The root
+ball needs level ground and the crown needs a clear space 14 m across
+and 16 m high. If neither bank fits, Clock leaves the scene alone.
+The tree takes one resident slot. Events that need the whole floor clear,
+including Tanks, remain unavailable while it occupies the bank. Switch
+Evergreen off under **Settings → Events** to keep it out of future
+automatic selections. A restart clears the tree.
+
+**Growth.** Evergreen is periodic event 18. The first visit holds one
+event slot through 10 seconds of `growing` and the 40 seconds of
+[Snow](#snow-on-the-digits-and-evergreen). Its automatic reuse delay is
+45 seconds. The new conifer runs at 32 biology steps per second in full
+light. Roots touching soil have full water and nutrient availability.
+Garden Lab's conifer policy still decides where to grow and the plant
+pays for every tissue. The arena continues to step at 60 Hz. Grass and
+moss keep their ordinary pace and light.
+
+At step 320 the tree joins the ordinary six-second plant timer and uses
+the room's light and soil supply. Pausing stops both clocks. Interrupting
+growth leaves the sapling at its current age and ends the boost. Both
+Evergreen and Snow start directly with snowfall when a tree remains,
+even if only dead wood is left. Neither repairs the tree or tops up its
+reserves. In the CLI, `arena.evergreen` reports age and reserves across
+visits. The counters in `snow` start at zero and stay there through growth.
+
+**First night.** A workstation check with seed 9 grew the tree at 22:00
+and ran the storm at normal speed. From then on the check advanced the
+reading once per minute, with ten biology steps and ten physics steps
+per minute through 07:30. It sampled the lighting and plant response over
+the night, with less time for physical motion than on the shelf. The trees
+on all four layouts had living wood at dawn and regained energy in daylight.
+At 4:3 the tree kept all 47 needle clusters. At 16:9 it lost branches and
+had 22 living clusters at dawn. Its stored energy rose from 1,981 to 4,270
+units in the next hour.
+
 ### An evergreen on the left bank
 
 Set `SPACEWARS_CLOCK_ARENA_FIXTURE=evergreen` when starting the client, then
 open Clock. This is the placement fixture for
-[#229](https://github.com/aortez/space-wars/issues/229). Ordinary starts
-leave the bank empty. Try [Snow](#snow-on-the-digits-and-evergreen) while the
-tree is present. The lowering entrance remains in
-[#221](https://github.com/aortez/space-wars/issues/221).
+[#229](https://github.com/aortez/space-wars/issues/229). It starts with an
+established tree on the left. Choose [Evergreen](#growing-an-evergreen)
+on a fresh Clock without the fixture to see it grow from seed.
 
 ```sh
 SPACEWARS_CLOCK_ARENA_FIXTURE=evergreen cargo run --release -p engine-client
@@ -6710,7 +6769,7 @@ show four seconds of motion with events off. The crown draws behind the lit
 digits. On a shallow display it starts in the gap between the hours. Both adapters draw the boxes where the solver put them, with the
 needles and cones carried by their branches.
 
-**What arrives.** Garden Lab grew the conifer from seed 42 to tick 600 in
+**What the fixture imports.** Garden Lab grew the conifer from seed 42 to tick 600 in
 full sun. Clock validates that saved organism through `Plants::admit`.
 It starts with 28 woody roots, 54 wood segments, 36 shoots and one cone,
 all alive. The sizes sum to 56 for roots, 183 for wood, 96 for shoots and
