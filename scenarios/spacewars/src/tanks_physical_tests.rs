@@ -101,17 +101,14 @@ fn unsettled_course_built(angle: f32, spec: RoverSpec) -> (PhysicsWorld, Tanks, 
     (world, tanks, id)
 }
 #[test]
-fn real_slopes_drive_and_brake_in_the_contact_frame() {
-    check_drive_and_brake(crate::physics::tank_spec());
+fn spacewars_uses_the_stock_tank_with_its_own_collision_groups() {
+    let spec = crate::physics::tank_spec();
+    assert_eq!(spec, engine_rapier::tank::spec(spec.collision_groups));
 }
 
 #[test]
-fn shared_tank_drives_and_brakes_on_the_same_slopes() {
-    let groups = crate::physics::tank_spec().collision_groups;
-    check_drive_and_brake(engine_rapier::tank::spec(groups));
-}
-
-fn check_drive_and_brake(spec: RoverSpec) {
+fn real_slopes_drive_and_brake_in_the_contact_frame() {
+    let spec = crate::physics::tank_spec();
     for angle in [-0.35, 0.0, 0.35] {
         let (mut world, mut tanks, id) = settled_course_built(angle, spec);
         let start = tanks.snapshot(&world, id).unwrap();
@@ -170,16 +167,10 @@ fn check_drive_and_brake(spec: RoverSpec) {
         assert!(relative.abs() < 0.8);
     }
 }
-/// A tank's bodies are four times as dense as a rover's, and its suspension,
-/// motors and brakes four times what they would be at a rover's weight, so on
-/// fixed ground it moves exactly as a tank of a rover's weight does, step for
-/// step. Here, on a slope, it settles, drives up the slope, brakes, drives down
-/// it and brakes, and is thrown up off the slope and lands braked. Then, its
-/// brakes released, it rolls back down the slope, and its drive is turned up
-/// the slope against the roll. The landing loads its suspension and its brakes,
-/// and the turn its drive, harder than driving does.
+/// Scale all masses and forces together. On fixed ground the path should
+/// stay identical even when the tank lands braked and reverses on a slope.
 #[test]
-fn a_tank_moves_as_one_of_a_rovers_weight_does() {
+fn a_tank_moves_as_one_of_a_quarter_its_weight_does() {
     let up = Vec2::Y.rotate_radians(0.35);
     let along = Vec2::X.rotate_radians(0.35);
     let drive = |spec| {
@@ -218,7 +209,7 @@ fn a_tank_moves_as_one_of_a_rovers_weight_does() {
         path
     };
     let path = drive(crate::physics::tank_spec());
-    assert_eq!(path, drive(crate::physics::scaled_tank_spec(1.0)));
+    assert_eq!(path, drive(crate::physics::light_tank_spec()));
     // It drove up the slope and back down it.
     let at = |step: usize| path[step].0.position.dot(along);
     assert!(at(299) - at(119) > 3.0);
@@ -875,7 +866,12 @@ fn naturally_released_grain_piles_support_drive_and_brake_for_both_shapes() {
     use engine_terrain::{
         Brush, CellCoord, EditMode, Material, MaterialId, Terrain, TerrainEdit, TerrainGeometry,
     };
-    for mode in [DirtMode::Round, DirtMode::Angular] {
+    for (mode, drive) in [
+        (DirtMode::Round, 1.0),
+        (DirtMode::Round, -1.0),
+        (DirtMode::Angular, 1.0),
+        (DirtMode::Angular, -1.0),
+    ] {
         let (mut world, mut tanks, old) = unsettled_course(0.0);
         tanks.remove(&mut world, old);
         let mut terrain = Terrain::generate(
@@ -935,17 +931,29 @@ fn naturally_released_grain_piles_support_drive_and_brake_for_both_shapes() {
         for _ in 0..120 {
             world.step(1.0 / 60.0);
         }
+        // Use the same 8 cm spawn clearance as the solid course, above
+        // one layer of the half-meter cells we released. Dropping the
+        // chassis from higher up scatters the round grains under it.
+        let tank = crate::physics::tank_spec();
         let id = tanks
             .insert(
                 &mut world,
                 RoverSpawnPose {
-                    wheel_center: Vec2::new(0.0, 3.7),
+                    wheel_center: Vec2::new(0.0, 0.5 + 0.5 + tank.wheel_radius + 0.08),
                     up_angle: std::f32::consts::FRAC_PI_2,
                 },
-                crate::physics::tank_spec(),
+                tank,
                 Allegiance::INITIAL_GOVERNMENT,
             )
             .unwrap();
+        tanks.command(
+            &mut world,
+            id,
+            TankCommand {
+                brake: true,
+                ..Default::default()
+            },
+        );
         let mut grain_support = 0;
         for _ in 0..240 {
             step(&mut tanks, &mut world);
@@ -963,12 +971,12 @@ fn naturally_released_grain_piles_support_drive_and_brake_for_both_shapes() {
             &mut world,
             id,
             TankCommand {
-                drive: 1.0,
+                drive,
                 ..Default::default()
             },
         );
         let mut unblocked = 0;
-        for _ in 0..120 {
+        for _ in 0..180 {
             step(&mut tanks, &mut world);
             let snapshot = tanks.snapshot(&world, id).unwrap();
             unblocked += usize::from(!snapshot.drive_blocked);
@@ -993,13 +1001,14 @@ fn naturally_released_grain_piles_support_drive_and_brake_for_both_shapes() {
         }
         let braked = tanks.snapshot(&world, id).unwrap();
         eprintln!(
-            "natural grains mode={mode:?} support={grain_support} unblocked={unblocked} progress={} brake={}",
+            "natural grains mode={mode:?} drive={drive} support={grain_support} unblocked={unblocked} progress={} brake={}",
             driven.assembly.chassis.position.x - start.assembly.chassis.position.x,
             braked.assembly.chassis.linear_velocity.x
         );
         assert!(grain_support > 30);
         assert!(unblocked > 30);
-        assert!(driven.assembly.chassis.position.x > start.assembly.chassis.position.x + 0.5);
+        let moved = driven.assembly.chassis.position.x - start.assembly.chassis.position.x;
+        assert!(drive * moved > 0.5, "{mode:?} drive={drive} moved={moved}");
         assert!(braked.assembly.chassis.linear_velocity.x.abs() < 0.5);
         loose.audit(&world).unwrap();
     }

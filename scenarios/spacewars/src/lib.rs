@@ -5082,8 +5082,12 @@ fn handle_tank_deaths(state: &mut SpacewarsState) {
         let Some(bodies) = wreck.bodies else {
             continue;
         };
+        // Break up the wheel hubs. A square spanning the full tire overlaps
+        // the low chassis and kicks its fragments up as they separate.
+        let mut pieces = physics::tank_spec();
+        pieces.wheel_radius *= 0.5;
         let fragments = rover_breakup_fragments(
-            &physics::tank_spec(),
+            &pieces,
             bodies.map(|(motion, mass)| (motion, Some(mass))),
             tank_color(state, wreck.loss.allegiance),
             None,

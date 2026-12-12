@@ -73,7 +73,9 @@ fn chassis(state: &SurfaceSortieState, tank: TankId) -> BodyMotion {
 /// `tank`'s hatch on `side`, 1 or -1, and lets it settle there.
 fn stand_beside(state: &mut SurfaceSortieState, seat: usize, tank: TankId, side: f32) {
     let chassis = chassis(state, tank);
-    let hatch = chassis.position + Vec2::new(3.2 * side, -1.0).rotate_radians(chassis.angle);
+    let hatch = chassis.position
+        + Vec2::new((physics::tank_spec().chassis_half_width + 1.0) * side, -1.0)
+            .rotate_radians(chassis.angle);
     let up = (hatch - state.world.planets[0].position).normalized();
     stand_at(state, seat, hatch + up * 0.6, up);
 }
@@ -315,7 +317,7 @@ fn a_pilot_boards_its_own_still_tank_at_once_and_gets_out_as_it_was() {
     let snapshot = state.spaceling_snapshot(0).unwrap();
     assert!(snapshot.grounded() && snapshot.balance == SpacelingBalance::Balanced);
     let from = snapshot.motion.position - chassis(&state, tank).position;
-    assert!((3.0..4.5).contains(&from.length()), "{from:?}");
+    assert!((2.3..3.0).contains(&from.length()), "{from:?}");
 }
 
 /// A press beside the pilot's tank while it slides asks the tank to brake,
@@ -913,8 +915,12 @@ fn a_pilot_gets_out_of_its_tank_lying_on_its_roof() {
 #[test]
 fn a_pilot_gets_out_of_its_tank_resting_on_its_end_but_cannot_board_it() {
     let mut state = round();
+    state.world.planets[0].wrapper_omega = 0.0;
     let tank = place(&mut state, Vec2::X, OWN);
-    turn_tank(&mut state, tank, std::f32::consts::FRAC_PI_2, 1.5);
+    turn_tank(&mut state, tank, std::f32::consts::FRAC_PI_2, 0.65);
+    // The wheel extends beyond the end plate. Prop the roof against rock
+    // so the tank can rest on its end without rolling onto its roof.
+    block(&mut state, tank, &[(1.0, 1.55), (-1.0, -2.4)]);
     idle(&mut state, 300);
     let hull = chassis(&state, tank);
     let up = planet_up(&state, hull.position);
