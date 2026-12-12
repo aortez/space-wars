@@ -1765,6 +1765,9 @@ pub struct ClockCrowState {
     pub facing_right: bool,
     /// Digit slot, grid column, grid row of the intended foot support.
     pub target: Option<[u8; 3]>,
+    /// The living wood body targeted in a treetop approach or perch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub treetop_body: Option<u64>,
     /// Intended ground foot support in world mill units; absent for digit perches.
     #[serde(default)]
     pub ground_target_milli: Option<[i32; 2]>,

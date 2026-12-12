@@ -2878,7 +2878,36 @@ crosses, then brakes onto its chosen digit. Landing depends on position and spee
 travel no longer takes a fixed 100 ticks. Cruising height follows the digit size,
 with room for the wings in wide layouts. Nearby hops retain their existing motion.
 
-After a short look around, about one in five eligible visits includes a ground
+**A visit to a treetop.** With a [grove](#growing-an-evergreen) on the
+Clock, try **Pause → Invite → Crow**. After its first look around on a
+digit, the first crow of a visit checks for a tree. It chooses the nearest
+upright tip it can reach through a gap in the lit digits, allowing room
+for the other crows. A leading 1 at 18:34 can leave the left tree in
+the open where a 2 at 22:34 closes the route.
+
+The crow brakes early and rests on the wood itself. The tip must carry
+live needles and still connect to the trunk. The bird faces into the
+room, dips its head and flies home. On tall layouts the descent and
+climb can use the rest of the same 32.8-second visit. A digit closing
+the gap, a break anywhere below the tip or a slip sends it away. A
+passing flake alone cannot hold it there.
+
+![A crow looks down from the left evergreen as snow falls on the Clock.](screenshots/clock/crow-treetop.png)
+
+The upright tip took the bird's weight in six test landings on the
+established 4:3 tree, centered or 0.19 m off center at 0.5, 3 and 8 m/s.
+All 15 landings farther out on side branches broke a joint, even at
+the lowest speed. That is why the crow only aims for the main stem.
+
+After the first storm on seed 42, each of the four layouts below
+received 12 visits from 18:34 through 18:45. The check advanced the
+minute between visits and cycled through one, two, three and four
+birds. The first crow landed on a tree on all 48 visits. No further
+joints broke. To capture a landing during snow, set
+`SPACEWARS_CLOCK_ARTIFACTS` to a directory and run
+`cargo test --locked --profile ci -p engine-client --bin engine-client -- both_adapters_draw_a_crow_resting_on_the_snowy_tree`.
+
+When it passes up the trees, about one in five eligible visits includes a ground
 excursion: descend through a clear lane beside the digits, peck twice,
 then climb and fly away. The choice is made once per visit; pecking ends that
 visit. Time and clearance checks skip unsuitable trips, especially in narrow
@@ -2938,6 +2967,10 @@ the board](#the-crow-at-the-board)).
 `member`, with the visit ID,
 phase (`entering`, `perched`, `pecking`, `hopping`, `flying`, `leaving`), phase/age ticks,
 position, facing, target `[digit slot, column, row]`, hop and support-loss counts.
+On the approach to a tree and while perched there, `treetop_body`
+identifies the wood carrying the tip. Both the digit and ground targets
+are empty then. Look for `phase` equal to `perched` together with
+`treetop_body` to distinguish a landing from a flyby.
 It also reports the resolved `water_tolerance`, ground target/visits, pecks,
 wet departures and `wetness_milli` (the fraction of that bird's spray tolerance used).
 `crow` is the first of them, for readers that know of one crow, and is absent

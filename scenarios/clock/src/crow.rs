@@ -1,7 +1,8 @@
 //! Cheap resident visitors: a crow alone or, now and then, a flock of up to
 //! [`MAX_CROWS`], each with a body in the run's arena. No wall-clock
 //! sampling. Perch feet use the same lit-cell geometry as rendering, and a
-//! visit brings a perch body for each column its crows may land on.
+//! visit brings a perch body for each column its crows may land on. A
+//! tree offers its own living leader, with no extra body under the crow.
 pub(crate) mod body;
 mod environment;
 pub(crate) mod flight;
@@ -17,11 +18,13 @@ mod behavior_tests;
 pub(crate) use flight::Flight;
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
-use crate::{DIGIT_SLOT_COUNT, SegmentRepresentation, SegmentState, layout::Layout};
+use crate::{
+    DIGIT_SLOT_COUNT, SegmentRepresentation, SegmentState, evergreen::Treetop, layout::Layout,
+};
 
 /// A visit's times are the crow's own, at its pace: a visit lasts 22 s at the
-/// old pull, a flight is given up after 8 s and the way out after 5, and a
-/// hop takes 28 ticks.
+/// old pull. Ordinarily a flight gets 8 s and the way out 5. A trip to a
+/// treetop can use the remaining visit for the descent and climb out.
 pub const CROW_TICKS: u64 = flight::ticks(22 * 60);
 /// The most crows one visit holds.
 pub const MAX_CROWS: usize = engine_common::CLOCK_MAX_CROWS;
@@ -39,9 +42,9 @@ const GROUND_VISIT_CHANCE: f64 = 0.2;
 const HOP_TICKS: u64 = flight::ticks(28);
 /// How long a crow that has come down looks around before it moves on, 50 to
 /// 120 ticks at the old pull, and the least it has looked before it
-/// considers the ground, 30.
+/// considers a trip down from the face, 30.
 const LOOK_TICKS: std::ops::RangeInclusive<u64> = flight::ticks(50)..=flight::ticks(120);
-const GROUND_LOOK_TICKS: u64 = flight::ticks(30);
+const EXCURSION_LOOK_TICKS: u64 = flight::ticks(30);
 /// The columns a crow may perch on: six in each digit's grid.
 pub(crate) const PERCH_COLUMNS: usize = DIGIT_SLOT_COUNT * 6;
 /// How far the feet may be from the spot they come down to, across and up
@@ -98,6 +101,7 @@ pub(crate) struct Perch {
 #[derive(Debug, Clone, Copy)]
 enum Target {
     Digit(Perch),
+    Tree(Treetop),
     Ground(Vec2),
 }
 
@@ -105,13 +109,14 @@ impl Target {
     fn feet(self) -> Vec2 {
         match self {
             Self::Digit(p) => p.feet,
+            Self::Tree(p) => p.feet,
             Self::Ground(p) => p,
         }
     }
     fn key(self) -> Option<[u8; 3]> {
         match self {
             Self::Digit(p) => Some(p.key),
-            Self::Ground(_) => None,
+            Self::Ground(_) | Self::Tree(_) => None,
         }
     }
 }
@@ -213,7 +218,8 @@ fn perches(
     {
         for cell in segment.cells() {
             let index = usize::from(segment.id.digit_slot) * 6 + cell.x as usize;
-            let feet = layout.cell_center(segment.id, cell) + Vec2::new(0.0, layout.pitch * 0.4);
+            let feet = layout.cell_center(segment.id, cell)
+                + Vec2::new(0.0, layout.pitch * body::CELL_HALF_PITCH);
             if result[index].is_none_or(|old| feet.y > old.feet.y) {
                 result[index] = Some(Perch {
                     key: [segment.id.digit_slot, cell.x as u8, cell.y as u8],
@@ -251,7 +257,7 @@ pub(crate) struct Crow {
     hops: u32,
     escapes: u32,
     pub flight: Flight,
-    ground_attempted: bool,
+    excursion_attempted: bool,
     ground_visits: u32,
     pecks: u32,
     wetness: f32,
@@ -305,7 +311,7 @@ impl Crow {
             hops: 0,
             escapes: 0,
             flight: Flight::default(),
-            ground_attempted: false,
+            excursion_attempted: false,
             ground_visits: 0,
             pecks: 0,
             wetness: 0.0,
@@ -424,8 +430,29 @@ impl Crow {
         }
     }
 
+    fn treetop(&self) -> Option<Treetop> {
+        match self.target {
+            Some(Target::Tree(top)) => Some(top),
+            _ => None,
+        }
+    }
+
+    /// From a treetop the crow looks down into the room once before leaving.
+    pub fn lean(&self) -> f32 {
+        if self.phase == Phase::Perched && self.treetop().is_some() {
+            let t = self.phase_tick as f32 / self.duration as f32;
+            (std::f32::consts::PI * t).sin().powi(2)
+        } else {
+            0.0
+        }
+    }
+
     fn leave(&mut self) {
         let grounded = matches!(self.phase, Phase::Perched | Phase::Pecking);
+        let from_tree = self.treetop().is_some();
+        if from_tree {
+            self.facing_right = self.position.x > 0.0;
+        }
         self.target = None;
         self.from = self.position;
         self.to = Vec2::new(
@@ -438,7 +465,11 @@ impl Crow {
         );
         self.phase = Phase::Leaving;
         self.phase_tick = 0;
-        self.duration = EXIT_TICKS;
+        self.duration = if from_tree {
+            CROW_TICKS.saturating_sub(self.age)
+        } else {
+            EXIT_TICKS
+        };
         self.flight.retarget(self.position, grounded, self.layout);
     }
 
@@ -460,6 +491,20 @@ impl Crow {
                     && (self.phase == Phase::Perched
                         || !environment.wet_feet(p.feet, self.layout, self.water_tolerance))
             }
+            Target::Tree(old) => {
+                let Some(top) = environment
+                    .treetops
+                    .into_iter()
+                    .flatten()
+                    .find(|t| t.body == old.body && self.clear_above(t.feet, &candidates))
+                else {
+                    return false;
+                };
+                self.to = top.feet;
+                self.target = Some(Target::Tree(top));
+                self.phase == Phase::Perched
+                    || !environment.wet_feet(top.feet, self.layout, self.water_tolerance)
+            }
             Target::Ground(p) => {
                 candidates.iter().any(Option::is_some)
                     && environment.ground_available
@@ -469,22 +514,23 @@ impl Crow {
                                 || environment.spray(p, self.layout) == 0.0)))
             }
         });
-        if valid {
-            return;
-        }
-        self.escapes += 1;
-        if self.phase == Phase::Pecking {
-            self.leave();
-        } else {
-            self.return_to_perch(&candidates, environment);
+        if !valid {
+            self.escape(&candidates, environment);
         }
     }
 
-    fn return_to_perch(
+    /// Pecking and a visit to the treetop are the last stop. Otherwise
+    /// try another digit when a support gives way.
+    fn escape(
         &mut self,
         candidates: &[Option<Perch>; PERCH_COLUMNS],
         environment: Environment<'_>,
     ) {
+        self.escapes += 1;
+        if self.phase == Phase::Pecking || self.treetop().is_some() {
+            self.leave();
+            return;
+        }
         let nearby = matches!(self.target, Some(Target::Ground(_)))
             .then(|| {
                 candidates
@@ -511,11 +557,69 @@ impl Crow {
         }
     }
 
-    fn try_ground(&mut self, environment: Environment<'_>) -> bool {
-        if self.ground_attempted {
+    fn clear_above(&self, feet: Vec2, candidates: &[Option<Perch>; PERCH_COLUMNS]) -> bool {
+        // The disc and a lit cell each reach 0.4 pitches to either side.
+        // Leave a little room for the leading shoot to sway.
+        let clearance = self.layout.pitch * (body::RADIUS_PITCH + body::CELL_HALF_PITCH + 0.05);
+        candidates.iter().any(Option::is_some)
+            && candidates
+                .iter()
+                .flatten()
+                .all(|p| (feet.x - p.feet.x).abs() > clearance)
+    }
+
+    /// Only the first crow of a visit heads for a tree. A clear column
+    /// serves for both the landing and the climb out.
+    fn try_tree(
+        &mut self,
+        segments: &[SegmentState],
+        event: Option<ClockEventKind>,
+        environment: Environment<'_>,
+    ) -> bool {
+        if self.member != 0
+            || environment.treetops.iter().all(Option::is_none)
+            || self.age + MAX_FLIGHT_TICKS + *LOOK_TICKS.end() > DEADLINE
+        {
             return false;
         }
-        self.ground_attempted = true;
+        let candidates = perches(self.layout, segments, event);
+        let top = environment
+            .treetops
+            .into_iter()
+            .flatten()
+            .filter(|t| {
+                self.clear_above(t.feet, &candidates)
+                    && !environment.claimed.crowds(t.feet, self.layout)
+                    && !environment.wet_feet(t.feet, self.layout, self.water_tolerance)
+            })
+            .min_by(|a, b| {
+                (a.feet.x - self.position.x)
+                    .abs()
+                    .total_cmp(&(b.feet.x - self.position.x).abs())
+            });
+        let Some(top) = top else {
+            return false;
+        };
+        self.travel(Target::Tree(top), Phase::Flying);
+        // Portrait banks lie well below the face. Spend spare visit time
+        // on the descent, leaving a look around and the flight home.
+        self.duration = DEADLINE - self.age - *LOOK_TICKS.end();
+        true
+    }
+
+    fn try_excursion(
+        &mut self,
+        segments: &[SegmentState],
+        event: Option<ClockEventKind>,
+        environment: Environment<'_>,
+    ) -> bool {
+        if self.excursion_attempted {
+            return false;
+        }
+        self.excursion_attempted = true;
+        if self.try_tree(segments, event, environment) {
+            return true;
+        }
         // Allow the full approach timeout and two pecks before the ordinary
         // departure deadline, which already reserves the exit's time.
         let available = DEADLINE.saturating_sub(self.age);
@@ -630,32 +734,31 @@ impl Crow {
         self.phase_tick += 1;
         // A landing on a bare cell during a storm needs actual contact
         // there. A predicted contact with a passing flake is not a perch.
-        let supported = !storm
-            || self.on_snow
-            || self
-                .target
-                .is_some_and(|p| (self.position.y - p.feet().y).abs() < self.layout.pitch * 0.01);
+        let supported = if let Some(top) = self.treetop() {
+            self.body.on_wood(world, top.body)
+        } else {
+            !storm
+                || self.on_snow
+                || self.target.is_some_and(|p| {
+                    (self.position.y - p.feet().y).abs() < self.layout.pitch * 0.01
+                })
+        };
         let slipped =
             (was_on_snow && !self.on_snow && !footing) || !supported || (storm && !self.on_spot());
         if matches!(self.phase, Phase::Perched | Phase::Pecking)
             && (slipped || self.knocked_off(footing))
         {
-            // Something pushed the crow off its spot. It takes to the air
-            // for a perch, as it does when one goes from under it.
-            self.escapes += 1;
-            if self.phase == Phase::Pecking {
-                self.leave();
-            } else {
-                self.return_to_perch(&perches(self.layout, segments, event), environment);
-            }
+            self.escape(&perches(self.layout, segments, event), environment);
             return false;
         }
-        if self.phase == Phase::Pecking {
-            if self.phase_tick % PECK_PERIOD == flight::ticks(16) {
+        if self.phase == Phase::Pecking
+            || (self.phase == Phase::Perched && self.treetop().is_some())
+        {
+            if self.phase == Phase::Pecking && self.phase_tick % PECK_PERIOD == flight::ticks(16) {
                 self.pecks += 1;
             }
             if self.phase_tick >= self.duration {
-                // Ground pecking is the final activity of an occasional visit.
+                // A ground or treetop excursion ends the visit.
                 self.leave();
             } else {
                 self.stand();
@@ -663,9 +766,11 @@ impl Crow {
             return false;
         }
         if self.phase == Phase::Perched {
-            // Consider the one ground excursion after a short look around,
+            // Consider one excursion from the face after a short look around,
             // before spending the visit's time budget on additional hops.
-            if self.phase_tick >= GROUND_LOOK_TICKS && self.try_ground(environment) {
+            if self.phase_tick >= EXCURSION_LOOK_TICKS
+                && self.try_excursion(segments, event, environment)
+            {
                 return false;
             }
             if self.phase_tick >= self.duration {
@@ -720,9 +825,16 @@ impl Crow {
         let limit = environment
             .claimed
             .following(self.position, self.flight.velocity, self.layout);
+        // The controller aims 0.6 pitches below rigid supports. Leave
+        // only 0.15 on flexible wood so the bird brakes before it bounces.
+        let aim = if self.treetop().is_some() {
+            self.to + Vec2::Y * (self.layout.pitch * (flight::LAND_DEPTH - 0.15))
+        } else {
+            self.to
+        };
         self.flight.steer_within(
             self.position,
-            self.to,
+            aim,
             self.cruise(),
             self.layout,
             leaving,
@@ -787,6 +899,9 @@ impl Crow {
             self.duration = PECK_TICKS;
         } else {
             self.phase = Phase::Perched;
+            if self.treetop().is_some() {
+                self.facing_right = self.position.x < 0.0;
+            }
             self.duration = self.rng.random_range(LOOK_TICKS);
         }
     }
@@ -802,9 +917,10 @@ impl Crow {
             position_milli: [self.position.x, self.position.y].map(|v| (v * 1000.0).round() as i32),
             facing_right: self.facing_right,
             target: self.target.and_then(Target::key),
+            treetop_body: self.treetop().map(|p| p.body.entity.value()),
             ground_target_milli: self.target.and_then(|t| match t {
                 Target::Ground(p) => Some([p.x, p.y].map(|v| (v * 1000.0).round() as i32)),
-                Target::Digit(_) => None,
+                Target::Digit(_) | Target::Tree(_) => None,
             }),
             ground_visits: self.ground_visits,
             pecks: self.pecks,

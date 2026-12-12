@@ -65,6 +65,44 @@ impl Branch {
 }
 
 impl Evergreen {
+    /// A broken limb can stay green on its reserves. Check the whole
+    /// chain immediately, even before the next six-second plant step.
+    pub(super) fn connected<'a>(&'a self, world: &PhysicsWorld, mut branch: &'a Branch) -> bool {
+        if self.breaks == 0 {
+            return true;
+        }
+        loop {
+            if !world.contains_joint(branch.hinge()) {
+                return false;
+            }
+            let Some(parent) = self.wood.get(&branch.parent) else {
+                return true;
+            };
+            branch = parent;
+        }
+    }
+
+    /// A crow's full weight will snap an outer bough. Only offer the
+    /// upright leader once it has grown a live needle fan at its tip.
+    pub(crate) fn treetop(&self, world: &PhysicsWorld) -> Option<Treetop> {
+        let leader = self.wood.values().rev().find(|b| {
+            b.alive
+                && b.shape.rest.0.x == 0.0
+                && b.foliage
+                    .iter()
+                    .any(|t| t.role == Role::Shoot && t.health > 0 && t.cell[0] == 0)
+        })?;
+        let pose = Frame::of(world, leader.body);
+        let up = Vec2::Y.rotate_radians(pose.angle);
+        if up.y < 0.98 || !self.connected(world, leader) {
+            return None;
+        }
+        Some(Treetop {
+            body: leader.body,
+            feet: pose.at + up * (leader.shape.length * 0.5),
+        })
+    }
+
     pub(crate) fn catch_snow(&mut self, world: &mut PhysicsWorld, enabled: bool) {
         if self.catches_snow == enabled {
             return;

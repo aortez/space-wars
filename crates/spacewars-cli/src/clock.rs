@@ -414,7 +414,7 @@ fn print_state(state: &ClockState, json: bool) -> Result<(), CliError> {
         }
         for crow in state.visiting_crows() {
             println!(
-                "Crow #{} member {}: {}, age={} phase tick={}, position={:?}, target={:?}, hops={}, escapes={}, ground={:?} visits={} pecks={}, water={} wet={}/1000 departures={}",
+                "Crow #{} member {}: {}, age={} phase tick={}, position={:?}, target={:?}, hops={}, escapes={}, treetop={:?}, ground={:?} visits={} pecks={}, water={} wet={}/1000 departures={}",
                 crow.visit_id,
                 crow.member,
                 crow.phase.as_str(),
@@ -424,6 +424,7 @@ fn print_state(state: &ClockState, json: bool) -> Result<(), CliError> {
                 crow.target,
                 crow.hops,
                 crow.escapes,
+                crow.treetop_body,
                 crow.ground_target_milli,
                 crow.ground_visits,
                 crow.pecks,

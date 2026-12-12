@@ -279,7 +279,7 @@ fn hardy_hops_between_puddled_digit_tops_while_shy_leaves() {
         crow.to = start.feet;
         crow.phase = Phase::Perched;
         crow.duration = 1;
-        crow.ground_attempted = true;
+        crow.excursion_attempted = true;
         let mut rig = Rig::new(&crow, None);
         rig.step(&mut crow, &state.segments, wet);
         if kind == ClockCrowWaterTolerance::Shy {
@@ -458,13 +458,13 @@ fn ground_excursion_is_an_occasional_seeded_choice_and_is_not_retried() {
             visit.phase = Phase::Perched;
             visit.age = 150;
         }
-        let chosen = crow.try_ground(env);
-        assert_eq!(chosen, replay.try_ground(env));
+        let chosen = crow.try_excursion(&state.segments, None, env);
+        assert_eq!(chosen, replay.try_excursion(&state.segments, None, env));
         assert_eq!(crow.diagnostics(), replay.diagnostics());
         selected += usize::from(chosen);
         let after = crow.diagnostics();
         for _ in 0..10 {
-            assert!(!crow.try_ground(env));
+            assert!(!crow.try_excursion(&state.segments, None, env));
             assert_eq!(crow.diagnostics(), after);
         }
     }
