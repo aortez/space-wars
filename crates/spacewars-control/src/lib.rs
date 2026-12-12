@@ -12,6 +12,8 @@ mod input;
 pub mod install;
 #[cfg(target_os = "linux")]
 pub mod network;
+#[cfg(target_os = "linux")]
+pub mod update_check;
 pub use health::{
     HEALTH_COMMAND, HEALTH_SCHEMA_VERSION, HealthRequest, HealthState, KIOSK_CONTROL_SOCKET,
 };

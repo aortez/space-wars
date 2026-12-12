@@ -477,6 +477,7 @@ pub(crate) struct Runtime {
     _server: Option<transport::Server>,
 }
 struct Panel {
+    checks: Option<check::Checks>,
     opening: bool,
     offer: Option<Offer>,
     active: Option<Ticket>,
@@ -489,6 +490,27 @@ struct Panel {
     generation: u64,
 }
 impl Panel {
+    fn request_offer(
+        &mut self,
+        window: &MainWindow,
+        sender: &mpsc::SyncSender<(u64, ServiceRequest)>,
+        reconcile: bool,
+    ) {
+        self.checks = None;
+        window.set_updates_check_id("".into());
+        window.set_updates_focus(1);
+        window.set_updates_can_confirm(false);
+        window.set_updates_message("Checking installation availability…".into());
+        self.opening = reconcile;
+        self.busy = !reconcile
+            && submit(
+                window,
+                sender,
+                self.generation,
+                ServiceRequest::Offer { schema: SCHEMA },
+            );
+    }
+
     fn ticket(&self) -> Option<&Ticket> {
         self.active
             .as_ref()
@@ -521,6 +543,8 @@ impl Panel {
 }
 type Exchange = Arc<dyn Fn(&ServiceRequest) -> Result<ServiceReply, String> + Send + Sync>;
 
+#[path = "updates_check.rs"]
+mod check;
 #[path = "updates_reconcile.rs"]
 mod reconciliation;
 #[path = "updates_policy.rs"]
@@ -677,6 +701,7 @@ fn start(
         }
     });
     let panel = Rc::new(RefCell::new(Panel {
+        checks: None,
         opening: false,
         offer: None,
         active: None,
@@ -730,10 +755,7 @@ fn start(
             return;
         }
         w.set_updates_visible(true);
-        w.set_updates_focus(1);
-        w.set_updates_can_confirm(false);
         w.set_updates_can_cancel(true);
-        w.set_updates_message("Checking installation availability…".into());
         // The button waits for this read; the timer enables it.
         w.set_updates_automatic_visible(false);
         w.set_updates_automatic_available(false);
@@ -746,14 +768,25 @@ fn start(
         p.offer = None;
         p.active = None;
         p.awaiting = false;
-        p.opening = startup_required;
-        p.busy = !startup_required
-            && submit(
-                &w,
-                &sender,
-                p.generation,
-                ServiceRequest::Offer { schema: SCHEMA },
-            );
+        p.request_offer(&w, &sender, startup_required);
+    });
+    let weak = window.as_weak();
+    let state = panel.clone();
+    window.on_updates_check(move || {
+        let Some(w) = weak.upgrade() else { return };
+        let mut p = state.borrow_mut();
+        let generation = p.generation;
+        if w.get_updates_visible()
+            && !w.get_install_fenced()
+            && !w.get_updates_automatic_visible()
+            && !p.busy
+            && !p.awaiting
+            && p.ticket().is_none()
+            && let Some(checks) = &mut p.checks
+            && checks.generation == generation
+        {
+            checks.press(&w);
+        }
     });
     let weak = window.as_weak();
     let state = panel.clone();
@@ -931,6 +964,13 @@ fn start(
                     } else if let Some(error) = reply.error {
                         p.working = None;
                         w.set_updates_can_confirm(false);
+                        if error == Failure::NotReady
+                            && !w.get_install_fenced()
+                            && !p.awaiting
+                            && p.ticket().is_none()
+                        {
+                            p.checks = Some(check::Checks::new(p.generation));
+                        }
                         w.set_updates_message(if w.get_install_fenced() {
                             "Waiting for the device service. The app remains held for installation."
                                 .into()
@@ -996,6 +1036,20 @@ fn start(
             recovery.tick(&w, host.borrow_mut().as_mut(), &mut p, &commands);
         }
         let fenced = w.get_install_fenced();
+        if let Some(mut checks) = p.checks.take() {
+            if checks.generation != p.generation
+                || fenced
+                || !w.get_updates_visible()
+                || p.ticket().is_some()
+                || p.awaiting
+            {
+                w.set_updates_check_id("".into());
+            } else if checks.tick(&w) {
+                p.request_offer(&w, &commands, startup_required);
+            } else {
+                p.checks = Some(checks);
+            }
+        }
         if was_fenced && !fenced {
             // Updates that the app opened by itself, for an installation
             // confirmed elsewhere or for the outcome after a restart, did not
@@ -1040,6 +1094,8 @@ fn start(
 
 /// Closes Updates while nothing installs.
 fn close(window: &MainWindow, panel: &mut Panel) {
+    window.set_updates_check_id("".into());
+    panel.checks = None;
     window.set_updates_visible(false);
     panel.opening = false;
     panel.generation += 1;

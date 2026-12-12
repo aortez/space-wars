@@ -123,7 +123,7 @@ async fn abandoned_install_revalidates_before_reoffering_without_another_update_
         let completed = f
             .runner
             .schedule
-            .automatic(&now, false, Opportunity::Connected)
+            .automatic(&now, Opportunity::Connected)
             .unwrap()
             .active
             .unwrap();
@@ -536,6 +536,7 @@ impl Fixture {
                     progress: None,
                     ready: None,
                     manual_pending: false,
+                    resume_generation: None,
                 },
                 observed: clock(1000),
                 manual_pending: None,
@@ -567,91 +568,59 @@ impl Fixture {
 }
 
 #[test]
-fn runtime_startup_waits_for_radio_observation_within_the_original_attempt() {
-    for startup in [false, true] {
+fn automatic_startup_waits_for_a_route_without_spending_the_attempt() {
+    for partial in [false, true] {
         let mut f = Fixture::new();
         f.fake.edit(|w| {
-            w.ms = 5561;
-            w.partial = false;
-            w.radio_observed = startup;
-            w.radio_startup = startup;
+            w.partial = partial;
             w.route = false;
+            w.radio_observed = false;
         });
+        for ms in [1000, 6000, 300_000, 3_600_000] {
+            f.fake.edit(|w| {
+                w.ms = ms;
+                w.radio_observed = ms > 1000;
+                w.radio_startup = ms == 6000;
+            });
+            f.step();
+            let waiting = f.handle.status().unwrap();
+            assert_eq!(waiting.phase, Phase::WaitingForNetwork);
+            let schedule = waiting.schedule.unwrap();
+            assert!(schedule.due && schedule.active.is_none());
+            assert_eq!(schedule.next_ms, 1000);
+            assert_eq!(f.fake.0.lock().unwrap().prepares, 0);
+        }
+        f.fake.edit(|w| w.route = true);
         f.step();
-        let waiting = f.handle.status().unwrap();
-        let active = waiting
-            .schedule
-            .unwrap()
-            .active
-            .expect("wait for NM startup");
-        assert_eq!(waiting.phase, Phase::WaitingForNetwork);
-        assert_eq!(waiting.reason, None);
-        assert_eq!(f.fake.0.lock().unwrap().prepares, 0);
-        assert_eq!(f.fake.0.lock().unwrap().holds.len(), 1);
-        assert!(f.handle.check_now().unwrap().coalesced);
-        f.fake.edit(|w| {
-            w.ms = 10866;
-            w.radio_observed = true;
-            w.radio_startup = false;
-            w.route = true;
-            w.work = Work::Wait;
-        });
-        f.step();
-        f.until(|f| f.fake.0.lock().unwrap().sessions == 1);
-        let resumed = &f.runner.job.as_ref().unwrap().active;
-        assert_eq!(resumed.id, active.id);
-        assert_eq!(resumed.started_ms, active.started_ms);
-        assert_eq!(resumed.admission_deadline_ms, active.admission_deadline_ms);
-        assert_eq!(
-            resumed.preparation_deadline_ms,
-            active.preparation_deadline_ms
-        );
-        assert_eq!(resumed.deadline_ms, active.deadline_ms);
-        assert_eq!(f.fake.0.lock().unwrap().prepares, 1);
+        f.until(|f| f.runner.job.is_none());
+        let done = f.handle.status().unwrap().schedule.unwrap();
+        assert_eq!(done.completion, Some(Completion::NoCandidate));
+        assert_eq!(done.next_ms, 3_600_000 + schedule::DAILY_MS);
+        assert_eq!(f.fake.0.lock().unwrap().sessions, 1);
     }
 }
 
 #[test]
-fn runtime_unobserved_radio_expires_without_extending_the_attempt_or_daily_allowance() {
-    for manual in [false, true] {
-        let mut f = Fixture::new();
-        f.fake.edit(|w| {
-            w.partial = false;
-            w.radio_observed = false;
-        });
-        if manual {
-            f.handle.check_now().unwrap();
-        }
-        f.step();
-        let started = f.handle.status().unwrap().schedule.unwrap();
-        let active = started.active.unwrap();
-        for ms in [2000, active.admission_deadline_ms - 1] {
-            f.fake.edit(|w| w.ms = ms);
-            f.step();
-            assert!(f.handle.check_now().unwrap().coalesced);
-            let status = f.handle.status().unwrap().schedule.unwrap();
-            assert_eq!(status.active.as_ref(), Some(&active));
-            assert_eq!(status.next_ms, started.next_ms);
-        }
-        // Even a good observation at the original deadline cannot revive it.
-        f.fake.edit(|w| {
-            w.ms = active.admission_deadline_ms;
-            w.radio_observed = true;
-        });
-        f.step();
-        let expired = f.handle.status().unwrap().schedule.unwrap();
-        assert!(expired.active.is_none());
-        assert_eq!(expired.completion, Some(Completion::AdmissionTimeout));
-        assert_eq!(expired.next_ms, started.next_ms);
-        for ms in [900_000, 3_600_000, 21_600_000] {
-            f.fake.edit(|w| w.ms = ms);
-            f.step();
-        }
-        let world = f.fake.0.lock().unwrap();
-        assert_eq!(world.prepares, 0);
-        assert_eq!(world.sessions, 0);
-        assert_eq!(world.holds.len(), 1);
-    }
+fn manual_unobserved_radio_expires_without_extending_the_attempt() {
+    let mut f = Fixture::new();
+    f.fake.edit(|w| w.radio_observed = false);
+    f.handle.check_now().unwrap();
+    f.step();
+    let started = f.handle.status().unwrap().schedule.unwrap();
+    let active = started.active.unwrap();
+    f.fake.edit(|w| w.ms = active.admission_deadline_ms - 1);
+    f.step();
+    assert!(f.handle.check_now().unwrap().coalesced);
+    f.fake.edit(|w| {
+        w.ms = active.admission_deadline_ms;
+        w.radio_observed = true;
+    });
+    f.step();
+    let expired = f.handle.status().unwrap().schedule.unwrap();
+    assert!(expired.active.is_none());
+    assert_eq!(expired.completion, Some(Completion::AdmissionTimeout));
+    assert_eq!(expired.next_ms, started.next_ms);
+    assert_eq!(f.fake.0.lock().unwrap().prepares, 0);
 }
 
 #[test]
@@ -904,7 +873,7 @@ fn runtime_status_does_not_wake_offline_network_and_manual_check_coalesces() {
     });
     for _ in 0..5 {
         f.step();
-        assert_eq!(f.handle.status().unwrap().phase, Phase::Idle);
+        assert_eq!(f.handle.status().unwrap().phase, Phase::WaitingForNetwork);
     }
     assert_eq!(f.fake.0.lock().unwrap().prepares, 0);
     assert!(!f.handle.check_now().unwrap().coalesced);
@@ -920,6 +889,31 @@ fn runtime_status_does_not_wake_offline_network_and_manual_check_coalesces() {
     f.until(|f| f.fake.0.lock().unwrap().sessions == 1);
     assert_eq!(f.runner.job.as_ref().unwrap().active.deadline_ms, deadline);
     assert_eq!(f.fake.0.lock().unwrap().prepares, 1);
+}
+
+#[test]
+fn a_time_check_before_association_does_not_spend_the_normal_startup_check() {
+    let mut f = Fixture::new();
+    let parent = HoldToken::parse("e".repeat(64)).unwrap();
+    f.fake.edit(|w| {
+        w.route = false;
+        w.partial = false;
+        w.holds.insert(parent.expose().into(), 121_000);
+    });
+    let (reply, answer) = mpsc::sync_channel(1);
+    f.handle
+        .requests
+        .try_send(Command::Offer(Offer {
+            parent,
+            until: clock(6000),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            reply,
+        }))
+        .unwrap();
+    f.step();
+    assert!(!answer.recv().unwrap());
+    assert!(f.handle.status().unwrap().schedule.unwrap().due);
+    assert_eq!(f.fake.0.lock().unwrap().prepares, 0);
 }
 
 #[test]
@@ -1138,12 +1132,11 @@ fn runtime_renewals_never_extend_the_thirty_minute_total() {
 }
 
 #[test]
-fn runtime_preparation_admission_and_network_failures_wait_for_next_daily_opportunity() {
-    for failure in ["prepare", "admit", "http"] {
+fn runtime_preparation_and_http_failures_wait_for_next_daily_opportunity() {
+    for failure in ["prepare", "http"] {
         let mut f = Fixture::new();
         f.fake.edit(|w| match failure {
             "prepare" => w.fail_prepare = true,
-            "admit" => w.fail_admit = true,
             _ => w.work = Work::Fail,
         });
         f.step();
@@ -1159,24 +1152,74 @@ fn runtime_preparation_admission_and_network_failures_wait_for_next_daily_opport
 }
 
 #[test]
-fn suspended_network_fails_admission_and_names_the_suspension() {
-    // A fault in the service's own radio command refuses even in mode Off.
+fn refused_admission_retries_after_cooldown_only_with_fresh_connectivity() {
+    for partial in [false, true] {
+        let mut f = Fixture::new();
+        f.fake.edit(|w| {
+            w.partial = partial;
+            w.fail_admit = true;
+        });
+        f.step();
+        let status = f.handle.status().unwrap();
+        assert_eq!(status.reason, Some(Reason::NetworkUnavailable));
+        let retry = status.schedule.unwrap().next_ms;
+        assert_eq!(retry, 1000 + schedule::REFUSAL_RETRY_MS);
+        assert_eq!(f.fake.0.lock().unwrap().holds.len(), 1);
+        f.fake.edit(|w| {
+            w.ms = retry - 1;
+            w.fail_admit = false;
+        });
+        f.step();
+        f.fake.edit(|w| {
+            w.ms = retry;
+            w.route = false;
+        });
+        f.step();
+        assert_eq!(f.fake.0.lock().unwrap().prepares, 1);
+        f.fake.edit(|w| w.route = true);
+        f.step();
+        f.until(|f| f.runner.job.is_none());
+        let done = f.handle.status().unwrap();
+        assert_eq!(done.reason, None);
+        assert_eq!(done.schedule.unwrap().next_ms, retry + schedule::DAILY_MS);
+        let w = f.fake.0.lock().unwrap();
+        assert_eq!(w.sessions, 1);
+        assert_eq!(w.holds.len(), 1);
+    }
+}
+
+#[test]
+fn only_a_blocking_profile_change_offers_resume_and_does_not_consume_a_check() {
+    let mut f = Fixture::new();
+    f.fake
+        .edit(|w| w.suspended = Some(network_controller::Suspension::ProfilesChanged));
+    f.step();
+    let status = f.handle.status().unwrap();
+    assert_eq!(status.reason, Some(Reason::NetworkSuspended));
+    assert_eq!(status.resume_generation, Some(1));
+    assert!(status.schedule.unwrap().due);
+    f.fake.edit(|w| w.suspended = None);
+    assert_eq!(f.handle.status().unwrap().resume_generation, None);
+    f.step();
+    f.until(|f| f.runner.job.is_none());
+    assert_eq!(f.fake.0.lock().unwrap().sessions, 1);
+}
+
+#[test]
+fn suspended_network_waits_and_names_the_suspension() {
     let mut f = Fixture::new();
     f.fake.edit(|w| {
         w.partial = false;
         w.suspended = Some(network_controller::Suspension::CommandUncertain);
     });
     f.step();
-    f.until(|f| f.runner.job.is_none());
     let status = f.handle.status().unwrap();
-    assert_eq!(status.reason, Some(Reason::NetworkUnavailable));
-    assert_eq!(
-        status.schedule.unwrap().completion,
-        Some(Completion::Failed)
-    );
+    assert_eq!(status.reason, Some(Reason::NetworkSuspended));
+    assert_eq!(status.resume_generation, None);
+    assert!(status.schedule.unwrap().due);
     let ms = {
         let w = f.fake.0.lock().unwrap();
-        assert_eq!(w.prepares, 1);
+        assert_eq!(w.prepares, 0);
         w.ms
     };
     // Release the world lock first; the fake's network read takes it again.

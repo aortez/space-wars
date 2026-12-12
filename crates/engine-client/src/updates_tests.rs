@@ -2602,3 +2602,57 @@ fn the_outcome_after_a_restart_closes_by_itself_once_unused() {
     assert!(quiet.elapsed() >= Duration::from_millis(250));
     assert!(h.window.get_launcher_visible());
 }
+
+#[test]
+fn profile_resume_and_check_have_distinct_controls_and_never_confirm_an_install() {
+    use spacewars_control::update_check::{Request, State};
+    let mut h = Harness::new();
+    h.window.set_updates_visible(true);
+    let (sent, requests) = mpsc::channel();
+    let mut checks = check::Checks::with_exchange(7, move |request| {
+        sent.send(request).unwrap();
+        Ok(match request {
+            Request::Status => State::ProfilesChanged(42),
+            Request::ResumeProfiles(42) => State::Idle,
+            Request::ResumeProfiles(_) => panic!("wrong generation"),
+            Request::Check => State::Checking,
+        })
+    });
+    h.until(true, |w| {
+        assert!(!checks.tick(w));
+        w.get_updates_check_id() == "updates.resume"
+    });
+    assert_eq!(requests.try_recv().unwrap(), Request::Status);
+    assert!(requests.try_recv().is_err());
+    assert!(!h.window.get_updates_can_confirm());
+    assert!(!crate::updates::activate(&h.window, "updates.confirm"));
+    assert!(!crate::updates::activate(&h.window, "updates.check"));
+    crate::updates::handle_action(&h.window, UiAction::Up);
+    assert_eq!(
+        crate::updates::selected(&h.window).as_deref(),
+        Some("updates.resume")
+    );
+    h.pump(true);
+    h.screenshot("SPACEWARS_UPDATES_RESUME_SCREENSHOT");
+    let checks = Rc::new(RefCell::new(checks));
+    let state = checks.clone();
+    let weak = h.window.as_weak();
+    h.window
+        .on_updates_check(move || state.borrow_mut().press(&weak.unwrap()));
+    crate::updates::handle_action(&h.window, UiAction::Confirm);
+    assert_eq!(h.window.get_updates_focus(), 1);
+    assert!(h.window.get_updates_check_id().is_empty());
+    h.until(true, |w| {
+        assert!(!checks.borrow_mut().tick(w));
+        w.get_updates_check_id() == "updates.check"
+    });
+    assert_eq!(requests.try_recv().unwrap(), Request::ResumeProfiles(42));
+    assert!(!crate::updates::activate(&h.window, "updates.resume"));
+    assert!(crate::updates::activate(&h.window, "updates.check"));
+    h.until(true, |w| {
+        assert!(!checks.borrow_mut().tick(w));
+        w.get_updates_message().contains("Checking for updates")
+    });
+    assert_eq!(requests.try_recv().unwrap(), Request::Check);
+    assert!(!h.window.get_updates_can_confirm());
+}

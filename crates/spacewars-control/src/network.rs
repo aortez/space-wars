@@ -81,7 +81,7 @@ impl SetupHold {
     }
 }
 
-async fn exchange(
+pub(crate) async fn exchange(
     path: &Path,
     server_uid: u32,
     request: Value,
