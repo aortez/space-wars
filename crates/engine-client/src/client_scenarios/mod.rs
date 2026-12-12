@@ -314,6 +314,8 @@ pub trait ClientScenario {
         None
     }
 
+    fn bind_stations(&mut self, _link: crate::station_controls::Link) {}
+
     /// Chess's state for the control API's `status`.
     fn chess_status(&self) -> Option<ChessStatus> {
         None

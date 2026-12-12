@@ -39,8 +39,8 @@ struct Header {
     version: u32,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
-enum PlayerName {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlayerName {
     #[serde(rename = "human")]
     Human,
     #[serde(rename = "easy computer")]
@@ -51,15 +51,15 @@ enum PlayerName {
     HardComputer,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum ColorName {
+pub enum ColorName {
     White,
     Black,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
-enum ClaimName {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClaimName {
     #[serde(rename = "threefold")]
     Threefold,
     #[serde(rename = "fifty moves")]

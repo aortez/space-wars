@@ -14,6 +14,7 @@ use crate::menu::{Page, Row};
 use crate::*;
 
 mod clocks;
+mod stations;
 
 /// One tick of the scenario's sixty a second.
 pub(crate) const TICK: Duration = Duration::from_micros(16_667);

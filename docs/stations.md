@@ -52,8 +52,14 @@ Each guest has one ordered TCP connection to the host. Both ends send a
 versioned greeting first. On mismatch both identify the older station.
 The host publishes a numbered membership list for every join or departure.
 Readers reject invalid ordering, duplicate names and records over 1024 bytes.
-The wire format currently carries only session messages. Scenario payloads,
-frame inputs and replaceable pictures are separate follow-up work.
+Protocol version 2 adds typed Chess messages. A guest sends to the host,
+which checks the sender against its connection and the destination against
+session membership. Two guests can play through a host that has no copy of
+their game. Earlier builds need an update to join a version 2 session.
+
+[Chess](chess-standalone.md#playing-another-station) offers a connected
+station under **New Game → Play a station**. Joining allows invitations.
+Starting a match still needs acceptance inside Chess.
 
 On the kiosk the Stations worker takes the OS manager's renewable setup hold
 before opening a socket. It releases the hold after closing the session and
@@ -66,7 +72,13 @@ The control API exposes `launcher.stations` and `pause.stations`. Activate
 `settings.stations` from App Settings. Read the current controls for the
 join or response ID. A response belongs to one request.
 
-Run the three-client test on Linux with a virtual display.
+Run the save and Stations worker tests with
+`cargo test --locked -p engine-chess-save -p engine-client --lib`.
+The loopback tests use temporary configuration directories. One restarts
+two workers in separate processes with a saved move still to send. Another
+routes between two guests and interrupts a write before acknowledgement.
+
+Run the three-client session test and the two-client Chess tests on Linux with a virtual display.
 
 ```sh
 xvfb-run -a cargo test --locked -p engine-client --test ui_control_functional -- --ignored stations::

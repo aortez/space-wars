@@ -25,6 +25,7 @@ pub(crate) fn publish(window: &MainWindow, view: &View) {
     };
     let mut status = view.status.clone();
     let mut notice = String::new();
+    let mut chess_notice = false;
     if let Some((id, name)) = &view.request {
         status = format!("{name} wants to join. Only accept a request you expect.");
         notice = format!("{name} wants to join. Open Stations in App Settings.");
@@ -36,6 +37,13 @@ pub(crate) fn publish(window: &MainWindow, view: &View) {
         if !view.status.is_empty() {
             status.push('\n');
             status.push_str(&view.status);
+        }
+        if let Some((peer, _, crate::stations::chess::Invitation::Received)) =
+            &view.chess.invitation
+        {
+            chess_notice = true;
+            notice = format!("{peer} invited you to play. Open Chess to reply.");
+            status.push_str(&format!("\n{notice}"));
         }
         add("stations.leave".into(), "Leave session", "");
     } else if view.waiting {
@@ -57,6 +65,7 @@ pub(crate) fn publish(window: &MainWindow, view: &View) {
     add("stations.back".into(), "Back", "");
     window.set_stations_active(window.get_stations_visible() || !view.members.is_empty());
     window.set_stations_notice(notice.into());
+    window.set_stations_chess_notice(chess_notice);
     window.set_stations_name(view.name.clone().into());
     window.set_stations_status(status.into());
     let previous = window
@@ -70,7 +79,16 @@ pub(crate) fn publish(window: &MainWindow, view: &View) {
     window.set_stations_focus_index(focus as i32);
 }
 
-pub(crate) fn install(window: &MainWindow, dir: PathBuf) {
+#[derive(Clone, Default)]
+pub struct Link(pub Rc<RefCell<Option<Worker>>>);
+
+impl std::fmt::Debug for Link {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Stations")
+    }
+}
+
+pub(crate) fn install(window: &MainWindow, dir: PathBuf, link: Link) {
     let weak = window.as_weak();
     window.on_stations_open(move || {
         if let Some(w) = weak.upgrade() {
@@ -78,7 +96,7 @@ pub(crate) fn install(window: &MainWindow, dir: PathBuf) {
             w.set_stations_visible(true);
         }
     });
-    let worker = Rc::new(RefCell::new(None::<Worker>));
+    let worker = link.0;
     let weak = window.as_weak();
     let session = worker.clone();
     window.on_stations_command(move |id| {

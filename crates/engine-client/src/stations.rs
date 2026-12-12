@@ -1,5 +1,6 @@
 //! LAN sessions exist only while the Stations page is open or a session
 //! survives it. Socket I/O, Avahi and the kiosk lease live off the UI thread.
+pub mod chess;
 mod discovery;
 mod session;
 #[cfg(test)]
@@ -21,7 +22,7 @@ use session::Session;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Station {
+pub struct Station {
     pub name: String,
     pub address: Address,
 }
@@ -70,24 +71,27 @@ fn read(path: &Path) -> io::Result<String> {
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
-pub(crate) struct View {
+pub struct View {
     pub name: String,
     pub status: String,
     pub stations: Vec<(Station, bool)>,
     pub members: Vec<String>,
     pub request: Option<(u64, String)>,
     pub waiting: bool,
+    pub chess: chess::View,
+    pub processed: u64,
 }
 
-pub(crate) enum Command {
+pub enum Command {
     Join(Station),
     Decide(u64, bool),
     Leave,
+    Chess(chess::Command),
 }
 
-pub(crate) struct Worker {
+pub struct Worker {
     visible: Arc<AtomicBool>,
-    commands: async_channel::Sender<Command>,
+    commands: async_channel::Sender<(u64, Command)>,
     state: Arc<Mutex<View>>,
 }
 
@@ -127,7 +131,15 @@ impl Worker {
     }
 
     pub fn send(&self, command: Command) -> bool {
-        self.commands.try_send(command).is_ok()
+        self.submit(command).is_some()
+    }
+
+    /// The snapshot bearing this number includes the result of the command.
+    pub fn submit(&self, command: Command) -> Option<u64> {
+        use std::sync::atomic::AtomicU64;
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        self.commands.try_send((id, command)).ok().map(|_| id)
     }
 
     // Closing the page cannot be lost behind a full queue.
@@ -144,13 +156,23 @@ type Result = std::result::Result<(), &'static str>;
 
 async fn run(
     dir: PathBuf,
-    rx: async_channel::Receiver<Command>,
+    rx: async_channel::Receiver<(u64, Command)>,
     state: &Mutex<View>,
     visible: &AtomicBool,
 ) -> Result {
     #[cfg(all(target_os = "linux", feature = "pi-kiosk"))]
     {
         use spacewars_control::network::{SETUP_RENEW_INTERVAL, SetupHold};
+        // Loopback worker tests also run in the GPU job, without the Pi
+        // device service. A shipped kiosk always takes the setup hold.
+        #[cfg(test)]
+        if read(&dir.join("stations.toml"))
+            .ok()
+            .and_then(|text| toml::from_str::<Config>(&text).ok())
+            .is_some_and(|config| config.loopback_only)
+        {
+            return serve(dir, rx, state, visible).await;
+        }
         let hold = SetupHold::new().map_err(|_| "Cannot request Wi-Fi protection")?;
         let result = if hold.admit().await.is_ok() {
             futures_lite::future::or(serve(dir, rx, state, visible), async {
@@ -176,6 +198,7 @@ async fn run(
 struct Room {
     local: Station,
     session: Session,
+    chess: chess::Controller,
     saved: Vec<Station>,
     recent: Vec<Station>,
     path: PathBuf,
@@ -219,6 +242,7 @@ impl Room {
                 address: Address::new(ip, port),
             },
             session: Session::default(),
+            chess: chess::Controller::open(dir),
             saved: config.saved,
             recent,
             path,
@@ -277,6 +301,7 @@ impl Room {
         let mut view = View {
             name: self.local.name.clone(),
             status: self.session.status.clone(),
+            chess: self.chess.view.clone(),
             members: self.session.members().to_vec(),
             request: self.session.request().map(|(id, name)| (id, name.into())),
             waiting: !self.session.idle() && self.session.members().is_empty(),
@@ -315,6 +340,7 @@ impl Room {
 
     fn command(&mut self, command: Command) {
         match command {
+            Command::Chess(command) => self.chess.command(command, &mut self.session, &self.local),
             Command::Leave => self.session.leave(),
             Command::Decide(id, accept) => self.session.decide(id, accept, &self.local),
             Command::Join(station)
@@ -339,14 +365,16 @@ impl Room {
 
 async fn serve(
     dir: PathBuf,
-    rx: async_channel::Receiver<Command>,
+    rx: async_channel::Receiver<(u64, Command)>,
     state: &Mutex<View>,
     visible: &AtomicBool,
 ) -> Result {
     let mut room =
         Room::open(dir).map_err(|_| "Check the local station name and saved addresses.")?;
+    let mut processed = 0;
     loop {
-        if let Ok(command) = rx.try_recv() {
+        if let Ok((id, command)) = rx.try_recv() {
+            processed = id;
             room.command(command);
         }
         if rx.is_closed() || (!visible.load(Ordering::Acquire) && room.session.members().is_empty())
@@ -357,12 +385,15 @@ async fn serve(
         room.listen()
             .map_err(|_| "Cannot listen. Check the station port and try again.")?;
         room.session.tick(&room.local);
+        room.chess.tick(&mut room.session, &room.local);
         if let Some(station) = room.session.accepted.take()
             && room.remember(station).is_err()
         {
             room.session.status = "Could not save this station".into();
         }
-        *state.lock().unwrap() = room.view();
+        let mut view = room.view();
+        view.processed = processed;
+        *state.lock().unwrap() = view;
         async_io::Timer::after(Duration::from_millis(40)).await;
     }
 }

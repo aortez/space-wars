@@ -1008,6 +1008,7 @@ export component MainWindow inherits Window {
     in-out property <bool> stations-visible: false;
     in property <bool> stations-active;
     in property <string> stations-notice;
+    in property <bool> stations-chess-notice;
     in property <string> stations-name;
     in property <string> stations-status;
     in property <[NetworkRow]> stations-rows;
@@ -4300,8 +4301,9 @@ export component MainWindow inherits Window {
         }
     }
 
-    if root.stations-notice != "" && !root.stations-visible && !root.updates-visible && !root.install-fenced: Rectangle {
-        width: parent.width; height: 56px; background: #101827ec;
+    if root.stations-notice != "" && !root.stations-visible && !root.updates-visible && !root.install-fenced
+        && (!root.stations-chess-notice || root.launcher-visible || root.launcher-scenario != "chess"): Rectangle {
+        x: 0; y: 0; width: parent.width; height: 56px; background: #101827ec;
         Text {
             x: 12px; width: parent.width - 24px; height: parent.height;
             text: root.stations-notice; color: #d7efff; font-size: 15px;

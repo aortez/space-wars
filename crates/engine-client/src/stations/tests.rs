@@ -32,7 +32,7 @@ fn pump(session: &mut Session, until: impl Fn(&Session) -> bool) {
     }
 }
 
-const HELLO: &str = r#"{"type":"hello","name":"Peer","port":43587,"version":1}"#;
+const HELLO: &str = r#"{"type":"hello","name":"Peer","port":43587,"version":2}"#;
 
 #[test]
 fn untrusted_input_cannot_admit_a_station() {
@@ -60,13 +60,13 @@ fn untrusted_input_cannot_admit_a_station() {
 #[test]
 fn both_directions_name_the_older_station_before_join() {
     for guest in [true, false] {
-        for (version, older) in [(0, "Peer"), (2, "Here")] {
+        for (version, older) in [(0, "Peer"), (3, "Here")] {
             let mut session = Session::default();
             let mut socket = peer(&mut session, guest);
             writeln!(
                 socket,
                 "{}",
-                HELLO.replace("version\":1", &format!("version\":{version}"))
+                HELLO.replace("version\":2", &format!("version\":{version}"))
             )
             .unwrap();
             pump(&mut session, Session::idle);
@@ -158,3 +158,6 @@ fn configured_stations_do_not_become_recent_without_joining() {
     let room = Room::open(dir.path().into()).unwrap();
     assert!(room.view().stations.iter().all(|(s, _)| s.name != "Pinned"));
 }
+
+#[path = "chess_tests.rs"]
+mod matches;

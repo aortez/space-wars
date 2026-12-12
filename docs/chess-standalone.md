@@ -13,13 +13,56 @@ game that people played, for them to continue later
 ([The kept game](#the-kept-game)). The launcher offers chess, and the client
 saves the kept game ([In the client](#in-the-client)).
 
+Two [stations](stations.md) on the same home network can also play one
+another. Each has a separate board, cursor and choice of player.
+
 ![A middlegame with White's knight picked up, and a check after a tap on a piece of the player not to move, on an 800×480 screen](screenshots/chess-standalone/play-800x480.png)
+
+## Playing another station
+
+1. Join through **App Settings → Stations**. Press **Back** to leave the
+   session connected and open **Chess** on both screens.
+2. On either screen choose **New Game → Play a station**. Select the
+   opponent, your colour and player, and a time control. Choose **Invite**.
+3. On the other screen open **Chess invitation**. Check the opponent, your
+   colour and the time control. Choose a human or a computer at Easy, Normal
+   or Hard and press **Accept**. Back leaves the invitation open. Decline
+   dismisses it.
+
+Each station puts its own colour at the bottom. Both cursors move
+independently. A side can play only its own moves. Each computer searches
+on its own station. Two computers can play one another and the result
+stays on screen until you leave the board.
+
+**Menu** or the client's pause stops both clocks. A broken connection
+stops them when Stations detects the loss. The time already spent on a
+turn still counts. The other station estimates the running clock until a
+move or pause reports the actual time. While disconnected, that display
+holds its estimate. The two displays can differ until they reconnect.
+Only the player on move can run out of time. While apart you can still
+make one move in an untimed game if it's your turn. The move waits for
+the other station.
+
+**Menu → Leave board** returns to Chess's first page. **Station Game**
+opens the single network save, even while the other station is away.
+To continue, join again in Stations, then open **Station Game → Resume**
+at both ends. If the board is already on screen, use **Menu → Reconnect**.
+During play, **Waiting** means a handshake, save or acknowledgement is
+pending. **Apart** means the other station is absent. If a write fails,
+choose **Menu → Retry saving**.
+
+Each station keeps one network game in `chess-station-game.json` beside
+the local save. Replacing an unfinished match, an undelivered result or an
+unreadable file asks for confirmation on the affected station. Back is
+selected initially. **Continue Game** still holds the local game. The
+[protocol and recovery notes](design/network-chess.md) explain how the two
+copies catch up after a restart.
 
 ## The screen
 
 The world's units are the view's pixels, with y up. The client draws text in
 pixels, so the status keeps its size against the board. The board takes as
-much of the view as the panel leaves it, with White at the bottom. In a view
+much of the view as the panel leaves it. Local games put White at the bottom. In a view
 at least 1.25 times as wide as it is tall, the panel stands at the board's
 right. Otherwise it lies below the board.
 
@@ -174,7 +217,7 @@ go. A direction held as a page shows does not run on down it.
 
 ## The kept game
 
-Chess keeps one game for people to come back to: the last game with a
+For local play Chess keeps one game for people to come back to, the last game with a
 person in it that the menu started or continued, as of its last action. A
 game to watch is never kept, and leaves the kept game as it was. The
 scenario keeps the game and the client saves it
@@ -347,6 +390,11 @@ JSON object, as of the host's last update, paused or not. Its `version` is
 | `kept`, `kept_on_board` | The game kept for people, `none`, `unfinished`, `finished` or `unreadable`, and whether it is the game on the board |
 | `save` | The kept game's file: `off` without a config directory, `saved`, `saving` while a write is under way, or `failed` until a write succeeds |
 
+With a network game on screen, `station` also gives the `opponent`,
+`local` colour, `apart`, `paused`, `peer_paused`, `pending`, `save_failed`
+and `error`. Read `side_to_move` for the turn. The additional menu pages
+are `station`, `invitation`, `saved-station` and `replace-station`.
+
 The screen shows people only what they need to play. The seed, the search
 and the file are the line's alone.
 
@@ -363,6 +411,8 @@ waits for that. Each control is named after `gameplay.chess.`:
 | --- | --- |
 | The menu's rows | `continue`, `new-game`, `watch`, `retry`, `back-to-game`, `start`, `replace` and `back`, as the page shows them |
 | The menu's choices | `mode`, `side`, `level`, `time`, `white` and `black`, each as `.previous` and `.next`, with the choice as their value |
+| Station games | `station-new`, `station-game`, `invite`, `invitation`, `accept`, `decline`, `cancel-invite`, `resume-station`, `close-station` and `retry-station` |
+| Station choices | `opponent` and `station-player` each have `.previous` and `.next`. Colour and time use `side` and `time` |
 | The board | `square.a1` to `square.h8`, with the piece on the square as the value, such as `White pawn`, or `White pawn, picked up` |
 | The panel | `claim-draw`, `resign` and `menu`, while the panel offers them |
 | The question before a resignation | `dialog.resign` and `dialog.cancel` |
@@ -528,6 +578,13 @@ records stay on the workstation, under
 
 ## Tests
 
+The [Stations tests](stations.md#checks) include two graphical clients
+playing on loopback. Run just the Chess pairings under Xvfb with
+
+```sh
+xvfb-run -a cargo test --locked -p engine-client --test ui_control_functional -- --ignored stations::chess_ --test-threads=1
+```
+
 The scenario's own tests cover:
 
 - every kind of move by buttons and by taps in all three screens, each giving
@@ -580,7 +637,7 @@ The scenario's own tests cover:
   levels, with a number and a seed of its own. A game with a person in it
   stays as it ended.
 
-`ui_render_tests::chess` in `engine-client` draws eighteen screens at
+`ui_render_tests::chess` in `engine-client` draws twenty-two screens at
 800×480, 1024×768 and 480×800. It draws them through the CPU raster and the vector
 adapters, with the client's text overlay. The screens are these:
 
@@ -597,7 +654,9 @@ adapters, with the client's text overlay. The screens are these:
 - a timed game with Black's clock running, and the same game once Black's
   time has run out;
 - the menu as chess opens on it, the setup of a new game, the setup of a
-  game to watch, and the menu over a game.
+  game to watch, and the menu over a game,
+- station setup, an invitation, confirmation before replacing the station
+  game and Black's view of a timed match.
 
 The test checks three things in each capture. Nothing is drawn along the
 view's edges, so no line of status runs out of its panel. The status, or

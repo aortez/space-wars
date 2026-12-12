@@ -79,6 +79,7 @@ pub type SharedScenarioControls = Rc<RefCell<ScenarioControls>>;
 
 #[derive(Debug, Default)]
 pub struct ScenarioControls {
+    pub(crate) stations: crate::station_controls::Link,
     audio: Option<engine_common::AudioSettings>,
     request: Option<ScenarioControlRequest>,
     clock_state: Option<spacewars_control::ClockState>,
@@ -814,6 +815,9 @@ pub fn start_scenario_loop(
         input.reset_spacewars_controls();
     }
     let controls = controls.unwrap_or_else(new_scenario_controls);
+    scenario
+        .inner
+        .bind_stations(controls.borrow().stations.clone());
     let mut scoreboard = crate::scoreboard::Scoreboard::default();
     window.set_scoreboard_visible(false);
 
@@ -1016,6 +1020,7 @@ pub fn start_scenario_loop(
                 window.set_launcher_seed_text(SharedString::from(seed.to_string()));
                 window.invoke_match_world_changed();
             }
+            scenario.inner.bind_stations(controls.borrow().stations.clone());
             scenario_revision = next_scenario_revision();
             window.set_scenario_instance(scenario_revision.to_string().into());
             performance = PerformanceStats::new(tick_model, now);

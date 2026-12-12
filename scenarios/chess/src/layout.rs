@@ -203,6 +203,7 @@ impl Card {
 /// The places of everything on the screen, for one view.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
+    pub(crate) seat: Option<Color>,
     view: View,
     arrangement: Arrangement,
     /// Where the board goes, whether or not there is room for one.
@@ -222,6 +223,10 @@ impl Layout {
     /// Lays the screen out for `view`. The board takes as much of the view
     /// as the panel leaves it, with White at the bottom.
     pub fn new(view: View) -> Self {
+        Self::for_seat(view, None)
+    }
+
+    pub(crate) fn for_seat(view: View, seat: Option<Color>) -> Self {
         let view = view.or_default();
         let short = view.width.min(view.height);
         let margin = short * MARGIN;
@@ -304,9 +309,22 @@ impl Layout {
             view,
             arrangement,
             area,
-            board: Board::fit(area, view.height, Orientation::WhiteAtBottom),
+            seat,
+            board: Board::fit(
+                area,
+                view.height,
+                if seat == Some(Color::Black) {
+                    Orientation::BlackAtBottom
+                } else {
+                    Orientation::WhiteAtBottom
+                },
+            ),
             status,
-            clocks: [white, black],
+            clocks: if seat == Some(Color::Black) {
+                [black, white]
+            } else {
+                [white, black]
+            },
             actions,
             dialog: dialog(area, margin, text, button),
             margin,

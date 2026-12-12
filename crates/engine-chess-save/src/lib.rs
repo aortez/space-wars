@@ -64,6 +64,7 @@
 
 mod document;
 mod slot;
+pub mod station;
 #[cfg(test)]
 mod tests;
 

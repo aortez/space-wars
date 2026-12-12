@@ -51,6 +51,7 @@ pub mod keys;
 pub mod layout;
 pub mod menu;
 pub mod screen;
+pub mod station;
 pub mod targets;
 #[cfg(test)]
 mod tests;
@@ -211,6 +212,8 @@ pub struct ChessState {
     /// How long a game between two computers has shown its result.
     result_shown: Duration,
     menu: Menu,
+    station: Option<station::Board>,
+    request: Option<station::Request>,
     /// Where the numbers and seeds of new games are drawn from: those the
     /// menu starts, and those two computers play again.
     draws: u64,
@@ -239,6 +242,8 @@ impl ChessState {
             turn: None,
             clocks: None,
             result_shown: Duration::ZERO,
+            station: None,
+            request: None,
             menu: Menu::new(config.menu, kept.saved()),
             draws: session,
             kept,
@@ -279,14 +284,19 @@ impl ChessState {
     /// in a timed game that is not over, unless the menu is open. A pause
     /// of the host's also stops it, though the scenario never sees one.
     pub fn running(&self) -> Option<Color> {
-        let runs = self.clocks.is_some() && self.game.outcome().is_none() && !self.menu.is_open();
+        let runs = self.station.as_ref().is_none_or(|s| s.running)
+            && self.clocks.is_some()
+            && self.game.outcome().is_none()
+            && !self.menu.is_open();
         runs.then(|| self.game.position().side_to_move())
     }
 
     /// How long the result of a game between two computers will still be
     /// shown before they play again, while it is shown.
     pub fn next_game_in(&self) -> Option<Duration> {
-        let shown = self.game.outcome().is_some() && !self.players.include_a_human();
+        let shown = self.station.is_none()
+            && self.game.outcome().is_some()
+            && !self.players.include_a_human();
         shown.then(|| RESULT_HOLD.saturating_sub(self.result_shown))
     }
 
@@ -396,7 +406,7 @@ impl ChessState {
 
     /// Lays the screen out again for `view`.
     pub fn set_view(&mut self, view: View) {
-        self.layout = Layout::new(view);
+        self.layout = Layout::for_seat(view, self.seat());
     }
 
     /// Puts `game` on the board in place of the one there, played by
@@ -418,6 +428,8 @@ impl ChessState {
     }
 
     fn put(&mut self, game: Game, players: Players, seed: u64, clocks: Option<Clocks>) {
+        self.station = None;
+        self.layout = Layout::new(self.layout.view());
         self.game = game;
         self.players = players;
         self.seed = seed;
@@ -539,7 +551,11 @@ impl ChessState {
         }
         let mover = self.game.position().side_to_move();
         self.turn = match self.players.of(mover) {
-            Player::Computer(level) if self.game.outcome().is_none() => {
+            Player::Computer(level)
+                if self.game.outcome().is_none()
+                    && self.station.as_ref().is_none_or(|s| s.running)
+                    && self.seat().is_none_or(|c| c == mover) =>
+            {
                 Turn::begin(&self.game, level, self.seed)
             }
             _ => None,
@@ -603,12 +619,7 @@ impl ChessState {
         };
         match chosen {
             Some(Chosen::Action((player, action))) => {
-                // The controls offer only what the rules allow in this
-                // revision, so the game accepts it.
-                let accepted = self
-                    .accept(self.controls.revision(), player, action)
-                    .is_ok();
-                debug_assert!(accepted, "the game refused {action:?} by {player:?}");
+                self.submit(player, action);
             }
             Some(Chosen::Menu) => self.menu.open(self.controls.keys(), self.kept.saved()),
             None => {}
@@ -623,6 +634,9 @@ impl ChessState {
     /// closes acts only once let go.
     fn pick(&mut self, pick: Pick) {
         match pick {
+            Pick::Station(choice) => {
+                self.request = Some(station::Request::Menu(choice));
+            }
             Pick::Close => self.menu.close(),
             Pick::Play(players, time) => self.new_game(players, time),
             Pick::Continue => {
@@ -686,7 +700,13 @@ impl ChessState {
             self.menu.tick(elapsed);
             return;
         }
-        self.run_clock(elapsed);
+        if self.station.is_some() {
+            if self.station.as_ref().is_some_and(|s| s.running) {
+                self.tick_station_clock(elapsed);
+            }
+        } else {
+            self.run_clock(elapsed);
+        }
         let Self {
             game,
             players,
@@ -710,6 +730,9 @@ impl ChessState {
                 self.new_game(self.players, None);
             }
         }
+        if self.station.as_ref().is_some_and(|s| !s.running) {
+            return;
+        }
         let Some(decision) = self.turn.as_mut().and_then(|turn| turn.tick(elapsed)) else {
             return;
         };
@@ -717,8 +740,8 @@ impl ChessState {
         // Whatever moves the game on drops its turn, so this turn is for the
         // game as it stands, and the game accepts what its search chose.
         let mover = self.game.position().side_to_move();
-        let accepted = self.play(decision.revision, mover, decision.action).is_ok();
-        debug_assert!(accepted, "the game refused the computer's {decision:?}");
+        debug_assert_eq!(decision.revision, self.game.revision());
+        self.submit(mover, decision.action);
     }
 
     /// Runs the clock of the side to move for `elapsed`, in a timed game
@@ -756,6 +779,9 @@ impl Scenario for ChessScenario {
     fn step(state: &mut Self::State, actions: &[Action], dt: Duration) -> StepResult {
         state.sync();
         for action in actions {
+            if state.request.is_some() {
+                break;
+            }
             state.take(action);
         }
         state.tick(dt);
