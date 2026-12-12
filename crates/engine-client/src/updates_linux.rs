@@ -124,7 +124,7 @@ impl Host {
         // behind it, where its notice would not show.
         let idle_ms = self
             .idle_ms(window, now)
-            .filter(|_| !window.get_updates_visible());
+            .filter(|_| !window.get_updates_visible() && !window.get_stations_active());
         HostReply {
             schema: SCHEMA,
             error: None,
@@ -163,7 +163,10 @@ impl Host {
         // The caller passes `u64::MAX` when it could not read the clock.
         let now = (now != u64::MAX).then_some(now)?;
         let activity = window.global::<crate::UserActivity>();
-        if activity.get_pointer_held() || activity.get_gamepad_held() {
+        if activity.get_pointer_held()
+            || activity.get_gamepad_held()
+            || window.get_stations_active()
+        {
             self.used(Some(now));
         }
         now.checked_sub(self.input_ms?)
@@ -180,7 +183,8 @@ impl Host {
     }
     fn scene(window: &MainWindow) -> String {
         format!(
-            "{}:{}:{}:{}:{}",
+            "{}:{}:{}:{}:{}:{}",
+            window.get_stations_active(),
             window.get_scenario_instance(),
             window.get_launcher_visible(),
             window.get_ingame_menu_visible(),

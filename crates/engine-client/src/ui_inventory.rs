@@ -11,6 +11,7 @@ pub(crate) struct ScreenVisibility {
     pub(crate) device_info: bool,
     pub(crate) controllers: bool,
     pub(crate) network: bool,
+    pub(crate) stations: bool,
     pub(crate) launcher: bool,
     pub(crate) training: bool,
     pub(crate) genomes: bool,
@@ -45,6 +46,8 @@ pub(crate) fn classify_screen(visibility: ScreenVisibility) -> UiScreen {
             UiScreen::LauncherTraining
         } else if visibility.clock_fonts {
             UiScreen::LauncherClockFonts
+        } else if visibility.sound && visibility.stations {
+            UiScreen::LauncherStations
         } else if visibility.sound && visibility.network {
             UiScreen::LauncherNetwork
         } else if visibility.sound && visibility.controllers {
@@ -68,6 +71,8 @@ pub(crate) fn classify_screen(visibility: ScreenVisibility) -> UiScreen {
         UiScreen::GameOver
     } else if visibility.ingame_menu && visibility.clock_fonts {
         UiScreen::PauseClockFonts
+    } else if visibility.ingame_menu && visibility.sound && visibility.stations {
+        UiScreen::PauseStations
     } else if visibility.ingame_menu && visibility.sound && visibility.network {
         UiScreen::PauseNetwork
     } else if visibility.ingame_menu && visibility.sound && visibility.controllers {
@@ -115,6 +120,8 @@ pub(crate) struct UiInventoryContext {
     pub(crate) controller_focus: i32,
     pub(crate) network_controls: Vec<UiControl>,
     pub(crate) network_focus: i32,
+    pub(crate) station_controls: Vec<UiControl>,
+    pub(crate) station_focus: i32,
     pub(crate) launcher_busy_stage: String,
     pub(crate) launcher_busy_elapsed: String,
     pub(crate) sound_focus_index: i32,
@@ -255,6 +262,20 @@ pub(crate) fn inventory_for_screen(screen: UiScreen, context: &UiInventoryContex
             error: context.training_error.clone(),
         },
         UiScreen::LauncherSound | UiScreen::PauseSound => sound_inventory(context),
+        UiScreen::LauncherStations | UiScreen::PauseStations => UiInventory {
+            selected_control: context
+                .station_controls
+                .get(context.station_focus as usize)
+                .map(|c| c.id.clone()),
+            controls: context.station_controls.clone(),
+            actions: vec![
+                UiAction::Up,
+                UiAction::Down,
+                UiAction::Confirm,
+                UiAction::Back,
+            ],
+            error: None,
+        },
         UiScreen::LauncherNetwork | UiScreen::PauseNetwork => UiInventory {
             selected_control: context
                 .network_controls
@@ -972,6 +993,7 @@ fn sound_inventory(context: &UiInventoryContext) -> UiInventory {
     controls.push(UiControl::new("settings.autostart", "Auto-start", true));
     controls.push(UiControl::new("settings.controllers", "Controllers", true));
     controls.push(UiControl::new("settings.network", "Network", true));
+    controls.push(UiControl::new("settings.stations", "Stations", true));
     controls.push(UiControl::new("settings.updates", "Updates", true));
     controls.push(UiControl::new("sound.back", "Back", true));
     let mut ids = vec![
@@ -998,7 +1020,9 @@ fn sound_inventory(context: &UiInventoryContext) -> UiInventory {
         ),
     );
     UiInventory {
-        selected_control: if context.sound_focus_index == 9 {
+        selected_control: if context.sound_focus_index == 10 {
+            Some("settings.stations".into())
+        } else if context.sound_focus_index == 9 {
             Some("settings.updates".into())
         } else if context.sound_focus_index == 7 {
             Some("settings.controllers".into())
@@ -1246,6 +1270,7 @@ mod tests {
                 device_info: false,
                 controllers: false,
                 network: false,
+                stations: false,
                 autostart: false,
                 launcher: true,
                 launcher_controls: true,

@@ -2602,3 +2602,23 @@ fn the_outcome_after_a_restart_closes_by_itself_once_unused() {
     assert!(quiet.elapsed() >= Duration::from_millis(250));
     assert!(h.window.get_launcher_visible());
 }
+
+#[test]
+fn stations_hold_automatic_installation_until_idle_after_the_session() {
+    let h = Harness::new();
+    let dir = tempfile::tempdir().unwrap();
+    let writer = SettingsWriter::new(dir.path().join("settings.toml")).unwrap();
+    let mut host = Host::new(host_identity());
+    host.input_ms = Some(1_000);
+    h.window.set_launcher_visible(true);
+    let before = observed(&mut host, &h.window, &writer, 601_000);
+    assert_eq!(before.idle_ms, Some(600_000));
+    h.window.set_stations_active(true);
+    let session = observed(&mut host, &h.window, &writer, 901_000);
+    assert_eq!(session.idle_ms, None);
+    assert!(session.revision > before.revision);
+    h.window.set_stations_active(false);
+    let after = observed(&mut host, &h.window, &writer, 901_500);
+    assert_eq!(after.idle_ms, Some(500));
+    assert!(after.revision > session.revision);
+}
