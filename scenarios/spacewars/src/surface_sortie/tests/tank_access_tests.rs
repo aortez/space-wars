@@ -12,6 +12,7 @@ use engine_rapier::world::{
 };
 
 mod acceptance;
+mod ejection;
 
 const OWN: Allegiance = Allegiance::Player(PlayerId::PLAYER_1);
 const THEIRS: Allegiance = Allegiance::Player(PlayerId::PLAYER_2);
@@ -506,10 +507,10 @@ fn a_pilot_boards_no_tank_of_another_side_nor_one_another_pilot_holds() {
     }
 }
 
-/// A destroyed tank puts its pilot out on foot just above its hull, upright
+/// A destroyed tank puts its pilot out on foot at its first open hatch, upright
 /// and moving as the hull was, with the health it had.
 #[test]
-fn a_destroyed_tank_puts_its_pilot_out_above_its_hull_with_its_health() {
+fn a_destroyed_tank_puts_its_pilot_out_at_a_hatch_with_its_health() {
     let (mut state, tank) = beside_own_tank(round());
     state.pilots[0].vitals.as_mut().unwrap().health = 73.0;
     interact(&mut state);
@@ -526,16 +527,16 @@ fn a_destroyed_tank_puts_its_pilot_out_above_its_hull_with_its_health() {
     assert_eq!(o.pilot_vitals.unwrap().health, 73.0);
     assert!(!o.controls_armed);
     let pilot = state.spaceling_snapshot(0).unwrap().motion;
-    let up = planet_up(&state, hull.position);
-    let spec = physics::tank_spec();
-    let reach = Vec2::Y.rotate_radians(hull.angle).dot(up).abs() * spec.chassis_half_height
-        + Vec2::X.rotate_radians(hull.angle).dot(up).abs() * spec.chassis_half_width;
-    let above = reach + SurfaceSortieState::spec().half_height() + 0.12;
     let offset = pilot.position - hull.position;
-    assert!((offset - up * above).length() < 1.0e-4, "{offset:?}");
+    let local = offset.rotate_radians(-hull.angle);
+    assert!(
+        (local.x - physics::tank_spec().chassis_half_width - 0.7).abs() < 0.1,
+        "{local:?}"
+    );
+    let up = planet_up(&state, pilot.position);
     let carried = hull.linear_velocity + Vec2::new(-offset.y, offset.x) * hull.angular_velocity;
     assert!((pilot.linear_velocity - carried).length() < 1.0e-4);
-    assert!((Vec2::Y.rotate_radians(pilot.angle) - up).length() < 1.0e-4);
+    assert!(Vec2::Y.rotate_radians(pilot.angle).dot(up) > 0.99);
     assert!((pilot.angular_velocity - hull.angular_velocity).abs() < 1.0e-5);
     idle(&mut state, 120);
     assert!(state.spaceling_snapshot(0).unwrap().grounded());
@@ -858,10 +859,9 @@ fn a_pilot_stays_in_while_another_stands_beside_the_room_over_its_hull() {
     assert!((out - spot).dot(across).abs() < 0.5, "{out:?}");
 }
 
-/// A destroyed tank lying on its roof puts its pilot out above its hull,
-/// upright, rather than into the ground under its roof.
+/// A destroyed tank lying on its roof has an open hatch too.
 #[test]
-fn a_destroyed_tank_on_its_roof_puts_its_pilot_out_above_it() {
+fn a_destroyed_tank_on_its_roof_puts_its_pilot_out_at_a_hatch() {
     let mut state = round();
     let tank = place(&mut state, Vec2::X, OWN);
     roll_over(&mut state, tank);
@@ -870,15 +870,18 @@ fn a_destroyed_tank_on_its_roof_puts_its_pilot_out_above_it() {
     idle(&mut state, 1);
     assert_eq!(state.location(0), PilotLocation::OnFoot);
     let hull = state.world.tank_losses[0].chassis.unwrap();
-    let up = planet_up(&state, hull.position);
     let pilot = state.spaceling_snapshot(0).unwrap().motion;
-    let rise = (pilot.position - hull.position).dot(up);
-    let roof = physics::tank_spec().chassis_half_height;
+    let local = (pilot.position - hull.position).rotate_radians(-hull.angle);
     assert!(
-        rise > roof + SurfaceSortieState::spec().half_height(),
-        "{rise}"
+        local.x.abs() > physics::tank_spec().chassis_half_width,
+        "{local:?}"
     );
-    assert!((Vec2::Y.rotate_radians(pilot.angle) - up).length() < 1.0e-4);
+    assert!(
+        Vec2::Y
+            .rotate_radians(pilot.angle)
+            .dot(planet_up(&state, pilot.position))
+            > 0.99
+    );
     idle(&mut state, 120);
     let snapshot = state.spaceling_snapshot(0).unwrap();
     assert!(snapshot.grounded(), "{:?}", state.observation(0));
@@ -1127,10 +1130,10 @@ fn a_destroyed_tank_lying_half_over_puts_its_pilot_out_clear_of_its_wheels() {
         // The point of the pilot's segment nearest the wheel's middle.
         let along =
             ((wheel - pilot.position).dot(segment) / segment.length_squared()).clamp(-1.0, 1.0);
-        // The wheel's debris, a square as wide as the wheel, reaches this far.
+        // Even the whole wheel clears the pilot.
         let gap = wheel.distance_to(pilot.position + segment * along)
             - spec.radius
-            - physics::tank_spec().wheel_radius * std::f32::consts::SQRT_2;
+            - physics::tank_spec().wheel_radius;
         assert!(gap > 0.0, "{gap}");
     }
 }

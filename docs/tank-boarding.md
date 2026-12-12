@@ -110,14 +110,24 @@ space a pilot's body needs there, and by another pilot on foot standing within
 about a pilot's height of it. The pilot gets out moving as the ground there
 does, with the health and jetpack charge it had.
 
-**Losing the tank.** A destroyed tank puts its pilot out on foot over its hull,
-or at a hatch if there's no room there, or over the hull regardless if there's
-room at neither. The pilot keeps its health and jetpack charge, and moves as the
-hull did.
+**Losing the tank.** A living pilot leaves the destroyed tank on foot with
+the same health and jetpack charge. The pilot takes the hull's spin and the
+velocity at the point of release. The hit that broke the tank finishes before
+the pilot appears. In a match, the survivor gets the same 180 ticks of
+protection as a pilot ejected from a ship. The pilot can still face a hard
+landing when that runs out.
+
+Release uses the first clear hatch with a floor. If neither works, the pilot
+can emerge above the hull even in flight. The game checks the pilot's capsule
+against the world and the six pieces of the wreck. In a tunnel with no room
+outside, the hull breaks at its ends to leave the crew compartment clear.
+[Surface presence](surface-expedition.md) passes to the living pilot with the
+same limits on time and distance since the last ground contact.
 
 **Losing the ship.** A parked ship destroyed while its pilot rides a tank is
-lost as it would be with the pilot on foot. It leaves no pod, and recovery waits
-for the pilot to stand on a planet.
+lost as it would be with the pilot on foot. It leaves no pod. The driver keeps
+control of the tank. A free rebuild still requires the pilot to get out and
+stand on owned ground. If the ship survives, the pilot can board it as usual.
 
 After every transfer, and after losing a tank, the controls must return to
 neutral before the new context takes them, as for the ship.
@@ -142,14 +152,11 @@ requests and riders and goes on as the round does.
 The work is bounded. A press, a waiting request's step, and a pilot's
 observation each look at no more than the world's 16 tanks and their two hatches
 each: three short rays at each hatch, and a clearance test for each floor they
-find.
+find. A forced release can also test up to ten places over the hull and nine
+within the crew compartment.
 
 ## Until later issues
 
-- **[#252](https://github.com/aortez/space-wars/issues/252):** a tank floating
-  in space never rests, so its pilot can't get out until the tank comes to rest
-  on something or is destroyed. The rules for losing the tank or the ship above
-  hold until #252 settles survival.
 - **[#233](https://github.com/aortez/space-wars/issues/233):** its chain builds
   tanks. Until then there are no unfinished tanks to refuse, and a destroyed
   tank leaves debris rather than a tank, so no press boards it.
@@ -238,8 +245,8 @@ acceptance cases in its `acceptance` module. Two guard tests are in
     end, and beside another pilot at a hatch;
   - a rider kept in by another pilot standing on the roof by the room over the
     hull;
-  - destroyed tanks, one on its roof and one lying half over among them, and
-    lost ships;
+  - a tank lost on its roof, falling, or boxed in, protection expiry, parked
+    vehicle losses, ship rebuilding and the survivor's capture presence,
   - the guard dropping its move for a pilot and counting its tank still afresh
     after;
   - the readers of where a pilot is: capture presence, the wings, pod righting,

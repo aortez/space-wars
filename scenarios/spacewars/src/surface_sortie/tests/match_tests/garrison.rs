@@ -472,6 +472,7 @@ fn a_world_full_of_tanks_has_no_garrison() {
             None,
             false,
             None,
+            None,
         );
     };
     let mut placed = 0;

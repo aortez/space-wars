@@ -18,6 +18,10 @@ const FIRST_SEAT: Allegiance = Allegiance::Player(PlayerId::PLAYER_1);
 /// target, 200 units over the first planet with gravity off, and seat 0's
 /// ship 40 units off, facing it. Seat 1's ship waits behind the attack.
 fn fixture() -> (SurfaceSortieState, TankId) {
+    fixture_for(GOVERNMENT)
+}
+
+fn fixture_for(side: Allegiance) -> (SurfaceSortieState, TankId) {
     let mut state = round();
     weightless(&mut state);
     let center = state.world.planets[0].position + Vec2::Y * 200.0;
@@ -46,7 +50,7 @@ fn fixture() -> (SurfaceSortieState, TankId) {
                 up_angle: core::f32::consts::FRAC_PI_2,
             },
             spec,
-            GOVERNMENT,
+            side,
         )
         .expect("room for the tank");
     state.world.physics.material_queries_dirty = true;
@@ -94,6 +98,59 @@ fn launch_round(state: &mut SurfaceSortieState, owner: Option<usize>) {
     shell.owner_id = owner;
     shell.inertial_mass = Some(weapons::ROUND_MASS);
     state.world.debris.push(shell);
+}
+
+#[test]
+fn the_round_and_blast_that_break_the_tank_only_charge_its_armor() {
+    let (mut state, tank) = fixture_for(Allegiance::Player(PlayerId::PLAYER_2));
+    let pilot = &mut state.pilots[1];
+    let id = pilot.id;
+    let physics = &mut state.world.physics;
+    assert!(physics.tanks.lease_to(
+        &mut physics.world,
+        tank,
+        crate::tanks::TankLease::Crewed(id)
+    ));
+    pilot.occupancy = Occupancy::Tank(tank);
+    pilot.vitals.as_mut().unwrap().health = 63.0;
+    physics.tanks.damage(
+        tank,
+        TankDamage {
+            tick: state.world.tick,
+            cause: TankDamageCause::Round,
+            amount: TANK_HEALTH - 1.0,
+            source: None,
+        },
+    );
+    launch_round(&mut state, Some(0));
+    state.world.debris.last_mut().unwrap().blast = Some(crate::shots::TEST_BLAST);
+    for _ in 0..15 {
+        idle(&mut state, 1);
+        if !state.world.tank_losses.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(state.world.tank_losses.len(), 1);
+    assert!(
+        state
+            .world
+            .blast_hits
+            .iter()
+            .any(|h| h.target == MechanicalEntity::Tank(tank.entity()))
+    );
+    let damage = state.damage_observation(1);
+    assert_eq!(damage.hits, 1);
+    assert_eq!(damage.last_source, Some("cannon"));
+    assert!(!damage.last_ship_lost);
+    assert_eq!(state.location(1), PilotLocation::OnFoot);
+    assert_eq!(state.observation(1).spaceling, id);
+    let survivor = state.pilots[1].vitals.unwrap();
+    assert_eq!(survivor.health, 63.0);
+    assert!(survivor.last_damage.is_none());
+    assert_eq!(
+        survivor.protected_until_tick,
+        state.world.tick + match_rules::EJECTION_PROTECTION_TICKS
+    );
 }
 
 fn shine(state: &mut SurfaceSortieState) {

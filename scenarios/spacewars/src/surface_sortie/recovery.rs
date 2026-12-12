@@ -119,12 +119,15 @@ impl SurfacePilot {
 
     pub(crate) fn vehicle_destroyed(&mut self, ship: &mut ShipState, tick: u64) {
         let aboard = self.aboard_ship();
+        let driving = self.tank().is_some();
         let recovery = self.recovery.as_mut().expect("Expedition recovery");
         recovery.ships_lost += 1;
         recovery.scuttle = Duration::ZERO;
         recovery.reset_rebuild();
-        self.controls_armed = false;
-        self.control = SpacelingControl::default();
+        if !driving {
+            self.controls_armed = false;
+            self.control = SpacelingControl::default();
+        }
         self.landing = LandingTelemetry::default();
         self.landing_gear = landing_gear::LandingGear::default();
         if aboard {

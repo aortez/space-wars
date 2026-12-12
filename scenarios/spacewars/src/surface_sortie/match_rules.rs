@@ -3,10 +3,10 @@ use super::*;
 
 pub const PILOT_HEALTH: f32 = 100.0;
 pub const POD_HULL_HEALTH: f32 = 100.0;
-const EJECTION_PROTECTION_TICKS: u64 = 180;
+pub(super) const EJECTION_PROTECTION_TICKS: u64 = 180;
 const SAFE_IMPACT_SPEED: f32 = 12.0;
-const POD_EXPOSURE: f32 = 2.0;
-const ON_FOOT_EXPOSURE: f32 = 4.0;
+pub(super) const POD_EXPOSURE: f32 = 2.0;
+pub(super) const ON_FOOT_EXPOSURE: f32 = 4.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -389,7 +389,8 @@ pub(crate) fn exposed(world: &SpacewarsState, pilots: &[SurfacePilot]) -> Vec<Ex
                     MechanicalEntity::Spaceling(_) => vitals.health,
                     _ => world.ships[pilot.vehicle.0].life,
                 },
-                protected: world.tick + 1 < vitals.protected_until_tick,
+                protected: world.tick + 1 < vitals.protected_until_tick
+                    && (pilot.aboard_ship() || matches!(entity, MechanicalEntity::Spaceling(_))),
             });
         }
     }
@@ -406,8 +407,15 @@ fn damage_target(
     let vitals = pilot.vitals.as_mut().unwrap();
     if matches!(entity, MechanicalEntity::Spaceling(_)) {
         vitals.damage(amount, cause, world.tick + 1);
-    } else if world.tick + 1 >= vitals.protected_until_tick && amount.is_finite() && amount > 0.0 {
+    } else if (world.tick + 1 >= vitals.protected_until_tick || !pilot.aboard_ship())
+        && amount.is_finite()
+        && amount > 0.0
+    {
+        // The pilot's protection cannot shield a parked pod from afar.
         let ship = &mut world.ships[pilot.vehicle.0];
+        if cause == PilotDamageCause::SolarHeat && pilot.aboard_ship() && ship.life > 0.0 {
+            pilot.damage.last_solar_damage_tick = Some(world.tick + 1);
+        }
         ship.life = (ship.life - amount).max(0.0);
         // Release the occupant only after this shared damage step. No remaining
         // hits or excess damage from the destroyed hull spill into pilot health.
@@ -584,9 +592,7 @@ pub(crate) fn apply_heat(world: &mut SpacewarsState, pilots: &mut [SurfacePilot]
             } else {
                 world.ships[pilot.vehicle.0].position + POD_PIVOT
             };
-            let intensity = (1.0
-                - (position.distance_to(sun.position) - sun.radius) / solar::CORONA_WIDTH)
-                .clamp(0.0, 1.0);
+            let intensity = solar::intensity_at(sun, position);
             damage_target(
                 world,
                 pilot,
