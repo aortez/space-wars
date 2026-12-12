@@ -1,0 +1,406 @@
+//! Articulation in the Clock arena. Each woody root grips only the moving
+//! dirt it touches. No connection goes to a floor or to the world.
+use super::*;
+use engine_material::{Beam, Connection, WOOD};
+use engine_rapier::tree::{TreeBody, measure};
+
+fn collider(body: BodyId) -> ColliderId {
+    ColliderId::new(body.entity, ColliderRole::PRIMARY, 0)
+}
+fn dynamic(position: Vec2) -> BodySpec {
+    BodySpec {
+        kind: BodyKind::Dynamic,
+        position,
+        linear_damping: bed::DRAG,
+        angular_damping: bed::DRAG,
+        // The tree's island gets Garden Lab's eight solver iterations.
+        additional_solver_iterations: 4,
+        ..Default::default()
+    }
+}
+impl Branch {
+    fn collider(&self) -> ColliderSpec {
+        ColliderSpec {
+            mass_properties: Some(self.shape.mass),
+            ..ColliderSpec::cuboid(
+                collider(self.body),
+                self.shape.width * 0.5,
+                self.shape.length * 0.5,
+            )
+        }
+    }
+    fn beam(&self) -> Beam {
+        Beam::new(self.shape.width, self.shape.width, self.shape.length)
+    }
+}
+
+impl Evergreen {
+    pub(super) fn place(&mut self, world: &mut PhysicsWorld, origin: Vec2) {
+        let dirt = ColliderSpec {
+            density: 1.6,
+            friction: 0.8,
+            ..ColliderSpec::cuboid(collider(BALL), HALF.x, HALF.y)
+        };
+        assert!(world.insert_body(
+            BALL,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: origin + OFFSET,
+                ..Default::default()
+            },
+            &[dirt]
+        ));
+        self.sync(world);
+    }
+
+    pub(super) fn sync(&mut self, world: &mut PhysicsWorld) {
+        let o = self.plants.observe();
+        let by_id: BTreeMap<_, _> = o.tissues.iter().map(|t| (t.id, t)).collect();
+        let parents: BTreeMap<_, _> = o.connections.iter().map(|&(p, c)| (c, by_id[&p])).collect();
+        let roots: Vec<_> = o
+            .tissues
+            .iter()
+            .filter(|t| t.role == Role::Root)
+            .map(|t| (t, parents.get(&t.id).copied()))
+            .collect();
+        self.sync_plate(world, &roots);
+        // Shed wood keeps its mass, geometry, motion and any intact hinges.
+        for (&id, b) in &mut self.wood {
+            b.alive = by_id.get(&id).is_some_and(|t| t.health > 0);
+        }
+        for t in o.tissues.iter().filter(|t| t.role == Role::Wood) {
+            // A detached branch has no parent edge at the break. Its
+            // resting shape remains the one it had before separation.
+            let Some(&parent) = parents.get(&t.id) else {
+                continue;
+            };
+            let on: Vec<_> = o
+                .tissues
+                .iter()
+                .filter(|c| {
+                    matches!(c.role, Role::Shoot | Role::Cone)
+                        && parents.get(&c.id).is_some_and(|p| p.id == t.id)
+                })
+                .collect();
+            let shape = bed::wood_shape(cell, t, parent, &on);
+            let foliage = on.into_iter().cloned().collect();
+            if let Some(b) = self.wood.get_mut(&t.id) {
+                b.foliage = foliage;
+                if b.shape != shape {
+                    b.shape = shape;
+                    assert!(world.replace_colliders(
+                        b.body,
+                        ColliderRole::PRIMARY,
+                        &[b.collider()]
+                    ));
+                    world.refresh_mass_properties(b.body);
+                    if world.contains_joint(b.hinge()) {
+                        world
+                            .reshape_connection(b.hinge(), b.beam())
+                            .expect("wood only thickens");
+                    }
+                }
+                continue;
+            }
+            assert!(self.wood.len() + self.fallen < MAX_WOOD);
+            let b = Branch {
+                body: body(2 + self.wood.len() + self.fallen),
+                parent: parent.id,
+                shape,
+                foliage,
+                alive: t.health > 0,
+            };
+            let (holder, frame) = self
+                .wood
+                .get(&parent.id)
+                .map(|p| (p.body, p.frame(world)))
+                .unwrap_or_else(|| (PLATE, Frame::of(world, PLATE)));
+            let center = frame.point(shape.rest.0);
+            assert!(world.insert_body(
+                b.body,
+                BodySpec {
+                    angle: shape.rest.1 + frame.angle,
+                    angular_velocity: world.motion(holder).unwrap().angular_velocity,
+                    linear_velocity: world.velocity_at_point(holder, center).unwrap(),
+                    ..dynamic(center)
+                },
+                &[b.collider()]
+            ));
+            // The boxes overlap at their hinges. Once a broken branch
+            // has cleared this piece it can land on the rest of the tree.
+            world.join_piece(b.body.entity, PLATE.entity.value());
+            if holder == PLATE {
+                world.pass_through(b.body.entity, BALL.entity);
+            }
+            let root = frame.point(cell(parent.cell));
+            world
+                .insert_connection(
+                    b.hinge(),
+                    ConnectionSpec {
+                        root_body: holder,
+                        body: b.body,
+                        root,
+                        axis: frame.point(cell(t.cell)) - root,
+                        connection: Connection::new(WOOD, b.beam()).unwrap(),
+                        bends: true,
+                    },
+                )
+                .expect("fresh wood hinge");
+            self.wood.insert(t.id, b);
+        }
+    }
+
+    fn sync_plate(&mut self, world: &mut PhysicsWorld, roots: &[(&Tissue, Option<&Tissue>)]) {
+        if roots.is_empty() {
+            return;
+        }
+        let changed = self.roots.len() != roots.len()
+            || roots
+                .iter()
+                .zip(&self.roots)
+                .any(|((t, _), old)| (t.id, t.size) != (old.id, old.size));
+        if changed {
+            let plate = ColliderSpec {
+                mass_properties: Some(bed::root_mass(cell, Vec2::ZERO, roots)),
+                sensor: true,
+                collision_groups: CollisionGroups::NONE,
+                ..ColliderSpec::cuboid(collider(PLATE), 0.25, 0.25)
+            };
+            if self.roots.is_empty() {
+                let origin = Frame::of(world, BALL).point(-OFFSET);
+                assert!(world.insert_body(PLATE, dynamic(origin), &[plate]));
+            } else {
+                assert!(world.replace_colliders(PLATE, ColliderRole::PRIMARY, &[plate]));
+                world.refresh_mass_properties(PLATE);
+            }
+        }
+        self.root_links = roots
+            .iter()
+            .filter_map(|(t, p)| Some((cell((*p)?.cell), cell(t.cell))))
+            .collect();
+        self.roots = roots.iter().map(|(t, _)| (*t).clone()).collect();
+        self.pulled
+            .retain(|id| self.roots.iter().any(|t| t.id == *id));
+        self.anchors.retain(|id, joint| {
+            if self.roots.iter().any(|t| t.id == *id) {
+                return true;
+            }
+            world.remove_connection(*joint);
+            false
+        });
+        let plate = Frame::of(world, PLATE);
+        let ball = Frame::of(world, BALL);
+        for &(t, parent) in roots {
+            let at = plate.point(cell(t.cell));
+            if self.anchors.contains_key(&t.id)
+                || self.pulled.contains(&t.id)
+                || !inside(ball.local(at))
+            {
+                continue;
+            }
+            let joint = (1..=MAX_ROOTS as u32)
+                .map(|i| JointId::new(PLATE.entity, JointRole::new(i)))
+                .find(|j| !world.contains_joint(*j))
+                .unwrap();
+            let width = 0.5 * f32::from(t.size).sqrt();
+            let axis = parent
+                .map_or(-Vec2::Y, |p| cell(t.cell) - cell(p.cell))
+                .rotate_radians(plate.angle);
+            world
+                .insert_anchor(
+                    joint,
+                    AnchorSpec {
+                        support: BALL,
+                        body: PLATE,
+                        at,
+                        axis,
+                        connection: Connection::new(bed::GRIP, Beam::new(width, width, 1.))
+                            .unwrap(),
+                    },
+                )
+                .expect("root inside dirt");
+            self.anchors.insert(t.id, joint);
+        }
+    }
+
+    /// One immersion sample per solid. The root plate has no displaced
+    /// volume of its own. Like the visiting duck this reads the event's
+    /// completed pools and leaves the water simulation to their owner.
+    pub(crate) fn water(
+        &mut self,
+        world: &mut PhysicsWorld,
+        water: Option<&engine_water::WaterWorld>,
+    ) {
+        use engine_rapier::buoyancy::{BuoyancyConfig, BuoyantBody};
+        self.wet = 0;
+        let Some(water) = water else { return };
+        for body in std::iter::once(BALL).chain(self.wood.values().map(|b| b.body)) {
+            let report = BuoyantBody::apply_box_forces(
+                world,
+                body,
+                water,
+                BuoyancyConfig::default(),
+                f64::from(crate::events::duck::DT),
+            );
+            if report.is_some_and(|r| r.submerged_area > 0.) {
+                self.wet += 1;
+            }
+        }
+    }
+
+    pub(crate) fn observe(&mut self, world: &mut PhysicsWorld, layout: Layout) -> bool {
+        if self.wet != 0 {
+            world.clear_body_forces(BALL);
+            for b in self.wood.values() {
+                world.clear_body_forces(b.body);
+            }
+        }
+        for joint in world.severed_connections().to_vec() {
+            self.separate(world, joint);
+        }
+        let below = layout.bounds_min.y - 3.;
+        if self.breaks > 0 {
+            self.settle_fragments(world, below);
+        }
+        // The rest of the owner leaves together. A standing dead tree
+        // still holds the claim, as does its root ball without the trunk.
+        Frame::of(world, BALL).at.y + HALF.length() < below
+            && Frame::of(world, PLATE).at.y + 7. < below
+            && self.wood.values().all(|b| {
+                world
+                    .body_solid_bounds(b.body)
+                    .is_some_and(|(_, max)| max.y < below)
+            })
+    }
+
+    /// A branch and all its still-hinged children move as one piece.
+    /// Wait until its boxes clear their old neighbours before turning
+    /// contacts on. A piece entirely below the room can retire as a unit.
+    fn settle_fragments(&mut self, world: &mut PhysicsWorld, below: f32) {
+        let mut pieces = BTreeMap::new();
+        for (&id, b) in &self.wood {
+            let piece = if world.contains_joint(b.hinge()) {
+                pieces.get(&b.parent).copied().unwrap_or(0)
+            } else {
+                id
+            };
+            pieces.insert(id, piece);
+        }
+
+        let boxes: Vec<_> = self
+            .wood
+            .iter()
+            .map(|(id, b)| {
+                let (min, max) = world.body_solid_bounds(b.body).expect("wood box");
+                (pieces[id], b.body.entity, min, max)
+            })
+            .collect();
+        let mut held = BTreeSet::new();
+        let mut touching = BTreeSet::new();
+        for &(piece, entity, min, max) in &boxes {
+            if piece == 0 {
+                continue;
+            }
+            if max.y >= below {
+                held.insert(piece);
+            }
+            let next = self.wood[&piece].body.entity.value();
+            let old = world.piece_of(entity);
+            if old == Some(next) {
+                continue;
+            }
+            if boxes.iter().any(|&(p, e, lo, hi)| {
+                p != piece
+                    && min.x < hi.x
+                    && max.x > lo.x
+                    && min.y < hi.y
+                    && max.y > lo.y
+                    && world.piece_of(e) == old
+            }) {
+                touching.insert(piece);
+            }
+        }
+        for &(piece, entity, _, _) in &boxes {
+            if piece != 0 && !touching.contains(&piece) {
+                world.join_piece(entity, self.wood[&piece].body.entity.value());
+            }
+        }
+        let mut lost = BTreeSet::new();
+        self.wood.retain(|id, b| {
+            let piece = pieces[id];
+            if piece == 0 || held.contains(&piece) {
+                return true;
+            }
+            lost.insert(*id);
+            lost.extend(b.foliage.iter().map(|t| t.id));
+            world.remove_entity(b.body.entity);
+            self.fallen += 1;
+            false
+        });
+        if !lost.is_empty() {
+            let gone = self
+                .plants
+                .observe()
+                .tissues
+                .into_iter()
+                .filter(|t| lost.contains(&t.id))
+                .map(|t| t.id)
+                .collect::<Vec<_>>();
+            self.plants.remove_many(&gone).unwrap();
+        }
+    }
+
+    pub(super) fn separate(&mut self, world: &mut PhysicsWorld, joint: JointId) {
+        if let Some((&id, _)) = self.anchors.iter().find(|(_, j)| **j == joint) {
+            world.remove_connection(joint);
+            self.anchors.remove(&id);
+            self.pulled.insert(id);
+            if self.anchors.is_empty() {
+                // An uprooted tree dies where it lies, as in the tree bed.
+                let o = self.plants.observe();
+                for t in self.tree.own(&o) {
+                    self.plants.damage(t.id, 100).unwrap();
+                }
+                self.sync(world);
+            }
+        } else if let Some((&id, b)) = self.wood.iter().find(|(_, b)| b.hinge() == joint) {
+            world.remove_connection(joint);
+            self.breaks += 1;
+            let o = self.plants.observe();
+            if o.connections.contains(&(b.parent, id)) {
+                self.plants
+                    .detach(b.parent, id)
+                    .expect("a fragment for each hinge");
+            }
+        }
+    }
+
+    pub(super) fn mechanics(&self, world: &PhysicsWorld, o: &Observation) -> tree::Mechanics {
+        let mut mechanics = tree::Mechanics::default();
+        let wood: Vec<_> = self
+            .tree
+            .own(o)
+            .filter_map(|t| self.wood.get(&t.id).map(|b| (t.id, b.body, b.hinge())))
+            .collect();
+        let anchors: Vec<_> = self.anchors.iter().map(|(&t, &j)| (t, j)).collect();
+        measure(
+            world,
+            &TreeBody {
+                organism: self.imported.organism,
+                roots: PLATE,
+                foot: Vec2::ZERO,
+                up: Vec2::Y,
+                cell: 1.,
+                wood: &wood,
+                anchors: &anchors,
+                carried: &[],
+                lost: self.pulled.len() as u16,
+            },
+            &mut mechanics,
+        );
+        mechanics
+    }
+}
+pub(super) fn inside(local: Vec2) -> bool {
+    local.x.abs() <= HALF.x && local.y.abs() <= HALF.y
+}

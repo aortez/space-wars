@@ -63,6 +63,8 @@ pub enum ClockArenaOwner {
     Event { event: ClockEventKind },
     /// Retained soil, a resident.
     Soil,
+    /// The resident tree, its root ball and all its fragments.
+    Evergreen,
     /// One of the arena fixture's owners, a resident.
     Fixture { index: u8 },
     /// The spider, a temporary actor that climbs the digits and the frame.
@@ -199,10 +201,35 @@ pub struct ClockArenaAccounting {
     pub last_remap: Option<ClockArenaRemap>,
 }
 
+/// One resident tree. Sizes use plant role order. Resources are
+/// nutrients, water and energy, in the plant runtime's integer units.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockEvergreen {
+    pub organism: u64,
+    pub age: u64,
+    pub living: usize,
+    pub tissues: usize,
+    pub wood: usize,
+    pub live_wood: usize,
+    pub anchors: usize,
+    pub pulled: usize,
+    pub breaks: usize,
+    pub fallen: usize,
+    pub submerged_parts: usize,
+    pub imported_sizes: [u64; 6],
+    pub imported_reserves: [u64; 3],
+    pub reserves: [u64; 3],
+    pub paid_growth: [u64; 3],
+    pub intake: [u64; 3],
+    pub light_queries: usize,
+}
+
 /// Clock's shared rigid arena: who holds it, what each holder has in its
 /// world, its last step and the bounds it takes claims within.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockArenaState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evergreen: Option<ClockEvergreen>,
     pub accounting: ClockArenaAccounting,
     /// The owners holding the arena, in the order they claimed it.
     pub claims: Vec<ClockArenaClaim>,

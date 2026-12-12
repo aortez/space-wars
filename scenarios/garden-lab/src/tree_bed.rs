@@ -21,11 +21,11 @@ pub use dirt::{Block, Dirt};
 pub use grown::{GROWN_SEED, GROWN_TICK, grow_conifer, grown_conifer, saved};
 pub use roots::{
     Anchor, CONE_SAIL, DeadPlate, FALLEN, GRIP, GRIP_SECONDS, Grip, Hold, NEEDLE_SAIL, Plate,
-    ROOT_MASS, WIND_RISE, WIND_SECONDS, WINDS, Wind,
+    ROOT_MASS, WIND_RISE, WIND_SECONDS, WINDS, Wind, root_mass,
 };
 pub use wood::{
     CONE_MASS, DRAG, Dead, HEAVY_SNOW, Hinge, LIGHT_SNOW, MAX_DEAD, NEEDLE_MASS, SNOW_SECONDS,
-    Segment, Snow, WOOD_DT, Wood, Work,
+    Segment, Shape as WoodShape, Snow, WOOD_DT, Wood, Work, wood_shape,
 };
 use wood::{Fallen, Moved, SOLVER_ITERATIONS, STABILIZATION_ITERATIONS, beyond};
 #[cfg(test)]

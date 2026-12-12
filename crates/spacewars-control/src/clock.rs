@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 pub const CLOCK_STATE_COMMAND: &str = "clock state";
 pub const CLOCK_TRIGGER_COMMAND: &str = "clock trigger";
 pub const CLOCK_MESSAGE_COMMAND: &str = "clock message";
-pub const CLOCK_STATE_SCHEMA_VERSION: u32 = 32;
+pub const CLOCK_STATE_SCHEMA_VERSION: u32 = 33;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockEventInfo {
@@ -583,6 +583,7 @@ mod tests {
             budget: ClockArenaPopulation::new(4, 4),
         };
         state.arena = Some(ClockArenaState {
+            evergreen: None,
             accounting: ClockArenaAccounting {
                 claims: 3,
                 residents: 2,

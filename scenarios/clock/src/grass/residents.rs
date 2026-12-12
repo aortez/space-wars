@@ -294,11 +294,6 @@ impl ClockPlants {
         }
         self.revalidate(soil);
     }
-    pub(crate) fn biology_due(&self, dt: Duration) -> bool {
-        self.pending_ns
-            .saturating_add(dt.as_nanos().saturating_mul(self.playback.multiplier()))
-            >= 1_000_000_000
-    }
     pub(crate) fn crush_polygons(&mut self, soil: &SoilHabitat, polygons: &[Vec<Vec2>]) {
         for t in self.plants.observe().tissues {
             if t.role == Role::Root || t.health == 0 {
@@ -321,16 +316,10 @@ impl ClockPlants {
         }
         self.revalidate(soil);
     }
-    pub(crate) fn advance(
-        &mut self,
-        dt: Duration,
-        soil: &SoilHabitat,
-        geometry: Option<&QuerySnapshot>,
-        transparent: &[ColliderId],
-        mut footprints: Vec<OpaqueFootprint>,
-    ) {
+    /// The one Clock biology timer, also when the only soil is a root ball.
+    pub(crate) fn steps(&mut self, dt: Duration) -> usize {
         if dt.is_zero() {
-            return;
+            return 0;
         }
         let incoming = dt.as_nanos().saturating_mul(self.playback.multiplier());
         let total = self.pending_ns.saturating_add(incoming);
@@ -339,6 +328,31 @@ impl ClockPlants {
         self.dropped_biology_ms = self
             .dropped_biology_ms
             .saturating_add(((total - self.pending_ns) / 1_000_000).min(u64::MAX as u128) as u64);
+        let steps = self.pending_ns / 1_000_000_000;
+        self.pending_ns %= 1_000_000_000;
+        steps as usize
+    }
+
+    #[cfg(test)]
+    pub(crate) fn advance(
+        &mut self,
+        dt: Duration,
+        soil: &SoilHabitat,
+        geometry: Option<&QuerySnapshot>,
+        transparent: &[ColliderId],
+        footprints: Vec<OpaqueFootprint>,
+    ) {
+        for _ in 0..self.steps(dt) {
+            self.tick(soil, geometry, transparent, footprints.clone());
+        }
+    }
+    pub(crate) fn tick(
+        &mut self,
+        soil: &SoilHabitat,
+        geometry: Option<&QuerySnapshot>,
+        transparent: &[ColliderId],
+        mut footprints: Vec<OpaqueFootprint>,
+    ) {
         // Static host geometry is copied once for this completed Clock boundary.
         // Tissue footprints are rebuilt for every biological tick below.
         let optical_overflow = footprints.len() + self.host_polygons.len()
@@ -373,145 +387,139 @@ impl ClockPlants {
                     .collect(),
             );
         }
-        for _ in 0..MAX_BIOLOGY_STEPS_PER_UPDATE {
-            if self.pending_ns < 1_000_000_000 {
-                break;
-            }
-            self.pending_ns -= 1_000_000_000;
-            self.revalidate(soil);
-            let before = self.plants.observe();
-            let mut polygons = optical_polygons(
-                soil.quads()
-                    .into_iter()
-                    .map(|q| q.to_vec())
-                    .chain(self.host_polygons.iter().cloned()),
-            );
-            polygons.extend(tissue_polygons(&before, soil));
-            let mut receivers = Vec::new();
-            let mut sampled = Vec::new();
-            // Receivers sit at the same paid-development tips that are drawn
-            // and that occlude neighbours.
-            for t in before
-                .tissues
-                .iter()
-                .filter(|t| t.role == Role::Shoot && t.health > 0)
-            {
-                if let Some(polygon) = shoot_polygon(t, &before, soil) {
-                    receivers.push(Receiver {
-                        position: polygon[2],
-                        surface: Some(LightId(SOIL_PHYSICS_ID, t.id)),
-                    });
-                    sampled.push(t.id);
-                }
-            }
-            // A mat reads the light at its own cell center, half a cell above
-            // the floor line and so clear of the soil beneath it. It raises no
-            // silhouette, which is why it claims no surface identity: it owns
-            // no polygon that could block its own ray or shade a neighbour.
-            for t in before
-                .tissues
-                .iter()
-                .filter(|t| t.role == Role::Moss && t.health > 0)
-            {
-                if let Some(center) = soil.world_point(t.cell) {
-                    receivers.push(Receiver {
-                        position: center,
-                        surface: None,
-                    });
-                    sampled.push(t.id);
-                }
-            }
-            // Shoots rise one row above a soil-row parent, so grass holds at
-            // most one per column, and the mat budget leaves that headroom.
-            debug_assert!(
-                receivers.len() <= lighting::MAX_RECEIVERS,
-                "shoots and mats share the receiver budget: {}",
-                receivers.len()
-            );
-            let samples = if optical_overflow {
-                Err(lighting::LightingError::Capacity)
-            } else {
-                OpticalScene {
-                    footprints: &footprints,
-                    polygons: &polygons,
-                    geometry,
-                    transparent,
-                }
-                .query_light_with_lamps(
-                    before.tick,
-                    self.intensity,
-                    &self.apertures,
-                    &self.lamps,
-                    &receivers,
-                )
-            };
-            // A refused optical publication grants no light. Physiology still
-            // charges maintenance and shortage/dieback, rather than freezing.
-            if optical_overflow || samples.is_err() {
-                self.optical_refusals += 1;
-            }
-            let light = sampled
+        self.revalidate(soil);
+        let before = self.plants.observe();
+        let mut polygons = optical_polygons(
+            soil.quads()
                 .into_iter()
-                .zip(samples.unwrap_or_default())
-                .map(|(id, e)| (id, e.intensity.floor() as u16))
-                .collect();
-            let env = HostEnvironment::new(
-                soil,
-                self.availability,
-                light,
-                self.lit_columns.as_deref(),
-                self.moss_columns.as_deref(),
-            );
-            self.exposure = before
-                .tissues
-                .iter()
-                .map(|t| (t.id, env.exposure(t)))
-                .collect();
-            // Each patch plans inside its own radius. Their origins are
-            // corridors apart, so no two policies can propose the same cell.
-            let mut intents: Vec<_> = self
-                .policies
-                .iter()
-                .flat_map(|policy| policy.plan(&before, &env).intents)
-                .collect();
-            intents.retain(|intent| match intent {
-                plants::Intent::Grow { parent, cell, .. } => before
-                    .tissues
-                    .iter()
-                    .find(|t| t.id == *parent)
-                    .is_some_and(|t| connected(soil, t.cell, *cell)),
-                _ => true,
-            });
-            // Each organism answers to its own total, which the shared runtime
-            // capacity no longer does for it. Policies plan independently
-            // against the same observation, so without this three grass seeds
-            // would each propose the sixty-fourth cell in one tick and the
-            // patch would overshoot its bound. Order is the policies' own, so
-            // the earliest proposal still wins the last place.
-            let moss = before
-                .tissues
-                .iter()
-                .filter(|t| t.role == Role::Moss)
-                .count();
-            let mut room = [
-                MAX_GRASS_TISSUES.saturating_sub(before.tissues.len() - moss),
-                super::MAX_MOSS_TISSUES.saturating_sub(moss),
-            ];
-            intents.retain(|intent| match intent {
-                plants::Intent::Grow { role, .. } => {
-                    let budget = &mut room[usize::from(*role == Role::Moss)];
-                    *budget = match budget.checked_sub(1) {
-                        Some(left) => left,
-                        None => return false,
-                    };
-                    true
-                }
-                _ => true,
-            });
-            self.plants
-                .tick(before.tick, false, 1, &intents, &env)
-                .expect("shared paid Clock physiology");
+                .map(|q| q.to_vec())
+                .chain(self.host_polygons.iter().cloned()),
+        );
+        polygons.extend(tissue_polygons(&before, soil));
+        let mut receivers = Vec::new();
+        let mut sampled = Vec::new();
+        // Receivers sit at the same paid-development tips that are drawn
+        // and that occlude neighbours.
+        for t in before
+            .tissues
+            .iter()
+            .filter(|t| t.role == Role::Shoot && t.health > 0)
+        {
+            if let Some(polygon) = shoot_polygon(t, &before, soil) {
+                receivers.push(Receiver {
+                    position: polygon[2],
+                    surface: Some(LightId(SOIL_PHYSICS_ID, t.id)),
+                });
+                sampled.push(t.id);
+            }
         }
+        // A mat reads the light at its own cell center, half a cell above
+        // the floor line and so clear of the soil beneath it. It raises no
+        // silhouette, which is why it claims no surface identity: it owns
+        // no polygon that could block its own ray or shade a neighbour.
+        for t in before
+            .tissues
+            .iter()
+            .filter(|t| t.role == Role::Moss && t.health > 0)
+        {
+            if let Some(center) = soil.world_point(t.cell) {
+                receivers.push(Receiver {
+                    position: center,
+                    surface: None,
+                });
+                sampled.push(t.id);
+            }
+        }
+        // Shoots rise one row above a soil-row parent, so grass holds at
+        // most one per column, and the mat budget leaves that headroom.
+        debug_assert!(
+            receivers.len() <= lighting::MAX_RECEIVERS,
+            "shoots and mats share the receiver budget: {}",
+            receivers.len()
+        );
+        let samples = if optical_overflow {
+            Err(lighting::LightingError::Capacity)
+        } else {
+            OpticalScene {
+                footprints: &footprints,
+                polygons: &polygons,
+                geometry,
+                transparent,
+            }
+            .query_light_with_lamps(
+                before.tick,
+                self.intensity,
+                &self.apertures,
+                &self.lamps,
+                &receivers,
+            )
+        };
+        // A refused optical publication grants no light. Physiology still
+        // charges maintenance and shortage/dieback, rather than freezing.
+        if optical_overflow || samples.is_err() {
+            self.optical_refusals += 1;
+        }
+        let light = sampled
+            .into_iter()
+            .zip(samples.unwrap_or_default())
+            .map(|(id, e)| (id, e.intensity.floor() as u16))
+            .collect();
+        let env = HostEnvironment::new(
+            soil,
+            self.availability,
+            light,
+            self.lit_columns.as_deref(),
+            self.moss_columns.as_deref(),
+        );
+        self.exposure = before
+            .tissues
+            .iter()
+            .map(|t| (t.id, env.exposure(t)))
+            .collect();
+        // Each patch plans inside its own radius. Their origins are
+        // corridors apart, so no two policies can propose the same cell.
+        let mut intents: Vec<_> = self
+            .policies
+            .iter()
+            .flat_map(|policy| policy.plan(&before, &env).intents)
+            .collect();
+        intents.retain(|intent| match intent {
+            plants::Intent::Grow { parent, cell, .. } => before
+                .tissues
+                .iter()
+                .find(|t| t.id == *parent)
+                .is_some_and(|t| connected(soil, t.cell, *cell)),
+            _ => true,
+        });
+        // Each organism answers to its own total, which the shared runtime
+        // capacity no longer does for it. Policies plan independently
+        // against the same observation, so without this three grass seeds
+        // would each propose the sixty-fourth cell in one tick and the
+        // patch would overshoot its bound. Order is the policies' own, so
+        // the earliest proposal still wins the last place.
+        let moss = before
+            .tissues
+            .iter()
+            .filter(|t| t.role == Role::Moss)
+            .count();
+        let mut room = [
+            MAX_GRASS_TISSUES.saturating_sub(before.tissues.len() - moss),
+            super::MAX_MOSS_TISSUES.saturating_sub(moss),
+        ];
+        intents.retain(|intent| match intent {
+            plants::Intent::Grow { role, .. } => {
+                let budget = &mut room[usize::from(*role == Role::Moss)];
+                *budget = match budget.checked_sub(1) {
+                    Some(left) => left,
+                    None => return false,
+                };
+                true
+            }
+            _ => true,
+        });
+        self.plants
+            .tick(before.tick, false, 1, &intents, &env)
+            .expect("shared paid Clock physiology");
     }
 }
 

@@ -242,3 +242,58 @@ fn clock_state_publishes_the_arena_and_why_it_refuses_an_event() {
         clock
     );
 }
+
+#[test]
+fn both_adapters_draw_the_evergreen_and_its_root_ball_at_room_scale() {
+    for (name, viewport) in [
+        ("hyperpixel", Viewport::new(800., 480.)),
+        ("picade", Viewport::new(1024., 768.)),
+        ("portrait", Viewport::new(480., 800.)),
+        ("wide", Viewport::new(1280., 720.)),
+    ] {
+        let run = settled(viewport, FixtureStart::Evergreen);
+        let plain = settled(viewport, FixtureStart::None);
+        let frames = run.render_frames(RenderBackend::Raster, viewport);
+        assert_eq!(frames, run.render_frames(RenderBackend::Vector, viewport));
+        let paths = |frames: &[engine_common::RenderFrame]| {
+            crate::render::scene_primitives_from_frames(frames, viewport)
+                .into_iter()
+                .map(|shape| shape.commands.matches('M').count())
+                .sum::<usize>()
+        };
+        let background = plain.render_frames(RenderBackend::Vector, viewport);
+        let tree = run.state.evergreen().unwrap();
+        assert!(paths(&frames) >= paths(&background) + tree.wood.len() + tree.anchors.len() + 1);
+        let pixels = raster(&frames[0], viewport);
+        let bare = raster(&background[0], viewport);
+        let scale = viewport.height / scenario_clock::room_height(viewport.aspect_ratio());
+        for part in [&tree.ball, tree.wood.last().unwrap()] {
+            let center = part.motion.position;
+            let x = viewport.width * 0.5 + center.x * scale;
+            let y = viewport.height * 0.5 - center.y * scale;
+            assert!(
+                pixels
+                    .as_slice()
+                    .iter()
+                    .zip(bare.as_slice())
+                    .enumerate()
+                    .any(|(i, (a, b))| {
+                        let dx = (i % pixels.width() as usize) as f32 - x;
+                        let dy = (i / pixels.width() as usize) as f32 - y;
+                        dx.hypot(dy) < scale && a != b
+                    }),
+                "{name} part at {center:?}"
+            );
+        }
+        if let Some(dir) = std::env::var_os("SPACEWARS_CLOCK_ARTIFACTS") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            write_png(&dir.join(format!("evergreen-{name}.png")), &pixels);
+            std::fs::write(
+                dir.join(format!("evergreen-{name}.svg")),
+                svg(&frames[0], viewport),
+            )
+            .unwrap();
+        }
+    }
+}

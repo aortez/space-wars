@@ -27,6 +27,7 @@ mod crow_flock_tests;
 mod crow_group_tests;
 #[cfg(test)]
 mod crow_tests;
+pub mod evergreen;
 pub use calendar::ClockDate;
 #[cfg(test)]
 mod digit_slide_tests;
@@ -625,6 +626,7 @@ pub struct ClockState {
     // Residents of the arena for checking its standard, admitted only on
     // request.
     arena_fixtures: Vec<arena_fixture::ArenaFixture>,
+    evergreen: Option<evergreen::Evergreen>,
     // The spider in the arena, admitted only on request, and what became of
     // the spiders the run has had.
     spider: Option<spider::SpiderFixture>,
@@ -852,32 +854,64 @@ impl ClockState {
     }
 
     fn advance_plants(&mut self, dt: Duration) {
-        if dt.is_zero() {
+        if dt.is_zero() || (self.soil.is_none() && self.evergreen.is_none()) {
             return;
         }
-        let Some(soil) = self.soil.as_ref() else {
-            return;
-        };
-        let world =
-            arena::canonical_world(&self.active_event, self.duck_visit.is_some(), &self.arena);
-        if let Some(world) = world {
-            self.plants.crush(soil, world);
-        }
-        let transparent: Vec<_> = world
-            .into_iter()
-            .flat_map(|w| w.collider_ids())
-            .filter(|id| id.entity.value() == grass::SOIL_PHYSICS_ID)
-            .collect();
-        let geometry = world.map(|w| w.query_snapshot());
         let actors = render::plant_actor_polygons(self);
-        let soil = self.soil.as_ref().unwrap();
-        self.plants.crush_polygons(soil, &actors);
-        if self.plants.biology_due(dt) {
-            self.plants.host_polygons = render::plant_face_polygons(self);
-            self.plants.host_polygons.extend(actors);
+        if let Some(soil) = self.soil.as_ref() {
+            if let Some(world) =
+                arena::canonical_world(&self.active_event, self.duck_visit.is_some(), &self.arena)
+            {
+                self.plants.crush(soil, world);
+            }
+            self.plants.crush_polygons(soil, &actors);
         }
-        self.plants
-            .advance(dt, soil, geometry.as_ref(), &transparent, Vec::new());
+        let steps = self.plants.steps(dt);
+        if steps == 0 {
+            return;
+        }
+        self.plants.host_polygons = render::plant_face_polygons(self);
+        self.plants.host_polygons.extend(actors);
+        for _ in 0..steps {
+            // Both canopies see the other as it stood before either paid
+            // for growth this second.
+            let grass_shade = self
+                .evergreen
+                .as_ref()
+                .and(self.soil.as_ref())
+                .map(|soil| grass::residents::tissue_polygons(&self.plants.plants.observe(), soil))
+                .unwrap_or_default();
+            if let Some(soil) = self.soil.as_ref() {
+                let world = arena::canonical_world(
+                    &self.active_event,
+                    self.duck_visit.is_some(),
+                    &self.arena,
+                );
+                let transparent: Vec<_> = world
+                    .into_iter()
+                    .flat_map(|w| w.collider_ids())
+                    .filter(|id| id.entity.value() == grass::SOIL_PHYSICS_ID)
+                    .collect();
+                let geometry = world.map(|w| w.query_snapshot());
+                let host = self.plants.host_polygons.len();
+                if let (Some(tree), Some(world)) = (&self.evergreen, self.arena.world()) {
+                    self.plants
+                        .host_polygons
+                        .extend(tree.foliage(world).into_iter().map(|(_, p)| p));
+                }
+                self.plants
+                    .tick(soil, geometry.as_ref(), &transparent, Vec::new());
+                self.plants.host_polygons.truncate(host);
+            }
+            if let Some(tree) = &mut self.evergreen {
+                tree.tick(
+                    self.arena.held_mut(arena::Owner::Evergreen).unwrap(),
+                    &mut self.plants,
+                    self.soil.as_ref(),
+                    grass_shade,
+                );
+            }
+        }
     }
     pub fn soil(&self) -> Option<&grass::SoilHabitat> {
         self.soil.as_ref()
@@ -1316,7 +1350,9 @@ impl ClockState {
 
     /// The run's arena as Clock's state publishes it.
     pub fn arena_state(&self) -> engine_common::ClockArenaState {
-        self.arena.state()
+        let mut state = self.arena.state();
+        state.evergreen = self.evergreen.as_ref().map(evergreen::Evergreen::summary);
+        state
     }
 
     /// Timings and populations from this tick's arena step, or none on a
@@ -2810,8 +2846,24 @@ impl ClockState {
                 .expect("the chess visit's claim keeps a world");
             visit.drive(world);
         }
+        if let Some(tree) = &mut self.evergreen {
+            tree.water(
+                self.arena.held_mut(arena::Owner::Evergreen).unwrap(),
+                Self::event_water(self.active_event.as_ref()),
+            );
+        }
         // The arena's one rigid step this tick, whoever holds it.
         self.arena.step(events::duck::DT);
+        let tree_left = self.evergreen.as_mut().is_some_and(|tree| {
+            tree.observe(
+                self.arena.held_mut(arena::Owner::Evergreen).unwrap(),
+                layout,
+            )
+        });
+        if tree_left {
+            self.evergreen = None;
+            self.arena.release(arena::Owner::Evergreen);
+        }
         if let Some(spider) = &mut self.spider {
             spider.observe();
         }
@@ -2840,7 +2892,7 @@ impl ClockState {
         if self.spider_visit.as_ref().is_some_and(|visit| visit.done()) {
             self.finish_spider_visit();
         }
-        if fixture_left {
+        if fixture_left || tree_left {
             self.sync_event_schedule();
         }
         self.update_crow(true);
@@ -3245,6 +3297,7 @@ impl Scenario for ClockScenario {
             duck_visit: None,
             arena: arena::ClockArena::default(),
             arena_fixtures: Vec::new(),
+            evergreen: None,
             spider: None,
             spider_visit: None,
             spider_accounting: spider::SpiderAccounting::default(),
@@ -3268,6 +3321,11 @@ impl Scenario for ClockScenario {
             font_rotation_pending: false,
         };
         let layout = Layout::new(state.aspect_ratio());
+        if state.config.arena_fixture == arena_fixture::FixtureStart::Evergreen {
+            state
+                .admit_evergreen()
+                .expect("the grown evergreen fits an empty room");
+        }
         for balls in state.config.arena_fixture.owners(layout) {
             state
                 .admit_arena_fixture(&balls)

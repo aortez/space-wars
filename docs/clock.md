@@ -6435,13 +6435,13 @@ Its module comment states the rules, and `arena_contract.rs` holds them:
   the board, one fixed body that stands on the floor, for the duck that
   carries it and for the crow that flies in to play
   ([above](#chess-board-405)). Residents keep it for the rest of the
-  run: retained soil, and the development arena fixtures. The first claim
+  run, including retained soil and the [evergreen](#an-evergreen-on-the-left-bank). The first claim
   builds the world and the last to let go takes it away. Each owner's bodies
   take identities from its own ranges in `arena::ids::canonical`, and an owner
   that lets go takes only those. The world pulls at the world scale's
   18 m/s², and the solver's length unit stays at 1 m across handoffs and resizes.
 - **Claims are bounded.** Each owner declares a budget of bodies, colliders
-  and joints. The arena holds at most **289 bodies / 321 colliders** and one
+  and joints. Before any tree reservation the ordinary arena holds at most **289 bodies / 321 colliders** and one
   joint, the spider's line: a visit, the largest event, a crow visit, a
   stranded spaceling, a visit to the chess board, soil and one fixture together, so
   everything Clock ships fits. A crow visit's room is four crows' bodies and their 24 perches
@@ -6495,8 +6495,10 @@ Beside a stranded spaceling and the crow, the two fixture owners
 third would not.
 Standalone Falling, Explosion and Coins still step worlds of their own, so
 their bodies meet residents only once a player joins and the arena adopts that
-world. Falling begun beside a stranded spaceling is not standalone: its bars
-fall in the arena and meet the residents.
+world. With a tree present, Falling moves its loose pieces into the tree's
+world to preserve the joints and their accumulated damage. When Falling
+begins beside a stranded spaceling its bars fall in the arena and meet
+the residents.
 Clock's state publishes all of this in its
 [`arena` object](#public-controls-and-synchronized-captures) and each event's
 `blocked_by_arena`, and `clock trigger` fails an event the arena would refuse
@@ -6568,11 +6570,101 @@ Known limits:
 - A declined resize lasts until a resize the residents fit, or until they leave.
 - Standalone Falling, Explosion and Coins meet residents only after a player joins.
 - While an event simulates apart from the arena (standalone Falling,
-  Explosion, Coins, Meltdown or Aquarium, or Rain's floats), plants, the ceiling's
-  light and soil delivery see only that event's world, if it has one. A
-  fixture's balls neither crush plants nor block light or soil meanwhile. Soil,
-  the one resident Clock ships, is unaffected, because those checks treat it
-  separately.
+  Explosion, Coins, Meltdown or Aquarium, or Rain's floats), the floor plants,
+  ceiling light and soil delivery query that event's world if it has one.
+  A fixture's balls neither crush plants nor block light or soil meanwhile.
+  Soil has its own checks. The evergreen samples its own arena and the floor
+  plants' shade. Its foliage continues to shade the floor plants too.
+
+### An evergreen on the left bank
+
+Set `SPACEWARS_CLOCK_ARENA_FIXTURE=evergreen` when starting the client, then
+open Clock. This is the placement fixture for
+[#229](https://github.com/aortez/space-wars/issues/229). Ordinary starts
+leave the bank empty. The lowering entrance and snow belong to
+[#221](https://github.com/aortez/space-wars/issues/221) and
+[#230](https://github.com/aortez/space-wars/issues/230).
+
+```sh
+SPACEWARS_CLOCK_ARENA_FIXTURE=evergreen cargo run --release -p engine-client
+# From a second terminal
+spacewars-cli clock state --json
+```
+
+![The tree standing on its root ball beside the Clock face](screenshots/clock/evergreen-picade.png)
+
+The same tree is 22 m tall including the dirt on the
+[HyperPixel](screenshots/clock/evergreen-hyperpixel.png),
+[wide](screenshots/clock/evergreen-wide.png) and
+[portrait](screenshots/clock/evergreen-portrait.png) layouts. The pictures
+show four seconds of motion with events off. The crown draws behind the lit
+digits. On a shallow display it starts in the gap between the hours. Both adapters draw the boxes where the solver put them, with the
+needles and cones carried by their branches.
+
+**What arrives.** Garden Lab grew the conifer from seed 42 to tick 600 in
+full sun. Clock validates that saved organism through `Plants::admit`.
+It starts with 28 woody roots, 54 wood segments, 36 shoots and one cone,
+all alive. The sizes sum to 56 for roots, 183 for wood, 96 for shoots and
+one for the cone. Its stored nutrients, water and energy start at
+6,422, 6,326 and 6,326 units. `arena.evergreen` reports these imports
+separately from the stores that remain and every unit spent on growth
+since arrival. It also reports age in biological seconds, last intake,
+living and retained tissue, anchors, breaks, fallen wood and immersion.
+`ClockState::evergreen()` adds the tissue graph and each part's body ID,
+pose, velocity, dimensions and mass.
+
+**What holds it up.** A cohesive 5 m by 7 m block contains the roots, one
+meter deep into the scene. It weighs 56 tonnes at 1.6 tonnes per cubic
+meter. Each root grips this moving body through Garden Lab's finite
+material connection. The block rests on the actual floor and can slide,
+tip or fall. Closing a drain adds no anchor. Only roots still in the
+block that have not pulled out take up nutrients and water. No root
+anchors to the floor beneath the block. During wet events the existing
+pool model supplies buoyancy and drag to the dirt and wood.
+
+**What changes.** The same Clock timer advances the tree and the floor
+plants, once a second or at 16× preview speed. Both see the room, ceiling
+and lamps and each other's shade before that second's growth. The conifer
+brain senses the plate's balance and each connection's load. In the dim
+room some tissue dies. Restoring light and supplies can support new paid
+growth while tissue survives. Completely dead wood retains its hinges,
+mass and any surviving root anchors. Broken branches keep their motion
+and their share of the stores. The arena still steps once per moving
+frame. A pause advances neither timer.
+
+**Limits.** One claim covers the ball, sensor plate, live wood and all
+fragments. A second admission returns `residents`, even after death.
+An occupied site returns `placement`. A resize translates the parts
+together. The whole claim is released when everything has fallen below
+the room or the run ends.
+
+| Work | Limit |
+| --- | --- |
+| Wood, including shed and detached segments | 96 bodies over the stay, with at most 96 hinges |
+| Roots | 35 cells in the ball, at most 35 anchors |
+| Shoots and cones together | 64, including retained foliage on shed wood |
+| Tissue | 195 across all pieces, with the conifer policy's own 160 limit |
+| Arena reservation | 98 bodies, 98 colliders and 131 joints, available only to this owner |
+| Light per biological second | 64 living needle tips and 64 candidate sites, in batches of up to 64 |
+| Immersion per moving frame with water | One box query per solid, at most 97 |
+
+**Reproduction.** Run the focused physics and biology tests, then the
+render checks and the idle measurement. Set `SPACEWARS_CLOCK_ARTIFACTS`
+to an output directory outside the checkout for the PNG and SVG captures.
+
+```sh
+cargo test --locked --profile ci -p scenario-clock --lib evergreen
+cargo test --locked --profile ci -p engine-client --bin engine-client -- evergreen
+cargo test --locked --profile ci -p scenario-clock --lib idle_evergreen_cost -- --ignored --nocapture --test-threads=1
+```
+
+On an AMD Ryzen 7 9800X3D workstation with Linux and Rust 1.89.0, the
+`ci` profile took a median 124 µs per Clock tick with the tree, including
+57 µs in the arena step. Bare Clock took 3.5 µs. These are the medians
+of five runs of 1,800 ticks after 120 warm-up ticks at 4∶3, Clock seed 9,
+events off. The tree runs ranged from 114 to 177 µs per tick under other
+workstation load. The test excludes rendering and says nothing about
+cabinet frame rate.
 
 ### The spider on the digits
 
@@ -6880,7 +6972,7 @@ captures, run wait and screenshot in the same SSH session; do not manually race
 the animation or sleep a guessed duration. A screenshot captures the next
 available rendered frame, not an exact simulation tick.
 
-`clock state` uses schema version **30** and reports scenario-instance revision,
+`clock state` uses schema version **33** and reports scenario-instance revision,
 event ID, lifecycle (`idle`, `active`, `cooldown`), active event kind, event-local
 phase (`falling`, `reforming`, `cycling`, `melting`, `draining`, `opening`, `running`,
 `exiting`, `resetting`, `presenting`, `sliding`, `raining`, `clearing`, `warning`, `exploding`), pause state, profile, schedule, current
@@ -7013,7 +7105,7 @@ arena's counts, claims, run totals and last step, and `clock events` shows each
 event's refusal.
 
 `clock message TEXT` requires a paused active Clock. Its raw request includes
-schema version 32, `message`, `expected_scenario_revision`, and `expected_message`.
+schema version 33, `message`, `expected_scenario_revision`, and `expected_message`.
 The CLI fetches both guards automatically; `--expect-scenario-revision` can pin
 the instance explicitly. Only the message is changed, using the latest values
 for other settings. Invalid text, a changed instance/message, an unpaused or
@@ -7030,7 +7122,7 @@ a pending trigger. `clock wait` binds to the current instance by default and
 fails if it changes. `--timeout` bounds the entire CLI operation. Structured
 failures retain the current Clock state when available, including on timeout.
 Wait predicates can combine lifecycle, kind, phase, event ID, and minimum phase
-tick. A raw `clock trigger` request must include schema version 32, `event`
+tick. A raw `clock trigger` request must include schema version 33, `event`
 (`falling`, `color-cycle`, `meltdown`, `duck`, `marquee`, `digit-slide`, `rain`, `crow`, `explosion`, `aquarium`, `cell-swap`, `grass`, `slot-machine`, `spider`, `coins`, `tanks`, or `chess`), `expected_scenario_revision`, and
 `expected_event_id`. Unknown events, missing guards, and old schemas are rejected.
 

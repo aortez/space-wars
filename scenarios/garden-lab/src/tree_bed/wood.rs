@@ -552,12 +552,61 @@ fn untangle(dead: &[Dead], lying: &[Option<Lying>], tangle: u64) -> Vec<(usize, 
 
 /// A wood tissue's segment as its cells and what grows on it shape it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Shape {
-    length: f32,
-    width: f32,
-    rest: (Vec2, f32),
-    mass: ColliderMassProperties,
-    sail: f32,
+pub struct Shape {
+    pub length: f32,
+    pub width: f32,
+    pub rest: (Vec2, f32),
+    pub mass: ColliderMassProperties,
+    pub sail: f32,
+}
+
+/// A wood segment's box and inertia, including the shoots and cones on it.
+/// The host places its meter cells in the resting tree's coordinate frame.
+pub fn wood_shape(
+    at: impl Fn([i32; 2]) -> Vec2,
+    t: &Tissue,
+    parent: &Tissue,
+    on: &[&Tissue],
+) -> Shape {
+    let (from, to) = (at(parent.cell), at(t.cell));
+    let axis = to - from;
+    let length = axis.length();
+    let width = 0.5 * f32::from(t.size).sqrt();
+    let rest = ((from + to) * 0.5, axis.y.atan2(axis.x) - FRAC_PI_2);
+    let own = engine_material::WOOD.density * width * width * length;
+    let mut parts = vec![(
+        own,
+        Vec2::ZERO,
+        own * (length * length + width * width) / 12.0,
+    )];
+    let mut sail = 0.0;
+    for c in on {
+        let (per_size, sail_per_size) = match c.role {
+            Role::Shoot => (NEEDLE_MASS, NEEDLE_SAIL),
+            Role::Cone => (CONE_MASS, CONE_SAIL),
+            _ => continue,
+        };
+        let at = (at(c.cell) - rest.0).rotate_radians(-rest.1);
+        parts.push((per_size * f32::from(c.size), at, 0.0));
+        sail += sail_per_size * f32::from(c.size);
+    }
+    let mass: f32 = parts.iter().map(|p| p.0).sum();
+    let center = parts.iter().fold(Vec2::ZERO, |sum, p| sum + p.1 * p.0) / mass;
+    let inertia = parts
+        .iter()
+        .map(|&(m, at, own)| own + m * (at - center).length_squared())
+        .sum();
+    Shape {
+        length,
+        width,
+        rest,
+        mass: ColliderMassProperties {
+            center,
+            mass,
+            inertia,
+        },
+        sail,
+    }
 }
 
 /// A tissue and every tissue that grew from it, nearest first.
@@ -635,45 +684,7 @@ impl TreeBed {
     /// from and its own cell, and its mass in its body's frame: a square beam
     /// of its wood, and each needle and cone on it at its own cell.
     fn shape(&self, t: &Tissue, parent: &Tissue, on: &[&Tissue]) -> Shape {
-        let (from, to) = (self.at(parent.cell), self.at(t.cell));
-        let axis = to - from;
-        let length = axis.length();
-        let width = 0.5 * f32::from(t.size).sqrt();
-        let rest = ((from + to) * 0.5, axis.y.atan2(axis.x) - FRAC_PI_2);
-        let own = engine_material::WOOD.density * width * width * length;
-        let mut parts = vec![(
-            own,
-            Vec2::ZERO,
-            own * (length * length + width * width) / 12.0,
-        )];
-        let mut sail = 0.0;
-        for c in on {
-            let (per_size, sail_per_size) = match c.role {
-                Role::Shoot => (NEEDLE_MASS, NEEDLE_SAIL),
-                Role::Cone => (CONE_MASS, CONE_SAIL),
-                _ => continue,
-            };
-            let at = (self.at(c.cell) - rest.0).rotate_radians(-rest.1);
-            parts.push((per_size * f32::from(c.size), at, 0.0));
-            sail += sail_per_size * f32::from(c.size);
-        }
-        let mass: f32 = parts.iter().map(|p| p.0).sum();
-        let center = parts.iter().fold(Vec2::ZERO, |sum, p| sum + p.1 * p.0) / mass;
-        let inertia = parts
-            .iter()
-            .map(|&(m, at, own)| own + m * (at - center).length_squared())
-            .sum();
-        Shape {
-            length,
-            width,
-            rest,
-            mass: ColliderMassProperties {
-                center,
-                mass,
-                inertia,
-            },
-            sail,
-        }
+        wood_shape(|cell| self.at(cell), t, parent, on)
     }
 
     /// A segment for wood `t` grown from `parent`, with `on` growing on it.

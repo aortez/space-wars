@@ -41,7 +41,7 @@ mod tanks;
 const BACKGROUND_LAYER: i32 = 0;
 pub(crate) const ARENA_LAYER: i32 = 1;
 pub(crate) const GLOW_LAYER: i32 = 2;
-const INACTIVE_CELL_LAYER: i32 = 3;
+pub(crate) const INACTIVE_CELL_LAYER: i32 = 3;
 pub(crate) const ACTIVE_CELL_LAYER: i32 = 4;
 pub(crate) const LABEL_LAYER: i32 = 5;
 /// Tanks' shells and their bursts, in front of the face and its AM/PM label.
@@ -335,6 +335,9 @@ fn compose(state: &ClockState) -> RenderFrame {
     }
     if let Some(visit) = &state.chess_visit {
         chess::render(&mut frame, visit, &state.chess);
+    }
+    if let (Some(tree), Some(world)) = (&state.evergreen, state.arena.world()) {
+        tree.draw(world, &mut frame);
     }
     for fixture in state.arena_fixtures() {
         for ball in &fixture.balls {
