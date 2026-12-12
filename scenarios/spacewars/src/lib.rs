@@ -3339,8 +3339,8 @@ fn resolve_physics_collisions(
                 );
             }
             (MechanicalEntity::Tank(entity), MechanicalEntity::Debris(debris_id)) => {
-                // A shell's hit on a tank is its shot's. Any other debris
-                // costs a tank only what its contact charges price.
+                // The shot already charged the tank's armor in delivery
+                // order. The contact still supplies the sparks.
                 let Some(&debris_index) = debris_indices.get(&debris_id) else {
                     continue;
                 };
@@ -3348,20 +3348,12 @@ fn resolve_physics_collisions(
                 if shell.kind != DebrisKind::Shell {
                     continue;
                 }
-                let Some(damage) = shots::charged(state, debris_id, MechanicalEntity::Tank(entity))
-                else {
+                if shots::charged(state, debris_id, MechanicalEntity::Tank(entity)).is_none() {
                     continue;
-                };
+                }
                 let Some(id) = state.physics.tanks.by_entity(entity) else {
                     continue;
                 };
-                let hit = tanks::TankDamage {
-                    tick: state.tick + 1,
-                    cause: tanks::TankDamageCause::Round,
-                    amount: damage,
-                    source: shell.side(),
-                };
-                state.physics.tanks.damage(id, hit);
                 // Its sparks keep the old shell's size, set by how fast it
                 // closed.
                 let Some((position, allegiance)) =

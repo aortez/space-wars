@@ -664,8 +664,9 @@ none of their rounds, and all survive. Scene by scene, a guard:
   has no target once the ship has climbed out of range;
 - `choice`: fights the open opponent first, holds its fire at the one beside a
   friend, and strikes that one once the friend has gone;
-- `occlusion`: fires only while its opponent is in sight, and keeps it briefly
-  once it hides;
+- `occlusion` fires only while its opponent is in sight and remembers it
+  briefly once it hides. With the shared armor the opponent leaves after
+  the second hit, before a third would destroy it.
 - `pursuit`: drives a short way and strikes an opponent that began beyond its
   horizon;
 - `gap`: stops short of a gap on the way to such an opponent, still standing;

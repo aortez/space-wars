@@ -208,7 +208,7 @@ impl Duel {
                 elevation: 50.0_f32.to_radians(),
                 speed: 32.0,
                 facing: if index == 0 { 1.0 } else { -1.0 },
-                health: 100.0,
+                health: engine_rapier::tank::FULL_HEALTH,
                 armor: armor::armor(),
                 next_shot: if config.course.is_some() {
                     u64::MAX

@@ -25,7 +25,7 @@ use crate::{
     },
 };
 
-pub const GUARD_FIXTURE_VERSION: &str = "planetary-guard-240-v3";
+pub const GUARD_FIXTURE_VERSION: &str = "planetary-guard-240-v4";
 /// The steps each scene takes, once built, before its guards begin.
 const WARMUP_STEPS: usize = 60;
 const GOVERNMENT: Allegiance = Allegiance::INITIAL_GOVERNMENT;
@@ -80,7 +80,9 @@ const WEAK_CHARGE: f32 = 0.8;
 const MOVE_OFF_STEP: usize = 600;
 const FRIEND_GOES_STEP: usize = 1500;
 const COMES_OUT_STEP: usize = 240;
-const GOES_BACK_STEP: usize = 780;
+// Hide again between the second and third hits. The third now
+// exhausts the shared armor, leaving no live opponent to remember.
+const GOES_BACK_STEP: usize = 540;
 /// How often the harried guard's tank is knocked, and its opponents move on to
 /// their next places.
 const KNOCK_STEPS: usize = 200;

@@ -55,19 +55,18 @@ game builds its regions from them:
 | Game | Body | Material | Amount | Details |
 | --- | --- | --- | --- | --- |
 | Spacewars | ship, escape pod and rover hulls | hull, with toughness 7,800 for a ship and 12,000 for a pod | plate 0.2 deep around the collision shape's perimeter | [Spacewars bodies](material-sources.md#spacewars-bodies) |
-| Spacewars | tank | armor, with toughness 13,000 | plate 0.2 deep around the chassis's 11.2 perimeter, 2 into the screen | [Spacewars bodies](material-sources.md#spacewars-bodies) |
 | Spacewars | pilot on foot | soft tissue, with toughness 35,000 | the pilot's capsule | [Spacewars bodies](material-sources.md#spacewars-bodies) |
 | Spacewars | asteroid, chip and breakup fragment | rock, with toughness 1,750 | what the body weighed when made | [Spacewars bodies](material-sources.md#spacewars-bodies) |
 | Spacewars | cannon shell | shell | what the shell weighed when fired | [Spacewars bodies](material-sources.md#spacewars-bodies) |
 | Spacewars | sun and planets | rock that nothing wears | a half-space | [Spacewars host](material-contact-charges.md#spacewars-host-330) |
-| Scorched and Clock | tank | armor | 3.744: plate 0.2 deep around the rigid hull's 9.36 perimeter, 2 into the screen, on both running gears | [Scorched tanks](material-sources.md#scorched-tanks) |
+| Scorched, Clock and Spacewars | tank | armor | 3.744 m³ of plate shared by the hull and wheels | [Scorched tanks](material-sources.md#scorched-tanks) and [Spacewars bodies](material-sources.md#spacewars-bodies) |
 | Scorched and Clock | terrain | rock that nothing wears | a half-space | [Scorched host](material-contact-charges.md#scorched-host-331) |
 
 Contact charges also take the radius each surface meets others with. A
-Spacewars hull's is 1 and a Scorched hull's 0.5, both estimates. A pilot meets
-others with its capsule's radius, a rover's or a Spacewars tank's bodies with
-their wheels' 0.75, a Scorched wheel with its own 0.65, and debris with its own
-radius.
+ship's hull uses 1 m and a tank's hull 0.5 m, both estimates. Each tank
+wheel uses its own radius, 0.75 m in Spacewars and 0.65 m in Scorched.
+A pilot uses its capsule's radius, each rover body its wheels' 0.75 m,
+and debris its own radius.
 
 The weapons:
 

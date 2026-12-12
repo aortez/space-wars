@@ -21,7 +21,9 @@ use engine_rapier::world::loading::charges::{
 use engine_rapier::world::loading::{
     CaptureConfig, ContactSource, EpisodeId, EpisodeTransition, RegionId, RegionToken,
 };
-use engine_rapier::world::{BodyId as PhysicsBodyId, ColliderId, PhysicsId, PhysicsWorld};
+use engine_rapier::world::{
+    BodyId as PhysicsBodyId, BodyRole, ColliderId, PhysicsId, PhysicsWorld,
+};
 use integrity::{HealthMap, THICKNESS};
 use physics::SpacewarsPhysics;
 use shots::Bodies;
@@ -377,8 +379,9 @@ impl Side {
 }
 
 impl Surfaces<'_> {
-    /// What stands behind the body whose entity value is `key`, if anything.
-    fn side(&self, key: u64) -> Option<Side> {
+    /// What stands behind the body bound to this contact, if anything.
+    fn side(&self, source: ContactSource) -> Option<Side> {
+        let key = entity(source);
         let rock = |radius| Side {
             health: None,
             radius,
@@ -412,7 +415,12 @@ impl Surfaces<'_> {
             MechanicalEntity::Rover(_) => {
                 Some(body(health?, physics::spacewars_rover_spec().wheel_radius))
             }
-            MechanicalEntity::Tank(_) => Some(body(health?, physics::tank_spec().wheel_radius)),
+            MechanicalEntity::Tank(_) => {
+                let role = BodyRole::new(source.region.id.part);
+                let radius =
+                    engine_rapier::tank::contact_radius(role, physics::tank_spec().wheel_radius);
+                Some(body(health?, radius))
+            }
             MechanicalEntity::Debris(id) => {
                 let radius = self.bodies.debris(id)?.radius.max(MIN_DEBRIS_RADIUS);
                 Some(body(health?, radius))
@@ -463,7 +471,7 @@ impl Surfaces<'_> {
                 outcome, protected, ..
             } => {
                 hit.health = [0, 1].map(|at| {
-                    self.side(entity(sources[at]))
+                    self.side(sources[at])
                         .and_then(|side| side.health)
                         .map_or(0.0, |(map, _)| map.health(outcome.consumed[at]))
                 });
@@ -482,7 +490,7 @@ impl Surfaces<'_> {
 impl ContactSurfaces for Surfaces<'_> {
     fn surface(&self, source: ContactSource) -> Option<ContactSurface> {
         let key = entity(source);
-        let side = self.side(key)?;
+        let side = self.side(source)?;
         let radius = Some(side.radius);
         let Some((map, health)) = side.health else {
             return Some(ContactSurface {
@@ -506,7 +514,7 @@ impl ContactSurfaces for Surfaces<'_> {
     }
 
     fn protected(&self, source: ContactSource) -> bool {
-        self.side(entity(source)).is_some_and(|side| side.shielded)
+        self.side(source).is_some_and(|side| side.shielded)
     }
 }
 
@@ -565,8 +573,15 @@ pub(super) fn wear_tanks(state: &mut SpacewarsState) {
         ..
     } = state;
     for hit in contact_hits.iter().filter(|hit| hit.unpriced.is_none()) {
-        for (&entity, &amount) in hit.entities.iter().zip(&hit.health) {
+        for (at, &entity) in hit.entities.iter().enumerate() {
             if let Some(id) = physics.tanks.by_entity(entity) {
+                // On failure take all remaining health, even when several
+                // charges in this step rounded separately.
+                let amount = if hit.failed[at] {
+                    tanks::TANK_HEALTH
+                } else {
+                    hit.health[at]
+                };
                 let damage = TankDamage {
                     tick: *tick + 1,
                     cause: TankDamageCause::Contact,

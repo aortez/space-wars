@@ -270,6 +270,15 @@ step. For [#331](https://github.com/aortez/space-wars/issues/331) it delivers
 their sources through the pure API rather than `Weapons`, and each tank's armor
 is one region the duel keeps.
 
+Scorched Earth, Clock and Spacewars take their armor from
+`engine_rapier::tank` ([#766](https://github.com/aortez/space-wars/issues/766)).
+Scorched's original hull perimeter of 9.36 m sets the plate quantity for
+all three. The plate is 0.2 m deep and extends 2 m into the screen. That
+gives 3.744 m³ of reference armor, with capacity 37,440. The chassis and
+both wheels share those 100 points of health. The collision shapes still
+determine where a hit lands, so the two chassis can receive different
+amounts of work from the same shot.
+
 - A shell that strikes a tank is measured with `projectile_impact` and charges
   that tank's armor with its hit. A shell that strikes anything else reports its
   energy as unmodeled.
@@ -310,7 +319,7 @@ around its collision shape's perimeter.
 | Cannon shell | shell | what the shell weighed when fired | 375 for a round, or 4,712 for a classic shell, for 1 health | 375 or 4,712 |
 | Tank's round | shell | the shared cannon's casing, 0.025 | 75, for 1 health | 75 |
 | Rover hull | hull | plate around the chassis's 11.2 perimeter, 2 deep | 8,960, for 25 health | 358.4 |
-| Tank armor | tank armor | plate around the chassis's 11.2 perimeter, 2 deep | 58,240, for 100 health | 582.4 |
+| Tank armor | armor | [Scorched's plate](#scorched-tanks), 3.744 m³ | 37,440, for 100 health | 374.4 |
 
 The game still stores health, and a body's region is a view of it: the
 region's integrity is the body's health over its full health. Contacts, solar
@@ -338,8 +347,8 @@ energy would need ([#246](https://github.com/aortez/space-wars/issues/246)).
   weigh more than its body. A hit takes the body's mass from the physics, not
   from the region.
 
-The ship hull, the pod hull, tank armor and asteroid rock are the reference
-hull, armor and rock with only their toughness raised. The match tests'
+The ship hull, the pod hull and asteroid rock are the reference
+hull and rock with only their toughness raised. The match tests'
 fixture sets it: a still target, struck every two seconds by a supplied round
 closing at 300. There a round fails a fresh ship's hull on the 4th hit, a fresh
 pod's on the 2nd and a pilot on foot on the 1st, the survival #330 set. In
@@ -360,27 +369,18 @@ toughness raised, for the laser, as [Lasers as beams](#lasers-as-beams) says.
 - **Estimates.** The rover keeps the reference hull, and a round still
   destroys one. The plate depths and the depths into the screen are estimates
   from each body's size, which the toughness absorbs.
-- **Tank armor.** A tank's armor is plate 0.2 deep around its chassis, as a
-  hull's is, in the reference armor with only its toughness raised
-  ([#238](https://github.com/aortez/space-wars/issues/238)). A round shoves a
-  tank about 13 u/s, so the fixture holds the tank still before each round.
-  There each round costs a fresh tank 14.14, and the 8th fails it, twice a
-  ship's 4. At the reference armor's toughness a round costs 18.38, and the
-  6th fails it. A round's work grows with the depth of plate behind the face
-  it strikes, and a beam's does not, so the laser fails a tank in 9.33 seconds
-  from 40 units off, sooner than a ship's 13.87. Armor is twice as strong as
-  planet rock, so the rock gives way first. A tank's settling, driving and
-  braking cost it nothing, and neither does a bump from another tank or a hop
-  that lands at up to 16 u/s. Thrown down onto the planet at 50 u/s, a tank
-  loses 12.89. A tank weighs about what a ship does, four times what it
-  weighed at a rover's weight, when a round cost it 13.19 and that landing
-  1.99: it lands with four times the energy, and a round moves it less, which
-  leaves more of the round's energy to wear its armor. A tank's shell costs it
-  a little less, since the shell's burst pays for its push on a heavier tank
-  with more of that tank's share and leaves less to wear its armor: the tank
-  fixture's lobs cost 22.07 and 21.75 where they cost 22.30 and 21.98. A tank
-  whose armor fails breaks into six breakup fragments, which share its bodies'
-  mass and so carry its momentum.
+- **Tank armor.** In the match fixture the tank is held still before
+  each round. A fresh tank loses 21.99 health per hit and breaks up on
+  the fifth hit. A ship in the same test breaks up on the fourth.
+  The previous Spacewars tank carried 4.48 m³ at toughness 13,000, with
+  capacity 58,240. It lost 14.14 health per hit and broke up on the eighth.
+  The change in capacity alone accounts for the difference. This test
+  still uses Spacewars' 4.4 m chassis.
+- **Landings.** Armor is twice as strong as planet rock, so the rock gives
+  way first. Settling, driving, braking, bumping another tank and landing
+  from hops at up to 16 m/s cost the tank nothing. A hard landing at
+  50 m/s costs 20.05 health, up from 12.89. When the armor fails, six
+  fragments share the bodies' mass and carry their momentum.
 
 ### Cannon shells as shots
 
@@ -440,9 +440,11 @@ circles only while a payload flies, so lasers and other shells meet them as
 they did.
 
 - A body's share costs it health through its region's `HealthMap`, where a
-  shot's hit is charged. A tank takes it as a round's hit, naming the side
-  whose round it was: the player whose ship fired it, or the side of the tank
-  that did. In a match, a pod or a pilot on foot takes it as a missile's hit
+  shot's hit is charged. A tank takes the impact and then the burst in the
+  order the material model delivers them. When a charge exhausts the armor
+  it takes all the remaining health, so rounding the two parts cannot leave
+  a tank alive. Each hit names the side that fired the round. In a match,
+  a pod or a pilot on foot takes it as a missile's hit
   unless ejection protection covers it. A match records it as the shell's hit
   on a ship, a pod or a pilot on foot, unless the shell struck that body
   directly, which the match recorded already.
@@ -501,8 +503,8 @@ keep their old size.
     3.7 in the old laser.
   - Rock takes 0.64 times the old damage from each pulse, so an asteroid lasts
     about 1.6 times as long in the beam.
-  - A tank's armor holds 582.4 work per point of health, so a tank 40 units
-    off lasts 9.33 seconds in the beam.
+  - Each point of tank health stands for 374.4 work. A tank 40 m
+    away lasts 6 seconds in the beam, down from 9.33 seconds.
   - A round's 1 health stands for 375, so the beam destroys one about as fast
     as the old laser did: in 1 tick from 40 units off and 10 from 300, where
     the old laser took 2 and 12. A classic shell's stands for 4,712, so the

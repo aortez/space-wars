@@ -75,6 +75,10 @@ with the velocity the hull gives the pivot, its spin as well as its motion.
 ## Armor and shells
 
 A tank's health is the integrity of one armor region, on a 0 to 100 scale.
+Scorched, Clock and Spacewars take that region from `engine_rapier::tank`.
+The hull and both wheels draw on its 37,440 capacity. The
+[armor comparison](design/material-sources.md#spacewars-bodies) records
+how much longer Spacewars' previous armor lasted.
 Shells charge it through the [material laws](design/material-damage.md) as
 [weapon sources](design/material-sources.md#scorched-tanks), which replaced
 the rule of `42 × (1 − d / 6)` health within six units of a tank's middle in
