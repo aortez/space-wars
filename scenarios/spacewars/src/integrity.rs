@@ -2,7 +2,8 @@
 //!
 //! Each body a weapon can harm has a region of material: a ship's hull, an
 //! escape pod's hull, a pilot on foot, a piece of rock, a shell, a rover's
-//! hull and a tank's armor. The game still stores each body's health, and the
+//! hull, a tank's armor and a base frame. A base stores its region directly.
+//! For other bodies the game still stores health, and the
 //! region is a view of it: the region's integrity is the body's health over
 //! its full health. So the rules that change health, such as contacts, solar
 //! heat, repairs and rebuilding, change the region with it. Debris breaks by
@@ -103,6 +104,15 @@ pub const ASTEROID_ROCK: Material = Material {
     ..ROCK
 };
 
+/// Structural panels in the basic base. One metre into the screen, so
+/// the represented mass matches the compound collider mass.
+pub const BASE_FRAME: Material = Material {
+    name: "base frame",
+    density: 2.4,
+    toughness: 225.0,
+    ..HULL
+};
+
 /// A body's material at full health, and the health that stands for it. A hull
 /// region is the plate a weapon can harm, which can weigh more than its body:
 /// a hit takes the body's mass from the physics, not from the region.
@@ -116,6 +126,17 @@ pub struct HealthMap {
 }
 
 impl HealthMap {
+    /// One region across all six beams, including both pads. The percentage
+    /// is a display scale. The persistent state lives in the region itself.
+    pub fn base_frame() -> Self {
+        Self {
+            material: BASE_FRAME,
+            section: Section::new(1.0, bases::BEAM),
+            volume: bases::PARTS.iter().map(|p| 4.0 * p.half.x * p.half.y).sum(),
+            full_health: 100.0,
+        }
+    }
+
     /// A ship's hull: plate around the open-winged hull, more of it the more
     /// health the ship is built with.
     pub fn ship_hull(full_health: f32) -> Self {

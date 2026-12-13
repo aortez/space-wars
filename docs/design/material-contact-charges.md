@@ -354,18 +354,20 @@ those of the rule above in
 
 `scenarios/spacewars/src/contact_charges.rs` is Spacewars' host, and every
 game world has it on. It lists each step's impacts, as priced, in
-`SpacewarsState::contact_hits`, and it charges asteroids and tanks for theirs.
-Every other body keeps today's contact damage: what charges price for ships,
-pods, pilots and rovers is listed and not charged. That is a gameplay policy,
-and the probe below gives its reasons.
+`SpacewarsState::contact_hits`, and it charges asteroids, tanks and physical
+bases for theirs. Ships, pods, pilots and rovers keep their existing contact
+damage rules. The probe below gives the reasons. It predates
+[physical base damage](../spacewars-terrain.md#base-integrity-and-destruction-243).
 
 - **Regions.** Each body a crash can harm, or that a crash strikes, has a
   region: a ship or a pod, a pilot on foot, each of a rover's or a tank's
-  three bodies, an asteroid, the sun and each planet. Every collider of such a
+  three bodies, an asteroid, a base, the sun and each planet. Every collider of such a
   body is bound to its region, sensors included, which never touch. A landing
-  foot is a patch of its own. Shells, chips, breakup fragments, wreckage,
-  loose terrain and the universe's boundary have no region, so none of their
-  contacts is priced.
+  foot is a patch of its own. A base shares one patch across its six solids.
+  While any base is live the host binds chips and breakup fragments, including
+  base wreckage. It prices their impacts only against bases, filtering pairs
+  before dividing the available work. Shells deliver their own work. Loose
+  terrain and the universe's boundary have no region.
 - **Binding.** Before each step the host binds each unbound collider of such
   a body: a new body's, or one whose colliders were replaced. A sortie's wing
   sweep replaces a ship's colliders, and its region outlives them. Removing a
@@ -392,9 +394,12 @@ and the probe below gives its reasons.
 - **Shielding.** The sun and the planets are always shielded. So are a pod
   and a pilot outside a match, priced at full health since only a match
   harms them, and a pod or a pilot under ejection protection.
-- **Supports** go unpriced. The host never calls `charge_contact_supports`,
-  so the steady load of a ship, pod, pilot, rover or tank resting on a planet
-  costs nothing, and only impacts are listed.
+- **Supports.** Since #243 the host calls `charge_contact_supports` for pairs
+  involving a base. It skips sustained loads for a base on a step with a
+  fresh impact or shell impulse, since a resting pad can transmit that same
+  impulse. This also skips unrelated steady loads on that base for the step.
+  Only the base takes sustained wear. `base_damage()` lists the work it
+  actually lost, including any steady loads, after earlier deliveries.
 - **Ejection.** The hit that kills a ship throws its escape pod at the hit's
   damage as a speed along it. That kick is a game rule outside the ledger: a
   weapon's source charged the hull only for what it delivered, and the pod's

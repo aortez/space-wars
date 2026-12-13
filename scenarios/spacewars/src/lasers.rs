@@ -99,7 +99,7 @@ pub(super) fn fire(
         ..
     } = state;
     // One view for every beam, so two beams on one body share what it has.
-    let mut bodies = Bodies::new(ships, debris, rovers, tanks, exposed);
+    let mut bodies = Bodies::new(ships, debris, rovers, tanks, exposed, &physics.bases);
     let mut fired = Vec::new();
     for (shooter, beam) in beams {
         let length = beam.length();
@@ -121,6 +121,14 @@ pub(super) fn fire(
                     ..
                 } => {
                     // The body is slot 0 of a deposit.
+                    if let Some(id) = bases::BaseId::of_entity(key) {
+                        physics.bases.charge(
+                            id,
+                            state.tick + 1,
+                            bases::DamageSource::Laser { shooter },
+                            outcome.consumed[0],
+                        );
+                    }
                     health += bodies
                         .health(key)
                         .map_or(0.0, |(map, _)| map.health(outcome.consumed[0]));

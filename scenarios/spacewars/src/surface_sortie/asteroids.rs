@@ -5,8 +5,8 @@
 use super::*;
 use engine_common::{MaterialAsteroidSettings, MaterialAsteroidSeverity};
 
-const MAX_LIVE: usize = 24;
-const MAX_AGE_TICKS: u64 = 30 * 60;
+pub(crate) const MAX_LIVE: usize = 24;
+pub(crate) const MAX_AGE_TICKS: u64 = 30 * 60;
 const MAX_EDITS_PER_STEP: usize = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -234,7 +234,7 @@ impl AsteroidPressure {
         if random_unit_f32(&mut rng) >= dt / o.settings.interval_seconds as f32 {
             return;
         }
-        if self.active.len() >= MAX_LIVE {
+        if self.active.len() + world.physics.bases.wreck_count() >= MAX_LIVE {
             o.skipped_at_capacity += 1;
             return;
         }

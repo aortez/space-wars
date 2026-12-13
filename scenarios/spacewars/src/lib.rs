@@ -707,6 +707,7 @@ pub enum LaserTarget {
     Spaceling(usize),
     Rover(u64),
     Tank(tanks::TankId),
+    Base(bases::BaseId),
     Debris(usize),
     Body(BodyId),
     TerrainFragment(u64),
@@ -1540,6 +1541,10 @@ impl SpacewarsScenario {
         handle_ship_deaths_with_surface_pilots(state, surface_pilots);
 
         let lifecycle_started = Instant::now();
+        state
+            .physics
+            .bases
+            .begin_step(state.tick, &mut state.debris);
         // The tanks fire once the world holds the bodies of just what the
         // game holds, so nothing that has left the game stands in a barrel.
         // Their guards aim them first, against the same world. Their rounds
@@ -1614,7 +1619,7 @@ impl SpacewarsScenario {
         let collision_started = Instant::now();
         let debris_masses = DebrisMasses::before_damage(&state.debris);
         let price_started = Instant::now();
-        contact_charges::price(state, surface_pilots);
+        let base_charges = contact_charges::price(state, surface_pilots);
         let mut contact_price_time = price_started.elapsed();
         update_ship_lasers(state, dt);
         state.laser_hits = resolve_laser_hits(state, surface_pilots);
@@ -1640,6 +1645,12 @@ impl SpacewarsScenario {
         let wear_started = Instant::now();
         contact_charges::wear_asteroids(state);
         contact_charges::wear_tanks(state);
+        for charge in base_charges {
+            state
+                .physics
+                .bases
+                .charge(charge.id, state.tick + 1, charge.source, charge.work);
+        }
         contact_price_time += wear_started.elapsed();
         surface_sortie::solar::apply_damage(state, surface_pilots, dt);
         surface_sortie::match_rules::apply_heat(state, surface_pilots, dt);
@@ -1654,6 +1665,7 @@ impl SpacewarsScenario {
         surface_sortie::impact::record_contacts(state, surface_pilots);
 
         spawn_debris_breakup_fragments(state);
+        state.finish_base_damage(&mut lifecycle);
         let collision_time = collision_started.elapsed();
         remove_finished_debris(state);
         update_particles(state, dt);
@@ -2383,7 +2395,10 @@ fn resolve_laser_hits(
                 };
                 LaserTarget::Debris(debris)
             }
-            Some(MechanicalEntity::World | MechanicalEntity::Base(_)) | None => continue,
+            Some(MechanicalEntity::Base(key)) => {
+                LaserTarget::Base(bases::BaseId::of_entity(key).expect("base entity"))
+            }
+            Some(MechanicalEntity::World) | None => continue,
         };
         let hit = LaserHit {
             shooter,
@@ -2429,7 +2444,11 @@ fn apply_laser_hit(state: &mut SpacewarsState, hit: LaserHit) {
             let impact_direction = hit.point - state.debris[debris].position;
             damage_debris(state, debris, hit.damage, impact_direction, 0x1A5E_0000);
         }
-        LaserTarget::Body(_) | LaserTarget::TerrainFragment(_) | LaserTarget::Spaceling(_) => {}
+        // The material delivery already charged the exact work to the base.
+        LaserTarget::Base(_)
+        | LaserTarget::Body(_)
+        | LaserTarget::TerrainFragment(_)
+        | LaserTarget::Spaceling(_) => {}
     }
 }
 
@@ -2484,6 +2503,11 @@ fn impact_target_data(state: &SpacewarsState, target: LaserTarget) -> Option<(Ve
             let (position, allegiance) = state.physics.tanks.chassis(&state.physics.world, id)?;
             Some((position, tank_color(state, allegiance), 8.0))
         }
+        LaserTarget::Base(id) => Some((
+            state.physics.world.motion(id.body())?.position,
+            Color::WHITE,
+            8.0,
+        )),
         LaserTarget::Debris(debris) => state
             .debris
             .get(debris)
@@ -2510,6 +2534,7 @@ fn laser_target_salt(target: LaserTarget) -> u64 {
         LaserTarget::Spaceling(player) => 0x5ACE_0000 ^ player as u64,
         LaserTarget::Rover(id) => 0x707E_0000 ^ id,
         LaserTarget::Tank(id) => 0x7A4C_0000 ^ id.entity(),
+        LaserTarget::Base(id) => 0xBA5E_0000 ^ id.serial(),
         LaserTarget::Debris(debris) => 0xDEB0_0000 ^ debris as u64,
         LaserTarget::TerrainFragment(id) => 0x7E00_0000 ^ id,
         LaserTarget::Body(BodyId::Sun) => 0x5A00_0000,

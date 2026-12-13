@@ -1022,6 +1022,16 @@ impl SpacewarsPhysics {
             return false;
         }
         let entity = MechanicalEntity::Base(id.body().entity.value());
+        if let Some(regions) = &mut self.contacts {
+            regions.retire_base(id, entity);
+            if self.bases.live.is_empty() {
+                for (&key, signature) in &self.debris_keys {
+                    if signature.kind == DebrisKind::Fragment {
+                        regions.retire_fragment(&mut self.world, primary_body(PhysicsId::new(key)));
+                    }
+                }
+            }
+        }
         self.pre_step_motions.remove(&entity);
         self.contact_last_seen
             .retain(|&(a, b), _| a != entity && b != entity);
@@ -1105,6 +1115,7 @@ impl SpacewarsPhysics {
                 super::surface_sortie::pilot_physics_id(PlayerId::from_index(index)?),
             ),
             MechanicalEntity::Rover(id) => self.rovers.get(&id)?.assembly.bodies()[0],
+            MechanicalEntity::Base(entity) => super::bases::BaseId::of_entity(entity)?.body(),
             MechanicalEntity::Tank(entity) => self
                 .tanks
                 .chassis_body(super::tanks::TankId::of_entity(entity)?)?,

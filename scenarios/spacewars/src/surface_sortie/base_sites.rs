@@ -34,6 +34,16 @@ pub struct BaseSearch {
 pub(super) type Requests = BTreeMap<usize, BaseSearch>;
 
 impl SurfaceSortieState {
+    /// Irreversible changes in delivery order in the last completed step.
+    pub fn base_damage(&self) -> &[bases::BaseDamage] {
+        &self.world.physics.bases.damage
+    }
+
+    /// One event for each structure retired by damage in that step.
+    pub fn base_losses(&self) -> &[bases::BaseLoss] {
+        &self.world.physics.bases.losses
+    }
+
     /// Reserve a single search on a material planet. No automatic construction.
     pub fn request_base(&mut self, home: usize) -> bool {
         if !self.world.terrain.planets.contains_key(&home)

@@ -111,7 +111,7 @@ impl PhysicsWorld {
             let Some(episode) = state.episodes.get(&sources).map(|e| e.id) else {
                 continue;
             };
-            if carried.landed || unsteady.contains(&episode) {
+            if carried.landed || unsteady.contains(&episode) || !surfaces.prices_support(sources) {
                 continue;
             }
             let support = Support {
