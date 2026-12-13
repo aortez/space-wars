@@ -604,6 +604,15 @@ impl SurfaceLedger {
     pub fn accounting(&self) -> SurfaceAccounting {
         self.accounting
     }
+
+    pub(crate) fn held_mask(&self) -> u8 {
+        self.face
+            .iter()
+            .enumerate()
+            .fold(0_u8, |mask, (slot, face)| {
+                mask | (u8::from(face.held) << slot)
+            })
+    }
 }
 
 /// Every surface in a fixed order: the slots no event holds, slot by slot in

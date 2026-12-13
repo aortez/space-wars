@@ -608,6 +608,9 @@ pub struct ClockState {
     // Where they stood at the end of the last step, as the ledger observed
     // them there.
     published: Vec<DigitSurface>,
+    // Cache key `(sequence, aspect_bits, held_mask)` for the last settled
+    // anchored face so idle steps skip rebuilding unchanged `DigitSurface`s.
+    published_anchored: Option<(u64, u32, u8)>,
     schedule: EventSchedule,
     active_event: Option<ActiveEvent>,
     floor: floor::FloorManager,
@@ -1217,6 +1220,26 @@ impl ClockState {
             .as_ref()
             .map_or(SurfaceSource::Anchored, ActiveEvent::face_source);
         self.surfaces.reconcile(&self.segments, source);
+        if self.active_event.is_none() {
+            let aspect_bits = self.aspect_ratio().to_bits();
+            let key = (
+                self.surfaces.accounting().sequence,
+                aspect_bits,
+                self.surfaces.held_mask(),
+            );
+            if self.published_anchored == Some(key) {
+                return;
+            }
+            self.published = digit_surfaces::publish(self);
+            self.surfaces.observe(&self.published);
+            self.published_anchored = Some((
+                self.surfaces.accounting().sequence,
+                aspect_bits,
+                self.surfaces.held_mask(),
+            ));
+            return;
+        }
+        self.published_anchored = None;
         self.published = digit_surfaces::publish(self);
         self.surfaces.observe(&self.published);
     }
@@ -3377,6 +3400,7 @@ impl Scenario for ClockScenario {
             segments: digits::create_segments(),
             surfaces: digit_surfaces::SurfaceLedger::new(),
             published: Vec::new(),
+            published_anchored: None,
             schedule: EventSchedule::new(config.event_profile, config.events, seed),
             active_event: None,
             floor: floor::FloorManager::default(),

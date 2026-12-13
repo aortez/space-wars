@@ -165,72 +165,140 @@ impl DenseLinear {
     }
 }
 
+/// Branchless SIMD-friendly finite check over a contiguous float slice.
+/// For every finite `f32`, `v * 0.0` is `±0.0`; for `±Inf` or `NaN`, it is
+/// `NaN`, which propagates through the lane additions and fails `== 0.0`.
+#[inline]
+pub(super) fn all_finite(values: &[f32]) -> bool {
+    let mut acc = [0.0_f32; 4];
+    let chunks = values.chunks_exact(4);
+    let rem = chunks.remainder();
+    for chunk in chunks {
+        acc[0] += chunk[0] * 0.0;
+        acc[1] += chunk[1] * 0.0;
+        acc[2] += chunk[2] * 0.0;
+        acc[3] += chunk[3] * 0.0;
+    }
+    let mut ok = (acc[0] + acc[1]) + (acc[2] + acc[3]);
+    for &v in rem {
+        ok += v * 0.0;
+    }
+    ok == 0.0
+}
+
+/// Even/odd split row for stride-2 circular 3×3 convolution (`conv1`, width 64).
+/// `even[0] = col[63]`, `even[a + 1] = col[2*a + 1]`, `odd[a] = col[2*a]`.
+/// Keeps `map_in` under 12 KiB (fitting in 32 KiB L1d on Zen 2) while giving
+/// contiguous taps `even[a]`, `odd[a]`, and `even[a + 1]`.
+#[derive(Clone, Copy)]
+pub(super) struct SplitRow64 {
+    pub(super) even: [f32; 33],
+    pub(super) odd: [f32; 32],
+}
+
+impl SplitRow64 {
+    pub(super) const ZERO: Self = Self {
+        even: [0.0; 33],
+        odd: [0.0; 32],
+    };
+}
+
+/// Even/odd split row for stride-2 circular 3×3 convolution (`conv2`, width 32).
+/// Keeps `conv1_out` at 12.6 KiB so `conv2`'s working set stays comfortably
+/// inside a 32 KiB L1d cache.
+#[derive(Clone, Copy)]
+pub(super) struct SplitRow32 {
+    pub(super) even: [f32; 17],
+    pub(super) odd: [f32; 16],
+}
+
+impl SplitRow32 {
+    pub(super) const ZERO: Self = Self {
+        even: [0.0; 17],
+        odd: [0.0; 16],
+    };
+}
+
 /// Stride-two 3×3 convolution for `conv1`: 2 dynamic cell channels (`23 × 64`
-/// with 1-element circular left halo → `[f32; 65]`), writing directly into the
-/// padded `conv2` input buffer (`8 × 12 × 33`), with constant radial coordinate
+/// split into even/odd streams), writing directly into the split `conv2`
+/// input buffer (`8 × 12` of width 32), with constant radial coordinate
 /// channels 2 and 3 pre-folded into `coord_bias[channel][row]`.
 pub(super) fn conv1_into(
-    x: &[[[f32; 65]; 23]; 2],
+    x: &[[SplitRow64; 23]; 2],
     weights: &[[[[f32; 3]; 3]; 2]; 8],
     bias: &[f32; 8],
     coord_bias: &[[f32; 12]; 8],
-    out: &mut [[[f32; 33]; 12]; 8],
+    out: &mut [[SplitRow32; 12]; 8],
 ) {
     for (((ch_w, &b), ch_coord), plane) in
         weights.iter().zip(bias).zip(coord_bias).zip(out.iter_mut())
     {
         for (r, (row_out, &c_off)) in plane.iter_mut().zip(ch_coord).enumerate() {
-            let sums = &mut row_out[1..33];
-            sums.fill(b);
-            for (ic_plane, kernel) in x.iter().zip(ch_w) {
-                for (kr, &[w0, w1, w2]) in kernel.iter().enumerate() {
-                    let Some(y) = (r * 2 + kr).checked_sub(1).filter(|&y| y < 23) else {
-                        continue;
-                    };
-                    let row = &ic_plane[y];
-                    for (a, sum) in sums.iter_mut().enumerate() {
-                        let col = a * 2;
-                        *sum += w0 * row[col];
-                        *sum += w1 * row[col + 1];
-                        *sum += w2 * row[col + 2];
+            // Process 16 outputs at a time (4 XMM registers) so accumulators
+            // stay in registers across all `ic × kr` passes without spilling.
+            let mut activated = [0.0_f32; 32];
+            for half in 0..2 {
+                let base = half * 16;
+                let mut sums = [b; 16];
+                for (ic_plane, kernel) in x.iter().zip(ch_w) {
+                    for (kr, &[w0, w1, w2]) in kernel.iter().enumerate() {
+                        let Some(y) = (r * 2 + kr).checked_sub(1).filter(|&y| y < 23) else {
+                            continue;
+                        };
+                        let row = &ic_plane[y];
+                        let s0 = &row.even[base..base + 16];
+                        let s1 = &row.odd[base..base + 16];
+                        let s2 = &row.even[base + 1..base + 17];
+                        for (a, sum) in sums.iter_mut().enumerate() {
+                            let s = *sum + w0 * s0[a];
+                            let s = s + w1 * s1[a];
+                            *sum = s + w2 * s2[a];
+                        }
                     }
                 }
+                let dst = &mut activated[base..base + 16];
+                for (d, s) in dst.iter_mut().zip(sums) {
+                    *d = fast_tanh(s + c_off);
+                }
             }
-            for sum in sums.iter_mut() {
-                *sum = fast_tanh(*sum + c_off);
+            for a in 0..16 {
+                row_out.odd[a] = activated[a * 2];
+                row_out.even[a + 1] = activated[a * 2 + 1];
             }
-            row_out[0] = row_out[32];
+            row_out.even[0] = row_out.even[16];
         }
     }
 }
 
-/// Stride-two 3×3 convolution for `conv2`: 8 channels of `12 × 32` with
-/// 1-element circular left halo (`[f32; 33]`), writing `8 × 6 × 16`.
+/// Stride-two 3×3 convolution for `conv2`: 8 channels of `12 × 32` split into
+/// even/odd streams, writing `8 × 6 × 16`.
 pub(super) fn conv2_into(
-    x: &[[[f32; 33]; 12]; 8],
+    x: &[[SplitRow32; 12]; 8],
     weights: &[[[[f32; 3]; 3]; 8]; 8],
     bias: &[f32; 8],
     out: &mut [[[f32; 16]; 6]; 8],
 ) {
     for ((ch_w, &b), plane) in weights.iter().zip(bias).zip(out.iter_mut()) {
-        for (r, sums) in plane.iter_mut().enumerate() {
-            sums.fill(b);
+        for (r, row_out) in plane.iter_mut().enumerate() {
+            let mut sums = [b; 16];
             for (ic_plane, kernel) in x.iter().zip(ch_w) {
                 for (kr, &[w0, w1, w2]) in kernel.iter().enumerate() {
                     let Some(y) = (r * 2 + kr).checked_sub(1).filter(|&y| y < 12) else {
                         continue;
                     };
                     let row = &ic_plane[y];
+                    let s0 = &row.even[0..16];
+                    let s1 = &row.odd;
+                    let s2 = &row.even[1..17];
                     for (a, sum) in sums.iter_mut().enumerate() {
-                        let col = a * 2;
-                        *sum += w0 * row[col];
-                        *sum += w1 * row[col + 1];
-                        *sum += w2 * row[col + 2];
+                        let s = *sum + w0 * s0[a];
+                        let s = s + w1 * s1[a];
+                        *sum = s + w2 * s2[a];
                     }
                 }
             }
-            for sum in sums.iter_mut() {
-                *sum = fast_tanh(*sum);
+            for (dst, s) in row_out.iter_mut().zip(sums) {
+                *dst = fast_tanh(s);
             }
         }
     }

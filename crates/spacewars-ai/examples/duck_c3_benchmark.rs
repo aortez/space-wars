@@ -21,7 +21,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..DuckCase::seeded(i as u64 / 2)
         };
         let mut episode = DuckEpisode::new(case, DuckDriver::External)?;
-        let sensor = episode.sensor()?;
+        let sensor = episode.shared_sensor()?;
+        let mut observation = Default::default();
         let mut held = DuckControls::default();
         loop {
             if episode.controls_active()
@@ -30,7 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .tick
                     .is_multiple_of(u64::from(DECISION_TICKS))
             {
-                let observation = episode.observation(&sensor)?;
+                episode.observation_into(&sensor, &mut observation)?;
                 let start = Instant::now();
                 let actions = genome.infer(&observation)?;
                 samples.push(start.elapsed().as_secs_f64() * 1e6);

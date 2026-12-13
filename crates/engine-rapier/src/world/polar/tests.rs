@@ -478,11 +478,15 @@ fn brute_force_observe(
     let frame = Pose::new(to_rapier(origin), angle);
     let per_cell = sensor.per_cell;
     let mut cells = Vec::new();
-    for samples in sensor.subcells.chunks_exact(per_cell) {
+    for (bounds, shapes) in sensor
+        .subcell_bounds
+        .chunks_exact(per_cell)
+        .zip(sensor.subcell_shapes.chunks_exact(per_cell))
+    {
         let mut points = 0;
         let mut overlaps = 0;
-        for s in samples {
-            let point = frame * s.center_rapier;
+        for (b, s) in bounds.iter().zip(shapes) {
+            let point = frame * b.center_rapier;
             let pt_hit = query.intersect_point(point).next().is_some();
             points += usize::from(pt_hit);
             let pose = frame * s.pose;
@@ -581,6 +585,42 @@ fn assert_matches_bruteforce(sensor: &PolarSensor, world: &PhysicsWorld, origin:
         fast.cells, reference.cells,
         "cells mismatch at {origin:?} angle={angle}"
     );
+    if sensor.matches_body_length(0.5) {
+        let observer = policy::Observer {
+            origin,
+            origin_velocity: Vec2::new(1.25, -0.75),
+            angle,
+            body_length: 0.5,
+        };
+        let policy_geom = observer
+            .observe(world, sensor, PolarFilter::default())
+            .unwrap();
+        let expected_cells: Vec<[f32; 2]> = fast
+            .cells
+            .iter()
+            .map(|c| [c.sampled_occupancy, c.overlap_coverage])
+            .collect();
+        assert_eq!(policy_geom.cells, expected_cells);
+        let dist = policy::DISTANCE_SCALE * observer.body_length;
+        for (i, (got, raw)) in policy_geom.rays.iter().zip(&fast.rays).enumerate() {
+            let expected = match (raw.distance, raw.surface_velocity, raw.collider) {
+                (Some(d), Some(v), Some(_)) => {
+                    let rv = observer.speed(v - observer.origin_velocity);
+                    [1.0, d / dist, rv.x, rv.y]
+                }
+                _ => [0.0; 4],
+            };
+            for k in 0..4 {
+                assert_eq!(
+                    got[k].to_bits(),
+                    expected[k].to_bits(),
+                    "policy ray {i}[{k}] diverged at {origin:?} angle={angle}"
+                );
+            }
+            assert_eq!(policy_geom.ray_sources[i], raw.collider);
+        }
+        assert_eq!(policy_geom.nearest_source, fast.nearest_collider);
+    }
     assert_eq!(
         fast.nearest_collider, reference.nearest_collider,
         "nearest collider at {origin:?} angle={angle}"
@@ -985,5 +1025,138 @@ fn translated_rotated_grazing_and_nearest_ties_match_bruteforce() {
             obs.rays[0].distance.is_some(),
             "angle={large_angle}: ray 0 must hit target on native ray direction"
         );
+    }
+}
+
+#[test]
+fn shared_sensor_and_observe_into_match_fresh_observations() {
+    let a = PolarSensor::shared_for_body_length(0.5).unwrap();
+    let b = PolarSensor::shared_for_body_length(0.5).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&a, &b));
+    assert!(PolarSensor::shared_for_body_length(0.0).is_err());
+    assert!(PolarSensor::shared_for_body_length(f32::NAN).is_err());
+
+    let mut world = PhysicsWorld::new(Default::default());
+    block(&mut world, 1, Vec2::new(1.5, 0.0), Vec2::new(0.5, 1.0));
+    block(&mut world, 2, Vec2::new(-2.0, 1.0), Vec2::new(0.4, 0.4));
+    world.step(1.0 / 60.0);
+
+    let mut reused = policy::PolicyGeometry::default();
+    for (origin, angle) in [(Vec2::ZERO, 0.0_f32), (Vec2::new(4.0, -3.0), 0.7)] {
+        let observer = policy::Observer {
+            origin,
+            origin_velocity: Vec2::new(0.5, -0.25),
+            angle,
+            body_length: 0.5,
+        };
+        let fresh = observer
+            .observe(&world, &a, PolarFilter::default())
+            .unwrap();
+        observer
+            .observe_into(&world, &b, PolarFilter::default(), &mut reused)
+            .unwrap();
+        assert_eq!(reused, fresh);
+    }
+}
+
+#[test]
+fn touching_cuboid_faces_preserve_signed_zero_distance_and_winner() {
+    let sensor = PolarSensor::for_body_length(0.5).unwrap();
+    let specs = [
+        (1_u64, Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)),
+        (2_u64, Vec2::new(-1.0, 0.0), Vec2::new(0.0, -1.0)),
+    ];
+    for reverse in [false, true] {
+        let mut world = PhysicsWorld::new(Default::default());
+        let order: Vec<_> = if reverse {
+            specs.into_iter().rev().collect()
+        } else {
+            specs.into_iter().collect()
+        };
+        for (id, position, _) in &order {
+            let entity = PhysicsId::new(*id);
+            let mut collider =
+                ColliderSpec::cuboid(ColliderId::new(entity, ColliderRole::PRIMARY, 0), 1.0, 1.0);
+            collider.solver_groups = CollisionGroups::NONE;
+            assert!(world.insert_body(
+                BodyId::new(entity, BodyRole::PRIMARY),
+                BodySpec {
+                    kind: BodyKind::KinematicVelocity,
+                    position: *position,
+                    can_sleep: false,
+                    ..Default::default()
+                },
+                &[collider],
+            ));
+        }
+        world.step(1.0 / 60.0);
+        for (id, _, velocity) in &order {
+            let body = BodyId::new(PhysicsId::new(*id), BodyRole::PRIMARY);
+            assert!(world.set_velocity(body, *velocity, 0.0, false));
+        }
+
+        for angle in [0.0_f32, 0.25_f32] {
+            let fast = sensor
+                .observe(&world, Vec2::ZERO, angle, PolarFilter::default())
+                .unwrap();
+            let reference =
+                brute_force_observe(&sensor, &world, Vec2::ZERO, angle, PolarFilter::default());
+            let observer = policy::Observer {
+                origin: Vec2::ZERO,
+                origin_velocity: Vec2::ZERO,
+                angle,
+                body_length: 0.5,
+            };
+            let policy_geom = observer
+                .observe(&world, &sensor, PolarFilter::default())
+                .unwrap();
+            let dist_scale = policy::DISTANCE_SCALE * observer.body_length;
+
+            // Confirm the boundary case actually exercises a signed `-0.0` entry hit.
+            assert!(
+                reference
+                    .rays
+                    .iter()
+                    .any(|r| r.distance.map(f32::to_bits) == Some((-0.0_f32).to_bits())),
+                "expected at least one -0.0 boundary hit (reverse={reverse}, angle={angle})"
+            );
+
+            for (i, ((got, ref_ray), pol_ray)) in fast
+                .rays
+                .iter()
+                .zip(&reference.rays)
+                .zip(&policy_geom.rays)
+                .enumerate()
+            {
+                assert_eq!(
+                    got.collider, ref_ray.collider,
+                    "ray {i} collider mismatch (reverse={reverse}, angle={angle})"
+                );
+                assert_eq!(
+                    got.distance.map(f32::to_bits),
+                    ref_ray.distance.map(f32::to_bits),
+                    "ray {i} distance bits mismatch (reverse={reverse}, angle={angle})"
+                );
+                assert_eq!(
+                    got.surface_velocity, ref_ray.surface_velocity,
+                    "ray {i} velocity mismatch (reverse={reverse}, angle={angle})"
+                );
+                let expected_pol =
+                    match (ref_ray.distance, ref_ray.surface_velocity, ref_ray.collider) {
+                        (Some(d), Some(v), Some(_)) => {
+                            let rv = observer.speed(v);
+                            [1.0, d / dist_scale, rv.x, rv.y]
+                        }
+                        _ => [0.0; 4],
+                    };
+                for k in 0..4 {
+                    assert_eq!(
+                        pol_ray[k].to_bits(),
+                        expected_pol[k].to_bits(),
+                        "ray {i} policy[{k}] mismatch (reverse={reverse}, angle={angle})"
+                    );
+                }
+            }
+        }
     }
 }

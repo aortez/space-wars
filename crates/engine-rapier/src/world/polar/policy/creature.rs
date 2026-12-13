@@ -81,7 +81,7 @@ pub struct CreatureLandmark {
     pub radius: f32,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct CreatureObservation {
     pub self_goal: [f32; CREATURE_SELF_FEATURES.len()],
     pub geometry: PolicyGeometry,
@@ -111,6 +111,20 @@ impl CreatureBody {
         landmarks: &[CreatureLandmark],
         classify: impl Fn(BodyId) -> ObjectKind,
     ) -> Result<CreatureObservation, &'static str> {
+        let mut out = CreatureObservation::default();
+        self.observe_with_landmarks_into(world, sensor, context, landmarks, classify, &mut out)?;
+        Ok(out)
+    }
+
+    pub fn observe_with_landmarks_into(
+        &self,
+        world: &PhysicsWorld,
+        sensor: &PolarSensor,
+        context: CreatureContext,
+        landmarks: &[CreatureLandmark],
+        classify: impl Fn(BodyId) -> ObjectKind,
+        out: &mut CreatureObservation,
+    ) -> Result<(), &'static str> {
         if !(0.0..=1.0).contains(&self.health_fraction)
             || !(0.0..=1.0).contains(&self.grip_fraction)
             || !(-1.0..=1.0).contains(&context.previous_move)
@@ -173,27 +187,30 @@ impl CreatureBody {
             f32::from(self.can_run && context.previous_run),
             f32::from(self.can_dive && context.previous_dive),
         ]);
-        let geometry = observer.observe(
+        observer.observe_into(
             world,
             sensor,
             PolarFilter {
                 excluded: &[self.id.entity],
                 ..Default::default()
             },
+            &mut out.geometry,
         )?;
 
         enum ObjectSource {
-            Body(BodyMotionRecord),
+            Body(BodyMotionRecord, bool),
             Landmark(usize, CreatureLandmark),
         }
-        let mut candidates = Vec::new();
-        for record in world.motions().filter(|r| r.id.entity != self.id.entity) {
-            let Some(radius) = world.body_solid_radius(record.id) else {
-                continue;
-            };
+        let mut candidates = Vec::with_capacity(landmarks.len() + 16);
+        for (record, radius, is_fixed) in world.solid_body_motions(self.id.entity) {
             let kind = classify(record.id);
             let clearance = (record.motion.position - observer.origin).length() - radius;
-            candidates.push((kind, clearance, radius, ObjectSource::Body(record)));
+            candidates.push((
+                kind,
+                clearance,
+                radius,
+                ObjectSource::Body(record, is_fixed),
+            ));
         }
         for (index, &landmark) in landmarks.iter().enumerate() {
             let clearance = (landmark.position - observer.origin).length() - landmark.radius;
@@ -209,11 +226,11 @@ impl CreatureBody {
                 .cmp(&(b.0 == ObjectKind::OtherSolid))
                 .then_with(|| a.1.total_cmp(&b.1))
                 .then_with(|| match (&a.3, &b.3) {
-                    (ObjectSource::Body(ra), ObjectSource::Body(rb)) => ra.id.cmp(&rb.id),
-                    (ObjectSource::Body(_), ObjectSource::Landmark(_, _)) => {
+                    (ObjectSource::Body(ra, _), ObjectSource::Body(rb, _)) => ra.id.cmp(&rb.id),
+                    (ObjectSource::Body(_, _), ObjectSource::Landmark(_, _)) => {
                         std::cmp::Ordering::Less
                     }
-                    (ObjectSource::Landmark(_, _), ObjectSource::Body(_)) => {
+                    (ObjectSource::Landmark(_, _), ObjectSource::Body(_, _)) => {
                         std::cmp::Ordering::Greater
                     }
                     (ObjectSource::Landmark(ia, _), ObjectSource::Landmark(ib, _)) => ia.cmp(ib),
@@ -230,11 +247,12 @@ impl CreatureBody {
             row[0] = 1.0;
             row[kind as usize] = 1.0;
             match source {
-                ObjectSource::Body(record) => {
+                ObjectSource::Body(record, is_fixed) => {
                     object_sources[index] = Some(record.id);
-                    row[OBJECT_MOTION_START..].copy_from_slice(&observer.object_inputs(
+                    row[OBJECT_MOTION_START..].copy_from_slice(&observer.object_inputs_with_kind(
                         world,
                         record,
+                        is_fixed,
                         ObjectExtent {
                             radius,
                             distance_scale,
@@ -265,16 +283,18 @@ impl CreatureBody {
                 }
             }
         }
-        let observation = CreatureObservation {
-            self_goal,
-            geometry,
-            objects,
-            object_sources,
-        };
-        if !observation.values().all(f32::is_finite) {
+        out.self_goal = self_goal;
+        out.objects = objects;
+        out.object_sources = object_sources;
+        if !(super::super::all_finite(&out.self_goal)
+            && super::super::all_finite(out.geometry.cells.as_flattened())
+            && super::super::all_finite(out.geometry.rays.as_flattened())
+            && super::super::all_finite(&out.geometry.nearest)
+            && super::super::all_finite(out.objects.as_flattened()))
+        {
             return Err("non-finite creature observation");
         }
-        Ok(observation)
+        Ok(())
     }
 }
 
