@@ -275,26 +275,57 @@ fn moving_doors_follow_the_turning_planet() {
     }
 }
 
+fn land_inside(s: &mut SurfaceSortieState, hp: f32) -> match_rules::PilotDamageEvent {
+    place(s, P1, 0., -0.20, 0.);
+    let m = s.base(0).unwrap().motion;
+    let id = physics::primary_body(pilot_physics_id(P1));
+    let speed = m.linear_velocity - Vec2::Y.rotate_radians(m.angle) * 16.;
+    assert!(
+        s.world
+            .physics
+            .world
+            .set_velocity(id, speed, m.angular_velocity, true)
+    );
+    s.pilots[0].vitals.as_mut().unwrap().health = hp;
+    idle(s, 1);
+    let v = s.pilots[0].vitals.unwrap();
+    let hit = v.last_damage.expect("floor impact");
+    assert_eq!(hit.cause, match_rules::PilotDamageCause::Impact);
+    hit
+}
+
+#[test]
+fn a_lethal_impact_ends_the_round_before_the_final_build_step() {
+    let mut s = building(Duration::from_secs(2));
+    idle(&mut s, 118);
+    assert_eq!(s.base(0).unwrap().elapsed, DT * 119);
+    let mut survivor = s.clone();
+    land_inside(&mut s, 1.);
+    assert_eq!(
+        s.match_outcome(),
+        Some(match_rules::MatchOutcome::Winner(P2))
+    );
+    assert_eq!(s.base(0).unwrap().elapsed, DT * 119);
+    assert!(!project(&s).complete && s.base_events().is_empty());
+    assert_eq!(energy(&s).spent, 0.);
+
+    land_inside(&mut survivor, 80.);
+    assert_eq!(survivor.match_outcome(), None);
+    assert!(project(&survivor).operational_for(P1));
+    assert_eq!(survivor.base_events()[0].change, BaseChange::Completed);
+    assert_eq!(energy(&survivor).credited, 0.);
+    assert_eq!(energy(&survivor).spent, 0.);
+    idle(&mut survivor, 1);
+    assert!(energy(&survivor).spent > 0.);
+}
+
 #[test]
 fn a_hard_landing_inside_charges_only_the_survivor() {
     let initial = ready();
     for hp in [1., 80.] {
         let mut s = initial.clone();
-        place(&mut s, P1, 0., -0.20, 0.);
-        let m = s.base(0).unwrap().motion;
-        let id = physics::primary_body(pilot_physics_id(P1));
-        let speed = m.linear_velocity - Vec2::Y.rotate_radians(m.angle) * 16.;
-        assert!(
-            s.world
-                .physics
-                .world
-                .set_velocity(id, speed, m.angular_velocity, true)
-        );
-        s.pilots[0].vitals.as_mut().unwrap().health = hp;
-        idle(&mut s, 1);
+        let hit = land_inside(&mut s, hp);
         let v = s.pilots[0].vitals.unwrap();
-        let hit = v.last_damage.expect("floor impact");
-        assert_eq!(hit.cause, match_rules::PilotDamageCause::Impact);
         if hp == 1. {
             assert!(!v.alive());
             assert_eq!(health(&s), 0.);

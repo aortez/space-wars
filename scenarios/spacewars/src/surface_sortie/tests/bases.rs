@@ -3,6 +3,7 @@
 
 mod construction;
 mod damage;
+mod rollout;
 use super::*;
 use crate::{
     bases::{self as building, BaseObservation, CONTACT_BUDGET, Support},

@@ -75,13 +75,41 @@ ordinary transfer and takeoff controls. The
 [surface-force contract and replay command](surface-expedition.md#flag-and-contest-rules)
 describe continuity, retirement and future ground-unit registration.
 
+### Build a base and heal
+
+Once your flag is up, a scaffold appears at the first clear site. You can
+leave while it builds. The amber bar on the roof and the **building**
+percentage show progress toward 30 seconds of steady support. The number
+above the structure and **Integrity** show how much damage it can still
+take. Check the base readout next to your radar if the site is occupied,
+the ground gives way or the frame is still settling.
+
+A finished base starts empty. While owned and stable it gains **1 energy
+and 1 mineral per second**, even in darkness. Each store holds 100.
+Walk your pilot fully inside from either ramp to heal automatically.
+You recover up to **5 health per second** at **1 energy per point**. If
+energy runs out, stay inside to use the next charge. Walk out either way
+to stop. Enemy pilots cannot enter. If service stops while you are inside,
+you can still leave.
+
+A neutral base keeps its progress, damage and stores. Reclaim the planet
+to resume work once the frame settles. Capturing a rival's planet gives
+you its surviving base as it stands. Destruction loses both stores. A
+replacement needs an owner, a clear site and the full build time.
+See [physical bases](spacewars-terrain.md#physical-bases-in-the-material-match)
+for the rules. Classic spaceports and the old circular outpost trials
+keep their own ship repair rules.
+
+### Pilot health and ship recovery
+
 A ship's destruction leaves its living pilot in an escape pod or on foot.
 Land the pod, exit, claim ground if necessary, then stand still on an owned
-planet for eight seconds to rebuild. Board the replacement after it settles.
-Losing every ship and flag does not eliminate a living pilot. Pilot health
-persists through transfers and rebuilding; pilot death ends that player's
-round, even with owned planets. Simultaneous deaths draw. **Rematch** starts
-the same seed with fresh health, terrain, ownership and bot state.
+planet for eight seconds to rebuild. You need no base or stored resources.
+Board the replacement after it settles. A pilot can survive losing every
+ship and flag. Pilot health persists through transfers and rebuilding.
+Pilot death ends that player's round, even with owned planets.
+Simultaneous deaths draw. **Rematch** starts the same seed with fresh
+health, terrain, ownership and bot state.
 
 The full ship is the strongest form. Both its **Hull** and the separate
 **Pod hull** absorb damage without harming the pilot inside. A fresh pod has
@@ -106,6 +134,8 @@ The hit that destroys an occupied hull never spills into the pilot's health. See
 [durability measurements](durability-balance.md) for heat and impacts, and the
 [weapons' calibration](design/material-sources.md#spacewars-bodies) for lasers
 and rounds.
+
+### Round length and scoring
 
 **Match length** defaults to ten minutes of gameplay time. Settings offers
 5, 10, or 15 minutes and Unlimited. The HUD shows the remaining time; pausing
@@ -142,6 +172,8 @@ and CLI against the build bundle, with no unexpected service restarts during
 the check. Original settings and the running Clock were restored afterward.
 
 ![Scoreboard after three bot rounds on the Pi](screenshots/spacewars/scoreboard-device.png)
+
+### Controls
 
 | Action | Assigned gamepad | P1 keyboard | P2 keyboard |
 | --- | --- | --- | --- |

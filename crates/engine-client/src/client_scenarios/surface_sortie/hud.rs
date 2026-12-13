@@ -57,13 +57,24 @@ fn compose(players: &[PlayerHud], clock: Option<&str>, viewport: Viewport) -> Re
         let v = layout.vitals;
         if let Some(base) = &hud.base {
             // Keep the local base separate from the pilot's own meters.
-            let height = if hud.stores.is_some() { 70.0 } else { 36.0 };
+            let height = if hud.stores.is_some() { 87.0 } else { 36.0 };
             label(
                 &mut frame,
                 (v.x, v.y - height),
                 base,
                 LIGHT,
                 12.0,
+                false,
+                v.width,
+            );
+        }
+        if let Some(health) = hud.base_integrity {
+            label(
+                &mut frame,
+                (v.x, v.y - 70.),
+                &format!("Integrity {:.0}%", health.ceil()),
+                LIGHT,
+                12.,
                 false,
                 v.width,
             );

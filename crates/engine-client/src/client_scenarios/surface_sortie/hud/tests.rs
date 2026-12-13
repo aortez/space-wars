@@ -1,8 +1,16 @@
 use super::*;
 use crate::render::{self, FrameLayout};
+use scenario_spacewars::bases::stores::BaseStores;
 use scenario_spacewars::surface_sortie::hud::{HudMeter, HudPrompt};
 
 fn readout(player: usize) -> PlayerHud {
+    let empty = Store {
+        amount: 0.,
+        capacity: 100.,
+        income_per_second: 0.,
+        credited: 0.,
+        spent: 0.,
+    };
     PlayerHud {
         player,
         color: if player == 0 {
@@ -27,7 +35,11 @@ fn readout(player: usize) -> PlayerHud {
         }
         .into(),
         base: Some(format!("P{} base · building 42%", player + 1)),
-        stores: None,
+        base_integrity: Some(81.5),
+        stores: Some(BaseStores {
+            energy: empty,
+            minerals: empty,
+        }),
         prompt: (player == 0).then(|| HudPrompt {
             title: "Rebuild blocked".into(),
             detail: "Move to clear ground".into(),
@@ -94,6 +106,10 @@ fn overlay_has_one_shared_clock_no_vitals_panels_and_optional_diagnostics() {
         .collect();
     assert_eq!(labels.iter().filter(|t| t.text == "Time 02:06").count(), 1);
     assert!(!labels.iter().any(|t| t.text.starts_with("AI:")));
+    assert_eq!(
+        labels.iter().filter(|t| t.text == "Integrity 82%").count(),
+        2
+    );
     for player in 1..=2 {
         let expected = format!("P{player} base · building 42%");
         assert_eq!(
@@ -205,6 +221,7 @@ fn hud_visual_fixture_captures_production_ui_at_device_sizes() {
     // prescribing a claim prompt or ownership for the screenshots.
     let mut state = SurfaceSortieScenario::init_material_combat_flight(42, &[]);
     state.enable_match_rules();
+    state.enable_base_construction(scenario_spacewars::surface_sortie::BASE_BUILD_TIME);
     let mut opposition = super::super::SurfaceSortieClientScenario::new(state);
     for _ in 0..240 {
         opposition.step(&[], dt);
@@ -229,6 +246,7 @@ fn hud_visual_fixture_captures_production_ui_at_device_sizes() {
         scenario_spacewars::surface_sortie::PlanetClaimStatus::OpposingSurfaceForces
     );
     assert_eq!(claim.owner, None);
+    assert!(claim.base.unwrap().id.is_none());
     assert_eq!(
         opposition.state.player_hud(0).prompt.unwrap().title,
         "Opposing surface forces"
@@ -255,6 +273,7 @@ fn hud_visual_fixture_captures_production_ui_at_device_sizes() {
             .prompt
             .is_none_or(|p| p.title != "Opposing surface forces")
     );
+    assert!(secured.state.base_project(0).unwrap().id.is_some());
     let mut settings = engine_common::Settings::default();
     settings.spacewars.player_1_controller = engine_common::SpacewarsController::RuleBot;
     settings.spacewars.player_2_controller = engine_common::SpacewarsController::PlannerBot;
@@ -267,70 +286,31 @@ fn hud_visual_fixture_captures_production_ui_at_device_sizes() {
     )
     .unwrap();
     flight.step(&[], dt);
-    let mut building = super::super::SurfaceSortieClientScenario::new(
-        SurfaceSortieScenario::init_material_match(2),
-    );
-    for _ in 0..350 {
-        if building.state.observation(0).landing.phase
-            == scenario_spacewars::surface_sortie::LandingPhase::Landed
-        {
-            break;
-        }
-        building.step(&[], dt);
-    }
-    building.step(
-        &[SurfaceSortieAction {
-            interact_held: true,
-            ..Default::default()
-        }
-        .encode(PlayerId::PLAYER_1)],
-        dt,
-    );
-    for _ in 0..900 {
-        building.step(
-            &[SurfaceSortieAction::default().encode(PlayerId::PLAYER_1)],
-            dt,
-        );
-    }
-    assert!(
-        building
-            .state
-            .player_hud(0)
-            .base
-            .unwrap()
-            .contains("building")
-    );
-    let mut ready = super::super::SurfaceSortieClientScenario::new(building.state.clone());
-    for _ in 0..1200 {
-        ready.step(&[], dt);
-    }
-    assert!(
-        ready
-            .state
-            .base_project(0)
-            .unwrap()
-            .operational_for(PlayerId::PLAYER_1)
-    );
-    let stores = ready.state.player_hud(0).stores.unwrap();
-    assert!(stores.energy.amount > 0. && stores.minerals.amount > 0.);
-    assert_eq!(stores.energy.income_per_second, 1.);
-    assert_eq!(stores.minerals.income_per_second, 1.);
-    for (profile, viewport) in [
+    let profiles = [
         ("picade", Viewport::new(1024.0, 768.0)),
         ("hyperpixel", Viewport::new(800.0, 480.0)),
         ("portrait", Viewport::new(480.0, 800.0)),
-    ] {
-        window
-            .window()
-            .set_size(slint::LogicalSize::new(viewport.width, viewport.height));
-        for (name, scenario) in [
-            ("on-foot", &sortie as &dyn ClientScenario),
-            ("flight", flight.as_ref()),
-            ("base-construction", &building as &dyn ClientScenario),
-            ("base-ready", &ready as &dyn ClientScenario),
-            ("opposition-blocked", &opposition as &dyn ClientScenario),
-            ("opposition-cleared", &secured as &dyn ClientScenario),
-        ] {
+    ];
+    let snapshot = |name: &str| {
+        let pixels = window.window().take_snapshot().unwrap();
+        if let Some(path) = &output {
+            let file = std::fs::File::create(path.join(format!("{name}.png"))).unwrap();
+            let mut encoder = png::Encoder::new(file, pixels.width(), pixels.height());
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(pixels.as_bytes())
+                .unwrap();
+        }
+        pixels
+    };
+    let capture = |name: &str, scenario: &dyn ClientScenario| {
+        for (profile, viewport) in profiles {
+            window
+                .window()
+                .set_size(slint::LogicalSize::new(viewport.width, viewport.height));
             window.set_performance_overlay_enabled(matches!(name, "on-foot" | "flight"));
             assert_eq!(
                 scenario.render_frames(RenderBackend::Raster, viewport),
@@ -349,26 +329,23 @@ fn hud_visual_fixture_captures_production_ui_at_device_sizes() {
                     scale,
                     &mut RasterRenderer::new(),
                 );
-                let pixels = window.window().take_snapshot().unwrap();
+                let pixels = snapshot(&format!("{profile}-{name}-{suffix}"));
                 assert_eq!(
                     (pixels.width(), pixels.height()),
                     (viewport.width as u32, viewport.height as u32)
                 );
-                if let Some(path) = &output {
-                    let file =
-                        std::fs::File::create(path.join(format!("{profile}-{name}-{suffix}.png")))
-                            .unwrap();
-                    let mut encoder = png::Encoder::new(file, pixels.width(), pixels.height());
-                    encoder.set_color(png::ColorType::Rgba);
-                    encoder.set_depth(png::BitDepth::Eight);
-                    encoder
-                        .write_header()
-                        .unwrap()
-                        .write_image_data(pixels.as_bytes())
-                        .unwrap();
-                }
             }
         }
+    };
+    capture("on-foot", &sortie);
+    capture("flight", flight.as_ref());
+    capture("opposition-blocked", &opposition);
+    capture("opposition-cleared", &secured);
+    super::super::mission::base_trip::visit(capture);
+    for (profile, viewport) in profiles {
+        window
+            .window()
+            .set_size(slint::LogicalSize::new(viewport.width, viewport.height));
         // A prescribed blocked prompt exercises dense/critical UI without
         // waiting for a random match to happen to produce a blocked rebuild.
         let mut frames = sortie.render_frames(RenderBackend::Raster, viewport);
@@ -382,18 +359,33 @@ fn hud_visual_fixture_captures_production_ui_at_device_sizes() {
             1.0,
             &mut RasterRenderer::new(),
         );
-        let pixels = window.window().take_snapshot().unwrap();
-        if let Some(path) = &output {
-            let file =
-                std::fs::File::create(path.join(format!("{profile}-blocked-fixture.png"))).unwrap();
-            let mut encoder = png::Encoder::new(file, pixels.width(), pixels.height());
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            encoder
-                .write_header()
-                .unwrap()
-                .write_image_data(pixels.as_bytes())
-                .unwrap();
+        snapshot(&format!("{profile}-blocked-fixture"));
+    }
+
+    // The real instructions used to lose their last three lines. Check
+    // the final word reaches the screen, not just the backing property.
+    window.set_launcher_scenario("spacewars".into());
+    window.set_launcher_scenario_title("Spacewars".into());
+    window.set_performance_overlay_enabled(false);
+    let help = super::super::MATCH_REGISTRATION.controls_help;
+    let (without_last_word, _) = help.rsplit_once(' ').unwrap();
+    for (menu, launcher) in [("launcher", true), ("pause", false)] {
+        window.set_launcher_visible(launcher);
+        window.set_launcher_controls_visible(launcher);
+        window.set_ingame_menu_visible(!launcher);
+        window.set_ingame_controls_visible(!launcher);
+        for (profile, viewport) in profiles {
+            window
+                .window()
+                .set_size(slint::LogicalSize::new(viewport.width, viewport.height));
+            window.set_scenario_controls_help(help.into());
+            let full = snapshot(&format!("{profile}-{menu}-controls"));
+            window.set_scenario_controls_help(without_last_word.into());
+            let shortened = window.window().take_snapshot().unwrap();
+            assert!(
+                full.as_bytes() != shortened.as_bytes(),
+                "clipped help on {profile} {menu}"
+            );
         }
     }
 }

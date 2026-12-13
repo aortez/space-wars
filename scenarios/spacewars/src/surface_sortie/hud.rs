@@ -48,6 +48,7 @@ pub struct PlayerHud {
     pub rounds_loaded: Option<u8>,
     pub note: String,
     pub base: Option<String>,
+    pub base_integrity: Option<f32>,
     pub stores: Option<crate::bases::stores::BaseStores>,
     pub prompt: Option<HudPrompt>,
 }
@@ -204,6 +205,7 @@ impl SurfaceSortieState {
             note,
             base: base
                 .map(|project| base_label(project, claim.and_then(|p| p.service), self.tick())),
+            base_integrity: base.and_then(|p| p.integrity),
             stores: base.and_then(|p| p.stores),
             prompt: self.hud_prompt(player, &observation),
         }
@@ -406,10 +408,11 @@ fn recovery_prompt(r: &SurfaceRecoveryObservation) -> Option<HudPrompt> {
 fn base_label(project: BaseProject, service: Option<BaseService>, tick: u64) -> String {
     use crate::bases::Support;
     use BasePhase::*;
-    // Keep the loss legible even if a new site is found on the next step.
-    if project
-        .last_loss_tick
-        .is_some_and(|lost| tick.saturating_sub(lost) < 120)
+    // Keep a loss legible while searching, but never label a replacement destroyed.
+    if project.id.is_none()
+        && project
+            .last_loss_tick
+            .is_some_and(|lost| tick.saturating_sub(lost) < 120)
     {
         return "Base destroyed".into();
     }
@@ -425,6 +428,7 @@ fn base_label(project: BaseProject, service: Option<BaseService>, tick: u64) -> 
             SiteStatus::WaitingForGround => format!("{prefix} · needs ground"),
         },
         Destroyed => "Base destroyed".into(),
+        Neutral if project.complete => "Base · neutral".into(),
         Neutral => format!("Base {percent}% · neutral"),
         Unsupported => {
             let reason = match project.support {
@@ -432,14 +436,19 @@ fn base_label(project: BaseProject, service: Option<BaseService>, tick: u64) -> 
                 Some(Support::Moving) => "moving",
                 _ => "no support",
             };
-            format!("{prefix} {percent}% · {reason}")
+            if project.complete {
+                format!("{prefix} · {reason}")
+            } else {
+                format!("{prefix} {percent}% · {reason}")
+            }
         }
+        Settling if project.complete => format!("{prefix} · settling"),
         Settling => format!("{prefix} {percent}% · settling"),
         Building => format!("{prefix} · building {percent}%"),
         ClearanceBlocked => format!("{prefix} · obstructed"),
         Operational => {
             let note = match service.map(|s| s.status) {
-                Some(CareStatus::Outside) => "enter",
+                Some(CareStatus::Outside) => "walk in",
                 Some(CareStatus::Aboard) => "ready",
                 Some(CareStatus::OwnerOnly) => "owner only",
                 Some(CareStatus::Healing) => "healing",

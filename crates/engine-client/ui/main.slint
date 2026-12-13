@@ -1170,6 +1170,8 @@ export component MainWindow inherits Window {
     in-out property <string> launcher-combat-asteroid-interval: "Off";
     in-out property <string> launcher-combat-asteroid-strength: "Mixed";
     property <bool> launcher-material-match: root.launcher-scenario == "spacewars";
+    // The same match instructions wrap to more lines in portrait.
+    private property <length> match-controls-height: Math.min(root.height - 24px, root.width < 632px ? 660px : 456px);
     property <bool> launcher-classic-spacewars: root.launcher-scenario == "spacewars-classic";
     property <bool> launcher-spacewars-settings: root.launcher-material-match || root.launcher-classic-spacewars;
     property <bool> launcher-surface-comparison: root.launcher-scenario == "spacewars-surface-blocks" || root.launcher-scenario == "spacewars-surface-contour" || root.launcher-scenario == "spacewars-surface-round";
@@ -1650,7 +1652,9 @@ export component MainWindow inherits Window {
             // A Clock page's panel fits its rows, up to the full height in
             // portrait, where a long list has room for most of them, and
             // 520 px in landscape. The Clock's first page has no Back.
-            height: root.ingame-controls-visible ? (root.height < 456px ? root.height - 24px : 432px) : root.ingame-clock-visible ? Math.min(root.height > root.width ? root.height - 24px : Math.min(root.height - 24px, 520px), (root.clock-menu-page == "activities" ? 124px : 176px) + root.clock-menu-list-height) : root.pizza-event-available ? 390px : 326px;
+            height: root.ingame-controls-visible && root.launcher-material-match ? root.match-controls-height
+                : root.ingame-controls-visible ? Math.min(root.height - 24px, 432px)
+                : root.ingame-clock-visible ? Math.min(root.height > root.width ? root.height - 24px : Math.min(root.height - 24px, 520px), (root.clock-menu-page == "activities" ? 124px : 176px) + root.clock-menu-list-height) : root.pizza-event-available ? 390px : 326px;
             background: #080a12f7;
             border-color: #596273;
             border-width: 1px;
@@ -1803,22 +1807,22 @@ export component MainWindow inherits Window {
                 border-width: 1px;
                 border-radius: 6px;
 
-                Text {
+                ingame-help := Text {
                     x: 16px;
                     y: 12px;
                     width: parent.width - 32px;
-                    height: root.launcher-material-match ? 174px : 145px;
+                    height: root.launcher-material-match ? self.preferred-height : 145px;
                     text: root.scenario-controls-help + (root.launcher-scenario == "spacewars-tank-control" ? "\n" + root.p1-input-binding + "    " + root.p2-input-binding : "");
                     color: #e6edf7;
                     font-size: 13px;
                     wrap: word-wrap;
                 }
 
-                Text {
+                ingame-navigation := Text {
                     x: 16px;
-                    y: root.launcher-material-match ? 192px : 160px;
+                    y: root.launcher-material-match ? ingame-help.y + ingame-help.height + 6px : 160px;
                     width: parent.width - 32px;
-                    height: 80px;
+                    height: root.launcher-material-match ? self.preferred-height : 80px;
                     text: "Controller menus: D-pad or left stick navigates, A selects, B goes back, Start resumes. Disconnecting a controller pauses the round.";
                     color: #80d8ff;
                     font-size: 13px;
@@ -1827,7 +1831,7 @@ export component MainWindow inherits Window {
 
                 Text {
                     x: 16px;
-                    y: 238px;
+                    y: root.launcher-material-match ? ingame-navigation.y + ingame-navigation.height + 6px : 238px;
                     width: parent.width - 32px;
                     height: 52px;
                     text: "Keyboard: arrows choose, Enter selects, Esc back. P pauses/resumes, R restarts, " + (root.scenario-benchmark-available ? "B benchmarks, " : "") + "Q opens launcher while paused, C/F1 shows help.";
@@ -2241,7 +2245,8 @@ export component MainWindow inherits Window {
                 // the full height in portrait and 520 px in landscape. Other
                 // scenarios' forms keep their own geometry.
                 private property <bool> clock-settings: root.launcher-settings-visible && root.launcher-scenario == "clock";
-                height: self.clock-settings ? Math.min(root.height > root.width ? parent.height - 24px : Math.min(parent.height - 24px, 520px), 184px + root.clock-menu-list-height)
+                height: root.launcher-controls-visible && root.launcher-material-match ? root.match-controls-height
+                    : self.clock-settings ? Math.min(root.height > root.width ? parent.height - 24px : Math.min(parent.height - 24px, 520px), 184px + root.clock-menu-list-height)
                     : Math.min(parent.height - 24px, root.launcher-controls-visible || root.launcher-settings-visible ? 440px : root.width < 600px ? 580px : 520px);
                 heading: root.launcher-settings-visible ? "Scenario Settings" : root.launcher-controls-visible ? "Controls" : "Space-Wars";
                 subtitle: root.launcher-error-text != "" ? root.launcher-error-text : self.show-save-error ? "Save failed. Retry Save in App Settings." : root.launcher-settings-visible && root.launcher-material-match ? "World seed: " + root.launcher-seed-text : self.clock-settings && root.clock-menu-page != "top" ? root.launcher-scenario-title + (root.clock-menu-page == "look" ? " › Look" : " › Events") : root.launcher-controls-visible || root.launcher-settings-visible ? root.launcher-scenario-title : root.autostart-caption != "" ? root.autostart-caption : "Choose a scenario";
@@ -2858,6 +2863,8 @@ export component MainWindow inherits Window {
                 }
 
                 if root.launcher-controls-visible: Rectangle {
+                    // Keep 18px side margins and two 10px gaps on narrow screens.
+                    private property <length> button-limit: (self.width - 56px) / 3;
                     x: 24px;
                     y: 72px;
                     width: parent.width - 48px;
@@ -2867,22 +2874,22 @@ export component MainWindow inherits Window {
                     border-width: 1px;
                     border-radius: 6px;
 
-                    Text {
+                    launcher-help := Text {
                         x: 18px;
                         y: 14px;
                         width: parent.width - 36px;
-                        height: root.launcher-material-match ? 174px : 150px;
+                        height: root.launcher-material-match ? self.preferred-height : 150px;
                         text: root.scenario-controls-help + (root.launcher-scenario == "spacewars-tank-control" ? "\n" + root.p1-input-binding + "    " + root.p2-input-binding : "");
                         color: #e6edf7;
                         font-size: 13px;
                         wrap: word-wrap;
                     }
 
-                    Text {
+                    launcher-navigation := Text {
                         x: 18px;
-                        y: root.launcher-material-match ? 192px : 168px;
+                        y: root.launcher-material-match ? launcher-help.y + launcher-help.height + 6px : 168px;
                         width: parent.width - 36px;
-                        height: 76px;
+                        height: root.launcher-material-match ? self.preferred-height : 76px;
                         text: "Touchscreen: tap menu buttons directly. Controller: D-pad or left stick navigates, A selects, B goes back, and Start launches or resumes.";
                         color: #80d8ff;
                         font-size: 13px;
@@ -2891,7 +2898,7 @@ export component MainWindow inherits Window {
 
                     Text {
                         x: 18px;
-                        y: 248px;
+                        y: root.launcher-material-match ? launcher-navigation.y + launcher-navigation.height + 6px : 248px;
                         width: parent.width - 36px;
                         height: 42px;
                         text: "A disconnected active controller pauses the game. Reconnecting restores its reserved seat.";
@@ -2903,7 +2910,7 @@ export component MainWindow inherits Window {
                     MenuButton {
                         x: 18px;
                         y: parent.height - 58px;
-                        width: 150px;
+                        width: Math.min(150px, parent.button-limit);
                         height: 44px;
                         text: "Back";
                         selected: root.launcher-controls-focus-index == 0;
@@ -2916,7 +2923,7 @@ export component MainWindow inherits Window {
                     MenuButton {
                         x: (parent.width - self.width) / 2;
                         y: parent.height - 58px;
-                        width: 160px;
+                        width: Math.min(160px, parent.button-limit);
                         height: 44px;
                         text: "Touch Test";
                         selected: root.launcher-controls-focus-index == 1;
@@ -2927,9 +2934,9 @@ export component MainWindow inherits Window {
                     }
 
                     MenuButton {
-                        x: parent.width - 198px;
+                        x: parent.width - self.width - 18px;
                         y: parent.height - 58px;
-                        width: 180px;
+                        width: Math.min(180px, parent.button-limit);
                         height: 44px;
                         text: root.launcher-material-match ? "Play World" : "Start Game";
                         selected: root.launcher-controls-focus-index == 2;
