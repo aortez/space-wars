@@ -52,14 +52,25 @@ Each guest has one ordered TCP connection to the host. Both ends send a
 versioned greeting first. On mismatch both identify the older station.
 The host publishes a numbered membership list for every join or departure.
 Readers reject invalid ordering, duplicate names and records over 1024 bytes.
-Protocol version 2 adds typed Chess messages. A guest sends to the host,
-which checks the sender against its connection and the destination against
-session membership. Two guests can play through a host that has no copy of
-their game. Earlier builds need an update to join a version 2 session.
+Protocol version 3 adds NES play to the Chess support from version 2.
+All stations need the same version. For Chess, the host checks each guest's
+messages against the sender's connection and confirms that the destination
+belongs to the session. Two guests can play through a host that has no copy
+of their game.
 
 [Chess](chess-standalone.md#playing-another-station) offers a connected
 station under **New Game → Play a station**. Joining allows invitations.
 Starting a match still needs acceptance inside Chess.
+
+[NES Library](nes-rom-library.md#play-at-two-stations) needs exactly two
+stations. The host plays port 1 and the guest plays port 2. Starting a linked
+game closes the host to further joins. The two clients exchange cartridge
+identities, core and state format versions, game IDs and temporary UDP ports
+over the accepted TCP connection. Each station runs its own copy from reset.
+Each UDP packet carries the newest buttons and seven previous samples.
+Each client waits for both inputs before running a frame. Pauses, state
+hashes and any repair travel over TCP. A repair can transfer a host
+savestate after a mismatch. The cartridge image stays on each station.
 
 On the kiosk the Stations worker takes the OS manager's renewable setup hold
 before opening a socket. It releases the hold after closing the session and
@@ -78,7 +89,8 @@ The loopback tests use temporary configuration directories. One restarts
 two workers in separate processes with a saved move still to send. Another
 routes between two guests and interrupts a write before acknowledgement.
 
-Run the three-client session test and the two-client Chess tests on Linux with a virtual display.
+Run the three-client session test and the two-client Chess and NES tests
+on Linux with a virtual display.
 
 ```sh
 xvfb-run -a cargo test --locked -p engine-client --test ui_control_functional -- --ignored stations::
