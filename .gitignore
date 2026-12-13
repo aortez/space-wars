@@ -1,5 +1,6 @@
 # Rust / Cargo.
 /target/
+/target-189/
 **/target/
 Cargo.lock.bak
 

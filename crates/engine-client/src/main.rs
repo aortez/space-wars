@@ -55,6 +55,8 @@ mod settings_writer;
 mod sound_controls;
 #[cfg(test)]
 mod spider_visual_tests;
+mod station_controls;
+use engine_client::stations;
 #[cfg(test)]
 mod thruster_visual_tests;
 mod training_controls;
@@ -400,6 +402,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     init_tracing(&loaded);
     log_settings_load_status(&settings_path, &loaded_settings.status);
+    // The bots' ground surveys give the same maps on any number of threads.
+    // Leave a core for the thread that draws; past three threads, a survey
+    // costs more CPU for less and less time saved.
+    let survey_threads = std::thread::available_parallelism()
+        .map_or(1, |cores| cores.get() - 1)
+        .min(3);
+    if let Err(error) =
+        scenario_spacewars::surface_sortie::ground_navigation::use_survey_threads(survey_threads)
+    {
+        tracing::warn!(%error, "ground surveys stay on one thread.");
+    }
     needs_writeback |= normalize_launch_settings(&mut loaded);
     needs_writeback |= normalize_spacewars_settings(&mut loaded);
     needs_writeback |= normalize_pizza_settings(&mut loaded);
@@ -553,6 +566,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         settings_writer.clone(),
     );
     network_controls::install(&window);
+    station_controls::install(
+        &window,
+        config_directory.to_owned(),
+        scenario_controls.borrow().stations.clone(),
+    );
     let _updates = updates::install(
         &window,
         Arc::clone(&settings),
@@ -1423,6 +1441,8 @@ fn handle_ui_action(window: &MainWindow, action: UiAction) {
         training_controls::handle_action(window, action);
     } else if window.get_clock_fonts_visible() {
         clock_fonts::handle_action(window, action);
+    } else if window.get_stations_visible() && window.get_sound_visible() {
+        station_controls::handle_action(window, action);
     } else if window.get_network_visible() && window.get_sound_visible() {
         network_controls::handle_action(window, action);
     } else if window.get_controllers_visible() && window.get_sound_visible() {
@@ -4338,6 +4358,8 @@ mod tests {
                     coins: false,
                     tanks: false,
                     chess: false,
+                    snow: false,
+                    evergreen: false,
                 },
                 marquee_preset: engine_common::ClockMarqueePreset::TextRibbon,
                 marquee_message: "CUSTOM TEXT".parse().unwrap(),

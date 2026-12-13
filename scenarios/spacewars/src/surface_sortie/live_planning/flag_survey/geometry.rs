@@ -149,6 +149,7 @@ pub(super) fn diagnose(
                 Some(MechanicalEntity::Spaceling(_)) => "spaceling",
                 Some(MechanicalEntity::Rover(_)) => "rover",
                 Some(MechanicalEntity::Tank(_)) => "tank",
+                Some(MechanicalEntity::Base(_)) => "base",
                 Some(MechanicalEntity::Debris(_)) => "debris",
                 None => "unclassified",
             };

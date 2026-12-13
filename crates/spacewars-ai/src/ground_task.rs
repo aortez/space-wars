@@ -639,10 +639,12 @@ impl GroundNavigationTask {
             actor.position.distance_to(target) < range
         };
         let arrived = arrived
+            && (self.telemetry.destination != GroundDestination::Hatch
+                || p.transfer_tank.is_none())
             && (!self.telemetry.hatch_supported_arrival
                 || self.telemetry.destination != GroundDestination::Hatch
                 || p.supported_planet == Some(p.planet.index)
-                || p.transfer == TransferResult::Ready);
+                || p.ship_transfer_ready());
         if arrived {
             self.telemetry.goal = if self.telemetry.claim_target.is_some() {
                 GroundGoal::Settle

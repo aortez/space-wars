@@ -14,16 +14,18 @@ pub struct SolarHazard {
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct SolarExposure {
-    /// Linear falloff across the corona, measured at the full ship's pivot.
+    /// Linear falloff across the corona at the exposed actor.
     pub intensity: f32,
     pub damage_percent_per_second: f32,
 }
 
+pub(super) fn intensity_at(sun: SunState, position: Vec2) -> f32 {
+    (1.0 - (position.distance_to(sun.position) - sun.radius) / CORONA_WIDTH).clamp(0.0, 1.0)
+}
+
 fn exposure(sun: SunState, ship: &ShipState) -> SolarExposure {
-    let altitude =
-        (ship.position + physics::ship_pivot(ship.form)).distance_to(sun.position) - sun.radius;
     let intensity = if !ship.dead && ship.form == ShipForm::Ship {
-        (1.0 - altitude / CORONA_WIDTH).clamp(0.0, 1.0)
+        intensity_at(sun, ship.position + physics::ship_pivot(ship.form))
     } else {
         0.0
     };
@@ -51,10 +53,26 @@ impl SurfaceSortieState {
     pub fn solar_exposure(&self, player: usize) -> Option<SolarExposure> {
         let pilot = self.pilots.get(player)?;
         pilot.combat.as_ref()?;
-        Some(exposure(
-            self.world.sun?,
-            &self.world.ships[pilot.vehicle.0],
-        ))
+        let sun = self.world.sun?;
+        let ship = &self.world.ships[pilot.vehicle.0];
+        let (position, scale) = match pilot.occupancy {
+            // The parked ship is still heated independently. Its heat isn't
+            // the tank crew's, and the tank has no solar wear rule.
+            Occupancy::Tank(id) => (self.tank_chassis(id)?.position, 0.0),
+            Occupancy::OnFoot(_) if pilot.vitals.is_some() => (
+                self.spaceling_snapshot(player)?.motion.position,
+                match_rules::ON_FOOT_EXPOSURE,
+            ),
+            Occupancy::Ship if pilot.vitals.is_some() && ship.form == ShipForm::EscapePod => {
+                (ship.position + POD_PIVOT, match_rules::POD_EXPOSURE)
+            }
+            _ => return Some(exposure(sun, ship)),
+        };
+        let intensity = intensity_at(sun, position);
+        Some(SolarExposure {
+            intensity,
+            damage_percent_per_second: intensity * MAX_DAMAGE_FRACTION_PER_SECOND * 100.0 * scale,
+        })
     }
 }
 
@@ -71,7 +89,9 @@ pub(crate) fn apply_damage(world: &mut SpacewarsState, pilots: &mut [SurfacePilo
             // Heat changes health only. The normal shared death path produces
             // wreckage and a pod, or preserves an already external spaceling.
             ship.translate_life_with_impulse(-damage, Vec2::ZERO);
-            pilot.damage.last_solar_damage_tick = Some(world.tick + 1);
+            if pilot.tracks_ship_damage() {
+                pilot.damage.last_solar_damage_tick = Some(world.tick + 1);
+            }
         }
     }
 }

@@ -1454,47 +1454,40 @@ does. The conifer thickens the one by the trunk from size 2 to 3, the only wood
 that grows in those 5 s. Cleared, the thicker branch springs back to 0.13
 cells, higher than it hung before the snow. Heavy snow in its place breaks the
 branch at tick 968 beyond its segment nearest the trunk, and its five outer
-segments fall, to live on what they took with them. The next tick the conifer
-grows a tip at [14, 10] from the stub beside its trunk, and at tick 971 it
-drops it, dark above and with nowhere to reach: three young trees have grown
-from its seeds, the most it may have, so the tip has no cone to hang. It grows
-the tip back and drops it again at ticks 974, 988, 992, 995 and 1006, and 15
-times more, the last at tick 1245. By tick 1040, 2 s after the snow is cleared,
-the conifer has grown none of the fallen segments back, and it has 49 segments
-in all.
+segments fall, to live on what they took with them. The stub at [13, 10]
+waits for a bright enough reading at [14, 10]. The bed has more empty
+cells than it can measure in a tick. The conifer used to grow a tip when
+the light probes skipped that cell and shed it again when they found
+shade. Now only the original branch falls. At tick 1040, two seconds after
+the snow clears, the conifer has 49 wood segments.
 
 Then 140 ticks without water. A tissue short of water for 60 ticks loses a
-point of health a tick, and the conifer's lowest falls to 36. Watered, each
+point of health a tick, and the conifer's lowest falls to 37. Watered, each
 recovers 10 points a tick, and 7 ticks later all are whole and none is short.
 The fallen branch, with no roots, has long since used the water it took, and
 the last of its tissue dies at tick 1140. It then lies grey, and its cells are
 free.
 
-Shade over the crown's grass side kills the seven needles under it in 40 ticks,
-though the lit needles feed the tree. The conifer then drops the nine segments
-of wood they leave bare, a tip at a time, back to the stubs beside its trunk,
-and the 15 it grows in the shade it drops again. It ends the shade with 40
-segments. The 20 needles on the other side live, and so do its 33 roots, which
-need no light. Unshaded, it wins no bid to grow: the bed is full as the shade
-lifts, at tick 1260, holding all the tissue it can, much of it the young
-trees', and in the 40 ticks it refuses the 150 bids the conifer makes to grow.
-None of the seven needles grows back.
+Shade over the crown's grass side kills the seven needles under it in 40 ticks.
+The rest of the crown still feeds the tree. The conifer drops nine bare
+segments and grows none back in the shade. It ends with 40 wood segments,
+all 20 needles on the other side and all 33 roots. The bed is full when
+the shade lifts at tick 1260. In the next 40 ticks the bed refuses all
+56 bids to grow. None of the seven needles grows back.
 
 Without water again, the conifer dies. Its tissues start to lose health 79
 ticks after the water stops, and the last of them dies 100 ticks later, at tick
-1479. Nothing falls: it dies standing, and its roots' body has turned 0.06
-degrees. All 40 segments of its wood stay, as dead bodies hinged where they
+1479. It dies standing. All 40 segments of its wood stay hinged where they
 grew, and the root ball holds the dead roots at all 33 anchors. The young trees
-die with it, and the bed then holds 150 segments of dead wood. The plants hold
+die with it, and the bed then holds 119 segments of dead wood. The plants hold
 none of the conifer's tissue, so it pays no upkeep, and watered again, neither
 it nor the young trees grow.
 
 The gale then blows against the dead tree. The root ball, ten cells across and
-eight deep, stands: it turns less than a tenth of a degree. All 33 of the dead
-roots' anchors hold it, its wood stays hinged where it grew, and the dead tree
-leans just under four tenths of a degree on them through the gale, and no dead
-wood breaks. In the calm the dead tree stands up again. A fresh tree and grass
-leave the world with the dirt's body alone, and no joint.
+eight deep, turns less than a tenth of a degree. All 33 anchors hold, the
+tree leans about 0.43 degrees and no dead wood breaks. In the calm the
+dead tree stands up again. A fresh tree and grass leave the world with the
+dirt's body alone, and no joint.
 
 The snow controls load only living wood, and snow slides off wood that dies,
 so the dead tree bears the gale rather than snow. A trench beside the roots
@@ -1505,7 +1498,7 @@ lives.
 
 A host that cannot wait for a tree to grow takes in one that grew here. The
 bed's conifer, grown at rest from seed 42 to tick 600, the tree in the
-pictures above, is saved in `scenarios/garden-lab/assets/grown-conifer.json`
+pictures above, is saved in `crates/engine-core/assets/grown-conifer.json`
 as an [established organism](plants.md#established-organisms-229): each of its
 tissues on a line of its own, at its cell relative to its seed's, then each
 tissue's link to the one it grew from. It has 119 tissues, all at full health:
@@ -1515,12 +1508,18 @@ and spans 13 columns, and its roots reach 6 cells below the seed and 2 to
 either side. It brings reserves of 6,422 nutrients, 6,326 water and 6,326
 energy.
 
+Clock and Garden Lab use the [same growth and low-light rules](plants.md#rest-in-low-light).
+To watch the tree spend reserves, switch Light to dark at tick 600 and
+leave the roots supplied. At tick 1,024 the conifer pays a full round of
+upkeep. Switch Light back to full sun to see its stores recover. The lab's
+playback speed remains independent of Clock's six-second plant step.
+
 `grown_conifer` reads the file, and `grow_conifer` grows the conifer again in
 a fresh bed. A test checks that the two agree, line for line. A change to the
 plants or the bed that grows a different conifer fails it. To save the new one,
 run the test with `SPACEWARS_SAVE_GROWN_CONIFER` naming the file:
 
 ```sh
-SPACEWARS_SAVE_GROWN_CONIFER=$PWD/scenarios/garden-lab/assets/grown-conifer.json \
+SPACEWARS_SAVE_GROWN_CONIFER=$PWD/crates/engine-core/assets/grown-conifer.json \
   cargo test --locked --profile ci -p scenario-garden-lab --lib -- the_saved_conifer
 ```

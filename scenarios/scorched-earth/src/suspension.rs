@@ -1,5 +1,6 @@
 use super::*;
 use engine_rapier::rover::{RoverAssembly, RoverSpawnPose, RoverSpec};
+use engine_rapier::tank;
 
 /// Physical comparison settings shared by manual and CPU driving.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -18,10 +19,11 @@ fn reference_motor_damping(value: &f32) -> bool {
 
 impl Default for WheelTuning {
     fn default() -> Self {
+        let stock = tank::spec(crate::host::FIGHT);
         Self {
-            radius: 0.65,
-            motor_torque: 300.0,
-            motor_damping: 240.0,
+            radius: stock.wheel_radius,
+            motor_torque: stock.wheel_motor_torque,
+            motor_damping: stock.wheel_motor_damping,
         }
     }
 }
@@ -56,31 +58,17 @@ impl WheelTuning {
     }
 }
 
-/// A wheeled comparison, not a flexible belt: both tires have native circular
-/// contacts, independent suspension travel and torque-limited drive/brakes.
+/// Keep wheel mass and rim speed fixed in the wheel comparison labs.
 pub(super) fn spec(tuning: WheelTuning) -> RoverSpec {
-    RoverSpec {
-        chassis_half_width: 1.6,
-        chassis_half_height: 0.45,
-        chassis_density: 10.0,
-        wheel_radius: tuning.radius,
-        // Keep wheel mass fixed when comparing geometry. Radius still changes
-        // rotational inertia, clearance and the leverage at a terrain corner.
-        wheel_density: 2.2 * (WheelTuning::default().radius / tuning.radius).powi(2),
-        wheel_offset: 1.2,
-        suspension_anchor_height: -0.1,
-        suspension_rest_length: 0.55,
-        suspension_travel: 0.22,
-        suspension_stiffness: 3_500.0,
-        suspension_damping: 300.0,
-        suspension_max_force: 2_400.0,
-        wheel_target_speed: 2.5 / tuning.radius,
-        wheel_motor_torque: tuning.motor_torque,
-        wheel_brake_torque: 120.0,
-        wheel_motor_damping: tuning.motor_damping,
-        collision_groups: crate::host::FIGHT,
-        ..Default::default()
+    let mut spec = tank::spec(crate::host::FIGHT);
+    if tuning.radius != spec.wheel_radius {
+        spec.wheel_density *= (spec.wheel_radius / tuning.radius).powi(2);
+        spec.wheel_radius = tuning.radius;
+        spec.wheel_target_speed = tank::DRIVE_SPEED / tuning.radius;
     }
+    spec.wheel_motor_torque = tuning.motor_torque;
+    spec.wheel_motor_damping = tuning.motor_damping;
+    spec
 }
 
 pub(super) const fn enabled(config: ScorchedConfig) -> bool {

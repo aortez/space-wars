@@ -4,7 +4,10 @@ use engine_common::{
     Camera2, Fill, RenderColor, RenderFrame, RenderPoint, RenderPolygon, RenderPrimitive,
     RenderText, TextAnchor,
 };
-use scenario_spacewars::surface_sortie::{SurfaceSortieState, hud::PlayerHud};
+use scenario_spacewars::{
+    bases::stores::Store,
+    surface_sortie::{SurfaceSortieState, hud::PlayerHud},
+};
 
 use crate::render::{Viewport, player_hud_layout};
 
@@ -52,6 +55,35 @@ fn compose(players: &[PlayerHud], clock: Option<&str>, viewport: Viewport) -> Re
     for (hud, pane) in players.iter().zip(panes) {
         let layout = player_hud_layout(pane, hud.player);
         let v = layout.vitals;
+        if let Some(base) = &hud.base {
+            // Keep the local base separate from the pilot's own meters.
+            let height = if hud.stores.is_some() { 70.0 } else { 36.0 };
+            label(
+                &mut frame,
+                (v.x, v.y - height),
+                base,
+                LIGHT,
+                12.0,
+                false,
+                v.width,
+            );
+        }
+        if let Some(stores) = hud.stores {
+            for (offset, name, store, color) in [
+                (53., "Energy", stores.energy, CYAN),
+                (36., "Minerals", stores.minerals, AMBER),
+            ] {
+                label(
+                    &mut frame,
+                    (v.x, v.y - offset),
+                    &store_line(name, store),
+                    color,
+                    12.,
+                    false,
+                    v.width,
+                );
+            }
+        }
         // Deliberately no panel/backing here: just labels and meter tracks.
         label(
             &mut frame,
@@ -210,6 +242,16 @@ fn bar(frame: &mut RenderFrame, x: f32, y: f32, width: f32, fraction: f32, color
             color,
         );
     }
+}
+
+fn store_line(name: &str, store: Store) -> String {
+    let mut line = format!("{name} {:.0}/{:.0}", store.amount.floor(), store.capacity);
+    if store.amount >= store.capacity {
+        line.push_str(" full");
+    } else if store.income_per_second > 0. {
+        line.push_str(&format!(" +{}/s", store.income_per_second));
+    }
+    line
 }
 
 fn rect(frame: &mut RenderFrame, r: Viewport, color: RenderColor) {

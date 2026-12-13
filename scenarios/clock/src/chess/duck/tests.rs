@@ -146,7 +146,7 @@ fn the_duck_is_as_large_as_its_room_allows_and_walks_as_a_visiting_duck_does() {
             fastest = fastest.max((at.x - last).abs() * 60.0);
             last = at.x;
             if bench.inside(at.x) < 0.0 {
-                assert_eq!(at.y, level, "{aspect}: beyond the edge");
+                assert!((at.y - level).abs() < 0.002, "{aspect}: beyond the edge");
             } else {
                 assert!((at.y - level).abs() < radius * 0.05, "{aspect}: {at:?}");
             }

@@ -55,7 +55,7 @@ use crate::{
     },
     floor::{FloorGeometry, responsive::ResponsiveFloor},
     grass::{MAX_SOIL_BODIES, MAX_SOIL_CHUNK_COLLIDERS, SoilHabitat},
-    layout::Layout,
+    layout::{FACE_WIDTH_UNITS, Layout},
 };
 
 // The arena publishes its counts, refusals and remaps as they are.
@@ -79,6 +79,8 @@ pub(crate) enum Owner {
     /// One of the arena fixture's owners, each with balls of its own: a
     /// resident that rests on whatever actually supports it.
     Fixture(u8),
+    /// A root ball, its plate and all wood, including broken branches.
+    Evergreen,
     /// The spider: a temporary actor with its body, its silk line, the frame
     /// it climbs and a proxy for each digit cell it may hold. It comes and
     /// goes like a visit, and a resize cancels it.
@@ -99,10 +101,18 @@ pub(crate) enum Owner {
 }
 
 impl Owner {
+    fn in_arena(self, owners: &[Owner]) -> Population {
+        if self == Owner::Evergreen {
+            self.budget().plus(snow_surfaces(owners))
+        } else {
+            self.budget()
+        }
+    }
+
     /// A resident keeps the arena for the rest of the run, whoever else comes
     /// and goes.
     fn resident(self) -> bool {
-        matches!(self, Self::Soil | Self::Fixture(_))
+        matches!(self, Self::Soil | Self::Fixture(_) | Self::Evergreen)
     }
 
     /// An owner that rests on the floor, so the arena keeps a floor under it
@@ -113,6 +123,7 @@ impl Owner {
         matches!(
             self,
             Self::Fixture(_)
+                | Self::Evergreen
                 | Self::Spider
                 | Self::Crow
                 | Self::Stranded
@@ -121,23 +132,13 @@ impl Owner {
         )
     }
 
-    /// An owner that brings no world of its own, so the world keeps the
-    /// settings it would be built with while only such owners hold it.
-    fn worldless(self) -> bool {
-        self.resident()
-            || matches!(
-                self,
-                Self::Spider | Self::Crow | Self::Stranded | Self::Chess
-            )
-    }
-
     /// Whether the entity `id` is one of this owner's.
     fn declares(self, id: u64) -> bool {
         self.ranges().iter().any(|range| range.contains(&id))
     }
 
     /// The most bodies, colliders and joints this owner has in the arena at
-    /// once. Only the spider has a joint: its silk line.
+    /// once, including the tree’s hinges and root anchors.
     pub(crate) const fn budget(self) -> Population {
         match self {
             // A character, a course of at most `MAX_SURFACES` surfaces with
@@ -151,6 +152,9 @@ impl Owner {
                     + count(&ids::canonical::FAR_WALL)
                     + count(&ids::canonical::FLAPS);
                 Population::new(bodies, bodies)
+            }
+            Self::Event(ClockEventKind::Snow | ClockEventKind::Evergreen) => {
+                crate::events::snow::BUDGET
             }
             // The duel's own budget, and a fixed compound of the face's cells.
             Self::Event(ClockEventKind::Tanks) => crate::events::tanks::POPULATION,
@@ -177,6 +181,7 @@ impl Owner {
                 Population::new(MAX_MELTDOWN_CELLS, MAX_MELTDOWN_CELLS)
             }
             Self::Event(_) => Population::NONE,
+            Self::Evergreen => crate::evergreen::BUDGET,
             Self::Soil => Population::new(MAX_SOIL_BODIES, MAX_SOIL_CHUNK_COLLIDERS),
             Self::Fixture(_) => Population::new(MAX_FIXTURE_BALLS, MAX_FIXTURE_BALLS),
             // Its body, the frame's parts and its proxies for the digit
@@ -238,6 +243,7 @@ impl Owner {
                 FALLING_WALLS,
                 FLAPS,
             ],
+            Self::Event(ClockEventKind::Snow | ClockEventKind::Evergreen) => &[SNOW, SNOW_DIGITS],
             Self::Event(ClockEventKind::Aquarium) => &[AQUARIUM_LINER, AQUARIUM_DIGITS],
             Self::Event(ClockEventKind::Explosion) => &[EXPLOSION_CELLS],
             Self::Event(ClockEventKind::Coins) => &[COIN_CELLS, MAGPIE],
@@ -254,6 +260,7 @@ impl Owner {
             Self::Event(ClockEventKind::Meltdown) => &[MELTDOWN_CELLS],
             Self::Event(_) => &[],
             Self::Soil => &[SOIL],
+            Self::Evergreen => &[EVERGREEN],
             Self::Fixture(index) => &FIXTURE_OWNER_BALLS[index as usize],
             Self::Spider => &[SPIDER, SPIDER_FRAME, SPIDER_SURFACES],
             Self::Crow => &[CROW, CROW_PERCHES],
@@ -269,6 +276,7 @@ impl From<Owner> for ClockArenaOwner {
             Owner::Visit => Self::Visit,
             Owner::Event(event) => Self::Event { event },
             Owner::Soil => Self::Soil,
+            Owner::Evergreen => Self::Evergreen,
             Owner::Fixture(index) => Self::Fixture { index },
             Owner::Spider => Self::Spider,
             Owner::Crow => Self::Crow,
@@ -301,7 +309,10 @@ const LARGEST_EVENT: Population = {
     let mut largest = Population::NONE;
     let mut index = 0;
     while index < ClockEventKind::ALL.len() {
-        if !matches!(ClockEventKind::ALL[index], ClockEventKind::Tanks) {
+        if !matches!(
+            ClockEventKind::ALL[index],
+            ClockEventKind::Tanks | ClockEventKind::Snow | ClockEventKind::Evergreen
+        ) {
             largest = largest.max(Owner::Event(ClockEventKind::ALL[index]).budget());
         }
         index += 1;
@@ -319,9 +330,9 @@ const LARGEST_EVENT: Population = {
 /// starts, and a stranded spaceling in its beam, so their room is kept for
 /// them, as [`admits`] says, and so is the chess visit's. Everything Clock
 /// ships fits, so only residents beyond those make the arena refuse a claim.
-pub const ARENA_CAPACITY: Population = Owner::Visit
+pub const ARENA_CAPACITY: Population = SHARED.plus(LARGEST_EVENT);
+const SHARED: Population = Owner::Visit
     .budget()
-    .plus(LARGEST_EVENT)
     .plus(Owner::Crow.budget())
     .plus(Owner::Stranded.budget())
     .plus(Owner::Chess.budget())
@@ -345,11 +356,32 @@ const TANKS_CAPACITY: Population = crate::events::tanks::POPULATION
     .plus(Owner::Soil.budget())
     .plus(Owner::Fixture(0).budget());
 
+fn has_snow(owners: &[Owner]) -> bool {
+    owners.iter().any(|o| {
+        matches!(
+            o,
+            Owner::Event(ClockEventKind::Snow | ClockEventKind::Evergreen)
+        )
+    })
+}
+
 fn capacity(owners: &[Owner]) -> Population {
-    if owners.contains(&Owner::Event(ClockEventKind::Tanks)) {
+    let ordinary = if owners.contains(&Owner::Event(ClockEventKind::Tanks)) {
         TANKS_CAPACITY
+    } else if has_snow(owners) {
+        // Snow alone can spend the extra room for its batch and the face.
+        SHARED.plus(crate::events::snow::BUDGET)
     } else {
         ARENA_CAPACITY
+    };
+    // The tree's reservation belongs only to its wood and dirt. Other
+    // residents cannot spend it when no tree is present.
+    if owners.contains(&Owner::Evergreen) {
+        ordinary
+            .plus(Owner::Evergreen.budget())
+            .plus(snow_surfaces(owners))
+    } else {
+        ordinary
     }
 }
 
@@ -358,6 +390,17 @@ const _: () = assert!(
         && Owner::Spider.budget().colliders <= LARGEST_EVENT.colliders,
     "the spider takes no more room than the largest event"
 );
+
+fn snow_surfaces(owners: &[Owner]) -> Population {
+    if has_snow(owners) && owners.contains(&Owner::Evergreen) {
+        Population::new(
+            0,
+            crate::evergreen::MAX_TREES * crate::evergreen::MAX_FOLIAGE,
+        )
+    } else {
+        Population::NONE
+    }
+}
 
 /// The most residents that hold the arena at once, soil included.
 pub const MAX_RESIDENT_CLAIMS: usize = 4;
@@ -423,7 +466,8 @@ pub(crate) fn admits(owners: &[Owner]) -> Result<(), Unavailable> {
     };
     let need = held
         .iter()
-        .fold(floor, |need, owner| need.plus(owner.need(visit)));
+        .fold(floor, |need, owner| need.plus(owner.need(visit)))
+        .plus(snow_surfaces(&held));
     if need.within(capacity(&held)) {
         Ok(())
     } else {
@@ -465,6 +509,7 @@ impl PanelAuthority {
     /// its own water moves the panels that water sits on.
     pub(crate) fn of(event: Option<&ActiveEvent>) -> Self {
         match event {
+            Some(ActiveEvent::Snow(event)) => Self::Event(event.kind),
             Some(ActiveEvent::Rain(_)) => Self::Event(ClockEventKind::Rain),
             Some(event @ (ActiveEvent::Aquarium(_) | ActiveEvent::Meltdown(_)))
                 if event.shares_visit_arena() =>
@@ -476,21 +521,19 @@ impl PanelAuthority {
     }
 }
 
-/// How hard the ground pulls in the room at `layout`, in its units a second
-/// squared: the world scale's [`engine_rapier::SURFACE_GRAVITY`] at a meter of
-/// `layout`. Every arena world pulls at it, whoever holds it.
-pub(crate) fn gravity(layout: Layout) -> f32 {
-    engine_rapier::SURFACE_GRAVITY * layout.meter()
+/// How hard the ground pulls in the room, in meters a second squared: the
+/// world scale's [`engine_rapier::SURFACE_GRAVITY`], on every display. Every
+/// arena world pulls at it, whoever holds it.
+pub(crate) fn gravity(_layout: Layout) -> f32 {
+    engine_rapier::SURFACE_GRAVITY
 }
 
 /// The settings every arena world is built with, whoever builds it: the
-/// room's gravity, and a meter of `layout` as the solver's length unit. The
-/// world keeps them, whoever holds it, until resting residents fit a new
-/// layout.
+/// room's gravity, and a meter as the solver's length unit.
 pub(crate) fn mechanics_config(layout: Layout) -> PhysicsWorldConfig {
     PhysicsWorldConfig {
         gravity: Vec2::new(0.0, -gravity(layout)),
-        length_unit: layout.meter(),
+        length_unit: 1.0,
         max_ccd_substeps: 2,
         collect_events: false,
         ..PhysicsWorldConfig::default()
@@ -722,9 +765,25 @@ impl ClockArena {
     /// `owner` brings `world`, which becomes the arena's world as it is, with
     /// its contacts and settings. Residents that already keep a world move
     /// their bodies into it, which leaves only their contact history behind.
+    /// With a jointed resident, the loose batch moves instead.
     pub fn adopt(&mut self, owner: Owner, mut world: PhysicsWorld) -> &mut PhysicsWorld {
         assert!(!self.holds(owner), "{owner:?} already holds the arena");
         self.debug_assert_admitted(owner);
+        if self.holds(Owner::Evergreen) {
+            // A hinge's rest angle and accumulated work belong to this
+            // world. Falling brings only loose bars, banks and walls.
+            self.floor = KeptFloor::None;
+            let kept = self.claim(owner);
+            remove_floor(kept);
+            let entities: Vec<_> = world.entity_ids().collect();
+            for entity in entities {
+                assert!(
+                    world.transfer_entity(entity, kept),
+                    "a loose Falling entity"
+                );
+            }
+            return kept;
+        }
         if let Some(mut kept) = self.world.take() {
             let entities: Vec<_> = kept.entity_ids().collect();
             for entity in entities {
@@ -810,14 +869,14 @@ impl ClockArena {
     /// The arena's part of a resize to `floor`'s layout from `previous`, once
     /// visits and events have finished and only residents hold it. A resting
     /// resident that lies beyond the new view's edges moves in just far
-    /// enough to lie within them, keeping its height, angle and motion, so
-    /// the world creates, heals and resets nothing. The world takes the new
-    /// layout's gravity, and the solver's length unit becomes its meter, as a
-    /// world built for it would have. Soil keeps its own coordinates and
+    /// enough to lie within them, and one whose bottom lies under the face
+    /// rests on the floor and rises or sinks as far as the floor does. Each
+    /// keeps its angle and motion, so the world creates, heals and resets
+    /// nothing. What lies on the face stays. Soil keeps its coordinates and
     /// accounts what a narrower view loses.
     ///
-    /// A resident that could only come in by landing in another resident or
-    /// in `floor`, or that is wider than the view, cannot come in that way.
+    /// A resident that could only move by landing in another resident, in
+    /// `floor` or in the face, or that is wider than the view, cannot move.
     /// The arena then declines the remap and keeps the world exactly as it
     /// was, with the floor of the layout its residents last fitted. The view
     /// shows the part of that world within its bounds, and the arena takes no
@@ -833,23 +892,55 @@ impl ClockArena {
             "a resize finishes visits and events first: {:?}",
             self.owners
         );
-        // Each resting body's box, and how far it moves to lie within the view.
+        // The floor the residents rest on, and how far the new one lies above
+        // it.
+        let rested = self.fitted.unwrap_or(previous);
+        let rise = layout.floor_y - rested.floor_y;
+        // Each resting body's box, and how far it moves to lie within the view
+        // and on the floor.
         let mut bodies = Vec::new();
         let mut fits = true;
         for owner in self.owners.iter().filter(|owner| owner.rests()) {
+            let first = bodies.len();
             for range in owner.ranges() {
                 for id in range.clone() {
                     let body = BodyId::new(PhysicsId::new(id), BodyRole::PRIMARY);
-                    let Some((min, max)) = world.body_solid_bounds(body) else {
+                    // The root plate is a mass sensor. It must take the same
+                    // translation as the solids hinged to it.
+                    let Some((min, max)) = world.body_solid_bounds(body).or_else(|| {
+                        let at = world.motion(body)?.position;
+                        Some((at, at))
+                    }) else {
                         continue;
                     };
                     fits &= max.x - min.x <= layout.bounds_max.x - layout.bounds_min.x;
-                    let shift = if min.x < layout.bounds_min.x {
+                    let across = if min.x < layout.bounds_min.x {
                         layout.bounds_min.x - min.x
                     } else {
                         (layout.bounds_max.x - max.x).min(0.0)
                     };
-                    bodies.push((body, min, max, shift));
+                    let up = if min.y < rested.face_origin.y {
+                        rise
+                    } else {
+                        0.0
+                    };
+                    bodies.push((body, min, max, Vec2::new(across, up)));
+                }
+            }
+            if *owner == Owner::Evergreen {
+                // Move the assembly as a unit, including fallen wood.
+                // The crown is behind the digits, the root ball on the floor.
+                let parts = &mut bodies[first..];
+                let left = parts.iter().map(|p| p.1.x).fold(f32::INFINITY, f32::min);
+                let right = parts
+                    .iter()
+                    .map(|p| p.2.x)
+                    .fold(f32::NEG_INFINITY, f32::max);
+                let across =
+                    (layout.bounds_min.x - left).max(0.) + (layout.bounds_max.x - right).min(0.);
+                fits &= right - left <= layout.bounds_max.x - layout.bounds_min.x;
+                for part in parts {
+                    part.3 = Vec2::new(across, rise);
                 }
             }
         }
@@ -860,37 +951,42 @@ impl ClockArena {
             a_max.x.min(b_max.x) - a_min.x.max(b_min.x) > slack
                 && a_max.y.min(b_max.y) - a_min.y.max(b_min.y) > slack
         };
-        let landed = |&(_, min, max, shift): &(BodyId, Vec2, Vec2, f32)| {
-            let shift = Vec2::new(shift, 0.0);
-            (min + shift, max + shift)
-        };
+        let landed =
+            |&(_, min, max, shift): &(BodyId, Vec2, Vec2, Vec2)| (min + shift, max + shift);
         let slabs: Vec<_> = floor.support().collect();
+        let [face_bottom, face_top] = layout.digit_band();
+        let face = (
+            Vec2::new(layout.face_origin.x, face_bottom),
+            Vec2::new(
+                layout.face_origin.x + FACE_WIDTH_UNITS * layout.pitch,
+                face_top,
+            ),
+        );
         // Each body that moves lands clear of the floor and of every body that
-        // moves otherwise. Bodies that move together, as a stack does, keep
-        // their places to each other. Boxes stand in for shapes, so a remap
-        // can decline balls that would have come in clear, but never lands
-        // one in another.
-        fits &= bodies.iter().filter(|body| body.3 != 0.0).all(|moving| {
-            let place = landed(moving);
-            !slabs.iter().any(|slab| meet(place, *slab))
-                && !bodies
-                    .iter()
-                    .any(|other| other.3 != moving.3 && meet(place, landed(other)))
-        });
+        // moves otherwise, and one that moves with the floor clear of the face.
+        // Bodies that move together, as a stack does, keep their places to
+        // each other. Boxes stand in for shapes, so a remap can decline balls
+        // that would have come in clear, but never lands one in another.
+        fits &= bodies
+            .iter()
+            .filter(|body| body.3 != Vec2::ZERO)
+            .all(|moving| {
+                let place = landed(moving);
+                !slabs.iter().any(|slab| meet(place, *slab))
+                    && (moving.3.y == 0.0
+                        || Owner::Evergreen.declares(moving.0.entity.value())
+                        || !meet(place, face))
+                    && !bodies
+                        .iter()
+                        .any(|other| other.3 != moving.3 && meet(place, landed(other)))
+            });
         let remap = if fits {
             let mut moved = 0;
-            for &(body, _, _, shift) in bodies.iter().filter(|body| body.3 != 0.0) {
+            for &(body, _, _, shift) in bodies.iter().filter(|body| body.3 != Vec2::ZERO) {
                 let motion = world.motion(body).expect("a resting resident's body");
-                assert!(world.set_pose(
-                    body,
-                    motion.position + Vec2::new(shift, 0.0),
-                    motion.angle,
-                    false
-                ));
+                assert!(world.set_pose(body, motion.position + shift, motion.angle, false));
                 moved += 1;
             }
-            let config = mechanics_config(layout);
-            assert!(world.set_gravity(config.gravity) && world.set_length_unit(config.length_unit));
             self.fitted = None;
             if moved == 0 {
                 Remap::Exact
@@ -902,6 +998,12 @@ impl ClockArena {
             Remap::Declined
         };
         self.last_remap = Some(remap);
+        if !matches!(remap, Remap::Declined) {
+            // The residents rest on the new floor now, so the world has it at
+            // once, not only from the next tick's binding: a resize that moves
+            // the floor leaves the old one where the residents have gone.
+            self.bind_floor(None, floor);
+        }
         remap
     }
 
@@ -953,21 +1055,6 @@ impl ClockArena {
         }
     }
 
-    /// While only residents, the spider and the crow hold the arena, its
-    /// world has the settings they would build it with: the room's gravity
-    /// and a meter as its length unit, both of `layout`, the one they last
-    /// fitted. The run calls this once per tick that moves time, just before
-    /// the arena's step.
-    pub fn bind_settings(&mut self, layout: Layout) {
-        let Some(world) = &mut self.world else {
-            return;
-        };
-        if self.owners.iter().all(|owner| owner.worldless()) {
-            let config = mechanics_config(layout);
-            assert!(world.set_gravity(config.gravity) && world.set_length_unit(config.length_unit));
-        }
-    }
-
     /// Surface drives for this tick's step, which applies them once.
     pub fn queue_drives(&mut self, drives: Vec<engine_rapier::world::SurfaceDrive>) {
         self.surface_drives.extend(drives);
@@ -983,6 +1070,9 @@ impl ClockArena {
         #[cfg(debug_assertions)]
         self.audit();
         let world = self.world.as_mut().expect("a held arena");
+        if has_snow(&self.owners) {
+            crate::events::snow::prepare_contacts(world);
+        }
         self.metrics = world.step_with_surface_drives(dt, &self.surface_drives);
         self.surface_drives.clear();
         self.steps += 1;
@@ -1037,7 +1127,7 @@ impl ClockArena {
         }
         let (populations, floor) = self.populations();
         for (owner, population) in self.owners.iter().zip(&populations) {
-            let budget = owner.budget();
+            let budget = owner.in_arena(&self.owners);
             assert!(
                 population.within(budget),
                 "{owner:?} has {population:?}, more than {budget:?}"
@@ -1110,6 +1200,8 @@ impl ClockArena {
         let micros = |time: Duration| time.as_micros() as u64;
         let metrics = self.metrics;
         ClockArenaState {
+            evergreen: None,
+            additional_evergreens: Vec::new(),
             accounting: self.accounting(),
             claims: self
                 .owners
@@ -1119,7 +1211,7 @@ impl ClockArena {
                     owner: owner.into(),
                     resident: owner.resident(),
                     population,
-                    budget: owner.budget(),
+                    budget: owner.in_arena(&self.owners),
                 })
                 .collect(),
             floor,
@@ -1210,7 +1302,9 @@ mod tests {
             ];
             let largest = matches!(
                 kind,
-                ClockEventKind::Aquarium
+                ClockEventKind::Snow
+                    | ClockEventKind::Evergreen
+                    | ClockEventKind::Aquarium
                     | ClockEventKind::Explosion
                     | ClockEventKind::Coins
                     | ClockEventKind::Meltdown
@@ -1312,11 +1406,9 @@ mod tests {
 
     #[test]
     fn a_resize_brings_residents_in_together_or_keeps_the_world_as_it_was() {
-        let (wide, narrow, narrower) = (
-            Layout::new(800.0 / 480.0),
-            Layout::new(1.0),
-            Layout::new(0.5),
-        );
+        // Every view from 5:9 to 9:4 is 136 m wide, so the views narrow here
+        // from the 4:1 strip's 242 m.
+        let (wide, narrow, narrower) = (Layout::new(4.0), Layout::new(3.0), Layout::new(1.0));
         let mut arena = ClockArena::default();
         assert_eq!(
             arena.remap(FloorGeometry::closed(narrow), wide),
@@ -1327,23 +1419,27 @@ mod tests {
         arena.claim_resident(Owner::Fixture(0), wide);
         // One box resting on another, overlapping it, both beyond the right
         // edge of the narrower view. They move together.
-        let half = Vec2::new(10.0, 10.0);
-        let lower = resident_box(&mut arena, 0, Vec2::new(300.0, 0.0), half);
-        let upper = resident_box(&mut arena, 1, Vec2::new(300.0, 15.0), half);
+        let half = Vec2::new(2.0, 2.0);
+        let lower = resident_box(&mut arena, 0, Vec2::new(100.0, 0.0), half);
+        let upper = resident_box(&mut arena, 1, Vec2::new(100.0, 3.0), half);
         assert_eq!(
             arena.remap(FloorGeometry::closed(narrow), wide),
             Remap::Clamped { moved: 2 }
         );
         let world = arena.world().expect("the world");
         let at = |body| world.motion(body).expect("a resident").position;
-        assert_eq!(
-            (at(lower), at(upper)),
-            (Vec2::new(230.0, 0.0), Vec2::new(230.0, 15.0))
-        );
+        let edge = narrow.bounds_max.x - half.x;
+        for (body, y) in [(lower, 0.0), (upper, 3.0)] {
+            assert!(
+                at(body).distance_to(Vec2::new(edge, y)) < 1e-4,
+                "{:?}",
+                at(body)
+            );
+        }
         assert!(!arena.layout_incompatible());
 
         // A resident wider than the view cannot come in, so nothing moves.
-        let wide_box = resident_box(&mut arena, 2, Vec2::new(0.0, 100.0), Vec2::new(130.0, 5.0));
+        let wide_box = resident_box(&mut arena, 2, Vec2::new(0.0, 20.0), Vec2::new(75.0, 1.0));
         let poses = |arena: &ClockArena| {
             let world = arena.world().expect("the world");
             [lower, upper, wide_box].map(|body| world.motion(body).expect("a resident").position)
@@ -1370,7 +1466,7 @@ mod tests {
         // A further resize that still does not fit keeps the layout the
         // residents last fitted.
         assert_eq!(
-            arena.remap(FloorGeometry::closed(Layout::new(0.4)), narrower),
+            arena.remap(FloorGeometry::closed(Layout::new(0.6)), narrower),
             Remap::Declined
         );
         assert_eq!(
@@ -1382,6 +1478,63 @@ mod tests {
         arena.release(Owner::Fixture(0));
         assert!(!arena.layout_incompatible());
         assert_eq!(arena.admissible(&[Owner::Soil, Owner::Visit]), Ok(()));
+    }
+
+    #[test]
+    fn a_resize_that_moves_the_floor_carries_what_rests_on_it() {
+        // A shorter room has its floor higher: the HyperPixel's floor lies
+        // above the cabinet's, and the 4:1 strip's above that.
+        let (before, raised, higher) = (
+            Layout::new(4.0 / 3.0),
+            Layout::new(800.0 / 480.0),
+            Layout::new(4.0),
+        );
+        let mut arena = ClockArena::default();
+        arena.claim_resident(Owner::Soil, before);
+        arena.claim_resident(Owner::Fixture(0), before);
+        // A stack of two boxes 12 m tall on the floor under the face, and a
+        // box on the face.
+        let half = Vec2::new(2.0, 2.0);
+        let lower = resident_box(&mut arena, 0, Vec2::new(0.0, before.floor_y + 2.01), half);
+        let upper = resident_box(
+            &mut arena,
+            1,
+            Vec2::new(0.0, before.floor_y + 8.0),
+            Vec2::new(2.0, 4.2),
+        );
+        let on_face = resident_box(
+            &mut arena,
+            2,
+            Vec2::new(0.0, before.digit_band()[1] + 2.0),
+            half,
+        );
+        let poses = |arena: &ClockArena| {
+            let world = arena.world().expect("the world");
+            [lower, upper, on_face].map(|body| world.motion(body).expect("a resident").position)
+        };
+        let start = poses(&arena);
+        assert_eq!(
+            arena.remap(FloorGeometry::closed(raised), before),
+            Remap::Clamped { moved: 2 }
+        );
+        let rise = Vec2::new(0.0, raised.floor_y - before.floor_y);
+        assert_eq!(
+            poses(&arena),
+            [start[0] + rise, start[1] + rise, start[2]],
+            "the stack rises with the floor, and the face keeps its box"
+        );
+        assert!(!arena.layout_incompatible());
+
+        // A floor that would lift the stack into the face cannot carry it, so
+        // nothing moves, and the residents keep the floor they rest on.
+        let carried = poses(&arena);
+        assert_eq!(
+            arena.remap(FloorGeometry::closed(higher), raised),
+            Remap::Declined
+        );
+        assert_eq!(poses(&arena), carried);
+        assert!(arena.layout_incompatible());
+        assert_eq!(arena.floor_layout(higher).floor_y, raised.floor_y);
     }
 
     /// Debug builds catch a claim nobody admitted.
@@ -1516,6 +1669,12 @@ pub(crate) mod ids {
         pub(crate) const CHESS_DUCK: Range<u64> = 8802..8803;
         /// The crow that flies in to play at the chess board.
         pub(crate) const CHESS_CROW: Range<u64> = 8803..8804;
+        /// Each tree has a separate range for its soil, root plate and wood.
+        pub(crate) const EVERGREEN: Range<u64> =
+            10_000..10_000 + crate::evergreen::BUDGET.bodies as u64;
+        /// A single batch of snow with a compound of live face cells.
+        pub(crate) const SNOW: Range<u64> = 11_000..11_000 + crate::events::snow::LIMIT as u64;
+        pub(crate) const SNOW_DIGITS: Range<u64> = 11_300..11_301;
         /// The duel, its monotonic material allocator and reserved conversion tail.
         pub(crate) const TANKS: Range<u64> = 20_000..60_000;
         /// Retained soil, the one resident today that outlives its admitting
@@ -1588,6 +1747,8 @@ pub(crate) mod ids {
             ("MELTDOWN_CELLS", MELTDOWN_CELLS),
             ("EXPLOSION_CELLS", EXPLOSION_CELLS),
             ("COIN_CELLS", COIN_CELLS),
+            ("SNOW", SNOW),
+            ("SNOW_DIGITS", SNOW_DIGITS),
             ("TANKS", TANKS),
             ("AQUARIUM_LINER", AQUARIUM_LINER),
             ("AQUARIUM_DIGITS", AQUARIUM_DIGITS),
@@ -1596,6 +1757,7 @@ pub(crate) mod ids {
             ("TANKS_PIECES", TANKS_PIECES),
             ("TANKS_SURVIVORS", TANKS_SURVIVORS),
             ("FIXTURE_BALLS", FIXTURE_BALLS),
+            ("EVERGREEN", EVERGREEN),
             ("SPIDER", SPIDER),
             ("SPIDER_FRAME", SPIDER_FRAME),
             ("SPIDER_SURFACES", SPIDER_SURFACES),

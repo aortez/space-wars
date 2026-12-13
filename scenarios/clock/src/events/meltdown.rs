@@ -219,7 +219,7 @@ impl MeltdownEvent {
                 }
             }
         }
-        let cell_area = (Self::water_pitch(context.layout, mode) * 0.8).powi(2);
+        let cell_area = (f64::from(context.layout.pitch) * 0.8).powi(2);
         let player = visit.as_ref().map(|(duck, _)| &**duck);
         let floor = match player {
             Some(duck) => duck.terrain.responsive_floor().cloned(),
@@ -294,39 +294,31 @@ impl MeltdownEvent {
         }
     }
 
-    fn water_pitch(layout: Layout, mode: ClockWaterLab) -> f64 {
-        // Fit a two-level fixture below the readable face, even on wide screens.
-        // These are lab cell-equivalent units; normal digit melting is unchanged.
-        f64::from(if mode.is_spilling_tank() {
-            layout.pitch.min(20.0)
-        } else {
-            layout.pitch
-        })
-    }
-
     fn lab_water_world(layout: Layout, mode: ClockWaterLab) -> WaterWorld {
         let half = layout.bounds_max.x as f64;
         let floor = layout.floor_y as f64;
+        // The basins' beds, in the room's own units.
+        let unit = f64::from(layout.room_unit());
         let specs = if mode.is_spilling_tank() {
-            let pitch = Self::water_pitch(layout, mode);
+            let pitch = f64::from(layout.pitch);
             let width = pitch * 9.6;
             let depth = LAB_INITIAL_CELLS as f64 * (pitch * 0.8).powi(2) / width;
             vec![
                 PoolSpec {
                     left: -width * 0.5,
                     column_width: width / SIDE_COLUMNS as f64,
-                    bed: vec![-184.0; SIDE_COLUMNS],
+                    bed: vec![-184.0 * unit; SIDE_COLUMNS],
                     boundaries: [
                         Boundary::Closed,
                         Boundary::Spill {
-                            lip: -184.0 + depth,
+                            lip: -184.0 * unit + depth,
                         },
                     ],
                 },
                 PoolSpec {
                     left: -width * 0.5,
                     column_width: width * 1.6 / SIDE_COLUMNS as f64,
-                    bed: vec![-230.0; SIDE_COLUMNS],
+                    bed: vec![-230.0 * unit; SIDE_COLUMNS],
                     boundaries: [Boundary::Closed; 2],
                 },
             ]
@@ -335,7 +327,7 @@ impl MeltdownEvent {
             vec![PoolSpec {
                 left: -width * 0.5,
                 column_width: width / WATER_COLUMNS as f64,
-                bed: vec![-220.0; WATER_COLUMNS],
+                bed: vec![-220.0 * unit; WATER_COLUMNS],
                 boundaries: [Boundary::Closed; 2],
             }]
         } else if mode == ClockWaterLab::Cascade {
@@ -353,7 +345,7 @@ impl MeltdownEvent {
                 PoolSpec {
                     left: -half * 0.36,
                     column_width: half * 1.06 / SIDE_COLUMNS as f64,
-                    bed: vec![-226.0; SIDE_COLUMNS],
+                    bed: vec![-226.0 * unit; SIDE_COLUMNS],
                     boundaries: [Boundary::Closed; 2],
                 },
             ]

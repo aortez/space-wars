@@ -11,7 +11,7 @@ use crate::world::{
 
 const PLANET_BODY_ROLE: BodyRole = BodyRole::new(10);
 const PLANET_SURFACE_ROLE: ColliderRole = ColliderRole::new(10);
-const ROVER_CHASSIS_BODY_ROLE: BodyRole = BodyRole::new(20);
+pub(crate) const ROVER_CHASSIS_BODY_ROLE: BodyRole = BodyRole::new(20);
 const ROVER_LEFT_WHEEL_BODY_ROLE: BodyRole = BodyRole::new(21);
 const ROVER_RIGHT_WHEEL_BODY_ROLE: BodyRole = BodyRole::new(22);
 const ROVER_CHASSIS_COLLIDER_ROLE: ColliderRole = ColliderRole::new(20);

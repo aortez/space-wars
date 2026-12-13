@@ -234,7 +234,9 @@ impl MaterialMissionPilot {
                 | MissionGoal::Launch
                 | MissionGoal::Transfer
                 | MissionGoal::Capture => ("a planet to take", false),
-                MissionGoal::Patrol | MissionGoal::Assault => ("flight interrupted", false),
+                MissionGoal::Patrol | MissionGoal::Assault | MissionGoal::TankTrip => {
+                    ("flight interrupted", false)
+                }
             }
         };
         self.end_assault(p.tick, reason, retry_later);
@@ -289,6 +291,7 @@ impl MaterialMissionPilot {
             self.telemetry.assault = Some(assault);
             self.telemetry.reason = Some("firing on the defender");
             return CombatIntent {
+                tank: None,
                 flight: FlightIntent {
                     controls: SurfaceSortieAction {
                         horizontal: crate::combat_pilot::turn(c, to_tank),

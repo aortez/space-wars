@@ -25,7 +25,10 @@ pub(super) const MANIFEST: &str = "checkpoint.json";
 const HISTORY: &str = "generations.jsonl";
 const MAILBOX: &str = "pending-edit.json";
 const MANIFEST_LIMIT: usize = 1024 * 1024;
-const RECORD_LIMIT: usize = 1024 * 1024;
+/// Worst-case 60 Hz generation (three traces at the 4,080-tick replay ceiling
+/// plus robust check, while live visits finish by tick 4,050) serializes to
+/// ~708 KiB; 2 MiB leaves headroom for metadata or longer visits.
+const RECORD_LIMIT: usize = 2 * 1024 * 1024;
 const MODEL_LIMIT: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -74,6 +77,13 @@ pub(super) struct Checkpoint {
     pub history_bytes: u64,
     edit_revision: u64,
     archive: Vec<super::Champion>,
+    /// Next generation's automatic 2D curriculum tier when enabled.
+    #[serde(default)]
+    pub curriculum_tier: Option<u8>,
+    /// Re-baselined champion fitness on a newly graduated tier, applied on the
+    /// next generation's promotion check.
+    #[serde(default)]
+    pub champion_override: Option<duck_recipe::Fitness>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,6 +92,10 @@ pub(super) struct Edit {
     revision: u64,
     pub effective_generation: u32,
     pub config: TrainerConfig,
+    /// True when the edit explicitly changed `auto_curriculum` or `case_mix`,
+    /// rather than inheriting them during a sparse edit of unrelated settings.
+    #[serde(default)]
+    pub explicit_mix: bool,
 }
 
 fn read<T: DeserializeOwned>(path: &Path, limit: usize) -> Result<T, String> {
@@ -159,6 +173,13 @@ impl Checkpoint {
         let runtime = runtime_id().map_err(reason)?;
         let identity =
             serde_json::to_vec(&(&contract, &config, &population, &runtime)).map_err(reason)?;
+        let curriculum_tier = config.auto_curriculum.then(|| {
+            config
+                .case_mix
+                .first()
+                .and_then(|p| p.tier_2d())
+                .unwrap_or(0)
+        });
         Ok(Self {
             version: 1,
             run_id: format!("{:x}", Sha256::digest(identity)),
@@ -173,10 +194,24 @@ impl Checkpoint {
             history_bytes: 0,
             edit_revision: 0,
             archive: Vec::new(),
+            curriculum_tier,
+            champion_override: None,
         })
     }
     pub fn save(&self, dir: &Path) -> Result<(), String> {
         write(&dir.join(MANIFEST), self, MANIFEST_LIMIT)
+    }
+    /// Effective configuration for the next generation, reflecting any automatic
+    /// 2D curriculum tier graduation recorded in `curriculum_tier`.
+    pub(super) fn effective_config(&self) -> TrainerConfig {
+        let mut config = self.config.clone();
+        if config.auto_curriculum
+            && let Some(tier) = self.curriculum_tier
+            && let Some(pattern) = engine_common::ClockDuckCoursePattern::from_tier_2d(tier)
+        {
+            config.case_mix = vec![pattern];
+        }
+        config
     }
     pub fn load(dir: &Path) -> Result<Self, String> {
         let s: Self = read(&dir.join(MANIFEST), MANIFEST_LIMIT)?;
@@ -205,7 +240,7 @@ impl Checkpoint {
         if !path.try_exists().map_err(reason)? {
             return Ok(None);
         }
-        let edit: Edit = read(&path, 16384)?;
+        let mut edit: Edit = read(&path, 16384)?;
         if edit.run_id != self.run_id {
             return Err("Edit belongs to a different run".into());
         }
@@ -213,6 +248,17 @@ impl Checkpoint {
             return Ok(None);
         }
         edit.config.validate_edit(&self.config)?;
+        // A non-explicit pending edit inherits automatic tier graduations so
+        // `read_config()`, `pending()`, and follow-up sparse edits never see a
+        // stale pre-graduation tier.
+        if !edit.explicit_mix
+            && edit.effective_generation <= self.completed + 1
+            && edit.config.auto_curriculum
+            && let Some(tier) = self.curriculum_tier
+            && let Some(pattern) = engine_common::ClockDuckCoursePattern::from_tier_2d(tier)
+        {
+            edit.config.case_mix = vec![pattern];
+        }
         Ok(Some(edit))
     }
     pub fn latest(&self, dir: &Path) -> Result<Option<Generation>, String> {
@@ -275,6 +321,7 @@ impl Checkpoint {
         }
         Ok(history)
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn commit(
         &self,
         dir: &Path,
@@ -283,6 +330,8 @@ impl Checkpoint {
         fitness: Vec<duck_recipe::Fitness>,
         phase: PhaseTracker,
         edit: Option<&Edit>,
+        curriculum_tier: Option<u8>,
+        champion_override: Option<duck_recipe::Fitness>,
     ) -> Result<Self, String> {
         let mut next = self.clone();
         next.completed = record.generation;
@@ -291,6 +340,8 @@ impl Checkpoint {
         next.fitness = fitness;
         next.phase = phase;
         next.mutation = record.mutation;
+        next.curriculum_tier = curriculum_tier;
+        next.champion_override = champion_override;
         if record.robust.as_ref().is_some_and(|check| check.promoted) {
             retention::remember(&mut next.archive, &record.champion);
         }
@@ -395,25 +446,146 @@ pub(super) fn modify_edit(
     dir: &Path,
     modify: impl FnOnce(&mut TrainerConfig) -> Result<(), String>,
 ) -> Result<Edit, String> {
+    try_modify_edit(dir, modify)?.ok_or_else(|| "Completed run cannot accept edits".into())
+}
+
+/// Applies `modify` to the next editable generation under the generation
+/// boundary lock. Returns `Ok(None)` exclusively when the run has no remaining
+/// unscheduled generation to edit; I/O, lock, and validation failures return `Err`.
+pub(super) fn try_modify_edit(
+    dir: &Path,
+    modify: impl FnOnce(&mut TrainerConfig) -> Result<(), String>,
+) -> Result<Option<Edit>, String> {
     let _lock = boundary_lock(dir)?;
     let state = Checkpoint::load(dir)?;
     let effective_generation =
         active(dir, &state)?.map_or(state.completed + 1, |s| s.generation + 1);
     if effective_generation > state.config.generations {
-        return Err("Completed run cannot accept edits".into());
+        return Ok(None);
     }
-    let (previous, mut config) = match state.edit(dir)? {
-        Some(edit) => (edit.revision, edit.config),
-        None => (state.edit_revision, state.config.clone()),
+    let (previous, mut config, prev_explicit_mix) = match state.edit(dir)? {
+        Some(edit) => {
+            // Only merge `explicit_mix` across edits targeting the same
+            // effective generation; preserve the active edit's configuration as
+            // the base so reverting an active override back to the prior tier
+            // still registers as an explicit mix change.
+            let inherit_explicit =
+                edit.effective_generation == effective_generation && edit.explicit_mix;
+            (edit.revision, edit.config, inherit_explicit)
+        }
+        None => (state.edit_revision, state.effective_config(), false),
     };
+    let before_mix = (config.auto_curriculum, config.case_mix.clone());
     modify(&mut config)?;
     config.validate_edit(&state.config)?;
+    let explicit_mix =
+        prev_explicit_mix || (config.auto_curriculum, config.case_mix.clone()) != before_mix;
     let e = Edit {
         run_id: state.run_id,
         effective_generation,
         revision: previous.checked_add(1).ok_or("Edit sequence exhausted")?,
         config,
+        explicit_mix,
     };
     write(&dir.join(MAILBOX), &e, 16384)?;
-    Ok(e)
+    Ok(Some(e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        duck_recipe::{DuckCase, DuckControls, Fitness, Score, Visit},
+        trainer::{Champion, Phase, Replay, RobustCheck},
+    };
+    use engine_common::ClockDuckOutcome;
+    use scenario_clock::{DUCK_TICKS, duck_training::DuckProgress};
+
+    #[test]
+    fn worst_case_60hz_generation_fits_record_limit_and_round_trips() {
+        let ticks = DUCK_TICKS;
+        let control_count = ticks.div_ceil(u64::from(DECISION_TICKS)) as usize;
+        let progress = DuckProgress {
+            tick: ticks,
+            crossings: 3,
+            cleared: 12,
+            outcome: Some(ClockDuckOutcome::TimedOut),
+            ..Default::default()
+        };
+        let score = Score::of(progress);
+        // In JSON, `false` is one byte longer than `true`.
+        let worst_control = DuckControls {
+            move_milli: -1000,
+            jump: false,
+            run: false,
+            dive: false,
+        };
+        let visit = Visit {
+            case: DuckCase::seeded(1),
+            reference: None,
+            progress,
+            score,
+            invalid_decisions: 0,
+            decision_ticks: DECISION_TICKS,
+            controls: vec![worst_control; control_count],
+        };
+        let genome_id = "a".repeat(64);
+        let replay = Replay {
+            generation: 1,
+            genome_id: genome_id.clone(),
+            live_genome: None,
+            visit,
+        };
+        let fitness = Fitness {
+            worse: score,
+            better: score,
+        };
+        let record = Generation {
+            report: GenerationSummary {
+                run_id: "b".repeat(64),
+                generation: 1,
+                config: TrainerConfig::default(),
+                best_terms: score.terms(),
+                door_exits: [[4, 4], [4, 4]],
+                robust: Some(RobustCheck {
+                    genome: genome_id.clone(),
+                    samples: vec![fitness; 3],
+                    fitness,
+                    promoted: true,
+                }),
+                champion: Champion {
+                    genome: genome_id,
+                    generation: 1,
+                    fitness,
+                },
+                mutation: TrainerConfig::default().mutation(),
+                phase: Phase::Normal,
+                mean_terms: score.terms(),
+                spread_terms: [0.; 6],
+                elapsed_seconds: 12.5,
+                episodes_per_second: 16.0,
+                curriculum_tier: None,
+                curriculum_graduation: None,
+            },
+            current: replay.clone(),
+            best: replay.clone(),
+            last_finished: replay,
+        };
+
+        let bytes = serde_json::to_vec(&record).unwrap();
+        assert!(
+            bytes.len() <= RECORD_LIMIT,
+            "worst-case 60 Hz generation ({} bytes) exceeded RECORD_LIMIT ({RECORD_LIMIT})",
+            bytes.len()
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("1.json");
+        write(&path, &record, RECORD_LIMIT).unwrap();
+        let loaded: Generation = read(&path, RECORD_LIMIT).unwrap();
+        for replay in [&loaded.current, &loaded.best, &loaded.last_finished] {
+            replay.validate_replay().unwrap();
+            assert_eq!(replay.controls.len(), control_count);
+        }
+    }
 }

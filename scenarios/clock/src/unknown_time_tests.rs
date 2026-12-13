@@ -25,6 +25,8 @@ fn events(enabled: impl Fn(ClockEventKind) -> bool) -> ClockEvents {
         coins: enabled(ClockEventKind::Coins),
         tanks: enabled(ClockEventKind::Tanks),
         chess: enabled(ClockEventKind::Chess),
+        snow: enabled(ClockEventKind::Snow),
+        evergreen: enabled(ClockEventKind::Evergreen),
     }
 }
 
@@ -430,17 +432,13 @@ fn losing_the_time_mid_event_ends_every_event_on_the_dashes() {
                 ticks(&mut state, 1);
             }
             assert_eq!(state.lifecycle(), EventLifecycle::Cooldown, "{context}");
-            assert_eq!(
-                (state.body_count(), state.collider_count()),
-                (0, 0),
-                "{context}"
-            );
+            crate::event_tests::assert_cleanup(&state, kind);
             let mut never = clock(config, 7);
             act(&mut never, ClockAction::set_time_unknown());
             assert_no_time(&state, &context);
             assert_eq!(state.segments(), never.segments(), "{context}");
             assert_eq!(
-                ClockScenario::render_frame(&state),
+                crate::event_tests::bare_frame(&mut state),
                 ClockScenario::render_frame(&never),
                 "{context}"
             );
@@ -509,7 +507,12 @@ fn a_visit_carries_on_over_the_dashes_when_the_time_is_lost() {
 /// alive while the face shows `--:--`, and leave the dashes as they are.
 #[test]
 fn the_rest_of_the_scene_carries_on_while_the_time_is_unknown() {
-    let mut state = clock(all_enabled(ClockEventProfile::Demo), 6);
+    // Keep the original three-minute visit mix. With Snow added, this seed
+    // opens on a chess visit that can last ten minutes on its own.
+    let mut config = all_enabled(ClockEventProfile::Demo);
+    config.events.snow = false;
+    config.events.evergreen = false;
+    let mut state = clock(config, 6);
     act(&mut state, ClockAction::set_time_unknown());
     let mut started = Vec::new();
     for tick in 0..3 * 60 * 60 {
@@ -765,18 +768,14 @@ fn getting_the_time_back_mid_event_ends_every_event_on_the_new_reading() {
             remaining -= 1;
             ticks(&mut state, 1);
         }
-        assert_eq!(
-            (state.body_count(), state.collider_count()),
-            (0, 0),
-            "{context}"
-        );
+        crate::event_tests::assert_cleanup(&state, kind);
         let mut only = clock(config, 7);
         act(&mut only, ClockAction::set_reading(reading(21, 37, 0)));
         assert_eq!(state.display(), only.display(), "{context}");
         assert_eq!(state.date_label(), only.date_label(), "{context}");
         assert_eq!(state.segments(), only.segments(), "{context}");
         assert_eq!(
-            ClockScenario::render_frame(&state),
+            crate::event_tests::bare_frame(&mut state),
             ClockScenario::render_frame(&only),
             "{context}"
         );

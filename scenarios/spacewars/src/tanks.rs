@@ -55,8 +55,7 @@ pub use guard::{
 };
 
 pub const MAX_TANKS: usize = 16;
-/// A tank's health when placed, with its armor whole.
-pub const TANK_HEALTH: f32 = 100.0;
+pub use engine_rapier::tank::FULL_HEALTH as TANK_HEALTH;
 const CONTACT_BUDGET: usize = 128;
 const SPATIAL_BUDGET: usize = 8192;
 const ADMISSION_BUDGET: usize = 8192;
@@ -66,6 +65,10 @@ pub(super) const ENTITY_BASE: u64 = 1 << 60;
 pub struct TankId(u64);
 
 impl TankId {
+    pub(crate) fn number(self) -> u64 {
+        self.0
+    }
+
     /// The value of the tank's physics entity.
     pub(crate) fn entity(self) -> u64 {
         ENTITY_BASE + self.0
@@ -119,7 +122,7 @@ pub struct TankLoss {
 
 /// Who commands a tank. A tank has one lease at a time, so a pilot's commands
 /// and the tank's own control never both reach it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub enum TankLease {
     /// The tank's own control: its guard, if it has one, or whatever else
     /// commands it.
@@ -155,7 +158,8 @@ pub struct TankCommand {
     pub drive: f32,
     pub brake: bool,
     /// How far the barrel aims above the horizontal, in radians, from
-    /// [`cannon::MIN_ELEVATION`] to [`cannon::MAX_ELEVATION`]. The horizontal
+    /// [`cannon::MIN_ELEVATION`] to [`cannon::MAX_ELEVATION`] for a guard.
+    /// A pilot can pan through vertical to the other side. The horizontal
     /// is square to the tank's up, against the gravity its chassis feels.
     pub elevation: f32,
     /// The side the barrel aims toward: 1 for the side clockwise of the
@@ -401,21 +405,22 @@ impl Tanks {
     }
 
     /// Takes `hit.amount` from tank `id`'s health, never more than it has,
-    /// and records the hit with what it took. A hit that takes nothing, or
+    /// and records and returns what it took. A hit that takes nothing, or
     /// whose amount is not a finite number, records nothing.
-    pub(crate) fn damage(&mut self, id: TankId, hit: TankDamage) {
+    pub(crate) fn damage(&mut self, id: TankId, hit: TankDamage) -> f32 {
         let Some(tank) = self.actors.get_mut(&id) else {
-            return;
+            return 0.0;
         };
         if !hit.amount.is_finite() {
-            return;
+            return 0.0;
         }
         let amount = hit.amount.min(tank.health);
         if amount <= 0.0 {
-            return;
+            return 0.0;
         }
         tank.health -= amount;
         tank.last_damage = Some(TankDamage { amount, ..hit });
+        amount
     }
 
     /// Each live tank's chassis, its colliders with the chassis's first, and
@@ -484,6 +489,20 @@ impl Tanks {
         id: TankId,
         command: TankCommand,
     ) -> bool {
+        self.command_for(physics, id, TankLease::Ai, command)
+    }
+
+    pub(crate) fn current_command(&self, id: TankId) -> Option<TankCommand> {
+        Some(self.actors.get(&id)?.command)
+    }
+
+    pub(crate) fn command_for(
+        &mut self,
+        physics: &mut PhysicsWorld,
+        id: TankId,
+        lease: TankLease,
+        command: TankCommand,
+    ) -> bool {
         let values = [
             command.drive,
             command.elevation,
@@ -496,14 +515,18 @@ impl Tanks {
         let Some(tank) = self.actors.get_mut(&id) else {
             return false;
         };
-        if tank.lease != TankLease::Ai {
+        if tank.lease != lease || matches!(lease, TankLease::Boarding(_)) {
             return false;
         }
+        let max_elevation = match lease {
+            TankLease::Crewed(_) => std::f32::consts::FRAC_PI_2,
+            _ => cannon::MAX_ELEVATION,
+        };
         let command = TankCommand {
             drive: command.drive.clamp(-1.0, 1.0),
             elevation: command
                 .elevation
-                .clamp(cannon::MIN_ELEVATION, cannon::MAX_ELEVATION),
+                .clamp(cannon::MIN_ELEVATION, max_elevation),
             facing: if command.facing >= 0.0 { 1.0 } else { -1.0 },
             power: command.power.clamp(cannon::MIN_POWER, cannon::MAX_POWER),
             ..command
@@ -713,8 +736,8 @@ impl Tanks {
     }
 
     /// Leases tank `id` to the pilot that `lease` names, if the tank is under
-    /// its own control or that pilot holds it already. While a pilot holds
-    /// the tank, the tank holds its brake, drives no more and releases its
+    /// its own control or that pilot holds it already. On transfer,
+    /// the tank holds its brake, stops driving and releases its
     /// trigger, keeping its aim. Its guard, if it has one, drops the move it
     /// was making and counts the tank still afresh. False if there is no
     /// such tank, `lease` names no pilot, another pilot holds the tank, or
@@ -765,6 +788,10 @@ impl Tanks {
         if tank.lease.pilot() != Some(pilot) {
             return false;
         }
+        tank.command.drive = 0.0;
+        tank.command.brake = true;
+        tank.command.fire = false;
+        tank.command.target = None;
         tank.lease = TankLease::Ai;
         true
     }

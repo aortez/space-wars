@@ -1331,6 +1331,25 @@ impl PhysicsWorld {
         true
     }
 
+    /// Retag only colliders with the specified solver mask. This leaves
+    /// detection, sensors, queries and custom exclusions intact. Returns the
+    /// number changed, so callers can also include newly arrived bodies.
+    pub fn replace_solver_groups(&mut self, from: CollisionGroups, to: CollisionGroups) -> usize {
+        let from = from.to_rapier();
+        let to = to.to_rapier();
+        let mut changed = 0;
+        for entry in &self.colliders {
+            if self.raw.colliders[entry.handle].solver_groups() == from && from != to {
+                self.raw.colliders[entry.handle].set_solver_groups(to);
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            self.invalidate_gravity(GravityInvalidation::ExternalEdit);
+        }
+        changed
+    }
+
     /// Changes what a collider meets: `groups` take the place of its
     /// collision groups, and the next step makes and drops its contacts by
     /// them. False for a collider the world does not have.
@@ -1602,6 +1621,31 @@ impl PhysicsWorld {
         Some(motion)
     }
 
+    /// The half extents of a single, centered box on the body's axes.
+    /// Water uses the current collider even when a growing body has changed.
+    pub(crate) fn centered_box(&self, id: BodyId) -> Option<Vec2> {
+        let body = self.raw.bodies.get(self.body_handle(id)?)?;
+        // A contact-only, massless attachment (such as a branch's
+        // needles) adds no displaced volume to the weighted hull.
+        let mut solid = body
+            .colliders()
+            .iter()
+            .map(|h| &self.raw.colliders[*h])
+            .filter(|c| c.mass() > 0.0);
+        let collider = solid.next()?;
+        if solid.next().is_some() {
+            return None;
+        }
+        if !body.is_dynamic()
+            || !collider.is_enabled()
+            || collider.is_sensor()
+            || collider.position_wrt_parent().copied().unwrap_or_default() != Pose::default()
+        {
+            return None;
+        }
+        Some(from_rapier(collider.shape().as_cuboid()?.half_extents))
+    }
+
     /// Current world-space min/max of one body's enabled solid colliders.
     /// Allocation-free and local to that body's parts; sensors do not enlarge
     /// physical support. Uses the current body pose even before the next step.
@@ -1638,6 +1682,7 @@ impl PhysicsWorld {
             return None;
         }
         let body = self.raw.bodies.get(self.body_handle(id)?)?;
+        let center = to_rapier(local_center);
         body.colliders()
             .iter()
             .filter_map(|handle| self.raw.colliders.get(*handle))
@@ -1645,9 +1690,40 @@ impl PhysicsWorld {
             .map(|collider| {
                 let pose = collider.position_wrt_parent().copied().unwrap_or_default();
                 let sphere = collider.shape().compute_bounding_sphere(&pose);
-                (sphere.center - to_rapier(local_center)).length() + sphere.radius
+                (sphere.center - center).length() + sphere.radius
             })
             .reduce(f32::max)
+    }
+
+    pub(crate) fn solid_body_motions(
+        &self,
+        excluded_entity: PhysicsId,
+    ) -> impl Iterator<Item = (BodyMotionRecord, f32, bool)> + '_ {
+        self.bodies.iter().filter_map(move |entry| {
+            if entry.id.entity == excluded_entity {
+                return None;
+            }
+            let body = self.raw.bodies.get(entry.handle)?;
+            let radius = body
+                .colliders()
+                .iter()
+                .filter_map(|handle| self.raw.colliders.get(*handle))
+                .filter(|collider| collider.is_enabled() && !collider.is_sensor())
+                .map(|collider| {
+                    let pose = collider.position_wrt_parent().copied().unwrap_or_default();
+                    let sphere = collider.shape().compute_bounding_sphere(&pose);
+                    sphere.center.length() + sphere.radius
+                })
+                .reduce(f32::max)?;
+            Some((
+                BodyMotionRecord {
+                    id: entry.id,
+                    motion: body_motion(body),
+                },
+                radius,
+                body.is_fixed(),
+            ))
+        })
     }
 
     /// A point fixed to a body, where it is now, by the body's own pose and
@@ -1917,6 +1993,17 @@ impl PhysicsWorld {
             self.invalidate_gravity(GravityInvalidation::ExternalEdit);
         }
         true
+    }
+
+    /// End a body's force interval without clearing any other owner's inputs.
+    pub fn clear_body_forces(&mut self, id: BodyId) {
+        if let Some(body) = self.body_mut(id)
+            && (body.user_force() != Vector::ZERO || body.user_torque() != 0.)
+        {
+            body.reset_forces(false);
+            body.reset_torques(false);
+            self.invalidate_gravity(GravityInvalidation::ExternalEdit);
+        }
     }
 
     pub fn clear_forces(&mut self) {
@@ -2611,6 +2698,22 @@ impl PhysicsWorld {
             })
             .map(|c| build_collider(c, false))
             .collect();
+        // A capsule centered farther than this from the assembly's origin cannot
+        // touch it: the farthest any shape reaches, the capsule's own reach and
+        // a margin. Only when the exact test answers for every shape, as it
+        // does for balls and convex shapes; otherwise every pose is tested.
+        let apart = shapes.as_ref().and_then(|shapes| {
+            shapes
+                .iter()
+                .try_fold(0.0_f32, |farthest, collider| {
+                    let shape = collider.shape();
+                    (shape.as_ball().is_some() || shape.as_support_map().is_some()).then(|| {
+                        let sphere = shape.compute_bounding_sphere(collider.position());
+                        farthest.max(from_rapier(sphere.center()).length() + sphere.radius())
+                    })
+                })
+                .map(|farthest| farthest + half_segment + radius + 0.05)
+        });
         move |point, angle, assembly_position, assembly_angle| {
             let (Some(capsule), Some(shapes)) = (&capsule, &shapes) else {
                 return false;
@@ -2621,6 +2724,9 @@ impl PhysicsWorld {
                 || !assembly_angle.is_finite()
             {
                 return false;
+            }
+            if apart.is_some_and(|apart| point.distance_to(assembly_position) > apart) {
+                return true;
             }
             let pose = Pose::new(to_rapier(point), angle);
             let assembly = Pose::new(to_rapier(assembly_position), assembly_angle);
@@ -4226,6 +4332,7 @@ pub(crate) fn from_rapier(value: Vector) -> Vec2 {
 mod tests {
     use super::*;
     mod anchor;
+    mod assembly_clearance;
     mod bending;
     mod carry;
     mod cloning;
@@ -4239,6 +4346,39 @@ mod tests {
 
     const BALL_ROLE: BodyRole = BodyRole::new(1);
     const BALL_COLLIDER: ColliderRole = ColliderRole::new(1);
+
+    #[test]
+    fn a_massless_catcher_does_not_change_the_displacing_box_or_lose_its_solver_mask() {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig::default());
+        let entity = PhysicsId::new(1);
+        let body = BodyId::new(entity, BodyRole::PRIMARY);
+        let hull = ColliderSpec::cuboid(ColliderId::new(entity, ColliderRole::PRIMARY, 0), 1., 2.);
+        let catcher = ColliderSpec {
+            density: 0.,
+            solver_groups: CollisionGroups::new(4, 2),
+            local_position: Vec2::Y * 3.,
+            ..ColliderSpec::cuboid(ColliderId::new(entity, BALL_COLLIDER, 0), 2., 1.)
+        };
+        assert!(world.insert_body(body, BodySpec::default(), &[hull, catcher]));
+        assert_eq!(world.centered_box(body), Some(Vec2::new(1., 2.)));
+        let ordinary = CollisionGroups::new(1, 3);
+        assert_eq!(
+            world.replace_solver_groups(CollisionGroups::ALL, ordinary),
+            1
+        );
+        assert_eq!(
+            world.replace_solver_groups(CollisionGroups::ALL, ordinary),
+            0
+        );
+        assert_eq!(
+            world.replace_solver_groups(ordinary, CollisionGroups::ALL),
+            1
+        );
+        assert_eq!(
+            world.replace_solver_groups(CollisionGroups::new(4, 2), CollisionGroups::ALL),
+            1
+        );
+    }
 
     #[test]
     fn disabled_body_keeps_its_identity_but_leaves_the_simulation_until_enabled() {

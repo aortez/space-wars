@@ -194,6 +194,7 @@ fn live(
         seed,
     );
     if grass_fixture == "shortage-v1" {
+        state.set_plant_playback(scenario_clock::grass::PlantPlayback::OnePerSecond);
         state.set_plant_conditions(0, [0; 2]);
     }
     let now = ClockTime::now(&time);
@@ -215,15 +216,7 @@ fn duck_jump_profile(value: Option<&str>) -> Option<engine_common::ClockDuckJump
 }
 
 fn duck_course_pattern(value: Option<&str>) -> Option<engine_common::ClockDuckCoursePattern> {
-    use engine_common::ClockDuckCoursePattern;
-    match value {
-        Some("platforms") => Some(ClockDuckCoursePattern::Platforms),
-        Some("terraces") => Some(ClockDuckCoursePattern::Terraces),
-        Some("two-jump") => Some(ClockDuckCoursePattern::TwoJump),
-        Some("shortcut") => Some(ClockDuckCoursePattern::Shortcut),
-        Some("parkour") => Some(ClockDuckCoursePattern::Parkour),
-        _ => None,
-    }
+    value.and_then(engine_common::ClockDuckCoursePattern::parse_slug)
 }
 
 impl ClientScenario for ClockClientScenario {
@@ -380,6 +373,7 @@ impl ClientScenario for ClockClientScenario {
             digit_slide: self.state.digit_slide_state(),
             cell_swap: self.state.cell_swap_state(),
             grass: Some(self.state.grass_state()),
+            snow: self.state.snow_state(),
             rain: self.state.rain_state(),
             aquarium: self.state.aquarium_state(),
             slot_machine: self.state.slot_machine_state(),
@@ -1041,12 +1035,13 @@ mod tests {
                         // The raised flap must be visible inside the scene;
                         // its wood stays flush with the wall before opening.
                         let duck = scenario.state.duck_state().unwrap();
-                        let world_width = 480.0 * viewport.aspect_ratio();
+                        let height = scenario_clock::room_height(viewport.aspect_ratio());
+                        let world_width = height * viewport.aspect_ratio();
                         let radius = duck.navigation.unwrap().body_radius_milli as f32 / 1000.0;
                         let side = if duck.left_to_right { 1.0 } else { -1.0 };
-                        let scale = viewport.height / 480.0;
+                        let scale = viewport.height / height;
                         let panel_height = radius * 4.25;
-                        let rail_width = world_width.min(480.0) * 0.022;
+                        let rail_width = 2.25;
                         let x = (viewport.width * 0.5
                             + (world_width * 0.5 - panel_height * 0.6) * side * scale)
                             as usize;
@@ -1276,6 +1271,11 @@ mod tests {
             ("two-jump", ClockDuckCoursePattern::TwoJump),
             ("shortcut", ClockDuckCoursePattern::Shortcut),
             ("parkour", ClockDuckCoursePattern::Parkour),
+            ("steps", ClockDuckCoursePattern::Steps),
+            ("overhangs", ClockDuckCoursePattern::Overhangs),
+            ("forks", ClockDuckCoursePattern::Forks),
+            ("parkour-2d", ClockDuckCoursePattern::Parkour2d),
+            ("dense-2d", ClockDuckCoursePattern::Dense2d),
         ] {
             assert_eq!(duck_course_pattern(Some(value)), Some(pattern));
         }

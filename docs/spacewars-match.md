@@ -98,9 +98,11 @@ costs less: one closing slower than about 236 does not kill a pilot on foot.
 The on-foot **Pilot** meter is a persistent 100-point health pool. On foot,
 solar damage is twice the pod-hull rate and hard landings hurt more. Boarding
 never repairs either health pool; rebuilding supplies a new ship without
-healing the pilot. Ship ejection grants three seconds of protection. Pod
-destruction and ordinary transfers do not renew that window, and a destroying
-hit never spills into the pilot's health. See the
+healing the pilot. Forced ejection from a ship or a [tank](tank-boarding.md)
+grants three seconds of protection. A tank releases its pilot directly on foot.
+A parked pod receives no protection from a pilot elsewhere. Pod destruction,
+loss of an empty vehicle and ordinary transfers leave the deadline unchanged.
+The hit that destroys an occupied hull never spills into the pilot's health. See the
 [durability measurements](durability-balance.md) for heat and impacts, and the
 [weapons' calibration](design/material-sources.md#spacewars-bodies) for lasers
 and rounds.
@@ -168,7 +170,10 @@ hatches, fight and recover using the same action interface as humans. With no
 other planet to take for now, a bot burns the tanks that hold one with its
 laser from beyond their reach, and then claims the planet. A bot keeps its ship
 out of the reach of every hostile tank but one it is attacking: it routes round
-a tank's reach, lands clear of it and follows no opponent into it.
+a tank's reach, lands clear of it and follows no opponent into it. A pilot
+boarding a tank ends a ship pursuit. The bots recognize the pilot and the
+tank as one defender. In the [two-seat tank lab](tank-boarding.md#player-bots),
+a bot can also visit its own tank and return to its ship.
 
 ### The government garrison
 

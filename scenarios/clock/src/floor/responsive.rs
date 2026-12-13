@@ -18,13 +18,14 @@ pub(crate) const MAX_COLUMNS: usize = 64;
 
 /// Varied Lively, selected in the drain testbed. An event seed changes the fan
 /// without consuming Rain's source RNG or Meltdown's material RNG. At the
-/// room's old pull it needed water at 24 units a second and came every 0.25 to
-/// 0.55 s; both are slowed by 2.17 as the water is on the cabinet, and go with
-/// the room's pace at `layout`.
+/// room's old pull it needed water at 24 of the room's units a second and came
+/// every 0.25 to 0.55 s; both are slowed by 2.17 as the water is on the
+/// cabinet, and go with the room's pace at `layout`.
 pub(crate) fn drain_splash(seed: u64, layout: Layout) -> SplashConfig {
     let pace = f64::from(layout.room_pace());
+    let unit = f64::from(layout.room_unit());
     SplashConfig {
-        min_speed: 11.1 * pace,
+        min_speed: 11.1 * pace * unit,
         interval: 0.54 / pace,
         variation: Some(SplashVariation {
             seed,
@@ -34,19 +35,18 @@ pub(crate) fn drain_splash(seed: u64, layout: Layout) -> SplashConfig {
     }
 }
 
-/// Water that falls at the room's pull and leaves at the bottom of the room,
-/// in the room's units. Its damping and speed limit, 0.8 a second and 1000
-/// units a second at a pull of 400 units a second squared, 85 m/s² on the
-/// cabinet, are slowed by sqrt(85 / 18), 2.17, so that the water keeps its
-/// shape at the world's 18 m/s², and go with the room's pace on another
-/// display.
+/// Water that falls at the room's pull. The engine's damping and speed limit
+/// were set for the room's old pull of 400 of its units a second squared,
+/// 85 m/s² on the cabinet; they are 0.8 and 1000 slowed by sqrt(85 / 18),
+/// 2.17, so that the water keeps its shape at the world's 18 m/s², and go with
+/// the room's pace on another display.
 pub(crate) fn water_config(layout: Layout) -> WaterConfig {
     let pace = f64::from(layout.room_pace());
     WaterConfig {
         gravity: f64::from(crate::arena::gravity(layout)),
         damping: 0.369 * pace,
         exit_y: f64::from(layout.bounds_min.y),
-        max_speed: 461.0 * pace,
+        max_speed: 461.0 * pace * f64::from(layout.room_unit()),
         ..WaterConfig::default()
     }
 }
@@ -62,14 +62,17 @@ pub(crate) struct FloorShape {
     pub load_depth: f64,
 }
 
+/// Clearance around a moving panel in meters.
+const PANEL_CLEARANCE: f64 = 0.213;
+
 impl FloorShape {
     pub fn clock(layout: Layout) -> Self {
         Self {
             half_width: f64::from(layout.bounds_max.x),
             floor_y: f64::from(layout.floor_y),
             max_gap: f64::from(layout.drain_half_width()),
-            max_drop: f64::from(layout.pitch * 0.35).min(12.0),
-            thickness: f64::from(layout.floor_y - layout.bounds_min.y) + 20.0,
+            max_drop: f64::from(layout.pitch * 0.35),
+            thickness: f64::from(layout.floor_y - layout.bounds_min.y) + 4.25,
             columns: MAX_COLUMNS,
             load_depth: f64::from(layout.pitch),
         }
@@ -327,9 +330,10 @@ impl ResponsiveFloor {
             // A closed seam is a supporting floor, not an occupied passage.
             // Standing there must not open the hatch in an otherwise dry room.
             self.opening > 1e-6
-                && (p.x as f64).abs() < self.opening * s.max_gap + radius + 2.0
-                && p.y as f64 - radius < s.floor_y + 2.0
-                && p.y as f64 + radius > s.floor_y - self.opening * s.max_drop - s.thickness - 2.0
+                && (p.x as f64).abs() < self.opening * s.max_gap + radius + 2.0 * PANEL_CLEARANCE
+                && p.y as f64 - radius < s.floor_y + 2.0 * PANEL_CLEARANCE
+                && p.y as f64 + radius
+                    > s.floor_y - self.opening * s.max_drop - s.thickness - 2.0 * PANEL_CLEARANCE
         });
         // A handful of vanishing residual films must not repeatedly extend the
         // delay at the storm's peak opening. Measurable nearby runoff still
@@ -341,7 +345,7 @@ impl ResponsiveFloor {
             self.hold = (self.hold - dt).max(0.0);
             target = target.max(self.opening);
             if let Some((_, radius)) = clearance {
-                target = target.max(((radius + 1.0) / s.max_gap).min(1.0));
+                target = target.max(((radius + PANEL_CLEARANCE) / s.max_gap).min(1.0));
                 self.clearance_holds += 1;
             }
         }

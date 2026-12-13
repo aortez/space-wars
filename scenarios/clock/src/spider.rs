@@ -355,9 +355,9 @@ pub(crate) struct SpiderFixture {
 }
 
 impl SpiderFixture {
-    /// The spider's radius at `layout`.
-    pub(crate) fn radius(layout: Layout) -> f32 {
-        RADIUS * layout.meter()
+    /// The spider's radius, the same on every display.
+    pub(crate) fn radius(_layout: Layout) -> f32 {
+        RADIUS
     }
 
     /// The spider's limits at `layout`: the mechanic's own weights at the

@@ -127,6 +127,275 @@ actors or directly setting ownership. Separate regression tests cover same-tick
 support removal, detached footing, contested players, paused edits, held input,
 recovery interruption, and cloned continuation through queued damage.
 
+## Physical bases in the material match
+
+### Construction, capture and rebuilding (#244)
+
+In a normal match, claim a planet to start a base. The flag must finish
+rising after the last opposing surface force has cleared. A contested or
+abandoned attempt starts nothing. The first clear site gets a physical
+scaffold. It needs 30 seconds of usable support while the planet is owned.
+There is no build command or resource cost. The HUD shows the local planet's
+base owner, progress or reason for waiting. The percentage on the structure
+itself shows integrity.
+
+The planet keeps one slot. Lowering a flag leaves the old owner in charge
+until the flag is down. The neutral interval that follows pauses work and
+services. Losing the flag's footing also makes the planet neutral. A new
+claim gives the survivor to the claimant with its original ID, pose, elapsed
+work and damage. A finished base can operate immediately for the new owner
+if it still has usable support. An overturned base keeps its slot even if
+it never rights itself.
+
+Each advancing step follows the same order.
+
+1. Apply queued terrain edits and check flag footings. Resolve transfers
+   and set the door contacts for each pilot. Step the physical world,
+   including support, damage, destruction and wreckage. Pilot death ends
+   the round before new claims or construction can proceed.
+2. Resolve claims through the planet-wide surface force check. Run existing
+   ship recovery and mining. Neither uses the base as a prerequisite.
+3. Record losses and ownership changes. A destroyed base leaves its slot
+   empty for the rest of the tick. Only an owned planet can request another
+   site. A surviving scaffold gains the step's duration only when ownership
+   was continuous and support is usable at the end of the step.
+4. At full time, check the six existing solids for intrusions, allowing
+   1 cm of contact skin. An obstruction holds the scaffold at full time
+   until clear. A pilot standing in the open room can stay there. Completion
+   changes only the finish and operating eligibility.
+5. Advance pending site searches. A new body starts with full integrity,
+   zero progress and empty stores.
+6. Credit local production. Check the pilot's final position and spend
+   local energy for healing. Apply the existing time-limit scoring rule
+   at the end of the step.
+
+Read `state.base_project(planet)` or the corresponding claim's `base` field
+for ownership, ID, progress, support, integrity and phase.
+`operational_for(player)` requires a completed, usable base and that player
+as its current owner. `state.base_events()` reports starts, ownership changes,
+completions and losses on the last advancing step. A pause preserves that
+step. A fresh match clears all projects, searches, elapsed time and events.
+
+The normal match and its garrisoned layout enable construction at setup.
+Historical trials and frozen comparison worlds keep explicit placement.
+An eligible material match can opt in at setup with
+`enable_base_construction(duration)`. Only manual fixtures may call
+`request_base`, `cancel_base_request`, `complete_base` and `retire_base`.
+The old three-cell berth below and the circular outpost have separate rules.
+
+Run the construction tests and the two garrison matches together with
+
+```sh
+cargo test --locked --profile ci -p scenario-spacewars --lib tests::bases::construction garrison_match
+```
+
+In the seed 2 match the first pilot disembarks and claims the starting
+planet. The same scaffold becomes operational on its 1,800th eligible
+step at 60 Hz. In seed 42 the direction of gravity changes enough for the
+frame to exceed the tilt limit after 15.15 seconds of work. The clock
+stops and the original frame keeps the slot. Separate fixtures remove
+the ground, remove the flag footing or destroy the scaffold on the step
+when construction would otherwise finish.
+
+### Local energy and minerals (#245)
+
+Each physical base carries two stores. A working base supplies one unit of
+energy and one unit of minerals per simulated second. Each store holds 100
+units. These are gameplay quantities. The defaults live in
+`scenarios/spacewars/src/bases/stores.rs`. The generator works in darkness
+without fuel. Mineral income costs no energy and leaves the material field,
+ore and loose grains alone. Physical mining remains separate.
+
+The HUD shows whole units available, capacity and income for the local
+planet. A full store stops independently. Spending opens room for future
+income at the normal rate. An unfinished, neutral, tilted or unsupported
+structure earns nothing. It keeps what it had. Construction and capture
+finish at a step boundary, so the interval that ended there earns nothing.
+A base regaining usable support resumes on the first eligible step. Paused
+and full intervals never build up credit.
+
+The claim's `base.stores` reports the precise balances, capacities, current
+rates and lifetime credits and spending. Read the base phase for the reason
+both stores have paused. A consumer calls
+`state.spend_base_resource(id, player, resource, requested)` with the live
+ID from this match. It may use only the amount returned. An empty store
+pays zero. An invalid request, stale ID, wrong owner, inactive base or
+finished match returns `None`. Ship and pod rebuilding remain free.
+
+Claims preserve the same ledger. Destruction discards it once and records
+the final balances in `BaseLoss::lost`. There is no transfer to debris or
+to a new base. For each resource, all credits equal spending plus the amount
+still stored, or spending plus the final loss after destruction.
+
+The ledger counts billionths of a unit. At the default rates, one simulated
+nanosecond adds one increment up to capacity. Debits truncate to whole
+increments. The tests allow 10⁻⁸ units for accounting through floating-point
+observations. At 60 Hz, 600 steps of 16,666,667 ns give 10.0000002 units.
+Both stores reach 100 after 6,000 steps. A separate fixture spends from just
+one full store and checks the very next credit.
+
+### Owner entry and pilot healing (#246)
+
+Walk up either ramp into your finished base. Once the whole pilot is
+inside, healing starts automatically. Walk out either way. The HUD shows
+the owner, entry or service status, the pilot's health and the local
+energy balance. Each player's planet claim includes a `service` field
+for a live base. It reports `can_enter`, `inside`, `status` and the health
+restored in the last advancing step.
+
+The ramps bridge the 24 cm step from the pads to the floor. Both ramps and
+both door contacts ride on the same moving frame. They only interact with
+pilots and add no mass. The floor, roof and lintels stay solid for everyone.
+A pilot inside a grounded room continues to count against an opposing
+claim. The room grants no right to work the flag. A change of ownership or
+loss of support can end service while someone is still inside. The doors
+allow that pilot to leave and close behind the trailing edge of the capsule.
+
+The room test transforms both ends of the pilot's capsule into the current
+base frame. It allows 2.5 cm of resting penetration into the floor. A pilot
+on the roof or partly through a door receives no healing. A living owner
+inside an operational base recovers up to 5 health per simulated second,
+at 1 local energy per health point. The last payment is limited by missing
+health and available energy. A generator feeding an empty battery can
+sustain 1 health per second. Partial structural damage does not interrupt
+service. A nonlethal hit can be followed by paid healing on the same step.
+Death ends the round before any payment.
+
+Healing preserves the pilot's identity and uses the existing 100-point
+health pool. It never spends minerals or repairs the base or ship. The
+historical outpost trials retain their independent landed-ship repair rules.
+
+### Physical placement and support (#242)
+
+Read `state.base_search(planet)` while placement waits. Once the scaffold
+appears, `state.base(planet)` reports the live pose, velocity, ID, finish,
+support, settling time, elapsed construction time and integrity.
+
+Each request tries four bearings per tick, starting beside the current flag
+and alternating sides. With no flag it starts around the planet's local +X
+axis. After 128 attempts it waits 60 ticks. A changed flag or field revision
+restarts the search. For each candidate, fresh rays fit the pads to retained
+material and check the full width at 0.225 m intervals. A final clearance
+test checks the proposed footings, room, roof and 0.1 m
+above the roof against current solids. Admission leaves 0.025 m under the
+pads for settling. It never edits the site or moves an occupant.
+
+One dynamic body carries six rectangles at 2.4 tonnes per square metre.
+The 2.7 m by 1.8 m shell is three pilot heights wide and two high. Openings
+at both ends leave 1.16 m for the 0.9 m pilot. The floor, roof, lintels and
+pads use the same rectangles for collision and drawing. The cutaway shows
+a dim truss behind the walkable room. Amber stripes mark the scaffold.
+The support test is the same throughout construction and after completion.
+
+Gravity and the contact solver move the base after it inherits ground motion
+at its center of mass. Both pads must have bottom contacts on retained home
+material spanning that center along the local horizontal. Each step allows
+64 contact pairs, manifolds and points in total. Exhaustion fails closed.
+The upright limit is 20° from local up. Speed relative to the ground at each
+contact must stay at or below 0.45 m/s and relative spin at or below 10°/s.
+After 0.5 continuous seconds the base is usable. Losing a condition clears
+the timer on that step.
+
+The seed 42 block fixture cuts a one-metre layer out from under both pads
+four times. The same body falls and settles again after each cut. A deeper
+cut under one pad flips it onto its roof. A cut across the planet behind the
+pads leaves the building resting on a real detached slab, physically supported
+but ineligible for services. Run the fixtures and the separate timing check with
+
+```sh
+cargo test --locked --profile ci -p scenario-spacewars --lib surface_sortie::tests::bases
+cargo test --locked --profile ci -p scenario-spacewars --lib paired_base_cost -- --ignored --nocapture
+```
+
+The #242 comparison predates material damage. It used Rust 1.89.0 on
+a Ryzen 7 9800X3D. Each run
+alternated two copies of the ordinary seed 42 match with idle seats, one with
+a scaffold on planet 0. After 120 warmup ticks it measured 600 steps and
+construction of the first player's 1024 × 768 view. The table gives the
+median of ten runs for each statistic, in microseconds for timings.
+
+| Measure | Empty | One scaffold |
+| --- | ---: | ---: |
+| Bodies / colliders at end | 10 / 144 | 11 / 150 |
+| Step median | 185 | 234 |
+| Step p95 | 296 | 373 |
+| Step plus frame median | 253 | 304 |
+| Step plus frame p95 | 399 | 483 |
+
+Workstation load varied. Within each pair the increase in median step plus
+frame time ranged from 47 to 86 µs, with a median increase of 55 µs.
+Support consumed at most 19 of the 64 work units in these samples. The
+comparison excludes admission, rasterization and display. It measures one
+workstation fixture. Pi frame pacing remains unmeasured.
+
+### Base integrity and destruction (#243)
+
+All six solids share one material region and contact patch. The two
+2.7 × 0.12 m beams, two 0.30 × 0.12 m pads and two 0.12 × 0.28 m lintels
+cover 0.7872 m². At 1 m represented depth and 2.4 t/m³ the region and
+physics body both weigh 1.88928 t. The cutaway adds no mass. The frame uses
+the game's ductile hull response with stiffness 700,000 and strength 6,000,
+a 0.12 m deformation depth and 0.06 m corner radius. Toughness of 225 kJ/m³
+gives 177.12 kJ of capacity. This tuning lets a base survive a moderate
+fall while a deep cut can destroy it.
+
+The percentage above a live base rounds remaining integrity up to the next
+whole percent. The region keeps the precise balance. Finishing a scaffold,
+changing the planet's owner, losing support and settling again all preserve
+it. A damaged structure can still be usable. A fall takes it out of service
+immediately, even before its first impact.
+
+The seed 42 fixture completes the settled base, waits 36 ticks and removes
+successive one-metre layers together under both pads. Each row starts from
+that same state. The two pads meet the ground in one episode spanning
+0.600 m. Incoming work uses half the effective contact mass times the square
+of the relative closing speed. Peak stress is relative to the frame's strength.
+
+| Cut | Closing speed | Effective mass | Incoming | Peak stress | Frame work spent | Integrity |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 m | 6.26 m/s | 1.889 t | 37.02 kJ | 109% | 33.30 kJ | 81.2% |
+| 4 m | 12.02 m/s | 1.889 t | 136.50 kJ | 131% | 131.10 kJ | 26.0% |
+| 8 m | 16.62 m/s | 1.889 t | 260.81 kJ | 154% | 177.12 kJ | 0% |
+
+Run the series and print the three contact records with
+
+```sh
+cargo test --locked --profile ci -p scenario-spacewars --lib finished_base_drop_series -- --nocapture
+```
+
+Both survivors regain usable support. The initial 0.025 m clearance,
+480 ticks on an orbiting and spinning
+planet and five small upward bumps of 0.85 m/s cost no integrity. Steady
+overload can do damage too. In the roof fixture a 30 t rock exerted 540.8 kN
+across 0.0283 m, about 318% of the strength limit, costing 2.97 kJ on that tick.
+
+The [contact adapter](design/material-contact-charges.md#spacewars-host-330)
+prices incoming motion. The game applies beams, rounds and their bursts,
+then contact work against the remaining balance. The ordinary ship laser
+destroyed a neutral base in three consecutive hits in the 40 m fixture.
+Both scaffolds and completed bases are vulnerable. The drop heights and hit
+count describe these fixtures only.
+
+`state.base_damage()` reports the work actually spent, in order, with the
+base ID, tick, source and remaining integrity. At zero, `state.base_losses()`
+reports the final hit, home, motion and piece count exactly once. Both lists
+describe the last advancing step. The live body and its bindings go away.
+A pilot inside keeps their own body and health. The wreck has no inventory
+or capture role.
+
+Up to eight triangular fragments start inside the former solids with the
+frame's motion at their individual centers. Existing non-shell debris takes
+priority under the material arena's 24-piece admission limit. Base wreckage
+also counts against incoming asteroid slots. It can wear away or leave the
+world earlier than its 30-second limit. Reconstruction needs a clear footprint
+and a fresh ID. It never clears wreckage or displaces an occupant.
+
+Repeating the paired workstation check above with damage enabled gave a
+median step plus frame time of 219 µs empty and 279 µs with one settled
+scaffold. In ten pairs the extra time ranged from 59 to 62 µs, with a median
+of 60 µs. This includes support checks and the integrity label. Workstation
+load differed between runs, so compare the two cases within each pair.
+
 ## Historical terrain stress fixtures
 
 The following cannon/rover/base descriptions and measurements refer to the

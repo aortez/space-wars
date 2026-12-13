@@ -5,7 +5,14 @@ use crate::events::aquarium::MAX_WATER_PARCELS as AQUARIUM_PARCELS;
 use crate::floor::responsive::{FloorShape, ResponsiveFloor};
 use crate::layout::Layout;
 
+/// The tank's depths, in the HyperPixel's room units, as the Aquarium's
+/// tank is drawn there.
 pub const RETAINED_DEPTHS: [(&str, f64); 3] = [("full", 355.0), ("half", 177.5), ("shallow", 10.0)];
+
+/// The HyperPixel's room unit in meters, which the tank is laid out in.
+fn tank_unit() -> f64 {
+    f64::from(Layout::new(800.0 / 480.0).room_unit())
+}
 
 pub struct RetainedDrainFixture {
     pub water: WaterWorld,
@@ -23,11 +30,12 @@ impl RetainedDrainFixture {
 
     fn with_budget(depth: f64, retain_spill_shapes: bool, max_parcels: usize) -> Self {
         assert!(depth.is_finite() && (0.0..=355.0).contains(&depth));
+        let depth = depth * tank_unit();
         let mut shape = FloorShape::aquarium(Layout::new(800.0 / 480.0));
         shape.floor_y = 0.0;
         let mut water = WaterWorld::new(
             WaterConfig {
-                exit_y: -200.0,
+                exit_y: -200.0 * tank_unit(),
                 max_parcels,
                 retain_spill_shapes,
                 ..crate::floor::responsive::water_config(Layout::new(800.0 / 480.0))
@@ -60,8 +68,8 @@ impl RetainedDrainFixture {
         self.floor.step_retained(
             &mut self.water,
             dt,
-            355.0,
-            1.0,
+            355.0 * tank_unit(),
+            tank_unit(),
             None,
             f64::from(Layout::new(800.0 / 480.0).room_pace()),
         );
@@ -73,7 +81,7 @@ impl RetainedDrainFixture {
     }
 
     pub fn frame(&self) -> RenderFrame {
-        super::frame(&self.water, 0.0, 135.0, 600.0)
+        super::frame(&self.water, tank_unit(), 0.0, 135.0, 600.0)
     }
 }
 

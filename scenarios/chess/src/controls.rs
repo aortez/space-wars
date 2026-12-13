@@ -68,12 +68,12 @@ pub struct Offers {
 }
 
 impl Offers {
-    fn of(game: &Game, players: Players) -> Self {
+    fn of(game: &Game, players: Players, seat: Option<Color>) -> Self {
         if game.outcome().is_some() {
             return Self::default();
         }
         let mover = game.position().side_to_move();
-        let claim = if players.of(mover) == Player::Human {
+        let claim = if players.of(mover) == Player::Human && seat.is_none_or(|c| c == mover) {
             if let Some(claim) = CLAIMS.into_iter().find(|&claim| game.can_claim(claim)) {
                 Some(ClaimOffer::Now(claim))
             } else if game
@@ -90,7 +90,7 @@ impl Offers {
         };
         let resign = [mover, mover.opposite()]
             .into_iter()
-            .find(|&color| players.of(color) == Player::Human);
+            .find(|&color| players.of(color) == Player::Human && seat.is_none_or(|c| c == color));
         Self { claim, resign }
     }
 
@@ -187,12 +187,13 @@ impl Controls {
             .unwrap_or(Color::White);
         Self {
             revision: context.game.revision(),
-            cursor: Square::from_name(home(player)).expect("the home squares are named well"),
+            cursor: Square::from_name(home(context.layout.seat.unwrap_or(player)))
+                .expect("the home squares are named well"),
             focus: Focus::Board,
             selection: None,
             claiming: false,
             modal: None,
-            offers: Offers::of(context.game, context.players),
+            offers: Offers::of(context.game, context.players, context.layout.seat),
             notice: None,
             keys: Keys::new(),
         }
@@ -269,7 +270,7 @@ impl Controls {
         if matches!(self.modal, Some(Modal::Promotion { .. })) || over && self.modal.is_some() {
             self.close();
         }
-        self.offers = Offers::of(context.game, context.players);
+        self.offers = Offers::of(context.game, context.players, context.layout.seat);
         if let Focus::Action(kind) = self.focus
             && !self.offers.has(kind)
         {
@@ -471,7 +472,9 @@ impl Controls {
             return self.refuse(Notice::GameOver);
         }
         let mover = game.position().side_to_move();
-        if context.players.of(mover) != Player::Human {
+        if context.players.of(mover) != Player::Human
+            || context.layout.seat.is_some_and(|c| c != mover)
+        {
             return self.refuse(Notice::ComputerToMove);
         }
         if let Some(from) = self.selection {

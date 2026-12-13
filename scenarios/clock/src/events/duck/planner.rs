@@ -7,7 +7,10 @@ use rand::{Rng, SeedableRng, rngs::StdRng};
 
 use super::{DT, controller::PACE_PULL};
 
-pub const MAX_SURFACES: usize = 7;
+pub mod courses_2d;
+pub mod graph;
+
+pub const MAX_SURFACES: usize = 24;
 /// A sprint's speed, as a share of running speed.
 pub const SPRINT: f32 = 1.5;
 
@@ -17,13 +20,58 @@ pub struct Surface {
     pub end: f32,
     /// Height above the event floor.
     pub height: f32,
+    /// Bottom face height above the event floor for floating 2D slabs/walls,
+    /// or `None` for a solid column extending down to `bounds_min.y`.
+    pub bottom: Option<f32>,
 }
 
 impl Surface {
+    pub const fn column(start: f32, end: f32, height: f32) -> Self {
+        Self {
+            start,
+            end,
+            height,
+            bottom: None,
+        }
+    }
+
+    pub const fn slab(start: f32, end: f32, bottom: f32, height: f32) -> Self {
+        Self {
+            start,
+            end,
+            height,
+            bottom: Some(bottom),
+        }
+    }
+
+    pub fn bottom_y(self, floor_y: f32, bounds_min_y: f32) -> f32 {
+        self.bottom.map_or(bounds_min_y, |b| floor_y + b)
+    }
+
     pub fn inside(self, radius: f32) -> Option<(f32, f32)> {
         let margin = radius * 1.5;
         (self.end - self.start > margin * 2.0).then_some((self.start + margin, self.end - margin))
     }
+}
+
+/// A magic door portal anchored on a walkable course surface.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Portal {
+    pub surface: usize,
+    pub x: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Portals {
+    pub entrance: Portal,
+    pub exit: Portal,
+}
+
+/// A 2D waypoint target anchored on a walkable course surface.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Waypoint {
+    pub surface: usize,
+    pub x: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -32,6 +80,17 @@ pub struct Course {
     pub pattern: ClockDuckCoursePattern,
     pub attempts: u32,
     pub fallback: bool,
+    /// Magic entrance/exit portals for 2D courses. `None` uses the legacy
+    /// hinged side-wall doors at `x = 0` and `x = width`.
+    pub portals: Option<Portals>,
+    /// Ordered 2D waypoints visited before opening the exit portal.
+    pub waypoints: Vec<Waypoint>,
+}
+
+impl Course {
+    pub fn is_portal_course(&self) -> bool {
+        self.portals.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -77,6 +136,10 @@ pub struct Plan {
     /// is where the duck stops in reach of the edge, and the flight is how
     /// long it takes to get there.
     pub climb: bool,
+    /// A controlled roll-off drop from a higher slab onto a lower slab (no jump).
+    pub drop: bool,
+    /// A direct walk/step across adjacent equal-height slabs (no jump).
+    pub walk: bool,
     pub next_target: Option<usize>,
 }
 
@@ -84,7 +147,11 @@ impl Plan {
     pub fn sample(self, capabilities: Capabilities, fraction: f32) -> Vec2 {
         let time = self.flight * fraction.clamp(0.0, 1.0);
         let gravity = 8.0 * capabilities.height / capabilities.flight.powi(2);
-        let launch = 4.0 * capabilities.height / capabilities.flight;
+        let launch = if self.drop || self.walk {
+            0.0
+        } else {
+            4.0 * capabilities.height / capabilities.flight
+        };
         let direction = (self.landing.x - self.takeoff.x).signum();
         Vec2::new(
             self.takeoff.x
@@ -99,7 +166,11 @@ impl Plan {
                             capabilities.acceleration * 0.85,
                         )
                     },
-            self.takeoff.y + launch * time - 0.5 * gravity * time * time,
+            if self.walk {
+                self.takeoff.y
+            } else {
+                self.takeoff.y + launch * time - 0.5 * gravity * time * time
+            },
         )
     }
 }
@@ -189,6 +260,8 @@ pub fn plan(
             running: false,
             edge: false,
             climb: false,
+            drop: false,
+            walk: false,
             next_target: None,
         };
         if clear_arc(course, result, radius, capabilities) {
@@ -200,26 +273,46 @@ pub fn plan(
 }
 
 /// Conservative expanded body clearance along a plan's arc, including any
-/// intervening obstacles. Work is capped by the small course and flight. The
-/// arc is checked a tick apart at the duck's full pace, so at the same points
-/// along it at any pace.
+/// intervening obstacles and 2D overhead slabs. Work is capped by the small
+/// course and flight. The arc is checked a tick apart at the duck's full pace,
+/// so at the same points along it at any pace.
 pub fn clear_arc(course: &Course, plan: Plan, radius: f32, capabilities: Capabilities) -> bool {
     let Some((left, right)) = course.surfaces[plan.target].inside(radius) else {
         return false;
     };
     let sample = DT / capabilities.pace(radius);
-    let steps = (plan.flight / sample).ceil() as u32;
+    let steps = (plan.flight / sample).ceil().max(1.0) as u32;
+    let dir = (plan.landing.x - plan.takeoff.x).signum();
+    let source_edge = if dir > 0.0 {
+        course.surfaces[plan.source].end
+    } else {
+        course.surfaces[plan.source].start
+    };
     (1..=steps).all(|step| {
         let point = plan.sample(capabilities, (step as f32 * sample / plan.flight).min(1.0));
         course.surfaces.iter().enumerate().all(|(index, surface)| {
             let overlaps =
                 point.x + radius * 1.2 > surface.start && point.x - radius * 1.2 < surface.end;
-            !overlaps
-                || point.y >= surface.height + radius * 0.15
-                || (index == plan.target
-                    && point.x >= left - radius * 0.02
-                    && point.x <= right + radius * 0.02
-                    && point.y >= surface.height - radius * 0.02)
+            if !overlaps {
+                return true;
+            }
+            // Rolling off the source slab's edge on a controlled drop clears
+            // its own corner as long as the trajectory stays outside the edge.
+            if plan.drop && index == plan.source && (point.x - source_edge) * dir >= 0.0 {
+                return true;
+            }
+            if point.y >= surface.height + radius * 0.15 {
+                return true;
+            }
+            if let Some(bottom) = surface.bottom
+                && point.y + radius * 2.15 <= bottom
+            {
+                return true;
+            }
+            index == plan.target
+                && point.x >= left - radius * 0.02
+                && point.x <= right + radius * 0.02
+                && point.y >= surface.height - radius * 0.02
         })
     })
 }
@@ -320,6 +413,8 @@ pub fn edge_jump(
         running: true,
         edge: true,
         climb: false,
+        drop: false,
+        walk: false,
         next_target: None,
     };
     if clear_arc(course, plan, radius, capabilities) {
@@ -397,6 +492,8 @@ pub fn climb(
             running: false,
             edge: false,
             climb: true,
+            drop: false,
+            walk: false,
             next_target: None,
         };
         if clear_arc(course, plan, radius, capabilities) {
@@ -450,6 +547,9 @@ impl Course {
         pattern: ClockDuckCoursePattern,
         budget: u32,
     ) -> Self {
+        if pattern.is_2d() {
+            return courses_2d::generate(width, radius, seed, pattern, budget);
+        }
         let mut rng = StdRng::seed_from_u64(seed ^ 0x504c_4154_464f_524d);
         // Generate against a smaller capability envelope than the tuned duck.
         // The runtime planner still has to measure its own actual capabilities.
@@ -477,28 +577,20 @@ impl Course {
             } else if pattern == ClockDuckCoursePattern::Platforms {
                 let count = rng.random_range(2..=3);
                 let mut surfaces = Vec::with_capacity(MAX_SURFACES);
-                surfaces.push(Surface {
-                    start: -radius * 8.0,
-                    end: width * 0.25,
-                    height: 0.0,
-                });
+                surfaces.push(Surface::column(-radius * 8.0, width * 0.25, 0.0));
                 let slot = width * 0.5 / count as f32;
                 for i in 0..count {
                     let center = width * 0.25
                         + slot * (i as f32 + 0.5)
                         + rng.random_range(-0.04..0.04) * slot;
                     let half_width = slot * rng.random_range(0.29..0.37);
-                    surfaces.push(Surface {
-                        start: center - half_width,
-                        end: center + half_width,
-                        height: radius * rng.random_range(0.7..2.6),
-                    });
+                    surfaces.push(Surface::column(
+                        center - half_width,
+                        center + half_width,
+                        radius * rng.random_range(0.7..2.6),
+                    ));
                 }
-                surfaces.push(Surface {
-                    start: width * 0.75,
-                    end: width + radius * 8.0,
-                    height: 0.0,
-                });
+                surfaces.push(Surface::column(width * 0.75, width + radius * 8.0, 0.0));
                 surfaces
             } else {
                 let mut surfaces = Self::authored(width, radius, pattern).surfaces;
@@ -514,6 +606,8 @@ impl Course {
                 pattern,
                 attempts: attempt,
                 fallback: false,
+                portals: None,
+                waypoints: Vec::new(),
             };
             // The far runway is at least a fifth of the course, as in the
             // other patterns.
@@ -529,6 +623,9 @@ impl Course {
     }
 
     pub fn authored(width: f32, radius: f32, pattern: ClockDuckCoursePattern) -> Self {
+        if pattern.is_2d() {
+            return courses_2d::authored_2d(width, radius, pattern);
+        }
         let spans: &[(f32, f32, f32)] = match pattern {
             ClockDuckCoursePattern::TwoJump => {
                 &[(0.0, 0.30, 0.0), (0.33, 0.42, 1.0), (0.45, 1.0, 0.0)]
@@ -554,13 +651,12 @@ impl Course {
                 (0.72, 1.0, 0.0),
             ],
             ClockDuckCoursePattern::Platforms => return Self::fixed(width, radius, 0),
+            _ => unreachable!("2D patterns handled above"),
         };
         let mut surfaces: Vec<_> = spans
             .iter()
-            .map(|&(start, end, height)| Surface {
-                start: start * width,
-                end: end * width,
-                height: height * radius,
+            .map(|&(start, end, height)| {
+                Surface::column(start * width, end * width, height * radius)
             })
             .collect();
         surfaces.first_mut().unwrap().start = -radius * 8.0;
@@ -570,10 +666,16 @@ impl Course {
             pattern,
             attempts: 0,
             fallback: false,
+            portals: None,
+            waypoints: Vec::new(),
         }
     }
 
     pub fn valid_routes(&self, radius: f32, capabilities: Capabilities) -> bool {
+        if self.portals.is_some() {
+            let max_x = self.surfaces.iter().map(|s| s.end).fold(0.0_f32, f32::max);
+            return courses_2d::validate_2d(self, max_x, radius, capabilities);
+        }
         if !(2..=MAX_SURFACES).contains(&self.surfaces.len())
             || self.surfaces.iter().any(|s| {
                 !s.start.is_finite()
@@ -604,60 +706,20 @@ impl Course {
     pub fn fixed(width: f32, radius: f32, fixture: usize) -> Self {
         let surfaces = match fixture {
             0 => vec![
-                Surface {
-                    start: -radius * 8.0,
-                    end: width * 0.35,
-                    height: 0.0,
-                },
-                Surface {
-                    start: width * 0.39,
-                    end: width * 0.61,
-                    height: radius * 1.3,
-                },
-                Surface {
-                    start: width * 0.65,
-                    end: width + radius * 8.0,
-                    height: 0.0,
-                },
+                Surface::column(-radius * 8.0, width * 0.35, 0.0),
+                Surface::column(width * 0.39, width * 0.61, radius * 1.3),
+                Surface::column(width * 0.65, width + radius * 8.0, 0.0),
             ],
             1 => vec![
-                Surface {
-                    start: -radius * 8.0,
-                    end: width * 0.25,
-                    height: 0.0,
-                },
-                Surface {
-                    start: width * 0.28,
-                    end: width * 0.42,
-                    height: radius * 0.9,
-                },
-                Surface {
-                    start: width * 0.45,
-                    end: width * 0.59,
-                    height: radius * 2.0,
-                },
-                Surface {
-                    start: width * 0.62,
-                    end: width * 0.76,
-                    height: radius * 1.0,
-                },
-                Surface {
-                    start: width * 0.79,
-                    end: width + radius * 8.0,
-                    height: 0.0,
-                },
+                Surface::column(-radius * 8.0, width * 0.25, 0.0),
+                Surface::column(width * 0.28, width * 0.42, radius * 0.9),
+                Surface::column(width * 0.45, width * 0.59, radius * 2.0),
+                Surface::column(width * 0.62, width * 0.76, radius * 1.0),
+                Surface::column(width * 0.79, width + radius * 8.0, 0.0),
             ],
             _ => vec![
-                Surface {
-                    start: -radius * 8.0,
-                    end: width * 0.46,
-                    height: 0.0,
-                },
-                Surface {
-                    start: width * 0.54,
-                    end: width + radius * 8.0,
-                    height: 0.0,
-                },
+                Surface::column(-radius * 8.0, width * 0.46, 0.0),
+                Surface::column(width * 0.54, width + radius * 8.0, 0.0),
             ],
         };
         Self {
@@ -665,6 +727,8 @@ impl Course {
             pattern: ClockDuckCoursePattern::Platforms,
             attempts: 0,
             fallback: false,
+            portals: None,
+            waypoints: Vec::new(),
         }
     }
 }
@@ -700,11 +764,11 @@ fn parkour(width: f32, radius: f32, rng: &mut StdRng) -> Vec<Surface> {
     ];
     let template = TEMPLATES[rng.random_range(0..TEMPLATES.len())];
     let mut surfaces = Vec::with_capacity(MAX_SURFACES);
-    surfaces.push(Surface {
-        start: -radius * 8.0,
-        end: width * rng.random_range(0.24..0.27),
-        height: 0.0,
-    });
+    surfaces.push(Surface::column(
+        -radius * 8.0,
+        width * rng.random_range(0.24..0.27),
+        0.0,
+    ));
     // A climb's gap is often none, so the tower rises from the platform.
     let climb_gap = |rng: &mut StdRng| {
         if rng.random_bool(0.3) {
@@ -729,21 +793,17 @@ fn parkour(width: f32, radius: f32, rng: &mut StdRng) -> Vec<Surface> {
                     .min(from.height.min(height) + radius * 6.5);
                 let start = from.end + climb_gap(rng);
                 let end = start + radius * rng.random_range(6.0..10.0);
-                surfaces.push(Surface {
-                    start,
-                    end,
-                    height: top,
-                });
+                surfaces.push(Surface::column(start, end, top));
                 end + climb_gap(rng)
             }
             Hop => {
                 let start = from.end + width * rng.random_range(0.04..0.06);
                 let end = start + width * rng.random_range(0.08..0.12);
-                surfaces.push(Surface {
+                surfaces.push(Surface::column(
                     start,
                     end,
-                    height: radius * rng.random_range(0.7..2.6),
-                });
+                    radius * rng.random_range(0.7..2.6),
+                ));
                 end + width * rng.random_range(0.04..0.06)
             }
         };
@@ -752,7 +812,7 @@ fn parkour(width: f32, radius: f32, rng: &mut StdRng) -> Vec<Surface> {
         } else {
             start + width * rng.random_range(0.12..0.16)
         };
-        surfaces.push(Surface { start, end, height });
+        surfaces.push(Surface::column(start, end, height));
     }
     surfaces
 }

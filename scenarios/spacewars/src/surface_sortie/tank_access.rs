@@ -9,12 +9,15 @@
 //! tank's motion or the pilot's footing stands in the way, the pilot's press
 //! asks the tank to brake and waits up to two seconds for both to settle. A
 //! pilot gets out through the first of its tank's hatches with floor and room
-//! for it, or else over its hull. A destroyed tank puts its pilot out over
-//! its hull, or else at a hatch.
+//! for it, or else over its hull. Losing the tank forces a release even in
+//! flight, once the step's damage is complete.
 
 use super::*;
+
 use crate::tanks::{STILL_SPEED, STILL_SPIN};
 use engine_rapier::world::{BodyMotion, RayHit};
+
+mod ejection;
 
 /// How near one of its tank's hatches a pilot on foot boards it from.
 pub(super) const TANK_BOARDING_RANGE: f32 = 2.0;
@@ -352,10 +355,9 @@ impl SurfaceSortieState {
             + turned(Vec2::X).dot(up).abs() * spec.chassis_half_width;
         // And how far each wheel does at either end of its travel, if
         // anywhere in its travel it comes near enough the line to meet the
-        // pilot's body there. A destroyed tank's wheel breaks into a square
-        // as wide as the wheel, whose corners reach `wheel` from its middle.
+        // pilot's body there. A whole tire bounds its broken hub too.
         let across = Vec2::new(up.y, -up.x);
-        let wheel = spec.wheel_radius * std::f32::consts::SQRT_2;
+        let wheel = spec.wheel_radius;
         let near = wheel + pilot.radius + 0.12;
         for side in [-1.0, 1.0] {
             let ends = [-1.0, 1.0].map(|end| {
@@ -511,6 +513,7 @@ impl SurfaceSortieState {
         }
         let id = self.pilots[player].id;
         self.world.physics.tanks.release_lease(tank, id);
+        self.world.resume_tank_defense(tank);
         TransferResult::Exited
     }
 
@@ -533,34 +536,11 @@ impl SurfaceSortieState {
                 if self.pilots[player].tank() == Some(loss.id) {
                     let chassis = loss.chassis.expect("a live tank's chassis is in the world");
                     self.release_tank_crew(player, chassis);
+                    self.surface_forces
+                        .release_crew(loss.id, &self.pilots[player]);
                 }
             }
         }
-    }
-
-    /// Puts `player`'s pilot out on foot from a destroyed tank whose chassis
-    /// moved as `chassis` does: over the hull if its body has room there, or
-    /// else at a hatch with room for it, or else over the hull regardless.
-    /// It moves as the chassis did at that point.
-    fn release_tank_crew(&mut self, player: usize, chassis: BodyMotion) {
-        let hull = self
-            .hull_exit(chassis)
-            .expect("a world that held a tank has a planet");
-        let exit = Some(hull)
-            .filter(|exit| self.exit_clear(exit))
-            .or_else(|| self.hatch_exit(chassis))
-            .unwrap_or(hull);
-        let offset = exit.position - chassis.position;
-        let velocity =
-            chassis.linear_velocity + Vec2::new(-offset.y, offset.x) * chassis.angular_velocity;
-        assert!(
-            self.put_out(player, exit, velocity, chassis.angular_velocity),
-            "a tank's crew has no external body"
-        );
-        let pilot = &mut self.pilots[player];
-        pilot.controls_armed = false;
-        pilot.control = SpacelingControl::default();
-        self.world.last_step_metrics.added += 1;
     }
 
     /// Puts `player`'s pilot out on foot upright at `exit`, moving at

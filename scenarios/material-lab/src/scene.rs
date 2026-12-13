@@ -12,8 +12,14 @@ use engine_rapier::world::{
 
 /// Represented volume of the ordinary fixed support.
 const VOLUME: f32 = 20.0;
-/// The platen's mass. The load controls set its gravity, never its mass.
+/// The platen's mass in tonnes.
 pub const PLATEN_MASS: f32 = 37.0;
+
+/// The ram supplies the force beyond the platen's own weight. On release
+/// it lifts just hard enough to counterbalance that weight.
+pub fn ram_force(load: f32) -> f32 {
+    load - PLATEN_MASS * engine_rapier::SURFACE_GRAVITY
+}
 
 pub fn body(role: u64) -> BodyId {
     BodyId::new(PhysicsId::new(role + 1), BodyRole::PRIMARY)
@@ -24,7 +30,7 @@ pub fn collider(role: u64) -> ColliderId {
 }
 /// The split case's armor striker, at full capacity.
 pub fn striker() -> Region {
-    Region::new(ARMOR, 20.0).unwrap()
+    Region::new(ARMOR, split::STRIKER_VOLUME).unwrap()
 }
 /// Each pair layer starts undamaged, at its own represented volume.
 pub fn pair_region(body: BodySetup) -> Region {
@@ -64,7 +70,7 @@ pub fn build(case: Case) -> (PhysicsWorld, [Option<RegionToken>; 2]) {
             BodyKind::Dynamic,
             turn,
             Vec2::X * setup.position,
-            setup.mass,
+            setup.mass(),
             Some(pair_region(setup)),
         ))
     });
@@ -89,7 +95,7 @@ fn striker_and_wood() -> (PhysicsWorld, [Option<RegionToken>; 2]) {
         BodyKind::Dynamic,
         turn,
         Vec2::X * (-0.5 - split::GAP),
-        split::STRIKER_MASS,
+        striker().mass(),
         Some(striker()),
     );
     let wood = insert(
@@ -108,7 +114,7 @@ fn platen(case: Case) -> (PhysicsWorld, [Option<RegionToken>; 2]) {
     let (weight, gap, _) = case.parameters();
     // The frame is turned so the platen's weight points down.
     let turn = QuarterTurn::Deg270;
-    let mut world = empty_world(turn.rotate(Vec2::X * (weight / PLATEN_MASS)));
+    let mut world = empty_world(-Vec2::Y * engine_rapier::SURFACE_GRAVITY);
     insert(
         &mut world,
         0,
@@ -127,6 +133,7 @@ fn platen(case: Case) -> (PhysicsWorld, [Option<RegionToken>; 2]) {
         20.0,
         Some(support_region(case)),
     );
+    assert!(world.apply_force(body(0), -Vec2::Y * ram_force(weight), true));
     (world, [None, Some(material)])
 }
 pub(crate) fn empty_world(gravity: Vec2) -> PhysicsWorld {

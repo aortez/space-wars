@@ -1,4 +1,4 @@
-//! Planet ownership without infrastructure. Flags are visual, surface-local markers.
+//! Committed planet ownership and the surface-force gate. Flags are visual, surface-local markers.
 
 use super::*;
 use surface_forces::SurfaceOpposition;
@@ -123,6 +123,10 @@ pub struct PlanetClaimObservation {
     pub flag: Option<PlanetFlagObservation>,
     pub captures: u64,
     pub neutralizations: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<BaseProject>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service: Option<BaseService>,
 }
 
 impl SurfacePlanetClaim {
@@ -170,6 +174,8 @@ impl SurfacePlanetClaim {
             }),
             captures: self.captures,
             neutralizations: self.neutralizations,
+            base: None,
+            service: None,
         }
     }
 
@@ -358,8 +364,7 @@ impl SurfaceSortieState {
                 }
             }
             if lost {
-                // Flags are currently the only owned planetary object. Destroying
-                // their material footing neutralizes, never transfers ownership.
+                // The flag footing controls ownership even if a building survives.
                 claim.neutralizations +=
                     u64::from(self.world.planets[claim.planet].owner_id.take().is_some());
                 claim.flag = None;
@@ -474,17 +479,32 @@ impl SurfaceSortieState {
         }
     }
 
+    pub(super) fn local_flag_position(&self, planet: usize) -> Option<Vec2> {
+        Some(self.claims.get(planet)?.flag?.anchor.position)
+    }
+
     pub(super) fn claim_observation(
         &self,
         planet: usize,
         player: usize,
     ) -> Option<PlanetClaimObservation> {
         let claim = self.claims.get(planet)?;
-        Some(claim.observation(
+        let mut observation = claim.observation(
             self.world.planets[planet].owner_id,
             motion::SurfaceFrame::read(&self.world.physics, planet),
             player,
-        ))
+        );
+        observation.base = self.base_project(planet);
+        observation.service = observation.base.and_then(|p| self.base_service(p, player));
+        Some(observation)
+    }
+
+    /// A rising flag has no authority. During lowering the old owner
+    /// retains the planet until the lowering stage actually finishes.
+    pub(super) fn committed_owner(&self, planet: usize) -> Option<PlayerId> {
+        let claim = self.claims.get(planet)?;
+        let owner = PlayerId::from_index(self.world.planets[planet].owner_id?)?;
+        (claim.captures > 0 && claim.flag?.player == owner).then_some(owner)
     }
 
     pub(super) fn enable_planet_claims(&mut self) {

@@ -79,6 +79,7 @@ pub(super) fn render(
         for cell in segment.guides() {
             render_square(
                 frame,
+                layout.room_unit(),
                 layout.cell_center(segment.id, cell),
                 layout.pitch,
                 0.0,
@@ -88,7 +89,7 @@ pub(super) fn render(
         }
     }
     let face = state.appearance();
-    let stroke_width = (layout.pitch * 0.045).max(0.8);
+    let stroke_width = (layout.pitch * 0.045 / layout.room_unit()).max(0.8);
     // The shape is the event's, so the footprints it publishes agree with
     // what is drawn: the cell's face until the minting turn is edge-on, the
     // coin from then on, and a piece squaring up as it flies home.

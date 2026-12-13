@@ -22,16 +22,15 @@ use std::{cmp::Ordering, ops::Add};
 /// longer on a timer. Version 7 weakens the floor's friction from a quarter of
 /// the drag at run speed to a tenth. Version 8 counts nothing after the third
 /// crossing, which ends by the open exit, so another lap before leaving no
-/// longer scores. Version 9 ranks a sooner exit higher.
-pub const RECIPE: &str = "clock_duck_arrival_v9";
-pub const SCORE: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v2";
-pub const PATTERNS: [ClockDuckCoursePattern; 5] = [
-    ClockDuckCoursePattern::Platforms,
-    ClockDuckCoursePattern::Terraces,
-    ClockDuckCoursePattern::TwoJump,
-    ClockDuckCoursePattern::Shortcut,
-    ClockDuckCoursePattern::Parkour,
-];
+/// longer scores. Version 9 ranks a sooner exit higher. Version 10 counts only
+/// gaps cleared on the crossing under way in `Score::gaps`, so course layouts
+/// with more surfaces do not outrank faster exits. Version 11 adds 2D
+/// multi-tier portal courses with geodesic progress and progressive curriculum
+/// tiers (zeroing `crossings` on all exited visits so mixed-tier waypoint counts
+/// and mixed 1D/2D course draws never ratchet promotion ahead of speed).
+pub const RECIPE: &str = "clock_duck_arrival_v11";
+pub const SCORE: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v4";
+pub const PATTERNS: [ClockDuckCoursePattern; 10] = ClockDuckCoursePattern::ALL;
 
 /// A visit's score, compared term by term in field order. The first four
 /// terms count what the duck achieved, and the last two measure how far it got
@@ -47,7 +46,11 @@ pub const PATTERNS: [ClockDuckCoursePattern; 5] = [
 ///
 /// An exit also counts the ticks the duck had left, so of two ducks that do
 /// equally well the faster ranks higher, and a perfect visit is not the top
-/// score. A champion keeps the median score of its promotion check, as in
+/// score. Gaps on completed crossings already count in `crossings`, so `gaps`
+/// tracks only the crossing under way and is zero on an exited visit; otherwise
+/// a course set that happened to draw more surfaces would outrank a faster exit
+/// across generations and lock promotion onto high-gap draws. A champion keeps
+/// the median score of its promotion check, as in
 /// DirtSim; if a perfect visit were the top, a duck that played its check
 /// perfectly by luck could never be replaced. DirtSim's score has no top
 /// either, because a faster duck earns more.
@@ -57,7 +60,8 @@ pub struct Score {
     pub exits: u32,
     /// Arrivals at the wall opposite the one last touched, at most three.
     pub crossings: u32,
-    /// Gaps cleared, each at most once per crossing.
+    /// Gaps cleared on the crossing under way. Zero when a crossing finishes
+    /// and on an exited visit.
     pub gaps: u32,
     /// 1 once the crossing under way has brought the duck to the edge of the
     /// gap ahead.
@@ -75,10 +79,14 @@ impl Score {
         let exited = progress.outcome == Some(ClockDuckOutcome::Exited);
         Self {
             exits: u32::from(exited),
-            crossings: progress.crossings,
-            gaps: progress.cleared,
-            gap_reached: u32::from(progress.gap_reached),
-            progress: progress.crossing_milli,
+            crossings: if exited { 0 } else { progress.crossings },
+            gaps: if exited { 0 } else { progress.crossing_cleared },
+            gap_reached: if exited {
+                0
+            } else {
+                u32::from(progress.gap_reached)
+            },
+            progress: if exited { 0 } else { progress.crossing_milli },
             ticks: if exited {
                 VISIT_TICKS + VISIT_TICKS.saturating_sub(progress.tick)
             } else {
@@ -249,6 +257,62 @@ fn courses(
         .collect())
 }
 
+/// Curriculum training courses at 2D tier `tier` (0..=4). For `tier > 0` and
+/// `count >= 2`, mixes ~75% courses at `tier` with ~25% deterministic review
+/// courses drawn from earlier tiers `0..tier` so foundational skills stay sharp.
+pub fn curriculum_training_cases(
+    seed: u64,
+    generation: u64,
+    tier: u8,
+    count: usize,
+) -> Result<Vec<[DuckCase; 2]>, EvolutionError> {
+    curriculum_courses(seed, generation, 0, tier, count, TRAINING)
+}
+
+/// Fresh curriculum courses for one sample of a generation's robust check.
+pub fn curriculum_robust_cases(
+    seed: u64,
+    generation: u64,
+    sample: usize,
+    tier: u8,
+    count: usize,
+) -> Result<Vec<[DuckCase; 2]>, EvolutionError> {
+    curriculum_courses(seed, generation, sample * count, tier, count, ROBUST)
+}
+
+fn curriculum_courses(
+    seed: u64,
+    generation: u64,
+    first: usize,
+    tier: u8,
+    count: usize,
+    set: u64,
+) -> Result<Vec<[DuckCase; 2]>, EvolutionError> {
+    if count == 0 {
+        return Err(EvolutionError("Choose at least one training case".into()));
+    }
+    let tier = tier.min((ClockDuckCoursePattern::CURRICULUM_2D.len() - 1) as u8);
+    let review_slots = if tier == 0 || count < 2 {
+        0
+    } else {
+        (count / 4).max(1).min(count - 1)
+    };
+    let primary_slots = count - review_slots;
+    Ok((0..count)
+        .map(|slot| {
+            let mut case = DuckCase::seeded(case_seed(seed, generation, first + slot, set));
+            let chosen_tier = if slot < primary_slots {
+                tier
+            } else {
+                (case.seed % u64::from(tier)) as u8
+            };
+            case.pattern = ClockDuckCoursePattern::from_tier_2d(chosen_tier)
+                .expect("clamped 2D curriculum tier");
+            mirrored(case)
+        })
+        .collect())
+}
+
 /// Courses that no run trains or checks on, for judging a genome afterward.
 pub fn qualification_cases(
     seed: u64,
@@ -258,12 +322,22 @@ pub fn qualification_cases(
     if patterns.is_empty() {
         return Vec::new();
     }
-    (0..)
-        .map(|i| DuckCase::seeded(case_seed(seed, 0, i, QUALIFICATION)))
-        .filter(|case| patterns.contains(&case.pattern))
-        .take(count)
-        .map(mirrored)
-        .collect()
+    if patterns.iter().all(|p| !p.is_2d()) {
+        (0..)
+            .map(|i| DuckCase::seeded(case_seed(seed, 0, i, QUALIFICATION)))
+            .filter(|case| patterns.contains(&case.pattern))
+            .take(count)
+            .map(mirrored)
+            .collect()
+    } else {
+        (0..count)
+            .map(|i| {
+                let mut case = DuckCase::seeded(case_seed(seed, 0, i, QUALIFICATION));
+                case.pattern = patterns[(case.seed % patterns.len() as u64) as usize];
+                mirrored(case)
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -327,10 +401,13 @@ pub fn run_model(case: DuckCase, model: &C3Genome, capture: bool) -> Result<Visi
     model.binding().bind(&body).map_err(EvolutionError)?;
     let episode =
         DuckEpisode::new(case, DuckDriver::External).map_err(|e| EvolutionError(e.into()))?;
-    let sensor = episode.sensor().map_err(|e| EvolutionError(e.into()))?;
+    let sensor = episode
+        .shared_sensor()
+        .map_err(|e| EvolutionError(e.into()))?;
+    let mut observation = Default::default();
     run(episode, case, None, capture, |episode| {
-        let observation = episode
-            .observation(&sensor)
+        episode
+            .observation_into(&sensor, &mut observation)
             .map_err(|e| EvolutionError(e.into()))?;
         let output = model
             .infer(&observation)

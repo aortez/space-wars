@@ -69,7 +69,7 @@ struct Presence {
 }
 
 #[derive(Clone, Default)]
-pub(super) struct SurfaceForces {
+pub(crate) struct SurfaceForces {
     present: BTreeMap<SurfaceForceId, Presence>,
     ground: BTreeMap<PhysicsId, GroundSurfaceForce>,
 }
@@ -83,6 +83,102 @@ struct ForceSample {
 }
 
 impl SurfaceForces {
+    fn ground_support(
+        &self,
+        world: &SpacewarsState,
+        id: PhysicsId,
+        colliders: &[ColliderId],
+        position: Vec2,
+    ) -> (Option<usize>, bool) {
+        // A contact supports a unit only where it holds the unit up, as
+        // a pilot stands. Native support refreshes its membership, and
+        // support from anything else, such as a detached fragment, ends it
+        // at once. A touch from the side or from above does neither.
+        let kept = self
+            .present
+            .get(&SurfaceForceId::Ground(id))
+            .map(|presence| presence.membership.planet)
+            .filter(|&p| p < world.planets.len());
+        let mut foreign_support = false;
+        let support = colliders
+            .iter()
+            .flat_map(|&collider| world.physics.world.surface_contacts(collider))
+            .filter(|c| c.separation <= 0.04 && c.collider.entity != id)
+            .filter_map(|c| {
+                let planet = physics::planet_surface_support_index(c.collider)
+                    .filter(|&p| p < world.planets.len());
+                // Up points away from the planet touched or, for anything
+                // else, from the planet the unit belongs to. A unit that
+                // belongs to none has no grace to end.
+                let frame = motion::SurfaceFrame::read(&world.physics, planet.or(kept)?);
+                let up = (position - frame.position).normalized();
+                if c.normal.dot(up) <= 0.2 {
+                    return None;
+                }
+                foreign_support |= planet.is_none();
+                planet
+            })
+            .min();
+        (support, foreign_support)
+    }
+
+    /// Sample a dying crew's final contacts while the colliders still exist.
+    /// A landing counts, a detached platform ends membership and a free fall
+    /// leaves the old gap clock for the ordinary completed-step update.
+    pub(crate) fn record_crew_support(&mut self, world: &SpacewarsState, pilots: &[SurfacePilot]) {
+        for tank in pilots.iter().filter_map(SurfacePilot::tank) {
+            if world.physics.tanks.health(tank) != Some(0.0) {
+                continue;
+            }
+            let entity = PhysicsId::new(tank.entity());
+            let Some((body, colliders, allegiance)) = world
+                .physics
+                .tanks
+                .ground_forces()
+                .find(|(body, _, _)| body.entity == entity)
+            else {
+                continue;
+            };
+            let Some(motion) = world.physics.world.motion(body) else {
+                continue;
+            };
+            let id = SurfaceForceId::Ground(entity);
+            let (support, foreign) =
+                self.ground_support(world, entity, &colliders, motion.position);
+            if let Some(planet) = support {
+                let frame = motion::SurfaceFrame::read(&world.physics, planet);
+                let membership = Membership {
+                    planet,
+                    local_position: (motion.position - frame.position).rotate_radians(-frame.angle),
+                    contact_gap: Duration::ZERO,
+                };
+                self.present.insert(
+                    id,
+                    Presence {
+                        allegiance,
+                        membership,
+                    },
+                );
+            } else if foreign {
+                self.present.remove(&id);
+            }
+        }
+    }
+
+    /// Transfer actual contact history before sampling the newly external
+    /// pilot. The same gap clock and distance limit still run on this tick.
+    pub(super) fn release_crew(&mut self, tank: TankId, pilot: &SurfacePilot) {
+        let entity = PhysicsId::new(tank.entity());
+        self.ground.remove(&entity);
+        if let Some(presence) = self.present.remove(&SurfaceForceId::Ground(entity))
+            && presence.allegiance == Allegiance::Player(pilot.owner)
+            && pilot.vitals.is_none_or(match_rules::PilotVitals::alive)
+        {
+            self.present
+                .insert(SurfaceForceId::Pilot(pilot.id.0), presence);
+        }
+    }
+
     pub(super) fn observations(&self) -> Vec<SurfaceForceObservation> {
         self.present
             .iter()
@@ -239,10 +335,7 @@ impl SurfaceSortieState {
                     id: SurfaceForceId::Pilot(pilot.id.0),
                     allegiance: Allegiance::Player(pilot.owner),
                     position: snapshot.motion.position,
-                    support: snapshot
-                        .support
-                        .and_then(|s| physics::planet_surface_support_index(s.collider))
-                        .filter(|&p| p < self.world.planets.len()),
+                    support: self.pilot_surface_planet(snapshot),
                     // Foreign support (including detached material) ends the
                     // old association instead of borrowing its source planet.
                     retain_contact_gap: snapshot.support.is_none(),
@@ -292,37 +385,12 @@ impl SurfaceSortieState {
                 .world
                 .motion(force.body)
                 .expect("retained live body");
-            // A contact supports a unit only where it holds the unit up, as
-            // a pilot stands. Native support refreshes its membership, and
-            // support from anything else, such as a detached fragment, ends it
-            // at once. A touch from the side or from above does neither.
-            let kept = self
-                .surface_forces
-                .present
-                .get(&SurfaceForceId::Ground(id))
-                .map(|presence| presence.membership.planet)
-                .filter(|&p| p < self.world.planets.len());
-            let mut foreign_support = false;
-            let support = force
-                .colliders
-                .iter()
-                .flat_map(|&collider| self.world.physics.world.surface_contacts(collider))
-                .filter(|c| c.separation <= 0.04 && c.collider.entity != id)
-                .filter_map(|c| {
-                    let planet = physics::planet_surface_support_index(c.collider)
-                        .filter(|&p| p < self.world.planets.len());
-                    // Up points away from the planet touched or, for anything
-                    // else, from the planet the unit belongs to. A unit that
-                    // belongs to none has no grace to end.
-                    let frame = motion::SurfaceFrame::read(&self.world.physics, planet.or(kept)?);
-                    let up = (body.position - frame.position).normalized();
-                    if c.normal.dot(up) <= 0.2 {
-                        return None;
-                    }
-                    foreign_support |= planet.is_none();
-                    planet
-                })
-                .min();
+            let (support, foreign_support) = self.surface_forces.ground_support(
+                &self.world,
+                id,
+                &force.colliders,
+                body.position,
+            );
             samples.push(ForceSample {
                 id: SurfaceForceId::Ground(id),
                 allegiance,

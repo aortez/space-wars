@@ -30,7 +30,7 @@ fn rain_emits_below_the_canopy_and_above_the_centered_digits_without_extra_physi
                 assert!(drop.position.y - half_height > -layout.face_origin.y);
                 assert_eq!(
                     drop.velocity,
-                    Vec2::new(0.0, -(DROP_SPEED * layout.room_pace()))
+                    Vec2::new(0.0, -(DROP_SPEED * layout.room_pace() * layout.room_unit()))
                 );
             }
             assert_eq!(event.physics_counts(), (0, 0));
@@ -688,10 +688,10 @@ fn clock_stays_live_while_raining_or_draining_and_pause_resize_replace_clean_up(
         assert!(matches!(state.active_event, Some(ActiveEvent::Rain(_))));
         state.set_aspect_ratio(0.6);
         assert!(state.rain_state().is_none());
-        assert_eq!((state.body_count(), state.collider_count()), (0, 0));
+        crate::event_tests::assert_cleanup(&state, ClockEventKind::Evergreen);
         reference.set_aspect_ratio(0.6);
         assert_eq!(
-            ClockScenario::render_frame(&state),
+            crate::event_tests::bare_frame(&mut state),
             ClockScenario::render_frame(&reference)
         );
     }

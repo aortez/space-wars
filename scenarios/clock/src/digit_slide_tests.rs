@@ -285,7 +285,10 @@ fn previews_replacements_resize_and_repeats_are_bounded_and_deterministic() {
                 state.spider_state().is_some(),
                 kind == ClockEventKind::Spider
             );
-            if matches!(kind, ClockEventKind::Crow | ClockEventKind::Spider) {
+            if matches!(
+                kind,
+                ClockEventKind::Crow | ClockEventKind::Spider | ClockEventKind::Evergreen
+            ) {
                 // Its bodies are the arena's, and nothing else is left.
                 assert_eq!(
                     (state.body_count(), state.collider_count()),

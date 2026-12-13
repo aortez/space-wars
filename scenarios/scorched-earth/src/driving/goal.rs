@@ -3,7 +3,6 @@
 use super::*;
 use crate::driving_lab::SupportCheck;
 
-const MAX_SPEED: f32 = 2.5;
 const ARRIVAL_DISTANCE: f32 = 0.20;
 const RETRY_TICKS: u64 = 180;
 const RETRY_BUDGET: u8 = 2;
@@ -59,7 +58,7 @@ impl TravelGoal {
             destination_x.is_finite()
                 && destination_x.abs() <= host::MAX_TERRAIN_WIDTH as f32 * CELL_SIZE * 0.5
         );
-        assert!(cruise_speed.is_finite() && cruise_speed > 0.0 && cruise_speed <= MAX_SPEED);
+        assert!(cruise_speed.is_finite() && cruise_speed > 0.0 && cruise_speed <= DRIVE_SPEED);
         Self {
             destination_x,
             cruise_speed,
@@ -203,7 +202,7 @@ impl TravelGoal {
                 let request = (decision.desired_speed
                     + 0.75 * (decision.desired_speed - decision.actual_speed))
                     .clamp(0.0, self.cruise_speed.min(1.5));
-                decision.axis = retreat.direction * request / MAX_SPEED;
+                decision.axis = retreat.direction * request / DRIVE_SPEED;
             }
             return decision;
         }
@@ -295,8 +294,8 @@ impl TravelGoal {
         // Wheel velocity already has native motor feedback. This outer loop
         // adjusts its request using chassis progress, with no accumulated error
         // that could wind up while a wheel is stuck or loses contact.
-        let request = (decision.desired_speed + 0.75 * error).clamp(0.0, MAX_SPEED);
-        decision.axis = direction * request / MAX_SPEED;
+        let request = (decision.desired_speed + 0.75 * error).clamp(0.0, DRIVE_SPEED);
+        decision.axis = direction * request / DRIVE_SPEED;
         decision.mode = if distance * 1.5 < terrain_speed {
             "approach goal"
         } else if climbing {

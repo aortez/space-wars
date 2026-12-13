@@ -287,6 +287,9 @@ fn play(seed: u64, shape: DirtMode) -> [GuardObservation; 2] {
         ticks += 1;
     }
     assert_eq!(game.state.world.planets[2].owner_id, Some(1));
+    let base = game.state.base_project(2).unwrap();
+    assert_eq!(base.owner, Some(P2));
+    assert!(base.id.is_some() || game.state.base_search(2).is_some());
     game.transfer(1, game.aboard(1));
 
     game.land(0, 1, -way_out(&game.state, 1, tank));
@@ -304,6 +307,11 @@ fn play(seed: u64, shape: DirtMode) -> [GuardObservation; 2] {
     );
     assert_eq!((claim.progress, claim.flag), (0.0, None));
     assert_eq!(game.state.world.planets[1].owner_id, None);
+    assert_eq!(
+        game.state.base_project(1).unwrap().phase,
+        BasePhase::WaitingForClaim
+    );
+    assert!(game.state.base_search(1).is_none());
     assert!(game.fired_at(ShotBody::Spaceling(0), hidden).is_empty());
     assert!(game.fired_at(ShotBody::Ship(0), hidden).is_empty());
 
@@ -414,6 +422,8 @@ fn play(seed: u64, shape: DirtMode) -> [GuardObservation; 2] {
         claimed |= game.state.world.planets[1].owner_id == Some(0);
     });
     assert!(claimed);
+    assert_eq!(game.state.base_project(1).unwrap().owner, Some(P1));
+    assert!(game.state.base(1).is_some() || game.state.base_search(1).is_some());
     game.land(1, 2, Vec2::Y);
     while game.state.match_outcome().is_none() {
         game.idle(1);

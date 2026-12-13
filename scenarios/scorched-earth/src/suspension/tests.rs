@@ -2,6 +2,11 @@ use super::*;
 use crate::driving::tests::{fixture, step};
 mod hills;
 
+#[test]
+fn ordinary_wheels_use_the_shared_tank_unchanged() {
+    assert_eq!(spec(WheelTuning::default()), tank::spec(crate::host::FIGHT));
+}
+
 fn wheeled_fixture(
     shape: GrainShape,
     strength: BankStrength,

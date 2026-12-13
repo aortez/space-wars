@@ -3,7 +3,7 @@ use super::*;
 
 mod creature;
 pub use creature::{
-    CREATURE_OBJECT_WIDTH, CREATURE_SELF_FEATURES, CreatureBody, CreatureContext,
+    CREATURE_OBJECT_WIDTH, CREATURE_SELF_FEATURES, CreatureBody, CreatureContext, CreatureLandmark,
     CreatureObservation,
 };
 
@@ -54,6 +54,63 @@ impl PolarSensor {
             PolarConfig::body_relative(body_length),
             body_length * 0.000125,
         )
+    }
+
+    /// Returns a cached, immutable `Arc<PolarSensor>` for `body_length`,
+    /// avoiding repeated construction of 5,888 convex hull subcells across
+    /// training episodes of the same body size.
+    pub fn shared_for_body_length(body_length: f32) -> Result<std::sync::Arc<Self>, &'static str> {
+        use std::{
+            cell::RefCell,
+            sync::{Arc, Mutex, OnceLock},
+        };
+
+        if !body_length.is_finite() || body_length <= 0.0 {
+            return Err("invalid or excessive polar configuration");
+        }
+        let key = body_length.to_bits();
+        thread_local! {
+            static LOCAL: RefCell<Option<(u32, Arc<PolarSensor>)>> = const { RefCell::new(None) };
+        }
+        if let Some(hit) = LOCAL.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .filter(|(k, _)| *k == key)
+                .map(|(_, sensor)| Arc::clone(sensor))
+        }) {
+            return Ok(hit);
+        }
+
+        type SensorCache = Vec<(u32, Arc<PolarSensor>)>;
+        const MAX_CACHED: usize = 16;
+        static GLOBAL: OnceLock<Mutex<SensorCache>> = OnceLock::new();
+        let cache = GLOBAL.get_or_init(|| Mutex::new(Vec::new()));
+        if let Some(hit) = cache
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, sensor)| Arc::clone(sensor))
+        {
+            LOCAL.with(|slot| *slot.borrow_mut() = Some((key, Arc::clone(&hit))));
+            return Ok(hit);
+        }
+
+        let built = Arc::new(Self::for_body_length(body_length)?);
+        let shared = {
+            let mut guard = cache.lock().unwrap();
+            if let Some((_, existing)) = guard.iter().find(|(k, _)| *k == key) {
+                Arc::clone(existing)
+            } else {
+                if guard.len() >= MAX_CACHED {
+                    guard.remove(0);
+                }
+                guard.push((key, Arc::clone(&built)));
+                built
+            }
+        };
+        LOCAL.with(|slot| *slot.borrow_mut() = Some((key, Arc::clone(&shared))));
+        Ok(shared)
     }
 }
 
@@ -121,9 +178,20 @@ impl Observer {
         record: BodyMotionRecord,
         extent: ObjectExtent,
     ) -> Result<[f32; 11], &'static str> {
+        let is_fixed = world.body_kind(record.id) == Some(BodyKind::Fixed);
+        self.object_inputs_with_kind(world, record, is_fixed, extent)
+    }
+
+    pub(super) fn object_inputs_with_kind(
+        self,
+        world: &PhysicsWorld,
+        record: BodyMotionRecord,
+        is_fixed: bool,
+        extent: ObjectExtent,
+    ) -> Result<[f32; 11], &'static str> {
         let motion = record.motion;
         let position = self.local(motion.position - self.origin) / extent.distance_scale;
-        let velocity = if world.body_kind(record.id) == Some(BodyKind::Fixed) {
+        let velocity = if is_fixed {
             Vec2::ZERO
         } else {
             world
@@ -153,51 +221,22 @@ impl Observer {
         sensor: &PolarSensor,
         filter: PolarFilter<'_>,
     ) -> Result<PolicyGeometry, &'static str> {
-        if !finite_vec2(self.origin_velocity)
-            || sensor.config() != &PolarConfig::body_relative(self.body_length)
-        {
+        let mut out = PolicyGeometry::default();
+        self.observe_into(world, sensor, filter, &mut out)?;
+        Ok(out)
+    }
+
+    pub fn observe_into(
+        self,
+        world: &PhysicsWorld,
+        sensor: &PolarSensor,
+        filter: PolarFilter<'_>,
+        out: &mut PolicyGeometry,
+    ) -> Result<(), &'static str> {
+        if !finite_vec2(self.origin_velocity) || !sensor.matches_body_length(self.body_length) {
             return Err("incompatible observer or polar sensor scale");
         }
-        let geometry = sensor.observe(world, self.origin, self.angle, filter)?;
-        let distance = DISTANCE_SCALE * self.body_length;
-        let mut rays = Vec::with_capacity(geometry.rays.len());
-        let mut ray_sources = Vec::with_capacity(geometry.rays.len());
-        for ray in geometry.rays {
-            rays.push(match (ray.distance, ray.surface_velocity, ray.collider) {
-                (Some(d), Some(v), Some(_)) => {
-                    let v = self.speed(v - self.origin_velocity);
-                    [1.0, d / distance, v.x, v.y]
-                }
-                (None, None, None) => [0.0; 4],
-                _ => return Err("inconsistent polar ray hit"),
-            });
-            ray_sources.push(ray.collider);
-        }
-        let nearest = match (
-            geometry.nearest_distance,
-            geometry.nearest_point,
-            geometry.nearest_surface_velocity,
-            geometry.nearest_collider,
-        ) {
-            (Some(d), Some(point), Some(v), Some(_)) => {
-                let point = self.displacement(point - self.origin);
-                let v = self.speed(v - self.origin_velocity);
-                [1.0, d / distance, point.x, point.y, v.x, v.y]
-            }
-            (None, None, None, None) => [0.0; 6],
-            _ => return Err("inconsistent nearest polar hit"),
-        };
-        Ok(PolicyGeometry {
-            cells: geometry
-                .cells
-                .into_iter()
-                .map(|c| [c.sampled_occupancy, c.overlap_coverage])
-                .collect(),
-            rays,
-            nearest,
-            ray_sources,
-            nearest_source: geometry.nearest_collider,
-        })
+        sensor.observe_policy_into(world, self, filter, out)
     }
 }
 
@@ -224,7 +263,7 @@ pub struct ObjectExtent {
     pub active_frame: bool,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct PolicyGeometry {
     pub cells: Vec<[f32; 2]>,
     pub rays: Vec<[f32; 4]>,

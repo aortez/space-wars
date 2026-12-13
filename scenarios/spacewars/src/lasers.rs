@@ -16,7 +16,7 @@
 //! A ship's hull lasts about as long in the beam as it did in the old laser,
 //! about 14 seconds from 40 units off. A pod's thinner hull lasts about 6
 //! seconds and a pilot on foot about 3, where they lasted about 7 and 4. A
-//! tank's armor lasts about 29.
+//! tank's shared armor lasts about 6 seconds.
 //!
 //! The beam passes through its own ship. In a match, pods and pilots on foot
 //! take hits unless their ejection protection covers them. Outside a match,
@@ -99,7 +99,7 @@ pub(super) fn fire(
         ..
     } = state;
     // One view for every beam, so two beams on one body share what it has.
-    let mut bodies = Bodies::new(ships, debris, rovers, tanks, exposed);
+    let mut bodies = Bodies::new(ships, debris, rovers, tanks, exposed, &physics.bases);
     let mut fired = Vec::new();
     for (shooter, beam) in beams {
         let length = beam.length();
@@ -121,6 +121,14 @@ pub(super) fn fire(
                     ..
                 } => {
                     // The body is slot 0 of a deposit.
+                    if let Some(id) = bases::BaseId::of_entity(key) {
+                        physics.bases.charge(
+                            id,
+                            state.tick + 1,
+                            bases::DamageSource::Laser { shooter },
+                            outcome.consumed[0],
+                        );
+                    }
                     health += bodies
                         .health(key)
                         .map_or(0.0, |(map, _)| map.health(outcome.consumed[0]));

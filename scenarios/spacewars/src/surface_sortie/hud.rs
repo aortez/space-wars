@@ -47,6 +47,8 @@ pub struct PlayerHud {
     pub resource: Option<HudMeter>,
     pub rounds_loaded: Option<u8>,
     pub note: String,
+    pub base: Option<String>,
+    pub stores: Option<crate::bases::stores::BaseStores>,
     pub prompt: Option<HudPrompt>,
 }
 
@@ -105,7 +107,12 @@ impl SurfaceSortieState {
                 fraction: ship.life / ship.life_max.max(1.0),
             }
         };
-        let resource = if on_foot {
+        let resource = if tank.is_some() {
+            observation.pilot_vitals.map(|pilot| HudMeter {
+                label: "Pilot",
+                fraction: pilot.health / 100.0,
+            })
+        } else if on_foot {
             self.pilots[player]
                 .body()
                 .and_then(|body| body.jetpack())
@@ -121,6 +128,25 @@ impl SurfaceSortieState {
         };
         let note = if dead {
             "Pilot lost".into()
+        } else if let Some((id, cmd)) =
+            tank.and_then(|id| Some((id, self.world.physics.tanks.current_command(id)?)))
+        {
+            let forward = Vec2::X.rotate_radians(observation.angle);
+            let speed = observation.motion.relative_velocity.dot(forward);
+            let speed = if speed.abs() < 0.05 { 0.0 } else { speed };
+            let degrees = cmd.elevation.to_degrees().round();
+            let side = if degrees == 90.0 {
+                ""
+            } else if cmd.facing < 0.0 {
+                "L"
+            } else {
+                "R"
+            };
+            format!(
+                "T{} {side}{degrees:.0}° Pwr {:.0} {speed:+.1}m/s",
+                id.number(),
+                cmd.power
+            )
         } else if aboard && ship.form == ShipForm::EscapePod && observation.pilot_vitals.is_some() {
             format!(
                 "Pilot {:.0}% · protected",
@@ -128,7 +154,7 @@ impl SurfaceSortieState {
             )
         } else if ship.dead || ship.form == ShipForm::EscapePod {
             "Ship lost".into()
-        } else if on_foot || tank.is_some() {
+        } else if on_foot {
             format!("Ship {:.0}%", ship.life / ship.life_max.max(1.0) * 100.0)
         } else if let Some(supply) = supply
             .filter(|s| s.laser_recharging || s.reload_progress.is_some() || s.rounds_loaded < 2)
@@ -156,6 +182,8 @@ impl SurfaceSortieState {
         } else {
             observation.landing.phase.label().into()
         };
+        let claim = observation.planet_claim.as_ref();
+        let base = claim.and_then(|p| p.base);
         PlayerHud {
             player,
             color: render_color(self.world.players[observation.owner.index()].color),
@@ -174,6 +202,9 @@ impl SurfaceSortieState {
             resource,
             rounds_loaded: supply.map(|s| s.rounds_loaded),
             note,
+            base: base
+                .map(|project| base_label(project, claim.and_then(|p| p.service), self.tick())),
+            stores: base.and_then(|p| p.stores),
             prompt: self.hud_prompt(player, &observation),
         }
     }
@@ -285,7 +316,20 @@ impl SurfaceSortieState {
             return transfer;
         }
         if matches!(o.location, PilotLocation::InTank(_)) {
-            return Some(HudPrompt::new("In your tank", "B / X to get out"));
+            return Some(match self.transfer_readiness(player) {
+                TransferResult::TankNotSettled => HudPrompt::new("Tank moving", "Brake to get out"),
+                TransferResult::ExitBlocked => {
+                    HudPrompt::warning("Exit blocked", "Find clear ground")
+                }
+                _ => HudPrompt::new(
+                    "In your tank",
+                    if player == 0 {
+                        "B / X to get out"
+                    } else {
+                        "B / Num 2 to get out"
+                    },
+                ),
+            });
         }
         if o.location == PilotLocation::OnFoot {
             if let Some(claim) = &o.planet_claim {
@@ -357,6 +401,55 @@ fn recovery_prompt(r: &SurfaceRecoveryObservation) -> Option<HudPrompt> {
         // Claim/landing prompts give the actionable next step in these states.
         ShipAvailable | Scuttling | LandPod | NeedOwnedPlanet => return None,
     })
+}
+
+fn base_label(project: BaseProject, service: Option<BaseService>, tick: u64) -> String {
+    use crate::bases::Support;
+    use BasePhase::*;
+    // Keep the loss legible even if a new site is found on the next step.
+    if project
+        .last_loss_tick
+        .is_some_and(|lost| tick.saturating_sub(lost) < 120)
+    {
+        return "Base destroyed".into();
+    }
+    let percent = (100. * project.progress()).floor() as u32;
+    let prefix = project
+        .owner
+        .map_or_else(|| "Base".to_owned(), |p| format!("P{} base", p.index() + 1));
+    match project.phase {
+        WaitingForClaim => "Base awaits claim".into(),
+        WaitingForSite(status) => match status {
+            SiteStatus::Searching => format!("{prefix} · finding site"),
+            SiteStatus::Occupied => format!("{prefix} · site occupied"),
+            SiteStatus::WaitingForGround => format!("{prefix} · needs ground"),
+        },
+        Destroyed => "Base destroyed".into(),
+        Neutral => format!("Base {percent}% · neutral"),
+        Unsupported => {
+            let reason = match project.support {
+                Some(Support::Tilted) => "tilted",
+                Some(Support::Moving) => "moving",
+                _ => "no support",
+            };
+            format!("{prefix} {percent}% · {reason}")
+        }
+        Settling => format!("{prefix} {percent}% · settling"),
+        Building => format!("{prefix} · building {percent}%"),
+        ClearanceBlocked => format!("{prefix} · obstructed"),
+        Operational => {
+            let note = match service.map(|s| s.status) {
+                Some(CareStatus::Outside) => "enter",
+                Some(CareStatus::Aboard) => "ready",
+                Some(CareStatus::OwnerOnly) => "owner only",
+                Some(CareStatus::Healing) => "healing",
+                Some(CareStatus::WaitingForEnergy) => "no energy",
+                Some(CareStatus::FullHealth) => "full health",
+                _ => "inactive",
+            };
+            format!("{prefix} · {note}")
+        }
+    }
 }
 
 fn claim_prompt(claim: &PlanetClaimObservation) -> Option<HudPrompt> {

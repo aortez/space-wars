@@ -119,12 +119,15 @@ impl SurfacePilot {
 
     pub(crate) fn vehicle_destroyed(&mut self, ship: &mut ShipState, tick: u64) {
         let aboard = self.aboard_ship();
+        let driving = self.tank().is_some();
         let recovery = self.recovery.as_mut().expect("Expedition recovery");
         recovery.ships_lost += 1;
         recovery.scuttle = Duration::ZERO;
         recovery.reset_rebuild();
-        self.controls_armed = false;
-        self.control = SpacelingControl::default();
+        if !driving {
+            self.controls_armed = false;
+            self.control = SpacelingControl::default();
+        }
         self.landing = LandingTelemetry::default();
         self.landing_gear = landing_gear::LandingGear::default();
         if aboard {
@@ -250,7 +253,7 @@ impl SurfaceSortieState {
         input: SurfaceSortieAction,
         dt: Duration,
     ) -> bool {
-        let available = self.vehicle_available(player);
+        let available = self.pilots[player].tank().is_none() && self.vehicle_available(player);
         let Some(recovery) = self.pilots[player].recovery.as_mut() else {
             return false;
         };
@@ -507,7 +510,7 @@ mod tests {
         assert_eq!(ground_ticks.len(), 2);
         assert_eq!(rebuild_ticks.len(), 2);
         assert!(ground_ticks.iter().all(|tick| tick % 30 == 0));
-        assert!(rebuild_ticks.iter().all(|tick| tick % 30 == 15));
+        assert!(rebuild_ticks.iter().all(|tick| tick % 30 == 7));
         state.world.physics.material_queries_dirty = true;
         assert!(state.rebuild_relocation_survey(0).is_none());
         assert!(state.world.physics.material_queries_dirty);

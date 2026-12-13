@@ -34,7 +34,9 @@ impl ArenaTerrain {
     pub fn new(layout: Layout, seed: u64) -> Self {
         let mut rng = StdRng::seed_from_u64(seed);
         let width = layout.bounds_max.x - layout.bounds_min.x;
-        let radius = (width / 100.0).min(8.0);
+        // One visiting duck, including on the widest and tallest displays.
+        // Its 1.364 m radius fits the standard room 100 times across.
+        let radius = 15.0 / 11.0;
         let mut hurdle = |fraction: f32| {
             let start = width * (fraction + rng.random_range(-0.015..0.015));
             Obstacle {
@@ -72,6 +74,22 @@ impl ArenaTerrain {
 
     pub fn render_position(&self, position: Vec2) -> Vec2 {
         Vec2::new((position.x - self.width * 0.5) * self.direction, position.y)
+    }
+
+    pub(super) fn spawn_position(&self) -> Vec2 {
+        let course_pos = if let Some(course) = &self.course
+            && let Some(portals) = course.portals
+        {
+            let top = self.layout.floor_y + course.surfaces[portals.entrance.surface].height;
+            Vec2::new(portals.entrance.x, top + self.radius * 1.05)
+        } else {
+            Vec2::new(self.radius * 6.0, self.layout.floor_y + self.radius * 1.05)
+        };
+        self.render_position(course_pos)
+    }
+
+    pub fn panels_mut(&mut self) -> Option<&mut ResponsiveFloor> {
+        self.responsive_floor.as_mut()
     }
 
     pub fn responsive_floor(&self) -> Option<&ResponsiveFloor> {
@@ -116,7 +134,7 @@ impl ArenaTerrain {
                     (
                         surface.start,
                         surface.end,
-                        self.layout.bounds_min.y,
+                        surface.bottom_y(floor, self.layout.bounds_min.y),
                         floor + surface.height,
                     )
                 })
@@ -266,39 +284,54 @@ impl ArenaTerrain {
             soil.set_surfaces(crate::grass::surfaces::terrain(self), state);
             // Only retained material on the actual fixed course inherits course
             // identity. Drain/panel contacts and foreign bodies keep their own rules.
-            if state == crate::grass::SoilSupportState::Course {
-                if let Some(course) = &self.course {
+            if state == crate::grass::SoilSupportState::Course
+                && let Some(course) = &self.course
+            {
+                let cell = soil.cell();
+                let portal = course.is_portal_course();
+                let patches: Vec<_> = soil
+                    .quads()
+                    .into_iter()
+                    .filter_map(|q| {
+                        let min = q[0];
+                        let max = q[2];
+                        let a = min.x * self.direction + self.width * 0.5;
+                        let b = max.x * self.direction + self.width * 0.5;
+                        course
+                            .surfaces
+                            .iter()
+                            .position(|s| {
+                                (!portal || s.bottom.is_none())
+                                    // The layer is inset, so retained material
+                                    // fills the surface's own top rows: its top
+                                    // is the surface line, never above it.
+                                    && s.start <= a.min(b) + 0.01
+                                    && a.max(b) <= s.end + 0.01
+                                    && min.y
+                                        >= self.layout.floor_y + s.height
+                                            - cell * crate::grass::SOIL_DEPTH_CELLS as f32
+                                            - 0.01
+                                    && max.y <= self.layout.floor_y + s.height + 0.01
+                            })
+                            .map(|owner| (owner, min, max, a.min(b), a.max(b)))
+                    })
+                    .collect();
+                if portal {
+                    // On 2D portal courses, inset floor soil never changes slab
+                    // bottoms, divider walls, or canonical surface indices that
+                    // portals and waypoints reference. Keep the original 2D
+                    // course verbatim and attach soil contact boxes to their
+                    // canonical ground-column owners.
+                    for (owner, min, max, _, _) in &patches {
+                        self.soil_supports.push((*owner, *min, *max));
+                    }
+                    self.soil_navigation_owners = (0..course.surfaces.len()).collect();
+                    self.soil_course = Some(course.clone());
+                } else {
                     // Split only at actual material edges. Keeping one bank
                     // at a single raised height invents support beyond a patch.
                     // Stable left-to-right order retains deterministic planning.
                     const MAX_SOIL_NAV_SURFACES: usize = 64;
-                    let patches: Vec<_> = soil
-                        .quads()
-                        .into_iter()
-                        .filter_map(|q| {
-                            let min = q[0];
-                            let max = q[2];
-                            let a = min.x * self.direction + self.width * 0.5;
-                            let b = max.x * self.direction + self.width * 0.5;
-                            course
-                                .surfaces
-                                .iter()
-                                .position(|s| {
-                                    // The layer is inset, so retained material
-                                    // fills the surface's own top rows: its top
-                                    // is the surface line, never above it.
-                                    s.start <= a.min(b) + 0.01
-                                        && a.max(b) <= s.end + 0.01
-                                        && min.y
-                                            >= self.layout.floor_y + s.height
-                                                - crate::grass::SOIL_CELL_SIZE
-                                                    * crate::grass::SOIL_DEPTH_CELLS as f32
-                                                - 0.01
-                                        && max.y <= self.layout.floor_y + s.height + 0.01
-                                })
-                                .map(|owner| (owner, min, max, a.min(b), a.max(b)))
-                        })
-                        .collect();
                     let mut navigation = course.clone();
                     navigation.surfaces.clear();
                     let mut owners = Vec::new();
@@ -306,7 +339,12 @@ impl ArenaTerrain {
                         let mut edges = vec![surface.start, surface.end];
                         for (index, _, _, a, b) in &patches {
                             if *index == owner {
-                                edges.extend([*a, *b]);
+                                // A soil edge can lie a fraction of a millimeter
+                                // beyond its support after rounding. Keep the course's
+                                // exact endpoints when splitting the surface.
+                                edges.extend([*a, *b].into_iter().filter(|&edge| {
+                                    edge > surface.start + 0.01 && edge < surface.end - 0.01
+                                }));
                             }
                         }
                         edges.sort_by(f32::total_cmp);
@@ -328,6 +366,7 @@ impl ArenaTerrain {
                                     start: pair[0],
                                     end: pair[1],
                                     height,
+                                    bottom: surface.bottom,
                                 });
                                 owners.push(owner);
                             }

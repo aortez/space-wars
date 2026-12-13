@@ -1105,6 +1105,16 @@ fn handle_request(
                 request
                     .response
                     .error("camera-zoom requires an active Spacewars scene");
+            } else if mode != crate::camera_probe::ZoomMode::Off
+                && window
+                    .get_runtime_diagnostics()
+                    .lines()
+                    .any(|line| line == "match_simulation_worker=1")
+            {
+                // The probe steers cameras drawn on the UI thread.
+                request.response.error(
+                    "camera-zoom requires the match on the UI thread; start the client with SPACEWARS_MATCH_SIMULATION_WORKER=0",
+                );
             } else {
                 crate::camera_probe::request(window, mode);
                 request.response.ok(format!(
@@ -1626,6 +1636,7 @@ fn ui_state(
         device_info: window.get_device_info_visible(),
         controllers: window.get_controllers_visible(),
         network: window.get_network_visible(),
+        stations: window.get_stations_visible(),
         autostart: window.get_autostart_settings_visible(),
         launcher: window.get_launcher_visible(),
         training: window.get_training_visible(),
@@ -1702,6 +1713,8 @@ fn ui_state(
                 Vec::new()
             },
             network_focus: window.get_network_focus_index(),
+            station_controls: crate::station_controls::inventory(window),
+            station_focus: window.get_stations_focus_index(),
             device_info_controls: if matches!(screen, UiScreen::LauncherInfo | UiScreen::PauseInfo)
             {
                 crate::device_info::inventory(window)

@@ -9,8 +9,20 @@ use engine_water::{Boundary, PoolSpec, WaterWorld};
 use super::*;
 use crate::floor::{FloorGeometry, FloorManager};
 
-/// The side of the least board whose pieces can be read in the Clock's view.
+/// The side of the least board whose pieces can be read in the Clock's view,
+/// in the room's own units: the board is sized to the view, so that it can be
+/// read on any display.
 const LEAST_SIDE: f32 = 85.0;
+
+/// The least legible board's side in the room of `layout`.
+fn least_side(layout: Layout) -> f32 {
+    LEAST_SIDE * layout.room_unit()
+}
+
+/// A length in the room's own units in the room of `layout`.
+fn room(layout: Layout, length: f32) -> f32 {
+    length * layout.room_unit()
+}
 
 /// The sizes the board is qualified at.
 const SIZES: [(&str, f32); 3] = [
@@ -76,12 +88,12 @@ fn assert_staged(stage: &Stage, scene: &Scene<'_>, name: &str) {
         assert!((a - b).abs() < 1e-3, "{name}: drawn at {drawn:?}");
     }
     assert!(
-        laid.square_side() * 8.5 >= LEAST_SIDE - 1e-3,
+        laid.square_side() * 8.5 >= least_side(layout) - 1e-3,
         "{name}: legible"
     );
     // The least board keeps less of the gap below the face.
     let face = face(layout);
-    let kept = if board.width() < LEAST_SIDE * 1.002 {
+    let kept = if board.width() < least_side(layout) * 1.002 {
         LEAST_BELOW_FACE * layout.pitch
     } else {
         gap
@@ -198,7 +210,12 @@ fn a_plant_in_the_middle_moves_the_board_aside_and_nothing_stands_on_it() {
     for (name, aspect) in SIZES {
         let layout = Layout::new(aspect);
         let support = closed(layout);
-        let grass = [plant(layout, 3.0, 6.0, 12.0)];
+        let grass = [plant(
+            layout,
+            room(layout, 3.0),
+            room(layout, 6.0),
+            room(layout, 12.0),
+        )];
         let scene = scene(layout, &support, &grass);
         let found = Stage::find(&scene, Side::Left);
         // The narrow view's board and rooms take most of its floor, and
@@ -244,7 +261,10 @@ fn an_open_drain_is_never_bridged() {
         let scene = scene(layout, &support, &[]);
         let drain = Area::new(
             Vec2::new(-layout.drain_half_width(), layout.bounds_min.y),
-            Vec2::new(layout.drain_half_width(), layout.floor_y + 1.0),
+            Vec2::new(
+                layout.drain_half_width(),
+                layout.floor_y + room(layout, 1.0),
+            ),
         );
         match Stage::find(&scene, Side::Left) {
             Ok(stage) => {
@@ -279,14 +299,27 @@ fn a_blocked_way_in_puts_the_duck_on_the_other_side_or_turns_the_visit_away() {
         let [left, right] = rails(layout);
         // Grass by the left rail stops the duck walking in there, but the
         // crow flies over it.
-        let low = [plant(layout, left + 4.0, 6.0, 12.0)];
+        let low = [plant(
+            layout,
+            left + room(layout, 4.0),
+            room(layout, 6.0),
+            room(layout, 12.0),
+        )];
         let scene_low = scene(layout, &support, &low);
         let stage = Stage::find(&scene_low, Side::Left)
             .unwrap_or_else(|refusal| panic!("{name}: {refusal:?}"));
         assert_staged(&stage, &scene_low, name);
         assert_eq!(stage.duck, Side::Right, "{name}");
         // Grass by both rails leaves the duck no way in.
-        let both = [low[0], plant(layout, right - 4.0, 6.0, 12.0)];
+        let both = [
+            low[0],
+            plant(
+                layout,
+                right - room(layout, 4.0),
+                room(layout, 6.0),
+                room(layout, 12.0),
+            ),
+        ];
         assert_eq!(
             Stage::find(&scene(layout, &support, &both), Side::Left),
             Err(Refusal::NoRoom),
@@ -296,8 +329,8 @@ fn a_blocked_way_in_puts_the_duck_on_the_other_side_or_turns_the_visit_away() {
         // duck: neither can come in on that side.
         let tall = [plant(
             layout,
-            left + 4.0,
-            6.0,
+            left + room(layout, 4.0),
+            room(layout, 6.0),
             layout.face_origin.y - layout.floor_y,
         )];
         assert_eq!(
@@ -345,7 +378,7 @@ fn a_body_in_the_arena_counts_as_taken_but_the_floor_under_the_stage_does_not() 
             .unwrap_or_else(|refusal| panic!("{name}: {refusal:?}"));
         assert_eq!(stage.board.center().x, 0.0, "{name}");
         // A ball resting in the middle of the floor.
-        let ball = 6.0;
+        let ball = room(layout, 6.0);
         let world = world_with_box(
             layout,
             Vec2::new(-ball, layout.floor_y),
@@ -400,9 +433,10 @@ fn water_standing_on_the_floor_turns_its_place_away() {
         assert!(!dry(
             &water,
             Area::new(
-                Vec2::new(-1.0, layout.floor_y),
-                Vec2::new(1.0, layout.floor_y + 5.0)
-            )
+                Vec2::new(-room(layout, 1.0), layout.floor_y),
+                Vec2::new(room(layout, 1.0), layout.floor_y + room(layout, 5.0))
+            ),
+            layout.room_unit()
         ));
         match Stage::find(&wet, Side::Left) {
             Ok(stage) => {
@@ -437,13 +471,14 @@ fn a_view_a_little_short_of_room_gives_up_part_of_the_gap_for_the_least_board() 
     // least board and the whole gap take.
     let layout = Layout::new(16.0 / 9.0);
     let room = face(layout).min.y - layout.floor_y;
-    assert!(room - BELOW_FACE * layout.pitch < LEAST_SIDE);
+    assert!(room - BELOW_FACE * layout.pitch < least_side(layout));
     let support = closed(layout);
     let scene = scene(layout, &support, &[]);
     let stage = Stage::find(&scene, Side::Left).expect("a stage at 16:9");
     assert_staged(&stage, &scene, "16:9");
     assert_eq!(stage.board.center().x, 0.0);
-    assert!((LEAST_SIDE..LEAST_SIDE * 1.002).contains(&stage.side()));
+    let least = least_side(layout);
+    assert!((least..least * 1.002).contains(&stage.side()));
     let gap = face(layout).min.y - stage.board.max.y;
     eprintln!(
         "16:9: a board of {:.1}, {gap:.1} below the face of {room:.1}",

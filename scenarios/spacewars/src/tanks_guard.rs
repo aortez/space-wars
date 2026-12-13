@@ -73,9 +73,9 @@ const LEAD_ERROR: f32 = 0.5;
 /// How many rounds a guard reckons at most, after the one to where an opponent
 /// that flies stands, as it seeks where to aim ahead of the opponent.
 const LEAD_STEPS: usize = 8;
-/// How far from its center of mass a tank's hull, and the circles a blast
-/// meets the tank as, reach: about 2.6. A rover's reach about as far, and a
-/// pilot's on foot less.
+/// Allow the same room around all ground units. The rover reaches about 2.6 m
+/// from its center. A tank reaches 2.13 m at full extension, leaving a margin
+/// for a guard to move while its round flies.
 const TANK_REACH: f32 = 2.7;
 /// How far from its center of mass a ship's hull reaches: about 5.9 with its
 /// wings closed, and 5.5 with them open. A pod's reaches less.
@@ -92,8 +92,11 @@ pub const LEASH: f32 = 12.0;
 pub const TRAVEL: f32 = 30.0;
 /// How many moves a guard makes in all.
 pub const MOVES: u32 = 8;
-/// How long a guard's move lasts at most, in ticks.
-pub const MOVE_TICKS: u64 = 240;
+/// Start braking one plan before the leash. The wheels can carry the tank
+/// this much farther by the next plan even before the brakes take hold.
+const LEASH_MARGIN: f32 = engine_rapier::tank::DRIVE_SPEED * GUARD_PLAN_TICKS as f32 / 60.0;
+/// Five seconds at stock speed lets a guard reach its leash from rest.
+pub const MOVE_TICKS: u64 = 300;
 /// How near the barrel's pivot an opponent's center of mass must be for a
 /// guard to drive its tank for it.
 pub const PURSUIT_RANGE: f32 = 40.0;
@@ -1170,7 +1173,7 @@ impl Guard {
                 _ if arrived => GuardHalt::Arrived,
                 None => GuardHalt::Lost,
                 Some(_) if (blocked && drive.blocked) || stalled => GuardHalt::Route,
-                Some(_) if self.from_post * drive.way >= LEASH => GuardHalt::Leash,
+                Some(_) if self.from_post * drive.way >= LEASH - LEASH_MARGIN => GuardHalt::Leash,
                 Some(_) if self.travel >= TRAVEL => GuardHalt::Exhausted,
                 Some(_) if state.tick >= drive.since + MOVE_TICKS => GuardHalt::Deadline,
                 Some(geometry) => {
@@ -1636,6 +1639,45 @@ impl SpacewarsState {
         };
         tank.guard = Some(Box::new(Guard::new(turn, seen)));
         true
+    }
+
+    /// Starts the guard's next local patrol at the crew's exit position.
+    /// Shot records, reload time and the guard's learned history survive.
+    pub(crate) fn resume_tank_defense(&mut self, id: TankId) {
+        let Some(tank) = self.physics.tanks.actors.get(&id) else {
+            return;
+        };
+        if tank.guard.is_none() {
+            return;
+        }
+        let chassis = tank.assembly.bodies()[0];
+        let post = self
+            .physics
+            .world
+            .center_of_mass(chassis)
+            .and_then(|center| {
+                let frame = Frame::read(self, center, tank.gravity[0])?;
+                Some((frame.planet, frame.point(center)))
+            });
+        let guard = self
+            .physics
+            .tanks
+            .actors
+            .get_mut(&id)
+            .unwrap()
+            .guard
+            .as_mut()
+            .unwrap();
+        guard.post = post;
+        guard.from_post = 0.0;
+        guard.travel = 0.0;
+        guard.moves = 0;
+        guard.barred = None;
+        guard.sighted = None;
+        guard.spent.clear();
+        guard.aimed = None;
+        guard.target = None;
+        guard.geometry = None;
     }
 
     /// What tank `id`'s guard is doing, if the tank has one.

@@ -496,6 +496,11 @@ fn changes_of_theme_leave_the_world_as_it_would_have_been() {
     let config = ClockConfig {
         theme: ClockThemeChoice::Normal,
         event_profile: ClockEventProfile::Demo,
+        // Keep the event sequence at the theme change times below.
+        events: engine_common::ClockEvents {
+            evergreen: false,
+            ..Default::default()
+        },
         show_date: true,
         ..ClockConfig::default()
     };

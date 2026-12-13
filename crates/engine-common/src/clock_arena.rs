@@ -63,6 +63,8 @@ pub enum ClockArenaOwner {
     Event { event: ClockEventKind },
     /// Retained soil, a resident.
     Soil,
+    /// The resident tree, its root ball and all its fragments.
+    Evergreen,
     /// One of the arena fixture's owners, a resident.
     Fixture { index: u8 },
     /// The spider, a temporary actor that climbs the digits and the frame.
@@ -121,11 +123,13 @@ impl ClockArenaUnavailable {
 pub enum ClockArenaRemap {
     /// Every resting resident lies within the new view, so none moved.
     Exact,
-    /// `moved` resting residents lay beyond the new view's edges and came in
-    /// just far enough to lie within them.
+    /// `moved` resting residents moved: in from beyond the new view's edges,
+    /// just far enough to lie within them, or up or down with the floor they
+    /// rest on.
     Clamped { moved: usize },
-    /// A resting resident could not come in without landing in another
-    /// resident or in the floor, or is wider than the view. Nothing moved.
+    /// A resting resident could not move without landing in another
+    /// resident, the floor or the face, or is wider than the view. Nothing
+    /// moved.
     Declined,
 }
 
@@ -197,10 +201,54 @@ pub struct ClockArenaAccounting {
     pub last_remap: Option<ClockArenaRemap>,
 }
 
+/// Lifetime counts for one tree. A replacement can reach each milestone once.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockBranchRecovery {
+    /// Boughs started again from surviving wood at a previous branch site.
+    pub started: usize,
+    /// Replacements that grew at least one living needle fan.
+    pub sprouted: usize,
+    /// Replacements that brought at least one fan to full size.
+    pub matured: usize,
+}
+
+/// One resident tree. Sizes use plant role order. Resources are
+/// nutrients, water and energy, in the plant runtime's integer units.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockEvergreen {
+    /// The tree's root ball in the shared arena. Organism IDs are local to a tree.
+    #[serde(default)]
+    pub body: u64,
+    pub organism: u64,
+    pub age: u64,
+    pub living: usize,
+    pub tissues: usize,
+    pub wood: usize,
+    pub live_wood: usize,
+    #[serde(default)]
+    pub recovery: ClockBranchRecovery,
+    pub anchors: usize,
+    pub pulled: usize,
+    pub breaks: usize,
+    pub fallen: usize,
+    pub submerged_parts: usize,
+    pub imported_sizes: [u64; 6],
+    pub imported_reserves: [u64; 3],
+    pub reserves: [u64; 3],
+    pub paid_growth: [u64; 3],
+    pub intake: [u64; 3],
+    pub light_queries: usize,
+}
+
 /// Clock's shared rigid arena: who holds it, what each holder has in its
 /// world, its last step and the bounds it takes claims within.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockArenaState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evergreen: Option<ClockEvergreen>,
+    /// Later plantings in the same grove, in planting order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_evergreens: Vec<ClockEvergreen>,
     pub accounting: ClockArenaAccounting,
     /// The owners holding the arena, in the order they claimed it.
     pub claims: Vec<ClockArenaClaim>,

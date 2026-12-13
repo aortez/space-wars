@@ -619,7 +619,7 @@ impl RecoverShipTask {
             if p.ship_available && p.ship_form == ShipForm::Ship {
                 self.telemetry.rebuilt_tick.get_or_insert(p.tick);
                 self.goal(RecoveryGoal::Board, p.tick);
-                if p.transfer == TransferResult::Ready {
+                if p.ship_transfer_ready() {
                     action.interact_held = !self.was_interacting;
                 } else {
                     action = self.traverse(o, GroundDestination::Hatch);
@@ -638,7 +638,7 @@ impl RecoverShipTask {
                 // The pilot boards its pod again, for its mission to fly the
                 // pod to a planet it can take.
                 self.goal(RecoveryGoal::Board, p.tick);
-                if p.transfer == TransferResult::Ready {
+                if p.ship_transfer_ready() {
                     action.interact_held = !self.was_interacting;
                 } else {
                     action = self.return_to_defended_pod(o);
@@ -815,7 +815,7 @@ impl RecoverShipTask {
                 return action;
             }
             self.goal(RecoveryGoal::ExitPod, p.tick);
-            if p.transfer == TransferResult::Ready {
+            if p.ship_transfer_ready() {
                 action.interact_held = !self.was_interacting;
             } else if self.telemetry.landing_retries >= 4 {
                 self.block("pod landing retries exhausted", p.tick);
@@ -1063,7 +1063,7 @@ impl RecoverShipTask {
             } else {
                 None
             };
-        if p.transfer == TransferResult::Ready
+        if p.ship_transfer_ready()
             || standing_route == Some(false)
             || p.boarding_hatches.iter().any(Option::is_some)
                 && p.landing.phase == LandingPhase::Landed

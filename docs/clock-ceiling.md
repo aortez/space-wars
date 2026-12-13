@@ -7,6 +7,11 @@ exactly 300 seconds fully open, and 60 seconds closing. Durations consume unpaus
 normal simulation time, independently of plant preview speed and local civil
 Clock readings. Opening and closing settings are tuning defaults.
 
+On the shelf, grass, moss and the evergreen share [a six-second plant
+step](clock.md#an-evergreen-on-the-left-bank). A five-minute hold therefore
+gives plants 50 steps. The timing experiments below use the original
+reference pace of one step per second unless otherwise noted.
+
 Sunlight arrives through one to three openings, planned from the event seed when
 the sequence starts. They are stored as fractions of their seat, so a resize
 moves the same holes rather than cutting new ones. Both corridors beside the
@@ -127,7 +132,7 @@ when resources/local light return and uses the unchanged ten-health recovery
 rate. Connected sunlit tissue does not exempt a locally shaded shoot.
 
 The deterministic reference uses seed 4242, ordinary room intensity 50, resource
-availability [1000,1000], normal playback, and 60 fixed simulation steps/second.
+availability [1000,1000], reference playback, and 60 fixed simulation steps/second.
 It leaves out the corner lamps' light, which by day keeps the patch after the
 ceiling closes ([the lamps' light on the plants](clock.md#the-lamps-light-on-the-plants-634)).
 Its simulation-time checkpoints are:

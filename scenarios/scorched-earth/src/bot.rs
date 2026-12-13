@@ -243,7 +243,7 @@ impl Bot {
         self.considered_hit = self.hit_serial;
         if let Some(x) = x {
             self.relocation = Some(Relocation {
-                goal: driving::TravelGoal::new(x, 2.5),
+                goal: driving::TravelGoal::new(x, engine_rapier::tank::DRIVE_SPEED),
                 deadline: state.tick + 240,
                 started: state.tick,
                 origin: Geometry::read(state, physics, player).shooter,

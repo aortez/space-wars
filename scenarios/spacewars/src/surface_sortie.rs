@@ -11,7 +11,13 @@ use engine_rapier::{
 use crate::tanks::{TankId, TankLease};
 
 pub mod asteroids;
+mod base_service;
+mod base_sites;
+pub use base_service::{BaseService, CareStatus, ENERGY_PER_HEALTH, HEALING_PER_SECOND};
+mod construction;
+pub use construction::{BASE_BUILD_TIME, BaseChange, BaseEvent, BasePhase, BaseProject};
 pub mod camera;
+pub use base_sites::{BaseSearch, SiteStatus};
 mod claim;
 pub mod claim_footing;
 pub mod combat;
@@ -56,6 +62,8 @@ pub mod sensor_profile;
 pub(crate) mod solar;
 pub mod surface_forces;
 mod tank_access;
+mod tank_control;
+pub use tank_control::SurfaceTankAction;
 pub mod transfer_environment;
 mod travel;
 pub use claim::{
@@ -220,6 +228,8 @@ pub struct SurfaceSortieState {
     pilots: Vec<SurfacePilot>,
     outposts: Vec<outpost::SurfaceOutpost>,
     claims: Vec<claim::SurfacePlanetClaim>,
+    base_sites: base_sites::Requests,
+    construction: Option<construction::Construction>,
     surface_forces: surface_forces::SurfaceForces,
     mining: Option<material::SurfaceMining>,
     damage: impact::SurfaceDamageState,
@@ -242,11 +252,13 @@ pub(super) struct SurfacePilot {
     flight_input: Option<SurfaceFlightAction>,
     interact_was_held: bool,
     controls_armed: bool,
+    tank_input: tank_control::TankInputSource,
     wing_input: bool,
     flight_enabled: bool,
     flight_control_mode: flight::FlightControlMode,
     pub(super) combat: Option<combat::CombatSeat>,
     vitals: Option<match_rules::PilotVitals>,
+    care: base_service::PilotCare,
     damage: impact::SurfaceDamageObservation,
     transfers: u64,
     last_transfer: TransferResult,
@@ -273,6 +285,8 @@ pub(super) struct SurfacePilot {
     occupancy: Occupancy,
     /// The pilot's request to board its tank, while it waits.
     tank_boarding: Option<tank_access::TankBoarding>,
+    /// The six pieces awaiting this seat's release at the end of the damage step.
+    pub(super) pending_wreck: Vec<DebrisState>,
     control: SpacelingControl,
     gravity: Vec2,
     facing: f32,
@@ -291,6 +305,7 @@ impl SurfacePilot {
             travel_enabled,
             occupancy: Occupancy::Ship,
             tank_boarding: None,
+            pending_wreck: Vec::new(),
             control: SpacelingControl::default(),
             gravity: Vec2::ZERO,
             facing: 1.0,
@@ -303,11 +318,13 @@ impl SurfacePilot {
             flight_input: None,
             interact_was_held: false,
             controls_armed: false,
+            tank_input: tank_control::TankInputSource::default(),
             wing_input: false,
             flight_enabled: false,
             flight_control_mode: flight::FlightControlMode::default(),
             combat: None,
             vitals: None,
+            care: Default::default(),
             damage: impact::SurfaceDamageObservation::default(),
             transfers: 0,
             last_transfer: TransferResult::Ready,
@@ -387,6 +404,7 @@ impl SurfacePilot {
     /// Puts the pilot out on foot in `body`, its external body.
     fn set_on_foot(&mut self, body: SpacelingAssembly) {
         debug_assert!(!self.on_foot(), "the pilot already has an external body");
+        self.care.tagged = false;
         self.occupancy = Occupancy::OnFoot(body);
     }
 
@@ -457,6 +475,8 @@ pub struct SurfaceSessionObservation {
     pub round: Option<match_rules::MatchObservation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub surface_forces: Vec<surface_forces::SurfaceForceObservation>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub base_events: Vec<BaseEvent>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -764,13 +784,19 @@ impl SurfaceSortieState {
 
     /// Shared by the action gate and read-only controller sensors.
     fn transfer_readiness(&self, player: usize) -> TransferResult {
+        self.transfer_target(player).1
+    }
+
+    /// A transfer on foot can be ready at a tank even when the ship is
+    /// unavailable. Report which one the next press would actually reach.
+    fn transfer_target(&self, player: usize) -> (Option<TankId>, TransferResult) {
         match self.pilots[player].occupancy {
             Occupancy::OnFoot(_) => match self.tank_target(player) {
-                Some(tank) => self.tank_boarding_readiness(player, tank),
-                None => self.ship_readiness(player),
+                Some(tank) => (Some(tank), self.tank_boarding_readiness(player, tank)),
+                None => (None, self.ship_readiness(player)),
             },
-            Occupancy::Ship => self.ship_readiness(player),
-            Occupancy::Tank(tank) => self.tank_exit_readiness(tank),
+            Occupancy::Ship => (None, self.ship_readiness(player)),
+            Occupancy::Tank(tank) => (Some(tank), self.tank_exit_readiness(tank)),
         }
     }
 
@@ -1003,6 +1029,10 @@ impl Scenario for SurfaceSortieScenario {
         let samples: [_; SPACEWARS_PLAYER_COUNT] = std::array::from_fn(|player| {
             (player < state.player_count()).then(|| motion::StepSample::read(state, player))
         });
+        let mut tank_inputs = [None; SPACEWARS_PLAYER_COUNT];
+        for (owner, input) in actions.iter().filter_map(SurfaceTankAction::decode) {
+            tank_inputs[owner.index()] = Some(input);
+        }
         let mut effective_inputs = [SurfaceSortieAction::default(); SPACEWARS_PLAYER_COUNT];
         for (player, effective) in effective_inputs
             .iter_mut()
@@ -1010,12 +1040,15 @@ impl Scenario for SurfaceSortieScenario {
             .take(state.player_count())
         {
             let input = state.pilots[player].input;
+            let tank_input = tank_inputs[player];
+            state.pilots[player].update_tank_input_source(tank_input);
             let mut transfer = None;
             if !state.pilots[player].controls_armed {
                 state.pilots[player].controls_armed = input == SurfaceSortieAction::default()
                     && state.pilots[player]
                         .flight_input
                         .is_none_or(|a| a == SurfaceFlightAction::default())
+                    && tank_input.is_none_or(SurfaceTankAction::neutral)
                     && !state.pilots[player].wing_input
                     && !state.damage.held[player]
                     && state.pilots[player]
@@ -1082,7 +1115,9 @@ impl Scenario for SurfaceSortieScenario {
             let armed = pilot.controls_armed && aboard && !ship.dead && ship.form == ShipForm::Ship;
             ship.set_laser(armed && weapons.laser);
             ship.set_cannon(armed && weapons.cannon);
+            state.control_occupied_tank(player, tank_input, dt.as_secs_f32());
         }
+        state.update_base_doors();
         // Schedule terrain, solve gravity, and step Rapier exactly once for all seats.
         let match_dt = dt;
         let dt = dt.as_secs_f32();
@@ -1100,13 +1135,17 @@ impl Scenario for SurfaceSortieScenario {
             Some(&mut state.asteroids),
             false,
             state.garrison.as_mut(),
+            Some(&mut state.surface_forces),
         );
+        // Charge the actor that entered this damage step before a lost pod
+        // or tank puts the same pilot back on foot.
+        state.record_surface_damage(damage_before);
         state.release_destroyed_pods();
         state.release_lost_tank_crews();
         state.reconcile_recovery_vehicles();
-        state.record_surface_damage(damage_before);
         state.advance_match_time(match_dt);
         if state.finish_round(false) {
+            state.update_construction(match_dt);
             return result;
         }
         for (player, (before, effective)) in samples.into_iter().zip(effective_inputs).enumerate() {
@@ -1135,6 +1174,7 @@ impl Scenario for SurfaceSortieScenario {
         state.update_planet_claims(Duration::from_secs_f32(dt));
         state.update_recovery(Duration::from_secs_f32(dt));
         state.update_mining();
+        state.update_construction(match_dt);
         state.finish_round(true);
         result
     }
@@ -1149,6 +1189,7 @@ impl Scenario for SurfaceSortieScenario {
                 terrain: terrain::observation(&state.world).payload,
                 round: state.match_observation(),
                 surface_forces: state.surface_force_observations(),
+                base_events: state.base_events().to_vec(),
             })
             .expect("finite sortie observation"),
         }
@@ -1213,6 +1254,8 @@ impl SurfaceSortieScenario {
             pilots: vec![SurfacePilot::new(PlayerId::PLAYER_1, planet_index, false)],
             outposts,
             claims: Vec::new(),
+            base_sites: Default::default(),
+            construction: None,
             surface_forces: Default::default(),
             mining: None,
             damage: impact::SurfaceDamageState::default(),

@@ -229,6 +229,8 @@ fn trajectory(
         running: true,
         edge: false,
         climb: false,
+        drop: false,
+        walk: false,
         next_target: None,
     };
     safe(course, result, radius, caps).then_some(result)

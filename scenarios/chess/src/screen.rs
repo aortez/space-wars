@@ -176,7 +176,18 @@ pub fn status(state: &ChessState) -> [Option<Line>; 3] {
         .map(|notice| Line::notice(notice_text(notice, controls.claiming())));
     // A game not saved stays so until a write succeeds, so it waits for the
     // line while anything about this moment needs it.
-    let unsaved = (state.is_kept() && state.unsaved()).then_some(Line::notice("Not saved"));
+    let unsaved = state
+        .station_note()
+        .or_else(|| {
+            state
+                .menu()
+                .stations()
+                .incoming
+                .is_some()
+                .then_some("Invite in Menu")
+        })
+        .map(Line::soft)
+        .or_else(|| (state.is_kept() && state.unsaved()).then_some(Line::notice("Not saved")));
     if let Some(outcome) = game.outcome() {
         let (result, how) = match outcome {
             Outcome::Checkmate { winner } => (wins(winner), "Checkmate"),
@@ -236,6 +247,10 @@ pub fn dialog_label(button: DialogButton) -> &'static str {
 pub fn title(page: Page) -> &'static str {
     match page {
         Page::Entry => "Chess",
+        Page::Station => "Play a station",
+        Page::Invitation => "Chess invitation",
+        Page::SavedStation => "Station Game",
+        Page::ReplaceStation => "Replace station game?",
         Page::NewGame => "New Game",
         Page::Watch => "Watch Computers",
         Page::Replace => "Replace saved game?",
@@ -258,6 +273,18 @@ pub fn page_lines(page: Page, saved: Saved) -> Vec<&'static str> {
 /// What a row of the menu says, with the choice it holds.
 pub fn row_label(row: Row, setup: Setup) -> String {
     match row {
+        Row::StationNew => "Play a station".into(),
+        Row::StationGame => "Station Game".into(),
+        Row::Opponent => "Opponent".into(),
+        Row::StationPlayer => "My player".into(),
+        Row::Invite => "Invite".into(),
+        Row::Invitation => "Chess invitation".into(),
+        Row::Accept => "Accept".into(),
+        Row::Decline => "Decline".into(),
+        Row::CancelInvite => "Cancel invitation".into(),
+        Row::ResumeStation => "Resume".into(),
+        Row::CloseStation => "Leave board".into(),
+        Row::RetryStation => "Retry saving".into(),
         Row::Continue => "Continue Game".into(),
         Row::NewGame => "New Game".into(),
         Row::Watch => "Watch Computers".into(),
@@ -288,6 +315,78 @@ pub fn row_label(row: Row, setup: Setup) -> String {
         Row::Retry => "Retry saving".into(),
         Row::Back => "Back".into(),
     }
+}
+
+fn player_name(player: Player) -> &'static str {
+    match player {
+        Player::Human => "Human",
+        Player::Computer(level) => level_name(level),
+    }
+}
+
+pub fn menu_label(row: Row, menu: &Menu) -> String {
+    let net = menu.stations();
+    match row {
+        Row::Opponent => net.peers.get(menu.opponent).cloned().unwrap_or_default(),
+        Row::StationPlayer => match menu.station_player {
+            Player::Human => "Human".into(),
+            Player::Computer(level) => format!("Computer · {}", level_name(level)),
+        },
+        Row::ResumeStation if net.apart && !net.active => "Open board".into(),
+        Row::ResumeStation if net.active => "Reconnect".into(),
+        Row::Back if net.accepting => "Starting…".into(),
+        _ => row_label(row, menu.setup()),
+    }
+}
+
+pub fn headings(page: Page, menu: &Menu) -> Vec<String> {
+    let net = menu.stations();
+    let mut lines: Vec<String> = page_lines(page, menu.saved())
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let saved = || {
+        net.saved
+            .as_ref()
+            .map(|game| game.opponent.clone())
+            .unwrap_or("Unreadable save".into())
+    };
+    match page {
+        Page::Entry => {
+            if let Some(error) = &net.error {
+                lines.push(error.clone());
+            } else if let Some((_, name)) = &net.sent {
+                lines.push(format!("Waiting for {name}"));
+            } else if net.active {
+                lines.push(saved());
+            }
+        }
+        Page::Invitation => {
+            if let Some((_, name, side, time, player)) = &net.incoming {
+                lines.push(format!("{} · {}", name, player_name(*player)));
+                let time = time
+                    .control()
+                    .map(|t| format!("{}+{}", t.base.as_secs() / 60, t.increment.as_secs()))
+                    .unwrap_or("Off".into());
+                lines.push(format!("You play {:?} · {}", side.opposite(), time));
+            }
+        }
+        Page::ReplaceStation => lines.push(saved()),
+        Page::SavedStation => {
+            if let Some(game) = &net.saved {
+                let link = if net.apart { "Apart" } else { "Joined" };
+                lines.push(format!("{} · {link}", game.opponent));
+                let turn = match game.turn {
+                    Some(Color::White) => "White to move",
+                    Some(Color::Black) => "Black to move",
+                    None => "Finished",
+                };
+                lines.push(format!("You play {:?} · {turn}", game.local));
+            }
+        }
+        _ => {}
+    }
+    lines
 }
 
 fn level_name(level: Level) -> &'static str {
@@ -473,19 +572,26 @@ fn menu(painter: &mut Painter, layout: &Layout, menu: &Menu, page: Page, ring: f
     painter.fill(CHOICE_LAYER, expand(card.frame, edge), EDGE);
     painter.fill(CHOICE_LAYER, card.frame, DIALOG);
     let line = LINE * layout.text_size();
-    for (index, text) in page_lines(page, menu.saved()).into_iter().enumerate() {
+    let normal = painter.text_size;
+    let fit = |text: &str| {
+        normal.min((card.frame.width() - normal * 2.) / (0.65 * text.chars().count() as f32))
+    };
+    for (index, text) in headings(page, menu).into_iter().enumerate() {
+        painter.text_size = fit(&text);
         let y = card.lines.max.y - (index as f32 + 0.5) * line;
         let color = if index == 0 { TEXT } else { SOFT_TEXT };
         painter.text(
             RenderPoint::new(centre(card.lines).x, y),
-            text,
+            &text,
             color,
             TextAnchor::Center,
         );
     }
-    let setup = menu.setup();
     for (row, area) in menu.rows().into_iter().zip(card.rows) {
-        painter.button(CHOICE_LAYER, area, &row_label(row, setup), BUTTON);
+        let label = menu_label(row, menu);
+        painter.text_size = fit(&label);
+        painter.button(CHOICE_LAYER, area, &label, BUTTON);
+        painter.text_size = normal;
         if row.is_choice() {
             painter.arrows(CHOICE_LAYER, area, SOFT_TEXT);
         }

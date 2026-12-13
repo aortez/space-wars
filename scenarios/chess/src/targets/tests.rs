@@ -39,7 +39,7 @@ fn every_target() -> Vec<Target> {
 #[test]
 fn an_activation_carries_its_target_in_two_bytes() {
     let every = every_target();
-    assert_eq!(every.len(), 14 + 6 + 64 + 3 + 2 + 4);
+    assert_eq!(every.len(), 26 + 8 + 64 + 3 + 2 + 4);
     for target in every {
         let action = ChessAction::Activate(target).encode();
         assert_eq!(
@@ -53,7 +53,7 @@ fn an_activation_carries_its_target_in_two_bytes() {
     for (kind, index) in [
         (0, 0),
         (7, 0),
-        (1, 14),
+        (1, 26),
         (2, start),
         (3, 64),
         (4, 3),
@@ -165,7 +165,91 @@ fn claim_with_a_move(view: View) -> ChessState {
 type Open = fn(View) -> ChessState;
 
 /// Chess on each screen with something new to reach.
-const SCENES: [(&str, Open); 16] = [
+fn network(view: View) -> ChessState {
+    let mut state = first_page(view);
+    state.set_stations(crate::menu::Stations {
+        peers: vec!["Guest".into(), "Host".into()],
+        saved: Some(crate::menu::StationGame {
+            id: 41,
+            opponent: "Host".into(),
+            local: engine_chess::Color::Black,
+            turn: Some(engine_chess::Color::White),
+        }),
+        replace: true,
+        ..Default::default()
+    });
+    state
+}
+
+fn invited(view: View) -> ChessState {
+    let mut state = network(view);
+    let mut stations = state.menu().stations().clone();
+    stations.incoming = Some((
+        5,
+        "Guest".into(),
+        engine_chess::Color::White,
+        engine_chess_save::station::Preset::Off,
+        crate::Player::Human,
+    ));
+    state.set_stations(stations);
+    state
+}
+
+const SCENES: [(&str, Open); 24] = [
+    ("station game", network),
+    ("joined", |v| {
+        let mut s = network(v);
+        tap_row(&mut s, Row::NewGame);
+        s
+    }),
+    ("invite", |v| {
+        let mut s = network(v);
+        tap_row(&mut s, Row::NewGame);
+        tap_row(&mut s, Row::StationNew);
+        s
+    }),
+    ("incoming", invited),
+    ("reply", |v| {
+        let mut s = invited(v);
+        tap_row(&mut s, Row::Invitation);
+        s
+    }),
+    ("resume", |v| {
+        let mut s = network(v);
+        tap_row(&mut s, Row::StationGame);
+        s
+    }),
+    ("waiting", |v| {
+        let mut s = network(v);
+        s.set_stations(crate::menu::Stations {
+            sent: Some((4, "Host".into())),
+            ..Default::default()
+        });
+        s
+    }),
+    ("failed station write", |v| {
+        use engine_chess_save::station::*;
+        let mut s = network(v);
+        let game = Match::new(
+            Terms {
+                game: 41,
+                seed: 3,
+                white: Seat::Human,
+                black: Seat::Human,
+                time: Preset::Off,
+            },
+            Side::Black,
+            "Host".into(),
+        )
+        .unwrap();
+        s.open_station(&game);
+        s.set_stations(crate::menu::Stations {
+            failed: true,
+            ..Default::default()
+        });
+        tap_action(&mut s, ActionKind::Menu);
+        s
+    }),
     ("the first page", first_page),
     ("the first page with a game to continue", saved_open),
     ("a new game for one", new_game),

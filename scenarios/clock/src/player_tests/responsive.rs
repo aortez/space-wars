@@ -240,8 +240,8 @@ fn player_can_really_fall_through_the_moving_drain_without_cancelling_rain() {
         let position = p.duck.position_milli.unwrap();
         let x = position[0] as f32 / 1000.0;
         let vx = p.velocity_milli.unwrap()[0] as f32 / 1000.0;
-        let axis = ((-x * 0.06 - vx * 0.025).clamp(-1.0, 1.0) * 1000.0) as i16;
-        passed_lip |= position[1] as f32 / 1000.0 < rain(&state).layout.floor_y - 12.0;
+        let axis = ((-x * 0.28 - vx * 0.117).clamp(-1.0, 1.0) * 1000.0) as i16;
+        passed_lip |= position[1] as f32 / 1000.0 < rain(&state).layout.floor_y - 2.5;
         let action = input(&state, axis, false);
         tick(&mut state, &[action]);
         ledger(&state);

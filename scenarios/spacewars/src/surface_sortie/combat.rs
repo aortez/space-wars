@@ -59,9 +59,12 @@ pub struct CombatTarget {
     pub motion: PilotMotion,
     pub health: f32,
     pub health_fraction: f32,
-    /// None means an external spaceling; vehicle health describes its hull.
+    /// A pilot with neither a ship nor a tank is on foot.
     pub ship_form: Option<ShipForm>,
-    /// First-solid query to the target center, excluding the observing ship.
+    /// The same chassis listed in the mission's tanks. Health is its armor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tank: Option<TankId>,
+    /// First-solid query to the target center, excluding the observing actor.
     pub visible: bool,
     pub ground_occluded: bool,
 }
@@ -69,8 +72,7 @@ pub struct CombatTarget {
 pub struct CombatObservationV2 {
     pub version: u32,
     pub recovery: RecoveryTaskObservationV1,
-    /// Labs target occupied full ships. Finished matches also expose living
-    /// spacelings and occupied pods through the same first-solid query.
+    /// One target per opponent, at the body carrying that pilot.
     pub target: Option<CombatTarget>,
     pub laser_available: bool,
     pub cannon_ready: bool,
@@ -158,15 +160,19 @@ impl SurfaceSortieScenario {
         starts: &[(PlayerId, MaterialFlightStart)],
     ) -> SurfaceSortieState {
         let mut state = Self::init_material_flight(seed, 2, starts);
-        state.enable_jetpacks();
-        for pilot in &mut state.pilots {
-            pilot.combat = Some(CombatSeat::default());
-            state.world.ships[pilot.vehicle.0].enable_weapon_supply();
-        }
+        state.enable_pilot_combat();
         state
     }
 }
 impl SurfaceSortieState {
+    pub(super) fn enable_pilot_combat(&mut self) {
+        self.enable_jetpacks();
+        for pilot in &mut self.pilots {
+            pilot.combat = Some(CombatSeat::default());
+            self.world.ships[pilot.vehicle.0].enable_weapon_supply();
+        }
+    }
+
     pub fn tactical_sortie_observation(
         &self,
         player: usize,
@@ -351,42 +357,50 @@ impl SurfaceSortieState {
         let p = &recovery.flight.pilot;
         let ship = &self.world.ships[p.vehicle.0];
         let target = self.pilots.iter().enumerate().find_map(|(seat, other)| {
-            let target = &self.world.ships[other.vehicle.0];
-            // The bots have no answer to a tank yet, so an opponent in one is
-            // no target.
-            if seat == player || other.vitals.is_some_and(|v| !v.alive()) || other.tank().is_some()
-            {
+            if seat == player || other.vitals.is_some_and(|v| !v.alive()) {
                 return None;
             }
-            let (motion, entity, health) =
-                if let Some(snapshot) = other.snapshot(&self.world.physics) {
-                    let vitals = other.vitals?;
-                    (
-                        snapshot.motion,
-                        MechanicalEntity::Spaceling(seat),
-                        vitals.health,
-                    )
-                } else {
+            let (entity, health, maximum, ship_form) = match other.occupancy {
+                Occupancy::OnFoot(_) => (
+                    MechanicalEntity::Spaceling(seat),
+                    other.vitals?.health,
+                    match_rules::PILOT_HEALTH,
+                    None,
+                ),
+                Occupancy::Tank(id) => (
+                    MechanicalEntity::Tank(id.entity()),
+                    self.world.physics.tanks.health(id)?,
+                    crate::tanks::TANK_HEALTH,
+                    None,
+                ),
+                Occupancy::Ship => {
+                    let target = &self.world.ships[other.vehicle.0];
                     if target.dead || target.form == ShipForm::EscapePod && other.vitals.is_none() {
                         return None;
                     }
-                    let health = target.life;
+                    let maximum = if target.form == ShipForm::EscapePod {
+                        match_rules::POD_HULL_HEALTH
+                    } else {
+                        target.life_max.max(1.0)
+                    };
                     (
-                        self.world
-                            .physics
-                            .world
-                            .motion(self.world.physics.ship_body(other.vehicle.0))?,
                         MechanicalEntity::Ship(other.vehicle.0),
-                        health,
+                        target.life,
+                        maximum,
+                        Some(target.form),
                     )
-                };
-            let delta = motion.position - p.ship.position;
+                }
+            };
+            let motion = self.world.physics.world.motion(self.occupied_body(other))?;
             let trace = p
                 .queries_ready
                 .then(|| {
-                    self.world.physics.cast_laser(
-                        p.vehicle.0,
-                        p.ship.position,
+                    let observer = self.occupied_body(&self.pilots[player]);
+                    let origin = self.world.physics.world.motion(observer)?.position;
+                    let delta = motion.position - origin;
+                    self.world.physics.trace_sight(
+                        observer.entity,
+                        origin,
                         delta.normalized(),
                         delta.length(),
                     )
@@ -402,15 +416,9 @@ impl SurfaceSortieState {
             Some(CombatTarget {
                 owner: other.owner,
                 health,
-                health_fraction: health
-                    / if other.on_foot() {
-                        match_rules::PILOT_HEALTH
-                    } else if target.form == ShipForm::EscapePod {
-                        match_rules::POD_HULL_HEALTH
-                    } else {
-                        target.life_max.max(1.0)
-                    },
-                ship_form: (!other.on_foot()).then_some(target.form),
+                health_fraction: health / maximum,
+                ship_form,
+                tank: other.tank(),
                 visible,
                 ground_occluded,
                 motion: PilotMotion {

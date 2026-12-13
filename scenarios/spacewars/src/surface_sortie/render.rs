@@ -158,10 +158,15 @@ pub(super) fn frame_with_storage(
     }
     if observation.recovery.is_some() {
         for debris in state.world.debris.iter().filter(|debris| !debris.dead) {
-            render_debris(&mut frame, debris);
+            render_debris(&mut frame, debris, view);
         }
-        render_particles(&mut frame, &state.world);
+        render_particles(&mut frame, &state.world, view);
     }
+    state
+        .world
+        .physics
+        .bases
+        .draw(&state.world.physics.world, &mut frame);
     // Tanks draw as in Spacewars, beneath pilots and ships.
     for id in state.world.tank_ids() {
         if let Some(tank) = state.world.tank_snapshot(id) {

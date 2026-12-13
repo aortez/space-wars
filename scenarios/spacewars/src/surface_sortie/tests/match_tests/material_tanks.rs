@@ -18,6 +18,10 @@ const FIRST_SEAT: Allegiance = Allegiance::Player(PlayerId::PLAYER_1);
 /// target, 200 units over the first planet with gravity off, and seat 0's
 /// ship 40 units off, facing it. Seat 1's ship waits behind the attack.
 fn fixture() -> (SurfaceSortieState, TankId) {
+    fixture_for(GOVERNMENT)
+}
+
+fn fixture_for(side: Allegiance) -> (SurfaceSortieState, TankId) {
     let mut state = round();
     weightless(&mut state);
     let center = state.world.planets[0].position + Vec2::Y * 200.0;
@@ -46,7 +50,7 @@ fn fixture() -> (SurfaceSortieState, TankId) {
                 up_angle: core::f32::consts::FRAC_PI_2,
             },
             spec,
-            GOVERNMENT,
+            side,
         )
         .expect("room for the tank");
     state.world.physics.material_queries_dirty = true;
@@ -96,6 +100,59 @@ fn launch_round(state: &mut SurfaceSortieState, owner: Option<usize>) {
     state.world.debris.push(shell);
 }
 
+#[test]
+fn the_round_and_blast_that_break_the_tank_only_charge_its_armor() {
+    let (mut state, tank) = fixture_for(Allegiance::Player(PlayerId::PLAYER_2));
+    let pilot = &mut state.pilots[1];
+    let id = pilot.id;
+    let physics = &mut state.world.physics;
+    assert!(physics.tanks.lease_to(
+        &mut physics.world,
+        tank,
+        crate::tanks::TankLease::Crewed(id)
+    ));
+    pilot.occupancy = Occupancy::Tank(tank);
+    pilot.vitals.as_mut().unwrap().health = 63.0;
+    physics.tanks.damage(
+        tank,
+        TankDamage {
+            tick: state.world.tick,
+            cause: TankDamageCause::Round,
+            amount: TANK_HEALTH - 1.0,
+            source: None,
+        },
+    );
+    launch_round(&mut state, Some(0));
+    state.world.debris.last_mut().unwrap().blast = Some(crate::shots::TEST_BLAST);
+    for _ in 0..15 {
+        idle(&mut state, 1);
+        if !state.world.tank_losses.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(state.world.tank_losses.len(), 1);
+    assert!(
+        state
+            .world
+            .blast_hits
+            .iter()
+            .any(|h| h.target == MechanicalEntity::Tank(tank.entity()))
+    );
+    let damage = state.damage_observation(1);
+    assert_eq!(damage.hits, 1);
+    assert_eq!(damage.last_source, Some("cannon"));
+    assert!(!damage.last_ship_lost);
+    assert_eq!(state.location(1), PilotLocation::OnFoot);
+    assert_eq!(state.observation(1).spaceling, id);
+    let survivor = state.pilots[1].vitals.unwrap();
+    assert_eq!(survivor.health, 63.0);
+    assert!(survivor.last_damage.is_none());
+    assert_eq!(
+        survivor.protected_until_tick,
+        state.world.tick + match_rules::EJECTION_PROTECTION_TICKS
+    );
+}
+
 fn shine(state: &mut SurfaceSortieState) {
     let action = combat::SurfaceWeaponAction {
         laser: true,
@@ -105,11 +162,11 @@ fn shine(state: &mut SurfaceSortieState) {
     SurfaceSortieScenario::step(state, &[action], Duration::from_nanos(16_666_667));
 }
 
-/// A round costs a fresh tank 14.14 and fails it on the eighth hit, which
+/// A round costs a fresh tank 19.84 and fails it on the sixth hit, which
 /// destroys it. Each hit names the seat whose round it was, or no side for a
 /// round no seat fired.
 #[test]
-fn rounds_fail_a_tank_on_the_eighth_hit_and_name_the_seat_that_fired() {
+fn rounds_fail_a_tank_on_the_sixth_hit_and_name_the_seat_that_fired() {
     let (mut state, tank) = fixture();
     let target = MechanicalEntity::Tank(tank.entity());
     // A round shoves a tank about 13 u/s. So the tank is held where it was
@@ -163,11 +220,11 @@ fn rounds_fail_a_tank_on_the_eighth_hit_and_name_the_seat_that_fired() {
             break;
         }
     }
-    // Twice a ship's four, each but the last costing the same.
-    assert_eq!(hits.len(), 8, "{hits:?}");
-    let full = &hits[..7];
+    // Two hits beyond a ship's four, each but the last costing the same.
+    assert_eq!(hits.len(), 6, "{hits:?}");
+    let full = &hits[..5];
     assert!(
-        full.iter().all(|hit| (hit - 14.14).abs() < 0.01),
+        full.iter().all(|hit| (hit - 19.84).abs() < 0.01),
         "{hits:?}"
     );
     assert!(state.world.tank_snapshot(tank).is_none());
@@ -187,7 +244,7 @@ fn a_blast_charges_a_tank_beside_it_as_a_round_and_names_the_seat_that_fired() {
     // leaves the tank in the open, and bursts there.
     state.world.debris.push(DebrisState::new(
         DebrisKind::Asteroid,
-        center + Vec2::new(-6.0, -3.0),
+        center + Vec2::new(-5.0, -3.0),
         velocity,
         1.5,
         0.01,
@@ -196,7 +253,7 @@ fn a_blast_charges_a_tank_beside_it_as_a_round_and_names_the_seat_that_fired() {
     let mut shell = DebrisState::new_shell(
         0,
         state.world.tick,
-        center + Vec2::new(-6.0, 12.0),
+        center + Vec2::new(-5.0, 12.0),
         velocity - Vec2::Y * 300.0,
         0.0,
     );
@@ -225,7 +282,7 @@ fn a_blast_charges_a_tank_beside_it_as_a_round_and_names_the_seat_that_fired() {
     assert_eq!(last.tick, state.world.tick);
 }
 
-/// From 40 units off, the laser fails a tank in 9.33 seconds, sooner than the
+/// From 40 units off, the laser fails a tank in 6.05 seconds, sooner than the
 /// 13.87 it takes to fail a ship's hull. A round's work grows with the depth
 /// of plate behind the face it strikes, and a beam's does not.
 #[test]
@@ -249,7 +306,7 @@ fn the_laser_fails_a_tank_and_names_the_seat_that_fired() {
         );
     }
     let seconds = (state.world.tick - start) as f32 / 60.0;
-    assert!((seconds - 9.33).abs() < 0.05, "{seconds}");
+    assert!((seconds - 6.05).abs() < 0.05, "{seconds}");
     let last = last_damage(&state, tank).unwrap();
     assert_eq!(last.cause, TankDamageCause::Laser);
     assert_eq!(last.source, Some(FIRST_SEAT));
@@ -452,7 +509,10 @@ fn a_tank_placed_on_an_orbiting_planet_holds_on_its_wheels_where_it_was_put() {
         let (now, above_wheels) = local(&state);
         let moved = now.distance_to(put);
         assert!(moved < 0.5, "{seed} {moved}");
-        assert!(above_wheels > 1.0, "{seed} {above_wheels}");
+        assert!(
+            above_wheels > physics::tank_spec().chassis_half_height,
+            "{seed} {above_wheels}"
+        );
         let tank = state.world.tank_snapshot(tank).unwrap();
         assert_eq!(tank.assembly.grounded_wheel_count(), 2, "{seed}");
     }
@@ -485,21 +545,19 @@ fn settling_driving_braking_bumps_and_hops_cost_a_tank_nothing() {
     // flat top toward its middle.
     let radius = state.world.planets[0].radius;
     let tanks = [-3.2, 3.2].map(|arc| place(&mut state, Vec2::X.rotate_radians(arc / radius)));
-    let [driver, other] = tanks;
-    // Steps `ticks` times, checking that no impact charges priced for either
-    // tank cost it anything. Returns how many they priced against the ground
-    // and how many between the tanks.
-    let run = |state: &mut SurfaceSortieState, ticks: usize| {
+    let driver = tanks[0];
+    // Check every priced contact and count ground hits and bumps separately.
+    let run = |state: &mut SurfaceSortieState, ticks: usize, tanks: &[TankId]| {
         let (mut ground, mut bumps) = (0, 0);
         for _ in 0..ticks {
             idle(state, 1);
-            for tank in tanks {
+            for &tank in tanks {
                 for (hit, side) in impacts(state, tank) {
                     assert_eq!(hit.health[side], 0.0, "{hit:?}");
                     let against = hit.entities[1 - side];
-                    if against == other.entity() {
+                    if tanks.iter().any(|other| other.entity() == against) {
                         bumps += 1;
-                    } else if against != driver.entity() {
+                    } else {
                         ground += 1;
                     }
                 }
@@ -507,39 +565,60 @@ fn settling_driving_braking_bumps_and_hops_cost_a_tank_nothing() {
         }
         (ground, bumps)
     };
-    let (landed, bumped) = run(&mut state, 120);
+    let (landed, bumped) = run(&mut state, 120, &tanks);
     assert!(landed > 0 && bumped > 0, "settling: {landed} {bumped}");
-    // The driver drives each way, as far as its route allows, and brakes. The
-    // other rolls down into it.
-    for drive in [1.0, -1.0] {
-        let command = TankCommand {
-            drive,
-            ..TankCommand::default()
-        };
-        assert!(state.world.command_tank(driver, command));
-        let (_, bumped) = run(&mut state, 240);
-        assert!(bumped > 0, "driving {drive}");
-        let brake = TankCommand {
-            brake: true,
-            ..TankCommand::default()
-        };
-        assert!(state.world.command_tank(driver, brake));
-        let (_, bumped) = run(&mut state, 60);
-        assert!(bumped > 0, "braking from {drive}");
-    }
-    // Hops that land at up to 16 u/s, each landing priced.
-    for speed in [4.0, 8.0, 12.0, 16.0] {
-        launch(&mut state, driver, speed);
-        let (landed, _) = run(&mut state, 150);
-        assert!(landed > 0, "the hop at {speed}");
-    }
+    let command = TankCommand {
+        drive: 1.0,
+        ..TankCommand::default()
+    };
+    assert!(state.world.command_tank(driver, command));
+    let (_, bumped) = run(&mut state, 240, &tanks);
+    assert!(bumped > 0, "the tanks bump again while driving");
     for tank in tanks {
         assert_eq!(health(&state, tank), TANK_HEALTH);
         assert_eq!(last_damage(&state, tank), None);
     }
+
+    // Give the driver a clear run in both directions and room to land on
+    // the ground without landing on the other tank.
+    let mut state = ground();
+    let driver = place(&mut state, Vec2::X);
+    run(&mut state, 120, &[driver]);
+    let hull =
+        |state: &SurfaceSortieState| state.world.tank_snapshot(driver).unwrap().assembly.chassis;
+    for drive in [1.0, -1.0] {
+        let start = hull(&state).position;
+        assert!(state.world.command_tank(
+            driver,
+            TankCommand {
+                drive,
+                ..Default::default()
+            }
+        ));
+        run(&mut state, 60, &[driver]);
+        let moved = start.y - hull(&state).position.y;
+        assert!(moved * drive > 1.5, "driving {drive}: {moved}");
+        assert!(state.world.command_tank(
+            driver,
+            TankCommand {
+                brake: true,
+                ..Default::default()
+            }
+        ));
+        run(&mut state, 60, &[driver]);
+        let stopped = hull(&state).linear_velocity.length();
+        assert!(stopped < 0.5, "braking from {drive}: {stopped}");
+    }
+    for speed in [4.0, 8.0, 12.0, 16.0] {
+        launch(&mut state, driver, speed);
+        let (landed, _) = run(&mut state, 150, &[driver]);
+        assert!(landed > 0, "the hop at {speed}");
+    }
+    assert_eq!(health(&state, driver), TANK_HEALTH);
+    assert_eq!(last_damage(&state, driver), None);
 }
 
-/// A tank thrown down onto the planet at 50 u/s loses 12.89, what its charges
+/// A tank thrown down onto the planet at 50 u/s loses 10.34, what its charges
 /// priced, and its last hit names a contact and no side.
 #[test]
 fn a_hard_landing_wears_a_tank_by_what_its_charges_priced() {
@@ -558,7 +637,7 @@ fn a_hard_landing_wears_a_tank_by_what_its_charges_priced() {
             .sum::<f32>();
     }
     let lost = TANK_HEALTH - health(&state, tank);
-    assert!((lost - 12.89).abs() < 0.01, "{lost}");
+    assert!((lost - 10.34).abs() < 0.01, "{lost}");
     assert!((lost - charged).abs() < 1.0e-3, "{lost} {charged}");
     let last = last_damage(&state, tank).unwrap();
     assert_eq!(last.cause, TankDamageCause::Contact);
@@ -591,16 +670,13 @@ fn place_built(state: &mut SurfaceSortieState, up: Vec2, spec: RoverSpec) -> Tan
     tank.expect("room for the tank")
 }
 
-/// A tank weighs about what a ship does, four times a tank of a rover's
-/// weight, so an asteroid that throws one of a rover's weight high off the
-/// planet leaves a tank on the ground. Here a pebble of radius 1.5 closing at
-/// 80 u/s strikes a settled tank 60° from straight down. It throws a tank of a
-/// rover's weight more than 20 units up within ten seconds, and a tank rises
-/// less than 5.
+/// A pebble of radius 1.5 closing at 80 m/s strikes a settled tank 60° from
+/// straight down. It throws a quarter-mass control more than 20 m up within
+/// ten seconds. The stock tank rises less than 5 m.
 #[test]
-fn an_asteroid_that_throws_a_tank_of_a_rovers_weight_off_leaves_a_tank_on_the_ground() {
-    let rover_weight = physics::scaled_tank_spec(1.0);
-    for (spec, thrown) in [(rover_weight, true), (physics::tank_spec(), false)] {
+fn an_asteroid_that_throws_a_light_tank_off_leaves_the_stock_tank_on_the_ground() {
+    let light = physics::light_tank_spec();
+    for (spec, thrown) in [(light, true), (physics::tank_spec(), false)] {
         let mut state = ground();
         let tank = place_built(&mut state, Vec2::X, spec);
         idle(&mut state, 120);

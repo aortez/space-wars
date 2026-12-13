@@ -69,6 +69,8 @@ fn next_event_cycles_compatible_events_and_blocked_previews_do_not_evict_anythin
     settings.events.cell_swap = true;
     settings.events.grass = true;
     settings.events.coins = true;
+    settings.events.snow = true;
+    settings.events.evergreen = true;
     state.configure(settings);
     let session = state.player_duck_state();
     for cycle in 0..3 {
@@ -87,6 +89,14 @@ fn next_event_cycles_compatible_events_and_blocked_previews_do_not_evict_anythin
             })
             .filter(|k| cycle == 0 || *k != ClockEventKind::Crow)
         {
+            // The course under this duck has no clear bank for a new seed.
+            if event == ClockEventKind::Evergreen {
+                assert_eq!(
+                    state.event_blocked_by_arena(event),
+                    Some(arena::Unavailable::Placement)
+                );
+                continue;
+            }
             state.next_event();
             if event == ClockEventKind::Crow {
                 assert!(state.crow_state().is_some());

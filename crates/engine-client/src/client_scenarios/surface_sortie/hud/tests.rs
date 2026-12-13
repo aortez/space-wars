@@ -26,6 +26,8 @@ fn readout(player: usize) -> PlayerHud {
             "OPEN 34 u/s"
         }
         .into(),
+        base: Some(format!("P{} base · building 42%", player + 1)),
+        stores: None,
         prompt: (player == 0).then(|| HudPrompt {
             title: "Rebuild blocked".into(),
             detail: "Move to clear ground".into(),
@@ -33,6 +35,23 @@ fn readout(player: usize) -> PlayerHud {
             warning: true,
         }),
     }
+}
+
+#[test]
+fn the_hud_distinguishes_producing_paused_and_full_stores() {
+    let mut stock = Store {
+        amount: 8.75,
+        capacity: 100.,
+        income_per_second: 1.,
+        credited: 8.75,
+        spent: 0.,
+    };
+    assert_eq!(store_line("Energy", stock), "Energy 8/100 +1/s");
+    stock.income_per_second = 0.;
+    assert_eq!(store_line("Energy", stock), "Energy 8/100");
+    stock.amount = stock.capacity;
+    stock.credited = stock.capacity;
+    assert_eq!(store_line("Minerals", stock), "Minerals 100/100 full");
 }
 
 #[test]
@@ -75,6 +94,13 @@ fn overlay_has_one_shared_clock_no_vitals_panels_and_optional_diagnostics() {
         .collect();
     assert_eq!(labels.iter().filter(|t| t.text == "Time 02:06").count(), 1);
     assert!(!labels.iter().any(|t| t.text.starts_with("AI:")));
+    for player in 1..=2 {
+        let expected = format!("P{player} base · building 42%");
+        assert_eq!(
+            labels.iter().filter(|label| label.text == expected).count(),
+            1
+        );
+    }
     assert!(
         labels
             .iter()
@@ -241,6 +267,54 @@ fn hud_visual_fixture_captures_production_ui_at_device_sizes() {
     )
     .unwrap();
     flight.step(&[], dt);
+    let mut building = super::super::SurfaceSortieClientScenario::new(
+        SurfaceSortieScenario::init_material_match(2),
+    );
+    for _ in 0..350 {
+        if building.state.observation(0).landing.phase
+            == scenario_spacewars::surface_sortie::LandingPhase::Landed
+        {
+            break;
+        }
+        building.step(&[], dt);
+    }
+    building.step(
+        &[SurfaceSortieAction {
+            interact_held: true,
+            ..Default::default()
+        }
+        .encode(PlayerId::PLAYER_1)],
+        dt,
+    );
+    for _ in 0..900 {
+        building.step(
+            &[SurfaceSortieAction::default().encode(PlayerId::PLAYER_1)],
+            dt,
+        );
+    }
+    assert!(
+        building
+            .state
+            .player_hud(0)
+            .base
+            .unwrap()
+            .contains("building")
+    );
+    let mut ready = super::super::SurfaceSortieClientScenario::new(building.state.clone());
+    for _ in 0..1200 {
+        ready.step(&[], dt);
+    }
+    assert!(
+        ready
+            .state
+            .base_project(0)
+            .unwrap()
+            .operational_for(PlayerId::PLAYER_1)
+    );
+    let stores = ready.state.player_hud(0).stores.unwrap();
+    assert!(stores.energy.amount > 0. && stores.minerals.amount > 0.);
+    assert_eq!(stores.energy.income_per_second, 1.);
+    assert_eq!(stores.minerals.income_per_second, 1.);
     for (profile, viewport) in [
         ("picade", Viewport::new(1024.0, 768.0)),
         ("hyperpixel", Viewport::new(800.0, 480.0)),
@@ -252,10 +326,12 @@ fn hud_visual_fixture_captures_production_ui_at_device_sizes() {
         for (name, scenario) in [
             ("on-foot", &sortie as &dyn ClientScenario),
             ("flight", flight.as_ref()),
+            ("base-construction", &building as &dyn ClientScenario),
+            ("base-ready", &ready as &dyn ClientScenario),
             ("opposition-blocked", &opposition as &dyn ClientScenario),
             ("opposition-cleared", &secured as &dyn ClientScenario),
         ] {
-            window.set_performance_overlay_enabled(!name.starts_with("opposition"));
+            window.set_performance_overlay_enabled(matches!(name, "on-foot" | "flight"));
             assert_eq!(
                 scenario.render_frames(RenderBackend::Raster, viewport),
                 scenario.render_frames(RenderBackend::Vector, viewport)

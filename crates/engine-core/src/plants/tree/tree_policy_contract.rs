@@ -329,11 +329,9 @@ fn a_branch_cut_in_the_light_regrows_and_one_under_the_crown_leaves_a_stub() {
     assert_eq!(churn, [(Kind::Trunk, Action::Grow(Role::Wood))]);
 }
 
-#[test]
-fn a_bare_tip_under_another_plant_waits_where_one_in_shade_is_shed() {
-    // A living tip of the grown conifer, beyond the stub beside the trunk,
-    // made bare and hemmed in: nowhere to reach and nothing to grow. What
-    // lies above it decides whether it is shed.
+/// A living tip at full reach with no needles left. Initially every
+/// neighbour is occupied, so it can neither extend nor hang a cone.
+fn bare_tip() -> View {
     let (_, rounds) = grow_under(600, |_| FULL);
     let mut view = rounds
         .last()
@@ -341,7 +339,13 @@ fn a_bare_tip_under_another_plant_waits_where_one_in_shade_is_shed() {
         .records
         .iter()
         .map(|r| &r.view)
-        .find(|v| v.point.kind == Kind::BranchTip && v.point.alive && v.point.across.abs() > 1)
+        .find(|v| {
+            v.point.kind == Kind::BranchTip
+                && v.point.alive
+                && v.point.across.abs() > 1
+                && v.point.across.abs()
+                    == 1 + (v.whole.height - v.point.height) / Conifer::default().tier_spacing
+        })
         .unwrap()
         .clone();
     view.point.needles_beyond = 0;
@@ -352,7 +356,12 @@ fn a_bare_tip_under_another_plant_waits_where_one_in_shade_is_shed() {
         c.open = [false; 4];
         c.light = None;
     }
-    let needle_light = Conifer::default().needle_light;
+    view
+}
+
+#[test]
+fn a_bare_tip_under_another_plant_waits_where_one_in_shade_is_shed() {
+    let mut view = bare_tip();
     let mut brain = Conifer::default();
     // Under another plant it waits for the plant to give way. Shed, it would
     // grow back at once into its cell, as open and lit as when it grew there.
@@ -363,8 +372,39 @@ fn a_bare_tip_under_another_plant_waits_where_one_in_shade_is_shed() {
     assert_eq!(brain.bid(&view).action, Action::Shed);
     view.candidates[UP_].holder = None;
     view.candidates[UP_].open = [true; 4];
-    view.candidates[UP_].light = Some(needle_light - 1);
+    view.candidates[UP_].light = Some(brain.needle_light - 1);
     assert_eq!(brain.bid(&view).action, Action::Shed);
+}
+
+#[test]
+fn a_healthy_tip_at_full_reach_can_ride_out_a_dim_spell_on_reserves() {
+    let mut brain = Conifer::default();
+    let mut tip = bare_tip();
+    tip.whole.capacity = [100; 3];
+    tip.whole.stores = [50; 3];
+    tip.whole.needles = 3;
+    tip.whole.shaded = 2;
+    tip.whole.intake = [5, 5, 2];
+    tip.whole.upkeep = [2, 2, 8];
+    tip.candidates[UP_].holder = None;
+    tip.candidates[UP_].open = [true; 4];
+    tip.candidates[UP_].light = Some(50);
+    assert_eq!(brain.bid(&tip).action, Action::Wait);
+    for resource in 0..3 {
+        let mut short = tip.clone();
+        short.whole.stores[resource] -= 1;
+        assert_eq!(brain.bid(&short).action, Action::Shed);
+    }
+    let mut hurt = tip.clone();
+    hurt.point.health -= 1;
+    assert_eq!(brain.bid(&hurt).action, Action::Shed);
+
+    // In daylight the tip either grows needles or gives way to local shade.
+    tip.whole.shaded = 0;
+    tip.whole.intake[2] = 16;
+    assert_eq!(brain.bid(&tip).action, Action::Shed);
+    tip.candidates[UP_].light = Some(brain.needle_light);
+    assert_eq!(brain.bid(&tip).action, Action::Grow(Role::Shoot));
 }
 
 #[test]
@@ -793,11 +833,72 @@ fn views_measure_neighbors_in_the_trees_frame() {
     );
     // Both needles are lit: one beside the trunk's base, one on the branch.
     assert_eq!(w.intake[2], 16);
-    // Probes cover the empty air beside the wood, in cell order.
+    // The last probe is above the next outward step of the right tip.
     assert_eq!(
         tree.probes(&o, &bed),
-        vec![[x - 1, 1], [x, 2], [x + 1, 0], [x + 2, 1]]
+        vec![[x - 1, 1], [x, 2], [x + 1, 0], [x + 2, 1], [x + 2, 2]]
     );
+    assert_eq!(branch.point.extension_light, Some(1000));
+}
+
+#[test]
+fn a_branch_skips_the_extra_probe_if_either_growth_site_is_occupied() {
+    let wood = [ORIGIN[0] + 2, 1];
+    let needle = [ORIGIN[0] + 2, 2];
+    for blocked in [wood, needle] {
+        let (mut plants, tree) = sapling(Traits::default());
+        let bed = Bed::new(&plants.observe(), FULL);
+        plants
+            .seed(
+                grass::POLICY,
+                Role::Shoot,
+                1,
+                blocked,
+                Some(SUPPORT),
+                [0; 3],
+                &bed,
+            )
+            .unwrap();
+        let o = plants.observe();
+        let bed = Bed::new(&o, FULL);
+        assert!(!tree.probes(&o, &bed).contains(&needle));
+        let tip = tree
+            .views(&o, &bed, &bed)
+            .into_iter()
+            .find(|v| v.point.kind == Kind::BranchTip)
+            .unwrap();
+        assert_eq!(tip.point.extension_light, None);
+    }
+}
+
+#[test]
+fn the_last_branch_segment_waits_for_light_where_its_needle_will_grow() {
+    let (plants, tree) = sapling(Traits::default());
+    let o = plants.observe();
+    let bed = Bed::new(&o, FULL);
+    let mut brain = Conifer::default();
+    let mut tip = tree
+        .views(&o, &bed, &bed)
+        .into_iter()
+        .find(|v| v.point.kind == Kind::BranchTip)
+        .unwrap();
+    // One more cell of reach. There is light for wood, even when
+    // the empty cell above that wood is too dark for a needle.
+    tip.whole.height = tip.point.height + brain.tier_spacing;
+    for light in [None, Some(brain.needle_light - 1)] {
+        tip.point.extension_light = light;
+        assert_eq!(brain.bid(&tip).action, Action::Wait);
+    }
+    tip.point.extension_light = Some(brain.needle_light);
+    assert_eq!(brain.bid(&tip).action, Action::Grow(Role::Wood));
+
+    // A taller leader gives the same branch room to cross that shade.
+    tip.whole.height += brain.tier_spacing;
+    tip.point.extension_light = Some(0);
+    assert_eq!(brain.bid(&tip).action, Action::Grow(Role::Wood));
+    // Rotating the light probes can leave even the wood unmeasured.
+    tip.candidates[RIGHT].light = None;
+    assert_eq!(brain.bid(&tip).action, Action::Wait);
 }
 
 #[test]
@@ -809,6 +910,9 @@ fn the_encoder_keeps_its_layout_ranges_and_unknowns() {
         assert!(x.iter().all(|v| (-1.0..=1.0).contains(v)), "{x:?}");
         // One kind, and one holder state per candidate.
         assert_eq!(x[18..26].iter().sum::<f32>(), 1.0);
+        let light = record.view.point.extension_light;
+        assert_eq!(x[45], f32::from(light.is_some()));
+        assert_eq!(x[46], f32::from(light.unwrap_or(0)) / 1000.);
         for (i, c) in record.view.candidates.iter().enumerate() {
             let f = &x[COMMON + i * PER_CANDIDATE..COMMON + (i + 1) * PER_CANDIDATE];
             assert_eq!(f[..6].iter().sum::<f32>(), 1.0);
@@ -827,7 +931,7 @@ fn the_encoder_keeps_its_layout_ranges_and_unknowns() {
     assert_eq!(seen.len(), 8, "{seen:?}");
     assert_eq!(
         (ENCODER, COMMON, PER_CANDIDATE, BALANCE, INPUTS),
-        (3, 45, 17, 16, 129)
+        (4, 47, 17, 16, 131)
     );
 }
 
@@ -1410,4 +1514,31 @@ fn a_grove_from_one_seed_replays_exactly() {
     let (b, _) = grow_grove(900, |_| FULL);
     assert!(a.last().unwrap().parents.len() >= 2);
     assert_eq!(a, b);
+}
+
+#[test]
+fn even_a_watered_tree_exhausts_its_last_charge_in_darkness() {
+    let config = grass::physiology();
+    let mut saved = grown_conifer();
+    for t in &mut saved.tissues {
+        t.stores[2] = config.maintenance(t.role, t.size)[2];
+    }
+    let mut plants = Plants::new(config, GROWN_SEED).unwrap();
+    let dark = Bed::new(&plants.observe(), (0, [1000; 2]));
+    plants.admit(&saved, ORIGIN, Some(SUPPORT), &dark).unwrap();
+    let full = total(&plants.observe())[2];
+    for i in 0..511 {
+        plants.tick(i, false, 1, &[], &dark).unwrap();
+    }
+    assert_eq!(total(&plants.observe())[2], full);
+    plants.tick(511, false, 1, &[], &dark).unwrap();
+    let depleted = plants.observe();
+    assert_eq!(depleted.ledger.maintenance[2], full);
+    assert_eq!(total(&depleted)[2], 0);
+    plants.tick(512, false, 1, &[], &dark).unwrap();
+    assert_eq!(plants.observe().ledger.unmet[2], full);
+    for i in 513..720 {
+        plants.tick(i, false, 1, &[], &dark).unwrap();
+    }
+    assert!(plants.observe().tissues.iter().all(|t| t.health == 0));
 }

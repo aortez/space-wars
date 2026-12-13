@@ -32,7 +32,7 @@
 //! tissues shade where they lie; dead wood shades where it lies.
 use super::*;
 use engine_material::{Beam, Connection, FailureMode, Material};
-use std::f32::consts::FRAC_PI_2;
+pub use engine_rapier::tree::{CONE_MASS, DRAG, NEEDLE_MASS, Shape, wood_shape};
 
 /// The solver's iterations in each step. With the world's usual four, three
 /// cut branches piled on the dirt jolt now and then and never sleep, and a
@@ -45,14 +45,6 @@ pub(super) const SOLVER_ITERATIONS: usize = 8;
 /// usual one, a branch droops nearly a third further than with 16 iterations
 /// and four passes. With four it droops about as far.
 pub(super) const STABILIZATION_ITERATIONS: usize = 4;
-/// The mass a needle or cone tissue adds, per size, to the wood it grows on.
-/// A segment of the thinnest wood is 0.15.
-pub const NEEDLE_MASS: f32 = 0.02;
-pub const CONE_MASS: f32 = 0.05;
-/// Air drag on the wood, its needles and its snow, per second. On wood's own
-/// damping alone, the grown tree's lowest branch would swing for 42 s before
-/// it settled; with the drag, it settles in 6 s.
-pub const DRAG: f32 = 1.0;
 /// Snow's mass. Laid on the tip of the grown tree's lowest branch toward the
 /// grass, light snow doubles the branch's droop and heavy snow breaks it.
 pub const LIGHT_SNOW: f32 = 1.0;
@@ -550,16 +542,6 @@ fn untangle(dead: &[Dead], lying: &[Option<Lying>], tangle: u64) -> Vec<(usize, 
         .collect()
 }
 
-/// A wood tissue's segment as its cells and what grows on it shape it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Shape {
-    length: f32,
-    width: f32,
-    rest: (Vec2, f32),
-    mass: ColliderMassProperties,
-    sail: f32,
-}
-
 /// A tissue and every tissue that grew from it, nearest first.
 pub(super) fn beyond(o: &plants::Observation, id: u64) -> Vec<u64> {
     let mut gone = vec![id];
@@ -635,45 +617,7 @@ impl TreeBed {
     /// from and its own cell, and its mass in its body's frame: a square beam
     /// of its wood, and each needle and cone on it at its own cell.
     fn shape(&self, t: &Tissue, parent: &Tissue, on: &[&Tissue]) -> Shape {
-        let (from, to) = (self.at(parent.cell), self.at(t.cell));
-        let axis = to - from;
-        let length = axis.length();
-        let width = 0.5 * f32::from(t.size).sqrt();
-        let rest = ((from + to) * 0.5, axis.y.atan2(axis.x) - FRAC_PI_2);
-        let own = engine_material::WOOD.density * width * width * length;
-        let mut parts = vec![(
-            own,
-            Vec2::ZERO,
-            own * (length * length + width * width) / 12.0,
-        )];
-        let mut sail = 0.0;
-        for c in on {
-            let (per_size, sail_per_size) = match c.role {
-                Role::Shoot => (NEEDLE_MASS, NEEDLE_SAIL),
-                Role::Cone => (CONE_MASS, CONE_SAIL),
-                _ => continue,
-            };
-            let at = (self.at(c.cell) - rest.0).rotate_radians(-rest.1);
-            parts.push((per_size * f32::from(c.size), at, 0.0));
-            sail += sail_per_size * f32::from(c.size);
-        }
-        let mass: f32 = parts.iter().map(|p| p.0).sum();
-        let center = parts.iter().fold(Vec2::ZERO, |sum, p| sum + p.1 * p.0) / mass;
-        let inertia = parts
-            .iter()
-            .map(|&(m, at, own)| own + m * (at - center).length_squared())
-            .sum();
-        Shape {
-            length,
-            width,
-            rest,
-            mass: ColliderMassProperties {
-                center,
-                mass,
-                inertia,
-            },
-            sail,
-        }
+        wood_shape(|cell| self.at(cell), t, parent, on)
     }
 
     /// A segment for wood `t` grown from `parent`, with `on` growing on it.
@@ -1066,19 +1010,10 @@ impl TreeBed {
             return;
         }
         let o = self.plants.observe();
-        let withered: Vec<u64> = (self.wood.fallen.keys().copied())
-            .filter(|&organism| {
-                let mut own = o.tissues.iter().filter(|t| t.organism == organism);
-                own.all(|t| t.health == 0)
-            })
-            .collect();
+        let (withered, gone) = tree::withered_fragments(&o, self.wood.fallen.keys().copied());
         if withered.is_empty() {
             return;
         }
-        let gone: Vec<u64> = (o.tissues.iter())
-            .filter(|t| withered.contains(&t.organism))
-            .map(|t| t.id)
-            .collect();
         let (mut drawings, _) = self.grey(&o, &gone);
         for d in &mut self.wood.dead {
             if d.fallen

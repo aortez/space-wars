@@ -3,12 +3,13 @@ use super::*;
 #[test]
 fn progress_outranks_survival_and_a_fall_keeps_what_it_earned() {
     use ClockDuckOutcome::*;
-    let visit = |crossings, cleared, gap_reached, crossing_milli, tick, outcome| {
+    let visit = |crossings, crossing_cleared, gap_reached, crossing_milli, tick, outcome| {
         Score::of(DuckProgress {
             tick,
             crossings,
             crossing_milli,
-            cleared,
+            cleared: crossing_cleared,
+            crossing_cleared,
             gap_reached,
             outcome: Some(outcome),
             ..Default::default()
@@ -32,11 +33,60 @@ fn progress_outranks_survival_and_a_fall_keeps_what_it_earned() {
     assert!(fell_after_a_gap > visit(0, 0, true, 900, VISIT_TICKS, TimedOut));
     assert!(visit(1, 1, false, 0, 900, Fell) > visit(0, 3, true, 990, VISIT_TICKS, TimedOut));
     // An exit counts the whole visit and the ticks it had left, so a sooner
-    // exit ranks higher.
-    let exited = visit(1, 3, false, 0, 1500, Exited);
-    assert_eq!((exited.exits, exited.ticks), (1, 2 * VISIT_TICKS - 1500));
-    assert!(visit(1, 3, false, 0, 1400, Exited) > exited);
+    // exit ranks higher, regardless of how many gaps the course had. Any
+    // current-crossing fields are normalized to zero on exit.
+    let exited = Score::of(DuckProgress {
+        tick: 1500,
+        crossings: 3,
+        cleared: 12,
+        crossing_cleared: 2,
+        gap_reached: true,
+        crossing_milli: 750,
+        outcome: Some(Exited),
+        ..Default::default()
+    });
+    assert_eq!(
+        (
+            exited.exits,
+            exited.gaps,
+            exited.gap_reached,
+            exited.progress,
+            exited.ticks,
+        ),
+        (1, 0, 0, 0, 2 * VISIT_TICKS - 1500)
+    );
+    let sooner_fewer_gaps = Score::of(DuckProgress {
+        tick: 1400,
+        crossings: 3,
+        cleared: 9,
+        crossing_cleared: 0,
+        outcome: Some(Exited),
+        ..Default::default()
+    });
+    assert!(sooner_fewer_gaps > exited);
     assert!(exited > visit(4, 9, true, 500, VISIT_TICKS, TimedOut));
+
+    // With equal completed crossings, gaps cleared on the crossing under way
+    // decide, not the surface count of the completed crossing.
+    let four_gap_layout_stopped = Score::of(DuckProgress {
+        tick: 900,
+        crossings: 1,
+        cleared: 4,
+        crossing_cleared: 0,
+        outcome: Some(Fell),
+        ..Default::default()
+    });
+    let three_gap_layout_advanced = Score::of(DuckProgress {
+        tick: 900,
+        crossings: 1,
+        cleared: 4,
+        crossing_cleared: 1,
+        outcome: Some(Fell),
+        ..Default::default()
+    });
+    assert!(three_gap_layout_advanced > four_gap_layout_stopped);
+    // Across four exited courses, a faster 9-gap set outranks a slower 12-gap set.
+    assert!(merged([[sooner_fewer_gaps; 2]; 4]) > merged([[exited; 2]; 4]));
 }
 
 #[test]
@@ -208,12 +258,12 @@ fn sampled_jump_inputs_reach_narrow_landings_from_both_doors() {
         assert_eq!(run(1, 6), sampled);
         assert!(crossed(sampled), "{sampled:?}");
         assert_eq!(run(12, 6).outcome, Some(ClockDuckOutcome::Fell));
-        let every_tick = run(1, 1);
         let every_decision = run(u64::from(DECISION_TICKS), 1);
-        for result in [every_tick, every_decision] {
+        let historical_20hz = run(3, 1);
+        for result in [every_decision, historical_20hz] {
             assert!(
                 crossed(result),
-                "{entrance_right}: {every_tick:?}, {every_decision:?}"
+                "{entrance_right}: {every_decision:?}, {historical_20hz:?}"
             );
             assert!(result.landings > 0 && result.cleared > 0);
         }
@@ -245,4 +295,115 @@ fn malformed_outputs_release_controls_and_count_the_invalid_decisions() {
     let mut damaged = visit;
     damaged.controls.pop();
     assert!(damaged.validate_replay().is_err());
+}
+
+#[test]
+fn portal_2d_exits_zero_crossings_so_mixed_tier_waypoint_counts_rank_on_speed_alone() {
+    let one_wp_fast = Score::of(DuckProgress {
+        tick: 1100,
+        crossings: 1,
+        cleared: 2,
+        crossing_cleared: 0,
+        crossing_milli: 0,
+        gap_reached: true,
+        landings: 2,
+        outcome: Some(ClockDuckOutcome::Exited),
+        portal_course: true,
+    });
+    let three_wp_slower = Score::of(DuckProgress {
+        tick: 1500,
+        crossings: 3,
+        cleared: 6,
+        crossing_cleared: 0,
+        crossing_milli: 0,
+        gap_reached: true,
+        landings: 6,
+        outcome: Some(ClockDuckOutcome::Exited),
+        portal_course: true,
+    });
+    assert_eq!(one_wp_fast.crossings, 0);
+    assert_eq!(three_wp_slower.crossings, 0);
+    assert!(
+        one_wp_fast > three_wp_slower,
+        "faster 2D exit must outrank slower exit regardless of waypoint count"
+    );
+
+    // Non-exited 2D visits still rank waypoints claimed ahead of graph hops and progress.
+    let two_wps = Score::of(DuckProgress {
+        tick: 2000,
+        crossings: 2,
+        crossing_cleared: 0,
+        crossing_milli: 100,
+        portal_course: true,
+        ..Default::default()
+    });
+    let one_wp = Score::of(DuckProgress {
+        tick: 4050,
+        crossings: 1,
+        crossing_cleared: 3,
+        crossing_milli: 900,
+        portal_course: true,
+        ..Default::default()
+    });
+    assert!(two_wps > one_wp);
+
+    // Mixed 1D/2D batches must never ratchet on how many 1D courses were drawn.
+    let legacy_exit_slower = Score::of(DuckProgress {
+        tick: 1500,
+        crossings: 3,
+        cleared: 9,
+        outcome: Some(ClockDuckOutcome::Exited),
+        portal_course: false,
+        ..Default::default()
+    });
+    assert_eq!(legacy_exit_slower.crossings, 0);
+    let more_2d_faster = merged([
+        [one_wp_fast, one_wp_fast],
+        [one_wp_fast, one_wp_fast],
+        [one_wp_fast, one_wp_fast],
+        [legacy_exit_slower, legacy_exit_slower],
+    ]);
+    let more_1d_slower = merged([
+        [legacy_exit_slower, legacy_exit_slower],
+        [legacy_exit_slower, legacy_exit_slower],
+        [legacy_exit_slower, legacy_exit_slower],
+        [three_wp_slower, three_wp_slower],
+    ]);
+    assert!(
+        more_2d_faster > more_1d_slower,
+        "faster mixed 1D/2D exits must outrank slower batches regardless of 1D/2D draw ratio"
+    );
+}
+
+#[test]
+fn curriculum_courses_mix_current_tier_with_earlier_review_tiers() {
+    let t0 = curriculum_training_cases(7, 1, 0, 4).unwrap();
+    assert_eq!(t0.len(), 4);
+    assert!(
+        t0.iter()
+            .all(|[l, r]| l.pattern == ClockDuckCoursePattern::Steps
+                && r.pattern == ClockDuckCoursePattern::Steps)
+    );
+
+    for tier in 1..=4u8 {
+        let primary = ClockDuckCoursePattern::from_tier_2d(tier).unwrap();
+        let cases = curriculum_training_cases(7, 1, tier, 4).unwrap();
+        assert_eq!(cases.len(), 4);
+        let primary_count = cases.iter().filter(|[c, _]| c.pattern == primary).count();
+        let review_count = cases
+            .iter()
+            .filter(|[c, _]| c.pattern.tier_2d().is_some_and(|t| t < tier))
+            .count();
+        assert_eq!(primary_count, 3, "tier {tier} should draw 75% primary");
+        assert_eq!(review_count, 1, "tier {tier} should draw 25% review");
+    }
+
+    // Qualification suites work on 2D patterns as well.
+    let qual = qualification_cases(9, 4, &[ClockDuckCoursePattern::Overhangs]);
+    assert_eq!(qual.len(), 4);
+    assert!(
+        qual.iter()
+            .all(|[l, r]| l.pattern == ClockDuckCoursePattern::Overhangs
+                && r.pattern == ClockDuckCoursePattern::Overhangs)
+    );
 }

@@ -1043,6 +1043,25 @@ fn a_shot_that_destroys_its_target_still_tells_where_the_target_was() {
         panic!("{:?}", state.world.tank_losses);
     };
     assert_eq!(loss.id, victim);
+    // The impact takes a small part first. The burst spends exactly the
+    // remaining armor in this step, and is the last charge on the wreck.
+    let target = MechanicalEntity::Tank(victim.entity());
+    let impact = state
+        .world
+        .shot_hits
+        .values()
+        .find(|hit| hit.target == target)
+        .unwrap();
+    let burst = state
+        .world
+        .blast_hits
+        .iter()
+        .find(|hit| hit.target == target)
+        .unwrap();
+    assert!(impact.health > 0.0 && burst.health > 0.0);
+    assert_eq!(burst.health, 1.0 - impact.health);
+    assert_eq!(loss.damage.amount, burst.health);
+    assert_eq!(loss.damage.source, Some(GOVERNMENT));
     let end = shot.end.unwrap();
     let struck = ShotOutcome::Burst {
         on: Some(ShotStop::Body(ShotBody::Tank(victim))),

@@ -1,11 +1,19 @@
 # Boarding a pilot's own tank
 
 A pilot on foot can board a tank of its own side and get out of it again
-([#250](https://github.com/aortez/space-wars/issues/250)). No match gives a
-player a tank, and the bots don't use one, so only tests reach these rules
-until [#251](https://github.com/aortez/space-wars/issues/251) adds a playable
-lab and lets a pilot drive and fire the tank it rides. The government's
-garrison tank fights for no player, so no pilot can board it.
+([#250](https://github.com/aortez/space-wars/issues/250)). In the
+`spacewars-tank-control` lab, each pilot starts aboard a ship a short
+walk from a friendly tank. Land, get out, walk to its hatch and board.
+The lab always enables loose dirt with the selected grain shape. A hit
+on the ground throws material up from the crater.
+
+The lab, Scorched Earth and Clock use the same 3.7 m chassis,
+[armor](design/material-sources.md#scorched-tanks) and
+[drawing](scorched-earth.md#sprung-wheel-comparison). The spokes show how
+fast the wheels turn, even when the tank slips on loose dirt.
+
+Outpost production (#233) will supply friendly tanks in ordinary matches.
+The government's garrison tank fights for no player, so no pilot can board it.
 
 ## What a pilot occupies
 
@@ -59,10 +67,38 @@ that one's prompt. A step in which the ground changed doesn't end the request,
 though no floor can be found in it. Each ending returns the tank, if it is
 left, to its own control.
 
-**Riding.** The tank holds its brake and keeps its aim. The pilot's observation,
-camera and HUD follow the tank. Its balance reads `IN TANK`, the HUD shows the
-tank's health and "In your tank", and its ship stays parked where it was, wings
-open.
+**Riding.** Boarding applies the brake and preserves cannon settings. Release
+held controls before driving. Right powers the wheels forward and left
+powers them in reverse. Release the throttle to coast, or brake to stop.
+Applying reverse while rolling forward slows the tank before it backs up.
+The turret holds its aim throughout.
+
+Pan left or right to sweep the turret over the top of the tank. Each end
+of the arc stops 5° above the local horizon. The right stick and P1's
+arrow keys let you pan and change power while driving. Alternatively, hold
+the ship's wing button to use the drive controls for panning, thrust to
+increase power and brake to decrease it. Both ship fire buttons fire the
+same round with the tank's ordinary power limits and reload time.
+
+| Action | Assigned gamepad | P1 keyboard | P2 keyboard |
+| --- | --- | --- | --- |
+| Reverse / forward | Left stick or D-pad left/right | A / D | Numpad 4 / 6 |
+| Brake | D-pad down | S | Numpad 5 |
+| Hold to aim | RB | J | PageDown |
+| Pan left / right while aiming | Left stick or D-pad left/right | A / D | Numpad 4 / 6 |
+| Increase / decrease power while aiming | A / D-pad down | Space / S | Numpad 8 / 5 |
+| Fire | RT, LB or X | E or K | End or Home |
+| Exit or board | B | X | Numpad 2 |
+
+With RB held, up and down on the left stick or D-pad also adjust power.
+Disconnecting the pad brakes the tank. Release controls on reconnect.
+After the pilot gets out, the guard defends the place the pilot left it.
+
+The camera and HUD follow the tank. The HUD shows the tank's identity, tank
+and pilot health, turret side and elevation, power, and whether the pilot
+can exit. Speed in m/s is relative to the rotating ground. Positive means
+forward and negative means reverse, whichever way the turret points.
+The ship stays where the pilot left it with its wings open.
 
 **Getting out.** From a tank resting still, however it lies, a pilot gets out on
 the floor at the first of its two hatches with floor and room for it. If neither
@@ -74,14 +110,24 @@ space a pilot's body needs there, and by another pilot on foot standing within
 about a pilot's height of it. The pilot gets out moving as the ground there
 does, with the health and jetpack charge it had.
 
-**Losing the tank.** A destroyed tank puts its pilot out on foot over its hull,
-or at a hatch if there's no room there, or over the hull regardless if there's
-room at neither. The pilot keeps its health and jetpack charge, and moves as the
-hull did.
+**Losing the tank.** A living pilot leaves the destroyed tank on foot with
+the same health and jetpack charge. The pilot takes the hull's spin and the
+velocity at the point of release. The hit that broke the tank finishes before
+the pilot appears. In a match, the survivor gets the same 180 ticks of
+protection as a pilot ejected from a ship. The pilot can still face a hard
+landing when that runs out.
+
+Release uses the first clear hatch with a floor. If neither works, the pilot
+can emerge above the hull even in flight. The game checks the pilot's capsule
+against the world and the six pieces of the wreck. In a tunnel with no room
+outside, the hull breaks at its ends to leave the crew compartment clear.
+[Surface presence](surface-expedition.md) passes to the living pilot with the
+same limits on time and distance since the last ground contact.
 
 **Losing the ship.** A parked ship destroyed while its pilot rides a tank is
-lost as it would be with the pilot on foot. It leaves no pod, and recovery waits
-for the pilot to stand on a planet.
+lost as it would be with the pilot on foot. It leaves no pod. The driver keeps
+control of the tank. A free rebuild still requires the pilot to get out and
+stand on owned ground. If the ship survives, the pilot can board it as usual.
 
 After every transfer, and after losing a tank, the controls must return to
 neutral before the new context takes them, as for the ship.
@@ -106,24 +152,49 @@ requests and riders and goes on as the round does.
 The work is bounded. A press, a waiting request's step, and a pilot's
 observation each look at no more than the world's 16 tanks and their two hatches
 each: three short rays at each hatch, and a clearance test for each floor they
-find.
+find. A forced release can also test up to ten places over the hull and nine
+within the crew compartment.
 
 ## Until later issues
 
-- **[#251](https://github.com/aortez/space-wars/issues/251):** an occupied tank
-  sits on its brake, and the only control is getting out. A pilot whose tank has
-  both hatches and the room over its hull blocked stays in until one clears or
-  the tank is destroyed.
-- **[#252](https://github.com/aortez/space-wars/issues/252):** a tank floating
-  in space never rests, so its pilot can't get out until the tank comes to rest
-  on something or is destroyed. The rules for losing the tank or the ship above
-  hold until #252 settles survival.
 - **[#233](https://github.com/aortez/space-wars/issues/233):** its chain builds
   tanks. Until then there are no unfinished tanks to refuse, and a destroyed
   tank leaves debris rather than a tank, so no press boards it.
 
-The bots don't use tanks. Their combat observation and the mission's opponent
-leave out an opponent in a tank.
+## Player bots
+
+The two-seat `spacewars-tank-control` lab uses the player controllers in
+Spacewars settings. Choose **Human** for either seat you want to drive.
+Choose **Legacy bot** for one seat and **Learned flight bot v1** for the other
+to watch them make the same trip. Both seats default to Human.
+
+Each bot waits for its ship to land, gets out and walks to a clear hatch on
+its own tank. It lets a pending boarding request finish. Once aboard, it drives
+away from the ship for one second, pans toward 60° on the right and adjusts
+power to 34. It brakes, waits for the exit to clear and gets out. If the tank
+stands between the pilot and the ship, the pilot jumps over it. The guard
+takes over on exit. The pilot walks back to the ship, boards it and resumes
+its regular mission.
+
+Both bots use the same scripted ground decisions. The learned flight stack
+flies transfer and climb legs only. This short trip exercises the handoff
+without a flight leg. Choosing targets, firing from the tank and training a
+tank policy are future work. In ordinary matches the bots still plan their
+usual missions. Outpost production in #233 will supply player tanks.
+
+`MissionObservationV1.tanks` records who holds each seat. A braking request
+leaves the pilot on foot. Once the pilot boards, the opponent and combat
+target refer to the same tank by ID and share its motion and armor. The
+parked ship keeps its own position and entrances. A pilot can see the two
+clear hatch floors, signed speed, turret orientation and power of a friendly
+tank. The transfer reading identifies the selected tank, so ship recovery
+can keep walking when the nearest usable hatch belongs to a tank.
+
+To replay both seats on round and angular ground for seeds 42 and 43, run
+`cargo test --locked -p spacewars-ai --lib tank_trip`. The test compares
+return ticks between the scripted and learned flight configurations. For a
+mixed human and bot game, the client test is
+`cargo test --locked -p engine-client --bin engine-client tank_lab_bots`.
 
 ## Code
 
@@ -133,6 +204,8 @@ leave out an opponent in a tank.
   the tank.
 - `scenarios/spacewars/src/surface_sortie.rs`: what a pilot occupies, and the
   step's transfers.
+- `scenarios/spacewars/src/surface_sortie/tank_control.rs` applies the riding
+  pilot's input and sets up the two-seat lab.
 - `scenarios/spacewars/src/surface_sortie/hud.rs`: the prompts.
 
 ## Verification
@@ -156,6 +229,15 @@ acceptance cases in its `acceptance` module. Two guard tests are in
 - **The prompts.** In the material lab, a pilot walking from its ship's hatch to
   its tank's hears the ship's prompt, then the tank's, including where both are
   within reach. Just beyond a hatch's reach, no prompt shows.
+- **Manual control.** Both pilots board through the client and adjust the
+  settings shown on their HUDs. Keyboard and pad drivers coast, reverse and
+  brake with a steady turret. The turret sweeps through vertical in both
+  directions and holds at both limits. A driver aims, fires and moves
+  the tank before leaving it to guard its new position. A quick exit and
+  reboard preserves damage, reload time and the identity of a round still
+  in flight. With both round and angular grains, a ground hit conserves
+  the excavated material and sends grains upward relative to the rotating
+  surface.
 - **Two pilots.** Both seats' requests in one step, and two pilots getting out
   onto one spot in one step in either seat order.
 - **The ground changing.** Real terrain edits at a tank's hatches under a riding
@@ -174,8 +256,8 @@ acceptance cases in its `acceptance` module. Two guard tests are in
     end, and beside another pilot at a hatch;
   - a rider kept in by another pilot standing on the roof by the room over the
     hull;
-  - destroyed tanks, one on its roof and one lying half over among them, and
-    lost ships;
+  - a tank lost on its roof, falling, or boxed in, protection expiry, parked
+    vehicle losses, ship rebuilding and the survivor's capture presence,
   - the guard dropping its move for a pilot and counting its tank still afresh
     after;
   - the readers of where a pilot is: capture presence, the wings, pod righting,

@@ -78,6 +78,25 @@ const GROUP_WORLD: u32 = 1 << 6;
 const GROUP_SPACEPORT_SENSOR: u32 = 1 << 8;
 const GROUP_ROVER: u32 = 1 << 9;
 const GROUP_TANK: u32 = 1 << 14;
+const GROUP_BASE: u32 = 1 << 15;
+// Doors meet only actual on-foot pilots. Ordinary solid queries, terrain,
+// and the structural frame keep their existing interaction groups.
+const GROUP_BASE_DOOR: u32 = 1 << 16;
+pub(super) fn pilot_bit(owner: PlayerId) -> u32 {
+    1 << (17 + owner.index())
+}
+
+pub(super) fn pilot_groups(owner: PlayerId) -> CollisionGroups {
+    let mut groups = spaceling_collision_groups();
+    groups.memberships |= pilot_bit(owner);
+    groups.filter |= GROUP_BASE_DOOR;
+    groups
+}
+
+pub(super) fn door_groups(blocked: u32) -> CollisionGroups {
+    CollisionGroups::new(GROUP_BASE_DOOR, blocked)
+}
+
 const GROUP_ROVER_SURFACE: u32 = 1 << 10;
 const GROUP_SPACELING: u32 = 1 << 11;
 const GROUP_MATERIAL: u32 = 1 << 12;
@@ -96,9 +115,14 @@ const GROUP_ALL_SOLIDS: u32 = GROUP_ALL_SHIPS
     | GROUP_WORLD
     | GROUP_ROVER
     | GROUP_SPACELING
-    | GROUP_TANK;
+    | GROUP_TANK
+    | GROUP_BASE;
 /// What a laser meets: every solid.
 pub(super) const LASER_GROUPS: CollisionGroups = CollisionGroups::new(u32::MAX, GROUP_ALL_SOLIDS);
+
+pub(super) fn base_groups() -> CollisionGroups {
+    CollisionGroups::new(GROUP_BASE, GROUP_ALL_SOLIDS | GROUP_MATERIAL | GROUP_SUN)
+}
 
 pub(super) fn spaceling_collision_groups() -> CollisionGroups {
     CollisionGroups::new(
@@ -110,6 +134,7 @@ pub(super) fn spaceling_collision_groups() -> CollisionGroups {
             | GROUP_DEBRIS
             | GROUP_WORLD
             | GROUP_TANK
+            | GROUP_BASE
             | GROUP_SPACELING,
     )
 }
@@ -130,51 +155,37 @@ pub(super) fn terrain_spec() -> engine_rapier::terrain::TerrainSpec {
     }
 }
 
-/// How many times as dense as a rover's a tank's bodies are. A tank runs on a
-/// rover's chassis and wheels, which at a rover's density weigh about a
-/// quarter of a ship, light enough for an asteroid to throw off its planet. At
-/// four times the density a tank weighs about what a ship does. Its
-/// suspension, motors and brakes are four times what they would be at a
-/// rover's weight, so that on fixed ground it drives, brakes and rides as it
-/// would at that weight. A power of two scales each mass and force exactly.
-pub(super) const TANK_MASS_SCALE: f32 = 4.0;
-
+/// The same sprung tank as Scorched and Clock, colliding with Spacewars' solids.
 pub(super) fn tank_spec() -> RoverSpec {
-    scaled_tank_spec(TANK_MASS_SCALE)
+    engine_rapier::tank::spec(CollisionGroups::new(
+        GROUP_TANK,
+        GROUP_MATERIAL
+            | GROUP_SUN
+            | GROUP_ALL_SHIPS
+            | GROUP_DEBRIS
+            | GROUP_WORLD
+            | GROUP_TANK
+            | GROUP_BASE
+            | GROUP_SPACELING
+            | GROUP_BODY,
+    ))
 }
 
-/// A tank whose bodies are `scale` times as dense as a rover's, and whose
-/// suspension, motors and brakes are `scale` times what they are at a rover's
-/// density.
-pub(super) fn scaled_tank_spec(scale: f32) -> RoverSpec {
-    let rover = spacewars_rover_spec();
-    RoverSpec {
-        chassis_density: rover.chassis_density * scale,
-        wheel_density: rover.wheel_density * scale,
-        suspension_stiffness: rover.suspension_stiffness * scale,
-        suspension_damping: rover.suspension_damping * scale,
-        suspension_max_force: rover.suspension_max_force * scale,
-        wheel_target_speed: 2.5 / 0.75,
-        // Force-based damping must resist the tangential component of planetary
-        // gravity as well as accelerate the assembly. Torque caps alone do not
-        // hold a wheel: the motor produces damping * relative speed error.
-        wheel_motor_damping: 100.0 * scale,
-        wheel_brake_damping: Some(1000.0 * scale),
-        wheel_motor_torque: 3000.0 * scale,
-        wheel_brake_torque: 5000.0 * scale,
-        collision_groups: CollisionGroups::new(
-            GROUP_TANK,
-            GROUP_MATERIAL
-                | GROUP_SUN
-                | GROUP_ALL_SHIPS
-                | GROUP_DEBRIS
-                | GROUP_WORLD
-                | GROUP_TANK
-                | GROUP_SPACELING
-                | GROUP_BODY,
-        ),
-        ..rover
-    }
+/// A light control for the driving and asteroid tests. A power of two
+/// scales the masses and forces exactly, leaving the geometry alone.
+#[cfg(test)]
+pub(super) fn light_tank_spec() -> RoverSpec {
+    let mut spec = tank_spec();
+    spec.chassis_density *= 0.25;
+    spec.wheel_density *= 0.25;
+    spec.suspension_stiffness *= 0.25;
+    spec.suspension_damping *= 0.25;
+    spec.suspension_max_force *= 0.25;
+    spec.wheel_motor_damping *= 0.25;
+    spec.wheel_brake_damping = spec.wheel_brake_damping.map(|d| d * 0.25);
+    spec.wheel_motor_torque *= 0.25;
+    spec.wheel_brake_torque *= 0.25;
+    spec
 }
 
 pub(super) fn tank_material_groups() -> CollisionGroups {
@@ -204,7 +215,7 @@ pub(super) fn spacewars_rover_spec() -> RoverSpec {
         wheel_brake_torque: 120.0,
         collision_groups: CollisionGroups::new(
             GROUP_ROVER,
-            GROUP_BODY | GROUP_WORLD | GROUP_DEBRIS | GROUP_ROVER_SURFACE,
+            GROUP_BODY | GROUP_WORLD | GROUP_DEBRIS | GROUP_ROVER_SURFACE | GROUP_BASE,
         ),
         ..RoverSpec::default()
     }
@@ -230,6 +241,7 @@ pub(super) enum MechanicalEntity {
     Spaceling(usize),
     Rover(u64),
     Tank(u64),
+    Base(u64),
     Debris(u64),
 }
 
@@ -294,6 +306,7 @@ struct RoverPhysicsEntry {
 #[derive(Debug, Clone)]
 pub(super) struct SpacewarsPhysics {
     pub(super) world: PhysicsWorld,
+    pub(super) bases: super::bases::Bases,
     pub(super) tanks: super::tanks::Tanks,
     pub(super) terrain_fragments: BTreeSet<u64>,
     pub(super) material_planets: BTreeSet<usize>,
@@ -385,6 +398,7 @@ impl SpacewarsPhysics {
                 max_ccd_substeps: 4,
                 collect_events: true,
             }),
+            bases: Default::default(),
             tanks: super::tanks::Tanks::default(),
             terrain_fragments: BTreeSet::new(),
             material_planets: BTreeSet::new(),
@@ -657,6 +671,7 @@ impl SpacewarsPhysics {
         let metrics = self.world.step(dt_seconds);
         if dt_seconds.is_finite() && dt_seconds > 0.0 {
             self.tanks.record_physics_step();
+            self.bases.update(&self.world, dt_seconds);
         }
         if dt_seconds.is_finite() && dt_seconds > 0.0 {
             self.material_queries_dirty = false;
@@ -1019,6 +1034,27 @@ impl SpacewarsPhysics {
         })
     }
 
+    pub(super) fn retire_base(&mut self, id: super::bases::BaseId) -> bool {
+        if !self.bases.retire(&mut self.world, id) {
+            return false;
+        }
+        let entity = MechanicalEntity::Base(id.body().entity.value());
+        if let Some(regions) = &mut self.contacts {
+            regions.retire_base(id, entity);
+            if self.bases.live.is_empty() {
+                for (&key, signature) in &self.debris_keys {
+                    if signature.kind == DebrisKind::Fragment {
+                        regions.retire_fragment(&mut self.world, primary_body(PhysicsId::new(key)));
+                    }
+                }
+            }
+        }
+        self.pre_step_motions.remove(&entity);
+        self.contact_last_seen
+            .retain(|&(a, b), _| a != entity && b != entity);
+        true
+    }
+
     fn capture_pre_step_motions(&mut self) {
         let mut motions = BTreeMap::new();
         let mut capture = |entity, body| {
@@ -1048,6 +1084,10 @@ impl SpacewarsPhysics {
                     primary_body(ship_entity(index)),
                 );
             }
+        }
+        for base in self.bases.live.values() {
+            let body = base.id.body();
+            capture(MechanicalEntity::Base(body.entity.value()), body);
         }
         for bodies in self.tanks.bodies().chunks_exact(3) {
             capture(MechanicalEntity::Tank(bodies[0].entity.value()), bodies[0]);
@@ -1092,6 +1132,7 @@ impl SpacewarsPhysics {
                 super::surface_sortie::pilot_physics_id(PlayerId::from_index(index)?),
             ),
             MechanicalEntity::Rover(id) => self.rovers.get(&id)?.assembly.bodies()[0],
+            MechanicalEntity::Base(entity) => super::bases::BaseId::of_entity(entity)?.body(),
             MechanicalEntity::Tank(entity) => self
                 .tanks
                 .chassis_body(super::tanks::TankId::of_entity(entity)?)?,
@@ -1163,6 +1204,7 @@ impl SpacewarsPhysics {
             MechanicalEntity::World
             | MechanicalEntity::Body(_)
             | MechanicalEntity::Rover(_)
+            | MechanicalEntity::Base(_)
             | MechanicalEntity::Tank(_) => {
                 return false;
             }
@@ -1441,6 +1483,17 @@ impl SpacewarsPhysics {
         direction: Vec2,
         max_distance: f32,
     ) -> Option<LaserTrace> {
+        self.trace_sight(ship_entity(shooter), origin, direction, max_distance)
+    }
+
+    /// A sight line ignores only the observing body and its assembly.
+    pub(super) fn trace_sight(
+        &self,
+        observer: PhysicsId,
+        origin: Vec2,
+        direction: Vec2,
+        max_distance: f32,
+    ) -> Option<LaserTrace> {
         let hit = self.world.cast_ray(
             origin,
             direction,
@@ -1449,7 +1502,7 @@ impl SpacewarsPhysics {
                 solid: false,
                 include_sensors: false,
                 collision_groups: LASER_GROUPS,
-                exclude_entity: Some(ship_entity(shooter)),
+                exclude_entity: Some(observer),
             },
         )?;
         Some(LaserTrace {
@@ -1568,6 +1621,7 @@ impl SpacewarsPhysics {
                 | GROUP_DEBRIS
                 | GROUP_ROVER
                 | GROUP_TANK
+                | GROUP_BASE
                 | GROUP_BODY
                 | GROUP_SPACELING,
         );
@@ -1594,7 +1648,7 @@ impl SpacewarsPhysics {
         collider.restitution = PLANET_ELASTICITY;
         collider.collision_groups = CollisionGroups::new(
             GROUP_BODY | GROUP_SUN,
-            GROUP_ALL_SHIPS | GROUP_DEBRIS | GROUP_BODY | GROUP_SPACELING | GROUP_TANK,
+            GROUP_ALL_SHIPS | GROUP_DEBRIS | GROUP_BODY | GROUP_SPACELING | GROUP_TANK | GROUP_BASE,
         );
         collider.solver_groups = collider.collision_groups;
         let inserted = self.world.insert_body(
@@ -1878,8 +1932,12 @@ fn ship_collision_groups(ship: &ShipState, docked: bool) -> CollisionGroups {
         ShipForm::EscapePod if ship.owner_id == 0 => GROUP_POD_0,
         ShipForm::EscapePod => GROUP_POD_1,
     };
-    let mut filter =
-        GROUP_WORLD | GROUP_DEBRIS | GROUP_SPACEPORT_SENSOR | GROUP_SPACELING | GROUP_TANK;
+    let mut filter = GROUP_WORLD
+        | GROUP_DEBRIS
+        | GROUP_SPACEPORT_SENSOR
+        | GROUP_SPACELING
+        | GROUP_TANK
+        | GROUP_BASE;
     if !docked {
         filter |= GROUP_BODY | GROUP_ALL_SHIPS;
     }
@@ -2214,6 +2272,7 @@ pub(super) fn classify_entity(entity: PhysicsId) -> Option<MechanicalEntity> {
             Some(MechanicalEntity::Rover(value - ROVER_ENTITY_BASE))
         }
         value if value > super::tanks::ENTITY_BASE => Some(MechanicalEntity::Tank(value)),
+        value if value >= super::bases::ENTITY_BASE => Some(MechanicalEntity::Base(value)),
         value if value >= super::terrain::FRAGMENT_ID_BASE => {
             Some(MechanicalEntity::TerrainFragment(value))
         }

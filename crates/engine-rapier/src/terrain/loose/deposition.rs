@@ -318,7 +318,11 @@ impl LooseTerrain {
                 momentum.add(world, grain.body());
             }
             *field.terrain = plan.terrain;
-            *field.geometry = plan.geometry;
+            // Refresh the field's own cache in place, as releases and edits do.
+            // A copy shares every chunk, so refreshing the copy duplicates them all.
+            let span = crate::profile::span("deposit_geometry");
+            let dirty_chunks = field.geometry.refresh(field.terrain);
+            drop(span);
             let rebuilt_chunks = field
                 .assembly
                 .synchronize(world, field.terrain, field.geometry)
@@ -335,7 +339,7 @@ impl LooseTerrain {
             commits.push(DepositCommit {
                 body,
                 retired_grains,
-                dirty_chunks: plan.dirty_chunks,
+                dirty_chunks,
                 rebuilt_chunks,
             });
         }

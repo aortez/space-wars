@@ -257,6 +257,7 @@ mod tests {
                 motion,
                 health: 100.0,
                 health_fraction: 1.0,
+                tank: None,
                 ship_form: Some(ShipForm::Ship),
                 visible: true,
                 ground_occluded: false,

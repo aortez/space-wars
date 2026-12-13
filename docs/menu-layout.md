@@ -53,8 +53,8 @@ row. Its child page shares the same frame and fixed actions.
 Back, save status, and Retry Save stay outside the scroll area. A save failure
 does not prevent adjustment, navigation, or retrying the same settings.
 
-Controllers and [Network](network-setup.md) are App Settings pages beside Device
-Info, not entries in the scenario picker. When adding a row, update its focus
+Controllers, [Network](network-setup.md) and [Stations](stations.md) appear
+in App Settings beside Device Info. When adding a row, update its focus
 mapping, body extent, reveal range, and stable control inventory together. Do not
 add non-working placeholder entries. Network permissions and credential entry are isolated from
 ordinary app preferences; see [Device Info and app navigation](device-info.md).

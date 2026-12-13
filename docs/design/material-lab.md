@@ -36,19 +36,15 @@ Next case walks the five load-controlled platen cases, the two
 
 ## Platen cases and playback
 
-The five load-controlled cases use a mass-37 ideal rigid platen, a fixed full-face wood layer,
-section/deformation depth 1, represented volume 20 and initial remaining capacity
-2200. The physical frame is turned exactly 270 degrees so gravity points down.
-This is the full capacity of the reference wood material (`toughness 110 * volume 20`).
-No prior damage or plastic indentation is imported.
+The press uses a 37 t rigid platen above a fixed wood layer. The wood is
+1 m deep and represents 20 m³. It starts undamaged with 2200 kJ of capacity.
+The frame turns 270 degrees so the normal points down. Gravity is 18 m/s²,
+giving the platen a weight of 666 kN. The ram supplies the rest of the chosen
+load. At 1850 kN it pushes down with 1184 kN. On release it lifts with 666 kN,
+leaving the platen free to rebound. A running press keeps its gravity through
+every load change and save.
 
-The platen, the bodies and the loads of every wood case are 1.85 times what
-they were before wood was made 1.85 times as stiff and about 1.83 times as
-strong for trees at the world's gravity (#894), so each case moves and yields
-as it did. The armor in Wood meets armor is unchanged, so that case keeps its
-masses.
-
-| Case | Initial weight | Initial gap | Observation window |
+| Case | Initial load (kN) | Initial gap (m) | Observation window |
 | --- | ---: | ---: | ---: |
 | Elastic bounce | 1850 | 1/64 | 512 steps (0.125 s) |
 | Yield, rebound & return (default) | 1850 | 1/16 | 716 steps (0.1748046875 s) |
@@ -85,17 +81,22 @@ behind the platen and show past its ends while covered. The contact history
 shows Impact, Support and Separation observations. Contact numbers are local
 ordinals for presentation; native episode identities remain in the physics save.
 Damage work, viscous loss and recovered elastic energy remain distinct. The
-display shows the applied load, change count, gravity work and gravity impulse;
-the downward force arrow disappears on release. Gravity work integrates each
-load over its own displacement, including negative work on upward motion.
+display shows the net load, change count, load work and load impulse.
+The downward arrow disappears on release. Each load contributes work over
+its own displacement, including negative work on upward motion.
 
 ## Free-pair collisions
 
 Two cases put finite material on both bodies. Both bodies are free and
 rotation-locked, meet along a horizontal normal with no external force, and
-start 1/16 apart. Each carries its own full-face layer with section/deformation
-depth 1 and represented volume 20, at the full capacity of its reference material
-(`toughness * 20`: 2200 for wood, 200000 for armor).
+start 1/16 m apart. Each face has a deformation depth of 1 m. Only the
+face deforms. Its capacity is toughness times volume, 2200 kJ for 20 m³ of
+wood or 100000 kJ for 10 m³ of armor.
+
+A wood face sits on a rigid rock backing. Both contribute to inertia. Wood
+has density 0.6 t/m³ and rock 2.5 t/m³. The wood pair has 10 and 24.8 m³ of
+backing respectively. Against the solid armor block, 27.2 m³ of backing
+brings the wood assembly to the same 80 t as the armor at 8 t/m³.
 
 | Case | Body A | Body B | Observation window |
 | --- | --- | --- | ---: |
@@ -159,18 +160,19 @@ The display adds **Collapse loss**, comprising the released elastic store and
 any plastic work beyond the final capacity charge. This energy is dissipated;
 it does not become another impulse or additional material damage.
 
-Run again continues the platen's fall under gravity with no supporting reaction.
+Run again lets the platen fall under the same net load with no supporting reaction.
 The failed layer is drawn dimly at its collapse position while the platen moves
 through its envelope. Permanent set, damage and the failure observation stay
 fixed. Pause, Single step and Save/Load work before and after collapse. The three
-load controls refuse with a message because this mode uses constant gravity.
+load controls refuse with a message because this mode keeps a fixed load.
 
 ## Paired collapse
 
 **Wood pair gives way** uses the same initial motion as Wood strikes wood:
 mass-37 body A approaches mass-74 body B at speed 6 from a gap of 1/16. Both
 layers start undamaged. A has represented volume 0.5 and capacity 55; B retains
-volume 20 and capacity 2200. Both keep section/deformation depth 1. The case
+volume 20 and capacity 2200. A's rock backing is 14.68 m³ to keep its mass at
+37 t with the smaller face. Both keep a deformation depth of 1 m. The case
 uses the native [paired-collapse policy](material-support-failure.md#two-finite-material-layers).
 
 The lab pauses at step 75 (0.018310546875 s), when A exhausts its capacity.
@@ -200,7 +202,7 @@ body and striking it again all keep its damage. A split or transfer ends a
 bounded run for good, like [other external edits](material-region-split.md#refusals-and-runs),
 so this case steps the world normally with the opt-in native response.
 
-A free armor striker of mass 3.7 approaches a fixed wood block, volume 20 and
+A free 0.4625 m³ armor striker (3.7 t) approaches a fixed wood block, volume 20 and
 capacity 2200, at speed 16 from 1/16 away. Each step moves it 1/256, farther
 than the solver's contact prediction distance, so it touches the wood exactly
 at step 16. A slower striker would meet a speculative contact first, which the

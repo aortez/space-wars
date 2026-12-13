@@ -296,21 +296,25 @@ fn read(path: &Path) -> Found {
     }
 }
 
+pub(crate) fn replace_file(path: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let directory = directory_of(path);
+    fs::create_dir_all(directory)?;
+    let mut temporary = tempfile::Builder::new()
+        .prefix(&format!(".{name}."))
+        .suffix(".tmp")
+        .tempfile_in(directory)?;
+    temporary.write_all(bytes)?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(path).map_err(|error| error.error)?;
+    sync(directory)
+}
+
 /// The files themselves.
 struct Files;
 
 impl Disk for Files {
     fn replace(&mut self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let directory = directory_of(path);
-        fs::create_dir_all(directory)?;
-        let mut temporary = tempfile::Builder::new()
-            .prefix(&format!(".{FILE_NAME}."))
-            .suffix(".tmp")
-            .tempfile_in(directory)?;
-        temporary.write_all(bytes)?;
-        temporary.as_file().sync_all()?;
-        temporary.persist(path).map_err(|error| error.error)?;
-        sync(directory)
+        replace_file(path, FILE_NAME, bytes)
     }
 
     fn set_aside(&mut self, path: &Path) -> io::Result<PathBuf> {

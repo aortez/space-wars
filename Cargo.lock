@@ -1603,6 +1603,7 @@ dependencies = [
  "engine-chess",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
 ]
 
@@ -1684,6 +1685,7 @@ dependencies = [
  "engine-common",
  "rand 0.9.4",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -5324,6 +5326,7 @@ dependencies = [
  "engine-chess-board",
  "engine-common",
  "engine-core",
+ "engine-material",
  "engine-rapier",
  "engine-terrain",
  "engine-water",
@@ -5452,6 +5455,7 @@ dependencies = [
  "engine-rapier",
  "engine-terrain",
  "image",
+ "rayon",
  "serde",
  "serde_json",
  "sha2",

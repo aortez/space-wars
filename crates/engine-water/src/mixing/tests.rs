@@ -215,7 +215,7 @@ fn finite_solid_blocks_cross_wall_mixing_but_allows_clear_pairs() {
             assert_eq!(output.len(), if y == 0.0 { 2 } else { 1 });
             assert_eq!(
                 output.iter().map(|p| p.volume).sum::<f64>(),
-                volumes.iter().sum()
+                volumes.iter().sum::<f64>()
             );
             if y == 0.0 {
                 assert_eq!(output, input);

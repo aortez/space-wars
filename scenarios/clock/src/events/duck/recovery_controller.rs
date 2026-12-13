@@ -130,10 +130,14 @@ fn clear_target(
         .filter(|(left, right)| left <= right)
         .map(|(left, right)| desired.clamp(left, right))
         .min_by(|a, b| {
-            (a - desired)
-                .abs()
-                .total_cmp(&(b - desired).abs())
-                .then_with(|| (b * direction).total_cmp(&(a * direction)))
+            let (da, db) = ((a - desired).abs(), (b - desired).abs());
+            // A centered obstruction can acquire a tiny offset when its
+            // bounds are mirrored. Break ties in the route direction.
+            if (da - db).abs() <= 1e-3 {
+                (b * direction).total_cmp(&(a * direction))
+            } else {
+                da.total_cmp(&db)
+            }
         })
 }
 
@@ -151,13 +155,14 @@ impl Controller {
             let wrong_landing = in_flight
                 && self.navigator.airborne
                 && observed.grounded
-                && self
-                    .navigator
-                    .plan
-                    .is_some_and(|p| observed.support != Some(p.target));
+                && self.navigator.plan.is_some_and(|p| {
+                    observed.support != Some(p.target)
+                        && !(p.drop && observed.support == Some(p.source))
+                });
+            let dropping = self.navigator.plan.is_some_and(|p| p.drop);
             if observed.grounded && observed.support.is_none() {
                 self.recovery.stats.unstable_support += 1;
-            } else if observed.blocked && in_flight {
+            } else if observed.blocked && in_flight && !dropping {
                 self.recovery.stats.interrupted_jumps += 1;
             } else if wrong_landing {
                 self.recovery.stats.wrong_landings += 1;
@@ -259,13 +264,29 @@ impl Controller {
         // original launch velocity. Prefer a nearby landing over route progress.
         let mut target = stable
             .and_then(|(index, bounds)| {
+                let desired = if context.portal_target.is_some() {
+                    if observed.blocked {
+                        let course = context.course;
+                        [2.0_f32, -2.0, 4.0, -4.0, 6.0, -6.0]
+                            .into_iter()
+                            .map(|off| {
+                                (observed.position.x + off * radius).clamp(bounds.0, bounds.1)
+                            })
+                            .find(|&cand| {
+                                planner::graph::walk_clear(course, index, cand, cand, radius)
+                            })
+                            .unwrap_or((bounds.0 + bounds.1) * 0.5)
+                    } else {
+                        observed.position.x
+                    }
+                } else if self.recovery.debris.is_some() {
+                    observed.position.x
+                } else {
+                    (bounds.0 + bounds.1) * 0.5
+                };
                 clear_target(
                     bounds,
-                    if self.recovery.debris.is_some() {
-                        observed.position.x
-                    } else {
-                        (bounds.0 + bounds.1) * 0.5
-                    },
+                    desired,
                     context.floor + context.course.surfaces[index].height,
                     radius,
                     self.recovery.debris,
@@ -329,9 +350,17 @@ impl Controller {
         let speed = (2.0 * caps.acceleration * 0.65 * (distance.abs() - radius * 0.1).max(0.0))
             .sqrt()
             .min(caps.speed * 0.9);
+        let mut share = speed / caps.speed;
+        if context.portal_target.is_some()
+            && observed.grounded
+            && distance.abs() > radius * 0.2
+            && observed.velocity.x.abs() < crawl * 0.4
+        {
+            share = share.clamp(0.22, 0.9);
+        }
         self.recovery.facing = Some(distance.signum());
         Some(Command {
-            gait: Gait::Pace(speed / caps.speed),
+            gait: Gait::Pace(share),
             direction: distance.signum(),
             jump,
         })
@@ -352,25 +381,15 @@ mod tests {
     fn course() -> Course {
         Course {
             surfaces: vec![
-                planner::Surface {
-                    start: -100.0,
-                    end: 150.0,
-                    height: 0.0,
-                },
-                planner::Surface {
-                    start: 180.0,
-                    end: 240.0,
-                    height: 20.0,
-                },
-                planner::Surface {
-                    start: 280.0,
-                    end: 400.0,
-                    height: 10.0,
-                },
+                planner::Surface::column(-100.0, 150.0, 0.0),
+                planner::Surface::column(180.0, 240.0, 20.0),
+                planner::Surface::column(280.0, 400.0, 10.0),
             ],
             pattern: ClockDuckCoursePattern::Platforms,
             attempts: 1,
             fallback: false,
+            portals: None,
+            waypoints: Vec::new(),
         }
     }
 
@@ -381,6 +400,7 @@ mod tests {
             width: 400.0,
             radius: 8.0,
             floor: 0.0,
+            portal_target: None,
         }
     }
 
@@ -668,11 +688,7 @@ mod tests {
     #[test]
     fn a_fully_obscured_bank_does_not_authorize_a_blind_escape_jump() {
         let course = Course {
-            surfaces: vec![planner::Surface {
-                start: 0.0,
-                end: 100.0,
-                height: 0.0,
-            }],
+            surfaces: vec![planner::Surface::column(0.0, 100.0, 0.0)],
             ..course()
         };
         let context = context(&course);

@@ -54,7 +54,8 @@ fn every_shape_of_every_bolt_is_a_simple_polygon_and_shows_only_while_its_strike
             let mut event = RainEvent::new(layout, seed, ClockRainAmount::Heavy, display());
             while event.tick < RAINING_TICKS + 60 {
                 event.step();
-                let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, CAMERA_HEIGHT));
+                let mut frame =
+                    RenderFrame::new(Camera2::new(RenderPoint::ZERO, layout.room_height()));
                 bolt(&mut frame, &event);
                 if event.storm().began(event.tick).is_some() {
                     strikes += 1;
@@ -112,7 +113,8 @@ fn the_flash_lights_the_rooms_opaque_things_by_their_layers_gain_and_leaves_ligh
             color,
         ))
     };
-    let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, CAMERA_HEIGHT));
+    let room = crate::layout::Layout::new(4.0 / 3.0).room_height();
+    let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, room));
     frame.push_primitive(BACKGROUND_LAYER, square(wall));
     frame.push_primitive(BACKGROUND_LAYER, square(RenderColor { a: 0.5, ..wall }));
     frame.push_primitive(INACTIVE_CELL_LAYER, square(wall));

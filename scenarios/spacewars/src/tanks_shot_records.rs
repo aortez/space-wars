@@ -59,6 +59,7 @@ pub enum ShotBody {
     /// A rover, by its id.
     Rover(u64),
     Tank(TankId),
+    Base(crate::bases::BaseId),
     /// A piece of debris, by the id [`DebrisState::id`] tells.
     Debris(DebrisId),
 }
@@ -70,6 +71,7 @@ impl ShotBody {
             Self::Spaceling(seat) => MechanicalEntity::Spaceling(seat),
             Self::Rover(id) => MechanicalEntity::Rover(id),
             Self::Tank(id) => MechanicalEntity::Tank(id.entity()),
+            Self::Base(id) => MechanicalEntity::Base(id.entity().value()),
             Self::Debris(id) => MechanicalEntity::Debris(id.value()),
         }
     }
@@ -81,6 +83,7 @@ impl ShotBody {
             MechanicalEntity::Rover(id) => Some(Self::Rover(id)),
             MechanicalEntity::Tank(entity) => TankId::of_entity(entity).map(Self::Tank),
             MechanicalEntity::Debris(id) => DebrisId::from_value(id).map(Self::Debris),
+            MechanicalEntity::Base(key) => crate::bases::BaseId::of_entity(key).map(Self::Base),
             MechanicalEntity::World
             | MechanicalEntity::Body(_)
             | MechanicalEntity::TerrainFragment(_) => None,

@@ -9,7 +9,7 @@ use super::{
     ClientScenario, RenderBackend, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError,
     ScenarioRegistration, ScenarioStartMode,
 };
-use crate::input::{ClientInput, GameKey};
+use crate::input::ClientInput;
 use crate::render::{FrameLayout, Viewport};
 
 pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
@@ -82,27 +82,15 @@ impl ClientScenario for SpacelingLabClientScenario {
     }
 }
 
-pub(super) fn spaceling_controls(input: &ClientInput) -> (f32, bool, bool) {
-    let (gamepad_walk, gamepad_jump, gamepad_shove) = input.spaceling_gamepad_input(0);
-    let left = input.is_pressed(GameKey::P1TurnLeft) || input.is_pressed(GameKey::NesLeft);
-    let right = input.is_pressed(GameKey::P1TurnRight) || input.is_pressed(GameKey::NesRight);
-    let walk = match (left, right) {
-        (true, false) => -1.0,
-        (false, true) => 1.0,
-        (true, true) => 0.0,
-        (false, false) => gamepad_walk,
-    };
-    (
-        walk,
-        input.is_pressed(GameKey::P1Laser) || gamepad_jump,
-        input.is_pressed(GameKey::P1Reverse) || gamepad_shove,
-    )
+fn spaceling_controls(input: &ClientInput) -> (f32, bool, bool) {
+    let pilot = input.surface_pilot_input(0, false);
+    (pilot.horizontal, pilot.primary_held, pilot.interact_held)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::{GamepadInput, GamepadSeatInput};
+    use crate::input::{GameKey, GamepadInput, GamepadSeatInput};
     use std::{cell::RefCell, rc::Rc};
 
     #[test]

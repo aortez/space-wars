@@ -76,7 +76,7 @@ pub fn lanes(
                     return None;
                 }
                 let x = (direction * LANDING_X * scale).clamp(low, high);
-                let bottom = layout.floor_y + 0.5;
+                let bottom = layout.floor_y + 0.1065;
                 let top = layout.bounds_max.y;
                 if world.is_some_and(|w| {
                     !w.current_cuboid_is_clear(
@@ -105,23 +105,28 @@ const HILLS_TOP: f32 = ORIGIN + 0.1;
 
 /// Full-width terrain at the camera's scale, with two supported, unobstructed
 /// transport lanes. The tanks are their own size on every display, so a
-/// display whose hills would not stand wholly under the field's top, 4
-/// world units under the face's underside, has no Tanks.
+/// display whose hills would not stand wholly under the field's top, 0.85 m
+/// under the face's underside, has no Tanks. Nor has a room more
+/// than 160 pitches tall, 640 m, as on a display of 1:4 or narrower, which
+/// would draw its tanks too small.
 pub fn placement(
     layout: Layout,
     display: DisplaySnapshot,
     world: Option<&PhysicsWorld>,
 ) -> Option<Placement> {
-    let scale = layout.meter();
+    // The duel is in meters, as the room is.
+    let scale = 1.0;
     let width = layout.bounds_max.x - layout.bounds_min.x - 2.0 * layout.frame_width;
-    if scale < 0.75 || layout.floor_y + HILLS_TOP * scale > super::field_top(layout) {
+    if layout.pitch * 160.0 < layout.room_height()
+        || layout.floor_y + HILLS_TOP * scale > super::field_top(layout)
+    {
         return None;
     }
     let terrain_width = (width / (0.5 * scale)).ceil() as u32 + 2;
     if terrain_width > scenario_scorched_earth::host::MAX_TERRAIN_WIDTH {
         return None;
     }
-    let low = Vec2::new(-width * 0.5, layout.floor_y + 0.5);
+    let low = Vec2::new(-width * 0.5, layout.floor_y + 0.1065);
     let high = Vec2::new(width * 0.5, layout.floor_y + HILLS_TOP * scale);
     if world.is_some_and(|w| {
         !w.current_cuboid_is_clear(

@@ -8,6 +8,8 @@ use engine_water::WaterWorld;
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Environment<'a> {
     pub water: Option<&'a WaterWorld>,
+    /// The grove's upright tips after the last arena step.
+    pub treetops: [Option<crate::evergreen::Treetop>; crate::evergreen::MAX_TREES],
     /// Only the ordinary floor or fully closed rain panels support this slice.
     pub ground_available: bool,
     /// What the other crows of the visit have claimed, which this crow leaves

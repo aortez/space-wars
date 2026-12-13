@@ -1519,3 +1519,54 @@ fn a_button_held_as_play_resumes_acts_once_let_go() {
     session.pad_press(0, |pad| pad.south = true);
     assert_eq!(session.chess().controls().selection(), Some(square("e2")));
 }
+
+#[test]
+fn black_station_taps_land_on_the_rotated_board_in_every_projection() {
+    use engine_chess_save::station::{Entry, Match, Play, Preset, Seat, Side, Terms, Turn};
+    for backend in [RenderBackend::Raster, RenderBackend::Vector] {
+        for viewport in SCREENS {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut game = Match::new(
+                Terms {
+                    game: 77,
+                    seed: 81,
+                    white: Seat::Human,
+                    black: Seat::Human,
+                    time: Preset::Off,
+                },
+                Side::Black,
+                "Other".into(),
+            )
+            .unwrap();
+            game.receive(&Turn {
+                before: game.tip(),
+                entry: Entry {
+                    actor: Side::White,
+                    play: Play::Move {
+                        text: "e2e4".into(),
+                    },
+                    elapsed_ms: None,
+                },
+            })
+            .unwrap();
+            game.save(tmp.path()).unwrap();
+            let mut s = Session::keeping_in(tmp.path());
+            s.viewport = viewport;
+            s.backend = backend;
+            s.tick();
+            s.activate(Target::Row(Row::StationGame));
+            s.activate(Target::Row(Row::ResumeStation));
+            s.tick();
+            assert_eq!(s.chess().seat(), Some(Color::Black));
+            assert_eq!(s.chess().controls().cursor(), square("e7"));
+            s.pick(Device::Taps, square("e7"));
+            assert_eq!(s.chess().controls().selection(), Some(square("e7")));
+            s.pick(Device::Taps, square("e5"));
+            s.tick();
+            assert_eq!(s.status()["last_move"], "e7e5");
+            assert_eq!(s.status()["station"]["pending"], true);
+            assert_eq!(s.status()["station"]["apart"], true);
+            assert!(!tmp.path().join(engine_chess_save::FILE_NAME).exists());
+        }
+    }
+}

@@ -21,6 +21,8 @@ use scenario_spacewars::{
 };
 use serde::Serialize;
 
+mod tank_trip;
+
 #[path = "mission_acquisition_defense.rs"]
 mod acquisition_defense;
 #[path = "mission_capture_escape.rs"]
@@ -155,6 +157,7 @@ pub enum MissionGoal {
     AvoidSun,
     Blocked,
     Assault,
+    TankTrip,
 }
 
 impl MissionGoal {
@@ -172,6 +175,7 @@ impl MissionGoal {
             Self::AvoidSun => "escaping solar heat",
             Self::Blocked => "mission blocked",
             Self::Assault => "attacking a planet's defender",
+            Self::TankTrip => "visiting a friendly tank",
         }
     }
 }
@@ -309,6 +313,7 @@ struct Climb {
 
 #[derive(Debug, Clone)]
 pub struct MaterialMissionPilot {
+    tank_trip: Option<tank_trip::TankTrip>,
     active_flight_checks: bool,
     policy: crate::mission_policy::MissionPolicy,
     context: BrainReset,
@@ -378,6 +383,7 @@ impl MaterialMissionPilot {
         policy: crate::mission_policy::MissionPolicy,
     ) -> Self {
         Self {
+            tank_trip: None,
             active_flight_checks: false,
             policy,
             context,
@@ -953,6 +959,12 @@ impl MaterialMissionPilot {
             }
             return self.previous_intent;
         }
+        if let Some(intent) = self.tank_trip_intent(o) {
+            self.leg = None;
+            self.previous_tick = Some(p.tick);
+            self.previous_intent = intent;
+            return intent;
+        }
         self.refresh_destination_failures(o);
         if self.last_frame.is_some_and(|index| index != p.planet.index) {
             self.telemetry.frame_changes += 1;
@@ -1482,6 +1494,12 @@ impl MaterialMissionPilot {
             self.end_pursuit(p.tick, "opponent unavailable");
             return false;
         };
+        // The defender and its driver are one actor. Leave a crewed tank to
+        // the usual guard avoidance and assault plans, even mid-pursuit.
+        if target.tank.is_some() {
+            self.end_pursuit(p.tick, "opponent boarded a tank");
+            return false;
+        }
         let distance = target.motion.position.distance_to(p.ship.position);
         if let Some(pursuit) = &mut self.telemetry.pursuit {
             if target.visible {

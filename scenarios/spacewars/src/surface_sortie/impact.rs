@@ -89,6 +89,24 @@ pub struct SurfaceDamageObservation {
     pub last_contact_source: Option<&'static str>,
     pub last_contact_spawn_tick: Option<u64>,
 }
+
+impl SurfacePilot {
+    /// Historical impact labs track the ship even with its pilot outside.
+    pub(super) fn tracks_ship_damage(&self) -> bool {
+        self.aboard_ship() || (self.on_foot() && self.vitals.is_none())
+    }
+}
+
+impl SurfaceDamageObservation {
+    fn record_hit(&mut self, tick: u64, percent: f32, source: &'static str, ship_lost: bool) {
+        self.hits += 1;
+        self.last_damage_tick = Some(tick);
+        self.last_damage_percent = percent;
+        self.last_source = Some(source);
+        self.last_ship_lost = ship_lost;
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(super) struct SurfaceDamageState {
     pub(super) held: [bool; SPACEWARS_PLAYER_COUNT],
@@ -113,7 +131,10 @@ pub(crate) fn record_contacts(world: &SpacewarsState, pilots: &mut [SurfacePilot
         let Some(debris) = world.debris.get(hit.debris) else {
             continue;
         };
-        let Some(pilot) = pilots.iter_mut().find(|p| p.vehicle.0 == hit.ship) else {
+        let Some(pilot) = pilots
+            .iter_mut()
+            .find(|p| p.vehicle.0 == hit.ship && p.tracks_ship_damage())
+        else {
             continue;
         };
         let d = &mut pilot.damage;
@@ -303,7 +324,7 @@ impl SurfaceSortieState {
             }
             let rising = action.held && !self.damage.held[seat];
             self.damage.held[seat] = action.held;
-            if !rising || !self.pilots[seat].controls_armed {
+            if !rising || !self.pilots[seat].controls_armed || self.pilots[seat].tank().is_some() {
                 continue;
             }
             if self.pilots[seat]
@@ -351,6 +372,18 @@ impl SurfaceSortieState {
     pub(super) fn damage_sample(&self) -> [(f32, f32, u64); SPACEWARS_PLAYER_COUNT] {
         std::array::from_fn(|seat| {
             self.pilots.get(seat).map_or((0.0, 1.0, 0), |p| {
+                if let Some(tank) = p.tank() {
+                    return (
+                        self.world.physics.tanks.health(tank).unwrap_or(0.0),
+                        crate::tanks::TANK_HEALTH,
+                        0,
+                    );
+                }
+                if p.on_foot()
+                    && let Some(vitals) = p.vitals
+                {
+                    return (vitals.health, match_rules::PILOT_HEALTH, 0);
+                }
                 let ship = &self.world.ships[p.vehicle.0];
                 (
                     ship.life,
@@ -370,6 +403,57 @@ impl SurfaceSortieState {
             before.into_iter().enumerate().take(self.player_count())
         {
             let pilot = &mut self.pilots[seat];
+            if let Some(tank) = pilot.tank() {
+                let left = self.world.physics.tanks.health(tank).unwrap_or(0.0);
+                if left < life {
+                    use crate::tanks::TankDamageCause;
+                    let hit = self
+                        .world
+                        .tank_losses
+                        .iter()
+                        .find(|loss| loss.id == tank)
+                        .map(|loss| loss.damage)
+                        .or_else(|| self.world.tank_snapshot(tank)?.last_damage)
+                        .expect("armor loss has a cause");
+                    let source = match hit.cause {
+                        TankDamageCause::Laser => "laser",
+                        TankDamageCause::Round => "cannon",
+                        TankDamageCause::Contact => "impact",
+                    };
+                    pilot.damage.record_hit(
+                        self.world.tick,
+                        (life - left) / max_life * 100.0,
+                        source,
+                        false,
+                    );
+                }
+                continue;
+            }
+            if pilot.on_foot()
+                && let Some(vitals) = pilot.vitals
+            {
+                use match_rules::PilotDamageCause;
+                if vitals.health < life
+                    && let Some(hit) = vitals.last_damage
+                {
+                    let source = match hit.cause {
+                        PilotDamageCause::Laser => "laser",
+                        PilotDamageCause::Missile => "cannon",
+                        PilotDamageCause::Impact => "impact",
+                        PilotDamageCause::SolarHeat => {
+                            pilot.damage.last_solar_damage_tick = Some(self.world.tick);
+                            "solar heat"
+                        }
+                    };
+                    pilot.damage.record_hit(
+                        self.world.tick,
+                        (life - vitals.health) / max_life * 100.0,
+                        source,
+                        false,
+                    );
+                }
+                continue;
+            }
             let ship = &self.world.ships[pilot.vehicle.0];
             let lost = pilot
                 .recovery
@@ -394,16 +478,12 @@ impl SurfaceSortieState {
                 .iter()
                 .any(|hit| hit.ship == pilot.vehicle.0 && hit.damage > 0.0);
             let d = &mut pilot.damage;
-            d.hits += 1;
-            d.last_damage_tick = Some(self.world.tick);
-            d.last_damage_percent = damage / max_life.max(f32::EPSILON) * 100.0;
-            d.last_ship_lost = lost;
             let weapon = pilot
                 .combat
                 .as_ref()
                 .filter(|c| c.telemetry.last_hit_taken_tick == Some(self.world.tick))
                 .and_then(|c| c.telemetry.last_hit_source);
-            d.last_source = Some(if let Some(weapon) = weapon {
+            let source = if let Some(weapon) = weapon {
                 weapon
             } else if d.last_solar_damage_tick == Some(self.world.tick) {
                 "solar heat"
@@ -413,7 +493,13 @@ impl SurfaceSortieState {
                 "ground"
             } else {
                 "ship loss / impact"
-            });
+            };
+            d.record_hit(
+                self.world.tick,
+                damage / max_life.max(f32::EPSILON) * 100.0,
+                source,
+                lost,
+            );
         }
     }
 }

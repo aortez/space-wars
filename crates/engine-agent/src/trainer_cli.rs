@@ -79,9 +79,9 @@ pub(super) enum Recipe {
 }
 
 fn pattern(value: &str) -> Result<ClockDuckCoursePattern, String> {
-    serde_json::from_value(serde_json::Value::String(value.to_owned())).map_err(|_| {
+    ClockDuckCoursePattern::parse_slug(value).ok_or_else(|| {
         format!(
-            "Unknown pattern '{value}'. Choose platforms, terraces, two-jump, shortcut or parkour."
+            "Unknown pattern '{value}'. Choose platforms, terraces, two-jump, shortcut, parkour, steps, overhangs, forks, parkour-2d or dense-2d."
         )
     })
 }
@@ -109,6 +109,12 @@ pub(super) struct Settings {
     /// Comma-separated course patterns.
     #[arg(long, value_delimiter = ',', value_parser = pattern)]
     case_mix: Option<Vec<ClockDuckCoursePattern>>,
+    /// Automatically graduate through 2D tiers (steps -> dense-2d) at >= 75% exits.
+    #[arg(long)]
+    auto_curriculum: Option<bool>,
+    /// Soft machine CPU target (%) when running with automatic workers (`workers = 0`).
+    #[arg(long, value_parser = clap::value_parser!(u8).range(1..=100))]
+    target_cpu: Option<u8>,
 }
 
 impl Settings {
@@ -136,6 +142,15 @@ impl Settings {
         }
         if let Some(mix) = self.case_mix {
             config.case_mix = mix;
+        }
+        if let Some(auto) = self.auto_curriculum {
+            config.auto_curriculum = auto;
+            if auto && config.case_mix.iter().all(|p| !p.is_2d()) {
+                config.case_mix = vec![ClockDuckCoursePattern::Steps];
+            }
+        }
+        if let Some(target_cpu) = self.target_cpu {
+            config.target_cpu_percent = target_cpu;
         }
     }
 }
@@ -307,5 +322,28 @@ mod tests {
         };
         settings.apply(&mut config);
         assert_eq!(config, expected);
+    }
+
+    #[test]
+    fn cli_accepts_2d_patterns_and_auto_curriculum() {
+        let parsed = crate::Args::try_parse_from([
+            "engine-agent",
+            "train",
+            "duck-clock",
+            "--case-mix",
+            "steps,overhangs,forks,parkour-2d,dense-2d",
+            "--auto-curriculum",
+            "true",
+            "--out",
+            "/tmp/duck2d",
+        ])
+        .unwrap();
+        let Some(Command::Train { settings, .. }) = parsed.command else {
+            panic!("train")
+        };
+        let mut config = TrainerConfig::default();
+        settings.apply(&mut config);
+        assert!(config.auto_curriculum);
+        assert_eq!(config.case_mix, ClockDuckCoursePattern::CURRICULUM_2D);
     }
 }

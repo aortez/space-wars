@@ -13,6 +13,7 @@ fn fixture() -> ClockState {
         },
         4242,
     );
+    s.set_plant_playback(PlantPlayback::OnePerSecond);
     ClockScenario::step(
         &mut s,
         &[
@@ -202,7 +203,7 @@ fn ceiling_light_contract_reference_paid_growth_and_minutes_of_decline() {
     assert!(first_damage.is_some_and(|s| s > 365));
     assert_eq!(
         first_loss,
-        Some(483),
+        Some(472),
         "measured loss after gradual closing and two minutes of decline"
     );
     assert_eq!(s.ceiling.phase, Phase::Closed);
@@ -389,6 +390,7 @@ fn ceiling_light_contract_readings_fonts_and_layouts_keep_paid_growth() {
                     },
                     4242,
                 );
+                s.set_plant_playback(crate::grass::PlantPlayback::OnePerSecond);
                 ClockScenario::step(
                     &mut s,
                     &[

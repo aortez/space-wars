@@ -23,6 +23,7 @@ mod pizza_worker;
 mod planetary_tanks;
 mod rover_lab;
 mod scorched_earth;
+mod simulation_worker;
 mod spaceling_lab;
 mod spacewars;
 mod surface_sortie;
@@ -67,7 +68,11 @@ pub struct BenchmarkConfiguration {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScenarioStartMode {
+    /// Normal play stepped by its caller, such as a test or a probe.
     Normal,
+    /// Normal play in the host's live loop. A scenario may run its updates on
+    /// a simulation worker, which the host then does not step.
+    Live,
     Benchmark(BenchmarkConfiguration),
 }
 
@@ -308,11 +313,18 @@ pub trait ClientScenario {
     fn render_frames_reference(&self, _viewport: Viewport) -> Option<Vec<RenderFrame>> {
         None
     }
+    /// Takes back a picture the screen has drawn, as a simulation worker does
+    /// to reuse its storage. Returns the picture when the scenario keeps none.
+    fn recycle_frames(&self, frames: Vec<RenderFrame>) -> Option<Vec<RenderFrame>> {
+        Some(frames)
+    }
     fn frame_layout(&self) -> FrameLayout;
 
     fn pizza_status(&self) -> Option<crate::host::PizzaStatus> {
         None
     }
+
+    fn bind_stations(&mut self, _link: crate::station_controls::Link) {}
 
     /// Chess's state for the control API's `status`.
     fn chess_status(&self) -> Option<ChessStatus> {
@@ -549,6 +561,7 @@ static SCENARIOS: &[ScenarioRegistration] = &[
     surface_sortie::WORLD_REGISTRATION,
     surface_sortie::EXPEDITION_REGISTRATION,
     spacewars::TERRAIN_REGISTRATION,
+    surface_sortie::TANK_CONTROL_REGISTRATION,
     surface_sortie::SURFACE_BLOCKS_REGISTRATION,
     surface_sortie::SURFACE_CONTOUR_REGISTRATION,
     surface_sortie::SURFACE_ROUND_REGISTRATION,
@@ -664,6 +677,7 @@ mod tests {
                 "surface-sortie-world",
                 "surface-expedition",
                 "spacewars-terrain",
+                "spacewars-tank-control",
                 "spacewars-surface-blocks",
                 "spacewars-surface-contour",
                 "spacewars-surface-round",

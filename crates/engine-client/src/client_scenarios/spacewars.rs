@@ -69,7 +69,7 @@ fn create(
     mode: ScenarioStartMode,
     _asset: &ScenarioAsset,
 ) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
-    if mode == ScenarioStartMode::Normal
+    if !mode.is_benchmark()
         && matches!(
             settings.spacewars.player_2_controller,
             SpacewarsController::PlannerBot
@@ -81,10 +81,10 @@ fn create(
     {
         return Err(ScenarioCreateError::RuntimeInitialization { name: "spacewars-classic", detail: "Planner bot requires the material Spacewars match. Choose legacy bot or human for Classic.".into() });
     }
-    let player_2_rule_bot = mode == ScenarioStartMode::Normal
+    let player_2_rule_bot = !mode.is_benchmark()
         && settings.spacewars.player_2_controller == SpacewarsController::RuleBot;
     let state = match mode {
-        ScenarioStartMode::Normal => {
+        ScenarioStartMode::Normal | ScenarioStartMode::Live => {
             SpacewarsScenario::init(spacewars_config_from_settings(settings), seed)
         }
         ScenarioStartMode::Benchmark(configuration) => match configuration.spacewars {
@@ -99,7 +99,7 @@ fn create(
         },
     };
     let benchmark = match mode {
-        ScenarioStartMode::Normal => None,
+        ScenarioStartMode::Normal | ScenarioStartMode::Live => None,
         ScenarioStartMode::Benchmark(configuration) => Some(configuration.spacewars),
     };
     Ok(Box::new(SpacewarsClientScenario {

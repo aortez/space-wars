@@ -27,8 +27,36 @@ dimly for it (#634).
 
 The fixed four-slot digit face is centered on both screen axes. Empty leading
 hour slots keep their position in 12-hour mode, so a reading change does not
-recenter the clock. AM/PM remains just below the face's right edge. Digit cell
-sizes and horizontal spacing retain the previous responsive size budget.
+recenter the clock. AM/PM remains just below the face's right edge.
+The room uses [Spacewars' meters, tonnes and seconds](design/world-scale.md).
+The solver's length unit is 1 m and gravity is 18 m/s². One digit block is
+4 m across. The face spans 120 × 36 m on every display. The camera shows the
+whole room, leaving at least 6% of the width on each side of the face and
+enough height for the frame, letters and visitors.
+
+| Display | Width (m) | Height (m) |
+| --- | ---: | ---: |
+| Cabinet (4:3) | 136.36 | 102.27 |
+| HyperPixel (5:3) | 136.36 | 81.82 |
+| Widescreen (16:9) | 136.36 | 76.70 |
+| Portrait (3:5) | 136.36 | 227.27 |
+| Strip (4:1) | 242.42 | 60.61 |
+
+Compare the same duck visit on the [cabinet](screenshots/clock/meters-cabinet.png),
+[in portrait](screenshots/clock/meters-portrait.png) and
+[on a strip](screenshots/clock/meters-strip.png). The duck has a radius of
+1.36 m in all three rooms.
+
+The rails and hinged doors are 2.25 m thick. The floor drain opens to
+6.8 m across. A soil cell is 0.426 m on a side, so the standard floor takes
+320 columns of three cells each. When a resize moves the floor, soil and
+residents resting on it move with it. Residents on the face stay there.
+A resize that would force residents into one another or into the face
+keeps the last floor they fit until there is room again.
+
+The renderer measures strokes against a view 480 logical pixels high.
+Diagnostic positions ending in `_milli` are millimeters and velocities are
+millimeters per second. Fractions such as the door opening remain thousandths.
 
 A shaded header and wooden base occupy the top and bottom **8%** of the display.
 The floor was previously 16% high; its actual surface, colliders, course anchors
@@ -558,7 +586,7 @@ time keeps the day. The room's own dim light of 50 stays on under theirs.
 A lamp's light enters the room under its head, half a rail width below the top
 band, so the ceiling the spider spins across that band does not hide it. Its
 steady light goes every way, at full sun (1000) where it enters, falling off
-gently to nothing 3000 world units away. As the lamp narrows into a spotlight,
+gently to nothing 639 m away. As the lamp narrows into a spotlight,
 that share of its light goes into a cone along the beam it draws instead:
 whole within 40% of the beam's half angle and fading to nothing at its edge, so
 the plants in the pool get it and the rest of its side gets less. A flare past
@@ -567,11 +595,13 @@ plants' light model shades the lamps' light as it does the sun's: the digits,
 the colon and the meridiem label, the actors, the soil and anything else solid
 between a plant and the lamp block it (see [shared direct lighting](lighting.md)).
 
-By day a resting lamp gives the grass in the corridor on its side the 500 or
-more that a full patch needs to pay its way. With the room's light its shoots
-read 760 to 806 at 800×480, 4:3, 4.0 and 0.25, and up to 1000 where the other
-lamp's light reaches past the face too. So a patch the ceiling planted outlives
-the ceiling: in the 12:34 reference at 800×480 every one of its 18 shoots keeps
+By day, with a clear path, the resting lamp and room light together give the
+grass along its corridor at least the 500 a full patch needs on the cabinet,
+HyperPixel and portrait displays. A very tall room can put the floor beyond
+that threshold. On a 1:4 display the light travels over 540 m to the floor.
+The original lighting measurements below use the reference pace of one plant
+step per second. The shelf now takes [six seconds per step](#an-evergreen-on-the-left-bank).
+In the 12:34 reference at 800×480 every one of its 18 shoots keeps
 full health for four minutes after the ceiling closes, where without the lamps
 they are all gone within three ([sunlight opportunity](clock-ceiling.md)). In
 a one-off run on for two hours at 12:34, the patch stayed as it was when the
@@ -917,8 +947,9 @@ never finishes its answer holding the first frame up only briefly, and
 A theme is the look the Clock wears. **Normal** is the cyan face the Clock has
 always had. **Christmas** (#460) makes the digits warm white over pine-dark
 cells, turns the date line and the AM/PM mark holly red, and hangs a string of
-colored lights in swags just under the canopy. The wall, the floor, the
-frame's wood, the lamps and everything in the room keep their own colors.
+colored lights in swags just under the canopy. If there's a
+[grove](#growing-an-evergreen), warm white lights glow among the branches.
+The wall, floor, wood and lamps keep their own colors.
 
 Which theme shows comes from a choice and the latest reading. **Auto** wears a
 season's theme on that season's nights, from 18:00 until 06:00 the next
@@ -933,8 +964,8 @@ reading's theme, and no missed night is made up.
 
 **Changing theme (#457).** A new theme fades in over half a second of the
 Clock's own time, 30 ticks. The digits, their dark cells, the date line and the
-AM/PM mark mix from the colors on show to the new theme's, and the string of
-lights fades in or out with them. The fade moves only while the Clock runs, so
+AM/PM mark mix from the colors on show to the new theme's. The canopy string
+and tree lights fade with them. The fade moves only while the Clock runs, so
 a pause holds it where it is and play carries it on. A reading or a choice that
 leaves the theme as it is doesn't start it again, and a change partway through
 turns back from the colors on show, so nothing jumps. The Clock opens on its
@@ -966,7 +997,7 @@ The string runs from one side rail to the other just under the canopy. It is
 tied to each rail and pinned to the wall between swags by small clips, so it
 never moves. Nothing of it touches the canopy, so neither the spider's hatch
 nor the ceiling's openings, which come and go there, ever leave it hanging
-from a hole. Its swags are about seven rail widths wide and 1.4 deep, with
+from a hole. Its swags are about seven rail widths wide and up to 1.4 deep, with
 three bulbs to a swag, red, gold, green and blue in turn. A room gets 2 to 16
 swags, so the string draws at most 16 wires, 15 clips and 48 bulbs. Each bulb
 is a three-step glow, a socket, the bulb and its hot core, so the string adds
@@ -1106,7 +1137,9 @@ The string's tests hold:
 - the string coming down with the night, after its fade.
 
 In the client, `theme_tests` rasterizes Normal, Christmas and a 12-hour
-Christmas and finds every bulb color only in Christmas, and
+Christmas and finds every bulb color only in Christmas. It also checks both
+render adapters and looks for gold pixels in each crown at the start of
+snowfall and as the snow settles on four layouts.
 `ui_render_tests::clock_themes_dress_the_date_line_through_native_text_overlay`
 draws each theme's 12-hour face with its date line in real Slint text, red only
 in Christmas.
@@ -1136,7 +1169,7 @@ restart and a relaunch.
 ## Events
 
 Choose **Clock → Settings → Event Profile** using touch, keyboard, or gamepad.
-The **Falling**, **Color Cycle**, **Meltdown**, **Duck**, **Crow**, **Marquee**, **Rain**, **Explosion**, **Aquarium**, **Cell Swap**, **Grass**, **Slot Machine**, **Spider**, **Coins**, **Tanks**, and **Chess** controls select the periodic event mix.
+The **Falling**, **Color Cycle**, **Meltdown**, **Duck**, **Crow**, **Marquee**, **Rain**, **Explosion**, **Aquarium**, **Cell Swap**, **Grass**, **Slot Machine**, **Spider**, **Coins**, **Tanks**, **Chess**, and **Snow** controls select the periodic event mix.
 **Digit Slide** enables minute-change transitions. All switches
 default to On and are saved with the other Clock settings. These values
 can also be changed live through **Pause → Settings → Events**, without relaunching.
@@ -1193,10 +1226,14 @@ to 20 s and 33 s more to finish leaving.
 
 ### Tanks
 
-Tanks uses the shared Scorched duel in Clock's existing physics world, and its
-tanks ride sprung wheels, as Scorched Earth's own duels do. Enable
-**Tanks** in scenario settings or the pause menu's Settings; press its **Play**
-there, or run `spacewars-cli clock trigger tanks`. It participates in Calm and Demo's
+Clock hosts Scorched Earth's duel in its own physics world. It clips the
+[shared tank drawing](scorched-earth.md#sprung-wheel-comparison) to the room
+as each tank beams in and out. A rebuilt tank shows patches of dirt between
+its wheels and turret.
+
+Enable **Tanks** in scenario settings or the pause menu's Settings.
+Press **Play** there or run `spacewars-cli clock trigger tanks`.
+The event participates in Calm and Demo's
 ordinary periodic selection. Off permits manual requests only. Completion and
 cancellation start its 120-second reuse delay and the ordinary two-second event
 cooldown; deliberate previews may bypass reuse delays.
@@ -1204,11 +1241,11 @@ cooldown; deliberate previews may bypass reuse delays.
 The hills span the entire inner clock width, with a cell size independent of
 that width. The tanks are their own size on every display, at the camera's
 scale of a digit block to 4 m. Scorched Earth's hills crest at most 12.1 m over
-the floor, and Tanks needs them wholly under its field's top, 4 world units
+the floor, and Tanks needs them wholly under its field's top, 0.85 m
 under the face's underside. The face's underside stands 25 m over the floor on
 the cabinet, 16.4 m on the HyperPixel, 14.2 m at 16:9 and 77.5 m in portrait. A
 display wider than about 1.86:1, such as 2:1 or 4:1, has no Tanks, nor does one
-of 1:4 or narrower, where a meter would come to under 0.75 world units. The
+whose room is taller than 640 m, as at 1:4. The
 battlefield is drawn behind the face, up to the canopy. A tank on one of the
 higher crests can reach over the field's top on the HyperPixel and at 16:9, and
 one that reaches the face passes behind the digits, hidden by their cells and
@@ -2841,7 +2878,36 @@ crosses, then brakes onto its chosen digit. Landing depends on position and spee
 travel no longer takes a fixed 100 ticks. Cruising height follows the digit size,
 with room for the wings in wide layouts. Nearby hops retain their existing motion.
 
-After a short look around, about one in five eligible visits includes a ground
+**A visit to a treetop.** With a [grove](#growing-an-evergreen) on the
+Clock, try **Pause → Invite → Crow**. After its first look around on a
+digit, the first crow of a visit checks for a tree. It chooses the nearest
+upright tip it can reach through a gap in the lit digits, allowing room
+for the other crows. A leading 1 at 18:34 can leave the left tree in
+the open where a 2 at 22:34 closes the route.
+
+The crow brakes early and rests on the wood itself. The tip must carry
+live needles and still connect to the trunk. The bird faces into the
+room, dips its head and flies home. On tall layouts the descent and
+climb can use the rest of the same 32.8-second visit. A digit closing
+the gap, a break anywhere below the tip or a slip sends it away. A
+passing flake alone cannot hold it there.
+
+![A crow looks down from the left evergreen as snow falls on the Clock.](screenshots/clock/crow-treetop.png)
+
+The upright tip took the bird's weight in six test landings on the
+established 4:3 tree, centered or 0.19 m off center at 0.5, 3 and 8 m/s.
+All 15 landings farther out on side branches broke a joint, even at
+the lowest speed. That is why the crow only aims for the main stem.
+
+After the first storm on seed 42, each of the four layouts below
+received 12 visits from 18:34 through 18:45. The check advanced the
+minute between visits and cycled through one, two, three and four
+birds. The first crow landed on a tree on all 48 visits. No further
+joints broke. To capture a landing during snow, set
+`SPACEWARS_CLOCK_ARTIFACTS` to a directory and run
+`cargo test --locked --profile ci -p engine-client --bin engine-client -- both_adapters_draw_a_crow_resting_on_the_snowy_tree`.
+
+When it passes up the trees, about one in five eligible visits includes a ground
 excursion: descend through a clear lane beside the digits, peck twice,
 then climb and fly away. The choice is made once per visit; pecking ends that
 visit. Time and clearance checks skip unsuitable trips, especially in narrow
@@ -2901,6 +2967,10 @@ the board](#the-crow-at-the-board)).
 `member`, with the visit ID,
 phase (`entering`, `perched`, `pecking`, `hopping`, `flying`, `leaving`), phase/age ticks,
 position, facing, target `[digit slot, column, row]`, hop and support-loss counts.
+On the approach to a tree and while perched there, `treetop_body`
+identifies the wood carrying the tip. Both the digit and ground targets
+are empty then. Look for `phase` equal to `perched` together with
+`treetop_body` to distinguish a landing from a flyby.
 It also reports the resolved `water_tolerance`, ground target/visits, pecks,
 wet departures and `wetness_milli` (the fraction of that bird's spray tolerance used).
 `crow` is the first of them, for readers that know of one crow, and is absent
@@ -4345,6 +4415,116 @@ The real-client Rain workflow also checks the floor state through preview,
 paused controls, cleanup and restart. Rendering tests retain exact clock-face
 recovery while allowing the intended drain closure below it.
 
+### Snow on the digits and evergreen
+
+In Clock, open **Settings → Events → Snow**. Play works even when automatic
+snow is off. A storm can start on a bare floor or during a duck visit.
+Choose [Evergreen](#growing-an-evergreen) to grow a grove and see its first
+storm. Snow alone leaves an empty bank empty. To start with the established
+tree from Garden Lab, launch the client with the tree fixture and open Clock.
+
+```sh
+SPACEWARS_CLOCK_ARENA_FIXTURE=evergreen cargo run --locked --profile ci -p engine-client
+# In a second terminal with the matching CLI
+spacewars-cli clock trigger snow
+spacewars-cli clock wait --event snow --phase settling --timeout 25s
+spacewars-cli clock state --json
+```
+
+![Snow gathering on the live digits and evergreen](screenshots/clock/snow-picade-snowing.png)
+
+Follow the same scene through [settling](screenshots/clock/snow-picade-settled.png),
+[melting](screenshots/clock/snow-picade-melting.png),
+[drainage](screenshots/clock/snow-picade-draining.png) and
+[the end of the storm](screenshots/clock/snow-picade-clear.png).
+The pictures come from the client render test at 1024 × 768. It also exercises
+[800 × 480](screenshots/clock/snow-hyperpixel-settled.png),
+[portrait](screenshots/clock/snow-portrait-settled.png) and 1280 × 720.
+
+**Timing.** Snow is periodic event 17. It holds one slot through cleanup.
+The usual cooldown applies and another automatic storm must wait 45 seconds.
+Pausing stops the storm. The reading stays live and a font change waits for
+the event to end.
+
+| Seconds | Phase | What happens |
+| --- | --- | --- |
+| 0–15 | `snowing` | A seeded shower falls from the canopy. |
+| 15–18 | `settling` | Emission stops. Loose snow can still fall or slide. |
+| 18–28 | `melting` | Each clump thaws at its own time and location. |
+| 28–38 | `draining` | The water load opens the panels. A course keeps its gaps. |
+| 38–40 | `clearing` | Residual pools recede and the event releases its claim. |
+
+**Weight and support.** A clump measures 1.6 × 0.8 m. At one meter deep and
+0.125 tonnes per cubic meter it weighs 160 kg. It becomes 0.16 m² of water.
+All 256 emission slots share one budget. Each slot tries up to six positions.
+The aim is at most half a cell pitch on a digit and one and a half pitches on
+the floor. Wind, collisions and a passing duck can move snow into deeper
+piles. A rejected slot adds no mass and leaves no backlog.
+
+The lit cells, colon and meridiem catch clumps. When a cell goes dark,
+anything it held can fall onto the next ledge. The arena steps once for snow,
+duck, crow and tree together. A player can take over a visit or leave and
+rejoin while the terrain stays in place. On an otherwise empty floor the
+panels have an 8 m maximum drop and a 1.8 m maximum half-gap. A visit that
+already owns the floor keeps its geometry. New panels favor the other entrance
+if a root ball blocks the chosen one and the other side is clear.
+
+The root balls and wood take the load directly. Up to 64 massless needle
+fans per tree attach to branches for the storm. Their shapes follow growth,
+motion and breakage. The solver applies the clump's weight once through
+those contacts. The same foliage supplies shade throughout the visit, and
+snow adds its own shadow. Dead wood can hold snow. A storm can leave the
+tree leaning, damaged or toppled. Ending it never repairs the tree or
+replenishes its stores.
+
+**Returning to level.** The panels tilt to drain the pool. The tree rides
+the soil as it moves. Over the last two seconds the remaining water load
+falls with the square of the time left. The panels respond to that change
+before the event releases the floor, so the last step back to level is small.
+
+**Reading the result.** `clock state --json` keeps `snow` through cooldown
+and until the next storm or restart. `on_tree` counts clumps on all the
+trees, including supported stacks.
+`tree_load_kg` is their mass, while `shed` counts distinct clumps that
+dropped at least one clump height clear of the tree. The contact scan has
+a budget of 10,240 per tick. The water system has 384 parcel slots.
+A full queue leaves a clump solid for another attempt. `interrupted`
+distinguishes a replacement or resize from the full 2,400 ticks.
+
+The area fields count square millimeters of meltwater, including the water
+still in snow. The first sum closes exactly. The second allows 2 mm² for
+rounding each water quantity independently.
+
+```text
+admitted = frozen + exited + melted + reclaimed_snow
+melted   = pooled + in_flight + drained + reclaimed_water
+```
+
+**Reproduction.** Set `SPACEWARS_CLOCK_ARTIFACTS` to a directory outside
+the checkout to save both PNG and SVG frames from the render test.
+
+```sh
+cargo test --locked --profile ci -p scenario-clock --lib events::snow
+cargo test --locked --profile ci -p engine-client --bin engine-client -- both_adapters_draw_snow
+cargo test --locked --profile ci -p scenario-clock --lib profile_snow -- --ignored --nocapture --test-threads=1
+```
+
+**Workstation measurement.** On the Ryzen 7 9800X3D workstation running
+Linux x86-64 and Rust 1.89.0, `profile_snow` used the CI profile, seed 9,
+the 4:3 face at 12:34 and all 2,400 ticks. Times are microseconds for the
+median, 95th percentile and maximum tick. Frame construction ends at
+`render_frame` and excludes rasterization and display. Other build and test
+work was running on the workstation.
+
+| Scene | Update (µs) | Frame construction (µs) | Peak bodies of snow | Peak contact checks | Peak water parcels |
+| --- | --- | --- | --- | --- | --- |
+| Bare floor | 132 / 446 / 8,612 | 96 / 133 / 3,796 | 245 | 1,858 | 275 |
+| Evergreen | 327 / 674 / 5,361 | 116 / 152 / 3,101 | 243 | 1,836 | 277 |
+
+In the second run the tree held up to 1,920 kg. Of 40.96 m² admitted,
+3.68 m² left as snow and 37.28 m² melted. The drain carried off 21.94 m²
+and cleanup recovered 15.34 m². A full cycle on Picade still needs timing.
+
 ### Rain and the rubber duck
 
 Choose **Rain: Off / Varied / Light / Medium / Heavy** in the launcher settings
@@ -5138,9 +5318,8 @@ The course fades over that half second and keeps the
 last outcome until the fixed 68-second visit envelope ends. Rain/Falling/Meltdown
 retain their course/material until their own cleanup. Resize finishes both the
 visit and the event, and restart ends the run; compatible previews preserve the
-visit. Narrow
-layouts scale the duck and jump height down; wider layouts increase running
-speed and horizontal course spacing while keeping the action below the face.
+visit. The visiting duck has a fixed radius of
+1.36 m. Wider rooms increase running speed and horizontal course spacing.
 
 The duck's moves were made for a pull of 50 of its radii a second squared, at
 which it moves at its full pace. At the room's pull, 18 m/s², they keep their
@@ -5148,10 +5327,8 @@ shape and slow as a fall does, as those of the
 [duck at the board](#the-duck-at-the-board) do: its speeds go as the square
 root of the pull, its accelerations as the pull, and its stunts' windows, its
 doors' swings while it is in, the reach of its plans and a player's dive last
-as long in its own time. Its radius is 1.36 m on the three displays, where it
-moves at 0.51 of its full pace, so the visit and the wait for its exit, made as
-35 s and 20 s at its full pace, last 68 s and 39 s on every display; a smaller
-duck, as at 4:1, moves faster and has more of its own time. Its plans check an
+as long in its own time. It moves at 0.51 of its full pace, so the visit and the wait for its exit, made as
+35 s and 20 s at its full pace, last 68 s and 39 s on every display. Its plans check an
 arc as often along it as at its full pace. The entrance's opening, the fades
 and the reset keep their ticks, and once the duck has gone its doors close as
 fast as at its full pace.
@@ -6410,14 +6587,13 @@ Its module comment states the rules, and `arena_contract.rs` holds them:
   the board, one fixed body that stands on the floor, for the duck that
   carries it and for the crow that flies in to play
   ([above](#chess-board-405)). Residents keep it for the rest of the
-  run: retained soil, and the development arena fixtures. The first claim
+  run, including retained soil and the [evergreen](#an-evergreen-on-the-left-bank). The first claim
   builds the world and the last to let go takes it away. Each owner's bodies
   take identities from its own ranges in `arena::ids::canonical`, and an owner
   that lets go takes only those. The world pulls at the world scale's
-  18 m/s² in the room's meters, and the solver's length unit is a meter of
-  the room, whoever holds it.
+  18 m/s², and the solver's length unit stays at 1 m across handoffs and resizes.
 - **Claims are bounded.** Each owner declares a budget of bodies, colliders
-  and joints. The arena holds at most **289 bodies / 321 colliders** and one
+  and joints. Before any tree reservation the ordinary arena holds at most **289 bodies / 321 colliders** and one
   joint, the spider's line: a visit, the largest event, a crow visit, a
   stranded spaceling, a visit to the chess board, soil and one fixture together, so
   everything Clock ships fits. A crow visit's room is four crows' bodies and their 24 perches
@@ -6471,8 +6647,10 @@ Beside a stranded spaceling and the crow, the two fixture owners
 third would not.
 Standalone Falling, Explosion and Coins still step worlds of their own, so
 their bodies meet residents only once a player joins and the arena adopts that
-world. Falling begun beside a stranded spaceling is not standalone: its bars
-fall in the arena and meet the residents.
+world. With a tree present, Falling moves its loose pieces into the tree's
+world to preserve the joints and their accumulated damage. When Falling
+begins beside a stranded spaceling its bars fall in the arena and meet
+the residents.
 Clock's state publishes all of this in its
 [`arena` object](#public-controls-and-synchronized-captures) and each event's
 `blocked_by_arena`, and `clock trigger` fails an event the arena would refuse
@@ -6544,11 +6722,451 @@ Known limits:
 - A declined resize lasts until a resize the residents fit, or until they leave.
 - Standalone Falling, Explosion and Coins meet residents only after a player joins.
 - While an event simulates apart from the arena (standalone Falling,
-  Explosion, Coins, Meltdown or Aquarium, or Rain's floats), plants, the ceiling's
-  light and soil delivery see only that event's world, if it has one. A
-  fixture's balls neither crush plants nor block light or soil meanwhile. Soil,
-  the one resident Clock ships, is unaffected, because those checks treat it
-  separately.
+  Explosion, Coins, Meltdown or Aquarium, or Rain's floats), the floor plants,
+  ceiling light and soil delivery query that event's world if it has one.
+  A fixture's balls neither crush plants nor block light or soil meanwhile.
+  Soil has its own checks. The evergreen samples its own arena and the floor
+  plants' shade. Its foliage continues to shade the floor plants too.
+
+### Growing an evergreen
+
+Open Clock and choose **Events → Evergreen**. Watch both banks. One to
+three conifers take root a second apart. Snow starts ten seconds after
+the first seed. The trees stay when it melts, along with any broken
+branches. The next storm falls on the same trees.
+
+| One second | Five seconds | Ten seconds |
+| --- | --- | --- |
+| ![First shoots](screenshots/clock/grow-picade-60.png) | ![Three saplings growing at different rates](screenshots/clock/grow-picade-300.png) | ![The grove before the first snow](screenshots/clock/grow-picade-600.png) |
+
+| Snow settling | After drainage |
+| --- | --- |
+| ![Snow on branches and digits](screenshots/clock/grow-picade-1679.png) | ![The grove back on level ground](screenshots/clock/grow-picade-3000.png) |
+
+**Christmas lights.** Choose **Pause → Settings → Look → Theme → Christmas** to
+see them now, or leave **Auto** on for December nights. At 18:00 the
+lights fade in with the face. They stay steady until the fade at 06:00.
+Changing the theme leaves the same trees in place.
+
+Small gold lights appear in staggered rows as the boughs grow. When a
+needle fan crowns the tip, it gets a light of its own. Each bulb moves
+with its fan as the wood bends. Snow can hide it until the thaw. If a
+branch snaps, all the lights beyond the break go out together, even
+while the needles are still green. New shoots can light up as the tree
+regrows. The warm glow adds no heat, weight or light for growth.
+
+| First snow at 21:34 on Christmas Eve | Snow settling on the same trees |
+| --- | --- |
+| ![Warm lights in three conifers below the face](screenshots/clock/theme-800x480-grove-600.png) | ![Snow covering some of the lights on the boughs](screenshots/clock/theme-800x480-grove-1679.png) |
+
+With Clock open, the CLI can follow the first event from planting to snowfall.
+
+```sh
+spacewars-cli clock trigger evergreen
+spacewars-cli clock wait --event evergreen --phase growing --min-phase-tick 60 --timeout 5s
+spacewars-cli clock wait --event evergreen --phase snowing --timeout 15s
+spacewars-cli clock state --json
+```
+
+**Placement.** The event seed picks a first bank and a count. The
+first seed needs a level site with room for a crown 14 m across and
+16 m high. If neither bank fits, Clock leaves the scene alone. On a
+roomy floor a second seed goes near the other edge, 2 m farther in
+on the left or 4 m on the right to leave the duck an entrance. The left
+crown stays close to its lamp. The third seed goes near the gap between
+the minute digits. Their changing shadows let light reach it through
+the morning, when the leading zero can shade one spot for hours.
+Shallow rooms like 16:9 have space for two tips in the gaps between
+digits. Clock checks the ground again as each seed comes due. A visitor
+can block a later seed without disturbing the trees already growing.
+
+The grove takes one resident slot. Events that need the whole floor
+clear, including Tanks, remain unavailable while it occupies the bank.
+Switch Evergreen off under **Settings → Events** to keep it out of future
+automatic selections. A restart clears the grove.
+
+**Growth.** Evergreen is periodic event 18. The first visit holds one
+event slot through 10 seconds of `growing` and the 40 seconds of
+[Snow](#snow-on-the-digits-and-evergreen). Its automatic reuse delay is
+45 seconds. During establishment each seed gets full light and its roots
+have full water and nutrient availability where they touch soil. Garden
+Lab's conifer policy decides where to grow. Each tree pays for its own
+tissue. The arena steps once per frame for the whole grove. Grass and
+moss keep their ordinary pace and light.
+
+| Planting | Starts at | Plant steps per second | Age when snow starts |
+| --- | --- | --- | --- |
+| First | 0 s | 32 | 320 |
+| Second | 1 s | 28 | 252 |
+| Third | 2 s | 24 | 192 |
+
+As the snow starts, all the trees join the six-second plant timer.
+Each samples the room's light through the same snapshot of the digits,
+wood, grass and needles before any tree grows. Each root ball draws on
+the soil supply. Pausing stops both clocks. Interrupting growth leaves
+each sapling at its current age and cancels any unplanted seeds.
+Evergreen and Snow start directly with snowfall while any tree remains,
+even if only dead wood is left. Neither repairs the trees or tops up
+their reserves.
+
+**Inspecting the grove.** The CLI lists the trees in planting order.
+In JSON, `arena.evergreen` is the first remaining tree. If there are
+more, `arena.additional_evergreens` lists them. Use `body` to follow
+a tree as other trees leave. The organism and tissue numbers are local
+to each tree. Each tree's [`recovery`](#needles-on-replacement-branches)
+counts last for its stay in the room. The counters in `snow` cover the
+whole grove. They start at zero and stay there through growth.
+
+**A day with the grove.** The day and repeated-snow checks below
+predate the [fix for shed branches](#when-a-tree-sheds-a-branch).
+A workstation check started a storm at 12:34
+with seeds 42 and 43 on each of the four layouts below. Four more runs
+used seeds 7, 13, 19 and 25 on the 5:3 layout to check the left entrance.
+The 34 trees kept 1,654 of their 1,802 living wood segments attached
+through the storms. No joints broke during the last two seconds of
+cleanup or the two seconds that followed.
+
+After the storm the check advanced the reading once per minute, with
+ten biology steps and ten physics steps per minute, through the next
+12:34. All 34 trees still had living wood and needles. This tests a day
+of light and growth with less time for motion than on the shelf.
+On the 5:3 layout with seed 13 the second tree went from 54 attached
+wood segments to 33 during the storm and grew back to 45 by evening.
+Later break counts were sensitive to playback speed. From 07:30 to
+12:34 that tree had 12 more breaks. Replaying those hours with 12
+physics steps per plant step gave six more breaks. Both runs ended
+with 46 living wood segments attached and 14 living needle clusters.
+
+**Repeated snow.** With other events off, a second check grew the grove at
+12:34 and sent snow every 4 hours 48 minutes, five storms per day including
+the first. Each storm minute ran all 3,600 physics steps. Between storms
+the reading advanced once a minute with ten plant steps and ten physics
+steps per minute. These are accelerated runs. They give the trees less
+time to sway between storms than they have on the shelf.
+
+All 17 trees in six four-day runs kept roots, living wood and needles.
+The counts below include new growth and exclude detached branches. The
+first four runs used seed 42.
+
+| Layout | Trees | Living wood before snow | Living wood after 20 storms | Needle clusters after 20 storms |
+| --- | ---: | ---: | ---: | ---: |
+| 4:3 | 3 | 157 | 141 | 119 |
+| 5:3 | 3 | 158 | 138 | 113 |
+| 16:9 | 2 | 108 | 100 | 81 |
+| 3:5 | 3 | 162 | 137 | 111 |
+| 5:3, seed 43 | 3 | 158 | 139 | 115 |
+| 5:3, four physics steps per plant step between storms | 3 | 158 | 143 | 120 |
+
+With just the first storm, the 5:3 grove on seed 42 ended day four
+with 156 living wood segments. More time for motion between storms
+also mattered. The youngest tree broke 15 joints at one physics step
+per plant step and three at four steps.
+
+Two longer runs repeated the 5:3 and 3:5 trials with seed 42 for
+12 days at one physics step per plant step between storms. All six
+trees still had live roots, wood and needles after 60 storms. The
+5:3 grove ended with 138 living wood segments and 113 needle clusters.
+The portrait grove had 136 and 109.
+
+The portrait run showed how much regrowth a count of living wood
+can hide. The left tree had 46 living segments before
+storm 50, 44 just after it and 48 within the next hour. By storm 53
+it had 45. Over that stretch 13 joints broke, several between storms,
+and the tree grew 22 new wood segments. Its lifetime count rose from
+63 to 85 of the 96 allowed.
+
+On day 12, three hours after the start of storm 56, the first sample
+at the limit showed 45 living wood segments and 34 needle clusters.
+There were 89 pieces of wood still in the room and seven that had
+left it. All 96 count against the allowance in
+[`Evergreen::develop`](../scenarios/clock/src/evergreen/biology.rs).
+That tree can keep living, but it cannot grow another wood segment.
+
+#### When a tree sheds a branch
+
+When a hinge breaks under load, the limb can live on its share of the
+stores for a while. When the tree sheds a bough, it gives up the
+tissue and its stores at once.
+Clock now follows Garden Lab in releasing the hinge where the bough
+met the tree. The rest of the bough falls together, with its mass and
+motion intact. Shedding adds nothing to the mechanical break count.
+The wood still counts toward the tree's lifetime limit of 96 segments.
+
+Previously Clock freed the growth cells but left the bough hanging.
+On the youngest 5:3 tree, a new tip grew on top of three old ones at
+the same spot. The old pieces still had mass and cast shadows. Their
+hinges could break long after the tree had given them up.
+
+The first check replayed storms 50 and 51 on the original portrait
+grove. The three runs below started from the same state at minute
+14,112 and ran until just before storm 52 at minute 14,688. Only the
+number of physics steps **between** storms varied. In all three runs
+the left tree's first break came in the snow, on the same live bough.
+Most of the extra breaks at the fastest playback involved wood that
+had already left the plant.
+
+| Physics steps per plant step | Live wood breaks | Breaks on discarded wood | Wood slots used by the end |
+| ---: | ---: | ---: | ---: |
+| 1 | 2 | 11 | 84 |
+| 4 | 2 | 4 | 76 |
+| 12 | 1 | 1 | 75 |
+
+Two shorter replays gave the branches 60 and 360 physics steps per
+plant step. The same bough broke in storm 50. In both runs, 24 minutes
+after the storm began, a new tip grew right on top of a discarded one.
+Even at 60 physics steps a second the old hinge still held.
+
+Releasing the hinge was enough to stop the repeated breaks on the
+youngest 5:3 tree. Over minutes 4,000 through 4,575 it went from
+three, two and two broken hinges at the rates above to zero at all
+three. At one site the tree shed a tip where a needle would have
+received only 50 light units. When it tried again the needle got
+1,000 units and grew.
+
+#### How a branch decides to try again
+
+The left portrait tree showed why that second chance can get expensive.
+Releasing shed wood cleared the way for a new tip almost immediately.
+With the original growth policy, the tree spent 30 of its 42 new wood
+segments on the same tip, two cells right of the trunk at height 11.
+All 30 fell. The wood site got enough light for growth, but the needle
+would have grown one cell higher. Each time the tree gave up on the
+tip, the upper cell received just 50 to 294 units. A needle needs 400.
+
+The [shared conifer](plants.md#the-hand-written-conifer) now waits for
+a light reading before extending a branch. At the last step it also
+checks the future needle site. An intermediate segment can still cross
+shade to reach a brighter spot. The tree still measures at most 64
+empty cells per step, rotating through the sites when it needs more.
+
+A passing shadow can still reach a new branch. In one replay the light
+at the needle site fell from 874 to 203 between decisions. A healthy
+tip at full reach now waits through [dim light across the crown](plants.md#rest-in-low-light)
+while the tree has at least half of each reserve. In daylight a tip that
+remains in local shade can still fall. Shading one side of the tree in
+[Garden Lab](garden-lab.md) still cost it nine bare segments. It grew
+no replacements in that shadow.
+
+The following checks replayed the same portrait grove from planting
+with seed 42. The tree began with 54 wood segments. Each storm minute
+ran at 60 Hz, with one physics step per six-second plant step between
+storms. Attempts count only the wood grown at the problem site.
+The lifetime total covers the entire left tree.
+
+| Rule after releasing shed branches | Attempts on day one | Wood slots used after 24 hours | Wood slots used after 30 hours |
+| --- | ---: | ---: | ---: |
+| Original growth policy | 30 | 96 | 96 |
+| Check the future needle site | 11 | 84 | 96 |
+| Also keep a healthy tip through dim light | 1 | 63 | 63 |
+
+**Two hours at shelf speed.** At 19:04, 390 minutes after planting,
+both versions had 52 living wood segments on the left tree and had
+used 63 slots. From there the check ran the next two hours at 60
+physics steps a second. The original growth policy grew 18 segments
+and shed 24 across that tree. The revised tree kept all 52, grew no
+new wood and shed none. Neither tree broke a hinge in those two hours.
+
+**Four days with the revised conifer.** In accelerated runs with seed
+42, all 11 trees kept living roots, wood and needles after 20 storms.
+The lifetime totals below follow the trees in planting order.
+
+| Layout | Living wood | Needle clusters | Wood slots used per tree |
+| --- | ---: | ---: | --- |
+| 4:3 | 144 | 122 | 54, 56, 55 |
+| 5:3 | 141 | 114 | 66, 55, 56 |
+| 16:9 | 100 | 81 | 56, 59 |
+| 3:5 | 143 | 113 | 70, 74, 56 |
+
+#### Needles on replacement branches
+
+`spacewars-cli clock state` shows how many branches each tree has
+replaced and how many of those grew needles. In JSON the first tree's
+counts are in `arena.evergreen.recovery`. Each tree in
+`arena.additional_evergreens` has its own `recovery` object.
+
+- `started` counts a replacement when surviving wood grows a branch
+  back into a cell where it had one before. A bough can grow back
+  several segments in one attempt. Another cut and retry count again.
+- `sprouted` counts replacements that grew at least one living needle
+  fan on the new wood, including its outward growth.
+- `matured` counts those that brought a fan to full size.
+
+Each branch gets credit once at each stage. A fan on a regrown tip
+counts toward the most recent cut on the path back to the trunk.
+The counts exclude the initial crown, new growth into unused sites
+and needles on fallen wood. A later loss leaves earlier milestones
+in the totals. In the four-day checks above, 37 replacements started,
+seven sprouted and one grew a full-size fan.
+
+| Layout | Replacements started | Grew needles | Grew full-size needles |
+| --- | ---: | ---: | ---: |
+| 4:3 | 3 | 0 | 0 |
+| 5:3 | 10 | 2 | 1 |
+| 16:9 | 5 | 1 | 0 |
+| 3:5 | 19 | 4 | 0 |
+
+Light and reserves alone cannot guarantee new needles. In a full-light
+check the established tree grew back the outer two segments of its
+lowest right bough. At plant step 320 both were still bare. The trunk
+had reached size 16 and was already supplying 96 units of foliage, the
+most it could carry under the [shared tree rule](plants.md#growth-points-and-bids).
+This limit is separate from Clock's lifetime allowance of 96 wood segments.
+
+On the first day of the portrait run the left tree started four
+replacements. All stayed bare. A check after each plant step found
+no capacity for another needle in 98% of observations, counting each
+attached replacement once per step. On the right tree four of five
+replacements grew needles that day.
+
+#### Snow loads and recovery
+
+**Storm damage.** A single-tree comparison grew a fresh tree at 12:34 for
+each of six seeds (1, 9, 13, 31, 42 and 4242) on each of four layouts
+(4:3, 5:3, 16:9 and 3:5). Each run included two seconds after the floor
+returned to level. One broken joint can take several pieces of wood with
+it. Each tree started with 54 living wood segments.
+
+| Snow and floor return | Mean broken joints per tree | Mean living wood still attached | Storms without a break |
+| --- | --- | --- | --- |
+| 320 kg clumps, linear cleanup | 5.88 | 69% | 2 of 24 |
+| 160 kg clumps, gradual return | 0.79 | 96% | 14 of 24 |
+
+Both showers averaged 254 clumps. With the heavier snow, 36 joints broke
+as the event released the floor or in the next two seconds. With the
+lighter snow and gradual return, the lip was within 0.4 mm of level one
+frame before release and no joints broke during that interval.
+
+**Light and regrowth.** A branch that snaps off lives on its reserves. Once all
+its tissue dies, the shared Garden Lab rule frees the cells it grew in.
+The fallen wood stays on the floor. The conifer can spend its own stores
+to grow into the opening if the surviving tips have enough light and
+support. A dead tree stays dead.
+
+The lit strokes of the digits cast shade. With steady lamps at noon on
+the 4:3 face, the same tree near the left corner received about twelve
+times as much light at its needles as it did under the second hour digit.
+Under the first hour digit it received nearly as much as in the corner.
+These averages cover 18 minutes after cutting the same outer tip on each
+tree. On the right bank the conifer replaced that tip after 19 minutes
+of plant time. Under the second hour digit it had yet to replace it
+after 90 minutes. The reading, lamp positions and shape of the crown
+all affect which tips get enough light.
+
+**First night.** Before the grove, a check with seed 9 grew one tree at 22:00
+and ran the storm at normal speed. From then on the check advanced the
+reading once per minute, with ten biology steps and ten physics steps
+per minute through 07:30. It sampled the lighting and plant response over
+the night, with less time for physical motion than on the shelf. The trees
+on all four layouts had living wood at dawn and regained energy in daylight.
+At dawn the tree had 44 living needle clusters on the 5:3 layout and all
+47 on the other three. At 16:9 its stored energy rose from 2,130 to 4,381
+units in the next hour.
+
+### An evergreen on the left bank
+
+Set `SPACEWARS_CLOCK_ARENA_FIXTURE=evergreen` when starting the client, then
+open Clock. This is the placement fixture for
+[#229](https://github.com/aortez/space-wars/issues/229). It starts with an
+established tree on the left. Choose [Evergreen](#growing-an-evergreen)
+on a fresh Clock without the fixture to see it grow from seed.
+
+```sh
+SPACEWARS_CLOCK_ARENA_FIXTURE=evergreen cargo run --release -p engine-client
+# From a second terminal
+spacewars-cli clock state --json
+```
+
+![The evergreen rooted in the bank beside the Clock face](screenshots/clock/evergreen-picade.png)
+
+The same tree stands about 15 m above ground on the
+[HyperPixel](screenshots/clock/evergreen-hyperpixel.png),
+[wide](screenshots/clock/evergreen-wide.png) and
+[portrait](screenshots/clock/evergreen-portrait.png) layouts. The pictures
+show four seconds of motion with events off. The crown draws behind the lit
+digits. On a shallow display it starts in the gap between the hours. Both adapters draw the boxes where the solver put them, with the
+needles and cones carried by their branches.
+
+**What the fixture imports.** Garden Lab grew the conifer from seed 42 to tick 600 in
+full sun. Clock validates that saved organism through `Plants::admit`.
+It starts with 28 woody roots, 54 wood segments, 36 shoots and one cone,
+all alive. The sizes sum to 56 for roots, 183 for wood, 96 for shoots and
+one for the cone. Its stored nutrients, water and energy start at
+6,422, 6,326 and 6,326 units. `arena.evergreen` reports these imports
+separately from the stores that remain and every unit spent on growth
+since arrival. It also reports age in biological seconds, last intake,
+living and retained tissue, anchors, breaks, fallen wood and immersion.
+`ClockState::evergreen()` adds the tissue graph and each part's body ID,
+pose, velocity, dimensions and mass.
+
+**What holds it up.** The trunk starts at floor level. The roots occupy a
+5 m wide, 7 m high volume of soil, 6.5 m below grade and 0.5 m above.
+Its full mass of 56 tonnes, center of mass and inertia travel with the
+bank. Clock models contact at the exposed half-meter of soil. That is
+the part that can slide, tip or fall with a panel and displace water.
+The buried portion supplies roots and holds their anchors without a
+second collision surface inside the floor. Closing a drain adds no
+anchor. Only roots still gripping the soil take up nutrients and water.
+Set `SPACEWARS_CLOCK_GRASS_INSPECT=1` to see the buried roots in cutaway.
+The two hosts use the same root grip, wood section, mass and drag in
+`engine_rapier::tree`.
+
+**What changes.** The same Clock timer advances the tree and the floor
+plants once every six unpaused seconds, or 600 steps per hour. Garden Lab
+keeps its own pace. Clock's reference experiments run at one step per
+second and preview runs at 16 steps per second. A step always buys the
+same amount of biological time. Changing speed keeps a partial step.
+The tree and floor plants see each other's shade before either grows.
+
+The conifer senses the plate's balance and each connection's load. Its
+[low-light response](plants.md#rest-in-low-light) lets it draw on stored
+energy overnight. The Clock test holds the settled tree still, advances
+the reading minute by minute from 22:00 to 07:30, and runs ten plant
+steps per minute. It checks both half-hour fades and all eight hours at
+night output. All 36 original needle clusters survived in the four
+layouts above. Each tree drew down its energy reserves overnight, then
+refilled them and paid for growth. In the midday experiment at 12:34 a
+second cone appeared and both cones ripened within 20 simulated minutes.
+
+A real impact, a lost anchor or a long drought can still kill tissue.
+Completely dead wood retains its hinges, mass and any surviving root
+anchors. Broken branches keep their motion and their share of the stores.
+The arena still steps once per moving frame. A pause advances neither timer.
+
+**Limits.** The fixture uses a single tree. A second admission returns
+`residents`, even after death. An occupied site returns `placement`.
+The same arena claim covers the entire grove in the event. It reserves
+294 bodies, 294 colliders and 393 joints, with up to 192 extra needle
+colliders during snow. A resize translates the trees and fallen wood
+together. A tree that falls entirely below the room leaves on its own.
+The last one out releases the claim.
+
+| Work | Limit per tree |
+| --- | --- |
+| Wood, including shed and detached segments | 96 bodies over the stay, with at most 96 hinges |
+| Roots | 35 cells in the ball, at most 35 anchors |
+| Shoots and cones together | 64, including retained foliage on shed wood |
+| Tissue | 195 across all pieces, with the conifer policy's own 160 limit |
+| Arena reservation | 98 bodies, 98 colliders and 131 joints |
+| Light per biological second | 64 living needle tips and 64 candidate sites, in batches of up to 64 |
+| Immersion per moving frame with water | One box query per solid, at most 97 |
+
+**Reproduction.** Run the focused physics and biology tests, then the
+render checks and the idle measurement. Set `SPACEWARS_CLOCK_ARTIFACTS`
+to an output directory outside the checkout for the PNG and SVG captures.
+
+```sh
+cargo test --locked --profile ci -p scenario-clock --lib evergreen
+cargo test --locked --profile ci -p engine-client --bin engine-client -- evergreen
+cargo test --locked --profile ci -p scenario-clock --lib idle_evergreen_cost -- --ignored --nocapture --test-threads=1
+```
+
+Before burial, on an AMD Ryzen 7 9800X3D workstation with Linux and Rust 1.89.0, the
+`ci` profile took a median 124 µs per Clock tick with the tree, including
+57 µs in the arena step. Bare Clock took 3.5 µs. These are the medians
+of five runs of 1,800 ticks after 120 warm-up ticks at 4∶3, Clock seed 9,
+events off. The tree runs ranged from 114 to 177 µs per tick under other
+workstation load. The test excludes rendering and says nothing about
+cabinet frame rate.
 
 ### The spider on the digits
 
@@ -6856,10 +7474,10 @@ captures, run wait and screenshot in the same SSH session; do not manually race
 the animation or sleep a guessed duration. A screenshot captures the next
 available rendered frame, not an exact simulation tick.
 
-`clock state` uses schema version **30** and reports scenario-instance revision,
+`clock state` uses schema version **34** and reports scenario-instance revision,
 event ID, lifecycle (`idle`, `active`, `cooldown`), active event kind, event-local
 phase (`falling`, `reforming`, `cycling`, `melting`, `draining`, `opening`, `running`,
-`exiting`, `resetting`, `presenting`, `sliding`, `raining`, `clearing`, `warning`, `exploding`), pause state, profile, schedule, current
+`exiting`, `resetting`, `presenting`, `sliding`, `raining`, `snowing`, `settling`, `clearing`, `warning`, `exploding`), pause state, profile, schedule, current
 reading/target digits, active font, palette RGB, physics counts, floor ownership mode, the run's `arena`, its `digit_surfaces`, and typed live `settings`.
 Kind and phase are null
 outside an active event. `phase_tick` counts ticks in the event's current phase,
@@ -6989,7 +7607,7 @@ arena's counts, claims, run totals and last step, and `clock events` shows each
 event's refusal.
 
 `clock message TEXT` requires a paused active Clock. Its raw request includes
-schema version 32, `message`, `expected_scenario_revision`, and `expected_message`.
+schema version 34, `message`, `expected_scenario_revision`, and `expected_message`.
 The CLI fetches both guards automatically; `--expect-scenario-revision` can pin
 the instance explicitly. Only the message is changed, using the latest values
 for other settings. Invalid text, a changed instance/message, an unpaused or
@@ -7006,7 +7624,7 @@ a pending trigger. `clock wait` binds to the current instance by default and
 fails if it changes. `--timeout` bounds the entire CLI operation. Structured
 failures retain the current Clock state when available, including on timeout.
 Wait predicates can combine lifecycle, kind, phase, event ID, and minimum phase
-tick. A raw `clock trigger` request must include schema version 32, `event`
+tick. A raw `clock trigger` request must include schema version 34, `event`
 (`falling`, `color-cycle`, `meltdown`, `duck`, `marquee`, `digit-slide`, `rain`, `crow`, `explosion`, `aquarium`, `cell-swap`, `grass`, `slot-machine`, `spider`, `coins`, `tanks`, or `chess`), `expected_scenario_revision`, and
 `expected_event_id`. Unknown events, missing guards, and old schemas are rejected.
 

@@ -742,7 +742,7 @@ impl HostedDuel {
         health: f32,
     ) -> Result<(), HostError> {
         if slot >= 2
-            || !(health > 0.0 && health <= 100.0)
+            || !(health > 0.0 && health <= engine_rapier::tank::FULL_HEALTH)
             || !(position.x.is_finite() && position.y.is_finite())
         {
             return Err(HostError::Configuration);

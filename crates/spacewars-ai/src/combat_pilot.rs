@@ -11,7 +11,7 @@ use engine_core::Vec2;
 use scenario_spacewars::{
     PlayerId, ShipForm,
     surface_sortie::{
-        PilotLocation, SurfaceSortieAction, SurfaceWingAction,
+        PilotLocation, SurfaceSortieAction, SurfaceTankAction, SurfaceWingAction,
         combat::{CombatObservationV2, SurfaceWeaponAction},
         pilot::LandingSiteId,
     },
@@ -26,11 +26,17 @@ mod terrain_recovery;
 pub struct CombatIntent {
     pub flight: FlightIntent,
     pub weapons: SurfaceWeaponAction,
+    /// An occupied tank takes the ship weapon slot for this tick.
+    pub tank: Option<SurfaceTankAction>,
 }
 impl CombatIntent {
     pub fn encode(self, owner: PlayerId) -> [Action; 3] {
         let [controls, wings] = self.flight.encode(owner);
-        [controls, wings, self.weapons.encode(owner)]
+        let vehicle = match self.tank {
+            Some(input) => input.encode(owner),
+            None => self.weapons.encode(owner),
+        };
+        [controls, wings, vehicle]
     }
 }
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -322,6 +328,7 @@ impl RulePilotV4 {
                     -(target.motion.velocity - p.ship.velocity).dot(relative.normalized());
                 let brake = velocity.length() > 30.0 || solution.distance < 70.0 || closing > 35.0;
                 return CombatIntent {
+                    tank: None,
                     flight: FlightIntent {
                         controls: SurfaceSortieAction {
                             horizontal: turn(o, aim),

@@ -1,6 +1,18 @@
 # Picade late-match physics investigation
 
-The latest follow-up shares compound thickness across the complete physics
+The latest work, for #194 and #883, runs the match's updates on a simulation
+worker, lightens the pictures that the UI thread draws, keeps the worker's
+updates in step with the screen and has the bots sense each update ahead of
+it. On `sw-picade.local` the worker roughly halved the gaps over 50 ms and all
+but ended those over 100 ms. With lighter pictures, a bot match ran at 49
+frames a second, against 45–46 with the worker alone and 44 without it. On the
+cabinet's later test stack, seed 271828 ran at 57.2 frames a second with the
+worker in step with the screen, and at 58.5 with the bots sensing ahead, when
+2.5% of the refreshes showed no new picture. Half of those now follow slow UI
+frames. See the sections from "Simulation worker for the match — December 5"
+on, at the end.
+
+The October follow-up shares compound thickness across the complete physics
 step, saving a further 27.6% and 20.4% of physics time in the same two retained
 Pi cases. These are isolated headless comparisons against the per-pass cache,
 not live FPS measurements. The shipping candidate is now installed on
@@ -678,3 +690,397 @@ scripts are retained at `spacewars-handoffs/terrain-clip-live-20261011/`
 (working copy `target/terrain-clip-live.JOhhD7pY/`). The optimized app remains
 in unpaused autoplay for observation. No further runtime change is included
 in this publication step.
+
+## Simulation worker for the match — December 5
+
+For #194 and the first round of #883, the match's updates run on a simulation
+worker, as Pizza's do (`docs/pizza-simulation-worker.md`). The UI thread sends
+the held controls and the screen's size, and presents each picture the worker
+builds. `SPACEWARS_MATCH_SIMULATION_WORKER=0` steps the match on the UI
+thread.
+
+### Method
+
+One Yocto build of main at `d44fec18` with the worker ran every run on
+`sw-picade.local` (Pi 4 at 1.5 GHz, 1024×768, GPU scene), as the kiosk
+service, with the worker switched off or on. Each run was one whole bot match
+at the cabinet's saved preset: a value bot against a recovery bot, a
+900-second limit, dirt and light asteroids. It started from the launcher's
+Play with a fixed seed and ended with the round. `tools/match-live-capture.sh`
+read the client's status every second, with the display's flip traces and
+each thread's CPU. Runs went off, on, on, off, two minutes apart, at 65–75 °C
+with no under-voltage. The runs are kept on the owner's workstation, in
+`match-worker-20261205`.
+
+In both seeds' sets, all four runs ended on the same tick with the same
+result, the same physics counts and window averages, and final screenshots
+identical to the pixel. Samples that two runs took at the same tick hold the
+same 36 state fields, wall-clock timings aside.
+
+### Results
+
+| Seed, ticks | Worker | Frames a second | Refreshes without a new picture | Gaps over 50 ms / over 100 ms | UI thread | Whole process |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 12616578969279246616, 15,611 | off | 40.6, 40.1 | 33%, 35% | 525 / 16, 576 / 14 | 93% | 94% |
+| | on | 45.7, 44.2 | 24%, 27% | 163 / 1, 173 / 1 | 79–80% | 128% |
+| 271828, 26,128 | off | 44.4, 44.2 | 27%, 28% | 655 / 13, 629 / 20 | 94% | 95% |
+| | on | 45.1, 44.9 | 25%, 25% | 308 / 0, 314 / 1 | 76% | 122% |
+
+The game ran at real time in every run. Thirteen more matches with the
+worker on, one seed each, ran at 42–57 frames a second, with a median of 46.
+
+- The UI thread's own work fell from 21.4 to 16.7 ms a frame (seed 271828,
+  traced frames). Gaps over 50 ms fell by half to two-thirds, and those over
+  100 ms all but ended.
+- The frame rate rose only 1–5 frames a second, because drawing is now the UI
+  thread's limit: it took 12.8 ms of the UI thread's 16.7 ms of CPU time a
+  frame with the worker, against 10.8 ms without, and the traced frames held
+  12% more shapes with the worker. Drawing's wall time, 15.5 and 12.1 ms, also
+  counts its wait for the display's previous flip, 2.4 and 1.1 ms.
+- Pictures that the worker builds skip the GPU scene's pooled sources, so the
+  UI thread frees each one: 1.2 ms a frame, against 0.3 ms.
+- The worker does not shorten a heavy update. In one of the thirteen matches,
+  mean updates of 13–21 ms around ticks 5,000 and 18,000–21,000, with up to
+  199 bodies, made it drop 98 backlogs.
+
+### The CPU's clock
+
+The cabinet's governor is `ondemand` at the kernel's `up_threshold` of 95.
+With the worker, the CPU held its top clock in 65–71% of the readings, against
+84–89% without. A paired set of the worker build at 95 and at 50, the value
+Raspberry Pi OS uses (seed 271828, in the order 95, 50, 50, 95), held the top
+clock in 98–99% of the readings at 50 and 66–70% at 95. It ran at 45.6–46.1
+frames a second at both, with 23–24% of refreshes without a new picture. At 50
+the UI thread's CPU time fell 3%, from 16.6 to 16.1 ms a frame, and drawing
+took 15.4 ms of wall time at both, its wait for the display included. All four runs ended alike. The clock does
+not explain the small gain, and the cabinet keeps 95.
+
+### Limits
+
+No seed tried on the cabinet ran past 26,128 ticks: 14 bot matches on this
+build ended after 3,748–26,128 ticks. The late match past tick 35,000 that
+began this investigation is not covered. An update still holds back the
+picture while it runs, and the next rounds of #883 take up the drawing.
+
+### Reproduction
+
+Build with `node yocto/scripts/build.mjs --target spacewars`. Copy
+`engine-client`, `spacewars-cli` and `tools/match-live-capture.sh` to the Pi,
+then run, as the administrator, one capture at a time and two minutes apart:
+
+```sh
+sudo bash match-live-capture.sh /tmp/spacewars-match-NAME RUN direct|worker \
+  SEED 1500 [CLIENT]
+```
+
+The capture copies the cabinet's saved settings with its automatic matches off,
+and restores the installed kiosk when it ends. `CLIENT` names another copied
+build in the same directory, for comparing two builds. Copy each completed run
+into one directory per comparison, named `GROUP-rN`, then:
+
+```sh
+python3 tools/match-live-summary.py /path/to/runs
+python3 tools/match-frame-trace.py columns /path/to/runs
+python3 tools/match-frame-trace.py cost-model /path/to/runs worker
+```
+
+The summary prints the whole runs, each part of the match and the final state,
+and compares the final pictures. The frame-trace tool also sorts frames by
+scene size and tests the refreshes without a new picture for a rhythm.
+
+## Lighter pictures on the UI thread — December 6
+
+For the second round of #883. With the worker, drawing is the UI thread's
+limit, and two changes lighten it:
+
+- A player's view leaves out the particles and debris that lie wholly outside
+  it, as it already left out loose terrain grains. The GPU scene had
+  tessellated and uploaded every one, on screen or off; only the cached
+  terrain was culled before that.
+- The GPU scene hands each drawn picture back to the match's worker, which
+  frees it on its own thread and reuses its point storage for the next
+  picture. The UI thread had freed each picture itself.
+
+### Method
+
+As on December 5, with two Yocto builds of main at `d44fec18` with the worker:
+one as it was, and one with this round's change, the same code as here
+formatted differently in three places. Each run was one whole bot match of
+seed 271828 on `sw-picade.local`, in the order worker alone, round 2, round 2,
+worker alone, two minutes apart, at 55–73 °C with no under-voltage and the
+cabinet's `up_threshold` of 95. All four runs ended on tick 26,128 with the
+same result and the same physics counts, and their final screenshots are
+identical to the pixel. The runs are kept on the owner's workstation, in
+`match-worker-20261205`.
+
+### Results
+
+| Build | Frames a second | Refreshes without a new picture | Gaps over 50 ms / over 100 ms | UI thread | Whole process |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Worker alone | 46.6, 45.9 | 22%, 23% | 265 / 1, 271 / 0 | 76% | 122% |
+| Round 2 | 49.1, 49.4 | 18%, 17% | 225 / 0, 212 / 2 | 70–71% | 115–116% |
+
+In two earlier sets, the worker-alone build ran this seed at 44.9–46.1 frames a
+second, so the gain of about three frames a second is larger than the spread
+between sets.
+
+| Ticks | Worker alone | Round 2 |
+| --- | ---: | ---: |
+| Under 9,000 | 49.2, 49.3 | 54.9, 55.0 |
+| 9,000–18,000 | 41.5, 40.5 | 42.7, 41.4 |
+| 18,000–26,128 | 49.5, 48.1 | 49.9, 51.9 |
+
+Before tick 9,000, 92–93% of the flips came on the next refresh, against 81%.
+Between ticks 9,000 and 18,000 the pictures were hardly smaller, at about
+6,200 shapes against 6,300, and the frame rate hardly rose.
+
+Over the traced frames (34,680 and 36,337), in ms a frame:
+
+| Part of the UI thread's frame | Worker alone | Round 2 |
+| --- | ---: | ---: |
+| Projecting the pictures into screen space | 2.1 | 2.3 |
+| Encoding geometry, mostly Lyon's tessellation | 5.2 | 3.9 |
+| Freeing the worker's pictures | 1.0 | 0.0 |
+| GL draw calls and buffer uploads | 1.4 | 1.5 |
+| The rest, mostly Slint's own drawing and FemtoVG | 6.4 | 6.5 |
+| CPU time in all | 16.2 | 14.2 |
+| Waiting for the display's previous flip | 2.6 | 3.4 |
+
+- The traced frames drew 14% fewer shapes, 4,296 against 4,979 a frame. In
+  seed 42's bot match on a workstation, the culling left out 37% of the
+  shapes, and the visible shapes in every view were the same at each of 38
+  samples. How much it saves depends on how many particles and debris lie
+  outside the views.
+- A least-squares fit over the traced frames gives 8.4 ms of fixed CPU time
+  and 1.5 µs a shape with round 2, against 8.6 ms and 1.6 µs.
+- The wait for the previous flip sits inside FemtoVG's buffer swap, so a
+  frame's drawing wall time counts it. It is time the UI thread has to spare.
+
+### Particle bursts
+
+In five bot matches played on a workstation with the cabinet's settings,
+sampled every 10 seconds of match time, an average picture held 5,830 shapes
+and the largest 27,256, about 72% of them off screen. Particles were 2,666 of
+the average, 96% of them off screen, and in 27% of the samples the two player
+views held over 5,000.
+
+The bursts came from debris resting against a planet. The contact rules
+sparked debris on a body from the contact's impulse on every step, and an
+asteroid sunk into a planet's body takes a support impulse of 2,300–4,200 each
+update at a closing speed of 0. That read as an impact of 30–40 damage, 150–200
+particles an update, and held the 5,000-particle cap for 20–50 seconds.
+Sparking only on a contact's first step, sized by how fast it closed, as a
+ship's contact does, ended the bursts in three such seeds on a workstation,
+with the same final ticks and the same navigation and strategy baselines. That
+change belongs to the contact rules, apart from this round, since it changes
+what the match shows.
+
+### The gaps' rhythm
+
+The refreshes without a new picture keep the bots' rhythm in both builds: the
+gaps after light frames recur every 250 ms, 15 updates, and at its harmonics.
+Each bot surveys the ground around it every 30 updates, the second bot 15
+updates after the first.
+
+Profiled on a workstation by the scenario's `sensor-profile` stages (seed
+271828, main at `4cef9854`), updates on those ticks took 4.4 ms on average,
+against 0.4–0.7 ms on every other tick, and all of the 300 slowest fell on
+them. In those 300, building the ground graph's edges took 73% of the time and
+its nodes 10%. An update on those ticks makes two to four surveys, for a bot's
+ground map, its rebuild previews and its landing objective, with about 8,300
+capsule tests and 2,700 floor rays for their edges. No two surveys in a tick
+repeat each other's inputs. On the cabinet, one bot's sensing makes the
+slowest update of nearly every two seconds, at 25–43 ms. An update that long
+holds back the next picture wherever the picture is built. The survey ticks
+set which updates can miss a refresh, but how many of them do depends on where
+they fall against the screen's takes, which the next section measures. The
+bots' budgets are #81's.
+
+### Limits
+
+- One seed on one cabinet. No seed tried on the cabinet ran past 26,128 ticks,
+  so the late match that began this investigation is still not covered.
+- The Pi 5 and the desktop were not measured. #883 asks for no regression
+  there. This round removes work on every target but has not been run on
+  them.
+- The fixed CPU time of about 8.4 ms a frame (Slint's HUD and FemtoVG, five
+  geometry passes, about 43 GL draws) and the bots' survey spikes remain.
+
+### Reproduction
+
+As for December 5, with this round's `engine-client` copied beside the other
+as `engine-client-round2` and named as `CLIENT`. With the runs named
+`round1-rN` and `round2-rN`:
+
+```sh
+python3 tools/match-live-summary.py /path/to/runs
+python3 tools/match-frame-trace.py cost-model /path/to/runs round2
+python3 tools/match-frame-trace.py scene-size /path/to/runs round2
+python3 tools/match-frame-trace.py gap-rhythm /path/to/runs round2
+```
+
+The workstation census and the sensor profile came from temporary tests that
+are not kept in the repository.
+
+## The worker's updates in step with the screen — December 6
+
+For #883. The cabinet's display refreshes every 16,665.46 µs, by the kernel's
+vblank timestamps in the frame traces, 72 ppm faster than the match's 60 Hz
+step. The worker's own clock therefore slips a whole refresh against the
+display every 231 seconds, and the refreshes without a new picture follow it.
+In 20-second windows, the share after light UI frames rose from about 1% to
+14–27% and fell back once a cycle, in each of five runs from earlier that day.
+
+The screen takes each new picture just after a refresh: in a traced match,
+the takes came a median 16.662 ms apart, and 79% of them 0.35–0.65 ms after
+the vblank. The worker builds a picture after an update only once the screen
+has taken the last one. Where its updates start late in the refresh, a survey
+tick finishes its picture after the next take. Where an update ends just
+before a take, its picture waits a refresh, and the next update builds none.
+Either way a refresh passes without a new picture.
+
+The UI thread now tells the worker when it takes each picture. The worker
+starts its updates 0.5 ms after the punctual takes, moving its clock at most
+0.25 ms an update. A take more than 1 ms from the punctual time strays, as
+when a slow UI frame delays it or the host's 16 ms timer fires before the
+refresh, and is ignored. The worker follows the takes only while they keep the
+step's pace within 0.5% and at most half of them stray, so a display at
+another rate leaves its clock free. Game time then follows the display's pace,
+72 ppm fast on this cabinet, and the match is the same tick for tick.
+`SPACEWARS_WORKER_DISPLAY_PHASE=0` turns the alignment off.
+
+### Method
+
+One Yocto build of the cabinet's test stack that day, with this change: round
+2, the debris–body sparks fix (#920), the ground survey's box and threads
+(#924, #930) and the hull bound (#931). Each run was one whole bot match of
+seed 271828 on `sw-picade.local` as on December 5, with the alignment off,
+on, on and off, two minutes apart, at 69.6–74.0 °C and the cabinet's
+`up_threshold` of 95. All four runs ended on tick 27,103 with the same result
+and the same physics counts, and their final screenshots are identical to the
+pixel. The runs are kept on the owner's workstation, in
+`match-worker-20261205`.
+
+### Results
+
+| Alignment | Frames a second | Refreshes without a new picture | Flips on the next refresh | UI thread | Whole process |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Off | 54.5, 54.3 | 8.8%, 9.0% | 90.5%, 90.5% | 65% | 107% |
+| On | 57.2, 57.2 | 4.5%, 4.6% | 95.4%, 95.3% | 70–71% | 117% |
+
+| Ticks | Without a new picture, off | Without a new picture, on |
+| --- | ---: | ---: |
+| Under 9,000 | 6.1%, 6.2% | 4.2%, 4.5% |
+| 9,000–18,000 | 9.5%, 9.7% | 4.4%, 4.2% |
+| 18,000–27,000 | 11.1%, 11.1% | 4.9%, 5.1% |
+
+- With the alignment on, the worker followed the takes in 93–96% of the status
+  samples after the first minute. Its phase error was about 29 µs, 5–6% of
+  the takes strayed, and it measured the display's period as
+  16,665.47–16,665.48 µs, as the vblanks give.
+- The refreshes missed after light UI frames fell from 3,501 to 1,593 over each
+  pair of runs, and those after heavy frames from 574 to 523. In 20-second
+  windows, the share after light frames peaked at 16–22% each cycle with the
+  alignment off and stayed at 1–7.5% with it on.
+- What remains keeps the bots' rhythm: 99% of the gaps after light frames fell
+  in each trace's two best 50 ms windows of the 250 ms survey cycle, against
+  79% with the alignment off. They are survey ticks that still take longer than
+  a refresh: in a traced match, the ticks where one bot's ground survey meets
+  the other bot's rebuild preview took 19.8 ms on average from tick 9,000.
+- Showing more pictures, the UI thread was busy 70–71% of the time against
+  65%, and the worker 39% against 35%.
+
+### Limits
+
+- One seed on one cabinet. The Pi 5 and the desktop were not measured.
+- Pizza's worker does not report its takes, so it keeps its own clock.
+
+### Reproduction
+
+As for December 5, with `free` in place of `worker` for the runs with the
+alignment off:
+
+```sh
+sudo bash match-live-capture.sh /tmp/spacewars-match-NAME RUN worker|free \
+  SEED 1500 [CLIENT]
+```
+
+The match's status lines `match_worker_display_locked`,
+`match_worker_display_error_us`, `match_worker_stray_takes_percent` and
+`match_worker_take_period_us` report the alignment, and
+`tools/match-live-summary.py` and `tools/match-frame-trace.py` read the runs as
+before.
+
+## The bots' sensing ahead of each update — December 11
+
+For #883. With the worker in step with the screen, about three quarters of the
+refreshes without a new picture still followed light UI frames, and 96–99% of
+those fell in two 50 ms windows of the bots' 250 ms survey cycle. An update ran
+both bots' sensing and planning before it stepped the world, so on a survey
+tick its picture came out only after the survey. In a traced match on
+December 6, a bot's navigation survey took 8.6 ms at the median and 11.5 ms at
+the 90th percentile, and the rest of that update 5.1 ms.
+
+Sensing for an update reads only what the last update left, and nothing
+changes that between updates. The worker now lets the bots sense the next
+update as soon as it has published a picture and applied any request made
+meanwhile, in the time it would otherwise wait for the next update
+(`Simulation::prepare`). The update then only steps the world and builds its
+picture. The match plays exactly as before. A picture built between updates
+keeps the bots' HUD labels from before the sensing, and a description made
+between updates shows their planners after it.
+
+### Method
+
+Two Yocto builds: the build of the section above with the in-place deposit
+refresh (#943) and the moved relocation preview (#945), and that build with
+this change. Each run was one whole bot match of seed 271828 on
+`sw-picade.local` as on December 6, the two builds alternating two minutes
+apart, at 70.1–74.5 °C and the cabinet's `up_threshold` of 95. All four runs
+ended on tick 27,103 with Player 1's win and the same physics counts, and
+their final screenshots are identical to the pixel. The runs are kept on the
+owner's workstation, in `match-worker-20261205`.
+
+On a workstation, two whole bot matches with the cabinet's settings played the
+same with the bots sensing ahead and sensing in the update, compared every
+3,000 ticks by a fingerprint of the match's observation and both bots'
+telemetry: seed 987654321 to its end on tick 31,502 and seed
+12616578969279246616 to the time limit on tick 54,000.
+
+### Results
+
+| Sensing | Frames a second | Refreshes without a new picture | Flips on the next refresh | UI thread | Whole process |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| In the update | 57.2, 57.3 | 4.7%, 4.3% | 95.2%, 95.7% | 70% | 116% |
+| Ahead | 58.6, 58.5 | 2.5%, 2.6% | 97.5%, 97.5% | 72% | 118% |
+
+| Ticks | Without a new picture, in the update | Without a new picture, ahead |
+| --- | ---: | ---: |
+| Under 9,000 | 4.7%, 4.2% | 3.7%, 3.8% |
+| 9,000–18,000 | 4.4%, 4.3% | 2.9%, 3.1% |
+| 18,000–27,000 | 4.9%, 4.3% | 1.0%, 0.8% |
+
+- The refreshes missed after light UI frames fell from 1,521 to 548 over each
+  pair of runs. Those after heavy frames, over 16 ms, stayed at 544 and 555,
+  and are now half of what remains.
+- The survey rhythm has nearly gone. The traces with four or more of the
+  worker's gaps after light UI frames fell from 96, which held 747 such gaps,
+  to 5, which held 28.
+- The worker stayed in step with the screen in 94–95% of the status samples
+  after the first minute, with a phase error of about 29 µs. The share of
+  stray takes fell from about 5% to 2%.
+- The UI thread was busy 72% of the time against 70%, showing more pictures.
+  The worker's share stayed at 38–39%: its work moved, but didn't grow.
+
+### Limits
+
+- One seed on one cabinet. The Pi 5 and the desktop were not measured.
+- A sensing longer than about 20 ms can still hold the next picture past its
+  take. A bot's slowest sensor reading took about 11 ms in these runs.
+- The early match improved least.
+
+### Reproduction
+
+As for December 6, with this build's `engine-client` copied beside the other
+and named as `CLIENT`. The workstation comparison came from a temporary test
+that is not kept in the repository.

@@ -100,7 +100,8 @@ fn a_tank_tells_units_of_every_kind_while_the_game_holds_them() {
 fn a_tank_sees_a_unit_unless_the_ground_or_a_rock_stands_between() {
     let mut state = field();
     let tank = place(&mut state, 0.0, GOVERNMENT);
-    let near = ShotBody::Tank(place(&mut state, 12.0, FIRST));
+    let other = place(&mut state, 12.0, FIRST);
+    let near = ShotBody::Tank(other);
     let beyond = ShotBody::Tank(place(&mut state, -111.0, FIRST));
     idle(&mut state, 60);
     assert_eq!(state.world.tank_sight(tank, near), Some(Sight::Clear));
@@ -117,6 +118,14 @@ fn a_tank_sees_a_unit_unless_the_ground_or_a_rock_stands_between() {
     assert_eq!(state.world.tank_sight(tank, ShotBody::Ship(2)), None);
     assert_eq!(state.world.tank_work().sight_casts, 2);
 
+    // Raise the other tank so both obstacles fit between the line of sight
+    // and the ground without bursting or dislodging each other.
+    for body in state.world.tank_bodies(other).unwrap() {
+        let world = &mut state.world.physics.world;
+        let pose = world.motion(body).unwrap();
+        assert!(world.set_pose(body, pose.position + Vec2::X * 5.0, pose.angle, true));
+    }
+    idle(&mut state, 1);
     let from = state.world.tank_snapshot(tank).unwrap().mount_position;
     let found = state.world.tank_opponents(tank, 40.0);
     let to = found

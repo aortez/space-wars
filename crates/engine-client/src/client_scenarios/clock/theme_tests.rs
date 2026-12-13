@@ -98,6 +98,64 @@ fn christmas_dresses_the_face_and_lights_its_bulbs_in_the_rasters_pixels() {
     }
 }
 
+#[test]
+fn christmas_lights_reach_each_crown_on_a_december_night() {
+    use crate::client_scenarios::RenderBackend;
+    use engine_common::ClockEventKind;
+
+    for viewport in VIEWPORTS.into_iter().chain([Viewport::new(1280., 720.)]) {
+        let size = format!("{}x{}", viewport.width, viewport.height);
+        let mut clock = face(
+            viewport,
+            ClockThemeChoice::Auto,
+            ClockTimeFormat::TwentyFourHour,
+        );
+        ClockScenario::step(
+            &mut clock.state,
+            &[ClockAction::trigger_event(ClockEventKind::Evergreen)],
+            Duration::ZERO,
+        );
+        let mut tick = 0;
+        for target in [600, 1679] {
+            while tick < target {
+                ClockScenario::step(&mut clock.state, &[], Duration::from_nanos(16_666_667));
+                tick += 1;
+            }
+            let (frames, pixels) = render(&clock, viewport);
+            assert_eq!(frames, clock.render_frames(RenderBackend::Vector, viewport));
+            save(&pixels, &format!("theme-{size}-grove-{tick}.png"));
+            let scale = viewport.height / scenario_clock::room_height(viewport.aspect_ratio());
+            let trees = clock.state.evergreens();
+            assert!(trees.len() >= 2, "{size}");
+            for tree in trees {
+                let root = tree.plate.motion.position;
+                let x = viewport.width * 0.5 + root.x * scale;
+                let y = viewport.height * 0.5 - root.y * scale;
+                // Look for the gold rims in the crown, clear of the string
+                // at the top of the room and distinct from snow and digits.
+                let gold = pixels
+                    .as_slice()
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, p)| {
+                        let dx = (i % pixels.width() as usize) as f32 - x;
+                        let dy = y - (i / pixels.width() as usize) as f32;
+                        dx.abs() < 7. * scale
+                            && (2. * scale..16. * scale).contains(&dy)
+                            && p.r > 235
+                            && (155..210).contains(&p.g)
+                            && p.b < 100
+                    })
+                    .count();
+                assert!(
+                    gold >= 4,
+                    "{size} tick {tick} at {root:?}: {gold} gold pixels"
+                );
+            }
+        }
+    }
+}
+
 /// Auto's nights go by the host's local time, as the reading takes it, so one
 /// instant can be a December evening in one zone and the afternoon before in
 /// the next. A zone that changes takes the theme of the reading it gives,

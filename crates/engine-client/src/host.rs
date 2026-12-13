@@ -79,6 +79,7 @@ pub type SharedScenarioControls = Rc<RefCell<ScenarioControls>>;
 
 #[derive(Debug, Default)]
 pub struct ScenarioControls {
+    pub(crate) stations: crate::station_controls::Link,
     audio: Option<engine_common::AudioSettings>,
     request: Option<ScenarioControlRequest>,
     clock_state: Option<spacewars_control::ClockState>,
@@ -784,7 +785,7 @@ pub fn start_scenario_loop(
     let start_mode = if start_benchmark {
         ScenarioStartMode::Benchmark(benchmark_configuration)
     } else {
-        ScenarioStartMode::Normal
+        ScenarioStartMode::Live
     };
     let mut scenario = HostedScenario::new_with_asset(
         &scenario_name,
@@ -814,6 +815,9 @@ pub fn start_scenario_loop(
         input.reset_spacewars_controls();
     }
     let controls = controls.unwrap_or_else(new_scenario_controls);
+    scenario
+        .inner
+        .bind_stations(controls.borrow().stations.clone());
     let mut scoreboard = crate::scoreboard::Scoreboard::default();
     window.set_scoreboard_visible(false);
 
@@ -906,13 +910,14 @@ pub fn start_scenario_loop(
             })?;
         presented_native_frame_id = Some(frame_id);
     } else {
-        present_frames(
+        present_and_recycle_frames(
             window,
             initial_frames,
             scenario.frame_layout(),
             renderer,
             raster_scale,
             &mut raster_renderer,
+            |frames| scenario.recycle_frames(frames),
         );
     }
 
@@ -1016,6 +1021,7 @@ pub fn start_scenario_loop(
                 window.set_launcher_seed_text(SharedString::from(seed.to_string()));
                 window.invoke_match_world_changed();
             }
+            scenario.inner.bind_stations(controls.borrow().stations.clone());
             scenario_revision = next_scenario_revision();
             window.set_scenario_instance(scenario_revision.to_string().into());
             performance = PerformanceStats::new(tick_model, now);
@@ -1153,13 +1159,14 @@ pub fn start_scenario_loop(
             drop(scene_trace);
             let prepare_started = Instant::now();
             let publish_trace = crate::frame_trace::Scope::new(crate::frame_trace::Stage::HostPublish);
-            present_frames(
+            present_and_recycle_frames(
                 &window,
                 frames,
                 scenario.frame_layout(),
                 renderer,
                 raster_scale,
                 &mut raster_renderer,
+                |frames| scenario.recycle_frames(frames),
             );
             drop(publish_trace);
             submitted_frames = 1;
@@ -1761,7 +1768,7 @@ fn restart_scenario(
             seed,
             settings,
             viewport,
-            ScenarioStartMode::Normal,
+            ScenarioStartMode::Live,
             &asset,
         )
     })?;
@@ -2091,6 +2098,28 @@ pub(crate) fn present_frames(
     raster_scale: f32,
     raster_renderer: &mut raster::RasterRenderer,
 ) -> usize {
+    present_and_recycle_frames(
+        window,
+        frames,
+        layout,
+        renderer,
+        raster_scale,
+        raster_renderer,
+        crate::gpu_scene::source_control::recycle,
+    )
+}
+
+/// Presents `frames`. The GPU scene then hands them to `recycle`; the other
+/// presentations drop them.
+fn present_and_recycle_frames(
+    window: &MainWindow,
+    frames: Vec<RenderFrame>,
+    layout: render::FrameLayout,
+    renderer: RenderBackend,
+    raster_scale: f32,
+    raster_renderer: &mut raster::RasterRenderer,
+    recycle: impl FnOnce(Vec<RenderFrame>),
+) -> usize {
     window.set_compact_hud_visible(layout == render::FrameLayout::PlayerViewsWithMinimaps);
     let viewport = Viewport::from_window(window.window());
     window.set_native_video_visible(false);
@@ -2120,7 +2149,7 @@ pub(crate) fn present_frames(
                 // Make the existing end-of-function cleanup separately measurable.
                 let _source_drop =
                     crate::frame_trace::Scope::new(crate::frame_trace::Stage::SourceDrop);
-                crate::gpu_scene::source_control::recycle(frames);
+                recycle(frames);
                 return primitive_count;
             }
             let image = raster_renderer.image_from_frames_with_layout(
@@ -3001,6 +3030,14 @@ impl HostedScenario {
         self.inner.render_frames(renderer, viewport)
     }
 
+    /// Hands back a picture the GPU scene has drawn: to the scenario, whose
+    /// simulation worker may take it, or else to the pooled sources.
+    pub(crate) fn recycle_frames(&self, frames: Vec<RenderFrame>) {
+        if let Some(frames) = self.inner.recycle_frames(frames) {
+            crate::gpu_scene::source_control::recycle(frames);
+        }
+    }
+
     pub(crate) fn native_video_frame(&self) -> Option<NativeVideoFrame<'_>> {
         self.inner.native_video_frame()
     }
@@ -3152,6 +3189,18 @@ mod tests {
         );
         let mut controls = ScenarioControls::default();
         controls.publish_clock_state(&scenario, 7, false);
+        // This course occupies both planting sites. A storm alone can
+        // share it, but planting must wait until a bank is free.
+        let state = controls.clock_state().unwrap();
+        let planting = state
+            .events
+            .iter()
+            .find(|e| e.kind == ClockEventKind::Evergreen)
+            .unwrap();
+        assert_eq!(
+            planting.blocked_by_arena,
+            Some(engine_common::ClockArenaUnavailable::Placement)
+        );
         // The spider waits for the player's duck, as a second duck does.
         for event in ClockEventKind::ALL {
             let expected = matches!(
@@ -3163,6 +3212,7 @@ mod tests {
                     | ClockEventKind::DigitSlide
                     | ClockEventKind::CellSwap
                     | ClockEventKind::Rain
+                    | ClockEventKind::Snow
                     | ClockEventKind::Crow
                     | ClockEventKind::Explosion
                     | ClockEventKind::Aquarium

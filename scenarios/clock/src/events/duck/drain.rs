@@ -16,24 +16,17 @@ impl DuckEvent {
     ) -> Self {
         let layout = drain.layout();
         let mut duck = Self::with_player(Self::new(layout, seed), session, seat);
-        duck.fit_character();
         let lip = layout.drain_half_width();
         duck.terrain.course = Some(planner::Course {
             surfaces: vec![
-                planner::Surface {
-                    start: 0.0,
-                    end: duck.width * 0.5 - lip,
-                    height: 0.0,
-                },
-                planner::Surface {
-                    start: duck.width * 0.5 + lip,
-                    end: duck.width,
-                    height: 0.0,
-                },
+                planner::Surface::column(0.0, duck.width * 0.5 - lip, 0.0),
+                planner::Surface::column(duck.width * 0.5 + lip, duck.width, 0.0),
             ],
             pattern: engine_common::ClockDuckCoursePattern::Platforms,
             attempts: 0,
             fallback: false,
+            portals: None,
+            waypoints: Vec::new(),
         });
         // Keep all bodies, contacts, and solver settings. The event's world
         // pulls as the room does, and so does the duck.

@@ -169,7 +169,12 @@ pub(super) fn clear_path(
             hit.collider.entity == body.entity
                 || hit.collider.entity.value() == crate::grass::SOIL_PHYSICS_ID
         }) && hit.normal.y > 0.7
-            && hit.status == BallCastStatus::Converged
+            // A settling duck can already touch its landing. At meter
+            // scale Rapier sometimes reports that tangent as penetration.
+            // Only accept a shallow contact on the intended top face.
+            && (hit.status == BallCastStatus::Converged
+                || (hit.status == BallCastStatus::Penetrating
+                    && (from - hit.point).dot(hit.normal) >= radius - 0.001))
     })
 }
 

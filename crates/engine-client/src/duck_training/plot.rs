@@ -9,6 +9,8 @@ const MEAN: [u8; 3] = [0x66, 0xbb, 0xff];
 const NEW: [u8; 3] = [0xff, 0x4f, 0xa3];
 const GRID: [u8; 3] = [0x1b, 0x2b, 0x39];
 const MIX: [u8; 3] = [0x82, 0x9d, 0x9d];
+const WORKERS: [u8; 3] = [0xed, 0xbd, 0x70];
+const TARGET: [u8; 3] = [0x4c, 0x86, 0x7a];
 /// Logical pixels between the image's edge and the plotted values, so the
 /// markers at the edges stay whole.
 const INSET: f32 = 5.;
@@ -134,6 +136,74 @@ impl Plot {
         canvas.discs(marks, 4. * scale, NEW);
         canvas.pixels
     }
+}
+
+/// Compact sparkline of recent machine CPU fraction and active worker fraction
+/// (`(cpu, workers)` in `0.0..=1.0`), with an optional horizontal target guide.
+pub(super) fn system_sparkline(
+    samples: &[(Option<f32>, f32)],
+    target_cpu: Option<f32>,
+    width: u32,
+    height: u32,
+    scale: f32,
+) -> SharedPixelBuffer<Rgba8Pixel> {
+    let mut canvas = Canvas {
+        pixels: SharedPixelBuffer::new(width, height),
+        width: width as usize,
+        height: height as usize,
+    };
+    if width < 4 || height < 4 || samples.is_empty() {
+        return canvas.pixels;
+    }
+    let (w, h) = (width as f32, height as f32);
+    let pad = (2. * scale).min(h * 0.2);
+    let y_of = |frac: f32| pad + (1. - frac.clamp(0., 1.)) * (h - 2. * pad);
+    canvas.segments([[(0., y_of(0.5)), (w, y_of(0.5))]], 0.5 * scale, GRID);
+    if let Some(target) = target_cpu {
+        let ty = y_of(target);
+        canvas.segments([[(0., ty), (w, ty)]], 0.75 * scale, TARGET);
+    }
+    let count = samples.len();
+    let x_of = |i: usize| {
+        if count <= 1 {
+            w * 0.5
+        } else {
+            pad + (i as f32 / (count - 1) as f32) * (w - 2. * pad)
+        }
+    };
+    let worker_pts: Vec<(f32, f32)> = samples
+        .iter()
+        .enumerate()
+        .map(|(i, &(_, wf))| (x_of(i), y_of(wf)))
+        .collect();
+    if worker_pts.len() == 1 {
+        let (_, y) = worker_pts[0];
+        canvas.segments([[(pad, y), (w - pad, y)]], scale, WORKERS);
+    } else {
+        canvas.segments(worker_pts.windows(2).map(|p| [p[0], p[1]]), scale, WORKERS);
+    }
+    // Draw connected segments across consecutive available CPU readings.
+    let mut cpu_segs = Vec::new();
+    let mut prev: Option<(f32, f32)> = None;
+    for (i, &(cpu, _)) in samples.iter().enumerate() {
+        if let Some(cf) = cpu {
+            let pt = (x_of(i), y_of(cf));
+            if let Some(p) = prev {
+                cpu_segs.push([p, pt]);
+            }
+            prev = Some(pt);
+        } else {
+            prev = None;
+        }
+    }
+    if cpu_segs.is_empty()
+        && let Some((Some(cf), _)) = samples.last()
+    {
+        let y = y_of(*cf);
+        cpu_segs.push([(pad, y), (w - pad, y)]);
+    }
+    canvas.segments(cpu_segs, 1.2 * scale, MEAN);
+    canvas.pixels
 }
 
 struct Canvas {
@@ -315,6 +385,52 @@ mod tests {
         assert_eq!(
             image.as_slice()[5 * 40 + 8],
             Rgba8Pixel::new(BEST[0], BEST[1], BEST[2], 255)
+        );
+    }
+
+    #[test]
+    fn system_sparkline_renders_target_workers_and_cpu_series() {
+        let empty = system_sparkline(&[], Some(0.75), 60, 24, 1.);
+        assert!(empty.as_slice().iter().all(|p| p.a == 0));
+
+        // Keep CPU (0.9), target (0.7), and workers (0.15) well separated from
+        // the 0.5 gridline so each color channel appears distinctly.
+        let samples = vec![(Some(0.9), 0.15), (Some(0.9), 0.15), (Some(0.9), 0.15)];
+        let img = system_sparkline(&samples, Some(0.7), 80, 40, 1.);
+        let pixels = img.as_slice();
+        assert!(
+            pixels
+                .iter()
+                .any(|p| p.a > 200 && p.b > p.r.saturating_add(80)),
+            "expected distinct blue CPU series pixels"
+        );
+        assert!(
+            pixels
+                .iter()
+                .any(|p| p.a > 200 && p.r > p.b.saturating_add(80) && p.g > p.b.saturating_add(40)),
+            "expected distinct gold worker series pixels"
+        );
+        assert!(
+            pixels
+                .iter()
+                .any(|p| p.a > 120 && p.g > p.r.saturating_add(40) && p.b > p.r.saturating_add(30)),
+            "expected distinct teal target guide pixels"
+        );
+
+        // Missing CPU samples draw the worker curve without blue CPU pixels.
+        let no_cpu = system_sparkline(&[(None, 0.2), (None, 0.2)], None, 60, 30, 1.);
+        let pixels = no_cpu.as_slice();
+        assert!(
+            pixels
+                .iter()
+                .any(|p| p.a > 200 && p.r > p.b.saturating_add(80) && p.g > p.b.saturating_add(40)),
+            "expected worker pixels when CPU readings are unavailable"
+        );
+        assert!(
+            !pixels
+                .iter()
+                .any(|p| p.a > 200 && p.b > p.r.saturating_add(80)),
+            "unexpected CPU pixels when CPU readings are None"
         );
     }
 }

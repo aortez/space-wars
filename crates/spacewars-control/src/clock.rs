@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 pub const CLOCK_STATE_COMMAND: &str = "clock state";
 pub const CLOCK_TRIGGER_COMMAND: &str = "clock trigger";
 pub const CLOCK_MESSAGE_COMMAND: &str = "clock message";
-pub const CLOCK_STATE_SCHEMA_VERSION: u32 = 32;
+pub const CLOCK_STATE_SCHEMA_VERSION: u32 = 34;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockEventInfo {
@@ -127,6 +127,7 @@ pub struct ClockState {
     #[serde(default)]
     pub grass: Option<engine_common::ClockGrassState>,
     #[serde(default)]
+    pub snow: Option<engine_common::ClockSnowState>,
     pub rain: Option<engine_common::ClockRainState>,
     #[serde(default)]
     pub aquarium: Option<engine_common::ClockAquariumState>,
@@ -538,6 +539,7 @@ mod tests {
             digit_slide: None,
             cell_swap: None,
             grass: None,
+            snow: None,
             rain: None,
             aquarium: None,
             slot_machine: None,
@@ -583,6 +585,8 @@ mod tests {
             budget: ClockArenaPopulation::new(4, 4),
         };
         state.arena = Some(ClockArenaState {
+            evergreen: None,
+            additional_evergreens: Vec::new(),
             accounting: ClockArenaAccounting {
                 claims: 3,
                 residents: 2,
@@ -1529,6 +1533,7 @@ mod tests {
             position_milli: [10_000, 120_000],
             facing_right: true,
             target: Some([2, 1, 0]),
+            treetop_body: None,
             ground_target_milli: None,
             ground_visits: 0,
             pecks: 0,
@@ -1619,6 +1624,7 @@ mod tests {
             position_milli: [10_000 * i32::from(member), 120_000],
             facing_right: true,
             target: None,
+            treetop_body: None,
             ground_target_milli: None,
             ground_visits: 0,
             pecks: 0,

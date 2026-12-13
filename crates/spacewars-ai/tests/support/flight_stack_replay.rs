@@ -67,13 +67,13 @@ pub fn drive_archived_trace(
             && archived
                 .is_none_or(|archived| archived.action != Some(decision.action) || archived != step)
         {
-            // The first difference is this host's math library parting from
-            // the recording host's; from here the flight is held to the
-            // tolerances.
+            // The first difference is where this host's math library or
+            // inference implementation parts from the recording host's; from
+            // here the flight is held to the tolerances.
             exact = false;
             eprintln!(
-                "tick {tick}: this host's math library does not reproduce the archived \
-                 inference ({:?} against the archived {:?}); holding the flight to the \
+                "tick {tick}: inference does not reproduce the archived action \
+                 ({:?} against the archived {:?}); holding the flight to the \
                  tolerances",
                 decision.action,
                 archived.and_then(|step| step.action)

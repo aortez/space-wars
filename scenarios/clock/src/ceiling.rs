@@ -51,7 +51,7 @@ pub(crate) fn compatible_event(kind: engine_common::ClockEventKind) -> bool {
     match kind {
         Meltdown | Aquarium | Tanks | Chess => false,
         Falling | ColorCycle | Explosion | Duck | Marquee | DigitSlide | Rain | Crow | CellSwap
-        | Grass | SlotMachine | Spider | Coins => true,
+        | Grass | SlotMachine | Spider | Coins | Snow | Evergreen => true,
     }
 }
 impl Ceiling {
@@ -152,10 +152,10 @@ impl Ceiling {
         [
             (
                 layout.bounds_min.x + layout.frame_width,
-                layout.face_origin.x - 2.0,
+                layout.face_origin.x - 2.0 * layout.room_unit(),
             ),
             (
-                -layout.face_origin.x + 2.0,
+                -layout.face_origin.x + 2.0 * layout.room_unit(),
                 layout.bounds_max.x - layout.frame_width,
             ),
         ]

@@ -80,7 +80,7 @@ fn on_layer(frame: &RenderFrame, z: i32) -> Vec<&RenderPrimitive> {
 
 /// The string's own primitives, drawn alone.
 fn string(layout: Layout) -> Vec<RenderPrimitive> {
-    let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, CAMERA_HEIGHT));
+    let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, layout.room_height()));
     render(&mut frame, layout, 1.0, 0.0);
     on_layer(&frame, LIGHTS_LAYER)
         .into_iter()
@@ -246,7 +246,7 @@ fn nothing_of_the_string_touches_the_canopy_where_its_holes_open() {
         let clip = hang(layout).pins[0].y + clip_radius(layout);
         assert!((top - clip).abs() < 1e-3, "{aspect}: {top} against {clip}");
         assert!(top < layout.canopy_y, "{aspect}: {top}");
-        let mut hatch = RenderFrame::new(Camera2::new(RenderPoint::ZERO, CAMERA_HEIGHT));
+        let mut hatch = RenderFrame::new(Camera2::new(RenderPoint::ZERO, layout.room_height()));
         super::super::spider::render_hatch(&mut hatch, layout);
         let hatch = on_layer(&hatch, ARENA_LAYER);
         assert!(!hatch.is_empty());
@@ -415,7 +415,7 @@ fn a_flash_lights_a_fading_string_as_it_lights_the_whole_one() {
     let layout = Layout::new(800.0 / 480.0);
     // The string as the frame shows it once the room's flash has lit it.
     let lit = |opacity: f32, flash: f32| {
-        let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, CAMERA_HEIGHT));
+        let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, layout.room_height()));
         render(&mut frame, layout, opacity, flash);
         super::super::lightning::flash(&mut frame, flash);
         on_layer(&frame, LIGHTS_LAYER)

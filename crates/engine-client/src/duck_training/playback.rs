@@ -19,6 +19,11 @@ use std::{
     time::Duration,
 };
 
+/// Inspector polls advance up to 250 ms at 4× speed (60 physics ticks), with
+/// extra headroom so uncached 4× playback stays ahead across 100 ms polls.
+const BUFFER_TICKS: usize = 96;
+const DECISION_BUFFER: usize = BUFFER_TICKS.div_ceil(DECISION_TICKS as usize);
+
 /// Each displayed visit reads its own genome and works a few decisions ahead.
 /// Dropping the receiver stops the worker when the operator switches replays.
 fn trace(
@@ -78,7 +83,7 @@ impl Playback {
             ..source.case
         };
         let episode = DuckEpisode::new(case, DuckDriver::External)?;
-        let (tx, receiver) = mpsc::sync_channel(8);
+        let (tx, receiver) = mpsc::sync_channel(DECISION_BUFFER);
         let replay = source.clone();
         thread::Builder::new()
             .name("duck-replay-brain".into())
@@ -88,7 +93,16 @@ impl Playback {
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Self {
+        Ok(Self::from_receiver(source, case, episode, receiver))
+    }
+
+    fn from_receiver(
+        source: Arc<Replay>,
+        case: DuckCase,
+        episode: DuckEpisode,
+        receiver: Receiver<Result<Option<Decision>, String>>,
+    ) -> Self {
+        Self {
             source,
             case,
             episode,
@@ -99,7 +113,7 @@ impl Playback {
             error: None,
             terminal_time: Duration::ZERO,
             shown_inspection: None,
-        })
+        }
     }
 
     pub fn matches(&self, source: &Replay) -> bool {
@@ -233,5 +247,69 @@ impl Playback {
             ),
             image,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_agent::duck_recipe::{self, Visit};
+    use engine_common::{ClockDuckCoursePattern, ClockDuckOutcome};
+    use scenario_clock::duck_training::DuckProgress;
+    use std::sync::mpsc::TrySendError;
+
+    #[test]
+    fn decision_buffer_covers_a_full_4x_poll_without_replenishment() {
+        // Cover at least one full 250 ms elapsed cap at 4× (60 physics ticks).
+        assert!(DECISION_BUFFER * DECISION_TICKS as usize >= 60);
+
+        let case = DuckCase {
+            pattern: ClockDuckCoursePattern::Platforms,
+            entrance_right: false,
+            ..DuckCase::seeded(1)
+        };
+        let ticks = 120_u64;
+        let progress = DuckProgress {
+            tick: ticks,
+            outcome: Some(ClockDuckOutcome::TimedOut),
+            ..Default::default()
+        };
+        let visit = Visit {
+            case,
+            reference: None,
+            progress,
+            score: duck_recipe::Score::of(progress),
+            invalid_decisions: 0,
+            decision_ticks: DECISION_TICKS,
+            controls: vec![
+                DuckControls::default();
+                ticks.div_ceil(u64::from(DECISION_TICKS)) as usize
+            ],
+        };
+        let mut value = serde_json::to_value(&visit).unwrap();
+        let obj = value.as_object_mut().unwrap();
+        obj.insert("generation".into(), serde_json::json!(1));
+        obj.insert("genome_id".into(), serde_json::json!("a".repeat(64)));
+        let replay: Arc<Replay> = Arc::new(serde_json::from_value(value).unwrap());
+
+        // Prefill the exact production channel capacity and verify a full
+        // 60-tick poll (250 ms at 4×) drains without stalling or refilling.
+        let (tx, rx) = mpsc::sync_channel(DECISION_BUFFER);
+        for _ in 0..DECISION_BUFFER {
+            tx.try_send(Ok(None)).unwrap();
+        }
+        assert!(matches!(tx.try_send(Ok(None)), Err(TrySendError::Full(_))));
+
+        let episode = DuckEpisode::new(case, DuckDriver::External).unwrap();
+        let mut player = Playback::from_receiver(replay, case, episode, rx);
+        for tick in 0..60 {
+            assert!(
+                player.ready(),
+                "playback stalled at tick {tick} before completing a 60-tick 4× poll"
+            );
+            player.step();
+        }
+        assert_eq!(player.error, None);
+        assert_eq!(player.episode.progress().tick, 60);
     }
 }

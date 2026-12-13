@@ -7,6 +7,39 @@
 use super::*;
 use std::cmp::Reverse;
 
+/// Garden Lab's seed, and the tick its conifer is saved at.
+pub const GROWN_SEED: u64 = 42;
+pub const GROWN_TICK: u64 = 600;
+
+pub const GROWN_CONIFER: &str = include_str!("../../assets/grown-conifer.json");
+
+/// The saved conifer.
+pub fn grown_conifer() -> Established {
+    serde_json::from_str(GROWN_CONIFER).expect("the saved conifer")
+}
+
+/// Fallen pieces still use their original growth cells until all their
+/// tissue dies. Return the spent organisms and the tissue to retire, so
+/// the host can keep the physical wood without reserving those cells.
+pub fn withered_fragments(
+    o: &Observation,
+    fragments: impl IntoIterator<Item = OrganismId>,
+) -> (BTreeSet<OrganismId>, Vec<TissueId>) {
+    let mut withered: BTreeSet<_> = fragments.into_iter().collect();
+    for t in &o.tissues {
+        if t.health > 0 {
+            withered.remove(&t.organism);
+        }
+    }
+    let gone = o
+        .tissues
+        .iter()
+        .filter(|t| withered.contains(&t.organism))
+        .map(|t| t.id)
+        .collect();
+    (withered, gone)
+}
+
 /// Tree policy version 1.
 pub const POLICY: u64 = 0x7472_6565_0000_0001;
 /// The most empty cells a host measures light at per decision: one lighting
@@ -158,6 +191,79 @@ pub struct Whole {
     pub balance: Option<Balance>,
 }
 
+/// Maintenance and growth slow together. Dim crowns still collect light
+/// between charges. Dormant crowns close and draw only on stored energy.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Metabolism {
+    #[default]
+    Active,
+    Dim(u64),
+    Dormant,
+}
+impl Metabolism {
+    /// Ten or fewer full charges during 4,800 dark steps.
+    const DORMANT_INTERVAL: u64 = 512;
+
+    pub(super) fn charge(self, tick: u64) -> bool {
+        match self {
+            Self::Active => true,
+            Self::Dim(interval) => tick.is_multiple_of(interval),
+            Self::Dormant => tick.is_multiple_of(Self::DORMANT_INTERVAL),
+        }
+    }
+}
+
+impl Whole {
+    /// Use the same current exposures in growth decisions and in the
+    /// runtime, which assesses each live connected component separately.
+    pub(super) fn sample(&mut self, c: &Config, t: &Tissue, e: Exposure) {
+        add(&mut self.stores, t.stores);
+        add(&mut self.upkeep, c.maintenance(t.role, t.size));
+        let size = u64::from(t.size);
+        match t.role {
+            Role::Root if e.dirt_contact => {
+                for (i, fraction) in [e.nutrients, e.water].into_iter().enumerate() {
+                    self.intake[i] +=
+                        c.root_intake_per_size[i] * size * u64::from(fraction.min(1000)) / 1000;
+                }
+            }
+            Role::Shoot => {
+                self.intake[2] +=
+                    c.shoot_energy_per_size * size * u64::from(e.light.min(1000)) / 1000;
+                self.needles = self.needles.saturating_add(1);
+                self.shaded = self
+                    .shaded
+                    .saturating_add(u16::from(e.light < c.local_light_threshold));
+            }
+            Role::Wood => self.wood = self.wood.saturating_add(1),
+            _ => {}
+        }
+    }
+
+    /// Local shadows still cost individual needles. Only an energy deficit
+    /// across most of a rooted crown slows the whole tree. Losing root
+    /// supply or the last full charge ends rest, so darkness can still kill.
+    pub(super) fn metabolism(&self) -> Metabolism {
+        if self.wood == 0
+            || self.shaded <= self.needles / 2
+            || self.intake[0] == 0
+            || self.intake[1] == 0
+            || self.intake[2] >= self.upkeep[2]
+            || self.stores[2] < self.upkeep[2]
+        {
+            Metabolism::Active
+        } else if self.shaded == self.needles || self.intake[2] == 0 {
+            Metabolism::Dormant
+        } else {
+            // Budget half the available light for rebuilding reserves.
+            // Powers of two keep charge boundaries aligned as light varies.
+            let steps = self.upkeep[2].div_ceil(self.intake[2]);
+            let interval = steps.saturating_mul(2).min(Metabolism::DORMANT_INTERVAL);
+            Metabolism::Dim(interval.next_power_of_two())
+        }
+    }
+}
+
 /// The most a load reads, in thousandths of the safe load: ten times it.
 pub const MAX_LOAD: u16 = 10_000;
 
@@ -234,6 +340,9 @@ pub struct Point {
     pub bare_ticks: u32,
     /// A living needle's light this tick; `None` for every other point.
     pub light: Option<u16>,
+    /// For a branch tip, light one cell above its next outward step.
+    /// None if the site is blocked or was not measured this tick.
+    pub extension_light: Option<u16>,
     /// Living needles, their foliage and dead tissue from this point outward,
     /// itself included.
     pub needles_beyond: u16,
@@ -670,8 +779,8 @@ impl Tree {
             .min()
     }
 
-    /// Empty air cells beside the tree's living wood and roots, to measure
-    /// light at before planning. Beyond `MAX_PROBES` the set rotates with the
+    /// Empty air cells beside living wood and roots, plus the needle sites
+    /// above branch extensions. Beyond `MAX_PROBES` the set rotates with the
     /// tick, so every cell is measured within a few decisions.
     pub fn probes(&self, o: &Observation, env: &impl Environment) -> Vec<[i32; 2]> {
         rotate(
@@ -688,6 +797,9 @@ impl Tree {
             .own(o)
             .filter(|t| t.health > 0 && matches!(t.role, Role::Wood | Role::Root))
         {
+            if let Some(needle) = self.extension_needle(t, env, |c| occupied.contains(c)) {
+                cells.insert(needle);
+            }
             for delta in self.steps() {
                 let Some(cell) = step(t.cell, delta) else {
                     continue;
@@ -701,6 +813,34 @@ impl Tree {
             }
         }
         cells
+    }
+
+    /// The next needle on a horizontal branch sits diagonally from its
+    /// current tip, outside the four cells that can grow this tick.
+    fn extension_needle(
+        &self,
+        t: &Tissue,
+        env: &impl Environment,
+        occupied: impl Fn(&[i32; 2]) -> bool,
+    ) -> Option<[i32; 2]> {
+        if t.role != Role::Wood || t.health == 0 {
+            return None;
+        }
+        let side = self.frame(t.cell)[1].signum();
+        if side == 0 {
+            return None;
+        }
+        let wood = step(t.cell, self.side().map(|v| v * side))?;
+        let needle = step(wood, self.up)?;
+        for (cell, role) in [(wood, Role::Wood), (needle, Role::Shoot)] {
+            if occupied(&cell)
+                || !env.support_valid(Some(self.support), cell)
+                || !env.space_available(cell, role, self.traits.size(role))
+            {
+                return None;
+            }
+        }
+        Some(needle)
     }
 
     /// Every point's view, in tissue order.
@@ -781,6 +921,9 @@ impl Tree {
                     shortage_ticks: t.shortage_ticks,
                     bare_ticks: t.bare_ticks,
                     light,
+                    extension_light: self
+                        .extension_needle(t, env, |c| holders.contains_key(c))
+                        .and_then(|cell| senses.light(cell)),
                     needles_beyond,
                     foliage_beyond,
                     dead_beyond,
@@ -850,37 +993,17 @@ impl Tree {
                 continue;
             }
             let [height, _] = self.frame(t.cell);
-            let size = u64::from(t.size);
-            add(&mut whole.stores, t.stores);
+            whole.sample(c, t, exposure[&t.id]);
             add(
                 &mut whole.capacity,
                 scaled(c.capacity_per_size[t.role.index()], t.size),
             );
-            add(&mut whole.upkeep, c.maintenance(t.role, t.size));
-            let e = exposure[&t.id];
-            // The runtime's own intake rules, from this tick's exposures.
-            match t.role {
-                Role::Root if e.dirt_contact => {
-                    for (i, fraction) in [e.nutrients, e.water].into_iter().enumerate() {
-                        whole.intake[i] +=
-                            c.root_intake_per_size[i] * size * u64::from(fraction.min(1000)) / 1000;
-                    }
-                }
-                Role::Shoot => {
-                    whole.intake[2] +=
-                        c.shoot_energy_per_size * size * u64::from(e.light.min(1000)) / 1000;
-                }
-                _ => {}
-            }
             whole.short = whole.short.saturating_add(u16::from(t.shortage_ticks > 0));
             match t.role {
                 Role::Shoot => {
-                    whole.needles = whole.needles.saturating_add(1);
                     whole.foliage = whole.foliage.saturating_add(t.size);
-                    whole.shaded = whole.shaded.saturating_add(u16::from(t.shade_ticks > 0));
                 }
                 Role::Wood => {
-                    whole.wood = whole.wood.saturating_add(1);
                     whole.height = whole.height.max(height);
                 }
                 Role::Cone => whole.cones = whole.cones.saturating_add(1),
@@ -926,6 +1049,15 @@ impl Tree {
             };
         }
         let (shape, views) = self.survey(o, env, senses);
+        if views.first().is_some_and(|v| {
+            let metabolism = v.whole.metabolism();
+            metabolism == Metabolism::Dormant || !metabolism.charge(o.tick + 1)
+        }) {
+            return Round {
+                waiting: Some(Limit::Cadence),
+                ..Round::default()
+            };
+        }
         let bids: Vec<Bid> = views.iter().map(|view| brain.bid(view)).collect();
         let mut order: Vec<usize> = (0..views.len()).collect();
         order.sort_by_key(|&i| (Reverse(bids[i].priority), views[i].point.tissue));
@@ -1391,7 +1523,7 @@ const UP: usize = 0;
 const DOWN: usize = 1;
 const SIDES: [usize; 2] = [2, 3];
 /// A needle's full size: the runtime matures shoots to size three.
-const MATURE: u16 = 3;
+pub const MATURE: u16 = 3;
 
 fn grow(role: Role, priority: i16, ranking: Vec<usize>) -> Bid {
     Bid {
@@ -1423,9 +1555,16 @@ impl Conifer {
         w.intake[r] < w.upkeep[r] + w.upkeep[r] / 8 + 2
     }
 
-    /// Energy intake less upkeep this tick.
+    /// Forecast the energy surplus per step at the current light.
+    /// A dim crown gathers light between bills. Counting the entire bill
+    /// against one step of income would prevent even a full tree ripening
+    /// a cone. The runtime still charges every unit before buying growth.
     fn net(w: &Whole) -> i64 {
-        w.intake[2] as i64 - w.upkeep[2] as i64
+        let upkeep = match w.metabolism() {
+            Metabolism::Dim(interval) => w.upkeep[2].div_ceil(interval),
+            _ => w.upkeep[2],
+        };
+        w.intake[2] as i64 - upkeep as i64
     }
 
     /// The surplus the tree keeps before it builds wood it will not need yet.
@@ -1433,10 +1572,14 @@ impl Conifer {
         6 + w.upkeep[2] as i64 / 4
     }
 
+    fn stores_half_full(w: &Whole) -> bool {
+        (0..3).all(|r| w.stores[r] * 2 >= w.capacity[r])
+    }
+
     /// More than the tree can use: energy coming in beyond upkeep, and every
     /// store at least half full.
     fn plenty(w: &Whole) -> bool {
-        Self::net(w) > 0 && (0..3).all(|r| w.stores[r] * 2 >= w.capacity[r])
+        Self::net(w) > 0 && Self::stores_half_full(w)
     }
 
     /// Open candidates for this role, brightest first.
@@ -1662,8 +1805,17 @@ impl Conifer {
                 && c.light.is_none_or(|l| l >= self.needle_light / 2)
         });
         let mut options = Vec::new();
-        // A strained tree's tips reach no further.
-        if let Some(out) = extend.filter(|_| Self::net(w) >= 3 && !self.strained(w)) {
+        // The host rotates its probes. An unmeasured step is still a
+        // possible way out of shade, but wait for a reading to pay for it.
+        // At full reach the branch also needs light for its last needle.
+        let last = p.across.abs() == reach - 1;
+        let lit = p.extension_light.is_some_and(|l| l >= self.needle_light);
+        if let Some(out) = extend.filter(|&i| {
+            view.candidates[i].light.is_some()
+                && (!last || lit)
+                && Self::net(w) >= 3
+                && !self.strained(w)
+        }) {
             // Lower tiers first, so they stay wider than the tiers above.
             let lower = (self.max_height - p.height).clamp(0, 50) as i16;
             options.push(grow(Role::Wood, 300 + lower, vec![out]));
@@ -1688,8 +1840,15 @@ impl Conifer {
         // as it was, so a tip shed from under the plant would grow back at
         // once and pay for its wood again each time.
         let up = &view.candidates[UP];
+        // While the whole crown is dim, an otherwise healthy tip at full
+        // reach can wait for daylight. Judge local shade again once the
+        // tree is active, or sooner if any store drops below half.
+        let wait = p.across.abs() == reach
+            && p.health == 100
+            && Self::stores_half_full(w)
+            && matches!(w.metabolism(), Metabolism::Dim(_));
         let dark = up.holder.is_some_and(|h| h != Holder::Other)
-            || up.light.is_some_and(|l| l < self.needle_light);
+            || (!wait && up.light.is_some_and(|l| l < self.needle_light));
         if options.is_empty()
             && tip
             && extend.is_none()
@@ -1761,8 +1920,8 @@ impl TreeBrain for Conifer {
     }
 }
 
-/// Encoder version 3, which adds the tree's balance to version 2's cones and
-/// offspring. A view encodes as `COMMON` features of the tree and the point,
+/// Encoder version 4 adds the light above a branch's next outward step.
+/// A view encodes as `COMMON` features of the tree and the point,
 /// then `PER_CANDIDATE` features for each of the four candidates in view
 /// order, then `BALANCE` features of the tree's balance and the point's hold.
 /// Values lie in -1..=1. A reading the world did not take encodes as zero
@@ -1770,8 +1929,8 @@ impl TreeBrain for Conifer {
 /// straight. A lean, and the center's offset across, read both as their size
 /// and toward the point's side, since the point's own place reads only as its
 /// distance across: a root reads the tree leaning away from it as negative.
-pub const ENCODER: u32 = 3;
-pub const COMMON: usize = 45;
+pub const ENCODER: u32 = 4;
+pub const COMMON: usize = 47;
 pub const PER_CANDIDATE: usize = 17;
 pub const BALANCE: usize = 16;
 pub const INPUTS: usize = COMMON + 4 * PER_CANDIDATE + BALANCE;
@@ -1818,7 +1977,7 @@ pub fn encode(view: &View) -> [f32; INPUTS] {
     x.push(scale(w.depth as f32, 16.0));
     x.push(fraction(u64::from(w.cones), u64::from(w.max_cones)));
     x.push(fraction(u64::from(w.offspring), u64::from(w.max_offspring)));
-    // The point: 27 features.
+    // The point: 29 features.
     for kind in KINDS {
         x.push(flag(p.kind == kind));
     }
@@ -1848,6 +2007,8 @@ pub fn encode(view: &View) -> [f32; INPUTS] {
     x.push(p.target.map_or(0.0, |target| {
         fraction(p.development.iter().sum(), target.iter().sum())
     }));
+    x.push(flag(p.extension_light.is_some()));
+    x.push(p.extension_light.map_or(0.0, per_mille));
     // Each candidate: 17 features.
     for c in &view.candidates {
         for holder in [

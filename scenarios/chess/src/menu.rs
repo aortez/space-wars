@@ -24,7 +24,7 @@ mod tests;
 use std::time::Duration;
 
 use engine_chess::Color;
-use engine_chess_save::TimeControl;
+use engine_chess_save::{TimeControl, station::Preset};
 use engine_common::RenderPoint;
 
 use crate::keys::{Button, Buttons, Keys};
@@ -43,6 +43,10 @@ pub enum Page {
     Watch,
     /// The question before a new game replaces the saved one.
     Replace,
+    Station,
+    Invitation,
+    ReplaceStation,
+    SavedStation,
 }
 
 /// What the menu knows of the saved game as it opens.
@@ -83,20 +87,12 @@ impl Mode {
 /// The time controls of a new game for people, in the order that its Time
 /// row offers them: none, then from the fastest.
 pub const TIMES: [Option<TimeControl>; 5] = [
-    None,
-    Some(timed(3, 2)),
-    Some(timed(5, 3)),
-    Some(timed(10, 5)),
-    Some(timed(15, 10)),
+    Preset::Off.control(),
+    Preset::ThreePlusTwo.control(),
+    Preset::FivePlusThree.control(),
+    Preset::TenPlusFive.control(),
+    Preset::FifteenPlusTen.control(),
 ];
-
-/// `minutes` for each player, and `seconds` more with each of their moves.
-const fn timed(minutes: u64, seconds: u64) -> TimeControl {
-    TimeControl {
-        base: Duration::from_secs(minutes * 60),
-        increment: Duration::from_secs(seconds),
-    }
-}
 
 /// What the menu's pages have chosen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,11 +179,23 @@ pub enum Row {
     Retry,
     /// Goes back a page.
     Back,
+    StationNew,
+    StationGame,
+    Opponent,
+    StationPlayer,
+    Invite,
+    Invitation,
+    Accept,
+    Decline,
+    CancelInvite,
+    ResumeStation,
+    CloseStation,
+    RetryStation,
 }
 
 impl Row {
     /// Every row, in the order of the enum.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 26] = [
         Self::Continue,
         Self::NewGame,
         Self::Watch,
@@ -202,13 +210,32 @@ impl Row {
         Self::Replace,
         Self::Retry,
         Self::Back,
+        Self::StationNew,
+        Self::StationGame,
+        Self::Opponent,
+        Self::StationPlayer,
+        Self::Invite,
+        Self::Invitation,
+        Self::Accept,
+        Self::Decline,
+        Self::CancelInvite,
+        Self::ResumeStation,
+        Self::CloseStation,
+        Self::RetryStation,
     ];
 
     /// Whether the row holds a choice, which Left and Right change.
     pub fn is_choice(self) -> bool {
         matches!(
             self,
-            Self::Mode | Self::Side | Self::Level | Self::Time | Self::White | Self::Black
+            Self::Mode
+                | Self::Side
+                | Self::Level
+                | Self::Time
+                | Self::White
+                | Self::Black
+                | Self::Opponent
+                | Self::StationPlayer
         )
     }
 }
@@ -216,6 +243,7 @@ impl Row {
 /// What the menu has chosen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pick {
+    Station(StationChoice),
     /// The game under the menu, to go back to.
     Close,
     /// A new game, played by these players and timed so, if it is.
@@ -226,10 +254,59 @@ pub(crate) enum Pick {
     Retry,
 }
 
+/// All network effects stay with the client. The menu sends one choice,
+/// tied to the invitation or game visible when the player confirmed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StationChoice {
+    Invite {
+        opponent: usize,
+        player: Player,
+        side: Color,
+        time: Preset,
+        replace: bool,
+    },
+    Accept {
+        request: u64,
+        player: Player,
+        replace: bool,
+    },
+    Decline(u64),
+    Resume(u64),
+    Close,
+    Retry,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StationGame {
+    pub id: u64,
+    pub opponent: String,
+    pub local: Color,
+    /// A finished game has no next turn.
+    pub turn: Option<Color>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Stations {
+    pub peers: Vec<String>,
+    pub saved: Option<StationGame>,
+    pub replace: bool,
+    pub incoming: Option<(u64, String, Color, Preset, Player)>,
+    pub sent: Option<(u64, String)>,
+    pub accepting: bool,
+    pub active: bool,
+    pub apart: bool,
+    pub failed: bool,
+    pub error: Option<String>,
+}
+
 /// The menu: the page shown, while it is open, the row the cursor is on and
 /// what the pages have chosen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Menu {
+    pub(crate) stations: Stations,
+    pub(crate) opponent: usize,
+    pub(crate) station_player: Player,
+    confirming: Option<StationChoice>,
     page: Option<Page>,
     focus: Row,
     /// Whether the menu was opened over a game that it may go back to.
@@ -245,6 +322,10 @@ impl Menu {
     /// let go before it acts.
     pub(crate) fn new(open: bool, saved: Saved) -> Self {
         let mut menu = Self {
+            stations: Stations::default(),
+            opponent: 0,
+            station_player: Player::Human,
+            confirming: None,
             page: None,
             focus: Row::NewGame,
             over_game: false,
@@ -286,9 +367,31 @@ impl Menu {
         match self.page {
             None => Vec::new(),
             Some(Page::Entry) => {
+                let net = &self.stations;
+                if net.active {
+                    let mut rows = vec![Row::BackToGame];
+                    if net.failed {
+                        rows.push(Row::RetryStation);
+                    } else if net.apart {
+                        rows.push(Row::ResumeStation);
+                    }
+                    rows.push(Row::CloseStation);
+                    return rows;
+                }
+                if net.sent.is_some() {
+                    return if net.failed {
+                        vec![Row::RetryStation]
+                    } else if net.accepting {
+                        vec![Row::Back]
+                    } else {
+                        vec![Row::CancelInvite]
+                    };
+                }
                 let saved = self.saved;
                 let rows = [
                     (Row::Continue, saved.can_continue),
+                    (Row::StationGame, net.saved.is_some()),
+                    (Row::Invitation, net.incoming.is_some()),
                     (Row::NewGame, true),
                     (Row::Watch, true),
                     (Row::Retry, saved.failed),
@@ -298,17 +401,36 @@ impl Menu {
                     .filter_map(|(row, shown)| shown.then_some(row))
                     .collect()
             }
-            Some(Page::NewGame) => match self.setup.mode {
-                Mode::OnePlayer => vec![
-                    Row::Mode,
-                    Row::Side,
-                    Row::Level,
-                    Row::Time,
-                    Row::Start,
-                    Row::Back,
-                ],
-                Mode::TwoPlayers => vec![Row::Mode, Row::Time, Row::Start, Row::Back],
-            },
+            Some(Page::Station) => vec![
+                Row::Opponent,
+                Row::Side,
+                Row::StationPlayer,
+                Row::Time,
+                Row::Invite,
+                Row::Back,
+            ],
+            Some(Page::Invitation) => {
+                vec![Row::StationPlayer, Row::Accept, Row::Decline, Row::Back]
+            }
+            Some(Page::SavedStation) => vec![Row::ResumeStation, Row::Back],
+            Some(Page::ReplaceStation) => vec![Row::Replace, Row::Back],
+            Some(Page::NewGame) => {
+                let mut rows = match self.setup.mode {
+                    Mode::OnePlayer => vec![
+                        Row::Mode,
+                        Row::Side,
+                        Row::Level,
+                        Row::Time,
+                        Row::Start,
+                        Row::Back,
+                    ],
+                    Mode::TwoPlayers => vec![Row::Mode, Row::Time, Row::Start, Row::Back],
+                };
+                if !self.stations.peers.is_empty() && self.stations.incoming.is_none() {
+                    rows.insert(1, Row::StationNew);
+                }
+                rows
+            }
             Some(Page::Watch) => vec![Row::White, Row::Black, Row::Start, Row::Back],
             Some(Page::Replace) => vec![Row::Replace, Row::Back],
         }
@@ -318,7 +440,15 @@ impl Menu {
     /// the question before a replacement, why it asks.
     pub fn lines(&self) -> usize {
         match self.page {
-            Some(Page::Replace) => 2,
+            Some(Page::Invitation | Page::SavedStation) => 3,
+            Some(Page::Entry)
+                if self.stations.sent.is_some()
+                    || self.stations.active
+                    || self.stations.error.is_some() =>
+            {
+                2
+            }
+            Some(Page::Replace | Page::ReplaceStation) => 2,
             _ => 1,
         }
     }
@@ -333,7 +463,7 @@ impl Menu {
         match self.page {
             None => false,
             Some(Page::Entry) => self.over_game,
-            Some(Page::NewGame | Page::Watch | Page::Replace) => true,
+            Some(_) => true,
         }
     }
 
@@ -431,8 +561,101 @@ impl Menu {
         }
     }
 
+    pub fn stations(&self) -> &Stations {
+        &self.stations
+    }
+
+    pub(crate) fn refresh(&mut self, next: Stations) {
+        if self.stations == next {
+            return;
+        }
+        let changed = self.stations.peers != next.peers
+            || self.stations.incoming != next.incoming
+            || self.stations.saved != next.saved;
+        if self.stations.peers != next.peers {
+            self.opponent = 0;
+        }
+        self.stations = next;
+        let Some(page) = self.page else {
+            return;
+        };
+        let reviewing = matches!(
+            page,
+            Page::Station | Page::Invitation | Page::ReplaceStation | Page::SavedStation
+        );
+        if (changed && reviewing)
+            || self.stations.sent.is_some()
+            || !self.rows().contains(&self.focus)
+        {
+            self.show(Page::Entry, None);
+        }
+    }
+
+    pub(crate) fn entry(&mut self, saved: Saved) {
+        self.over_game = false;
+        self.saved = saved;
+        self.show(Page::Entry, None);
+    }
+
+    fn propose(&mut self, choice: StationChoice) -> Option<Pick> {
+        if self.stations.replace {
+            self.confirming = Some(choice);
+            self.show(Page::ReplaceStation, Some(Row::Back));
+            None
+        } else {
+            Some(Pick::Station(choice))
+        }
+    }
+
     fn confirm(&mut self) -> Option<Pick> {
         match self.focus {
+            Row::StationNew => self.show(Page::Station, None),
+            Row::StationGame => self.show(Page::SavedStation, None),
+            Row::Invitation => self.show(Page::Invitation, Some(Row::Back)),
+            Row::Invite => {
+                return self.propose(StationChoice::Invite {
+                    opponent: self.opponent,
+                    player: self.station_player,
+                    side: self.setup.side,
+                    time: [
+                        Preset::Off,
+                        Preset::ThreePlusTwo,
+                        Preset::FivePlusThree,
+                        Preset::TenPlusFive,
+                        Preset::FifteenPlusTen,
+                    ]
+                    .into_iter()
+                    .find(|t| t.control() == self.setup.time)?,
+                    replace: self.stations.replace,
+                });
+            }
+            Row::Accept => {
+                return self.propose(StationChoice::Accept {
+                    request: self.stations.incoming.as_ref()?.0,
+                    player: self.station_player,
+                    replace: self.stations.replace,
+                });
+            }
+            Row::Decline => {
+                return Some(Pick::Station(StationChoice::Decline(
+                    self.stations.incoming.as_ref()?.0,
+                )));
+            }
+            Row::CancelInvite => {
+                return Some(Pick::Station(StationChoice::Decline(
+                    self.stations.sent.as_ref()?.0,
+                )));
+            }
+            Row::Replace if self.page == Some(Page::ReplaceStation) => {
+                return self.confirming.take().map(Pick::Station);
+            }
+            Row::ResumeStation => {
+                return Some(Pick::Station(StationChoice::Resume(
+                    self.stations.saved.as_ref()?.id,
+                )));
+            }
+            Row::CloseStation => return Some(Pick::Station(StationChoice::Close)),
+            Row::RetryStation => return Some(Pick::Station(StationChoice::Retry)),
             Row::Continue => return Some(Pick::Continue),
             Row::NewGame => self.show(Page::NewGame, None),
             Row::Watch => self.show(Page::Watch, None),
@@ -458,7 +681,23 @@ impl Menu {
     /// Goes back a page, or back to the game from the first page.
     fn back(&mut self) -> Option<Pick> {
         match self.page? {
+            Page::Entry if self.stations.sent.is_some() => {
+                if !self.stations.accepting && !self.stations.failed {
+                    return Some(Pick::Station(StationChoice::Decline(
+                        self.stations.sent.as_ref()?.0,
+                    )));
+                }
+            }
             Page::Entry => return self.over_game.then_some(Pick::Close),
+            Page::Station => self.show(Page::NewGame, Some(Row::StationNew)),
+            Page::Invitation | Page::SavedStation => self.show(Page::Entry, None),
+            Page::ReplaceStation => {
+                if matches!(self.confirming.take(), Some(StationChoice::Accept { .. })) {
+                    self.show(Page::Invitation, Some(Row::Back));
+                } else {
+                    self.show(Page::Station, Some(Row::Invite));
+                }
+            }
             Page::NewGame => self.show(Page::Entry, Some(Row::NewGame)),
             Page::Watch => self.show(Page::Entry, Some(Row::Watch)),
             Page::Replace => self.show(Page::NewGame, Some(Row::Start)),
@@ -486,6 +725,22 @@ impl Menu {
     fn change(&mut self, row: Row, forward: bool) {
         let setup = &mut self.setup;
         match row {
+            Row::StationPlayer => {
+                self.station_player = turn(
+                    &[
+                        Player::Human,
+                        Player::Computer(Level::Easy),
+                        Player::Computer(Level::Normal),
+                        Player::Computer(Level::Hard),
+                    ],
+                    self.station_player,
+                    forward,
+                )
+            }
+            Row::Opponent => {
+                let n = self.stations.peers.len();
+                self.opponent = (self.opponent + if forward { 1 } else { n - 1 }) % n;
+            }
             Row::Mode => setup.mode = turn(&Mode::ALL, setup.mode, forward),
             Row::Side => setup.side = setup.side.opposite(),
             Row::Level => setup.level = turn(&Level::ALL, setup.level, forward),

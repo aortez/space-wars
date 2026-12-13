@@ -435,16 +435,8 @@ fn a_course_near_miss_uses_the_same_shared_climb_in_both_directions() {
         duck.face(direction);
         let r = duck.radius;
         duck.terrain.course.as_mut().unwrap().surfaces = vec![
-            planner::Surface {
-                start: 0.0,
-                end: r * 12.0,
-                height: 0.0,
-            },
-            planner::Surface {
-                start: r * 15.0,
-                end: duck.width,
-                height: r * 6.0,
-            },
+            planner::Surface::column(0.0, r * 12.0, 0.0),
+            planner::Surface::column(r * 15.0, duck.width, r * 6.0),
         ];
         for _ in 0..OPENING_TICKS {
             duck.step();

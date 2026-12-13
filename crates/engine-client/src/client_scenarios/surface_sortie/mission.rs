@@ -30,6 +30,7 @@ mod learned_transfer_matches;
 mod profiling;
 #[cfg(test)]
 mod recovery_tests;
+mod worker;
 
 pub(crate) const MATCH_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     id: "spacewars",
@@ -96,7 +97,22 @@ struct MaterialMissionClientScenario {
     /// Present when a seat's transfer and climb legs are flown by the
     /// learned stack.
     learned: Option<LearnedTransferHost>,
+    /// The bots' part of the next update, when it was sensed ahead.
+    sensed: Option<Sensed>,
 }
+
+/// What the bots sensed and decided for the update from `tick`, with that
+/// part of the update's timings.
+struct Sensed {
+    tick: u64,
+    actions: Vec<Action>,
+    sample: profiling::Sample,
+    elapsed: Duration,
+    /// The bots' HUD labels as they stood before sensing, which pictures of
+    /// `tick` keep showing.
+    labels: [String; 2],
+}
+
 impl MaterialMissionClientScenario {
     fn controller_name(&self, seat: usize) -> &'static str {
         if !self.bots[seat] {
@@ -117,248 +133,51 @@ impl MaterialMissionClientScenario {
             let identity = self.controller_name(seat);
             super::hud::append_controller_identity(frames, viewport, seat, identity);
             if self.bots[seat] {
-                let mut label = self.pilots[seat].label();
-                if let Some(line) = self.learned.as_ref().and_then(|host| host.label(seat)) {
-                    label = format!("{label} | {line}");
-                }
+                let label = match &self.sensed {
+                    Some(sensed) => sensed.labels[seat].clone(),
+                    None => self.bot_label(seat),
+                };
                 pilot_hud_for(frames, seat, &label);
             }
         }
     }
-}
-fn create(seed: u64, settings: &Settings, duel: bool, arena: bool) -> Box<dyn ClientScenario> {
-    let registration = match (duel, arena) {
-        (false, false) => &TRAVEL_REGISTRATION,
-        (true, false) => &TRAVEL_DUEL_REGISTRATION,
-        (false, true) => &ARENA_REGISTRATION,
-        (true, true) => &ARENA_DUEL_REGISTRATION,
-    };
-    create_with_seats(seed, settings, [duel, true], arena, registration)
-}
 
-/// The seats that the settings give to bots.
-fn bot_seats(settings: &Settings) -> [bool; 2] {
-    [
-        settings.spacewars.player_1_controller,
-        settings.spacewars.player_2_controller,
-    ]
-    .map(|controller| controller != engine_common::SpacewarsController::Human)
-}
-
-fn create_with_seats(
-    seed: u64,
-    settings: &Settings,
-    bots: [bool; 2],
-    arena: bool,
-    registration: &'static ScenarioRegistration,
-) -> Box<dyn ClientScenario> {
-    let state = if arena {
-        SurfaceSortieScenario::init_material_match(seed)
-    } else {
-        SurfaceSortieScenario::init_material_travel(seed, false)
-    };
-    Box::new(with_seats(state, seed, settings, bots, arena, registration))
-}
-
-/// A lab layout with the match's rules and controllers but no garrison, for
-/// training and evaluation worlds, whose frozen sets have none. The launcher
-/// offers only the standard layout.
-#[cfg(test)]
-fn create_layout_match(
-    seed: u64,
-    settings: &Settings,
-    layout: scenario_spacewars::surface_sortie::mission::ArenaLayout,
-) -> MaterialMissionClientScenario {
-    with_seats(
-        SurfaceSortieScenario::init_material_match_layout_without_garrison(seed, layout),
-        seed,
-        settings,
-        bot_seats(settings),
-        true,
-        &MATCH_REGISTRATION,
-    )
-}
-
-fn with_seats(
-    mut state: SurfaceSortieState,
-    seed: u64,
-    settings: &Settings,
-    bots: [bool; 2],
-    arena: bool,
-    registration: &'static ScenarioRegistration,
-) -> MaterialMissionClientScenario {
-    if arena {
-        let seconds = settings.spacewars_match.normalized().time_limit_seconds;
-        state.set_match_time_limit((seconds != 0).then(|| Duration::from_secs(seconds.into())));
-    }
-    state.set_asteroid_pressure(settings.material_combat.asteroids);
-    if settings.material_combat.loose_dirt {
-        state.enable_dirt_mode(settings.material_combat.dirt_mode);
-    }
-    let controllers = [
-        settings.spacewars.player_1_controller,
-        settings.spacewars.player_2_controller,
-    ];
-    let recovery_profiles = controllers.map(|controller| {
-        if registration.id == MATCH_REGISTRATION.id
-            && matches!(
-                controller,
-                engine_common::SpacewarsController::RecoveryBot
-                    | engine_common::SpacewarsController::LearnedFlightBot
-            )
-        {
-            MissionRecoveryProfile::SupportedHatchOrdinaryOffsetsV1
-        } else {
-            MissionRecoveryProfile::Standard
+    fn bot_label(&self, seat: usize) -> String {
+        let mut label = self.pilots[seat].label();
+        if let Some(line) = self.learned.as_ref().and_then(|host| host.label(seat)) {
+            label = format!("{label} | {line}");
         }
-    });
-    // The learned flight bot is the recovery bot with its transfer and climb
-    // legs flown by the retained v2 stack; the stack loads only when a seat
-    // uses it.
-    let learned_seats = controllers.map(|controller| {
-        registration.id == MATCH_REGISTRATION.id
-            && controller == engine_common::SpacewarsController::LearnedFlightBot
-    });
-    MaterialMissionClientScenario {
-        sortie: SurfaceSortieClientScenario::new(state),
-        bots,
-        recovery_profiles,
-        registration,
-        seed,
-        profile: profiling::Profile::default(),
-        evaluation: MissionEvaluator::new(2),
-        flag_value_shadow: FlagValueShadow::new(2),
-        surveys: LiveObjectivePlanner::new(2, OBSERVATION_WORK),
-        flag_surveys: controllers
-            .iter()
-            .any(|controller| {
-                matches!(
-                    controller,
-                    engine_common::SpacewarsController::ValueBot
-                        | engine_common::SpacewarsController::RecoveryBot
-                )
-            })
-            .then(|| FlagSurveyPlanner::new(2)),
-        pilots: std::array::from_fn(|seat| {
-            MissionBot::new(
-                if registration.id == MATCH_REGISTRATION.id {
-                    match controllers[seat] {
-                        engine_common::SpacewarsController::PlannerBot => MissionPolicy::Planner,
-                        engine_common::SpacewarsController::DestinationBot => {
-                            MissionPolicy::DestinationPlanner
-                        }
-                        engine_common::SpacewarsController::ValueBot
-                        | engine_common::SpacewarsController::RecoveryBot
-                        | engine_common::SpacewarsController::LearnedFlightBot => {
-                            MissionPolicy::ValuePlanner
-                        }
-                        _ => MissionPolicy::Legacy,
-                    }
-                } else {
-                    MissionPolicy::Legacy
-                },
-                BrainReset {
-                    actor: PlayerId::from_index(seat).unwrap(),
-                    episode_seed: seed,
-                },
-                settings.combat_breaks,
-            )
-            .with_recovery_profile(recovery_profiles[seat])
-            .with_hunt_clearance_handoff(
-                recovery_profiles[seat] == MissionRecoveryProfile::SupportedHatchOrdinaryOffsetsV1,
-            )
-            .with_learned_transfer(learned_seats[seat])
-        }),
-        learned: learned_seats
-            .contains(&true)
-            .then(|| LearnedTransferHost::new(2).expect("the retained learned flight stack")),
+        label
     }
-}
 
-fn create_match(
-    seed: u64,
-    settings: &Settings,
-    _: Viewport,
-    _: ScenarioStartMode,
-    _: &ScenarioAsset,
-) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
-    Ok(create_with_seats(
-        seed,
-        settings,
-        bot_seats(settings),
-        true,
-        &MATCH_REGISTRATION,
-    ))
-}
-/// The normal match without its garrison, for tests that replay or compare
-/// with matches that had none, or need every planet open to the bots.
-#[cfg(test)]
-fn create_match_without_garrison(
-    seed: u64,
-    settings: &Settings,
-    _: Viewport,
-    _: ScenarioStartMode,
-    _: &ScenarioAsset,
-) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
-    Ok(Box::new(with_seats(
-        SurfaceSortieScenario::init_material_match_without_garrison(seed),
-        seed,
-        settings,
-        bot_seats(settings),
-        true,
-        &MATCH_REGISTRATION,
-    )))
-}
-fn create_human(
-    seed: u64,
-    settings: &Settings,
-    _: Viewport,
-    _: ScenarioStartMode,
-    _: &ScenarioAsset,
-) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
-    Ok(create(seed, settings, false, false))
-}
-fn create_duel(
-    seed: u64,
-    settings: &Settings,
-    _: Viewport,
-    _: ScenarioStartMode,
-    _: &ScenarioAsset,
-) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
-    Ok(create(seed, settings, true, false))
-}
-fn create_arena_human(
-    seed: u64,
-    settings: &Settings,
-    _: Viewport,
-    _: ScenarioStartMode,
-    _: &ScenarioAsset,
-) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
-    Ok(create(seed, settings, false, true))
-}
-fn create_arena_duel(
-    seed: u64,
-    settings: &Settings,
-    _: Viewport,
-    _: ScenarioStartMode,
-    _: &ScenarioAsset,
-) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
-    Ok(create(seed, settings, true, true))
-}
-impl ClientScenario for MaterialMissionClientScenario {
-    fn registration(&self) -> &'static ScenarioRegistration {
-        self.registration
-    }
-    fn tick_model(&self) -> TickModel {
-        self.sortie.tick_model()
-    }
-    fn step(&mut self, actions: &[Action], dt: Duration) -> StepResult {
-        if dt.is_zero() || self.is_game_over() {
-            return self.sortie.step(&[], dt);
+    /// Senses the bots' next update ahead of it, so that the update itself
+    /// only steps the world. Nothing but an update changes what the bots
+    /// read, so they decide as they would at the update, and pictures of the
+    /// current tick show what they did before.
+    pub(super) fn sense_ahead(&mut self) {
+        if self.sensed.is_some() || self.is_game_over() {
+            return;
         }
+        let labels = std::array::from_fn(|seat| {
+            if self.bots[seat] {
+                self.bot_label(seat)
+            } else {
+                String::new()
+            }
+        });
+        self.sensed = Some(Sensed {
+            labels,
+            ..self.sense()
+        });
+    }
+
+    /// Reads each bot's sensors and decides its actions for the update from
+    /// the current tick, then advances the live planners.
+    fn sense(&mut self) -> Sensed {
         let started = Instant::now();
+        let tick = self.sortie.state.tick();
         let mut sample = profiling::Sample::default();
-        let mut actions = human_seat_actions(actions, self.bots);
+        let mut actions = Vec::new();
         for seat in (0..2).filter(|&seat| self.bots[seat]) {
             let site = self.pilots[seat].site_request();
             let clock = Instant::now();
@@ -448,10 +267,309 @@ impl ClientScenario for MaterialMissionClientScenario {
             );
         }
         sample.planning += clock.elapsed();
+        Sensed {
+            tick,
+            actions,
+            sample,
+            elapsed: started.elapsed(),
+            labels: Default::default(),
+        }
+    }
+}
+fn create(seed: u64, settings: &Settings, duel: bool, arena: bool) -> Box<dyn ClientScenario> {
+    let registration = match (duel, arena) {
+        (false, false) => &TRAVEL_REGISTRATION,
+        (true, false) => &TRAVEL_DUEL_REGISTRATION,
+        (false, true) => &ARENA_REGISTRATION,
+        (true, true) => &ARENA_DUEL_REGISTRATION,
+    };
+    create_with_seats(seed, settings, [duel, true], arena, registration)
+}
+
+/// The seats that the settings give to bots.
+fn bot_seats(settings: &Settings) -> [bool; 2] {
+    [
+        settings.spacewars.player_1_controller,
+        settings.spacewars.player_2_controller,
+    ]
+    .map(|controller| controller != engine_common::SpacewarsController::Human)
+}
+
+fn create_with_seats(
+    seed: u64,
+    settings: &Settings,
+    bots: [bool; 2],
+    arena: bool,
+    registration: &'static ScenarioRegistration,
+) -> Box<dyn ClientScenario> {
+    let state = if arena {
+        SurfaceSortieScenario::init_material_match(seed)
+    } else {
+        SurfaceSortieScenario::init_material_travel(seed, false)
+    };
+    Box::new(with_seats(state, seed, settings, bots, arena, registration))
+}
+
+/// A lab layout with the match's rules and controllers but no garrison, for
+/// training and evaluation worlds, whose frozen sets have none. The launcher
+/// offers only the standard layout.
+#[cfg(test)]
+fn create_layout_match(
+    seed: u64,
+    settings: &Settings,
+    layout: scenario_spacewars::surface_sortie::mission::ArenaLayout,
+) -> MaterialMissionClientScenario {
+    with_seats(
+        SurfaceSortieScenario::init_material_match_layout_without_garrison(seed, layout),
+        seed,
+        settings,
+        bot_seats(settings),
+        true,
+        &MATCH_REGISTRATION,
+    )
+}
+
+pub(super) fn tank_lab(
+    state: SurfaceSortieState,
+    seed: u64,
+    settings: &Settings,
+) -> Box<dyn ClientScenario> {
+    let bots = bot_seats(settings);
+    if !bots.contains(&true) {
+        let mut scenario = SurfaceSortieClientScenario::new(state);
+        scenario.tank_control_lab = true;
+        return Box::new(scenario);
+    }
+    let mut host = with_seats(
+        state,
+        seed,
+        settings,
+        bots,
+        false,
+        &TANK_CONTROL_REGISTRATION,
+    );
+    host.sortie.tank_control_lab = true;
+    for seat in (0..2).filter(|&seat| bots[seat]) {
+        let view = host.sortie.state.mission_observation(seat, None);
+        if let Some(tank) = view.tanks.iter().find(|tank| tank.station.is_some()) {
+            host.pilots[seat].request_tank_trip(tank.id);
+        }
+    }
+    Box::new(host)
+}
+
+fn with_seats(
+    mut state: SurfaceSortieState,
+    seed: u64,
+    settings: &Settings,
+    bots: [bool; 2],
+    arena: bool,
+    registration: &'static ScenarioRegistration,
+) -> MaterialMissionClientScenario {
+    if arena {
+        let seconds = settings.spacewars_match.normalized().time_limit_seconds;
+        state.set_match_time_limit((seconds != 0).then(|| Duration::from_secs(seconds.into())));
+    }
+    // The lab has already selected its dirt and its two nearby tanks.
+    let tank_lab = registration.id == TANK_CONTROL_REGISTRATION.id;
+    if !tank_lab {
+        state.set_asteroid_pressure(settings.material_combat.asteroids);
+        if settings.material_combat.loose_dirt {
+            state.enable_dirt_mode(settings.material_combat.dirt_mode);
+        }
+    }
+    let uses_controllers = tank_lab || registration.id == MATCH_REGISTRATION.id;
+    let controllers = [
+        settings.spacewars.player_1_controller,
+        settings.spacewars.player_2_controller,
+    ];
+    let recovery_profiles = controllers.map(|controller| {
+        if uses_controllers
+            && matches!(
+                controller,
+                engine_common::SpacewarsController::RecoveryBot
+                    | engine_common::SpacewarsController::LearnedFlightBot
+            )
+        {
+            MissionRecoveryProfile::SupportedHatchOrdinaryOffsetsV1
+        } else {
+            MissionRecoveryProfile::Standard
+        }
+    });
+    // The learned flight bot is the recovery bot with its transfer and climb
+    // legs flown by the retained v2 stack; the stack loads only when a seat
+    // uses it.
+    let learned_seats = controllers.map(|controller| {
+        uses_controllers && controller == engine_common::SpacewarsController::LearnedFlightBot
+    });
+    MaterialMissionClientScenario {
+        sortie: SurfaceSortieClientScenario::new(state),
+        bots,
+        recovery_profiles,
+        registration,
+        seed,
+        profile: profiling::Profile::default(),
+        evaluation: MissionEvaluator::new(2),
+        flag_value_shadow: FlagValueShadow::new(2),
+        surveys: LiveObjectivePlanner::new(2, OBSERVATION_WORK),
+        flag_surveys: controllers
+            .iter()
+            .any(|controller| {
+                matches!(
+                    controller,
+                    engine_common::SpacewarsController::ValueBot
+                        | engine_common::SpacewarsController::RecoveryBot
+                )
+            })
+            .then(|| FlagSurveyPlanner::new(2)),
+        pilots: std::array::from_fn(|seat| {
+            MissionBot::new(
+                if uses_controllers {
+                    match controllers[seat] {
+                        engine_common::SpacewarsController::PlannerBot => MissionPolicy::Planner,
+                        engine_common::SpacewarsController::DestinationBot => {
+                            MissionPolicy::DestinationPlanner
+                        }
+                        engine_common::SpacewarsController::ValueBot
+                        | engine_common::SpacewarsController::RecoveryBot
+                        | engine_common::SpacewarsController::LearnedFlightBot => {
+                            MissionPolicy::ValuePlanner
+                        }
+                        _ => MissionPolicy::Legacy,
+                    }
+                } else {
+                    MissionPolicy::Legacy
+                },
+                BrainReset {
+                    actor: PlayerId::from_index(seat).unwrap(),
+                    episode_seed: seed,
+                },
+                settings.combat_breaks,
+            )
+            .with_recovery_profile(recovery_profiles[seat])
+            .with_hunt_clearance_handoff(
+                recovery_profiles[seat] == MissionRecoveryProfile::SupportedHatchOrdinaryOffsetsV1,
+            )
+            .with_learned_transfer(learned_seats[seat])
+        }),
+        learned: learned_seats
+            .contains(&true)
+            .then(|| LearnedTransferHost::new(2).expect("the retained learned flight stack")),
+        sensed: None,
+    }
+}
+
+fn create_match(
+    seed: u64,
+    settings: &Settings,
+    viewport: Viewport,
+    mode: ScenarioStartMode,
+    _: &ScenarioAsset,
+) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
+    let scenario = with_seats(
+        SurfaceSortieScenario::init_material_match(seed),
+        seed,
+        settings,
+        bot_seats(settings),
+        true,
+        &MATCH_REGISTRATION,
+    );
+    if mode == ScenarioStartMode::Live && worker::requested() {
+        let worker =
+            worker::MatchWorkerClientScenario::spawn(scenario, viewport).map_err(|error| {
+                ScenarioCreateError::RuntimeInitialization {
+                    name: "spacewars",
+                    detail: format!("could not start the simulation worker: {error}"),
+                }
+            })?;
+        return Ok(Box::new(worker));
+    }
+    Ok(Box::new(scenario))
+}
+/// The normal match without its garrison, for tests that replay or compare
+/// with matches that had none, or need every planet open to the bots.
+#[cfg(test)]
+fn create_match_without_garrison(
+    seed: u64,
+    settings: &Settings,
+    _: Viewport,
+    _: ScenarioStartMode,
+    _: &ScenarioAsset,
+) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
+    Ok(Box::new(with_seats(
+        SurfaceSortieScenario::init_material_match_without_garrison(seed),
+        seed,
+        settings,
+        bot_seats(settings),
+        true,
+        &MATCH_REGISTRATION,
+    )))
+}
+fn create_human(
+    seed: u64,
+    settings: &Settings,
+    _: Viewport,
+    _: ScenarioStartMode,
+    _: &ScenarioAsset,
+) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
+    Ok(create(seed, settings, false, false))
+}
+fn create_duel(
+    seed: u64,
+    settings: &Settings,
+    _: Viewport,
+    _: ScenarioStartMode,
+    _: &ScenarioAsset,
+) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
+    Ok(create(seed, settings, true, false))
+}
+fn create_arena_human(
+    seed: u64,
+    settings: &Settings,
+    _: Viewport,
+    _: ScenarioStartMode,
+    _: &ScenarioAsset,
+) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
+    Ok(create(seed, settings, false, true))
+}
+fn create_arena_duel(
+    seed: u64,
+    settings: &Settings,
+    _: Viewport,
+    _: ScenarioStartMode,
+    _: &ScenarioAsset,
+) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
+    Ok(create(seed, settings, true, true))
+}
+impl ClientScenario for MaterialMissionClientScenario {
+    fn registration(&self) -> &'static ScenarioRegistration {
+        self.registration
+    }
+    fn tick_model(&self) -> TickModel {
+        self.sortie.tick_model()
+    }
+    fn step(&mut self, actions: &[Action], dt: Duration) -> StepResult {
+        if dt.is_zero() || self.is_game_over() {
+            return self.sortie.step(&[], dt);
+        }
+        // Sensing advances the bots and planners, so what was sensed ahead is
+        // used, never sensed again.
+        let sensed = match self.sensed.take() {
+            Some(sensed) => {
+                debug_assert_eq!(sensed.tick, self.sortie.state.tick());
+                sensed
+            }
+            None => self.sense(),
+        };
+        let started = Instant::now();
+        let mut sample = sensed.sample;
+        // Human seats first, then the bots in seat order.
+        let mut actions = human_seat_actions(actions, self.bots);
+        actions.extend(sensed.actions);
         let clock = Instant::now();
         let result = self.sortie.step(&actions, dt);
         sample.scenario = clock.elapsed();
-        sample.total = started.elapsed();
+        sample.total = sensed.elapsed + started.elapsed();
         sample.world = self.sortie.state.last_step_metrics();
         sample.tick = self.sortie.state.tick();
         self.profile.record(sample);
@@ -460,10 +578,8 @@ impl ClientScenario for MaterialMissionClientScenario {
     fn map_input(&self, input: &mut ClientInput, benchmark: bool) -> Vec<Action> {
         human_seat_actions(&self.sortie.map_input(input, benchmark), self.bots)
     }
-    fn render_frames(&self, renderer: RenderBackend, viewport: Viewport) -> Vec<RenderFrame> {
-        let mut frames = self.sortie.render_frames(renderer, viewport);
-        self.append_controller_hud(&mut frames, viewport);
-        frames
+    fn render_frames(&self, _renderer: RenderBackend, viewport: Viewport) -> Vec<RenderFrame> {
+        self.frames(viewport)
     }
     fn render_frames_pooled(
         &self,
@@ -579,6 +695,26 @@ impl ClientScenario for MaterialMissionClientScenario {
     }
 }
 impl MaterialMissionClientScenario {
+    /// The picture of the match, which both renderers draw.
+    fn frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
+        let mut frames = self.sortie.frames_for_view(viewport, true);
+        self.append_controller_hud(&mut frames, viewport);
+        frames
+    }
+
+    /// The same picture, with its polygons' points in vectors from `points`.
+    fn frames_pooled(
+        &self,
+        viewport: Viewport,
+        points: &mut engine_common::RenderPointPool,
+    ) -> Vec<RenderFrame> {
+        let mut frames = self
+            .sortie
+            .frames_with_storage(viewport, true, Some(points));
+        self.append_controller_hud(&mut frames, viewport);
+        frames
+    }
+
     fn learned_diagnostic(&self, seat: usize) -> String {
         match &self.learned {
             Some(host) if self.pilots[seat].learned_transfer() => {
@@ -599,6 +735,64 @@ mod tests {
     use scenario_spacewars::surface_sortie::garrison::GarrisonStatus;
     use scenario_spacewars::surface_sortie::match_rules::{MatchEndReason, MatchOutcome};
     use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn tank_lab_bots_control_only_their_seats_and_give_the_tanks_back() {
+        let viewport = Viewport::new(800.0, 480.0);
+        for (first, second) in [
+            (RuleBot, LearnedFlightBot),
+            (Human, RuleBot),
+            (LearnedFlightBot, Human),
+        ] {
+            let mut settings = Settings::default();
+            settings.spacewars.player_1_controller = first;
+            settings.spacewars.player_2_controller = second;
+            let mut scenario = TANK_CONTROL_REGISTRATION
+                .create(42, &settings, viewport, ScenarioStartMode::Normal)
+                .unwrap();
+            assert_eq!(scenario.registration().id, TANK_CONTROL_REGISTRATION.id);
+            let host = scenario
+                .as_any_mut()
+                .downcast_mut::<MaterialMissionClientScenario>()
+                .unwrap();
+            let bots = [first != Human, second != Human];
+            assert_eq!(host.bots, bots);
+            assert_eq!(
+                host.learned.is_some(),
+                [first, second].contains(&LearnedFlightBot)
+            );
+            let tick = host.sortie.state.tick();
+            host.step(&[], Duration::ZERO);
+            assert_eq!(tick, host.sortie.state.tick());
+            let mut visited = [false; 2];
+            let mut returned = [false; 2];
+            // Even directly supplied brake and thrust cannot steer a bot seat.
+            let noisy: Vec<_> = (0..2)
+                .filter(|&seat| bots[seat])
+                .map(|seat| {
+                    SurfaceSortieAction {
+                        primary_held: true,
+                        brake_held: true,
+                        ..Default::default()
+                    }
+                    .encode(PlayerId::from_index(seat).unwrap())
+                })
+                .collect();
+            for _ in 0..720 {
+                host.step(&noisy, Duration::from_nanos(16_666_667));
+                for seat in 0..2 {
+                    let location = host.sortie.state.location(seat);
+                    visited[seat] |= matches!(location, PilotLocation::InTank(_));
+                    returned[seat] |= visited[seat] && matches!(location, PilotLocation::Aboard(_));
+                }
+                if returned == bots {
+                    break;
+                }
+            }
+            assert_eq!(visited, bots);
+            assert_eq!(returned, bots);
+        }
+    }
 
     #[test]
     fn alternative_surveys_preserve_live_v9_v10_controls_and_physical_round() {

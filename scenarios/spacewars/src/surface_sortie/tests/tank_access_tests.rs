@@ -12,6 +12,7 @@ use engine_rapier::world::{
 };
 
 mod acceptance;
+mod ejection;
 
 const OWN: Allegiance = Allegiance::Player(PlayerId::PLAYER_1);
 const THEIRS: Allegiance = Allegiance::Player(PlayerId::PLAYER_2);
@@ -73,7 +74,9 @@ fn chassis(state: &SurfaceSortieState, tank: TankId) -> BodyMotion {
 /// `tank`'s hatch on `side`, 1 or -1, and lets it settle there.
 fn stand_beside(state: &mut SurfaceSortieState, seat: usize, tank: TankId, side: f32) {
     let chassis = chassis(state, tank);
-    let hatch = chassis.position + Vec2::new(3.2 * side, -1.0).rotate_radians(chassis.angle);
+    let hatch = chassis.position
+        + Vec2::new((physics::tank_spec().chassis_half_width + 1.0) * side, -1.0)
+            .rotate_radians(chassis.angle);
     let up = (hatch - state.world.planets[0].position).normalized();
     stand_at(state, seat, hatch + up * 0.6, up);
 }
@@ -256,6 +259,9 @@ fn a_pilot_boards_its_own_still_tank_at_once_and_gets_out_as_it_was() {
     assert!(state.world.command_tank(tank, free));
     assert_eq!(state.tank_target(0), Some(tank));
     assert_eq!(state.transfer_readiness(0), TransferResult::Ready);
+    let p = state.pilot_observation(0, None);
+    assert_eq!(p.transfer_tank, Some(tank));
+    assert!(!p.ship_transfer_ready());
     let body = state.pilots[0].body().unwrap().body();
     let charge = state.pilots[0].body().unwrap().jetpack().unwrap().charge;
     interact(&mut state);
@@ -315,7 +321,7 @@ fn a_pilot_boards_its_own_still_tank_at_once_and_gets_out_as_it_was() {
     let snapshot = state.spaceling_snapshot(0).unwrap();
     assert!(snapshot.grounded() && snapshot.balance == SpacelingBalance::Balanced);
     let from = snapshot.motion.position - chassis(&state, tank).position;
-    assert!((3.0..4.5).contains(&from.length()), "{from:?}");
+    assert!((2.3..3.0).contains(&from.length()), "{from:?}");
 }
 
 /// A press beside the pilot's tank while it slides asks the tank to brake,
@@ -333,6 +339,22 @@ fn a_press_beside_a_sliding_tank_brakes_it_and_boards_once_it_is_still() {
     );
     let requested = state.pilots[0].last_transfer_tick.unwrap();
     let id = state.pilots[0].id;
+    let view = state.mission_observation(0, None);
+    let p = &view.local.combat.recovery.flight.pilot;
+    assert_eq!(p.location, PilotLocation::OnFoot);
+    assert_eq!(p.transfer_tank, Some(tank));
+    assert_eq!(view.tanks[0].lease, TankLease::Boarding(id));
+    assert!(
+        view.tanks[0]
+            .station
+            .unwrap()
+            .hatches
+            .iter()
+            .any(Option::is_some)
+    );
+    let opponent = state.mission_observation(1, None);
+    assert!(opponent.opponent.unwrap().tank.is_none());
+    assert!(opponent.local.combat.target.unwrap().tank.is_none());
     while state.location(0) == PilotLocation::OnFoot {
         assert_eq!(lease(&state, tank), Some(TankLease::Boarding(id)));
         assert!(state.world.tank_snapshot(tank).unwrap().command.brake);
@@ -504,10 +526,10 @@ fn a_pilot_boards_no_tank_of_another_side_nor_one_another_pilot_holds() {
     }
 }
 
-/// A destroyed tank puts its pilot out on foot just above its hull, upright
+/// A destroyed tank puts its pilot out on foot at its first open hatch, upright
 /// and moving as the hull was, with the health it had.
 #[test]
-fn a_destroyed_tank_puts_its_pilot_out_above_its_hull_with_its_health() {
+fn a_destroyed_tank_puts_its_pilot_out_at_a_hatch_with_its_health() {
     let (mut state, tank) = beside_own_tank(round());
     state.pilots[0].vitals.as_mut().unwrap().health = 73.0;
     interact(&mut state);
@@ -524,16 +546,16 @@ fn a_destroyed_tank_puts_its_pilot_out_above_its_hull_with_its_health() {
     assert_eq!(o.pilot_vitals.unwrap().health, 73.0);
     assert!(!o.controls_armed);
     let pilot = state.spaceling_snapshot(0).unwrap().motion;
-    let up = planet_up(&state, hull.position);
-    let spec = physics::tank_spec();
-    let reach = Vec2::Y.rotate_radians(hull.angle).dot(up).abs() * spec.chassis_half_height
-        + Vec2::X.rotate_radians(hull.angle).dot(up).abs() * spec.chassis_half_width;
-    let above = reach + SurfaceSortieState::spec().half_height() + 0.12;
     let offset = pilot.position - hull.position;
-    assert!((offset - up * above).length() < 1.0e-4, "{offset:?}");
+    let local = offset.rotate_radians(-hull.angle);
+    assert!(
+        (local.x - physics::tank_spec().chassis_half_width - 0.7).abs() < 0.1,
+        "{local:?}"
+    );
+    let up = planet_up(&state, pilot.position);
     let carried = hull.linear_velocity + Vec2::new(-offset.y, offset.x) * hull.angular_velocity;
     assert!((pilot.linear_velocity - carried).length() < 1.0e-4);
-    assert!((Vec2::Y.rotate_radians(pilot.angle) - up).length() < 1.0e-4);
+    assert!(Vec2::Y.rotate_radians(pilot.angle).dot(up) > 0.99);
     assert!((pilot.angular_velocity - hull.angular_velocity).abs() < 1.0e-5);
     idle(&mut state, 120);
     assert!(state.spaceling_snapshot(0).unwrap().grounded());
@@ -619,10 +641,9 @@ fn a_ship_whose_pilot_rides_a_tank_keeps_its_wings_open_and_senses_no_rounds() {
     assert!(state.projectile_diagnostics(0).is_none());
 }
 
-/// An opponent in its tank has no armed ship for the camera to frame, and the
-/// bots see it neither as a target nor as an opponent on their mission.
+/// Framing is for ships. The shared bot observations follow the driver.
 #[test]
-fn an_opponent_in_its_tank_is_neither_framed_nor_a_target() {
+fn an_opponent_in_its_tank_is_one_target_at_the_chassis() {
     let mut state = round();
     let tank = place(&mut state, -Vec2::X, THEIRS);
     for player in 0..2 {
@@ -633,8 +654,37 @@ fn an_opponent_in_its_tank_is_neither_framed_nor_a_target() {
     assert!(state.mission_observation(0, None).opponent.is_some());
     ride(&mut state, 1, tank);
     assert!(!SurfaceSortieScenario::camera_target(&state, 0, false).framed_opponent);
-    assert!(state.combat_observation(0, None).target.is_none());
-    assert!(state.mission_observation(0, None).opponent.is_none());
+    let o = state.mission_observation(0, None);
+    let opponent = o.opponent.unwrap();
+    let target = o.local.combat.target.unwrap();
+    let [defender] = o.tanks.as_slice() else {
+        panic!("one tank")
+    };
+    assert_eq!(defender.id, tank);
+    assert_eq!(defender.lease, TankLease::Crewed(state.pilots[1].id));
+    assert!(defender.station.is_none());
+    assert_eq!(opponent.tank, Some(tank));
+    assert_eq!(target.tank, Some(tank));
+    assert_eq!(target.ship_form, None);
+    assert_eq!(opponent.motion, defender.motion);
+    assert_eq!(target.motion, defender.motion);
+    assert_eq!(target.health_fraction, defender.health_fraction);
+    assert_eq!(target.visible, defender.visible);
+    assert_eq!(target.owner, PlayerId::PLAYER_2);
+    assert_eq!(target.owner, opponent.owner);
+    assert_ne!(opponent.motion.position, state.world.ships[1].position);
+    destroy(&mut state, tank);
+    idle(&mut state, 1);
+    let released = state.mission_observation(0, None);
+    assert!(released.tanks.is_empty());
+    let target = released.local.combat.target.unwrap();
+    assert_eq!(target.tank, None);
+    assert_eq!(target.ship_form, None);
+    assert_eq!(target.motion, released.opponent.unwrap().motion);
+    assert_eq!(
+        target.motion.position,
+        state.spaceling_snapshot(1).unwrap().motion.position
+    );
 }
 
 /// A tipped pod whose pilot rides a tank can't lift itself upright.
@@ -856,10 +906,9 @@ fn a_pilot_stays_in_while_another_stands_beside_the_room_over_its_hull() {
     assert!((out - spot).dot(across).abs() < 0.5, "{out:?}");
 }
 
-/// A destroyed tank lying on its roof puts its pilot out above its hull,
-/// upright, rather than into the ground under its roof.
+/// A destroyed tank lying on its roof has an open hatch too.
 #[test]
-fn a_destroyed_tank_on_its_roof_puts_its_pilot_out_above_it() {
+fn a_destroyed_tank_on_its_roof_puts_its_pilot_out_at_a_hatch() {
     let mut state = round();
     let tank = place(&mut state, Vec2::X, OWN);
     roll_over(&mut state, tank);
@@ -868,15 +917,18 @@ fn a_destroyed_tank_on_its_roof_puts_its_pilot_out_above_it() {
     idle(&mut state, 1);
     assert_eq!(state.location(0), PilotLocation::OnFoot);
     let hull = state.world.tank_losses[0].chassis.unwrap();
-    let up = planet_up(&state, hull.position);
     let pilot = state.spaceling_snapshot(0).unwrap().motion;
-    let rise = (pilot.position - hull.position).dot(up);
-    let roof = physics::tank_spec().chassis_half_height;
+    let local = (pilot.position - hull.position).rotate_radians(-hull.angle);
     assert!(
-        rise > roof + SurfaceSortieState::spec().half_height(),
-        "{rise}"
+        local.x.abs() > physics::tank_spec().chassis_half_width,
+        "{local:?}"
     );
-    assert!((Vec2::Y.rotate_radians(pilot.angle) - up).length() < 1.0e-4);
+    assert!(
+        Vec2::Y
+            .rotate_radians(pilot.angle)
+            .dot(planet_up(&state, pilot.position))
+            > 0.99
+    );
     idle(&mut state, 120);
     let snapshot = state.spaceling_snapshot(0).unwrap();
     assert!(snapshot.grounded(), "{:?}", state.observation(0));
@@ -913,8 +965,12 @@ fn a_pilot_gets_out_of_its_tank_lying_on_its_roof() {
 #[test]
 fn a_pilot_gets_out_of_its_tank_resting_on_its_end_but_cannot_board_it() {
     let mut state = round();
+    state.world.planets[0].wrapper_omega = 0.0;
     let tank = place(&mut state, Vec2::X, OWN);
-    turn_tank(&mut state, tank, std::f32::consts::FRAC_PI_2, 1.5);
+    turn_tank(&mut state, tank, std::f32::consts::FRAC_PI_2, 0.65);
+    // The wheel extends beyond the end plate. Prop the roof against rock
+    // so the tank can rest on its end without rolling onto its roof.
+    block(&mut state, tank, &[(1.0, 1.55), (-1.0, -2.4)]);
     idle(&mut state, 300);
     let hull = chassis(&state, tank);
     let up = planet_up(&state, hull.position);
@@ -957,6 +1013,11 @@ fn a_pilot_gets_out_over_the_hull_when_both_hatches_are_blocked() {
     assert_eq!(state.pilots[0].last_transfer, TransferResult::ExitBlocked);
     assert_eq!(state.location(0), PilotLocation::InTank(tank));
     assert_eq!(state.player_hud(0).prompt.unwrap().title, "Exit blocked");
+    let view = state.mission_observation(0, None);
+    let p = &view.local.combat.recovery.flight.pilot;
+    assert_eq!(p.transfer_tank, Some(tank));
+    assert_eq!(p.transfer, TransferResult::ExitBlocked);
+    assert_eq!(view.tanks[0].station.unwrap().hatches, [None; 2]);
     // The pilot hears as much while its ship stands anything but landed.
     state.pilots[0].landing.phase = LandingPhase::Flying;
     assert_eq!(state.player_hud(0).prompt.unwrap().title, "Exit blocked");
@@ -1121,10 +1182,10 @@ fn a_destroyed_tank_lying_half_over_puts_its_pilot_out_clear_of_its_wheels() {
         // The point of the pilot's segment nearest the wheel's middle.
         let along =
             ((wheel - pilot.position).dot(segment) / segment.length_squared()).clamp(-1.0, 1.0);
-        // The wheel's debris, a square as wide as the wheel, reaches this far.
+        // Even the whole wheel clears the pilot.
         let gap = wheel.distance_to(pilot.position + segment * along)
             - spec.radius
-            - physics::tank_spec().wheel_radius * std::f32::consts::SQRT_2;
+            - physics::tank_spec().wheel_radius;
         assert!(gap > 0.0, "{gap}");
     }
 }

@@ -4,6 +4,7 @@
 //! collision response, damage, debris, asteroids, weapons, exhaust trails, and
 //! escape pods. Sounds, scoring, and final HUD polish land in later slices.
 
+pub mod bases;
 mod contact_charges;
 pub mod guard_fixture;
 pub mod integrity;
@@ -206,6 +207,7 @@ const GRAVITY_ROVER_FRAME_TAG: u64 = 6;
 const GRAVITY_SURFACE_PILOT_TAG: u64 = 7;
 const GRAVITY_TERRAIN_FRAGMENT_TAG: u64 = 8;
 const GRAVITY_TANK_TAG: u64 = 9;
+const GRAVITY_BASE_TAG: u64 = 10;
 const ROVER_BODY_COUNT: u64 = 3;
 
 pub const SPACEWARS_PLAYER_COUNT: usize = 2;
@@ -705,6 +707,7 @@ pub enum LaserTarget {
     Spaceling(usize),
     Rover(u64),
     Tank(tanks::TankId),
+    Base(bases::BaseId),
     Debris(usize),
     Body(BodyId),
     TerrainFragment(u64),
@@ -1393,7 +1396,7 @@ impl Scenario for SpacewarsScenario {
     }
 
     fn step(state: &mut Self::State, actions: &[Action], dt: Duration) -> StepResult {
-        Self::step_with_surface_pilots(state, actions, dt, &mut [], None, None, false, None)
+        Self::step_with_surface_pilots(state, actions, dt, &mut [], None, None, false, None, None)
     }
 
     fn observe(state: &Self::State) -> Observation {
@@ -1432,6 +1435,7 @@ impl SpacewarsScenario {
         asteroid_pressure: Option<&mut surface_sortie::asteroids::AsteroidPressure>,
         passive_pilots: bool,
         garrison: Option<&mut surface_sortie::garrison::Garrison>,
+        surface_forces: Option<&mut surface_sortie::surface_forces::SurfaceForces>,
     ) -> StepResult {
         let experimental = !surface_pilots.is_empty() && !passive_pilots;
         state.last_step_metrics = SpacewarsStepMetrics::default();
@@ -1537,6 +1541,10 @@ impl SpacewarsScenario {
         handle_ship_deaths_with_surface_pilots(state, surface_pilots);
 
         let lifecycle_started = Instant::now();
+        state
+            .physics
+            .bases
+            .begin_step(state.tick, &mut state.debris);
         // The tanks fire once the world holds the bodies of just what the
         // game holds, so nothing that has left the game stands in a barrel.
         // Their guards aim them first, against the same world. Their rounds
@@ -1611,7 +1619,7 @@ impl SpacewarsScenario {
         let collision_started = Instant::now();
         let debris_masses = DebrisMasses::before_damage(&state.debris);
         let price_started = Instant::now();
-        contact_charges::price(state, surface_pilots);
+        let base_charges = contact_charges::price(state, surface_pilots);
         let mut contact_price_time = price_started.elapsed();
         update_ship_lasers(state, dt);
         state.laser_hits = resolve_laser_hits(state, surface_pilots);
@@ -1637,17 +1645,27 @@ impl SpacewarsScenario {
         let wear_started = Instant::now();
         contact_charges::wear_asteroids(state);
         contact_charges::wear_tanks(state);
+        for charge in base_charges {
+            state
+                .physics
+                .bases
+                .charge(charge.id, state.tick + 1, charge.source, charge.work);
+        }
         contact_price_time += wear_started.elapsed();
         surface_sortie::solar::apply_damage(state, surface_pilots, dt);
         surface_sortie::match_rules::apply_heat(state, surface_pilots, dt);
         handle_ship_deaths_with_surface_pilots(state, surface_pilots);
         handle_rover_deaths(state);
-        handle_tank_deaths(state);
+        if let Some(forces) = surface_forces {
+            forces.record_crew_support(state, surface_pilots);
+        }
+        handle_tank_deaths(state, surface_pilots);
         state.finish_tank_shots();
         surface_sortie::combat::record_hits(state, surface_pilots);
         surface_sortie::impact::record_contacts(state, surface_pilots);
 
         spawn_debris_breakup_fragments(state);
+        state.finish_base_damage(&mut lifecycle);
         let collision_time = collision_started.elapsed();
         remove_finished_debris(state);
         update_particles(state, dt);
@@ -2377,6 +2395,9 @@ fn resolve_laser_hits(
                 };
                 LaserTarget::Debris(debris)
             }
+            Some(MechanicalEntity::Base(key)) => {
+                LaserTarget::Base(bases::BaseId::of_entity(key).expect("base entity"))
+            }
             Some(MechanicalEntity::World) | None => continue,
         };
         let hit = LaserHit {
@@ -2423,7 +2444,11 @@ fn apply_laser_hit(state: &mut SpacewarsState, hit: LaserHit) {
             let impact_direction = hit.point - state.debris[debris].position;
             damage_debris(state, debris, hit.damage, impact_direction, 0x1A5E_0000);
         }
-        LaserTarget::Body(_) | LaserTarget::TerrainFragment(_) | LaserTarget::Spaceling(_) => {}
+        // The material delivery already charged the exact work to the base.
+        LaserTarget::Base(_)
+        | LaserTarget::Body(_)
+        | LaserTarget::TerrainFragment(_)
+        | LaserTarget::Spaceling(_) => {}
     }
 }
 
@@ -2478,6 +2503,11 @@ fn impact_target_data(state: &SpacewarsState, target: LaserTarget) -> Option<(Ve
             let (position, allegiance) = state.physics.tanks.chassis(&state.physics.world, id)?;
             Some((position, tank_color(state, allegiance), 8.0))
         }
+        LaserTarget::Base(id) => Some((
+            state.physics.world.motion(id.body())?.position,
+            Color::WHITE,
+            8.0,
+        )),
         LaserTarget::Debris(debris) => state
             .debris
             .get(debris)
@@ -2504,6 +2534,7 @@ fn laser_target_salt(target: LaserTarget) -> u64 {
         LaserTarget::Spaceling(player) => 0x5ACE_0000 ^ player as u64,
         LaserTarget::Rover(id) => 0x707E_0000 ^ id,
         LaserTarget::Tank(id) => 0x7A4C_0000 ^ id.entity(),
+        LaserTarget::Base(id) => 0xBA5E_0000 ^ id.serial(),
         LaserTarget::Debris(debris) => 0xDEB0_0000 ^ debris as u64,
         LaserTarget::TerrainFragment(id) => 0x7E00_0000 ^ id,
         LaserTarget::Body(BodyId::Sun) => 0x5A00_0000,
@@ -2830,6 +2861,16 @@ fn apply_world_gravity_with_pilots(
                 )
             }),
     );
+    for (&home, base) in &physics.bases.live {
+        gravity_participants.push(GravityParticipant::target(
+            tagged_gravity_id(GRAVITY_BASE_TAG, home as u64),
+            physics
+                .world
+                .center_of_mass(base.id.body())
+                .expect("base body"),
+            1.0,
+        ));
+    }
     let tank_bodies = physics.tanks.bodies();
     for (index, body) in tank_bodies.iter().enumerate() {
         gravity_participants.push(GravityParticipant::target(
@@ -2934,11 +2975,18 @@ fn apply_world_gravity_with_pilots(
         if output.velocity_delta == Vec2::ZERO
             && tag != GRAVITY_ROVER_TAG
             && tag != GRAVITY_TANK_TAG
+            && tag != GRAVITY_BASE_TAG
             && tag != GRAVITY_SURFACE_PILOT_TAG
         {
             continue;
         }
         match tag {
+            GRAVITY_BASE_TAG => {
+                let base = physics.bases.live.get_mut(&(payload as usize)).unwrap();
+                base.gravity = output.velocity_delta / dt;
+                let body = base.id.body();
+                assert!(physics.apply_gravity_delta(body, output.velocity_delta, dt));
+            }
             GRAVITY_TANK_TAG => {
                 physics
                     .tanks
@@ -3339,8 +3387,8 @@ fn resolve_physics_collisions(
                 );
             }
             (MechanicalEntity::Tank(entity), MechanicalEntity::Debris(debris_id)) => {
-                // A shell's hit on a tank is its shot's. Any other debris
-                // costs a tank only what its contact charges price.
+                // The shot already charged the tank's armor in delivery
+                // order. The contact still supplies the sparks.
                 let Some(&debris_index) = debris_indices.get(&debris_id) else {
                     continue;
                 };
@@ -3348,20 +3396,12 @@ fn resolve_physics_collisions(
                 if shell.kind != DebrisKind::Shell {
                     continue;
                 }
-                let Some(damage) = shots::charged(state, debris_id, MechanicalEntity::Tank(entity))
-                else {
+                if shots::charged(state, debris_id, MechanicalEntity::Tank(entity)).is_none() {
                     continue;
-                };
+                }
                 let Some(id) = state.physics.tanks.by_entity(entity) else {
                     continue;
                 };
-                let hit = tanks::TankDamage {
-                    tick: state.tick + 1,
-                    cause: tanks::TankDamageCause::Round,
-                    amount: damage,
-                    source: shell.side(),
-                };
-                state.physics.tanks.damage(id, hit);
                 // Its sparks keep the old shell's size, set by how fast it
                 // closed.
                 let Some((position, allegiance)) =
@@ -3397,7 +3437,16 @@ fn resolve_physics_collisions(
                 );
                 let impact_damage = speed * DEBRIS_BODY_DAMAGE_SCALAR;
                 let body_damage = speed * PLANET_DAMAGE_SCALAR;
-                let damage = impact_damage + body_damage;
+                // Sparks mark an impact, as a ship's do: they come on the
+                // contact's first step, sized by how fast it closed. A lasting
+                // contact makes none, since its impulse is support and
+                // positional correction rather than a blow.
+                let sparks = if contact.started {
+                    contact.closing_speed.max(0.0)
+                        * (DEBRIS_BODY_DAMAGE_SCALAR + PLANET_DAMAGE_SCALAR)
+                } else {
+                    0.0
+                };
                 let normal = contact.normal;
                 let intercept = contact
                     .point
@@ -3429,7 +3478,7 @@ fn resolve_physics_collisions(
                     debris.position,
                     intercept,
                     debris.color,
-                    damage,
+                    sparks,
                     5.0,
                     0xDEB0_B0D0 ^ debris_index as u64 ^ ((body.order as u64) << 16),
                 );
@@ -5083,15 +5132,19 @@ fn handle_rover_deaths(state: &mut SpacewarsState) {
 /// Breaks up each tank whose armor has failed. It leaves the world once, as six
 /// ownerless fragments in its side's color that keep its bodies' motion and
 /// share their mass, and nothing replaces it.
-fn handle_tank_deaths(state: &mut SpacewarsState) {
+fn handle_tank_deaths(state: &mut SpacewarsState, pilots: &mut [surface_sortie::SurfacePilot]) {
     let wrecks = state.physics.tanks.remove_failed(&mut state.physics.world);
     state.tank_losses = wrecks.iter().map(|wreck| wreck.loss).collect();
     for wreck in wrecks {
         let Some(bodies) = wreck.bodies else {
             continue;
         };
+        // Break up the wheel hubs. A square spanning the full tire overlaps
+        // the low chassis and kicks its fragments up as they separate.
+        let mut pieces = physics::tank_spec();
+        pieces.wheel_radius *= 0.5;
         let fragments = rover_breakup_fragments(
-            &physics::tank_spec(),
+            &pieces,
             bodies.map(|(motion, mass)| (motion, Some(mass))),
             tank_color(state, wreck.loss.allegiance),
             None,
@@ -5099,7 +5152,16 @@ fn handle_tank_deaths(state: &mut SpacewarsState) {
             state.tick,
             0xDEAD_7A4C ^ wreck.loss.id.entity(),
         );
-        state.debris.extend(fragments);
+        // Wreckage enters Rapier next step. Let the actual occupant test the
+        // six new shapes before committing its release and these pieces.
+        if let Some(pilot) = pilots
+            .iter_mut()
+            .find(|pilot| pilot.tank() == Some(wreck.loss.id))
+        {
+            pilot.pending_wreck = fragments;
+        } else {
+            state.debris.extend(fragments);
+        }
     }
 }
 
@@ -6558,6 +6620,7 @@ fn render_state_with_camera(
         }
     }
 
+    state.physics.bases.draw(&state.physics.world, &mut frame);
     for id in state.tank_ids() {
         if let Some(tank) = state.tank_snapshot(id) {
             render_tank(
@@ -6584,13 +6647,13 @@ fn render_state_with_camera(
 
     for debris in &state.debris {
         match options.debris_style {
-            DebrisRenderStyle::Full => render_debris(&mut frame, debris),
+            DebrisRenderStyle::Full => render_debris(&mut frame, debris, None),
             DebrisRenderStyle::SimpleMarks => render_debris_mark(&mut frame, debris),
         }
     }
 
     if options.show_particles {
-        render_particles(&mut frame, state);
+        render_particles(&mut frame, state, None);
     }
 
     if options.show_ship_labels {
@@ -6803,7 +6866,85 @@ fn exhaust_color(color: Color) -> RenderColor {
     )
 }
 
-fn render_debris(frame: &mut RenderFrame, debris: &DebrisState) {
+/// Draws a piece of debris, and leaves it out when all of it lies outside
+/// `view`. Its shape depends on its kind, so the test is on what it drew.
+fn render_debris(
+    frame: &mut RenderFrame,
+    debris: &DebrisState,
+    view: Option<engine_common::RenderRect>,
+) {
+    let Some(view) = view else {
+        draw_debris(frame, debris);
+        return;
+    };
+    let layers = frame.layers.len();
+    let first = frame
+        .layers
+        .iter()
+        .find(|layer| layer.z == DEBRIS_LAYER)
+        .map_or(0, |layer| layer.primitives.len());
+    draw_debris(frame, debris);
+    let Some(layer) = frame.layers.iter_mut().find(|l| l.z == DEBRIS_LAYER) else {
+        return;
+    };
+    if layer.primitives[first..]
+        .iter()
+        .all(|primitive| primitive_outside(primitive, view))
+    {
+        layer.primitives.truncate(first);
+        // Debris draws only on its own layer. If that layer is new, it is
+        // the last one and now empty.
+        frame.layers.truncate(layers);
+    }
+}
+
+/// Whether a filled or outlined shape lies wholly outside `view`. An
+/// outline's joins can reach well past its width, so an outlined polygon is
+/// given the wide margin the GPU scene's stroke culling gives it. Lines and
+/// text are never left out here.
+fn primitive_outside(primitive: &RenderPrimitive, view: engine_common::RenderRect) -> bool {
+    match primitive {
+        RenderPrimitive::Polygon(polygon) => {
+            let Some((min, max)) = point_bounds(&polygon.points) else {
+                return false;
+            };
+            let margin = polygon.stroke.map_or(0.0, |stroke| {
+                4.0 * (max.x - min.x + max.y - min.y + stroke.width)
+            });
+            bounds_outside(min, max, margin, view)
+        }
+        RenderPrimitive::Circle(circle) => {
+            let reach = circle.radius + circle.stroke.map_or(0.0, |stroke| stroke.width);
+            bounds_outside(circle.center, circle.center, reach, view)
+        }
+        RenderPrimitive::Line(_) | RenderPrimitive::Text(_) => false,
+    }
+}
+
+fn point_bounds(points: &[RenderPoint]) -> Option<(RenderPoint, RenderPoint)> {
+    let first = *points.first()?;
+    Some(points.iter().fold((first, first), |(min, max), p| {
+        (
+            RenderPoint::new(min.x.min(p.x), min.y.min(p.y)),
+            RenderPoint::new(max.x.max(p.x), max.y.max(p.y)),
+        )
+    }))
+}
+
+/// Whether the box from `min` to `max`, grown by `margin`, misses `view`.
+fn bounds_outside(
+    min: RenderPoint,
+    max: RenderPoint,
+    margin: f32,
+    view: engine_common::RenderRect,
+) -> bool {
+    max.x + margin < view.min.x
+        || min.x - margin > view.max.x
+        || max.y + margin < view.min.y
+        || min.y - margin > view.max.y
+}
+
+fn draw_debris(frame: &mut RenderFrame, debris: &DebrisState) {
     if debris.dead || debris.radius <= 0.0 {
         return;
     }
@@ -6916,8 +7057,22 @@ fn render_debris_mark(frame: &mut RenderFrame, debris: &DebrisState) {
     );
 }
 
-fn render_particles(frame: &mut RenderFrame, state: &SpacewarsState) {
+/// Draws the particles, leaving out those wholly outside `view`. A particle is
+/// a filled triangle with no outline, so its corners bound it.
+fn render_particles(
+    frame: &mut RenderFrame,
+    state: &SpacewarsState,
+    view: Option<engine_common::RenderRect>,
+) {
     for particle in &state.particles {
+        if let Some(view) = view {
+            let [a, b, c] = particle.points.map(render_point);
+            let min = RenderPoint::new(a.x.min(b.x).min(c.x), a.y.min(b.y).min(c.y));
+            let max = RenderPoint::new(a.x.max(b.x).max(c.x), a.y.max(b.y).max(c.y));
+            if bounds_outside(min, max, 0.0, view) {
+                continue;
+            }
+        }
         frame.push_primitive(
             PARTICLE_LAYER,
             RenderPrimitive::Polygon(RenderPolygon {
@@ -7216,8 +7371,8 @@ fn blend_color(from: RenderColor, to: RenderColor, t: f32) -> RenderColor {
 
 /// A government's tanks are olive.
 const GOVERNMENT_TANK_COLOR: Color = Color::rgb(0.60, 0.68, 0.32);
-/// How far a tank's health bar floats above its chassis's center, `wu`.
-const TANK_HEALTH_BAR_HEIGHT: f32 = 3.2;
+/// Float the bar clear of the muzzle even when the turret points straight up.
+const TANK_HEALTH_BAR_HEIGHT: f32 = cannon::PIVOT_HEIGHT + cannon::BARREL_LENGTH + 0.5;
 
 /// A tank takes the color of the player it fights for, or the government's
 /// olive, so its side reads at a glance.
@@ -7234,50 +7389,17 @@ fn tank_color(state: &SpacewarsState, allegiance: Allegiance) -> Color {
 fn render_tank(frame: &mut RenderFrame, tank: &tanks::TankSnapshot, color: RenderColor) {
     let spec = physics::tank_spec();
     let outline = RenderColor::rgb(0.07, 0.09, 0.06);
-    for wheel in tank.assembly.wheels {
-        frame.push_primitive(
-            ROVER_LAYER,
-            RenderPrimitive::Circle(RenderCircle {
-                center: render_point(wheel.position),
-                radius: spec.wheel_radius,
-                fill: Some(Fill::new(outline)),
-                stroke: Some(Stroke::new(color, 0.2)),
-            }),
-        );
-    }
     let chassis = tank.assembly.chassis;
-    let points = [
-        Vec2::new(-spec.chassis_half_width, -spec.chassis_half_height),
-        Vec2::new(spec.chassis_half_width, -spec.chassis_half_height),
-        Vec2::new(spec.chassis_half_width, spec.chassis_half_height),
-        Vec2::new(-spec.chassis_half_width, spec.chassis_half_height),
-    ]
-    .map(|p| render_point(chassis.position + p.rotate_radians(chassis.angle)));
-    frame.push_primitive(
-        ROVER_LAYER,
-        RenderPrimitive::Polygon(RenderPolygon {
-            points: points.to_vec(),
-            fill: Some(Fill::new(color)),
-            stroke: Some(Stroke::new(outline, 0.2)),
-        }),
-    );
-    frame.push_primitive(
-        ROVER_LAYER + 1,
-        RenderPrimitive::Line(engine_common::RenderLine::new(
-            render_point(tank.mount_position),
-            render_point(tank.muzzle_position),
-            Stroke::new(color, 0.5),
-        )),
-    );
-    frame.push_primitive(
-        ROVER_LAYER + 1,
-        RenderPrimitive::Circle(RenderCircle {
-            center: render_point(tank.mount_position),
-            radius: 0.65,
-            fill: Some(Fill::new(color)),
-            stroke: Some(Stroke::new(outline, 0.2)),
-        }),
-    );
+    engine_core::tank::Drawing {
+        center: chassis.position,
+        angle: chassis.angle,
+        half_extents: Vec2::new(spec.chassis_half_width, spec.chassis_half_height),
+        wheels: tank.assembly.wheels.map(|w| (w.position, w.angle)),
+        wheel_radius: spec.wheel_radius,
+        barrel: [tank.mount_position, tank.muzzle_position],
+        color,
+    }
+    .draw(frame, ROVER_LAYER);
     let up = if tank.local_gravity.length() > 0.0 {
         -tank.local_gravity.normalized()
     } else {
@@ -10764,6 +10886,120 @@ mod tests {
     }
 
     #[test]
+    fn a_view_leaves_out_only_particles_and_debris_wholly_outside_it() {
+        let mut state = init_deathmatch_no_asteroids();
+        state.particles.clear();
+        state.debris.clear();
+        let view = engine_common::RenderRect {
+            min: RenderPoint::new(-100.0, -50.0),
+            max: RenderPoint::new(100.0, 50.0),
+        };
+        // Inside, across an edge, just beyond an edge and far away.
+        for center in [
+            Vec2::ZERO,
+            Vec2::new(100.5, 0.0),
+            Vec2::new(-30.0, 50.9),
+            Vec2::new(101.2, 10.0),
+            Vec2::new(0.0, -52.5),
+            Vec2::new(400.0, -300.0),
+        ] {
+            state.particles.push(ParticleState::new(
+                test_particle_points(center),
+                Vec2::ZERO,
+                Color::WHITE,
+            ));
+            let debris = |kind, radius| {
+                DebrisState::new(
+                    kind,
+                    center,
+                    Vec2::new(10.0, 0.0),
+                    radius,
+                    1.0,
+                    Color::WHITE,
+                )
+            };
+            let mut fragment = debris(DebrisKind::Fragment, 1.5);
+            fragment.fragment_shape = Some([
+                Vec2::new(-1.5, 0.0),
+                Vec2::new(1.0, -1.0),
+                Vec2::new(1.0, 1.2),
+            ]);
+            let shell = debris(DebrisKind::Shell, CANNON_SHELL_RADIUS);
+            let mut rail = shell;
+            rail.rail_launched = true;
+            state
+                .debris
+                .extend([debris(DebrisKind::Asteroid, 2.0), fragment, shell, rail]);
+        }
+        let draw = |view| {
+            let mut frame = RenderFrame::default();
+            for debris in &state.debris {
+                render_debris(&mut frame, debris, view);
+            }
+            render_particles(&mut frame, &state, view);
+            frame
+        };
+        let (full, culled) = (draw(None), draw(Some(view)));
+        for z in [DEBRIS_LAYER, PARTICLE_LAYER] {
+            let primitives = |frame: &RenderFrame| -> Vec<RenderPrimitive> {
+                frame
+                    .layers
+                    .iter()
+                    .filter(|layer| layer.z == z)
+                    .flat_map(|layer| layer.primitives.clone())
+                    .collect()
+            };
+            let (all, kept) = (primitives(&full), primitives(&culled));
+            assert!(!kept.is_empty() && kept.len() < all.len(), "layer {z}");
+            let mut kept = kept.iter().peekable();
+            for primitive in &all {
+                if kept.peek() == Some(&primitive) {
+                    kept.next();
+                    continue;
+                }
+                // Left out, so no part of it reaches the view, its outline
+                // included.
+                let (points, width) = match primitive {
+                    RenderPrimitive::Polygon(polygon) => (
+                        polygon.points.clone(),
+                        polygon.stroke.map_or(0.0, |stroke| stroke.width),
+                    ),
+                    RenderPrimitive::Circle(circle) => {
+                        let r = circle.radius;
+                        let c = circle.center;
+                        (
+                            vec![
+                                RenderPoint::new(c.x - r, c.y - r),
+                                RenderPoint::new(c.x + r, c.y + r),
+                            ],
+                            circle.stroke.map_or(0.0, |stroke| stroke.width),
+                        )
+                    }
+                    other => panic!("unexpected {other:?}"),
+                };
+                let below = |f: fn(&RenderPoint) -> f32, edge: f32| {
+                    points.iter().all(|p| f(p) < edge - width)
+                };
+                let above = |f: fn(&RenderPoint) -> f32, edge: f32| {
+                    points.iter().all(|p| f(p) > edge + width)
+                };
+                assert!(
+                    below(|p| p.x, view.min.x)
+                        || above(|p| p.x, view.max.x)
+                        || below(|p| p.y, view.min.y)
+                        || above(|p| p.y, view.max.y),
+                    "{primitive:?}"
+                );
+            }
+            assert!(kept.next().is_none(), "drawing order changed in layer {z}");
+        }
+        // Debris that is all outside the view leaves no empty layer behind.
+        let mut frame = RenderFrame::default();
+        render_debris(&mut frame, state.debris.last().unwrap(), Some(view));
+        assert!(frame.layers.is_empty());
+    }
+
+    #[test]
     fn faded_particles_are_removed() {
         let mut state = init_deathmatch_no_asteroids();
         let center = universe_center(state.config.universe_radius as f32);
@@ -12501,6 +12737,56 @@ mod tests {
             state.particles.len() - particles,
             (speed * 0.1 * 10.0).ceil() as usize
         );
+    }
+
+    #[test]
+    fn debris_sparks_on_a_body_only_when_it_strikes_it() {
+        let mut state = init_rover_world(123);
+        let planet = largest_rover_planet(&state);
+        let surface = state.planets[planet].position + Vec2::X * state.planets[planet].radius;
+        state.debris.push(DebrisState::new(
+            DebrisKind::Asteroid,
+            surface + Vec2::X * 10.0,
+            Vec2::ZERO,
+            2.0,
+            ASTEROID_DAMAGE_SCALAR,
+            Color::DIM_GREY,
+        ));
+        let _ = reconcile_physics(&mut state, 1.0 / 60.0);
+        let rock = state.debris[0].physics_id;
+        assert_ne!(rock, 0);
+        state.particles.clear();
+        let masses = DebrisMasses::before_damage(&state.debris);
+        let sparks = |started: bool, closing_speed: f32| {
+            let mut state = state.clone();
+            resolve_physics_collisions(
+                &mut state,
+                &[MechanicalContact {
+                    a: MechanicalEntity::Body(BodyId::Planet(planet)),
+                    b: MechanicalEntity::Debris(rock),
+                    point: Some(surface),
+                    normal: Vec2::X,
+                    // As hard as a lasting contact pushed an asteroid sunk
+                    // into a planet in a bot match.
+                    impulse_magnitude: 2_400.0,
+                    closing_speed,
+                    started,
+                }],
+                &BTreeSet::new(),
+                &masses,
+            );
+            assert_eq!(state.debris_body_collisions.len(), 1);
+            state.particles.len()
+        };
+
+        // A strike at 25 m/s sparks as 1.5 damage, five particles a point,
+        // rounded up.
+        assert_eq!(sparks(true, 25.0), 8);
+        // A contact that starts without closing, or that goes on, makes none,
+        // however hard its impulse.
+        assert_eq!(sparks(true, 0.0), 0);
+        assert_eq!(sparks(false, 0.0), 0);
+        assert_eq!(sparks(false, 25.0), 0);
     }
 
     #[test]

@@ -208,7 +208,7 @@ impl Duel {
                 elevation: 50.0_f32.to_radians(),
                 speed: 32.0,
                 facing: if index == 0 { 1.0 } else { -1.0 },
-                health: 100.0,
+                health: engine_rapier::tank::FULL_HEALTH,
                 armor: armor::armor(),
                 next_shot: if config.course.is_some() {
                     u64::MAX
@@ -280,9 +280,9 @@ impl Duel {
             selected: if config.hillside || config.roof { 1 } else { 0 },
             previous: Controls::default(),
             driving,
-            course_goal: config
-                .course
-                .map(|course| driving_lab::TravelGoal::new(course.finish_x(), 2.5)),
+            course_goal: config.course.map(|course| {
+                driving_lab::TravelGoal::new(course.finish_x(), engine_rapier::tank::DRIVE_SPEED)
+            }),
             course_decision: None,
             running_gear,
             manual_drive_armed: false,

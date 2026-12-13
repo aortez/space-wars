@@ -1,0 +1,159 @@
+# 2D Duck Courses, Magic Portals, and Progressive Curriculum
+
+Stage 1 of moving Clock duck training from 1D heightfield execution to genuine
+2D spatial navigation, while keeping Clock as the mini-arena at Spacewars'
+[world scale](world-scale.md) (`1.364 m` duck radius, `18 m/s²` surface gravity).
+
+## Goals and constraints
+
+1. **No gameplay cheats.** The duck keeps its ordinary moveset and controls
+   (`move`, `jump`, `run`, `dive`, ledge catch/climb/release) identically for
+   brains, people, and the scripted baseline.
+2. **Unchanged C3 senses and genome contract.** Courses stay inside Clock's
+   `PhysicsWorld` and reuse `creature_polar_v2` and the `39,124`-parameter
+   `C3Genome` without changing input dimensions, so Parkour-trained genomes can
+   load directly via `--start-from` and `goal_com_y` plus full 360° polar
+   geometry finally drive decisions.
+3. **Path to physical clock digits.** Clock's `800×480` room is `136.4 m` wide
+   (`100r`) and `68.7 m` tall (`50.4r`) from `floor_y` to `canopy_y`. Keeping
+   digits dimmed in the background during Stage 1 training keeps courses
+   independent of clock reading, while representing courses as 2D axis-aligned
+   slabs (`4 m` digit bars are `~2.93r` cells) lets physical clock digits drop
+   into the same collider, ledge, and reachability-graph machinery later.
+4. **Path to modular navigation.** Training a 60 Hz brain to chase arbitrary
+   reachable 2D waypoints `(x, y)` builds the reusable lower-level locomotion
+   module that a future higher-level goal-seeking network can steer.
+
+## 2D slab geometry
+
+Legacy 1D courses (`Platforms`, `Terraces`, `TwoJump`, `Shortcut`, `Parkour`)
+remain unchanged: each `Surface` has `bottom: None` and extrudes down to
+`bounds_min.y`, preserving Rain, Soil, and all existing tests.
+
+2D courses use slabs with an explicit `bottom: Some(height_above_floor)`:
+
+- **Floating platforms** (`thickness 1.4r`, `end - start > 3.0r`) can
+  overlap horizontally at different heights, creating overhangs, bridges,
+  stacked stories, and headroom corridors underneath.
+- **Vertical divider walls** (`end - start < 3.0r`, `bottom: Some(...)`) block
+  passage and rays while automatically failing `Surface::inside(radius)` and
+  `ledge::edges`'s `3.0r` minimum width, so they never register as climbable
+  ledges or landing surfaces.
+- `MAX_SURFACES` expands from `7` to `24` (with `MAX_EDGES = 50` and updated
+  `Owner::Visit` / canonical `COURSE` and `ARENA_FLOOR` ID budgets in
+  `scenarios/clock/src/arena.rs`).
+- 2D portal courses keep physical left and right room boundary walls (`x = 0`
+  and `x = width`) so neither brains nor players leave the room outside an open
+  portal.
+
+## Magic door portals
+
+Legacy 1D courses keep their hinged side-wall door flaps. 2D courses use
+flexible **magic door portals** (`Portal { surface, x }`) placed on any
+walkable surface anywhere in the room (floor, mid-tier shelf, or upper story):
+
+- **Placement.** `x` lies inside `surface.inside(radius)` so there is always
+  solid footing around the doorway (`3.0r` wide, `4.25r` tall). Mirroring a
+  case (`entrance_right: true`) mirrors all slabs, portals, and waypoints
+  horizontally (`x -> width - x`), keeping the symmetric worse-door evaluation.
+- **Lifecycle.** During `Opening`, the entrance portal opens and spawns the
+  duck at `(entrance.x, floor_y + surface.height + radius)`, then fades shut
+  after the ordinary door hold/swing window. Once all of the visit's waypoints
+  are claimed (same rule for brains, people, and the scripted duck), the exit
+  portal opens as a visible glowing doorway.
+- **No blocking collider.** Magic portals have no solid collision box so the
+  duck can enter from either side or drop onto the portal's slab. While open,
+  their world positions and radii are exposed in `CreatureObservation.objects`
+  as `ObjectKind::ClockEntrance` and `ObjectKind::ClockExit` without adding
+  phantom solid walls to `PolarSensor` rays.
+- **Same-side exit check.** Leaving requires `exit_visible()`, horizontal
+  overlap (`|duck.x - exit.x| <= 1.8r`), and top-side height on the exit slab
+  (`slab_top - 0.1r <= duck.y <= slab_top + 4.25r`), preventing underside
+  ceiling-bonks from triggering an exit.
+
+## Shared 2D reachability graph
+
+One directed graph `planner::Graph` over walkable slabs serves course
+generation, the scripted duck, and evolutionary scoring:
+
+- **Edges (`u -> v`).** Every candidate edge is validated with 2D AABB-aware
+  `clear_arc` (checking `[start, end] × [bottom, top]` for ceiling and wall
+  clearance) using conservative **player/brain `push_delta`** envelopes:
+  - `Walk`: direct step or seam between adjacent equal-height slabs.
+  - `Drop`: controlled walk/roll off an edge of `u` onto lower `v`
+    (`v.height < u.height`), checking takeoff speeds up to `0.85 * speed` for a
+    clear ballistic landing inside `v.inside(radius)`.
+  - `Jump`: standing jump (`plan`) with overhead clearance.
+  - `EdgeJump`: running/sprint edge jump (`edge_jump`) with overhead clearance
+    and run-up/stop margins.
+  - `Climb`: ledge-catch and climb (`climb`) with overhead and landing
+    clearance.
+- **Generation validation.** Dijkstra/BFS guarantees `entrance -> wp[0] -> ... -> exit`
+  is reachable from the entrance platform.
+- **Scripted duck upgrade.** Instead of assuming `target = source ± 1`,
+  `Controller::decide_course` queries the shortest path in the graph toward the
+  active waypoint (then the exit portal) and executes `Walk`, `Drop`, `Jump`,
+  `EdgeJump`, or `Climb`.
+- **Geodesic progress.** Given the duck's current surface (or nearest reachable
+  surface) and `x`, the graph computes shortest-path distance in meters to the
+  active target `(target_surface, target_x)`. Walking *away* from `goal.x`
+  toward a staircase or overhang opening strictly reduces remaining geodesic
+  distance, eliminating the ceiling local minimum that horizontal progress
+  creates.
+
+## Episode flow and geodesic scoring
+
+On 2D portal courses, each visit runs:
+
+1. Spawn from the entrance portal.
+2. Point `CreatureContext.goal` at each `Waypoint { surface, x }` in sequence.
+   Claiming a waypoint requires `|duck.x - wp.x| <= 2.2r` and top-side presence
+   above that slab (`slab_top - 0.1r <= duck.y <= slab_top + 3.5r`, or support
+   on `wp.surface`), preventing ceiling-underside tagging.
+3. After the final waypoint, open the exit portal and point `goal` at it.
+
+Scoring preserves the six-term lexicographic `Score` layout (`clock_duck_arrival_v11`)
+so the existing UI plot, score table, and both-doors fitness ranking work across
+both legacy 1D and new 2D courses:
+
+| Term | 1D courses | 2D portal courses |
+| --- | --- | --- |
+| 1 · `exits` | 0 or 1 | 0 or 1 (entered open exit portal) |
+| 2 · `crossings` | Completed wall crossings on non-exited visits (0 on exit so mixed 1D/2D batches never ratchet) | Completed waypoints on non-exited visits (0 on exit so mixed-tier counts never ratchet promotion) |
+| 3 · `gaps` | Gaps cleared on active crossing | Surface-level minimum graph hops closed toward current target (0 on exit) |
+| 4 · `gap_reached` | Reached edge of gap ahead | Reached next hop's takeoff edge or target slab (0 on exit) |
+| 5 · `progress` | Horizontal `0..1000` on active crossing | Monotonic geodesic `0..1000` on active leg (0 on exit) |
+| 6 · `ticks` | Ticks alive, or `VISIT_TICKS + spare` on exit | Same |
+
+## Progressive difficulty curriculum
+
+Five 2D patterns scale verticality, routing complexity, and pit hazard cleanly
+without altering duck physics:
+
+| Tier | Pattern | Geometry & Verticality | Pits | Waypoints → Exit |
+| --- | --- | --- | --- | --- |
+| 0 | `steps` | Solid floor + low stepped tiers (`1–3r`), 1–2 levels | None | 1 → portal exit |
+| 1 | `overhangs` | Solid floor + 2-story floating slabs (`~15r`), `5.5–6.5r` climbs | None | 2 (forced switchback + drop) → portal exit |
+| 2 | `forks` | 2–3 stories (`~25r`), high/low branches with one capped/walled | Rare (~25%, short) | 2 → portal exit |
+| 3 | `parkour-2d` | 2–3 stories + overhangs + forks + sprint long gaps + drops over pits | Common | 2 → portal exit |
+| 4 | `dense-2d` | Staggered `7–13.5r` bar/pillar grid across 4 stories (`~24–28r` tall) | Mixed | 3 → portal exit |
+
+### Auto-curriculum progression
+
+When `auto_curriculum` is enabled in `TrainerConfig` (defaulting off for legacy
+Parkour runs and selectable via CLI or Training UI):
+
+- **Anti-forgetting review mix.** At Tier `T > 0`, roughly 75% of each
+  generation's courses come from Tier `T` and 25% from earlier tiers `0..T`
+  (with at least one course at Tier `T`), preventing decay of basic exits,
+  hops, and climbs.
+- **Graduation and apples-to-apples re-baselining.** When a champion's robust
+  median reaches **≥ 75% exits from the worse door** (`worse.exits >= ceil(0.75 * cases_per_generation)`),
+  the trainer advances `curriculum_tier` to `T + 1`:
+  1. Records the tier advance and re-baselined benchmark (`curriculum_graduation`) in `generations.jsonl`.
+  2. Re-scores the incumbent champion on three fresh robust sets at Tier
+     `T + 1` so future promotion checks compare on the new tier rather than
+     locking behind an easier tier's score (preserving the prior-tier champion
+     in the archive).
+  3. Resets the stagnation `PhaseTracker` to `Normal` so mutation begins fresh
+     on the new tier.

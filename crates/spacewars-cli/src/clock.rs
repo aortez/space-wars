@@ -38,7 +38,7 @@ pub enum ClockCommand {
     },
     /// Preview an event from idle, including with Off or that event disabled.
     Trigger {
-        /// Event ID: falling, color-cycle, meltdown, duck, marquee, digit-slide, rain, crow, explosion, aquarium, cell-swap, grass, slot-machine, spider, coins, tanks or chess.
+        /// Event ID: falling, color-cycle, meltdown, duck, marquee, digit-slide, rain, crow, explosion, aquarium, cell-swap, grass, slot-machine, spider, coins, tanks, chess, snow or evergreen.
         #[arg(value_parser = parse_event)]
         event: ClockEventKind,
         /// Reject a stale Clock instance; defaults to the current instance.
@@ -62,7 +62,7 @@ pub enum ClockCommand {
         /// arriving, opening, placing, playing, clearing, closing and
         /// leaving. Other events share some of these names, so --event chess
         /// waits for the visit's.
-        #[arg(long, value_parser = ["falling", "reforming", "cycling", "melting", "draining", "opening", "running", "exiting", "resetting", "presenting", "sliding", "raining", "clearing", "entering", "perched", "hopping", "flying", "leaving", "warning", "exploding", "filling", "swimming", "spinning", "descending", "crossing", "climbing", "crawling", "swinging", "recovering", "minting", "cascading", "gathering", "raising", "beam-down", "settling", "fighting", "finishing-shots", "blowing-up", "aftermath", "beam-up", "withdrawing", "arriving", "placing", "playing", "closing"])]
+        #[arg(long, value_parser = ["falling", "reforming", "cycling", "melting", "draining", "opening", "running", "exiting", "resetting", "presenting", "sliding", "growing", "snowing", "raining", "clearing", "entering", "perched", "hopping", "flying", "leaving", "warning", "exploding", "filling", "swimming", "spinning", "descending", "crossing", "climbing", "crawling", "swinging", "recovering", "minting", "cascading", "gathering", "raising", "beam-down", "settling", "fighting", "finishing-shots", "blowing-up", "aftermath", "beam-up", "withdrawing", "arriving", "placing", "playing", "closing"])]
         phase: Option<String>,
         #[arg(long, value_parser = parse_event)]
         event: Option<ClockEventKind>,
@@ -414,7 +414,7 @@ fn print_state(state: &ClockState, json: bool) -> Result<(), CliError> {
         }
         for crow in state.visiting_crows() {
             println!(
-                "Crow #{} member {}: {}, age={} phase tick={}, position={:?}, target={:?}, hops={}, escapes={}, ground={:?} visits={} pecks={}, water={} wet={}/1000 departures={}",
+                "Crow #{} member {}: {}, age={} phase tick={}, position={:?}, target={:?}, hops={}, escapes={}, treetop={:?}, ground={:?} visits={} pecks={}, water={} wet={}/1000 departures={}",
                 crow.visit_id,
                 crow.member,
                 crow.phase.as_str(),
@@ -424,6 +424,7 @@ fn print_state(state: &ClockState, json: bool) -> Result<(), CliError> {
                 crow.target,
                 crow.hops,
                 crow.escapes,
+                crow.treetop_body,
                 crow.ground_target_milli,
                 crow.ground_visits,
                 crow.pecks,
@@ -472,6 +473,45 @@ fn print_state(state: &ClockState, json: bool) -> Result<(), CliError> {
         }
         let world_vector =
             |value: Option<[i32; 2]>| value.map(|[x, y]| [x as f64 / 1000.0, y as f64 / 1000.0]);
+        if let Some(s) = state.snow {
+            println!(
+                "Snow at tick {} ({}), peak {} parcels, {} contact checks, {} water parcels",
+                s.ticks,
+                if s.interrupted {
+                    "interrupted"
+                } else if s.finished {
+                    "complete"
+                } else {
+                    "active"
+                },
+                s.peak_live,
+                s.peak_contacts,
+                s.peak_water_parcels
+            );
+            println!(
+                "  Air {}  digits {}  floor {}  tree {} ({} kg, peak {} kg, shed {})  actors {}",
+                s.airborne,
+                s.on_digits,
+                s.on_floor,
+                s.on_tree,
+                s.tree_load_kg,
+                s.peak_tree_load_kg,
+                s.shed,
+                s.on_actor
+            );
+            println!(
+                "  Meltwater (mm²)  admitted {}  frozen {}  exited {}  melted {}  pooled {}  flying {}  drained {}  reclaimed {} snow + {} water",
+                s.admitted,
+                s.frozen,
+                s.exited,
+                s.melted,
+                s.pooled,
+                s.in_flight,
+                s.drained,
+                s.reclaimed_snow,
+                s.reclaimed_water
+            );
+        }
         if let Some(rain) = state.rain {
             println!(
                 "Rain arena: {}; visiting duck has joined={}",
@@ -815,6 +855,35 @@ fn print_arena(arena: &ClockArenaState) {
         limits.capacity.joints,
         arena.floor.bodies
     );
+    for t in arena.evergreen.iter().chain(&arena.additional_evergreens) {
+        println!(
+            "Evergreen {} at age {} has {}/{} living tissues, {}/{} live wood segments and {} anchors ({} pulled, {} breaks, {} fallen, {} immersed)",
+            t.body,
+            t.age,
+            t.living,
+            t.tissues,
+            t.live_wood,
+            t.wood,
+            t.anchors,
+            t.pulled,
+            t.breaks,
+            t.fallen,
+            t.submerged_parts
+        );
+        println!(
+            "Of {} replacement branches, {} grew needles and {} grew full-size needles",
+            t.recovery.started, t.recovery.sprouted, t.recovery.matured
+        );
+        println!(
+            "Imported sizes {:?}, reserves {:?}. Current reserves {:?}, last intake {:?}, paid growth {:?}, {} light probes",
+            t.imported_sizes,
+            t.imported_reserves,
+            t.reserves,
+            t.intake,
+            t.paid_growth,
+            t.light_queries
+        );
+    }
     let claims: Vec<_> = arena
         .claims
         .iter()
@@ -822,6 +891,7 @@ fn print_arena(arena: &ClockArenaState) {
             let owner = match claim.owner {
                 ClockArenaOwner::Visit => "visit".into(),
                 ClockArenaOwner::Event { event } => format!("event {}", event.as_str()),
+                ClockArenaOwner::Evergreen => "evergreen".into(),
                 ClockArenaOwner::Soil => "soil".into(),
                 ClockArenaOwner::Fixture { index } => format!("fixture {index}"),
                 ClockArenaOwner::Spider => "spider".into(),
@@ -1401,14 +1471,20 @@ mod tests {
             ])
             .is_ok()
         );
-        for phase in ["raining", "draining", "clearing"] {
+        for phase in [
+            "growing", "snowing", "settling", "melting", "raining", "draining", "clearing",
+        ] {
             assert!(
                 Args::try_parse_from([
                     "spacewars-cli",
                     "clock",
                     "wait",
                     "--event",
-                    "rain",
+                    match phase {
+                        "growing" => "evergreen",
+                        "raining" => "rain",
+                        _ => "snow",
+                    },
                     "--phase",
                     phase
                 ])
