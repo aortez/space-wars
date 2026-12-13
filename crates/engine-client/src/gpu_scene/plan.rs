@@ -1,10 +1,11 @@
 //! Typed geometry, without SVG strings, UI items, or graphics context access.
 //! Stroke widths and text remain logical pixels, matching the raster adapter.
 
-use super::PlanMode;
+use super::{PlanMode, retained::Placement};
 use crate::render::{FrameLayout, Viewport};
 use engine_common::{
-    Camera2, Fill, RenderColor, RenderFrame, RenderPoint, RenderPrimitive, Stroke,
+    Camera2, Fill, PolygonGeometryHint, RenderColor, RenderFrame, RenderLayer, RenderPoint,
+    RenderPolygon, RenderPrimitive, Stroke,
 };
 use engine_core::Vec2;
 
@@ -33,6 +34,8 @@ pub(crate) struct Draw {
 pub(crate) struct Scene {
     pub width: u32,
     pub height: u32,
+    /// Every draw but those of groups the plan left unprojected, which have
+    /// none: such a group's draws are made from its placement when read.
     pub draws: Vec<Draw>,
     // Older per-polygon offscreen experiment; groups below serve live frames.
     pub reuse: Vec<super::reusable::Placement>,
@@ -47,6 +50,38 @@ impl Scene {
                 .iter()
                 .filter(|d| matches!(d.shape, Shape::LocalPolygon(_)))
                 .count()
+    }
+
+    /// The draws, counting those of groups the plan left unprojected.
+    pub fn shapes(&self) -> usize {
+        self.draws.len()
+            + self
+                .retained
+                .iter()
+                .filter(|p| p.unprojected.is_some())
+                .map(|p| p.definition.len())
+                .sum::<usize>()
+    }
+
+    /// The scene as a plan that projects every point would have made it.
+    #[cfg(test)]
+    pub(crate) fn project(&mut self) {
+        let mut draws = std::mem::take(&mut self.draws).into_iter();
+        let mut next = 0;
+        for p in &mut self.retained {
+            self.draws.extend(draws.by_ref().take(p.first - next));
+            next = p.first;
+            p.first = self.draws.len();
+            if let Some(unprojected) = p.unprojected.take() {
+                for polygon in p.definition.polygons() {
+                    self.draws.push(unprojected.draw(polygon).unwrap());
+                }
+            } else {
+                self.draws.extend(draws.by_ref().take(p.definition.len()));
+                next += p.definition.len();
+            }
+        }
+        self.draws.extend(draws);
     }
 }
 
@@ -87,7 +122,7 @@ pub(super) fn frame_scene(
 ) -> Result<Scene, String> {
     let mut builder = Projection::new(&frame.camera, viewport)?;
     builder.mode = mode;
-    if mode == PlanMode::Prepared {
+    if mode.prepares_camera() {
         builder.prepared = Some(PreparedCamera::new(frame.camera, viewport));
     }
     if mode.reuses_storage()
@@ -112,6 +147,24 @@ pub(super) fn frame_scene(
     let mut layers: Vec<_> = frame.layers.iter().enumerate().collect();
     layers.sort_by_key(|(_, layer)| layer.z);
     for (layer_index, layer) in layers {
+        let visible = |primitive: &RenderPrimitive| {
+            minimum_size.is_none_or(|minimum| {
+                crate::render::spacewars_overview_primitive_visible(
+                    frame.camera,
+                    viewport,
+                    layer.z,
+                    primitive,
+                    minimum,
+                )
+            })
+        };
+        if mode == PlanMode::Lazy
+            && retain
+            && let Some(groups) = builder.unprojected_groups(frame, layer_index, layer, visible)
+        {
+            builder.layer_with_groups(layer, groups, visible)?;
+            continue;
+        }
         let index_hints = retain
             && (mode == PlanMode::Reference
                 || frame.geometry_hints.iter().any(|h| h.layer == layer_index));
@@ -124,15 +177,7 @@ pub(super) fn frame_scene(
             if index_hints {
                 starts.push(builder.next_draw);
             }
-            if minimum_size.is_none_or(|minimum| {
-                crate::render::spacewars_overview_primitive_visible(
-                    frame.camera,
-                    viewport,
-                    layer.z,
-                    primitive,
-                    minimum,
-                )
-            }) {
+            if visible(primitive) {
                 builder.primitive(primitive)?;
             }
         }
@@ -157,12 +202,13 @@ pub(super) fn frame_scene(
                 let Ok(translation) = builder.point(hint.position) else {
                     continue;
                 };
-                let p = super::retained::Placement {
+                let p = Placement {
                     first: range[0],
                     definition: hint.geometry.clone(),
                     scale: viewport.height / frame.camera.height,
                     angle: hint.angle,
                     translation,
+                    unprojected: None,
                 };
                 // Compare authoritative world points, not two differently
                 // rounded screen-space projections. Close-up views magnify
@@ -173,25 +219,27 @@ pub(super) fn frame_scene(
             }
         }
     }
+    // Stable: unprojected groups have no draws, so consecutive ones share a
+    // first draw and keep their order.
     builder.scene.retained.sort_by_key(|p| p.first);
     let mut end = 0;
     builder.scene.retained.retain(|p| {
         if p.first < end {
             return false;
         }
-        end = p.first + p.definition.len();
+        end = p.end().unwrap_or(usize::MAX);
         true
     });
     Ok(builder.finish())
 }
 
 fn hint_matches(
-    hint: &engine_common::PolygonGeometryHint,
+    hint: &PolygonGeometryHint,
     primitives: &[RenderPrimitive],
     mode: PlanMode,
 ) -> bool {
     let position = Vec2::new(hint.position.x, hint.position.y);
-    let rotation = (mode == PlanMode::Prepared).then(|| hint.angle.sin_cos());
+    let rotation = mode.prepares_camera().then(|| hint.angle.sin_cos());
     primitives
         .iter()
         .zip(hint.geometry.polygons())
@@ -203,15 +251,125 @@ fn hint_matches(
                 && world.stroke == local.stroke
                 && world.points.len() == local.points.len()
                 && world.points.iter().zip(&local.points).all(|(a, b)| {
-                    let rotated = if let Some((sin, cos)) = rotation {
-                        Vec2::new(b.x * cos - b.y * sin, b.x * sin + b.y * cos)
+                    *a == if let Some(rotation) = rotation {
+                        world_point(position, rotation, *b)
                     } else {
-                        Vec2::new(b.x, b.y).rotate_radians(hint.angle)
-                    };
-                    let p = position + rotated;
-                    *a == RenderPoint::new(p.x, p.y)
+                        let p = position + Vec2::new(b.x, b.y).rotate_radians(hint.angle);
+                        RenderPoint::new(p.x, p.y)
+                    }
                 })
         })
+}
+
+/// A hint's local point moved into the world, as the prepared check moves it.
+fn world_point(position: Vec2, (sin, cos): (f32, f32), local: RenderPoint) -> RenderPoint {
+    let p = position + Vec2::new(local.x * cos - local.y * sin, local.x * sin + local.y * cos);
+    RenderPoint::new(p.x, p.y)
+}
+
+/// How a hint's polygons compare with its group's world polygons.
+enum Match {
+    /// The group isn't the hint's, and the plan doesn't place it.
+    No,
+    /// The plan places the group, but a world value only equals the hint's,
+    /// differing in the sign of a zero.
+    Equal,
+    /// Every world point and style is bit for bit the hint's.
+    Exact,
+}
+
+/// The prepared `hint_matches`, also telling whether the match is bit for bit.
+fn compare(
+    hint: &PolygonGeometryHint,
+    primitives: &[RenderPrimitive],
+    position: Vec2,
+    rotation: (f32, f32),
+) -> Match {
+    let mut exact = true;
+    for (world, local) in primitives.iter().zip(hint.geometry.polygons()) {
+        let RenderPrimitive::Polygon(world) = world else {
+            return Match::No;
+        };
+        if world.fill != local.fill
+            || world.stroke != local.stroke
+            || world.points.len() != local.points.len()
+        {
+            return Match::No;
+        }
+        exact &= same_style_bits(world, local);
+        for (a, b) in world.points.iter().zip(&local.points) {
+            let p = world_point(position, rotation, *b);
+            if *a != p {
+                return Match::No;
+            }
+            exact &= a.x.to_bits() == p.x.to_bits() && a.y.to_bits() == p.y.to_bits();
+        }
+    }
+    if exact { Match::Exact } else { Match::Equal }
+}
+
+/// Whether two polygons whose styles are equal also have the same bits.
+fn same_style_bits(a: &RenderPolygon, b: &RenderPolygon) -> bool {
+    let same = |a: RenderColor, b: RenderColor| {
+        a.r.to_bits() == b.r.to_bits()
+            && a.g.to_bits() == b.g.to_bits()
+            && a.b.to_bits() == b.b.to_bits()
+            && a.a.to_bits() == b.a.to_bits()
+    };
+    let fill = match (a.fill, b.fill) {
+        (Some(a), Some(b)) => same(a.color, b.color),
+        _ => true,
+    };
+    let stroke = match (a.stroke, b.stroke) {
+        (Some(a), Some(b)) => same(a.color, b.color) && a.width.to_bits() == b.width.to_bits(),
+        _ => true,
+    };
+    fill && stroke
+}
+
+/// A placed group that the plan left without draws. Its draws are its hint's
+/// polygons, whose points and styles the plan found to be bit for bit the
+/// frame's, projected the way `Projection::point` projects.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Unprojected {
+    camera: PreparedCamera,
+    viewport: Viewport,
+    position: Vec2,
+    rotation: (f32, f32),
+}
+
+impl Unprojected {
+    /// The draw the plan would have made for one of the group's polygons.
+    pub(crate) fn draw(&self, polygon: &RenderPolygon) -> Result<Draw, String> {
+        let points = polygon
+            .points
+            .iter()
+            .map(|&local| {
+                let world = world_point(self.position, self.rotation, local);
+                screen(self.viewport, self.camera.normalized(world))
+            })
+            .collect::<Result<_, _>>()?;
+        let (fill, stroke) = Self::styles(polygon);
+        Ok(Draw {
+            shape: Shape::Polygon(points),
+            fill,
+            stroke,
+        })
+    }
+
+    /// The styles the plan would have kept for one of the group's polygons:
+    /// the definition's own, since `PolygonGeometry::new` admits only colors
+    /// in range and styles that show, which the plan keeps as they are.
+    pub(crate) fn styles(polygon: &RenderPolygon) -> (Option<RenderColor>, Option<Stroke>) {
+        (polygon.fill.map(|f| f.color), polygon.stroke)
+    }
+}
+
+/// A layer's hinted group that the plan places, by its primitives.
+struct Group {
+    first: usize,
+    end: usize,
+    placement: Placement,
 }
 
 pub(crate) fn build_authored(
@@ -242,6 +400,7 @@ struct Projection<'a> {
 /// Per-pass invariants, not a cached affine approximation. Keep bounds rounding,
 /// subtraction, division and viewport mapping in the reference order: reciprocal
 /// multiplication or folding the translations can change close-up pixels.
+#[derive(Clone, Copy, Debug)]
 struct PreparedCamera {
     left: f32,
     top: f32,
@@ -298,22 +457,125 @@ impl<'a> Projection<'a> {
     }
 
     fn point(&self, point: RenderPoint) -> Result<RenderPoint, String> {
-        let viewport = self.viewport;
         let normalized = if let Some(prepared) = &self.prepared {
             prepared.normalized(point)
         } else {
             self.camera
-                .world_to_viewport(point, viewport.aspect_ratio())
+                .world_to_viewport(point, self.viewport.aspect_ratio())
         };
-        let point = RenderPoint::new(
-            viewport.x + normalized.x * viewport.width,
-            viewport.y + normalized.y * viewport.height,
-        );
-        if finite(point) {
-            Ok(point)
-        } else {
-            Err("non-finite GPU scene point".into())
+        screen(self.viewport, normalized)
+    }
+
+    /// The layer's hinted groups that the plan places, each to leave without
+    /// draws, or None to project the layer as the other plans do: when it has
+    /// no hints, or when a placed group's points and styles are not bit for
+    /// bit its hint's, might not project to finite points or overlap another
+    /// group. The same checks as `frame_scene`'s, made before projecting
+    /// rather than after: a group that matches its hint makes one draw per
+    /// polygon, which leaves its draws contiguous unless the overview filter
+    /// drops one.
+    fn unprojected_groups(
+        &self,
+        frame: &RenderFrame,
+        layer_index: usize,
+        layer: &RenderLayer,
+        visible: impl Fn(&RenderPrimitive) -> bool,
+    ) -> Option<Vec<Group>> {
+        let camera = self.prepared?;
+        let mut hints = frame
+            .geometry_hints
+            .iter()
+            .filter(|h| h.layer == layer_index)
+            .peekable();
+        hints.peek()?;
+        let mut groups = Vec::new();
+        for hint in hints {
+            let Some(end) = hint.first.checked_add(hint.geometry.len()) else {
+                continue;
+            };
+            let Some(primitives) = layer.primitives.get(hint.first..end) else {
+                continue;
+            };
+            if !primitives.iter().all(&visible) {
+                continue;
+            }
+            let Ok(translation) = self.point(hint.position) else {
+                continue;
+            };
+            let placement = Placement {
+                first: 0,
+                definition: hint.geometry.clone(),
+                scale: self.viewport.height / self.camera.height,
+                angle: hint.angle,
+                translation,
+                unprojected: None,
+            };
+            if !placement.valid() {
+                continue;
+            }
+            let position = Vec2::new(hint.position.x, hint.position.y);
+            let rotation = hint.angle.sin_cos();
+            match compare(hint, primitives, position, rotation) {
+                Match::No => continue,
+                Match::Equal => return None,
+                Match::Exact => {}
+            }
+            // Rounding moves a rotated local point less than twice the
+            // geometry's extent, and projection is monotonic in each axis, so
+            // if these corners project to finite points, so do all the points.
+            let reach = (2. * hint.geometry.extent()) as f32;
+            if [-reach, reach].into_iter().any(|r| {
+                self.point(RenderPoint::new(position.x + r, position.y + r))
+                    .is_err()
+            }) {
+                return None;
+            }
+            groups.push(Group {
+                first: hint.first,
+                end,
+                placement: Placement {
+                    unprojected: Some(Unprojected {
+                        camera,
+                        viewport: self.viewport,
+                        position,
+                        rotation,
+                    }),
+                    ..placement
+                },
+            });
         }
+        groups.sort_by_key(|g| g.first);
+        if groups.windows(2).any(|w| w[1].first < w[0].end) {
+            return None;
+        }
+        Some(groups)
+    }
+
+    /// Project a layer as `frame_scene` does, placing its groups without
+    /// their draws.
+    fn layer_with_groups(
+        &mut self,
+        layer: &RenderLayer,
+        groups: Vec<Group>,
+        visible: impl Fn(&RenderPrimitive) -> bool,
+    ) -> Result<(), String> {
+        let mut groups = groups.into_iter().peekable();
+        let mut index = 0;
+        while let Some(primitive) = layer.primitives.get(index) {
+            if let Some(group) = groups.next_if(|g| g.first == index) {
+                self.scene.retained.push(Placement {
+                    first: self.next_draw,
+                    ..group.placement
+                });
+                index = group.end;
+                continue;
+            }
+            if visible(primitive) {
+                self.primitive(primitive)?;
+            }
+            index += 1;
+        }
+        Ok(())
     }
 
     fn finish(mut self) -> Scene {
@@ -448,6 +710,19 @@ impl<'a> Projection<'a> {
             self.next_draw += 1;
         }
         Ok(())
+    }
+}
+
+/// The viewport's point for a camera's normalized point, if it is finite.
+fn screen(viewport: Viewport, normalized: RenderPoint) -> Result<RenderPoint, String> {
+    let point = RenderPoint::new(
+        viewport.x + normalized.x * viewport.width,
+        viewport.y + normalized.y * viewport.height,
+    );
+    if finite(point) {
+        Ok(point)
+    } else {
+        Err("non-finite GPU scene point".into())
     }
 }
 

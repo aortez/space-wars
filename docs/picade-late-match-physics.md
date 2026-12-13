@@ -1084,3 +1084,90 @@ telemetry: seed 987654321 to its end on tick 31,502 and seed
 As for December 6, with this build's `engine-client` copied beside the other
 and named as `CLIENT`. The workstation comparison came from a temporary test
 that is not kept in the repository.
+
+## Cached terrain projected only when read — December 12
+
+For #883. With the bots sensing ahead, half of the refreshes without a new
+picture followed UI frames of 16 ms or more. Most of those frames come where
+the bots' views zoom out and show the most terrain: in seed 271828's match,
+under tick 3,000 and from tick 12,200 to 15,400. There 10–19% of the UI
+thread's frames took 16 ms or more, against 0.5–1.0% in the rest of the match,
+and projecting the scene took 2.4–2.6 ms of each. The cached terrain is 97–99%
+of such a picture's primitives. The GPU scene's plan projected every chunk's
+points and then checked the chunk against its hint, but the renderer draws a
+chunk that hits its cache exactly from the cache and never reads those points.
+
+The plan now makes those checks before it projects a layer. A chunk whose
+points and styles are bit for bit its hint's gets no draws, and the renderer
+makes them from the hint only when it reads them: on a cache miss and for a
+zoom's fallback pieces. The pictures are exactly the same. The
+[GPU renderer notes](gpu-renderer-prototype.md#projecting-cached-groups-only-when-read)
+describe the plan, and `spacewars-cli host gpu-plan prepared` selects the
+previous one in a running client.
+
+### Method
+
+Two Yocto builds: the sensing-ahead build of the section above, and that build
+with this change. Each run was one whole bot match of seed 271828 on
+`sw-picade.local` as on December 11, the two builds alternating two minutes
+apart, at 68.7–73.5 °C and the cabinet's `up_threshold` of 95. All four runs
+ended on tick 27,103 with Player 1's win and the same physics counts. Three of
+their final screenshots are identical to the pixel, and to those of
+December 11. The fourth, from a run without this change, differs from them in
+24 pixels of the "Player 1 wins" banners, as a run of an older build did on
+December 6. The runs are kept on the owner's workstation, in
+`match-worker-20261205`.
+
+On a workstation, the release build's prepared and lazy plans took turns on
+seed 271828's pictures at eight ticks from 300 to 3,000, with the cabinet's
+settings.
+
+### Results
+
+| Plan | Frames a second | Refreshes without a new picture | Flips on the next refresh | UI thread | Whole process |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Prepared | 58.7, 58.6 | 2.4%, 2.4% | 97.6%, 97.7% | 72% | 118–119% |
+| Lazy | 59.1, 59.0 | 1.7%, 1.6% | 98.3%, 98.4% | 69% | 115–116% |
+
+| Ticks | UI frames of 16 ms or more, prepared | UI frames of 16 ms or more, lazy | Projection, prepared | Projection, lazy |
+| --- | ---: | ---: | ---: | ---: |
+| Under 3,000 | 18.7%, 17.0% | 12.8%, 11.5% | 2.62, 2.56 ms | 1.13, 1.12 ms |
+| 3,000–12,200 | 1.0%, 1.0% | 0.6%, 0.6% | 1.26, 1.33 ms | 0.65, 0.64 ms |
+| 12,200–15,400 | 11.8%, 10.1% | 4.2%, 3.9% | 2.45, 2.40 ms | 1.16, 1.16 ms |
+| 15,400–27,103 | 0.5%, 0.5% | 0.2%, 0.5% | 0.85, 0.82 ms | 0.46, 0.46 ms |
+
+- Projecting the scene took 45–56% less time throughout: 1.46 ms less a frame
+  under tick 3,000, and 1.26 ms less from 12,200 to 15,400. On the
+  workstation, the lazy plan took 56–61% less time than the prepared plan at
+  every tick, 0.103 against 0.264 ms at tick 900, which predicted about 1.6 ms.
+- The UI thread's CPU time a frame fell by 1.14 and 0.97 ms in those two
+  stretches, and by 0.3–0.5 ms elsewhere: its other stages took 0–10% longer.
+  With less to do, the CPU held its top clock in 37–42% of the readings,
+  against 43–44%, and the text drawing, which this change doesn't touch, took
+  3–9% longer.
+- The scene's encoding now also makes the draws that the plan no longer makes.
+  While the views zoom in, the renderer draws thousands of polygons a frame
+  from their draws rather than their zoom templates. In the frames with 1,500
+  or more such polygons, 2,700 on average, encoding took 13.7–14.3 ms against
+  12.1–12.3 ms, though the whole frame took 25.3–26.0 ms against
+  27.3–27.4 ms.
+- In the traces, the UI frames of 16 ms or more fell from 1,582 to 887 over
+  each pair of runs, and the refreshes missed after them from 495 to 303.
+  Those missed after lighter frames fell from 543 to 413.
+- The worker stayed in step with the screen in 98% of the status samples after
+  the first minute, against 95–96%.
+- Under tick 3,000, 11–13% of the UI thread's frames still take 16 ms or more.
+  Encoding the scene, 4.4–4.5 ms a frame there, is now its largest stage.
+
+### Limits
+
+- One seed on one cabinet. The Pi 5 and the desktop were not measured.
+- The plan still checks every placed chunk's points and styles against its
+  hint. On the workstation that is 38% of the prepared plan's time, and nearly
+  all of the lazy plan's.
+
+### Reproduction
+
+As for December 11, with this build's `engine-client` copied beside the other
+and named as `CLIENT`. The workstation timing came from a temporary test that
+is not kept in the repository.
