@@ -8,7 +8,9 @@ use engine_rapier::{
     world::ColliderId,
 };
 
-use crate::{BUMPS, FIXED_HZ, SpacelingLabState, WOOD};
+use crate::{BUMPS, FIXED_HZ, Ground, SpacelingLabState};
+
+mod bank;
 
 const TERRAIN: RenderColor = RenderColor::rgb(0.09, 0.16, 0.23);
 const OUTLINE: RenderColor = RenderColor::rgb(0.28, 0.51, 0.6);
@@ -25,47 +27,10 @@ const SUIT_SCALE: f32 = 0.5;
 pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
     let spaceling = state.spaceling_snapshot();
     let center = spaceling.motion.position;
-    let mut frame = RenderFrame::new(Camera2::new(point(center), VIEW_HEIGHT));
-    frame.push_primitive(
-        -20,
-        RenderPrimitive::Circle(RenderCircle {
-            center: point(state.planet.center),
-            radius: state.planet.radius,
-            fill: Some(Fill::new(TERRAIN)),
-            stroke: Some(Stroke::new(OUTLINE, 1.5)),
-        }),
-    );
-    for bump in BUMPS {
-        let angle = state.planet.angle + bump.surface_angle;
-        let origin = state.planet.center
-            + Vec2::from_radians(angle) * bump.radial_center_distance(state.planet.radius);
-        let points = bump
-            .local_vertices()
-            .map(|p| point(origin + p.rotate_radians(angle - std::f32::consts::FRAC_PI_2)))
-            .to_vec();
-        frame.push_primitive(
-            -19,
-            RenderPrimitive::Polygon(RenderPolygon {
-                points,
-                fill: Some(Fill::new(RenderColor::rgb(0.37, 0.28, 0.19))),
-                stroke: Some(Stroke::new(SUIT, 1.2)),
-            }),
-        );
-    }
-    // Planet-local marks make support rotation visible without terrain textures.
-    for index in 0..40 {
-        let angle = state.planet.angle + index as f32 * std::f32::consts::TAU / 40.0;
-        let normal = Vec2::from_radians(angle);
-        line(
-            &mut frame,
-            -18,
-            state.planet.center + normal * (state.planet.radius - 0.35),
-            state.planet.center + normal * (state.planet.radius - 0.075),
-            OUTLINE,
-            1.0,
-        );
-    }
-
+    let mut frame = match &state.ground {
+        Ground::Planet(_) => planet(state, center),
+        Ground::Bank(trial) => bank::landscape(state, trial, center),
+    };
     let held = state.grip();
     let target = if held.is_none() { state.target() } else { None };
     let selected = held
@@ -148,7 +113,9 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
         TERRAIN,
     );
 
-    if let Some(support) = spaceling.support {
+    if matches!(state.ground, Ground::Planet(_))
+        && let Some(support) = spaceling.support
+    {
         circle(&mut frame, 5, support.position, 0.045, CYAN);
         line(
             &mut frame,
@@ -159,7 +126,7 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
             1.5,
         );
     }
-    if state.gravity.length_squared() > 0.001 {
+    if matches!(state.ground, Ground::Planet(_)) && state.gravity.length_squared() > 0.001 {
         let start = local(-state.facing * 1.3, 0.6);
         let end = start + state.gravity.normalized() * 0.55;
         line(&mut frame, 5, start, end, SUIT, 1.5);
@@ -180,6 +147,24 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
         );
     }
 
+    let prompt = if spaceling.needs_get_up() {
+        "A / Space to get up when settled".to_owned()
+    } else if let Ground::Bank(trial) = &state.ground {
+        bank::hint(state, trial, center, held.map(|grip| grip.force), &label)
+    } else if let Some(grip) = held {
+        format!(
+            "{label}    Pull {:.2} / {MAX_FORCE:.1} kN    Down / S to release",
+            grip.force
+        )
+    } else if target.is_some() {
+        format!("{label}    Down / S to grip")
+    } else {
+        "Face wood or a slope and tap Down / S to grip".to_owned()
+    };
+    if matches!(state.ground, Ground::Bank(_)) {
+        bank::controls(&mut frame, prompt);
+        return frame;
+    }
     text(
         &mut frame,
         center + Vec2::new(0.0, 3.50),
@@ -197,22 +182,10 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
     text(
         &mut frame,
         center + Vec2::new(0.0, 2.94),
-        "B / X: test shove    Start / Esc: pause    R: restart",
+        "B / X: test shove    K / West: rain shelter    R: restart",
         LIGHT,
         14.0,
     );
-    let prompt = if spaceling.needs_get_up() {
-        "A / Space to get up when settled".to_owned()
-    } else if let Some(grip) = held {
-        format!(
-            "{label}    Pull {:.2} / {MAX_FORCE:.1} kN    Down / S to release",
-            grip.force
-        )
-    } else if target.is_some() {
-        format!("{label}    Down / S to grip")
-    } else {
-        "Face wood or a slope and tap Down / S to grip".to_owned()
-    };
     text(
         &mut frame,
         center + Vec2::new(0.0, 2.46),
@@ -286,6 +259,51 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
     frame
 }
 
+fn planet(state: &SpacelingLabState, center: Vec2) -> RenderFrame {
+    let mut frame = RenderFrame::new(Camera2::new(point(center), VIEW_HEIGHT));
+    frame.push_primitive(
+        -20,
+        RenderPrimitive::Circle(RenderCircle {
+            center: point(state.planet.center),
+            radius: state.planet.radius,
+            fill: Some(Fill::new(TERRAIN)),
+            stroke: Some(Stroke::new(OUTLINE, 1.5)),
+        }),
+    );
+    for bump in BUMPS {
+        let angle = state.planet.angle + bump.surface_angle;
+        let origin = state.planet.center
+            + Vec2::from_radians(angle) * bump.radial_center_distance(state.planet.radius);
+        let points = bump
+            .local_vertices()
+            .map(|p| point(origin + p.rotate_radians(angle - std::f32::consts::FRAC_PI_2)))
+            .to_vec();
+        frame.push_primitive(
+            -19,
+            RenderPrimitive::Polygon(RenderPolygon {
+                points,
+                fill: Some(Fill::new(RenderColor::rgb(0.37, 0.28, 0.19))),
+                stroke: Some(Stroke::new(SUIT, 1.2)),
+            }),
+        );
+    }
+    // Planet-local marks make support rotation visible without terrain textures.
+    for index in 0..40 {
+        let angle = state.planet.angle + index as f32 * std::f32::consts::TAU / 40.0;
+        let normal = Vec2::from_radians(angle);
+        line(
+            &mut frame,
+            -18,
+            state.planet.center + normal * (state.planet.radius - 0.35),
+            state.planet.center + normal * (state.planet.radius - 0.075),
+            OUTLINE,
+            1.0,
+        );
+    }
+
+    frame
+}
+
 fn draw_wood(
     frame: &mut RenderFrame,
     state: &SpacelingLabState,
@@ -295,7 +313,7 @@ fn draw_wood(
     if selected.is_some_and(|id| id.entity == crate::PLANET_ID) {
         label.push_str("Slope");
     }
-    for sample in WOOD {
+    for sample in state.wood() {
         let motion = state.physics.motion(sample.body).unwrap();
         let at = |x, y| {
             motion.position
@@ -303,8 +321,16 @@ fn draw_wood(
         };
         let highlight = selected.is_some_and(|id| id.entity == sample.body.entity);
         if highlight {
-            let kg = state.physics.body_mass(sample.body).unwrap() * 1000.0;
-            label = format!("{}  {kg:.1} kg", sample.name);
+            let mass = if state.physics.contains_joint(crate::shelter::HINGE) {
+                state
+                    .wood()
+                    .iter()
+                    .map(|s| state.physics.body_mass(s.body).unwrap())
+                    .sum()
+            } else {
+                state.physics.body_mass(sample.body).unwrap()
+            };
+            label = format!("{}  {:.1} kg", sample.name, mass * 1000.);
         }
         let points = if sample.rounded {
             // Two semicircles around the same endpoints as the capsule.

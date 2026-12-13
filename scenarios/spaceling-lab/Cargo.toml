@@ -12,3 +12,4 @@ engine-core = { workspace = true }
 engine-gravity = { workspace = true }
 engine-material = { workspace = true }
 engine-rapier = { workspace = true }
+engine-water = { workspace = true }

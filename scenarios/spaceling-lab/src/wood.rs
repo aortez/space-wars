@@ -9,10 +9,14 @@ pub(super) struct Sample {
     pub body: BodyId,
     pub half: Vec2,
     pub rounded: bool,
-    along_surface: f32,
+    pub(super) along_surface: f32,
 }
 
 impl Sample {
+    pub(super) const fn log(id: u64, name: &'static str, x: f32) -> Self {
+        Self::new(id, name, 1., 0.50, x)
+    }
+
     const fn new(id: u64, name: &'static str, length: f32, width: f32, along_surface: f32) -> Self {
         Self {
             name,
@@ -26,6 +30,20 @@ impl Sample {
     pub fn insert(self, physics: &mut PhysicsWorld, omega: f32) {
         let angle = -self.along_surface / PLANET_RADIUS;
         let position = Vec2::Y.rotate_radians(angle) * (PLANET_RADIUS + self.half.y + 0.005);
+        self.place(
+            physics,
+            BodySpec {
+                position,
+                angle,
+                linear_velocity: Vec2::new(-position.y, position.x) * omega,
+                angular_velocity: omega,
+                ccd_enabled: true,
+                ..Default::default()
+            },
+        );
+    }
+
+    pub fn place(self, physics: &mut PhysicsWorld, body: BodySpec) {
         let id = ColliderId::new(self.body.entity, ColliderRole::PRIMARY, 0);
         let mut shape = if self.rounded {
             let mut shape = ColliderSpec::capsule(id, self.half.x - self.half.y, self.half.y);
@@ -35,18 +53,7 @@ impl Sample {
             ColliderSpec::cuboid(id, self.half.x, self.half.y)
         };
         shape.density = engine_material::WOOD.density * self.half.y * 2.0;
-        assert!(physics.insert_body(
-            self.body,
-            BodySpec {
-                position,
-                angle,
-                linear_velocity: Vec2::new(-position.y, position.x) * omega,
-                angular_velocity: omega,
-                ccd_enabled: true,
-                ..Default::default()
-            },
-            &[shape],
-        ));
+        assert!(physics.insert_body(self.body, body, &[shape]));
     }
 }
 
@@ -56,5 +63,5 @@ pub(super) const WOOD: [Sample; 3] = [
         ..Sample::new(3, "Stick", 0.42, 0.14, 0.55)
     },
     Sample::new(4, "Branch", 1.6, 0.25, 4.0),
-    Sample::new(5, "Log", 1.0, 0.50, -2.4),
+    Sample::log(5, "Log", -2.4),
 ];

@@ -5441,6 +5441,7 @@ dependencies = [
  "engine-gravity",
  "engine-material",
  "engine-rapier",
+ "engine-water",
 ]
 
 [[package]]

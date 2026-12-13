@@ -10,6 +10,17 @@ fn step(state: &mut SpacelingLabState, walk: f32, jump: bool) {
 
 #[test]
 fn typed_controls_reject_malformed_and_nonfinite_input() {
+    let controls = SpacelingLabAction {
+        walk: -0.5,
+        jump_held: false,
+        shove_held: true,
+        grip_held: false,
+        switch_held: true,
+    };
+    assert_eq!(
+        SpacelingLabAction::decode(&controls.encode()),
+        Some(controls)
+    );
     assert_eq!(
         SpacelingLabAction::decode(&SpacelingLabAction::control(10.0, true)),
         Some(SpacelingLabAction {
@@ -17,10 +28,13 @@ fn typed_controls_reject_malformed_and_nonfinite_input() {
             jump_held: true,
             shove_held: false,
             grip_held: false,
+            switch_held: false,
         })
     );
     for action in [
         Action::scenario(99, vec![0; 5]),
+        Action::scenario(CONTROL_V4, vec![0; 7]),
+        Action::scenario(CONTROL_V4, vec![0, 0, 0, 0, 0, 0, 0, 2]),
         Action::scenario(CONTROL_V3, vec![0; 6]),
         Action::scenario(CONTROL_V3, vec![0, 0, 0, 0, 0, 0, 2]),
         Action::scenario(CONTROL_V1, vec![0; 4]),
@@ -40,6 +54,7 @@ fn typed_controls_reject_malformed_and_nonfinite_input() {
             jump_held: true,
             shove_held: false,
             grip_held: false,
+            switch_held: false,
         }),
     );
 }
@@ -381,7 +396,10 @@ fn a_grip_on_a_slope_slips_without_moving_the_planet() {
     }
     assert_eq!(state.slips, 1);
     assert!(state.grip().is_none());
-    let planet = state.physics.motion(state.planet_assembly.body()).unwrap();
+    let Ground::Planet(assembly) = &state.ground else {
+        unreachable!()
+    };
+    let planet = state.physics.motion(assembly.body()).unwrap();
     assert_eq!(planet.position, state.planet.center);
     assert!((planet.angle - state.planet.angle).abs() < 1e-5);
 }

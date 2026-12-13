@@ -58,13 +58,29 @@ layout. Record the path, interruptions and final resting place.
 
 ## When does a pile become shelter?
 
-First try leaning one end on existing terrain to make a dry pocket.
-Compare rain reaching the occupied space with and without the wood.
-Move a support or knock the roof loose and check that exposure returns.
-If a loose roof proves too unstable, the next experiment is one visible
-fastening between pieces that already touch. A fastening should take
-time and bear real load. It should be possible for the joint to break
-and the pieces to become useful again.
+In [Rain Shelter](../spaceling-lab.md#rain-shelter), one spaceling can
+push a 300 kg bough partway over a rock bank, let go, jump past it and
+walk underneath. The grip moves one end. The rock carries the weight.
+The only joint is the one already connecting the two segments.
+
+In a repeated shower, the open tray caught 94 drops. The tray at the
+bare bank caught 260, including runoff. With about half a meter of
+overhang, the bank tray caught zero and the suit stayed dry through
+the shower. Gently pulling the same bough back restored all 260 drops.
+
+We varied the push from 20 to 56 ticks and the delay from jumping to
+walking right from 3 to 23 ticks at 60 Hz. With the grip settled, all
+21 jump timings worked for pushes of 23 through 35 ticks. Three roofs
+with 31, 46 and 58 cm of overhang kept the suit dry for 36 more showers.
+The spaceling could walk out of each one.
+
+A longer push can tip the bough as the spaceling crosses. One fallen
+bough kept the tray dry but left no room to stand over it. The visitor
+got wet. A Clock visitor looking for shelter needs to check room to
+stand and a route in and out, then see what reaches the suit. A ledge
+that already supports the wood is worth trying before adding a fastening.
+
+![A bough tipped on end blocks the bank tray while rain hits the spaceling beside it](../screenshots/spaceling-lab/blocked-bank.png)
 
 A roof that intercepts rain might collect snow, float away in a flood,
 or trap the builder. Judge each event by what reaches the spaceling and
