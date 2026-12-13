@@ -123,6 +123,8 @@ struct PortalRouting {
     leg: usize,
     leg_start_dist: f32,
     best_dist: f32,
+    hop_start_dist: f32,
+    hop_best_dist: f32,
     best_hops: u32,
 }
 
@@ -192,6 +194,8 @@ impl DuckEpisode {
                 leg: 0,
                 leg_start_dist: 0.0,
                 best_dist: f32::INFINITY,
+                hop_start_dist: 0.0,
+                hop_best_dist: f32::INFINITY,
                 best_hops: u32::MAX,
             })
         });
@@ -350,6 +354,8 @@ impl DuckEpisode {
                 routing.leg = active_leg;
                 routing.leg_start_dist = 0.0;
                 routing.best_dist = f32::INFINITY;
+                routing.hop_start_dist = 0.0;
+                routing.hop_best_dist = f32::INFINITY;
                 routing.best_hops = u32::MAX;
                 self.progress.crossing_cleared = 0;
                 self.progress.crossing_milli = 0;
@@ -374,13 +380,19 @@ impl DuckEpisode {
                         if routing.leg_start_dist <= 0.0 {
                             routing.leg_start_dist = step.distance.max(duck.radius);
                             routing.best_dist = step.distance;
+                            routing.hop_start_dist = step.distance.max(duck.radius);
+                            routing.hop_best_dist = step.distance;
                             routing.best_hops = surf_hops;
                         }
-                        if surf_hops < routing.best_hops {
+                        if surf_hops < routing.best_hops
+                            && step.distance + duck.radius <= routing.hop_start_dist
+                        {
                             let gained = routing.best_hops - surf_hops;
                             self.progress.cleared += gained;
                             self.progress.crossing_cleared += gained;
                             self.progress.gap_reached = false;
+                            routing.hop_start_dist = step.distance.max(duck.radius);
+                            routing.hop_best_dist = step.distance;
                             routing.best_hops = surf_hops;
                         }
                         if step.distance < routing.best_dist {
@@ -391,12 +403,19 @@ impl DuckEpisode {
                             self.progress.crossing_milli =
                                 self.progress.crossing_milli.max((frac * 1000.0) as u32);
                         }
+                        routing.hop_best_dist = routing.hop_best_dist.min(step.distance);
+                        let hop_moved = routing.hop_start_dist - routing.hop_best_dist;
+                        // Require genuine forward geodesic motion before crediting
+                        // `gap_reached`, so standing at spawn or leaning against the
+                        // entrance wall never earns a milestone on tick 1.
                         if let Some(edge_idx) = step.next_edge {
                             let takeoff_x = routing.graph.edges[edge_idx].plan.takeoff.x;
-                            self.progress.gap_reached |=
-                                (position.x - takeoff_x).abs() <= duck.radius * 2.0;
+                            self.progress.gap_reached |= hop_moved >= duck.radius * 2.0
+                                && (position.x - takeoff_x).abs() <= duck.radius * 2.0;
                         } else {
-                            self.progress.gap_reached = true;
+                            let target_reach =
+                                (routing.hop_start_dist * 0.5).max(duck.radius * 2.0);
+                            self.progress.gap_reached |= hop_moved >= target_reach;
                         }
                     }
                 }
@@ -949,6 +968,8 @@ mod tests {
                 leg: 0,
                 leg_start_dist: 0.0,
                 best_dist: f32::INFINITY,
+                hop_start_dist: 0.0,
+                hop_best_dist: f32::INFINITY,
                 best_hops: u32::MAX,
             });
         }
@@ -1047,5 +1068,82 @@ mod tests {
             s0.position.x,
             s1.position.x
         );
+    }
+
+    #[test]
+    fn standing_still_never_earns_2d_gap_reached_on_any_tier() {
+        for pattern in ClockDuckCoursePattern::CURRICULUM_2D {
+            for seed in 1..=4 {
+                for entrance_right in [false, true] {
+                    let case = DuckCase {
+                        pattern,
+                        entrance_right,
+                        ..DuckCase::seeded(seed)
+                    };
+                    let mut episode = DuckEpisode::new(case, DuckDriver::External).unwrap();
+                    let mut progress = episode.progress();
+                    for _ in 0..180 {
+                        progress = episode.step(DuckControls::default());
+                        if progress.outcome.is_some() {
+                            break;
+                        }
+                    }
+                    assert!(
+                        !progress.gap_reached,
+                        "{pattern:?} seed={seed} entrance_right={entrance_right}: standing still earned gap_reached ({progress:?})"
+                    );
+                    assert_eq!(
+                        progress.crossing_milli, 0,
+                        "{pattern:?} seed={seed} entrance_right={entrance_right}: standing still earned progress ({progress:?})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_way_controls_earn_zero_exits_and_zero_worse_milestones_on_steps() {
+        for seed in 1..=8 {
+            for move_milli in [-1000_i16, 1000_i16] {
+                for entrance_right in [false, true] {
+                    let case = DuckCase {
+                        pattern: ClockDuckCoursePattern::Steps,
+                        entrance_right,
+                        ..DuckCase::seeded(seed)
+                    };
+                    let mut episode = DuckEpisode::new(case, DuckDriver::External).unwrap();
+                    let mut progress = episode.progress();
+                    for tick in 0..900 {
+                        progress = episode.step(DuckControls {
+                            move_milli,
+                            run: true,
+                            jump: tick % 45 == 0,
+                            dive: false,
+                        });
+                        if progress.outcome.is_some() {
+                            break;
+                        }
+                    }
+                    assert_ne!(
+                        progress.outcome,
+                        Some(ClockDuckOutcome::Exited),
+                        "one-way move={move_milli} must never exit round-trip Steps (seed={seed}, entrance_right={entrance_right}): {progress:?}"
+                    );
+                    let opposing_door = (move_milli < 0) != entrance_right;
+                    if opposing_door {
+                        assert_eq!(
+                            (
+                                progress.crossings,
+                                progress.crossing_cleared,
+                                progress.gap_reached,
+                                progress.crossing_milli,
+                            ),
+                            (0, 0, false, 0),
+                            "one-way move={move_milli} must earn zero milestones/progress on opposing Steps door (seed={seed}, entrance_right={entrance_right}): {progress:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
