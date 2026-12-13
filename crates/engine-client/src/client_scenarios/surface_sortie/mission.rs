@@ -12,6 +12,8 @@ const OBSERVATION_WORK: Work = Work {
 };
 
 #[cfg(test)]
+pub(super) mod base_trip;
+#[cfg(test)]
 mod guidance_approach;
 #[cfg(test)]
 mod guidance_census;
@@ -43,10 +45,10 @@ pub(crate) const MATCH_REGISTRATION: ScenarioRegistration = ScenarioRegistration
         "E laser/mine, K missile, arrows aim, T size.\n",
         "P2: num4/6 move, 8 thrust/jump, 5 brake, 2 transfer;\n",
         "PageDown cruise/size, End laser/mine, Home missile.\n",
-        "Land on both feet, exit, stand 3s to claim; owned ground 8s rebuild.\n",
-        "Opposing surface forces, like the government tank, block claims; flying ships do not.\n",
-        "Ship and pod hulls fully protect the pilot. On foot is most fragile.\n",
-        "A broken pod releases the pilot. Boarding never repairs hull or health.\n",
+        "Land on both feet. Exit and stand 3s to claim or 8s to rebuild on owned ground.\n",
+        "Opposing surface forces block claims. Flying ships do not.\n",
+        "A claim starts a 30s build on stable ground. Walk in to heal for 1 energy per HP.\n",
+        "Hulls protect pilots. A broken pod releases its pilot. Boarding never heals.\n",
         "Ship ejection grants 3s protection. Pilot death ends the round."
     ),
     create: create_match,

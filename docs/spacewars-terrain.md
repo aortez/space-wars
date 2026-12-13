@@ -136,8 +136,9 @@ rising after the last opposing surface force has cleared. A contested or
 abandoned attempt starts nothing. The first clear site gets a physical
 scaffold. It needs 30 seconds of usable support while the planet is owned.
 There is no build command or resource cost. The HUD shows the local planet's
-base owner, progress or reason for waiting. The percentage on the structure
-itself shows integrity.
+base owner, progress or reason for waiting. The amber bar follows the
+scaffold roof as the frame moves. The number above the structure and the
+HUD's **Integrity** line show structural health, including during construction.
 
 The planet keeps one slot. Lowering a flag leaves the old owner in charge
 until the flag is down. The neutral interval that follows pauses work and
@@ -395,6 +396,91 @@ median step plus frame time of 219 µs empty and 279 µs with one settled
 scaffold. In ten pairs the extra time ranged from 59 to 62 µs, with a median
 of 60 µs. This includes support checks and the integrity label. Workstation
 load differed between runs, so compare the two cases within each pair.
+
+### Normal match checks (#4)
+
+The [player guide](spacewars-match.md#build-a-base-and-heal) describes
+the normal launcher entry. The HUD test starts that entry with seed 2,
+two humans and the ordinary garrison. The first pilot exits the landed
+ship, raises the flag and waits for the full build. Both stores start
+empty and reach 2 units after another two seconds. A short jetpack flight
+ends in a hard landing. The pilot walks through the right door, heals,
+leaves through the left door, crosses the room again and boards the same
+ship. The test uses keyboard input throughout and checks that the pilot
+keeps the same identity and pays only for the health restored. It pauses
+during construction and treatment, then checks a fresh start on the same
+seed. The two rendering paths get the same frames at 1024 × 768, 800 × 480
+and 480 × 800.
+
+Run the checks from the repository root. Set `SPACEWARS_HUD_ARTIFACTS`
+to a directory outside the checkout to save the pictures.
+
+```sh
+export RUST_MIN_STACK=16777216
+cargo test --locked --profile ci -p engine-client --bin engine-client \
+  hud_visual_fixture_captures_production_ui_at_device_sizes
+cargo test --locked --profile ci -p scenario-spacewars --lib -- \
+  surface_sortie::tests::bases ship_recovery_keeps
+cargo test --locked --profile ci -p scenario-spacewars --lib \
+  paired_base_rollout_cost -- --ignored --nocapture --test-threads=1
+```
+
+The material tests also cover the following situations.
+
+- On stepped, sloped and rounded ground, a ship on the far shore blocks
+  the claim until takeoff. No site search runs during the contest.
+- A captured damaged frame keeps its ID, integrity and elapsed work.
+  A finished one also carries over its partial balances. An unfinished
+  one has earned nothing.
+- Removing a layer under the flag and both pads together drops the
+  frame. The impact costs integrity even while neutral. A settled frame
+  waits for the next successful claim before work or income resumes.
+- A fatal landing on the final construction step ends the round before
+  completion. A survivor can heal from the first income on the next step.
+  A destroyed stocked base loses both balances once. A new frame can
+  coexist with surviving debris and takes all 1,800 eligible steps.
+- With and without a scaffold, ship recovery takes eight seconds to
+  try placement. Seed 7 has room. Seed 2 needs a different spot.
+
+### Workstation cost of two automatic bases
+
+On a Ryzen 7 9800X3D with Rust 1.89.0 and the `ci` profile, the paired
+test alternated two seed 2 matches each tick. The control kept the same
+garrison, physics, flag rules and inputs with base construction disabled.
+Both pilots exited once both ships had settled. Each timing window covers
+600 steps at 60 Hz. The first spans ticks 301–900 during construction.
+The second spans ticks 2,101–2,700 with both bases generating resources
+and nobody inside.
+
+The table gives the median / p95 in microseconds. Each column reports
+the median of each statistic over ten paired runs. The first set ran
+alongside other builds and tests. The second used the same binary under
+lighter load. The views include both 512 × 768 world frames, both
+minimaps and both HUD readouts. Timing excludes site admission,
+rasterization, display and bot planning.
+
+| Period | Work | Busy control | Busy with bases | Lighter control | Lighter with bases |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Building | Step | 295 / 459 | 518 / 3,530 | 162 / 221 | 297 / 403 |
+| Building | Step and views | 563 / 3,080 | 823 / 3,955 | 317 / 424 | 474 / 613 |
+| Operating | Step | 305 / 771 | 524 / 2,015 | 170 / 218 | 302 / 359 |
+| Operating | Step and views | 578 / 2,040 | 825 / 2,592 | 328 / 381 | 475 / 544 |
+
+Under lighter load, adding two bases increased the median time for a
+step and both views by 157 µs during construction (range 155–162 µs)
+and 147 µs during operation (145–149 µs), measured within each pair.
+The busier runs gave increases of 261 µs (182–272 µs) and 244 µs
+(177–257 µs). **Pi timing is deferred.** Workstation timings cannot
+establish device frame pacing.
+
+Both planets admitted a frame on tick 217 and finished on tick 2,048
+in all twenty runs. Each search can test at most four bearings per step,
+eight across this pair. The control had 12 bodies and 47 colliders at
+both window ends. The two bases raised those counts to 14 and 67.
+Each added one body, six structural colliders, two gates, two ramps and
+one ledger holding two balances. Support work peaked at 28 of the 64
+allowed units per base per tick. At most two base events arrived in a
+step.
 
 ## Historical terrain stress fixtures
 

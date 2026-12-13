@@ -28,11 +28,11 @@ Below is a zoomed out view of a CTF game mode. This picture definitely needs upd
 
 The local launcher includes the following scenarios and presets:
 
-- **Spacewars** —
-- a complete round on three generated destructible planets:
-  natural landing, on-foot flags, mining, combat, escape pods and rebuilding.
-  Each player can be human or a mission bot, including bot versus bot. A living
-  pilot can recover after losing every ship and flag; pilot death ends the round.
+- **Spacewars** — Land, claim ground, mine and fight on three generated
+  destructible planets. A claim starts a [physical base](docs/spacewars-match.md#build-a-base-and-heal)
+  where the owner can heal. Each player can be human or a mission bot,
+  including bot versus bot. A living pilot can recover after losing every
+  ship and flag. Pilot death ends the round.
   See [Spacewars match](docs/spacewars-match.md) for controls and settings.
   [Ship visuals](docs/ship-thrusters.md) covers the directional ion jets,
   low-speed wake, slim yellow-tipped missiles and repeatable capture galleries.
