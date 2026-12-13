@@ -42,11 +42,55 @@ fn profiled_model_matches_run_model_bit_for_bit() {
     assert_eq!(profiled.visit.progress, baseline.progress);
     assert_eq!(profiled.visit.score, baseline.score);
     assert_eq!(profiled.visit.invalid_decisions, baseline.invalid_decisions);
+    assert_eq!(profiled.visit.behavior, baseline.behavior);
     assert!(profiled.telemetry.active_ticks > 0);
     assert!(!profiled.observations.is_empty());
     let controls = profiled.telemetry.controls.expect("external controls");
     assert_eq!(controls.decisions, profiled.telemetry.active_ticks);
     assert!(controls.grounded_jump_presses <= controls.jump_presses);
+}
+
+#[test]
+fn profiled_model_matches_run_model_and_behavior_across_all_patterns() {
+    let genome = C3Genome::random(99, 0);
+    for (idx, &pattern) in ClockDuckCoursePattern::ALL.iter().enumerate() {
+        let pair = duck_recipe::qualification_cases(idx as u64 + 1, 1, &[pattern])[0];
+        for case in pair {
+            let baseline = duck_recipe::run_model(case, &genome, false).unwrap();
+            let profiled = run_profiled_model(case, &genome, None).unwrap();
+
+            assert_eq!(
+                profiled.visit, baseline,
+                "Visit mismatch for {pattern:?} entrance_right={}",
+                case.entrance_right
+            );
+            let beh = profiled
+                .visit
+                .behavior
+                .expect("active visit should record VisitBehavior");
+            let ctrl = profiled
+                .telemetry
+                .controls
+                .as_ref()
+                .expect("external controls");
+            assert_eq!(u64::from(beh.active_ticks), profiled.telemetry.active_ticks);
+            assert_eq!(u64::from(beh.run_ticks), ctrl.run_decisions);
+            assert_eq!(u64::from(beh.jump_ticks), ctrl.jump_decisions);
+            assert_eq!(u64::from(beh.dive_ticks), ctrl.dive_decisions);
+            assert_eq!(u64::from(beh.jump_presses), ctrl.jump_presses);
+            assert_eq!(
+                u64::from(beh.grounded_jump_presses),
+                ctrl.grounded_jump_presses
+            );
+            assert_eq!(u64::from(beh.ledge_ticks), profiled.telemetry.ledge_ticks);
+            assert_eq!(
+                u64::from(beh.airborne_ticks),
+                profiled.telemetry.airborne_ticks
+            );
+            assert_eq!(u64::from(beh.goal_far_ticks), ctrl.goal_far_decisions);
+            assert_eq!(u64::from(beh.goal_push_ticks), ctrl.goal_push_decisions);
+        }
+    }
 }
 
 #[test]

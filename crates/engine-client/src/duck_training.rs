@@ -1,17 +1,18 @@
 //! The native Training view observes one headless Clock job and replays its scored controls.
 mod decision;
+mod insights;
 mod inspector;
 mod navigation;
 mod owner;
 mod playback;
 mod plot;
 
-use crate::{DuckScoreTerm, MainWindow, TrainingPoint};
+use crate::{DuckMixMarker, DuckScoreTerm, MainWindow, TrainingPoint};
 use engine_agent::{
-    duck_recipe::PATTERNS,
+    duck_recipe::{DuckCase, PATTERNS},
     trainer::{
-        EditOutcome, GenerationSummary, LatestVisit, Mutation, Phase, Replay, Trainer,
-        TrainerConfig,
+        Champion, EditOutcome, GenerationBehavior, GenerationSummary, LatestVisit, Mutation, Phase,
+        Replay, Trainer, TrainerConfig,
     },
     training_workers::{SystemMetrics, WorkerConfig, WorkerControl, WorkerSnapshot},
 };
@@ -20,6 +21,7 @@ pub(crate) use navigation::{handle_action, inventory, selected_id};
 use owner::{Command, Event};
 use playback::Playback;
 use slint::{ModelRc, VecModel};
+use spacewars_ai::c3::C3Genome;
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
@@ -27,6 +29,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     thread::{self, JoinHandle},
@@ -153,8 +156,11 @@ struct Trend {
     generation: u32,
     best: [f64; 6],
     mean: [f64; 6],
+    spread: [f64; 6],
     cases: usize,
     mix: Vec<Pattern>,
+    tier: Option<u8>,
+    graduated_to: Option<u8>,
     /// A robust check made the generation's leader champion.
     promoted: bool,
 }
@@ -165,17 +171,79 @@ impl Trend {
             generation: r.generation,
             best: r.best_terms,
             mean: r.mean_terms,
+            spread: r.spread_terms,
             cases: r.config.cases_per_generation,
             mix: r.config.case_mix.clone(),
+            tier: r.curriculum_tier,
+            graduated_to: r.curriculum_graduation.as_ref().map(|g| g.to_tier),
             promoted: r.robust.as_ref().is_some_and(|check| check.promoted),
         }
     }
 }
 
-struct DoorComparison {
-    champion: Arc<Replay>,
-    return_mode: i32,
-    original: [Option<Playback>; 2],
+enum CompareMode {
+    BothDoors {
+        champion: Arc<Replay>,
+        return_mode: i32,
+        original: [Option<Playback>; 2],
+    },
+    VsScripted {
+        label: String,
+        generation: u32,
+        genome: Arc<C3Genome>,
+        case: DuckCase,
+        return_mode: i32,
+        original: [Option<Playback>; 2],
+    },
+    Archive {
+        entries: Vec<Champion>,
+        index: usize,
+        current_gen: u32,
+        current_champ: Arc<C3Genome>,
+        case: DuckCase,
+        return_mode: i32,
+        original: [Option<Playback>; 2],
+    },
+    ArchetypePair {
+        left_heading: String,
+        left_label: String,
+        left_gen: u32,
+        left_genome: Arc<C3Genome>,
+        right_heading: String,
+        right_label: String,
+        right_gen: u32,
+        right_genome: Arc<C3Genome>,
+        case: DuckCase,
+        return_mode: i32,
+        original: [Option<Playback>; 2],
+    },
+}
+
+impl CompareMode {
+    fn into_restore(self) -> (i32, [Option<Playback>; 2]) {
+        match self {
+            Self::BothDoors {
+                return_mode,
+                original,
+                ..
+            }
+            | Self::VsScripted {
+                return_mode,
+                original,
+                ..
+            }
+            | Self::Archive {
+                return_mode,
+                original,
+                ..
+            }
+            | Self::ArchetypePair {
+                return_mode,
+                original,
+                ..
+            } => (return_mode, original),
+        }
+    }
 }
 
 struct View {
@@ -201,7 +269,15 @@ struct View {
     live_visits: Option<LatestVisit>,
     playing: [Option<Playback>; 2],
     pinned: [Option<Arc<Replay>>; 2],
-    compare: Option<DoorComparison>,
+    pinned_challenge: Option<(playback::PlaybackTarget, bool)>,
+    compare: Option<CompareMode>,
+    paired_nav: Option<inspector::PairedNav>,
+    inspect_active: Arc<AtomicBool>,
+    best_lens_challenge: bool,
+    pending_challenge_adopt: bool,
+    last_follow: bool,
+    challenge: inspector::ChallengeState,
+    insights: insights::InsightsState,
     fraction: f64,
     pending_step: bool,
     resume_speed: i32,
@@ -216,6 +292,8 @@ struct View {
     /// `(tier, cases_per_generation, worse_exits)` for the champion's valid 2D
     /// tier baseline (including automatic graduation re-baselining).
     champ_tier_baseline: Option<(u8, usize, u32)>,
+    last_behavior: Option<GenerationBehavior>,
+    chart_scope: plot::ChartScope,
     stop_armed_until: Option<Instant>,
     system_history: VecDeque<(Option<f32>, f32)>,
     last_system_sample: Option<Instant>,
@@ -233,6 +311,21 @@ impl Client {
         if let Ok(view) = self.view.try_borrow() {
             view.chart(w);
         }
+    }
+
+    pub(super) fn scrub(&self, w: &MainWindow, fraction: f32) {
+        if let Ok(mut view) = self.view.try_borrow_mut() {
+            view.scrub(w, fraction);
+        }
+    }
+
+    pub(super) fn watch_insight(&self, w: &MainWindow, index: i32) -> Result<(), String> {
+        let mut view = self.view.borrow_mut();
+        let target = view
+            .insights
+            .watch_target(index)
+            .ok_or("Selected archetype is unavailable")?;
+        view.watch_insight_target(w, target)
     }
 
     pub(super) fn watch(
@@ -274,6 +367,10 @@ impl Client {
             if let Some(replay) = view.live_visits.as_ref().and_then(LatestVisit::take) {
                 view.latest[0] = Some(replay);
             }
+            if view.insights.poll() {
+                view.insights.publish(w);
+            }
+            let _ = view.poll_challenge_case();
             view.worker_status(w);
             view.play(w);
         }
@@ -352,10 +449,17 @@ impl Client {
         if matches!(id, "training.preview.current" | "training.preview.best")
             && w.get_duck_inspect() < 0
         {
-            // Latest and Best also close Steer's settings.
+            // Latest/Best close Steer and Insights; during active comparison
+            // they switch which compared duck is visible on narrow screens
+            // without terminating the comparison (use End compare to exit).
             w.set_duck_steering(false);
+            if view.insights.open {
+                view.insights.open = false;
+                view.insights.publish(w);
+            }
             let index = usize::from(id.ends_with(".best"));
-            if w.get_training_preview_mode() != index as i32 + 1
+            if view.compare.is_none()
+                && w.get_training_preview_mode() != index as i32 + 1
                 && w.get_training_preview_follow()
                 && let (Some(shown), Some(newest)) = (&view.playing[index], &view.latest[index])
                 && !shown.matches(newest)
@@ -371,6 +475,10 @@ impl Client {
             || id == "training.duck.replay.toggle"
             || matches!(id, "training.preview.current" | "training.preview.best")
         {
+            if view.insights.open {
+                view.insights.open = false;
+                view.insights.publish(w);
+            }
             view.brain_command(w, id)?;
             view.play(w);
             return Ok(());
@@ -379,8 +487,86 @@ impl Client {
             "training.duck.term" => {
                 w.set_duck_term((w.get_duck_term() + 1) % TERM_NAMES_1D.len() as i32)
             }
+            "training.duck.chart_scope" => {
+                view.chart_scope = view.chart_scope.next();
+            }
+            "training.duck.lens" => {
+                view.best_lens_challenge = !view.best_lens_challenge;
+                view.pending_challenge_adopt = view.best_lens_challenge;
+                view.pinned_challenge = None;
+                if view.best_lens_challenge {
+                    view.refresh_challenge_case();
+                }
+                if view.compare.is_none() {
+                    view.playing[1] = None;
+                }
+                view.sync_compare_properties(w);
+                view.play(w);
+            }
+            "training.duck.insights.watch_pair" => {
+                let target = view
+                    .insights
+                    .watch_target(-1)
+                    .ok_or("Distinct pair comparison is unavailable")?;
+                view.watch_insight_target(w, target)?;
+            }
+            id if id.starts_with("training.duck.insights.watch.") => {
+                let idx: i32 = id
+                    .rsplit('.')
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("Selected archetype is unavailable")?;
+                let target = view
+                    .insights
+                    .watch_target(idx)
+                    .ok_or("Selected archetype is unavailable")?;
+                view.watch_insight_target(w, target)?;
+            }
+            "training.duck.insights" => {
+                view.close_inspector(w);
+                w.set_duck_steering(false);
+                view.insights.open = !view.insights.open;
+                if view.insights.open {
+                    let completed = view.completed;
+                    let viewing_gen = (view.state == State::Watching).then_some(view.generation);
+                    if (view.insights.analyzed_generation != Some(completed)
+                        || view.insights.viewing_generation != viewing_gen
+                        || view.insights.is_stale())
+                        && let Some(dir) = view.directory.clone()
+                    {
+                        view.insights.start_refresh(dir, viewing_gen);
+                    }
+                    w.set_training_focus(26);
+                } else {
+                    w.set_training_focus(if w.get_training_preview_mode() == 2 {
+                        5
+                    } else {
+                        4
+                    });
+                }
+                view.insights.publish(w);
+            }
+            "training.duck.insights.refresh" => {
+                if let Some(dir) = view.directory.clone() {
+                    let viewing_gen = (view.state == State::Watching).then_some(view.generation);
+                    view.insights.start_refresh(dir, viewing_gen);
+                    view.insights.publish(w);
+                }
+            }
+            "training.duck.insights.scope" => {
+                view.insights.full_2d_suite = !view.insights.full_2d_suite;
+                if let Some(dir) = view.directory.clone() {
+                    let viewing_gen = (view.state == State::Watching).then_some(view.generation);
+                    view.insights.start_refresh(dir, viewing_gen);
+                }
+                view.insights.publish(w);
+            }
             "training.duck.steer" => {
                 view.close_inspector(w);
+                if view.insights.open {
+                    view.insights.open = false;
+                    view.insights.publish(w);
+                }
                 w.set_duck_steering(!w.get_duck_steering());
                 w.set_training_focus(
                     match (
@@ -482,7 +668,15 @@ impl View {
             live_visits: None,
             playing: Default::default(),
             pinned: Default::default(),
+            pinned_challenge: None,
             compare: None,
+            paired_nav: None,
+            inspect_active: Arc::new(AtomicBool::new(false)),
+            best_lens_challenge: false,
+            pending_challenge_adopt: false,
+            last_follow: true,
+            challenge: inspector::ChallengeState::default(),
+            insights: insights::InsightsState::default(),
             fraction: 0.,
             pending_step: false,
             resume_speed: 0,
@@ -495,6 +689,8 @@ impl View {
             last_mutation: None,
             last_curriculum_tier: None,
             champ_tier_baseline: None,
+            last_behavior: None,
+            chart_scope: plot::ChartScope::All,
             stop_armed_until: None,
             system_history: VecDeque::with_capacity(SYSTEM_HISTORY_LEN),
             last_system_sample: None,
@@ -523,7 +719,21 @@ impl View {
         self.live_visits = None;
         self.playing = Default::default();
         self.pinned = Default::default();
+        self.pinned_challenge = None;
         self.compare = None;
+        self.paired_nav = None;
+        self.inspect_active.store(false, Ordering::Relaxed);
+        self.best_lens_challenge = false;
+        self.pending_challenge_adopt = false;
+        self.last_follow = true;
+        self.challenge.reset();
+        self.insights.reset();
+        self.insights.publish(w);
+        self.sync_compare_properties(w);
+        w.set_duck_drivers(Default::default());
+        w.set_duck_timeline_fraction(0.0);
+        w.set_duck_timeline_label("".into());
+        w.set_duck_timeline_pins(Default::default());
         self.pending_step = false;
         self.fraction = 0.;
         self.workers = None;
@@ -534,7 +744,13 @@ impl View {
         self.last_mutation = None;
         self.last_curriculum_tier = None;
         self.champ_tier_baseline = None;
+        self.last_behavior = None;
+        self.chart_scope = plot::ChartScope::All;
         self.stop_armed_until = None;
+        w.set_duck_chart_scope_label(self.chart_scope.label().into());
+        w.set_duck_behavior_summary("".into());
+        w.set_duck_behavior_alert("".into());
+        w.set_duck_behavior_alert_tone(0);
         self.system_history.clear();
         self.last_system_sample = None;
         self.last_system_key.clear();
@@ -639,6 +855,7 @@ impl View {
         self.last_champion_gen = Some(record.champion.generation);
         self.last_elapsed_seconds = record.elapsed_seconds;
         self.last_mutation = Some(record.mutation);
+        self.last_behavior = record.behavior;
         if let Some(grad) = &record.curriculum_graduation {
             self.last_curriculum_tier = Some(grad.to_tier);
             self.champ_tier_baseline = Some((
@@ -714,6 +931,9 @@ impl View {
                     None
                 };
                 self.config = config;
+                if self.best_lens_challenge {
+                    self.refresh_challenge_case();
+                }
             }
             Event::Finished(generation) => {
                 let record = generation.summary();
@@ -740,6 +960,9 @@ impl View {
                     Some(Arc::new(generation.last_finished)),
                     Some(Arc::new(generation.best)),
                 ];
+                if self.best_lens_challenge {
+                    self.refresh_challenge_case();
+                }
             }
             Event::RecoveryFailed(id, error) => {
                 self.reset(w, TrainerConfig::default());
@@ -825,6 +1048,7 @@ impl View {
             )
             .into(),
         );
+        let pop_trend = rolling_pop_exit_trend(&self.history);
         let (phase_label, phase_tone) = phase_badge(
             self.last_phase,
             self.completed,
@@ -832,9 +1056,14 @@ impl View {
             self.last_elapsed_seconds,
             self.last_mutation,
             score_cfg,
+            pop_trend,
         );
         w.set_duck_phase_badge(phase_label.into());
         w.set_duck_phase_tone(phase_tone);
+        let (beh_summary, beh_alert, beh_tone) = behavior_summary_and_alert(self.last_behavior);
+        w.set_duck_behavior_summary(beh_summary.into());
+        w.set_duck_behavior_alert(beh_alert.into());
+        w.set_duck_behavior_alert_tone(beh_tone);
         w.set_duck_curriculum_badge(
             curriculum_badge(
                 &self.config,
@@ -938,8 +1167,11 @@ impl View {
             &TERM_NAMES_1D
         };
         let index = w.get_duck_term().clamp(0, names.len() as i32 - 1) as usize;
+        let scoped = self.chart_scope.slice(&self.history);
+        let as_percent = index == 0;
         let (width, height) = self.plot_size.get();
-        let plot = plot::plot(&self.history, index, width);
+        let plot = plot::plot_scaled(scoped, index, width, as_percent);
+        w.set_duck_chart_scope_label(self.chart_scope.label().into());
         let fraction = |v: f64| {
             if plot.maximum > 0. {
                 (v / plot.maximum) as f32
@@ -963,19 +1195,33 @@ impl View {
         } else {
             slint::Image::default()
         });
-        let mix_changes = if plot.maximum > 0. {
-            plot.mix_changes.clone()
+        let mix_markers: Vec<DuckMixMarker> = if plot.maximum > 0. {
+            plot.mix_changes
+                .iter()
+                .map(|(fraction, label)| DuckMixMarker {
+                    fraction: *fraction,
+                    label: label.as_str().into(),
+                })
+                .collect()
         } else {
             Vec::new()
         };
-        w.set_duck_mix_changes(ModelRc::new(VecModel::from(mix_changes)));
+        w.set_duck_mix_markers(ModelRc::new(VecModel::from(mix_markers)));
         w.set_duck_chart_zero(!plot.points.is_empty() && plot.maximum == 0.);
-        w.set_duck_plot_top(plot::scale_label(plot.maximum).into());
+        w.set_duck_plot_top(
+            if as_percent {
+                plot::percent_scale_label(plot.maximum)
+            } else {
+                plot::scale_label(plot.maximum)
+            }
+            .into(),
+        );
         w.set_duck_chart_range(
-            self.history
+            scoped
                 .first()
-                .map_or(String::new(), |first| {
-                    format!("G{}–{}", first.generation, self.completed)
+                .zip(scoped.last())
+                .map_or(String::new(), |(first, last)| {
+                    format!("G{}–{}", first.generation, last.generation)
                 })
                 .into(),
         );
@@ -1145,6 +1391,51 @@ fn format_gen_pace(seconds: f64) -> String {
     }
 }
 
+/// Signed change in population worse-door exit percentage between the recent
+/// half and preceding half of the current curriculum tier (up to 25 gens each).
+fn rolling_pop_exit_trend(history: &[Trend]) -> Option<f64> {
+    let segment = plot::ChartScope::CurrentTier.slice(history);
+    if segment.len() < 10 {
+        return None;
+    }
+    let half = (segment.len() / 2).min(25);
+    let recent = &segment[segment.len() - half..];
+    let prior = &segment[segment.len() - 2 * half..segment.len() - half];
+    let rate = |slice: &[Trend]| {
+        slice
+            .iter()
+            .map(|g| g.mean[0] / g.cases.max(1) as f64 * 100.0)
+            .sum::<f64>()
+            / slice.len() as f64
+    };
+    Some(rate(recent) - rate(prior))
+}
+
+fn behavior_summary_and_alert(behavior: Option<GenerationBehavior>) -> (String, String, i32) {
+    let Some(b) = behavior else {
+        return (String::new(), String::new(), 0);
+    };
+    let summary = format!(
+        "Pop · Run {:.0}% · Jmp {:.1}/s ({:.0}%g) · Ledge {:.0}% · Goal {:.0}% · Fall {:.0}%",
+        b.run_fraction * 100.0,
+        b.jump_press_hz,
+        b.grounded_jump_fraction * 100.0,
+        b.ledge_fraction * 100.0,
+        b.goal_push_fraction * 100.0,
+        b.fall_fraction * 100.0,
+    );
+    let (alert, tone) = if b.dive_fraction >= 0.95 {
+        (format!("Dive {:.0}% latched", b.dive_fraction * 100.0), 2)
+    } else if b.jump_fraction >= 0.90 {
+        (format!("Jump {:.0}% held", b.jump_fraction * 100.0), 1)
+    } else if b.fall_fraction >= 0.50 {
+        (format!("Falls {:.0}%", b.fall_fraction * 100.0), 1)
+    } else {
+        (String::new(), 0)
+    };
+    (summary, alert, tone)
+}
+
 fn phase_badge(
     phase: Option<Phase>,
     completed: u32,
@@ -1152,6 +1443,7 @@ fn phase_badge(
     elapsed_seconds: f64,
     mutation: Option<Mutation>,
     config: &TrainerConfig,
+    pop_trend: Option<f64>,
 ) -> (String, i32) {
     let (Some(phase), true) = (phase, completed > 0) else {
         return (String::new(), 0);
@@ -1159,7 +1451,7 @@ fn phase_badge(
     let stale = completed.saturating_sub(champion_gen.unwrap_or(completed));
     let pace = format_gen_pace(elapsed_seconds);
     let raised_mut = mutation.filter(|m| m.perturbations > config.perturbations);
-    let mut parts = Vec::with_capacity(3);
+    let mut parts = Vec::with_capacity(4);
     let tone = match phase {
         Phase::Normal => {
             if stale == 0 {
@@ -1171,6 +1463,9 @@ fn phase_badge(
         }
         Phase::Plateau => {
             parts.push(format!("Plateau {stale}g"));
+            if let Some(delta) = pop_trend.filter(|d| d.abs() >= 1.0) {
+                parts.push(format!("Pop {delta:+.0}%"));
+            }
             if let Some(m) = raised_mut {
                 parts.push(format!("mut {}", m.perturbations));
             }
@@ -1178,6 +1473,9 @@ fn phase_badge(
         }
         Phase::Stuck => {
             parts.push(format!("Stuck {stale}g"));
+            if let Some(delta) = pop_trend.filter(|d| d.abs() >= 1.0) {
+                parts.push(format!("Pop {delta:+.0}%"));
+            }
             if let Some(m) = raised_mut {
                 parts.push(format!("mut {}", m.perturbations));
             }
@@ -1466,6 +1764,7 @@ mod tests {
             episodes_per_second: 1.,
             curriculum_tier: None,
             curriculum_graduation: None,
+            behavior: None,
         }
     }
 
@@ -1580,11 +1879,11 @@ mod tests {
     fn phase_and_curriculum_badges_reflect_training_progress_and_pace() {
         let cfg = TrainerConfig::default();
         assert_eq!(
-            phase_badge(Some(Phase::Normal), 10, Some(10), 4.25, None, &cfg),
+            phase_badge(Some(Phase::Normal), 10, Some(10), 4.25, None, &cfg, None),
             ("New champ · 4.2s/gen".into(), 0)
         );
         assert_eq!(
-            phase_badge(Some(Phase::Normal), 13, Some(10), 18.4, None, &cfg),
+            phase_badge(Some(Phase::Normal), 13, Some(10), 18.4, None, &cfg, None),
             ("Normal · +3g · 18s/gen".into(), 0)
         );
         let raised = Mutation {
@@ -1593,13 +1892,51 @@ mod tests {
             sigma: 0.08,
         };
         assert_eq!(
-            phase_badge(Some(Phase::Stuck), 33, Some(10), 125.0, Some(raised), &cfg),
+            phase_badge(
+                Some(Phase::Stuck),
+                33,
+                Some(10),
+                125.0,
+                Some(raised),
+                &cfg,
+                None
+            ),
             ("Stuck 23g · mut 500 · 2m05s/gen".into(), 2)
         );
         assert_eq!(
-            phase_badge(Some(Phase::Recovery), 34, Some(34), 17.0, None, &cfg),
+            phase_badge(
+                Some(Phase::Stuck),
+                33,
+                Some(10),
+                125.0,
+                Some(raised),
+                &cfg,
+                Some(4.4)
+            ),
+            ("Stuck 23g · Pop +4% · mut 500 · 2m05s/gen".into(), 2)
+        );
+        assert_eq!(
+            phase_badge(Some(Phase::Recovery), 34, Some(34), 17.0, None, &cfg, None),
             ("Recovery · 17s/gen".into(), 3)
         );
+        // Latched Dive alert triggers red tone >= 95% and highlights population behavior.
+        let (summary, alert, tone) = behavior_summary_and_alert(Some(GenerationBehavior {
+            run_fraction: 0.99,
+            jump_fraction: 0.25,
+            jump_press_hz: 0.8,
+            grounded_jump_fraction: 0.82,
+            dive_fraction: 0.999,
+            ledge_fraction: 0.0,
+            airborne_fraction: 0.5,
+            fall_fraction: 0.0,
+            goal_push_fraction: 0.5,
+            left_exit_fraction: 0.2,
+            right_exit_fraction: 0.2,
+        }));
+        assert!(summary.contains("Run 99%"));
+        assert!(summary.contains("Ledge 0%"));
+        assert_eq!(alert, "Dive 100% latched");
+        assert_eq!(tone, 2);
         assert_eq!(curriculum_badge(&cfg, None, None), "");
 
         let auto_2d = TrainerConfig::curriculum_2d();
@@ -2192,5 +2529,621 @@ mod tests {
             sky > 120 && coral > 120,
             "Restored 1024×768 header should show curriculum ({sky} sky px) and phase ({coral} coral px) badges"
         );
+    }
+
+    #[test]
+    fn vs_scripted_step_is_bounded_to_one_tick_when_champion_terminates_first() {
+        let (w, mut view) = make_test_view();
+        w.set_launcher_visible(true);
+        w.set_training_visible(true);
+        w.set_training_setup(false);
+        w.set_training_history(false);
+        w.set_duck_job(true);
+        w.set_training_preview_speed(3);
+        w.set_duck_inspect(0);
+        w.set_training_preview_mode(1);
+        view.directory = Some(PathBuf::from("."));
+
+        // Find a deterministic case where the untrained duck terminates strictly
+        // earlier than the scripted reference (e.g. falls into a gap early).
+        let genome = Arc::new(C3Genome::random(7, 0));
+        let (case, champ_ticks) = (1_u64..40)
+            .flat_map(|seed| {
+                engine_agent::duck_recipe::qualification_cases(
+                    seed,
+                    1,
+                    &[Pattern::Parkour, Pattern::Overhangs],
+                )
+                .into_iter()
+                .flatten()
+            })
+            .find_map(|c| {
+                let m = engine_agent::duck_recipe::run_model(c, &genome, false).ok()?;
+                let s = engine_agent::duck_recipe::run_reference(
+                    c,
+                    engine_agent::duck_recipe::Reference::Scripted,
+                    false,
+                )
+                .ok()?;
+                (m.progress.tick + 20 < s.progress.tick).then_some((c, m.progress.tick))
+            })
+            .expect("expected a seeded case where champion terminates before scripted");
+
+        view.compare = Some(CompareMode::VsScripted {
+            label: "Champion".into(),
+            generation: 1,
+            genome,
+            case,
+            return_mode: 2,
+            original: Default::default(),
+        });
+        view.sync_compare_properties(&w);
+        // Initialize both playback slots.
+        view.play(&w);
+        assert!(view.playing[0].is_some() && view.playing[1].is_some());
+
+        // Seek both panes to the champion's terminal tick so Champion is finished
+        // while Scripted still has >= 20 ticks remaining.
+        for p in view.playing.iter_mut().flatten() {
+            p.request_seek(champ_ticks);
+        }
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while view
+            .playing
+            .iter()
+            .any(|p| p.as_ref().is_some_and(Playback::has_pending_navigation))
+        {
+            assert!(Instant::now() < deadline, "timed out seeking to terminal");
+            view.play(&w);
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(view.playing[0].as_ref().unwrap().terminal());
+        assert!(!view.playing[1].as_ref().unwrap().terminal());
+        let scripted_before = view.playing[1].as_ref().unwrap().current_tick();
+        assert_eq!(scripted_before, champ_ticks);
+
+        // One Step must advance Scripted by exactly 1 physics tick and clear
+        // `pending_step`, never running away across subsequent paused polls.
+        view.brain_command(&w, "training.duck.brain.step").unwrap();
+        for _ in 0..5 {
+            view.play(&w);
+        }
+        assert!(
+            !view.pending_step,
+            "pending_step must clear after 1 scripted tick"
+        );
+        assert_eq!(
+            view.playing[1].as_ref().unwrap().current_tick(),
+            scripted_before + 1,
+            "Step on remaining Scripted side must advance exactly 1 physics tick"
+        );
+        assert_eq!(
+            view.playing[0].as_ref().unwrap().current_tick(),
+            champ_ticks,
+            "terminated Champion should remain at its terminal tick"
+        );
+    }
+
+    #[test]
+    fn challenge_state_discards_superseded_results_and_coalesces_duplicates() {
+        let mut state = inspector::ChallengeState::default();
+        let g1 = Arc::new(C3Genome::random(101, 0));
+        let g2 = Arc::new(C3Genome::random(102, 0));
+        let key1 = inspector::ChallengeKey {
+            run_id: "run-a".into(),
+            champion_id: g1.id().to_owned(),
+            pattern: Pattern::Steps,
+        };
+        let key2 = inspector::ChallengeKey {
+            run_id: "run-a".into(),
+            champion_id: g2.id().to_owned(),
+            pattern: Pattern::Steps,
+        };
+
+        state.request(key1.clone(), Arc::clone(&g1));
+        assert!(state.is_in_flight());
+        // Requesting the exact same key while in flight coalesces cleanly.
+        state.request(key1.clone(), Arc::clone(&g1));
+        // Poll with a different expected champion key: when key1 finishes, its
+        // stale result must be discarded and must never populate cache.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while state.is_in_flight() {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for challenge worker"
+            );
+            assert!(
+                !state.poll(Some(&key2)),
+                "stale Challenge result for key1 must be discarded when expecting key2"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(state.cached(&key1).is_none());
+        assert!(state.cached(&key2).is_none());
+
+        // Requesting key2 and polling with key2 populates only key2's cache.
+        state.request(key2.clone(), Arc::clone(&g2));
+        let mut updated = false;
+        while state.is_in_flight() {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for key2 challenge"
+            );
+            if state.poll(Some(&key2)) {
+                updated = true;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(updated);
+        assert!(state.cached(&key2).is_some());
+        assert!(state.cached(&key1).is_none());
+    }
+
+    #[test]
+    fn paired_event_search_stays_synchronized_across_focus_switch_resume_step_and_unequal_lengths()
+    {
+        let (w, mut view) = make_test_view();
+        w.set_launcher_visible(true);
+        w.set_training_visible(true);
+        w.set_training_setup(false);
+        w.set_training_history(false);
+        w.set_duck_job(true);
+        w.set_training_preview_speed(3);
+        w.set_duck_inspect(1);
+        w.set_training_preview_mode(2);
+        view.directory = Some(PathBuf::from("."));
+
+        // Pick two genomes on a Steps case where pane 1 has a future event well
+        // past tick 441 so Next Event spans multiple asynchronous polls.
+        let left_genome = Arc::new(C3Genome::random(51, 0));
+        let right_genome = Arc::new(C3Genome::random(52, 0));
+        let case = engine_agent::duck_recipe::qualification_cases(1, 1, &[Pattern::Steps])[0][0];
+
+        let wait_nav = |view: &mut View, w: &MainWindow| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while view.paired_nav.is_some()
+                || view
+                    .playing
+                    .iter()
+                    .any(|p| p.as_ref().is_some_and(Playback::has_pending_navigation))
+            {
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for paired nav"
+                );
+                view.play(w);
+                thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let sync_both_to = |view: &mut View, w: &MainWindow, tick: u64| {
+            view.paired_nav = Some(inspector::PairedNav::Seek { target: tick });
+            for p in view.playing.iter_mut().flatten() {
+                p.request_seek(tick);
+            }
+            wait_nav(view, w);
+            assert_eq!(view.playing[0].as_ref().unwrap().current_tick(), tick);
+            assert_eq!(view.playing[1].as_ref().unwrap().current_tick(), tick);
+        };
+        let fresh_pair_at = |view: &mut View, w: &MainWindow, tick: u64| {
+            view.playing = Default::default();
+            view.paired_nav = None;
+            view.pending_step = false;
+            w.set_training_preview_speed(3);
+            w.set_duck_inspect(1);
+            w.set_training_preview_mode(2);
+            view.compare = Some(CompareMode::ArchetypePair {
+                left_heading: "Archive G1".into(),
+                left_label: "Archive".into(),
+                left_gen: 1,
+                left_genome: Arc::clone(&left_genome),
+                right_heading: "Current G1".into(),
+                right_label: "Current".into(),
+                right_gen: 1,
+                right_genome: Arc::clone(&right_genome),
+                case,
+                return_mode: 2,
+                original: Default::default(),
+            });
+            view.sync_compare_properties(w);
+            view.play(w);
+            sync_both_to(view, w, tick);
+        };
+
+        // 1. Switch focus while a fresh Next Event EventSearch is in flight on pane 1.
+        fresh_pair_at(&mut view, &w, 441);
+        view.brain_command(&w, "training.duck.brain.next_event")
+            .unwrap();
+        assert_eq!(
+            view.paired_nav,
+            Some(inspector::PairedNav::EventSearch {
+                owner: 1,
+                origin_tick: 441
+            }),
+            "fresh pair at 441 must enter EventSearch before interrupting"
+        );
+        view.play(&w);
+        view.brain_command(&w, "training.duck.brain.current")
+            .unwrap();
+        assert_eq!(w.get_duck_inspect(), 0);
+        wait_nav(&mut view, &w);
+        let t0 = view.playing[0].as_ref().unwrap().current_tick();
+        let t1 = view.playing[1].as_ref().unwrap().current_tick();
+        assert!(
+            t0 == t1 && t0 > 441,
+            "switching focus mid-EventSearch must land both panes on the future event ({t0} vs {t1})"
+        );
+
+        // 2. Resume then Pause while a fresh EventSearch is in flight reconciles to origin.
+        fresh_pair_at(&mut view, &w, 441);
+        view.brain_command(&w, "training.duck.brain.next_event")
+            .unwrap();
+        assert_eq!(
+            view.paired_nav,
+            Some(inspector::PairedNav::EventSearch {
+                owner: 1,
+                origin_tick: 441
+            })
+        );
+        view.play(&w);
+        view.brain_command(&w, "training.duck.brain.pause").unwrap();
+        wait_nav(&mut view, &w);
+        view.previous = Instant::now() - Duration::from_millis(50);
+        view.play(&w);
+        view.brain_command(&w, "training.duck.brain.pause").unwrap();
+        wait_nav(&mut view, &w);
+        let r0 = view.playing[0].as_ref().unwrap().current_tick();
+        let r1 = view.playing[1].as_ref().unwrap().current_tick();
+        assert!(
+            r0 == r1 && r0 >= 441 && r0 < t0,
+            "resuming during EventSearch must reconcile back to 441 and advance cleanly ({r0} vs {r1})"
+        );
+
+        // 3. Step while a fresh EventSearch is in flight reconciles to 441 and steps to 442 on both.
+        fresh_pair_at(&mut view, &w, 441);
+        view.brain_command(&w, "training.duck.brain.next_event")
+            .unwrap();
+        assert_eq!(
+            view.paired_nav,
+            Some(inspector::PairedNav::EventSearch {
+                owner: 1,
+                origin_tick: 441
+            })
+        );
+        view.play(&w);
+        view.brain_command(&w, "training.duck.brain.step").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while view.paired_nav.is_some() || view.pending_step {
+            assert!(
+                Instant::now() < deadline,
+                "timed out stepping after event search"
+            );
+            view.play(&w);
+            thread::sleep(Duration::from_millis(1));
+        }
+        let s0 = view.playing[0].as_ref().unwrap().current_tick();
+        let s1 = view.playing[1].as_ref().unwrap().current_tick();
+        assert_eq!(
+            (s0, s1),
+            (442, 442),
+            "stepping during EventSearch must reconcile to 441 and advance +1 to (442, 442)"
+        );
+
+        // 4. Unequal terminal lengths: seeking past the shorter episode stops it at its
+        //    terminal tick, and rewinding earlier brings both back in lockstep.
+        let (unequal_case, short_ticks) = (1_u64..40)
+            .flat_map(|seed| {
+                engine_agent::duck_recipe::qualification_cases(
+                    seed,
+                    1,
+                    &[Pattern::Parkour, Pattern::Overhangs],
+                )
+                .into_iter()
+                .flatten()
+            })
+            .find_map(|c| {
+                let a = engine_agent::duck_recipe::run_model(c, &left_genome, false).ok()?;
+                let b = engine_agent::duck_recipe::run_model(c, &right_genome, false).ok()?;
+                (a.progress.tick > 60 && a.progress.tick + 40 < b.progress.tick)
+                    .then_some((c, a.progress.tick))
+            })
+            .expect("expected case with unequal terminal lengths");
+        view.playing = Default::default();
+        view.compare = Some(CompareMode::ArchetypePair {
+            left_heading: "Short".into(),
+            left_label: "Short".into(),
+            left_gen: 1,
+            left_genome,
+            right_heading: "Long".into(),
+            right_label: "Long".into(),
+            right_gen: 1,
+            right_genome,
+            case: unequal_case,
+            return_mode: 2,
+            original: Default::default(),
+        });
+        view.paired_nav = None;
+        view.play(&w);
+        let past_short = short_ticks + 20;
+        view.paired_nav = Some(inspector::PairedNav::Seek { target: past_short });
+        for p in view.playing.iter_mut().flatten() {
+            p.request_seek(past_short);
+        }
+        wait_nav(&mut view, &w);
+        assert!(view.playing[0].as_ref().unwrap().terminal());
+        assert_eq!(
+            view.playing[0].as_ref().unwrap().current_tick(),
+            short_ticks
+        );
+        assert_eq!(view.playing[1].as_ref().unwrap().current_tick(), past_short);
+        // Rewinding before `short_ticks` brings both back onto the exact same tick.
+        let before_short = short_ticks - 20;
+        sync_both_to(&mut view, &w, before_short);
+        assert!(!view.playing[0].as_ref().unwrap().terminal());
+    }
+
+    #[test]
+    fn challenge_preserves_pinned_visit_on_scoring_pattern_change_and_refreshes_on_follow() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut trainer = Trainer::new(
+            TrainerConfig {
+                population: 4,
+                tournament: 2,
+                cases_per_generation: 1,
+                generations: 4,
+                workers: 2,
+                case_mix: vec![Pattern::Steps],
+                auto_curriculum: true,
+                ..Default::default()
+            },
+            dir.path().to_path_buf(),
+        )
+        .unwrap();
+        let g1 = trainer.run_generation().unwrap();
+        let workers = trainer.worker_control();
+
+        let (w, mut view) = make_test_view();
+        w.set_launcher_visible(true);
+        w.set_training_visible(true);
+        w.set_training_setup(false);
+        w.set_training_history(false);
+        w.set_duck_job(true);
+        w.set_training_preview_mode(2);
+        w.set_training_preview_speed(3);
+        w.set_training_preview_follow(true);
+        view.directory = Some(dir.path().to_path_buf());
+        view.event(&w, Event::Finished(Box::new(g1)));
+
+        // Enable Challenge lens on Steps and wait for its Steps challenge course to load.
+        view.best_lens_challenge = true;
+        view.pending_challenge_adopt = true;
+        view.refresh_challenge_case();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !w.get_duck_best_id().starts_with("Challenge") {
+            assert!(
+                Instant::now() < deadline,
+                "timed out loading Steps challenge"
+            );
+            let _ = view.poll_challenge_case();
+            view.play(&w);
+            thread::sleep(Duration::from_millis(5));
+        }
+        // Seek to tick 62, pin playback (`follow = false`), and capture exact replay identity.
+        view.playing[1].as_mut().unwrap().request_seek(62);
+        while view.playing[1].as_ref().unwrap().has_pending_navigation() {
+            assert!(Instant::now() < deadline);
+            view.play(&w);
+            thread::sleep(Duration::from_millis(1));
+        }
+        w.set_training_preview_follow(false);
+        view.play(&w);
+        let pinned_details = w.get_duck_best_details().to_string();
+        assert!(pinned_details.starts_with("Steps ·"), "{pinned_details}");
+        assert!(pinned_details.contains("Tick 62"), "{pinned_details}");
+
+        // Transition to Overhangs via Event::Scoring while pinned.
+        let mut overhangs_cfg = view.config.clone();
+        overhangs_cfg.case_mix = vec![Pattern::Overhangs];
+        view.event(
+            &w,
+            Event::Scoring(2, overhangs_cfg, workers.clone(), LatestVisit::default()),
+        );
+        // Wait for the Overhangs Challenge search kicked off by Event::Scoring to complete.
+        while view.challenge.is_in_flight() {
+            assert!(
+                Instant::now() < deadline,
+                "timed out searching Overhangs challenge"
+            );
+            let _ = view.poll_challenge_case();
+            view.play(&w);
+            thread::sleep(Duration::from_millis(5));
+        }
+        let _ = view.poll_challenge_case();
+        view.play(&w);
+        assert_eq!(
+            w.get_duck_best_details().as_str(),
+            pinned_details,
+            "pinned Challenge replay must not change on Scoring transition or cached refresh"
+        );
+
+        // B2 reverse sequence: opening Brain Inspector AFTER a manually pinned pattern change
+        // must preserve the pinned Steps Challenge instead of substituting cached Overhangs.
+        view.brain_command(&w, "training.duck.brain.best").unwrap();
+        view.play(&w);
+        assert_eq!(
+            w.get_duck_best_details().as_str(),
+            pinned_details,
+            "opening Brain on a manually pinned Challenge must keep Steps at tick 62"
+        );
+        view.close_inspector(&w);
+        view.play(&w);
+        assert_eq!(w.get_duck_best_details().as_str(), pinned_details);
+
+        // Re-enabling Follow switches immediately to the Overhangs Challenge course.
+        w.set_training_preview_follow(true);
+        view.play(&w);
+        let after_follow = w.get_duck_best_details().to_string();
+        assert!(
+            after_follow.starts_with("Overhangs ·"),
+            "re-enabling Follow should adopt Overhangs challenge, got: {after_follow}"
+        );
+
+        // B2 forward sequence: opening Brain Inspector BEFORE a pattern transition must
+        // preserve the inspected Overhangs visit across Event::Scoring(Steps) and refresh.
+        view.playing[1].as_mut().unwrap().request_seek(90);
+        while view.playing[1].as_ref().unwrap().has_pending_navigation() {
+            assert!(Instant::now() < deadline);
+            view.play(&w);
+            thread::sleep(Duration::from_millis(1));
+        }
+        view.brain_command(&w, "training.duck.brain.best").unwrap();
+        view.play(&w);
+        let inspected_overhangs = w.get_duck_best_details().to_string();
+        assert!(
+            inspected_overhangs.starts_with("Overhangs ·")
+                && inspected_overhangs.contains("Tick 90"),
+            "{inspected_overhangs}"
+        );
+        let mut steps_cfg = view.config.clone();
+        steps_cfg.case_mix = vec![Pattern::Steps];
+        view.event(
+            &w,
+            Event::Scoring(3, steps_cfg, workers, LatestVisit::default()),
+        );
+        while view.challenge.is_in_flight() {
+            assert!(Instant::now() < deadline);
+            let _ = view.poll_challenge_case();
+            view.play(&w);
+            thread::sleep(Duration::from_millis(5));
+        }
+        let _ = view.poll_challenge_case();
+        view.play(&w);
+        assert_eq!(
+            w.get_duck_best_details().as_str(),
+            inspected_overhangs,
+            "Scoring transition while inspecting Challenge must preserve Overhangs at tick 90"
+        );
+        // Closing Brain restores Follow=true and adopts the new Steps Challenge.
+        view.close_inspector(&w);
+        view.play(&w);
+        assert!(
+            w.get_duck_best_details().starts_with("Steps ·"),
+            "closing Brain with Follow=true should adopt Steps, got {}",
+            w.get_duck_best_details()
+        );
+
+        // N7: Play replay on a completed run restarts a terminal Challenge from tick 0.
+        w.set_training_status_code("completed".into());
+        w.set_duck_review_playing(false);
+        let terminal_target = view.playing[1].as_ref().unwrap().total_ticks();
+        view.playing[1]
+            .as_mut()
+            .unwrap()
+            .request_seek(terminal_target);
+        while view.playing[1].as_ref().unwrap().has_pending_navigation() {
+            assert!(Instant::now() < deadline);
+            view.play(&w);
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(view.playing[1].as_ref().unwrap().terminal());
+        let end_tick = view.playing[1].as_ref().unwrap().current_tick();
+        view.brain_command(&w, "training.duck.replay.toggle")
+            .unwrap();
+        assert!(
+            w.get_duck_review_playing(),
+            "Play replay must unpause a terminal Challenge"
+        );
+        assert!(
+            view.playing[1].as_ref().unwrap().current_tick() < end_tick,
+            "Play replay must restart terminal Challenge from tick 0"
+        );
+    }
+
+    #[test]
+    fn gen_zero_insights_disables_single_archetype_watch_and_keeps_distinct_pair_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let _trainer = Trainer::new(
+            TrainerConfig {
+                population: 4,
+                seed: 19,
+                generations: 2,
+                case_mix: vec![Pattern::Steps],
+                cases_per_generation: 1,
+                workers: 1,
+                auto_curriculum: true,
+                ..Default::default()
+            },
+            dir.path().to_path_buf(),
+        )
+        .unwrap();
+        let (w, mut view) = make_test_view();
+        w.set_launcher_visible(true);
+        w.set_training_visible(true);
+        w.set_training_setup(false);
+        w.set_training_history(false);
+        w.set_duck_job(true);
+        w.set_training_preview_mode(2);
+        view.directory = Some(dir.path().to_path_buf());
+        view.insights.open = true;
+        view.insights.start_refresh(dir.path().to_path_buf(), None);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while view.insights.loading {
+            assert!(Instant::now() < deadline, "timed out on gen-0 insights");
+            let _ = view.insights.poll();
+            thread::sleep(Duration::from_millis(5));
+        }
+        view.insights.publish(&w);
+        assert_eq!(w.get_duck_insights_error(), "");
+        assert!(
+            !w.get_duck_insights_watch_enabled(),
+            "single archetype watch must be disabled at gen 0 (no champion yet)"
+        );
+        let rows = w.get_duck_insights_archetypes();
+        assert!(rows.row_count() >= 1);
+        for i in 0..rows.row_count() {
+            assert!(!rows.row_data(i).unwrap().watch_enabled);
+        }
+        assert!(view.insights.watch_target(0).is_none());
+        if w.get_duck_insights_has_distinct() {
+            assert!(
+                w.get_duck_insights_distinct_watch_enabled(),
+                "distinct pair should stay watchable at gen 0 when both genomes exist"
+            );
+            let pair = view.insights.watch_target(-1).expect("distinct pair");
+            // Launch Watch pair, open Brain Inspector & scrub, then exit from focus 18
+            // (End compare) and verify N1 + N8 clear BOTH empty panes and inspector timeline!
+            view.watch_insight_target(&w, pair).unwrap();
+            assert_eq!(w.get_training_preview_mode(), 1);
+            assert_eq!(w.get_training_focus(), 4);
+            assert!(w.get_duck_current_id().contains("Member"));
+            view.brain_command(&w, "training.duck.brain.current")
+                .unwrap();
+            view.scrub(&w, 0.1);
+            while view.paired_nav.is_some()
+                || view
+                    .playing
+                    .iter()
+                    .any(|p| p.as_ref().is_some_and(Playback::has_pending_navigation))
+            {
+                assert!(Instant::now() < deadline);
+                view.play(&w);
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert!(!w.get_duck_timeline_label().is_empty());
+            w.set_training_focus(18);
+            view.end_comparison(&w);
+            view.play(&w);
+            assert!(!w.get_duck_compare());
+            assert_ne!(w.get_training_focus(), 18);
+            assert_eq!(w.get_duck_timeline_label(), "");
+            assert_eq!(w.get_duck_timeline_fraction(), 0.0);
+            assert_eq!(w.get_duck_current_id(), "Awaiting first visit");
+            assert_eq!(w.get_duck_current_frame().size().width, 0);
+            assert_eq!(w.get_duck_current_outputs().row_count(), 0);
+            assert_eq!(w.get_duck_best_id(), "Awaiting champion");
+            assert_eq!(w.get_duck_best_frame().size().width, 0);
+            assert_eq!(w.get_duck_best_outputs().row_count(), 0);
+            view.close_inspector(&w);
+            assert_eq!(w.get_training_preview_mode(), 2);
+        }
     }
 }

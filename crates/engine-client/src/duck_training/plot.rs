@@ -6,6 +6,7 @@ use slint::{Rgba8Pixel, SharedPixelBuffer};
 
 const BEST: [u8; 3] = [0xb9, 0xc3, 0xcb];
 const MEAN: [u8; 3] = [0x66, 0xbb, 0xff];
+const SPREAD: [u8; 3] = [0x52, 0xa8, 0xe8];
 const NEW: [u8; 3] = [0xff, 0x4f, 0xa3];
 const GRID: [u8; 3] = [0x1b, 0x2b, 0x39];
 const MIX: [u8; 3] = [0x82, 0x9d, 0x9d];
@@ -19,31 +20,100 @@ const INSET: f32 = 5.;
 /// logical pixels of plot width. Longer runs merge neighboring generations.
 const POINTS: usize = 200;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChartScope {
+    All,
+    CurrentTier,
+    Last100,
+}
+
+impl ChartScope {
+    pub fn next(self) -> Self {
+        match self {
+            Self::All => Self::CurrentTier,
+            Self::CurrentTier => Self::Last100,
+            Self::Last100 => Self::All,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::CurrentTier => "Tier",
+            Self::Last100 => "100g",
+        }
+    }
+
+    pub fn slice(self, history: &[Trend]) -> &[Trend] {
+        match self {
+            Self::All => history,
+            Self::CurrentTier => {
+                let start = history
+                    .windows(2)
+                    .rposition(|pair| pair[0].mix != pair[1].mix || pair[0].tier != pair[1].tier)
+                    .map_or(0, |i| i + 1);
+                &history[start..]
+            }
+            Self::Last100 => &history[history.len().saturating_sub(100)..],
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub(super) struct Plot {
     /// The best value and the population mean, for each point.
     pub points: Vec<[f64; 2]>,
+    /// Shaded `[lo, hi]` band around the population mean (`mean ± spread`), for each point.
+    pub band: Vec<[f64; 2]>,
     /// Points with a new champion.
     pub marks: Vec<usize>,
-    /// Where the course mix changed, as fractions of the plotted width.
-    pub mix_changes: Vec<f32>,
+    /// Where the course mix or curriculum tier changed, as `(x_fraction, label)`.
+    pub mix_changes: Vec<(f32, String)>,
     pub maximum: f64,
 }
 
-/// The plot of one term for a plot `width` logical pixels wide.
+/// The plot of one term for a plot `width` logical pixels wide (raw term units).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn plot(history: &[Trend], term: usize, width: f32) -> Plot {
+    plot_scaled(history, term, width, false)
+}
+
+/// The plot of one term, optionally normalizing `Exits` (`term == 0`) to `0..=100%`
+/// of each generation's `cases_per_generation`.
+pub(super) fn plot_scaled(history: &[Trend], term: usize, width: f32, as_percent: bool) -> Plot {
     let budget = ((width / 2.) as usize).clamp(2, POINTS);
     let chunk = history.len().div_ceil(budget).max(1);
+    let value_of = |g: &Trend, raw: f64| {
+        if as_percent && term == 0 {
+            raw / g.cases.max(1) as f64 * 100.0
+        } else {
+            raw
+        }
+    };
+    let cap = if as_percent && term == 0 {
+        100.0
+    } else {
+        f64::INFINITY
+    };
     // A merged point shows the best's peak and the mean's average.
     let points: Vec<[f64; 2]> = history
         .chunks(chunk)
         .map(|c| {
             [
                 c.iter()
-                    .map(|g| g.best[term])
+                    .map(|g| value_of(g, g.best[term]))
                     .fold(f64::NEG_INFINITY, f64::max),
-                c.iter().map(|g| g.mean[term]).sum::<f64>() / c.len() as f64,
+                c.iter().map(|g| value_of(g, g.mean[term])).sum::<f64>() / c.len() as f64,
             ]
+        })
+        .collect();
+    let band: Vec<[f64; 2]> = history
+        .chunks(chunk)
+        .zip(&points)
+        .map(|(c, &[_, mean])| {
+            let spread =
+                c.iter().map(|g| value_of(g, g.spread[term])).sum::<f64>() / c.len() as f64;
+            [(mean - spread).max(0.0), (mean + spread).min(cap)]
         })
         .collect();
     let marks = history
@@ -57,15 +127,38 @@ pub(super) fn plot(history: &[Trend], term: usize, width: f32) -> Plot {
     let mix_changes = history
         .windows(2)
         .enumerate()
-        .filter(|(_, pair)| pair[0].mix != pair[1].mix)
-        .map(|(i, _)| ((i + 1) as f32 - chunk as f32 / 2.) / span)
-        .map(|x| x.clamp(0., 1.))
+        .filter(|(_, pair)| pair[0].mix != pair[1].mix || pair[0].tier != pair[1].tier)
+        .map(|(i, pair)| {
+            let x = (((i + 1) as f32 - chunk as f32 / 2.) / span).clamp(0., 1.);
+            let label = pair[1]
+                .tier
+                .or(pair[0].graduated_to)
+                .map_or_else(|| "Mix".into(), |t| format!("T{t}"));
+            (x, label)
+        })
         .collect();
+    let max_pts = points.iter().flatten().fold(0., |a: f64, b| a.max(*b));
+    let max_band = band.iter().map(|b| b[1]).fold(0., f64::max);
+    let maximum = max_pts.max(max_band).min(cap);
     Plot {
-        maximum: points.iter().flatten().fold(0., |a: f64, b| a.max(*b)),
+        maximum,
         points,
+        band,
         marks,
         mix_changes,
+    }
+}
+
+/// Top axis label when plotting normalized exit percentages (`0..=100%`).
+pub(super) fn percent_scale_label(value: f64) -> String {
+    if value >= 99.5 {
+        "100%".into()
+    } else if value >= 9.95 {
+        format!("{value:.0}%")
+    } else if value >= 0.05 {
+        format!("{value:.1}%")
+    } else {
+        "<0.1%".into()
     }
 }
 
@@ -118,8 +211,22 @@ impl Plot {
         let center = |v: f32| if odd { v.floor() + 0.5 } else { v.round() };
         let rows = [0., 0.5, 1.].map(|y| center(at((0., y)).1));
         canvas.segments(rows.map(|y| [(0., y), (w, y)]), 0.5 * scale, GRID);
-        let columns = self.mix_changes.iter().map(|&x| center(at((x, 0.)).0));
+        let columns = self.mix_changes.iter().map(|(x, _)| center(at((*x, 0.)).0));
         canvas.segments(columns.map(|x| [(x, 0.), (x, h)]), 0.5 * scale, MIX);
+        // Subtle shaded mean ± 1σ spread band behind the series lines.
+        if self.band.len() == self.points.len() && self.band.iter().any(|b| b[1] > b[0]) {
+            let mut band_pts: Vec<(f32, f32, f32)> = (0..self.band.len())
+                .map(|i| {
+                    let (x, y_hi) = at(self.position(i, self.band[i][1]));
+                    let (_, y_lo) = at(self.position(i, self.band[i][0]));
+                    (x, y_hi, y_lo)
+                })
+                .collect();
+            if let [(_, y_hi, y_lo)] = band_pts[..] {
+                band_pts = vec![(inset, y_hi, y_lo), (w - inset, y_hi, y_lo)];
+            }
+            canvas.band(&band_pts, 0.20, SPREAD);
+        }
         for (series, color) in [(1, MEAN), (0, BEST)] {
             let mut line: Vec<_> = (0..self.points.len())
                 .map(|i| at(self.position(i, self.points[i][series])))
@@ -282,6 +389,33 @@ impl Canvas {
         self.paint(&coverage, color);
     }
 
+    /// Fills vertical spans between interpolated upper (`y_hi`) and lower (`y_lo`)
+    /// series coordinates with constant alpha.
+    fn band(&mut self, points: &[(f32, f32, f32)], alpha: f32, color: [u8; 3]) {
+        if points.len() < 2 {
+            return;
+        }
+        let mut coverage = vec![0.0_f32; self.width * self.height];
+        for pair in points.windows(2) {
+            let (x0, hi0, lo0) = pair[0];
+            let (x1, hi1, lo1) = pair[1];
+            let span = (x1 - x0).max(1e-4);
+            let px0 = x0.floor().max(0.0) as usize;
+            let px1 = (x1.ceil().max(0.0) as usize).min(self.width);
+            for x in px0..px1 {
+                let t = ((x as f32 + 0.5 - x0) / span).clamp(0.0, 1.0);
+                let y_top = (hi0 + (hi1 - hi0) * t).min(lo0 + (lo1 - lo0) * t);
+                let y_bot = (lo0 + (lo1 - lo0) * t).max(hi0 + (hi1 - hi0) * t);
+                let py0 = y_top.floor().max(0.0) as usize;
+                let py1 = (y_bot.ceil().max(0.0) as usize).min(self.height);
+                for y in py0..py1 {
+                    coverage[y * self.width + x] = alpha;
+                }
+            }
+        }
+        self.paint(&coverage, color);
+    }
+
     /// Discs of one radius and color. Where they overlap, the color is laid
     /// down once.
     fn discs(
@@ -309,8 +443,11 @@ mod tests {
             generation,
             best: [best, 0., 0., 0., 0., 0.],
             mean: [mean, 0., 0., 0., 0., 0.],
+            spread: [0.; 6],
             cases: 2,
             mix: vec![Pattern::Platforms],
+            tier: None,
+            graduated_to: None,
             promoted,
         }
     }
@@ -369,11 +506,12 @@ mod tests {
         assert_eq!(plot.points[199], [1000., 1.]);
         assert_eq!(plot.marks, (0..10).map(|i| i * 20).collect::<Vec<_>>());
         // Generation 501 starts point 100, so the change sits just before it.
-        let [change] = plot.mix_changes[..] else {
+        let [(change, label)] = &plot.mix_changes[..] else {
             panic!("{:?}", plot.mix_changes)
         };
+        assert_eq!(label, "Mix");
         let point_100 = plot.position(100, 0.).0;
-        assert!(change < point_100 && change > plot.position(99, 0.).0);
+        assert!(*change < point_100 && *change > plot.position(99, 0.).0);
 
         // A narrower plot takes one point per two pixels: 11 generations each.
         assert_eq!(super::plot(&history, 0, 186.).points.len(), 91);
@@ -432,5 +570,50 @@ mod tests {
                 .any(|p| p.a > 200 && p.b > p.r.saturating_add(80)),
             "unexpected CPU pixels when CPU readings are None"
         );
+    }
+
+    #[test]
+    fn chart_scope_percent_exits_tier_markers_and_spread_band_render_cleanly() {
+        let mut history: Vec<Trend> = (1..=120)
+            .map(|g| {
+                let tier = if g <= 60 { 0 } else { 1 };
+                let mix = if tier == 0 {
+                    vec![Pattern::Steps]
+                } else {
+                    vec![Pattern::Overhangs]
+                };
+                Trend {
+                    generation: g,
+                    best: [if tier == 0 { 4.0 } else { 1.0 }, 0., 0., 0., 0., 0.],
+                    mean: [if tier == 0 { 2.0 } else { 0.5 }, 0., 0., 0., 0., 0.],
+                    spread: [0.5, 0., 0., 0., 0., 0.],
+                    cases: 4,
+                    mix,
+                    tier: Some(tier),
+                    graduated_to: (g == 60).then_some(1),
+                    promoted: g == 1 || g == 70,
+                }
+            })
+            .collect();
+        // All scope labels curriculum graduation with "T1" and normalizes exits to 0..=100%.
+        let full = plot_scaled(&history, 0, 400., true);
+        assert_eq!(full.maximum, 100.0);
+        assert_eq!(full.mix_changes.len(), 1);
+        assert_eq!(full.mix_changes[0].1, "T1");
+        assert_eq!(percent_scale_label(full.maximum), "100%");
+        // CurrentTier scope isolates Tier 1 (gens 61..=120) and rescales Y cleanly to 25%.
+        let tier_only = ChartScope::CurrentTier.slice(&history);
+        assert_eq!(tier_only.len(), 60);
+        assert_eq!(tier_only[0].generation, 61);
+        let tier_plot = plot_scaled(tier_only, 0, 400., true);
+        assert!((tier_plot.maximum - 25.0).abs() < 1e-6);
+        assert!(tier_plot.mix_changes.is_empty());
+        // Last100 scope slices the trailing 100 generations.
+        assert_eq!(ChartScope::Last100.slice(&history).len(), 100);
+        // Shaded spread band paints translucent pixels onto the chart image.
+        let img = tier_plot.image(100, 60, 1.0);
+        assert!(img.as_slice().iter().any(|p| p.a > 20 && p.a < 120));
+        history.clear();
+        assert!(ChartScope::CurrentTier.slice(&history).is_empty());
     }
 }
