@@ -263,7 +263,7 @@ pub struct ObjectExtent {
     pub active_frame: bool,
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct PolicyGeometry {
     pub cells: Vec<[f32; 2]>,
     pub rays: Vec<[f32; 4]>,

@@ -201,6 +201,9 @@ impl Checkpoint {
     pub fn save(&self, dir: &Path) -> Result<(), String> {
         write(&dir.join(MANIFEST), self, MANIFEST_LIMIT)
     }
+    pub(super) fn archive(&self) -> &[super::Champion] {
+        &self.archive
+    }
     /// Effective configuration for the next generation, reflecting any automatic
     /// 2D curriculum tier graduation recorded in `curriculum_tier`.
     pub(super) fn effective_config(&self) -> TrainerConfig {

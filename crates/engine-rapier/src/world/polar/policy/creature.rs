@@ -81,7 +81,7 @@ pub struct CreatureLandmark {
     pub radius: f32,
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct CreatureObservation {
     pub self_goal: [f32; CREATURE_SELF_FEATURES.len()],
     pub geometry: PolicyGeometry,
