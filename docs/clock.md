@@ -6966,8 +6966,9 @@ physics steps a second. The original growth policy grew 18 segments
 and shed 24 across that tree. The revised tree kept all 52, grew no
 new wood and shed none. Neither tree broke a hinge in those two hours.
 
-**Four days with the revised conifer.** In accelerated runs with seed
-42, all 11 trees kept living roots, wood and needles after 20 storms.
+**Four days with the light and reserve checks.** In accelerated runs
+with seed 42, all 11 trees kept living roots, wood and needles after
+20 storms. These runs predate the [foliage capacity check](#waiting-for-room-for-needles).
 The lifetime totals below follow the trees in planting order.
 
 | Layout | Living wood | Needle clusters | Wood slots used per tree |
@@ -7017,6 +7018,77 @@ replacements. All stayed bare. A check after each plant step found
 no capacity for another needle in 98% of observations, counting each
 attached replacement once per step. On the right tree four of five
 replacements grew needles that day.
+
+#### Waiting for room for needles
+
+The [shared conifer](plants.md#the-hand-written-conifer) now waits to
+extend a branch when the crown already uses everything a trunk at
+maximum thickness can supply. The first segment can still sprout
+from the trunk. Young wood can spread while it thickens. A needle
+can grow only when every segment back to the roots can feed it.
+
+In a repeat of the full-light check above, the tree kept the stump
+and spent no wood on the two missing segments. After 16 steps the
+check removed one mature fan on the opposite side of the tree. Within
+the next 16 steps both segments had grown back and the new wood bore
+needles.
+
+The same four layouts and seed 42 gave the following totals across
+11 trees after 20 storms in four days. The two middle rows test what
+happens if a tip waits whenever any wood on the path to the seed lacks
+room for another needle.
+
+| When an outward step waits | Lifetime wood used | Living wood | Needle fans | Broken hinges | Replacements | Grew needles | Grew full-size needles |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Light and reserves alone | 657 | 528 | 430 | 30 | 37 | 7 | 1 |
+| Any full segment | 616 | 508 | 419 | 31 | 24 | 7 | 1 |
+| Any full segment once the tree reaches full height | 616 | 512 | 415 | 29 | 22 | 2 | 0 |
+| Full capacity of a trunk at maximum size | 636 | 518 | 420 | 33 | 26 | 7 | 1 |
+
+Waiting on every full segment slowed the youngest portrait tree to
+42 wood segments before its first snow, down from 54. It also changed
+the tree grown from seed in Garden Lab. Waiting for full height
+preserved the saved Garden Lab tree, but only two replacements grew
+needles across the four Clock layouts.
+
+Checking the trunk's maximum capacity preserved the recorded grow-in
+and first snow measurements on all four layouts. After four days the
+5:3 grove used nine fewer wood slots with the same living wood and
+needle counts. Both 4:3 and 16:9 kept their earlier totals. In the
+portrait grove three more hinges broke and the grove ended with ten
+fewer living segments and ten fewer fans. All 11 trees still had
+living roots, wood and needles.
+
+Two more four-day portrait runs also saved wood, with mixed results
+for the canopy. With seed 43 the grove used six fewer slots, broke
+one fewer hinge and kept two more fans. With seed 6 it used 12 fewer
+slots, broke three more hinges and kept three fewer fans. The youngest
+tree on seed 6 died under both rules.
+
+**Two hours at shelf speed.** At 18:04, 330 minutes after planting,
+the left portrait tree had 44 living wood segments and had used 55
+slots in both runs. The check ran the next two hours at 60 physics
+steps per second. Both trees started two branches at the trunk.
+The tree without the capacity check spent six more slots extending
+those branches and a third one. Neither tree broke a hinge or shed
+any wood during those two hours.
+
+**Sixty storms.** The 5:3 and 3:5 runs with seed 42 continued for
+12 simulated days. All six trees kept live roots, wood and needles
+under both rules. The same acceleration between storms leaves less
+time for motion than the trees get on the shelf.
+
+| Grove and rule | Wood used in planting order | Living wood | Needle fans | Broken hinges | Replacements | Grew needles |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 5:3, light and reserves | 66, 55, 56 | 140 | 115 | 8 | 10 | 2 |
+| 5:3, also check capacity | 57, 55, 56 | 140 | 115 | 8 | 6 | 2 |
+| 3:5, light and reserves | 84, 80, 56 | 143 | 112 | 13 | 34 | 5 |
+| 3:5, also check capacity | 58, 78, 57 | 128 | 99 | 17 | 15 | 4 |
+
+The left portrait tree made four attempts instead of 21. None grew
+needles under either rule. Across both groves, the capacity check
+saved 36 wood slots but one fewer replacement grew needles. Under
+each rule one replacement in the 5:3 grove grew a full-size fan.
 
 #### Snow loads and recovery
 

@@ -792,8 +792,9 @@ interface. The view holds:
 
 - **The whole tree:** living stores and capacity, this tick's intake and
   upkeep, counts of short tissue, shaded needles, needles, foliage (the summed
-  sizes of living needles), wood, roots and dead tissue, the trait's tissue
-  limit, the highest wood and deepest root, and its living cones and
+  sizes of living needles), wood, roots and dead tissue, the most foliage
+  a fully thickened trunk can supply, the trait's tissue limit, the
+  highest wood and deepest root, and its living cones and
   offspring with their limits. While the host holds its wood as bodies, it
   adds the tree's balance ([Balance](#balance-225)).
 - **The point:** its kind (leader, trunk, branch tip, branch, root tip, root,
@@ -992,7 +993,11 @@ anchor that carries as much.
   the wood site. An intermediate segment can cross shade in search of
   light. For the last step the tip waits for the full needle threshold
   one cell above the proposed wood. A missing reading leaves the
-  opportunity open for the next decision.
+  opportunity open for the next decision. A tip can extend while the wood
+  behind it thickens to feed more needles. Once the crown uses the full
+  capacity of a trunk at maximum size, the tip waits for room. A bare tip
+  with a path past shade keeps its place while it waits. This check applies
+  only to outward growth beyond the first segment of a branch.
 - **Wood** thickens when the foliage beyond it fills what it carries.
 - **Strain** (#214). While the host holds the wood as bodies, a hinge or anchor
   that carries at least `strain`, half its safe load, is strained: a factor of

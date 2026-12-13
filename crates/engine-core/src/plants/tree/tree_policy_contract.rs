@@ -377,6 +377,30 @@ fn a_bare_tip_under_another_plant_waits_where_one_in_shade_is_shed() {
 }
 
 #[test]
+fn a_bare_tip_waits_at_the_trunks_limit_but_can_grow_while_wood_thickens() {
+    let mut tip = bare_tip();
+    let mut brain = Conifer::default();
+    // One tier lower, the tip can reach past the shade to a lit site.
+    tip.point.height -= brain.tier_spacing;
+    tip.candidates[UP_].holder = Some(Holder::Wood);
+    let out = if tip.point.across > 0 { RIGHT } else { LEFT };
+    tip.candidates[out].holder = None;
+    tip.candidates[out].open = [true, true, false, true];
+    tip.candidates[out].light = Some(1000);
+    tip.point.extension_light = Some(1000);
+
+    // No room, even after thickening. Keep the tip for later.
+    tip.point.headroom = Some(0);
+    tip.whole.foliage = tip.whole.max_foliage;
+    assert_eq!(brain.bid(&tip).action, Action::Wait);
+
+    // A thinner segment still limits the path today, but now the
+    // trunk can eventually supply a fan on the extension.
+    tip.whole.foliage -= 1;
+    assert_eq!(brain.bid(&tip).action, Action::Grow(Role::Wood));
+}
+
+#[test]
 fn a_healthy_tip_at_full_reach_can_ride_out_a_dim_spell_on_reserves() {
     let mut brain = Conifer::default();
     let mut tip = bare_tip();
@@ -766,6 +790,7 @@ fn roots_grow_roots_wood_grows_the_rest_and_thickens_to_carry_it() {
             .view
             .point
     };
+    assert_eq!(round.records[0].view.whole.max_foliage, o.config.max_size);
     assert_eq!((point(2).carry, point(2).foliage_beyond), (Some(1), 2));
     assert_eq!((point(5).headroom, point(7).headroom), (Some(0), None));
     // The seed starts a trunk but no needle, other roots grow only roots, and

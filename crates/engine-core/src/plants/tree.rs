@@ -113,6 +113,10 @@ impl Default for Traits {
     }
 }
 impl Traits {
+    fn foliage_capacity(&self, wood_size: u16) -> u16 {
+        wood_size.saturating_mul(self.foliage_per_wood_size)
+    }
+
     /// The size the tree grows a new tissue of this role at.
     fn size(&self, role: Role) -> u16 {
         match role {
@@ -174,6 +178,8 @@ pub struct Whole {
     /// tissue of every role.
     pub needles: u16,
     pub foliage: u16,
+    /// How much living foliage a fully thickened trunk can supply.
+    pub max_foliage: u16,
     pub wood: u16,
     pub roots: u16,
     pub dead: u16,
@@ -757,7 +763,7 @@ impl Tree {
     }
 
     fn carry(&self, t: &Tissue) -> Option<u16> {
-        (t.role == Role::Wood).then(|| t.size.saturating_mul(self.traits.foliage_per_wood_size))
+        (t.role == Role::Wood).then(|| self.traits.foliage_capacity(t.size))
     }
 
     /// The least more foliage the wood from the seed out to a tissue can
@@ -982,6 +988,7 @@ impl Tree {
         let organism = self.organism(o);
         let mut whole = Whole {
             max_tissues: count(self.traits.max_tissues),
+            max_foliage: self.traits.foliage_capacity(c.max_size),
             max_cones: self.traits.max_cones,
             offspring: count(o.parents.values().filter(|p| Some(**p) == organism).count()),
             max_offspring: self.traits.max_offspring,
@@ -1810,8 +1817,12 @@ impl Conifer {
         // At full reach the branch also needs light for its last needle.
         let last = p.across.abs() == reach - 1;
         let lit = p.extension_light.is_some_and(|l| l >= self.needle_light);
+        // Young wood can thicken to supply a new fan. Once even the
+        // thickest trunk is full, wait for foliage to fall. The route
+        // outward stays open so the waiting tip needn't be shed.
         if let Some(out) = extend.filter(|&i| {
             view.candidates[i].light.is_some()
+                && w.foliage < w.max_foliage
                 && (!last || lit)
                 && Self::net(w) >= 3
                 && !self.strained(w)

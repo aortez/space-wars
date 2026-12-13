@@ -652,7 +652,21 @@ fn the_second_hour_digit_shades_the_crown_at_noon() {
 }
 
 #[test]
-fn a_shed_bough_falls_together_and_leaves_room_for_replacement_wood() {
+fn a_shed_bough_falls_together_and_regrows_when_the_tree_can_supply_needles() {
+    fn shed(tree: &mut Evergreen, world: &mut PhysicsWorld, tissue: u64) {
+        let tick = tree.plants.observe().tick;
+        tree.plants
+            .tick(
+                tick,
+                false,
+                1,
+                &[plants::Intent::Shed { tissue }],
+                &biology::Habitat::at_rest(tree.tree.support),
+            )
+            .unwrap();
+        tree.sync(world);
+    }
+
     let mut s = grown();
     advance(&mut s, 30);
     let tree = &mut s.grove[0];
@@ -671,18 +685,9 @@ fn a_shed_bough_falls_together_and_leaves_room_for_replacement_wood() {
     let body = tree.wood[&base].body;
     let motion = world.motion(body).unwrap();
     let mass = world.body_mass(body);
-    tree.plants
-        .tick(
-            before.tick,
-            false,
-            1,
-            &[plants::Intent::Shed { tissue: base }],
-            &biology::Habitat::at_rest(tree.tree.support),
-        )
-        .unwrap();
-    tree.sync(world);
-    let shed = tree.plants.observe();
-    assert!(shed.tissues.iter().all(|t| t.id != base && t.id != tip));
+    shed(tree, world, base);
+    let after = tree.plants.observe();
+    assert!(after.tissues.iter().all(|t| t.id != base && t.id != tip));
     assert!(!world.contains_joint(tree.wood[&base].hinge()));
     assert!(world.contains_joint(tree.wood[&parent].hinge()));
     assert!(world.contains_joint(tree.wood[&tip].hinge()));
@@ -701,7 +706,22 @@ fn a_shed_bough_falls_together_and_leaves_room_for_replacement_wood() {
     assert_ne!(piece, world.piece_of(tree.plate().entity));
     assert_eq!(piece, world.piece_of(tree.wood[&tip].body.entity));
 
-    // In full light the tree can spend its own stores on that site again.
+    // Even in full light, the remaining crown fills the trunk's capacity
+    // before the tip can extend. The stump waits without spending wood.
+    for _ in 0..16 {
+        tree.grow_tick(world);
+    }
+    assert_eq!(tree.summary().recovery, ClockBranchRecovery::default());
+    assert!(world.contains_joint(tree.wood[&parent].hinge()));
+
+    // Losing a mature fan on the other side makes room for new needles.
+    let crown = tree.plants.observe();
+    let fan = crown
+        .tissues
+        .iter()
+        .find(|t| t.role == Role::Shoot && t.cell[0] < 0 && t.size == tree::MATURE)
+        .unwrap();
+    shed(tree, world, fan.id);
     for _ in 0..16 {
         tree.grow_tick(world);
     }
@@ -714,12 +734,12 @@ fn a_shed_bough_falls_together_and_leaves_room_for_replacement_wood() {
     assert_ne!(at(&tree.plants.observe(), 6), tip);
     let recovery = s.evergreen().unwrap().recovery;
     assert_eq!(s.arena_state().evergreen.unwrap().recovery, recovery);
-    // Both segments grew back, but the tree has yet to put needles on either.
+    // Both segments and a new fan belong to the same replacement.
     assert_eq!(
         recovery,
         ClockBranchRecovery {
             started: 1,
-            sprouted: 0,
+            sprouted: 1,
             matured: 0
         }
     );
