@@ -1,6 +1,8 @@
 //! Bounded measurements of surviving outer ground and spaceling clearance.
 //! The AI chooses routes. Sensors never edit material or advance physics.
 use super::*;
+use rayon::prelude::*;
+use std::sync::OnceLock;
 
 mod routes;
 mod survey_job;
@@ -14,6 +16,52 @@ pub const GROUND_SAMPLES: usize = 512;
 pub const GROUND_NEIGHBOR_SPAN: usize = 6;
 pub const GROUND_REFRESH_TICKS: u64 = 30;
 pub const HATCH_APPROACH_RANGE: f32 = BOARDING_RANGE - 0.2;
+
+/// Threads that ground surveys share, once the host has given them any. A
+/// survey's map is the same on any number of threads: each bearing's footing
+/// and each footing's paths are measured on their own, and gathered in order.
+static SURVEY_THREADS: OnceLock<rayon::ThreadPool> = OnceLock::new();
+
+/// Lets ground surveys spread their measurements over `threads` threads of
+/// their own from now on. Fewer than two leaves surveys on the caller's
+/// thread, as they are by default. Only the first call that starts threads
+/// takes effect.
+pub fn use_survey_threads(threads: usize) -> Result<(), rayon::ThreadPoolBuildError> {
+    if threads < 2 || SURVEY_THREADS.get().is_some() {
+        return Ok(());
+    }
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .thread_name(|index| format!("ground-survey-{index}"))
+        .build()?;
+    let _ = SURVEY_THREADS.set(pool);
+    Ok(())
+}
+
+/// Measures `items` in order, each by `measure`, which adds what it finds to
+/// the list it is given. On `threads`, runs of items are measured at once and
+/// their lists joined in order, so the list is the same either way.
+fn measured_in_order<T: Sync, R: Send>(
+    threads: Option<&rayon::ThreadPool>,
+    items: &[T],
+    measure: impl Fn(&T, &mut Vec<R>) + Sync,
+) -> Vec<R> {
+    let run = |items: &[T]| {
+        let mut found = Vec::new();
+        for item in items {
+            measure(item, &mut found);
+        }
+        found
+    };
+    match threads {
+        Some(threads) => threads
+            .install(|| items.par_chunks(16).map(run).collect::<Vec<_>>())
+            .into_iter()
+            .flatten()
+            .collect(),
+        None => run(items),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct GroundNode {
@@ -300,13 +348,35 @@ impl SurfaceSortieState {
         replacing: bool,
         gravity: f32,
     ) -> Option<GroundMap> {
+        self.survey_ground_on(
+            SURVEY_THREADS.get(),
+            player,
+            planet,
+            bearings,
+            replacing,
+            gravity,
+        )
+    }
+
+    fn survey_ground_on(
+        &self,
+        threads: Option<&rayon::ThreadPool>,
+        player: usize,
+        planet: usize,
+        bearings: impl Iterator<Item = u16>,
+        replacing: bool,
+        gravity: f32,
+    ) -> Option<GroundMap> {
         #[cfg(feature = "sensor-profile")]
         let _profile = super::sensor_profile::Scope::new("survey_ground_with_gravity");
         if self.world.physics.material_queries_dirty {
             return None;
         }
         let terrain = self.world.terrain.planets.get(&planet)?;
-        let frame = motion::SurfaceFrame::read(&self.world.physics, planet);
+        // The survey's measurements read only the physics world, which its
+        // threads share.
+        let physics = &self.world.physics;
+        let frame = motion::SurfaceFrame::read(physics, planet);
         let spec = Self::spec();
         // On a staircase the support normal and gravity-relative capsule axis
         // differ. Reserve the capsule's full projected foot radius on slopes.
@@ -315,13 +385,9 @@ impl SurfaceSortieState {
         let world_point = |point: Vec2| frame.position + point.rotate_radians(frame.angle);
         let mut excluded = vec![pilot_physics_id(self.pilots[player].owner)];
         if replacing {
-            excluded.push(
-                self.world
-                    .physics
-                    .surface_vehicle_entity(self.pilots[player].vehicle.0),
-            );
+            excluded.push(physics.surface_vehicle_entity(self.pilots[player].vehicle.0));
         }
-        let capsule_clear = self.world.physics.world.capsule_clearance_test_excluding(
+        let capsule_clear = physics.world.capsule_clearance_test_excluding(
             spec.half_segment,
             spec.radius + 0.02,
             spec.collision_groups,
@@ -329,16 +395,12 @@ impl SurfaceSortieState {
         );
         // A path's samples are tested as a run, which answers as testing each
         // in turn would, mostly with one query for all nine.
-        let capsule_run_clear = self
-            .world
-            .physics
-            .world
-            .capsule_run_clearance_test_excluding(
-                spec.half_segment,
-                spec.radius + 0.02,
-                spec.collision_groups,
-                excluded,
-            );
+        let capsule_run_clear = physics.world.capsule_run_clearance_test_excluding(
+            spec.half_segment,
+            spec.radius + 0.02,
+            spec.collision_groups,
+            excluded,
+        );
         let placement = |point: Vec2| {
             let up = point.normalized();
             (
@@ -350,46 +412,53 @@ impl SurfaceSortieState {
             let (position, angle) = placement(point);
             capsule_clear(position, angle)
         };
-        let mut nodes = Vec::new();
-        let mut rejected = Vec::new();
         #[cfg(feature = "sensor-profile")]
         let _nodes_profile = super::sensor_profile::Scope::new("ground_nodes");
-        for id in bearings {
+        let bearings: Vec<u16> = bearings.collect();
+        let footings = measured_in_order(threads, &bearings, |&id, footings| {
             let up =
                 Vec2::Y.rotate_radians(id as f32 * std::f32::consts::TAU / GROUND_SAMPLES as f32);
             let world_up = up.rotate_radians(frame.angle);
-            let Some(hit) = self.world.physics.material_ground_ray(
+            let Some(hit) = physics.material_ground_ray(
                 planet,
                 frame.position + world_up * (radius + 8.0),
                 -world_up,
                 radius + 8.0,
             ) else {
-                rejected.push(GroundRejectedNode {
+                footings.push(Err(GroundRejectedNode {
                     id,
                     reason: GroundNodeRejection::NoRetainedFloor,
-                });
-                continue;
+                }));
+                return;
             };
             if hit.normal.dot(world_up) < spec.min_support_alignment {
-                rejected.push(GroundRejectedNode {
+                footings.push(Err(GroundRejectedNode {
                     id,
                     reason: GroundNodeRejection::SteepFloor,
-                });
-                continue;
+                }));
+                return;
             }
             let position = (hit.point - frame.position).rotate_radians(-frame.angle);
             if !clear(position + up * standing_height) {
-                rejected.push(GroundRejectedNode {
+                footings.push(Err(GroundRejectedNode {
                     id,
                     reason: GroundNodeRejection::CapsuleObstructed,
-                });
-                continue;
+                }));
+                return;
             }
-            nodes.push(GroundNode {
+            footings.push(Ok(GroundNode {
                 id,
                 position,
                 normal: hit.normal.rotate_radians(-frame.angle),
-            });
+            }));
+        });
+        let mut nodes = Vec::new();
+        let mut rejected = Vec::new();
+        for footing in footings {
+            match footing {
+                Ok(node) => nodes.push(node),
+                Err(rejection) => rejected.push(rejection),
+            }
         }
         #[cfg(feature = "sensor-profile")]
         drop(_nodes_profile);
@@ -411,8 +480,7 @@ impl SurfaceSortieState {
         for node in &nodes {
             nodes_by_id[usize::from(node.id)] = Some(node);
         }
-        let mut edges = Vec::new();
-        for a in &nodes {
+        let edges = measured_in_order(threads, &nodes, |a, edges| {
             for direction in [-1_i32, 1] {
                 for span in 1..=GROUND_NEIGHBOR_SPAN {
                     let id = (i32::from(a.id) + direction * span as i32)
@@ -460,8 +528,7 @@ impl SurfaceSortieState {
                             floor_samples.add(1);
                             let point = a.position + offset * (sample as f32 / 4.0);
                             let up = point.normalized().rotate_radians(frame.angle);
-                            self.world
-                                .physics
+                            physics
                                 .material_ground_ray(
                                     planet,
                                     world_point(point) + up * 0.4,
@@ -496,7 +563,7 @@ impl SurfaceSortieState {
                     }
                 }
             }
-        }
+        });
         Some(GroundMap {
             version: 1,
             actor: self.pilots[player].owner,
@@ -592,5 +659,76 @@ mod tests {
         let after = state.ground_navigation_map(0).unwrap();
         assert!(after.revision > map.revision);
         assert_ne!(after.nodes, map.nodes);
+    }
+
+    #[test]
+    fn surveys_on_threads_make_the_same_maps() {
+        let threads = rayon::ThreadPoolBuilder::new()
+            .num_threads(3)
+            .build()
+            .unwrap();
+        let mut state = SurfaceSortieScenario::init_material(42, 1);
+        let dt = Duration::from_nanos(16_666_667);
+        for _ in 0..120 {
+            SurfaceSortieScenario::step(&mut state, &[], dt);
+        }
+        SurfaceSortieScenario::step(
+            &mut state,
+            &[SurfaceSortieAction {
+                interact_held: true,
+                ..Default::default()
+            }
+            .encode(PlayerId::PLAYER_1)],
+            dt,
+        );
+        // Every bearing, and a window across bearing 0 as a rebuild preview takes.
+        let windows: [fn() -> Vec<u16>; 2] = [
+            || (0..GROUND_SAMPLES as u16).collect(),
+            || {
+                (-56..=56)
+                    .map(|offset: i32| offset.rem_euclid(GROUND_SAMPLES as i32) as u16)
+                    .collect()
+            },
+        ];
+        let (mut nodes, mut rejected, mut walks, mut jumps) = (0, 0, 0, 0);
+        for _ in 0..4 {
+            for _ in 0..15 {
+                SurfaceSortieScenario::step(&mut state, &[], dt);
+            }
+            assert_eq!(state.location(0), PilotLocation::OnFoot);
+            let planet = state.motion_planet_index(0);
+            for (replacing, gravity) in [
+                (false, engine_rapier::SURFACE_GRAVITY),
+                (true, engine_rapier::SURFACE_GRAVITY),
+                (false, 4.0),
+            ] {
+                for bearings in windows {
+                    let survey = |threads| {
+                        state
+                            .survey_ground_on(
+                                threads,
+                                0,
+                                planet,
+                                bearings().into_iter(),
+                                replacing,
+                                gravity,
+                            )
+                            .unwrap()
+                    };
+                    let one = survey(None);
+                    assert_eq!(survey(Some(&threads)), one);
+                    nodes += one.nodes.len();
+                    rejected += one.rejected.len();
+                    for edge in &one.edges {
+                        match edge.kind {
+                            GroundEdgeKind::Walk => walks += 1,
+                            GroundEdgeKind::Jump => jumps += 1,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        assert!(nodes > 0 && rejected > 0 && walks > 0 && jumps > 0);
     }
 }
