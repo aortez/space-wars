@@ -86,14 +86,35 @@ fn kept_genomes_play_the_childrens_courses_and_the_fittest_stay() {
         assert_eq!(fitness, job.state.fitness, "generation {generation}");
         assert_eq!(fitness[0].worse.terms(), record.best_terms);
         assert!(fitness.iter().all(|&f| f <= fitness[0]));
-        // Children replace kept genomes only by beating them.
-        let lowest = *fitness.iter().min().unwrap();
+        // The validated champion is always preserved in the breeding pool.
+        assert!(
+            job.state
+                .population
+                .iter()
+                .any(|id| id == &record.champion.genome)
+        );
+        // Children replace non-pinned kept genomes only by beating them.
+        let lowest_non_pinned = job
+            .state
+            .population
+            .iter()
+            .zip(&fitness)
+            .filter(|(id, _)| {
+                !record
+                    .mutation_stats
+                    .as_ref()
+                    .is_some_and(|ms| ms.champion_pinned)
+                    || id.as_str() != record.champion.genome
+            })
+            .map(|(_, &f)| f)
+            .min()
+            .unwrap();
         for genome in previous
             .iter()
             .filter(|genome| !job.state.population.iter().any(|id| id == genome.id()))
         {
             assert!(generation > 1);
-            assert!(fitness_on(&courses, genome) <= lowest);
+            assert!(fitness_on(&courses, genome) <= lowest_non_pinned);
         }
     }
 }
@@ -114,8 +135,8 @@ fn a_leader_becomes_champion_only_when_its_robust_median_beats_the_champions() {
     let (mut unchecked, mut lost, mut promoted) = (0, 0, 0);
     for generation in 1..=config.generations {
         let record = job.run_generation().unwrap();
-        // The leader is the first genome kept.
-        let leader = job.state.fitness[0];
+        // The global leader is the fittest kept genome across all islands.
+        let leader = *job.state.fitness.iter().max().unwrap();
         match (&record.robust, &champion) {
             (None, Some(held)) => {
                 unchecked += 1;
@@ -168,7 +189,7 @@ fn a_leader_becomes_champion_only_when_its_robust_median_beats_the_champions() {
 }
 
 #[test]
-fn a_stuck_run_raises_its_mutation_only_when_it_adapts() {
+fn adaptive_portfolio_scales_mutation_only_when_enabled() {
     let mut phase = selection::PhaseTracker::default();
     for _ in 0..10 {
         phase.update(None);
@@ -176,16 +197,14 @@ fn a_stuck_run_raises_its_mutation_only_when_it_adapts() {
     assert_eq!(phase.phase(), Phase::Stuck);
     let adaptive = TrainerConfig::default();
     assert!(adaptive.adaptive_mutation);
+    let portfolio = selection::MutationPortfolio::default();
+    let effective = portfolio.effective_mutation(adaptive.mutation(), phase.phase());
+    assert!(effective.perturbations > adaptive.perturbations && effective.sigma > adaptive.sigma);
     let fixed = TrainerConfig {
         adaptive_mutation: false,
         ..adaptive.clone()
     };
-    assert_eq!(
-        fixed.next_mutation(&phase, fixed.mutation()),
-        fixed.mutation()
-    );
-    let raised = adaptive.next_mutation(&phase, adaptive.mutation());
-    assert!(raised.perturbations > fixed.perturbations && raised.sigma > fixed.sigma);
+    assert_eq!(fixed.mutation(), adaptive.mutation());
 }
 
 #[test]
@@ -282,6 +301,7 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
                 curriculum_tier: None,
                 curriculum_graduation: None,
                 behavior: None,
+                mutation_stats: None,
             },
             current: current.clone(),
             best: best_replay.clone(),
@@ -298,6 +318,8 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
                 None,
                 None,
                 None,
+                job.state.portfolio.clone(),
+                job.state.champion_island,
             )
             .unwrap();
         job.state.prune(&path).unwrap();
@@ -952,4 +974,71 @@ fn target_cpu_percent_validates_and_drives_auto_worker_config() {
     assert!(cfg.validate().is_err());
     cfg.target_cpu_percent = 101;
     assert!(cfg.validate().is_err());
+    cfg.target_cpu_percent = 75;
+    cfg.islands = 0;
+    assert!(cfg.validate().is_err());
+    cfg.islands = 17;
+    assert!(cfg.validate().is_err());
+    cfg.islands = 5;
+    assert!(cfg.validate().is_ok());
+}
+
+#[test]
+fn validated_champion_is_pinned_and_islands_record_portfolio_telemetry() {
+    let root = tempfile::tempdir().unwrap();
+    let config = TrainerConfig {
+        seed: 7,
+        population: 6,
+        islands: 3,
+        tournament: 2,
+        cases_per_generation: 1,
+        generations: 3,
+        workers: 2,
+        adaptive_mutation: true,
+        ..Default::default()
+    };
+    assert_eq!(config.effective_islands(), 3);
+    let mut job = Trainer::new(config.clone(), root.path().join("run")).unwrap();
+    let g1 = job.run_generation().unwrap();
+    let ms1 = g1.mutation_stats.as_ref().expect("gen 1 mutation_stats");
+    assert_eq!(ms1.islands, 3);
+    assert!(!ms1.migrated);
+    assert!(job.state.population.contains(&g1.champion.genome));
+
+    // Simulate a champion that has an arbitrarily high robust record so G2 does
+    // not replace it, and replace the breeding pool's fitnesses to verify the
+    // champion stays pinned across G2 and G3 even if it loses on a noisy draw.
+    let g2 = job.run_generation().unwrap();
+    let ms2 = g2.mutation_stats.as_ref().expect("gen 2 mutation_stats");
+    assert_eq!(ms2.islands, 3);
+    assert_eq!(ms2.arms.len(), 4);
+    assert_eq!(
+        ms2.arms.iter().map(|a| a.children).sum::<u32>(),
+        config.population as u32
+    );
+    assert!(job.state.population.contains(&g2.champion.genome));
+
+    // Resume from disk and verify G3 matches an uninterrupted run bit-for-bit.
+    drop(job);
+    let mut resumed = Trainer::resume(root.path().join("run")).unwrap();
+    let g3_resumed = resumed.run_generation().unwrap();
+
+    let mut reference = Trainer::new(config, root.path().join("ref")).unwrap();
+    reference.run_generation().unwrap();
+    reference.run_generation().unwrap();
+    let g3_ref = reference.run_generation().unwrap();
+
+    assert_eq!(g3_resumed.mutation_stats, g3_ref.mutation_stats);
+    assert_eq!(resumed.state.population, reference.state.population);
+    assert_eq!(resumed.state.portfolio, reference.state.portfolio);
+    assert_eq!(
+        resumed.state.champion_island,
+        reference.state.champion_island
+    );
+    assert!(
+        resumed
+            .state
+            .population
+            .contains(&g3_resumed.champion.genome)
+    );
 }

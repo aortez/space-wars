@@ -289,20 +289,51 @@ for both. [#754](https://github.com/aortez/space-wars/issues/754)
 ### Generations
 
 A generation scores the genomes kept from the last one and as many children,
-all on the same courses, so every genome is rated on the same scale. Rank
-them by fitness, children first on ties, so a neutral mutation outranks its
-parent. Keep the best, then DirtSim's diversity elite, which is the genome
-tied with the best whose weights are furthest from it, then the next best
-until the population is full. A run's first generation scores only its
-starting genomes.
+all on the same courses, so every genome is rated on the same scale. To keep
+distinct strategies alive instead of collapsing all 50 slots into one narrow
+family, the population is partitioned into **plain islands** (default `5`
+demes of `10` genomes for a 50-genome run; configurable via `--islands 1..16`
+and clamped to `population / 2` for small populations). Each island breeds its
+own children via three-genome tournaments among its own kept genomes and runs
+survival ranking locally (children first on ties, best plus tie-diversity
+elite, then rank order). Every 25 generations, a simultaneous **rotating ring
+migration** copies each island's local leader into the weakest non-leader,
+non-champion slot of another island so breakthroughs spread without erasing
+independent basins. A run's first generation scores only its starting genomes.
 [DirtSim survivors](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L1661-L1754) ·
 [diversity elite](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L306-L391)
 
-Each child copies the winner of a three-genome tournament among the kept
-genomes and changes a fixed budget of weights: 200 get N(0, 0.05) added and
-one is redrawn from N(0, 0.1), each clamped to ±8. Every layer gets at least
-one of the 200 and the rest go by layer size, so a small layer such as the
-action head still changes.
+The validated robust champion is **pinned** inside its home island: if a noisy
+single-generation course draw drops it below its island's survival cutoff, it
+replaces the island's weakest survivor instead of being evicted from the
+breeding pool. This prevents high mutation from drifting the entire gene pool
+below its own champion benchmark.
+
+With `--adaptive-mutation true` (the default), children are bred from a
+**4-arm adaptive mutation portfolio** derived relative to the configured
+baseline `(perturbations, resets, sigma)` (`200, 1, 0.05` by default), evenly
+interleaved across all islands:
+
+- **`fine`** (`0.25×` weights, `0` resets, `0.4× σ`, e.g. `50, 0, 0.02`):
+  local refinement for edge-takeoff timing and narrow skill ridges.
+- **`base`** (`1×` baseline, e.g. `200, 1, 0.05`): DirtSim's balanced step.
+- **`explore`** (`2.5×` weights, `4×` resets, `1.6× σ`, e.g. `500, 4, 0.08`):
+  large whole-network jumps to escape local optima.
+- **`layer`** (`1×` baseline, or `1.5× / 1.25× σ` when `Stuck`, focused into
+  one uniformly chosen logical layer): lets evolution adjust a decision head or
+  single sensory encoder without scrambling working layers elsewhere.
+
+Each generation measures every arm's **child-beats-parent rate** (strictly
+higher fitness than its own parent on the exact same courses) and **island
+survival rate**, records them in `generations.jsonl` (`mutation_stats`) and
+`engine-agent analyze`, and updates per-arm EMA credit (`α = 0.15`) mapped via
+softmax with a **12% minimum share floor per arm**. That way early runs and
+post-graduation tier jumps automatically lean into `base`/`explore`/`layer`,
+precision phases lean into `fine`/`layer`, and no regime is ever starved.
+Curriculum tier graduations reset the portfolio back to uniform shares.
+`--adaptive-mutation false` disables the portfolio and gives every child the
+exact fixed baseline mutation while still recording child-beats-parent and
+survival metrics.
 [DirtSim breeding](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L1756-L1834) ·
 [budget mutation](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/Mutation.cpp#L55-L166)
 
@@ -316,12 +347,10 @@ courses. Seeded courses repeat exactly, so the samples here use new seeds.
 [DirtSim candidate](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L1152-L1162) ·
 [promotion](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L1477-L1515)
 
-The robust checks also set the mutation, as in DirtSim. Five generations
-without a gain in robust fitness is a plateau, where children get 300
-perturbations, 2 resets and σ 0.0625. Ten is stuck: 500, 4 and 0.08. When
-fitness improves again, three generations ease the mutation back to the
-baseline. A generation without a robust check counts as no gain.
-`--adaptive-mutation false` keeps a run at its baseline.
+The robust checks also drive the stagnation phase (`Normal`, `Plateau` after 5
+generations without a gain in robust fitness, `Stuck` after 10, `Recovery` for
+3 generations after improving), surfaced in the Training UI status badge and
+boosting the `layer` arm's single-layer reach when `Stuck`.
 [DirtSim training phase](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/TrainingPhaseTracker.cpp#L67-L110) ·
 [adaptive mutation](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/AdaptiveMutation.cpp#L36-L154)
 

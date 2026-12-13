@@ -2,7 +2,7 @@
 //! summary are durable before it advances. A crashed append is truncated on resume.
 use super::{
     Generation, GenerationSummary, TrainerConfig, reason,
-    selection::{Mutation, PhaseTracker},
+    selection::{Mutation, MutationPortfolio, PhaseTracker},
 };
 use crate::{
     duck_recipe,
@@ -50,9 +50,9 @@ impl Default for Contract {
             profile: CREATURE_PROFILE.into(),
             architecture: ARCHITECTURE.into(),
             decision_ticks: DECISION_TICKS,
-            // DirtSim's kept genomes and children, robust champions and
-            // adaptive mutation.
-            selection: "dirtsim_kept_children_robust_v1".into(),
+            // Island demes with pinned robust champions and adaptive
+            // multi-scale mutation portfolio.
+            selection: "islands_pinned_portfolio_v2".into(),
         }
     }
 }
@@ -84,6 +84,12 @@ pub(super) struct Checkpoint {
     /// next generation's promotion check.
     #[serde(default)]
     pub champion_override: Option<duck_recipe::Fitness>,
+    /// Adaptive multi-scale mutation portfolio state (per-arm credit EMAs).
+    #[serde(default)]
+    pub portfolio: MutationPortfolio,
+    /// Home island index that anchors the validated robust champion.
+    #[serde(default)]
+    pub champion_island: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -196,6 +202,8 @@ impl Checkpoint {
             archive: Vec::new(),
             curriculum_tier,
             champion_override: None,
+            portfolio: MutationPortfolio::default(),
+            champion_island: 0,
         })
     }
     pub fn save(&self, dir: &Path) -> Result<(), String> {
@@ -335,6 +343,8 @@ impl Checkpoint {
         edit: Option<&Edit>,
         curriculum_tier: Option<u8>,
         champion_override: Option<duck_recipe::Fitness>,
+        portfolio: MutationPortfolio,
+        champion_island: usize,
     ) -> Result<Self, String> {
         let mut next = self.clone();
         next.completed = record.generation;
@@ -345,6 +355,8 @@ impl Checkpoint {
         next.mutation = record.mutation;
         next.curriculum_tier = curriculum_tier;
         next.champion_override = champion_override;
+        next.portfolio = portfolio;
+        next.champion_island = champion_island;
         if record.robust.as_ref().is_some_and(|check| check.promoted) {
             retention::remember(&mut next.archive, &record.champion);
         }
@@ -571,6 +583,7 @@ mod tests {
                 curriculum_tier: None,
                 curriculum_graduation: None,
                 behavior: None,
+                mutation_stats: None,
             },
             current: replay.clone(),
             best: replay.clone(),

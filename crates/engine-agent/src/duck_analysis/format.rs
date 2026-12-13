@@ -226,7 +226,44 @@ fn write_run_section(out: &mut String, report: &AnalysisReport, run: &RunAnalysi
             fmt_legs(champ)
         );
     }
+    if let Some(mt) = &run.mutation_telemetry {
+        let _ = writeln!(
+            out,
+            "- Islands & mutation: `{}` islands | migrations: `{}` | champion pins: `{}` | children beat parent: `{}` | survived: `{}`",
+            mt.islands,
+            mt.migrations,
+            mt.champion_pins,
+            pct(mt.beat_parent_rate),
+            pct(mt.survived_rate),
+        );
+    }
     let _ = writeln!(out);
+
+    if let Some(mt) = &run.mutation_telemetry
+        && !mt.arms.is_empty()
+        && mt.total_children > 0
+    {
+        let _ = writeln!(out, "### Mutation Portfolio Effectiveness");
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "| Arm | Children | Beat Parent% | Survived% | Promotions | Latest Share |"
+        );
+        let _ = writeln!(out, "|---|---:|---:|---:|---:|---:|");
+        for arm in &mt.arms {
+            let _ = writeln!(
+                out,
+                "| `{}` | {} | {} | {} | {} | {} |",
+                arm.arm,
+                arm.children,
+                pct(arm.beat_parent_rate),
+                pct(arm.survived_rate),
+                arm.promotions,
+                pct(arm.latest_share),
+            );
+        }
+        let _ = writeln!(out);
+    }
 
     // 2D Generalization Ladder.
     if !run.tier_ladder.is_empty() {

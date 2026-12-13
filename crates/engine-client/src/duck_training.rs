@@ -1765,6 +1765,7 @@ mod tests {
             curriculum_tier: None,
             curriculum_graduation: None,
             behavior: None,
+            mutation_stats: None,
         }
     }
 

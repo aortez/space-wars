@@ -168,6 +168,9 @@ pub(super) struct Settings {
     /// Soft machine CPU target (%) when running with automatic workers (`workers = 0`).
     #[arg(long, value_parser = clap::value_parser!(u8).range(1..=100))]
     target_cpu: Option<u8>,
+    /// Number of semi-isolated island demes (`1` disables islands).
+    #[arg(long)]
+    islands: Option<usize>,
 }
 
 impl Settings {
@@ -204,6 +207,9 @@ impl Settings {
         }
         if let Some(target_cpu) = self.target_cpu {
             config.target_cpu_percent = target_cpu;
+        }
+        if let Some(islands) = self.islands {
+            config.islands = islands;
         }
     }
 }
@@ -409,6 +415,8 @@ mod tests {
             "0.2",
             "--adaptive-mutation",
             "true",
+            "--islands",
+            "3",
         ])
         .unwrap();
         let Some(Command::Edit { settings, .. }) = parsed.command else {
@@ -417,6 +425,7 @@ mod tests {
         let expected = TrainerConfig {
             sigma: 0.2,
             adaptive_mutation: true,
+            islands: 3,
             ..config.clone()
         };
         settings.apply(&mut config);

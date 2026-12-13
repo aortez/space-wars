@@ -178,6 +178,53 @@ impl C3Genome {
         Ok(Self::from_file(file))
     }
 
+    /// Focuses mutation onto one uniformly chosen logical layer (its weights
+    /// and biases together) so evolution can adjust a decision head or single
+    /// sensory pathway without perturbing working layers elsewhere.
+    pub fn mutated_single_layer(
+        &self,
+        draws: &mut EvolutionDraws,
+        perturbations: usize,
+        resets: usize,
+        sigma: f32,
+    ) -> Result<Self, ModelError> {
+        if !(0.0..=PARAMETER_LIMIT).contains(&sigma) {
+            return Err(ModelError("invalid C3 mutation sigma".into()));
+        }
+        let mut file = self.file.clone();
+        let mut layers: Vec<(&str, usize, usize)> = Vec::new();
+        let mut offset = 0usize;
+        for (name, tensor) in &self.file.weights {
+            let layer = name.split('.').next().unwrap_or(name);
+            let len = tensor.values.len();
+            match layers.last_mut() {
+                Some((last, _, size)) if *last == layer => *size += len,
+                _ => layers.push((layer, offset, len)),
+            }
+            offset += len;
+        }
+        if layers.is_empty() {
+            return Ok(Self::from_file(file));
+        }
+        let (_, layer_offset, layer_size) = layers[draws.index(layers.len())];
+        let mut values: Vec<&mut f32> = file
+            .weights
+            .values_mut()
+            .flat_map(|t| t.values.iter_mut())
+            .collect();
+        let resets = resets.min(layer_size);
+        let perturbations = perturbations.min(layer_size);
+        for index in draws.distinct(layer_size, resets) {
+            *values[layer_offset + index] =
+                (draws.normal() * 2. * sigma).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
+        }
+        for index in draws.distinct(layer_size, perturbations) {
+            let value = &mut *values[layer_offset + index];
+            *value = (*value + draws.normal() * sigma).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
+        }
+        Ok(Self::from_file(file))
+    }
+
     /// The root mean square difference between two genomes' weights.
     pub fn distance(&self, other: &Self) -> f64 {
         let (sum, count) = self

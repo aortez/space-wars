@@ -57,6 +57,48 @@ fn mutation_spends_its_budget_on_every_layer_and_then_by_size() {
 }
 
 #[test]
+fn single_layer_mutation_only_changes_one_logical_layer() {
+    let parent = C3Genome::random(11, 0);
+    let mut touched_layers = std::collections::BTreeSet::new();
+    for child_idx in 0..40 {
+        let mut draws = EvolutionDraws::new(11, 1, child_idx, b"single-layer");
+        let child = parent
+            .mutated_single_layer(&mut draws, 200, 1, 0.05)
+            .unwrap();
+        let mut changed = BTreeMap::new();
+        for (name, tensor) in &child.file.weights {
+            let before = &parent.file.weights[name].values;
+            let count = tensor
+                .values
+                .iter()
+                .zip(before)
+                .filter(|(a, b)| a != b)
+                .count();
+            if count > 0 {
+                *changed.entry(name.split('.').next().unwrap()).or_insert(0) += count;
+            }
+        }
+        assert_eq!(changed.len(), 1, "child {child_idx}: {changed:?}");
+        let (&layer, &count) = changed.iter().next().unwrap();
+        assert!(count > 0 && count <= 201, "layer {layer}: {count}");
+        touched_layers.insert(layer.to_owned());
+    }
+    assert!(
+        touched_layers.len() >= 8,
+        "expected uniform layer coverage across 40 draws, got {touched_layers:?}"
+    );
+    // Exact determinism on reload.
+    let reloaded = C3Genome::from_json(&parent.to_json().unwrap()).unwrap();
+    let a = parent
+        .mutated_single_layer(&mut EvolutionDraws::new(11, 2, 5, b"det"), 500, 4, 0.08)
+        .unwrap();
+    let b = reloaded
+        .mutated_single_layer(&mut EvolutionDraws::new(11, 2, 5, b"det"), 500, 4, 0.08)
+        .unwrap();
+    assert_eq!(a.id(), b.id());
+}
+
+#[test]
 fn stored_shape_schema_cadence_and_range_are_checked() {
     let genome = C3Genome::random(1, 0);
     for field in ["shape", "value", "cadence", "senses", "required"] {
