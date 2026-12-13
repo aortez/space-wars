@@ -6813,10 +6813,13 @@ their reserves.
 In JSON, `arena.evergreen` is the first remaining tree. If there are
 more, `arena.additional_evergreens` lists them. Use `body` to follow
 a tree as other trees leave. The organism and tissue numbers are local
-to each tree. The counters in `snow` cover the whole grove. They start
-at zero and stay there through growth.
+to each tree. Each tree's [`recovery`](#needles-on-replacement-branches)
+counts last for its stay in the room. The counters in `snow` cover the
+whole grove. They start at zero and stay there through growth.
 
-**A day with the grove.** A workstation check started a storm at 12:34
+**A day with the grove.** The day and repeated-snow checks below
+predate the [fix for shed branches](#when-a-tree-sheds-a-branch).
+A workstation check started a storm at 12:34
 with seeds 42 and 43 on each of the four layouts below. Four more runs
 used seeds 7, 13, 19 and 25 on the 5:3 layout to check the left entrance.
 The 34 trees kept 1,654 of their 1,802 living wood segments attached
@@ -6878,8 +6881,144 @@ There were 89 pieces of wood still in the room and seven that had
 left it. All 96 count against the allowance in
 [`Evergreen::develop`](../scenarios/clock/src/evergreen/biology.rs).
 That tree can keep living, but it cannot grow another wood segment.
-The next check is to replay that stretch with more physics steps
-between plant steps and track which joints break.
+
+#### When a tree sheds a branch
+
+When a hinge breaks under load, the limb can live on its share of the
+stores for a while. When the tree sheds a bough, it gives up the
+tissue and its stores at once.
+Clock now follows Garden Lab in releasing the hinge where the bough
+met the tree. The rest of the bough falls together, with its mass and
+motion intact. Shedding adds nothing to the mechanical break count.
+The wood still counts toward the tree's lifetime limit of 96 segments.
+
+Previously Clock freed the growth cells but left the bough hanging.
+On the youngest 5:3 tree, a new tip grew on top of three old ones at
+the same spot. The old pieces still had mass and cast shadows. Their
+hinges could break long after the tree had given them up.
+
+The first check replayed storms 50 and 51 on the original portrait
+grove. The three runs below started from the same state at minute
+14,112 and ran until just before storm 52 at minute 14,688. Only the
+number of physics steps **between** storms varied. In all three runs
+the left tree's first break came in the snow, on the same live bough.
+Most of the extra breaks at the fastest playback involved wood that
+had already left the plant.
+
+| Physics steps per plant step | Live wood breaks | Breaks on discarded wood | Wood slots used by the end |
+| ---: | ---: | ---: | ---: |
+| 1 | 2 | 11 | 84 |
+| 4 | 2 | 4 | 76 |
+| 12 | 1 | 1 | 75 |
+
+Two shorter replays gave the branches 60 and 360 physics steps per
+plant step. The same bough broke in storm 50. In both runs, 24 minutes
+after the storm began, a new tip grew right on top of a discarded one.
+Even at 60 physics steps a second the old hinge still held.
+
+Releasing the hinge was enough to stop the repeated breaks on the
+youngest 5:3 tree. Over minutes 4,000 through 4,575 it went from
+three, two and two broken hinges at the rates above to zero at all
+three. At one site the tree shed a tip where a needle would have
+received only 50 light units. When it tried again the needle got
+1,000 units and grew.
+
+#### How a branch decides to try again
+
+The left portrait tree showed why that second chance can get expensive.
+Releasing shed wood cleared the way for a new tip almost immediately.
+With the original growth policy, the tree spent 30 of its 42 new wood
+segments on the same tip, two cells right of the trunk at height 11.
+All 30 fell. The wood site got enough light for growth, but the needle
+would have grown one cell higher. Each time the tree gave up on the
+tip, the upper cell received just 50 to 294 units. A needle needs 400.
+
+The [shared conifer](plants.md#the-hand-written-conifer) now waits for
+a light reading before extending a branch. At the last step it also
+checks the future needle site. An intermediate segment can still cross
+shade to reach a brighter spot. The tree still measures at most 64
+empty cells per step, rotating through the sites when it needs more.
+
+A passing shadow can still reach a new branch. In one replay the light
+at the needle site fell from 874 to 203 between decisions. A healthy
+tip at full reach now waits through [dim light across the crown](plants.md#rest-in-low-light)
+while the tree has at least half of each reserve. In daylight a tip that
+remains in local shade can still fall. Shading one side of the tree in
+[Garden Lab](garden-lab.md) still cost it nine bare segments. It grew
+no replacements in that shadow.
+
+The following checks replayed the same portrait grove from planting
+with seed 42. The tree began with 54 wood segments. Each storm minute
+ran at 60 Hz, with one physics step per six-second plant step between
+storms. Attempts count only the wood grown at the problem site.
+The lifetime total covers the entire left tree.
+
+| Rule after releasing shed branches | Attempts on day one | Wood slots used after 24 hours | Wood slots used after 30 hours |
+| --- | ---: | ---: | ---: |
+| Original growth policy | 30 | 96 | 96 |
+| Check the future needle site | 11 | 84 | 96 |
+| Also keep a healthy tip through dim light | 1 | 63 | 63 |
+
+**Two hours at shelf speed.** At 19:04, 390 minutes after planting,
+both versions had 52 living wood segments on the left tree and had
+used 63 slots. From there the check ran the next two hours at 60
+physics steps a second. The original growth policy grew 18 segments
+and shed 24 across that tree. The revised tree kept all 52, grew no
+new wood and shed none. Neither tree broke a hinge in those two hours.
+
+**Four days with the revised conifer.** In accelerated runs with seed
+42, all 11 trees kept living roots, wood and needles after 20 storms.
+The lifetime totals below follow the trees in planting order.
+
+| Layout | Living wood | Needle clusters | Wood slots used per tree |
+| --- | ---: | ---: | --- |
+| 4:3 | 144 | 122 | 54, 56, 55 |
+| 5:3 | 141 | 114 | 66, 55, 56 |
+| 16:9 | 100 | 81 | 56, 59 |
+| 3:5 | 143 | 113 | 70, 74, 56 |
+
+#### Needles on replacement branches
+
+`spacewars-cli clock state` shows how many branches each tree has
+replaced and how many of those grew needles. In JSON the first tree's
+counts are in `arena.evergreen.recovery`. Each tree in
+`arena.additional_evergreens` has its own `recovery` object.
+
+- `started` counts a replacement when surviving wood grows a branch
+  back into a cell where it had one before. A bough can grow back
+  several segments in one attempt. Another cut and retry count again.
+- `sprouted` counts replacements that grew at least one living needle
+  fan on the new wood, including its outward growth.
+- `matured` counts those that brought a fan to full size.
+
+Each branch gets credit once at each stage. A fan on a regrown tip
+counts toward the most recent cut on the path back to the trunk.
+The counts exclude the initial crown, new growth into unused sites
+and needles on fallen wood. A later loss leaves earlier milestones
+in the totals. In the four-day checks above, 37 replacements started,
+seven sprouted and one grew a full-size fan.
+
+| Layout | Replacements started | Grew needles | Grew full-size needles |
+| --- | ---: | ---: | ---: |
+| 4:3 | 3 | 0 | 0 |
+| 5:3 | 10 | 2 | 1 |
+| 16:9 | 5 | 1 | 0 |
+| 3:5 | 19 | 4 | 0 |
+
+Light and reserves alone cannot guarantee new needles. In a full-light
+check the established tree grew back the outer two segments of its
+lowest right bough. At plant step 320 both were still bare. The trunk
+had reached size 16 and was already supplying 96 units of foliage, the
+most it could carry under the [shared tree rule](plants.md#growth-points-and-bids).
+This limit is separate from Clock's lifetime allowance of 96 wood segments.
+
+On the first day of the portrait run the left tree started four
+replacements. All stayed bare. A check after each plant step found
+no capacity for another needle in 98% of observations, counting each
+attached replacement once per step. On the right tree four of five
+replacements grew needles that day.
+
+#### Snow loads and recovery
 
 **Storm damage.** A single-tree comparison grew a fresh tree at 12:34 for
 each of six seeds (1, 9, 13, 31, 42 and 4242) on each of four layouts
@@ -6897,7 +7036,7 @@ as the event released the floor or in the next two seconds. With the
 lighter snow and gradual return, the lip was within 0.4 mm of level one
 frame before release and no joints broke during that interval.
 
-**Light and regrowth.** A detached branch lives on its reserves. Once all
+**Light and regrowth.** A branch that snaps off lives on its reserves. Once all
 its tissue dies, the shared Garden Lab rule frees the cells it grew in.
 The fallen wood stays on the floor. The conifer can spend its own stores
 to grow into the opening if the surviving tips have enough light and

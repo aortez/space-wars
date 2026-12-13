@@ -201,6 +201,17 @@ pub struct ClockArenaAccounting {
     pub last_remap: Option<ClockArenaRemap>,
 }
 
+/// Lifetime counts for one tree. A replacement can reach each milestone once.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockBranchRecovery {
+    /// Boughs started again from surviving wood at a previous branch site.
+    pub started: usize,
+    /// Replacements that grew at least one living needle fan.
+    pub sprouted: usize,
+    /// Replacements that brought at least one fan to full size.
+    pub matured: usize,
+}
+
 /// One resident tree. Sizes use plant role order. Resources are
 /// nutrients, water and energy, in the plant runtime's integer units.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,6 +225,8 @@ pub struct ClockEvergreen {
     pub tissues: usize,
     pub wood: usize,
     pub live_wood: usize,
+    #[serde(default)]
+    pub recovery: ClockBranchRecovery,
     pub anchors: usize,
     pub pulled: usize,
     pub breaks: usize,
