@@ -9,10 +9,12 @@
 #
 # ROOT holds the copied CLIENT (engine-client, or another name that starts
 # with it) and spacewars-cli. RUN names the capture's directory under ROOT.
-# direct steps the match on the UI thread, worker on its simulation worker.
+# direct steps the match on the UI thread, worker on its simulation worker, and
+# free on the worker with its clock left free of the screen's
+# (SPACEWARS_WORKER_DISPLAY_PHASE=0).
 set -euo pipefail
 if [[ $EUID != 0 || $# -lt 5 || $# -gt 6 ]]; then
-  echo "Usage (as root): $0 /tmp/spacewars-match-NAME RUN direct|worker SEED LIMIT_SECONDS [CLIENT]" >&2
+  echo "Usage (as root): $0 /tmp/spacewars-match-NAME RUN direct|worker|free SEED LIMIT_SECONDS [CLIENT]" >&2
   exit 2
 fi
 root=$1
@@ -28,7 +30,7 @@ dropin_dir=/run/systemd/system/$unit.d
 dropin=$dropin_dir/zz-match-capture.conf
 [[ "$root" == /tmp/spacewars-match-* && "$name" =~ ^[a-zA-Z0-9-]+$ ]]
 [[ "$(readlink -f "$root")" == "$root" ]]
-[[ "$simulation" == direct || "$simulation" == worker ]]
+[[ "$simulation" == direct || "$simulation" == worker || "$simulation" == free ]]
 [[ "$seed" =~ ^[0-9]+$ && "$limit" =~ ^[0-9]+$ ]]
 ((limit >= 60 && limit <= 3600))
 [[ ! -e "$out" ]]
@@ -58,7 +60,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' HUP INT TERM
 worker=0
-[[ "$simulation" == worker ]] && worker=1
+[[ "$simulation" != direct ]] && worker=1
 # No --scenario: behind the kiosk build's startup check a direct launch leaves
 # the launcher in front, and the host does not step under the launcher. The
 # match starts from the launcher's Play, with the seed given here.
@@ -75,6 +77,7 @@ install -d -m 0755 "$dropin_dir"
   echo "[Service]"
   echo "Environment=SPACEWARS_CONFIG_DIR=$out/config"
   echo "Environment=SPACEWARS_MATCH_SIMULATION_WORKER=$worker"
+  if [[ "$simulation" == free ]]; then echo "Environment=SPACEWARS_WORKER_DISPLAY_PHASE=0"; fi
   echo "ExecStart="
   printf 'ExecStart=%s\n' "$(printf '%q ' "$root/$client" "${args[@]}")"
   echo "Restart=no"

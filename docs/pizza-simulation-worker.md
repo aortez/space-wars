@@ -199,9 +199,12 @@ source, build, archive and device provenance for both builds.
   a quarter of a core more in total than direct updates on the Pi, and its
   heavy-cascade updates take 7–11% longer, because simulation and rendering now
   overlap.
-- **Frame timing:** aligning the worker's updates with display refresh, or
-  waking the UI when a frame is published, could avoid ticks without a new
-  frame. Neither is measured.
+- **Frame timing:** the match's worker keeps its updates just after the
+  screen's takes, which halved its refreshes without a new picture on the Pi 4
+  cabinet (`docs/picade-late-match-physics.md`). Pizza's worker builds a frame
+  after every update and does not report its takes, so it keeps its own clock;
+  reporting them would align it too. Waking the UI when a frame is published
+  is not measured.
 - **Overload:** the worker keeps the host's catch-up rule. A slow-motion rule
   that never catches up would trade the jump after a long update for game time
   falling further behind; it is not implemented.
