@@ -1,0 +1,147 @@
+#!/bin/bash
+# One whole Spacewars bot match on a Picade, for paired runs of the match's
+# builds (#194, #883). A copied client runs as the kiosk service, through a
+# drop-in under /run, with a copy of the cabinet's saved settings: the device's
+# installation service admits only the kiosk service's process past the
+# client's startup check. The installed client and settings are not replaced.
+# Cleanup removes the drop-in and restores the installed kiosk; a reboot also
+# clears it. Run as root, one capture at a time.
+#
+# ROOT holds the copied CLIENT (engine-client, or another name that starts
+# with it) and spacewars-cli. RUN names the capture's directory under ROOT.
+# direct steps the match on the UI thread, worker on its simulation worker.
+set -euo pipefail
+if [[ $EUID != 0 || $# -lt 5 || $# -gt 6 ]]; then
+  echo "Usage (as root): $0 /tmp/spacewars-match-NAME RUN direct|worker SEED LIMIT_SECONDS [CLIENT]" >&2
+  exit 2
+fi
+root=$1
+name=$2
+simulation=$3
+seed=$4
+limit=$5
+client=${6:-engine-client}
+[[ "$client" =~ ^engine-client[a-z0-9-]*$ && -x "$root/$client" ]]
+out="$root/$name"
+unit=spacewars-kiosk.service
+dropin_dir=/run/systemd/system/$unit.d
+dropin=$dropin_dir/zz-match-capture.conf
+[[ "$root" == /tmp/spacewars-match-* && "$name" =~ ^[a-zA-Z0-9-]+$ ]]
+[[ "$(readlink -f "$root")" == "$root" ]]
+[[ "$simulation" == direct || "$simulation" == worker ]]
+[[ "$seed" =~ ^[0-9]+$ && "$limit" =~ ^[0-9]+$ ]]
+((limit >= 60 && limit <= 3600))
+[[ ! -e "$out" ]]
+if [[ -e "$dropin" ]]; then
+  echo "Another match capture is active" >&2
+  exit 1
+fi
+install -d -o spacewars -g spacewars -m 0750 "$out" "$out/config"
+# The cabinet's saved preset, with its attract-mode autostart off so that
+# nothing else starts after the round ends.
+awk '/^\[/ { section = $0 } section == "[autostart]" && /^enabled = / { $0 = "enabled = false" } { print }' \
+  /var/lib/spacewars/settings.toml > "$out/settings.toml.new"
+install -o spacewars -g spacewars -m 0600 "$out/settings.toml.new" "$out/config/settings.toml"
+rm -f "$out/settings.toml.new"
+cli=(sudo -n -u spacewars -- "$root/spacewars-cli")
+socket=/run/spacewars-kiosk/control.sock
+was_active=$(systemctl is-active "$unit" || true)
+started_at=$(date +%s)
+cleanup() {
+  systemctl stop "$unit" || true
+  journalctl -u "$unit" --since "@$started_at" --no-pager > "$out/journal.txt" || true
+  rm -f "$dropin"
+  rmdir "$dropin_dir" 2>/dev/null || true
+  systemctl daemon-reload
+  if [[ "$was_active" == active ]]; then systemctl start "$unit"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' HUP INT TERM
+worker=0
+[[ "$simulation" == worker ]] && worker=1
+# No --scenario: behind the kiosk build's startup check a direct launch leaves
+# the launcher in front, and the host does not step under the launcher. The
+# match starts from the launcher's Play, with the seed given here.
+args=(--fullscreen --config-dir "$out/config" --renderer raster --seed "$seed")
+printf '%s\n' "$simulation" > "$out/simulation.txt"
+printf '%q ' "$root/$client" "${args[@]}" > "$out/command.txt"
+uname -a > "$out/device.txt"
+tr '\0' '\n' < /proc/device-tree/model >> "$out/device.txt"
+cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor >> "$out/device.txt"
+cat /usr/share/spacewars/source.json > "$out/installed-source.json"
+sha256sum "$root/$client" "$root/spacewars-cli" > "$out/binary.sha256"
+install -d -m 0755 "$dropin_dir"
+{
+  echo "[Service]"
+  echo "Environment=SPACEWARS_CONFIG_DIR=$out/config"
+  echo "Environment=SPACEWARS_MATCH_SIMULATION_WORKER=$worker"
+  echo "ExecStart="
+  printf 'ExecStart=%s\n' "$(printf '%q ' "$root/$client" "${args[@]}")"
+  echo "Restart=no"
+  echo "RuntimeMaxSec=$((limit + 120))"
+} > "$dropin"
+cp "$dropin" "$out/dropin.conf"
+systemctl daemon-reload
+systemctl restart "$unit"
+for _ in {1..60}; do
+  [[ -S "$socket" ]] && break
+  sleep 0.5
+done
+"${cli[@]}" --socket "$socket" ui wait --screen launcher.main --timeout 30s --json > "$out/ui-launcher.json"
+"${cli[@]}" --socket "$socket" ui activate launcher.start --expect-screen launcher.main --json > "$out/ui-play.json"
+"${cli[@]}" --socket "$socket" ui wait --screen gameplay --scenario spacewars --timeout 30s --json > "$out/ui-start.json"
+"${cli[@]}" --socket "$socket" host render-trace start-work > "$out/trace-start.txt"
+pid=$(systemctl show -p MainPID --value "$unit")
+# The kiosk service must be running the copied client.
+tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q "^$root/$client "
+echo "$pid" > "$out/pid.txt"
+undervolt=/dev/null
+for hwmon in /sys/class/hwmon/hwmon*; do
+  if [[ "$(cat "$hwmon/name" 2>/dev/null)" == rpi_volt ]]; then undervolt=$hwmon/in0_lcrit_alarm; fi
+done
+started=$(cut -d. -f1 /proc/uptime)
+over=0
+for ((i = 0; ; i++)); do
+  {
+    printf 'BEGIN %s\n' "$i"
+    cat /proc/uptime
+    awk '/^cpu/ { print }' /proc/stat
+    printf 'PROCESS '; cat "/proc/$pid/stat" 2>/dev/null || echo
+    for task in /proc/"$pid"/task/*/stat; do
+      # Short-lived threads may exit between listing and reading.
+      if stat=$(cat "$task" 2>/dev/null); then printf 'THREAD %s\n' "$stat"; fi
+    done
+    printf 'TEMP '; cat /sys/class/thermal/thermal_zone0/temp
+    printf 'FREQ '; cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq
+    # This kernel has no firmware throttle flags; the voltage monitor's
+    # under-voltage alarm stands in, and -1 marks a reading not taken.
+    printf 'UNDERVOLT '; cat "$undervolt" 2>/dev/null || echo -1
+    printf 'END\n'
+  } >> "$out/cpu.txt"
+  if ! timeout 8 "${cli[@]}" --socket "$socket" status > "$out/status-$i.txt"; then
+    echo "status $i failed" >> "$out/errors.txt"
+  fi
+  if grep -q '^kms_trace_state=complete' "$out/status-$i.txt"; then
+    "${cli[@]}" --socket "$socket" host render-trace read > "$out/trace-$i.txt" || true
+    "${cli[@]}" --socket "$socket" host render-trace start-work > "$out/trace-start-$i.txt" || true
+  fi
+  if grep -q '^game_over=true' "$out/status-$i.txt"; then
+    over=1
+    break
+  fi
+  if [[ "$(systemctl show -p MainPID --value "$unit")" != "$pid" ]]; then
+    echo "client stopped at sample $i" >> "$out/errors.txt"
+    break
+  fi
+  if (($(cut -d. -f1 /proc/uptime) - started >= limit)); then
+    break
+  fi
+  sleep 1
+done
+# The round's last picture and the match's final report.
+sleep 2
+"${cli[@]}" --socket "$socket" status > "$out/status-final.txt" || true
+"${cli[@]}" --socket "$socket" host render-trace read > "$out/trace-final.txt" || true
+"${cli[@]}" --socket "$socket" screenshot "$out/final.png" > "$out/screenshot.txt" || true
+echo "game_over=$over" > "$out/end.txt"
+echo "$name complete"

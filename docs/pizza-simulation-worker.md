@@ -35,7 +35,8 @@ followed the slowest updates down to 100–233 ms intervals.
   and `ups` counts the worker's updates. A failed update stops the worker and
   is shown like other scenario errors.
 - Only Pizza normal play, including `--pizza-lab-*` runs, uses the worker.
-  Benchmarks and other scenarios keep stepping on the UI thread. Restarting or
+  Benchmarks keep stepping on the UI thread, and so do the other scenarios
+  except the Spacewars match, which runs on its own worker (#883). Restarting or
   leaving Pizza stops and joins the worker. Unit tests keep direct updates
   unless the switch is `1`, so they can drive updates synchronously.
 

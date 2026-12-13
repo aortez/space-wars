@@ -23,6 +23,7 @@ mod pizza_worker;
 mod planetary_tanks;
 mod rover_lab;
 mod scorched_earth;
+mod simulation_worker;
 mod spaceling_lab;
 mod spacewars;
 mod surface_sortie;
@@ -67,7 +68,11 @@ pub struct BenchmarkConfiguration {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScenarioStartMode {
+    /// Normal play stepped by its caller, such as a test or a probe.
     Normal,
+    /// Normal play in the host's live loop. A scenario may run its updates on
+    /// a simulation worker, which the host then does not step.
+    Live,
     Benchmark(BenchmarkConfiguration),
 }
 
