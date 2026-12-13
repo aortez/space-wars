@@ -1,6 +1,7 @@
 //! Explicit placement in the material world. Every change after admission goes
 //! through the ordinary match step, including cuts under a live building.
 
+mod construction;
 mod damage;
 use super::*;
 use crate::{
@@ -9,6 +10,14 @@ use crate::{
 };
 use engine_rapier::world::{BodyKind, CollisionGroups, RayCastOptions};
 use engine_terrain::{Brush, EditMode, TerrainEdit, TerrainSurface};
+
+// The same generated world and garrison, with explicit placement for
+// the geometry probes and paired timing fixture.
+fn manual_match() -> SurfaceSortieState {
+    let mut state = SurfaceSortieScenario::init_material_match_without_garrison(42);
+    state.enable_garrisons();
+    state
+}
 
 fn admitted(s: &mut SurfaceSortieState) -> BaseObservation {
     assert!(s.request_base(0));
@@ -69,7 +78,7 @@ fn material_shapes_and_moving_worlds_settle_relative_to_the_ground() {
             2,
             TerrainSurface::Blocks,
         ),
-        SurfaceSortieScenario::init_material_match(42),
+        manual_match(),
     ] {
         let initial = admitted(&mut s);
         let start = local(&s);
@@ -364,7 +373,7 @@ fn explicit_only_and_retirement_in_a_fresh_match() {
         engine_common::DirtMode::Angular,
     ] {
         let fresh = || {
-            let mut s = SurfaceSortieScenario::init_material_match(42);
+            let mut s = manual_match();
             s.enable_dirt_mode(mode);
             s
         };
@@ -393,7 +402,7 @@ fn explicit_only_and_retirement_in_a_fresh_match() {
 #[ignore = "paired workstation measurement, run alone with --nocapture"]
 fn paired_base_cost() {
     use std::time::Instant;
-    let bare = SurfaceSortieScenario::init_material_match(42);
+    let bare = manual_match();
     let mut cases = [bare.clone(), bare];
     assert!(cases[1].request_base(0));
     let mut samples = [Vec::new(), Vec::new()];

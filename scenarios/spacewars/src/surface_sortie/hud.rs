@@ -47,6 +47,7 @@ pub struct PlayerHud {
     pub resource: Option<HudMeter>,
     pub rounds_loaded: Option<u8>,
     pub note: String,
+    pub base: Option<String>,
     pub prompt: Option<HudPrompt>,
 }
 
@@ -198,6 +199,11 @@ impl SurfaceSortieState {
             resource,
             rounds_loaded: supply.map(|s| s.rounds_loaded),
             note,
+            base: observation
+                .planet_claim
+                .as_ref()
+                .and_then(|p| p.base)
+                .map(|project| base_label(project, self.tick())),
             prompt: self.hud_prompt(player, &observation),
         }
     }
@@ -394,6 +400,44 @@ fn recovery_prompt(r: &SurfaceRecoveryObservation) -> Option<HudPrompt> {
         // Claim/landing prompts give the actionable next step in these states.
         ShipAvailable | Scuttling | LandPod | NeedOwnedPlanet => return None,
     })
+}
+
+fn base_label(project: BaseProject, tick: u64) -> String {
+    use crate::bases::Support;
+    use BasePhase::*;
+    // Keep the loss legible even if a new site is found on the next step.
+    if project
+        .last_loss_tick
+        .is_some_and(|lost| tick.saturating_sub(lost) < 120)
+    {
+        return "Base destroyed".into();
+    }
+    let percent = (100. * project.progress()).floor() as u32;
+    let prefix = project
+        .owner
+        .map_or_else(|| "Base".to_owned(), |p| format!("P{} base", p.index() + 1));
+    match project.phase {
+        WaitingForClaim => "Base awaits claim".into(),
+        WaitingForSite(status) => match status {
+            SiteStatus::Searching => format!("{prefix} · finding site"),
+            SiteStatus::Occupied => format!("{prefix} · site occupied"),
+            SiteStatus::WaitingForGround => format!("{prefix} · needs ground"),
+        },
+        Destroyed => "Base destroyed".into(),
+        Neutral => format!("Base {percent}% · neutral"),
+        Unsupported => {
+            let reason = match project.support {
+                Some(Support::Tilted) => "tilted",
+                Some(Support::Moving) => "moving",
+                _ => "no support",
+            };
+            format!("{prefix} {percent}% · {reason}")
+        }
+        Settling => format!("{prefix} {percent}% · settling"),
+        Building => format!("{prefix} · building {percent}%"),
+        ClearanceBlocked => format!("{prefix} · obstructed"),
+        Operational => format!("{prefix} · ready"),
+    }
 }
 
 fn claim_prompt(claim: &PlanetClaimObservation) -> Option<HudPrompt> {

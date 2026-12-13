@@ -1,4 +1,4 @@
-//! Explicit requests only. Keep the cursor, never a hit or an approved pose.
+//! One bounded site search per planet. Keep the cursor, never a hit or an approved pose.
 
 use std::collections::BTreeMap;
 
@@ -14,7 +14,8 @@ const RETRY_TICKS: usize = 60;
 const FOOTPRINT_INTERVALS: usize = 12;
 const GAP: f32 = 0.025;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SiteStatus {
     #[default]
     Searching,
@@ -44,8 +45,12 @@ impl SurfaceSortieState {
         &self.world.physics.bases.losses
     }
 
-    /// Reserve a single search on a material planet. No automatic construction.
+    /// Explicit placement is for fixtures without automatic construction.
     pub fn request_base(&mut self, home: usize) -> bool {
+        self.construction.is_none() && self.start_base_search(home)
+    }
+
+    pub(super) fn start_base_search(&mut self, home: usize) -> bool {
         if !self.world.terrain.planets.contains_key(&home)
             || self.base(home).is_some()
             || self.base_sites.contains_key(&home)
@@ -62,7 +67,7 @@ impl SurfaceSortieState {
     }
 
     pub fn cancel_base_request(&mut self, home: usize) -> bool {
-        self.base_sites.remove(&home).is_some()
+        self.construction.is_none() && self.base_sites.remove(&home).is_some()
     }
 
     pub fn base(&self, home: usize) -> Option<BaseObservation> {
@@ -72,6 +77,9 @@ impl SurfaceSortieState {
 
     /// Completion only changes the finish. The scaffold already has every solid part.
     pub fn complete_base(&mut self, id: BaseId) -> bool {
+        if self.construction.is_some() {
+            return false;
+        }
         let Some(b) = self
             .world
             .physics
@@ -87,10 +95,10 @@ impl SurfaceSortieState {
     }
 
     pub fn retire_base(&mut self, id: BaseId) -> bool {
-        self.world.physics.retire_base(id)
+        self.construction.is_none() && self.world.physics.retire_base(id)
     }
 
-    pub(super) fn update_base_sites(&mut self) {
+    pub(super) fn update_base_sites(&mut self, mut admitted: impl FnMut(usize, BaseId)) {
         if self.base_sites.is_empty() {
             return;
         }
@@ -136,6 +144,7 @@ impl SurfaceSortieState {
                         let p = &mut self.world.physics;
                         let ground = p.planet_body(home);
                         if p.bases.insert(&mut p.world, home, ground, position, angle) {
+                            admitted(home, p.bases.live[&home].id);
                             return false;
                         }
                     }

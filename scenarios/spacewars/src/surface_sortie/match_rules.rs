@@ -144,6 +144,7 @@ impl SurfaceSortieScenario {
     pub fn init_material_match(seed: u64) -> SurfaceSortieState {
         let mut state = Self::init_material_match_without_garrison(seed);
         state.enable_garrisons();
+        state.enable_base_construction(BASE_BUILD_TIME);
         state
     }
 
@@ -164,6 +165,7 @@ impl SurfaceSortieScenario {
     ) -> SurfaceSortieState {
         let mut state = Self::init_material_match_layout_without_garrison(seed, layout);
         state.enable_garrisons();
+        state.enable_base_construction(BASE_BUILD_TIME);
         state
     }
 
