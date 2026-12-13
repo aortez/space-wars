@@ -1,9 +1,9 @@
 # Rust NES milestone validation
 
-This document records the M22h validation performed on 2026-08-18. The tested
-change set is based on M22g commit `0cac1eb`. Build and test commands use the
-repository's Rust 1.89 MSRV; local Clippy used 1.92, while CI installs the Rust
-1.89 Clippy component.
+The December 2026 measurements cover Pi 4 and Pi 5 performance for network
+play. The original M22h validation from 2026-08-18 used M22g commit
+`0cac1eb` as its base, Rust 1.89 for builds and tests, Clippy 1.92 locally
+and Clippy 1.89 in CI.
 
 ## Reproducible benchmark
 
@@ -31,7 +31,148 @@ Core time measures `NesMachine::run_frame_with_input`; wall time additionally
 includes benchmark-only video/audio checksum validation. Neither number
 includes pacing, sleeping, a window, or an audio device.
 
-## Results
+## Pi 4 and Pi 5 headroom for network play
+
+On 2026-12-13, a Pi 4 and a Pi 5 each ran the installed benchmark above
+three times on Nightly 34 (`b47749f2`). Each run measured 2,000 frames per
+mode after 120 warmup frames. The kiosk process was suspended during each
+run and resumed without restarting. The ranges below span the three runs.
+
+| Target and mode | Core frames/s | Core realtime | Wall realtime | p99 core frame |
+| --- | ---: | ---: | ---: | ---: |
+| Pi 4, full video/audio | 96.0–96.3 | 1.597–1.603x | 1.596–1.602x | 10.523–10.602 ms |
+| Pi 4, headless | 105.6–106.0 | 1.758–1.764x | 1.758–1.764x | 9.578–9.678 ms |
+| Pi 5, full video/audio | 227.5–228.3 | 3.786–3.799x | 3.783–3.796x | 4.416–4.473 ms |
+| Pi 5, headless | 248.6–249.1 | 4.137–4.145x | 4.137–4.145x | 4.039–4.054 ms |
+
+This workload gives the emulator 16.64 ms per NTSC frame. On the Pi 4,
+one full frame and one headless replay would take about 19.8–19.9 ms
+combined, using the mean core times from each run. That already exceeds
+the budget before restoring a checkpoint or presenting the frame. Plan
+for lockstep on the Pi 4 without relying on rollback to catch up. The same
+estimate on the Pi 5 is 8.4 ms. Neither estimate measures rollback itself.
+
+Both Pis and an x86-64 Linux release build produced the same **version 3**
+final state hash, `7b52dbb9fa545b95`, in both modes. The ROM hash and the
+full mode's video and audio hashes matched the August results below.
+Both controllers stayed neutral in this speed test.
+
+### Replaying input and restoring state
+
+On December 13, the desktop and four Pis replayed one 720-frame recording
+of scripted Start, direction and action button presses. Both controller
+ports carried input. All five hosts agreed at **every frame**, ending at
+`v3:f9716909b8772d13`. On each host, two additional emulator instances
+restored the checkpoint and loaded the portable save respectively.
+Both reproduced the source hash on every frame.
+The largest save occupied 78,242 bytes of the 128 KiB resync budget.
+
+Each cell gives the **median / p99 in microseconds** over the final 600
+frames. These runs kept the kiosks active and emulated video and audio.
+Checkpoint time includes hashing. Save time includes allocation and serialization.
+Verification and CSV output are outside the measured calls.
+
+| Target | State hash | Checkpoint | Restore | Save | Load |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Pi 4, first Picade | 71.6 / 109.2 | 111.4 / 208.9 | 80.5 / 184.3 | 466.8 / 667.7 | 545.5 / 780.4 |
+| Pi 4, second Picade | 69.3 / 99.5 | 100.3 / 255.1 | 69.4 / 145.1 | 449.7 / 653.0 | 523.7 / 721.3 |
+| Pi 5, Picade | 34.8 / 38.3 | 38.7 / 48.6 | 12.7 / 27.3 | 197.5 / 225.2 | 245.3 / 271.6 |
+| Pi 5, Clock | 35.1 / 38.5 | 39.6 / 48.9 | 13.4 / 27.7 | 200.9 / 227.5 | 246.7 / 272.0 |
+
+On both Pi 4s, restoring a checkpoint took under 0.2 ms at p99.
+Replaying the extra frame dominates the cost of rollback. A resync also
+needs to transfer the save, which the table excludes.
+
+### Wi-Fi delay for a first playtest
+
+**Try three frames (49.9 ms) for each Picade pairing.** The Clock links
+need a better connection or a successful retest before starting. This is a
+playtest recommendation for [#878](https://github.com/aortez/space-wars/issues/878).
+No network game was running.
+
+On December 13, each pair exchanged 72,120 requests over ten minutes
+across both directions. Two disjoint pairs ran at a time, with the kiosks
+active and no Bluetooth gamepad connected. A and B are the two Pi 4
+Picades, C is the Pi 5 Picade, and Clock is the Pi 5 display.
+
+| Pair | RTT median / p99 / max (ms) | Requests lost | Drift interval (ms) | Late inputs at 1 / 2 / 3 frames | Trial |
+| --- | ---: | ---: | ---: | ---: | --- |
+| A–B | 4.0 / 21.5 / 58.0 | 0 | +1.1 to +5.1 | 2,398 / 50 / 5 | 3 frames |
+| A–C | 4.8 / 20.9 / 71.1 | 0 | −0.6 to +2.9 | 1,219 / 19 / 1 | 3 frames |
+| B–C | 3.5 / 16.9 / 38.4 | 0 | −0.7 to +2.5 | 359 / 14 / 0 | 3 frames |
+| A–Clock | 3.4 / 19.6 / 134.5 | 0 | −2.7 to +0.4 | 591 / 57 / 38 | Retest |
+| B–Clock | 3.6 / 20.6 / 141.0 | 0 | −1.1 to +1.9 | 612 / 96 / 55 | Retest |
+| C–Clock | 3.5 / 17.3 / 138.0 | 3 | −1.9 to +0.7 | 255 / 52 / 38 | Retest |
+
+The provisional rule picks the smallest delay from one to three frames with
+at most ten late inputs across both directions in ten minutes. Decline if
+none qualifies or any input is missing after all four copies. This caps
+the added delay near 50 ms and allows one late input per minute on average.
+All three losses were recoverable in the model. Positive drift means the
+second station gained time. Even the largest estimated drift over ten
+minutes was under a third of a frame.
+
+Median round trips alone would have admitted all six links. Each Clock
+pair had bursts about 302 seconds apart. A brief startup check could miss
+both bursts. During the later rounds the Clock used 2.4 GHz and the
+Picades used 5 GHz. Passive observation during the last round showed no
+matching scan event. The cause remains open. Repeat with an active
+Bluetooth controller and verify delay and stalls in real play before
+turning this rule into a startup policy.
+
+## Reproducing the lockstep measurements
+
+The [#877](https://github.com/aortez/space-wars/issues/877) examples run
+independently of the kiosk. Build them in release mode for each target.
+Keep the input recording and CSVs on the workstation.
+
+```sh
+OUT=$(mktemp -d "$HOME/nes-877.XXXXXXXX")
+cargo build --locked --release -p scenario-falling --examples
+cargo build --locked --release -p scenario-falling --examples --target aarch64-unknown-linux-gnu
+```
+
+Generate the scripted recording once. Each frame contains the two NES
+controller masks in port order. Feed the same bytes to each host's
+`nes_replay replay` over standard input and capture standard output.
+The comparison checks every frame, including the 120 warmup frames.
+
+```sh
+target/release/examples/nes_replay record > "$OUT/input.bin"
+target/release/examples/nes_replay replay < "$OUT/input.bin" > "$OUT/desktop.csv"
+python3 tools/analyze-nes.py replay "$OUT/desktop.csv" "$OUT/pi4.csv" "$OUT/pi5.csv"
+```
+
+For a station pair, run the first two commands concurrently on opposite ends.
+Use private IPv4 addresses with high UDP ports for `A` and `B`, and the
+same fresh nonzero 64-bit hex run ID on both sides. Capture their standard
+output on the workstation as `a.csv` and `b.csv` for the last command.
+Each process writes its capture only after sampling.
+
+```sh
+nes_timing "$A" "$B" "$ID" 620
+nes_timing "$B" "$A" "$ID" 620
+python3 tools/analyze-nes.py pair "$OUT/a.csv" "$OUT/b.csv"
+```
+
+Each end sends one 24-byte UDP request per NTSC frame and immediately
+echoes the peer's requests. The schedule uses the client's rational clock
+rate averaged over two rendered frames. It skips missed slots. The middle
+600 seconds measure round trips and request loss in both directions.
+Near each boundary, the fastest transits in each direction bound the clock
+offset assuming it changes negligibly in a four-second window. Subtracting
+those offset intervals estimates relative pacer drift. This measures
+independent deadlines under kiosk load, without the game's catch-up logic.
+
+The delay model starts both pacers together and uses the earlier plausible
+receive deadline in each direction. It assumes each datagram repeats the
+previous three inputs. For each input, it compares the first arriving copy
+with the deadline one, two or three frames ahead. It includes wake-up
+latency, reordering and accumulated drift. A burst can make several inputs
+late during one visible pause. These counts estimate exposure to stalls
+before any in-game waiting or resynchronization.
+
+## Original M22h results (August 2026)
 
 The desktop was an AMD Ryzen 7 9800X3D running x86-64 Linux. The target was a
 Raspberry Pi 5 Model B Rev 1.1 running the project's Poky 5.0.18 AArch64 image.
