@@ -1,3 +1,4 @@
+mod service;
 mod stores;
 
 use super::*;

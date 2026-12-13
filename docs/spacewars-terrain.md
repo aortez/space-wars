@@ -149,9 +149,10 @@ it never rights itself.
 
 Each advancing step follows the same order.
 
-1. Apply queued terrain edits and check flag footings. Step the physical
-   world, including support, damage, destruction and wreckage. Pilot death
-   ends the round before new claims or construction can proceed.
+1. Apply queued terrain edits and check flag footings. Resolve transfers
+   and set the door contacts for each pilot. Step the physical world,
+   including support, damage, destruction and wreckage. Pilot death ends
+   the round before new claims or construction can proceed.
 2. Resolve claims through the planet-wide surface force check. Run existing
    ship recovery and mining. Neither uses the base as a prerequisite.
 3. Record losses and ownership changes. A destroyed base leaves its slot
@@ -164,8 +165,9 @@ Each advancing step follows the same order.
    changes only the finish and operating eligibility.
 5. Advance pending site searches. A new body starts with full integrity,
    zero progress and empty stores.
-6. Credit local production before any base service can spend it. Apply the
-   existing time-limit scoring rule at the end of the step.
+6. Credit local production. Check the pilot's final position and spend
+   local energy for healing. Apply the existing time-limit scoring rule
+   at the end of the step.
 
 Read `state.base_project(planet)` or the corresponding claim's `base` field
 for ownership, ID, progress, support, integrity and phase.
@@ -173,7 +175,6 @@ for ownership, ID, progress, support, integrity and phase.
 as its current owner. `state.base_events()` reports starts, ownership changes,
 completions and losses on the last advancing step. A pause preserves that
 step. A fresh match clears all projects, searches, elapsed time and events.
-Owner entry and healing follow in #246.
 
 The normal match and its garrisoned layout enable construction at setup.
 Historical trials and frozen comparison worlds keep explicit placement.
@@ -232,6 +233,37 @@ increments. The tests allow 10⁻⁸ units for accounting through floating-point
 observations. At 60 Hz, 600 steps of 16,666,667 ns give 10.0000002 units.
 Both stores reach 100 after 6,000 steps. A separate fixture spends from just
 one full store and checks the very next credit.
+
+### Owner entry and pilot healing (#246)
+
+Walk up either ramp into your finished base. Once the whole pilot is
+inside, healing starts automatically. Walk out either way. The HUD shows
+the owner, entry or service status, the pilot's health and the local
+energy balance. Each player's planet claim includes a `service` field
+for a live base. It reports `can_enter`, `inside`, `status` and the health
+restored in the last advancing step.
+
+The ramps bridge the 24 cm step from the pads to the floor. Both ramps and
+both door contacts ride on the same moving frame. They only interact with
+pilots and add no mass. The floor, roof and lintels stay solid for everyone.
+A pilot inside a grounded room continues to count against an opposing
+claim. The room grants no right to work the flag. A change of ownership or
+loss of support can end service while someone is still inside. The doors
+allow that pilot to leave and close behind the trailing edge of the capsule.
+
+The room test transforms both ends of the pilot's capsule into the current
+base frame. It allows 2.5 cm of resting penetration into the floor. A pilot
+on the roof or partly through a door receives no healing. A living owner
+inside an operational base recovers up to 5 health per simulated second,
+at 1 local energy per health point. The last payment is limited by missing
+health and available energy. A generator feeding an empty battery can
+sustain 1 health per second. Partial structural damage does not interrupt
+service. A nonlethal hit can be followed by paid healing on the same step.
+Death ends the round before any payment.
+
+Healing preserves the pilot's identity and uses the existing 100-point
+health pool. It never spends minerals or repairs the base or ship. The
+historical outpost trials retain their independent landed-ship repair rules.
 
 ### Physical placement and support (#242)
 

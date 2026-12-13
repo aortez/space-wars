@@ -79,6 +79,23 @@ const GROUP_SPACEPORT_SENSOR: u32 = 1 << 8;
 const GROUP_ROVER: u32 = 1 << 9;
 const GROUP_TANK: u32 = 1 << 14;
 const GROUP_BASE: u32 = 1 << 15;
+// Doors meet only actual on-foot pilots. Ordinary solid queries, terrain,
+// and the structural frame keep their existing interaction groups.
+const GROUP_BASE_DOOR: u32 = 1 << 16;
+pub(super) fn pilot_bit(owner: PlayerId) -> u32 {
+    1 << (17 + owner.index())
+}
+
+pub(super) fn pilot_groups(owner: PlayerId) -> CollisionGroups {
+    let mut groups = spaceling_collision_groups();
+    groups.memberships |= pilot_bit(owner);
+    groups.filter |= GROUP_BASE_DOOR;
+    groups
+}
+
+pub(super) fn door_groups(blocked: u32) -> CollisionGroups {
+    CollisionGroups::new(GROUP_BASE_DOOR, blocked)
+}
 
 const GROUP_ROVER_SURFACE: u32 = 1 << 10;
 const GROUP_SPACELING: u32 = 1 << 11;

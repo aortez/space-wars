@@ -213,6 +213,7 @@ impl SurfaceSortieState {
             construction.advance(self, dt);
             self.construction = Some(construction);
             self.produce_base_resources(dt);
+            self.heal_base_occupants(dt);
         } else if self.match_outcome().is_none() {
             self.update_base_sites(|_, _| {});
         }
