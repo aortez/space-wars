@@ -162,7 +162,7 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
         "Face wood or a slope and tap Down / S to grip".to_owned()
     };
     if matches!(state.ground, Ground::Bank(_)) {
-        bank::controls(&mut frame, prompt);
+        bank::controls(&mut frame, prompt, state.builder.is_some());
         return frame;
     }
     text(

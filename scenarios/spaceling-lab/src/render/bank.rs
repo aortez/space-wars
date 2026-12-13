@@ -39,6 +39,9 @@ pub(super) fn hint(
         .filter(|(min, _)| min.x <= 0. && min.y >= 2. * state.spaceling_spec.half_height())
         .map(|(_, max)| max.x)
         .fold(0.0_f32, f32::max);
+    if let Some(builder) = state.builder {
+        return format!("{}    {span:.2} m over edge", builder.hint(state.tick));
+    }
     if let Some(force) = force {
         format!("{span:.2} m over edge    {force:.2} kN    S / Down to release")
     } else if !trial.clear(&state.physics) {
@@ -224,15 +227,21 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
     frame
 }
 
-pub(super) fn controls(frame: &mut RenderFrame, prompt: String) {
+pub(super) fn controls(frame: &mut RenderFrame, prompt: String, building: bool) {
     let center = Vec2::new(frame.camera.center.x, frame.camera.center.y);
-    text(frame, center + Vec2::Y * 3.53, "RAIN SHELTER", LIGHT, 21.);
+    let (title, toggle) = if building {
+        ("SHELTER BUILDER", "J / RB  manual")
+    } else {
+        ("RAIN SHELTER", "J / RB  build")
+    };
+    text(frame, center + Vec2::Y * 3.53, title, LIGHT, 21.);
     text(frame, center + Vec2::Y * 3.13, prompt, YELLOW, 16.);
     for (x, control) in [
-        (-3., "A / D  walk"),
-        (-1., "Space  jump"),
-        (1., "S / Down  grip"),
-        (3., "K / West  planet"),
+        (-3.6, "A / D  walk"),
+        (-1.9, "Space  jump"),
+        (-0.1, "S / Down  grip"),
+        (1.8, toggle),
+        (3.7, "K / West  planet"),
     ] {
         text(
             frame,

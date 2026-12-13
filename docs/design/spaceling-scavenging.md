@@ -82,6 +82,30 @@ that already supports the wood is worth trying before adding a fastening.
 
 ![A bough tipped on end blocks the bank tray while rain hits the spaceling beside it](../screenshots/spaceling-lab/blocked-bank.png)
 
+## When should the pilot move the wood?
+
+The [Lab builder](../spaceling-lab.md#watch-the-builder) knows the shape
+of this bank and which two segments make up its bough. It checks for an
+upright route out and samples rain on the stationary suit. It can walk,
+jump and grip. The same bough serves as a step on the climb back and
+as the roof once the pilot has pushed it out over the edge.
+
+We tried four starting conditions at half-second intervals through
+the same ten-second weather cycle. At the bare bank and under a 22 cm
+overhang the pilot got wet. It moved the wood once in all 40 visits.
+Under 27 cm or 52 cm of cover it left the wood alone in all 40 visits.
+The 27 cm roof let four drops through to the tray while the suit stayed
+dry. Every visit ended with a dry standing test.
+
+In a separate test we gave the wood a shove back along the ledge after
+the pilot had confirmed the roof. Rain reached the suit again. The
+pilot came out, gripped the same end and restored cover.
+
+The pilot has one way to adjust this roof. A useful next experiment
+would give it a second loose piece to use as a brace when the first
+one tips. Check whether it can still get out and recover both pieces
+before giving it a way to cut or join wood.
+
 A roof that intercepts rain might collect snow, float away in a flood,
 or trap the builder. Judge each event by what reaches the spaceling and
 whether it still has a way out. Before adding more building actions,
