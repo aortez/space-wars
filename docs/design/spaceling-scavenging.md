@@ -129,8 +129,18 @@ The builder knows the step, the lip and the two available pieces. It
 estimates the balance at the reach it needs, pushes by watching the tip
 and checks contact and balance again after release. We started it at
 half-second intervals throughout the ten-second cycle. All 20 visits
-ended with a dry standing test. Recovering the wood from below or
-finding a different weight elsewhere remain open problems.
+ended with a dry standing test.
+
+A shorter push revealed a second solution. After 28 or 29 ticks the log
+leaned against the suit. When the pilot moved away, the log settled
+between the shelf and the rear corner of the branch. Both contact normals
+pointed up, with horizontal components in opposite directions. The
+builder now recognizes this brace once the pilot is clear and the pieces
+come to rest. It still aims for a flat counterweight when starting fresh.
+
+In a longer manual test, each push from 28 through 33 ticks kept the suit
+dry for 36 showers. A 34-tick push tipped the roof. Recovering the wood
+from below or finding a different weight elsewhere remain open problems.
 
 A roof that intercepts rain might collect snow, float away in a flood,
 or trap the builder. Judge each event by what reaches the spaceling and

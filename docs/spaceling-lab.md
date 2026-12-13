@@ -181,6 +181,19 @@ roof leaks, it stops. The pilot has no safe return climb on this bank.
 | --- | --- |
 | ![Runoff falls just clear of the helmet during the standing test](screenshots/spaceling-lab/counterweight-dry.png) | ![Three drops reached the tray and the suit stayed dry](screenshots/spaceling-lab/counterweight-proven.png) |
 
+### Try a diagonal brace
+
+Push for just under half a second and release as before. If the half
+log leans against the suit, step left without gripping it. Watch for
+**Log braced against shelf**. The log has settled into the gap between
+the rock and the branch. Both corners carry some of its weight, so the
+combined center alone would tell you little about the balance.
+
+Tap **J** from the shelf. The pilot checks that the brace holds, walks
+back toward the edge if needed and jumps across without touching the log.
+
+![The log rests diagonally on two corners while the pilot stays dry](screenshots/spaceling-lab/counterweight-braced.png)
+
 ## Planet diagnostics
 
 The cyan foot marker and line show the selected physical support and its normal.

@@ -75,7 +75,12 @@ fn the_half_log_holds_the_branch_past_its_balance_point() {
             assert!(weight.position.y > roof.position.y);
             let center = (a * roof.position.x + b * weight.position.x) / (a + b);
             assert!(center < 0.);
-            assert!((trial(&state).loaded_center(&state.physics).unwrap() - center).abs() < 1e-5);
+            assert_eq!(
+                trial(&state).log_support(&state.physics),
+                Some(LogSupport::Branch {
+                    combined_center: center
+                }),
+            );
             assert_eq!(trial(&state).contact_ticks, 0);
             assert_eq!(trial(&state).catches()[1], open);
         }
@@ -100,7 +105,7 @@ fn pulling_the_weight_back_tips_the_roof_and_blocks_the_dry_tray() {
     assert!(state.grip().is_none());
     let [branch, block] = TIMBER.map(|piece| state.physics.motion(piece.body).unwrap());
     assert!(block.position.x < SHELF && block.position.y > HEIGHT + RISE);
-    assert!(trial(&state).loaded_center(&state.physics).is_none());
+    assert!(trial(&state).log_support(&state.physics).is_none());
     assert!(branch.position.y < HEIGHT && branch.angle.abs() > 0.4);
     assert!(!trial(&state).clear(&state.physics));
     assert_eq!(trial(&state).catches()[0], 0);
@@ -112,7 +117,7 @@ fn builder_uses_a_loose_weight_and_checks_balance_before_crossing() {
     for delay in [0, 210, 435] {
         let mut state = start();
         walk(&mut state, 0., delay);
-        assert!(trial(&state).loaded_center(&state.physics).is_none());
+        assert!(trial(&state).log_support(&state.physics).is_none());
         hold(&mut state, builder_button(), 1);
         let mut gripped = false;
         let mut balanced = false;
@@ -124,9 +129,8 @@ fn builder_uses_a_loose_weight_and_checks_balance_before_crossing() {
             }
             if state.builder.unwrap().stage == Stage::CheckBalance {
                 assert!(gripped && state.grip().is_none());
-                balanced |= trial(&state)
-                    .loaded_center(&state.physics)
-                    .is_some_and(|x| x < 0.);
+                balanced |= matches!(trial(&state).log_support(&state.physics),
+                    Some(LogSupport::Branch { combined_center }) if combined_center < 0.);
             }
             if state.control.jump_held {
                 assert!(balanced);
@@ -153,6 +157,35 @@ fn builder_accepts_an_existing_counterweight_and_leaves_it_alone() {
     }
     at_foot(&state);
     assert_eq!(state.builder.unwrap().stage, builder::Stage::Dry);
+}
+
+#[test]
+fn a_shorter_push_can_brace_the_log_between_the_shelf_and_the_branch() {
+    for (n, retreat) in [(28, 5), (29, 13)] {
+        let mut state = start();
+        load(&mut state, n);
+        // At first the log leans on the suit. Step away and let it
+        // find the corner of the shelf before asking the pilot to test it.
+        assert_eq!(trial(&state).log_support(&state.physics), None);
+        walk(&mut state, -1., retreat);
+        walk(&mut state, 0., 90);
+        assert_eq!(
+            trial(&state).log_support(&state.physics),
+            Some(LogSupport::Braced)
+        );
+        hold(&mut state, builder_button(), 1);
+        while state.tick < 3 * CYCLE {
+            walk(&mut state, 0., 1);
+            assert!(state.grip().is_none());
+        }
+        at_foot(&state);
+        assert_eq!(
+            trial(&state).log_support(&state.physics),
+            Some(LogSupport::Braced)
+        );
+        assert_eq!(state.builder.unwrap().stage, builder::Stage::Dry);
+        assert_eq!(trial(&state).contact_ticks, 0);
+    }
 }
 
 #[test]

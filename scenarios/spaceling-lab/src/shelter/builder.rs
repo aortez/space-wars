@@ -131,7 +131,7 @@ impl Builder {
         let [branch, block] = TIMBER;
         if suit.motion.position.y < HEIGHT {
             self.start(Stage::Enter, state.tick);
-        } else if trial.loaded_center(&state.physics).is_some() && state.grip().is_none() {
+        } else if trial.log_support(&state.physics).is_some() && state.grip().is_none() {
             self.start(Stage::CheckBalance, state.tick);
         } else {
             // To cover one suit width past the step, the branch alone
@@ -213,7 +213,12 @@ impl Builder {
                         m.linear_velocity.length() < 0.05 && m.angular_velocity.abs() < 0.05
                     })
                 {
-                    if trial.loaded_center(&state.physics).is_some_and(|x| x < 0.)
+                    let balanced = match trial.log_support(&state.physics) {
+                        Some(LogSupport::Branch { combined_center }) => combined_center < 0.,
+                        Some(LogSupport::Braced) => true,
+                        None => false,
+                    };
+                    if balanced
                         && edge > foot + radius
                         && p.x < 0.
                         && suit.support.is_some_and(|s| s.collider.entity == PLANET_ID)
@@ -234,11 +239,15 @@ impl Builder {
                     if p.x > foot + WIDTH * 0.5 {
                         input.walk = -0.42;
                     }
-                } else if weighted && still && p.x < 0. {
-                    // Jump forward from the shelf to avoid landing on
-                    // the unsupported end of the branch.
-                    input.jump_held = true;
-                    input.walk = 1.;
+                } else if weighted && suit.grounded() && p.x < 0. {
+                    // If we stepped back to free the log, approach the
+                    // shelf first. A short jump lands on the overhang.
+                    if p.x < SHELF - 3. * radius {
+                        input.walk = 0.4;
+                    } else if still {
+                        input.jump_held = true;
+                        input.walk = 1.;
+                    }
                 } else if p.x < back.x && feet < top.y {
                     // Jump vertically until our boots clear the near end.
                     input.jump_held = still;

@@ -60,9 +60,16 @@ const TIMBER: [wood::Sample; 2] = [
 // The top step is a loading shelf. The bottom step keeps the pilot far
 // enough from the lip that an unweighted branch tips before it covers them.
 pub(super) const SHELF: f32 = -1.08;
+const SHELF_PART: u16 = 5;
 pub(super) const RISE: f32 = 0.35;
 pub(super) const TOE: f32 = 0.64;
 pub(super) const TOE_HEIGHT: f32 = 0.60;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum LogSupport {
+    Branch { combined_center: f32 },
+    Braced,
+}
 
 impl Layout {
     pub(super) fn wood(self) -> &'static [wood::Sample; 2] {
@@ -127,7 +134,7 @@ impl Trial {
         if layout == Layout::Counterweight {
             for (id, center, half) in [
                 (
-                    5,
+                    SHELF_PART,
                     Vec2::new((SHELF - 7.) / 2., HEIGHT + RISE / 2.),
                     Vec2::new((7. + SHELF) / 2., RISE / 2.),
                 ),
@@ -222,34 +229,49 @@ impl Trial {
         })
     }
 
-    // Project the pair's center of mass onto the bank only when the
-    // half-log is actually resting on the branch. The lip is at x = 0.
-    pub fn loaded_center(&self, physics: &PhysicsWorld) -> Option<f32> {
+    // A short push can leave the log wedged between two corners. In
+    // that case the branch carries only part of the log's weight.
+    pub fn log_support(&self, physics: &PhysicsWorld) -> Option<LogSupport> {
         if self.layout != Layout::Counterweight {
             return None;
         }
         let [branch, block] = TIMBER.map(|part| part.body);
-        let mut loaded = false;
+        let mut on_top = false;
+        let mut against_branch = false;
+        let mut against_shelf = false;
         let collider = ColliderId::new(block.entity, ColliderRole::PRIMARY, 0);
         for contact in physics.surface_contacts(collider) {
             if contact.separation >= 0.002 {
                 continue;
             }
-            // If the shelf still supports the block, the branch may
-            // carry only part of its weight.
-            if contact.collider.entity == PLANET_ID && contact.normal.y > 0. {
+            let normal = contact.normal;
+            if contact.collider.entity == SPACELING_ID {
+                // The pilot's hip can hold the log up after release.
                 return None;
             }
-            loaded |= contact.collider.entity == branch.entity && contact.normal.y > 0.9;
+            if contact.collider.entity == PLANET_ID {
+                if contact.collider.part != SHELF_PART || normal.x <= 0. || normal.y <= 0. {
+                    return None;
+                }
+                against_shelf = true;
+            } else if contact.collider.entity == branch.entity {
+                on_top |= normal.y > 0.9;
+                against_branch |= normal.x < 0. && normal.y > 0.;
+            }
         }
-        if !loaded {
+        if against_shelf {
+            return against_branch.then_some(LogSupport::Braced);
+        }
+        if !on_top {
             return None;
         }
-        Some(pair_center(
-            physics,
-            physics.motion(branch)?.position.x,
-            physics.motion(block)?.position.x,
-        ))
+        Some(LogSupport::Branch {
+            combined_center: pair_center(
+                physics,
+                physics.motion(branch)?.position.x,
+                physics.motion(block)?.position.x,
+            ),
+        })
     }
 
     // A fallen roof can keep water out of the tray while also making the

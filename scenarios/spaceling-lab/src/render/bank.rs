@@ -2,7 +2,8 @@
 //! Follow the suit if it leaves that view, for example after a test shove.
 use super::*;
 use crate::shelter::{
-    CEILING, CYCLE, HEIGHT, Layout, RISE, SHELF, SHOWER, TOE, TOE_HEIGHT, Trial, WALL, WIDTH,
+    CEILING, CYCLE, HEIGHT, Layout, LogSupport, RISE, SHELF, SHOWER, TOE, TOE_HEIGHT, Trial, WALL,
+    WIDTH,
 };
 
 const REST_Y: f32 = 1.3;
@@ -246,11 +247,14 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
             )
         };
         let mut reading = format!("Branch center {} from lip", offset(branch.position.x));
-        if let Some(x) = trial
-            .loaded_center(&state.physics)
-            .filter(|_| state.grip().is_none())
-        {
-            reading.push_str(&format!("    Combined center {}", offset(x)));
+        if state.grip().is_none() {
+            match trial.log_support(&state.physics) {
+                Some(LogSupport::Branch { combined_center }) => {
+                    reading.push_str(&format!("    Combined center {}", offset(combined_center)));
+                }
+                Some(LogSupport::Braced) => reading.push_str("    Log braced against shelf"),
+                None => {}
+            }
         }
         text(f, focus + Vec2::Y * 3., reading, LIGHT, 15.);
     }
