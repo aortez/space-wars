@@ -28,8 +28,12 @@ use std::{cmp::Ordering, ops::Add};
 /// multi-tier portal courses with geodesic progress and progressive curriculum
 /// tiers (zeroing `crossings` on all exited visits so mixed-tier waypoint counts
 /// and mixed 1D/2D course draws never ratchet promotion ahead of speed).
-pub const RECIPE: &str = "clock_duck_arrival_v11";
-pub const SCORE: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v4";
+/// Version 12 requires genuine forward geodesic motion before crediting 2D
+/// `gap_reached` and makes Tier 0 `steps` a round-trip (`entrance -> elevated
+/// waypoint ahead -> exit back toward entrance`) so one-way ducks cannot exit
+/// or collect free worse-door milestones without reading the goal.
+pub const RECIPE: &str = "clock_duck_arrival_v12";
+pub const SCORE: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v5";
 pub const PATTERNS: [ClockDuckCoursePattern; 10] = ClockDuckCoursePattern::ALL;
 
 /// A visit's score, compared term by term in field order. The first four
