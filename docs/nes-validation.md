@@ -1,9 +1,9 @@
 # Rust NES milestone validation
 
-This document records the M22h validation performed on 2026-08-18. The tested
-change set is based on M22g commit `0cac1eb`. Build and test commands use the
-repository's Rust 1.89 MSRV; local Clippy used 1.92, while CI installs the Rust
-1.89 Clippy component.
+The December 2026 measurements cover Pi 4 and Pi 5 performance for network
+play. The original M22h validation from 2026-08-18 used M22g commit
+`0cac1eb` as its base, Rust 1.89 for builds and tests, Clippy 1.92 locally
+and Clippy 1.89 in CI.
 
 ## Reproducible benchmark
 
@@ -31,7 +31,35 @@ Core time measures `NesMachine::run_frame_with_input`; wall time additionally
 includes benchmark-only video/audio checksum validation. Neither number
 includes pacing, sleeping, a window, or an audio device.
 
-## Results
+## Pi 4 and Pi 5 headroom for network play
+
+On 2026-12-13, a Pi 4 and a Pi 5 each ran the installed benchmark above
+three times on Nightly 34 (`b47749f2`). Each run measured 2,000 frames per
+mode after 120 warmup frames. The kiosk process was suspended during each
+run and resumed without restarting. The ranges below span the three runs.
+
+| Target and mode | Core frames/s | Core realtime | Wall realtime | p99 core frame |
+| --- | ---: | ---: | ---: | ---: |
+| Pi 4, full video/audio | 96.0–96.3 | 1.597–1.603x | 1.596–1.602x | 10.523–10.602 ms |
+| Pi 4, headless | 105.6–106.0 | 1.758–1.764x | 1.758–1.764x | 9.578–9.678 ms |
+| Pi 5, full video/audio | 227.5–228.3 | 3.786–3.799x | 3.783–3.796x | 4.416–4.473 ms |
+| Pi 5, headless | 248.6–249.1 | 4.137–4.145x | 4.137–4.145x | 4.039–4.054 ms |
+
+This workload gives the emulator 16.64 ms per NTSC frame. On the Pi 4,
+one full frame and one headless replay would take about 19.8–19.9 ms
+combined, using the mean core times from each run. That already exceeds
+the budget before restoring a checkpoint or presenting the frame. Plan
+for lockstep on the Pi 4 without relying on rollback to catch up. The same
+estimate on the Pi 5 is 8.4 ms. Neither estimate measures rollback itself.
+
+Both Pis and an x86-64 Linux release build produced the same **version 3**
+final state hash, `7b52dbb9fa545b95`, in both modes. The ROM hash and the
+full mode's video and audio hashes matched the August results below.
+Both controllers stayed neutral. [#877](https://github.com/aortez/space-wars/issues/877)
+still needs a replay with button presses, state operation timings, frame
+pacing drift and Wi-Fi measurements before choosing an input delay.
+
+## Original M22h results (August 2026)
 
 The desktop was an AMD Ryzen 7 9800X3D running x86-64 Linux. The target was a
 Raspberry Pi 5 Model B Rev 1.1 running the project's Poky 5.0.18 AArch64 image.
