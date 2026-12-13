@@ -291,6 +291,21 @@ fn hud_visual_fixture_captures_production_ui_at_device_sizes() {
         ("hyperpixel", Viewport::new(800.0, 480.0)),
         ("portrait", Viewport::new(480.0, 800.0)),
     ];
+    let snapshot = |name: &str| {
+        let pixels = window.window().take_snapshot().unwrap();
+        if let Some(path) = &output {
+            let file = std::fs::File::create(path.join(format!("{name}.png"))).unwrap();
+            let mut encoder = png::Encoder::new(file, pixels.width(), pixels.height());
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(pixels.as_bytes())
+                .unwrap();
+        }
+        pixels
+    };
     let capture = |name: &str, scenario: &dyn ClientScenario| {
         for (profile, viewport) in profiles {
             window
@@ -314,24 +329,11 @@ fn hud_visual_fixture_captures_production_ui_at_device_sizes() {
                     scale,
                     &mut RasterRenderer::new(),
                 );
-                let pixels = window.window().take_snapshot().unwrap();
+                let pixels = snapshot(&format!("{profile}-{name}-{suffix}"));
                 assert_eq!(
                     (pixels.width(), pixels.height()),
                     (viewport.width as u32, viewport.height as u32)
                 );
-                if let Some(path) = &output {
-                    let file =
-                        std::fs::File::create(path.join(format!("{profile}-{name}-{suffix}.png")))
-                            .unwrap();
-                    let mut encoder = png::Encoder::new(file, pixels.width(), pixels.height());
-                    encoder.set_color(png::ColorType::Rgba);
-                    encoder.set_depth(png::BitDepth::Eight);
-                    encoder
-                        .write_header()
-                        .unwrap()
-                        .write_image_data(pixels.as_bytes())
-                        .unwrap();
-                }
             }
         }
     };
@@ -357,18 +359,33 @@ fn hud_visual_fixture_captures_production_ui_at_device_sizes() {
             1.0,
             &mut RasterRenderer::new(),
         );
-        let pixels = window.window().take_snapshot().unwrap();
-        if let Some(path) = &output {
-            let file =
-                std::fs::File::create(path.join(format!("{profile}-blocked-fixture.png"))).unwrap();
-            let mut encoder = png::Encoder::new(file, pixels.width(), pixels.height());
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            encoder
-                .write_header()
-                .unwrap()
-                .write_image_data(pixels.as_bytes())
-                .unwrap();
+        snapshot(&format!("{profile}-blocked-fixture"));
+    }
+
+    // The real instructions used to lose their last three lines. Check
+    // the final word reaches the screen, not just the backing property.
+    window.set_launcher_scenario("spacewars".into());
+    window.set_launcher_scenario_title("Spacewars".into());
+    window.set_performance_overlay_enabled(false);
+    let help = super::super::MATCH_REGISTRATION.controls_help;
+    let (without_last_word, _) = help.rsplit_once(' ').unwrap();
+    for (menu, launcher) in [("launcher", true), ("pause", false)] {
+        window.set_launcher_visible(launcher);
+        window.set_launcher_controls_visible(launcher);
+        window.set_ingame_menu_visible(!launcher);
+        window.set_ingame_controls_visible(!launcher);
+        for (profile, viewport) in profiles {
+            window
+                .window()
+                .set_size(slint::LogicalSize::new(viewport.width, viewport.height));
+            window.set_scenario_controls_help(help.into());
+            let full = snapshot(&format!("{profile}-{menu}-controls"));
+            window.set_scenario_controls_help(without_last_word.into());
+            let shortened = window.window().take_snapshot().unwrap();
+            assert!(
+                full.as_bytes() != shortened.as_bytes(),
+                "clipped help on {profile} {menu}"
+            );
         }
     }
 }

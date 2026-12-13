@@ -410,7 +410,8 @@ ship. The test uses keyboard input throughout and checks that the pilot
 keeps the same identity and pays only for the health restored. It pauses
 during construction and treatment, then checks a fresh start on the same
 seed. The two rendering paths get the same frames at 1024 × 768, 800 × 480
-and 480 × 800.
+and 480 × 800. At each size, the test also checks that the last word
+of the match instructions is visible in the launcher and pause menu.
 
 Run the checks from the repository root. Set `SPACEWARS_HUD_ARTIFACTS`
 to a directory outside the checkout to save the pictures.
