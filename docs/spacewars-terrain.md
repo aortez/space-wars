@@ -162,8 +162,10 @@ Each advancing step follows the same order.
    1 cm of contact skin. An obstruction holds the scaffold at full time
    until clear. A pilot standing in the open room can stay there. Completion
    changes only the finish and operating eligibility.
-5. Advance pending site searches. A new body starts with full integrity and
-   zero progress. Then apply the existing time-limit scoring rule.
+5. Advance pending site searches. A new body starts with full integrity,
+   zero progress and empty stores.
+6. Credit local production before any base service can spend it. Apply the
+   existing time-limit scoring rule at the end of the step.
 
 Read `state.base_project(planet)` or the corresponding claim's `base` field
 for ownership, ID, progress, support, integrity and phase.
@@ -171,7 +173,7 @@ for ownership, ID, progress, support, integrity and phase.
 as its current owner. `state.base_events()` reports starts, ownership changes,
 completions and losses on the last advancing step. A pause preserves that
 step. A fresh match clears all projects, searches, elapsed time and events.
-Production, stores, entry and healing follow in separate changes.
+Owner entry and healing follow in #246.
 
 The normal match and its garrisoned layout enable construction at setup.
 Historical trials and frozen comparison worlds keep explicit placement.
@@ -193,6 +195,43 @@ frame to exceed the tilt limit after 15.15 seconds of work. The clock
 stops and the original frame keeps the slot. Separate fixtures remove
 the ground, remove the flag footing or destroy the scaffold on the step
 when construction would otherwise finish.
+
+### Local energy and minerals (#245)
+
+Each physical base carries two stores. A working base supplies one unit of
+energy and one unit of minerals per simulated second. Each store holds 100
+units. These are gameplay quantities. The defaults live in
+`scenarios/spacewars/src/bases/stores.rs`. The generator works in darkness
+without fuel. Mineral income costs no energy and leaves the material field,
+ore and loose grains alone. Physical mining remains separate.
+
+The HUD shows whole units available, capacity and income for the local
+planet. A full store stops independently. Spending opens room for future
+income at the normal rate. An unfinished, neutral, tilted or unsupported
+structure earns nothing. It keeps what it had. Construction and capture
+finish at a step boundary, so the interval that ended there earns nothing.
+A base regaining usable support resumes on the first eligible step. Paused
+and full intervals never build up credit.
+
+The claim's `base.stores` reports the precise balances, capacities, current
+rates and lifetime credits and spending. Read the base phase for the reason
+both stores have paused. A consumer calls
+`state.spend_base_resource(id, player, resource, requested)` with the live
+ID from this match. It may use only the amount returned. An empty store
+pays zero. An invalid request, stale ID, wrong owner, inactive base or
+finished match returns `None`. Ship and pod rebuilding remain free.
+
+Claims preserve the same ledger. Destruction discards it once and records
+the final balances in `BaseLoss::lost`. There is no transfer to debris or
+to a new base. For each resource, all credits equal spending plus the amount
+still stored, or spending plus the final loss after destruction.
+
+The ledger counts billionths of a unit. At the default rates, one simulated
+nanosecond adds one increment up to capacity. Debits truncate to whole
+increments. The tests allow 10⁻⁸ units for accounting through floating-point
+observations. At 60 Hz, 600 steps of 16,666,667 ns give 10.0000002 units.
+Both stores reach 100 after 6,000 steps. A separate fixture spends from just
+one full store and checks the very next credit.
 
 ### Physical placement and support (#242)
 

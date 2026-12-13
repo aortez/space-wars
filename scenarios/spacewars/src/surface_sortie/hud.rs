@@ -48,6 +48,7 @@ pub struct PlayerHud {
     pub rounds_loaded: Option<u8>,
     pub note: String,
     pub base: Option<String>,
+    pub stores: Option<crate::bases::stores::BaseStores>,
     pub prompt: Option<HudPrompt>,
 }
 
@@ -181,6 +182,7 @@ impl SurfaceSortieState {
         } else {
             observation.landing.phase.label().into()
         };
+        let base = observation.planet_claim.as_ref().and_then(|p| p.base);
         PlayerHud {
             player,
             color: render_color(self.world.players[observation.owner.index()].color),
@@ -199,11 +201,8 @@ impl SurfaceSortieState {
             resource,
             rounds_loaded: supply.map(|s| s.rounds_loaded),
             note,
-            base: observation
-                .planet_claim
-                .as_ref()
-                .and_then(|p| p.base)
-                .map(|project| base_label(project, self.tick())),
+            base: base.map(|project| base_label(project, self.tick())),
+            stores: base.and_then(|p| p.stores),
             prompt: self.hud_prompt(player, &observation),
         }
     }

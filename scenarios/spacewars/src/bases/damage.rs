@@ -52,6 +52,8 @@ pub struct BaseLoss {
     pub last_hit: BaseDamage,
     pub motion: BodyMotion,
     pub pieces: usize,
+    /// Final economic balance. No inventory transfers to the wreckage.
+    pub lost: stores::BaseStores,
 }
 
 impl Bases {
@@ -136,6 +138,7 @@ impl SpacewarsState {
             let motion = self.physics.world.motion(id.body()).unwrap();
             let mut pieces = breakup(&self.physics.world, id, motion, slots.min(8));
             slots -= pieces.len();
+            let lost = self.physics.bases.live[&home].stores.read(false);
             assert!(self.physics.retire_base(id));
             lifecycle.removed += 1;
             // Give the pieces real bodies now. A later site query must see
@@ -156,6 +159,7 @@ impl SpacewarsState {
                 last_hit,
                 motion,
                 pieces: pieces.len(),
+                lost,
             });
             self.debris.extend(pieces);
         }
