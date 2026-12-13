@@ -16,7 +16,7 @@ fn health(s: &SurfaceSortieState) -> f32 {
     s.pilots[0].vitals.unwrap().health
 }
 
-fn care(s: &SurfaceSortieState, player: PlayerId) -> BaseService {
+pub(super) fn care(s: &SurfaceSortieState, player: PlayerId) -> BaseService {
     s.claim_observation(0, player.index())
         .unwrap()
         .service
@@ -24,7 +24,7 @@ fn care(s: &SurfaceSortieState, player: PlayerId) -> BaseService {
 }
 
 // Initial conditions in the frame's axes. Subsequent crossings use Rapier.
-fn place(s: &mut SurfaceSortieState, player: PlayerId, x: f32, y: f32, speed: f32) {
+pub(super) fn place(s: &mut SurfaceSortieState, player: PlayerId, x: f32, y: f32, speed: f32) {
     let m = s.base(0).unwrap().motion;
     let body = physics::primary_body(pilot_physics_id(player));
     let pos = m.position + Vec2::new(x, y).rotate_radians(m.angle);
@@ -43,7 +43,7 @@ fn place(s: &mut SurfaceSortieState, player: PlayerId, x: f32, y: f32, speed: f3
     assert!(w.set_velocity(body, velocity, m.angular_velocity, true));
 }
 
-fn relative(s: &SurfaceSortieState, player: PlayerId) -> Vec2 {
+pub(super) fn relative(s: &SurfaceSortieState, player: PlayerId) -> Vec2 {
     let m = s.base(0).unwrap().motion;
     (s.spaceling_snapshot(player.index())
         .unwrap()
@@ -53,7 +53,7 @@ fn relative(s: &SurfaceSortieState, player: PlayerId) -> Vec2 {
         .rotate_radians(-m.angle)
 }
 
-fn walk(s: &mut SurfaceSortieState, dir: f32, steps: usize) {
+pub(super) fn walk(s: &mut SurfaceSortieState, dir: f32, steps: usize) {
     for _ in 0..steps {
         tick(
             s,

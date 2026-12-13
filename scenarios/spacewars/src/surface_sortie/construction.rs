@@ -72,6 +72,7 @@ struct History {
     // Only for detecting transitions. Permission always reads the claim.
     previous_owner: Option<PlayerId>,
     last_loss_tick: Option<u64>,
+    tank_search: Option<TankSearch>,
 }
 
 #[derive(Clone)]
@@ -104,6 +105,15 @@ impl SurfaceSortieState {
             .as_ref()
             .filter(|c| c.last_tick == Some(self.tick()))
             .map_or(&[], |c| c.events.as_slice())
+    }
+
+    /// The last actual search, including a failed pass. No site is cached.
+    pub fn tank_search(&self, home: usize) -> Option<TankSearch> {
+        self.construction.as_ref()?.history.get(home)?.tank_search
+    }
+
+    pub(super) fn record_tank_search(&mut self, home: usize, pass: TankSearch) {
+        self.construction.as_mut().unwrap().history[home].tank_search = Some(pass);
     }
 
     pub fn base_project(&self, home: usize) -> Option<BaseProject> {
@@ -256,6 +266,14 @@ impl Construction {
                 }
                 continue;
             };
+            if previous == owner
+                && owner.is_some()
+                && !base.scaffold
+                && base.support == Support::Usable
+                && let Some(search) = &mut history.tank_search
+            {
+                search.retry_in = search.retry_in.saturating_sub(dt);
+            }
             let change = if previous != owner {
                 // Never count the neutral interval ending in a claim.
                 BaseChange::Ownership { previous }

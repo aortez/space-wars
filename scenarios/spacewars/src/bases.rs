@@ -21,6 +21,7 @@ use super::{
 const PILOT: f32 = 2.0 * pilot::HALF_HEIGHT;
 pub const WIDTH: f32 = 3.0 * PILOT;
 pub const HEIGHT: f32 = 2.0 * PILOT;
+pub(crate) const RAMP_RUN: f32 = 0.65;
 pub(crate) const PAD_X: f32 = WIDTH / 3.0;
 pub(crate) const PAD_HEIGHT: f32 = 0.12;
 pub(super) const BEAM: f32 = 0.12;

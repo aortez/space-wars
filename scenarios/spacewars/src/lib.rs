@@ -7390,7 +7390,7 @@ fn render_tank(frame: &mut RenderFrame, tank: &tanks::TankSnapshot, color: Rende
     let spec = physics::tank_spec();
     let outline = RenderColor::rgb(0.07, 0.09, 0.06);
     let chassis = tank.assembly.chassis;
-    engine_core::tank::Drawing {
+    let drawing = engine_core::tank::Drawing {
         center: chassis.position,
         angle: chassis.angle,
         half_extents: Vec2::new(spec.chassis_half_width, spec.chassis_half_height),
@@ -7398,13 +7398,12 @@ fn render_tank(frame: &mut RenderFrame, tank: &tanks::TankSnapshot, color: Rende
         wheel_radius: spec.wheel_radius,
         barrel: [tank.mount_position, tank.muzzle_position],
         color,
-    }
-    .draw(frame, ROVER_LAYER);
-    let up = if tank.local_gravity.length() > 0.0 {
-        -tank.local_gravity.normalized()
-    } else {
-        Vec2::Y.rotate_radians(chassis.angle)
     };
+    match tank.phase {
+        tanks::TankPhase::Assembling(build) => build.draw(frame, drawing),
+        tanks::TankPhase::Operational { .. } => drawing.draw(frame, ROVER_LAYER),
+    }
+    let up = tank.up;
     let along = Vec2::new(up.y, -up.x);
     // At full health the bar is as long as the chassis.
     let length = 2.0 * spec.chassis_half_width;

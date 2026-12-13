@@ -483,6 +483,82 @@ one ledger holding two balances. Support work peaked at 28 of the 64
 allowed units per base per tick. At most two base events arrived in a
 step.
 
+### Physical tank assembly (#247)
+
+**Automatic tank production is still off.** In a material match with an
+operational base, a fixture can call
+`state.try_assemble_tank(base_id, owner, duration)`. Success returns a
+single tank ID. It identifies the build, the finished tank and any eventual
+loss. A failed attempt leaves no body, joint, reservation or queued request.
+The call does no accounting. Paid starts and healing priority belong to
+#248, base loss and transition ordering to #249, and normal play to #233.
+
+The [shared tank](tank-boarding.md) enters the world at full mass with its
+usual armor, three bodies, three colliders and two suspension joints. Each
+body inherits the ground's velocity at its center of mass and the ground's
+spin once. The bare chassis holds its parking brake. Amber braces give way
+to colored panels as the work strip fills. The separate health bar shows
+remaining armor. Damage persists through pauses and completion.
+
+`state.tank_snapshot(id)` exposes the phase. During assembly it includes
+the original base and home planet, elapsed and required work, settling
+time, support status, distance and contact work. The chassis can fall and
+take hits. Pilots cannot board it. It takes no drive, aim or firing commands,
+has no guard and cannot block a claim. On completion the same tank takes
+the current owner's side and gets its normal guard before the shared
+surface-force check. No body moves or changes shape in that transition.
+A finished tank counts on its roof too. Direct loss is reported once in
+`state.tank_losses()` and leaves the usual six ownerless pieces.
+
+**Placement and work limits**
+
+- Try up to eight pairs of sites, alternating sides from the nearest
+  outward. Keep a pilot diameter plus 10 cm beyond the end of each ramp.
+  Reach is 6.4 m, twice the 3.2 m hull length, measured from the chassis
+  center to the nearest point on the base's bottom edge. The full span
+  across the tires is 3.7 m.
+- Fit both wheel bearings to retained ground in local gravity. Verify the
+  fitted wheel positions within suspension travel and sample 13 points
+  across the footprint using the tank's 60 cm step limit. Each candidate
+  uses at most 17 ground rays and one occupied-space check. The usual hull
+  and tire clearance checks share 131,072 traversal units across the pass.
+  Fresh wreckage waits for its first physics update before a placement
+  check can run.
+- `state.tank_search(home)` records the last pass. Allow another pass only
+  after half a second of eligible simulation time. Recompute from the
+  current base, material and occupants every time.
+- Require both wheels on retained home ground, an operational base and
+  half a second of continuous settling in reach. Use the tank's ordinary
+  support normal, 5 cm contact tolerance and stillness limits of 0.5 m/s
+  and 0.2 rad/s relative to the ground. Loss of support or reach resets
+  settling and preserves work. Contact traversal is capped at 128 units
+  across the two wheels per step.
+
+**Workstation checks**
+
+The assembly tests run a claim, hit an unfinished tank with a round, push
+it out of reach and bring it down hard. A second run with a longer build
+compares the entire tank snapshot at activation. Only the phase differs.
+A separate case cuts a slab free under both wheels. Work stops even as the
+slab carries the tank. The HUD test above saves `tank-frame`, `tank-half`
+and `tank-active` views of a seed 31 match at each display size.
+
+```sh
+cargo test --locked --profile ci -p scenario-spacewars --lib bases::construction::assembly
+cargo test --locked --profile ci -p scenario-spacewars --lib adjacent_tank_site_survey \
+  -- --ignored --nocapture --test-threads=1
+```
+
+The 90-second survey used seeds 1, 2, 7, 11, 13, 17, 31 and 42 with both
+round and angular dirt. Both pilots exited once landed. Each operational
+base got an explicit request for a 20-second build. Of 32 outposts, 30
+admitted a tank and 26 finished. The second base on seed 17 never became
+operational. On seeds 1 and 42 four builds stayed paused after their
+original bases were destroyed. A replacement base has a different ID and
+cannot resume the old build. Those cases await the loss rule in #249.
+Successful placements took one to five candidates, 17 to 85 ground rays
+and 2,121 to 4,020 clearance units. Peak support work was 27 of 128 units.
+
 ## Historical terrain stress fixtures
 
 The following cannon/rover/base descriptions and measurements refer to the

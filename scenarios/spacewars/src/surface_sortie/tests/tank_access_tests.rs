@@ -182,7 +182,7 @@ fn turn_tank(state: &mut SurfaceSortieState, tank: TankId, angle: f32, rise: f32
 
 /// Turns tank `tank` over onto its roof where it stands, and lets it come to
 /// rest there.
-fn roll_over(state: &mut SurfaceSortieState, tank: TankId) {
+pub(super) fn roll_over(state: &mut SurfaceSortieState, tank: TankId) {
     let up = planet_up(state, chassis(state, tank).position);
     turn_tank(state, tank, std::f32::consts::PI, 1.0);
     idle(state, 150);

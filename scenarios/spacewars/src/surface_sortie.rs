@@ -62,6 +62,10 @@ pub mod sensor_profile;
 pub(crate) mod solar;
 pub mod surface_forces;
 mod tank_access;
+mod tank_assembly;
+pub use tank_assembly::{
+    TANK_CANDIDATES, TANK_RETRY, TANK_SEARCH_WORK, TankAdmissionError, TankSearch,
+};
 mod tank_control;
 pub use tank_control::SurfaceTankAction;
 pub mod transfer_environment;
@@ -1171,6 +1175,7 @@ impl Scenario for SurfaceSortieScenario {
         }
         // Resolve all claimants together, then service each eligible vehicle once.
         state.update_outpost(Duration::from_secs_f32(dt));
+        state.advance_tank_assemblies(match_dt);
         state.update_planet_claims(Duration::from_secs_f32(dt));
         state.update_recovery(Duration::from_secs_f32(dt));
         state.update_mining();

@@ -357,6 +357,7 @@ fn a_failed_tank_leaves_once_as_wreckage_that_keeps_its_motion_and_the_round_goe
     }
     let loss = TankLoss {
         id: tank,
+        phase: crate::tanks::TankPhase::Operational { built_at: None },
         allegiance: GOVERNMENT,
         damage: hit,
         chassis: Some(motions[0]),
