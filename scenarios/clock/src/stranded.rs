@@ -16,7 +16,8 @@
 //! plants one, which stands until that block goes, whether or not the
 //! spaceling is still here. While it rains it shelters on a block with
 //! another lit block of its column over it, if the face has one, and keeps
-//! off the floor's pools. When a pool reaches it, it swims for the
+//! off the floor's pools. If runoff soaks its boots, it tries a nearby
+//! ledge it has seen stay dry. When a pool reaches it, it swims for the
 //! surface and waits for a dry ledge. It keeps clear of a crow. Losing
 //! its block or the floor under it, or a knock that leaves it down, sends
 //! it to another place on its jetpack. With nowhere to stand for
@@ -69,6 +70,7 @@ use crate::{
     layout::Layout,
 };
 
+mod shelter;
 mod swimming;
 #[cfg(test)]
 mod tests;
@@ -420,8 +422,11 @@ pub(crate) struct Flag {
 pub(crate) struct Surroundings<'a> {
     /// The lit digit cells as the face last published them.
     pub surfaces: &'a [DigitSurface],
-    /// The pools after the active event has stepped.
+    /// Pools the spaceling can swim in.
     pub pools: &'a [engine_water::Pool],
+    /// A new observation of runoff, never a second look when the face
+    /// synchronizes between ticks.
+    pub rain_step: Option<&'a crate::rain::RainEvent>,
     /// The event under way.
     pub event: Option<ClockEventKind>,
     /// Whether the ordinary floor lies closed, with no visit's course in its
@@ -536,6 +541,7 @@ pub(crate) struct Stranded {
     /// What its body is told at the next step.
     control: SpacelingControl,
     swim: swimming::Swim,
+    shelter: shelter::Shelter,
     /// Where its feet are, and its angle from upright.
     pub feet: Vec2,
     pub angle: f32,
@@ -621,6 +627,7 @@ impl Stranded {
             spaceling,
             control: SpacelingControl::default(),
             swim: swimming::Swim::default(),
+            shelter: shelter::Shelter::default(),
             feet,
             angle,
             facing: strand.facing,
@@ -1019,6 +1026,7 @@ impl Stranded {
             }
         }
         let blocks = blocks(self.layout, around.surfaces);
+        let drier = self.better_shelter(&blocks, around);
         if self.swim(world, around, &blocks) {
             return;
         }
@@ -1040,6 +1048,9 @@ impl Stranded {
         if held && !crowded && !exposed {
             if self.off_place() {
                 self.fly(world, self.place);
+            } else if let Some(block) = drier {
+                self.shelter.moved = true;
+                self.fly(world, Place::Block(block));
             }
             return;
         }

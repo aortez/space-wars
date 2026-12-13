@@ -39,6 +39,26 @@ fn wet_supports(water: &mut WaterWorld) {
 }
 
 #[test]
+fn runoff_lookup_finds_the_right_ledge_in_each_font() {
+    let layout = Layout::new(4. / 3.);
+    for font in engine_common::ClockFont::ALL {
+        let display = DisplaySnapshot { font, ..face(8, 8) };
+        let (surfaces, water) = DigitSurfaces::new(layout, display, 0);
+        for (slot, digit) in display.digits.into_iter().enumerate() {
+            let glyph = crate::fonts::glyph(font, digit);
+            for cell in crate::fonts::guides(font).cells() {
+                let pool = &water.pools()[surfaces.pool_at(slot, cell).unwrap()];
+                let center = layout.slot_cell_center(slot, cell);
+                assert_eq!(pool.enabled(), glyph.contains(cell));
+                let spec = pool.spec();
+                assert_eq!(spec.left, f64::from(center.x - 0.4 * layout.pitch));
+                assert_eq!(spec.bed, [f64::from(center.y + 0.4 * layout.pitch); 2]);
+            }
+        }
+    }
+}
+
+#[test]
 fn every_support_matches_a_lit_rendered_cell_and_preserves_real_gaps() {
     for aspect in [4.0 / 3.0, 5.0 / 3.0, 0.6] {
         let layout = Layout::new(aspect);

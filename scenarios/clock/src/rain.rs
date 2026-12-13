@@ -100,6 +100,12 @@ impl RainEvent {
         &self.water.pools()[..self.surfaces.floor_pools]
     }
 
+    /// The two columns of runoff on a lit cell. They drain separately.
+    pub fn runoff(&self, slot: usize, cell: crate::GridCell) -> Option<&engine_water::Pool> {
+        let index = self.surfaces.pool_at(slot, cell)?;
+        self.water.pools().get(index).filter(|pool| pool.enabled())
+    }
+
     pub fn own_world(&self) -> Option<&engine_rapier::world::PhysicsWorld> {
         self.floats.as_ref().map(|f| &f.world)
     }
