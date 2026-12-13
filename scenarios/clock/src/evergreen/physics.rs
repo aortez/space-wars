@@ -82,6 +82,24 @@ impl Evergreen {
         }
     }
 
+    /// A free end must have parted from its parent and have no hinged
+    /// children. Wait for the wood to clear its former neighbours too.
+    pub(crate) fn loose_segments<'a>(
+        &'a self,
+        world: &'a PhysicsWorld,
+    ) -> impl Iterator<Item = BodyId> + 'a {
+        self.wood.iter().filter_map(move |(&id, branch)| {
+            (self.loose_wood
+                && world.piece_of(branch.body.entity) == Some(branch.body.entity.value())
+                && !world.contains_joint(branch.hinge())
+                && !self
+                    .wood
+                    .values()
+                    .any(|b| b.parent == id && world.contains_joint(b.hinge())))
+            .then_some(branch.body)
+        })
+    }
+
     /// A crow's full weight will snap an outer bough. Only offer the
     /// upright leader once it has grown a live needle fan at its tip.
     pub(crate) fn treetop(&self, world: &PhysicsWorld) -> Option<Treetop> {

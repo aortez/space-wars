@@ -1854,6 +1854,27 @@ impl ClockStrandedDeparture {
     }
 }
 
+/// An attempt to bring one fallen branch to a clear patch of floor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClockWoodStage {
+    Approaching,
+    Pulling,
+    Settling,
+    Delivered,
+    Abandoned,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockWoodTrip {
+    pub stage: ClockWoodStage,
+    pub entity: u64,
+    /// The wood's original, intended and last seen center along the floor, in mm.
+    pub from_milli: i32,
+    pub goal_milli: i32,
+    pub at_milli: i32,
+}
+
 /// A losing tank's spaceling that the hills left behind, staying on the
 /// clock for a while.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1871,6 +1892,9 @@ pub struct ClockStrandedSpaceling {
     /// The digit block it stands on or is going to: digit slot, grid column
     /// and grid row. None while it is on the floor or going there.
     pub perch: Option<[u8; 3]>,
+    /// The current or last attempt, if this visitor has found loose wood.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wood_trip: Option<ClockWoodTrip>,
     /// The flags it has planted.
     pub flags: u32,
     /// The times its jetpack has carried it to another place.

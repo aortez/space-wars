@@ -1,14 +1,12 @@
 # From loose wood to shelter
 
-A stranded spaceling finds a fallen branch, backs it under a digit and
-sets it down. If the branch catches on a stick, the spaceling can put
-the branch down, move the stick, then come back for the branch. That
-small choice is the first behavior worth looking for in Clock.
+A stranded spaceling can now bring one fallen evergreen segment to a
+clear patch of floor in [Clock](../clock.md#stranded-spaceling). A player
+can try the same grip in [Spaceling Lab](../spaceling-lab.md). Both use
+the same spaceling and hand.
 
-[Spaceling Lab](../spaceling-lab.md) now lets a player try the individual
-moves. The Clock visit and construction below are proposals for
-[#733](https://github.com/aortez/space-wars/issues/733), part of
-[#728](https://github.com/aortez/space-wars/issues/728).
+This is the first step toward [#733](https://github.com/aortez/space-wars/issues/733),
+part of [#728](https://github.com/aortez/space-wars/issues/728).
 
 ## What the hand can do
 
@@ -32,29 +30,43 @@ the hand held through all 40. These were repeatable walks through one
 layout. They suggest that the route matters even for a piece the
 spaceling can move.
 
-## First Clock visit
+## First Clock delivery
 
-1. Find a single loose segment on the ground and a dry place a short walk
-   away. Use the evergreen's current connections. A broken tip can still
-   be green, and a shed bough can still have several segments hinged
-   together. Leave rooted wood and multi-segment pieces alone on this
-   first visit.
-2. Approach one exposed end. Check the actual solid wood from the suit,
-   excluding foliage. Keep the current body and its identity throughout
-   the trip. A miss or a vanished piece ends that attempt.
-3. Grip, back up, release and watch where the wood settles. If the suit
-   pulls hard with little progress, let go and change the approach or
-   choose a different piece. After a few failures, return to ordinary
-   activity. A survival need such as reaching air takes priority.
-4. Repeat with a stick in the path. Observe whether moving the stick
-   first makes the trip possible. A trip succeeds when the same piece
-   rests at the destination after release. A failed trip should leave a
-   visible, recoverable situation.
+At the end of a pause, the visitor looks for a single loose segment at
+rest on the closed floor. It checks the hinges. A broken tip can still be
+green, and a shed bough can still have several segments joined together.
+It leaves larger pieces alone.
 
-Try a clear route, an obstruction, a knockdown and a visit without loose
-wood. Check that cleanup, rescue and removal of a tree or visitor cannot
-leave a joint behind. Compare the visit with an idle visitor on the same
-layout. Record the path, interruptions and final resting place.
+The visitor chooses the nearest clear landing, preferring a route toward
+the middle of the room. It sets a goal four meters from the wood, lands
+two meters from it and walks up to the exposed end. It grips the solid
+wood, backs up and slows down before opening its hand. The original
+piece must stay within 35 cm of the goal, nearly still on the floor, for
+half a second after release. The visitor pauses, then flies away. In an
+early trial it walked back through the delivery and pushed it toward the
+tree again.
+
+Each visitor makes at most one attempt. A lost grip, a stalled pull, a
+knockdown or a new event ends the attempt. The piece stays where physics
+leaves it. In a test with a deliberately broken tip, the visitor moved the
+260 kg segment with its foliage still attached.
+
+![A stranded spaceling takes the end of a loose segment, backs up and leaves it on the floor](../screenshots/clock/tanks-1024x768-stranded-wood-zoom.png)
+
+The close-up follows one run at 1024×768 with seed 9715, steady lamps and
+the reading held at 12:39:50. Preview Tanks, Evergreen, Snow, Snow and
+Falling in order, waiting 20 seconds after each storm. The bars broke
+branches off the trees. The visitor found its own piece and moved it
+3.93 m. The client test `tanks_a_stranded_spaceling_hauls_wood_after_falling`
+replays the sequence and saves the strip when `SPACEWARS_TANKS_ARTIFACTS`
+names a directory.
+
+## What to try next
+
+Put a movable stick in the path. Can the visitor set down the wood, clear
+the stick and return to the same piece? Compare that with trying the
+other end, or finding a different piece. Then give the destination a
+purpose by choosing a spot under a digit where the visitor shelters.
 
 ## When does a pile become shelter?
 

@@ -2227,8 +2227,22 @@ time once it has stayed 20 minutes (`time-up`), or 90 s after that if the
 time has not changed, as an unknown time does not. A resize ends its stay at
 once and takes the flag, and a restart begins with neither.
 
-**In the arena.** Its claim, `stranded`, is its body and its perch: two
-bodies with a collider each. The arena keeps that room whether or not a
+**Fallen wood.** Between events, a visitor can make one trip to a loose
+evergreen segment resting on the closed floor. It lands nearby, grips
+the wood and walks backwards toward a clear spot four meters away. Once
+it lets go, the same piece must rest near the goal for half a second.
+A stalled pull, knockdown or new event ends the attempt. The piece stays
+in the world. See [the first delivery](design/spaceling-scavenging.md#first-clock-delivery)
+for a close-up and a replay.
+
+The optional `stranded.spaceling.wood_trip` in `clock state` identifies
+the wood by `entity`. Its `stage` is `approaching`, `pulling`, `settling`,
+`delivered` or `abandoned`. The three horizontal positions `from_milli`,
+`goal_milli` and `at_milli` give the start, target and last observation
+in millimeters. The last observation stops updating when the trip ends.
+
+**In the arena.** Its claim, `stranded`, reserves a body and perch with
+one collider each, and one hand joint. The arena keeps that room whether or not a
 spaceling is there, in the duel as out of it, so the hills can always leave
 one behind, and the arena keeps a floor under it
 ([arena](#sharing-the-runs-physics-arena)). A fight cut short before its

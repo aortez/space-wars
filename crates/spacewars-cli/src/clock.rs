@@ -260,6 +260,12 @@ fn print_stranded(stranded: &engine_common::ClockStrandedState) {
             spaceling.knockdowns,
             spaceling.dodges
         );
+        if let Some(trip) = spaceling.wood_trip {
+            println!(
+                "Wood {} {:?}  from {} mm, last seen {} mm, goal {} mm",
+                trip.entity, trip.stage, trip.from_milli, trip.at_milli, trip.goal_milli,
+            );
+        }
     }
     if let Some(flag) = &stranded.flag {
         println!(

@@ -115,6 +115,7 @@ pub(super) fn render(frame: &mut RenderFrame, scene: &Scene, tick: u64, layout: 
         narrow_beam(frame, feet, descent, beam, scale, bounds);
     }
     let pose = Pose {
+        hand: spaceling.hand(),
         stride: spaceling.stride(),
         jet: spaceling.jet(),
         plant: spaceling.planting().map(|(_, raised)| raised),

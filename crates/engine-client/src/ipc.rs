@@ -1977,6 +1977,7 @@ mod tests {
                 position_milli: [0, 0],
                 facing_right: true,
                 perch: None,
+                wood_trip: None,
                 flags: 0,
                 flights: 0,
                 knockdowns: 0,
