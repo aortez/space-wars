@@ -4,7 +4,8 @@
 #
 # On x86_64 hosts with AVX2, enables `-C target-feature=+avx2` (deliberately
 # without `+fma` or `target-cpu=native`) so 8-wide C3 inference vectorizes
-# while preserving bit-exact IEEE-754 rounding with SSE2 and AArch64 NEON.
+# while preserving bit-exact IEEE-754 multiply/add rounding with portable
+# x86-64 SSE2 builds. Pass `--portable` to omit `+avx2`.
 #
 # Usage:
 #   deploy/build-garden.sh [--portable] [extra cargo build args...]
@@ -18,7 +19,7 @@ while [ "$#" -gt 0 ]; do
             shift
             ;;
         -h|--help)
-            sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         --)
@@ -30,6 +31,29 @@ while [ "$#" -gt 0 ]; do
             ;;
     esac
 done
+
+if [ "${CARGO_ENCODED_RUSTFLAGS+set}" = set ]; then
+    printf 'deploy/build-garden.sh: CARGO_ENCODED_RUSTFLAGS is set (overrides RUSTFLAGS); unset it or invoke cargo directly.\n' >&2
+    exit 2
+fi
+
+case " ${RUSTFLAGS:-} " in
+    *target-feature*|*target-cpu*)
+        printf 'deploy/build-garden.sh: inherited RUSTFLAGS sets target-cpu/target-feature (%s); unset RUSTFLAGS or invoke cargo directly.\n' "$RUSTFLAGS" >&2
+        exit 2
+        ;;
+esac
+
+if [ "$portable" -eq 0 ]; then
+    for arg in "$@"; do
+        case "$arg" in
+            --target|--target=*)
+                printf 'deploy/build-garden.sh: pass --portable when cross-compiling with --target.\n' >&2
+                exit 2
+                ;;
+        esac
+    done
+fi
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repo_root"
@@ -52,13 +76,8 @@ if [ "$portable" -eq 0 ] \
     && [ -r /proc/cpuinfo ] \
     && grep -qw avx2 /proc/cpuinfo
 then
-    case " ${RUSTFLAGS:-} " in
-        *target-feature*|*target-cpu*) ;;
-        *)
-            RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+avx2"
-            export RUSTFLAGS
-            ;;
-    esac
+    RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+avx2"
+    export RUSTFLAGS
 fi
 
 printf 'Garden build: toolchain=+%s target_dir=%s rustflags=%s\n' \

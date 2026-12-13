@@ -1014,12 +1014,15 @@ impl PolarSensor {
                         // Cast to `self.range` rather than `max_toi`: Parry's composite
                         // BVH search uses strict `< max_cost`, which would drop
                         // equal-distance compound/polyline ties before ID tie-breaking.
-                        if let Some(toi) = candidate.shape.cast_ray(
+                        // Keep `cast_ray_and_get_normal` on the generic path so
+                        // touching-boundary signed-zero hits match Parry's `intersect_ray`.
+                        if let Some(hit) = candidate.shape.cast_ray_and_get_normal(
                             &candidate.world_pose,
                             &Ray::new(origin_r, world_dir),
                             self.range,
                             true,
                         ) {
+                            let toi = hit.time_of_impact;
                             let replace = match best_hits[ray_idx] {
                                 None => true,
                                 Some((best_id, best_d, _)) => toi
@@ -1070,9 +1073,11 @@ impl PolarSensor {
     }
 }
 
-/// Exact solid ray-AABB intersection matching Parry's `Aabb::cast_local_ray`
-/// bit-for-bit, using candidate-hoisted slab offsets (`±half - local_origin`)
-/// and precomputed `inv_dir = 1.0 / dir`.
+/// Exact solid ray-AABB intersection matching Parry's `clip_aabb_line` +
+/// `ray_aabb` (`Cuboid::cast_ray_and_get_normal`) bit-for-bit — including
+/// signed-zero (`-0.0`) entry distances on touching cuboid faces — using
+/// candidate-hoisted slab offsets (`±half - local_origin`) and precomputed
+/// `inv_dir = 1.0 / dir`.
 #[inline]
 #[allow(clippy::too_many_arguments)]
 fn cast_local_cuboid_ray(
@@ -1086,8 +1091,8 @@ fn cast_local_cuboid_ray(
     inv_dir: Vector,
     max_toi: f32,
 ) -> Option<f32> {
-    let mut tmin = 0.0_f32;
-    let mut tmax = max_toi;
+    let mut tmax = f32::MAX;
+    let mut tmin = -f32::MAX;
     if dir.x == 0.0 {
         if !inside_x {
             return None;
@@ -1098,9 +1103,13 @@ fn cast_local_cuboid_ray(
         if near > far {
             std::mem::swap(&mut near, &mut far);
         }
-        tmin = tmin.max(near);
-        tmax = tmax.min(far);
-        if tmin > tmax {
+        if near > tmin {
+            tmin = near;
+        }
+        if far < tmax {
+            tmax = far;
+        }
+        if tmax < 0.0 || tmin > tmax {
             return None;
         }
     }
@@ -1114,13 +1123,23 @@ fn cast_local_cuboid_ray(
         if near > far {
             std::mem::swap(&mut near, &mut far);
         }
-        tmin = tmin.max(near);
-        tmax = tmax.min(far);
-        if tmin > tmax {
+        if near > tmin {
+            tmin = near;
+        }
+        if far < tmax {
+            tmax = far;
+        }
+        if tmax < 0.0 || tmin > tmax {
             return None;
         }
     }
-    Some(tmin)
+    if tmin < 0.0 {
+        Some(0.0)
+    } else if tmin <= max_toi {
+        Some(tmin)
+    } else {
+        None
+    }
 }
 
 /// Exact 2D Separating Axis Theorem test between a precomputed convex subcell

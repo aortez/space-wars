@@ -1058,3 +1058,105 @@ fn shared_sensor_and_observe_into_match_fresh_observations() {
         assert_eq!(reused, fresh);
     }
 }
+
+#[test]
+fn touching_cuboid_faces_preserve_signed_zero_distance_and_winner() {
+    let sensor = PolarSensor::for_body_length(0.5).unwrap();
+    let specs = [
+        (1_u64, Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)),
+        (2_u64, Vec2::new(-1.0, 0.0), Vec2::new(0.0, -1.0)),
+    ];
+    for reverse in [false, true] {
+        let mut world = PhysicsWorld::new(Default::default());
+        let order: Vec<_> = if reverse {
+            specs.into_iter().rev().collect()
+        } else {
+            specs.into_iter().collect()
+        };
+        for (id, position, _) in &order {
+            let entity = PhysicsId::new(*id);
+            let mut collider =
+                ColliderSpec::cuboid(ColliderId::new(entity, ColliderRole::PRIMARY, 0), 1.0, 1.0);
+            collider.solver_groups = CollisionGroups::NONE;
+            assert!(world.insert_body(
+                BodyId::new(entity, BodyRole::PRIMARY),
+                BodySpec {
+                    kind: BodyKind::KinematicVelocity,
+                    position: *position,
+                    can_sleep: false,
+                    ..Default::default()
+                },
+                &[collider],
+            ));
+        }
+        world.step(1.0 / 60.0);
+        for (id, _, velocity) in &order {
+            let body = BodyId::new(PhysicsId::new(*id), BodyRole::PRIMARY);
+            assert!(world.set_velocity(body, *velocity, 0.0, false));
+        }
+
+        for angle in [0.0_f32, 0.25_f32] {
+            let fast = sensor
+                .observe(&world, Vec2::ZERO, angle, PolarFilter::default())
+                .unwrap();
+            let reference =
+                brute_force_observe(&sensor, &world, Vec2::ZERO, angle, PolarFilter::default());
+            let observer = policy::Observer {
+                origin: Vec2::ZERO,
+                origin_velocity: Vec2::ZERO,
+                angle,
+                body_length: 0.5,
+            };
+            let policy_geom = observer
+                .observe(&world, &sensor, PolarFilter::default())
+                .unwrap();
+            let dist_scale = policy::DISTANCE_SCALE * observer.body_length;
+
+            // Confirm the boundary case actually exercises a signed `-0.0` entry hit.
+            assert!(
+                reference
+                    .rays
+                    .iter()
+                    .any(|r| r.distance.map(f32::to_bits) == Some((-0.0_f32).to_bits())),
+                "expected at least one -0.0 boundary hit (reverse={reverse}, angle={angle})"
+            );
+
+            for (i, ((got, ref_ray), pol_ray)) in fast
+                .rays
+                .iter()
+                .zip(&reference.rays)
+                .zip(&policy_geom.rays)
+                .enumerate()
+            {
+                assert_eq!(
+                    got.collider, ref_ray.collider,
+                    "ray {i} collider mismatch (reverse={reverse}, angle={angle})"
+                );
+                assert_eq!(
+                    got.distance.map(f32::to_bits),
+                    ref_ray.distance.map(f32::to_bits),
+                    "ray {i} distance bits mismatch (reverse={reverse}, angle={angle})"
+                );
+                assert_eq!(
+                    got.surface_velocity, ref_ray.surface_velocity,
+                    "ray {i} velocity mismatch (reverse={reverse}, angle={angle})"
+                );
+                let expected_pol =
+                    match (ref_ray.distance, ref_ray.surface_velocity, ref_ray.collider) {
+                        (Some(d), Some(v), Some(_)) => {
+                            let rv = observer.speed(v);
+                            [1.0, d / dist_scale, rv.x, rv.y]
+                        }
+                        _ => [0.0; 4],
+                    };
+                for k in 0..4 {
+                    assert_eq!(
+                        pol_ray[k].to_bits(),
+                        expected_pol[k].to_bits(),
+                        "ray {i} policy[{k}] mismatch (reverse={reverse}, angle={angle})"
+                    );
+                }
+            }
+        }
+    }
+}

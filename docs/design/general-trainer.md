@@ -168,7 +168,8 @@ inference) and from 5.96 to 7.87 episodes/s uncontended on Garden's Ryzen 7
 via [deploy/build-garden.sh](../../deploy/build-garden.sh) further brings
 throughput to 15.91 episodes/s (8.2 µs inference) on the workstation and 8.41
 episodes/s uncontended (15.7 µs inference; 5.48 vs 3.86 episodes/s under live
-12-worker SMT load) on Garden with identical tick and decision counts.
+12-worker SMT load) on Garden, with matching closed-loop observation and action
+digests across portable and AVX2 x86-64 builds.
 Episode throughput varies with the time each candidate stays alive.
 [Clock C3 benchmark](../../crates/spacewars-ai/examples/duck_c3_benchmark.rs)
 
@@ -674,8 +675,10 @@ with the toolchain that `rust-toolchain.toml` pins and CI uses, via
 [deploy/build-garden.sh](../../deploy/build-garden.sh) (which runs
 `cargo +1.89.0 build --locked --release -p engine-client -p spacewars-cli -p engine-agent`
 into `target-189` and adds `-C target-feature=+avx2` on AVX2 x86-64 hosts
-without `+fma` or `target-cpu=native` so IEEE-754 rounding stays bit-exact with
-SSE2 and AArch64 NEON; pass `--portable` to omit `+avx2`).
+without `+fma` or `target-cpu=native` so IEEE-754 multiply/add rounding stays
+bit-exact with portable x86-64 SSE2 builds; pass `--portable` to omit `+avx2`,
+and unset inherited `CARGO_ENCODED_RUSTFLAGS` or `target-cpu`/`target-feature`
+`RUSTFLAGS` so the wrapper reports exact effective flags).
 Rust 1.94.0 and 1.94.1 miscompile this recipe's score in optimized builds and
 count some exits as none. To train with a new build, stop `spacewars-x11`,
 install `engine-client`, `spacewars-cli` and `engine-agent` over the old ones
