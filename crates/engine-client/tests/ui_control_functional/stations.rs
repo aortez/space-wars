@@ -593,10 +593,22 @@ fn nes_pair(peer: &'static str) -> (FunctionalHarness, FunctionalHarness) {
     (a, b)
 }
 
-fn nes_state(h: &FunctionalHarness, expected: &str) -> UiState {
-    wait(h, |s| {
-        control_value(s, "nes.station").is_some_and(|v| v.contains(expected))
-    })
+fn nes_status(h: &FunctionalHarness, predicate: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + TRANSITION_TIMEOUT;
+    loop {
+        let response = h
+            .client
+            .request_before("status\n", request_deadline())
+            .unwrap();
+        if let Some(text) = response.lines().find_map(|line| line.strip_prefix("nes=")) {
+            let status = serde_json::from_str(text).unwrap();
+            if predicate(&status) {
+                return status;
+            }
+        }
+        assert!(Instant::now() < deadline, "NES timed out. {response}");
+        thread::sleep(POLL_INTERVAL);
+    }
 }
 
 #[test]
@@ -604,12 +616,9 @@ fn nes_state(h: &FunctionalHarness, expected: &str) -> UiState {
 fn nes_two_clients_play_pause_and_repair_a_divergence() {
     use spacewars_control::{InputButton, InputPressRequest};
     let (mut a, mut b) = nes_pair("NesPeer");
-    for (client, role) in [(&a, "P1"), (&b, "P2")] {
-        let s = wait(client, |s| {
-            control_value(s, "nes.station")
-                .is_some_and(|v| v.starts_with(role) && !v.contains("delay=0"))
-        });
-        assert!(s.error.is_none());
+    for (client, role) in [(&a, 1), (&b, 2)] {
+        let s = nes_status(client, |s| s["player"] == role && s["delay"] != 0);
+        assert!(matches!(s["delay"].as_u64(), Some(2 | 3)));
     }
     for (client, button) in [
         (&a, InputButton::East),
@@ -626,28 +635,16 @@ fn nes_two_clients_play_pause_and_repair_a_divergence() {
     }
     let s = b.state();
     b.pause_guarded(&s);
-    nes_state(&a, "Paused at the other station");
+    nes_status(&a, |s| s["message"] == "Paused at the other station");
     let pause = wait(&b, |s| s.screen == UiScreen::PauseMain);
     b.activate_guarded("pause.resume", &pause);
-    let first = nes_state(&a, "check=240=");
-    let second = nes_state(&b, "check=240=");
-    let check = |s: &UiState| {
-        control_value(s, "nes.station")
-            .unwrap()
-            .split_whitespace()
-            .nth(2)
-            .unwrap()
-            .to_owned()
-    };
-    assert_eq!(check(&first), check(&second));
-    if cfg!(debug_assertions) && lan().is_none() {
-        for s in [&first, &second] {
-            assert!(
-                control_value(s, "nes.station")
-                    .unwrap()
-                    .contains("resyncs=1")
-            );
-        }
+    let checked = |s: &Value| s["last_check"][0] == 240;
+    let first = nes_status(&a, checked);
+    let second = nes_status(&b, checked);
+    assert_eq!(first["last_check"], second["last_check"]);
+    let repairs = u32::from(cfg!(debug_assertions) && lan().is_none());
+    for s in [first, second] {
+        assert_eq!(s["resyncs"], repairs);
     }
     a.terminate_child();
     wait(&b, |s| s.error.is_some());

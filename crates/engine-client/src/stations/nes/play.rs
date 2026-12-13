@@ -14,7 +14,7 @@ const CHUNK: usize = 384;
 const TIMEOUT: Duration = Duration::from_secs(6);
 const CLOSED: &str = "The other station left the NES game.";
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Status {
     pub message: String,
     pub player: u8,
@@ -120,6 +120,9 @@ impl Game {
         if let Some(delay) = link.poll(now, self.inputs.as_mut())? {
             self.channel.send(Control::Ready { delay })?;
         }
+        // The remote hash can arrive a few frames before our checkpoint.
+        // Finish that comparison before consuming an already queued save.
+        self.barrier.ready(&self.channel, state, &mut self.status)?;
         for _ in 0..16 {
             match self.channel.from_peer.try_recv() {
                 Err(async_channel::TryRecvError::Empty) => break,
@@ -222,7 +225,7 @@ impl Barrier {
                     && frame.is_multiple_of(CHECK)
                     && frame >= status.frame
                     && frame <= status.frame + 4
-                    && !status.last_check.is_some_and(|(n, _)| n == frame) =>
+                    && status.last_check.is_none_or(|(n, _)| n != frame) =>
             {
                 self.remote = Some((frame, value));
             }

@@ -21,7 +21,6 @@ pub(super) struct Transport {
     round_trips: [Option<Duration>; PROBES],
     next_probe: Instant,
     pub proposed: Option<u8>,
-    pub last_seen: Instant,
     last_sample: Option<(u64, Instant)>,
 }
 
@@ -33,7 +32,6 @@ impl Transport {
             round_trips: [None; PROBES],
             next_probe: now,
             proposed: None,
-            last_seen: now,
             last_sample: None,
         }
     }
@@ -98,7 +96,6 @@ impl Transport {
                 }
                 _ => continue,
             }
-            self.last_seen = now;
         }
         if self.proposed.is_none() && now >= self.next_probe {
             if self.sent.len() < PROBES {

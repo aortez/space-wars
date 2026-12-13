@@ -758,6 +758,16 @@ fn handle_request(
         }
         ControlCommand::Status => {
             let mut diagnostics = window.get_runtime_diagnostics().to_string();
+            // Changing checkpoints must not invalidate a guarded controller press.
+            if !window.get_launcher_visible()
+                && !window.get_launcher_busy()
+                && let Some(status) = scenario_controls.borrow().nes_status()
+            {
+                diagnostics.push_str("\nnes=");
+                diagnostics.push_str(
+                    &serde_json::to_string(status).expect("bounded NES status serializes"),
+                );
+            }
             if !window.get_launcher_visible()
                 && !window.get_launcher_busy()
                 && let Some(status) = scenario_controls.borrow().pizza_status()
@@ -1665,7 +1675,7 @@ fn ui_state(
         }
         _ => (Vec::new(), None),
     };
-    let mut inventory = inventory_for_screen(
+    let inventory = inventory_for_screen(
         screen,
         &UiInventoryContext {
             updates_controls: crate::updates::inventory(window),
@@ -1785,12 +1795,6 @@ fn ui_state(
         },
     );
 
-    if screen == UiScreen::Gameplay && !window.get_nes_report().is_empty() {
-        inventory.controls.push(
-            spacewars_control::UiControl::new("nes.station", "NES station", false)
-                .with_value(window.get_nes_report().to_string()),
-        );
-    }
     Ok(tracker.observe(UiStateObservation {
         screen,
         active_scenario: runtime.active_scenario,

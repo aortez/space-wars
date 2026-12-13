@@ -993,6 +993,9 @@ fn run_linked<C: RealtimeNesCore>(
             request.controllers[0],
             guard.is_none(),
         )?;
+        if let Some(audio) = &shared.audio {
+            audio.set_link_waiting(result.is_none());
+        }
         if let Some(input) = result {
             if waiting {
                 // Never race through a backlog after a stall or pause.
