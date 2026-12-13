@@ -148,9 +148,9 @@ pub(super) fn run(
             let mut stats = [Stats::default(); 2];
             for (i, r) in cached.iter_mut().enumerate() {
                 stats[i] = r.draw_with_mode(plan, Mode::RetainedCulled)?.mesh.retained;
-                if stats[i].entries > 128
-                    || stats[i].bytes > 16 * 1024 * 1024
-                    || stats[i].probation_entries > 128
+                if stats[i].entries > crate::gpu_scene::retained::MAX_ENTRIES
+                    || stats[i].bytes > crate::gpu_scene::retained::MAX_BYTES
+                    || stats[i].probation_entries > crate::gpu_scene::retained::MAX_PROBATION
                 {
                     return Err(format!("admission bounds exceeded {name} frame={index}").into());
                 }

@@ -256,7 +256,9 @@ fn validate(v: Viewport) -> Result<(), Error> {
                     return Err("encoding instrumentation changed mesh geometry/order".into());
                 }
                 for c in [plain.stats, detailed.stats] {
-                    if c.entries > 128 || c.bytes > 16 * 1024 * 1024 {
+                    if c.entries > crate::gpu_scene::retained::MAX_ENTRIES
+                        || c.bytes > crate::gpu_scene::retained::MAX_BYTES
+                    {
                         return Err("encoding profile exceeded cache budget".into());
                     }
                 }

@@ -16,9 +16,19 @@ use std::{
     time::Instant,
 };
 
-const MAX_ENTRIES: usize = 128;
-const MAX_BYTES: usize = 16 * 1024 * 1024;
-const MAX_PROBATION: usize = 128;
+pub(crate) const MAX_ENTRIES: usize = 512;
+pub(crate) const MAX_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_PROBATION: usize = 512;
+// Preserve the historical 128-entry / 16 MiB envelope for Policy::HybridPaced
+// so churn probes continue exercising paced eviction under their original limit.
+const PACED_MAX_ENTRIES: usize = 128;
+const PACED_MAX_BYTES: usize = 16 * 1024 * 1024;
+// Spread settled-view exact promotions across frames while the zoom template is
+// already cached, avoiding single-frame stalls on zoomed-in settles. Chunks
+// with many guarded pieces promote immediately because deferring them keeps
+// expensive fallback strokes running on every view each frame.
+const MAX_PROMOTIONS_PER_FRAME: usize = 12;
+const GUARDED_PROMOTION_BYPASS: usize = 12;
 const SETTLED_FRAMES: u8 = 3;
 // Deterministic admission work, shared by all views in one frame. Squared
 // edge counts include the scalable builder's pairwise shape validation. This
@@ -55,6 +65,22 @@ impl Policy {
             _ => true,
         }
     }
+    pub(crate) fn max_entries(self) -> usize {
+        if self == Self::HybridPaced {
+            PACED_MAX_ENTRIES
+        } else {
+            MAX_ENTRIES
+        }
+    }
+
+    pub(crate) fn max_bytes(self) -> usize {
+        if self == Self::HybridPaced {
+            PACED_MAX_BYTES
+        } else {
+            MAX_BYTES
+        }
+    }
+
     fn hybrid(self) -> bool {
         matches!(
             self,
@@ -311,11 +337,14 @@ pub(crate) struct Cache {
     admission: AdmissionMode,
     frame: u64,
     precise_outlines: bool,
-    paced: bool,
+    // Admission work-budget pacing for Policy::HybridPaced, distinct from the
+    // exact-promotion budget (MAX_PROMOTIONS_PER_FRAME) used by hybrid modes.
+    admission_paced: bool,
     memoized: bool,
     culling: bool,
     visible_spans: Vec<super::visibility::Span>,
     frame_work: usize,
+    frame_promotions: usize,
     work_limit: usize,
     pub stats: Stats,
 }
@@ -334,11 +363,12 @@ impl Default for Cache {
             admission: AdmissionMode::default(),
             frame: 0,
             precise_outlines: false,
-            paced: false,
+            admission_paced: false,
             memoized: false,
             culling: false,
             visible_spans: Vec::new(),
             frame_work: 0,
+            frame_promotions: 0,
             work_limit: ADMISSION_WORK_LIMIT,
             stats: Stats::default(),
         }
@@ -360,6 +390,23 @@ impl Cache {
     pub fn begin_frame(&mut self) {
         self.frame += 1;
         self.frame_work = 0;
+        self.frame_promotions = 0;
+    }
+
+    fn effective_max_entries(&self) -> usize {
+        if self.admission_paced {
+            self.max_entries.min(Policy::HybridPaced.max_entries())
+        } else {
+            self.max_entries
+        }
+    }
+
+    fn effective_max_bytes(&self) -> usize {
+        if self.admission_paced {
+            self.max_bytes.min(Policy::HybridPaced.max_bytes())
+        } else {
+            self.max_bytes
+        }
     }
 
     pub(crate) fn rebuild(
@@ -437,7 +484,7 @@ impl Cache {
         let mut profile = EncodeProfile::default();
         self.stats = Stats::default();
         output.clear();
-        self.paced = policy == Policy::HybridPaced;
+        self.admission_paced = policy == Policy::HybridPaced;
         let culling = policy == Policy::HybridCulled;
         let clip = clip.unwrap_or(super::presentation::Clip {
             x: 0,
@@ -698,9 +745,18 @@ impl Cache {
             identity: Arc::as_ptr(&p.definition) as usize,
             scale: p.scale.to_bits(),
         };
+        let zoom_key = Key {
+            identity: exact.identity,
+            scale: 0,
+        };
         if let Some(entry) = self.entries.get_mut(&exact) {
             self.clock += 1;
             entry.used = self.clock;
+            // Keep the companion zoom template warm while this chunk is live so
+            // dead chunks evict before a live chunk's zoom template does.
+            if let Some(zoom) = self.entries.get_mut(&zoom_key) {
+                zoom.used = self.clock;
+            }
             self.stats.hits += 1;
             self.stats.hybrid_exact_groups += 1;
             return Ok(Some(exact));
@@ -715,7 +771,23 @@ impl Cache {
             AdmissionMode::Settled => self.observe_settled(exact, &p.definition),
         };
         if repeated {
-            if let Some(key) = self.resolve_kind(p, policy)? {
+            // Pace exact promotions when the reusable zoom template is already
+            // resident and has few guarded pieces at this scale. Chunks with
+            // many guarded pieces promote immediately so zoomed-out settles do
+            // not pay multi-frame fallback stroke stalls.
+            let defer_promotion = !self.admission_paced
+                && self.frame_promotions >= MAX_PROMOTIONS_PER_FRAME
+                && self
+                    .entries
+                    .get(&zoom_key)
+                    .and_then(|entry| entry.scalable.as_ref())
+                    .is_some_and(|mesh| {
+                        mesh.guarded_piece_count(p.scale) < GUARDED_PROMOTION_BYPASS
+                    });
+            if defer_promotion {
+                self.stats.deferred += 1;
+            } else if let Some(key) = self.resolve_kind(p, policy)? {
+                self.frame_promotions += 1;
                 self.stats.hybrid_exact_groups += 1;
                 return Ok(Some(key));
             }
@@ -768,7 +840,9 @@ impl Cache {
         {
             self.stats.scale_misses += 1;
         }
-        if self.max_entries == 0 || p.definition.payload_bytes() > self.max_bytes {
+        if self.effective_max_entries() == 0
+            || p.definition.payload_bytes() > self.effective_max_bytes()
+        {
             self.stats.fallbacks += 1;
             return Ok(None);
         }
@@ -782,7 +856,7 @@ impl Cache {
             .iter()
             .map(|p| p.points.len().pow(2))
             .sum();
-        if self.paced {
+        if self.admission_paced {
             // Allow one indivisible oversized group in an otherwise unused
             // frame so size alone cannot exclude it. Draw-order scheduling is
             // not a fairness or deadline guarantee under sustained churn.
@@ -829,19 +903,6 @@ impl Cache {
         self.scratch.clear();
         let mut promoted = false;
         if scalable.is_none() {
-            let draws = || {
-                p.definition.polygons().iter().map(|polygon| Draw {
-                    shape: Shape::Polygon(
-                        polygon
-                            .points
-                            .iter()
-                            .map(|v| RenderPoint::new(v.x * p.scale, -v.y * p.scale))
-                            .collect(),
-                    ),
-                    fill: polygon.fill.map(|f| f.color),
-                    stroke: polygon.stroke,
-                })
-            };
             // Promote from the reusable template when available. Rebuild only
             // guarded pieces, in scaled local coordinates so later rigid motion
             // does not become part of the exact-scale key.
@@ -855,21 +916,30 @@ impl Cache {
                     .get(&zoom_key)
                     .and_then(|e| e.scalable.as_ref())
             {
-                mesh.append(
-                    &Placement {
-                        first: 0,
-                        definition: p.definition.clone(),
-                        scale: p.scale,
-                        angle: 0.,
-                        translation: RenderPoint::ZERO,
-                        unprojected: None,
-                    },
-                    &draws().collect::<Vec<_>>(),
-                    &mut self.scratch,
-                )?;
+                mesh.append_for_promotion(&p.definition, p.scale, &mut self.scratch)?;
+                if let Some(zoom) = self.entries.get_mut(&zoom_key) {
+                    zoom.used = self.clock;
+                }
                 promoted = true;
             } else {
-                for draw in draws() {
+                let mut draw = Draw {
+                    shape: Shape::Polygon(Vec::new()),
+                    fill: None,
+                    stroke: None,
+                };
+                for polygon in p.definition.polygons() {
+                    let Shape::Polygon(points) = &mut draw.shape else {
+                        unreachable!();
+                    };
+                    points.clear();
+                    points.extend(
+                        polygon
+                            .points
+                            .iter()
+                            .map(|v| RenderPoint::new(v.x * p.scale, -v.y * p.scale)),
+                    );
+                    draw.fill = polygon.fill.map(|f| f.color);
+                    draw.stroke = polygon.stroke;
                     self.scratch.append_draw(&draw)?;
                 }
             }
@@ -888,11 +958,13 @@ impl Cache {
             + scalable.as_ref().map_or(0, |mesh| mesh.bytes())
             + self.scratch.buffers.vertices.len() * std::mem::size_of::<Vertex>()
             + self.scratch.buffers.indices.len() * 4;
-        if bytes > self.max_bytes {
+        let max_entries = self.effective_max_entries();
+        let max_bytes = self.effective_max_bytes();
+        if bytes > max_bytes {
             self.stats.fallbacks += 1;
             return Ok(None);
         }
-        while self.entries.len() >= self.max_entries || self.bytes + bytes > self.max_bytes {
+        while self.entries.len() >= max_entries || self.bytes + bytes > max_bytes {
             let victim = *self.entries.iter().min_by_key(|(_, e)| e.used).unwrap().0;
             self.bytes -= self.entries.remove(&victim).unwrap().bytes;
             self.stats.evictions += 1;
@@ -2557,5 +2629,311 @@ mod tests {
             .unwrap();
         assert_eq!(cache.stats.hits, 1);
         assert_eq!(cache.stats.build_work, 0);
+    }
+
+    #[test]
+    fn large_planet_zoom_and_exact_entries_coexist_without_eviction() {
+        let mut cache = Cache::default();
+        cache.set_admission(AdmissionMode::Settled);
+        let mut out = MeshBuilder::default();
+        let defs: Vec<_> = (0..125)
+            .map(|i| {
+                let c = RenderColor::rgba((i % 250) as f32 / 255., 0.4, 0.7, 1.);
+                source(c)
+            })
+            .collect();
+        let make_scene = |scale: f32| {
+            let mut draws = Vec::new();
+            let mut groups = Vec::new();
+            for (i, def) in defs.iter().enumerate() {
+                let mut p = placement(def.clone());
+                p.first = draws.len();
+                p.scale = scale;
+                p.translation = RenderPoint::new(i as f32 * 0.5, 20.);
+                let s = scene(&p);
+                draws.extend(s.draws);
+                groups.push(p);
+            }
+            (
+                Scene {
+                    width: 100,
+                    height: 100,
+                    draws,
+                    reuse: Vec::new(),
+                    retained: Vec::new(),
+                },
+                groups,
+            )
+        };
+        let (settled_scene, settled_groups) = make_scene(2.0);
+        // Warm zoom templates, settle for 3 frames, then promote across frames.
+        let frames_needed =
+            usize::from(SETTLED_FRAMES) + 125_usize.div_ceil(MAX_PROMOTIONS_PER_FRAME);
+        for frame in 0..frames_needed {
+            cache.begin_frame();
+            cache
+                .rebuild(
+                    &settled_scene,
+                    &settled_groups,
+                    &mut out,
+                    Policy::HybridCulled,
+                )
+                .unwrap();
+            assert_eq!(cache.stats.evictions, 0);
+            assert!(cache.stats.promotions <= MAX_PROMOTIONS_PER_FRAME as u64);
+            if frame >= usize::from(SETTLED_FRAMES) - 1 && cache.stats.exact_entries < 125 {
+                assert!(cache.stats.promotions > 0);
+            }
+        }
+        assert_eq!(cache.stats.zoom_entries, 125);
+        assert_eq!(cache.stats.exact_entries, 125);
+        // Re-zooming immediately reuses every zoom template without rebuilding.
+        let (zoom_scene, zoom_groups) = make_scene(2.5);
+        cache.begin_frame();
+        cache
+            .rebuild(&zoom_scene, &zoom_groups, &mut out, Policy::HybridCulled)
+            .unwrap();
+        assert_eq!(cache.stats.admissions, 0);
+        assert_eq!(cache.stats.evictions, 0);
+        assert_eq!(cache.stats.hybrid_zoom_groups, 125);
+        assert_eq!(cache.stats.hits, 125);
+    }
+
+    #[test]
+    fn promotion_burst_is_paced_per_frame_and_keeps_triangles_within_rounding() {
+        let mut ranges = Cache::default();
+        let mut culled = Cache::default();
+        ranges.set_admission(AdmissionMode::Settled);
+        culled.set_admission(AdmissionMode::Settled);
+        let mut out_ranges = MeshBuilder::default();
+        let mut out_culled = MeshBuilder::default();
+        let mut normal_polys = Vec::new();
+        for i in 0..20 {
+            let x = i as f32 * 4.0;
+            normal_polys.push(RenderPolygon {
+                points: vec![
+                    RenderPoint::new(x, 0.0),
+                    RenderPoint::new(x + 2.0, 0.0),
+                    RenderPoint::new(x + 2.0, 2.0),
+                    RenderPoint::new(x, 2.0),
+                ],
+                fill: Some(Fill::new(RenderColor::rgba(0.2, 0.4, 0.6, 1.0))),
+                stroke: Some(Stroke::new(RenderColor::rgba(0.2, 0.4, 0.6, 1.0), 0.75)),
+            });
+        }
+        let defs: Vec<_> = (0..30)
+            .map(|_| Arc::new(Definition::new(normal_polys.clone()).unwrap()))
+            .collect();
+        let make_scene = |scale: f32| {
+            let mut draws = Vec::new();
+            let mut groups = Vec::new();
+            for def in &defs {
+                let mut p = placement(def.clone());
+                p.first = draws.len();
+                p.scale = scale;
+                p.angle = 0.0;
+                p.translation = RenderPoint::ZERO;
+                let s = scene(&p);
+                draws.extend(s.draws);
+                groups.push(p);
+            }
+            (
+                Scene {
+                    width: 100,
+                    height: 100,
+                    draws,
+                    reuse: Vec::new(),
+                    retained: Vec::new(),
+                },
+                groups,
+            )
+        };
+        // Zoomed-in scale (< GUARDED_PROMOTION_BYPASS guarded parts): paced per
+        // frame. Unrotated and unmoved, the exact entries' vertices are the
+        // template's, bit for bit.
+        let (s, groups) = make_scene(4.0);
+        let mut baseline_verts = None;
+        let mut baseline_indices = None;
+        let mut saw_deferred = false;
+        let rounds = usize::from(SETTLED_FRAMES) + 30_usize.div_ceil(MAX_PROMOTIONS_PER_FRAME);
+        for _ in 0..rounds {
+            ranges.begin_frame();
+            culled.begin_frame();
+            ranges
+                .rebuild(&s, &groups, &mut out_ranges, Policy::HybridRanges)
+                .unwrap();
+            culled
+                .rebuild(&s, &groups, &mut out_culled, Policy::HybridCulled)
+                .unwrap();
+            assert_eq!(ranges.stats.promotions, culled.stats.promotions);
+            assert!(culled.stats.promotions <= MAX_PROMOTIONS_PER_FRAME as u64);
+            saw_deferred |= culled.stats.deferred > 0;
+            if let Some((bv, bi)) = baseline_verts.as_ref().zip(baseline_indices.as_ref()) {
+                assert_eq!(&out_ranges.buffers.vertices, bv);
+                assert_eq!(&out_ranges.buffers.indices, bi);
+            } else {
+                baseline_verts = Some(out_ranges.buffers.vertices.clone());
+                baseline_indices = Some(out_ranges.buffers.indices.clone());
+            }
+        }
+        assert!(saw_deferred);
+        assert_eq!(culled.stats.exact_entries, 30);
+        assert_eq!(culled.stats.zoom_entries, 30);
+        assert_eq!(culled.stats.hybrid_exact_groups, 30);
+
+        // Rotated and moved, an exact entry tessellates its guarded pieces in
+        // scaled local space and then turns and moves them, while the template
+        // draws them from their screen-space draws. Their vertices may then
+        // differ by rounding, so every frame's triangles must match the first
+        // frame's within a hundredth of a pixel, with the same colors. Each
+        // chunk has 4 small squares, guarded at this scale.
+        const TOLERANCE: f32 = 0.01;
+        let mut mixed_polys = normal_polys[..6].to_vec();
+        for i in 0..4 {
+            let x = i as f32 * 3.0 + 0.5;
+            mixed_polys.push(RenderPolygon {
+                points: vec![
+                    RenderPoint::new(x, 3.0),
+                    RenderPoint::new(x + 0.5, 3.0),
+                    RenderPoint::new(x + 0.5, 3.5),
+                    RenderPoint::new(x, 3.5),
+                ],
+                fill: Some(Fill::new(RenderColor::RED)),
+                stroke: Some(Stroke::new(RenderColor::RED, 1.0)),
+            });
+        }
+        let mixed_defs: Vec<_> = (0..15)
+            .map(|_| Arc::new(Definition::new(mixed_polys.clone()).unwrap()))
+            .collect();
+        let mut mixed_draws = Vec::new();
+        let mut mixed_groups = Vec::new();
+        for def in &mixed_defs {
+            let mut p = placement(def.clone());
+            p.first = mixed_draws.len();
+            p.scale = 1.5;
+            p.angle = 0.7;
+            p.translation = RenderPoint::new(50.3, 49.7);
+            mixed_draws.extend(scene(&p).draws);
+            mixed_groups.push(p);
+        }
+        let mixed_scene = Scene {
+            width: 100,
+            height: 100,
+            draws: mixed_draws,
+            reuse: Vec::new(),
+            retained: Vec::new(),
+        };
+        let key = |t: &[[f32; 6]; 3]| (t[0][0] + t[1][0] + t[2][0]) / 3.0;
+        let triangles = |out: &MeshBuilder| {
+            let mut triangles: Vec<[[f32; 6]; 3]> = out
+                .buffers
+                .indices
+                .chunks_exact(3)
+                .map(|t| [0, 1, 2].map(|i| out.buffers.vertices[t[i] as usize]))
+                .collect();
+            triangles.sort_by(|a, b| key(a).total_cmp(&key(b)));
+            triangles
+        };
+        let close = |a: &[[f32; 6]; 3], b: &[[f32; 6]; 3]| {
+            a.iter().all(|p| {
+                b.iter().any(|q| {
+                    (p[0] - q[0]).abs() <= TOLERANCE
+                        && (p[1] - q[1]).abs() <= TOLERANCE
+                        && p[2..] == q[2..]
+                })
+            })
+        };
+        let mut mixed_cache = Cache::default();
+        mixed_cache.set_admission(AdmissionMode::Settled);
+        let mut first_frame: Option<Vec<[[f32; 6]; 3]>> = None;
+        let mut saw_guarded = false;
+        let mut saw_deferred = false;
+        let rounds = usize::from(SETTLED_FRAMES) + 15_usize.div_ceil(MAX_PROMOTIONS_PER_FRAME);
+        for _ in 0..rounds {
+            mixed_cache.begin_frame();
+            mixed_cache
+                .rebuild(
+                    &mixed_scene,
+                    &mixed_groups,
+                    &mut out_ranges,
+                    Policy::HybridRanges,
+                )
+                .unwrap();
+            assert!(mixed_cache.stats.promotions <= MAX_PROMOTIONS_PER_FRAME as u64);
+            saw_guarded |= mixed_cache.stats.zoom_fallback_polygons > 0;
+            saw_deferred |= mixed_cache.stats.deferred > 0;
+            let frame = triangles(&out_ranges);
+            if let Some(first) = &first_frame {
+                assert_eq!(frame.len(), first.len());
+                for t in &frame {
+                    let start = first.partition_point(|u| key(u) < key(t) - TOLERANCE);
+                    assert!(
+                        first[start..]
+                            .iter()
+                            .take_while(|u| key(u) <= key(t) + TOLERANCE)
+                            .any(|u| close(t, u))
+                    );
+                }
+            } else {
+                first_frame = Some(frame);
+            }
+        }
+        assert!(saw_guarded && saw_deferred);
+        assert_eq!(mixed_cache.stats.exact_entries, 15);
+        assert_eq!(mixed_cache.stats.hybrid_exact_groups, 15);
+
+        // Zoomed-out scale with many guarded strokes bypasses pacing so heavy
+        // fallback bursts clear immediately once settled.
+        let mut guarded_polys = Vec::new();
+        for i in 0..(GUARDED_PROMOTION_BYPASS + 4) {
+            let x = i as f32 * 2.0;
+            guarded_polys.push(RenderPolygon {
+                points: vec![
+                    RenderPoint::new(x, 0.0),
+                    RenderPoint::new(x + 0.5, 0.0),
+                    RenderPoint::new(x + 0.5, 0.5),
+                    RenderPoint::new(x, 0.5),
+                ],
+                fill: Some(Fill::new(RenderColor::RED)),
+                stroke: Some(Stroke::new(RenderColor::RED, 1.0)),
+            });
+        }
+        let heavy_defs: Vec<_> = (0..20)
+            .map(|_| Arc::new(Definition::new(guarded_polys.clone()).unwrap()))
+            .collect();
+        let mut heavy_draws = Vec::new();
+        let mut heavy_groups = Vec::new();
+        for def in &heavy_defs {
+            let mut p = placement(def.clone());
+            p.first = heavy_draws.len();
+            p.scale = 0.25;
+            p.angle = 0.0;
+            p.translation = RenderPoint::ZERO;
+            let s = scene(&p);
+            heavy_draws.extend(s.draws);
+            heavy_groups.push(p);
+        }
+        let heavy_scene = Scene {
+            width: 100,
+            height: 100,
+            draws: heavy_draws,
+            reuse: Vec::new(),
+            retained: Vec::new(),
+        };
+        let mut heavy_cache = Cache::default();
+        heavy_cache.set_admission(AdmissionMode::Settled);
+        for _ in 0..SETTLED_FRAMES {
+            heavy_cache.begin_frame();
+            heavy_cache
+                .rebuild(
+                    &heavy_scene,
+                    &heavy_groups,
+                    &mut out_culled,
+                    Policy::HybridCulled,
+                )
+                .unwrap();
+        }
+        assert_eq!(heavy_cache.stats.promotions, 20);
+        assert_eq!(heavy_cache.stats.deferred, 0);
     }
 }

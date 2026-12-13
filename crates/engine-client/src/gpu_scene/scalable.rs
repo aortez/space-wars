@@ -4,10 +4,10 @@
 use super::{
     encode_profile::{EncodeProfile, elapsed as profile_elapsed, started as profile_started},
     mesh::{MAX_INDICES, MAX_VERTICES, MeshBuilder},
-    plan::Draw,
+    plan::{Draw, Shape},
     retained::{Definition, Placement, ProjectedDraw},
 };
-use engine_common::{RenderColor, RenderPolygon};
+use engine_common::{RenderColor, RenderPoint, RenderPolygon};
 use lyon_tessellation::{
     BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex, LineCap, LineJoin,
     StrokeOptions, StrokeTessellator, StrokeVertex, VertexBuffers,
@@ -166,6 +166,14 @@ impl Mesh {
         &self.buffers.vertices
     }
 
+    /// Number of parts whose fill or stroke falls back at `scale`.
+    pub(super) fn guarded_piece_count(&self, scale: f32) -> usize {
+        self.parts
+            .iter()
+            .filter(|part| scale < part.fill.minimum_scale || scale < part.stroke.minimum_scale)
+            .count()
+    }
+
     /// Same per-piece safety gates and painter order as CPU expansion, but
     /// append atlas references instead of transforming/copying cached vertices.
     pub(super) fn append_resident(
@@ -272,15 +280,85 @@ impl Mesh {
             .collect();
     }
 
-    /// Returns reused/fallback polygon counts. Unsupported and too-small parts
-    /// use their authoritative projected Draw, interleaved in source order.
-    pub(super) fn append(
+    /// Expands reusable pieces at `(scale, angle = 0, translation = 0)` and
+    /// tessellates only guarded pieces from scaled local points, reusing one
+    /// draw buffer instead of materializing every polygon upfront.
+    pub(super) fn append_for_promotion(
         &self,
-        placement: &Placement,
-        draws: &[Draw],
+        definition: &std::sync::Arc<Definition>,
+        scale: f32,
         output: &mut MeshBuilder,
-    ) -> Result<Counts, String> {
-        self.append_inner::<false, false>(placement, draws, output, &mut EncodeProfile::default())
+    ) -> Result<(), String> {
+        let placement = Placement {
+            first: 0,
+            definition: definition.clone(),
+            scale,
+            angle: 0.,
+            translation: RenderPoint::ZERO,
+            unprojected: None,
+        };
+        let sc = placement.angle.sin_cos();
+        let mut profile = EncodeProfile::default();
+        let mut pending: Option<Piece> = None;
+        let mut draw = Draw {
+            shape: Shape::Polygon(Vec::new()),
+            fill: None,
+            stroke: None,
+        };
+        for (part_index, part) in self.parts.iter().enumerate().take(definition.len()) {
+            let polygon = &definition.polygons()[part_index];
+            let fill_style = polygon.fill.map(|f| f.color);
+            let stroke_style = polygon.stroke;
+            let mut prepared = false;
+            for (piece, fill) in [(&part.fill, true), (&part.stroke, false)] {
+                if (fill && fill_style.is_none()) || (!fill && stroke_style.is_none()) {
+                    continue;
+                }
+                if scale < piece.minimum_scale {
+                    if let Some(range) = pending.take() {
+                        self.expand::<false>(&range, &placement, sc, output, &mut profile)?;
+                    }
+                    if !prepared {
+                        let Shape::Polygon(points) = &mut draw.shape else {
+                            unreachable!();
+                        };
+                        points.clear();
+                        points.extend(
+                            polygon
+                                .points
+                                .iter()
+                                .map(|v| RenderPoint::new(v.x * scale, -v.y * scale)),
+                        );
+                        draw.fill = fill_style;
+                        draw.stroke = stroke_style;
+                        prepared = true;
+                    }
+                    output.append_draw_with_styles(
+                        &draw,
+                        if fill { draw.fill } else { None },
+                        if fill { None } else { draw.stroke },
+                    )?;
+                    continue;
+                }
+                if let Some(range) = &mut pending {
+                    if range.vertices.end == piece.vertices.start
+                        && range.indices.end == piece.indices.start
+                    {
+                        range.vertices.end = piece.vertices.end;
+                        range.indices.end = piece.indices.end;
+                    } else {
+                        self.expand::<false>(range, &placement, sc, output, &mut profile)?;
+                        *range = piece.clone();
+                    }
+                } else {
+                    pending = Some(piece.clone());
+                }
+            }
+        }
+        if let Some(range) = pending {
+            self.expand::<false>(&range, &placement, sc, output, &mut profile)?;
+        }
+        Ok(())
     }
 
     pub(super) fn append_inner<const PROFILE: bool, const RANGES: bool>(

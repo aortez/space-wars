@@ -218,8 +218,8 @@ fn block(
         let (slots, capacity) = r.stream_usage();
         if slots > streaming::MAX_SLOTS
             || capacity > streaming::MAX_BYTES + 36_000_000
-            || output.mesh.retained.entries > 128
-            || output.mesh.retained.bytes > 16 * 1024 * 1024
+            || output.mesh.retained.entries > crate::gpu_scene::retained::MAX_ENTRIES
+            || output.mesh.retained.bytes > crate::gpu_scene::retained::MAX_BYTES
             || output.mesh.submission.0.iter().any(|d| !d.is_zero())
         {
             return Err("queued stream bounds or disabled-clock invariant failed".into());

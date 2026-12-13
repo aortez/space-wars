@@ -201,7 +201,9 @@ impl<'a> Validation<'a> {
                 )
                 .into());
             }
-            if s.entries > 128 || s.bytes > 16 * 1024 * 1024 {
+            if s.entries > crate::gpu_scene::retained::MAX_ENTRIES
+                || s.bytes > crate::gpu_scene::retained::MAX_BYTES
+            {
                 return Err("retained cache budget exceeded".into());
             }
             stats[i] = decisions(s);
