@@ -11,14 +11,17 @@ use engine_gravity::{
 use engine_rapier::{
     rover::{BumpSpec, PlanetAssembly, PlanetSpec},
     spaceling::{SpacelingAssembly, SpacelingControl, SpacelingSnapshot, SpacelingSpec},
-    world::{PhysicsId, PhysicsWorld, PhysicsWorldConfig},
+    world::{ColliderId, PhysicsId, PhysicsWorld, PhysicsWorldConfig},
 };
 
 mod render;
+mod wood;
+use wood::WOOD;
 
 pub const FIXED_HZ: u32 = 60;
 const CONTROL_V1: u32 = 1;
 const CONTROL_V2: u32 = 2;
+const CONTROL_V3: u32 = 3;
 const PLANET_ID: PhysicsId = PhysicsId::new(1);
 const SPACELING_ID: PhysicsId = PhysicsId::new(2);
 const PLANET_RADIUS: f32 = 20.0;
@@ -63,9 +66,12 @@ pub struct SpacelingLabState {
     pub last_airtime_ticks: u64,
     pub landings: u64,
     pub shove_held: bool,
+    pub grip_held: bool,
     pub shoves: u64,
+    pub slips: u64,
     pub last_shove: Option<ShoveDiagnostic>,
     shove_was_held: bool,
+    grip_was_held: bool,
     gait_phase: f32,
     facing: f32,
     was_grounded: bool,
@@ -83,6 +89,40 @@ pub struct ShoveDiagnostic {
 }
 
 impl SpacelingLabState {
+    fn handle_grip(&mut self) {
+        let gripping = self.grip().is_some();
+        if !gripping && self.control.walk.abs() > 0.01 {
+            self.facing = self.control.walk.signum();
+        }
+        let toggle = self.grip_held && !self.grip_was_held;
+        self.grip_was_held = self.grip_held;
+        if toggle {
+            if gripping {
+                self.spaceling.release_grip(&mut self.physics);
+            } else if let Some((collider, _)) = self.target() {
+                self.spaceling
+                    .try_grip(&mut self.physics, collider, self.facing);
+            }
+        }
+    }
+
+    fn target(&self) -> Option<(ColliderId, Vec2)> {
+        let center = self.physics.motion(self.spaceling.body())?.position;
+        self.physics
+            .collider_ids()
+            .filter(|id| id.entity != PLANET_ID || id.part != 0)
+            .filter_map(|id| {
+                self.spaceling
+                    .grip_point(&self.physics, id, self.facing)
+                    .map(|point| (id, point))
+            })
+            .min_by(|(_, a), (_, b)| a.distance_to(center).total_cmp(&b.distance_to(center)))
+    }
+
+    pub fn grip(&self) -> Option<engine_rapier::spaceling::grip::GripSnapshot> {
+        self.spaceling.grip(&self.physics)
+    }
+
     pub fn spaceling_snapshot(&self) -> SpacelingSnapshot {
         self.spaceling
             .snapshot(&self.physics)
@@ -96,6 +136,7 @@ pub struct SpacelingLabAction {
     pub walk: f32,
     pub jump_held: bool,
     pub shove_held: bool,
+    pub grip_held: bool,
 }
 
 impl SpacelingLabAction {
@@ -110,6 +151,16 @@ impl SpacelingLabAction {
         Action::scenario(CONTROL_V2, payload)
     }
 
+    pub fn with_grip(walk: f32, jump_held: bool, shove_held: bool, grip_held: bool) -> Action {
+        let mut payload = walk.to_le_bytes().to_vec();
+        payload.extend([
+            u8::from(jump_held),
+            u8::from(shove_held),
+            u8::from(grip_held),
+        ]);
+        Action::scenario(CONTROL_V3, payload)
+    }
+
     pub fn decode(action: &Action) -> Option<Self> {
         let Action::Scenario { kind, payload } = action else {
             return None;
@@ -117,6 +168,7 @@ impl SpacelingLabAction {
         let expected_length = match *kind {
             CONTROL_V1 => 5,
             CONTROL_V2 => 6,
+            CONTROL_V3 => 7,
             _ => return None,
         };
         if payload.len() != expected_length || payload[4..].iter().any(|value| *value > 1) {
@@ -126,6 +178,7 @@ impl SpacelingLabAction {
         walk.is_finite().then_some(Self {
             walk: walk.clamp(-1.0, 1.0),
             jump_held: payload[4] != 0,
+            grip_held: payload.get(6).is_some_and(|value| *value != 0),
             shove_held: payload.get(5).is_some_and(|value| *value != 0),
         })
     }
@@ -174,6 +227,9 @@ impl Scenario for SpacelingLabScenario {
             spaceling_spec,
         )
         .expect("valid lab spaceling");
+        for sample in WOOD {
+            sample.insert(&mut physics, config.planet_angular_velocity);
+        }
         SpacelingLabState {
             config,
             tick: 0,
@@ -186,6 +242,9 @@ impl Scenario for SpacelingLabScenario {
             landings: 0,
             shove_held: false,
             shove_was_held: false,
+            grip_held: false,
+            grip_was_held: false,
+            slips: 0,
             shoves: 0,
             last_shove: None,
             gait_phase: 0.0,
@@ -213,10 +272,10 @@ impl Scenario for SpacelingLabScenario {
                 jump_held: action.jump_held,
             };
             state.shove_held = action.shove_held;
+            state.grip_held = action.grip_held;
         }
-        if state.control.walk.abs() > 0.01 {
-            state.facing = state.control.walk.signum();
-        }
+        state.handle_grip();
+        let had_grip = state.grip().is_some();
         state.planet.angle = (state.planet.angle + state.config.planet_angular_velocity * dt)
             .rem_euclid(std::f32::consts::TAU);
         state.planet_assembly.set_next_pose(
@@ -227,20 +286,25 @@ impl Scenario for SpacelingLabScenario {
         state.physics.clear_forces();
         let position = state.spaceling_snapshot().motion.position;
         let reference_radius = state.planet.radius + state.spaceling_spec.half_height();
-        let participants = [
-            GravityParticipant {
-                id: GravityId::new(1),
-                position: state.planet.center,
-                source_mass: state.config.gravity_acceleration
-                    * reference_radius
-                    * reference_radius,
-                response_scale: 0.0,
-                source_policy: GravitySourcePolicy::Direct,
-                source_shape: engine_gravity::GravitySourceShape::Point,
-            },
-            GravityParticipant::target(GravityId::new(2), position, 1.0),
-        ];
-        let delta = state
+        let mut participants =
+            [GravityParticipant::target(GravityId::new(2), position, 1.0); 2 + WOOD.len()];
+        participants[0] = GravityParticipant {
+            id: GravityId::new(1),
+            position: state.planet.center,
+            source_mass: state.config.gravity_acceleration * reference_radius * reference_radius,
+            response_scale: 0.0,
+            source_policy: GravitySourcePolicy::Direct,
+            source_shape: engine_gravity::GravitySourceShape::Point,
+        };
+        for (target, sample) in participants[2..].iter_mut().zip(WOOD) {
+            let motion = state.physics.motion(sample.body).unwrap();
+            *target = GravityParticipant::target(
+                GravityId::new(sample.body.entity.value()),
+                motion.position,
+                1.0,
+            );
+        }
+        let gravity = state
             .gravity_solver
             .solve(
                 &participants,
@@ -250,8 +314,13 @@ impl Scenario for SpacelingLabScenario {
                     interaction_scale: dt,
                 },
             )
-            .expect("valid lab gravity")[1]
-            .velocity_delta;
+            .expect("valid lab gravity");
+        for (response, sample) in gravity[2..].iter().zip(WOOD) {
+            state
+                .physics
+                .apply_acceleration(sample.body, response.velocity_delta / dt, true);
+        }
+        let delta = gravity[1].velocity_delta;
         state.gravity = delta / dt;
         if state.shove_held && !state.shove_was_held {
             let snapshot = state.spaceling_snapshot();
@@ -289,6 +358,9 @@ impl Scenario for SpacelingLabScenario {
         state
             .physics
             .apply_velocity_delta(state.spaceling.body(), delta, true);
+        if had_grip && state.grip().is_none() {
+            state.slips += 1;
+        }
         state.physics.step(dt);
         state.tick += 1;
 
@@ -310,7 +382,7 @@ impl Scenario for SpacelingLabScenario {
 
     fn observe(state: &Self::State) -> Observation {
         let spaceling = state.spaceling_snapshot();
-        let mut payload = vec![3]; // Observation version: explicit get-up diagnostics.
+        let mut payload = vec![4]; // Grip and loose bodies.
         for value in [
             state.tick,
             spaceling.jumps,
@@ -366,6 +438,31 @@ impl Scenario for SpacelingLabScenario {
                 support.velocity.x,
                 support.velocity.y,
                 support.angular_velocity,
+            ] {
+                payload.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        payload.push(u8::from(state.grip_held));
+        payload.extend_from_slice(&state.facing.to_le_bytes());
+        payload.extend_from_slice(&state.slips.to_le_bytes());
+        let grip = state.grip();
+        payload.push(u8::from(grip.is_some()));
+        if let Some(grip) = grip {
+            payload.extend_from_slice(&grip.collider.entity.value().to_le_bytes());
+            payload.extend_from_slice(&grip.collider.part.to_le_bytes());
+            for value in [grip.point.x, grip.point.y, grip.force] {
+                payload.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        for sample in WOOD {
+            let motion = state.physics.motion(sample.body).unwrap();
+            for value in [
+                motion.position.x,
+                motion.position.y,
+                motion.angle,
+                motion.linear_velocity.x,
+                motion.linear_velocity.y,
+                motion.angular_velocity,
             ] {
                 payload.extend_from_slice(&value.to_le_bytes());
             }

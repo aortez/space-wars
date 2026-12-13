@@ -15,11 +15,14 @@ fn typed_controls_reject_malformed_and_nonfinite_input() {
         Some(SpacelingLabAction {
             walk: 1.0,
             jump_held: true,
-            shove_held: false
+            shove_held: false,
+            grip_held: false,
         })
     );
     for action in [
         Action::scenario(99, vec![0; 5]),
+        Action::scenario(CONTROL_V3, vec![0; 6]),
+        Action::scenario(CONTROL_V3, vec![0, 0, 0, 0, 0, 0, 2]),
         Action::scenario(CONTROL_V1, vec![0; 4]),
         Action::scenario(CONTROL_V1, vec![0, 0, 0, 0, 2]),
         Action::scenario(CONTROL_V2, vec![0; 5]),
@@ -35,7 +38,8 @@ fn typed_controls_reject_malformed_and_nonfinite_input() {
         Some(SpacelingLabAction {
             walk: 0.0,
             jump_held: true,
-            shove_held: false
+            shove_held: false,
+            grip_held: false,
         }),
     );
 }
@@ -76,7 +80,8 @@ fn repeated_actions_reproduce_observations_and_render_frames() {
     for tick in 0..1800 {
         let walk = if tick < 900 { 1.0 } else { -1.0 };
         let jump = tick % 240 < 8;
-        let action = SpacelingLabAction::with_shove(walk, jump, tick > 0 && tick % 800 < 8);
+        let action =
+            SpacelingLabAction::with_grip(walk, jump, tick > 0 && tick % 800 < 8, tick % 71 < 3);
         for state in [&mut first, &mut second] {
             SpacelingLabScenario::step(
                 state,
@@ -188,8 +193,8 @@ fn lab_shove_is_edge_triggered_and_recovers_on_the_rotating_planet() {
             );
             assert_eq!(state.shoves, 1, "holding shove must not auto-repeat");
             assert!(snapshot.grounded());
-            assert_eq!(state.physics.body_count(), 2);
-            assert_eq!(state.physics.collider_count(), 4);
+            assert_eq!(state.physics.body_count(), 2 + WOOD.len());
+            assert_eq!(state.physics.collider_count(), 4 + WOOD.len());
             for _ in 0..30 {
                 step(&mut state, 0.0, false);
             }
@@ -252,4 +257,131 @@ fn zero_gravity_and_invalid_configuration_remain_finite() {
         0,
     );
     assert_eq!(invalid.config, SpacelingLabConfig::default());
+}
+fn settled() -> SpacelingLabState {
+    let mut state = SpacelingLabScenario::init(Default::default(), 0);
+    for _ in 0..120 {
+        step(&mut state, 0.0, false);
+    }
+    state
+}
+
+fn grip_step(state: &mut SpacelingLabState, walk: f32, grip: bool, shove: bool) {
+    SpacelingLabScenario::step(
+        state,
+        &[SpacelingLabAction::with_grip(walk, false, shove, grip)],
+        Duration::from_secs_f64(1.0 / f64::from(FIXED_HZ)),
+    );
+}
+
+#[test]
+fn a_press_lifts_the_stick_and_a_second_press_drops_it() {
+    let mut state = settled();
+    let stick = WOOD[0].body;
+    let height = |state: &SpacelingLabState| {
+        state.physics.motion(stick).unwrap().position.length() - PLANET_RADIUS
+    };
+    assert!((0.04..0.09).contains(&height(&state)));
+    for _ in 0..50 {
+        grip_step(&mut state, 0.0, true, false);
+        assert_eq!(state.grip().unwrap().collider.entity, stick.entity);
+    }
+    assert!(height(&state) > WOOD[0].half.x);
+    let start = state.physics.motion(stick).unwrap().position;
+    for _ in 0..30 {
+        step(&mut state, 1.0, false);
+    }
+    assert!(state.grip().is_some());
+    assert!(state.physics.motion(stick).unwrap().position.x > start.x + 0.7);
+    grip_step(&mut state, 0.0, true, false);
+    assert!(state.grip().is_none());
+    for _ in 0..120 {
+        grip_step(&mut state, 0.0, true, false);
+    }
+    assert_eq!(state.physics.joint_count(), 0);
+    assert_eq!(state.slips, 0);
+    assert!(height(&state) < 0.17);
+}
+
+#[test]
+fn pulling_the_branch_raises_one_end_and_knockdown_releases_it() {
+    let mut state = settled();
+    let branch = WOOD[1];
+    for _ in 0..37 {
+        step(&mut state, 1.0, false);
+    }
+    for _ in 0..36 {
+        step(&mut state, 0.0, false);
+    }
+    for i in 0..65 {
+        grip_step(&mut state, if i < 40 { 0.0 } else { -1.0 }, true, false);
+    }
+    let grip = state.grip().unwrap();
+    assert_eq!(grip.collider.entity, branch.body.entity);
+    let far = state
+        .physics
+        .body_point_to_world(branch.body, branch.half)
+        .unwrap();
+    assert!(grip.point.length() > far.length() + 0.1);
+    assert!(state.spaceling_snapshot().relative_speed < -1.0);
+    assert_eq!(state.facing, 1.0);
+    grip_step(&mut state, 0.0, true, true);
+    assert_eq!(state.spaceling_snapshot().knockdowns, 1);
+    for _ in 0..180 {
+        grip_step(&mut state, 0.0, true, false);
+    }
+    assert_eq!(state.slips, 1);
+    assert!(state.grip().is_none());
+    assert_eq!(state.physics.joint_count(), 0);
+}
+
+#[test]
+fn backing_up_drags_an_evergreen_segment_along_the_moving_ground() {
+    let mut state = settled();
+    let log = WOOD[2].body;
+    assert!((state.physics.body_mass(log).unwrap() - 0.15).abs() < 1e-5);
+    for _ in 0..21 {
+        step(&mut state, -1.0, false);
+    }
+    for _ in 0..36 {
+        step(&mut state, 0.0, false);
+    }
+    let local = |state: &SpacelingLabState| {
+        state
+            .physics
+            .motion(log)
+            .unwrap()
+            .position
+            .rotate_radians(-state.planet.angle)
+    };
+    let start = local(&state);
+    for i in 0..88 {
+        grip_step(&mut state, if i < 40 { 0.0 } else { 1.0 }, i == 0, false);
+        assert_eq!(state.grip().unwrap().collider.entity, log.entity);
+        assert!(local(&state).length() < PLANET_RADIUS + 0.34);
+    }
+    assert!(local(&state).x > start.x + 1.0);
+    assert_eq!(state.facing, -1.0);
+}
+
+#[test]
+fn a_grip_on_a_slope_slips_without_moving_the_planet() {
+    let mut state = settled();
+    for i in 0..240 {
+        if state.target().is_some_and(|(id, _)| id.entity == PLANET_ID) {
+            break;
+        }
+        // Jump the branch so it does not get pushed up the slope ahead of us.
+        step(&mut state, 1.0, i == 26);
+    }
+    grip_step(&mut state, 0.0, true, false);
+    assert_eq!(state.grip().unwrap().collider.entity, PLANET_ID);
+    for _ in 0..120 {
+        grip_step(&mut state, -1.0, true, false);
+    }
+    assert_eq!(state.slips, 1);
+    assert!(state.grip().is_none());
+    let planet = state.physics.motion(state.planet_assembly.body()).unwrap();
+    assert_eq!(planet.position, state.planet.center);
+    assert!((planet.angle - state.planet.angle).abs() < 1e-5);
 }

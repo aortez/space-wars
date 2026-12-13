@@ -3808,6 +3808,11 @@ impl PhysicsWorld {
         true
     }
 
+    pub(crate) fn impulse_joint(&self, id: JointId) -> Option<&ImpulseJoint> {
+        let index = *self.joint_indices.get(&id)?;
+        self.raw.impulse_joints.get(self.joints.get(index)?.handle)
+    }
+
     pub(crate) fn impulse_joint_mut(&mut self, id: JointId) -> Option<&mut ImpulseJoint> {
         let index = *self.joint_indices.get(&id)?;
         let handle = self.joints.get(index)?.handle;
@@ -3841,7 +3846,7 @@ impl PhysicsWorld {
         }
     }
 
-    fn remove_joint(&mut self, id: JointId) -> bool {
+    pub(crate) fn remove_joint(&mut self, id: JointId) -> bool {
         let Some(index) = self.joint_indices.remove(&id) else {
             return false;
         };
