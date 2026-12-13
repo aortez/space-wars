@@ -127,6 +127,8 @@ pub struct PlanetClaimObservation {
     pub base: Option<BaseProject>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service: Option<BaseService>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub production: Option<TankProduction>,
 }
 
 impl SurfacePlanetClaim {
@@ -176,6 +178,7 @@ impl SurfacePlanetClaim {
             neutralizations: self.neutralizations,
             base: None,
             service: None,
+            production: None,
         }
     }
 
@@ -496,6 +499,7 @@ impl SurfaceSortieState {
         );
         observation.base = self.base_project(planet);
         observation.service = observation.base.and_then(|p| self.base_service(p, player));
+        observation.production = self.tank_production(planet);
         Some(observation)
     }
 

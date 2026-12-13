@@ -313,10 +313,10 @@ fn neither_a_pilot_nor_a_ship_can_be_displaced_to_make_room() {
     assert!(s.world.tank_ids().next().is_none());
 }
 
-#[test]
-fn an_unarmed_chassis_reserves_its_place_without_registering_a_defender() {
+pub(crate) fn fill_ground_registry(
+    s: &mut SurfaceSortieState,
+) -> Vec<surface_forces::GroundSurfaceForce> {
     use surface_forces::{GroundSurfaceForce, MAX_GROUND_FORCES};
-    let mut s = base_ready();
     let mut forces = Vec::new();
     for i in 0..MAX_GROUND_FORCES {
         let id = PhysicsId::new(70_000 + i as u64);
@@ -339,6 +339,13 @@ fn an_unarmed_chassis_reserves_its_place_without_registering_a_defender() {
         assert!(s.register_ground_surface_force(force.clone()));
         forces.push(force);
     }
+    forces
+}
+
+#[test]
+fn an_unarmed_chassis_reserves_its_place_without_registering_a_defender() {
+    let mut s = base_ready();
+    let mut forces = fill_ground_registry(&mut s);
     assert_eq!(
         s.try_assemble_tank(project(&s).id.unwrap(), P1, DT),
         Err(TankAdmissionError::AtCapacity)

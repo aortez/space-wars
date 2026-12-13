@@ -5,7 +5,7 @@
 use super::*;
 use crate::bases::{
     self, BaseId, Support,
-    stores::{BaseStores, Resource},
+    stores::{BaseStores, Ledger, Resource},
 };
 
 pub const BASE_BUILD_TIME: Duration = Duration::from_secs(30);
@@ -163,6 +163,15 @@ impl SurfaceSortieState {
         resource: Resource,
         requested: f64,
     ) -> Option<f64> {
+        self.operational_ledger(id, owner)?
+            .debit(resource, requested)
+    }
+
+    pub(super) fn operational_ledger(
+        &mut self,
+        id: BaseId,
+        owner: PlayerId,
+    ) -> Option<&mut Ledger> {
         if self.match_outcome().is_some() {
             return None;
         }
@@ -176,13 +185,7 @@ impl SurfaceSortieState {
         if !self.base_project(home)?.operational_for(owner) {
             return None;
         }
-        self.world
-            .physics
-            .bases
-            .live
-            .get_mut(&home)?
-            .stores
-            .debit(resource, requested)
+        Some(&mut self.world.physics.bases.live.get_mut(&home)?.stores)
     }
 
     /// Production follows the final claim and construction decisions. The
@@ -224,6 +227,7 @@ impl SurfaceSortieState {
             self.construction = Some(construction);
             self.produce_base_resources(dt);
             self.heal_base_occupants(dt);
+            self.update_tank_production();
         } else if self.match_outcome().is_none() {
             self.update_base_sites(|_, _| {});
         }

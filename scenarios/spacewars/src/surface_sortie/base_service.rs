@@ -1,7 +1,7 @@
 //! Side access is decided before the solve. Healing uses the resulting
 //! pose, after damage, ownership, support and this step's local production.
 use super::*;
-use crate::bases::{BaseId, stores::Resource};
+use crate::bases::BaseId;
 
 pub const HEALING_PER_SECOND: f64 = 5.;
 pub const ENERGY_PER_HEALTH: f64 = 1.;
@@ -173,7 +173,10 @@ impl SurfaceSortieState {
             }) else {
                 continue;
             };
-            let Some(paid) = self.spend_base_resource(id, owner, Resource::Energy, request) else {
+            let Some(paid) = self
+                .operational_ledger(id, owner)
+                .and_then(|l| l.heal(request))
+            else {
                 continue;
             };
             if paid > 0. {
