@@ -325,14 +325,30 @@ impl SurfaceSortieState {
             spec.half_segment,
             spec.radius + 0.02,
             spec.collision_groups,
-            excluded,
+            excluded.clone(),
         );
-        let clear = |point: Vec2| {
+        // A path's samples are tested as a run, which answers as testing each
+        // in turn would, mostly with one query for all nine.
+        let capsule_run_clear = self
+            .world
+            .physics
+            .world
+            .capsule_run_clearance_test_excluding(
+                spec.half_segment,
+                spec.radius + 0.02,
+                spec.collision_groups,
+                excluded,
+            );
+        let placement = |point: Vec2| {
             let up = point.normalized();
-            capsule_clear(
+            (
                 world_point(point),
                 rotation_for_direction(up.rotate_radians(frame.angle)),
             )
+        };
+        let clear = |point: Vec2| {
+            let (position, angle) = placement(point);
+            capsule_clear(position, angle)
         };
         let mut nodes = Vec::new();
         let mut rejected = Vec::new();
@@ -415,17 +431,18 @@ impl SurfaceSortieState {
                     }
                     let path_clear = |jump: bool| {
                         #[cfg(feature = "sensor-profile")]
-                        if jump {
-                            jump_paths.add(1);
-                        } else {
-                            walk_paths.add(1);
+                        {
+                            if jump {
+                                jump_paths.add(1);
+                            } else {
+                                walk_paths.add(1);
+                            }
+                            capsule_samples.add(9);
                         }
-                        (0..=8).all(|sample| {
-                            #[cfg(feature = "sensor-profile")]
-                            capsule_samples.add(1);
+                        let samples: [_; 9] = std::array::from_fn(|sample| {
                             let t = sample as f32 / 8.0;
                             let foot = a.position + offset * t;
-                            clear(
+                            placement(
                                 foot + foot.normalized()
                                     * (standing_height
                                         + if jump {
@@ -434,7 +451,8 @@ impl SurfaceSortieState {
                                             0.0
                                         }),
                             )
-                        })
+                        });
+                        capsule_run_clear(&samples)
                     };
                     let continuous_floor = || {
                         (1..4).all(|sample| {
