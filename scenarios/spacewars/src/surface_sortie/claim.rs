@@ -444,10 +444,15 @@ impl SurfaceSortieState {
         candidate
     }
 
-    pub(super) fn update_planet_claims(&mut self, dt: Duration) {
+    pub(super) fn update_planet_claims(&mut self, match_dt: Duration) {
         if self.claims.is_empty() {
             return;
         }
+        // A terminal loss can free the last place for a defender on this
+        // very step. Keep work on the match clock and claims on physics time.
+        self.prune_ground_forces();
+        self.advance_tank_assemblies(match_dt);
+        let dt = Duration::from_secs_f32(match_dt.as_secs_f32());
         // The same completed-step snapshot gates starting, advancing, and
         // committing every planet's claim. No actor mutation occurs in this loop.
         self.update_surface_forces(dt);

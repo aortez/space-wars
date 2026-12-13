@@ -7,8 +7,12 @@ use crate::{
 };
 use assembly::{launch, physics_counts, shoot};
 mod admission;
+mod capture;
 mod care;
+mod destruction;
 mod loss;
+mod races;
+mod wreckage;
 
 fn recipe(minerals: u32, energy: u32, seconds: u64) -> TankRecipe {
     TankRecipe {
@@ -18,13 +22,31 @@ fn recipe(minerals: u32, energy: u32, seconds: u64) -> TankRecipe {
 }
 
 fn ready(recipe: TankRecipe) -> SurfaceSortieState {
+    ready_for(recipe, P1)
+}
+
+fn ready_for(recipe: TankRecipe, owner: PlayerId) -> SurfaceSortieState {
     let mut s = setup(DT);
+    // Run the same contested boundaries with both claimant orderings
+    // and both orders of the pilot, ship and ground samples.
+    s.surface_forces.reverse_samples = owner == P2;
     s.enable_tank_production(recipe);
     idle(&mut s, 1);
-    stand(&mut s, P1, 6.3);
-    wait_for(&mut s, |s| project(s).operational_for(P1));
+    stand(&mut s, owner, 6.3);
+    wait_for(&mut s, |s| project(s).operational_for(owner));
     assert_eq!(stock(&s).minerals.credited, 0.);
     s
+}
+
+/// Stop before the last few eligible steps. Neither clock is set by the test.
+fn due_in(s: &mut SurfaceSortieState, steps: u32) -> TankJob {
+    wait_for(s, |s| {
+        matches!(status(s), TankProduction::Building { job, elapsed, .. }
+        if elapsed + DT * steps >= job.recipe.duration)
+    });
+    let job = status(s).occupant().unwrap();
+    assert!(work(s, job.id) + DT * (steps - 1) < job.recipe.duration);
+    job
 }
 
 fn stock(s: &SurfaceSortieState) -> BaseStores {
@@ -166,7 +188,13 @@ fn local_income_buys_one_physical_tank_and_only_eligible_work_arms_it() {
     assert_eq!(stock(&s), balance);
     assert!(!s.world.activate_tank_assembly(id));
     idle(&mut s, 1);
-    assert_eq!(status(&s), TankProduction::Assigned { job });
+    assert_eq!(
+        status(&s),
+        TankProduction::Assigned {
+            job,
+            owner: job.payer
+        }
+    );
     assert_eq!(s.world.tank_bodies(id), bodies);
     assert_eq!(physics_counts(&s), count);
     assert!(!s.world.activate_tank_assembly(id));
@@ -186,7 +214,13 @@ fn local_income_buys_one_physical_tank_and_only_eligible_work_arms_it() {
     idle(&mut s, 3000);
     assert!(stock(&s).minerals.amount >= 50.);
     assert_eq!(s.tank_search(0).unwrap().tick, first_search);
-    assert_eq!(status(&s), TankProduction::Assigned { job });
+    assert_eq!(
+        status(&s),
+        TankProduction::Assigned {
+            job,
+            owner: job.payer
+        }
+    );
     assert_eq!(s.world.tank_ids().collect::<Vec<_>>(), [id]);
     accounted(stock(&s), 25., 50., 0.);
 }
@@ -258,7 +292,10 @@ fn two_outposts_spend_locally_only_in_the_opted_in_match() {
         assert!(searches[seat] > 0 && searches[seat] <= 1 + (eligible[seat] - 1) / 30);
         assert_eq!(
             paid.tank_production(home),
-            Some(TankProduction::Assigned { job })
+            Some(TankProduction::Assigned {
+                job,
+                owner: job.payer
+            })
         );
         assert!(finished[seat].unwrap() >= job.started + 1200);
         accounted(

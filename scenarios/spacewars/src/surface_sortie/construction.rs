@@ -280,6 +280,7 @@ impl Construction {
             }
             let change = if previous != owner {
                 // Never count the neutral interval ending in a claim.
+                state.world.change_build_owner(base, owner);
                 BaseChange::Ownership { previous }
             } else if owner.is_some() && base.scaffold && base.support == Support::Usable {
                 let p = &mut state.world.physics;

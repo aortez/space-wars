@@ -51,8 +51,7 @@ fn an_occupied_site_retries_on_eligible_time_without_prebooking_a_slot() {
     accounted(stock(&s), 1., 1., 0.);
 }
 
-#[test]
-fn full_capacity_defers_payment_and_a_blocked_activation_keeps_its_receipt() {
+pub(super) fn awaiting_activation() -> (SurfaceSortieState, TankJob, PhysicsId) {
     use engine_rapier::rover::RoverSpawnPose;
     let mut s = ready(recipe(1, 1, 1));
     let mut forces = assembly::fill_ground_registry(&mut s);
@@ -82,12 +81,19 @@ fn full_capacity_defers_payment_and_a_blocked_activation_keeps_its_receipt() {
         .unwrap();
     let count = physics_counts(&s);
     idle(&mut s, 130);
-    assert_eq!(status(&s), TankProduction::Ready { job });
+    assert_eq!(status(&s), TankProduction::Ready { job, owner: P1 });
     assert_eq!(work(&s, job.id), job.recipe.duration);
     assert!(s.world.tank_guard(job.id).is_none());
     assert_eq!(physics_counts(&s), count);
     accounted(stock(&s), 1., 1., 0.);
-    s.unregister_ground_surface_force(forces.pop().unwrap().body.entity);
+    (s, job, forces.pop().unwrap().body.entity)
+}
+
+#[test]
+fn full_capacity_defers_payment_and_a_blocked_activation_keeps_its_receipt() {
+    let (mut s, job, free) = awaiting_activation();
+    let count = physics_counts(&s);
+    s.unregister_ground_surface_force(free);
     let mut bumped = s.clone();
     launch(&mut bumped, job.id, Vec2::X * 24.);
     idle(&mut bumped, 20);
@@ -95,6 +101,7 @@ fn full_capacity_defers_payment_and_a_blocked_activation_keeps_its_receipt() {
         status(&bumped),
         TankProduction::Paused {
             job,
+            owner: Some(P1),
             elapsed: job.recipe.duration,
             reason: AssemblyStatus::OutOfReach
         }
@@ -107,7 +114,13 @@ fn full_capacity_defers_payment_and_a_blocked_activation_keeps_its_receipt() {
     assert_eq!(status(&bumped).occupant(), Some(job));
     accounted(stock(&bumped), 1., 1., 0.);
     idle(&mut s, 1);
-    assert_eq!(status(&s), TankProduction::Assigned { job });
+    assert_eq!(
+        status(&s),
+        TankProduction::Assigned {
+            job,
+            owner: job.payer
+        }
+    );
     assert!(s.world.tank_guard(job.id).is_some());
     assert_eq!(physics_counts(&s), count);
     accounted(stock(&s), 1., 1., 0.);
@@ -132,6 +145,7 @@ fn damage_displacement_and_retuning_preserve_the_original_paid_work() {
         status(&s),
         TankProduction::Paused {
             job,
+            owner: Some(P1),
             elapsed,
             reason: AssemblyStatus::OutOfReach,
         }
@@ -155,12 +169,24 @@ fn damage_displacement_and_retuning_preserve_the_original_paid_work() {
     assert_eq!(status(&s).occupant(), Some(job));
     assert!(work(&s, id) < job.recipe.duration);
     idle(&mut s, 1);
-    assert_eq!(status(&s), TankProduction::Assigned { job });
+    assert_eq!(
+        status(&s),
+        TankProduction::Assigned {
+            job,
+            owner: job.payer
+        }
+    );
     assert_eq!(s.tank_snapshot(id).unwrap().health, health);
     assert_eq!(s.world.tank_bodies(id), bodies);
     roll_over(&mut s, id);
     idle(&mut s, 60);
-    assert_eq!(status(&s), TankProduction::Assigned { job });
+    assert_eq!(
+        status(&s),
+        TankProduction::Assigned {
+            job,
+            owner: job.payer
+        }
+    );
     assert_eq!(s.world.tank_ids().collect::<Vec<_>>(), [id]);
     accounted(stock(&s), 1., 1., 0.);
 }

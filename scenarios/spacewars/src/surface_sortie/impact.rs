@@ -419,6 +419,7 @@ impl SurfaceSortieState {
                         TankDamageCause::Laser => "laser",
                         TankDamageCause::Round => "cannon",
                         TankDamageCause::Contact => "impact",
+                        TankDamageCause::BaseDestroyed => "base destroyed",
                     };
                     pilot.damage.record_hit(
                         self.world.tick,

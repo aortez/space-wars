@@ -72,6 +72,8 @@ struct Presence {
 pub(crate) struct SurfaceForces {
     present: BTreeMap<SurfaceForceId, Presence>,
     ground: BTreeMap<PhysicsId, GroundSurfaceForce>,
+    #[cfg(test)]
+    pub(super) reverse_samples: bool,
 }
 
 struct ForceSample {
@@ -319,10 +321,15 @@ impl SurfaceSortieState {
         self.surface_forces.observations()
     }
 
+    pub(super) fn prune_ground_forces(&mut self) {
+        self.surface_forces
+            .ground
+            .retain(|_, force| self.world.physics.world.motion(force.body).is_some());
+    }
+
     pub(super) fn update_surface_forces(&mut self, dt: Duration) {
-        // Every operational tank is a ground force of its own allegiance, registered
-        // the first step it is seen. A tank that has left the world has no
-        // bodies, so the prune below drops it.
+        // Every operational tank registers under its own allegiance on
+        // the first step it is seen, including one just activated.
         let unregistered: Vec<_> = self
             .world
             .physics
@@ -395,9 +402,6 @@ impl SurfaceSortieState {
                 retain_contact_gap: false,
             });
         }
-        self.surface_forces
-            .ground
-            .retain(|_, force| self.world.physics.world.motion(force.body).is_some());
         for (&id, force) in &self.surface_forces.ground {
             let Some(allegiance) = force.allegiance else {
                 continue;
@@ -425,6 +429,10 @@ impl SurfaceSortieState {
         let frames: Vec<_> = (0..self.world.planets.len())
             .map(|p| motion::SurfaceFrame::read(&self.world.physics, p))
             .collect();
+        #[cfg(test)]
+        if self.surface_forces.reverse_samples {
+            samples.reverse();
+        }
         self.surface_forces.update(&samples, &frames, dt);
     }
 }

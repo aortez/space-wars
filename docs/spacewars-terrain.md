@@ -154,10 +154,12 @@ Each advancing step follows the same order.
    and set the door contacts for each pilot. Step the physical world,
    including support, damage, destruction and wreckage. Pilot death ends
    the round before new claims or construction can proceed.
-2. Advance existing tank assemblies. A tank that finishes joins the
-   planet-wide surface force check before claims resolve. Run existing
-   ship recovery and mining. Neither uses the base as a prerequisite.
-3. Record losses and ownership changes. A destroyed base leaves its slot
+2. Free the places of destroyed ground actors, then advance existing
+   tank assemblies. A tank that finishes joins the planet-wide surface
+   force check before claims resolve. Run ship recovery and mining.
+   Neither uses the base as a prerequisite.
+3. Record losses and ownership changes. Transfer surviving unfinished
+   tanks with the committed flag. A destroyed base leaves its slot
    empty for the rest of the tick. Only an owned planet can request another
    site. A surviving scaffold gains the step's duration only when ownership
    was continuous and support is usable at the end of the step.
@@ -507,8 +509,9 @@ take hits. Pilots cannot board it. It takes no drive, aim or firing commands,
 has no guard and cannot block a claim. On completion the same tank takes
 the current owner's side and gets its normal guard before the shared
 surface-force check. No body moves or changes shape in that transition.
-A finished tank counts on its roof too. Direct loss is reported once in
-`state.tank_losses()` and leaves the usual six ownerless pieces.
+A finished tank counts on its roof too. Destruction is reported once in
+`state.tank_losses()` and leaves up to six ownerless pieces within the
+outpost wreckage limit.
 
 **Placement and work limits**
 
@@ -553,9 +556,8 @@ The 90-second survey used seeds 1, 2, 7, 11, 13, 17, 31 and 42 with both
 round and angular dirt. Both pilots exited once landed. Each operational
 base got an explicit request for a 20-second build. Of 32 outposts, 30
 admitted a tank and 26 finished. The second base on seed 17 never became
-operational. On seeds 1 and 42 four builds stayed paused after their
-original bases were destroyed. A replacement base has a different ID and
-cannot resume the old build. Those cases await the loss rule in #249.
+operational. On seeds 1 and 42, four unfinished tanks went down with
+their original bases. The replacement bases started empty.
 Successful placements took one to five candidates, 17 to 85 ground rays
 and 2,121 to 4,020 clearance units. Peak support work was 27 of 128 units.
 
@@ -593,8 +595,7 @@ start tick. The HUD shows shortages in whole units, the current obstruction
 or the job's progress. `M` means minerals and `E` means energy. The ledger's
 `expenses` shows how much of total spending went to healing and tank starts.
 `BaseLoss::lost` includes the same breakdown and only the unspent balances
-are lost with the base. Disposal of unfinished tanks when the base itself
-is destroyed and same-step capture races belong to #249.
+are lost with the base.
 
 **Workstation checks**
 
@@ -631,6 +632,50 @@ cargo test --locked --profile ci -p scenario-spacewars --lib \
   landing. The two bases in the enabled match paid on ticks 5,050 and
   6,314. Each searched once. Tanks 2 and 3 activated on ticks 6,290 and
   7,554. The control kept its savings and had two fewer tanks.
+
+### Tank ownership and loss (#249)
+
+The outpost is the planet's production slot. A base body can be replaced.
+The slot keeps the original receipt until the tank leaves the simulation.
+
+| Event | Result |
+| --- | --- |
+| A pilot starts lowering a flag | The current owner keeps the build. A newly finished defender can still stop the last step of lowering. |
+| The flag comes down or loses its footing | Work pauses immediately. The chassis keeps moving and taking damage. Its last side still colors the frame. |
+| A pilot finishes raising the flag | The new owner gets the surviving unfinished chassis in place, with its damage, paid recipe and elapsed work. Settling starts from zero. |
+| The base or wheels lose support, or the tank moves out of reach | Work pauses until the base is usable and the tank settles on retained home ground in reach. The same checks apply at 100% while waiting to activate. |
+| The original base is destroyed before activation | Its unfinished tank breaks up where it is. The investment is lost. The next base must save for a new build. |
+| A finished tank survives a base loss or a legal takeover | It keeps its allegiance and its slot, even after leaving the planet. Only the tank's own destruction or retirement frees the slot. |
+
+The `owner` in the production observation follows the actor. It is null
+during a neutral build. The receipt's `payer` never changes. A loss reports
+`base_destroyed`, `tank_destroyed` or `retired` for one step. If both actors
+take lethal hits together, the direct tank hit keeps its cause. Each actor
+breaks up once. Outpost tanks share the base wreckage budget of 24 live
+pieces and a 30-second lifetime. Wreckage can obstruct another site. It
+has no mineral or energy value.
+
+**Workstation checks**
+
+The production command above also runs these cases at 60 Hz. The short
+recipes exercise specific transitions. Ordinary matches still await #233.
+
+- In both player orders a seven-second build changed hands on tick 780
+  with four seconds of work and 55.28 health. Its body motion matched a
+  run where the claimant stepped away. It finished on tick 990 with the
+  same damage and one payment.
+- On tick 555 an activating tank held lowering at 179 of 180 steps.
+  With a longer recipe the same chassis let the flag come down. A
+  separate full-registry case freed the last place through a tank death
+  on that very step and the waiting defender stopped the claim.
+- One displaced chassis broke up on tick 452. In the clear run the new
+  base paid on tick 605 and finished the three-second recipe on tick 824.
+  In the other run the falling pieces tipped the new base and work paused.
+- On seed 42, with a one-mineral, one-energy test price and the usual
+  20-second build, the second outpost paid on tick 2,108 and lost the base
+  and unfinished tank on tick 3,562. On both round and angular dirt the
+  replacement was still building with empty stores at 90 seconds. The
+  other outpost had finished its own tank.
 
 ## Historical terrain stress fixtures
 

@@ -438,7 +438,17 @@ fn production_label(production: TankProduction, project: BaseProject) -> Option<
                 }
             }
         }
-        Building { job, elapsed } => {
+        Building {
+            job,
+            owner,
+            elapsed,
+        } if owner != job.payer => format!(
+            "T{} {}% · now P{}",
+            job.id.number(),
+            percent(job, elapsed),
+            owner.index() + 1
+        ),
+        Building { job, elapsed, .. } => {
             let cost = job.recipe.cost;
             format!(
                 "T{} {}% · paid {}M {}E",
@@ -450,10 +460,12 @@ fn production_label(production: TankProduction, project: BaseProject) -> Option<
         }
         Paused {
             job,
+            owner,
             elapsed,
             reason,
         } => {
             let reason = match reason {
+                AssemblyStatus::Neutral => "neutral",
                 AssemblyStatus::BaseUnavailable => "base paused",
                 AssemblyStatus::OutOfReach => "too far",
                 AssemblyStatus::Unsupported => "no support",
@@ -462,11 +474,28 @@ fn production_label(production: TankProduction, project: BaseProject) -> Option<
                 AssemblyStatus::Settling => "settling",
                 AssemblyStatus::Working => unreachable!("working builds have their own label"),
             };
-            format!("T{} {}% · {reason}", job.id.number(), percent(job, elapsed))
+            let prefix = match owner {
+                Some(owner) if owner != job.payer => format!("P{} ", owner.index() + 1),
+                _ => String::new(),
+            };
+            format!(
+                "{prefix}T{} {}% · {reason}",
+                job.id.number(),
+                percent(job, elapsed)
+            )
         }
-        Ready { job } => format!("T{} 100% · waiting", job.id.number()),
-        Assigned { job } => format!("Tank {} assigned", job.id.number()),
-        Lost { job } => format!("Tank {} lost", job.id.number()),
+        Ready { job, owner } => {
+            format!("P{} T{} 100% · waiting", owner.index() + 1, job.id.number())
+        }
+        Assigned { job, owner } if project.owner != Some(owner) || owner != job.payer => {
+            format!("Tank {} · P{}", job.id.number(), owner.index() + 1)
+        }
+        Assigned { job, .. } => format!("Tank {} assigned", job.id.number()),
+        Lost {
+            job,
+            reason: TankLossReason::BaseDestroyed,
+        } => format!("T{} lost with base", job.id.number()),
+        Lost { job, .. } => format!("Tank {} lost", job.id.number()),
     })
 }
 

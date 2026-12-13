@@ -10,6 +10,7 @@ use crate::{
 };
 mod sites;
 pub(super) use sites::fill_ground_registry;
+pub(super) use sites::trench;
 
 fn base_ready() -> SurfaceSortieState {
     let mut s = fixture(DT);
@@ -205,9 +206,13 @@ fn a_captured_job_starts_its_guard_for_the_current_owner_only() {
     wait_for(&mut s, |s| project(s).owner.is_none());
     let paused = build(&s, id);
     idle(&mut s, 30);
-    assert_eq!(build(&s, id).status, AssemblyStatus::BaseUnavailable);
+    assert_eq!(build(&s, id).status, AssemblyStatus::Neutral);
     assert_eq!(build(&s, id).elapsed, paused.elapsed);
     wait_for(&mut s, |s| project(s).operational_for(P2));
+    assert_eq!(
+        s.tank_snapshot(id).unwrap().allegiance,
+        Allegiance::Player(P2)
+    );
     assert!(defenders(&s, id).is_empty());
     assert_eq!(build(&s, id).elapsed, paused.elapsed);
     let planet = s.world.planets[0];

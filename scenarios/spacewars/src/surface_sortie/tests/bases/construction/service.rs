@@ -275,7 +275,7 @@ fn moving_doors_follow_the_turning_planet() {
     }
 }
 
-fn land_inside(s: &mut SurfaceSortieState, hp: f32) -> match_rules::PilotDamageEvent {
+pub(super) fn land_inside(s: &mut SurfaceSortieState, hp: f32) -> match_rules::PilotDamageEvent {
     place(s, P1, 0., -0.20, 0.);
     let m = s.base(0).unwrap().motion;
     let id = physics::primary_body(pilot_physics_id(P1));
