@@ -51,6 +51,8 @@
     "spacewars_terrain::planetary_tank_drive_and_pause_smoke",
     "spacewars_terrain::spacewars_terrain_launch_pause_restart_and_both_renderers",
     "stations::chess_two_clients_play_timed_moves_and_pause",
+    "stations::nes_different_cartridges_never_start",
+    "stations::nes_two_clients_play_pause_and_repair_a_divergence",
     "stations::stations_require_approval_and_track_three_clients_across_page_changes",
     "terrain_lab::scorched_earth_launch_pause_restart_and_both_renderers",
     "terrain_lab::terrain_grains_launch_pause_restart_and_both_renderers",

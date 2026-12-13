@@ -818,6 +818,23 @@ pub fn start_scenario_loop(
     scenario
         .inner
         .bind_stations(controls.borrow().stations.clone());
+    window.set_nes_notice("".into());
+    window.set_nes_report("".into());
+    if window.get_nes_linked()
+        && let ScenarioAsset::NesRom(rom) = &asset
+        && let Some(runtime) = scenario.inner.nes_runtime()
+    {
+        let connection = window.get_nes_connection().parse().unwrap_or(0);
+        let stations = controls.borrow().stations.clone();
+        let game = stations
+            .0
+            .borrow()
+            .as_ref()
+            .ok_or_else(|| "Station disconnected".to_owned())
+            .and_then(|worker| worker.play_nes(connection, rom.image.identity()));
+        runtime.connect(game);
+    }
+    window.set_nes_linked(false);
     let mut scoreboard = crate::scoreboard::Scoreboard::default();
     window.set_scoreboard_visible(false);
 
@@ -1054,6 +1071,18 @@ pub fn start_scenario_loop(
             return;
         }
 
+        if let Some(runtime)=scenario.inner.nes_runtime() {
+            let (notice,report)=runtime.station_status().map(|s|{
+                let check=s.last_check.map(|(n,h)|format!("{n}={h:016x}")).unwrap_or_else(||"waiting".into());
+                let report=format!("P{} delay={} check={check} stalls={} resyncs={} {}",s.player,s.delay,s.stalls,s.resyncs,s.message);
+                let notice=if s.message.is_empty() && s.delay!=0 && s.frame<120{
+                    format!("Player {}  ·  {} frames of input delay",s.player,s.delay)
+                }else{s.message};
+                (notice,report)
+            }).unwrap_or_default();
+            if window.get_nes_notice()!=notice {window.set_nes_notice(notice.into());}
+            if window.get_nes_report()!=report {window.set_nes_report(report.into());}
+        }
         if let Some(error) = scenario.runtime_error() {
             paused = true;
             accumulator = Duration::ZERO;

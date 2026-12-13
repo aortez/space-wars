@@ -5,7 +5,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-pub(super) const VERSION: u16 = 2;
+pub(super) const VERSION: u16 = 3;
 const LIMIT: usize = 1024;
 const SILENCE: Duration = Duration::from_secs(12);
 
@@ -24,6 +24,9 @@ pub(super) enum Message {
         names: Vec<String>,
     },
     Pulse {},
+    Nes {
+        packet: super::nes::Packet,
+    },
     Chess {
         revision: u64,
         from: String,
@@ -59,6 +62,13 @@ impl Wire {
             received: Instant::now(),
             sent: Instant::now(),
         })
+    }
+
+    pub(super) fn local_ip(&self) -> io::Result<std::net::IpAddr> {
+        Ok(self.socket.local_addr()?.ip())
+    }
+    pub(super) fn peer_ip(&self) -> io::Result<std::net::IpAddr> {
+        Ok(self.socket.peer_addr()?.ip())
     }
 
     pub(super) fn send(&mut self, message: &Message) -> io::Result<()> {

@@ -395,3 +395,22 @@ mod tests {
         ));
     }
 }
+
+impl NesScenarioState {
+    /// Replace the live state only after the portable save passes the NES
+    /// decoder and matches the exact frame and hash agreed by the two peers.
+    pub fn resync(&mut self, bytes: &[u8], expected: engine_nes::StateHash) -> Result<(), String> {
+        let mut candidate = self.machine.clone();
+        candidate.load_state(bytes).map_err(|err| err.to_string())?;
+        if candidate.ppu().frame_id() != self.machine.ppu().frame_id()
+            || candidate.state_hash() != expected
+        {
+            return Err("NES save does not match the agreed frame".into());
+        }
+        let applied = candidate.last_applied_input();
+        self.controllers = applied.controllers;
+        self.next_input_sequence = applied.sequence_id.wrapping_add(1);
+        self.machine = candidate;
+        Ok(())
+    }
+}

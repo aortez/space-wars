@@ -1665,7 +1665,7 @@ fn ui_state(
         }
         _ => (Vec::new(), None),
     };
-    let inventory = inventory_for_screen(
+    let mut inventory = inventory_for_screen(
         screen,
         &UiInventoryContext {
             updates_controls: crate::updates::inventory(window),
@@ -1781,9 +1781,16 @@ fn ui_state(
             pizza_event_status: window.get_pizza_event_status().to_string(),
             expedition_players: window.get_launcher_expedition_players().to_string(),
             nes_cartridge_name: window.get_launcher_nes_rom_name().to_string(),
+            nes_peer: window.get_nes_choice().to_string(),
         },
     );
 
+    if screen == UiScreen::Gameplay && !window.get_nes_report().is_empty() {
+        inventory.controls.push(
+            spacewars_control::UiControl::new("nes.station", "NES station", false)
+                .with_value(window.get_nes_report().to_string()),
+        );
+    }
     Ok(tracker.observe(UiStateObservation {
         screen,
         active_scenario: runtime.active_scenario,
