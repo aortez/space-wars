@@ -871,6 +871,10 @@ fn print_arena(arena: &ClockArenaState) {
             t.submerged_parts
         );
         println!(
+            "Of {} replacement branches, {} grew needles and {} grew full-size needles",
+            t.recovery.started, t.recovery.sprouted, t.recovery.matured
+        );
+        println!(
             "Imported sizes {:?}, reserves {:?}. Current reserves {:?}, last intake {:?}, paid growth {:?}, {} light probes",
             t.imported_sizes,
             t.imported_reserves,

@@ -23,7 +23,8 @@ mod dirt_settings;
 pub use activity_settings::{AutostartSettings, MatchSettings};
 pub use clock_arena::{
     ClockArenaAccounting, ClockArenaClaim, ClockArenaLimits, ClockArenaOwner, ClockArenaPopulation,
-    ClockArenaRemap, ClockArenaState, ClockArenaStep, ClockArenaUnavailable, ClockEvergreen,
+    ClockArenaRemap, ClockArenaState, ClockArenaStep, ClockArenaUnavailable, ClockBranchRecovery,
+    ClockEvergreen,
 };
 pub use clock_chess::{
     ClockChessActor, ClockChessBird, ClockChessColor, ClockChessDecider, ClockChessDeparture,

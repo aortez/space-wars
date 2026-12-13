@@ -6,6 +6,7 @@ use crate::{
     arena::{Owner, Population, Unavailable, ids::canonical::EVERGREEN},
     layout::Layout,
 };
+use engine_common::ClockBranchRecovery;
 use engine_core::{
     Vec2,
     plants::{
@@ -167,6 +168,60 @@ enum Planting {
     Established,
 }
 
+/// Each new wood segment contributes at most one entry to each collection,
+/// even after the old body has fallen out of the arena.
+#[derive(Default)]
+struct Recovery {
+    sites: BTreeSet<(u64, [i32; 2])>,
+    best_needle: BTreeMap<u64, u16>,
+}
+
+impl Recovery {
+    fn new_wood(&mut self, wood: &Tissue, parent: u64) {
+        // A surviving parent grows back into the same cell. Further segments
+        // of the lost bough have new parents, so they continue this attempt.
+        if wood.cell[0] != 0 && !self.sites.insert((parent, wood.cell)) {
+            self.best_needle.insert(wood.id, 0);
+        }
+    }
+
+    fn observe(&mut self, tissues: &[Tissue], parents: &BTreeMap<u64, &Tissue>, organism: u64) {
+        if self.best_needle.is_empty() {
+            return;
+        }
+        for fan in tissues
+            .iter()
+            .filter(|t| t.role == Role::Shoot && t.organism == organism && t.health > 0)
+        {
+            // A second cut farther out starts its own attempt. Credit only
+            // the closest replacement between this fan and the trunk.
+            let mut id = fan.id;
+            while let Some(wood) = parents.get(&id) {
+                if wood.role != Role::Wood || wood.cell[0] == 0 || wood.health == 0 {
+                    break;
+                }
+                if let Some(best) = self.best_needle.get_mut(&wood.id) {
+                    *best = (*best).max(fan.size);
+                    break;
+                }
+                id = wood.id;
+            }
+        }
+    }
+
+    fn counts(&self) -> ClockBranchRecovery {
+        ClockBranchRecovery {
+            started: self.best_needle.len(),
+            sprouted: self.best_needle.values().filter(|&&n| n > 0).count(),
+            matured: self
+                .best_needle
+                .values()
+                .filter(|&&n| n >= tree::MATURE)
+                .count(),
+        }
+    }
+}
+
 pub(crate) struct Evergreen {
     slot: usize,
     initial_age: u64,
@@ -175,6 +230,7 @@ pub(crate) struct Evergreen {
     brain: Conifer,
     imported: Admitted,
     wood: BTreeMap<u64, Branch>,
+    recovery: Recovery,
     anchors: BTreeMap<u64, JointId>,
     pulled: BTreeSet<u64>,
     roots: Vec<Tissue>,
@@ -213,6 +269,7 @@ pub struct EvergreenState {
     pub imported: Admitted,
     pub age: u64,
     pub paid_growth: [u64; 3],
+    pub recovery: ClockBranchRecovery,
     pub biology: Observation,
     pub ball: Part,
     pub plate: Part,
@@ -420,6 +477,7 @@ impl Evergreen {
             imported: self.imported.clone(),
             age: self.initial_age + biology.tick,
             paid_growth: self.growth,
+            recovery: self.recovery.counts(),
             ball: part(self.ball(), None, SURFACE, false, false),
             plate: part(
                 self.plate(),
@@ -470,6 +528,7 @@ impl Evergreen {
             living: o.tissues.iter().filter(|t| t.health > 0).count(),
             tissues: o.tissues.len(),
             wood: self.wood.len(),
+            recovery: self.recovery.counts(),
             live_wood: self.wood.values().filter(|b| b.alive).count(),
             anchors: self.anchors.len(),
             pulled: self.pulled.len(),
@@ -558,6 +617,7 @@ impl Evergreen {
             brain: Conifer::default(),
             imported,
             wood: BTreeMap::new(),
+            recovery: Recovery::default(),
             anchors: BTreeMap::new(),
             pulled: BTreeSet::new(),
             roots: Vec::new(),

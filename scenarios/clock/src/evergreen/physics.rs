@@ -246,7 +246,12 @@ impl Evergreen {
                 b.snow_surfaces(world, true);
             }
             self.wood.insert(t.id, b);
+            if t.organism == self.imported.organism {
+                self.recovery.new_wood(t, parent.id);
+            }
         }
+        self.recovery
+            .observe(&o.tissues, &parents, self.imported.organism);
     }
 
     fn sync_plate(&mut self, world: &mut PhysicsWorld, roots: &[(&Tissue, Option<&Tissue>)]) {

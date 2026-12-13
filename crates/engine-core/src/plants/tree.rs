@@ -1523,7 +1523,7 @@ const UP: usize = 0;
 const DOWN: usize = 1;
 const SIDES: [usize; 2] = [2, 3];
 /// A needle's full size: the runtime matures shoots to size three.
-const MATURE: u16 = 3;
+pub const MATURE: u16 = 3;
 
 fn grow(role: Role, priority: i16, ranking: Vec<usize>) -> Bid {
     Bid {

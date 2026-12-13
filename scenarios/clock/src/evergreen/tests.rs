@@ -690,6 +690,7 @@ fn a_shed_bough_falls_together_and_leaves_room_for_replacement_wood() {
     assert_eq!(world.body_mass(body), mass);
     assert!(!tree.wood[&base].alive && !tree.wood[&tip].alive);
     assert_eq!(tree.breaks, 0);
+    assert_eq!(tree.summary().recovery, ClockBranchRecovery::default());
 
     advance(&mut s, 60);
     let tree = &mut s.grove[0];
@@ -710,6 +711,103 @@ fn a_shed_bough_falls_together_and_leaves_room_for_replacement_wood() {
     let fresh = world.motion(replacement.body).unwrap().position;
     assert!(fresh.distance_to(fallen) > 1.);
     assert_eq!(world.motion(body).unwrap().position, fallen);
+    assert_ne!(at(&tree.plants.observe(), 6), tip);
+    let recovery = s.evergreen().unwrap().recovery;
+    assert_eq!(s.arena_state().evergreen.unwrap().recovery, recovery);
+    // Both segments grew back, but the tree has yet to put needles on either.
+    assert_eq!(
+        recovery,
+        ClockBranchRecovery {
+            started: 1,
+            sprouted: 0,
+            matured: 0
+        }
+    );
+}
+
+#[test]
+fn recovery_counts_each_bough_once_and_a_second_cut_starts_a_new_attempt() {
+    use plants::Intent::{Grow, Shed};
+    let mut s = grown();
+    let tree = &mut s.grove[0];
+    let world = s.arena.world_mut().unwrap();
+    let support = Some(tree.tree.support);
+    let mut step = |tree: &mut Evergreen, intent| {
+        let tick = tree.plants.observe().tick;
+        tree.plants
+            .tick(
+                tick,
+                false,
+                1,
+                &[intent],
+                &biology::Habitat::at_rest(tree.tree.support),
+            )
+            .unwrap();
+        assert_eq!(tree.plants.observe().ledger.results, [Ok(())]);
+        tree.sync(world);
+    };
+    let at = |tree: &Evergreen, x| {
+        tree.plants
+            .observe()
+            .tissues
+            .into_iter()
+            .find(|t| t.cell == [x, 3])
+            .unwrap()
+            .id
+    };
+    let wood = |parent, x| Grow {
+        parent,
+        role: Role::Wood,
+        cell: [x, 3],
+        size: 1,
+        support,
+    };
+    let fan = |parent, x, size| Grow {
+        parent,
+        role: Role::Shoot,
+        cell: [x, 4],
+        size,
+        support,
+    };
+
+    // Specify each growth decision to test the counters independently of light.
+    let stump = at(tree, 4);
+    let old = at(tree, 5);
+    step(tree, Shed { tissue: old });
+    step(tree, wood(stump, 5));
+    let base = at(tree, 5);
+    step(tree, wood(base, 6));
+    let tip = at(tree, 6);
+    step(tree, fan(tip, 6, 1));
+    let sprout = tree.summary().recovery;
+    assert_eq!(sprout.sprouted, 1);
+    assert_eq!(sprout.matured, 0);
+    step(tree, fan(base, 5, tree::MATURE));
+    let first = ClockBranchRecovery {
+        started: 1,
+        sprouted: 1,
+        matured: 1,
+    };
+    assert_eq!(tree.summary().recovery, first);
+    step(tree, Shed { tissue: tip });
+    assert_eq!(tree.summary().recovery, first);
+
+    step(tree, wood(base, 6));
+    let retry = at(tree, 6);
+    assert_eq!(
+        tree.summary().recovery,
+        ClockBranchRecovery {
+            started: 2,
+            ..first
+        }
+    );
+    step(tree, fan(retry, 6, tree::MATURE));
+    // The counts outlive both the original replacement and its new tip.
+    step(tree, Shed { tissue: base });
+    assert_eq!(
+        serde_json::to_value(s.arena_state()).unwrap()["evergreen"]["recovery"],
+        serde_json::json!({"started": 2, "sprouted": 2, "matured": 2})
+    );
 }
 
 #[test]
@@ -735,6 +833,7 @@ fn a_fallen_tip_frees_its_growth_site_but_keeps_its_wood() {
     tree.separate(s.arena.world_mut().unwrap(), branch.hinge());
     advance(&mut s, 120);
     let fallen = s.evergreen().unwrap();
+    assert_eq!(fallen.recovery, ClockBranchRecovery::default());
     assert!(
         fallen
             .biology
@@ -749,6 +848,8 @@ fn a_fallen_tip_frees_its_growth_site_but_keeps_its_wood() {
         plant_ticks(&mut s, 10);
     }
     let after = s.evergreen().unwrap();
+    assert_eq!(after.recovery.started, 1);
+    assert_eq!(after.recovery.sprouted, 1);
     let new = after
         .biology
         .tissues

@@ -6813,8 +6813,9 @@ their reserves.
 In JSON, `arena.evergreen` is the first remaining tree. If there are
 more, `arena.additional_evergreens` lists them. Use `body` to follow
 a tree as other trees leave. The organism and tissue numbers are local
-to each tree. The counters in `snow` cover the whole grove. They start
-at zero and stay there through growth.
+to each tree. Each tree's [`recovery`](#needles-on-replacement-branches)
+counts last for its stay in the room. The counters in `snow` cover the
+whole grove. They start at zero and stay there through growth.
 
 **A day with the grove.** The day and repeated-snow checks below
 predate the [fix for shed branches](#when-a-tree-sheds-a-branch).
@@ -6975,6 +6976,47 @@ The lifetime totals below follow the trees in planting order.
 | 5:3 | 141 | 114 | 66, 55, 56 |
 | 16:9 | 100 | 81 | 56, 59 |
 | 3:5 | 143 | 113 | 70, 74, 56 |
+
+#### Needles on replacement branches
+
+`spacewars-cli clock state` shows how many branches each tree has
+replaced and how many of those grew needles. In JSON the first tree's
+counts are in `arena.evergreen.recovery`. Each tree in
+`arena.additional_evergreens` has its own `recovery` object.
+
+- `started` counts a replacement when surviving wood grows a branch
+  back into a cell where it had one before. A bough can grow back
+  several segments in one attempt. Another cut and retry count again.
+- `sprouted` counts replacements that grew at least one living needle
+  fan on the new wood, including its outward growth.
+- `matured` counts those that brought a fan to full size.
+
+Each branch gets credit once at each stage. A fan on a regrown tip
+counts toward the most recent cut on the path back to the trunk.
+The counts exclude the initial crown, new growth into unused sites
+and needles on fallen wood. A later loss leaves earlier milestones
+in the totals. In the four-day checks above, 37 replacements started,
+seven sprouted and one grew a full-size fan.
+
+| Layout | Replacements started | Grew needles | Grew full-size needles |
+| --- | ---: | ---: | ---: |
+| 4:3 | 3 | 0 | 0 |
+| 5:3 | 10 | 2 | 1 |
+| 16:9 | 5 | 1 | 0 |
+| 3:5 | 19 | 4 | 0 |
+
+Light and reserves alone cannot guarantee new needles. In a full-light
+check the established tree grew back the outer two segments of its
+lowest right bough. At plant step 320 both were still bare. The trunk
+had reached size 16 and was already supplying 96 units of foliage, the
+most it could carry under the [shared tree rule](plants.md#growth-points-and-bids).
+This limit is separate from Clock's lifetime allowance of 96 wood segments.
+
+On the first day of the portrait run the left tree started four
+replacements. All stayed bare. A check after each plant step found
+no capacity for another needle in 98% of observations, counting each
+attached replacement once per step. On the right tree four of five
+replacements grew needles that day.
 
 #### Snow loads and recovery
 
