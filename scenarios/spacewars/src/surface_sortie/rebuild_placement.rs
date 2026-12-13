@@ -38,6 +38,18 @@ pub use probe::RebuildPlacementProbeRequest;
 const LOCAL_HALF_SPAN: i32 = 56;
 pub const MAX_REBUILD_WALK: f32 = 24.0;
 const REBUILD_OFFSETS: [f32; 4] = [-8.0, -14.0, 8.0, 14.0];
+/// Ticks after a seat's own ground survey that its relocation preview runs.
+/// The seats survey 15 ticks apart, so the preview comes 8 ticks before the
+/// other seat's survey, and off that seat's landing-site surveys too
+/// (`LandingSurveyCadence`): no two of these expensive observations share an
+/// update.
+const RELOCATION_SURVEY_PHASE: u64 = 7;
+
+/// Whether `player` previews relocations at `tick`: once a ground survey cycle,
+/// at `RELOCATION_SURVEY_PHASE`.
+fn relocation_survey_tick(tick: u64, player: usize) -> bool {
+    (tick + player as u64 * 15) % ground_navigation::GROUND_REFRESH_TICKS == RELOCATION_SURVEY_PHASE
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -547,10 +559,9 @@ impl SurfaceSortieState {
     ) -> Option<RebuildRelocationSurvey> {
         #[cfg(feature = "sensor-profile")]
         let _profile = super::sensor_profile::Scope::new("rebuild_relocation_survey");
-        // Alternate with the full ground survey. A relocation only needs this
-        // local patch, keeping the two expensive observations off the same frame.
-        if !(self.world.tick + player as u64 * 15 + 15)
-            .is_multiple_of(ground_navigation::GROUND_REFRESH_TICKS)
+        // A relocation only needs this local patch, so it runs between the
+        // full ground surveys, apart from both seats' surveys.
+        if !relocation_survey_tick(self.world.tick, player)
             || self.world.physics.material_queries_dirty
         {
             return None;
@@ -725,6 +736,41 @@ mod tests {
             v["x"].as_f64().unwrap() as f32,
             v["y"].as_f64().unwrap() as f32,
         )
+    }
+
+    #[test]
+    fn relocation_previews_share_no_update_with_either_seats_surveys() {
+        let ground = |tick: u64, seat: u64| {
+            (tick + seat * 15).is_multiple_of(ground_navigation::GROUND_REFRESH_TICKS)
+        };
+        let landing = |tick: u64, seat: usize, flag_approach| {
+            mission::LandingSurveyCadence::FourHz.survey_delay_ticks(
+                tick,
+                seat,
+                (0, ShipForm::Ship),
+                Some(mission::LandingSurveyStamp {
+                    tick: 0,
+                    planet: 0,
+                    form: ShipForm::Ship,
+                }),
+                flag_approach,
+            ) == 0
+        };
+        for seat in 0..2 {
+            let ticks = (1..121)
+                .filter(|&tick| relocation_survey_tick(tick, seat))
+                .collect::<Vec<_>>();
+            assert_eq!(ticks.len(), 4, "once a cycle for seat {seat}");
+            for tick in ticks {
+                for other in 0..2 {
+                    assert!(!ground(tick, other as u64), "tick {tick}");
+                    if other != seat {
+                        assert!(!landing(tick, other, false), "tick {tick}");
+                        assert!(!landing(tick, other, true), "tick {tick}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
