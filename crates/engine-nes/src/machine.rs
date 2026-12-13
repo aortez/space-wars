@@ -520,9 +520,19 @@ impl NesMachine {
             controllers: input.controllers,
         };
 
+        self.bus.refresh_ppu_sync_limit();
+        self.bus.refresh_apu_sync_limit();
         while self.ppu().frame_id() != target_frame {
-            self.clock()?;
+            if let Err(err) = self.clock_untraced() {
+                self.bus.sync_ppu();
+                self.forward_ppu_nmi();
+                self.bus.sync_apu();
+                return Err(err);
+            }
         }
+        self.bus.sync_ppu();
+        self.forward_ppu_nmi();
+        self.bus.sync_apu();
 
         let end_ppu = self.ppu().timing();
         Ok(FrameResult {
@@ -545,27 +555,7 @@ impl NesMachine {
     /// read and forces OAM to realign. The PPU and APU continue advancing
     /// exactly once per shared scheduler slot.
     pub fn clock(&mut self) -> Result<MachineCycle, MachineError> {
-        if self.oam_dma.is_none()
-            && self.cpu.at_instruction_boundary()
-            && let Some(page) = self.bus.take_oam_dma_request()
-        {
-            self.oam_dma = Some(OamDma::new(
-                page,
-                self.cpu_slots,
-                self.config.oam_dma_alignment,
-            ));
-        }
-        let dmc_can_halt = self.oam_dma.is_some() || !self.cpu.next_cycle_is_write()?;
-        if self.dmc_dma.is_none()
-            && dmc_can_halt
-            && let Some(request) = self.bus.take_dmc_dma_request()
-        {
-            self.dmc_dma = Some(DmcDma::new(
-                request,
-                self.cpu_slots,
-                self.config.oam_dma_alignment,
-            ));
-        }
+        self.prepare_pending_dma()?;
 
         let slot = self.cpu_slots;
         // The frame/DMC interrupt output is sampled across the internal
@@ -576,12 +566,15 @@ impl NesMachine {
             .set_irq_line(self.apu_irq_line_sample || self.bus.cartridge().irq_pending());
         self.apu_irq_line_sample = self.bus.apu().irq_pending();
         let dma_was_active = self.oam_dma.is_some() || self.dmc_dma.is_some();
-        let cycle = if let (Some(dmc_dma), Some(oam_dma)) = (self.dmc_dma, self.oam_dma) {
-            self.clock_overlapping_dma(slot, dmc_dma, oam_dma)
-        } else if let Some(dma) = self.dmc_dma {
-            self.clock_dmc_dma(slot, dma)
-        } else if let Some(dma) = self.oam_dma {
-            self.clock_oam_dma(slot, dma)
+        let cycle = if dma_was_active {
+            match (self.dmc_dma, self.oam_dma) {
+                (Some(dmc_dma), Some(oam_dma)) => {
+                    self.clock_overlapping_dma(slot, dmc_dma, oam_dma)
+                }
+                (Some(dma), None) => self.clock_dmc_dma(slot, dma),
+                (None, Some(dma)) => self.clock_oam_dma(slot, dma),
+                (None, None) => unreachable!("dma_was_active checked above"),
+            }
         } else {
             let cpu_cycle = self.cpu.clock(&mut self.bus)?;
             MachineCycle {
@@ -592,14 +585,95 @@ impl NesMachine {
                 instruction_completed: cpu_cycle.instruction_completed,
             }
         };
+        self.finish_cpu_slot(dma_was_active);
+        Ok(cycle)
+    }
+
+    #[inline]
+    fn prepare_pending_dma(&mut self) -> Result<(), MachineError> {
+        if self.oam_dma.is_none()
+            && self.bus.oam_dma_requested()
+            && self.cpu.at_instruction_boundary()
+            && let Some(page) = self.bus.take_oam_dma_request()
+        {
+            self.oam_dma = Some(OamDma::new(
+                page,
+                self.cpu_slots,
+                self.config.oam_dma_alignment,
+            ));
+        }
+        if self.dmc_dma.is_none()
+            && self.bus.dmc_dma_requested()
+            && (self.oam_dma.is_some() || !self.cpu.next_cycle_is_write()?)
+            && let Some(request) = self.bus.take_dmc_dma_request()
+        {
+            self.dmc_dma = Some(DmcDma::new(
+                request,
+                self.cpu_slots,
+                self.config.oam_dma_alignment,
+            ));
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn finish_cpu_slot(&mut self, dma_was_active: bool) {
         self.clock_ppu_for_cpu_slot();
         self.bus.clock_apu();
-        let dma_completed = dma_was_active && self.oam_dma.is_none() && self.dmc_dma.is_none();
-        if dma_completed && self.cpu.at_instruction_boundary() {
+        if dma_was_active
+            && self.oam_dma.is_none()
+            && self.dmc_dma.is_none()
+            && self.cpu.at_instruction_boundary()
+        {
             self.cpu.poll_interrupts_after_stall();
         }
         self.cpu_slots = self.cpu_slots.wrapping_add(1);
-        Ok(cycle)
+    }
+
+    #[inline]
+    fn clock_untraced(&mut self) -> Result<(), MachineError> {
+        self.prepare_pending_dma()?;
+        self.cpu
+            .set_irq_line(self.apu_irq_line_sample || self.bus.cartridge().irq_pending());
+        self.apu_irq_line_sample = self.bus.apu().irq_pending();
+        let dma_was_active = self.oam_dma.is_some() || self.dmc_dma.is_some();
+        if dma_was_active {
+            let slot = self.cpu_slots;
+            match (self.dmc_dma, self.oam_dma) {
+                (Some(dmc_dma), Some(oam_dma)) => {
+                    self.clock_overlapping_dma(slot, dmc_dma, oam_dma);
+                }
+                (Some(dma), None) => {
+                    self.clock_dmc_dma(slot, dma);
+                }
+                (None, Some(dma)) => {
+                    self.clock_oam_dma(slot, dma);
+                }
+                (None, None) => unreachable!("dma_was_active checked above"),
+            }
+        } else {
+            self.cpu.clock_untraced(&mut self.bus)?;
+        }
+        self.bus.add_ppu_dots(3);
+        if self.bus.needs_ppu_sync() {
+            self.bus.sync_ppu();
+            self.forward_ppu_nmi();
+            self.bus.refresh_ppu_sync_limit();
+        }
+        self.bus.add_apu_cycle();
+        if self.bus.needs_apu_sync() {
+            self.bus.sync_apu();
+            self.bus.refresh_apu_sync_limit();
+        }
+        if dma_was_active
+            && self.oam_dma.is_none()
+            && self.dmc_dma.is_none()
+            && self.cpu.at_instruction_boundary()
+        {
+            self.cpu.poll_interrupts_after_stall();
+        }
+        self.cpu_slots = self.cpu_slots.wrapping_add(1);
+        Ok(())
     }
 
     /// Advances through one reset, interrupt, or instruction sequence. Normal
@@ -1341,5 +1415,176 @@ mod tests {
         machine.step_instruction().unwrap(); // reset leaves odd slot 7
         request_page_two(&mut machine);
         assert_eq!(drain_dma(&mut machine).len(), 513);
+    }
+
+    #[test]
+    fn run_frame_with_input_matches_eager_clock_across_interrupts_and_mappers() {
+        fn run_eager_frame(machine: &mut NesMachine, input: FrameInput) -> (u64, u64, Vec<i16>) {
+            machine.bus.apu_mut().begin_frame_output();
+            let start_slots = machine.cpu_slots;
+            let start_ppu_clocks = machine.ppu().timing().clocks;
+            let target_frame = machine.ppu().frame_id().wrapping_add(1);
+            for (port, buttons) in input.controllers.into_iter().enumerate() {
+                machine.bus.set_controller_buttons(port, buttons);
+            }
+            machine.last_applied_input = AppliedInput {
+                sequence_id: input.sequence_id,
+                frame_id: target_frame,
+                controllers: input.controllers,
+            };
+            while machine.ppu().frame_id() != target_frame {
+                machine.clock().unwrap();
+            }
+            let end_ppu = machine.ppu().timing();
+            (
+                machine.cpu_slots.wrapping_sub(start_slots),
+                end_ppu.clocks.wrapping_sub(start_ppu_clocks),
+                machine.apu().frame_samples().to_vec(),
+            )
+        }
+
+        // Program 1 (NROM): enables NMI, rendering, Pulse/Triangle/Noise/DMC DMA,
+        // 4-step APU frame IRQ, and OAM DMA inside NMI.
+        let mut nrom = NromBuilder::new_32k();
+        nrom.write(
+            0x8000,
+            &[
+                0x58, // CLI
+                0xa9, 0x00, 0x8d, 0x17, 0x40, // LDA #$00; STA $4017 (4-step IRQ enabled)
+                0xa9, 0x1f, 0x8d, 0x15, 0x40, // LDA #$1F; STA $4015 (enable all 5 channels)
+                0xa9, 0xbf, 0x8d, 0x00, 0x40, // Pulse 1 control
+                0xa9, 0x55, 0x8d, 0x02, 0x40, // Pulse 1 period lo
+                0xa9, 0x18, 0x8d, 0x03, 0x40, // Pulse 1 length
+                0xa9, 0x0f, 0x8d, 0x10, 0x40, // DMC fastest rate
+                0xa9, 0x00, 0x8d, 0x12, 0x40, // DMC address $C000
+                0xa9, 0x04, 0x8d, 0x13, 0x40, // DMC length 65 bytes
+                0xa9, 0x88, 0x8d, 0x00, 0x20, // PPUCTRL: NMI + sprites=$1000
+                0xa9, 0x1e, 0x8d, 0x01, 0x20, // PPUMASK: render BG + sprites
+                0xe6, 0x10, // INC $10
+                0x4c, 0x2c, 0x80, // JMP $802C (spin)
+            ],
+        );
+        // NMI handler at $9000: increments $20, runs OAM DMA from page $02, RTI.
+        nrom.write(
+            0x9000,
+            &[
+                0xe6, 0x20, // INC $20
+                0xa9, 0x02, 0x8d, 0x14, 0x40, // LDA #$02; STA $4014 (OAM DMA)
+                0x40, // RTI
+            ],
+        );
+        // IRQ handler at $9100: increments $21, reads $4015 to ack frame IRQ, RTI.
+        nrom.write(
+            0x9100,
+            &[
+                0xe6, 0x21, // INC $21
+                0xad, 0x15, 0x40, // LDA $4015
+                0x40, // RTI
+            ],
+        );
+        nrom.set_vectors(0x9000, 0x8000, 0x9100);
+        let nrom_bytes = nrom.build();
+
+        // Program 2 (MMC3): enables NMI, rendering (BG=$0000, SPR=$1000), and
+        // scanline IRQ every 16 scanlines; IRQ handler acks, re-arms, and switches banks.
+        let mut mmc3 = crate::test_rom::Mmc3Builder::with_chr_ram(2);
+        mmc3.write_fixed_last(
+            0xe000,
+            &[
+                0x58, // CLI
+                0xa9, 0x10, 0x8d, 0x00, 0xc0, // STA $C000 (latch = 16)
+                0x8d, 0x01, 0xc0, // STA $C001 (reload)
+                0x8d, 0x01, 0xe0, // STA $E001 (enable IRQ)
+                0xa9, 0x88, 0x8d, 0x00, 0x20, // PPUCTRL: NMI + sprites=$1000
+                0xa9, 0x1e, 0x8d, 0x01, 0x20, // PPUMASK: render BG + sprites
+                0xe6, 0x10, // INC $10
+                0x4c, 0x16, 0xe0, // JMP $E016
+            ],
+        );
+        // NMI at $E100: increment $20, reload IRQ latch to 12, RTI.
+        mmc3.write_fixed_last(
+            0xe100,
+            &[
+                0xe6, 0x20, // INC $20
+                0xa9, 0x0c, 0x8d, 0x00, 0xc0, // STA $C000
+                0x8d, 0x01, 0xc0, // STA $C001
+                0x8d, 0x01, 0xe0, // STA $E001
+                0x40, // RTI
+            ],
+        );
+        // IRQ at $E200: increment $21, ack ($E000), re-enable ($E001), RTI.
+        mmc3.write_fixed_last(
+            0xe200,
+            &[
+                0xe6, 0x21, // INC $21
+                0x8d, 0x00, 0xe0, // STA $E000
+                0x8d, 0x01, 0xe0, // STA $E001
+                0x40, // RTI
+            ],
+        );
+        mmc3.set_vectors(0xe100, 0xe000, 0xe200);
+        let mmc3_bytes = mmc3.build();
+
+        for (label, bytes) in [("nrom_dma_irq", &nrom_bytes), ("mmc3_irq", &mmc3_bytes)] {
+            for (video, audio) in [
+                (crate::VideoOutput::Enabled, crate::AudioOutput::Enabled),
+                (crate::VideoOutput::Disabled, crate::AudioOutput::Disabled),
+            ] {
+                let config = MachineConfig {
+                    video,
+                    audio,
+                    ..MachineConfig::default()
+                };
+                let mut eager = NesMachine::from_ines(bytes, config).unwrap();
+                let mut fast = NesMachine::from_ines(bytes, config).unwrap();
+
+                for frame in 1..=6u64 {
+                    let input = FrameInput::new(
+                        frame,
+                        [
+                            if frame & 1 == 0 {
+                                ControllerButtons::A
+                            } else {
+                                ControllerButtons::NONE
+                            },
+                            ControllerButtons::NONE,
+                        ],
+                    );
+                    let (eager_slots, eager_ppu, eager_audio) = run_eager_frame(&mut eager, input);
+                    let fast_res = fast.run_frame_with_input(input).unwrap();
+                    assert_eq!(
+                        fast_res.timing.cpu_slots, eager_slots,
+                        "{label} frame {frame} video={video:?} cpu_slots mismatch"
+                    );
+                    assert_eq!(
+                        fast_res.timing.ppu_clocks, eager_ppu,
+                        "{label} frame {frame} video={video:?} ppu_clocks mismatch"
+                    );
+                    assert_eq!(
+                        fast_res.audio_samples,
+                        eager_audio.as_slice(),
+                        "{label} frame {frame} video={video:?} audio mismatch"
+                    );
+                    assert_eq!(
+                        fast_res.video,
+                        eager.ppu().framebuffer(),
+                        "{label} frame {frame} video={video:?} framebuffer mismatch"
+                    );
+                    assert_eq!(
+                        fast.state_hash(),
+                        eager.state_hash(),
+                        "{label} frame {frame} video={video:?} state_hash mismatch"
+                    );
+                    assert_eq!(
+                        fast.save_state(),
+                        eager.save_state(),
+                        "{label} frame {frame} video={video:?} save_state mismatch"
+                    );
+                }
+                // Confirm both NMI and IRQ handlers actually executed!
+                assert!(fast.bus().ram()[0x20] >= 5, "{label} NMI did not fire");
+                assert!(fast.bus().ram()[0x21] >= 1, "{label} IRQ did not fire");
+            }
+        }
     }
 }

@@ -57,6 +57,31 @@ final state hash, `7b52dbb9fa545b95`, in both modes. The ROM hash and the
 full mode's video and audio hashes matched the August results below.
 Both controllers stayed neutral in this speed test.
 
+### After engine-nes catch-up and batching optimizations
+
+Later on 2026-12-13, the same `sw-picade` (Pi 4) and `sw-picade-3` (Pi 5)
+cabinets and the x86-64 desktop repeated `falling-benchmark 2000 120` under
+the same suspended-kiosk procedure after adding untraced frame stepping,
+cached cartridge bank offsets, catch-up tile-batched PPU advancement, and
+catch-up quiet-span APU advancement.
+
+| Target and mode | Core frames/s | Core realtime | Wall realtime | p99 core frame |
+| --- | ---: | ---: | ---: | ---: |
+| Pi 4, full video/audio | 505.8–509.9 | 8.416–8.485x | 8.385–8.454x | 2.101–2.287 ms |
+| Pi 4, headless | 767.3–776.6 | 12.768–12.923x | 12.766–12.922x | 1.364–1.483 ms |
+| Pi 5, full video/audio | 1,076.7–1,079.8 | 17.915–17.967x | 17.848–17.900x | 0.974–0.979 ms |
+| Pi 5, headless | 1,607.1–1,611.9 | 26.741–26.821x | 26.739–26.819x | 0.629–0.646 ms |
+| Desktop, full video/audio | 2,125.6 | 35.368x | 35.263x | 0.530 ms |
+| Desktop, headless | 3,513.8 | 58.468x | 58.460x | 0.347 ms |
+
+All runs reproduced the identical ROM (`16a4d7eebe1afc30`), video
+(`4b44a595f473f325`), audio (`bb9fc7caa1f14dae`), and version-3 state
+(`7b52dbb9fa545b95`) hashes with unchanged scheduler counts (`59,561,000`
+CPU slots and `178,683,000` PPU clocks). On Pi 4, one full frame (~1.97 ms)
+plus two headless replays (~2.60 ms) and a checkpoint restore (~0.1 ms) now
+totals ~4.7 ms inside the 16.64 ms NTSC frame budget, opening the door to
+short-window rollback on Pi 4 as well as Pi 5.
+
 ### Replaying input and restoring state
 
 On December 13, the desktop and four Pis replayed one 720-frame recording

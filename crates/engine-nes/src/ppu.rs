@@ -120,6 +120,8 @@ pub struct Ppu {
     attribute_shift_high: u16,
 
     scanline_sprite_pixels: Box<[u8; FRAME_WIDTH]>,
+    scanline_has_sprites: bool,
+    scanline_has_sprite_zero: bool,
     framebuffer: Box<[u8; FRAME_PIXELS]>,
     video_output: VideoOutput,
     // The cartridge's mapper type is immutable. Cache whether its circuitry
@@ -170,6 +172,8 @@ impl Ppu {
             attribute_shift_low: 0,
             attribute_shift_high: 0,
             scanline_sprite_pixels: Box::new([0; FRAME_WIDTH]),
+            scanline_has_sprites: false,
+            scanline_has_sprite_zero: false,
             framebuffer: Box::new([0; FRAME_PIXELS]),
             video_output,
             observe_mapper_ppu_addresses,
@@ -273,6 +277,8 @@ impl Ppu {
         self.attribute_shift_high = source.attribute_shift_high;
         self.scanline_sprite_pixels
             .copy_from_slice(&source.scanline_sprite_pixels[..]);
+        self.scanline_has_sprites = source.scanline_has_sprites;
+        self.scanline_has_sprite_zero = source.scanline_has_sprite_zero;
         self.framebuffer.copy_from_slice(&source.framebuffer[..]);
         self.frame_id = source.frame_id;
         self.scanline = source.scanline;
@@ -412,6 +418,466 @@ impl Ppu {
 
     pub(crate) fn memory_write(&mut self, cartridge: &mut Cartridge, address: u16, value: u8) {
         self.write_memory(cartridge, address, value);
+    }
+
+    #[inline]
+    pub(crate) fn dots_until_sync(&self, cartridge: &Cartridge) -> u32 {
+        if self.nmi_pending || self.nmi_delay.is_some() {
+            return 0;
+        }
+        if self.observe_mapper_ppu_addresses
+            && cartridge.mmc3_irq_enabled()
+            && !cartridge.irq_pending()
+            && self.rendering_enabled()
+            && (self.scanline < FRAME_HEIGHT as u16 || self.scanline == PRE_RENDER_SCANLINE)
+        {
+            if self.control & CTRL_BACKGROUND_PATTERN != 0 {
+                return 0;
+            }
+            if self.scanline == PRE_RENDER_SCANLINE && self.dot <= 1 {
+                return 1 - u32::from(self.dot);
+            }
+            if self.dot <= 260 {
+                return u32::from(261 - self.dot);
+            }
+            if self.dot <= 320 {
+                return 0;
+            }
+            if self.scanline + 1 < FRAME_HEIGHT as u16 {
+                return u32::from(DOTS_PER_SCANLINE - self.dot) + 261;
+            }
+        }
+        if self.scanline < VBLANK_SCANLINE || (self.scanline == VBLANK_SCANLINE && self.dot <= 1) {
+            u32::from(VBLANK_SCANLINE - self.scanline) * u32::from(DOTS_PER_SCANLINE) + 1
+                - u32::from(self.dot)
+        } else if self.scanline < PRE_RENDER_SCANLINE {
+            u32::from(PRE_RENDER_SCANLINE - self.scanline) * u32::from(DOTS_PER_SCANLINE) + 1
+                - u32::from(self.dot)
+        } else if self.dot <= 1 {
+            1 - u32::from(self.dot)
+        } else {
+            // Stop at the end of pre-render so odd-frame skip is handled cleanly
+            // before granting the full visible-frame window.
+            u32::from(339u16.saturating_sub(self.dot))
+        }
+    }
+
+    pub(crate) fn advance_dots(&mut self, cartridge: &mut Cartridge, mut dots: u32) {
+        while dots > 0 {
+            if self.nmi_delay.is_some() {
+                self.clock(cartridge);
+                dots -= 1;
+                continue;
+            }
+
+            let scanline = self.scanline;
+            let dot = self.dot;
+
+            // Post-render and VBlank scanlines (240..=260): only (241, 1) has side effects.
+            if (FRAME_HEIGHT as u16..PRE_RENDER_SCANLINE).contains(&scanline) {
+                if scanline == VBLANK_SCANLINE && dot == 1 {
+                    self.clock(cartridge);
+                    dots -= 1;
+                    continue;
+                }
+                let safe = if scanline == FRAME_HEIGHT as u16
+                    || (scanline == VBLANK_SCANLINE && dot == 0)
+                {
+                    u32::from(VBLANK_SCANLINE - scanline) * u32::from(DOTS_PER_SCANLINE) + 1
+                        - u32::from(dot)
+                } else {
+                    u32::from(PRE_RENDER_SCANLINE - scanline) * u32::from(DOTS_PER_SCANLINE)
+                        - u32::from(dot)
+                };
+                let step = dots.min(safe);
+                self.advance_idle_dots(step, self.rendering_enabled());
+                dots -= step;
+                continue;
+            }
+
+            let rendering_enabled = self.rendering_enabled();
+
+            // Pre-render scanline (261).
+            if scanline == PRE_RENDER_SCANLINE {
+                if dot <= 1 || dot >= 337 {
+                    self.clock(cartridge);
+                    dots -= 1;
+                    continue;
+                }
+                if !rendering_enabled {
+                    let step = dots.min(u32::from(339 - dot));
+                    self.advance_idle_dots(step, false);
+                    dots -= step;
+                    continue;
+                }
+                if (2..=257).contains(&dot) {
+                    if !self.observe_mapper_ppu_addresses
+                        && dot <= 255
+                        && dots >= u32::from(256 - dot)
+                    {
+                        // Pre-render dots 2..256 are overwritten by dots 257 and 321..=337
+                        // when we advance past dot 337 (ending at dot 338 or later).
+                        if dots >= u32::from(338 - dot) {
+                            let step = u32::from(256 - dot);
+                            self.dot = 256;
+                            self.clocks = self.clocks.wrapping_add(u64::from(step));
+                            self.rendering_enabled_previous_dot = true;
+                            dots -= step;
+                            continue;
+                        }
+                    }
+                    if dot <= 249 && (dot - 1) & 7 == 0 && dots >= 8 {
+                        self.advance_prefetch_tile(cartridge, true);
+                        dots -= 8;
+                        continue;
+                    }
+                    self.clock(cartridge);
+                    dots -= 1;
+                    continue;
+                }
+                if (258..=320).contains(&dot) {
+                    if !self.observe_mapper_ppu_addresses {
+                        if dot < 280 {
+                            let step = dots.min(u32::from(280 - dot));
+                            self.dot += step as u16;
+                            self.clocks = self.clocks.wrapping_add(u64::from(step));
+                            self.rendering_enabled_previous_dot = true;
+                            dots -= step;
+                            continue;
+                        }
+                        if dot <= 304 {
+                            let step = dots.min(u32::from(305 - dot));
+                            self.copy_vertical_scroll();
+                            self.dot += step as u16;
+                            self.clocks = self.clocks.wrapping_add(u64::from(step));
+                            self.rendering_enabled_previous_dot = true;
+                            dots -= step;
+                            continue;
+                        }
+                        let step = dots.min(u32::from(321 - dot));
+                        self.dot += step as u16;
+                        self.clocks = self.clocks.wrapping_add(u64::from(step));
+                        self.rendering_enabled_previous_dot = true;
+                        dots -= step;
+                        continue;
+                    }
+                    self.clock(cartridge);
+                    dots -= 1;
+                    continue;
+                }
+                // dots 321..=336: two prefetch tiles.
+                if (dot == 321 || dot == 329) && dots >= 8 {
+                    self.advance_prefetch_tile(cartridge, false);
+                    dots -= 8;
+                    continue;
+                }
+                self.clock(cartridge);
+                dots -= 1;
+                continue;
+            }
+
+            // Visible scanlines (0..240).
+            if dot == 0 {
+                self.evaluate_scanline_sprites(cartridge, scanline);
+                self.dot = 1;
+                self.clocks = self.clocks.wrapping_add(1);
+                self.rendering_enabled_previous_dot = rendering_enabled;
+                dots -= 1;
+                continue;
+            }
+
+            if !rendering_enabled {
+                if (1..=256).contains(&dot) {
+                    let step = dots.min(u32::from(257 - dot));
+                    if matches!(self.video_output, VideoOutput::Enabled) {
+                        let mask = if self.mask & MASK_GRAYSCALE != 0 {
+                            0x30
+                        } else {
+                            0x3f
+                        };
+                        let backdrop = self.palette_ram[0] & mask;
+                        let start = usize::from(scanline) * FRAME_WIDTH + usize::from(dot - 1);
+                        self.framebuffer[start..start + step as usize].fill(backdrop);
+                    }
+                    self.dot += step as u16;
+                    self.clocks = self.clocks.wrapping_add(u64::from(step));
+                    self.rendering_enabled_previous_dot = false;
+                    dots -= step;
+                    continue;
+                }
+                let step = dots.min(u32::from(DOTS_PER_SCANLINE - dot));
+                self.advance_idle_dots(step, false);
+                dots -= step;
+                continue;
+            }
+
+            // Rendering enabled on a visible scanline (0..240).
+            if dot == 1
+                && dots >= 337
+                && !self.observe_mapper_ppu_addresses
+                && matches!(self.video_output, VideoOutput::Disabled)
+                && (!self.scanline_has_sprite_zero || self.status & STATUS_SPRITE_ZERO_HIT != 0)
+            {
+                // Headless fast path: dots 1..=320 produce no video output or
+                // sprite-0 hit, and dots 321..=337 overwrite every background
+                // shift register and latch before returning to the caller.
+                self.increment_y();
+                self.copy_horizontal_scroll();
+                self.dot = 321;
+                self.clocks = self.clocks.wrapping_add(320);
+                self.rendering_enabled_previous_dot = true;
+                dots -= 320;
+                continue;
+            }
+
+            if (1..=256).contains(&dot) {
+                if dot <= 249 && (dot - 1) & 7 == 0 && dots >= 8 {
+                    self.advance_visible_tile(cartridge, scanline);
+                    dots -= 8;
+                    continue;
+                }
+                self.clock(cartridge);
+                dots -= 1;
+                continue;
+            }
+
+            if dot == 257 {
+                self.clock(cartridge);
+                dots -= 1;
+                continue;
+            }
+
+            if (258..=320).contains(&dot) {
+                if !self.observe_mapper_ppu_addresses {
+                    let step = dots.min(u32::from(321 - dot));
+                    self.dot += step as u16;
+                    self.clocks = self.clocks.wrapping_add(u64::from(step));
+                    self.rendering_enabled_previous_dot = true;
+                    dots -= step;
+                    continue;
+                }
+                self.clock(cartridge);
+                dots -= 1;
+                continue;
+            }
+
+            if (dot == 321 || dot == 329) && dots >= 8 {
+                self.advance_prefetch_tile(cartridge, false);
+                dots -= 8;
+                continue;
+            }
+
+            self.clock(cartridge);
+            dots -= 1;
+        }
+    }
+
+    #[inline]
+    fn advance_idle_dots(&mut self, step: u32, rendering_enabled: bool) {
+        self.clocks = self.clocks.wrapping_add(u64::from(step));
+        let total_dot = u32::from(self.dot) + step;
+        if total_dot < u32::from(DOTS_PER_SCANLINE) {
+            self.dot = total_dot as u16;
+        } else {
+            let add_lines = total_dot / u32::from(DOTS_PER_SCANLINE);
+            self.dot = (total_dot % u32::from(DOTS_PER_SCANLINE)) as u16;
+            let new_scanline = u32::from(self.scanline) + add_lines;
+            if new_scanline < u32::from(SCANLINES_PER_FRAME) {
+                self.scanline = new_scanline as u16;
+            } else {
+                self.scanline = (new_scanline - u32::from(SCANLINES_PER_FRAME)) as u16;
+                self.odd_frame = !self.odd_frame;
+            }
+        }
+        self.rendering_enabled_previous_dot = rendering_enabled;
+    }
+
+    #[inline]
+    fn fetch_background_tile(&mut self, cartridge: &mut Cartridge, base_clock: u64) {
+        let v = self.vram_address;
+        let nt_addr = 0x2000 | (v & 0x0fff);
+        let attr_addr = 0x23c0 | (v & 0x0c00) | ((v >> 4) & 0x38) | ((v >> 2) & 0x07);
+        let bg_base = if self.control & CTRL_BACKGROUND_PATTERN != 0 {
+            0x1000u16
+        } else {
+            0u16
+        };
+        let fine_y = (v >> 12) & 7;
+
+        if self.observe_mapper_ppu_addresses {
+            cartridge.observe_ppu_address(nt_addr, base_clock);
+            self.next_nametable =
+                self.nametables[cartridge.mirroring().map_nametable_address(nt_addr)];
+
+            cartridge.observe_ppu_address(attr_addr, base_clock.wrapping_add(2));
+            let attribute = self.nametables[cartridge.mirroring().map_nametable_address(attr_addr)];
+            let shift = ((v >> 4) & 4) | (v & 2);
+            self.next_attribute = (attribute >> shift) & 3;
+
+            let pat_addr = bg_base | (u16::from(self.next_nametable) << 4) | fine_y;
+            cartridge.observe_ppu_address(pat_addr, base_clock.wrapping_add(4));
+            self.next_pattern_low = cartridge.ppu_read_byte(pat_addr);
+
+            let pat_hi_addr = pat_addr | 8;
+            cartridge.observe_ppu_address(pat_hi_addr, base_clock.wrapping_add(6));
+            self.next_pattern_high = cartridge.ppu_read_byte(pat_hi_addr);
+        } else {
+            let mirroring = cartridge.mirroring();
+            let nt = self.nametables[mirroring.map_nametable_address(nt_addr)];
+            let attribute = self.nametables[mirroring.map_nametable_address(attr_addr)];
+            let shift = ((v >> 4) & 4) | (v & 2);
+            let pat_addr = bg_base | (u16::from(nt) << 4) | fine_y;
+            self.next_nametable = nt;
+            self.next_attribute = (attribute >> shift) & 3;
+            self.next_pattern_low = cartridge.ppu_read_byte(pat_addr);
+            self.next_pattern_high = cartridge.ppu_read_byte(pat_addr | 8);
+        }
+    }
+
+    #[inline]
+    fn advance_prefetch_tile(&mut self, cartridge: &mut Cartridge, allow_increment_y: bool) {
+        let dot = self.dot;
+        if dot >= 2 && dot != 321 {
+            self.shift_background_registers();
+        }
+        self.load_background_registers();
+        self.pattern_shift_low <<= 7;
+        self.pattern_shift_high <<= 7;
+        self.attribute_shift_low <<= 7;
+        self.attribute_shift_high <<= 7;
+        self.fetch_background_tile(cartridge, self.clocks);
+        self.increment_coarse_x();
+        if allow_increment_y && dot == 249 {
+            self.increment_y();
+        }
+        self.dot = dot + 8;
+        self.clocks = self.clocks.wrapping_add(8);
+        self.rendering_enabled_previous_dot = true;
+    }
+
+    #[inline]
+    fn advance_visible_tile(&mut self, cartridge: &mut Cartridge, scanline: u16) {
+        let dot = self.dot;
+        if dot >= 2 {
+            self.shift_background_registers();
+        }
+        self.load_background_registers();
+
+        let x0 = usize::from(dot - 1);
+        let fine_x = self.fine_x;
+        let bg_lo = (self.pattern_shift_low << fine_x) >> 8;
+        let bg_hi = (self.pattern_shift_high << fine_x) >> 8;
+        let at_lo = (self.attribute_shift_low << fine_x) >> 8;
+        let at_hi = (self.attribute_shift_high << fine_x) >> 8;
+
+        self.pattern_shift_low <<= 7;
+        self.pattern_shift_high <<= 7;
+        self.attribute_shift_low <<= 7;
+        self.attribute_shift_high <<= 7;
+
+        let mask = self.mask;
+        let show_bg = mask & MASK_BACKGROUND != 0 && (x0 >= 8 || mask & MASK_BACKGROUND_LEFT != 0);
+        let show_spr = mask & MASK_SPRITES != 0
+            && self.scanline_has_sprites
+            && (x0 >= 8 || mask & MASK_SPRITES_LEFT != 0);
+
+        if matches!(self.video_output, VideoOutput::Enabled) {
+            let color_mask = if mask & MASK_GRAYSCALE != 0 {
+                0x30u8
+            } else {
+                0x3fu8
+            };
+            let row_start = usize::from(scanline) * FRAME_WIDTH + x0;
+            let dst = &mut self.framebuffer[row_start..row_start + 8];
+            let palette = &self.palette_ram;
+            if !show_spr {
+                if !show_bg {
+                    dst.fill(palette[0] & color_mask);
+                } else {
+                    let bg_lo = bg_lo as u8;
+                    let bg_hi = bg_hi as u8;
+                    let at_lo = at_lo as u8;
+                    let at_hi = at_hi as u8;
+                    for (i, pixel) in dst.iter_mut().enumerate() {
+                        let bit = 7 - i;
+                        let bg_color = ((bg_lo >> bit) & 1) | (((bg_hi >> bit) & 1) << 1);
+                        let pal_addr = if bg_color == 0 {
+                            0
+                        } else {
+                            let bg_pal = ((at_lo >> bit) & 1) | (((at_hi >> bit) & 1) << 1);
+                            usize::from((bg_pal << 2) | bg_color)
+                        };
+                        *pixel = palette[pal_addr] & color_mask;
+                    }
+                }
+            } else {
+                let bg_lo = bg_lo as u8;
+                let bg_hi = bg_hi as u8;
+                let at_lo = at_lo as u8;
+                let at_hi = at_hi as u8;
+                let sprites = &self.scanline_sprite_pixels[x0..x0 + 8];
+                let mut sprite_zero_hit = false;
+                for i in 0..8 {
+                    let (bg_color, bg_pal) = if show_bg {
+                        let bit = 7 - i;
+                        (
+                            ((bg_lo >> bit) & 1) | (((bg_hi >> bit) & 1) << 1),
+                            ((at_lo >> bit) & 1) | (((at_hi >> bit) & 1) << 1),
+                        )
+                    } else {
+                        (0, 0)
+                    };
+                    let sprite = sprites[i];
+                    let spr_color = sprite & 3;
+                    if bg_color != 0 && spr_color != 0 && sprite & 0x20 != 0 && x0 + i != 255 {
+                        sprite_zero_hit = true;
+                    }
+                    let pal_addr = if bg_color == 0 {
+                        if spr_color == 0 {
+                            0
+                        } else {
+                            usize::from(0x10 | (sprite & 0x0f))
+                        }
+                    } else if spr_color == 0 || sprite & 0x10 != 0 {
+                        usize::from((bg_pal << 2) | bg_color)
+                    } else {
+                        usize::from(0x10 | (sprite & 0x0f))
+                    };
+                    dst[i] = palette[pal_addr] & color_mask;
+                }
+                if sprite_zero_hit {
+                    self.status |= STATUS_SPRITE_ZERO_HIT;
+                }
+            }
+        } else if show_bg
+            && show_spr
+            && self.scanline_has_sprite_zero
+            && self.status & STATUS_SPRITE_ZERO_HIT == 0
+        {
+            let bg_nonzero = (bg_lo | bg_hi) as u8;
+            if bg_nonzero != 0 {
+                let sprites = &self.scanline_sprite_pixels[x0..x0 + 8];
+                for (i, &sprite) in sprites.iter().enumerate() {
+                    if sprite & 0x20 != 0
+                        && sprite & 3 != 0
+                        && (bg_nonzero >> (7 - i)) & 1 != 0
+                        && x0 + i != 255
+                    {
+                        self.status |= STATUS_SPRITE_ZERO_HIT;
+                        break;
+                    }
+                }
+            }
+        }
+
+        self.fetch_background_tile(cartridge, self.clocks);
+        self.increment_coarse_x();
+        if dot == 249 {
+            self.increment_y();
+        }
+        self.dot = dot + 8;
+        self.clocks = self.clocks.wrapping_add(8);
+        self.rendering_enabled_previous_dot = true;
     }
 
     pub(crate) fn clock(&mut self, cartridge: &mut Cartridge) -> PpuCycle {
@@ -602,6 +1068,18 @@ impl Ppu {
         self.attribute_shift_high = reader.read_u16()?;
         self.scanline_sprite_pixels
             .copy_from_slice(reader.read_bytes(FRAME_WIDTH)?);
+        let mut has_sprites = false;
+        let mut has_sprite_zero = false;
+        for &pixel in self.scanline_sprite_pixels.iter() {
+            if pixel != 0 {
+                has_sprites = true;
+                if pixel & 0x20 != 0 {
+                    has_sprite_zero = true;
+                }
+            }
+        }
+        self.scanline_has_sprites = has_sprites;
+        self.scanline_has_sprite_zero = has_sprite_zero;
         if include_framebuffer {
             self.framebuffer
                 .copy_from_slice(reader.read_bytes(FRAME_PIXELS)?);
@@ -728,7 +1206,7 @@ impl Ppu {
     fn peek_memory(&self, cartridge: &Cartridge, address: u16) -> u8 {
         let address = address & 0x3fff;
         match address {
-            0x0000..=0x1fff => cartridge.ppu_read(address).unwrap_or(0),
+            0x0000..=0x1fff => cartridge.ppu_read_byte(address),
             0x2000..=0x3eff => {
                 self.nametables[cartridge.mirroring().map_nametable_address(address)]
             }
@@ -863,7 +1341,11 @@ impl Ppu {
     }
 
     fn evaluate_scanline_sprites(&mut self, cartridge: &Cartridge, scanline: u16) {
-        self.scanline_sprite_pixels.fill(0);
+        if self.scanline_has_sprites {
+            self.scanline_sprite_pixels.fill(0);
+            self.scanline_has_sprites = false;
+            self.scanline_has_sprite_zero = false;
+        }
         if !self.rendering_enabled() {
             return;
         }
@@ -908,9 +1390,16 @@ impl Ppu {
                 };
                 table | (u16::from(tile) << 4) | pattern_row
             };
-            let pattern_low = self.peek_memory(cartridge, pattern_address);
-            let pattern_high = self.peek_memory(cartridge, pattern_address | 8);
+            let pattern_low = cartridge.ppu_read_byte(pattern_address);
+            let pattern_high = cartridge.ppu_read_byte(pattern_address | 8);
+            if pattern_low == 0 && pattern_high == 0 {
+                continue;
+            }
 
+            let meta = ((attributes & 3) << 2)
+                | if attributes & 0x20 != 0 { 0x10 } else { 0 }
+                | if sprite_index == 0 { 0x20 } else { 0 };
+            let flip_h = attributes & 0x40 != 0;
             for sprite_x in 0..8 {
                 let screen_x = start_x + sprite_x;
                 if screen_x >= FRAME_WIDTH {
@@ -919,19 +1408,16 @@ impl Ppu {
                 if self.scanline_sprite_pixels[screen_x] != 0 {
                     continue;
                 }
-                let bit = if attributes & 0x40 != 0 {
-                    sprite_x
-                } else {
-                    7 - sprite_x
-                };
+                let bit = if flip_h { sprite_x } else { 7 - sprite_x };
                 let color = ((pattern_high >> bit) & 1) << 1 | ((pattern_low >> bit) & 1);
                 if color == 0 {
                     continue;
                 }
-                self.scanline_sprite_pixels[screen_x] = color
-                    | ((attributes & 3) << 2)
-                    | if attributes & 0x20 != 0 { 0x10 } else { 0 }
-                    | if sprite_index == 0 { 0x20 } else { 0 };
+                self.scanline_sprite_pixels[screen_x] = color | meta;
+                self.scanline_has_sprites = true;
+                if sprite_index == 0 {
+                    self.scanline_has_sprite_zero = true;
+                }
             }
         }
     }
@@ -941,6 +1427,23 @@ impl Ppu {
             self.mask & MASK_BACKGROUND != 0 && (x >= 8 || self.mask & MASK_BACKGROUND_LEFT != 0);
         let show_sprites =
             self.mask & MASK_SPRITES != 0 && (x >= 8 || self.mask & MASK_SPRITES_LEFT != 0);
+
+        if matches!(self.video_output, VideoOutput::Disabled) {
+            if show_background
+                && show_sprites
+                && self.status & STATUS_SPRITE_ZERO_HIT == 0
+                && x != 255
+            {
+                let sprite = self.scanline_sprite_pixels[usize::from(x)];
+                if sprite & 0x20 != 0 && sprite & 3 != 0 {
+                    let mux = 0x8000 >> self.fine_x;
+                    if (self.pattern_shift_low | self.pattern_shift_high) & mux != 0 {
+                        self.status |= STATUS_SPRITE_ZERO_HIT;
+                    }
+                }
+            }
+            return;
+        }
 
         let (background_color, background_palette) = if show_background {
             let mux = 0x8000 >> self.fine_x;
@@ -964,24 +1467,24 @@ impl Ppu {
             self.status |= STATUS_SPRITE_ZERO_HIT;
         }
 
-        let palette_address = match (background_color != 0, sprite_color != 0) {
-            (false, false) => 0,
-            (true, false) => (background_palette << 2) | background_color,
-            (false, true) => 0x10 | (sprite & 0x0f),
-            (true, true) if sprite & 0x10 != 0 => (background_palette << 2) | background_color,
-            (true, true) => 0x10 | (sprite & 0x0f),
-        };
-        let mut palette_index =
-            self.palette_ram[palette_index(0x3f00 + u16::from(palette_address))];
-        if self.mask & MASK_GRAYSCALE != 0 {
-            palette_index &= 0x30;
+        let palette_address = if background_color == 0 {
+            if sprite_color == 0 {
+                0
+            } else {
+                0x10 | (sprite & 0x0f)
+            }
+        } else if sprite_color == 0 || sprite & 0x10 != 0 {
+            (background_palette << 2) | background_color
         } else {
-            palette_index &= 0x3f;
-        }
-
-        if matches!(self.video_output, VideoOutput::Enabled) {
-            self.framebuffer[usize::from(y) * FRAME_WIDTH + usize::from(x)] = palette_index;
-        }
+            0x10 | (sprite & 0x0f)
+        };
+        let mask = if self.mask & MASK_GRAYSCALE != 0 {
+            0x30
+        } else {
+            0x3f
+        };
+        self.framebuffer[usize::from(y) * FRAME_WIDTH + usize::from(x)] =
+            self.palette_ram[usize::from(palette_address)] & mask;
     }
 
     fn advance_timing(&mut self, rendering_enabled: bool) {
@@ -1269,6 +1772,119 @@ mod tests {
         assert_ne!(ppu.scanline_sprite_pixels[10], 0);
         assert_ne!(ppu.scanline_sprite_pixels[27], 0);
         assert_eq!(ppu.scanline_sprite_pixels[20], 0);
+    }
+
+    #[test]
+    fn advance_dots_matches_eager_clock_across_modes_and_chunk_sizes() {
+        fn populate_scene(ppu: &mut Ppu, cartridge: &mut Cartridge, mask: u8, control: u8) {
+            for tile in 0..16u16 {
+                for row in 0..8u16 {
+                    let lo = ((tile as u8).wrapping_mul(19) ^ (row as u8).wrapping_mul(37)) | 1;
+                    let hi = ((tile as u8).wrapping_mul(53) ^ (row as u8).wrapping_mul(11)) | 2;
+                    ppu.memory_write(cartridge, (tile << 4) | row, lo);
+                    ppu.memory_write(cartridge, (tile << 4) | row | 8, hi);
+                    ppu.memory_write(cartridge, 0x1000 | (tile << 4) | row, hi);
+                    ppu.memory_write(cartridge, 0x1000 | (tile << 4) | row | 8, lo);
+                }
+            }
+            for i in 0..0x400u16 {
+                ppu.memory_write(cartridge, 0x2000 + i, (i as u8) & 0x0f);
+                ppu.memory_write(cartridge, 0x2400 + i, ((i.wrapping_mul(3)) as u8) & 0x0f);
+            }
+            for i in 0..0x20u16 {
+                ppu.memory_write(cartridge, 0x3f00 + i, ((i * 3 + 1) as u8) & 0x3f);
+            }
+            ppu.oam.fill(0xff);
+            // Sprite 0 on scanline 12, x=20 (hits background), plus overlapping and flipped sprites.
+            ppu.oam[0..4].copy_from_slice(&[11, 1, 0x01, 20]);
+            ppu.oam[4..8].copy_from_slice(&[11, 2, 0x62, 24]);
+            ppu.oam[8..12].copy_from_slice(&[40, 3, 0x83, 250]);
+            ppu.oam[12..16].copy_from_slice(&[120, 4, 0x20, 3]);
+            ppu.cpu_write_register(0, control, cartridge);
+            ppu.cpu_write_register(1, mask, cartridge);
+            ppu.cpu_write_register(5, 0x2d, cartridge);
+            ppu.cpu_write_register(5, 0x13, cartridge);
+        }
+
+        fn state_bytes(ppu: &Ppu, cartridge: &Cartridge, include_fb: bool) -> Vec<u8> {
+            let mut out = Vec::new();
+            ppu.write_state(&mut out, include_fb);
+            cartridge.write_state(&mut out);
+            out
+        }
+
+        let cases = [
+            (
+                VideoOutput::Enabled,
+                MASK_BACKGROUND | MASK_SPRITES | MASK_BACKGROUND_LEFT | MASK_SPRITES_LEFT,
+                CTRL_NMI_ENABLE | CTRL_SPRITE_PATTERN,
+                false,
+            ),
+            (
+                VideoOutput::Disabled,
+                MASK_BACKGROUND | MASK_SPRITES | MASK_BACKGROUND_LEFT | MASK_SPRITES_LEFT,
+                CTRL_NMI_ENABLE | CTRL_SPRITE_PATTERN,
+                false,
+            ),
+            (
+                VideoOutput::Enabled,
+                MASK_BACKGROUND | MASK_SPRITES | MASK_GRAYSCALE,
+                CTRL_NMI_ENABLE | CTRL_SPRITE_PATTERN,
+                false,
+            ),
+            (VideoOutput::Enabled, 0, CTRL_NMI_ENABLE, false),
+            (
+                VideoOutput::Enabled,
+                MASK_BACKGROUND | MASK_SPRITES | MASK_BACKGROUND_LEFT | MASK_SPRITES_LEFT,
+                CTRL_NMI_ENABLE | CTRL_SPRITE_PATTERN,
+                true,
+            ),
+            (
+                VideoOutput::Disabled,
+                MASK_BACKGROUND | MASK_SPRITES | MASK_BACKGROUND_LEFT | MASK_SPRITES_LEFT,
+                CTRL_NMI_ENABLE | CTRL_BACKGROUND_PATTERN | CTRL_TALL_SPRITES,
+                true,
+            ),
+        ];
+
+        // Deliberately covers small chunks, tile boundaries, pre-render dot 337
+        // boundary (335..=338), single scanlines, and multi-frame spans.
+        let chunks = [
+            1u32, 3, 7, 13, 335, 2, 337, 338, 341, 1009, 25_000, 64_341, 89_342, 336, 1, 17,
+        ];
+
+        for (video_output, mask, control, is_mmc3) in cases {
+            let mut eager_cart = if is_mmc3 {
+                let mut builder = crate::test_rom::Mmc3Builder::with_chr_ram(2);
+                builder.set_vectors(0xe000, 0xe000, 0xe000);
+                let mut cart = Cartridge::new(CartridgeImage::parse(&builder.build()).unwrap());
+                cart.cpu_write(0xc000, 5);
+                cart.cpu_write(0xc001, 0);
+                cart.cpu_write(0xe001, 0);
+                cart
+            } else {
+                cartridge(true, true)
+            };
+            let mut batched_cart = eager_cart.clone();
+
+            let mut eager_ppu = Ppu::new_with_mapper_observer(video_output, is_mmc3);
+            populate_scene(&mut eager_ppu, &mut eager_cart, mask, control);
+            let mut batched_ppu = Ppu::new_with_mapper_observer(video_output, is_mmc3);
+            populate_scene(&mut batched_ppu, &mut batched_cart, mask, control);
+
+            let include_fb = matches!(video_output, VideoOutput::Enabled);
+            for &chunk in &chunks {
+                for _ in 0..chunk {
+                    eager_ppu.clock(&mut eager_cart);
+                }
+                batched_ppu.advance_dots(&mut batched_cart, chunk);
+                assert_eq!(
+                    state_bytes(&batched_ppu, &batched_cart, include_fb),
+                    state_bytes(&eager_ppu, &eager_cart, include_fb),
+                    "mismatch after chunk={chunk} video={video_output:?} mask={mask:#x} ctrl={control:#x} mmc3={is_mmc3}"
+                );
+            }
+        }
     }
 
     #[test]
