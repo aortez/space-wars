@@ -7,7 +7,7 @@ fn dig(s: &mut SurfaceSortieState, depth: i32) {
     }
 }
 
-fn shot(s: &mut SurfaceSortieState, speed: f32, blast: bool) {
+pub(super) fn shot(s: &mut SurfaceSortieState, speed: f32, blast: bool) {
     let m = s.base(0).unwrap().motion;
     let up = Vec2::Y.rotate_radians(m.angle);
     let mut shell = DebrisState::new_shell(
@@ -42,7 +42,7 @@ fn aim(s: &mut SurfaceSortieState) {
     shooter.direction = -Vec2::Y;
     shooter.omega = 0.;
 }
-fn falling_piece(s: &mut SurfaceSortieState, mass: f32, speed: f32) {
+pub(super) fn falling_piece(s: &mut SurfaceSortieState, mass: f32, speed: f32) {
     let m = s.base(0).unwrap().motion;
     let up = Vec2::Y.rotate_radians(m.angle);
     let mut piece = DebrisState::new_fragment(

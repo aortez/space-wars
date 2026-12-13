@@ -129,14 +129,76 @@ recovery interruption, and cloned continuation through queued damage.
 
 ## Physical bases in the material match
 
-The first physical base (#242) needs an explicit request. In a material match,
-call `state.request_base(planet)` once. Step the match as usual and read
-`state.base_search(planet)` while it waits. Once the scaffold appears,
-`state.base(planet)` reports the live pose, velocity, ID, scaffold finish,
-support, settling time and integrity. A fallen base keeps its home planet's
-slot until destruction or explicit retirement with `retire_base(id)`.
-A fresh match starts empty. No player action builds a base
-yet. The old three-cell berth below and the circular outpost have separate rules.
+### Construction, capture and rebuilding (#244)
+
+In a normal match, claim a planet to start a base. The flag must finish
+rising after the last opposing surface force has cleared. A contested or
+abandoned attempt starts nothing. The first clear site gets a physical
+scaffold. It needs 30 seconds of usable support while the planet is owned.
+There is no build command or resource cost. The HUD shows the local planet's
+base owner, progress or reason for waiting. The percentage on the structure
+itself shows integrity.
+
+The planet keeps one slot. Lowering a flag leaves the old owner in charge
+until the flag is down. The neutral interval that follows pauses work and
+services. Losing the flag's footing also makes the planet neutral. A new
+claim gives the survivor to the claimant with its original ID, pose, elapsed
+work and damage. A finished base can operate immediately for the new owner
+if it still has usable support. An overturned base keeps its slot even if
+it never rights itself.
+
+Each advancing step follows the same order.
+
+1. Apply queued terrain edits and check flag footings. Step the physical
+   world, including support, damage, destruction and wreckage. Pilot death
+   ends the round before new claims or construction can proceed.
+2. Resolve claims through the planet-wide surface force check. Run existing
+   ship recovery and mining. Neither uses the base as a prerequisite.
+3. Record losses and ownership changes. A destroyed base leaves its slot
+   empty for the rest of the tick. Only an owned planet can request another
+   site. A surviving scaffold gains the step's duration only when ownership
+   was continuous and support is usable at the end of the step.
+4. At full time, check the six existing solids for intrusions, allowing
+   1 cm of contact skin. An obstruction holds the scaffold at full time
+   until clear. A pilot standing in the open room can stay there. Completion
+   changes only the finish and operating eligibility.
+5. Advance pending site searches. A new body starts with full integrity and
+   zero progress. Then apply the existing time-limit scoring rule.
+
+Read `state.base_project(planet)` or the corresponding claim's `base` field
+for ownership, ID, progress, support, integrity and phase.
+`operational_for(player)` requires a completed, usable base and that player
+as its current owner. `state.base_events()` reports starts, ownership changes,
+completions and losses on the last advancing step. A pause preserves that
+step. A fresh match clears all projects, searches, elapsed time and events.
+Production, stores, entry and healing follow in separate changes.
+
+The normal match and its garrisoned layout enable construction at setup.
+Historical trials and frozen comparison worlds keep explicit placement.
+An eligible material match can opt in at setup with
+`enable_base_construction(duration)`. Only manual fixtures may call
+`request_base`, `cancel_base_request`, `complete_base` and `retire_base`.
+The old three-cell berth below and the circular outpost have separate rules.
+
+Run the construction tests and the two garrison matches together with
+
+```sh
+cargo test --locked --profile ci -p scenario-spacewars --lib tests::bases::construction garrison_match
+```
+
+In the seed 2 match the first pilot disembarks and claims the starting
+planet. The same scaffold becomes operational on its 1,800th eligible
+step at 60 Hz. In seed 42 the direction of gravity changes enough for the
+frame to exceed the tilt limit after 15.15 seconds of work. The clock
+stops and the original frame keeps the slot. Separate fixtures remove
+the ground, remove the flag footing or destroy the scaffold on the step
+when construction would otherwise finish.
+
+### Physical placement and support (#242)
+
+Read `state.base_search(planet)` while placement waits. Once the scaffold
+appears, `state.base(planet)` reports the live pose, velocity, ID, finish,
+support, settling time, elapsed construction time and integrity.
 
 Each request tries four bearings per tick, starting beside the current flag
 and alternating sides. With no flag it starts around the planet's local +X
@@ -152,9 +214,7 @@ The 2.7 m by 1.8 m shell is three pilot heights wide and two high. Openings
 at both ends leave 1.16 m for the 0.9 m pilot. The floor, roof, lintels and
 pads use the same rectangles for collision and drawing. The cutaway shows
 a dim truss behind the walkable room. Amber stripes mark the scaffold.
-`complete_base(id)` can change the finish while a pilot occupies the room.
-Physical usability is independent of construction. Ownership, construction
-progress, resources and services follow separately.
+The support test is the same throughout construction and after completion.
 
 Gravity and the contact solver move the base after it inherits ground motion
 at its center of mass. Both pads must have bottom contacts on retained home

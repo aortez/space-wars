@@ -12,6 +12,8 @@ use crate::tanks::{TankId, TankLease};
 
 pub mod asteroids;
 mod base_sites;
+mod construction;
+pub use construction::{BASE_BUILD_TIME, BaseChange, BaseEvent, BasePhase, BaseProject};
 pub mod camera;
 pub use base_sites::{BaseSearch, SiteStatus};
 mod claim;
@@ -225,6 +227,7 @@ pub struct SurfaceSortieState {
     outposts: Vec<outpost::SurfaceOutpost>,
     claims: Vec<claim::SurfacePlanetClaim>,
     base_sites: base_sites::Requests,
+    construction: Option<construction::Construction>,
     surface_forces: surface_forces::SurfaceForces,
     mining: Option<material::SurfaceMining>,
     damage: impact::SurfaceDamageState,
@@ -467,6 +470,8 @@ pub struct SurfaceSessionObservation {
     pub round: Option<match_rules::MatchObservation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub surface_forces: Vec<surface_forces::SurfaceForceObservation>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub base_events: Vec<BaseEvent>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1134,6 +1139,7 @@ impl Scenario for SurfaceSortieScenario {
         state.reconcile_recovery_vehicles();
         state.advance_match_time(match_dt);
         if state.finish_round(false) {
+            state.update_construction(match_dt);
             return result;
         }
         for (player, (before, effective)) in samples.into_iter().zip(effective_inputs).enumerate() {
@@ -1162,7 +1168,7 @@ impl Scenario for SurfaceSortieScenario {
         state.update_planet_claims(Duration::from_secs_f32(dt));
         state.update_recovery(Duration::from_secs_f32(dt));
         state.update_mining();
-        state.update_base_sites();
+        state.update_construction(match_dt);
         state.finish_round(true);
         result
     }
@@ -1177,6 +1183,7 @@ impl Scenario for SurfaceSortieScenario {
                 terrain: terrain::observation(&state.world).payload,
                 round: state.match_observation(),
                 surface_forces: state.surface_force_observations(),
+                base_events: state.base_events().to_vec(),
             })
             .expect("finite sortie observation"),
         }
@@ -1242,6 +1249,7 @@ impl SurfaceSortieScenario {
             outposts,
             claims: Vec::new(),
             base_sites: Default::default(),
+            construction: None,
             surface_forces: Default::default(),
             mining: None,
             damage: impact::SurfaceDamageState::default(),

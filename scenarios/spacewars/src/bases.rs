@@ -9,7 +9,7 @@ use engine_rapier::world::{
     BodyId, BodyKind, BodyMotion, BodySpec, ColliderId, ColliderRole, ColliderSpec, PhysicsId,
     PhysicsWorld,
 };
-use std::{cell::Cell, collections::BTreeMap};
+use std::{cell::Cell, collections::BTreeMap, time::Duration};
 
 use super::{
     ROVER_LAYER, RenderColor, RenderFrame, RenderPolygon, RenderPrimitive, physics, render_point,
@@ -34,7 +34,7 @@ pub const SETTLE_SECONDS: f32 = 0.5;
 pub const CONTACT_BUDGET: usize = 64;
 pub(super) const ENTITY_BASE: u64 = 1 << 59;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, serde::Serialize)]
 pub struct BaseId(u64);
 
 impl BaseId {
@@ -62,7 +62,8 @@ impl BaseId {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Support {
     Unsupported,
     Tilted,
@@ -79,6 +80,7 @@ pub struct BaseObservation {
     pub scaffold: bool,
     pub support: Support,
     pub settled_seconds: f32,
+    pub elapsed: Duration,
     pub contact_work: usize,
     /// Percent of the original structure still intact.
     pub integrity: f32,
@@ -140,6 +142,7 @@ pub(super) struct Base {
     pub id: BaseId,
     pub gravity: Vec2,
     pub scaffold: bool,
+    pub elapsed: Duration,
     region: Region,
     last_damage: Option<BaseDamage>,
     support: Support,
@@ -209,6 +212,7 @@ impl Bases {
                 id,
                 gravity: Vec2::ZERO,
                 scaffold: true,
+                elapsed: Duration::ZERO,
                 region: super::integrity::HealthMap::base_frame()
                     .region(100.0)
                     .unwrap(),
@@ -238,6 +242,7 @@ impl Bases {
             scaffold: b.scaffold,
             support: b.support,
             settled_seconds: b.settled,
+            elapsed: b.elapsed,
             contact_work: b.work,
             integrity: b.region.normalized_health(),
             remaining_work: b.region.remaining_precise(),

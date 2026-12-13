@@ -52,6 +52,18 @@ fn compose(players: &[PlayerHud], clock: Option<&str>, viewport: Viewport) -> Re
     for (hud, pane) in players.iter().zip(panes) {
         let layout = player_hud_layout(pane, hud.player);
         let v = layout.vitals;
+        if let Some(base) = &hud.base {
+            // One line above controller identity, clear of action prompts.
+            label(
+                &mut frame,
+                (v.x, v.y - 36.0),
+                base,
+                LIGHT,
+                12.0,
+                false,
+                v.width,
+            );
+        }
         // Deliberately no panel/backing here: just labels and meter tracks.
         label(
             &mut frame,
