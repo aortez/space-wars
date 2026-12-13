@@ -942,7 +942,7 @@ impl ClientScenario for SurfaceSortieClientScenario {
         viewport: Viewport,
         points: &mut engine_common::RenderPointPool,
     ) -> Option<Vec<RenderFrame>> {
-        Some(self.frames_with_storage(viewport, true, Some(points)))
+        Some(self.frames_with_storage(viewport, true, Some(points), crate::gpu_scene::requested()))
     }
     fn runtime_diagnostics(&self) -> String {
         let mut text = String::new();
@@ -1116,7 +1116,7 @@ impl SurfaceSortieClientScenario {
     }
 
     fn frames_for_view(&self, viewport: Viewport, cull: bool) -> Vec<RenderFrame> {
-        self.frames_with_storage(viewport, cull, None)
+        self.frames_with_storage(viewport, cull, None, false)
     }
 
     fn frames_with_storage(
@@ -1124,9 +1124,10 @@ impl SurfaceSortieClientScenario {
         viewport: Viewport,
         cull: bool,
         points: Option<&mut engine_common::RenderPointPool>,
+        defer_retained: bool,
     ) -> Vec<RenderFrame> {
         let all: Vec<usize> = (0..self.state.player_count()).collect();
-        self.frames_for_seats_with_storage(viewport, &all, cull, points)
+        self.frames_for_seats_with_storage(viewport, &all, cull, points, defer_retained)
     }
 
     fn frames_for_seats_with_storage(
@@ -1135,6 +1136,7 @@ impl SurfaceSortieClientScenario {
         seats: &[usize],
         cull: bool,
         mut points: Option<&mut engine_common::RenderPointPool>,
+        defer_retained: bool,
     ) -> Vec<RenderFrame> {
         let visible: Vec<usize> = if seats.is_empty() {
             (0..self.state.player_count().min(2)).collect()
@@ -1160,6 +1162,13 @@ impl SurfaceSortieClientScenario {
             }
             let camera = crate::camera_probe::camera(camera, viewed, self.state.tick());
             let mut frame = match points.as_deref_mut() {
+                Some(points) if defer_retained => SurfaceSortieScenario::player_frame_deferred(
+                    &self.state,
+                    viewed,
+                    camera,
+                    cull.then_some(pane),
+                    points,
+                ),
                 Some(points) => SurfaceSortieScenario::player_frame_with_storage(
                     &self.state,
                     viewed,

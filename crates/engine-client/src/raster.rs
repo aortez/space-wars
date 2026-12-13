@@ -575,6 +575,11 @@ pub fn primitive_count(frames: &[RenderFrame]) -> usize {
                 .iter()
                 .map(|layer| layer.primitives.len())
                 .sum::<usize>()
+                + frame
+                    .retained_groups
+                    .iter()
+                    .map(|group| group.geometry.len())
+                    .sum::<usize>()
         })
         .sum()
 }
@@ -610,10 +615,22 @@ impl<'a> Canvas<'a> {
             return timings;
         };
 
-        for layer in frame.ordered_layers() {
+        let mut layers: Vec<_> = frame.layers.iter().enumerate().collect();
+        layers.sort_by_key(|(_, layer)| layer.z);
+        let mut scratch = RenderPolygon {
+            points: Vec::new(),
+            fill: None,
+            stroke: None,
+        };
+        for (layer_index, layer) in layers {
             let layer_started = Instant::now();
+            let layer_has_groups = frame
+                .retained_groups
+                .iter()
+                .any(|g| g.layer == layer_index && g.first <= layer.primitives.len());
             if layer.z == SPACEWARS_STARFIELD_LAYER
                 && layer.primitives.len() >= STARFIELD_CACHE_MIN_PRIMITIVES
+                && !layer_has_groups
                 && starfield_cache.is_some()
             {
                 let (cache, frame_index) = starfield_cache.as_mut().unwrap();
@@ -626,9 +643,38 @@ impl<'a> Canvas<'a> {
                     clip,
                     &|_, _| true,
                 );
-            } else {
+            } else if !layer_has_groups {
                 for primitive in &layer.primitives {
                     self.draw_primitive(layer.z, frame.camera, viewport, clip, primitive);
+                }
+            } else {
+                let mut groups: Vec<_> = frame
+                    .retained_groups
+                    .iter()
+                    .filter(|g| g.layer == layer_index && g.first <= layer.primitives.len())
+                    .collect();
+                groups.sort_by_key(|g| g.first);
+                let mut groups = groups.into_iter().peekable();
+                for (index, primitive) in layer.primitives.iter().enumerate() {
+                    while let Some(group) = groups.next_if(|g| g.first == index) {
+                        let rotation = group.angle.sin_cos();
+                        for local in group.geometry.polygons() {
+                            group.world_polygon_into(rotation, local, &mut scratch);
+                            if polygon_visible(frame.camera, viewport, &scratch) {
+                                self.draw_polygon(frame.camera, viewport, clip, &scratch);
+                            }
+                        }
+                    }
+                    self.draw_primitive(layer.z, frame.camera, viewport, clip, primitive);
+                }
+                for group in groups {
+                    let rotation = group.angle.sin_cos();
+                    for local in group.geometry.polygons() {
+                        group.world_polygon_into(rotation, local, &mut scratch);
+                        if polygon_visible(frame.camera, viewport, &scratch) {
+                            self.draw_polygon(frame.camera, viewport, clip, &scratch);
+                        }
+                    }
                 }
             }
             timings.add_player_layer(layer.z, layer_started.elapsed());
@@ -658,9 +704,21 @@ impl<'a> Canvas<'a> {
             return;
         };
 
-        for layer in frame.ordered_layers() {
+        let mut layers: Vec<_> = frame.layers.iter().enumerate().collect();
+        layers.sort_by_key(|(_, layer)| layer.z);
+        let mut scratch = RenderPrimitive::Polygon(RenderPolygon {
+            points: Vec::new(),
+            fill: None,
+            stroke: None,
+        });
+        for (layer_index, layer) in layers {
+            let layer_has_groups = frame
+                .retained_groups
+                .iter()
+                .any(|g| g.layer == layer_index && g.first <= layer.primitives.len());
             if layer.z == SPACEWARS_STARFIELD_LAYER
                 && layer.primitives.len() >= STARFIELD_CACHE_MIN_PRIMITIVES
+                && !layer_has_groups
             {
                 if let Some((cache, frame_index)) = starfield_cache.as_mut() {
                     self.draw_cached_starfield_layer(
@@ -676,9 +734,52 @@ impl<'a> Canvas<'a> {
                 }
             }
 
-            for primitive in &layer.primitives {
-                if include(layer.z, primitive) {
-                    self.draw_primitive(layer.z, frame.camera, viewport, clip, primitive);
+            if !layer_has_groups {
+                for primitive in &layer.primitives {
+                    if include(layer.z, primitive) {
+                        self.draw_primitive(layer.z, frame.camera, viewport, clip, primitive);
+                    }
+                }
+            } else {
+                let mut groups: Vec<_> = frame
+                    .retained_groups
+                    .iter()
+                    .filter(|g| g.layer == layer_index && g.first <= layer.primitives.len())
+                    .collect();
+                groups.sort_by_key(|g| g.first);
+                let mut groups = groups.into_iter().peekable();
+                for (index, primitive) in layer.primitives.iter().enumerate() {
+                    while let Some(group) = groups.next_if(|g| g.first == index) {
+                        let rotation = group.angle.sin_cos();
+                        for local in group.geometry.polygons() {
+                            if let RenderPrimitive::Polygon(polygon) = &mut scratch {
+                                group.world_polygon_into(rotation, local, polygon);
+                            }
+                            if include(layer.z, &scratch) {
+                                self.draw_primitive(
+                                    layer.z,
+                                    frame.camera,
+                                    viewport,
+                                    clip,
+                                    &scratch,
+                                );
+                            }
+                        }
+                    }
+                    if include(layer.z, primitive) {
+                        self.draw_primitive(layer.z, frame.camera, viewport, clip, primitive);
+                    }
+                }
+                for group in groups {
+                    let rotation = group.angle.sin_cos();
+                    for local in group.geometry.polygons() {
+                        if let RenderPrimitive::Polygon(polygon) = &mut scratch {
+                            group.world_polygon_into(rotation, local, polygon);
+                        }
+                        if include(layer.z, &scratch) {
+                            self.draw_primitive(layer.z, frame.camera, viewport, clip, &scratch);
+                        }
+                    }
                 }
             }
         }
@@ -1160,6 +1261,35 @@ pub(crate) fn primitive_visible(
     primitive_bounds.intersects(camera_world_bounds(camera, viewport, padding))
 }
 
+fn polygon_visible(camera: Camera2, viewport: Viewport, polygon: &RenderPolygon) -> bool {
+    let padding = world_units_per_pixel(camera, viewport) * 4.0;
+    let Some(bounds) = polygon_world_bounds(polygon, padding) else {
+        return false;
+    };
+    bounds.intersects(camera_world_bounds(camera, viewport, padding))
+}
+
+fn polygon_world_bounds(polygon: &RenderPolygon, padding: f32) -> Option<WorldBounds> {
+    let first = polygon.points.first()?;
+    let mut bounds = WorldBounds {
+        min_x: first.x,
+        max_x: first.x,
+        min_y: first.y,
+        max_y: first.y,
+    };
+    for point in &polygon.points[1..] {
+        bounds.min_x = bounds.min_x.min(point.x);
+        bounds.max_x = bounds.max_x.max(point.x);
+        bounds.min_y = bounds.min_y.min(point.y);
+        bounds.max_y = bounds.max_y.max(point.y);
+    }
+    bounds.min_x -= padding;
+    bounds.max_x += padding;
+    bounds.min_y -= padding;
+    bounds.max_y += padding;
+    Some(bounds)
+}
+
 fn primitive_world_bounds(primitive: &RenderPrimitive, padding: f32) -> Option<WorldBounds> {
     match primitive {
         RenderPrimitive::Circle(circle) => {
@@ -1180,26 +1310,7 @@ fn primitive_world_bounds(primitive: &RenderPrimitive, padding: f32) -> Option<W
                 max_y: line.start.y.max(line.end.y) + padding,
             })
         }
-        RenderPrimitive::Polygon(polygon) => {
-            let first = polygon.points.first()?;
-            let mut bounds = WorldBounds {
-                min_x: first.x,
-                max_x: first.x,
-                min_y: first.y,
-                max_y: first.y,
-            };
-            for point in &polygon.points[1..] {
-                bounds.min_x = bounds.min_x.min(point.x);
-                bounds.max_x = bounds.max_x.max(point.x);
-                bounds.min_y = bounds.min_y.min(point.y);
-                bounds.max_y = bounds.max_y.max(point.y);
-            }
-            bounds.min_x -= padding;
-            bounds.max_x += padding;
-            bounds.min_y -= padding;
-            bounds.max_y += padding;
-            Some(bounds)
-        }
+        RenderPrimitive::Polygon(polygon) => polygon_world_bounds(polygon, padding),
         RenderPrimitive::Text(_) => None,
     }
 }
@@ -1300,11 +1411,23 @@ fn opaque_frame_background(
     frame: &RenderFrame,
     viewport: Viewport,
 ) -> Option<(&RenderPrimitive, Rgb8Pixel)> {
-    let layer = frame
+    let (layer_index, layer) = frame
         .layers
         .iter()
-        .filter(|layer| !layer.primitives.is_empty())
-        .min_by_key(|layer| layer.z)?;
+        .enumerate()
+        .filter(|(_, layer)| !layer.primitives.is_empty())
+        .min_by_key(|(_, layer)| layer.z)?;
+    if frame.retained_groups.iter().any(|group| {
+        frame.layers.get(group.layer).is_some_and(|group_layer| {
+            group.first <= group_layer.primitives.len()
+                && (group_layer.z < layer.z
+                    || (group_layer.z == layer.z
+                        && (group.layer < layer_index
+                            || (group.layer == layer_index && group.first == 0))))
+        })
+    }) {
+        return None;
+    }
     let primitive = layer.primitives.first()?;
     let RenderPrimitive::Polygon(polygon) = primitive else {
         return None;
@@ -2095,6 +2218,78 @@ mod tests {
                 "kind={kind}"
             );
             assert_frame_matches_reference(&mut renderer, frame, viewport);
+        }
+    }
+
+    #[test]
+    fn background_folding_respects_retained_group_draw_order() {
+        use engine_common::{PolygonGeometry, RetainedPolygonGroup};
+        use std::sync::Arc;
+
+        let viewport = Viewport::new(64.0, 64.0);
+        let mut renderer = RasterRenderer::new();
+        let geom = Arc::new(
+            PolygonGeometry::new(vec![RenderPolygon::filled(
+                vec![
+                    RenderPoint::new(-10.0, -10.0),
+                    RenderPoint::new(10.0, -10.0),
+                    RenderPoint::new(10.0, 10.0),
+                    RenderPoint::new(-10.0, 10.0),
+                ],
+                RenderColor::GREEN,
+            )])
+            .unwrap(),
+        );
+
+        // Retained group on a higher layer still allows background folding.
+        let mut above = rectangle_frame(viewport, [0.0, 0.0, 64.0, 64.0], RenderColor::RED);
+        above.layers.push(RenderLayer::new(1));
+        above.retained_groups.push(RetainedPolygonGroup {
+            layer: 1,
+            first: 0,
+            geometry: geom.clone(),
+            position: above.camera.center,
+            angle: 0.0,
+        });
+        assert!(opaque_frame_background(&above, viewport).is_some());
+        let mut above_materialized = above.clone();
+        above_materialized.materialize_retained_groups();
+        let expected_above = reference_single_frame(&above_materialized, viewport);
+        let actual_above = renderer.image_from_frames_with_layout(
+            &[above],
+            viewport,
+            FrameLayout::EqualHorizontal,
+            RasterOptions::default(),
+        );
+        assert_eq!(actual_above.to_rgb8().unwrap().as_slice(), expected_above);
+
+        // Retained group before the background (same layer first=0 or lower z) disables folding.
+        for (layer_z, same_layer) in [(0, true), (-1, false)] {
+            let mut before = rectangle_frame(viewport, [0.0, 0.0, 64.0, 64.0], RenderColor::RED);
+            let target_layer = if same_layer {
+                0
+            } else {
+                before.layers.push(RenderLayer::new(layer_z));
+                1
+            };
+            before.retained_groups.push(RetainedPolygonGroup {
+                layer: target_layer,
+                first: 0,
+                geometry: geom.clone(),
+                position: before.camera.center,
+                angle: 0.0,
+            });
+            assert!(opaque_frame_background(&before, viewport).is_none());
+            let mut before_materialized = before.clone();
+            before_materialized.materialize_retained_groups();
+            let expected_before = reference_single_frame(&before_materialized, viewport);
+            let actual_before = renderer.image_from_frames_with_layout(
+                &[before],
+                viewport,
+                FrameLayout::EqualHorizontal,
+                RasterOptions::default(),
+            );
+            assert_eq!(actual_before.to_rgb8().unwrap().as_slice(), expected_before);
         }
     }
 

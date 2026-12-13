@@ -233,6 +233,20 @@ impl FrameEncoder {
         frames: &[RenderFrame],
         cache: &mut HostGeometryCache,
     ) -> Result<EncodedFrame, String> {
+        let materialized;
+        let frames = if frames.iter().any(|f| !f.retained_groups.is_empty()) {
+            materialized = frames
+                .iter()
+                .cloned()
+                .map(|mut f| {
+                    f.materialize_retained_groups();
+                    f
+                })
+                .collect::<Vec<_>>();
+            &materialized[..]
+        } else {
+            frames
+        };
         let (referenced_defs, stripped) = strip_retained(frames, cache, &mut self.compressor)?;
         self.scratch.clear();
         encode_compact_frames(&mut self.scratch, &stripped);
@@ -435,6 +449,7 @@ fn expand_refs_into_frame(
         camera,
         layers,
         geometry_hints: hints,
+        retained_groups: Vec::new(),
     })
 }
 
@@ -1297,6 +1312,7 @@ mod tests {
                 position: pos,
                 angle,
             }],
+            retained_groups: Vec::new(),
         };
 
         let mut host_cache = HostGeometryCache::new();
@@ -1344,6 +1360,7 @@ mod tests {
                     position: RenderPoint::ZERO,
                     angle: 0.0,
                 }],
+                retained_groups: Vec::new(),
             };
             let encoded = encoder.encode(&[frame], &mut host_cache).unwrap();
             for (id, def_bytes) in &encoded.referenced_defs {

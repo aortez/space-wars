@@ -21,7 +21,7 @@ const SPACEWARS_MINIMAP_HALF_WIDTH_RATIO: f32 = 0.4;
 const SPACEWARS_MINIMAP_MARGIN_RATIO: f32 = 0.02;
 const SPACEWARS_MINIMAP_MIN_MARGIN: f32 = 4.0;
 const SPACEWARS_MINIMAP_MAX_MARGIN: f32 = 16.0;
-const SPACEWARS_DEBRIS_LAYER: i32 = 1;
+pub(crate) const SPACEWARS_DEBRIS_LAYER: i32 = 1;
 /// Camera-relative dots, separate from the classic world's cached star catalogue.
 pub(crate) const PINPOINT_LAYER: i32 = -31;
 pub(crate) const SPACEWARS_MINIMAP_OPACITY: f32 = 0.74;

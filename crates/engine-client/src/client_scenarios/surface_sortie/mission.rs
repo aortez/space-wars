@@ -230,11 +230,16 @@ impl MaterialMissionClientScenario {
         viewport: Viewport,
         seats: &[usize],
         points: Option<&mut engine_common::RenderPointPool>,
+        defer_retained: bool,
     ) -> Vec<RenderFrame> {
         let visible = self.visible_seats(seats);
-        let mut frames = self
-            .sortie
-            .frames_for_seats_with_storage(viewport, &visible, true, points);
+        let mut frames = self.sortie.frames_for_seats_with_storage(
+            viewport,
+            &visible,
+            true,
+            points,
+            defer_retained,
+        );
         self.append_controller_hud_for(&mut frames, viewport, &visible);
         frames
     }
@@ -739,12 +744,7 @@ impl ClientScenario for MaterialMissionClientScenario {
         viewport: Viewport,
         points: &mut engine_common::RenderPointPool,
     ) -> Option<Vec<RenderFrame>> {
-        let visible = self.visible_seats(&self.local_views);
-        let mut frames =
-            self.sortie
-                .frames_for_seats_with_storage(viewport, &visible, true, Some(points));
-        self.append_controller_hud_for(&mut frames, viewport, &visible);
-        Some(frames)
+        Some(self.frames_pooled(viewport, points, crate::gpu_scene::requested()))
     }
     fn frame_layout(&self) -> FrameLayout {
         self.sortie.frame_layout()
@@ -814,7 +814,7 @@ impl ClientScenario for MaterialMissionClientScenario {
             );
             out.push((
                 target.guest_id,
-                self.frames_for_seats(vp, &target.seats, None),
+                self.frames_for_seats(vp, &target.seats, None, false),
             ));
         }
         Some(out)
@@ -917,7 +917,7 @@ impl ClientScenario for MaterialMissionClientScenario {
 impl MaterialMissionClientScenario {
     /// The picture of the match, which both renderers draw.
     fn frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
-        self.frames_for_seats(viewport, &self.local_views, None)
+        self.frames_for_seats(viewport, &self.local_views, None, false)
     }
 
     /// The same picture, with its polygons' points in vectors from `points`.
@@ -925,8 +925,9 @@ impl MaterialMissionClientScenario {
         &self,
         viewport: Viewport,
         points: &mut engine_common::RenderPointPool,
+        defer_retained: bool,
     ) -> Vec<RenderFrame> {
-        self.frames_for_seats(viewport, &self.local_views, Some(points))
+        self.frames_for_seats(viewport, &self.local_views, Some(points), defer_retained)
     }
 
     fn learned_diagnostic(&self, seat: usize) -> String {

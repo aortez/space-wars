@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 mod geometry;
-pub use geometry::{PolygonGeometry, PolygonGeometryHint};
+pub use geometry::{PolygonGeometry, PolygonGeometryHint, RetainedPolygonGroup};
 mod point_pool;
 pub use point_pool::RenderPointPool;
 mod wood;
@@ -108,11 +108,22 @@ pub struct RenderFrame {
     /// callers may edit those public lists after a producer returns the frame.
     #[serde(skip)]
     pub geometry_hints: Vec<PolygonGeometryHint>,
+    /// Authoritative unmaterialized polygon groups omitted from `layers` to
+    /// avoid world-space point construction and re-validation on the GPU path.
+    /// Each group draws at `first` in `layers[layer].primitives` in list order.
+    ///
+    /// Skipped during serialization because `PolygonGeometry` identity is
+    /// process-local; call [`RenderFrame::materialize_retained_groups`] before
+    /// serializing a deferred frame so deferred geometry is not dropped.
+    #[serde(skip)]
+    pub retained_groups: Vec<RetainedPolygonGroup>,
 }
 
 impl PartialEq for RenderFrame {
     fn eq(&self, other: &Self) -> bool {
-        self.camera == other.camera && self.layers == other.layers
+        self.camera == other.camera
+            && self.layers == other.layers
+            && self.retained_groups == other.retained_groups
     }
 }
 
@@ -122,6 +133,86 @@ impl RenderFrame {
             camera,
             layers: Vec::new(),
             geometry_hints: Vec::new(),
+            retained_groups: Vec::new(),
+        }
+    }
+
+    /// Expands all `retained_groups` into their layer primitive lists in exact
+    /// painter order and moves them into `geometry_hints`.
+    ///
+    /// Groups with out-of-range `layer` or `first > layers[layer].primitives.len()`
+    /// are ignored. Existing `geometry_hints` on modified layers have their
+    /// `first` index shifted past inserted groups, or are dropped if an
+    /// insertion splits their contiguous range.
+    pub fn materialize_retained_groups(&mut self) {
+        if self.retained_groups.is_empty() {
+            return;
+        }
+        let groups = std::mem::take(&mut self.retained_groups);
+        let mut by_layer: Vec<Vec<RetainedPolygonGroup>> = vec![Vec::new(); self.layers.len()];
+        for group in groups {
+            if group.layer < by_layer.len() {
+                by_layer[group.layer].push(group);
+            }
+        }
+        for (layer_index, mut layer_groups) in by_layer.into_iter().enumerate() {
+            let old_len = self.layers[layer_index].primitives.len();
+            layer_groups.retain(|g| g.first <= old_len);
+            if layer_groups.is_empty() {
+                continue;
+            }
+            layer_groups.sort_by_key(|g| g.first);
+            self.geometry_hints.retain_mut(|hint| {
+                if hint.layer != layer_index {
+                    return true;
+                }
+                let Some(hint_end) = hint.first.checked_add(hint.geometry.len()) else {
+                    return false;
+                };
+                let mut shift = 0usize;
+                for group in &layer_groups {
+                    if group.first <= hint.first {
+                        shift += group.geometry.len();
+                    } else if group.first < hint_end {
+                        return false;
+                    } else {
+                        break;
+                    }
+                }
+                hint.first += shift;
+                true
+            });
+            let old = std::mem::take(&mut self.layers[layer_index].primitives);
+            let extra: usize = layer_groups.iter().map(|g| g.geometry.len()).sum();
+            let mut merged = Vec::with_capacity(old.len() + extra);
+            let mut iter = layer_groups.into_iter().peekable();
+            let mut scratch = RenderPolygon {
+                points: Vec::new(),
+                fill: None,
+                stroke: None,
+            };
+            for (index, primitive) in old.into_iter().enumerate() {
+                while let Some(group) = iter.next_if(|g| g.first == index) {
+                    let first = merged.len();
+                    let rotation = group.angle.sin_cos();
+                    for local in group.geometry.polygons() {
+                        group.world_polygon_into(rotation, local, &mut scratch);
+                        merged.push(RenderPrimitive::Polygon(scratch.clone()));
+                    }
+                    self.geometry_hints.push(group.into_hint(first));
+                }
+                merged.push(primitive);
+            }
+            for group in iter {
+                let first = merged.len();
+                let rotation = group.angle.sin_cos();
+                for local in group.geometry.polygons() {
+                    group.world_polygon_into(rotation, local, &mut scratch);
+                    merged.push(RenderPrimitive::Polygon(scratch.clone()));
+                }
+                self.geometry_hints.push(group.into_hint(first));
+            }
+            self.layers[layer_index].primitives = merged;
         }
     }
 

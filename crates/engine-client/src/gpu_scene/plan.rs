@@ -5,7 +5,7 @@ use super::{PlanMode, retained::Placement};
 use crate::render::{FrameLayout, Viewport};
 use engine_common::{
     Camera2, Fill, PolygonGeometryHint, RenderColor, RenderFrame, RenderLayer, RenderPoint,
-    RenderPolygon, RenderPrimitive, Stroke,
+    RenderPolygon, RenderPrimitive, RetainedPolygonGroup, Stroke,
 };
 use engine_core::Vec2;
 
@@ -101,9 +101,48 @@ pub(crate) fn build(
     }
     let frame = &frames[0];
     let mut builder = Projection::new(&frame.camera, viewport)?;
-    for layer in frame.ordered_layers() {
-        for primitive in &layer.primitives {
-            builder.primitive(primitive)?;
+    if frame.retained_groups.is_empty() {
+        for layer in frame.ordered_layers() {
+            for primitive in &layer.primitives {
+                builder.primitive(primitive)?;
+            }
+        }
+    } else {
+        let mut layers: Vec<_> = frame.layers.iter().enumerate().collect();
+        layers.sort_by_key(|(_, layer)| layer.z);
+        let mut scratch = RenderPolygon {
+            points: Vec::new(),
+            fill: None,
+            stroke: None,
+        };
+        for (layer_index, layer) in layers {
+            let mut groups: Vec<_> = frame
+                .retained_groups
+                .iter()
+                .filter(|g| g.layer == layer_index)
+                .collect();
+            groups.sort_by_key(|g| g.first);
+            if groups.iter().any(|g| g.first > layer.primitives.len()) {
+                return Err("invalid retained group index".into());
+            }
+            let mut groups = groups.into_iter().peekable();
+            for (index, primitive) in layer.primitives.iter().enumerate() {
+                while let Some(group) = groups.next_if(|g| g.first == index) {
+                    let rotation = group.angle.sin_cos();
+                    for local in group.geometry.polygons() {
+                        group.world_polygon_into(rotation, local, &mut scratch);
+                        builder.polygon(&scratch)?;
+                    }
+                }
+                builder.primitive(primitive)?;
+            }
+            for group in groups {
+                let rotation = group.angle.sin_cos();
+                for local in group.geometry.polygons() {
+                    group.world_polygon_into(rotation, local, &mut scratch);
+                    builder.polygon(&scratch)?;
+                }
+            }
         }
     }
     Ok(builder.finish())
@@ -133,14 +172,18 @@ pub(super) fn frame_scene(
         builder.scene = storage;
     }
     if mode != PlanMode::Reference {
-        builder.scene.draws.reserve(
-            frame
-                .layers
+        let mut expected_draws: usize = frame.layers.iter().map(|l| l.primitives.len()).sum();
+        if mode != PlanMode::Lazy || !retain {
+            expected_draws += frame
+                .retained_groups
                 .iter()
-                .map(|l| l.primitives.len())
-                .sum::<usize>()
-                .saturating_sub(builder.scene.draws.len()),
-        );
+                .map(|g| g.geometry.len())
+                .sum::<usize>();
+        }
+        builder
+            .scene
+            .draws
+            .reserve(expected_draws.saturating_sub(builder.scene.draws.len()));
     }
     builder.scene.width = size.0;
     builder.scene.height = size.1;
@@ -160,11 +203,66 @@ pub(super) fn frame_scene(
         };
         if mode == PlanMode::Lazy
             && retain
-            && let Some(groups) = builder.unprojected_groups(frame, layer_index, layer, visible)
+            && let Some(groups) =
+                builder.unprojected_groups(frame, layer_index, layer, minimum_size, visible)
         {
             builder.layer_with_groups(layer, groups, visible)?;
             continue;
         }
+        let mut layer_retained: Vec<_> = frame
+            .retained_groups
+            .iter()
+            .filter(|g| g.layer == layer_index)
+            .collect();
+        layer_retained.sort_by_key(|g| g.first);
+        if layer_retained
+            .iter()
+            .any(|g| g.first > layer.primitives.len())
+        {
+            return Err("invalid retained group index".into());
+        }
+        let mut layer_retained = layer_retained.into_iter().peekable();
+        let mut scratch = RenderPrimitive::Polygon(RenderPolygon {
+            points: Vec::new(),
+            fill: None,
+            stroke: None,
+        });
+        let filter_retained =
+            minimum_size.is_some() && layer.z == crate::render::SPACEWARS_DEBRIS_LAYER;
+        let emit_retained = |builder: &mut Projection,
+                             group: &RetainedPolygonGroup,
+                             scratch: &mut RenderPrimitive|
+         -> Result<(), String> {
+            let start = builder.next_draw;
+            let rotation = group.angle.sin_cos();
+            for local in group.geometry.polygons() {
+                if let RenderPrimitive::Polygon(polygon) = scratch {
+                    group.world_polygon_into(rotation, local, polygon);
+                }
+                if !filter_retained || visible(scratch) {
+                    if let RenderPrimitive::Polygon(polygon) = scratch {
+                        builder.polygon(polygon)?;
+                    }
+                }
+            }
+            if retain
+                && builder.next_draw == start + group.geometry.len()
+                && let Ok(translation) = builder.point(group.position)
+            {
+                let p = Placement {
+                    first: start,
+                    definition: group.geometry.clone(),
+                    scale: viewport.height / frame.camera.height,
+                    angle: group.angle,
+                    translation,
+                    unprojected: None,
+                };
+                if p.valid() {
+                    builder.scene.retained.push(p);
+                }
+            }
+            Ok(())
+        };
         let index_hints = retain
             && (mode == PlanMode::Reference
                 || frame.geometry_hints.iter().any(|h| h.layer == layer_index));
@@ -173,7 +271,10 @@ pub(super) fn frame_scene(
         } else {
             Vec::new()
         };
-        for primitive in &layer.primitives {
+        for (index, primitive) in layer.primitives.iter().enumerate() {
+            while let Some(group) = layer_retained.next_if(|g| g.first == index) {
+                emit_retained(&mut builder, group, &mut scratch)?;
+            }
             if index_hints {
                 starts.push(builder.next_draw);
             }
@@ -183,6 +284,11 @@ pub(super) fn frame_scene(
         }
         if index_hints {
             starts.push(builder.next_draw);
+        }
+        for group in layer_retained {
+            emit_retained(&mut builder, group, &mut scratch)?;
+        }
+        if index_hints {
             for hint in frame
                 .geometry_hints
                 .iter()
@@ -605,6 +711,7 @@ impl<'a> Projection<'a> {
         frame: &RenderFrame,
         layer_index: usize,
         layer: &RenderLayer,
+        minimum_size: Option<f32>,
         visible: impl Fn(&RenderPrimitive) -> bool,
     ) -> Option<Vec<Group>> {
         let camera = self.prepared?;
@@ -613,7 +720,20 @@ impl<'a> Projection<'a> {
             .iter()
             .filter(|h| h.layer == layer_index)
             .peekable();
-        hints.peek()?;
+        let mut retained = frame
+            .retained_groups
+            .iter()
+            .filter(|g| g.layer == layer_index)
+            .peekable();
+        if hints.peek().is_none() && retained.peek().is_none() {
+            return None;
+        }
+        if retained.peek().is_some()
+            && minimum_size.is_some()
+            && layer.z == crate::render::SPACEWARS_DEBRIS_LAYER
+        {
+            return None;
+        }
         let mut groups = Vec::new();
         for hint in hints {
             let Some(end) = hint.first.checked_add(hint.geometry.len()) else {
@@ -670,6 +790,50 @@ impl<'a> Projection<'a> {
                 },
             });
         }
+        // Authoritative unmaterialized groups skip world-point comparison: they
+        // were never duplicated into `layer.primitives`, so validate pose and
+        // finite projection bounds directly.
+        for group in retained {
+            if group.first > layer.primitives.len() {
+                return None;
+            }
+            let Ok(translation) = self.point(group.position) else {
+                return None;
+            };
+            let placement = Placement {
+                first: 0,
+                definition: group.geometry.clone(),
+                scale: self.viewport.height / self.camera.height,
+                angle: group.angle,
+                translation,
+                unprojected: None,
+            };
+            if !placement.valid() {
+                return None;
+            }
+            let position = Vec2::new(group.position.x, group.position.y);
+            let rotation = group.angle.sin_cos();
+            let reach = (2. * group.geometry.extent()) as f32;
+            if [-reach, reach].into_iter().any(|r| {
+                self.point(RenderPoint::new(position.x + r, position.y + r))
+                    .is_err()
+            }) {
+                return None;
+            }
+            groups.push(Group {
+                first: group.first,
+                end: group.first,
+                placement: Placement {
+                    unprojected: Some(Unprojected {
+                        camera,
+                        viewport: self.viewport,
+                        position,
+                        rotation,
+                    }),
+                    ..placement
+                },
+            });
+        }
         groups.sort_by_key(|g| g.first);
         if groups.windows(2).any(|w| w[1].first < w[0].end) {
             return None;
@@ -687,7 +851,7 @@ impl<'a> Projection<'a> {
     ) -> Result<(), String> {
         let mut groups = groups.into_iter().peekable();
         let mut index = 0;
-        while let Some(primitive) = layer.primitives.get(index) {
+        loop {
             if let Some(group) = groups.next_if(|g| g.first == index) {
                 self.scene.retained.push(Placement {
                     first: self.next_draw,
@@ -696,6 +860,9 @@ impl<'a> Projection<'a> {
                 index = group.end;
                 continue;
             }
+            let Some(primitive) = layer.primitives.get(index) else {
+                break;
+            };
             if visible(primitive) {
                 self.primitive(primitive)?;
             }
@@ -742,40 +909,42 @@ impl<'a> Projection<'a> {
                 None,
                 Some(line.stroke),
             ),
-            RenderPrimitive::Polygon(polygon) => {
-                if polygon.points.len() < 2 {
-                    return Ok(());
-                }
-                let points = if self.mode != PlanMode::Reference {
-                    let mut points = if self.mode.reuses_storage() {
-                        match self.scene.draws.get_mut(self.next_draw) {
-                            Some(Draw {
-                                shape: Shape::Polygon(points),
-                                ..
-                            }) => std::mem::take(points),
-                            _ => Vec::new(),
-                        }
-                    } else {
-                        Vec::new()
-                    };
-                    points.clear();
-                    points.reserve(polygon.points.len());
-                    for &point in &polygon.points {
-                        points.push(self.point(point)?);
-                    }
-                    points
-                } else {
-                    polygon
-                        .points
-                        .iter()
-                        .copied()
-                        .map(|p| self.point(p))
-                        .collect::<Result<Vec<_>, _>>()?
-                };
-                (Shape::Polygon(points), polygon.fill, polygon.stroke)
-            }
+            RenderPrimitive::Polygon(polygon) => return self.polygon(polygon),
         };
         self.push(shape, fill, stroke)
+    }
+
+    fn polygon(&mut self, polygon: &RenderPolygon) -> Result<(), String> {
+        if polygon.points.len() < 2 {
+            return Ok(());
+        }
+        let points = if self.mode != PlanMode::Reference {
+            let mut points = if self.mode.reuses_storage() {
+                match self.scene.draws.get_mut(self.next_draw) {
+                    Some(Draw {
+                        shape: Shape::Polygon(points),
+                        ..
+                    }) => std::mem::take(points),
+                    _ => Vec::new(),
+                }
+            } else {
+                Vec::new()
+            };
+            points.clear();
+            points.reserve(polygon.points.len());
+            for &point in &polygon.points {
+                points.push(self.point(point)?);
+            }
+            points
+        } else {
+            polygon
+                .points
+                .iter()
+                .copied()
+                .map(|p| self.point(p))
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        self.push(Shape::Polygon(points), polygon.fill, polygon.stroke)
     }
 
     fn local(&mut self, polygon: &super::authored::Polygon) -> Result<(), String> {
