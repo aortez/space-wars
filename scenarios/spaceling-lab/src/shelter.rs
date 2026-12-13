@@ -14,6 +14,7 @@ pub(super) const GRAVITY: Vec2 = Vec2::new(0., -engine_rapier::SURFACE_GRAVITY);
 pub(super) const HEIGHT: f32 = 1.2;
 pub(super) const START: Vec2 = Vec2::new(-2.55, HEIGHT + 0.48);
 pub(super) const WALL: f32 = 6.8;
+pub(super) const CEILING: f32 = 12.;
 pub(super) const GAUGES: [f32; 2] = [0.0, 2.4];
 pub(super) const WIDTH: f32 = 0.4;
 pub(super) const CYCLE: u64 = 10 * FIXED_HZ as u64;
@@ -52,12 +53,16 @@ impl Trial {
             spec.local_position = center;
             spec
         };
-        let wall = Vec2::new(0.2, 3.);
+        // A shove on the way up from a jump clears six meters. Enclose
+        // the rig above the rain source so repeated shoves can't eject
+        // the pilot or the wood over either wall.
+        let wall = Vec2::new(0.2, CEILING * 0.5);
         let terrain = [
             part(0, Vec2::new(0., -0.5), Vec2::new(7., 0.5)),
             part(1, BANK_CENTER, BANK),
             part(2, Vec2::new(-WALL - wall.x, wall.y), wall),
             part(3, Vec2::new(WALL + wall.x, wall.y), wall),
+            part(4, Vec2::new(0., CEILING + 0.2), Vec2::new(WALL, 0.2)),
         ];
         assert!(physics.insert_body(
             BodyId::new(PLANET_ID, BodyRole::PRIMARY),

@@ -207,3 +207,37 @@ fn holding_switch_changes_world_once_and_reentering_replays_the_rain() {
         observation.payload
     );
 }
+
+#[test]
+fn test_shoves_stay_inside_the_bank_and_in_view() {
+    for pushes in [1, 4] {
+        let mut state = bank();
+        let mut peak = 0.0_f32;
+        for tick in 0..300 {
+            let jump = tick == 0;
+            let shove = tick % 10 == 1 && tick < pushes * 10;
+            hold(
+                &mut state,
+                SpacelingLabAction {
+                    walk: if tick < 100 { -1. } else { 0. },
+                    jump_held: jump,
+                    shove_held: shove,
+                    ..Default::default()
+                },
+                1,
+            );
+            let position = state.spaceling_snapshot().motion.position;
+            peak = peak.max(position.y);
+            assert!(
+                position.x.abs() <= WALL && position.y > 0.,
+                "{tick}: {position:?}"
+            );
+            if tick % 5 == 0 {
+                let camera = SpacelingLabScenario::render_frame(&state).camera;
+                assert!(position.y - camera.center.y < 3.0, "{tick}: {position:?}");
+            }
+        }
+        assert!(peak > 6.);
+        assert!(state.spaceling_snapshot().grounded());
+    }
+}

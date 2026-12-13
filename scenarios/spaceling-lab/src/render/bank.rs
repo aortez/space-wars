@@ -1,8 +1,9 @@
-//! A stationary view of the bank so the drip line can be compared with
-//! both gauges as the bough moves.
+//! Keep the drip line and gauges in a fixed view during the experiment.
+//! Follow the suit if it leaves that view, for example after a test shove.
 use super::*;
-use crate::shelter::{CYCLE, GAUGES, HEIGHT, SHOWER, Trial, WALL, WIDTH};
+use crate::shelter::{CEILING, CYCLE, GAUGES, HEIGHT, SHOWER, Trial, WALL, WIDTH};
 
+const REST_Y: f32 = 1.3;
 const SKY: RenderColor = RenderColor::rgb(0.041, 0.084, 0.15);
 const ROCK: RenderColor = RenderColor::rgb(0.13, 0.22, 0.28);
 const RAIN: RenderColor = RenderColor::rgb(0.39, 0.77, 1.0);
@@ -58,13 +59,14 @@ pub(super) fn hint(
 }
 
 pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -> RenderFrame {
-    let center = Vec2::new(pilot.x.signum() * (pilot.x.abs() - 3.6).max(0.), 1.3);
-    let mut frame = RenderFrame::new(Camera2::new(point(center), VIEW_HEIGHT));
+    let center = Vec2::new(pilot.x.signum() * (pilot.x.abs() - 3.6).max(0.), REST_Y);
+    let focus = Vec2::new(center.x, REST_Y.max(pilot.y - 2.4));
+    let mut frame = RenderFrame::new(Camera2::new(point(focus), VIEW_HEIGHT));
     let f = &mut frame;
     polygon(
         f,
         -22,
-        [(-16., -3.), (16., -3.), (16., 6.), (-16., 6.)],
+        [(-16., -3.), (16., -3.), (16., CEILING), (-16., CEILING)],
         SKY,
     );
     // Distant ridges behind the rain.
@@ -130,7 +132,20 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
         TERRAIN,
     );
     for x in [-WALL, WALL] {
-        polygon(f, -18, [(x, 0.), (x, 6.), (x * 2., 6.), (x * 2., 0.)], ROCK);
+        polygon(
+            f,
+            -18,
+            [(x, 0.), (x, CEILING), (x * 2., CEILING), (x * 2., 0.)],
+            ROCK,
+        );
+    }
+    if focus.y + VIEW_HEIGHT * 0.5 >= CEILING {
+        polygon(
+            f,
+            -18,
+            [(-16., CEILING), (16., CEILING), (16., 16.), (-16., 16.)],
+            ROCK,
+        );
     }
     for (a, b) in [
         ((-WALL, HEIGHT), (0., HEIGHT)),
@@ -221,7 +236,7 @@ pub(super) fn controls(frame: &mut RenderFrame, prompt: String) {
     ] {
         text(
             frame,
-            center + Vec2::new(x, -3.32),
+            Vec2::new(center.x + x, REST_Y - 3.32),
             control,
             RenderColor::rgb(0.60, 0.78, 0.86),
             15.,

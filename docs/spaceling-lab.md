@@ -100,6 +100,11 @@ bough by contact alone. The water solver sees the bank and the two
 moving boxes at their current poses. The rain exerts no load on the
 wood and the contact timer has no effect on health.
 
+Try a test shove just after jumping. The camera follows a high launch
+and returns to the gauges when the spaceling lands. The Lab has a ceiling
+12 m above the floor, well above the rain source. Repeated
+shoves cannot throw the spaceling out of the scene.
+
 ## Planet diagnostics
 
 The cyan foot marker and line show the selected physical support and its normal.
