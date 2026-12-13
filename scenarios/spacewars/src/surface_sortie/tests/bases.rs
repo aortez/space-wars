@@ -1,6 +1,7 @@
 //! Explicit placement in the material world. Every change after admission goes
 //! through the ordinary match step, including cuts under a live building.
 
+mod damage;
 use super::*;
 use crate::{
     bases::{self as building, BaseObservation, CONTACT_BUDGET, Support},

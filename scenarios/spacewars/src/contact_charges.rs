@@ -6,7 +6,9 @@
 //! [`SpacewarsState::contact_hits`]. Pricing moves nothing, so Rapier's
 //! restitution still sets the bounce.
 //!
-//! Charges wear asteroids and tanks. Just after the contact rules deal damage,
+//! Charges wear asteroids, tanks and bases. While a base is live, fragments
+//! get regions for contacts with it. Bases also price steady loads, using
+//! the same material budget. Just after the contact rules deal damage,
 //! each asteroid loses the health its impacts consumed, and the rules no
 //! longer wear it. A tank has no contact rule, so its charges are all that its
 //! contacts cost it (#238). Every other body takes the contact rules' damage as
@@ -16,7 +18,7 @@
 use super::*;
 use engine_material::{ROCK, Region};
 use engine_rapier::world::loading::charges::{
-    ContactCharge, ContactSurface, ContactSurfaces, Depth, Unpriced,
+    ContactCharge, ContactSurface, ContactSurfaces, Depth, SupportCharge, Unpriced,
 };
 use engine_rapier::world::loading::{
     CaptureConfig, ContactSource, EpisodeId, EpisodeTransition, RegionId, RegionToken,
@@ -96,6 +98,17 @@ pub(super) struct Regions {
 }
 
 impl Regions {
+    pub(super) fn retire_fragment(&mut self, world: &mut PhysicsWorld, id: PhysicsBodyId) {
+        if let Some(token) = self.tokens.remove(&id) {
+            world.retire_loading_region(token);
+        }
+    }
+    pub(super) fn retire_base(&mut self, id: bases::BaseId, entity: MechanicalEntity) {
+        self.tokens.remove(&id.body());
+        self.held
+            .retain(|(token, other)| token.id.entity != id.entity() && *other != entity);
+    }
+
     /// Binds `collider` to the region of `body`, its parent, making the
     /// region if the body has none, and returns the region it made. A body's
     /// region is its own even where one entity has several bodies, as a
@@ -217,8 +230,7 @@ pub(super) fn bind(physics: &mut SpacewarsPhysics) {
         .collect();
     let world = &physics.world;
     // A collider belongs to its body's entity, so whether charges price it is
-    // settled before its binding and body are looked up. Most of a busy
-    // game's colliders, its chips and fragments, go no further.
+    // settled before its binding and body are looked up.
     let unbound: Vec<_> = world
         .collider_ids()
         .filter(|collider| priced(physics, collider.entity))
@@ -255,11 +267,8 @@ pub(super) fn bind(physics: &mut SpacewarsPhysics) {
     }
 }
 
-/// Whether charges price the body `entity` stands for: a ship or a pod, a
-/// pilot on foot, a rover, a tank, an asteroid, the sun or a planet. The
-/// rest, such as shells, chips, breakup fragments, wreckage, loose terrain and
-/// the universe's boundary, have no region, so charges price none of their
-/// contacts.
+/// Bind fragments only while they could meet a base. Shells deliver their
+/// own work. Loose terrain and the boundary still have no loading region.
 fn priced(physics: &SpacewarsPhysics, entity: PhysicsId) -> bool {
     match physics::classify_entity(entity) {
         Some(
@@ -267,9 +276,14 @@ fn priced(physics: &SpacewarsPhysics, entity: PhysicsId) -> bool {
             | MechanicalEntity::Ship(_)
             | MechanicalEntity::Spaceling(_)
             | MechanicalEntity::Rover(_)
+            | MechanicalEntity::Base(_)
             | MechanicalEntity::Tank(_),
         ) => true,
-        Some(MechanicalEntity::Debris(id)) => physics.debris_kind(id) == Some(DebrisKind::Asteroid),
+        Some(MechanicalEntity::Debris(id)) => match physics.debris_kind(id) {
+            Some(DebrisKind::Asteroid) => true,
+            Some(DebrisKind::Fragment) => !physics.bases.live.is_empty(),
+            _ => false,
+        },
         _ => false,
     }
 }
@@ -283,11 +297,12 @@ fn priced(physics: &SpacewarsPhysics, entity: PhysicsId) -> bool {
 /// Until the contact rules see it part from a body it was already touching,
 /// its impacts with that body only go on with that contact, and the list
 /// leaves them out.
-pub(super) fn price(state: &mut SpacewarsState, pilots: &[SurfacePilot]) {
+pub(super) fn price(state: &mut SpacewarsState, pilots: &[SurfacePilot]) -> Vec<BaseCharge> {
+    let mut wear = Vec::new();
     state.contact_hits.clear();
     let physics = &mut state.physics;
     let Some(regions) = &mut physics.contacts else {
-        return;
+        return wear;
     };
     regions.diagnostics.rejected_batches += physics.world.loading_diagnostics().rejected_batches;
     let impacts = physics
@@ -296,8 +311,8 @@ pub(super) fn price(state: &mut SpacewarsState, pilots: &[SurfacePilot]) {
         .iter()
         .flat_map(|batch| &batch.events)
         .any(|event| event.transition == EpisodeTransition::Impact);
-    if !impacts {
-        return;
+    if !impacts && physics.bases.live.is_empty() {
+        return wear;
     }
     let exposed = match_rules::exposed(state, pilots);
     let tanks = state.physics.tanks.healths();
@@ -325,7 +340,8 @@ pub(super) fn price(state: &mut SpacewarsState, pilots: &[SurfacePilot]) {
         }
     }
     let mut surfaces = Surfaces {
-        bodies: Bodies::new(ships, debris, rovers, tanks, exposed),
+        transient: transient_loads(physics),
+        bodies: Bodies::new(ships, debris, rovers, tanks, exposed, &physics.bases),
         ships,
         sun: *sun,
         planets,
@@ -334,21 +350,147 @@ pub(super) fn price(state: &mut SpacewarsState, pilots: &[SurfacePilot]) {
     let charges = physics.world.charge_contact_impacts(&mut surfaces);
     debug_assert!(charges.is_ok(), "contact charges are on: {charges:?}");
     let Some(regions) = &mut physics.contacts else {
-        return;
+        return wear;
     };
     for charge in charges.unwrap_or_default() {
         if regions.holds(&charge) {
             continue;
         }
+        BaseCharge::from_impact(&charge, &mut wear);
         let hit = surfaces.hit(charge, &normals);
         regions.diagnostics.unpriced += usize::from(hit.unpriced.is_some());
         contact_hits.push(hit);
+    }
+    if physics.bases.live.is_empty() {
+        return wear;
+    }
+    // The adapter excludes arrivals and fast sliding contacts. Price steady
+    // loads against what the impacts left in the same material budget.
+    let loads = physics
+        .world
+        .charge_contact_supports(&mut surfaces)
+        .expect("loading capture enabled");
+    BaseCharge::from_loads(loads, &mut wear, &mut regions.diagnostics);
+    wear
+}
+
+fn transient_loads(physics: &SpacewarsPhysics) -> BTreeSet<u64> {
+    // A hit can transmit a brief impulse through a resting pad. Count
+    // that episode's impact, never the reaction as a second steady load.
+    // Shells have no loading bindings because shots already price them.
+    let mut transient = BTreeSet::new();
+    if !physics.bases.live.is_empty() {
+        for hit in physics.world.contact_events() {
+            let ids = [hit.collider_a.entity.value(), hit.collider_b.entity.value()];
+            for i in 0..2 {
+                if bases::BaseId::of_entity(ids[i]).is_some()
+                    && hit.impulse_magnitude > 0.0
+                    && physics.debris_kind(ids[1 - i]) == Some(DebrisKind::Shell)
+                {
+                    transient.insert(ids[i]);
+                }
+            }
+        }
+        for event in physics
+            .world
+            .loading_batches()
+            .iter()
+            .flat_map(|b| &b.events)
+            .filter(|e| e.transition == EpisodeTransition::Impact)
+        {
+            transient.extend(
+                event
+                    .sources
+                    .map(entity)
+                    .into_iter()
+                    .filter(|&v| bases::BaseId::of_entity(v).is_some()),
+            );
+        }
+    }
+    transient
+}
+
+/// Price at the incoming motion, apply after beams and rounds as for tanks.
+/// The live region can only consume what those earlier deliveries left.
+pub(super) struct BaseCharge {
+    pub id: bases::BaseId,
+    pub source: bases::DamageSource,
+    pub work: f32,
+}
+
+impl BaseCharge {
+    fn from_impact(charge: &ContactCharge, wear: &mut Vec<Self>) {
+        if let ContactCharge::Charged {
+            episode,
+            sources,
+            geometry,
+            load,
+            outcome,
+            ..
+        } = charge
+        {
+            for i in 0..2 {
+                if outcome.consumed[i] > 0.0
+                    && let Some(id) = bases::BaseId::of_entity(entity(sources[i]))
+                {
+                    wear.push(BaseCharge {
+                        id,
+                        source: bases::DamageSource::Impact {
+                            other: sources[1 - i].region.id.entity,
+                            episode: *episode,
+                            load: *load,
+                            width: geometry.width,
+                            peak_stress: outcome.ledger.peak_stress[i],
+                        },
+                        work: outcome.consumed[i],
+                    });
+                }
+            }
+        }
+    }
+
+    fn from_loads(
+        loads: Vec<SupportCharge>,
+        wear: &mut Vec<Self>,
+        diagnostics: &mut ContactDiagnostics,
+    ) {
+        for load in loads {
+            match load {
+                SupportCharge::Unpriced { .. } => diagnostics.unpriced += 1,
+                SupportCharge::Charged {
+                    episode,
+                    sources,
+                    force,
+                    width,
+                    outcomes,
+                    ..
+                } => {
+                    for i in 0..2 {
+                        if outcomes[i].consumed[0] > 0.0
+                            && let Some(id) = bases::BaseId::of_entity(entity(sources[i]))
+                        {
+                            wear.push(BaseCharge {
+                                id,
+                                source: bases::DamageSource::Load {
+                                    other: sources[1 - i].region.id.entity,
+                                    episode,
+                                    force,
+                                    width,
+                                },
+                                work: outcomes[i].consumed[0],
+                            });
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
 /// The surfaces behind the bodies with regions, as the step left them, and
 /// the work each body's impacts consumed since.
 struct Surfaces<'a> {
+    transient: BTreeSet<u64>,
     bodies: Bodies<'a>,
     ships: &'a [ShipState; 2],
     sun: Option<SunState>,
@@ -415,6 +557,7 @@ impl Surfaces<'_> {
             MechanicalEntity::Rover(_) => {
                 Some(body(health?, physics::spacewars_rover_spec().wheel_radius))
             }
+            MechanicalEntity::Base(_) => Some(body(health?, bases::BEAM * 0.5)),
             MechanicalEntity::Tank(_) => {
                 let role = BodyRole::new(source.region.id.part);
                 let radius =
@@ -488,6 +631,26 @@ impl Surfaces<'_> {
 }
 
 impl ContactSurfaces for Surfaces<'_> {
+    fn prices_impact(&self, sources: [ContactSource; 2]) -> bool {
+        // Chips and wreckage only participate against a base. A shell has
+        // its own delivery and never enters this contact model.
+        sources
+            .iter()
+            .any(|&s| bases::BaseId::of_entity(entity(s)).is_some())
+            || !sources.iter().any(|&s| {
+                self.bodies
+                    .debris(entity(s))
+                    .is_some_and(|d| d.kind == DebrisKind::Fragment)
+            })
+    }
+
+    fn prices_support(&self, sources: [ContactSource; 2]) -> bool {
+        sources
+            .iter()
+            .any(|&s| bases::BaseId::of_entity(entity(s)).is_some())
+            && !sources.iter().any(|&s| self.transient.contains(&entity(s)))
+    }
+
     fn surface(&self, source: ContactSource) -> Option<ContactSurface> {
         let key = entity(source);
         let side = self.side(source)?;
@@ -502,7 +665,10 @@ impl ContactSurfaces for Surfaces<'_> {
         };
         let spent = map.health(self.spent.get(&key).copied().unwrap_or_default());
         Some(ContactSurface {
-            region: map.region(health - spent)?,
+            region: match self.bodies.base_region(key) {
+                Some(region) => region,
+                None => map.region(health - spent)?,
+            },
             thickness: map.section.thickness,
             depth: Depth::Fixed(map.section.depth),
             radius,
@@ -510,7 +676,9 @@ impl ContactSurfaces for Surfaces<'_> {
     }
 
     fn absorb(&mut self, source: ContactSource, work: f32) {
-        *self.spent.entry(entity(source)).or_default() += work;
+        if !self.bodies.spend_base(entity(source), work) {
+            *self.spent.entry(entity(source)).or_default() += work;
+        }
     }
 
     fn protected(&self, source: ContactSource) -> bool {

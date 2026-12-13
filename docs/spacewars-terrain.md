@@ -133,8 +133,9 @@ The first physical base (#242) needs an explicit request. In a material match,
 call `state.request_base(planet)` once. Step the match as usual and read
 `state.base_search(planet)` while it waits. Once the scaffold appears,
 `state.base(planet)` reports the live pose, velocity, ID, scaffold finish,
-support and settling time. A fallen base keeps its home planet's slot until
-`retire_base(id)`. A fresh match starts empty. No player action builds a base
+support, settling time and integrity. A fallen base keeps its home planet's
+slot until destruction or explicit retirement with `retire_base(id)`.
+A fresh match starts empty. No player action builds a base
 yet. The old three-cell berth below and the circular outpost have separate rules.
 
 Each request tries four bearings per tick, starting beside the current flag
@@ -152,8 +153,8 @@ at both ends leave 1.16 m for the 0.9 m pilot. The floor, roof, lintels and
 pads use the same rectangles for collision and drawing. The cutaway shows
 a dim truss behind the walkable room. Amber stripes mark the scaffold.
 `complete_base(id)` can change the finish while a pilot occupies the room.
-Physical usability is independent of construction. Damage,
-ownership, construction progress, resources and services follow separately.
+Physical usability is independent of construction. Ownership, construction
+progress, resources and services follow separately.
 
 Gravity and the contact solver move the base after it inherits ground motion
 at its center of mass. Both pads must have bottom contacts on retained home
@@ -175,7 +176,8 @@ cargo test --locked --profile ci -p scenario-spacewars --lib surface_sortie::tes
 cargo test --locked --profile ci -p scenario-spacewars --lib paired_base_cost -- --ignored --nocapture
 ```
 
-The workstation comparison used Rust 1.89.0 on a Ryzen 7 9800X3D. Each run
+The #242 comparison predates material damage. It used Rust 1.89.0 on
+a Ryzen 7 9800X3D. Each run
 alternated two copies of the ordinary seed 42 match with idle seats, one with
 a scaffold on planet 0. After 120 warmup ticks it measured 600 steps and
 construction of the first player's 1024 × 768 view. The table gives the
@@ -194,6 +196,74 @@ frame time ranged from 47 to 86 µs, with a median increase of 55 µs.
 Support consumed at most 19 of the 64 work units in these samples. The
 comparison excludes admission, rasterization and display. It measures one
 workstation fixture. Pi frame pacing remains unmeasured.
+
+### Base integrity and destruction (#243)
+
+All six solids share one material region and contact patch. The two
+2.7 × 0.12 m beams, two 0.30 × 0.12 m pads and two 0.12 × 0.28 m lintels
+cover 0.7872 m². At 1 m represented depth and 2.4 t/m³ the region and
+physics body both weigh 1.88928 t. The cutaway adds no mass. The frame uses
+the game's ductile hull response with stiffness 700,000 and strength 6,000,
+a 0.12 m deformation depth and 0.06 m corner radius. Toughness of 225 kJ/m³
+gives 177.12 kJ of capacity. This tuning lets a base survive a moderate
+fall while a deep cut can destroy it.
+
+The percentage above a live base rounds remaining integrity up to the next
+whole percent. The region keeps the precise balance. Finishing a scaffold,
+changing the planet's owner, losing support and settling again all preserve
+it. A damaged structure can still be usable. A fall takes it out of service
+immediately, even before its first impact.
+
+The seed 42 fixture completes the settled base, waits 36 ticks and removes
+successive one-metre layers together under both pads. Each row starts from
+that same state. The two pads meet the ground in one episode spanning
+0.600 m. Incoming work uses half the effective contact mass times the square
+of the relative closing speed. Peak stress is relative to the frame's strength.
+
+| Cut | Closing speed | Effective mass | Incoming | Peak stress | Frame work spent | Integrity |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 m | 6.26 m/s | 1.889 t | 37.02 kJ | 109% | 33.30 kJ | 81.2% |
+| 4 m | 12.02 m/s | 1.889 t | 136.50 kJ | 131% | 131.10 kJ | 26.0% |
+| 8 m | 16.62 m/s | 1.889 t | 260.81 kJ | 154% | 177.12 kJ | 0% |
+
+Run the series and print the three contact records with
+
+```sh
+cargo test --locked --profile ci -p scenario-spacewars --lib finished_base_drop_series -- --nocapture
+```
+
+Both survivors regain usable support. The initial 0.025 m clearance,
+480 ticks on an orbiting and spinning
+planet and five small upward bumps of 0.85 m/s cost no integrity. Steady
+overload can do damage too. In the roof fixture a 30 t rock exerted 540.8 kN
+across 0.0283 m, about 318% of the strength limit, costing 2.97 kJ on that tick.
+
+The [contact adapter](design/material-contact-charges.md#spacewars-host-330)
+prices incoming motion. The game applies beams, rounds and their bursts,
+then contact work against the remaining balance. The ordinary ship laser
+destroyed a neutral base in three consecutive hits in the 40 m fixture.
+Both scaffolds and completed bases are vulnerable. The drop heights and hit
+count describe these fixtures only.
+
+`state.base_damage()` reports the work actually spent, in order, with the
+base ID, tick, source and remaining integrity. At zero, `state.base_losses()`
+reports the final hit, home, motion and piece count exactly once. Both lists
+describe the last advancing step. The live body and its bindings go away.
+A pilot inside keeps their own body and health. The wreck has no inventory
+or capture role.
+
+Up to eight triangular fragments start inside the former solids with the
+frame's motion at their individual centers. Existing non-shell debris takes
+priority under the material arena's 24-piece admission limit. Base wreckage
+also counts against incoming asteroid slots. It can wear away or leave the
+world earlier than its 30-second limit. Reconstruction needs a clear footprint
+and a fresh ID. It never clears wreckage or displaces an occupant.
+
+Repeating the paired workstation check above with damage enabled gave a
+median step plus frame time of 219 µs empty and 279 µs with one settled
+scaffold. In ten pairs the extra time ranged from 59 to 62 µs, with a median
+of 60 µs. This includes support checks and the integrity label. Workstation
+load differed between runs, so compare the two cases within each pair.
 
 ## Historical terrain stress fixtures
 

@@ -320,9 +320,11 @@ around its collision shape's perimeter.
 | Tank's round | shell | the shared cannon's casing, 0.025 | 75, for 1 health | 75 |
 | Rover hull | hull | plate around the chassis's 11.2 perimeter, 2 deep | 8,960, for 25 health | 358.4 |
 | Tank armor | armor | [Scorched's plate](#scorched-tanks), 3.744 m³ | 37,440, for 100 health | 374.4 |
+| Physical base or scaffold | base frame | [six solids](../spacewars-terrain.md#base-integrity-and-destruction-243), 0.7872 m³ | 177.12 | 1.7712 per percentage point |
 
-The game still stores health, and a body's region is a view of it: the
-region's integrity is the body's health over its full health. Contacts, solar
+The base stores its region directly. It reports the fraction of the original
+capacity remaining as a percentage. Other bodies store health and derive a
+region's integrity from the body's health over its full health. Contacts, solar
 heat, repairs and rebuilding still change health, so they change the region
 with it. `HealthMap` turns the work charged to a region
 into the health it costs, and health back into work, as healing paid for in

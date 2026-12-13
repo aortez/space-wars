@@ -47,6 +47,18 @@ pub enum Depth {
 /// The host's side of contact charges: the surface behind each source, and
 /// its policy on who may be charged.
 pub trait ContactSurfaces {
+    /// Select participating pairs before sharing an impact budget. A host
+    /// can model a fragment against a structure without pricing unrelated
+    /// contacts of that fragment against other actors.
+    fn prices_impact(&self, _sources: [ContactSource; 2]) -> bool {
+        true
+    }
+
+    /// Select pairs that can charge sustained loads in this host.
+    fn prices_support(&self, _sources: [ContactSource; 2]) -> bool {
+        true
+    }
+
     /// The surface the host keeps behind `source`, if it keeps one.
     fn surface(&self, source: ContactSource) -> Option<ContactSurface>;
     /// Charges the region behind `source` with the work an impact or a
@@ -205,7 +217,9 @@ impl PhysicsWorld {
             let impacts: Vec<_> = batch
                 .events
                 .iter()
-                .filter(|e| e.transition == EpisodeTransition::Impact)
+                .filter(|e| {
+                    e.transition == EpisodeTransition::Impact && surfaces.prices_impact(e.sources)
+                })
                 .collect();
             let shares = state.shares(batch, &impacts, coincident);
             for (event, share) in impacts.into_iter().zip(shares) {

@@ -1,7 +1,10 @@
 //! Movable planetary bases. The home planet reserves the slot even in free fall.
 //! Only the two bottom pads can establish usable ground.
 
+mod damage;
+pub use damage::{BaseDamage, BaseLoss, DamageSource};
 use engine_core::Vec2;
+use engine_material::Region;
 use engine_rapier::world::{
     BodyId, BodyKind, BodyMotion, BodySpec, ColliderId, ColliderRole, ColliderSpec, PhysicsId,
     PhysicsWorld,
@@ -18,7 +21,7 @@ pub const WIDTH: f32 = 3.0 * PILOT;
 pub const HEIGHT: f32 = 2.0 * PILOT;
 pub(crate) const PAD_X: f32 = WIDTH / 3.0;
 pub(crate) const PAD_HEIGHT: f32 = 0.12;
-const BEAM: f32 = 0.12;
+pub(super) const BEAM: f32 = 0.12;
 const LINTEL: f32 = 0.28;
 const BOTTOM: f32 = -HEIGHT / 2.0;
 const FLOOR: f32 = BOTTOM + PAD_HEIGHT + BEAM;
@@ -31,7 +34,7 @@ pub const SETTLE_SECONDS: f32 = 0.5;
 pub const CONTACT_BUDGET: usize = 64;
 pub(super) const ENTITY_BASE: u64 = 1 << 59;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct BaseId(u64);
 
 impl BaseId {
@@ -40,7 +43,13 @@ impl BaseId {
         self.0
     }
 
-    fn entity(self) -> PhysicsId {
+    pub(crate) fn of_entity(key: u64) -> Option<Self> {
+        (ENTITY_BASE + 1..super::tanks::ENTITY_BASE)
+            .contains(&key)
+            .then(|| Self(key - ENTITY_BASE))
+    }
+
+    pub(crate) fn entity(self) -> PhysicsId {
         PhysicsId::new(ENTITY_BASE + self.0)
     }
 
@@ -71,6 +80,10 @@ pub struct BaseObservation {
     pub support: Support,
     pub settled_seconds: f32,
     pub contact_work: usize,
+    /// Percent of the original structure still intact.
+    pub integrity: f32,
+    pub remaining_work: f64,
+    pub last_damage: Option<BaseDamage>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -127,6 +140,8 @@ pub(super) struct Base {
     pub id: BaseId,
     pub gravity: Vec2,
     pub scaffold: bool,
+    region: Region,
+    last_damage: Option<BaseDamage>,
     support: Support,
     settled: f32,
     work: usize,
@@ -136,6 +151,9 @@ pub(super) struct Base {
 pub(super) struct Bases {
     pub live: BTreeMap<usize, Base>,
     next: u64,
+    pub(super) damage: Vec<BaseDamage>,
+    pub(super) losses: Vec<BaseLoss>,
+    wrecks: BTreeMap<u64, u64>,
 }
 
 pub(crate) fn retained(collider: ColliderId, home: usize) -> bool {
@@ -160,7 +178,7 @@ impl Bases {
             let part = PARTS[i];
             let mut c = ColliderSpec::cuboid(id.collider(i), part.half.x, part.half.y);
             c.local_position = part.center;
-            c.density = 2.4;
+            c.density = super::integrity::BASE_FRAME.density;
             c.friction = 1.0;
             c.restitution = 0.0;
             c.collision_groups = physics::base_groups();
@@ -191,6 +209,10 @@ impl Bases {
                 id,
                 gravity: Vec2::ZERO,
                 scaffold: true,
+                region: super::integrity::HealthMap::base_frame()
+                    .region(100.0)
+                    .unwrap(),
+                last_damage: None,
                 support: Support::Unsupported,
                 settled: 0.0,
                 work: 0,
@@ -217,6 +239,9 @@ impl Bases {
             support: b.support,
             settled_seconds: b.settled,
             contact_work: b.work,
+            integrity: b.region.normalized_health(),
+            remaining_work: b.region.remaining_precise(),
+            last_damage: b.last_damage,
         })
     }
 
@@ -239,6 +264,13 @@ impl Bases {
     pub fn draw(&self, world: &PhysicsWorld, frame: &mut RenderFrame) {
         for b in self.live.values() {
             let m = world.motion(b.id.body()).expect("live base");
+            let mut label = super::RenderText::new(
+                render_point(m.position + Vec2::Y * (HEIGHT * 0.5 + 0.7)),
+                format!("{:.0}%", b.region.normalized_health().ceil()),
+            );
+            label.size = 12.0;
+            label.anchor = super::TextAnchor::Center;
+            frame.push_primitive(super::LABEL_LAYER, RenderPrimitive::Text(label));
             let draw = |frame: &mut RenderFrame, points: [Vec2; 4], color| {
                 let points = points
                     .into_iter()

@@ -6,7 +6,7 @@
 //! and its source charges that body's region by the impact law: the shell's
 //! mass and speed against the body's motion, and the shell's own material
 //! against the body's. The body's [`HealthMap`] turns that work into the health
-//! it costs. A tank takes the hit and burst in delivery order. For the other
+//! it costs. Tanks and bases take the hit and burst in delivery order. For other
 //! bodies the contact rules take the hit's health. Its sparks keep the
 //! old shell's size, so a hit that costs nothing still throws them.
 //!
@@ -149,7 +149,7 @@ pub(super) fn settle(
         round_ends,
         ..
     } = state;
-    let mut bodies = Bodies::new(ships, debris, rovers, tanks, exposed);
+    let mut bodies = Bodies::new(ships, debris, rovers, tanks, exposed, &physics.bases);
     // The bodies have circles only while a payload flies, so a beam and the
     // other shells cost what they did.
     let payload = debris.iter().any(|item| item.shot && item.blast.is_some());
@@ -180,8 +180,24 @@ pub(super) fn settle(
     // in delivery order, including the last bit of health when the region
     // fails. Subtracting the two rounded amounts in reverse can leave a
     // tank alive after the material has run out.
-    let mut charge = |source: u64, key: u64, work: f32, failed: bool| {
+    let mut charge = |source: u64, key: u64, work: f32, failed: bool, part: Part| {
         let health = bodies.health(key).map_or(0.0, |(map, _)| map.health(work));
+        if let Some(id) = bases::BaseId::of_entity(key) {
+            let side = bodies.debris(source).and_then(|shell| shell.side());
+            let cause = if part == Part::Payload {
+                bases::DamageSource::Blast {
+                    shell: source,
+                    side,
+                }
+            } else {
+                bases::DamageSource::Shot {
+                    shell: source,
+                    side,
+                }
+            };
+            physics.bases.charge(id, state.tick + 1, cause, work);
+            return health;
+        }
         let Some(id) = physics.tanks.by_entity(key) else {
             return health;
         };
@@ -205,7 +221,13 @@ pub(super) fn settle(
                 outcome,
             } => {
                 // The shot is slot 0 of its hard hit and the body slot 1.
-                let health = charge(source, key, outcome.consumed[1], outcome.failed[1]);
+                let health = charge(
+                    source,
+                    key,
+                    outcome.consumed[1],
+                    outcome.failed[1],
+                    Part::Kinetic,
+                );
                 if let Some(target) = physics::classify_entity(entity) {
                     shot_hits.insert(source, ShotHit { target, health });
                 }
@@ -262,7 +284,13 @@ pub(super) fn settle(
             } => {
                 // The body is slot 0 of a blast's share, which follows the
                 // blast's burst.
-                let health = charge(source, key, outcome.consumed[0], outcome.failed[0]);
+                let health = charge(
+                    source,
+                    key,
+                    outcome.consumed[0],
+                    outcome.failed[0],
+                    Part::Payload,
+                );
                 if let (Some(target), Some(&center)) =
                     (physics::classify_entity(entity), centers.get(&source))
                 {
@@ -440,6 +468,8 @@ pub(super) struct Bodies<'a> {
     /// Each tank's entity value and health, in entity order. The tanks live
     /// in the physics, which the weapons hold while they read this.
     tanks: Vec<(u64, f32)>,
+    /// The precise budget at the start of the delivery, spent in event order.
+    bases: Vec<(u64, Region)>,
     /// Each piece of debris's index by its physics id.
     index: BTreeMap<u64, usize>,
     exposed: Vec<match_rules::Exposed>,
@@ -456,6 +486,7 @@ impl<'a> Bodies<'a> {
         rovers: &'a [RoverState],
         tanks: Vec<(u64, f32)>,
         exposed: Vec<match_rules::Exposed>,
+        bases: &bases::Bases,
     ) -> Self {
         let index = debris
             .iter()
@@ -468,6 +499,7 @@ impl<'a> Bodies<'a> {
             debris,
             rovers,
             tanks,
+            bases: bases.regions(),
             index,
             exposed,
             circles: Vec::new(),
@@ -495,6 +527,10 @@ impl<'a> Bodies<'a> {
                 let rover = self.rovers[at];
                 (!rover.dead).then(|| (rover.health_map(), rover.life))
             }
+            MechanicalEntity::Base(entity) => {
+                let region = self.base_region(entity)?;
+                Some((HealthMap::base_frame(), region.normalized_health()))
+            }
             MechanicalEntity::Tank(entity) => {
                 let at = self
                     .tanks
@@ -509,6 +545,18 @@ impl<'a> Bodies<'a> {
             }
             _ => None,
         }
+    }
+
+    pub(super) fn base_region(&self, key: u64) -> Option<Region> {
+        self.bases.iter().find(|(k, _)| *k == key).map(|(_, r)| *r)
+    }
+
+    pub(super) fn spend_base(&mut self, key: u64, work: f32) -> bool {
+        let Some((_, region)) = self.bases.iter_mut().find(|(k, _)| *k == key) else {
+            return false;
+        };
+        region.absorb(work).expect("material work");
+        true
     }
 
     /// The piece of debris whose physics id is `id`.
@@ -547,13 +595,18 @@ impl Recipients for Bodies<'_> {
     }
 
     fn region(&self, key: u64) -> Option<(Region, Section)> {
+        if let Some(region) = self.base_region(key) {
+            return Some((region, HealthMap::base_frame().section));
+        }
         let (map, health) = self.health(key)?;
         let spent = map.health(self.spent.get(&key).copied().unwrap_or_default());
         Some((map.region(health - spent)?, map.section))
     }
 
     fn absorb(&mut self, key: u64, work: f32) {
-        *self.spent.entry(key).or_default() += work;
+        if !self.spend_base(key, work) {
+            *self.spent.entry(key).or_default() += work;
+        }
     }
 
     fn body(&self, body: PhysicsBodyId) -> Option<u64> {

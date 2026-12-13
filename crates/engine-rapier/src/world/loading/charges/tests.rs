@@ -36,10 +36,18 @@ fn cuboid(n: u64, part: u16, half_width: f32, half_height: f32) -> ColliderSpec 
 struct Host {
     surfaces: BTreeMap<ContactSource, ContactSurface>,
     protected: BTreeSet<ContactSource>,
+    omit: Option<ContactSource>,
     absorbed: Vec<(ContactSource, f32)>,
 }
 
 impl ContactSurfaces for Host {
+    fn prices_impact(&self, sources: [ContactSource; 2]) -> bool {
+        !self.omit.is_some_and(|s| sources.contains(&s))
+    }
+    fn prices_support(&self, sources: [ContactSource; 2]) -> bool {
+        !self.omit.is_some_and(|s| sources.contains(&s))
+    }
+
     fn surface(&self, source: ContactSource) -> Option<ContactSurface> {
         self.surfaces.get(&source).copied()
     }
@@ -305,6 +313,41 @@ fn supported(charge: &SupportCharge) -> (f32, f32, f32, [Outcome; 2]) {
         } => (*force, *width, *duration, *outcomes),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_host_can_omit_a_pair_from_impacts_and_steady_loads() {
+    let mut host = Host::default();
+    let (mut moving, sources) = balls(&mut host, [Some(0.5); 2]);
+    host.omit = Some(sources[0]);
+    moving.step(DT);
+    assert!(
+        moving
+            .loading_batches()
+            .iter()
+            .flat_map(|b| &b.events)
+            .any(|e| e.transition == EpisodeTransition::Impact)
+    );
+    assert!(moving.charge_contact_impacts(&mut host).unwrap().is_empty());
+    assert!(host.absorbed.is_empty());
+
+    let mut steady = world(-Vec2::Y * GRAVITY);
+    let mut host = Host::default();
+    let ground = floor(&mut steady, &mut host, SOFT_TISSUE, Depth::Patch(None));
+    resting_box(&mut steady, &mut host, 2, 25.0, false);
+    host.omit = Some(ground);
+    steady.step(DT);
+    assert!(
+        steady
+            .charge_contact_supports(&mut host)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(host.absorbed.is_empty());
+    host.omit = None;
+    steady.step(DT);
+    assert_eq!(steady.charge_contact_supports(&mut host).unwrap().len(), 1);
+    assert!(!host.absorbed.is_empty());
 }
 
 #[test]
