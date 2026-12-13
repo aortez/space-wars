@@ -27,6 +27,7 @@ fn readout(player: usize) -> PlayerHud {
         }
         .into(),
         base: Some(format!("P{} base · building 42%", player + 1)),
+        stores: None,
         prompt: (player == 0).then(|| HudPrompt {
             title: "Rebuild blocked".into(),
             detail: "Move to clear ground".into(),
@@ -34,6 +35,23 @@ fn readout(player: usize) -> PlayerHud {
             warning: true,
         }),
     }
+}
+
+#[test]
+fn the_hud_distinguishes_producing_paused_and_full_stores() {
+    let mut stock = Store {
+        amount: 8.75,
+        capacity: 100.,
+        income_per_second: 1.,
+        credited: 8.75,
+        spent: 0.,
+    };
+    assert_eq!(store_line("Energy", stock), "Energy 8/100 +1/s");
+    stock.income_per_second = 0.;
+    assert_eq!(store_line("Energy", stock), "Energy 8/100");
+    stock.amount = stock.capacity;
+    stock.credited = stock.capacity;
+    assert_eq!(store_line("Minerals", stock), "Minerals 100/100 full");
 }
 
 #[test]
@@ -293,6 +311,10 @@ fn hud_visual_fixture_captures_production_ui_at_device_sizes() {
             .unwrap()
             .operational_for(PlayerId::PLAYER_1)
     );
+    let stores = ready.state.player_hud(0).stores.unwrap();
+    assert!(stores.energy.amount > 0. && stores.minerals.amount > 0.);
+    assert_eq!(stores.energy.income_per_second, 1.);
+    assert_eq!(stores.minerals.income_per_second, 1.);
     for (profile, viewport) in [
         ("picade", Viewport::new(1024.0, 768.0)),
         ("hyperpixel", Viewport::new(800.0, 480.0)),

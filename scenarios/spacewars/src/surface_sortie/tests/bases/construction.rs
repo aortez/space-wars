@@ -1,3 +1,5 @@
+mod stores;
+
 use super::*;
 
 const P1: PlayerId = PlayerId::PLAYER_1;

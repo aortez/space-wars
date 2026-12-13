@@ -2,6 +2,7 @@
 //! Only the two bottom pads can establish usable ground.
 
 mod damage;
+pub mod stores;
 pub use damage::{BaseDamage, BaseLoss, DamageSource};
 use engine_core::Vec2;
 use engine_material::Region;
@@ -143,6 +144,7 @@ pub(super) struct Base {
     pub gravity: Vec2,
     pub scaffold: bool,
     pub elapsed: Duration,
+    pub stores: stores::Ledger,
     region: Region,
     last_damage: Option<BaseDamage>,
     support: Support,
@@ -213,6 +215,7 @@ impl Bases {
                 gravity: Vec2::ZERO,
                 scaffold: true,
                 elapsed: Duration::ZERO,
+                stores: stores::Ledger::default(),
                 region: super::integrity::HealthMap::base_frame()
                     .region(100.0)
                     .unwrap(),
