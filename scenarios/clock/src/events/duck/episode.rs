@@ -87,6 +87,22 @@ pub struct DuckProgress {
     pub portal_course: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DuckTickSample {
+    /// Duck body center in world (screen) coordinates.
+    pub position: Vec2,
+    /// Duck linear velocity in world (screen) coordinates.
+    pub velocity: Vec2,
+    /// Active navigation goal in world (screen) coordinates.
+    pub goal: Vec2,
+    /// Duck body radius in world units.
+    pub radius: f32,
+    /// True when supported by a surface and not hanging from a ledge.
+    pub grounded: bool,
+    /// True when hanging from a ledge.
+    pub ledge_attached: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DuckDriver {
     External,
@@ -205,6 +221,23 @@ impl DuckEpisode {
             .duck_visit
             .as_ref()
             .is_some_and(|v| matches!(v.phase, EventPhase::Running | EventPhase::Exiting))
+    }
+
+    /// Read-only world-space kinematic sample for offline behavioral analysis.
+    /// Returns `None` before the body spawns or after the arena is released.
+    pub fn tick_sample(&self) -> Option<DuckTickSample> {
+        let duck = self.state.duck_visit.as_ref()?;
+        let world = self.state.arena.held(Owner::Visit)?;
+        let motion = world.motion(DUCK_BODY)?;
+        let goal = self.goal()?;
+        Some(DuckTickSample {
+            position: motion.position,
+            velocity: motion.linear_velocity,
+            goal,
+            radius: duck.radius,
+            grounded: duck.grounded(world),
+            ledge_attached: duck.ledge_attached(),
+        })
     }
 
     /// World-space arrival positions for the two walls (screen order) and exit.
@@ -972,5 +1005,39 @@ mod tests {
                 assert_eq!(progress.crossings, wp_count);
             }
         }
+    }
+
+    #[test]
+    fn tick_sample_reports_world_kinematics_while_active() {
+        let case = DuckCase {
+            pattern: ClockDuckCoursePattern::Steps,
+            entrance_right: false,
+            ..DuckCase::seeded(3)
+        };
+        let mut episode = DuckEpisode::new(case, DuckDriver::External).unwrap();
+        while !episode.controls_active() {
+            episode.step(DuckControls::default());
+        }
+        let s0 = episode.tick_sample().expect("active sample");
+        assert!(s0.position.x.is_finite() && s0.position.y.is_finite());
+        assert!(s0.goal.x.is_finite() && s0.goal.y.is_finite());
+        assert!(s0.radius > 0.0);
+
+        // Push right (+1000) and verify world X advances rightward.
+        for _ in 0..20 {
+            episode.step(DuckControls {
+                move_milli: 1000,
+                run: true,
+                jump: false,
+                dive: false,
+            });
+        }
+        let s1 = episode.tick_sample().expect("active sample after moving");
+        assert!(
+            s1.position.x > s0.position.x,
+            "positive move_milli should advance world x: before={} after={}",
+            s0.position.x,
+            s1.position.x
+        );
     }
 }

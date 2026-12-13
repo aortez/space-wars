@@ -11,7 +11,10 @@ use spacewars_ai::c3::{C3Genome, EvolutionDraws, PARAMETER_LIMIT};
 use std::{
     fs::{self, File},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Instant,
 };
 
@@ -297,6 +300,32 @@ pub struct RobustCheck {
     pub promoted: bool,
 }
 
+/// One member of a run's saved breeding population, in checkpoint rank order.
+#[derive(Debug, Clone)]
+pub struct PopulationMember {
+    pub rank: usize,
+    pub genome: Arc<C3Genome>,
+    pub training_fitness: Option<Fitness>,
+}
+
+/// Read-only snapshot of a saved (or live) training run for offline analysis.
+#[derive(Debug, Clone)]
+pub struct RunSnapshot {
+    pub directory: PathBuf,
+    pub run_id: String,
+    pub completed: u32,
+    pub config: TrainerConfig,
+    pub effective_config: TrainerConfig,
+    pub curriculum_tier: Option<u8>,
+    pub phase: Phase,
+    pub mutation: Mutation,
+    pub champion: Option<(Champion, Arc<C3Genome>)>,
+    pub population: Vec<PopulationMember>,
+    /// Archived promoted champions in ascending generation order.
+    pub archive: Vec<(Champion, Arc<C3Genome>)>,
+    pub history: Vec<GenerationSummary>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Generation {
     #[serde(flatten)]
@@ -522,6 +551,135 @@ impl Trainer {
         let state = store::Checkpoint::load(dir)?;
         let latest = state.latest(dir)?.ok_or("No generation has finished")?;
         Self::read_genome(dir, &latest.champion.genome)
+    }
+
+    /// Reads the sorted list of archived champions from `checkpoint.json`
+    /// without loading any genome JSON files.
+    pub fn read_archive_entries(dir: &Path) -> Result<Vec<Champion>, String> {
+        let state = store::Checkpoint::load(dir)?;
+        let mut entries = state.archive().to_vec();
+        entries.sort_by(|a, b| {
+            a.generation
+                .cmp(&b.generation)
+                .then_with(|| a.genome.cmp(&b.genome))
+        });
+        Ok(entries)
+    }
+
+    /// Read-only snapshot of a run's checkpoint, kept breeding population,
+    /// archived champions, and generation history without locking the run or
+    /// requiring the exact build `runtime_id`.
+    ///
+    /// Retries if a concurrent live trainer advances the checkpoint and prunes
+    /// superseded genomes while the snapshot is being read.
+    pub fn read_snapshot(dir: &Path) -> Result<RunSnapshot, String> {
+        Self::read_snapshot_cancellable(dir, None)
+    }
+
+    /// Like [`Self::read_snapshot`], but checks `cancel` before every retry
+    /// attempt, genome read, and history read so shutting down or superseding an
+    /// analysis stops promptly even on large populations or archives.
+    pub fn read_snapshot_cancellable(
+        dir: &Path,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<RunSnapshot, String> {
+        let is_cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed));
+        const MAX_ATTEMPTS: usize = 4;
+        for attempt in 0..MAX_ATTEMPTS {
+            if is_cancelled() {
+                return Err(crate::duck_analysis::ANALYSIS_CANCELLED.into());
+            }
+            let state = store::Checkpoint::load(dir)?;
+            let run_id = state.run_id.clone();
+            let completed = state.completed;
+            match Self::read_snapshot_from(dir, state, cancel) {
+                Ok(snapshot) => return Ok(snapshot),
+                Err(err) => {
+                    if is_cancelled() {
+                        return Err(crate::duck_analysis::ANALYSIS_CANCELLED.into());
+                    }
+                    let advanced = attempt + 1 < MAX_ATTEMPTS
+                        && store::Checkpoint::load(dir).is_ok_and(|latest| {
+                            latest.run_id != run_id || latest.completed != completed
+                        });
+                    if !advanced {
+                        return Err(err);
+                    }
+                }
+            }
+        }
+        unreachable!("snapshot retry loop always returns")
+    }
+
+    fn read_snapshot_from(
+        dir: &Path,
+        state: store::Checkpoint,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<RunSnapshot, String> {
+        let check_cancel = || -> Result<(), String> {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                Err(crate::duck_analysis::ANALYSIS_CANCELLED.into())
+            } else {
+                Ok(())
+            }
+        };
+        let mut cache: std::collections::HashMap<String, Arc<C3Genome>> =
+            std::collections::HashMap::new();
+        let mut load = |id: &str| -> Result<Arc<C3Genome>, String> {
+            check_cancel()?;
+            if let Some(genome) = cache.get(id) {
+                return Ok(Arc::clone(genome));
+            }
+            let genome = Arc::new(store::load_genome(dir, id)?);
+            cache.insert(id.to_owned(), Arc::clone(&genome));
+            Ok(genome)
+        };
+        let mut population = Vec::with_capacity(state.population.len());
+        for (rank, id) in state.population.iter().enumerate() {
+            population.push(PopulationMember {
+                rank,
+                genome: load(id)?,
+                training_fitness: state.fitness.get(rank).copied(),
+            });
+        }
+        let mut archive_entries: Vec<Champion> = state.archive().to_vec();
+        archive_entries.sort_by(|a, b| {
+            a.generation
+                .cmp(&b.generation)
+                .then_with(|| a.genome.cmp(&b.genome))
+        });
+        let mut archive = Vec::with_capacity(archive_entries.len());
+        for entry in archive_entries {
+            let genome = load(&entry.genome)?;
+            archive.push((entry, genome));
+        }
+        check_cancel()?;
+        let history = state.history(dir)?;
+        let champion = if state.completed > 0 {
+            let entry = history
+                .last()
+                .map(|summary| summary.champion.clone())
+                .or_else(|| archive.last().map(|(c, _)| c.clone()))
+                .ok_or("No champion found in completed run")?;
+            let genome = load(&entry.genome)?;
+            Some((entry, genome))
+        } else {
+            None
+        };
+        Ok(RunSnapshot {
+            directory: dir.to_path_buf(),
+            run_id: state.run_id.clone(),
+            completed: state.completed,
+            effective_config: state.effective_config(),
+            config: state.config,
+            curriculum_tier: state.curriculum_tier,
+            phase: state.phase.phase(),
+            mutation: state.mutation,
+            champion,
+            population,
+            archive,
+            history,
+        })
     }
 
     pub fn run_generation(&mut self) -> Result<Generation, String> {

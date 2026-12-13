@@ -1,0 +1,316 @@
+use super::*;
+use crate::{
+    trainer::{Trainer, TrainerConfig},
+    training_workers::{EpisodePool, WorkerConfig},
+};
+use engine_common::ClockDuckCoursePattern;
+
+fn train_tiny_run(
+    dir: &std::path::Path,
+    seed: u64,
+    case_mix: Vec<ClockDuckCoursePattern>,
+    auto_curriculum: bool,
+) {
+    let config = TrainerConfig {
+        population: 4,
+        seed,
+        generations: 2,
+        perturbations: 50,
+        resets: 1,
+        sigma: 0.1,
+        adaptive_mutation: false,
+        tournament: 2,
+        case_mix,
+        cases_per_generation: 1,
+        workers: 2,
+        auto_curriculum,
+        ..TrainerConfig::default()
+    };
+    let mut trainer = Trainer::new(config, dir.to_path_buf()).unwrap();
+    trainer.run_generation().unwrap();
+    trainer.run_generation().unwrap();
+}
+
+#[test]
+fn profiled_model_matches_run_model_bit_for_bit() {
+    let case = duck_recipe::qualification_cases(1, 1, &[ClockDuckCoursePattern::Steps])[0][0];
+    let genome = C3Genome::random(42, 0);
+
+    let baseline = duck_recipe::run_model(case, &genome, false).unwrap();
+    let profiled = run_profiled_model(case, &genome, Some(20)).unwrap();
+
+    assert_eq!(profiled.visit.progress, baseline.progress);
+    assert_eq!(profiled.visit.score, baseline.score);
+    assert_eq!(profiled.visit.invalid_decisions, baseline.invalid_decisions);
+    assert!(profiled.telemetry.active_ticks > 0);
+    assert!(!profiled.observations.is_empty());
+    let controls = profiled.telemetry.controls.expect("external controls");
+    assert_eq!(controls.decisions, profiled.telemetry.active_ticks);
+    assert!(controls.grounded_jump_presses <= controls.jump_presses);
+}
+
+#[test]
+fn sensory_sensitivity_handles_all_pathways_and_zeroes_on_identical_probes() {
+    let case = duck_recipe::qualification_cases(2, 1, &[ClockDuckCoursePattern::Steps])[0][0];
+    let genome = C3Genome::random(9, 0);
+    let pv = run_profiled_reference(case, Reference::Scripted, Some(10)).unwrap();
+    assert!(pv.observations.len() >= 4);
+
+    // Distinct real observations produce valid finite sensitivity across all 7 pathways.
+    let (raw, profile) = analyze_sensory_sensitivity(&genome, &pv.observations).unwrap();
+    assert_eq!(raw.len(), pv.observations.len());
+    assert_eq!(profile.pathways.len(), SensoryPathway::ALL.len());
+    for entry in &profile.pathways {
+        assert!(entry.mean_l1.is_finite() && entry.mean_l1 >= 0.0);
+        assert!(entry.per_action.iter().all(|v| v.is_finite() && *v >= 0.0));
+    }
+    // Identical probe observations have zero permutation variation on every pathway.
+    let repeated = vec![pv.observations[0].clone(); 4];
+    let (_, zero_profile) = analyze_sensory_sensitivity(&genome, &repeated).unwrap();
+    for entry in &zero_profile.pathways {
+        assert_eq!(
+            entry.mean_l1, 0.0,
+            "pathway {:?} should have 0 permutation delta",
+            entry.pathway
+        );
+    }
+}
+
+fn assert_valid_markdown_tables(md: &str) {
+    let mut table_count = 0_usize;
+    let mut active_cols: Option<usize> = None;
+    let mut rows_in_table = 0_usize;
+    for (line_idx, raw_line) in md.lines().enumerate() {
+        let line = raw_line.trim();
+        if line.starts_with('|') {
+            assert!(
+                line.ends_with('|'),
+                "markdown table line {} missing trailing pipe: {line}",
+                line_idx + 1
+            );
+            let cols = line.matches('|').count() - 1;
+            assert!(
+                cols >= 2,
+                "markdown table line {} has < 2 columns: {line}",
+                line_idx + 1
+            );
+            match active_cols {
+                None => {
+                    active_cols = Some(cols);
+                    rows_in_table = 1;
+                    table_count += 1;
+                }
+                Some(expected) => {
+                    assert_eq!(
+                        cols,
+                        expected,
+                        "markdown table line {} has {cols} columns, expected {expected}: {line}",
+                        line_idx + 1
+                    );
+                    rows_in_table += 1;
+                }
+            }
+        } else {
+            if active_cols.is_some() {
+                assert!(
+                    rows_in_table >= 3,
+                    "markdown table ending before line {} had only {rows_in_table} rows",
+                    line_idx + 1
+                );
+            }
+            active_cols = None;
+            rows_in_table = 0;
+        }
+    }
+    if active_cols.is_some() {
+        assert!(rows_in_table >= 3, "trailing markdown table incomplete");
+    }
+    assert!(table_count > 0, "expected at least one markdown table");
+}
+
+#[test]
+fn analyze_runs_single_and_multi_run_is_deterministic_across_workers() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    train_tiny_run(dir_a.path(), 11, vec![ClockDuckCoursePattern::Steps], true);
+    train_tiny_run(dir_b.path(), 22, vec![ClockDuckCoursePattern::Steps], true);
+
+    let config = AnalysisConfig {
+        suite: AnalysisSuite::Pattern(ClockDuckCoursePattern::Steps),
+        seed: 7,
+        cases_per_pattern: 1,
+        population_sample: 0,
+        archive_points: 3,
+        untrained_count: 2,
+        probe_observations: 16,
+    };
+
+    let pool1 = EpisodePool::new(WorkerConfig::Fixed { workers: 1 }).unwrap();
+    let pool4 = EpisodePool::new(WorkerConfig::Fixed { workers: 4 }).unwrap();
+    let dirs = vec![dir_a.path().to_path_buf(), dir_b.path().to_path_buf()];
+
+    let report_w1 = analyze_runs(&dirs, &config, Some(&pool1)).unwrap();
+    let report_w4 = analyze_runs(&dirs, &config, Some(&pool4)).unwrap();
+
+    let json_w1 = serde_json::to_string(&report_w1).unwrap();
+    let json_w4 = serde_json::to_string(&report_w4).unwrap();
+    assert_eq!(
+        json_w1, json_w4,
+        "analysis report must be worker-count deterministic"
+    );
+
+    assert_eq!(report_w1.runs.len(), 2);
+    assert_eq!(report_w1.comparisons.len(), 1);
+    assert_eq!(report_w1.total_pairs, 1);
+    assert_eq!(report_w1.untrained_count, 2);
+    assert_eq!(report_w1.untrained.episodes, 4);
+    assert!(report_w1.probe_observations > 0 && report_w1.probe_observations <= 16);
+    assert_eq!(
+        report_w1.probe_neural_observations + report_w1.probe_scripted_observations,
+        report_w1.probe_observations
+    );
+    assert!(report_w1.probe_neural_observations > 0);
+    assert!(report_w1.scripted.controls.is_none());
+    assert!(report_w1.random.controls.is_some());
+    assert!(report_w1.untrained.controls.is_some());
+
+    for run in &report_w1.runs {
+        assert_eq!(run.completed, 2);
+        assert!(run.champion.is_some());
+        assert!(run.champion_sensory.is_some());
+        assert!(run.population_mean_sensory.is_some());
+        assert_eq!(run.layers.len(), 10);
+        assert!(
+            run.layers
+                .iter()
+                .all(|l| l.champion_rms.is_some() && l.rms_ratio.is_some())
+        );
+        assert_eq!(run.population_spread.total_population, 4);
+        assert_eq!(run.population_spread.evaluated_count, 4);
+        assert!(!run.archive_arc.is_empty());
+        assert!(run.diversity.is_some());
+        let div = run.diversity.as_ref().unwrap();
+        assert_eq!(div.pairs_compared, 6);
+        assert!(run.archetypes.is_some());
+    }
+    let cmp = &report_w1.comparisons[0];
+    assert!(cmp.champion_weight_distance.unwrap() > 0.0);
+    assert!(cmp.champion_action_disagreement.unwrap() >= 0.0);
+    assert!(cmp.between_population_weight_distance.unwrap() > 0.0);
+
+    let md = format::render_markdown(&report_w1);
+    assert!(md.contains("# Clock Duck Behavior & Brain Analysis"));
+    assert!(md.contains("## Cross-Run Population Comparison"));
+    assert!(md.contains("Sensory Pathway Sensitivity"));
+    assert!(md.contains("Per-Layer Weight RMS"));
+    assert!(md.contains("Behavioral Archetypes"));
+    assert!(md.contains("Abs Move"));
+    assert!(!md.contains("|Move|"));
+    assert!(md.contains("scripted probes carry neutral `prev_ctrl`"));
+    assert_valid_markdown_tables(&md);
+
+    // Light archive metadata matches full snapshot archive ordering.
+    let entries_a = Trainer::read_archive_entries(dir_a.path()).unwrap();
+    let snap_a = Trainer::read_snapshot(dir_a.path()).unwrap();
+    let snap_entries: Vec<_> = snap_a.archive.iter().map(|(c, _)| c.clone()).collect();
+    assert_eq!(entries_a, snap_entries);
+}
+
+#[test]
+fn gen_zero_checkpoint_omits_champion_layer_metrics_and_keeps_population_spread() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = TrainerConfig {
+        population: 4,
+        seed: 33,
+        generations: 2,
+        case_mix: vec![ClockDuckCoursePattern::Steps],
+        cases_per_generation: 1,
+        workers: 1,
+        auto_curriculum: true,
+        ..TrainerConfig::default()
+    };
+    let _trainer = Trainer::new(config, dir.path().to_path_buf()).unwrap();
+
+    let analysis_cfg = AnalysisConfig {
+        suite: AnalysisSuite::Pattern(ClockDuckCoursePattern::Steps),
+        seed: 1,
+        cases_per_pattern: 1,
+        population_sample: 0,
+        archive_points: 2,
+        untrained_count: 1,
+        probe_observations: 8,
+    };
+    let report = analyze_runs(&[dir.path().to_path_buf()], &analysis_cfg, None).unwrap();
+    let run = &report.runs[0];
+    assert_eq!(run.completed, 0);
+    assert!(run.champion.is_none());
+    assert!(run.champion_genome_id.is_none());
+    assert_eq!(run.layers.len(), 10);
+    for layer in &run.layers {
+        assert!(layer.untrained_rms > 0.0);
+        assert!(layer.champion_rms.is_none());
+        assert!(layer.rms_ratio.is_none());
+        assert!(layer.drift_from_earliest_archive.is_none());
+        assert!(layer.population_spread.is_some());
+    }
+    let md = format::render_markdown(&report);
+    assert_valid_markdown_tables(&md);
+}
+
+#[test]
+fn cancellable_analysis_honors_cancel_flag_and_retains_evaluated_genomes() {
+    let dir = tempfile::tempdir().unwrap();
+    train_tiny_run(dir.path(), 44, vec![ClockDuckCoursePattern::Steps], true);
+    let analysis_cfg = AnalysisConfig {
+        suite: AnalysisSuite::Pattern(ClockDuckCoursePattern::Steps),
+        seed: 3,
+        cases_per_pattern: 1,
+        population_sample: 0,
+        archive_points: 2,
+        untrained_count: 1,
+        probe_observations: 8,
+    };
+
+    let cancelled = AtomicBool::new(true);
+    assert_eq!(
+        Trainer::read_snapshot_cancellable(dir.path(), Some(&cancelled)).unwrap_err(),
+        ANALYSIS_CANCELLED
+    );
+    let err = analyze_runs_cancellable(
+        &[dir.path().to_path_buf()],
+        &analysis_cfg,
+        None,
+        Some(&cancelled),
+    )
+    .unwrap_err();
+    assert_eq!(err, ANALYSIS_CANCELLED);
+
+    let active = AtomicBool::new(false);
+    let bundle = analyze_runs_cancellable(
+        &[dir.path().to_path_buf()],
+        &analysis_cfg,
+        None,
+        Some(&active),
+    )
+    .unwrap();
+    let run = &bundle.report.runs[0];
+    let champ_id = run.champion_genome_id.as_ref().expect("champion");
+    assert!(bundle.genomes.contains_key(champ_id));
+    for member in &run.population_members {
+        assert!(bundle.genomes.contains_key(&member.genome_id));
+    }
+    for point in &run.archive_arc {
+        assert!(bundle.genomes.contains_key(&point.genome_id));
+    }
+}
+
+#[test]
+fn sample_indices_preserves_endpoints_and_handles_all_option() {
+    assert_eq!(sample_indices(0, 5), Vec::<usize>::new());
+    assert_eq!(sample_indices(50, 0), (0..50).collect::<Vec<_>>());
+    assert_eq!(sample_indices(5, 10), vec![0, 1, 2, 3, 4]);
+    let s = sample_indices(50, 5);
+    assert_eq!(s.first().copied(), Some(0));
+    assert_eq!(s.last().copied(), Some(49));
+    assert_eq!(s.len(), 5);
+}
