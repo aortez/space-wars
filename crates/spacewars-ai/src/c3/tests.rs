@@ -313,3 +313,36 @@ fn fast_tanh_matches_std_tanh_within_single_precision_tolerance() {
         assert!(err < 5e-7, "fast_tanh({x}) error {err}");
     }
 }
+
+#[test]
+fn all_finite_rejects_every_non_finite_lane_and_accepts_subnormals() {
+    use super::layers::all_finite;
+
+    let finite = [
+        0.0_f32,
+        -0.0,
+        f32::MIN_POSITIVE,
+        -f32::MIN_POSITIVE,
+        f32::MIN_POSITIVE * 0.5,
+        -f32::MIN_POSITIVE * 0.5,
+        f32::MAX,
+        f32::MIN,
+        1.0,
+        -42.5,
+        1e-30,
+    ];
+    assert!(all_finite(&[]));
+    assert!(all_finite(&finite));
+    for len in 1..=20 {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for pos in 0..len {
+                let mut buf = vec![1.25_f32; len];
+                buf[pos] = bad;
+                assert!(
+                    !all_finite(&buf),
+                    "len={len} pos={pos} bad={bad} should be rejected"
+                );
+            }
+        }
+    }
+}

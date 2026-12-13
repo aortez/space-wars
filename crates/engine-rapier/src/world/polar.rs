@@ -94,16 +94,25 @@ pub struct PolarObservation {
     pub max_arc_overreach: f32,
 }
 
-struct Subcell {
+#[derive(Clone, Copy)]
+struct SubcellBounds {
     center_rapier: Vector,
-    pose: Pose,
     aabb: Aabb,
-    /// Precomputed outward-pointing edge half-spaces (`nx * x + ny * y <= d`)
-    /// in sensor-local space for exact 2D SAT against axis-aligned cuboids.
-    edge_count: u8,
+}
+
+/// Precomputed outward-pointing edge half-spaces (`nx * x + ny * y <= d`) in
+/// sensor-local space for exact 2D SAT against axis-aligned cuboids. Triangular
+/// inner-ring subcells pad slot 3 with `(0, 0, 0)` so every SAT test is a
+/// fixed 4-edge check without loop-bound branches.
+#[derive(Clone, Copy)]
+struct SubcellEdges {
     edge_nx: [f32; 4],
     edge_ny: [f32; 4],
     edge_d: [f32; 4],
+}
+
+struct SubcellShape {
+    pose: Pose,
     shape: SharedShape,
 }
 
@@ -119,6 +128,9 @@ struct BandBounds {
 struct RaySpec {
     bearing: f32,
     dir: Vector,
+    /// Exact `1.0 / dir` matching Parry's `Aabb::cast_local_ray` reciprocal so
+    /// identity-rotation cuboid raycasts avoid per-ray divisions with 0 ULP drift.
+    inv_dir: Vector,
 }
 
 pub struct PolarSensor {
@@ -126,11 +138,84 @@ pub struct PolarSensor {
     per_cell: usize,
     range: f32,
     outer_bound: f32,
-    subcells: Vec<Subcell>,
+    subcell_bounds: Vec<SubcellBounds>,
+    subcell_edges: Vec<SubcellEdges>,
+    subcell_shapes: Vec<SubcellShape>,
     cells: Vec<CellBounds>,
     bands: Vec<BandBounds>,
     rays: Vec<RaySpec>,
     max_arc_overreach: f32,
+}
+
+const STACK_SUBCELLS: usize = 5_888;
+const STACK_RAYS: usize = 128;
+
+type RayHit = (ColliderId, f32, bool);
+
+#[allow(clippy::large_enum_variant)]
+enum SubcellScratch {
+    Stack([u8; STACK_SUBCELLS]),
+    Heap(Vec<u8>),
+}
+
+impl SubcellScratch {
+    fn zeroed(len: usize) -> Self {
+        if len <= STACK_SUBCELLS {
+            Self::Stack([0; STACK_SUBCELLS])
+        } else {
+            Self::Heap(vec![0; len])
+        }
+    }
+
+    fn as_mut_slice(&mut self, len: usize) -> &mut [u8] {
+        match self {
+            Self::Stack(buf) => &mut buf[..len],
+            Self::Heap(buf) => &mut buf[..len],
+        }
+    }
+}
+
+#[allow(clippy::large_enum_variant)]
+enum RayScratch {
+    Stack([Option<RayHit>; STACK_RAYS]),
+    Heap(Vec<Option<RayHit>>),
+}
+
+impl RayScratch {
+    fn empty(len: usize) -> Self {
+        if len <= STACK_RAYS {
+            Self::Stack([None; STACK_RAYS])
+        } else {
+            Self::Heap(vec![None; len])
+        }
+    }
+
+    fn as_mut_slice(&mut self, len: usize) -> &mut [Option<RayHit>] {
+        match self {
+            Self::Stack(buf) => &mut buf[..len],
+            Self::Heap(buf) => &mut buf[..len],
+        }
+    }
+}
+
+const FRAC4: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+
+#[inline]
+pub(super) fn all_finite(values: &[f32]) -> bool {
+    let mut acc = [0.0_f32; 4];
+    let chunks = values.chunks_exact(4);
+    let rem = chunks.remainder();
+    for chunk in chunks {
+        acc[0] += chunk[0] * 0.0;
+        acc[1] += chunk[1] * 0.0;
+        acc[2] += chunk[2] * 0.0;
+        acc[3] += chunk[3] * 0.0;
+    }
+    let mut ok = (acc[0] + acc[1]) + (acc[2] + acc[3]);
+    for &v in rem {
+        ok += v * 0.0;
+    }
+    ok == 0.0
 }
 
 impl PolarSensor {
@@ -163,7 +248,10 @@ impl PolarSensor {
         let max_arc_overreach = range * (1. / half.cos() - 1.) + margin / half.cos();
         let per_cell = config.angular_samples * config.radial_samples;
         let band_count = config.radial_edges.len() - 1;
-        let mut subcells = Vec::with_capacity(band_count * config.sectors * per_cell);
+        let total_subcells = band_count * config.sectors * per_cell;
+        let mut subcell_bounds = Vec::with_capacity(total_subcells);
+        let mut subcell_edges = Vec::with_capacity(total_subcells);
+        let mut subcell_shapes = Vec::with_capacity(total_subcells);
         let mut cells = Vec::with_capacity(band_count * config.sectors);
         let mut bands = Vec::with_capacity(band_count);
         let mut outer_bound = range;
@@ -250,16 +338,16 @@ impl PolarSensor {
                             }
                             None => aabb,
                         });
-                        subcells.push(Subcell {
+                        subcell_bounds.push(SubcellBounds {
                             center_rapier,
-                            pose,
                             aabb,
-                            edge_count: edge_count as u8,
+                        });
+                        subcell_edges.push(SubcellEdges {
                             edge_nx,
                             edge_ny,
                             edge_d,
-                            shape,
                         });
+                        subcell_shapes.push(SubcellShape { pose, shape });
                     }
                 }
                 cells.push(CellBounds {
@@ -275,9 +363,11 @@ impl PolarSensor {
         let rays = (0..ray_count)
             .map(|i| {
                 let bearing = (i as f32 + 0.5) * TAU / ray_count as f32;
+                let dir = Vector::new(bearing.cos(), bearing.sin());
                 RaySpec {
                     bearing,
-                    dir: Vector::new(bearing.cos(), bearing.sin()),
+                    dir,
+                    inv_dir: Vector::new(1.0 / dir.x, 1.0 / dir.y),
                 }
             })
             .collect();
@@ -286,7 +376,9 @@ impl PolarSensor {
             per_cell,
             range,
             outer_bound,
-            subcells,
+            subcell_bounds,
+            subcell_edges,
+            subcell_shapes,
             cells,
             bands,
             rays,
@@ -318,27 +410,233 @@ impl PolarSensor {
         angle: f32,
         options: PolarFilter<'_>,
     ) -> Result<PolarObservation, &'static str> {
-        self.observe_inner(world, origin, angle, options, true)
+        self.observe_core(
+            world,
+            origin,
+            angle,
+            options,
+            |subcell_state, best_hits, nearest, native_queries| {
+                let cells = if self.per_cell == 4 {
+                    subcell_state
+                        .chunks_exact(4)
+                        .map(|chunk| {
+                            let [s0, s1, s2, s3] = [chunk[0], chunk[1], chunk[2], chunk[3]];
+                            let points = usize::from(s0 == 2)
+                                + usize::from(s1 == 2)
+                                + usize::from(s2 == 2)
+                                + usize::from(s3 == 2);
+                            let overlaps = usize::from(s0 > 0)
+                                + usize::from(s1 > 0)
+                                + usize::from(s2 > 0)
+                                + usize::from(s3 > 0);
+                            PolarCell {
+                                sampled_occupancy: FRAC4[points],
+                                overlap_coverage: FRAC4[overlaps],
+                            }
+                        })
+                        .collect()
+                } else {
+                    let inv_per_cell = 1.0 / self.per_cell as f32;
+                    subcell_state
+                        .chunks_exact(self.per_cell)
+                        .map(|states| {
+                            let mut points = 0_u32;
+                            let mut overlaps = 0_u32;
+                            for &s in states {
+                                points += u32::from(s == 2);
+                                overlaps += u32::from(s > 0);
+                            }
+                            PolarCell {
+                                sampled_occupancy: points as f32 * inv_per_cell,
+                                overlap_coverage: overlaps as f32 * inv_per_cell,
+                            }
+                        })
+                        .collect()
+                };
+
+                let velocity_at =
+                    |id: ColliderId, is_fixed: bool, point: Vec2| -> Result<Vec2, &'static str> {
+                        if is_fixed {
+                            return Ok(Vec2::ZERO);
+                        }
+                        let body = world.collider_body(id).ok_or("missing hit body")?;
+                        world
+                            .velocity_at_point(body, point)
+                            .ok_or("missing hit velocity")
+                    };
+
+                let mut rays = Vec::with_capacity(self.rays.len());
+                for (spec, &hit) in self.rays.iter().zip(best_hits) {
+                    let surface_velocity = hit
+                        .map(|(id, distance, is_fixed)| {
+                            let world_dir = if angle == 0.0 {
+                                Vec2::new(spec.dir.x, spec.dir.y)
+                            } else {
+                                let a = angle + spec.bearing;
+                                Vec2::new(a.cos(), a.sin())
+                            };
+                            velocity_at(id, is_fixed, origin + world_dir * distance)
+                        })
+                        .transpose()?;
+                    rays.push(PolarRay {
+                        bearing: spec.bearing,
+                        distance: hit.map(|(_, distance, _)| distance),
+                        collider: hit.map(|(id, _, _)| id),
+                        surface_velocity,
+                    });
+                }
+
+                let nearest_point = nearest.map(|(_, point, _, _)| point);
+                let nearest_surface_velocity = nearest
+                    .map(|(id, point, _, is_fixed)| velocity_at(id, is_fixed, point))
+                    .transpose()?;
+                Ok(PolarObservation {
+                    version: 2,
+                    config: self.config.clone(),
+                    origin,
+                    angle,
+                    cells,
+                    rays,
+                    nearest_distance: nearest_point.map(|p| p.distance_to(origin)),
+                    nearest_point,
+                    nearest_collider: nearest.map(|(id, _, _, _)| id),
+                    nearest_surface_velocity,
+                    native_queries,
+                    max_arc_overreach: self.max_arc_overreach,
+                })
+            },
+        )
     }
 
-    pub(crate) fn observe_without_config(
+    pub(crate) fn observe_policy_into(
+        &self,
+        world: &PhysicsWorld,
+        observer: policy::Observer,
+        options: PolarFilter<'_>,
+        out: &mut policy::PolicyGeometry,
+    ) -> Result<(), &'static str> {
+        let origin = observer.origin;
+        let angle = observer.angle;
+        let distance_scale = policy::DISTANCE_SCALE * observer.body_length;
+        self.observe_core(
+            world,
+            origin,
+            angle,
+            options,
+            |subcell_state, best_hits, nearest, _native_queries| {
+                if out.cells.len() != self.cells.len() {
+                    out.cells.resize(self.cells.len(), [0.0; 2]);
+                }
+                if self.per_cell == 4 {
+                    for (dst, chunk) in out.cells.iter_mut().zip(subcell_state.chunks_exact(4)) {
+                        let [s0, s1, s2, s3] = [chunk[0], chunk[1], chunk[2], chunk[3]];
+                        let points = usize::from(s0 == 2)
+                            + usize::from(s1 == 2)
+                            + usize::from(s2 == 2)
+                            + usize::from(s3 == 2);
+                        let overlaps = usize::from(s0 > 0)
+                            + usize::from(s1 > 0)
+                            + usize::from(s2 > 0)
+                            + usize::from(s3 > 0);
+                        *dst = [FRAC4[points], FRAC4[overlaps]];
+                    }
+                } else {
+                    let inv_per_cell = 1.0 / self.per_cell as f32;
+                    for (dst, states) in out
+                        .cells
+                        .iter_mut()
+                        .zip(subcell_state.chunks_exact(self.per_cell))
+                    {
+                        let mut points = 0_u32;
+                        let mut overlaps = 0_u32;
+                        for &s in states {
+                            points += u32::from(s == 2);
+                            overlaps += u32::from(s > 0);
+                        }
+                        *dst = [points as f32 * inv_per_cell, overlaps as f32 * inv_per_cell];
+                    }
+                }
+
+                let fixed_rel_speed = observer.speed(Vec2::ZERO - observer.origin_velocity);
+                let ray_count = self.rays.len();
+                if out.rays.len() != ray_count {
+                    out.rays.resize(ray_count, [0.0; 4]);
+                }
+                if out.ray_sources.len() != ray_count {
+                    out.ray_sources.resize(ray_count, None);
+                }
+                for (((spec, &hit), ray_dst), source_dst) in self
+                    .rays
+                    .iter()
+                    .zip(best_hits)
+                    .zip(out.rays.iter_mut())
+                    .zip(out.ray_sources.iter_mut())
+                {
+                    if let Some((id, distance, is_fixed)) = hit {
+                        let v = if is_fixed {
+                            fixed_rel_speed
+                        } else {
+                            let world_dir = if angle == 0.0 {
+                                Vec2::new(spec.dir.x, spec.dir.y)
+                            } else {
+                                let a = angle + spec.bearing;
+                                Vec2::new(a.cos(), a.sin())
+                            };
+                            let body = world.collider_body(id).ok_or("missing hit body")?;
+                            let surface_v = world
+                                .velocity_at_point(body, origin + world_dir * distance)
+                                .ok_or("missing hit velocity")?;
+                            observer.speed(surface_v - observer.origin_velocity)
+                        };
+                        *ray_dst = [1.0, distance / distance_scale, v.x, v.y];
+                        *source_dst = Some(id);
+                    } else {
+                        *ray_dst = [0.0; 4];
+                        *source_dst = None;
+                    }
+                }
+
+                let (nearest_arr, nearest_source) = match nearest {
+                    Some((id, point, _, is_fixed)) => {
+                        let d = point.distance_to(origin);
+                        let rel_point = observer.displacement(point - origin);
+                        let v = if is_fixed {
+                            fixed_rel_speed
+                        } else {
+                            let body = world.collider_body(id).ok_or("missing hit body")?;
+                            let surface_v = world
+                                .velocity_at_point(body, point)
+                                .ok_or("missing hit velocity")?;
+                            observer.speed(surface_v - observer.origin_velocity)
+                        };
+                        (
+                            [1.0, d / distance_scale, rel_point.x, rel_point.y, v.x, v.y],
+                            Some(id),
+                        )
+                    }
+                    None => ([0.0; 6], None),
+                };
+
+                out.nearest = nearest_arr;
+                out.nearest_source = nearest_source;
+                Ok(())
+            },
+        )
+    }
+
+    fn observe_core<R>(
         &self,
         world: &PhysicsWorld,
         origin: Vec2,
         angle: f32,
         options: PolarFilter<'_>,
-    ) -> Result<PolarObservation, &'static str> {
-        self.observe_inner(world, origin, angle, options, false)
-    }
-
-    fn observe_inner(
-        &self,
-        world: &PhysicsWorld,
-        origin: Vec2,
-        angle: f32,
-        options: PolarFilter<'_>,
-        include_config: bool,
-    ) -> Result<PolarObservation, &'static str> {
+        finish: impl FnOnce(
+            &[u8],
+            &[Option<RayHit>],
+            Option<(ColliderId, Vec2, f32, bool)>,
+            usize,
+        ) -> Result<R, &'static str>,
+    ) -> Result<R, &'static str> {
         if !finite_vec2(origin) || !angle.is_finite() {
             return Err("non-finite polar pose");
         }
@@ -374,6 +672,11 @@ impl PolarSensor {
             /// axis-aligned (`angle == 0` and unrotated `Cuboid`), enabling
             /// direct 2D SAT without rotation rounding.
             local_rect: Option<Aabb>,
+            /// Cuboid half-extents when both sensor and collider have identity
+            /// rotation (`angle == 0` and `world_pose.rotation == identity`),
+            /// enabling direct local slab raycasts with zero vtable dispatch or
+            /// normal calculation.
+            identity_cuboid_half: Option<Vector>,
             shape: &'a dyn rapier2d::parry::shape::Shape,
             min_r: f32,
             max_r: f32,
@@ -382,7 +685,7 @@ impl PolarSensor {
             is_fixed: bool,
         }
 
-        let mut candidates = Vec::new();
+        let mut candidates = Vec::with_capacity(16);
         for (_, collider) in query.intersect_aabb_conservative(sensor_aabb) {
             let id = decode_collider(collider.user_data);
             let world_pose = *collider.position();
@@ -396,12 +699,17 @@ impl PolarSensor {
                 .max(world_pose.translation.y.abs());
             let cull_pad = 1e-4_f32.max(cand_scale * 1e-5);
             let shape = collider.shape();
-            let local_rect = if angle == 0.0 && world_pose.rotation.im == 0.0 {
-                shape.as_cuboid().map(|cuboid| {
-                    let c = local_pose.translation;
-                    let h = cuboid.half_extents;
-                    Aabb::new(c - h, c + h)
-                })
+            let cuboid_half = if angle == 0.0 && world_pose.rotation.im == 0.0 {
+                shape.as_cuboid().map(|cuboid| cuboid.half_extents)
+            } else {
+                None
+            };
+            let local_rect = cuboid_half.map(|h| {
+                let c = local_pose.translation;
+                Aabb::new(c - h, c + h)
+            });
+            let identity_cuboid_half = if world_pose.rotation.re == 1.0 {
+                cuboid_half
             } else {
                 None
             };
@@ -413,14 +721,17 @@ impl PolarSensor {
                 continue;
             }
             let angular_span = aabb_angular_span(&local_aabb);
-            let is_fixed = id
-                .and_then(|cid| world.collider_body(cid))
-                .is_some_and(|body| world.body_kind(body) == Some(BodyKind::Fixed));
+            let is_fixed = id.is_some()
+                && collider
+                    .parent()
+                    .and_then(|handle| world.raw.bodies.get(handle))
+                    .is_some_and(RigidBody::is_fixed);
             candidates.push(Candidate {
                 id,
                 world_pose,
                 local_aabb,
                 local_rect,
+                identity_cuboid_half,
                 shape,
                 min_r,
                 max_r,
@@ -429,10 +740,16 @@ impl PolarSensor {
                 is_fixed,
             });
         }
+        // Nearest-first ordering tightens ray `max_toi` and nearest-point bounds
+        // immediately while explicit `(distance, ColliderId)` tie-breaking keeps
+        // results order-independent.
+        candidates.sort_unstable_by(|a, b| a.min_r.total_cmp(&b.min_r));
 
         let mut native_queries = 1_usize; // broad-phase AABB pre-query
         // 0 = clear, 1 = overlap only, 2 = center point inside (implies overlap).
-        let mut subcell_state = vec![0_u8; self.subcells.len()];
+        let subcell_count = self.subcell_bounds.len();
+        let mut subcell_scratch = SubcellScratch::zeroed(subcell_count);
+        let subcell_state = subcell_scratch.as_mut_slice(subcell_count);
         let sectors = self.config.sectors;
         let inv_sector_angle = sectors as f32 / TAU;
 
@@ -449,81 +766,152 @@ impl PolarSensor {
                     }
                 }
             };
+            // Split the circular sector window into at most two contiguous ranges
+            // to eliminate integer modulo divisions inside the hot band×sector loop.
+            let first_end = (s_start + s_count).min(sectors);
+            let wrap_end = (s_start + s_count).saturating_sub(sectors);
+            let sector_ranges = [s_start..first_end, 0..wrap_end];
 
-            for (band_idx, band) in self.bands.iter().enumerate() {
-                if candidate.max_r < band.min_r || candidate.min_r > band.max_r {
-                    continue;
-                }
-                let band_cell_base = band_idx * sectors;
-                for offset in 0..s_count {
-                    let sector = (s_start + offset) % sectors;
-                    let cell_idx = band_cell_base + sector;
-                    if !self.cells[cell_idx].aabb.intersects(&candidate.local_aabb) {
+            if let Some(rect) = candidate.local_rect {
+                let pad = candidate.cull_pad;
+                let inner_min_x = rect.mins.x + pad;
+                let inner_max_x = rect.maxs.x - pad;
+                let inner_min_y = rect.mins.y + pad;
+                let inner_max_y = rect.maxs.y - pad;
+                let outer_min_x = rect.mins.x - pad;
+                let outer_max_x = rect.maxs.x + pad;
+                let outer_min_y = rect.mins.y - pad;
+                let outer_max_y = rect.maxs.y + pad;
+                for (band_idx, band) in self.bands.iter().enumerate() {
+                    if candidate.min_r > band.max_r {
                         continue;
                     }
-                    let sub_base = cell_idx * self.per_cell;
-                    for sub_offset in 0..self.per_cell {
-                        let sub_idx = sub_base + sub_offset;
-                        let state = subcell_state[sub_idx];
-                        if state == 2 {
-                            continue;
-                        }
-                        let sub = &self.subcells[sub_idx];
-                        if !sub.aabb.intersects(&candidate.local_aabb) {
-                            continue;
-                        }
-                        native_queries += 1;
-                        if let Some(rect) = candidate.local_rect {
-                            let pt = sub.center_rapier;
-                            let pad = candidate.cull_pad;
-                            let pt_inside = if pt.x >= rect.mins.x + pad
-                                && pt.x <= rect.maxs.x - pad
-                                && pt.y >= rect.mins.y + pad
-                                && pt.y <= rect.maxs.y - pad
+                    if candidate.max_r < band.min_r {
+                        break;
+                    }
+                    let band_cell_base = band_idx * sectors;
+                    for range in sector_ranges.iter().cloned() {
+                        for sector in range {
+                            let cell_idx = band_cell_base + sector;
+                            let sub_base = cell_idx * self.per_cell;
+                            if self.per_cell == 4
+                                && subcell_state[sub_base..sub_base + 4] == [2, 2, 2, 2]
                             {
-                                true
-                            } else if pt.x < rect.mins.x - pad
-                                || pt.x > rect.maxs.x + pad
-                                || pt.y < rect.mins.y - pad
-                                || pt.y > rect.maxs.y + pad
-                            {
-                                false
-                            } else {
-                                candidate
-                                    .shape
-                                    .contains_point(&candidate.world_pose, frame * pt)
-                            };
-                            if pt_inside {
-                                subcell_state[sub_idx] = 2;
                                 continue;
                             }
-                            if state == 0 {
+                            let cell_aabb = self.cells[cell_idx].aabb;
+                            if !cell_aabb.intersects(&candidate.local_aabb) {
+                                continue;
+                            }
+                            if cell_aabb.mins.x >= inner_min_x
+                                && cell_aabb.maxs.x <= inner_max_x
+                                && cell_aabb.mins.y >= inner_min_y
+                                && cell_aabb.maxs.y <= inner_max_y
+                            {
+                                subcell_state[sub_base..sub_base + self.per_cell].fill(2);
+                                continue;
+                            }
+                            for sub_offset in 0..self.per_cell {
+                                let sub_idx = sub_base + sub_offset;
+                                let state = subcell_state[sub_idx];
+                                if state == 2 {
+                                    continue;
+                                }
+                                let sub = self.subcell_bounds[sub_idx];
+                                if !sub.aabb.intersects(&candidate.local_aabb) {
+                                    continue;
+                                }
                                 native_queries += 1;
-                                if subcell_intersects_rect(sub, &rect) {
-                                    subcell_state[sub_idx] = 1;
+                                let pt = sub.center_rapier;
+                                let pt_inside = if pt.x >= inner_min_x
+                                    && pt.x <= inner_max_x
+                                    && pt.y >= inner_min_y
+                                    && pt.y <= inner_max_y
+                                {
+                                    true
+                                } else if pt.x < outer_min_x
+                                    || pt.x > outer_max_x
+                                    || pt.y < outer_min_y
+                                    || pt.y > outer_max_y
+                                {
+                                    false
+                                } else {
+                                    candidate
+                                        .shape
+                                        .contains_point(&candidate.world_pose, frame * pt)
+                                };
+                                if pt_inside {
+                                    subcell_state[sub_idx] = 2;
+                                    continue;
+                                }
+                                if state == 0 {
+                                    native_queries += 1;
+                                    if subcell_intersects_rect(
+                                        &sub.aabb,
+                                        &self.subcell_edges[sub_idx],
+                                        &rect,
+                                    ) {
+                                        subcell_state[sub_idx] = 1;
+                                    }
                                 }
                             }
-                        } else {
-                            let world_point = frame * sub.center_rapier;
-                            if candidate
-                                .shape
-                                .contains_point(&candidate.world_pose, world_point)
+                        }
+                    }
+                }
+            } else {
+                for (band_idx, band) in self.bands.iter().enumerate() {
+                    if candidate.min_r > band.max_r {
+                        continue;
+                    }
+                    if candidate.max_r < band.min_r {
+                        break;
+                    }
+                    let band_cell_base = band_idx * sectors;
+                    for range in sector_ranges.iter().cloned() {
+                        for sector in range {
+                            let cell_idx = band_cell_base + sector;
+                            let sub_base = cell_idx * self.per_cell;
+                            if self.per_cell == 4
+                                && subcell_state[sub_base..sub_base + 4] == [2, 2, 2, 2]
                             {
-                                subcell_state[sub_idx] = 2;
                                 continue;
                             }
-                            if state == 0 {
+                            if !self.cells[cell_idx].aabb.intersects(&candidate.local_aabb) {
+                                continue;
+                            }
+                            for sub_offset in 0..self.per_cell {
+                                let sub_idx = sub_base + sub_offset;
+                                let state = subcell_state[sub_idx];
+                                if state == 2 {
+                                    continue;
+                                }
+                                let sub = self.subcell_bounds[sub_idx];
+                                if !sub.aabb.intersects(&candidate.local_aabb) {
+                                    continue;
+                                }
                                 native_queries += 1;
-                                let world_sub_pose = frame * sub.pose;
-                                if intersection_test(
-                                    &world_sub_pose,
-                                    sub.shape.as_ref(),
-                                    &candidate.world_pose,
-                                    candidate.shape,
-                                )
-                                .unwrap_or(false)
+                                let world_point = frame * sub.center_rapier;
+                                if candidate
+                                    .shape
+                                    .contains_point(&candidate.world_pose, world_point)
                                 {
-                                    subcell_state[sub_idx] = 1;
+                                    subcell_state[sub_idx] = 2;
+                                    continue;
+                                }
+                                if state == 0 {
+                                    native_queries += 1;
+                                    let shape = &self.subcell_shapes[sub_idx];
+                                    let world_sub_pose = frame * shape.pose;
+                                    if intersection_test(
+                                        &world_sub_pose,
+                                        shape.shape.as_ref(),
+                                        &candidate.world_pose,
+                                        candidate.shape,
+                                    )
+                                    .unwrap_or(false)
+                                    {
+                                        subcell_state[sub_idx] = 1;
+                                    }
                                 }
                             }
                         }
@@ -531,37 +919,12 @@ impl PolarSensor {
                 }
             }
         }
-
-        let inv_per_cell = 1.0 / self.per_cell as f32;
-        let mut cells = Vec::with_capacity(self.cells.len());
-        for states in subcell_state.chunks_exact(self.per_cell) {
-            let mut points = 0_u32;
-            let mut overlaps = 0_u32;
-            for &s in states {
-                points += u32::from(s == 2);
-                overlaps += u32::from(s > 0);
-            }
-            cells.push(PolarCell {
-                sampled_occupancy: points as f32 * inv_per_cell,
-                overlap_coverage: overlaps as f32 * inv_per_cell,
-            });
-        }
-
-        let velocity_at =
-            |id: ColliderId, is_fixed: bool, point: Vec2| -> Result<Vec2, &'static str> {
-                if is_fixed {
-                    return Ok(Vec2::ZERO);
-                }
-                let body = world.collider_body(id).ok_or("missing hit body")?;
-                world
-                    .velocity_at_point(body, point)
-                    .ok_or("missing hit velocity")
-            };
 
         let ray_count = self.rays.len();
         let inv_ray_angle = ray_count as f32 / TAU;
         let use_angular_ray_window = angle.abs() <= 16.0;
-        let mut best_hits: Vec<Option<(ColliderId, f32, bool)>> = vec![None; ray_count];
+        let mut ray_scratch = RayScratch::empty(ray_count);
+        let best_hits = ray_scratch.as_mut_slice(ray_count);
         for candidate in &candidates {
             let Some(id) = candidate.id else {
                 continue;
@@ -581,72 +944,96 @@ impl PolarSensor {
                 }
                 _ => (0, ray_count),
             };
-            for offset in 0..r_count {
-                let ray_idx = (r_start + offset) % ray_count;
-                let max_toi = best_hits[ray_idx].map_or(self.range, |(_, d, _)| d);
-                if candidate.min_r > max_toi + candidate.cull_pad {
-                    continue;
+            let first_end = (r_start + r_count).min(ray_count);
+            let wrap_end = (r_start + r_count).saturating_sub(ray_count);
+            let ray_ranges = [r_start..first_end, 0..wrap_end];
+            if let Some(half) = candidate.identity_cuboid_half {
+                let local_origin = origin_r - candidate.world_pose.translation;
+                let dx0 = -half.x - local_origin.x;
+                let dx1 = half.x - local_origin.x;
+                let dy0 = -half.y - local_origin.y;
+                let dy1 = half.y - local_origin.y;
+                let inside_x = local_origin.x >= -half.x && local_origin.x <= half.x;
+                let inside_y = local_origin.y >= -half.y && local_origin.y <= half.y;
+                for range in ray_ranges {
+                    for ray_idx in range {
+                        let max_toi = best_hits[ray_idx].map_or(self.range, |(_, d, _)| d);
+                        if candidate.min_r > max_toi + candidate.cull_pad {
+                            continue;
+                        }
+                        let spec = &self.rays[ray_idx];
+                        native_queries += 1;
+                        if let Some(toi) = cast_local_cuboid_ray(
+                            dx0,
+                            dx1,
+                            dy0,
+                            dy1,
+                            inside_x,
+                            inside_y,
+                            spec.dir,
+                            spec.inv_dir,
+                            max_toi,
+                        ) {
+                            let replace = match best_hits[ray_idx] {
+                                None => true,
+                                Some((best_id, best_d, _)) => toi
+                                    .total_cmp(&best_d)
+                                    .then_with(|| id.cmp(&best_id))
+                                    .is_lt(),
+                            };
+                            if replace {
+                                best_hits[ray_idx] = Some((id, toi, candidate.is_fixed));
+                            }
+                        }
+                    }
                 }
-                let spec = &self.rays[ray_idx];
-                let (world_dir, local_dir) = if angle == 0.0 {
-                    (spec.dir, spec.dir)
-                } else {
-                    let a = angle + spec.bearing;
-                    let wd = Vector::new(a.cos(), a.sin());
-                    (wd, inv_rot * wd)
-                };
-                let local_ray = Ray::new(Vector::ZERO, local_dir);
-                if candidate
-                    .local_aabb
-                    .cast_local_ray(&local_ray, max_toi + candidate.cull_pad, true)
-                    .is_none()
-                {
-                    continue;
-                }
-                native_queries += 1;
-                // Cast to `self.range` rather than `max_toi`: Parry's composite
-                // BVH search uses strict `< max_cost`, which would drop
-                // equal-distance compound/polyline ties before ID tie-breaking.
-                if let Some(hit) = candidate.shape.cast_ray_and_get_normal(
-                    &candidate.world_pose,
-                    &Ray::new(origin_r, world_dir),
-                    self.range,
-                    true,
-                ) {
-                    let toi = hit.time_of_impact;
-                    let replace = match best_hits[ray_idx] {
-                        None => true,
-                        Some((best_id, best_d, _)) => toi
-                            .total_cmp(&best_d)
-                            .then_with(|| id.cmp(&best_id))
-                            .is_lt(),
-                    };
-                    if replace {
-                        best_hits[ray_idx] = Some((id, toi, candidate.is_fixed));
+            } else {
+                for range in ray_ranges {
+                    for ray_idx in range {
+                        let max_toi = best_hits[ray_idx].map_or(self.range, |(_, d, _)| d);
+                        if candidate.min_r > max_toi + candidate.cull_pad {
+                            continue;
+                        }
+                        let spec = &self.rays[ray_idx];
+                        let (world_dir, local_dir) = if angle == 0.0 {
+                            (spec.dir, spec.dir)
+                        } else {
+                            let a = angle + spec.bearing;
+                            let wd = Vector::new(a.cos(), a.sin());
+                            (wd, inv_rot * wd)
+                        };
+                        let local_ray = Ray::new(Vector::ZERO, local_dir);
+                        if candidate
+                            .local_aabb
+                            .cast_local_ray(&local_ray, max_toi + candidate.cull_pad, true)
+                            .is_none()
+                        {
+                            continue;
+                        }
+                        native_queries += 1;
+                        // Cast to `self.range` rather than `max_toi`: Parry's composite
+                        // BVH search uses strict `< max_cost`, which would drop
+                        // equal-distance compound/polyline ties before ID tie-breaking.
+                        if let Some(toi) = candidate.shape.cast_ray(
+                            &candidate.world_pose,
+                            &Ray::new(origin_r, world_dir),
+                            self.range,
+                            true,
+                        ) {
+                            let replace = match best_hits[ray_idx] {
+                                None => true,
+                                Some((best_id, best_d, _)) => toi
+                                    .total_cmp(&best_d)
+                                    .then_with(|| id.cmp(&best_id))
+                                    .is_lt(),
+                            };
+                            if replace {
+                                best_hits[ray_idx] = Some((id, toi, candidate.is_fixed));
+                            }
+                        }
                     }
                 }
             }
-        }
-
-        let mut rays = Vec::with_capacity(ray_count);
-        for (spec, hit) in self.rays.iter().zip(best_hits) {
-            let surface_velocity = hit
-                .map(|(id, distance, is_fixed)| {
-                    let world_dir = if angle == 0.0 {
-                        Vec2::new(spec.dir.x, spec.dir.y)
-                    } else {
-                        let a = angle + spec.bearing;
-                        Vec2::new(a.cos(), a.sin())
-                    };
-                    velocity_at(id, is_fixed, origin + world_dir * distance)
-                })
-                .transpose()?;
-            rays.push(PolarRay {
-                bearing: spec.bearing,
-                distance: hit.map(|(_, distance, _)| distance),
-                collider: hit.map(|(id, _, _)| id),
-                surface_velocity,
-            });
         }
 
         // Exact nearest solid point within `self.range`, deterministic tie-break by ColliderId.
@@ -679,53 +1066,80 @@ impl PolarSensor {
             }
         }
 
-        let nearest_point = nearest.map(|(_, point, _, _)| point);
-        let nearest_surface_velocity = nearest
-            .map(|(id, point, _, is_fixed)| velocity_at(id, is_fixed, point))
-            .transpose()?;
-        Ok(PolarObservation {
-            version: 2,
-            config: if include_config {
-                self.config.clone()
-            } else {
-                PolarConfig {
-                    sectors: self.config.sectors,
-                    radial_edges: Vec::new(),
-                    angular_samples: self.config.angular_samples,
-                    radial_samples: self.config.radial_samples,
-                }
-            },
-            origin,
-            angle,
-            cells,
-            rays,
-            nearest_distance: nearest_point.map(|p| p.distance_to(origin)),
-            nearest_point,
-            nearest_collider: nearest.map(|(id, _, _, _)| id),
-            nearest_surface_velocity,
-            native_queries,
-            max_arc_overreach: self.max_arc_overreach,
-        })
+        finish(subcell_state, best_hits, nearest, native_queries)
     }
+}
+
+/// Exact solid ray-AABB intersection matching Parry's `Aabb::cast_local_ray`
+/// bit-for-bit, using candidate-hoisted slab offsets (`±half - local_origin`)
+/// and precomputed `inv_dir = 1.0 / dir`.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn cast_local_cuboid_ray(
+    dx0: f32,
+    dx1: f32,
+    dy0: f32,
+    dy1: f32,
+    inside_x: bool,
+    inside_y: bool,
+    dir: Vector,
+    inv_dir: Vector,
+    max_toi: f32,
+) -> Option<f32> {
+    let mut tmin = 0.0_f32;
+    let mut tmax = max_toi;
+    if dir.x == 0.0 {
+        if !inside_x {
+            return None;
+        }
+    } else {
+        let mut near = dx0 * inv_dir.x;
+        let mut far = dx1 * inv_dir.x;
+        if near > far {
+            std::mem::swap(&mut near, &mut far);
+        }
+        tmin = tmin.max(near);
+        tmax = tmax.min(far);
+        if tmin > tmax {
+            return None;
+        }
+    }
+    if dir.y == 0.0 {
+        if !inside_y {
+            return None;
+        }
+    } else {
+        let mut near = dy0 * inv_dir.y;
+        let mut far = dy1 * inv_dir.y;
+        if near > far {
+            std::mem::swap(&mut near, &mut far);
+        }
+        tmin = tmin.max(near);
+        tmax = tmax.min(far);
+        if tmin > tmax {
+            return None;
+        }
+    }
+    Some(tmin)
 }
 
 /// Exact 2D Separating Axis Theorem test between a precomputed convex subcell
 /// polygon and an axis-aligned rectangle in sensor-local space.
 #[inline]
-fn subcell_intersects_rect(sub: &Subcell, rect: &Aabb) -> bool {
-    if sub.aabb.mins.x > rect.maxs.x
-        || sub.aabb.maxs.x < rect.mins.x
-        || sub.aabb.mins.y > rect.maxs.y
-        || sub.aabb.maxs.y < rect.mins.y
+fn subcell_intersects_rect(sub_aabb: &Aabb, edges: &SubcellEdges, rect: &Aabb) -> bool {
+    if sub_aabb.mins.x > rect.maxs.x
+        || sub_aabb.maxs.x < rect.mins.x
+        || sub_aabb.mins.y > rect.maxs.y
+        || sub_aabb.maxs.y < rect.mins.y
     {
         return false;
     }
-    for e in 0..usize::from(sub.edge_count) {
-        let nx = sub.edge_nx[e];
-        let ny = sub.edge_ny[e];
+    for e in 0..4 {
+        let nx = edges.edge_nx[e];
+        let ny = edges.edge_ny[e];
         let min_x = if nx > 0.0 { rect.mins.x } else { rect.maxs.x };
         let min_y = if ny > 0.0 { rect.mins.y } else { rect.maxs.y };
-        if nx * min_x + ny * min_y > sub.edge_d[e] {
+        if nx * min_x + ny * min_y > edges.edge_d[e] {
             return false;
         }
     }

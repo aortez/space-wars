@@ -401,10 +401,13 @@ pub fn run_model(case: DuckCase, model: &C3Genome, capture: bool) -> Result<Visi
     model.binding().bind(&body).map_err(EvolutionError)?;
     let episode =
         DuckEpisode::new(case, DuckDriver::External).map_err(|e| EvolutionError(e.into()))?;
-    let sensor = episode.sensor().map_err(|e| EvolutionError(e.into()))?;
+    let sensor = episode
+        .shared_sensor()
+        .map_err(|e| EvolutionError(e.into()))?;
+    let mut observation = Default::default();
     run(episode, case, None, capture, |episode| {
-        let observation = episode
-            .observation(&sensor)
+        episode
+            .observation_into(&sensor, &mut observation)
             .map_err(|e| EvolutionError(e.into()))?;
         let output = model
             .infer(&observation)

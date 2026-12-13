@@ -1,6 +1,8 @@
 //! Shared C3 feature extraction. The profile sizes its self block, masked
 //! object records and output head. Every profile uses the same polar geometry.
-use super::layers::{PackedLinear, conv1_into, conv2_into, pool_into};
+use super::layers::{
+    PackedLinear, SplitRow32, SplitRow64, all_finite, conv1_into, conv2_into, pool_into,
+};
 use engine_rapier::world::polar::policy::{BAND_EDGES_BODY_LENGTHS, DISTANCE_SCALE};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -180,11 +182,11 @@ impl CompiledEncoder {
             || inputs.cells.len() != 1472
             || inputs.rays.len() != 128
             || inputs.objects.len() != 32
-            || !inputs.self_goal.iter().all(|v| v.is_finite())
-            || !inputs.cells.as_flattened().iter().all(|v| v.is_finite())
-            || !inputs.rays.as_flattened().iter().all(|v| v.is_finite())
-            || !inputs.nearest.iter().all(|v| v.is_finite())
-            || !inputs.objects.as_flattened().iter().all(|v| v.is_finite())
+            || !all_finite(inputs.self_goal)
+            || !all_finite(inputs.cells.as_flattened())
+            || !all_finite(inputs.rays.as_flattened())
+            || !all_finite(inputs.nearest)
+            || !all_finite(inputs.objects.as_flattened())
         {
             return Err("invalid polar policy input shape or value");
         }
@@ -192,21 +194,25 @@ impl CompiledEncoder {
             return Err("invalid object mask");
         }
 
-        let mut map_in = [[[0.0_f32; 65]; 23]; 2];
+        let mut map_in = [[SplitRow64::ZERO; 23]; 2];
         let [ch0_plane, ch1_plane] = &mut map_in;
         for r in 0..23 {
             let row_cells = &inputs.cells[r * 64..(r + 1) * 64];
             let ch0 = &mut ch0_plane[r];
             let ch1 = &mut ch1_plane[r];
-            for (a, cell) in row_cells.iter().enumerate() {
-                ch0[a + 1] = cell[0];
-                ch1[a + 1] = cell[1];
+            for a in 0..32 {
+                let c0 = row_cells[a * 2];
+                let c1 = row_cells[a * 2 + 1];
+                ch0.odd[a] = c0[0];
+                ch0.even[a + 1] = c1[0];
+                ch1.odd[a] = c0[1];
+                ch1.even[a + 1] = c1[1];
             }
-            ch0[0] = ch0[64];
-            ch1[0] = ch1[64];
+            ch0.even[0] = ch0.even[32];
+            ch1.even[0] = ch1.even[32];
         }
 
-        let mut conv1_out = [[[0.0_f32; 33]; 12]; 8];
+        let mut conv1_out = [[SplitRow32::ZERO; 12]; 8];
         conv1_into(
             &map_in,
             &self.conv1_weight,

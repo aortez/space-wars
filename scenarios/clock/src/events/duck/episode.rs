@@ -229,6 +229,10 @@ impl DuckEpisode {
         self.state.duck_polar_sensor()
     }
 
+    pub fn shared_sensor(&self) -> Result<std::sync::Arc<PolarSensor>, &'static str> {
+        self.state.duck_polar_sensor_shared()
+    }
+
     /// The goal is the wall opposite the one touched last until the exit
     /// opens, and then the exit (1D courses), or the active 2D waypoint / open
     /// magic exit portal (2D portal courses).
@@ -247,9 +251,19 @@ impl DuckEpisode {
     }
 
     pub fn observation(&self, sensor: &PolarSensor) -> Result<CreatureObservation, &'static str> {
+        let mut out = CreatureObservation::default();
+        self.observation_into(sensor, &mut out)?;
+        Ok(out)
+    }
+
+    pub fn observation_into(
+        &self,
+        sensor: &PolarSensor,
+        out: &mut CreatureObservation,
+    ) -> Result<(), &'static str> {
         let duck = self.state.duck_visit.as_ref().ok_or("duck visit ended")?;
         let goal = self.goal().ok_or("duck visit ended")?;
-        self.state.duck_polar_observation(
+        self.state.duck_polar_observation_into(
             sensor,
             CreatureContext {
                 goal,
@@ -260,6 +274,7 @@ impl DuckEpisode {
                 previous_run: self.controls.run,
                 previous_dive: self.controls.dive,
             },
+            out,
         )
     }
 

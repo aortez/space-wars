@@ -153,12 +153,22 @@ ticks and 142 decisions on each host: across three single-worker runs with the
 optimized CI profile, median inference took 72–73 µs on a Ryzen 7 9800X3D and
 622–630 µs on sw-picade-2 (Pi 4), with throughput of 14.7–23.8 episodes/s on the
 desktop and 6.92–7.13 episodes/s on the Pi. At 60 Hz under the current 68-second
-visit budget, the four visits run ~11,800 physics ticks (~11,700 decisions):
+visit budget, the four visits run 11,832 physics ticks (11,688 decisions):
 after pre-compiling packed weights, folding `conv1`'s constant radial-coordinate
 channels, vectorizing `tanh`, and optimizing the polar sensor, single-worker
 workstation throughput improved from 0.61 to 3.96 episodes/s in `ci` (~34 µs
 median inference) and from 0.93 to 6.19 episodes/s in `release` (~19 µs median
-inference, ~55 µs/tick end-to-end).
+inference, ~55 µs/tick end-to-end). A follow-up pass splitting `conv1`/`conv2`
+into L1-resident even/odd streams, converting `PolarSensor` subcells to SoA with
+stack scratch, buffer reuse, direct cuboid raycasts, cached `Arc<PolarSensor>`,
+and unchanged anchored `DigitSurface` caching brought portable `release`
+throughput to 13.81 episodes/s on the 9800X3D workstation (11.9 µs median
+inference) and from 5.96 to 7.87 episodes/s uncontended on Garden's Ryzen 7
+3800X (21.4 µs median inference); enabling non-FMA `-C target-feature=+avx2`
+via [deploy/build-garden.sh](../../deploy/build-garden.sh) further brings
+throughput to 15.91 episodes/s (8.2 µs inference) on the workstation and 8.41
+episodes/s uncontended (15.7 µs inference; 5.48 vs 3.86 episodes/s under live
+12-worker SMT load) on Garden with identical tick and decision counts.
 Episode throughput varies with the time each candidate stays alive.
 [Clock C3 benchmark](../../crates/spacewars-ai/examples/duck_c3_benchmark.rs)
 
@@ -660,8 +670,12 @@ must permit this account to launch Xorg. Enable the service with
 `/var/lib/spacewars`. The app's Auto-start choice persists in `settings.toml`.
 
 Build on the target when its system libraries differ from the workstation,
-with the toolchain that `rust-toolchain.toml` pins and CI uses:
-`cargo +1.89.0 build --locked --release -p engine-client -p spacewars-cli -p engine-agent`.
+with the toolchain that `rust-toolchain.toml` pins and CI uses, via
+[deploy/build-garden.sh](../../deploy/build-garden.sh) (which runs
+`cargo +1.89.0 build --locked --release -p engine-client -p spacewars-cli -p engine-agent`
+into `target-189` and adds `-C target-feature=+avx2` on AVX2 x86-64 hosts
+without `+fma` or `target-cpu=native` so IEEE-754 rounding stays bit-exact with
+SSE2 and AArch64 NEON; pass `--portable` to omit `+avx2`).
 Rust 1.94.0 and 1.94.1 miscompile this recipe's score in optimized builds and
 count some exits as none. To train with a new build, stop `spacewars-x11`,
 install `engine-client`, `spacewars-cli` and `engine-agent` over the old ones

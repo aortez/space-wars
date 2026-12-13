@@ -1682,6 +1682,7 @@ impl PhysicsWorld {
             return None;
         }
         let body = self.raw.bodies.get(self.body_handle(id)?)?;
+        let center = to_rapier(local_center);
         body.colliders()
             .iter()
             .filter_map(|handle| self.raw.colliders.get(*handle))
@@ -1689,9 +1690,40 @@ impl PhysicsWorld {
             .map(|collider| {
                 let pose = collider.position_wrt_parent().copied().unwrap_or_default();
                 let sphere = collider.shape().compute_bounding_sphere(&pose);
-                (sphere.center - to_rapier(local_center)).length() + sphere.radius
+                (sphere.center - center).length() + sphere.radius
             })
             .reduce(f32::max)
+    }
+
+    pub(crate) fn solid_body_motions(
+        &self,
+        excluded_entity: PhysicsId,
+    ) -> impl Iterator<Item = (BodyMotionRecord, f32, bool)> + '_ {
+        self.bodies.iter().filter_map(move |entry| {
+            if entry.id.entity == excluded_entity {
+                return None;
+            }
+            let body = self.raw.bodies.get(entry.handle)?;
+            let radius = body
+                .colliders()
+                .iter()
+                .filter_map(|handle| self.raw.colliders.get(*handle))
+                .filter(|collider| collider.is_enabled() && !collider.is_sensor())
+                .map(|collider| {
+                    let pose = collider.position_wrt_parent().copied().unwrap_or_default();
+                    let sphere = collider.shape().compute_bounding_sphere(&pose);
+                    sphere.center.length() + sphere.radius
+                })
+                .reduce(f32::max)?;
+            Some((
+                BodyMotionRecord {
+                    id: entry.id,
+                    motion: body_motion(body),
+                },
+                radius,
+                body.is_fixed(),
+            ))
+        })
     }
 
     /// A point fixed to a body, where it is now, by the body's own pose and
