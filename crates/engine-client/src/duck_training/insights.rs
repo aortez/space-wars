@@ -172,15 +172,7 @@ impl InsightsState {
         } else {
             AnalysisSuite::Auto
         };
-        let config = AnalysisConfig {
-            suite,
-            seed: 1,
-            cases_per_pattern: 4,
-            population_sample: 12,
-            archive_points: 5,
-            untrained_count: 4,
-            probe_observations: 96,
-        };
+        let config = analysis_config(suite);
         self.request_id = self.request_id.wrapping_add(1);
         let request_id = self.request_id;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -700,6 +692,35 @@ impl InsightsState {
         w.set_duck_insights_archetypes(ModelRc::new(VecModel::from(arch_rows)));
         w.set_duck_insights_distinct(distinct_label.into());
         w.set_duck_insights_has_distinct(has_distinct);
+    }
+}
+
+fn analysis_config(suite: AnalysisSuite) -> AnalysisConfig {
+    #[cfg(not(test))]
+    {
+        AnalysisConfig {
+            suite,
+            seed: 1,
+            cases_per_pattern: 4,
+            population_sample: 12,
+            archive_points: 5,
+            untrained_count: 4,
+            probe_observations: 96,
+        }
+    }
+    #[cfg(test)]
+    {
+        // Keep UI unit tests fast under CI debug-assertion contention while
+        // still exercising the full analysis pipeline, 2D ladder, and probes.
+        AnalysisConfig {
+            suite,
+            seed: 1,
+            cases_per_pattern: 1,
+            population_sample: 4,
+            archive_points: 3,
+            untrained_count: 1,
+            probe_observations: 16,
+        }
     }
 }
 

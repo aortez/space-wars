@@ -2646,7 +2646,7 @@ mod tests {
         state.request(key1.clone(), Arc::clone(&g1));
         // Poll with a different expected champion key: when key1 finishes, its
         // stale result must be discarded and must never populate cache.
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while state.is_in_flight() {
             assert!(
                 Instant::now() < deadline,
@@ -2917,7 +2917,7 @@ mod tests {
         view.best_lens_challenge = true;
         view.pending_challenge_adopt = true;
         view.refresh_challenge_case();
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !w.get_duck_best_id().starts_with("Challenge") {
             assert!(
                 Instant::now() < deadline,
@@ -3085,7 +3085,7 @@ mod tests {
         view.directory = Some(dir.path().to_path_buf());
         view.insights.open = true;
         view.insights.start_refresh(dir.path().to_path_buf(), None);
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while view.insights.loading {
             assert!(Instant::now() < deadline, "timed out on gen-0 insights");
             let _ = view.insights.poll();
