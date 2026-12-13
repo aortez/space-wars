@@ -802,8 +802,9 @@ interface. The view holds:
   size, health, shade and shortage ticks, a root's bare ticks, a needle's
   light, the needles, foliage and dead tissue beyond it, what wood carries and
   the headroom on the way back to the seed, and its paid development and
-  target. While the host holds it as a body, it adds what holds it: wood's
-  hinge, or a root's anchor.
+  target. A branch tip also sees the light one cell above its next outward
+  step, where its next needle could grow. While the host holds it as a body,
+  the point also reports the hinge or anchor holding it.
 - **Four candidates,** its neighbors up, down and to either side in the tree's
   frame. Each says which way the step goes, what holds the cell (nothing, the
   tree's own wood, needle, root or cone, or another plant), whether the world
@@ -852,9 +853,11 @@ grow its crown, and they taper toward the tips.
 ### Senses
 
 Light at an empty cell and soil supply come through `Senses`, from the host.
-`Tree::probes` lists the empty air cells beside the tree's living wood and
-roots, at most `MAX_PROBES` (64, one lighting query batch) and rotating with
-the tick when there are more. `Grove::probes` joins every tree's in one batch:
+`Tree::probes` lists the empty air cells beside living wood and roots.
+For a branch it also looks one step outward and one up in the tree's frame.
+Both the new wood and its needle must have room for that extra probe.
+The list still fits in `MAX_PROBES` (64, one lighting query batch) and rotates
+with the tick when there are more. `Grove::probes` joins every tree's in one batch:
 an unsprouted seed's cells come first, so a seed always learns its light, and
 the rest rotate. A candidate the host did not measure carries `None`.
 
@@ -917,9 +920,9 @@ conifer](#the-hand-written-conifer)).
 
 ### Encoder
 
-`encode` turns a view into `INPUTS` (129) numbers in -1..=1 for a model, under
-`ENCODER` version 3, which adds the tree's balance and the point's hold to
-version 2's 113. A reading the world did not take is zero beside a zero
+`encode` turns a view into `INPUTS` (131) numbers in -1..=1 for a model.
+`ENCODER` version 4 adds a pair for the light above the next branch segment.
+A reading the world did not take is zero beside a zero
 "known" flag, never darkness, drought or a tree standing straight. Ratios with
 a zero denominator are zero. A point's place reads only as its distance
 across (29), so a tree's two sides look alike to it. A lean and the center's
@@ -927,8 +930,8 @@ offset across read both as their size and toward the point's side: positive
 when the tree leans, or its weight lies, toward the side the point is on,
 negative away from it, and zero on the trunk's axis. The tree's mass is in the
 host's units, so the encoder leaves it out; the loads it puts on the hinges
-and anchors read instead. Version 3 also leaves out a root's bare ticks, which
-came after it, so a trained brain cannot yet tell a root out of the dirt.
+and anchors read instead. The encoder still omits a root's bare ticks, so
+a trained brain cannot yet tell how long a root has been out of the dirt.
 
 | Inputs | Meaning |
 | --- | --- |
@@ -948,16 +951,17 @@ came after it, so a trained brain cannot yet tell a root out of the dirt.
 | 39, 40 | Is wood; foliage beyond over what it carries |
 | 41, 42 | Headroom known; headroom over 32 |
 | 43, 44 | Can develop; paid development over its target |
-| 45 + 17c, for candidates c = 0–3 | Holder one-hot: empty, own wood, own needle, own root, own cone, other (6); open for wood, needle, root, cone (4); step along up and outward (2); light known and light (2); soil known, nutrients and water (3) |
-| 113, 114 | Balance known; lean known, where gravity tells down |
-| 115, 116 | Lean over π/16, about 11 degrees: its size, and toward the point's side |
-| 117 | Center up over 16 |
-| 118, 119 | Center across over one cell: its size, and toward the point's side |
-| 120 | Anchors over roots |
-| 121, 122 | Most loaded anchor and most loaded hinge, over twice the safe load |
-| 123, 124 | Failing over anchors; lost over roots |
-| 125 | Capacity over a fresh anchor's for every root |
-| 126–128 | Hold known; its load over twice the safe load; its capacity left |
+| 45, 46 | Light known above the next outward step, then that light over 1000 |
+| 47 + 17c, for candidates c = 0–3 | Holder one-hot for empty, own wood, own needle, own root, own cone, other (6), open for wood, needle, root, cone (4), step along up and outward (2), light known and light (2), soil known, nutrients and water (3) |
+| 115, 116 | Balance known, lean known where gravity tells down |
+| 117, 118 | Lean over π/16, about 11 degrees, in magnitude and toward the point's side |
+| 119 | Center up over 16 |
+| 120, 121 | Center across over one cell, in magnitude and toward the point's side |
+| 122 | Anchors over roots |
+| 123, 124 | Most loaded anchor and most loaded hinge, over twice the safe load |
+| 125, 126 | Failing over anchors, lost over roots |
+| 127 | Capacity over a fresh anchor's for every root |
+| 128–130 | Hold known, load over twice the safe load, capacity left |
 
 ### The hand-written conifer
 
@@ -981,11 +985,14 @@ anchor that carries as much.
   energy surplus is at least 6 plus a quarter of upkeep, because climbing adds
   no light and the next leader's needles shade the ones below. At full height
   it tops itself with a needle.
-- **Branches.** A tier's sides are kept for branches, which sprout once the
-  leader is a tier above and energy has a surplus of 3. A branch tip extends
-  outward, lower tiers first, while the surplus lasts, the branch is short of
-  its reach, and the cell, if measured, has at least half the needle light. A
-  tier reaches one cell, plus one for each tier spacing of trunk above it.
+- **Branches.** A tier sprouts branches once the leader is a tier above it
+  and energy has a surplus of 3. A branch reaches one cell, plus one for
+  each tier spacing of trunk above it. Lower tiers extend first. Each
+  outward step needs a reading of at least half the needle threshold at
+  the wood site. An intermediate segment can cross shade in search of
+  light. For the last step the tip waits for the full needle threshold
+  one cell above the proposed wood. A missing reading leaves the
+  opportunity open for the next decision.
 - **Wood** thickens when the foliage beyond it fills what it carries.
 - **Strain** (#214). While the host holds the wood as bodies, a hinge or anchor
   that carries at least `strain`, half its safe load, is strained: a factor of
@@ -1032,7 +1039,10 @@ anchor that carries as much.
   beside the trunk waits instead: shed, it would sprout again into the same
   shade. A bare tip under another plant waits for the plant to give way: its
   cell stays as open and lit as when it grew there, so shed, it would grow
-  back at once.
+  back at once. A healthy tip at full reach can also wait through a
+  [dim spell](#rest-in-low-light) if every store is at least half full
+  and the needle site is open. As soon as the crown is active again,
+  the tree judges the local shade and can shed the tip.
 - **Cones.** At full height, while energy comes in beyond upkeep and every
   store is at least half full, a branch tip hangs a cone in the open cell
   below it, the highest tip first, while the tree has fewer cones and
@@ -1122,8 +1132,12 @@ tests:
 - **Cuts:** a top branch cut away in the light grows back to its full reach
   within 200 ticks. The lowest, cut under the crown, comes back as a one-cell
   stub, the only wood the tree grows or sheds in the next 300 ticks.
-- **Bare tips:** a bare tip with nowhere to reach waits under another plant,
-  and is shed under the tree's own tissue or in shade too dark for a needle.
+- **Bare tips** wait under another plant and can ride out a dim spell at
+  full reach. The tests lower each reserve in turn, injure the tip and
+  bring back daylight. A tip still in local shade can then be shed.
+- **Branch extensions** wait for a wood reading and, at full reach, enough
+  light above the proposed wood for a needle. Intermediate wood can cross
+  shade to reach a brighter spot.
 - **Strain:** the leader climbing, a tier's first branch and a tip reaching
   out bid as they would at rest while the most loaded hinge carries just short
   of the strain, and grow no wood once it carries the strain. Wood whose own

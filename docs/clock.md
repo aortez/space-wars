@@ -6915,40 +6915,66 @@ plant step. The same bough broke in storm 50. In both runs, 24 minutes
 after the storm began, a new tip grew right on top of a discarded one.
 Even at 60 physics steps a second the old hinge still held.
 
-Over minutes 4,000 through 4,575 the youngest 5:3 tree lost three
-hinges at one physics step per plant step and two at each of the other
-rates in the table. All were on discarded wood. Replaying from planting
-with the fix gave zero breaks in that interval at all three rates.
-After four days at one physics step per plant step, the tree had used
-57 of its 96 wood slots, down from 76, and had 39 living wood segments,
-up from 38.
+Releasing the hinge was enough to stop the repeated breaks on the
+youngest 5:3 tree. Over minutes 4,000 through 4,575 it went from
+three, two and two broken hinges at the rates above to zero at all
+three. At one site the tree shed a tip where a needle would have
+received only 50 light units. When it tried again the needle got
+1,000 units and grew.
 
-The light readings show why the same spot can be worth another try.
-The cell above one tip received 50 light units, below the 400 a needle
-needs. The tree shed that tip. On the next attempt with the fix, the
-cell above received 1,000 units and the branch grew needles. Both builds
-used the same growth policy, wood strength and six-second plant step.
+#### How a branch decides to try again
 
-**Repeated growth in shade.** Releasing the old hinge let the left
-portrait tree try again much sooner. At one physics step per plant
-step it used its last wood slot after 20 hours and 44 minutes, on
-day one. Of the 42 segments it grew after establishment, 30 went to
-the same spot, two cells right of the trunk at height 11. It shed
-all 30. With four physics steps per plant step the tree tried that
-spot eight times and ended day one with 68 slots used.
+The left portrait tree showed why that second chance can get expensive.
+Releasing shed wood cleared the way for a new tip almost immediately.
+With the original growth policy, the tree spent 30 of its 42 new wood
+segments on the same tip, two cells right of the trunk at height 11.
+All 30 fell. The wood site got enough light for growth, but the needle
+would have grown one cell higher. Each time the tree gave up on the
+tip, the upper cell received just 50 to 294 units. A needle needs 400.
 
-The [shared conifer](../crates/engine-core/src/plants/tree.rs) checks
-the light where it would extend the wood. The needle goes one cell
-higher. At all 30 decisions to shed the tip, that upper cell received
-only 50 to 294 light units. The branch was already at its full reach
-and could go no farther in search of light.
+The [shared conifer](plants.md#the-hand-written-conifer) now waits for
+a light reading before extending a branch. At the last step it also
+checks the future needle site. An intermediate segment can still cross
+shade to reach a brighter spot. The tree still measures at most 64
+empty cells per step, rotating through the sites when it needs more.
 
-After 60 storms at the fastest playback, the left tree still had 46
-living wood segments and had broken four hinges, down from 30.
-It had spent all 96 wood slots in both runs. Releasing shed branches
-fixed the overlap, but the tree reached its limit on day one instead
-of day 12. These accelerated runs show the effect of the retries.
-They cannot predict when a tree on the shelf will reach the limit.
+A passing shadow can still reach a new branch. In one replay the light
+at the needle site fell from 874 to 203 between decisions. A healthy
+tip at full reach now waits through [dim light across the crown](plants.md#rest-in-low-light)
+while the tree has at least half of each reserve. In daylight a tip that
+remains in local shade can still fall. Shading one side of the tree in
+[Garden Lab](garden-lab.md) still cost it nine bare segments. It grew
+no replacements in that shadow.
+
+The following checks replayed the same portrait grove from planting
+with seed 42. The tree began with 54 wood segments. Each storm minute
+ran at 60 Hz, with one physics step per six-second plant step between
+storms. Attempts count only the wood grown at the problem site.
+The lifetime total covers the entire left tree.
+
+| Rule after releasing shed branches | Attempts on day one | Wood slots used after 24 hours | Wood slots used after 30 hours |
+| --- | ---: | ---: | ---: |
+| Original growth policy | 30 | 96 | 96 |
+| Check the future needle site | 11 | 84 | 96 |
+| Also keep a healthy tip through dim light | 1 | 63 | 63 |
+
+**Two hours at shelf speed.** At 19:04, 390 minutes after planting,
+both versions had 52 living wood segments on the left tree and had
+used 63 slots. From there the check ran the next two hours at 60
+physics steps a second. The original growth policy grew 18 segments
+and shed 24 across that tree. The revised tree kept all 52, grew no
+new wood and shed none. Neither tree broke a hinge in those two hours.
+
+**Four days with the revised conifer.** In accelerated runs with seed
+42, all 11 trees kept living roots, wood and needles after 20 storms.
+The lifetime totals below follow the trees in planting order.
+
+| Layout | Living wood | Needle clusters | Wood slots used per tree |
+| --- | ---: | ---: | --- |
+| 4:3 | 144 | 122 | 54, 56, 55 |
+| 5:3 | 141 | 114 | 66, 55, 56 |
+| 16:9 | 100 | 81 | 56, 59 |
+| 3:5 | 143 | 113 | 70, 74, 56 |
 
 #### Snow loads and recovery
 
