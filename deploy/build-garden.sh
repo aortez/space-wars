@@ -38,13 +38,17 @@ if [ "${CARGO_ENCODED_RUSTFLAGS+set}" = set ]; then
 fi
 
 case " ${RUSTFLAGS:-} " in
-    *target-feature*|*target-cpu*)
+    *target-feature*|*target_feature*|*target-cpu*|*target_cpu*)
         printf 'deploy/build-garden.sh: inherited RUSTFLAGS sets target-cpu/target-feature (%s); unset RUSTFLAGS or invoke cargo directly.\n' "$RUSTFLAGS" >&2
         exit 2
         ;;
 esac
 
 if [ "$portable" -eq 0 ]; then
+    if [ -n "${CARGO_BUILD_TARGET:-}" ]; then
+        printf 'deploy/build-garden.sh: pass --portable when cross-compiling with CARGO_BUILD_TARGET (%s).\n' "$CARGO_BUILD_TARGET" >&2
+        exit 2
+    fi
     for arg in "$@"; do
         case "$arg" in
             --target|--target=*)
@@ -77,8 +81,12 @@ if [ "$portable" -eq 0 ] \
     && grep -qw avx2 /proc/cpuinfo
 then
     RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+avx2"
-    export RUSTFLAGS
+else
+    # Export even when empty so Cargo does not silently apply inherited
+    # `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` overrides on `--portable` builds.
+    RUSTFLAGS="${RUSTFLAGS:-}"
 fi
+export RUSTFLAGS
 
 printf 'Garden build: toolchain=+%s target_dir=%s rustflags=%s\n' \
     "$toolchain" "$CARGO_TARGET_DIR" "${RUSTFLAGS:-<default>}" >&2
