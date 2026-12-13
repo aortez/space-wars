@@ -162,21 +162,8 @@ fn install_inner(
         }
         let result = match id.as_str() {
             "training.workers.previous" | "training.workers.next" => {
-                let mut options = worker_options();
-                if window.get_training_recipe() == crate::duck_training::RECIPE {
-                    options.retain(|c| {
-                        matches!(
-                            c,
-                            WorkerConfig::Fixed { .. }
-                                | WorkerConfig::Auto {
-                                    target_cpu_percent: 75,
-                                    ..
-                                }
-                        )
-                    });
-                }
-                let current =
-                    selected_workers(&window, commands.snapshot().workers.unwrap().config);
+                let options = worker_options();
+                let current = commands.snapshot().workers.unwrap().config;
                 let index = options.iter().position(|c| *c == current).unwrap_or(1) as i32;
                 let delta = if id.ends_with("previous") { -1 } else { 1 };
                 let next = options[(index + delta).rem_euclid(options.len() as i32) as usize];
@@ -193,10 +180,12 @@ fn install_inner(
                 return;
             }
             "training.back" => {
+                duck_commands.disarm_stop(&window);
                 window.set_training_visible(false);
                 return;
             }
             "training.new" => {
+                duck_commands.disarm_stop(&window);
                 window.set_training_setup(true);
                 window.set_training_focus(0);
                 publish_setup(&window);
@@ -208,11 +197,12 @@ fn install_inner(
                 return;
             }
             "training.start" if window.get_training_recipe() == crate::duck_training::RECIPE => {
-                let workers = match commands.snapshot().workers.map(|s| s.config) {
-                    Some(WorkerConfig::Fixed { workers }) => workers,
-                    _ => 0,
-                };
-                if let Err(error) = duck_commands.start(&window, workers) {
+                let worker_config = commands
+                    .snapshot()
+                    .workers
+                    .map(|s| s.config)
+                    .unwrap_or_default();
+                if let Err(error) = duck_commands.start(&window, worker_config) {
                     window.set_training_error(error.into());
                 }
                 return;
@@ -270,7 +260,7 @@ fn install_inner(
     })
 }
 
-fn worker_options() -> Vec<WorkerConfig> {
+pub(crate) fn worker_options() -> Vec<WorkerConfig> {
     let mut options: Vec<_> = [50, 75, 90]
         .into_iter()
         .map(|target_cpu_percent| WorkerConfig::Auto {
@@ -294,18 +284,7 @@ fn worker_options() -> Vec<WorkerConfig> {
     options
 }
 
-fn selected_workers(window: &MainWindow, config: WorkerConfig) -> WorkerConfig {
-    if window.get_training_setup()
-        && window.get_training_recipe() == crate::duck_training::RECIPE
-        && matches!(config, WorkerConfig::Auto { .. })
-    {
-        WorkerConfig::default()
-    } else {
-        config
-    }
-}
-
-fn worker_label(config: WorkerConfig) -> String {
+pub(crate) fn worker_label(config: WorkerConfig) -> String {
     match config {
         WorkerConfig::Auto {
             target_cpu_percent, ..
@@ -479,9 +458,7 @@ fn state_label(state: JobState) -> &'static str {
 
 pub(crate) fn publish(window: &MainWindow, snapshot: &JobSnapshot) {
     if let Some(workers) = &snapshot.workers {
-        window.set_training_worker_label(
-            worker_label(selected_workers(window, workers.config)).into(),
-        );
+        window.set_training_worker_label(worker_label(workers.config).into());
         let cpu = workers
             .machine_cpu_percent
             .map_or_else(|| "CPU —".into(), |p| format!("CPU {p:.0}%"));

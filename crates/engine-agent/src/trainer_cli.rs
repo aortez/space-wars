@@ -112,6 +112,9 @@ pub(super) struct Settings {
     /// Automatically graduate through 2D tiers (steps -> dense-2d) at >= 75% exits.
     #[arg(long)]
     auto_curriculum: Option<bool>,
+    /// Soft machine CPU target (%) when running with automatic workers (`workers = 0`).
+    #[arg(long, value_parser = clap::value_parser!(u8).range(1..=100))]
+    target_cpu: Option<u8>,
 }
 
 impl Settings {
@@ -145,6 +148,9 @@ impl Settings {
             if auto && config.case_mix.iter().all(|p| !p.is_2d()) {
                 config.case_mix = vec![ClockDuckCoursePattern::Steps];
             }
+        }
+        if let Some(target_cpu) = self.target_cpu {
+            config.target_cpu_percent = target_cpu;
         }
     }
 }

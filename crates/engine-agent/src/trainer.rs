@@ -22,6 +22,16 @@ mod tests;
 
 pub use selection::{Mutation, Phase};
 
+/// Outcome of attempting to persist a generation edit under the boundary lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditOutcome {
+    /// Edit persisted for the given effective generation.
+    Scheduled(u32),
+    /// No future unscheduled generation remains (for example, the final
+    /// generation is already reserved or completed).
+    NoFutureGeneration,
+}
+
 /// Course sets a robust check plays, as DirtSim's robustFitnessEvaluationCount.
 const ROBUST_SAMPLES: usize = 3;
 
@@ -47,10 +57,17 @@ pub struct TrainerConfig {
     /// promotion check plays three more sets of this many.
     pub cases_per_generation: usize,
     pub workers: usize,
+    /// Soft machine CPU target (%) when `workers == 0` (`WorkerConfig::Auto`).
+    #[serde(default = "default_target_cpu_percent")]
+    pub target_cpu_percent: u8,
     /// Advance automatically through the 2D course curriculum (Tiers 0–4) when
     /// the champion's robust median reaches >= 75% worse-door exits.
     #[serde(default)]
     pub auto_curriculum: bool,
+}
+
+fn default_target_cpu_percent() -> u8 {
+    75
 }
 
 impl Default for TrainerConfig {
@@ -79,6 +96,7 @@ impl Default for TrainerConfig {
             // describes.
             cases_per_generation: 4,
             workers: 0,
+            target_cpu_percent: default_target_cpu_percent(),
             auto_curriculum: false,
         }
     }
@@ -106,8 +124,11 @@ impl TrainerConfig {
         if !(1..=10000).contains(&self.generations)
             || !(1..=32).contains(&self.cases_per_generation)
             || self.workers > 64
+            || !(1..=100).contains(&self.target_cpu_percent)
         {
-            return Err("Choose 1–10000 generations, 1–32 cases and 0–64 workers".into());
+            return Err(
+                "Choose 1–10000 generations, 1–32 cases, 0–64 workers and 1–100% CPU target".into(),
+            );
         }
         if self.perturbations > 100_000
             || self.resets > 100_000
@@ -149,9 +170,12 @@ impl TrainerConfig {
         Ok(())
     }
 
-    fn worker_config(&self) -> WorkerConfig {
+    pub fn worker_config(&self) -> WorkerConfig {
         if self.workers == 0 {
-            WorkerConfig::default()
+            WorkerConfig::Auto {
+                target_cpu_percent: self.target_cpu_percent,
+                max_workers: 0,
+            }
         } else {
             WorkerConfig::Fixed {
                 workers: self.workers,
@@ -454,6 +478,18 @@ impl Trainer {
         modify: impl FnOnce(&mut TrainerConfig) -> Result<(), String>,
     ) -> Result<u32, String> {
         store::modify_edit(dir, modify).map(|edit| edit.effective_generation)
+    }
+    /// Like [`Self::modify_edit`], but distinguishes a reserved/completed final
+    /// generation (`Ok(EditOutcome::NoFutureGeneration)`) from I/O, lock, or
+    /// validation failures (`Err`).
+    pub fn try_modify_edit(
+        dir: &Path,
+        modify: impl FnOnce(&mut TrainerConfig) -> Result<(), String>,
+    ) -> Result<EditOutcome, String> {
+        Ok(match store::try_modify_edit(dir, modify)? {
+            Some(edit) => EditOutcome::Scheduled(edit.effective_generation),
+            None => EditOutcome::NoFutureGeneration,
+        })
     }
     pub fn queue_edit(&mut self, config: TrainerConfig) -> Result<(), String> {
         self.pending = Some(store::submit_edit(&self.dir, config)?);

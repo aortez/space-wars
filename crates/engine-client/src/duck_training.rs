@@ -9,8 +9,11 @@ mod plot;
 use crate::{DuckScoreTerm, MainWindow, TrainingPoint};
 use engine_agent::{
     duck_recipe::PATTERNS,
-    trainer::{GenerationSummary, LatestVisit, Replay, Trainer, TrainerConfig},
-    training_workers::WorkerControl,
+    trainer::{
+        EditOutcome, GenerationSummary, LatestVisit, Mutation, Phase, Replay, Trainer,
+        TrainerConfig,
+    },
+    training_workers::{SystemMetrics, WorkerConfig, WorkerControl, WorkerSnapshot},
 };
 use engine_common::ClockDuckCoursePattern as Pattern;
 pub(crate) use navigation::{handle_action, inventory, selected_id};
@@ -19,6 +22,7 @@ use playback::Playback;
 use slint::{ModelRc, VecModel};
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     path::PathBuf,
     rc::Rc,
     sync::{
@@ -26,19 +30,37 @@ use std::{
         mpsc::{self, Receiver, Sender},
     },
     thread::{self, JoinHandle},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 pub(super) const RECIPE: i32 = 2;
-const TERM_NAMES: [&str; 6] = [
+const TERM_NAMES_1D: [&str; 6] = [
     "Exits",
     "Crossings",
     "Gaps",
     "Gap reached",
     "Progress",
-    "Ticks + spare",
+    "Tick score",
 ];
-const FIELDS: [&str; 5] = ["population", "perturbations", "sigma", "tournament", "mix"];
+const TERM_NAMES_2D: [&str; 6] = [
+    "Exits",
+    "Waypoints",
+    "Hops",
+    "Edge reached",
+    "Geodesic",
+    "Tick score",
+];
+const FIELDS: [&str; 6] = [
+    "population",
+    "perturbations",
+    "sigma",
+    "tournament",
+    "mix",
+    "workers",
+];
+const STOP_CONFIRM_WINDOW: Duration = Duration::from_secs(3);
+const SYSTEM_HISTORY_LEN: usize = 45;
+const SYSTEM_SAMPLE_PERIOD: Duration = Duration::from_secs(2);
 
 pub(super) struct Job {
     pub client: Client,
@@ -163,7 +185,13 @@ struct View {
     directory: Option<PathBuf>,
     state: State,
     config: TrainerConfig,
+    /// Configuration of the last completed generation, which owns `best_terms`,
+    /// `last_mutation`, and `last_phase` until the next generation finishes.
+    scored_config: Option<TrainerConfig>,
     pending: Option<(TrainerConfig, u32)>,
+    /// Live worker target applied to the pool until `effective_generation`
+    /// starts (`u32::MAX` for a live-only adjustment on the final generation).
+    live_workers_override: Option<(WorkerConfig, u32)>,
     generation: u32,
     completed: u32,
     history: Vec<Trend>,
@@ -180,6 +208,19 @@ struct View {
     follow_after_inspection: bool,
     workers: Option<WorkerControl>,
     last_progress: String,
+    last_phase: Option<Phase>,
+    last_champion_gen: Option<u32>,
+    last_elapsed_seconds: f64,
+    last_mutation: Option<Mutation>,
+    last_curriculum_tier: Option<u8>,
+    /// `(tier, cases_per_generation, worse_exits)` for the champion's valid 2D
+    /// tier baseline (including automatic graduation re-baselining).
+    champ_tier_baseline: Option<(u8, usize, u32)>,
+    stop_armed_until: Option<Instant>,
+    system_history: VecDeque<(Option<f32>, f32)>,
+    last_system_sample: Option<Instant>,
+    last_system_key: String,
+    last_sparkline_key: (u32, u32, Option<u8>),
     previous: Instant,
     error: String,
     plot_size: Rc<Cell<(f32, f32)>>,
@@ -222,6 +263,14 @@ impl Client {
             }
         }
         if view.selected {
+            if (!w.get_training_visible()
+                || view
+                    .stop_armed_until
+                    .is_some_and(|until| Instant::now() >= until))
+                && view.stop_armed_until.take().is_some()
+            {
+                w.set_duck_stop_armed(false);
+            }
             if let Some(replay) = view.live_visits.as_ref().and_then(LatestVisit::take) {
                 view.latest[0] = Some(replay);
             }
@@ -232,7 +281,7 @@ impl Client {
     }
 
     pub(super) fn refresh(&self, w: &MainWindow) -> bool {
-        let view = self.view.borrow();
+        let mut view = self.view.borrow_mut();
         if view.selected {
             view.publish(w);
         }
@@ -244,16 +293,25 @@ impl Client {
         self.cases_per_generation = Some(cases);
     }
 
-    pub(super) fn start(&self, w: &MainWindow, workers: usize) -> Result<(), String> {
+    pub(super) fn start(&self, w: &MainWindow, worker_config: WorkerConfig) -> Result<(), String> {
         #[cfg(test)]
         let cases_per_generation = self
             .cases_per_generation
             .unwrap_or_else(|| TrainerConfig::default().cases_per_generation);
+        let (workers, target_cpu_percent) = match worker_config {
+            WorkerConfig::Fixed { workers } => {
+                (workers, TrainerConfig::default().target_cpu_percent)
+            }
+            WorkerConfig::Auto {
+                target_cpu_percent, ..
+            } => (0, target_cpu_percent),
+        };
         let config = TrainerConfig {
             seed: w.get_training_seed() as u64,
             generations: w.get_training_generations() as u32,
             population: w.get_training_population() as usize,
             workers,
+            target_cpu_percent,
             #[cfg(test)]
             cases_per_generation,
             ..Default::default()
@@ -271,14 +329,26 @@ impl Client {
 
     pub(super) fn deselect(&self, w: &MainWindow) {
         if self.view.borrow().selected {
-            self.view.borrow_mut().selected = false;
+            let mut view = self.view.borrow_mut();
+            view.selected = false;
+            view.stop_armed_until = None;
+            w.set_duck_stop_armed(false);
             w.set_duck_job(false);
             let _ = self.sender.send(Command::Deselect);
         }
     }
 
+    pub(super) fn disarm_stop(&self, w: &MainWindow) {
+        if self.view.borrow_mut().stop_armed_until.take().is_some() {
+            w.set_duck_stop_armed(false);
+        }
+    }
+
     pub(super) fn command(&self, w: &MainWindow, id: &str) -> Result<(), String> {
         let mut view = self.view.borrow_mut();
+        if id != "training.duck.stop_button" && view.stop_armed_until.take().is_some() {
+            w.set_duck_stop_armed(false);
+        }
         if matches!(id, "training.preview.current" | "training.preview.best")
             && w.get_duck_inspect() < 0
         {
@@ -307,19 +377,40 @@ impl Client {
         }
         match id {
             "training.duck.term" => {
-                w.set_duck_term((w.get_duck_term() + 1) % TERM_NAMES.len() as i32)
+                w.set_duck_term((w.get_duck_term() + 1) % TERM_NAMES_1D.len() as i32)
             }
             "training.duck.steer" => {
                 view.close_inspector(w);
                 w.set_duck_steering(!w.get_duck_steering());
-                w.set_training_focus(match (w.get_duck_steering(), w.get_duck_can_edit()) {
-                    (true, true) => navigation::SETTINGS_FOCUS,
-                    (true, false) => 7,
-                    // Focus goes back to the replay on show, so Steer
-                    // doesn't stay lit once its settings close.
-                    (false, _) if w.get_training_preview_mode() == 2 => 5,
-                    (false, _) => 4,
-                });
+                w.set_training_focus(
+                    match (
+                        w.get_duck_steering(),
+                        w.get_duck_can_edit(),
+                        w.get_duck_can_edit_workers(),
+                    ) {
+                        (true, true, _) => navigation::SETTINGS_FOCUS,
+                        (true, false, true) => navigation::SETTINGS_FOCUS + 5,
+                        (true, false, false) => 7,
+                        // Focus goes back to the replay on show, so Steer
+                        // doesn't stay lit once its settings close.
+                        (false, _, _) if w.get_training_preview_mode() == 2 => 5,
+                        (false, _, _) => 4,
+                    },
+                );
+            }
+            "training.duck.stop_button" => {
+                if !matches!(view.state, State::Running | State::Paused) {
+                    view.stop_armed_until = None;
+                } else if view
+                    .stop_armed_until
+                    .is_some_and(|until| Instant::now() < until)
+                {
+                    view.stop_armed_until = None;
+                    self.sender.send(Command::Stop).map_err(|e| e.to_string())?;
+                    view.state = State::Stopping;
+                } else {
+                    view.stop_armed_until = Some(Instant::now() + STOP_CONFIRM_WINDOW);
+                }
             }
             "training.pause" => {
                 self.sender
@@ -328,6 +419,7 @@ impl Client {
                 view.state = State::Pausing;
             }
             "training.stop" => {
+                view.stop_armed_until = None;
                 self.sender.send(Command::Stop).map_err(|e| e.to_string())?;
                 view.state = State::Stopping;
             }
@@ -344,19 +436,23 @@ impl Client {
                 else {
                     return Err(format!("Unknown training control {id}"));
                 };
-                let directory = view
-                    .directory
-                    .as_deref()
-                    .ok_or("The run is still opening")?;
                 let direction = if id.ends_with("previous") { -1 } else { 1 };
-                let mut accepted = None;
-                let generation = Trainer::modify_edit(directory, |config| {
-                    adjust(config, field, direction);
-                    accepted = Some(config.clone());
-                    Ok(())
-                })?;
-                view.pending = accepted.map(|config| (config, generation));
-                view.error.clear();
+                if field == 5 {
+                    view.adjust_workers(w, direction)?;
+                } else {
+                    let directory = view
+                        .directory
+                        .as_deref()
+                        .ok_or("The run is still opening")?;
+                    let mut accepted = None;
+                    let generation = Trainer::modify_edit(directory, |config| {
+                        adjust(config, field, direction);
+                        accepted = Some(config.clone());
+                        Ok(())
+                    })?;
+                    view.pending = accepted.map(|config| (config, generation));
+                    view.error.clear();
+                }
             }
         }
         view.publish(w);
@@ -374,7 +470,9 @@ impl View {
             directory: None,
             state: State::Starting,
             config: TrainerConfig::default(),
+            scored_config: None,
             pending: None,
+            live_workers_override: None,
             generation: 0,
             completed: 0,
             history: vec![],
@@ -391,6 +489,17 @@ impl View {
             follow_after_inspection: true,
             workers: None,
             last_progress: String::new(),
+            last_phase: None,
+            last_champion_gen: None,
+            last_elapsed_seconds: 0.0,
+            last_mutation: None,
+            last_curriculum_tier: None,
+            champ_tier_baseline: None,
+            stop_armed_until: None,
+            system_history: VecDeque::with_capacity(SYSTEM_HISTORY_LEN),
+            last_system_sample: None,
+            last_system_key: String::new(),
+            last_sparkline_key: (0, 0, None),
             previous: Instant::now(),
             error: String::new(),
         }
@@ -401,7 +510,9 @@ impl View {
         self.directory = None;
         self.state = State::Starting;
         self.config = config;
+        self.scored_config = None;
         self.pending = None;
+        self.live_workers_override = None;
         self.generation = 0;
         self.completed = 0;
         self.history.clear();
@@ -417,6 +528,32 @@ impl View {
         self.fraction = 0.;
         self.workers = None;
         self.last_progress.clear();
+        self.last_phase = None;
+        self.last_champion_gen = None;
+        self.last_elapsed_seconds = 0.0;
+        self.last_mutation = None;
+        self.last_curriculum_tier = None;
+        self.champ_tier_baseline = None;
+        self.stop_armed_until = None;
+        self.system_history.clear();
+        self.last_system_sample = None;
+        self.last_system_key.clear();
+        self.last_sparkline_key = (0, 0, None);
+        w.set_duck_can_edit_workers(false);
+        w.set_duck_is_2d(is_2d_config(&self.config));
+        w.set_duck_stop_armed(false);
+        w.set_duck_phase_badge("".into());
+        w.set_duck_phase_tone(0);
+        w.set_duck_curriculum_badge("".into());
+        w.set_duck_system_visible(false);
+        w.set_duck_system_cpu(0.0);
+        w.set_duck_system_target(-1.0);
+        w.set_duck_system_tone(0);
+        w.set_duck_system_cpu_label("".into());
+        w.set_duck_system_workers_label("".into());
+        w.set_duck_system_health_label("".into());
+        w.set_duck_system_badge("".into());
+        w.set_duck_system_sparkline(Default::default());
         w.set_duck_review_playing(false);
         w.set_duck_compare(false);
         w.set_duck_inspect(-1);
@@ -440,6 +577,88 @@ impl View {
         self.history = history.iter().map(Trend::new).collect();
     }
 
+    fn displayed_worker_config(&self) -> WorkerConfig {
+        if let Some((wc, _)) = self.live_workers_override {
+            wc
+        } else if let Some((pending, _)) = &self.pending {
+            pending.worker_config()
+        } else {
+            self.config.worker_config()
+        }
+    }
+
+    fn adjust_workers(&mut self, w: &MainWindow, direction: i32) -> Result<(), String> {
+        let next_wc = step_worker_config(self.displayed_worker_config(), direction);
+        let live_running = matches!(
+            self.state,
+            State::Starting | State::Running | State::Pausing | State::Stopping
+        );
+        let can_persist = matches!(self.state, State::Running | State::Pausing | State::Paused)
+            && self.generation < self.config.generations;
+        if can_persist {
+            let directory = self
+                .directory
+                .as_deref()
+                .ok_or("The run is still opening")?;
+            let mut accepted = None;
+            match Trainer::try_modify_edit(directory, |config| {
+                apply_worker_config(config, next_wc);
+                accepted = Some(config.clone());
+                Ok(())
+            })? {
+                EditOutcome::Scheduled(generation) => {
+                    self.pending = accepted.map(|config| (config, generation));
+                    self.live_workers_override = live_running.then_some((next_wc, generation));
+                }
+                EditOutcome::NoFutureGeneration if live_running && self.workers.is_some() => {
+                    // The final generation was already reserved in `active-generation.json`;
+                    // still apply the throttle live without writing a future edit.
+                    self.live_workers_override = Some((next_wc, u32::MAX));
+                }
+                EditOutcome::NoFutureGeneration => {
+                    return Err("Completed run cannot accept edits".into());
+                }
+            }
+        } else if live_running && self.workers.is_some() {
+            self.live_workers_override = Some((next_wc, u32::MAX));
+        } else {
+            return Err("Workers cannot be changed while this run is inactive".into());
+        }
+        if let Some(workers) = self.workers.clone() {
+            workers.configure(next_wc).map_err(|e| e.to_string())?;
+            self.last_system_key.clear();
+            self.worker_status(w);
+        }
+        self.error.clear();
+        Ok(())
+    }
+
+    fn apply_summary(&mut self, record: &GenerationSummary) {
+        self.scored_config = Some(record.config.clone());
+        self.last_phase = Some(record.phase);
+        self.last_champion_gen = Some(record.champion.generation);
+        self.last_elapsed_seconds = record.elapsed_seconds;
+        self.last_mutation = Some(record.mutation);
+        if let Some(grad) = &record.curriculum_graduation {
+            self.last_curriculum_tier = Some(grad.to_tier);
+            self.champ_tier_baseline = Some((
+                grad.to_tier,
+                record.config.cases_per_generation,
+                grad.rebaselined.worse.exits,
+            ));
+        } else if let Some(tier) = record.curriculum_tier {
+            self.last_curriculum_tier = Some(tier);
+            self.champ_tier_baseline = Some((
+                tier,
+                record.config.cases_per_generation,
+                record.champion.fitness.worse.exits,
+            ));
+        } else {
+            self.last_curriculum_tier = None;
+            self.champ_tier_baseline = None;
+        }
+    }
+
     fn event(&mut self, w: &MainWindow, event: Event) {
         match event {
             Event::Opened {
@@ -457,12 +676,27 @@ impl View {
                 self.completed = completed;
                 self.generation = completed;
                 self.pending = pending;
+                if let Some(last) = history.last() {
+                    self.id = last.run_id.clone();
+                    self.rate = last.episodes_per_second;
+                    self.best_terms = Some(last.best_terms);
+                    self.apply_summary(last);
+                    w.set_duck_door_exits(door_caption(last).into());
+                }
                 self.set_history(history);
             }
             Event::Scoring(generation, config, workers, visits) => {
                 self.live_visits = Some(visits);
+                if let Some((override_wc, effective_gen)) = self.live_workers_override {
+                    if generation < effective_gen {
+                        let _ = workers.configure(override_wc);
+                    } else {
+                        self.live_workers_override = None;
+                    }
+                }
                 self.workers = Some(workers);
                 self.last_progress.clear();
+                self.last_system_key.clear();
                 if !matches!(self.state, State::Pausing | State::Stopping) {
                     self.state = State::Running;
                 }
@@ -470,17 +704,29 @@ impl View {
                 if self.pending.as_ref().is_some_and(|p| p.1 <= generation) {
                     self.pending = None;
                 }
+                self.last_curriculum_tier = if config.auto_curriculum {
+                    config
+                        .case_mix
+                        .first()
+                        .and_then(|p| p.tier_2d())
+                        .or(self.last_curriculum_tier)
+                } else {
+                    None
+                };
                 self.config = config;
             }
             Event::Finished(generation) => {
                 let record = generation.summary();
-                self.workers = None;
+                // Retain `self.workers` across consecutive generations so live
+                // Workers edits between Finished and the next Scoring still
+                // reach the pool immediately.
                 self.live_visits = None;
                 w.set_duck_door_exits(door_caption(record).into());
                 self.id = record.run_id.clone();
                 self.completed = record.generation;
                 self.generation = record.generation;
                 self.rate = record.episodes_per_second;
+                self.apply_summary(record);
                 if self
                     .history
                     .last()
@@ -501,24 +747,34 @@ impl View {
                 self.state = State::Failed;
                 self.error = error;
             }
-            Event::Paused => self.state = State::Paused,
+            Event::Paused => {
+                self.state = State::Paused;
+                self.workers = None;
+                self.live_workers_override = None;
+            }
             Event::Stopped | Event::Complete => {
                 self.state = if matches!(event, Event::Complete) {
                     State::Completed
                 } else {
                     State::Stopped
                 };
+                self.workers = None;
+                self.live_workers_override = None;
+                self.stop_armed_until = None;
                 self.pending_step = false;
                 w.set_duck_review_playing(false);
             }
             Event::Failed(error) => {
                 self.state = State::Failed;
+                self.workers = None;
+                self.live_workers_override = None;
+                self.stop_armed_until = None;
                 self.error = error;
             }
         }
     }
 
-    fn publish(&self, w: &MainWindow) {
+    fn publish(&mut self, w: &MainWindow) {
         w.set_training_has_job(true);
         w.set_training_run_id(self.id.as_str().into());
         let busy = matches!(
@@ -530,15 +786,28 @@ impl View {
         w.set_training_status_code(self.state.code().into());
         w.set_training_can_start(!busy);
         w.set_training_can_pause(self.state == State::Running);
-        w.set_duck_can_edit(
-            matches!(self.state, State::Running | State::Paused)
-                && self.generation < self.config.generations,
+        let can_edit = matches!(self.state, State::Running | State::Paused)
+            && self.generation < self.config.generations;
+        w.set_duck_can_edit(can_edit);
+        w.set_duck_can_edit_workers(
+            can_edit
+                || (matches!(self.state, State::Running | State::Pausing)
+                    && self.workers.is_some()),
         );
         w.set_training_can_resume(
             matches!(self.state, State::Paused | State::Stopped)
                 && self.completed < self.config.generations,
         );
-        w.set_training_can_stop(matches!(self.state, State::Running | State::Paused));
+        let can_stop = matches!(self.state, State::Running | State::Paused);
+        w.set_training_can_stop(can_stop);
+        w.set_duck_stop_armed(
+            can_stop
+                && self
+                    .stop_armed_until
+                    .is_some_and(|until| Instant::now() < until),
+        );
+        let score_cfg = self.scored_config.as_ref().unwrap_or(&self.config);
+        w.set_duck_is_2d(is_2d_config(score_cfg));
         w.set_training_error(self.error.as_str().into());
         w.set_training_launcher_label(
             if busy {
@@ -551,11 +820,30 @@ impl View {
         w.set_training_progress(self.completed as f32 / self.config.generations.max(1) as f32);
         w.set_training_progress_label(
             format!(
-                "Generation {} / {}   ·   Population {}   ·   Seed {}",
+                "Generation {} / {} · Pop {} · Seed {}",
                 self.generation, self.config.generations, self.config.population, self.config.seed
             )
             .into(),
         );
+        let (phase_label, phase_tone) = phase_badge(
+            self.last_phase,
+            self.completed,
+            self.last_champion_gen,
+            self.last_elapsed_seconds,
+            self.last_mutation,
+            score_cfg,
+        );
+        w.set_duck_phase_badge(phase_label.into());
+        w.set_duck_phase_tone(phase_tone);
+        w.set_duck_curriculum_badge(
+            curriculum_badge(
+                &self.config,
+                self.last_curriculum_tier,
+                self.champ_tier_baseline,
+            )
+            .into(),
+        );
+        let displayed_wc = self.displayed_worker_config();
         if self.workers.is_none() {
             w.set_training_worker_status(
                 if matches!(
@@ -573,6 +861,35 @@ impl View {
                 }
                 .into(),
             );
+            if !busy {
+                if matches!(self.state, State::Watching | State::Failed)
+                    || self.system_history.is_empty()
+                {
+                    w.set_duck_system_visible(false);
+                } else {
+                    let target_pct = match displayed_wc {
+                        WorkerConfig::Auto {
+                            target_cpu_percent, ..
+                        } => Some(target_cpu_percent),
+                        WorkerConfig::Fixed { .. } => None,
+                    };
+                    w.set_duck_system_visible(true);
+                    w.set_duck_system_cpu(0.0);
+                    w.set_duck_system_target(target_pct.map_or(-1.0, |p| f32::from(p) / 100.0));
+                    w.set_duck_system_tone(0);
+                    w.set_duck_system_cpu_label("Workers idle".into());
+                    w.set_duck_system_workers_label(
+                        format!(
+                            "Idle · {}",
+                            crate::training_controls::worker_label(displayed_wc)
+                        )
+                        .into(),
+                    );
+                    w.set_duck_system_health_label("".into());
+                    self.render_sparkline(w, target_pct, false);
+                }
+                w.set_duck_system_badge("".into());
+            }
         }
         let config = self.pending.as_ref().map(|p| &p.0).unwrap_or(&self.config);
         w.set_duck_edit_status(
@@ -603,6 +920,7 @@ impl View {
             format!("{:.3}", config.sigma).into(),
             config.tournament.to_string().into(),
             mix_label(config).into(),
+            crate::training_controls::worker_label(displayed_wc).into(),
         ])));
         w.set_training_snapshot(serde_json::json!({
             "state": self.state.code(), "run_id": self.id, "run_dir": self.directory, "generation": self.generation,
@@ -613,7 +931,13 @@ impl View {
     }
 
     fn chart(&self, w: &MainWindow) {
-        let index = w.get_duck_term().clamp(0, TERM_NAMES.len() as i32 - 1) as usize;
+        let score_cfg = self.scored_config.as_ref().unwrap_or(&self.config);
+        let names = if is_2d_config(score_cfg) {
+            &TERM_NAMES_2D
+        } else {
+            &TERM_NAMES_1D
+        };
+        let index = w.get_duck_term().clamp(0, names.len() as i32 - 1) as usize;
         let (width, height) = self.plot_size.get();
         let plot = plot::plot(&self.history, index, width);
         let fraction = |v: f64| {
@@ -670,7 +994,7 @@ impl View {
             )
             .into(),
         );
-        let terms: Vec<_> = TERM_NAMES
+        let terms: Vec<_> = names
             .iter()
             .enumerate()
             .map(|(i, name)| {
@@ -695,18 +1019,248 @@ impl View {
     }
 
     fn worker_status(&mut self, w: &MainWindow) {
-        if let Some(workers) = &self.workers {
-            let s = workers.snapshot();
-            // A generation runs its training visits, then any robust check.
-            let progress = format!(
-                "{}/{} visits · {} active workers · {:.1} episodes/s",
-                s.batch_completed, s.batch_size, s.active, s.episodes_per_second
-            );
-            if self.last_progress != progress {
-                w.set_training_worker_status(progress.as_str().into());
-                self.last_progress = progress;
-            }
+        let Some(workers) = self.workers.clone() else {
+            return;
+        };
+        let s = workers.snapshot();
+        // A generation runs its training visits, then any robust check.
+        let progress = format!(
+            "{}/{} visits · {} active workers · {:.1} episodes/s",
+            s.batch_completed, s.batch_size, s.active, s.episodes_per_second
+        );
+        if self.last_progress != progress {
+            w.set_training_worker_status(progress.as_str().into());
+            self.last_progress = progress;
         }
+        self.publish_system(w, &s);
+    }
+
+    fn render_sparkline(&mut self, w: &MainWindow, target_pct: Option<u8>, force: bool) {
+        let scale = slint::ComponentHandle::window(w).scale_factor();
+        let (log_w, log_h) = if w.get_duck_xl() {
+            (148.0, 34.0)
+        } else {
+            (114.0, 28.0)
+        };
+        let spark_w = (log_w * scale).round().max(4.0) as u32;
+        let spark_h = (log_h * scale).round().max(4.0) as u32;
+        let spark_key = (spark_w, spark_h, target_pct);
+        if force || self.last_sparkline_key != spark_key {
+            self.last_sparkline_key = spark_key;
+            let samples: Vec<_> = self.system_history.iter().copied().collect();
+            let target_frac = target_pct.map(|p| f32::from(p) / 100.0);
+            w.set_duck_system_sparkline(slint::Image::from_rgba8(plot::system_sparkline(
+                &samples,
+                target_frac,
+                spark_w,
+                spark_h,
+                scale,
+            )));
+        }
+    }
+
+    fn publish_system(&mut self, w: &MainWindow, s: &WorkerSnapshot) {
+        let target_pct = match s.config {
+            WorkerConfig::Auto {
+                target_cpu_percent, ..
+            } => Some(target_cpu_percent),
+            WorkerConfig::Fixed { .. } => None,
+        };
+        let cpu_frac = s
+            .machine_cpu_percent
+            .map(|p| (p as f32 / 100.0).clamp(0.0, 1.0));
+        let worker_frac = (s.active as f32 / s.capacity.max(1) as f32).clamp(0.0, 1.0);
+        let sampled_new = self
+            .last_system_sample
+            .is_none_or(|last| last.elapsed() >= SYSTEM_SAMPLE_PERIOD);
+        if sampled_new {
+            if self.system_history.len() >= SYSTEM_HISTORY_LEN {
+                self.system_history.pop_front();
+            }
+            self.system_history.push_back((cpu_frac, worker_frac));
+            self.last_system_sample = Some(Instant::now());
+        }
+        self.render_sparkline(w, target_pct, sampled_new);
+        let tone = match s.machine_cpu_percent {
+            Some(p) if p >= 90.0 => 2,
+            Some(p) if p >= 75.0 => 1,
+            _ => 0,
+        };
+        let cpu_bar = (cpu_frac.unwrap_or(0.0) * 100.0).round() as u8;
+        let cpu_label = match s.machine_cpu_percent {
+            Some(p) => format!("CPU {p:.0}%"),
+            None => "CPU —".into(),
+        };
+        let workers_label = format!(
+            "W {}/{} · {}",
+            s.active,
+            s.capacity,
+            crate::training_controls::worker_label(s.config)
+        );
+        let health_label = format_system_health(s.system);
+        let badge = format_system_badge(s);
+        let key = format!(
+            "{cpu_bar}|{tone}|{target_pct:?}|{cpu_label}|{workers_label}|{health_label}|{badge}"
+        );
+        if self.last_system_key != key {
+            self.last_system_key = key;
+            w.set_duck_system_visible(true);
+            w.set_duck_system_cpu(cpu_frac.unwrap_or(0.0));
+            w.set_duck_system_target(target_pct.map_or(-1.0, |p| f32::from(p) / 100.0));
+            w.set_duck_system_tone(tone);
+            w.set_duck_system_cpu_label(cpu_label.into());
+            w.set_duck_system_workers_label(workers_label.into());
+            w.set_duck_system_health_label(health_label.into());
+            w.set_duck_system_badge(badge.into());
+        }
+    }
+}
+
+fn is_2d_config(config: &TrainerConfig) -> bool {
+    config.auto_curriculum
+        || (!config.case_mix.is_empty() && config.case_mix.iter().all(|p| p.is_2d()))
+}
+
+fn short_tier_name(tier: u8) -> &'static str {
+    match tier {
+        0 => "Steps",
+        1 => "Overhangs",
+        2 => "Forks",
+        3 => "Parkour 2D",
+        _ => "Dense 2D",
+    }
+}
+
+fn format_gen_pace(seconds: f64) -> String {
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return String::new();
+    }
+    if seconds < 10.0 {
+        format!("{seconds:.1}s/gen")
+    } else if seconds < 120.0 {
+        format!("{seconds:.0}s/gen")
+    } else {
+        let total = seconds.round() as u64;
+        format!("{}m{:02}s/gen", total / 60, total % 60)
+    }
+}
+
+fn phase_badge(
+    phase: Option<Phase>,
+    completed: u32,
+    champion_gen: Option<u32>,
+    elapsed_seconds: f64,
+    mutation: Option<Mutation>,
+    config: &TrainerConfig,
+) -> (String, i32) {
+    let (Some(phase), true) = (phase, completed > 0) else {
+        return (String::new(), 0);
+    };
+    let stale = completed.saturating_sub(champion_gen.unwrap_or(completed));
+    let pace = format_gen_pace(elapsed_seconds);
+    let raised_mut = mutation.filter(|m| m.perturbations > config.perturbations);
+    let mut parts = Vec::with_capacity(3);
+    let tone = match phase {
+        Phase::Normal => {
+            if stale == 0 {
+                parts.push("New champ".into());
+            } else {
+                parts.push(format!("Normal · +{stale}g"));
+            }
+            0
+        }
+        Phase::Plateau => {
+            parts.push(format!("Plateau {stale}g"));
+            if let Some(m) = raised_mut {
+                parts.push(format!("mut {}", m.perturbations));
+            }
+            1
+        }
+        Phase::Stuck => {
+            parts.push(format!("Stuck {stale}g"));
+            if let Some(m) = raised_mut {
+                parts.push(format!("mut {}", m.perturbations));
+            }
+            2
+        }
+        Phase::Recovery => {
+            parts.push("Recovery".into());
+            3
+        }
+    };
+    if !pace.is_empty() {
+        parts.push(pace);
+    }
+    (parts.join(" · "), tone)
+}
+
+fn curriculum_badge(
+    config: &TrainerConfig,
+    active_tier: Option<u8>,
+    baseline: Option<(u8, usize, u32)>,
+) -> String {
+    let max_tier = (Pattern::CURRICULUM_2D.len() - 1) as u8;
+    if config.auto_curriculum {
+        let tier = active_tier
+            .or_else(|| config.case_mix.first().and_then(|p| p.tier_2d()))
+            .unwrap_or(0)
+            .min(max_tier);
+        let name = short_tier_name(tier);
+        if tier >= max_tier {
+            return format!("2D Auto · T{tier} {name} (max)");
+        }
+        if let Some((base_tier, base_cases, champ_worse_exits)) = baseline
+            && base_tier == tier
+            && base_cases == config.cases_per_generation
+        {
+            let threshold = (config.cases_per_generation * 3).div_ceil(4) as u32;
+            return format!(
+                "2D Auto · T{tier} {name} ({}/{threshold}→T{})",
+                champ_worse_exits.min(threshold),
+                tier + 1
+            );
+        }
+        return format!("2D Auto · T{tier} {name}");
+    }
+    if is_2d_config(config) {
+        if config.case_mix.len() == 1
+            && let Some(tier) = config.case_mix[0].tier_2d()
+        {
+            return format!("2D · T{tier} {}", short_tier_name(tier));
+        }
+        return "2D · Custom".into();
+    }
+    String::new()
+}
+
+fn format_system_health(sys: SystemMetrics) -> String {
+    let mut parts = Vec::with_capacity(3);
+    if let Some(load) = sys.load_1m {
+        parts.push(format!("L {load:.1}"));
+    }
+    if let Some(used_mib) = sys.mem_used_mib {
+        if used_mib >= 1024 {
+            parts.push(format!("{:.1}G", used_mib as f64 / 1024.0));
+        } else {
+            parts.push(format!("{used_mib}M"));
+        }
+    }
+    if let Some(temp) = sys.temp_celsius {
+        parts.push(format!("{temp:.0}°C"));
+    }
+    parts.join(" · ")
+}
+
+fn format_system_badge(s: &WorkerSnapshot) -> String {
+    match (s.machine_cpu_percent, s.system.temp_celsius) {
+        (Some(cpu), Some(temp)) => {
+            format!(
+                "CPU {cpu:.0}% · W {}/{} · {temp:.0}°C",
+                s.active, s.capacity
+            )
+        }
+        (Some(cpu), None) => format!("CPU {cpu:.0}% · W {}/{}", s.active, s.capacity),
+        (None, _) => format!("W {}/{}", s.active, s.capacity),
     }
 }
 
@@ -715,6 +1269,7 @@ impl View {
 fn door_caption(record: &GenerationSummary) -> String {
     let [left, right] = record.door_exits;
     let worse = record.champion.fitness.worse;
+    let is_2d = is_2d_config(&record.config);
     let complete_batch = worse.exits > 0
         && worse.exits >= record.config.cases_per_generation as u32
         && (worse.crossings == 0 || worse.crossings == worse.exits * 3)
@@ -724,9 +1279,19 @@ fn door_caption(record: &GenerationSummary) -> String {
     let score = if complete_batch {
         format!("{} exits, {} tick score", worse.exits, worse.ticks)
     } else if worse.crossings == 0 {
-        format!("{} exits, {} gaps", worse.exits, worse.gaps)
+        format!(
+            "{} exits, {} {}",
+            worse.exits,
+            worse.gaps,
+            if is_2d { "hops" } else { "gaps" }
+        )
     } else {
-        format!("{} exits, {} crossings", worse.exits, worse.crossings)
+        format!(
+            "{} exits, {} {}",
+            worse.exits,
+            worse.crossings,
+            if is_2d { "waypoints" } else { "crossings" }
+        )
     };
     format!(
         "Exits L {}/{} · R {}/{} · Champ G{}: {score}",
@@ -793,7 +1358,7 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32) {
             )
         }
         3 => config.tournament = next(config.tournament, &[1, 2, 3, 4, 6, 8], direction),
-        _ => {
+        4 => {
             // Choices: 0 = All 1D, 1..=PATTERNS.len() = single pattern, last = 2D Auto Curriculum.
             let auto_index = PATTERNS.len() as i32 + 1;
             let total = auto_index + 1;
@@ -820,6 +1385,50 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32) {
                 };
             }
         }
+        _ => {
+            let next_wc = step_worker_config(config.worker_config(), direction);
+            apply_worker_config(config, next_wc);
+        }
+    }
+}
+
+fn worker_order(config: WorkerConfig) -> (u8, usize) {
+    match config {
+        WorkerConfig::Auto {
+            target_cpu_percent, ..
+        } => (0, usize::from(target_cpu_percent)),
+        WorkerConfig::Fixed { workers } => (1, workers),
+    }
+}
+
+fn step_worker_config(current: WorkerConfig, direction: i32) -> WorkerConfig {
+    let options = crate::training_controls::worker_options();
+    let key = worker_order(current);
+    if direction > 0 {
+        *options
+            .iter()
+            .find(|c| worker_order(**c) > key)
+            .unwrap_or(&options[0])
+    } else {
+        *options
+            .iter()
+            .rev()
+            .find(|c| worker_order(**c) < key)
+            .unwrap_or(options.last().unwrap())
+    }
+}
+
+fn apply_worker_config(config: &mut TrainerConfig, wc: WorkerConfig) {
+    match wc {
+        WorkerConfig::Auto {
+            target_cpu_percent, ..
+        } => {
+            config.workers = 0;
+            config.target_cpu_percent = target_cpu_percent;
+        }
+        WorkerConfig::Fixed { workers } => {
+            config.workers = workers;
+        }
     }
 }
 
@@ -830,6 +1439,7 @@ mod tests {
         duck_recipe::{Fitness, Score},
         trainer::{Champion, Phase},
     };
+    use slint::{ComponentHandle, Model};
 
     fn summary_with_worse(worse: Score, door_exits: [[u32; 2]; 2]) -> GenerationSummary {
         let config = TrainerConfig::default();
@@ -931,6 +1541,656 @@ mod tests {
         assert_eq!(
             door_caption(&partial_2d),
             "Exits L 3/4 · R 4/4 · Champ G7: 3 exits, 1 gaps"
+        );
+
+        let mut summary_2d_hops = summary_with_worse(
+            Score {
+                exits: 2,
+                crossings: 0,
+                gaps: 4,
+                ticks: 18_000,
+                ..Default::default()
+            },
+            [[2, 4], [3, 4]],
+        );
+        summary_2d_hops.config = TrainerConfig::curriculum_2d();
+        assert_eq!(
+            door_caption(&summary_2d_hops),
+            "Exits L 2/4 · R 3/4 · Champ G7: 2 exits, 4 hops"
+        );
+
+        let mut summary_2d_waypoints = summary_with_worse(
+            Score {
+                exits: 2,
+                crossings: 6,
+                gaps: 2,
+                ticks: 18_000,
+                ..Default::default()
+            },
+            [[2, 4], [3, 4]],
+        );
+        summary_2d_waypoints.config = TrainerConfig::curriculum_2d();
+        assert_eq!(
+            door_caption(&summary_2d_waypoints),
+            "Exits L 2/4 · R 3/4 · Champ G7: 2 exits, 6 waypoints"
+        );
+    }
+
+    #[test]
+    fn phase_and_curriculum_badges_reflect_training_progress_and_pace() {
+        let cfg = TrainerConfig::default();
+        assert_eq!(
+            phase_badge(Some(Phase::Normal), 10, Some(10), 4.25, None, &cfg),
+            ("New champ · 4.2s/gen".into(), 0)
+        );
+        assert_eq!(
+            phase_badge(Some(Phase::Normal), 13, Some(10), 18.4, None, &cfg),
+            ("Normal · +3g · 18s/gen".into(), 0)
+        );
+        let raised = Mutation {
+            perturbations: 500,
+            resets: 2,
+            sigma: 0.08,
+        };
+        assert_eq!(
+            phase_badge(Some(Phase::Stuck), 33, Some(10), 125.0, Some(raised), &cfg),
+            ("Stuck 23g · mut 500 · 2m05s/gen".into(), 2)
+        );
+        assert_eq!(
+            phase_badge(Some(Phase::Recovery), 34, Some(34), 17.0, None, &cfg),
+            ("Recovery · 17s/gen".into(), 3)
+        );
+        assert_eq!(curriculum_badge(&cfg, None, None), "");
+
+        let auto_2d = TrainerConfig::curriculum_2d();
+        assert_eq!(
+            curriculum_badge(&auto_2d, Some(0), None),
+            "2D Auto · T0 Steps"
+        );
+        assert_eq!(
+            curriculum_badge(&auto_2d, Some(0), Some((0, 4, 2))),
+            "2D Auto · T0 Steps (2/3→T1)"
+        );
+        // Mismatched tier or case count suppresses stale exit progress.
+        assert_eq!(
+            curriculum_badge(&auto_2d, Some(1), Some((0, 4, 3))),
+            "2D Auto · T1 Overhangs"
+        );
+        assert_eq!(
+            curriculum_badge(&auto_2d, Some(0), Some((0, 2, 2))),
+            "2D Auto · T0 Steps"
+        );
+        assert_eq!(
+            curriculum_badge(&auto_2d, Some(4), Some((4, 4, 4))),
+            "2D Auto · T4 Dense 2D (max)"
+        );
+    }
+
+    #[test]
+    fn custom_worker_targets_step_to_nearest_preset_in_both_directions() {
+        let auto = |p| WorkerConfig::Auto {
+            target_cpu_percent: p,
+            max_workers: 0,
+        };
+        let fixed = |w| WorkerConfig::Fixed { workers: w };
+        let max_fixed = *crate::training_controls::worker_options().last().unwrap();
+
+        assert_eq!(step_worker_config(auto(49), 1), auto(50));
+        assert_eq!(step_worker_config(auto(49), -1), max_fixed);
+        assert_eq!(step_worker_config(auto(60), 1), auto(75));
+        assert_eq!(step_worker_config(auto(60), -1), auto(50));
+        assert_eq!(step_worker_config(auto(80), 1), auto(90));
+        assert_eq!(step_worker_config(auto(80), -1), auto(75));
+        assert_eq!(step_worker_config(auto(95), 1), fixed(1));
+        assert_eq!(step_worker_config(auto(95), -1), auto(90));
+        assert_eq!(step_worker_config(fixed(1), -1), auto(90));
+        assert_eq!(step_worker_config(max_fixed, 1), auto(50));
+        if engine_agent::training_workers::available_workers() >= 4 {
+            assert_eq!(step_worker_config(fixed(3), 1), fixed(4));
+            assert_eq!(step_worker_config(fixed(3), -1), fixed(2));
+        }
+    }
+
+    #[test]
+    fn system_health_and_workers_steer_cycling_format_cleanly() {
+        assert_eq!(
+            format_system_health(SystemMetrics {
+                load_1m: Some(12.14),
+                mem_used_mib: Some(1740),
+                mem_total_mib: Some(32768),
+                temp_celsius: Some(77.2),
+            }),
+            "L 12.1 · 1.7G · 77°C"
+        );
+        assert_eq!(format_system_health(SystemMetrics::default()), "");
+
+        let mut cfg = TrainerConfig::default();
+        assert_eq!(
+            cfg.worker_config(),
+            WorkerConfig::Auto {
+                target_cpu_percent: 75,
+                max_workers: 0,
+            }
+        );
+        adjust(&mut cfg, 5, 1);
+        assert_eq!(cfg.workers, 0);
+        assert_eq!(cfg.target_cpu_percent, 90);
+        adjust(&mut cfg, 5, 1);
+        assert_eq!(cfg.workers, 1);
+        adjust(&mut cfg, 5, -1);
+        assert_eq!(cfg.workers, 0);
+        assert_eq!(cfg.target_cpu_percent, 90);
+        adjust(&mut cfg, 5, -1);
+        assert_eq!(cfg.workers, 0);
+        assert_eq!(cfg.target_cpu_percent, 75);
+        adjust(&mut cfg, 5, -1);
+        assert_eq!(cfg.workers, 0);
+        assert_eq!(cfg.target_cpu_percent, 50);
+    }
+
+    struct HeadlessPlatform;
+    impl slint::platform::Platform for HeadlessPlatform {
+        fn create_window_adapter(
+            &self,
+        ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            Ok(
+                slint::platform::software_renderer::MinimalSoftwareWindow::new(
+                    slint::platform::software_renderer::RepaintBufferType::ReusedBuffer,
+                ),
+            )
+        }
+    }
+
+    fn make_test_view() -> (MainWindow, View) {
+        let _ = slint::platform::set_platform(Box::new(HeadlessPlatform));
+        let w = MainWindow::new().unwrap();
+        let (_tx, rx) = mpsc::channel();
+        let view = View::new(rx, Rc::new(Cell::new((0., 0.))));
+        (w, view)
+    }
+
+    #[test]
+    fn live_workers_edit_reconciles_across_finished_to_scoring_and_on_final_generation() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("run-live-workers");
+        let cfg = TrainerConfig {
+            population: 2,
+            tournament: 2,
+            generations: 3,
+            cases_per_generation: 1,
+            workers: 0,
+            target_cpu_percent: 75,
+            ..TrainerConfig::default()
+        };
+        let mut trainer = Trainer::new(cfg.clone(), dir.clone()).unwrap();
+        let gen1 = trainer.run_generation().unwrap();
+        let pool = trainer.worker_control();
+        let (w, mut view) = make_test_view();
+        view.event(
+            &w,
+            Event::Opened {
+                path: dir.clone(),
+                config: cfg.clone(),
+                pending: None,
+                completed: 0,
+                history: vec![],
+            },
+        );
+        view.event(
+            &w,
+            Event::Scoring(1, cfg.clone(), pool.clone(), LatestVisit::default()),
+        );
+        view.event(&w, Event::Finished(Box::new(gen1)));
+        view.publish(&w);
+        assert!(view.workers.is_some(), "pool control retained across gens");
+
+        // Simulate trainer already reserving Gen 2 (with Auto 75%) before the UI
+        // processes Gen 2's Scoring event.
+        let mut gen2_started = false;
+        let gen2 = trainer
+            .run_generation_observed(
+                |g, _| {
+                    assert_eq!(g, 2);
+                    gen2_started = true;
+                    // User clicks Workers -> Auto 90% between Finished(1) and Scoring(2).
+                    view.adjust_workers(&w, 1).unwrap();
+                    assert_eq!(
+                        pool.snapshot().config,
+                        WorkerConfig::Auto {
+                            target_cpu_percent: 90,
+                            max_workers: 0,
+                        }
+                    );
+                },
+                |_| {},
+            )
+            .unwrap();
+        assert!(gen2_started);
+        assert_eq!(Trainer::read_config(&dir).unwrap().target_cpu_percent, 90);
+
+        // Even if Scoring(2) arrives with Gen 2's pre-edit Auto 75% config,
+        // reconciling re-applies Auto 90% immediately to the active pool.
+        pool.configure(cfg.worker_config()).unwrap();
+        view.event(
+            &w,
+            Event::Scoring(2, cfg.clone(), pool.clone(), LatestVisit::default()),
+        );
+        assert_eq!(
+            pool.snapshot().config,
+            WorkerConfig::Auto {
+                target_cpu_percent: 90,
+                max_workers: 0,
+            }
+        );
+
+        // Once Gen 3 (effective_generation) starts with Auto 90%, override clears.
+        let mut cfg90 = cfg.clone();
+        cfg90.target_cpu_percent = 90;
+        view.event(&w, Event::Finished(Box::new(gen2)));
+        view.event(
+            &w,
+            Event::Scoring(3, cfg90, pool.clone(), LatestVisit::default()),
+        );
+        view.publish(&w);
+        assert!(view.live_workers_override.is_none());
+        // On the final generation, general edits disable but Workers stays live-editable.
+        assert!(!w.get_duck_can_edit());
+        assert!(w.get_duck_can_edit_workers());
+        view.adjust_workers(&w, 1).unwrap();
+        view.publish(&w);
+        assert_eq!(pool.snapshot().config, WorkerConfig::Fixed { workers: 1 });
+        assert_eq!(w.get_duck_settings().row_data(5).unwrap(), "Fixed 1");
+    }
+
+    #[test]
+    fn curriculum_switch_keeps_completed_score_labels_and_suppresses_stale_exits() {
+        use engine_agent::trainer::CurriculumGraduation;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("run-b2");
+        let cfg_1d = TrainerConfig {
+            population: 2,
+            tournament: 2,
+            generations: 4,
+            cases_per_generation: 4,
+            workers: 1,
+            ..TrainerConfig::default()
+        };
+        let mut trainer = Trainer::new(cfg_1d.clone(), dir.clone()).unwrap();
+        let mut gen1 = trainer.run_generation().unwrap();
+        // Pretend Gen 1 on 1D Parkour scored 3 worse exits & 2 crossings.
+        let mut gen1_val = serde_json::to_value(&gen1).unwrap();
+        gen1_val["champion"]["fitness"]["worse"]["exits"] = 3.into();
+        gen1_val["champion"]["fitness"]["worse"]["crossings"] = 2.into();
+        gen1 = serde_json::from_value(gen1_val).unwrap();
+        let pool = trainer.worker_control();
+
+        let (w, mut view) = make_test_view();
+        view.reset(&w, cfg_1d.clone());
+        view.event(&w, Event::Finished(Box::new(gen1)));
+        view.publish(&w);
+        assert!(!w.get_duck_is_2d());
+        assert_eq!(w.get_duck_terms().row_data(1).unwrap().name, "Crossings");
+        assert!(w.get_duck_door_exits().contains("3 exits, 2 crossings"));
+
+        // Switch to 2D Auto on Gen 2 Scoring before any 2D generation completes.
+        let cfg_2d = TrainerConfig {
+            population: 2,
+            tournament: 2,
+            generations: 4,
+            cases_per_generation: 4,
+            workers: 1,
+            ..TrainerConfig::curriculum_2d()
+        };
+        view.event(
+            &w,
+            Event::Scoring(2, cfg_2d.clone(), pool.clone(), LatestVisit::default()),
+        );
+        view.publish(&w);
+        assert_eq!(w.get_duck_curriculum_badge(), "2D Auto · T0 Steps");
+        assert!(!w.get_duck_is_2d());
+        assert_eq!(w.get_duck_terms().row_data(1).unwrap().name, "Crossings");
+
+        // Completing a 2D generation flips labels and shows 2D exit progress.
+        let mut gen2_summary = summary_with_worse(
+            Score {
+                exits: 1,
+                crossings: 2,
+                ..Default::default()
+            },
+            [[1, 4], [2, 4]],
+        );
+        gen2_summary.generation = 2;
+        gen2_summary.config = cfg_2d.clone();
+        gen2_summary.curriculum_tier = Some(0);
+        view.apply_summary(&gen2_summary);
+        view.completed = 2;
+        view.config = cfg_2d.clone();
+        view.publish(&w);
+        assert!(w.get_duck_is_2d());
+        assert_eq!(w.get_duck_terms().row_data(1).unwrap().name, "Waypoints");
+        assert_eq!(w.get_duck_curriculum_badge(), "2D Auto · T0 Steps (1/3→T1)");
+
+        // Automatic graduation preserves the rebaselined exit count on T1.
+        let mut grad_summary = gen2_summary.clone();
+        grad_summary.generation = 3;
+        grad_summary.curriculum_graduation = Some(CurriculumGraduation {
+            from_tier: 0,
+            to_tier: 1,
+            rebaselined: Fitness {
+                worse: Score {
+                    exits: 2,
+                    ..Default::default()
+                },
+                better: Score {
+                    exits: 3,
+                    ..Default::default()
+                },
+            },
+        });
+        view.apply_summary(&grad_summary);
+        view.completed = 3;
+        view.publish(&w);
+        assert_eq!(
+            w.get_duck_curriculum_badge(),
+            "2D Auto · T1 Overhangs (2/3→T2)"
+        );
+    }
+
+    #[test]
+    fn system_monitor_tracks_tone_threshold_paused_target_and_stop_expiry() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("run-sys");
+        let cfg = TrainerConfig {
+            population: 2,
+            tournament: 2,
+            generations: 4,
+            cases_per_generation: 1,
+            workers: 0,
+            target_cpu_percent: 75,
+            ..TrainerConfig::default()
+        };
+        let _trainer = Trainer::new(cfg.clone(), dir.clone()).unwrap();
+        let (w, mut view) = make_test_view();
+        view.reset(&w, cfg.clone());
+        view.directory = Some(dir);
+        view.state = State::Running;
+
+        let mut snap = WorkerSnapshot {
+            config: cfg.worker_config(),
+            capacity: 16,
+            allowed: 12,
+            active: 12,
+            queued: 10,
+            machine_cpu_percent: Some(89.9),
+            system: SystemMetrics {
+                load_1m: Some(11.0),
+                mem_used_mib: Some(2048),
+                mem_total_mib: Some(32768),
+                temp_celsius: Some(74.0),
+            },
+            completed_episodes: 10,
+            batch_completed: 10,
+            batch_size: 20,
+            episodes_per_second: 40.0,
+        };
+        view.publish_system(&w, &snap);
+        assert_eq!(w.get_duck_system_cpu_label(), "CPU 90%");
+        assert_eq!(w.get_duck_system_tone(), 1);
+        assert!((w.get_duck_system_target() - 0.75).abs() < 1e-4);
+
+        // Crossing 90.0% must update tone from amber (1) to coral (2) even though
+        // the rounded display label stays "CPU 90%".
+        snap.machine_cpu_percent = Some(90.2);
+        view.publish_system(&w, &snap);
+        assert_eq!(w.get_duck_system_cpu_label(), "CPU 90%");
+        assert_eq!(w.get_duck_system_tone(), 2);
+
+        // Pausing clears stale host health, labels workers idle, and tracks
+        // Workers edits on the target guide.
+        view.event(&w, Event::Paused);
+        view.publish(&w);
+        assert_eq!(w.get_duck_system_cpu_label(), "Workers idle");
+        assert_eq!(w.get_duck_system_health_label(), "");
+        assert!((w.get_duck_system_target() - 0.75).abs() < 1e-4);
+        // Step Auto 75% -> Auto 90% -> Fixed 1 while paused.
+        view.adjust_workers(&w, 1).unwrap();
+        view.adjust_workers(&w, 1).unwrap();
+        view.publish(&w);
+        assert_eq!(w.get_duck_system_target(), -1.0);
+        assert_eq!(w.get_duck_system_workers_label(), "Idle · Fixed 1");
+
+        // Stop confirmation expires cleanly once its deadline passes.
+        view.stop_armed_until = Some(Instant::now() + Duration::from_secs(3));
+        view.publish(&w);
+        assert!(w.get_duck_stop_armed());
+        view.stop_armed_until = Some(Instant::now() - Duration::from_millis(1));
+        view.publish(&w);
+        assert!(!w.get_duck_stop_armed());
+    }
+
+    #[test]
+    fn failed_workers_save_returns_error_and_does_not_override_later_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("run-lock-fail");
+        let cfg = TrainerConfig {
+            population: 2,
+            tournament: 2,
+            generations: 5,
+            cases_per_generation: 1,
+            workers: 0,
+            target_cpu_percent: 75,
+            ..TrainerConfig::default()
+        };
+        let trainer = Trainer::new(cfg.clone(), dir.clone()).unwrap();
+        let pool = trainer.worker_control();
+        let (w, mut view) = make_test_view();
+        view.event(
+            &w,
+            Event::Opened {
+                path: dir.clone(),
+                config: cfg.clone(),
+                pending: None,
+                completed: 0,
+                history: vec![],
+            },
+        );
+        view.event(
+            &w,
+            Event::Scoring(1, cfg.clone(), pool.clone(), LatestVisit::default()),
+        );
+        view.publish(&w);
+
+        // Sabotage `edit.lock` with a directory so persistence fails with an I/O error.
+        let lock_path = dir.join("edit.lock");
+        let _ = std::fs::remove_file(&lock_path);
+        std::fs::create_dir(&lock_path).unwrap();
+        assert!(view.adjust_workers(&w, 1).is_err());
+        assert!(view.live_workers_override.is_none());
+        assert_eq!(pool.snapshot().config, cfg.worker_config());
+        assert_eq!(Trainer::read_config(&dir).unwrap().target_cpu_percent, 75);
+
+        // Restore `edit.lock`, persist an external 60% target, and verify
+        // Scoring(2) uses 60% rather than being clobbered by the failed 90% edit.
+        std::fs::remove_dir(&lock_path).unwrap();
+        Trainer::modify_edit(&dir, |c| {
+            c.target_cpu_percent = 60;
+            Ok(())
+        })
+        .unwrap();
+        let mut cfg60 = cfg.clone();
+        cfg60.target_cpu_percent = 60;
+        pool.configure(cfg60.worker_config()).unwrap();
+        view.event(
+            &w,
+            Event::Scoring(2, cfg60.clone(), pool.clone(), LatestVisit::default()),
+        );
+        assert_eq!(pool.snapshot().config, cfg60.worker_config());
+    }
+
+    #[test]
+    fn workers_edit_during_pausing_persists_across_pause_and_resume() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("run-pausing-workers");
+        let cfg = TrainerConfig {
+            population: 2,
+            tournament: 2,
+            generations: 5,
+            cases_per_generation: 1,
+            workers: 0,
+            target_cpu_percent: 75,
+            ..TrainerConfig::default()
+        };
+        let mut trainer = Trainer::new(cfg.clone(), dir.clone()).unwrap();
+        let pool = trainer.worker_control();
+        let (w, mut view) = make_test_view();
+        view.event(
+            &w,
+            Event::Opened {
+                path: dir.clone(),
+                config: cfg.clone(),
+                pending: None,
+                completed: 0,
+                history: vec![],
+            },
+        );
+        // Reserve and run generation 1 while pausing, editing Workers mid-gen.
+        let gen1 = trainer
+            .run_generation_observed(
+                |g, active_cfg| {
+                    assert_eq!(g, 1);
+                    view.event(
+                        &w,
+                        Event::Scoring(g, active_cfg.clone(), pool.clone(), LatestVisit::default()),
+                    );
+                    view.state = State::Pausing;
+                    view.publish(&w);
+                    assert!(!w.get_duck_can_edit());
+                    assert!(w.get_duck_can_edit_workers());
+                    view.adjust_workers(&w, 1).unwrap();
+                    assert_eq!(
+                        pool.snapshot().config,
+                        WorkerConfig::Auto {
+                            target_cpu_percent: 90,
+                            max_workers: 0,
+                        }
+                    );
+                },
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(Trainer::read_config(&dir).unwrap().target_cpu_percent, 90);
+        view.event(&w, Event::Finished(Box::new(gen1)));
+        view.event(&w, Event::Paused);
+        view.publish(&w);
+        assert_eq!(w.get_duck_settings().row_data(5).unwrap(), "Auto 90%");
+        drop(trainer);
+
+        // Resuming applies the persisted 90% target to generation 2 and clears pending.
+        let mut resumed = Trainer::resume(dir.clone()).unwrap();
+        let resumed_pool = resumed.worker_control();
+        let mut gen2_cfg = None;
+        let gen2 = resumed
+            .run_generation_observed(
+                |g, active_cfg| {
+                    assert_eq!(g, 2);
+                    gen2_cfg = Some(active_cfg.clone());
+                    assert_eq!(
+                        resumed_pool.snapshot().config,
+                        WorkerConfig::Auto {
+                            target_cpu_percent: 90,
+                            max_workers: 0,
+                        }
+                    );
+                    view.event(
+                        &w,
+                        Event::Scoring(
+                            g,
+                            active_cfg.clone(),
+                            resumed_pool.clone(),
+                            LatestVisit::default(),
+                        ),
+                    );
+                },
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(gen2.config.target_cpu_percent, 90);
+        assert_eq!(gen2_cfg.unwrap().target_cpu_percent, 90);
+        assert!(view.pending.is_none());
+        assert!(view.live_workers_override.is_none());
+    }
+
+    #[test]
+    fn crowded_header_badges_keep_run_status_visible_at_short_wide_viewports() {
+        let (w, _view) = make_test_view();
+        w.set_launcher_visible(true);
+        w.set_training_visible(true);
+        w.set_training_setup(false);
+        w.set_training_history(false);
+        w.set_duck_job(true);
+        w.set_training_status_code("pause_requested".into());
+        w.set_training_status("Pausing after this generation".into());
+        w.set_duck_curriculum_badge("2D Auto · T1 Overhangs (2/3→T2)".into());
+        w.set_duck_phase_badge("Stuck 23g · mut 500 · 17s/gen".into());
+        w.set_duck_phase_tone(2);
+        w.set_duck_system_visible(true);
+        w.set_duck_system_health_label("L 12.1 · 1.7G · 77°C".into());
+        w.set_duck_system_badge("CPU 76% · W 12/16 · 77°C".into());
+        w.show().unwrap();
+
+        for (width, height) in [(920u32, 600u32), (1024, 600), (1024, 768), (1440, 900)] {
+            w.window()
+                .set_size(slint::LogicalSize::new(width as f32, height as f32));
+            let snap = slint::ComponentHandle::window(&w).take_snapshot().unwrap();
+            let pad = if width >= 1440 { 22 } else { 18 };
+            // The right-aligned status pill ("Pausing after this generation")
+            // sits at the far right of the header; count warm amber text pixels
+            // across its ~220 px label span to ensure it was not crushed to "...".
+            let x0 = width.saturating_sub(pad + 225);
+            let x1 = width.saturating_sub(pad + 10);
+            let mut amber = 0usize;
+            let slice = snap.as_slice();
+            for y in 12..52 {
+                for x in x0..x1 {
+                    let p = slice[(y * width + x) as usize];
+                    if p.r > 210 && p.g > 180 && p.b > 120 {
+                        amber += 1;
+                    }
+                }
+            }
+            assert!(
+                amber > 450,
+                "Run status text should render untruncated at {width}×{height} (found {amber} bright amber pixels)"
+            );
+        }
+
+        // A restored/saved view without system metrics still shows both
+        // curriculum and phase badges at 1024×768.
+        w.set_training_status_code("paused".into());
+        w.set_training_status("Paused".into());
+        w.set_duck_system_visible(false);
+        w.set_duck_system_badge("".into());
+        w.window().set_size(slint::LogicalSize::new(1024., 768.));
+        let restored = slint::ComponentHandle::window(&w).take_snapshot().unwrap();
+        let slice = restored.as_slice();
+        // Curriculum pill (#c7ecff sky) and stuck phase pill (#ffd2ca coral)
+        // occupy the middle-right of the 1024px header ahead of "Paused".
+        let mut sky = 0usize;
+        let mut coral = 0usize;
+        for y in 12..50 {
+            for x in 380..900 {
+                let p = slice[(y * 1024 + x) as usize];
+                if p.b > 220 && p.g > 200 && p.r > 160 && p.b > p.r + 25 {
+                    sky += 1;
+                }
+                if p.r > 220 && p.g > 170 && p.b > 170 && p.r > p.b + 20 {
+                    coral += 1;
+                }
+            }
+        }
+        assert!(
+            sky > 120 && coral > 120,
+            "Restored 1024×768 header should show curriculum ({sky} sky px) and phase ({coral} coral px) badges"
         );
     }
 }

@@ -5,7 +5,7 @@ use spacewars_control::{UiAction, UiControl};
 
 const ACTIONS: [&str; 12] = [
     "training.pause",
-    "training.stop",
+    "training.duck.stop_button",
     "training.new",
     "training.back",
     "training.preview.current",
@@ -41,7 +41,7 @@ fn enabled(w: &MainWindow, id: &str) -> bool {
     match id {
         "training.pause" => w.get_training_can_pause(),
         "training.resume" => w.get_training_can_resume(),
-        "training.stop" => w.get_training_can_stop(),
+        "training.stop" | "training.duck.stop_button" => w.get_training_can_stop(),
         "training.new" => w.get_training_can_start(),
         "training.preview.follow" => w.get_duck_can_follow(),
         "training.preview.speed" | "training.duck.term" => scores,
@@ -49,6 +49,14 @@ fn enabled(w: &MainWindow, id: &str) -> bool {
         "training.duck.replay.toggle" => scores && w.get_training_points().row_count() > 0,
         "training.duck.brain.compare" => {
             w.get_duck_compare() || w.get_training_points().row_count() > 0
+        }
+        "training.duck.workers.next" | "training.duck.workers.previous" => {
+            w.get_duck_can_edit_workers()
+        }
+        id if id.starts_with("training.duck.")
+            && (id.ends_with(".next") || id.ends_with(".previous")) =>
+        {
+            w.get_duck_can_edit()
         }
         _ => true,
     }
@@ -82,6 +90,14 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
         ("training.pause", "Pause"),
         ("training.resume", "Resume"),
         ("training.stop", "Save and stop"),
+        (
+            "training.duck.stop_button",
+            if w.get_duck_stop_armed() {
+                "Confirm stop"
+            } else {
+                "Save & stop"
+            },
+        ),
         ("training.new", "New run"),
         ("training.back", "Back"),
         ("training.preview.current", first),
@@ -138,11 +154,16 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
     }
     if w.get_duck_steering() {
         for field in FIELDS {
+            let field_enabled = if field == "workers" {
+                w.get_duck_can_edit_workers()
+            } else {
+                w.get_duck_can_edit()
+            };
             for direction in ["next", "previous"] {
                 controls.push(UiControl::new(
                     format!("training.duck.{field}.{direction}"),
                     field,
-                    w.get_duck_can_edit(),
+                    field_enabled,
                 ));
             }
         }
@@ -167,10 +188,11 @@ fn focus_id(w: &MainWindow, focus: i32) -> &'static str {
     {
         return [
             "training.duck.population.next",
-            "training.duck.probability.next",
-            "training.duck.scale.next",
+            "training.duck.perturbations.next",
+            "training.duck.sigma.next",
             "training.duck.tournament.next",
             "training.duck.mix.next",
+            "training.duck.workers.next",
         ][row];
     }
     if focus == 0 && w.get_training_can_resume() {
@@ -214,16 +236,15 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
             } else {
                 &[4, 5, 8, 9, 7, 0, 1, 2, 3]
             };
-            let settings_rows: Vec<i32> = settings.collect();
+            let settings_rows: Vec<i32> = if w.get_duck_can_edit() {
+                settings.collect()
+            } else if w.get_duck_can_edit_workers() {
+                vec![SETTINGS_FOCUS + 5]
+            } else {
+                Vec::new()
+            };
             let (rail, content): (&[i32], &[i32]) = if steer {
-                (
-                    replay_rail,
-                    if w.get_duck_can_edit() {
-                        &settings_rows
-                    } else {
-                        &[]
-                    },
-                )
+                (replay_rail, &settings_rows)
             } else if w.get_duck_inspect() >= 0 {
                 (&[10, 11, 12, 13, 14, 15, 16, 17, 18, 19], &[])
             } else {
