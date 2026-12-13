@@ -563,6 +563,16 @@ impl ClientInput {
         input
     }
 
+    pub(crate) fn spaceling_counterweight_held(&self) -> bool {
+        self.is_pressed(GameKey::P1Thrust)
+            || self.is_pressed(GameKey::NesUp)
+            || self
+                .gamepads
+                .borrow()
+                .seat(0)
+                .is_some_and(|pad| pad.connected && pad.dpad_up)
+    }
+
     pub(crate) fn surface_wings_held(&self, player: usize) -> bool {
         self.is_pressed(if player == 0 {
             GameKey::P1Wing

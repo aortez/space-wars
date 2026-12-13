@@ -1,5 +1,7 @@
 use super::*;
 
+mod counterweight;
+
 // Drive the same held controls as the client. Never set a pose or a grip.
 fn hold(state: &mut SpacelingLabState, action: SpacelingLabAction, ticks: u64) {
     let actions = [action.encode()];

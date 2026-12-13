@@ -17,10 +17,21 @@ fn typed_controls_reject_malformed_and_nonfinite_input() {
         grip_held: false,
         switch_held: true,
         builder_held: true,
+        counterweight_held: true,
     };
     assert_eq!(
         SpacelingLabAction::decode(&controls.encode()),
         Some(controls)
+    );
+    assert_eq!(
+        SpacelingLabAction::decode(&Action::scenario(
+            CONTROL_V5,
+            vec![0, 0, 0, 0, 0, 0, 0, 0, 1]
+        )),
+        Some(SpacelingLabAction {
+            builder_held: true,
+            ..Default::default()
+        })
     );
     assert_eq!(
         SpacelingLabAction::decode(&Action::scenario(CONTROL_V4, vec![0, 0, 0, 0, 0, 0, 0, 1])),
@@ -38,10 +49,13 @@ fn typed_controls_reject_malformed_and_nonfinite_input() {
             grip_held: false,
             switch_held: false,
             builder_held: false,
+            counterweight_held: false,
         })
     );
     for action in [
         Action::scenario(99, vec![0; 5]),
+        Action::scenario(CONTROL_V6, vec![0; 9]),
+        Action::scenario(CONTROL_V6, vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 2]),
         Action::scenario(CONTROL_V5, vec![0; 8]),
         Action::scenario(CONTROL_V5, vec![0, 0, 0, 0, 0, 0, 0, 0, 2]),
         Action::scenario(CONTROL_V4, vec![0; 7]),
@@ -67,6 +81,7 @@ fn typed_controls_reject_malformed_and_nonfinite_input() {
             grip_held: false,
             switch_held: false,
             builder_held: false,
+            counterweight_held: false,
         }),
     );
 }

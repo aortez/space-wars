@@ -25,6 +25,7 @@ const CONTROL_V2: u32 = 2;
 const CONTROL_V3: u32 = 3;
 const CONTROL_V4: u32 = 4;
 const CONTROL_V5: u32 = 5;
+const CONTROL_V6: u32 = 6;
 const PLANET_ID: PhysicsId = PhysicsId::new(1);
 const SPACELING_ID: PhysicsId = PhysicsId::new(2);
 const PLANET_RADIUS: f32 = 20.0;
@@ -85,6 +86,7 @@ pub struct SpacelingLabState {
     was_grounded: bool,
     ground: Ground,
     switch_held: bool,
+    counterweight_held: bool,
     builder_held: bool,
     builder: Option<shelter::Builder>,
     spaceling: SpacelingAssembly,
@@ -101,9 +103,9 @@ pub struct ShoveDiagnostic {
 
 impl SpacelingLabState {
     fn wood(&self) -> &'static [wood::Sample] {
-        match self.ground {
+        match &self.ground {
             Ground::Planet(_) => &WOOD,
-            Ground::Bank(_) => &shelter::BOUGH,
+            Ground::Bank(trial) => trial.layout.wood(),
         }
     }
 
@@ -161,23 +163,28 @@ impl SpacelingLabState {
     fn drive(&mut self, mut input: Option<SpacelingLabAction>) {
         if let Some(action) = input {
             let toggle_builder = action.builder_held && !self.builder_held;
-            if action.switch_held && !self.switch_held {
-                *self = Self::new(self.config, matches!(self.ground, Ground::Planet(_)));
+            if action.counterweight_held && !self.counterweight_held {
+                *self = Self::new(self.config, Some(shelter::Layout::Counterweight));
+            } else if action.switch_held && !self.switch_held {
+                let layout =
+                    matches!(self.ground, Ground::Planet(_)).then_some(shelter::Layout::Bough);
+                *self = Self::new(self.config, layout);
             }
             self.switch_held = action.switch_held;
+            self.counterweight_held = action.counterweight_held;
             self.shove_held = action.shove_held;
             if action.walk != 0. || action.jump_held || action.grip_held {
                 self.builder = None;
-            } else if toggle_builder && matches!(self.ground, Ground::Bank(_)) {
+            } else if toggle_builder && let Ground::Bank(trial) = &self.ground {
                 self.builder = self
                     .builder
                     .is_none()
-                    .then(|| shelter::Builder::new(self.tick));
+                    .then(|| shelter::Builder::new(self.tick, trial.layout));
             }
             self.builder_held = action.builder_held;
         }
         if let (Some(mut builder), Ground::Bank(trial)) = (self.builder, &self.ground) {
-            input = Some(builder.decide(self, trial.hit));
+            input = Some(builder.decide(self, trial));
             self.builder = Some(builder);
         }
         if let Some(action) = input {
@@ -241,6 +248,7 @@ pub struct SpacelingLabAction {
     pub grip_held: bool,
     pub switch_held: bool,
     pub builder_held: bool,
+    pub counterweight_held: bool,
 }
 
 impl SpacelingLabAction {
@@ -274,10 +282,11 @@ impl SpacelingLabAction {
                 self.grip_held,
                 self.switch_held,
                 self.builder_held,
+                self.counterweight_held,
             ]
             .map(u8::from),
         );
-        Action::scenario(CONTROL_V5, payload)
+        Action::scenario(CONTROL_V6, payload)
     }
 
     pub fn decode(action: &Action) -> Option<Self> {
@@ -290,6 +299,7 @@ impl SpacelingLabAction {
             CONTROL_V3 => 7,
             CONTROL_V4 => 8,
             CONTROL_V5 => 9,
+            CONTROL_V6 => 10,
             _ => return None,
         };
         if payload.len() != expected_length || payload[4..].iter().any(|value| *value > 1) {
@@ -303,12 +313,13 @@ impl SpacelingLabAction {
             grip_held: payload.get(6).is_some_and(|value| *value != 0),
             switch_held: payload.get(7).is_some_and(|value| *value != 0),
             builder_held: payload.get(8).is_some_and(|value| *value != 0),
+            counterweight_held: payload.get(9).is_some_and(|value| *value != 0),
         })
     }
 }
 
 impl SpacelingLabState {
-    fn new(config: SpacelingLabConfig, bank: bool) -> Self {
+    fn new(config: SpacelingLabConfig, bank: Option<shelter::Layout>) -> Self {
         // This fixture is intentionally unrandomized; seed remains a host/replay input.
         let defaults = SpacelingLabConfig::default();
         let config = SpacelingLabConfig {
@@ -336,8 +347,8 @@ impl SpacelingLabState {
             radius: PLANET_RADIUS,
             angle: 0.0,
         };
-        let ground = if bank {
-            Ground::Bank(Box::new(shelter::Trial::new(&mut physics)))
+        let ground = if let Some(layout) = bank {
+            Ground::Bank(Box::new(shelter::Trial::new(&mut physics, layout)))
         } else {
             Ground::Planet(
                 PlanetAssembly::insert(&mut physics, PLANET_ID, planet, &BUMPS)
@@ -348,8 +359,8 @@ impl SpacelingLabState {
         let spaceling = SpacelingAssembly::insert(
             &mut physics,
             SPACELING_ID,
-            if bank {
-                shelter::START
+            if let Some(layout) = bank {
+                layout.start()
             } else {
                 Vec2::new(0.0, PLANET_RADIUS + spaceling_spec.half_height() + 0.15)
             },
@@ -357,7 +368,7 @@ impl SpacelingLabState {
             spaceling_spec,
         )
         .expect("valid lab spaceling");
-        if !bank {
+        if bank.is_none() {
             for sample in WOOD {
                 sample.insert(&mut physics, config.planet_angular_velocity);
             }
@@ -384,6 +395,7 @@ impl SpacelingLabState {
             was_grounded: false,
             ground,
             switch_held: false,
+            counterweight_held: false,
             builder_held: false,
             builder: None,
             spaceling,
@@ -398,7 +410,7 @@ impl Scenario for SpacelingLabScenario {
     type Config = SpacelingLabConfig;
 
     fn init(config: Self::Config, _seed: u64) -> Self::State {
-        SpacelingLabState::new(config, false)
+        SpacelingLabState::new(config, None)
     }
 
     fn step(state: &mut Self::State, actions: &[Action], dt: Duration) -> StepResult {
@@ -484,10 +496,15 @@ impl Scenario for SpacelingLabScenario {
     fn observe(state: &Self::State) -> Observation {
         let spaceling = state.spaceling_snapshot();
         let mut payload = vec![
-            6,
+            7,
             u8::from(state.switch_held),
+            u8::from(state.counterweight_held),
             u8::from(state.builder_held),
-            u8::from(matches!(state.ground, Ground::Bank(_))),
+            match &state.ground {
+                Ground::Planet(_) => 0,
+                Ground::Bank(t) if t.layout == shelter::Layout::Bough => 1,
+                Ground::Bank(_) => 2,
+            },
         ];
         for value in [
             state.tick,

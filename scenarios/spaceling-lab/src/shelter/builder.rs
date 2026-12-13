@@ -5,7 +5,8 @@ use super::*;
 const SECOND: u64 = FIXED_HZ as u64;
 // Stop walking a little before the target. The moving wood coasts while
 // the hand is still under load. This is a prediction, never a position fix.
-const COAST_SECONDS: f32 = 0.18;
+const BOUGH_COAST: f32 = 0.18;
+const LOADED_COAST: f32 = 0.06;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -19,6 +20,9 @@ pub(super) enum Stage {
     Push,
     Settle,
     Stopped,
+    Plan,
+    Load,
+    CheckBalance,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -31,9 +35,12 @@ pub(crate) struct Builder {
 }
 
 impl Builder {
-    pub(crate) fn new(tick: u64) -> Self {
+    pub(crate) fn new(tick: u64, layout: Layout) -> Self {
         Self {
-            stage: Stage::Enter,
+            stage: match layout {
+                Layout::Bough => Stage::Enter,
+                Layout::Counterweight => Stage::Plan,
+            },
             since: tick,
             wet: 0,
             target: 0.,
@@ -70,23 +77,32 @@ impl Builder {
             Stage::Climb => "Wet suit    Climbing back over the bough",
             Stage::Reach => "Reaching for the back of the bough",
             Stage::Push => "Sliding the bough out over the bank",
-            Stage::Settle => "Letting the bough settle",
-            Stage::Stopped => "Stopped    Take over or tap K twice to reset",
+            Stage::Settle => "Letting the wood settle",
+            Stage::Stopped => "Stopped    Walk or grip to take over",
+            Stage::Plan => "Checking how far the branch can reach",
+            Stage::Load => "Moving the half log onto the branch",
+            Stage::CheckBalance => "Checking the balance with hands free",
         }
         .into()
     }
 
-    fn test(&mut self, state: &SpacelingLabState, hit: bool, overhang: f32) {
+    fn test(&mut self, state: &SpacelingLabState, trial: &Trial, overhang: f32) {
         // A full cycle from any starting phase includes all seven seconds
         // of rain and all three seconds of runoff. Ignore the walk in.
-        if self.stage == Stage::Dry && hit {
+        if self.stage == Stage::Dry && trial.hit {
             self.start(Stage::Test, state.tick);
         }
         let elapsed = state.tick - self.since;
-        self.wet += u64::from(hit);
+        self.wet += u64::from(trial.hit);
         // Stay put for at least a second to sample the spot. A sustained
         // leak warrants an early trip back. Even one hit fails a full test.
         if (elapsed >= SECOND && self.wet >= SECOND / 5) || (self.wet > 0 && elapsed >= CYCLE) {
+            // The return climb relies on the hinged bough as a step.
+            // Landing on the cantilever risks bringing it down.
+            if trial.layout == Layout::Counterweight {
+                self.start(Stage::Stopped, state.tick);
+                return;
+            }
             // Try one suit width, or extend a leaky roof by a radius.
             // Aim to keep the center of the outer segment on the bank.
             let radius = state.spaceling_spec.radius;
@@ -106,10 +122,44 @@ impl Builder {
         }
     }
 
+    fn plan(&mut self, state: &SpacelingLabState, trial: &Trial) -> SpacelingLabAction {
+        let mut input = SpacelingLabAction::default();
+        let suit = state.spaceling_snapshot();
+        if !suit.grounded() || state.tick - self.since < SECOND / 2 {
+            return input;
+        }
+        let [branch, block] = TIMBER;
+        if suit.motion.position.y < HEIGHT {
+            self.start(Stage::Enter, state.tick);
+        } else if trial.loaded_center(&state.physics).is_some() && state.grip().is_none() {
+            self.start(Stage::CheckBalance, state.tick);
+        } else {
+            // To cover one suit width past the step, the branch alone
+            // would tip. Could the half log at its rear keep it balanced?
+            self.target = trial.layout.foot() + 2. * state.spaceling_spec.radius;
+            let branch_x = self.target - branch.half.x;
+            let block_x = branch_x - branch.half.x + block.half.x;
+            let handle = state
+                .grip()
+                .map(|g| g.collider)
+                .or_else(|| state.target().map(|(id, _)| id));
+            if branch_x > 0.
+                && pair_center(&state.physics, branch_x, block_x) < 0.
+                && handle.is_some_and(|id| id.entity == block.body.entity)
+            {
+                input.grip_held = state.grip().is_none();
+                self.start(Stage::Load, state.tick);
+            } else {
+                self.start(Stage::Stopped, state.tick);
+            }
+        }
+        input
+    }
+
     pub(crate) fn decide(
         &mut self,
         state: &SpacelingLabState,
-        suit_hit: bool,
+        trial: &Trial,
     ) -> SpacelingLabAction {
         let mut input = SpacelingLabAction::default();
         let now = state.tick;
@@ -122,20 +172,27 @@ impl Builder {
         let floor = suit.grounded() && feet.abs() < 0.04;
         let still = suit.grounded() && vx.abs() < 0.1;
         let holding = state.grip().is_some();
-        let [(back, top), (_, tip)] =
-            BOUGH.map(|piece| state.physics.body_solid_bounds(piece.body).unwrap());
-        let edge = tip.x.max(0.);
+        let weighted = trial.layout == Layout::Counterweight;
+        let foot = trial.layout.foot();
+        let [rear, other] = *trial.layout.wood();
+        let front = if weighted { rear } else { other };
+        let (back, top) = state.physics.body_solid_bounds(rear.body).unwrap();
+        let tip = state.physics.body_solid_bounds(front.body).unwrap().1.x;
+        let edge = tip.max(foot);
         let takeoff = edge + 0.5;
-        let at_bank = floor && p.x <= WIDTH * 0.5 && still;
+        let at_bank = floor && p.x <= foot + WIDTH * 0.5 && still;
 
         // A dry tray can be blocked. Require an upright path from the
         // pocket all the way out to the takeoff point beside the roof.
-        let half = Vec2::new((takeoff + radius) * 0.5, state.spaceling_spec.half_height());
+        let half = Vec2::new(
+            (takeoff - foot + radius) * 0.5,
+            state.spaceling_spec.half_height(),
+        );
         let timed_out = !matches!(self.stage, Stage::Test | Stage::Dry) && elapsed > 5 * SECOND;
         if timed_out
             || suit.needs_get_up()
             || !state.physics.current_cuboid_is_clear(
-                half + Vec2::new(0.005, 0.005),
+                half + Vec2::new(foot + 0.005, 0.005),
                 0.,
                 half,
                 CollisionGroups::ALL,
@@ -146,6 +203,27 @@ impl Builder {
         }
 
         match self.stage {
+            Stage::Plan => return self.plan(state, trial),
+            Stage::CheckBalance => {
+                // Both bodies must settle under gravity after release.
+                if elapsed >= SECOND
+                    && still
+                    && TIMBER.iter().all(|piece| {
+                        let m = state.physics.motion(piece.body).unwrap();
+                        m.linear_velocity.length() < 0.05 && m.angular_velocity.abs() < 0.05
+                    })
+                {
+                    if trial.loaded_center(&state.physics).is_some_and(|x| x < 0.)
+                        && edge > foot + radius
+                        && p.x < 0.
+                        && suit.support.is_some_and(|s| s.collider.entity == PLANET_ID)
+                    {
+                        self.start(Stage::Enter, now);
+                    } else {
+                        self.start(Stage::Stopped, now);
+                    }
+                }
+            }
             Stage::Enter => {
                 if holding {
                     input.grip_held = !state.grip_was_held;
@@ -153,9 +231,14 @@ impl Builder {
                     self.wet = 0;
                     self.start(Stage::Test, now);
                 } else if floor {
-                    if p.x > WIDTH * 0.5 {
+                    if p.x > foot + WIDTH * 0.5 {
                         input.walk = -0.42;
                     }
+                } else if weighted && still && p.x < 0. {
+                    // Jump forward from the shelf to avoid landing on
+                    // the unsupported end of the branch.
+                    input.jump_held = true;
+                    input.walk = 1.;
                 } else if p.x < back.x && feet < top.y {
                     // Jump vertically until our boots clear the near end.
                     input.jump_held = still;
@@ -167,7 +250,7 @@ impl Builder {
             }
             Stage::Test | Stage::Dry => {
                 if at_bank {
-                    self.test(state, suit_hit, edge);
+                    self.test(state, trial, edge);
                 } else {
                     self.start(Stage::Enter, now);
                 }
@@ -205,25 +288,31 @@ impl Builder {
                     self.start(Stage::Push, now);
                 }
             }
-            Stage::Push => {
-                let speed = state
-                    .physics
-                    .motion(BOUGH[1].body)
-                    .unwrap()
-                    .linear_velocity
-                    .x;
+            Stage::Load | Stage::Push => {
+                // The short branch stops sooner with a block on top.
+                let (coast, grip_time, walk) = if weighted {
+                    (LOADED_COAST, SECOND, 1.)
+                } else {
+                    (BOUGH_COAST, SECOND / 3, 0.3)
+                };
+                let speed = state.physics.motion(front.body).unwrap().linear_velocity.x;
                 if !holding {
                     self.start(Stage::Stopped, now);
-                } else if tip.x + COAST_SECONDS * speed >= self.target {
+                } else if tip + coast * speed >= self.target {
                     self.start(Stage::Settle, now);
-                } else if elapsed >= SECOND / 3 {
-                    input.walk = 0.3;
+                } else if elapsed >= grip_time {
+                    input.walk = walk;
                 }
             }
             Stage::Settle => {
-                if elapsed >= SECOND / 2 && still {
+                let (delay, next) = if weighted {
+                    (SECOND, Stage::CheckBalance)
+                } else {
+                    (SECOND / 2, Stage::Enter)
+                };
+                if elapsed >= delay && still {
                     input.grip_held = holding;
-                    self.start(Stage::Enter, now);
+                    self.start(next, now);
                 }
             }
             Stage::Stopped => input.grip_held = holding && !state.grip_was_held,

@@ -1,7 +1,9 @@
 //! Keep the drip line and gauges in a fixed view during the experiment.
 //! Follow the suit if it leaves that view, for example after a test shove.
 use super::*;
-use crate::shelter::{CEILING, CYCLE, GAUGES, HEIGHT, SHOWER, Trial, WALL, WIDTH};
+use crate::shelter::{
+    CEILING, CYCLE, HEIGHT, Layout, RISE, SHELF, SHOWER, TOE, TOE_HEIGHT, Trial, WALL, WIDTH,
+};
 
 const REST_Y: f32 = 1.3;
 const SKY: RenderColor = RenderColor::rgb(0.041, 0.084, 0.15);
@@ -41,6 +43,27 @@ pub(super) fn hint(
         .fold(0.0_f32, f32::max);
     if let Some(builder) = state.builder {
         return format!("{}    {span:.2} m over edge", builder.hint(state.tick));
+    }
+    if trial.layout == Layout::Counterweight {
+        if !trial.clear(&state.physics) {
+            return "Bank blocked    W / Up to try again".into();
+        }
+        if pilot.y < HEIGHT {
+            return "Stand at the bottom step and watch for leaks".into();
+        }
+        if let Some(force) = force {
+            if span > trial.layout.wood()[0].half.x {
+                return format!("{force:.2} kN    Stop and release, or back up to unload");
+            }
+            return format!("{force:.2} kN    Push right for half a second, stop, then release");
+        }
+        if span > trial.layout.wood()[0].half.x {
+            return "Jump right to test it or pull the half log back".into();
+        }
+        if label.is_empty() {
+            return "Face the half log and move within reach".into();
+        }
+        return format!("{label}    S / Down to grip    J / RB for the builder");
     }
     if let Some(force) = force {
         format!("{span:.2} m over edge    {force:.2} kN    S / Down to release")
@@ -150,10 +173,31 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
             ROCK,
         );
     }
+    let (left, lower) = if trial.layout == Layout::Counterweight {
+        for (x0, y0, x1, y1) in [
+            (-WALL, HEIGHT, SHELF, HEIGHT + RISE),
+            (0., 0., TOE, TOE_HEIGHT),
+        ] {
+            polygon(f, -18, [(x0, y0), (x0, y1), (x1, y1), (x1, y0)], ROCK);
+            let corner = Vec2::new(x1, y1);
+            line(f, -16, Vec2::new(x0, y1), corner, OUTLINE, 2.);
+            line(f, -16, corner, Vec2::new(x1, y0), OUTLINE, 2.);
+        }
+        // Mark the actual lip even when the branch covers it.
+        polygon(
+            f,
+            -12,
+            [(-0.09, HEIGHT - 0.14), (0., HEIGHT), (0.09, HEIGHT - 0.14)],
+            YELLOW,
+        );
+        (SHELF, TOE_HEIGHT)
+    } else {
+        (-WALL, 0.)
+    };
     for (a, b) in [
-        ((-WALL, HEIGHT), (0., HEIGHT)),
-        ((0., HEIGHT), (0., 0.)),
-        ((0., 0.), (WALL, 0.)),
+        ((left, HEIGHT), (0., HEIGHT)),
+        ((0., HEIGHT), (0., lower)),
+        ((trial.layout.foot(), 0.), (WALL, 0.)),
     ] {
         line(
             f,
@@ -178,7 +222,7 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
 
     let catches = trial.catches();
     for (i, (name, color)) in [("BANK", CYAN), ("OPEN", RAIN)].into_iter().enumerate() {
-        let at = Vec2::new(GAUGES[i] + WIDTH / 2., 0.);
+        let at = Vec2::new(trial.layout.gauges()[i] + WIDTH / 2., 0.);
         let end = Vec2::new(WIDTH / 2., 0.);
         line(f, -8, at - end, at + end, color, 4.);
         line(f, -8, at, at - Vec2::Y * 0.23, color, 1.);
@@ -192,6 +236,24 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
         );
     }
     let clear = trial.clear(&state.physics);
+    if trial.layout == Layout::Counterweight && clear {
+        let branch = state.physics.motion(trial.layout.wood()[0].body).unwrap();
+        let offset = |x: f32| {
+            format!(
+                "{:.0} cm {}",
+                x.abs() * 100.,
+                if x <= 0. { "in" } else { "out" }
+            )
+        };
+        let mut reading = format!("Branch center {} from lip", offset(branch.position.x));
+        if let Some(x) = trial
+            .loaded_center(&state.physics)
+            .filter(|_| state.grip().is_none())
+        {
+            reading.push_str(&format!("    Combined center {}", offset(x)));
+        }
+        text(f, focus + Vec2::Y * 3., reading, LIGHT, 15.);
+    }
     let place = if clear {
         "Room to stand"
     } else {
@@ -227,21 +289,39 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
     frame
 }
 
-pub(super) fn controls(frame: &mut RenderFrame, prompt: String, building: bool) {
+pub(super) fn controls(frame: &mut RenderFrame, prompt: String, layout: Layout, building: bool) {
     let center = Vec2::new(frame.camera.center.x, frame.camera.center.y);
-    let (title, toggle) = if building {
-        ("SHELTER BUILDER", "J / RB  manual")
-    } else {
-        ("RAIN SHELTER", "J / RB  build")
+    let title = match (layout, building) {
+        (Layout::Counterweight, true) => "COUNTERWEIGHT BUILDER",
+        (Layout::Counterweight, false) => "COUNTERWEIGHT",
+        (Layout::Bough, true) => "SHELTER BUILDER",
+        (Layout::Bough, false) => "RAIN SHELTER",
     };
-    text(frame, center + Vec2::Y * 3.53, title, LIGHT, 21.);
-    text(frame, center + Vec2::Y * 3.13, prompt, YELLOW, 16.);
+    let toggle = if building {
+        "J / RB  manual"
+    } else {
+        "J / RB  build"
+    };
+    let last = if layout == Layout::Counterweight {
+        "W / Up  retry"
+    } else {
+        "W / Up  weights"
+    };
+    // Leave room for the centers above the first visible raindrops.
+    let top = if layout == Layout::Counterweight {
+        3.75
+    } else {
+        3.53
+    };
+    text(frame, center + Vec2::Y * top, title, LIGHT, 21.);
+    text(frame, center + Vec2::Y * (top - 0.4), prompt, YELLOW, 16.);
     for (x, control) in [
-        (-3.6, "A / D  walk"),
-        (-1.9, "Space  jump"),
-        (-0.1, "S / Down  grip"),
-        (1.8, toggle),
-        (3.7, "K / West  planet"),
+        (-4.65, "A / D  walk"),
+        (-2.9, "Space  jump"),
+        (-1.05, "S / Down  grip"),
+        (0.85, toggle),
+        (2.8, last),
+        (4.85, "K / West  planet"),
     ] {
         text(
             frame,

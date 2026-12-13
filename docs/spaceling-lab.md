@@ -24,7 +24,9 @@ backend. Text diagnostics are a Slint overlay in either mode.
 - Tap **Down** on the D-pad, **S** or **↓** to grip. Tap again to release.
 - Tap **K** or the west face button to switch between the planet and
   [Rain Shelter](#rain-shelter). Each switch starts a fresh scene.
-- In Rain Shelter, tap **J** or the right bumper to toggle the builder.
+- Press **W**, **↑** or D-pad up to start or reset
+  [Counterweight](#counterweight). **K** returns to the planet.
+- At either bank, tap **J** or the right bumper to toggle the builder.
   Walking, jumping or gripping also returns control to you.
 - Gamepad B: apply a repeatable off-center test shove; release before repeating.
 - Keyboard A/D or left/right arrows: walk; Space: jump or get up when prone.
@@ -138,6 +140,46 @@ The builder stops after a knockdown, a blocked exit, a stalled maneuver
 or two failed attempts. Tap **J** to take over. If the pilot was holding
 the wood, you still have it in hand. Tap **S** to release. Walk right to
 step out into the rain. Press **K** twice for a fresh bank.
+
+## Counterweight
+
+Press **W** to try a bank with a step at its foot. The step forces the
+spaceling to stand farther out. The branch already sticks out 76 cm and
+its center is only 4 cm behind the yellow marker. How can you get more
+cover without tipping it?
+
+Tap **J** to watch the pilot solve it, or try these three visits by hand.
+Press **W** between visits.
+
+1. **Check the short roof.** Press **Space** and **D** together, hold
+   right for a second to clear the branch, then walk left to the step.
+   Stay still through the next full shower. Watch the runoff hit the suit.
+2. **Extend the roof.** Tap **S** to grip the half log. Give the hand a
+   second to settle. Hold **D** for about half a second. The log pushes
+   the branch ahead as it rolls onto the back. Stop, wait a second and
+   tap **S** to let go. Look for the branch center *out* beyond the lip
+   and the combined center *in* over the bank. Jump right from the shelf
+   as before. Landing on the far end can bring the roof down.
+3. **Take it apart.** Build the same roof, stay on the shelf and grip
+   the half log again. Back up with **A** for about half a second, stop
+   and release. Watch the branch fall. Check **Room to stand** as well
+   as the tray once the next shower starts.
+
+| After release | With the weight pulled back |
+| --- | --- |
+| ![The branch center is past the lip while the combined center stays over rock](screenshots/spaceling-lab/counterweight-loaded.png) | ![The log is back on the upper shelf and the fallen branch blocks the bank](screenshots/spaceling-lab/counterweight-removed.png) |
+
+The builder checks where the branch would balance if it reached one
+suit width beyond the step. It can push a reachable half log onto the
+branch or test a roof you already built. After release it waits for both
+pieces to settle, checks that the branch carries the weight and jumps
+across. Once underneath, it uses the same ten-second standing test as
+Rain Shelter. If the weight is out of reach, the exit is blocked or the
+roof leaks, it stops. The pilot has no safe return climb on this bank.
+
+| Watching the runoff | After a full shower |
+| --- | --- |
+| ![Runoff falls just clear of the helmet during the standing test](screenshots/spaceling-lab/counterweight-dry.png) | ![Three drops reached the tray and the suit stayed dry](screenshots/spaceling-lab/counterweight-proven.png) |
 
 ## Planet diagnostics
 
@@ -294,8 +336,9 @@ strong gravity on translating/rotating support, collider replacement, low-roof
 collision and crawling, held input, unsupported/zero-gravity requests, and
 interruption of an active lift. Version 1 walking and jumping actions remain
 readable. Version 2 adds held shove input, version 3 adds the grip button,
-version 4 adds the scene switch and version 5 adds the builder toggle.
-Observation version 6 records the scene, switches, wood motion, pilot
+version 4 adds the scene switch, version 5 adds the builder toggle and
+version 6 adds the counterweight button.
+Observation version 7 records the scene, switches, wood motion, pilot
 and grip diagnostics. On the bank it also includes both catches, standing
 clearance, suit contact ticks, the latest hit and builder state.
 
