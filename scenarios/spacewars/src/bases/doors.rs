@@ -6,7 +6,7 @@ use super::*;
 // the walkable surface down to the pad baseline on either side.
 pub(super) fn ramp(side: f32) -> [Vec2; 4] {
     let top = Vec2::new(side * (WIDTH * 0.5 - 0.02), FLOOR);
-    let toe = Vec2::new(side * (WIDTH * 0.5 + 0.65), BOTTOM - 0.04);
+    let toe = Vec2::new(side * (WIDTH * 0.5 + RAMP_RUN), BOTTOM - 0.04);
     let thickness = Vec2::Y * 0.06;
     [top, toe, toe - thickness, top - thickness]
 }

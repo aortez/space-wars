@@ -128,7 +128,8 @@ impl SurfaceSortieState {
     fn tank_eligible(&self, player: usize, tank: TankId) -> bool {
         let pilot = &self.pilots[player];
         let tanks = &self.world.physics.tanks;
-        tanks.allegiance(tank) == Some(Allegiance::Player(pilot.owner))
+        tanks.operational(tank)
+            && tanks.allegiance(tank) == Some(Allegiance::Player(pilot.owner))
             && tanks
                 .lease(tank)
                 .is_some_and(|lease| lease.pilot().is_none_or(|holder| holder == pilot.id))

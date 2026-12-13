@@ -1,6 +1,6 @@
 # Boarding a pilot's own tank
 
-A pilot on foot can board a tank of its own side and get out of it again
+A pilot on foot can board a finished tank of its own side and get out of it again
 ([#250](https://github.com/aortez/space-wars/issues/250)). In the
 `spacewars-tank-control` lab, each pilot starts aboard a ship a short
 walk from a friendly tank. Land, get out, walk to its hatch and board.
@@ -155,11 +155,13 @@ each: three short rays at each hatch, and a clearance test for each floor they
 find. A forced release can also test up to ten places over the hull and nine
 within the crew compartment.
 
-## Until later issues
+## During construction
 
-- **[#233](https://github.com/aortez/space-wars/issues/233):** its chain builds
-  tanks. Until then there are no unfinished tanks to refuse, and a destroyed
-  tank leaves debris rather than a tank, so no press boards it.
+A [tank under construction](spacewars-terrain.md#physical-tank-assembly-247)
+has no usable hatch. It stays out of the pilot’s transfer choices and the
+bots’ boarding observations, even when it is stationary and belongs to that
+pilot. The ordinary boarding rule starts when the tank is finished. A
+destroyed tank leaves only debris.
 
 ## Player bots
 

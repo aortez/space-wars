@@ -342,6 +342,7 @@ fn hud_visual_fixture_captures_production_ui_at_device_sizes() {
     capture("opposition-blocked", &opposition);
     capture("opposition-cleared", &secured);
     super::super::mission::base_trip::visit(capture);
+    assembly_pictures(capture);
     for (profile, viewport) in profiles {
         window
             .window()
@@ -388,4 +389,65 @@ fn hud_visual_fixture_captures_production_ui_at_device_sizes() {
             );
         }
     }
+}
+
+/// A separate two-seat match with the entrance in view even in portrait.
+/// The pilot disembarks normally. Only the physical build is requested here.
+fn assembly_pictures(mut picture: impl FnMut(&str, &dyn crate::client_scenarios::ClientScenario)) {
+    use crate::client_scenarios::ClientScenario;
+    use scenario_spacewars::{
+        PlayerId,
+        surface_sortie::{LandingPhase, SurfaceSortieAction, SurfaceSortieScenario},
+        tanks::TankPhase,
+    };
+    use std::time::Duration;
+    let dt = Duration::from_nanos(16_666_667);
+    let mut state = SurfaceSortieScenario::init_material_match(31);
+    state.enable_dirt_mode(engine_common::DirtMode::Round);
+    let mut client = super::super::SurfaceSortieClientScenario::new(state);
+    let mut exited = false;
+    for _ in 0..3000 {
+        let exit = !exited && client.state.observation(0).landing.phase == LandingPhase::Landed;
+        exited |= exit;
+        let action = SurfaceSortieAction {
+            interact_held: exit,
+            ..Default::default()
+        };
+        client.step(&[action.encode(PlayerId::PLAYER_1)], dt);
+        if client
+            .state
+            .base_project(0)
+            .unwrap()
+            .operational_for(PlayerId::PLAYER_1)
+        {
+            break;
+        }
+    }
+    let base = client.state.base(0).unwrap();
+    let id = client
+        .state
+        .try_assemble_tank(base.id, PlayerId::PLAYER_1, Duration::from_secs(20))
+        .unwrap();
+    client.step(&[], dt);
+    picture("tank-frame", &client);
+    let mut halfway = false;
+    for _ in 0..1800 {
+        client.step(&[], dt);
+        match client.state.tank_snapshot(id).unwrap().phase {
+            TankPhase::Assembling(build) if !halfway && build.progress() >= 0.5 => {
+                halfway = true;
+                picture("tank-half", &client);
+            }
+            TankPhase::Operational { .. } => {
+                assert!(halfway);
+                picture("tank-active", &client);
+                return;
+            }
+            _ => {}
+        }
+    }
+    panic!(
+        "assembly did not finish: {:?}",
+        client.state.tank_snapshot(id).unwrap().phase
+    );
 }

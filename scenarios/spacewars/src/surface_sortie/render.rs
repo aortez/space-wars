@@ -357,6 +357,17 @@ pub(super) fn minimap_with_camera(
                 stroke: Some(Stroke::new(LIGHT, 1.0)),
             }),
         );
+        if !tank.phase.operational() {
+            line(
+                &mut map,
+                2,
+                marker - across * half,
+                marker + across * half,
+                AMBER,
+                2.0,
+            );
+            continue;
+        }
         let turret = marker + tank.up * half * 0.4;
         let muzzle = turret + tank.muzzle_direction * half * 1.2;
         line(&mut map, 2, turret, muzzle, color, 2.0);

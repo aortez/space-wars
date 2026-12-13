@@ -200,6 +200,21 @@ pub(super) fn tank_clearance_groups() -> CollisionGroups {
     CollisionGroups::new(groups.memberships, groups.filter & !GROUP_WORLD)
 }
 
+/// Keep the space between the wheels clear too, including pilots and
+/// the door colliders that ordinarily only meet pilots.
+pub(super) fn tank_site_groups() -> CollisionGroups {
+    CollisionGroups::new(
+        u32::MAX,
+        GROUP_ALL_SHIPS
+            | GROUP_DEBRIS
+            | GROUP_TANK
+            | GROUP_BASE
+            | GROUP_BASE_DOOR
+            | GROUP_SPACELING
+            | GROUP_ROVER,
+    )
+}
+
 /// What a tank's round meets: every solid, from launch.
 pub(super) fn tank_round_groups() -> CollisionGroups {
     debris_collision_groups(None, true)

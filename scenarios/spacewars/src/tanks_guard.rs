@@ -1627,7 +1627,7 @@ impl SpacewarsState {
     /// the turn that the fewest other guards plan on: the one its tank's id
     /// leaves as a remainder if that is one, and else the next that is, so no
     /// step has more than [`GUARD_PLANS_PER_STEP`] guards plan. A guard the
-    /// tank had begins again. False if there is no such tank. Guards are meant
+    /// tank had begins again. An absent or unfinished tank refuses. Guards are meant
     /// for the tanks of one side: two guards that face each other fire along
     /// nearly the same arc, so their rounds meet in the air and neither strikes
     /// the other.
@@ -1637,6 +1637,9 @@ impl SpacewarsState {
         let Some(tank) = self.physics.tanks.actors.get_mut(&id) else {
             return false;
         };
+        if !tank.phase.operational() {
+            return false;
+        }
         tank.guard = Some(Box::new(Guard::new(turn, seen)));
         true
     }
