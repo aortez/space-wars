@@ -349,6 +349,35 @@ mod tests {
     }
 
     #[test]
+    fn resync_requires_the_agreed_hash_at_the_same_frame_and_is_atomic() {
+        let mut host = state();
+        let mut guest = state();
+        let reset = guest.machine().state_hash();
+        let ports = [ControllerButtons::A, ControllerButtons::RIGHT];
+        host.advance_frame(FrameInput::new(1, ports)).unwrap();
+        let save = host.machine().save_state();
+        let expected = host.machine().state_hash();
+
+        // A valid host save one frame ahead must not skip the guest forward.
+        assert!(guest.resync(&save, expected).is_err());
+        assert_eq!(guest.machine().state_hash(), reset);
+        guest
+            .advance_frame(FrameInput::new(1, [ControllerButtons::NONE; 2]))
+            .unwrap();
+        let original = guest.machine().state_hash();
+        assert_ne!(expected, original);
+        assert!(guest.resync(&save, original).is_err());
+        assert!(guest.resync(&save[..save.len() - 1], expected).is_err());
+        assert_eq!(guest.machine().state_hash(), original);
+        assert_eq!(guest.controllers(), [ControllerButtons::NONE; 2]);
+
+        guest.resync(&save, expected).unwrap();
+        assert_eq!(guest.machine().state_hash(), expected);
+        assert_eq!(guest.controllers(), ports);
+        assert_eq!(guest.next_input_sequence, 2);
+    }
+
+    #[test]
     fn generic_state_exposes_a_complete_native_frame() {
         let state = state();
         let frame = state.native_video_frame();
