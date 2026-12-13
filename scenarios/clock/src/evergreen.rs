@@ -187,6 +187,13 @@ pub(crate) struct Evergreen {
     wet: usize,
 }
 
+/// The top end of a living leader, in the same pose as the wood collider.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Treetop {
+    pub body: BodyId,
+    pub feet: Vec2,
+}
+
 /// Inspection at a completed Clock boundary. Each part has the same
 /// identity from admission or growth until the end of its stay.
 #[derive(Debug, Clone, PartialEq)]

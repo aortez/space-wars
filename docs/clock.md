@@ -2878,7 +2878,36 @@ crosses, then brakes onto its chosen digit. Landing depends on position and spee
 travel no longer takes a fixed 100 ticks. Cruising height follows the digit size,
 with room for the wings in wide layouts. Nearby hops retain their existing motion.
 
-After a short look around, about one in five eligible visits includes a ground
+**A visit to a treetop.** With a [grove](#growing-an-evergreen) on the
+Clock, try **Pause → Invite → Crow**. After its first look around on a
+digit, the first crow of a visit checks for a tree. It chooses the nearest
+upright tip it can reach through a gap in the lit digits, allowing room
+for the other crows. A leading 1 at 18:34 can leave the left tree in
+the open where a 2 at 22:34 closes the route.
+
+The crow brakes early and rests on the wood itself. The tip must carry
+live needles and still connect to the trunk. The bird faces into the
+room, dips its head and flies home. On tall layouts the descent and
+climb can use the rest of the same 32.8-second visit. A digit closing
+the gap, a break anywhere below the tip or a slip sends it away. A
+passing flake alone cannot hold it there.
+
+![A crow looks down from the left evergreen as snow falls on the Clock.](screenshots/clock/crow-treetop.png)
+
+The upright tip took the bird's weight in six test landings on the
+established 4:3 tree, centered or 0.19 m off center at 0.5, 3 and 8 m/s.
+All 15 landings farther out on side branches broke a joint, even at
+the lowest speed. That is why the crow only aims for the main stem.
+
+After the first storm on seed 42, each of the four layouts below
+received 12 visits from 18:34 through 18:45. The check advanced the
+minute between visits and cycled through one, two, three and four
+birds. The first crow landed on a tree on all 48 visits. No further
+joints broke. To capture a landing during snow, set
+`SPACEWARS_CLOCK_ARTIFACTS` to a directory and run
+`cargo test --locked --profile ci -p engine-client --bin engine-client -- both_adapters_draw_a_crow_resting_on_the_snowy_tree`.
+
+When it passes up the trees, about one in five eligible visits includes a ground
 excursion: descend through a clear lane beside the digits, peck twice,
 then climb and fly away. The choice is made once per visit; pecking ends that
 visit. Time and clearance checks skip unsuitable trips, especially in narrow
@@ -2938,6 +2967,10 @@ the board](#the-crow-at-the-board)).
 `member`, with the visit ID,
 phase (`entering`, `perched`, `pecking`, `hopping`, `flying`, `leaving`), phase/age ticks,
 position, facing, target `[digit slot, column, row]`, hop and support-loss counts.
+On the approach to a tree and while perched there, `treetop_body`
+identifies the wood carrying the tip. Both the digit and ground targets
+are empty then. Look for `phase` equal to `perched` together with
+`treetop_body` to distinguish a landing from a flyby.
 It also reports the resolved `water_tolerance`, ground target/visits, pecks,
 wet departures and `wetness_milli` (the fraction of that bird's spray tolerance used).
 `crow` is the first of them, for readers that know of one crow, and is absent
@@ -6800,6 +6833,53 @@ Later break counts were sensitive to playback speed. From 07:30 to
 12:34 that tree had 12 more breaks. Replaying those hours with 12
 physics steps per plant step gave six more breaks. Both runs ended
 with 46 living wood segments attached and 14 living needle clusters.
+
+**Repeated snow.** With other events off, a second check grew the grove at
+12:34 and sent snow every 4 hours 48 minutes, five storms per day including
+the first. Each storm minute ran all 3,600 physics steps. Between storms
+the reading advanced once a minute with ten plant steps and ten physics
+steps per minute. These are accelerated runs. They give the trees less
+time to sway between storms than they have on the shelf.
+
+All 17 trees in six four-day runs kept roots, living wood and needles.
+The counts below include new growth and exclude detached branches. The
+first four runs used seed 42.
+
+| Layout | Trees | Living wood before snow | Living wood after 20 storms | Needle clusters after 20 storms |
+| --- | ---: | ---: | ---: | ---: |
+| 4:3 | 3 | 157 | 141 | 119 |
+| 5:3 | 3 | 158 | 138 | 113 |
+| 16:9 | 2 | 108 | 100 | 81 |
+| 3:5 | 3 | 162 | 137 | 111 |
+| 5:3, seed 43 | 3 | 158 | 139 | 115 |
+| 5:3, four physics steps per plant step between storms | 3 | 158 | 143 | 120 |
+
+With just the first storm, the 5:3 grove on seed 42 ended day four
+with 156 living wood segments. More time for motion between storms
+also mattered. The youngest tree broke 15 joints at one physics step
+per plant step and three at four steps.
+
+Two longer runs repeated the 5:3 and 3:5 trials with seed 42 for
+12 days at one physics step per plant step between storms. All six
+trees still had live roots, wood and needles after 60 storms. The
+5:3 grove ended with 138 living wood segments and 113 needle clusters.
+The portrait grove had 136 and 109.
+
+The portrait run showed how much regrowth a count of living wood
+can hide. The left tree had 46 living segments before
+storm 50, 44 just after it and 48 within the next hour. By storm 53
+it had 45. Over that stretch 13 joints broke, several between storms,
+and the tree grew 22 new wood segments. Its lifetime count rose from
+63 to 85 of the 96 allowed.
+
+On day 12, three hours after the start of storm 56, the first sample
+at the limit showed 45 living wood segments and 34 needle clusters.
+There were 89 pieces of wood still in the room and seven that had
+left it. All 96 count against the allowance in
+[`Evergreen::develop`](../scenarios/clock/src/evergreen/biology.rs).
+That tree can keep living, but it cannot grow another wood segment.
+The next check is to replay that stretch with more physics steps
+between plant steps and track which joints break.
 
 **Storm damage.** A single-tree comparison grew a fresh tree at 12:34 for
 each of six seeds (1, 9, 13, 31, 42 and 4242) on each of four layouts

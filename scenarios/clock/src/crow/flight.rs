@@ -37,6 +37,9 @@ pub(crate) fn cruising_speed(layout: Layout, haste: f32) -> f32 {
     (width * 0.55).max(layout.pitch * 9.0) * PACE * haste
 }
 
+/// How far below a rigid support to aim on approach, in pitches.
+pub(super) const LAND_DEPTH: f32 = 0.6;
+
 /// How high a hop's arc rises over the line between its ends, in pitches.
 const HOP_HEIGHT: f32 = 0.9;
 /// How much faster than its arc a hop brings the body back onto it, in
@@ -249,7 +252,7 @@ impl Flight {
             Leg::Cross => Vec2::new(target.x, cruise),
             // Aim just through the support, so the wingbeat's small hover
             // oscillation cannot leave the feet indefinitely above the perch.
-            Leg::Land => target - Vec2::new(0.0, scale * 0.6),
+            Leg::Land => target - Vec2::new(0.0, scale * LAND_DEPTH),
         };
         // Critically damped near the target: do not overshoot and turn around
         // repeatedly during the final approach.

@@ -45,7 +45,7 @@ const FRICTION: f32 = 0.8;
 /// Friction of a perch, as the digits' other solids have.
 const PERCH_FRICTION: f32 = 0.65;
 /// Half a lit cell's side, in pitches.
-const CELL_HALF_PITCH: f32 = 0.4;
+pub(super) const CELL_HALF_PITCH: f32 = 0.4;
 /// What holds a bird up: its contacts in the last step pushed it up by at
 /// least this much of the pull its controller gives it in a step. Standing,
 /// they cancel all of it, on a floor or wedged between two coins alike.
@@ -149,14 +149,20 @@ impl Bird {
     }
 
     pub(crate) fn on_snow(self, world: &PhysicsWorld) -> bool {
+        self.standing_on(world, |c| canonical::SNOW.contains(&c.entity.value()))
+    }
+
+    pub(crate) fn on_wood(self, world: &PhysicsWorld, wood: BodyId) -> bool {
+        self.standing_on(world, |c| {
+            c.entity == wood.entity && c.role == ColliderRole::PRIMARY
+        })
+    }
+
+    fn standing_on(self, world: &PhysicsWorld, accepts: impl Fn(ColliderId) -> bool) -> bool {
         let work = std::cell::Cell::new(64);
         world
             .surface_contacts_bounded(self.collider(), &work)
-            .any(|c| {
-                canonical::SNOW.contains(&c.collider.entity.value())
-                    && c.normal.y > 0.4
-                    && c.separation < 0.05
-            })
+            .any(|c| accepts(c.collider) && c.normal.y > 0.4 && c.separation < 0.05)
     }
 
     /// Whether something held the bird up in the last step against `pull`,

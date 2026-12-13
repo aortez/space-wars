@@ -3134,8 +3134,12 @@ impl ClockState {
 
     fn update_crow(&mut self, advance: bool) {
         let kind = self.event_kind();
+        let Some(crow) = &mut self.crow_visit else {
+            return;
+        };
         let environment = crow::Environment {
             water: Self::event_water(self.active_event.as_ref()),
+            treetops: std::array::from_fn(|i| self.grove.get(i)?.treetop(self.arena.world()?)),
             // A course or moving panel is not the ordinary level ground. The
             // crow yields immediately instead of standing on imaginary support.
             ground_available: self.duck_visit.is_none()
@@ -3153,18 +3157,16 @@ impl ClockState {
             // The visit adds what each crow's companions have claimed.
             claimed: crow::Claimed::default(),
         };
-        if let Some(crow) = &mut self.crow_visit {
-            if advance {
-                let world = self
-                    .arena
-                    .held_mut(arena::Owner::Crow)
-                    .expect("the crow's claim keeps a world");
-                if crow.step(&self.segments, kind, environment, world) {
-                    self.finish_crow_visit();
-                }
-            } else {
-                crow.synchronize(&self.segments, kind, environment);
+        if advance {
+            let world = self
+                .arena
+                .held_mut(arena::Owner::Crow)
+                .expect("the crow's claim keeps a world");
+            if crow.step(&self.segments, kind, environment, world) {
+                self.finish_crow_visit();
             }
+        } else {
+            crow.synchronize(&self.segments, kind, environment);
         }
     }
 

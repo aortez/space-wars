@@ -88,7 +88,7 @@ pub(super) fn render(frame: &mut RenderFrame, crow: &Crow, layout: Layout) {
                 && crate::crow::HEAD_DOWN.contains(&(crow.phase_tick % crate::crow::PECK_PERIOD)),
             wing: matches!(crow.phase, Phase::Entering | Phase::Flying | Phase::Leaving)
                 .then_some(crow.flight.wing),
-            lean: 0.0,
+            lean: crow.lean(),
             hop: 0.0,
         },
     );

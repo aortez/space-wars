@@ -138,23 +138,6 @@ impl Evergreen {
         let column = x - i32::from(x > 0);
         (column + y / 2 + self.slot as i32) % 3 == 0
     }
-
-    /// A broken limb can stay green on its reserves. Even its outer twigs
-    /// lose power at the break, before the next six-second plant step.
-    fn connected<'a>(&'a self, world: &PhysicsWorld, mut branch: &'a Branch) -> bool {
-        if self.breaks == 0 {
-            return true;
-        }
-        loop {
-            if !world.contains_joint(branch.hinge()) {
-                return false;
-            }
-            let Some(parent) = self.wood.get(&branch.parent) else {
-                return true;
-            };
-            branch = parent;
-        }
-    }
 }
 
 /// Lay the amber light over the foliage first, then the little warm-white

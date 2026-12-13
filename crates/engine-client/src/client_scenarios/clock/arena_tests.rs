@@ -413,3 +413,66 @@ fn both_adapters_draw_the_evergreen_growing_and_staying() {
         }
     }
 }
+
+#[test]
+fn both_adapters_draw_a_crow_resting_on_the_snowy_tree() {
+    use engine_common::{ClockCrowPhase, ClockEventKind, ClockThemeChoice};
+    let viewport = Viewport::new(1024., 768.);
+    let mut run = ClockClientScenario {
+        state: ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: viewport.aspect_ratio(),
+                event_profile: ClockEventProfile::Off,
+                theme: ClockThemeChoice::Christmas,
+                ..Default::default()
+            },
+            42,
+        ),
+        time: super::TimeSource::Host,
+        last_emitted: Cell::new(None),
+        benchmark: None,
+    };
+    ClockScenario::step(
+        &mut run.state,
+        &[ClockAction::set_reading(
+            ClockReading::new(18, 34, 0).unwrap(),
+        )],
+        Duration::ZERO,
+    );
+    ClockScenario::step(
+        &mut run.state,
+        &[ClockAction::trigger_event(ClockEventKind::Evergreen)],
+        Duration::ZERO,
+    );
+    let frame = Duration::from_nanos(16_666_667);
+    for _ in 0..900 {
+        ClockScenario::step(&mut run.state, &[], frame);
+    }
+    ClockScenario::step(
+        &mut run.state,
+        &[ClockAction::preview_event(ClockEventKind::Crow)],
+        Duration::ZERO,
+    );
+    for _ in 0..1200 {
+        ClockScenario::step(&mut run.state, &[], frame);
+        let crow = run.state.crow_state().unwrap();
+        if crow.phase == ClockCrowPhase::Perched
+            && crow.treetop_body.is_some()
+            && crow.phase_tick == 70
+        {
+            let (frames, pixels) = super::capture::render(&run, viewport);
+            assert_eq!(frames, run.render_frames(RenderBackend::Vector, viewport));
+            assert!(
+                run.state
+                    .evergreens()
+                    .iter()
+                    .any(|tree| tree.wood.iter().any(|b| b.alive
+                        && b.attached
+                        && Some(b.body.entity.value()) == crow.treetop_body))
+            );
+            super::capture::save(&pixels, "crow-treetop.png");
+            return;
+        }
+    }
+    panic!("crow never settled on the tree during the snowfall");
+}
