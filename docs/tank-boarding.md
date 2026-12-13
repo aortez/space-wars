@@ -12,7 +12,8 @@ The lab, Scorched Earth and Clock use the same 3.7 m chassis,
 [drawing](scorched-earth.md#sprung-wheel-comparison). The spokes show how
 fast the wheels turn, even when the tank slips on loose dirt.
 
-Outpost production (#233) will supply friendly tanks in ordinary matches.
+In an ordinary match, [your outpost builds a tank](spacewars-match.md#let-your-base-build-a-tank)
+from local stores. Wait until assembly finishes before boarding.
 The government's garrison tank fights for no player, so no pilot can board it.
 
 ## What a pilot occupies
@@ -182,7 +183,7 @@ Both bots use the same scripted ground decisions. The learned flight stack
 flies transfer and climb legs only. This short trip exercises the handoff
 without a flight leg. Choosing targets, firing from the tank and training a
 tank policy are future work. In ordinary matches the bots still plan their
-usual missions. Outpost production in #233 will supply player tanks.
+usual missions and leave their outpost tanks on guard.
 
 `MissionObservationV1.tanks` records who holds each seat. A braking request
 leaves the pilot on foot. Once the pilot boards, the opponent and combat

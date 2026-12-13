@@ -20,6 +20,14 @@ fn manual_match() -> SurfaceSortieState {
     state
 }
 
+/// The #4 rules for paired measurements and manual assembly fixtures.
+fn match_without_production(seed: u64) -> SurfaceSortieState {
+    let mut state = SurfaceSortieScenario::init_material_match_without_garrison(seed);
+    state.enable_garrisons();
+    state.enable_base_construction(BASE_BUILD_TIME);
+    state
+}
+
 fn admitted(s: &mut SurfaceSortieState) -> BaseObservation {
     assert!(s.request_base(0));
     assert!(!s.request_base(0));

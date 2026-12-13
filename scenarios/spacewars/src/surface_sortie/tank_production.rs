@@ -47,6 +47,10 @@ pub enum TankWait {
     Healing,
     Resources(Shortage),
     Site,
+    Occupied,
+    Unsupported,
+    OutOfReach,
+    SearchLimit,
     Quota,
     Capacity,
 }
@@ -113,18 +117,22 @@ pub(super) struct Production {
 }
 
 #[derive(Clone, Copy)]
-enum Slot {
-    Waiting(TankWait),
-    Paid(TankJob),
-    Lost {
-        job: TankJob,
-        tick: u64,
-        reason: TankLossReason,
-    },
+struct Slot {
+    purchase: Result<TankJob, TankWait>,
+    // A single receipt keeps loss feedback readable across a quick restart.
+    last_loss: Option<ProductionLoss>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ProductionLoss {
+    pub job: TankJob,
+    pub tick: u64,
+    pub reason: TankLossReason,
 }
 
 impl SurfaceSortieState {
-    /// Opt in at match setup. Later tuning applies only to future purchases.
+    /// Normal matches select the default recipe at setup. Later tuning
+    /// applies only to future purchases.
     pub fn enable_tank_production(&mut self, recipe: TankRecipe) {
         assert!(self.construction.is_some());
         assert!(!recipe.duration.is_zero());
@@ -136,7 +144,13 @@ impl SurfaceSortieState {
             assert_eq!(self.tick(), 0);
             self.production = Some(Production {
                 recipe,
-                slots: vec![Slot::Waiting(TankWait::Base); self.claims.len()],
+                slots: vec![
+                    Slot {
+                        purchase: Err(TankWait::Base),
+                        last_loss: None
+                    };
+                    self.claims.len()
+                ],
             });
         }
     }
@@ -144,14 +158,24 @@ impl SurfaceSortieState {
     pub fn tank_production(&self, home: usize) -> Option<TankProduction> {
         use TankProduction::*;
         let production = self.production.as_ref()?;
-        Some(match *production.slots.get(home)? {
-            Slot::Waiting(reason) => Waiting {
+        let slot = production.slots.get(home)?;
+        if let Some(loss) = slot.last_loss.filter(|l| l.tick == self.tick()) {
+            return Some(Lost {
+                job: loss.job,
+                reason: loss.reason,
+            });
+        }
+        Some(match slot.purchase {
+            Err(reason) => Waiting {
                 recipe: production.recipe,
                 reason,
             },
-            Slot::Lost { job, reason, .. } => Lost { job, reason },
-            Slot::Paid(job) => self.paid_tank(job),
+            Ok(job) => self.paid_tank(job),
         })
+    }
+
+    pub(super) fn last_production_loss(&self, home: usize) -> Option<ProductionLoss> {
+        self.production.as_ref()?.slots.get(home)?.last_loss
     }
 
     fn paid_tank(&self, job: TankJob) -> TankProduction {
@@ -209,27 +233,21 @@ impl SurfaceSortieState {
         };
         let tick = self.tick();
         for (home, slot) in production.slots.iter_mut().enumerate() {
-            match *slot {
-                Slot::Paid(job) => {
-                    // An explicit host retirement may have no damage record.
-                    // Only removal from the canonical actor table is terminal.
-                    if self.world.physics.tanks.phase(job.id).is_none() {
-                        *slot = Slot::Lost {
-                            job,
-                            tick,
-                            reason: self.tank_loss_reason(job),
-                        };
-                    }
-                    continue;
+            if let Ok(job) = slot.purchase {
+                // An explicit host retirement may have no damage record.
+                // Only removal from the canonical actor table is terminal.
+                if self.world.physics.tanks.phase(job.id).is_none() {
+                    slot.last_loss = Some(ProductionLoss {
+                        job,
+                        tick,
+                        reason: self.tank_loss_reason(job),
+                    });
+                    slot.purchase = Err(TankWait::Base);
                 }
-                Slot::Lost { tick: lost, .. } if lost == tick => continue,
-                _ => {}
-            }
-            if self.match_outcome().is_none() {
-                *slot = match self.buy_tank(home, production.recipe) {
-                    Ok(job) => Slot::Paid(job),
-                    Err(reason) => Slot::Waiting(reason),
-                };
+            } else if self.match_outcome().is_none()
+                && slot.last_loss.is_none_or(|l| l.tick != tick)
+            {
+                slot.purchase = self.buy_tank(home, production.recipe);
             }
         }
         self.production = Some(production);
@@ -253,21 +271,31 @@ impl SurfaceSortieState {
             .stores
             .after_tank_purchase(recipe.cost)
             .map_err(TankWait::Resources)?;
-        let id =
-            self.admit_tank(base, owner, recipe.duration)
-                .map_err(|error| {
-                    use TankAdmissionError::*;
-                    match error {
-                        AtCapacity => TankWait::Capacity,
-                        AlreadyAssigned => TankWait::Quota,
-                        BaseUnavailable => TankWait::Base,
-                        Occupied | Unsupported | OutOfReach | WorkLimit | QueriesStale
-                        | RetryLater => TankWait::Site,
-                        InvalidDuration | AutomaticProduction => {
-                            unreachable!("scheduler uses a validated recipe")
-                        }
+        let id = self
+            .admit_tank(base, owner, recipe.duration)
+            .map_err(|error| {
+                use TankAdmissionError::*;
+                let error = if error == RetryLater {
+                    self.tank_search(home)
+                        .and_then(|s| s.failure)
+                        .unwrap_or(error)
+                } else {
+                    error
+                };
+                match error {
+                    AtCapacity => TankWait::Capacity,
+                    AlreadyAssigned => TankWait::Quota,
+                    BaseUnavailable => TankWait::Base,
+                    Occupied => TankWait::Occupied,
+                    Unsupported => TankWait::Unsupported,
+                    OutOfReach => TankWait::OutOfReach,
+                    WorkLimit => TankWait::SearchLimit,
+                    QueriesStale | RetryLater => TankWait::Site,
+                    InvalidDuration | AutomaticProduction => {
+                        unreachable!("scheduler uses a validated recipe")
                     }
-                })?;
+                }
+            })?;
         // Admission only inserts the tank. No other ledger user or base
         // transition can run between preparing the payment and this commit.
         self.world.physics.bases.live.get_mut(&home).unwrap().stores = paid;

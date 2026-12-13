@@ -51,6 +51,7 @@ pub struct PlayerHud {
     pub base_integrity: Option<f32>,
     pub stores: Option<crate::bases::stores::BaseStores>,
     pub production: Option<String>,
+    pub production_detail: Option<String>,
     pub prompt: Option<HudPrompt>,
 }
 
@@ -208,7 +209,8 @@ impl SurfaceSortieState {
                 .map(|project| base_label(project, claim.and_then(|p| p.service), self.tick())),
             base_integrity: base.and_then(|p| p.integrity),
             stores: base.and_then(|p| p.stores),
-            production: claim.and_then(|p| production_label(p.production?, p.base?)),
+            production: claim.and_then(|p| self.production_label(p.production?, p.base?)),
+            production_detail: claim.and_then(|p| self.production_detail(p.production?, p.planet)),
             prompt: self.hud_prompt(player, &observation),
         }
     }
@@ -407,96 +409,144 @@ fn recovery_prompt(r: &SurfaceRecoveryObservation) -> Option<HudPrompt> {
     })
 }
 
-fn production_label(production: TankProduction, project: BaseProject) -> Option<String> {
-    use crate::{bases::stores::Shortage, tanks::AssemblyStatus};
-    use TankProduction::*;
-    let percent = |job: TankJob, elapsed: Duration| {
-        (100. * elapsed.as_secs_f64() / job.recipe.duration.as_secs_f64()).floor() as u32
+fn loss_label(id: TankId, reason: TankLossReason) -> String {
+    let event = match reason {
+        TankLossReason::BaseDestroyed => "lost with base",
+        TankLossReason::TankDestroyed => "destroyed",
+        TankLossReason::Retired => "retired",
     };
-    Some(match production {
-        Waiting { recipe, reason } => {
-            let cost = recipe.cost;
-            match reason {
-                TankWait::Base => return None,
-                TankWait::Healing => "Tank · healing first".into(),
-                TankWait::Site => "Tank · needs a site".into(),
-                TankWait::Quota => "Tank slot full".into(),
-                TankWait::Capacity => "Tank · world full".into(),
-                TankWait::Resources(shortage) => {
-                    let stores = project.stores?;
-                    let energy = (f64::from(cost.energy) - stores.energy.amount).ceil() as u32;
-                    let minerals =
-                        (f64::from(cost.minerals) - stores.minerals.amount).ceil() as u32;
-                    match shortage {
-                        Shortage::Energy => format!("Tank · {energy} energy short"),
-                        Shortage::Minerals => format!(
-                            "Tank · {minerals} mineral{} short",
-                            if minerals == 1 { "" } else { "s" }
-                        ),
-                        Shortage::Both => format!("Tank · short {minerals}M {energy}E"),
+    format!("T{} {event}", id.number())
+}
+
+impl SurfaceSortieState {
+    fn production_detail(&self, production: TankProduction, home: usize) -> Option<String> {
+        use TankProduction::*;
+        // Keep a loss legible for two seconds, including when another
+        // chassis is bought immediately. Never extend the actual event.
+        if let Some(loss) = self.last_production_loss(home)
+            && (1..120).contains(&self.tick().saturating_sub(loss.tick))
+        {
+            return Some(loss_label(loss.job.id, loss.reason));
+        }
+        let (job, owner) = match production {
+            Waiting {
+                reason: TankWait::Base,
+                ..
+            }
+            | Lost { .. } => return None,
+            Waiting { recipe, .. } => {
+                let cost = recipe.cost;
+                return Some(format!(
+                    "Cost {}M {}E · {}s",
+                    cost.minerals,
+                    cost.energy,
+                    recipe.duration.as_secs_f32()
+                ));
+            }
+            Building { job, owner, .. } | Ready { job, owner } | Assigned { job, owner } => {
+                (job, Some(owner))
+            }
+            Paused { job, owner, .. } => (job, owner),
+        };
+        let health = self.world.physics.tanks.health(job.id)?;
+        let armor = (100. * health / crate::tanks::TANK_HEALTH).ceil();
+        let side = owner.map_or_else(|| "Neutral".to_owned(), |p| format!("P{}", p.index() + 1));
+        Some(format!("{side} · armor {armor:.0}%"))
+    }
+
+    fn production_label(&self, production: TankProduction, project: BaseProject) -> Option<String> {
+        use crate::{bases::stores::Shortage, tanks::AssemblyStatus};
+        use TankProduction::*;
+        let percent = |job: TankJob, elapsed: Duration| {
+            (100. * elapsed.as_secs_f64() / job.recipe.duration.as_secs_f64()).floor() as u32
+        };
+        Some(match production {
+            Waiting { recipe, reason } => {
+                let cost = recipe.cost;
+                match reason {
+                    TankWait::Base => return None,
+                    TankWait::Healing => "Tank · healing first".into(),
+                    TankWait::Site => "Tank · checking site".into(),
+                    TankWait::Occupied => "Tank · site blocked".into(),
+                    TankWait::Unsupported => "Tank · no footing".into(),
+                    TankWait::OutOfReach => "Tank · site too far".into(),
+                    TankWait::SearchLimit => "Tank · search limit".into(),
+                    TankWait::Quota => "Tank slot full".into(),
+                    TankWait::Capacity => "Tank · world full".into(),
+                    TankWait::Resources(shortage) => {
+                        let stores = project.stores?;
+                        let energy = (f64::from(cost.energy) - stores.energy.amount).ceil() as u32;
+                        let minerals =
+                            (f64::from(cost.minerals) - stores.minerals.amount).ceil() as u32;
+                        match shortage {
+                            Shortage::Energy => format!("Tank · {energy} energy short"),
+                            Shortage::Minerals => format!(
+                                "Tank · {minerals} mineral{} short",
+                                if minerals == 1 { "" } else { "s" }
+                            ),
+                            Shortage::Both => format!("Tank · short {minerals}M {energy}E"),
+                        }
                     }
                 }
             }
-        }
-        Building {
-            job,
-            owner,
-            elapsed,
-        } if owner != job.payer => format!(
-            "T{} {}% · now P{}",
-            job.id.number(),
-            percent(job, elapsed),
-            owner.index() + 1
-        ),
-        Building { job, elapsed, .. } => {
-            let cost = job.recipe.cost;
-            format!(
-                "T{} {}% · paid {}M {}E",
+            Building {
+                job,
+                owner,
+                elapsed,
+            } if owner != job.payer => format!(
+                "T{} {}% · now P{}",
                 job.id.number(),
                 percent(job, elapsed),
-                cost.minerals,
-                cost.energy
-            )
-        }
-        Paused {
-            job,
-            owner,
-            elapsed,
-            reason,
-        } => {
-            let reason = match reason {
-                AssemblyStatus::Neutral => "neutral",
-                AssemblyStatus::BaseUnavailable => "base paused",
-                AssemblyStatus::OutOfReach => "too far",
-                AssemblyStatus::Unsupported => "no support",
-                AssemblyStatus::Tilted => "tilted",
-                AssemblyStatus::Moving => "moving",
-                AssemblyStatus::Settling => "settling",
-                AssemblyStatus::Working => unreachable!("working builds have their own label"),
-            };
-            let prefix = match owner {
-                Some(owner) if owner != job.payer => format!("P{} ", owner.index() + 1),
-                _ => String::new(),
-            };
-            format!(
-                "{prefix}T{} {}% · {reason}",
-                job.id.number(),
-                percent(job, elapsed)
-            )
-        }
-        Ready { job, owner } => {
-            format!("P{} T{} 100% · waiting", owner.index() + 1, job.id.number())
-        }
-        Assigned { job, owner } if project.owner != Some(owner) || owner != job.payer => {
-            format!("Tank {} · P{}", job.id.number(), owner.index() + 1)
-        }
-        Assigned { job, .. } => format!("Tank {} assigned", job.id.number()),
-        Lost {
-            job,
-            reason: TankLossReason::BaseDestroyed,
-        } => format!("T{} lost with base", job.id.number()),
-        Lost { job, .. } => format!("Tank {} lost", job.id.number()),
-    })
+                owner.index() + 1
+            ),
+            Building { job, elapsed, .. } => {
+                let cost = job.recipe.cost;
+                format!(
+                    "T{} {}% · paid {}M {}E",
+                    job.id.number(),
+                    percent(job, elapsed),
+                    cost.minerals,
+                    cost.energy
+                )
+            }
+            Paused {
+                job,
+                owner,
+                elapsed,
+                reason,
+            } => {
+                let reason = match reason {
+                    AssemblyStatus::Neutral => "neutral",
+                    AssemblyStatus::BaseUnavailable => "base paused",
+                    AssemblyStatus::OutOfReach => "too far",
+                    AssemblyStatus::Unsupported => "no support",
+                    AssemblyStatus::Tilted => "tilted",
+                    AssemblyStatus::Moving => "moving",
+                    AssemblyStatus::Settling => "settling",
+                    AssemblyStatus::Working => unreachable!("working builds have their own label"),
+                };
+                let prefix = match owner {
+                    Some(owner) if owner != job.payer => format!("P{} ", owner.index() + 1),
+                    _ => String::new(),
+                };
+                format!(
+                    "{prefix}T{} {}% · {reason}",
+                    job.id.number(),
+                    percent(job, elapsed)
+                )
+            }
+            Ready { job, .. } => format!("T{} 100% · at capacity", job.id.number()),
+            Assigned { job, .. } => {
+                let duty = match self.world.physics.tanks.lease(job.id)? {
+                    TankLease::Ai => "guarding",
+                    TankLease::Boarding(_) => "boarding",
+                    TankLease::Crewed(_) => "piloted",
+                };
+                format!("Tank {} {duty}", job.id.number())
+            }
+            Lost { job, reason } => loss_label(job.id, reason),
+        })
+    }
 }
 
 fn base_label(project: BaseProject, service: Option<BaseService>, tick: u64) -> String {

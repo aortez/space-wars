@@ -226,12 +226,12 @@ fn local_income_buys_one_physical_tank_and_only_eligible_work_arms_it() {
 }
 
 #[test]
-fn two_outposts_spend_locally_only_in_the_opted_in_match() {
+fn two_normal_outposts_pay_for_their_own_guards() {
     use engine_common::DirtMode;
-    let mut control = SurfaceSortieScenario::init_material_match(2);
+    let mut control = match_without_production(2);
     control.enable_dirt_mode(DirtMode::Angular);
-    let mut paid = control.clone();
-    paid.enable_tank_production(Default::default());
+    let mut paid = SurfaceSortieScenario::init_material_match(2);
+    paid.enable_dirt_mode(DirtMode::Angular);
     let mut exited = false;
     let mut first = [None; 2];
     let mut finished = [None; 2];

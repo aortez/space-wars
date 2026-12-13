@@ -53,9 +53,10 @@ stand. An enemy flag must first be approached and lowered. Destroying or
 detaching its footing removes the flag and makes the planet neutral.
 
 Clear **opposing surface forces anywhere on the planet** before capturing it.
-Live enemy pilots, occupied or empty landed ships, and registered government
-ground units block flag work. Friendly units, wrecks and nearby flying ships
-do not. Defenders need not stand still, balance or approach the flag.
+Live enemy pilots, occupied or empty enemy ships on the ground, and finished
+enemy or government tanks on the surface block flag work. Friendly units,
+unfinished tanks, wrecks and flying ships leave the claim clear. Defenders
+can be moving, overturned or on the far side of the planet.
 The HUD shows **Opposing surface forces** when this prevents a claim.
 
 Opposition pauses an eligible claimant's unfinished lowering or raising stage.
@@ -99,6 +100,34 @@ replacement needs an owner, a clear site and the full build time.
 See [physical bases](spacewars-terrain.md#physical-bases-in-the-material-match)
 for the rules. Classic spaceports and the old circular outpost trials
 keep their own ship repair rules.
+
+### Let your base build a tank
+
+Each outpost maintains **one guard tank**. Once you claim the planet,
+you can leave. A finished base normally takes 50 seconds to afford the
+**50 minerals and 25 energy** for its first tank. If you need healing
+inside, you get it first. The base pays both costs together when it has
+room to start. Check the readout next to the radar for shortages and
+obstructions. **M** means minerals and **E** means energy.
+
+Watch for a bare chassis beside a ramp. After its wheels settle, assembly
+takes **20 seconds** on stable ground within reach of the base. Healing
+can use the remaining energy. Assembly continues on an empty battery.
+The readout shows the tank number, progress, owner and armor. Work
+pauses if the chassis tips, loses support or moves out of reach. It can
+take damage, but it cannot drive, fire, defend the flag or take a pilot
+yet.
+
+The finished tank guards on its own. You can also [board and drive
+it](tank-boarding.md). A surviving tank keeps its place even if it rolls
+over, leaves home or outlives the base. If it is destroyed, the outpost
+has to pay and build again.
+
+Taking a planet transfers any surviving unfinished tank with its progress
+and damage. Neutrality pauses work. Losing the base destroys unfinished
+work without a refund. A finished tank stays on the side it joined
+when it entered service.
+See the [normal match tests and timing](spacewars-terrain.md#normal-match-tank-production-233).
 
 ### Pilot health and ship recovery
 

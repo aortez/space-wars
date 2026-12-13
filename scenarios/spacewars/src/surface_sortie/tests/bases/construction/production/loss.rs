@@ -117,6 +117,9 @@ fn destroyed_work_is_spent_and_only_new_starts_use_new_tuning() {
     let next = recipe(3, 2, 2);
     s.enable_tank_production(next);
     assembly::destroy(&mut s, old.id);
+    let lost_at = s.tick();
+    let lost = format!("T{} destroyed", old.id.number());
+    assert_eq!(s.player_hud(0).production.as_ref(), Some(&lost));
     assert!(!s.tank_losses()[0].phase.operational());
     assert_eq!(
         status(&s),
@@ -128,10 +131,28 @@ fn destroyed_work_is_spent_and_only_new_starts_use_new_tuning() {
     accounted(stock(&s), 1., 1., 0.);
     idle(&mut s, 1);
     waiting(&s, TankWait::Resources(Shortage::Minerals));
+    assert_eq!(s.player_hud(0).production_detail.as_ref(), Some(&lost));
     wait_for(&mut s, |s| status(s).occupant().is_some());
     let job = status(&s).occupant().unwrap();
     assert_ne!(job.id, old.id);
     assert_eq!(job.recipe, next);
+    // A loss remains visible beside the new purchase for two seconds,
+    // without retaining the old actor or replaying its loss event.
+    assert_eq!(s.player_hud(0).production_detail.as_ref(), Some(&lost));
+    let mut continued = s.clone();
+    wait_for(&mut continued, |s| s.tick() == lost_at + 119);
+    assert_eq!(
+        continued.player_hud(0).production_detail.as_ref(),
+        Some(&lost)
+    );
+    SurfaceSortieScenario::step(&mut continued, &[], Duration::ZERO);
+    idle(&mut continued, 1);
+    assert_eq!(
+        continued.player_hud(0).production_detail.as_deref(),
+        Some("P1 · armor 100%")
+    );
+    assert_eq!(status(&continued).occupant(), Some(job));
+    assert!(continued.tank_losses().is_empty());
     accounted(stock(&s), 3., 4., 0.);
     assert_eq!(work(&s, job.id), Duration::ZERO);
     // Host retirement has no damage event. Removing the canonical actor

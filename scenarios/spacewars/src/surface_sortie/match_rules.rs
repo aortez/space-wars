@@ -139,33 +139,34 @@ pub struct MatchObservation {
 }
 
 impl SurfaceSortieScenario {
-    /// The normal match: the generated arena under the match's rules, with a
-    /// garrison on the first planet where no seat starts.
+    /// Normal matches start with one government garrison. Player outposts
+    /// must build their base and earn the cost of each tank locally.
     pub fn init_material_match(seed: u64) -> SurfaceSortieState {
-        let mut state = Self::init_material_match_without_garrison(seed);
-        state.enable_garrisons();
-        state.enable_base_construction(BASE_BUILD_TIME);
-        state
+        Self::with_outposts(Self::init_material_match_without_garrison(seed))
     }
 
-    /// The normal match without its garrison, for tests and development runs
-    /// that replay or compare with matches that had none, change the world
-    /// before they ask for one, or need every planet open to the bots.
+    /// Bare match rules for historical comparisons and development worlds
+    /// that configure their own garrison, construction or production.
     pub fn init_material_match_without_garrison(seed: u64) -> SurfaceSortieState {
         let mut state = Self::init_material_arena(seed);
         state.enable_match_rules();
         state
     }
 
-    /// A lab layout under the match's rules, with a garrison as the normal
-    /// match has.
+    /// A generated layout using the same outpost rules as the normal match.
     pub fn init_material_match_layout(
         seed: u64,
         layout: mission::ArenaLayout,
     ) -> SurfaceSortieState {
-        let mut state = Self::init_material_match_layout_without_garrison(seed, layout);
+        Self::with_outposts(Self::init_material_match_layout_without_garrison(
+            seed, layout,
+        ))
+    }
+
+    fn with_outposts(mut state: SurfaceSortieState) -> SurfaceSortieState {
         state.enable_garrisons();
         state.enable_base_construction(BASE_BUILD_TIME);
+        state.enable_tank_production(TankRecipe::default());
         state
     }
 

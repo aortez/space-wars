@@ -180,7 +180,8 @@ as its current owner. `state.base_events()` reports starts, ownership changes,
 completions and losses on the last advancing step. A pause preserves that
 step. A fresh match clears all projects, searches, elapsed time and events.
 
-The normal match and its garrisoned layout enable construction at setup.
+The normal match and its garrisoned layout enable base construction and
+[paid tank production](#normal-match-tank-production-233) at setup.
 Historical trials and frozen comparison worlds keep explicit placement.
 An eligible material match can opt in at setup with
 `enable_base_construction(duration)`. Only manual fixtures may call
@@ -451,6 +452,8 @@ The material tests also cover the following situations.
 On a Ryzen 7 9800X3D with Rust 1.89.0 and the `ci` profile, the paired
 test alternated two seed 2 matches each tick. The control kept the same
 garrison, physics, flag rules and inputs with base construction disabled.
+Both sides of this comparison leave tank production disabled to isolate
+the cost of the bases.
 Both pilots exited once both ships had settled. Each timing window covers
 600 steps at 60 Hz. The first spans ticks 301–900 during construction.
 The second spans ticks 2,101–2,700 with both bases generating resources
@@ -563,10 +566,9 @@ and 2,121 to 4,020 clearance units. Peak support work was 27 of 128 units.
 
 ### Automatic paid tank jobs (#248)
 
-**Production remains off in ordinary matches until #233.** A material match
-fixture can call `state.enable_tank_production(TankRecipe::default())` at
-setup. The pilot only needs to claim a planet. Once its base is operational,
-the outpost automatically saves for one tank.
+Normal matches call `state.enable_tank_production(TankRecipe::default())`
+at setup. The pilot only needs to claim a planet. Once its base is
+operational, the outpost automatically saves for one tank.
 
 - The default price is 50 minerals and 25 energy. Each base uses its own
   ledger. A living owner inside gets treatment first, even if the battery
@@ -658,7 +660,8 @@ has no mineral or energy value.
 **Workstation checks**
 
 The production command above also runs these cases at 60 Hz. The short
-recipes exercise specific transitions. Ordinary matches still await #233.
+recipes exercise specific transitions. The normal match checks below
+use the default recipe.
 
 - In both player orders a seven-second build changed hands on tick 780
   with four seconds of work and 55.28 health. Its body motion matched a
@@ -676,6 +679,121 @@ recipes exercise specific transitions. Ordinary matches still await #233.
   and unfinished tank on tick 3,562. On both round and angular dirt the
   replacement was still building with empty stores at 90 seconds. The
   other outpost had finished its own tank.
+
+### Normal match tank production (#233)
+
+The [player guide](spacewars-match.md#let-your-base-build-a-tank) covers
+the automatic sequence. The normal launcher match and material arena use
+the default recipe. Training and evaluation layouts that omit the garrison
+still omit the outpost economy. The government's first tank has no base,
+receipt or replacement.
+
+The local readout shows the price and required time while saving. A site
+failure stays visible until the next probe. During assembly the readout
+shows progress or the reason for a pause, plus the current side and armor.
+When the tank finishes, its status distinguishes guarding, waiting for a
+pilot to board and piloted play. A loss stays on screen for two seconds
+of play, even if the next purchase is already under way. The simulation
+reports that loss only on the step when it happened.
+
+**Checks on generated planets**
+
+In the [launcher visit](#normal-match-checks-4) on seed 36, P1 exits a
+landed ship with the keyboard. The base takes one payment, the tank
+passes halfway and the game pauses. It resumes with the same progress.
+The guard activates before the pilot presses the transfer key again.
+Boarding keeps the same pilot, tank and payment. A fresh match on that
+seed starts with empty slots. The screenshots cover both seats, including
+the controller name above each pilot's meters.
+
+On seed 7 both players exit once and give no further commands. Both home
+planets orbit and turn. P2 pays on tick 5,044 and P1 on 5,237. During
+the overlap only the government tank appears in the bots' defender list.
+P2's guard activates on tick 6,284 and P1's on 6,477. Both plan on their
+own, exclude friendly pilots and ships, and block the other side's claims.
+At two minutes both pilots are alive. One planet apiece gives a draw on
+both dirt shapes.
+
+The longer survey ran 10,800 steps each on seeds 2, 7, 13, 31, 11, 42,
+1 and 17 with round and angular dirt. The same single exit per seat led
+to **24 paid tanks in 16 matches**. All 24 finished. Eight matches
+produced both tanks, six with overlapping construction. At three minutes
+the other eight outposts had three bases building, two sites blocked,
+one base without support and two still saving. A second run reproduced
+all purchase and activation ticks, final outpost states and peak counts.
+None of these visits lost a paid tank. The [loss cases](#tank-ownership-and-loss-249)
+cover that path.
+
+Across these matches the peaks were two occupied slots, three tanks
+including the garrison, 11 pieces of debris, 77 bodies, 216 colliders
+and six joints. At most one placement pass ran in a step in this sample.
+The largest pass counts were seven candidates, 119 ground rays and 4,011
+clearance work units. An unfinished chassis used at most 26 of its 128
+contact checks per step. The guards made at most one plan and three sight
+casts in a step. These are observed peaks. The admission, contact and
+guard budgets still apply when more work coincides.
+
+**A capture during a scripted match**
+
+The normal launcher and the arena agreed at all 1,080 one-second samples
+on seeds 0, 7 and 42, with asteroid arrivals off and at three seconds.
+On seed 7 without asteroids, the three-minute score changed from 2–1
+with bases alone to 1–1 with production. Both pilots were alive. P1's
+first guard activated on tick 8,467. One step later P2 switched from
+looking for a landing on that planet to visiting the former government
+planet. P1 was still claiming it at three minutes and took it on tick
+10,965, about three seconds later.
+
+Continuing this match with both scripted players gave two different
+ways to acquire a guard. P1's new outpost bought a tank on tick 15,794.
+P2 lowered the flag on 16,429 and claimed the planet on 16,609. The
+same tank kept its 9.97 seconds of work throughout neutrality and
+finished for P2 on 17,241. That base spent 50 minerals and 25 energy
+in total. Elsewhere, P2's first guard fell on 15,967. Its replacement
+started on 15,968 and activated on 17,207. That base spent 100 minerals
+and 50 energy. The round ended on 22,167 when P1's pilot died on impact.
+The visit tests the payments and capture without prescribing a winner.
+
+**Workstation timing**
+
+The paired test alternates the order of two seed 7 games on each tick.
+Both have the garrison, bases, income, healing and round dirt. Only the
+second buys tanks. Each window covers 600 steps at 60 Hz. The table gives
+the median and 95th percentile in microseconds, taking the median of each
+statistic over ten pairs on a Ryzen 7 9800X3D with Rust 1.89.0 and the
+`ci` profile. Views include both 512 × 768 world frames, minimaps and
+HUD readouts. The probe excludes bot planning, rasterization and display.
+
+| Period and ticks | Work | Bases only | With production |
+| --- | --- | ---: | ---: |
+| Saving, 3,901–4,500 | Step | 327 / 365 | 328 / 366 |
+| | Step and views | 474 / 524 | 476 / 525 |
+| Two builds, 5,401–6,000 | Step | 360 / 386 | 419 / 446 |
+| | Step and views | 510 / 543 | 598 / 633 |
+| Two guards, 6,901–7,500 | Step | 375 / 404 | 433 / 467 |
+| | Step and views | 539 / 578 | 643 / 689 |
+
+The two purchase steps fall outside the windows. Their median additional
+simulation costs were 116 and 163 microseconds respectively. Bodies,
+colliders and joints went from 14, 124 and 2 to 20, 130 and 6 during
+assembly. Activation kept those counts. **Pi timing is deferred** while
+the devices are in use. The workstation results give no Pi frame rate.
+
+Run the tests, scripted visits, survey and one timing pair from the repository root.
+Run the last command ten times to repeat the table.
+
+```sh
+export RUST_MIN_STACK=16777216
+cargo test --locked --profile ci -p scenario-spacewars --lib bases::rollout::tanks
+cargo test --locked --profile ci -p engine-client --bin engine-client -- \
+  scripted_outposts_change_hands_in_a_normal_match \
+  normal_match_reproduces_the_arena_in_bounded_physical_rounds \
+  --ignored --nocapture --test-threads=1
+cargo test --locked --profile ci -p scenario-spacewars --lib \
+  normal_tank_rollout_survey -- --ignored --nocapture --test-threads=1
+cargo test --locked --profile ci -p scenario-spacewars --lib \
+  paired_tank_rollout_cost -- --ignored --nocapture --test-threads=1
+```
 
 ## Historical terrain stress fixtures
 

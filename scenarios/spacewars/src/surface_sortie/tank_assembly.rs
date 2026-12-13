@@ -1,5 +1,5 @@
-//! Physical admission for explicit fixtures and the paid scheduler. Only
-//! the scheduler owns payment, and normal matches still opt out.
+//! Physical admission for the normal match scheduler and manual fixtures.
+//! Only the scheduler owns payment.
 
 use super::{
     Allegiance, Duration, PlayerId, SurfaceSortieState, Vec2, physics,
@@ -39,6 +39,8 @@ pub enum TankAdmissionError {
 pub struct TankSearch {
     pub tick: u64,
     pub retry_in: Duration,
+    /// Last completed pass, retained while the scheduler waits to retry.
+    pub failure: Option<TankAdmissionError>,
     pub candidates: usize,
     pub ground_rays: usize,
     pub clearance_work: usize,
@@ -123,6 +125,7 @@ impl SurfaceSortieState {
             ..Default::default()
         };
         let result = search.probe(self, self.base(home).unwrap());
+        search.failure = result.as_ref().err().copied();
         self.record_tank_search(home, search);
         let build = TankAssembly::new(TankSite { home, base }, required, self.tick());
         self.world

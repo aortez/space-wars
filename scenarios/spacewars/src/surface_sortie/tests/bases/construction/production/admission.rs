@@ -33,22 +33,47 @@ fn an_occupied_site_retries_on_eligible_time_without_prebooking_a_slot() {
     let block = obstruct(&mut s, center, 12.);
     let count = physics_counts(&s);
     idle(&mut s, 1);
-    waiting(&s, TankWait::Site);
+    waiting(&s, TankWait::Occupied);
     let pass = s.tank_search(0).unwrap();
+    assert_eq!(pass.failure, Some(TankAdmissionError::Occupied));
+    let blocked = s.player_hud(0);
+    assert_eq!(blocked.production.as_deref(), Some("Tank · site blocked"));
+    assert_eq!(
+        blocked.production_detail.as_deref(),
+        Some("Cost 1M 1E · 3s")
+    );
     assert_eq!(pass.candidates, TANK_CANDIDATES);
     assert_eq!(pass.tick, s.tick());
     assert_eq!(physics_counts(&s), count);
     assert!(s.world.physics.world.remove_entity(block));
     idle(&mut s, 29);
     assert_eq!(s.tank_search(0).unwrap().tick, pass.tick);
-    waiting(&s, TankWait::Site);
+    waiting(&s, TankWait::Occupied);
+    assert_eq!(s.player_hud(0).production, blocked.production);
     accounted(stock(&s), 0., 0., 0.);
     assert_eq!(s.world.tank_ids().count(), 0);
     idle(&mut s, 1);
     let job = status(&s).occupant().unwrap();
     assert_eq!(job.started, pass.tick + 30);
+    assert_eq!(s.tank_search(0).unwrap().failure, None);
     assert_eq!(work(&s, job.id), Duration::ZERO);
     accounted(stock(&s), 1., 1., 0.);
+}
+
+#[test]
+fn missing_ground_leaves_the_price_in_the_stores_and_explains_the_wait() {
+    let mut s = ready(recipe(1, 1, 3));
+    idle(&mut s, 50);
+    assembly::trench(&mut s, 3., 11.);
+    assembly::trench(&mut s, -11., -3.);
+    idle(&mut s, 20);
+    waiting(&s, TankWait::Unsupported);
+    assert_eq!(
+        s.player_hud(0).production.as_deref(),
+        Some("Tank · no footing")
+    );
+    assert!(s.world.tank_ids().next().is_none());
+    accounted(stock(&s), 0., 0., 0.);
 }
 
 pub(super) fn awaiting_activation() -> (SurfaceSortieState, TankJob, PhysicsId) {
@@ -58,6 +83,10 @@ pub(super) fn awaiting_activation() -> (SurfaceSortieState, TankJob, PhysicsId) 
     let before = physics_counts(&s);
     idle(&mut s, 60);
     waiting(&s, TankWait::Capacity);
+    assert_eq!(
+        s.player_hud(0).production.as_deref(),
+        Some("Tank · world full")
+    );
     assert_eq!(s.world.tank_ids().count(), 0);
     assert_eq!(physics_counts(&s), before);
     assert!(s.tank_search(0).is_none());
