@@ -7,12 +7,12 @@ mod owner;
 mod playback;
 mod plot;
 
-use crate::{DuckMixMarker, DuckScoreTerm, MainWindow, TrainingPoint};
+use crate::{DuckLegendItem, DuckMixMarker, DuckScoreTerm, MainWindow, TrainingPoint};
 use engine_agent::{
     duck_recipe::{DuckCase, PATTERNS},
     trainer::{
-        Champion, EditOutcome, GenerationBehavior, GenerationSummary, LatestVisit, Mutation, Phase,
-        Replay, Trainer, TrainerConfig,
+        Champion, EditOutcome, GenerationBehavior, GenerationSummary, LatestVisit, Mutation,
+        MutationArm, Phase, Replay, Trainer, TrainerConfig,
     },
     training_workers::{SystemMetrics, WorkerConfig, WorkerControl, WorkerSnapshot},
 };
@@ -161,12 +161,32 @@ struct Trend {
     mix: Vec<Pattern>,
     tier: Option<u8>,
     graduated_to: Option<u8>,
+    auto_curriculum: bool,
+    champion_worse_exits: u32,
     /// A robust check made the generation's leader champion.
     promoted: bool,
+    behavior: Option<GenerationBehavior>,
+    /// Share of `[Fine, Base, Explore, Layer]` from `mutation_stats` when available.
+    mutation_arms: Option<[f32; 4]>,
+    migrated: bool,
+    champion_pinned: bool,
 }
 
 impl Trend {
     fn new(r: &GenerationSummary) -> Self {
+        let mutation_arms = r.mutation_stats.as_ref().and_then(|ms| {
+            if ms.arms.is_empty() {
+                return None;
+            }
+            let mut shares = [0.0_f32; 4];
+            for a in &ms.arms {
+                shares[a.arm.index()] = a.share;
+            }
+            if ms.arms.len() == 1 && ms.arms[0].arm == MutationArm::Base {
+                shares = [0.0, ms.arms[0].share, 0.0, 0.0];
+            }
+            Some(shares)
+        });
         Self {
             generation: r.generation,
             best: r.best_terms,
@@ -176,7 +196,16 @@ impl Trend {
             mix: r.config.case_mix.clone(),
             tier: r.curriculum_tier,
             graduated_to: r.curriculum_graduation.as_ref().map(|g| g.to_tier),
+            auto_curriculum: r.config.auto_curriculum,
+            champion_worse_exits: r.champion.fitness.worse.exits,
             promoted: r.robust.as_ref().is_some_and(|check| check.promoted),
+            behavior: r.behavior,
+            mutation_arms,
+            migrated: r.mutation_stats.as_ref().is_some_and(|ms| ms.migrated),
+            champion_pinned: r
+                .mutation_stats
+                .as_ref()
+                .is_some_and(|ms| ms.champion_pinned),
         }
     }
 }
@@ -293,6 +322,8 @@ struct View {
     /// tier baseline (including automatic graduation re-baselining).
     champ_tier_baseline: Option<(u8, usize, u32)>,
     last_behavior: Option<GenerationBehavior>,
+    chart_view: plot::ChartView,
+    behavior_group: plot::BehaviorGroup,
     chart_scope: plot::ChartScope,
     stop_armed_until: Option<Instant>,
     system_history: VecDeque<(Option<f32>, f32)>,
@@ -484,8 +515,26 @@ impl Client {
             return Ok(());
         }
         match id {
+            "training.duck.chart_view" => {
+                view.chart_view = view.chart_view.next();
+            }
             "training.duck.term" => {
-                w.set_duck_term((w.get_duck_term() + 1) % TERM_NAMES_1D.len() as i32)
+                if view.chart_view == plot::ChartView::Behavior {
+                    view.behavior_group = view.behavior_group.next();
+                } else {
+                    view.chart_view = plot::ChartView::Terms;
+                    w.set_duck_term((w.get_duck_term() + 1) % TERM_NAMES_1D.len() as i32);
+                }
+            }
+            id if id.starts_with("training.duck.term.") => {
+                if let Some(idx) = id
+                    .strip_prefix("training.duck.term.")
+                    .and_then(|s| s.parse::<i32>().ok())
+                    && (0..TERM_NAMES_1D.len() as i32).contains(&idx)
+                {
+                    view.chart_view = plot::ChartView::Terms;
+                    w.set_duck_term(idx);
+                }
             }
             "training.duck.chart_scope" => {
                 view.chart_scope = view.chart_scope.next();
@@ -690,6 +739,8 @@ impl View {
             last_curriculum_tier: None,
             champ_tier_baseline: None,
             last_behavior: None,
+            chart_view: plot::ChartView::Progress,
+            behavior_group: plot::BehaviorGroup::Skills,
             chart_scope: plot::ChartScope::All,
             stop_armed_until: None,
             system_history: VecDeque::with_capacity(SYSTEM_HISTORY_LEN),
@@ -745,8 +796,13 @@ impl View {
         self.last_curriculum_tier = None;
         self.champ_tier_baseline = None;
         self.last_behavior = None;
+        self.chart_view = plot::ChartView::Progress;
+        self.behavior_group = plot::BehaviorGroup::Skills;
         self.chart_scope = plot::ChartScope::All;
         self.stop_armed_until = None;
+        w.set_duck_chart_view_label(self.chart_view.label().into());
+        w.set_duck_chart_sub_label("".into());
+        w.set_duck_chart_terms_active(false);
         w.set_duck_chart_scope_label(self.chart_scope.label().into());
         w.set_duck_behavior_summary("".into());
         w.set_duck_behavior_alert("".into());
@@ -1168,10 +1224,28 @@ impl View {
         };
         let index = w.get_duck_term().clamp(0, names.len() as i32 - 1) as usize;
         let scoped = self.chart_scope.slice(&self.history);
-        let as_percent = index == 0;
         let (width, height) = self.plot_size.get();
-        let plot = plot::plot_scaled(scoped, index, width, as_percent);
+        let plot = plot::build_view(scoped, self.chart_view, index, self.behavior_group, width);
+        let sub_label = match self.chart_view {
+            plot::ChartView::Behavior => self.behavior_group.label(),
+            plot::ChartView::Terms => names[index],
+            _ => "",
+        };
+        w.set_duck_chart_title(self.chart_view.title(w.get_duck_wide()).into());
+        w.set_duck_chart_view_label(self.chart_view.label().into());
+        w.set_duck_chart_sub_label(sub_label.into());
+        w.set_duck_chart_terms_active(self.chart_view == plot::ChartView::Terms);
         w.set_duck_chart_scope_label(self.chart_scope.label().into());
+        let legend: Vec<DuckLegendItem> = plot
+            .legend
+            .iter()
+            .map(|item| DuckLegendItem {
+                label: item.label.into(),
+                color: slint::Color::from_rgb_u8(item.color[0], item.color[1], item.color[2]),
+                dot: item.dot,
+            })
+            .collect();
+        w.set_duck_chart_legend(ModelRc::new(VecModel::from(legend)));
         let fraction = |v: f64| {
             if plot.maximum > 0. {
                 (v / plot.maximum) as f32
@@ -1180,7 +1254,7 @@ impl View {
             }
         };
         let points: Vec<_> = plot
-            .points
+            .summary_points
             .iter()
             .map(|&[best, mean]| TrainingPoint {
                 best: fraction(best),
@@ -1207,9 +1281,11 @@ impl View {
             Vec::new()
         };
         w.set_duck_mix_markers(ModelRc::new(VecModel::from(mix_markers)));
-        w.set_duck_chart_zero(!plot.points.is_empty() && plot.maximum == 0.);
+        let zero = !plot.summary_points.is_empty() && plot.maximum <= 0.;
+        w.set_duck_chart_zero(zero);
+        w.set_duck_chart_empty_text(plot.empty_message.into());
         w.set_duck_plot_top(
-            if as_percent {
+            if plot.as_percent {
                 plot::percent_scale_label(plot.maximum)
             } else {
                 plot::scale_label(plot.maximum)

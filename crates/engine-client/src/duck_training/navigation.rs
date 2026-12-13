@@ -59,7 +59,11 @@ fn enabled(w: &MainWindow, id: &str) -> bool {
         "training.new" => w.get_training_can_start(),
         "training.preview.follow" => w.get_duck_can_follow(),
         "training.preview.best" => !(w.get_duck_inspect() >= 0 && vs_scripted),
-        "training.preview.speed" | "training.duck.term" | "training.duck.chart_scope" => scores,
+        "training.preview.speed"
+        | "training.duck.term"
+        | "training.duck.chart_view"
+        | "training.duck.chart_scope" => scores,
+        id if id.starts_with("training.duck.term.") => scores,
         "training.duck.lens" => scores && !w.get_duck_compare() && has_points,
         "training.duck.insights" => true,
         "training.duck.insights.refresh" | "training.duck.insights.scope" => {
@@ -147,7 +151,14 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
         ("training.back", "Back"),
         ("training.preview.current", first),
         ("training.preview.best", second),
-        ("training.duck.term", "Chart term"),
+        ("training.duck.chart_view", "Chart view"),
+        ("training.duck.term", "Chart term or group"),
+        ("training.duck.term.0", "Plot score term 1"),
+        ("training.duck.term.1", "Plot score term 2"),
+        ("training.duck.term.2", "Plot score term 3"),
+        ("training.duck.term.3", "Plot score term 4"),
+        ("training.duck.term.4", "Plot score term 5"),
+        ("training.duck.term.5", "Plot score term 6"),
         ("training.duck.chart_scope", "Chart scope"),
         ("training.duck.lens", "Best replay lens"),
         ("training.duck.steer", "Generation settings"),
@@ -284,6 +295,7 @@ fn focus_id(w: &MainWindow, focus: i32) -> &'static str {
         36 => return "training.duck.insights.watch.2",
         37 => return "training.duck.insights.watch.3",
         38 => return "training.duck.insights.watch_pair",
+        39 => return "training.duck.chart_view",
         _ => {}
     }
     let focus = focus as usize;
@@ -379,7 +391,10 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
                 score_content.push(28);
                 score_content.push(10);
             }
-            score_content.push(6);
+            score_content.push(39);
+            if !w.get_duck_chart_sub_label().is_empty() {
+                score_content.push(6);
+            }
             score_content.push(30);
 
             let (rail, content): (&[i32], &[i32]) = if steer {
@@ -427,7 +442,7 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
                     26
                 } else if w.get_duck_inspect() >= 0 {
                     12 + w.get_duck_action().clamp(0, 3)
-                } else if focus == 6 || focus == 30 {
+                } else if focus == 6 || focus == 30 || focus == 39 {
                     8
                 } else if selected_best {
                     5

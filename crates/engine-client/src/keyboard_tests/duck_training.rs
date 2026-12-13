@@ -344,15 +344,25 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
         let snap = window.window().take_snapshot().unwrap();
         assert_title_visible(&snap, width, height, 8, 2, 340, 48);
         assert_eq!(plot_size(plot), plot, "plot image at {width}×{height}");
-        let before = window.get_duck_term();
+        let before_view = window.get_duck_chart_view_label();
         click(&window, chart_x, chart_y);
-        assert_eq!(
-            window.get_duck_term(),
-            (before + 1) % 6,
-            "Chart term must be touchable at {width}×{height}"
+        assert_ne!(
+            window.get_duck_chart_view_label(),
+            before_view,
+            "Chart view button must be touchable at {width}×{height}"
         );
+        while window.get_duck_chart_view_label() != before_view {
+            activate("training.duck.chart_view");
+        }
+        let before = window.get_duck_term();
+        activate("training.duck.term");
+        assert_eq!(window.get_duck_chart_view_label(), "Terms");
+        assert_eq!(window.get_duck_term(), (before + 1) % 6);
         while window.get_duck_term() != before {
             activate("training.duck.term");
+        }
+        while window.get_duck_chart_view_label() != before_view {
+            activate("training.duck.chart_view");
         }
         if let Some(path) = &output {
             let in_play = |details: SharedString| {
@@ -648,7 +658,7 @@ fn training_ui_exposes_behavior_sensory_drivers_scrubber_comparisons_and_insight
     let best_nav = reachable_actions();
     for expected in [
         "training.duck.lens",
-        "training.duck.term",
+        "training.duck.chart_view",
         "training.duck.chart_scope",
         "training.duck.insights",
         "training.duck.brain.best",
@@ -658,6 +668,33 @@ fn training_ui_exposes_behavior_sensory_drivers_scrubber_comparisons_and_insight
             "expected {expected} reachable via D-pad on Best view; got {best_nav:?}"
         );
     }
+    // Cycle through all 5 flexible chart views, verifying sub-mode D-pad reachability,
+    // dynamic legends, and direct score-row jump to Terms.
+    assert_eq!(viewer.get_duck_chart_view_label(), "Progress");
+    assert_eq!(viewer.get_duck_chart_legend().row_count(), 4);
+    activate("training.duck.chart_view");
+    assert_eq!(viewer.get_duck_chart_view_label(), "Doors");
+    activate("training.duck.chart_view");
+    assert_eq!(viewer.get_duck_chart_view_label(), "Behavior");
+    assert_eq!(viewer.get_duck_chart_sub_label(), "Skills");
+    assert!(reachable_actions().contains("training.duck.term"));
+    save_all_viewports("01b-behavior");
+    activate("training.duck.term");
+    assert_eq!(viewer.get_duck_chart_sub_label(), "Motor");
+    activate("training.duck.chart_view");
+    assert_eq!(viewer.get_duck_chart_view_label(), "Mutation");
+    save_all_viewports("01c-mutation");
+    activate("training.duck.chart_view");
+    assert_eq!(viewer.get_duck_chart_view_label(), "Terms");
+    assert!(viewer.get_duck_chart_terms_active());
+    assert!(reachable_actions().contains("training.duck.term"));
+    activate("training.duck.term.2");
+    assert_eq!(viewer.get_duck_term(), 2);
+    assert_eq!(viewer.get_duck_chart_sub_label(), "Hops");
+    save_all_viewports("01d-terms");
+    activate("training.duck.chart_view");
+    assert_eq!(viewer.get_duck_chart_view_label(), "Progress");
+    assert!(!viewer.get_duck_chart_terms_active());
     activate("training.preview.current");
     let latest_nav = reachable_actions();
     assert!(

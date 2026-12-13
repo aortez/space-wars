@@ -1,13 +1,20 @@
-//! The fitness plot follows DirtSim's: a line for each generation's best, a
-//! line for the population mean, and a marker at each new champion. It is
-//! drawn into an image because the software renderer does not draw Slint paths.
+//! Multi-view training chart renderer (`Progress`, `Doors`, `Behavior`,
+//! `Mutation`, and raw `Terms`) plus the mini system-load sparkline. Drawn into
+//! an RGBA pixel buffer because the software renderer does not draw Slint paths.
 use super::Trend;
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 
-const BEST: [u8; 3] = [0xb9, 0xc3, 0xcb];
-const MEAN: [u8; 3] = [0x66, 0xbb, 0xff];
-const SPREAD: [u8; 3] = [0x52, 0xa8, 0xe8];
-const NEW: [u8; 3] = [0xff, 0x4f, 0xa3];
+pub(super) const BEST: [u8; 3] = [0xb9, 0xc3, 0xcb];
+pub(super) const MEAN: [u8; 3] = [0x66, 0xbb, 0xff];
+pub(super) const SPREAD: [u8; 3] = [0x52, 0xa8, 0xe8];
+pub(super) const NEW: [u8; 3] = [0xff, 0x4f, 0xa3];
+pub(super) const CHAMP: [u8; 3] = [0xf4, 0xc6, 0x76];
+pub(super) const COURSE: [u8; 3] = [0x5f, 0xd4, 0xb8];
+pub(super) const CYAN: [u8; 3] = [0x5f, 0xd4, 0xe8];
+pub(super) const CORAL: [u8; 3] = [0xf4, 0x9d, 0x6e];
+pub(super) const GREEN: [u8; 3] = [0x6e, 0xe2, 0x8e];
+pub(super) const VIOLET: [u8; 3] = [0xc7, 0x8b, 0xff];
+pub(super) const RED: [u8; 3] = [0xff, 0x6b, 0x6b];
 const GRID: [u8; 3] = [0x1b, 0x2b, 0x39];
 const MIX: [u8; 3] = [0x82, 0x9d, 0x9d];
 const WORKERS: [u8; 3] = [0xed, 0xbd, 0x70];
@@ -19,6 +26,86 @@ const INSET: f32 = 5.;
 /// A whole run fits in at most this many points, and in one point per two
 /// logical pixels of plot width. Longer runs merge neighboring generations.
 const POINTS: usize = 200;
+
+/// Minimum share floor for adaptive mutation arms (matches trainer `MIN_ARM_SHARE`).
+const MUTATION_FLOOR_PCT: f64 = 12.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChartView {
+    /// Continuous 0–100% overview: validated champion exit %, population mean
+    /// exit % ± 1σ, continuous sub-exit course progress %, and 75% graduation guide.
+    Progress,
+    /// Population left-door vs. right-door exit % alongside validated champion.
+    Doors,
+    /// Population motor & skill rates over generations (`Skills` or `Motor`).
+    Behavior,
+    /// Adaptive 4-arm mutation shares (`fine`, `base`, `explore`, `layer`) with
+    /// migration and champion-pin ticks.
+    Mutation,
+    /// Raw worse-door lexicographic score terms (`Exits`..`Tick score`).
+    Terms,
+}
+
+impl ChartView {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Progress => Self::Doors,
+            Self::Doors => Self::Behavior,
+            Self::Behavior => Self::Mutation,
+            Self::Mutation => Self::Terms,
+            Self::Terms => Self::Progress,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Progress => "Progress",
+            Self::Doors => "Doors",
+            Self::Behavior => "Behavior",
+            Self::Mutation => "Mutation",
+            Self::Terms => "Terms",
+        }
+    }
+
+    pub fn title(self, wide: bool) -> &'static str {
+        match (self, wide) {
+            (Self::Progress, true) => "Progress by generation",
+            (Self::Progress, false) => "Progress",
+            (Self::Doors, true) => "Left vs right exits",
+            (Self::Doors, false) => "Doors",
+            (Self::Behavior, true) => "Behavior by generation",
+            (Self::Behavior, false) => "Behavior",
+            (Self::Mutation, true) => "Mutation arms",
+            (Self::Mutation, false) => "Mutation",
+            (Self::Terms, true) => "Worse door by generation",
+            (Self::Terms, false) => "Score",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BehaviorGroup {
+    /// Goal push, ledge hang, dive, and fall rates.
+    Skills,
+    /// Run, jump held, grounded jump share, and airborne rates.
+    Motor,
+}
+
+impl BehaviorGroup {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Skills => Self::Motor,
+            Self::Motor => Self::Skills,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Skills => "Skills",
+            Self::Motor => "Motor",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ChartScope {
@@ -59,72 +146,86 @@ impl ChartScope {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Series {
+    pub values: Vec<Option<f64>>,
+    pub color: [u8; 3],
+    pub dashed: bool,
+    pub step: bool,
+    pub band: Option<Vec<[f64; 2]>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct GuideLine {
+    pub value: f64,
+    pub color: [u8; 3],
+    pub dashed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct LegendSpec {
+    pub label: &'static str,
+    pub color: [u8; 3],
+    pub dot: bool,
+}
+
 #[derive(Debug, PartialEq)]
-pub(super) struct Plot {
-    /// The best value and the population mean, for each point.
-    pub points: Vec<[f64; 2]>,
-    /// Shaded `[lo, hi]` band around the population mean (`mean ± spread`), for each point.
-    pub band: Vec<[f64; 2]>,
-    /// Points with a new champion.
-    pub marks: Vec<usize>,
+pub(super) struct MultiPlot {
+    pub series: Vec<Series>,
+    pub guides: Vec<GuideLine>,
+    /// Champion promotion dots `(chunk_index, y_value)`.
+    pub marks: Vec<(usize, f64)>,
+    /// Subtle ticks along the bottom edge `(x_fraction, color)`.
+    pub bottom_ticks: Vec<(f32, [u8; 3])>,
     /// Where the course mix or curriculum tier changed, as `(x_fraction, label)`.
     pub mix_changes: Vec<(f32, String)>,
+    pub legend: Vec<LegendSpec>,
+    /// Primary `(upper, lower)` pair exposed to Slint `training-points` compatibility.
+    pub summary_points: Vec<[f64; 2]>,
     pub maximum: f64,
+    pub as_percent: bool,
+    pub empty_message: &'static str,
 }
 
-/// The plot of one term for a plot `width` logical pixels wide (raw term units).
-#[cfg_attr(not(test), allow(dead_code))]
-pub(super) fn plot(history: &[Trend], term: usize, width: f32) -> Plot {
-    plot_scaled(history, term, width, false)
+/// Continuous sub-exit course progress (`0..=100%`) derived from the population
+/// mean terms so early generations show smooth forward progress before the first exit.
+fn continuous_course_progress_pct(g: &Trend) -> f64 {
+    let cases = g.cases.max(1) as f64;
+    let exits = g.mean[0].clamp(0.0, cases);
+    let non_exit = (cases - exits).max(0.0);
+    let expected_legs = if g.tier == Some(0) { 2.0 } else { 3.0 };
+    let waypoints = g.mean[1].max(0.0);
+    let geodesic = g.mean[4].max(0.0) / 1000.0;
+    let partial = ((waypoints + geodesic) / expected_legs).min(non_exit * 0.92);
+    ((exits + partial) / cases * 100.0).clamp(0.0, 100.0)
 }
 
-/// The plot of one term, optionally normalizing `Exits` (`term == 0`) to `0..=100%`
-/// of each generation's `cases_per_generation`.
-pub(super) fn plot_scaled(history: &[Trend], term: usize, width: f32, as_percent: bool) -> Plot {
-    let budget = ((width / 2.) as usize).clamp(2, POINTS);
-    let chunk = history.len().div_ceil(budget).max(1);
-    let value_of = |g: &Trend, raw: f64| {
-        if as_percent && term == 0 {
-            raw / g.cases.max(1) as f64 * 100.0
-        } else {
-            raw
+fn champ_exit_pct(g: &Trend) -> f64 {
+    (f64::from(g.champion_worse_exits) / g.cases.max(1) as f64 * 100.0).clamp(0.0, 100.0)
+}
+
+fn chunk_avg_opt(chunk: &[Trend], f: impl Fn(&Trend) -> Option<f64>) -> Option<f64> {
+    let (mut sum, mut count) = (0.0_f64, 0usize);
+    for g in chunk {
+        if let Some(v) = f(g) {
+            sum += v;
+            count += 1;
         }
-    };
-    let cap = if as_percent && term == 0 {
-        100.0
+    }
+    (count > 0).then(|| sum / count as f64)
+}
+
+fn chunk_avg(chunk: &[Trend], f: impl Fn(&Trend) -> f64) -> f64 {
+    if chunk.is_empty() {
+        0.0
     } else {
-        f64::INFINITY
-    };
-    // A merged point shows the best's peak and the mean's average.
-    let points: Vec<[f64; 2]> = history
-        .chunks(chunk)
-        .map(|c| {
-            [
-                c.iter()
-                    .map(|g| value_of(g, g.best[term]))
-                    .fold(f64::NEG_INFINITY, f64::max),
-                c.iter().map(|g| value_of(g, g.mean[term])).sum::<f64>() / c.len() as f64,
-            ]
-        })
-        .collect();
-    let band: Vec<[f64; 2]> = history
-        .chunks(chunk)
-        .zip(&points)
-        .map(|(c, &[_, mean])| {
-            let spread =
-                c.iter().map(|g| value_of(g, g.spread[term])).sum::<f64>() / c.len() as f64;
-            [(mean - spread).max(0.0), (mean + spread).min(cap)]
-        })
-        .collect();
-    let marks = history
-        .chunks(chunk)
-        .enumerate()
-        .filter(|(_, c)| c.iter().any(|g| g.promoted))
-        .map(|(i, _)| i)
-        .collect();
-    // A change between generations g-1 and g sits halfway between them.
-    let span = (chunk * points.len().saturating_sub(1)).max(1) as f32;
-    let mix_changes = history
+        chunk.iter().map(f).sum::<f64>() / chunk.len() as f64
+    }
+}
+
+fn mix_change_markers(history: &[Trend], chunk: usize, point_count: usize) -> Vec<(f32, String)> {
+    let span = (chunk * point_count.saturating_sub(1)).max(1) as f32;
+    history
         .windows(2)
         .enumerate()
         .filter(|(_, pair)| pair[0].mix != pair[1].mix || pair[0].tier != pair[1].tier)
@@ -136,20 +237,693 @@ pub(super) fn plot_scaled(history: &[Trend], term: usize, width: f32, as_percent
                 .map_or_else(|| "Mix".into(), |t| format!("T{t}"));
             (x, label)
         })
-        .collect();
-    let max_pts = points.iter().flatten().fold(0., |a: f64, b| a.max(*b));
-    let max_band = band.iter().map(|b| b[1]).fold(0., f64::max);
-    let maximum = max_pts.max(max_band).min(cap);
-    Plot {
-        maximum,
-        points,
-        band,
-        marks,
-        mix_changes,
+        .collect()
+}
+
+fn max_of_series(series: &[Series]) -> f64 {
+    let mut m = 0.0_f64;
+    for s in series {
+        for v in s.values.iter().flatten() {
+            m = m.max(*v);
+        }
+        if let Some(band) = &s.band {
+            for b in band {
+                m = m.max(b[1]);
+            }
+        }
+    }
+    m
+}
+
+/// Builds a multi-series chart for `view` across `history` at logical `width`.
+pub(super) fn build_view(
+    history: &[Trend],
+    view: ChartView,
+    term: usize,
+    behavior_group: BehaviorGroup,
+    width: f32,
+) -> MultiPlot {
+    if history.is_empty() {
+        return MultiPlot {
+            series: Vec::new(),
+            guides: Vec::new(),
+            marks: Vec::new(),
+            bottom_ticks: Vec::new(),
+            mix_changes: Vec::new(),
+            legend: default_legend(view, term, behavior_group),
+            summary_points: Vec::new(),
+            maximum: 0.0,
+            as_percent: !matches!(view, ChartView::Terms) || term == 0,
+            empty_message: "Waiting for generation 1",
+        };
+    }
+
+    let budget = ((width / 2.) as usize).clamp(2, POINTS);
+    let chunk = history.len().div_ceil(budget).max(1);
+    let chunks: Vec<&[Trend]> = history.chunks(chunk).collect();
+    let n_pts = chunks.len();
+    let mix_changes = mix_change_markers(history, chunk, n_pts);
+    let has_auto_curriculum = history.iter().any(|g| g.auto_curriculum);
+
+    match view {
+        ChartView::Progress => {
+            let champ: Vec<Option<f64>> = chunks
+                .iter()
+                .map(|c| c.last().map(champ_exit_pct))
+                .collect();
+            let pop_mean: Vec<Option<f64>> = chunks
+                .iter()
+                .map(|c| {
+                    Some(chunk_avg(c, |g| {
+                        (g.mean[0] / g.cases.max(1) as f64 * 100.0).clamp(0.0, 100.0)
+                    }))
+                })
+                .collect();
+            let pop_band: Vec<[f64; 2]> = chunks
+                .iter()
+                .zip(&pop_mean)
+                .map(|(c, m)| {
+                    let mean = m.unwrap_or(0.0);
+                    let spread = chunk_avg(c, |g| g.spread[0] / g.cases.max(1) as f64 * 100.0);
+                    [(mean - spread).max(0.0), (mean + spread).min(100.0)]
+                })
+                .collect();
+            let course: Vec<Option<f64>> = chunks
+                .iter()
+                .map(|c| Some(chunk_avg(c, continuous_course_progress_pct)))
+                .collect();
+            let marks: Vec<(usize, f64)> = chunks
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.iter().any(|g| g.promoted))
+                .map(|(i, _)| (i, champ[i].unwrap_or(0.0)))
+                .collect();
+            let summary_points: Vec<[f64; 2]> = (0..n_pts)
+                .map(|i| [champ[i].unwrap_or(0.0), pop_mean[i].unwrap_or(0.0)])
+                .collect();
+            let series = vec![
+                Series {
+                    values: course,
+                    color: COURSE,
+                    dashed: true,
+                    step: false,
+                    band: None,
+                },
+                Series {
+                    values: pop_mean,
+                    color: MEAN,
+                    dashed: false,
+                    step: false,
+                    band: Some(pop_band),
+                },
+                Series {
+                    values: champ,
+                    color: CHAMP,
+                    dashed: false,
+                    step: true,
+                    band: None,
+                },
+            ];
+            let raw_max = max_of_series(&series).min(100.0);
+            let show_grad_guide = has_auto_curriculum && raw_max >= 25.0;
+            let maximum = if show_grad_guide { 100.0 } else { raw_max };
+            let guides = if show_grad_guide {
+                vec![GuideLine {
+                    value: 75.0,
+                    color: TARGET,
+                    dashed: true,
+                }]
+            } else {
+                Vec::new()
+            };
+            MultiPlot {
+                series,
+                guides,
+                marks,
+                bottom_ticks: Vec::new(),
+                mix_changes,
+                legend: default_legend(view, term, behavior_group),
+                summary_points,
+                maximum,
+                as_percent: true,
+                empty_message: "Zero across these generations",
+            }
+        }
+        ChartView::Doors => {
+            let any_behavior = history.iter().any(|g| g.behavior.is_some());
+            let left: Vec<Option<f64>> = chunks
+                .iter()
+                .map(|c| {
+                    chunk_avg_opt(c, |g| {
+                        g.behavior.map(|b| f64::from(b.left_exit_fraction) * 100.0)
+                    })
+                })
+                .collect();
+            let right: Vec<Option<f64>> = chunks
+                .iter()
+                .map(|c| {
+                    chunk_avg_opt(c, |g| {
+                        g.behavior.map(|b| f64::from(b.right_exit_fraction) * 100.0)
+                    })
+                })
+                .collect();
+            let champ: Vec<Option<f64>> = chunks
+                .iter()
+                .map(|c| c.last().map(champ_exit_pct))
+                .collect();
+            let marks: Vec<(usize, f64)> = chunks
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.iter().any(|g| g.promoted))
+                .map(|(i, _)| (i, champ[i].unwrap_or(0.0)))
+                .collect();
+            let summary_points: Vec<[f64; 2]> = (0..n_pts)
+                .map(|i| [left[i].unwrap_or(0.0), right[i].unwrap_or(0.0)])
+                .collect();
+            let series = vec![
+                Series {
+                    values: left,
+                    color: CYAN,
+                    dashed: false,
+                    step: false,
+                    band: None,
+                },
+                Series {
+                    values: right,
+                    color: CORAL,
+                    dashed: false,
+                    step: false,
+                    band: None,
+                },
+                Series {
+                    values: champ,
+                    color: CHAMP,
+                    dashed: false,
+                    step: true,
+                    band: None,
+                },
+            ];
+            let raw_max = max_of_series(&series).min(100.0);
+            let show_grad_guide = has_auto_curriculum && raw_max >= 25.0;
+            let maximum = if show_grad_guide { 100.0 } else { raw_max };
+            let guides = if show_grad_guide {
+                vec![GuideLine {
+                    value: 75.0,
+                    color: TARGET,
+                    dashed: true,
+                }]
+            } else {
+                Vec::new()
+            };
+            MultiPlot {
+                series,
+                guides,
+                marks,
+                bottom_ticks: Vec::new(),
+                mix_changes,
+                legend: default_legend(view, term, behavior_group),
+                summary_points,
+                maximum,
+                as_percent: true,
+                empty_message: if any_behavior {
+                    "Zero across these generations"
+                } else {
+                    "No door telemetry in this range"
+                },
+            }
+        }
+        ChartView::Behavior => {
+            let any_behavior = history.iter().any(|g| g.behavior.is_some());
+            let series = match behavior_group {
+                BehaviorGroup::Skills => vec![
+                    Series {
+                        values: chunks
+                            .iter()
+                            .map(|c| {
+                                chunk_avg_opt(c, |g| {
+                                    g.behavior.map(|b| f64::from(b.goal_push_fraction) * 100.0)
+                                })
+                            })
+                            .collect(),
+                        color: GREEN,
+                        dashed: false,
+                        step: false,
+                        band: None,
+                    },
+                    Series {
+                        values: chunks
+                            .iter()
+                            .map(|c| {
+                                chunk_avg_opt(c, |g| {
+                                    g.behavior.map(|b| f64::from(b.ledge_fraction) * 100.0)
+                                })
+                            })
+                            .collect(),
+                        color: CYAN,
+                        dashed: false,
+                        step: false,
+                        band: None,
+                    },
+                    Series {
+                        values: chunks
+                            .iter()
+                            .map(|c| {
+                                chunk_avg_opt(c, |g| {
+                                    g.behavior.map(|b| f64::from(b.dive_fraction) * 100.0)
+                                })
+                            })
+                            .collect(),
+                        color: VIOLET,
+                        dashed: false,
+                        step: false,
+                        band: None,
+                    },
+                    Series {
+                        values: chunks
+                            .iter()
+                            .map(|c| {
+                                chunk_avg_opt(c, |g| {
+                                    g.behavior.map(|b| f64::from(b.fall_fraction) * 100.0)
+                                })
+                            })
+                            .collect(),
+                        color: RED,
+                        dashed: false,
+                        step: false,
+                        band: None,
+                    },
+                ],
+                BehaviorGroup::Motor => vec![
+                    Series {
+                        values: chunks
+                            .iter()
+                            .map(|c| {
+                                chunk_avg_opt(c, |g| {
+                                    g.behavior.map(|b| f64::from(b.run_fraction) * 100.0)
+                                })
+                            })
+                            .collect(),
+                        color: CHAMP,
+                        dashed: false,
+                        step: false,
+                        band: None,
+                    },
+                    Series {
+                        values: chunks
+                            .iter()
+                            .map(|c| {
+                                chunk_avg_opt(c, |g| {
+                                    g.behavior.map(|b| f64::from(b.jump_fraction) * 100.0)
+                                })
+                            })
+                            .collect(),
+                        color: MEAN,
+                        dashed: false,
+                        step: false,
+                        band: None,
+                    },
+                    Series {
+                        values: chunks
+                            .iter()
+                            .map(|c| {
+                                chunk_avg_opt(c, |g| {
+                                    g.behavior
+                                        .map(|b| f64::from(b.grounded_jump_fraction) * 100.0)
+                                })
+                            })
+                            .collect(),
+                        color: GREEN,
+                        dashed: false,
+                        step: false,
+                        band: None,
+                    },
+                    Series {
+                        values: chunks
+                            .iter()
+                            .map(|c| {
+                                chunk_avg_opt(c, |g| {
+                                    g.behavior.map(|b| f64::from(b.airborne_fraction) * 100.0)
+                                })
+                            })
+                            .collect(),
+                        color: BEST,
+                        dashed: true,
+                        step: false,
+                        band: None,
+                    },
+                ],
+            };
+            let summary_points: Vec<[f64; 2]> = (0..n_pts)
+                .map(|i| {
+                    [
+                        series[0].values[i].unwrap_or(0.0),
+                        series[1].values[i].unwrap_or(0.0),
+                    ]
+                })
+                .collect();
+            let maximum = max_of_series(&series).min(100.0);
+            MultiPlot {
+                series,
+                guides: Vec::new(),
+                marks: Vec::new(),
+                bottom_ticks: Vec::new(),
+                mix_changes,
+                legend: default_legend(view, term, behavior_group),
+                summary_points,
+                maximum,
+                as_percent: true,
+                empty_message: if any_behavior {
+                    "Zero across these generations"
+                } else {
+                    "No behavior telemetry in this range"
+                },
+            }
+        }
+        ChartView::Mutation => {
+            let any_mut = history.iter().any(|g| g.mutation_arms.is_some());
+            let colors = [GREEN, MEAN, CORAL, VIOLET];
+            let series: Vec<Series> = (0..4)
+                .map(|arm_idx| Series {
+                    values: chunks
+                        .iter()
+                        .map(|c| {
+                            chunk_avg_opt(c, |g| {
+                                g.mutation_arms.map(|a| f64::from(a[arm_idx]) * 100.0)
+                            })
+                        })
+                        .collect(),
+                    color: colors[arm_idx],
+                    dashed: false,
+                    step: false,
+                    band: None,
+                })
+                .collect();
+            let span = (chunk * n_pts.saturating_sub(1)).max(1) as f32;
+            let mut bottom_ticks = Vec::new();
+            for (i, g) in history.iter().enumerate() {
+                let x = if history.len() <= 1 {
+                    0.5
+                } else {
+                    (i as f32 / span).clamp(0.0, 1.0)
+                };
+                if g.migrated {
+                    bottom_ticks.push((x, COURSE));
+                } else if g.champion_pinned {
+                    bottom_ticks.push((x, CHAMP));
+                }
+            }
+            let summary_points: Vec<[f64; 2]> = (0..n_pts)
+                .map(|i| {
+                    [
+                        series[0].values[i].unwrap_or(0.0),
+                        series[1].values[i].unwrap_or(0.0),
+                    ]
+                })
+                .collect();
+            let raw_max = max_of_series(&series).min(100.0);
+            let maximum = if any_mut && raw_max > 0.0 {
+                raw_max.clamp(MUTATION_FLOOR_PCT * 2.0, 100.0)
+            } else {
+                0.0
+            };
+            let guides = if maximum > MUTATION_FLOOR_PCT {
+                vec![GuideLine {
+                    value: MUTATION_FLOOR_PCT,
+                    color: TARGET,
+                    dashed: true,
+                }]
+            } else {
+                Vec::new()
+            };
+            MultiPlot {
+                series,
+                guides,
+                marks: Vec::new(),
+                bottom_ticks,
+                mix_changes,
+                legend: default_legend(view, term, behavior_group),
+                summary_points,
+                maximum,
+                as_percent: true,
+                empty_message: if any_mut {
+                    "Zero across these generations"
+                } else {
+                    "No mutation stats in this range"
+                },
+            }
+        }
+        ChartView::Terms => {
+            let as_percent = term == 0;
+            let value_of = |g: &Trend, raw: f64| {
+                if as_percent {
+                    raw / g.cases.max(1) as f64 * 100.0
+                } else {
+                    raw
+                }
+            };
+            let cap = if as_percent { 100.0 } else { f64::INFINITY };
+            // Average leader and population mean across merged chunks so long
+            // runs reflect actual plateaus instead of saturating at chunk peaks.
+            let best: Vec<Option<f64>> = chunks
+                .iter()
+                .map(|c| Some(chunk_avg(c, |g| value_of(g, g.best[term])).min(cap)))
+                .collect();
+            let mean: Vec<Option<f64>> = chunks
+                .iter()
+                .map(|c| Some(chunk_avg(c, |g| value_of(g, g.mean[term])).min(cap)))
+                .collect();
+            let band: Vec<[f64; 2]> = chunks
+                .iter()
+                .zip(&mean)
+                .map(|(c, m)| {
+                    let mv = m.unwrap_or(0.0);
+                    let spread = chunk_avg(c, |g| value_of(g, g.spread[term]));
+                    [(mv - spread).max(0.0), (mv + spread).min(cap)]
+                })
+                .collect();
+            let champ: Option<Vec<Option<f64>>> = as_percent.then(|| {
+                chunks
+                    .iter()
+                    .map(|c| c.last().map(champ_exit_pct))
+                    .collect()
+            });
+            let marks: Vec<(usize, f64)> = chunks
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.iter().any(|g| g.promoted))
+                .map(|(i, _)| {
+                    let y = champ
+                        .as_ref()
+                        .and_then(|v| v[i])
+                        .unwrap_or_else(|| best[i].unwrap_or(0.0));
+                    (i, y)
+                })
+                .collect();
+            let summary_points: Vec<[f64; 2]> = (0..n_pts)
+                .map(|i| [best[i].unwrap_or(0.0), mean[i].unwrap_or(0.0)])
+                .collect();
+            let mut series = vec![
+                Series {
+                    values: mean,
+                    color: MEAN,
+                    dashed: false,
+                    step: false,
+                    band: Some(band),
+                },
+                Series {
+                    values: best,
+                    color: BEST,
+                    dashed: false,
+                    step: false,
+                    band: None,
+                },
+            ];
+            if let Some(champ_vals) = champ {
+                series.push(Series {
+                    values: champ_vals,
+                    color: CHAMP,
+                    dashed: false,
+                    step: true,
+                    band: None,
+                });
+            }
+            let raw_max = max_of_series(&series).min(cap);
+            let show_grad_guide = as_percent && has_auto_curriculum && raw_max >= 25.0;
+            let maximum = if show_grad_guide { 100.0 } else { raw_max };
+            let guides = if show_grad_guide {
+                vec![GuideLine {
+                    value: 75.0,
+                    color: TARGET,
+                    dashed: true,
+                }]
+            } else {
+                Vec::new()
+            };
+            MultiPlot {
+                series,
+                guides,
+                marks,
+                bottom_ticks: Vec::new(),
+                mix_changes,
+                legend: default_legend(view, term, behavior_group),
+                summary_points,
+                maximum,
+                as_percent,
+                empty_message: "Zero across these generations",
+            }
+        }
     }
 }
 
-/// Top axis label when plotting normalized exit percentages (`0..=100%`).
+pub(super) fn default_legend(
+    view: ChartView,
+    term: usize,
+    behavior_group: BehaviorGroup,
+) -> Vec<LegendSpec> {
+    match view {
+        ChartView::Progress => vec![
+            LegendSpec {
+                label: "Champ",
+                color: CHAMP,
+                dot: false,
+            },
+            LegendSpec {
+                label: "Pop",
+                color: MEAN,
+                dot: false,
+            },
+            LegendSpec {
+                label: "Prog",
+                color: COURSE,
+                dot: false,
+            },
+            LegendSpec {
+                label: "New",
+                color: NEW,
+                dot: true,
+            },
+        ],
+        ChartView::Doors => vec![
+            LegendSpec {
+                label: "Left",
+                color: CYAN,
+                dot: false,
+            },
+            LegendSpec {
+                label: "Right",
+                color: CORAL,
+                dot: false,
+            },
+            LegendSpec {
+                label: "Champ",
+                color: CHAMP,
+                dot: false,
+            },
+            LegendSpec {
+                label: "New",
+                color: NEW,
+                dot: true,
+            },
+        ],
+        ChartView::Behavior => match behavior_group {
+            BehaviorGroup::Skills => vec![
+                LegendSpec {
+                    label: "Goal",
+                    color: GREEN,
+                    dot: false,
+                },
+                LegendSpec {
+                    label: "Ledge",
+                    color: CYAN,
+                    dot: false,
+                },
+                LegendSpec {
+                    label: "Dive",
+                    color: VIOLET,
+                    dot: false,
+                },
+                LegendSpec {
+                    label: "Fall",
+                    color: RED,
+                    dot: false,
+                },
+            ],
+            BehaviorGroup::Motor => vec![
+                LegendSpec {
+                    label: "Run",
+                    color: CHAMP,
+                    dot: false,
+                },
+                LegendSpec {
+                    label: "Jump",
+                    color: MEAN,
+                    dot: false,
+                },
+                LegendSpec {
+                    label: "Grnd",
+                    color: GREEN,
+                    dot: false,
+                },
+                LegendSpec {
+                    label: "Air",
+                    color: BEST,
+                    dot: false,
+                },
+            ],
+        },
+        ChartView::Mutation => vec![
+            LegendSpec {
+                label: "Fine",
+                color: GREEN,
+                dot: false,
+            },
+            LegendSpec {
+                label: "Base",
+                color: MEAN,
+                dot: false,
+            },
+            LegendSpec {
+                label: "Expl",
+                color: CORAL,
+                dot: false,
+            },
+            LegendSpec {
+                label: "Layer",
+                color: VIOLET,
+                dot: false,
+            },
+        ],
+        ChartView::Terms => {
+            let mut items = vec![
+                LegendSpec {
+                    label: "Best",
+                    color: BEST,
+                    dot: false,
+                },
+                LegendSpec {
+                    label: "Mean",
+                    color: MEAN,
+                    dot: false,
+                },
+            ];
+            if term == 0 {
+                items.push(LegendSpec {
+                    label: "Champ",
+                    color: CHAMP,
+                    dot: false,
+                });
+            }
+            items.push(LegendSpec {
+                label: "New",
+                color: NEW,
+                dot: true,
+            });
+            items
+        }
+    }
+}
+
+/// Top axis label when plotting percentages (`0..=100%`).
 pub(super) fn percent_scale_label(value: f64) -> String {
     if value >= 99.5 {
         "100%".into()
@@ -175,24 +949,29 @@ pub(super) fn scale_label(value: f64) -> String {
     text.trim_end_matches('0').trim_end_matches('.').into()
 }
 
-impl Plot {
+impl MultiPlot {
+    pub fn point_count(&self) -> usize {
+        self.summary_points.len()
+    }
+
     /// A point's position as fractions of the plot, from the top left.
     pub fn position(&self, point: usize, value: f64) -> (f32, f32) {
-        let x = if self.points.len() > 1 {
-            point as f32 / (self.points.len() - 1) as f32
+        let count = self.point_count();
+        let x = if count > 1 {
+            point as f32 / (count - 1) as f32
         } else {
             0.5
         };
         let y = if self.maximum > 0. {
-            1. - (value / self.maximum) as f32
+            1. - (value / self.maximum).clamp(0.0, 1.0) as f32
         } else {
             1.
         };
         (x, y)
     }
 
-    /// The grid, course mix changes, lines and markers on a transparent image
-    /// of the given size in physical pixels.
+    /// Renders gridlines, reference guides, tier dividers, bands, series lines,
+    /// bottom event ticks, and promotion markers onto a transparent RGBA buffer.
     pub fn image(&self, width: u32, height: u32, scale: f32) -> SharedPixelBuffer<Rgba8Pixel> {
         let mut canvas = Canvas {
             pixels: SharedPixelBuffer::new(width, height),
@@ -201,45 +980,98 @@ impl Plot {
         };
         let (w, h, inset) = (width as f32, height as f32, INSET * scale);
         let at = |(x, y): (f32, f32)| (inset + x * (w - 2. * inset), inset + y * (h - 2. * inset));
-        // A plot with nothing to show leaves room for the view's message.
         if self.maximum <= 0. {
             return canvas.pixels;
         }
-        // Hairlines are one pixel wide per unit of scale. An odd width stays
-        // sharp centered on a pixel, and an even one on a pixel edge.
         let odd = scale.round() as i32 % 2 == 1;
         let center = |v: f32| if odd { v.floor() + 0.5 } else { v.round() };
         let rows = [0., 0.5, 1.].map(|y| center(at((0., y)).1));
         canvas.segments(rows.map(|y| [(0., y), (w, y)]), 0.5 * scale, GRID);
+
+        for guide in &self.guides {
+            if guide.value <= self.maximum && guide.value > 0.0 {
+                let y = center(at(self.position(0, guide.value)).1);
+                if guide.dashed {
+                    canvas.dashed_segments([[(0., y), (w, y)]], 0.65 * scale, guide.color, scale);
+                } else {
+                    canvas.segments([[(0., y), (w, y)]], 0.65 * scale, guide.color);
+                }
+            }
+        }
+
         let columns = self.mix_changes.iter().map(|(x, _)| center(at((*x, 0.)).0));
         canvas.segments(columns.map(|x| [(x, 0.), (x, h)]), 0.5 * scale, MIX);
-        // Subtle shaded mean ± 1σ spread band behind the series lines.
-        if self.band.len() == self.points.len() && self.band.iter().any(|b| b[1] > b[0]) {
-            let mut band_pts: Vec<(f32, f32, f32)> = (0..self.band.len())
-                .map(|i| {
-                    let (x, y_hi) = at(self.position(i, self.band[i][1]));
-                    let (_, y_lo) = at(self.position(i, self.band[i][0]));
-                    (x, y_hi, y_lo)
-                })
-                .collect();
-            if let [(_, y_hi, y_lo)] = band_pts[..] {
-                band_pts = vec![(inset, y_hi, y_lo), (w - inset, y_hi, y_lo)];
+
+        // Draw shaded ±1σ bands behind all curves.
+        for s in &self.series {
+            if let Some(band) = &s.band
+                && band.len() == self.point_count()
+                && band.iter().any(|b| b[1] > b[0])
+            {
+                let mut band_pts: Vec<(f32, f32, f32)> = (0..band.len())
+                    .map(|i| {
+                        let (x, y_hi) = at(self.position(i, band[i][1]));
+                        let (_, y_lo) = at(self.position(i, band[i][0]));
+                        (x, y_hi, y_lo)
+                    })
+                    .collect();
+                if let [(_, y_hi, y_lo)] = band_pts[..] {
+                    band_pts = vec![(inset, y_hi, y_lo), (w - inset, y_hi, y_lo)];
+                }
+                canvas.band(&band_pts, 0.20, SPREAD);
             }
-            canvas.band(&band_pts, 0.20, SPREAD);
         }
-        for (series, color) in [(1, MEAN), (0, BEST)] {
-            let mut line: Vec<_> = (0..self.points.len())
-                .map(|i| at(self.position(i, self.points[i][series])))
-                .collect();
-            if let [(_, y)] = line[..] {
-                line = vec![(inset, y), (w - inset, y)];
+
+        // Draw series lines in declaration order.
+        for s in &self.series {
+            let mut segs: Vec<[(f32, f32); 2]> = Vec::new();
+            let mut prev: Option<(f32, f32)> = None;
+            let mut single: Option<(f32, f32)> = None;
+            let mut present_count = 0usize;
+            for (i, val) in s.values.iter().enumerate() {
+                if let Some(v) = val {
+                    present_count += 1;
+                    let pt = at(self.position(i, *v));
+                    single = Some(pt);
+                    if let Some(p) = prev {
+                        if s.step {
+                            let corner = (pt.0, p.1);
+                            segs.push([p, corner]);
+                            segs.push([corner, pt]);
+                        } else {
+                            segs.push([p, pt]);
+                        }
+                    }
+                    prev = Some(pt);
+                } else {
+                    prev = None;
+                }
             }
-            canvas.segments(line.windows(2).map(|pair| [pair[0], pair[1]]), scale, color);
+            if present_count == 1
+                && let Some((_, y)) = single
+            {
+                segs.push([(inset, y), (w - inset, y)]);
+            }
+            if !segs.is_empty() {
+                if s.dashed {
+                    canvas.dashed_segments(segs, scale, s.color, scale);
+                } else {
+                    canvas.segments(segs, scale, s.color);
+                }
+            }
         }
-        let marks = self
-            .marks
-            .iter()
-            .map(|&i| at(self.position(i, self.points[i][0])));
+
+        // Subtle ticks along the bottom edge (migrations / champion pins).
+        if !self.bottom_ticks.is_empty() {
+            let y_bot = at((0., 1.)).1;
+            let y_top = (y_bot - 4.0 * scale).max(inset);
+            for &(x_frac, color) in &self.bottom_ticks {
+                let x = center(at((x_frac, 1.)).0);
+                canvas.segments([[(x, y_top), (x, y_bot)]], 0.75 * scale, color);
+            }
+        }
+
+        let marks = self.marks.iter().map(|&(i, v)| at(self.position(i, v)));
         canvas.discs(marks, 4. * scale, NEW);
         canvas.pixels
     }
@@ -289,7 +1121,6 @@ pub(super) fn system_sparkline(
     } else {
         canvas.segments(worker_pts.windows(2).map(|p| [p[0], p[1]]), scale, WORKERS);
     }
-    // Draw connected segments across consecutive available CPU readings.
     let mut cpu_segs = Vec::new();
     let mut prev: Option<(f32, f32)> = None;
     for (i, &(cpu, _)) in samples.iter().enumerate() {
@@ -320,7 +1151,6 @@ struct Canvas {
 }
 
 impl Canvas {
-    /// Lays one color over the image with the given coverage of each pixel.
     fn paint(&mut self, coverage: &[f32], color: [u8; 3]) {
         for (pixel, &alpha) in self.pixels.make_mut_slice().iter_mut().zip(coverage) {
             if alpha <= 0. {
@@ -341,7 +1171,6 @@ impl Canvas {
         }
     }
 
-    /// The pixels within `reach` of a shape, with each pixel's coverage by it.
     fn cover(
         &self,
         coverage: &mut [f32],
@@ -363,8 +1192,6 @@ impl Canvas {
         }
     }
 
-    /// Line segments of one half width and color. Where they meet or cross,
-    /// the color is laid down once.
     fn segments(
         &mut self,
         segments: impl IntoIterator<Item = [(f32, f32); 2]>,
@@ -389,8 +1216,45 @@ impl Canvas {
         self.paint(&coverage, color);
     }
 
-    /// Fills vertical spans between interpolated upper (`y_hi`) and lower (`y_lo`)
-    /// series coordinates with constant alpha.
+    fn dashed_segments(
+        &mut self,
+        segments: impl IntoIterator<Item = [(f32, f32); 2]>,
+        half: f32,
+        color: [u8; 3],
+        scale: f32,
+    ) {
+        let dash = 5.0 * scale;
+        let period = 9.0 * scale;
+        let mut pieces = Vec::new();
+        let mut phase = 0.0_f32;
+        for [(ax, ay), (bx, by)] in segments {
+            let len = (bx - ax).hypot(by - ay);
+            if len <= 1e-4 {
+                continue;
+            }
+            let (ux, uy) = ((bx - ax) / len, (by - ay) / len);
+            let mut pos = 0.0_f32;
+            while pos < len {
+                let rem_in_period = period - (phase % period);
+                let in_dash = (phase % period) < dash;
+                let step = if in_dash {
+                    (dash - (phase % period)).min(len - pos)
+                } else {
+                    rem_in_period.min(len - pos)
+                };
+                if in_dash && step > 0.1 {
+                    pieces.push([
+                        (ax + ux * pos, ay + uy * pos),
+                        (ax + ux * (pos + step), ay + uy * (pos + step)),
+                    ]);
+                }
+                pos += step;
+                phase += step;
+            }
+        }
+        self.segments(pieces, half, color);
+    }
+
     fn band(&mut self, points: &[(f32, f32, f32)], alpha: f32, color: [u8; 3]) {
         if points.len() < 2 {
             return;
@@ -416,8 +1280,6 @@ impl Canvas {
         self.paint(&coverage, color);
     }
 
-    /// Discs of one radius and color. Where they overlap, the color is laid
-    /// down once.
     fn discs(
         &mut self,
         centers: impl IntoIterator<Item = (f32, f32)>,
@@ -436,6 +1298,7 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine_agent::trainer::GenerationBehavior;
     use engine_common::ClockDuckCoursePattern as Pattern;
 
     fn trend(generation: u32, best: f64, mean: f64, promoted: bool) -> Trend {
@@ -448,22 +1311,32 @@ mod tests {
             mix: vec![Pattern::Platforms],
             tier: None,
             graduated_to: None,
+            auto_curriculum: false,
+            champion_worse_exits: best.round().max(0.0) as u32,
             promoted,
+            behavior: None,
+            mutation_arms: None,
+            migrated: false,
+            champion_pinned: false,
         }
     }
 
     #[test]
-    fn marks_new_champions_and_scales_to_the_largest_value() {
+    fn terms_view_marks_new_champions_and_scales_to_the_largest_value() {
         let history: Vec<_> = [(1., 1., true), (1., 1.5, false), (0.5, 2., true)]
             .into_iter()
             .enumerate()
-            .map(|(i, (best, mean, promoted))| trend(i as u32 + 1, best, mean, promoted))
+            .map(|(i, (best, mean, promoted))| {
+                let mut t = trend(i as u32 + 1, best, mean, promoted);
+                t.best[1] = best;
+                t.mean[1] = mean;
+                t
+            })
             .collect();
-        let checked = plot(&history, 0, 400.);
-        assert_eq!(checked.points, vec![[1., 1.], [1., 1.5], [0.5, 2.]]);
-        assert_eq!(checked.marks, vec![0, 2]);
+        let checked = build_view(&history, ChartView::Terms, 1, BehaviorGroup::Skills, 400.);
+        assert_eq!(checked.summary_points, vec![[1., 1.], [1., 1.5], [0.5, 2.]]);
+        assert_eq!(checked.marks, vec![(0, 1.), (2, 0.5)]);
         assert_eq!(checked.maximum, 2.);
-        // In a 101 × 51 image the values span x 5–96 and y 5–46.
         let image = checked.image(101, 51, 1.);
         let pixel = |x: usize, y: usize| image.as_slice()[y * 101 + x];
         let opaque = |[r, g, b]: [u8; 3]| Rgba8Pixel::new(r, g, b, 255);
@@ -474,8 +1347,13 @@ mod tests {
         assert_eq!(pixel(50, 40).a, 0);
         assert_eq!(pixel(50, 46).a, 255);
 
-        // A term that stays zero leaves the plot empty for the view's message.
-        let zero = plot(&[trend(1, 0., 0., true)], 0, 400.);
+        let zero = build_view(
+            &[trend(1, 0., 0., true)],
+            ChartView::Terms,
+            1,
+            BehaviorGroup::Skills,
+            400.,
+        );
         assert!(zero.image(20, 20, 1.).as_slice().iter().all(|p| p.a == 0));
     }
 
@@ -491,21 +1369,25 @@ mod tests {
     }
 
     #[test]
-    fn long_runs_merge_generations_and_place_mix_changes_between_points() {
+    fn long_runs_merge_generations_truthfully_and_place_mix_changes_between_points() {
         let mut history: Vec<_> = (1..=1000)
-            .map(|g| trend(g, g as f64, 1., g % 100 == 1))
+            .map(|g| {
+                let mut t = trend(g, 0., 0., g % 100 == 1);
+                t.best[1] = g as f64;
+                t.mean[1] = 1.;
+                t
+            })
             .collect();
         for g in &mut history[500..] {
             g.mix = vec![Pattern::Terraces];
         }
-        let plot = plot(&history, 0, 400.);
-        // Five generations per point: the best keeps the chunk's peak and
-        // the mean averages it.
-        assert_eq!(plot.points.len(), 200);
-        assert_eq!(plot.points[0], [5., 1.]);
-        assert_eq!(plot.points[199], [1000., 1.]);
-        assert_eq!(plot.marks, (0..10).map(|i| i * 20).collect::<Vec<_>>());
-        // Generation 501 starts point 100, so the change sits just before it.
+        let plot = build_view(&history, ChartView::Terms, 1, BehaviorGroup::Skills, 400.);
+        // Five generations per point: both best and mean average across chunks
+        // so long plateaus are not visually saturated at chunk spikes.
+        assert_eq!(plot.point_count(), 200);
+        assert_eq!(plot.summary_points[0], [3., 1.]);
+        assert_eq!(plot.summary_points[199], [998., 1.]);
+        assert_eq!(plot.marks.len(), 10);
         let [(change, label)] = &plot.mix_changes[..] else {
             panic!("{:?}", plot.mix_changes)
         };
@@ -513,11 +1395,18 @@ mod tests {
         let point_100 = plot.position(100, 0.).0;
         assert!(*change < point_100 && *change > plot.position(99, 0.).0);
 
-        // A narrower plot takes one point per two pixels: 11 generations each.
-        assert_eq!(super::plot(&history, 0, 186.).points.len(), 91);
+        assert_eq!(
+            build_view(&history, ChartView::Terms, 1, BehaviorGroup::Skills, 186.).point_count(),
+            91
+        );
 
-        // One generation draws flat lines across the plot.
-        let single = super::plot(&history[..1], 0, 400.);
+        let single = build_view(
+            &history[..1],
+            ChartView::Terms,
+            1,
+            BehaviorGroup::Skills,
+            400.,
+        );
         assert_eq!(single.position(0, 1.), (0.5, 0.));
         let image = single.image(40, 20, 1.);
         assert_eq!(
@@ -527,12 +1416,136 @@ mod tests {
     }
 
     #[test]
+    fn progress_doors_behavior_and_mutation_views_render_distinct_signals() {
+        let history: Vec<Trend> = (1..=60)
+            .map(|g| {
+                let tier = if g <= 30 { 0 } else { 1 };
+                let mix = if tier == 0 {
+                    vec![Pattern::Steps]
+                } else {
+                    vec![Pattern::Overhangs]
+                };
+                Trend {
+                    generation: g,
+                    best: [
+                        if g > 15 { 3.0 } else { 0.0 },
+                        1.0,
+                        1.0,
+                        1.0,
+                        600.0,
+                        16200.0,
+                    ],
+                    mean: [
+                        if g > 15 { 1.5 } else { 0.0 },
+                        0.5,
+                        0.5,
+                        0.5,
+                        500.0,
+                        16200.0,
+                    ],
+                    spread: [0.4, 0., 0., 0., 0., 0.],
+                    cases: 4,
+                    mix,
+                    tier: Some(tier),
+                    graduated_to: (g == 30).then_some(1),
+                    auto_curriculum: true,
+                    champion_worse_exits: if g > 20 { 2 } else { 0 },
+                    promoted: g == 1 || g == 21,
+                    behavior: Some(GenerationBehavior {
+                        run_fraction: 0.7,
+                        jump_fraction: 0.4,
+                        jump_press_hz: 1.5,
+                        grounded_jump_fraction: 0.8,
+                        dive_fraction: if g < 40 { 0.9 } else { 0.1 },
+                        ledge_fraction: if g < 40 { 0.02 } else { 0.15 },
+                        airborne_fraction: 0.5,
+                        fall_fraction: 0.05,
+                        goal_push_fraction: 0.65,
+                        left_exit_fraction: 0.3,
+                        right_exit_fraction: 0.55,
+                    }),
+                    mutation_arms: Some([0.42, 0.28, 0.14, 0.16]),
+                    migrated: g == 25 || g == 50,
+                    champion_pinned: g == 12,
+                }
+            })
+            .collect();
+
+        // Progress view shows non-zero continuous course progress even before first exit,
+        // snaps to 100% with 75% graduation guide once values exceed 25%, and marks promotions on Champ.
+        let early = build_view(
+            &history[..10],
+            ChartView::Progress,
+            0,
+            BehaviorGroup::Skills,
+            400.,
+        );
+        assert!(early.maximum > 5.0 && early.maximum < 25.0);
+        assert!(early.guides.is_empty());
+
+        let full = build_view(
+            &history,
+            ChartView::Progress,
+            0,
+            BehaviorGroup::Skills,
+            400.,
+        );
+        assert_eq!(full.maximum, 100.0);
+        assert_eq!(full.guides.len(), 1);
+        assert!((full.guides[0].value - 75.0).abs() < 1e-6);
+        assert_eq!(full.mix_changes.len(), 1);
+        assert_eq!(full.mix_changes[0].1, "T1");
+        assert_eq!(full.marks, vec![(0, 0.0), (20, 50.0)]);
+        let img = full.image(160, 80, 1.0);
+        assert!(img.as_slice().iter().any(|p| p.a > 20 && p.a < 120));
+
+        // Doors view separates left (30%) and right (55%) exits alongside Champ (50%).
+        let doors = build_view(&history, ChartView::Doors, 0, BehaviorGroup::Skills, 400.);
+        assert_eq!(doors.series.len(), 3);
+        assert_eq!(doors.maximum, 100.0);
+        assert!((doors.summary_points[0][0] - 30.0).abs() < 1e-4);
+        assert!((doors.summary_points[0][1] - 55.0).abs() < 1e-4);
+
+        // Behavior view supports both Skills and Motor groups.
+        let skills = build_view(
+            &history,
+            ChartView::Behavior,
+            0,
+            BehaviorGroup::Skills,
+            400.,
+        );
+        assert_eq!(skills.series.len(), 4);
+        assert!(skills.maximum > 85.0);
+        let motor = build_view(&history, ChartView::Behavior, 0, BehaviorGroup::Motor, 400.);
+        assert_eq!(motor.series.len(), 4);
+        assert!(motor.maximum > 75.0);
+
+        // Mutation view plots 4 arm shares, 12% floor guide, and migration/pin bottom ticks.
+        let mut_plot = build_view(
+            &history,
+            ChartView::Mutation,
+            0,
+            BehaviorGroup::Skills,
+            400.,
+        );
+        assert_eq!(mut_plot.series.len(), 4);
+        assert_eq!(mut_plot.guides.len(), 1);
+        assert!((mut_plot.guides[0].value - MUTATION_FLOOR_PCT).abs() < 1e-6);
+        assert_eq!(mut_plot.bottom_ticks.len(), 3);
+        assert!(
+            mut_plot
+                .image(160, 80, 1.0)
+                .as_slice()
+                .iter()
+                .any(|p| p.a == 255)
+        );
+    }
+
+    #[test]
     fn system_sparkline_renders_target_workers_and_cpu_series() {
         let empty = system_sparkline(&[], Some(0.75), 60, 24, 1.);
         assert!(empty.as_slice().iter().all(|p| p.a == 0));
 
-        // Keep CPU (0.9), target (0.7), and workers (0.15) well separated from
-        // the 0.5 gridline so each color channel appears distinctly.
         let samples = vec![(Some(0.9), 0.15), (Some(0.9), 0.15), (Some(0.9), 0.15)];
         let img = system_sparkline(&samples, Some(0.7), 80, 40, 1.);
         let pixels = img.as_slice();
@@ -555,7 +1568,6 @@ mod tests {
             "expected distinct teal target guide pixels"
         );
 
-        // Missing CPU samples draw the worker curve without blue CPU pixels.
         let no_cpu = system_sparkline(&[(None, 0.2), (None, 0.2)], None, 60, 30, 1.);
         let pixels = no_cpu.as_slice();
         assert!(
@@ -573,7 +1585,7 @@ mod tests {
     }
 
     #[test]
-    fn chart_scope_percent_exits_tier_markers_and_spread_band_render_cleanly() {
+    fn chart_scope_slices_all_current_tier_and_last_100() {
         let mut history: Vec<Trend> = (1..=120)
             .map(|g| {
                 let tier = if g <= 60 { 0 } else { 1 };
@@ -582,35 +1594,32 @@ mod tests {
                 } else {
                     vec![Pattern::Overhangs]
                 };
-                Trend {
-                    generation: g,
-                    best: [if tier == 0 { 4.0 } else { 1.0 }, 0., 0., 0., 0., 0.],
-                    mean: [if tier == 0 { 2.0 } else { 0.5 }, 0., 0., 0., 0., 0.],
-                    spread: [0.5, 0., 0., 0., 0., 0.],
-                    cases: 4,
-                    mix,
-                    tier: Some(tier),
-                    graduated_to: (g == 60).then_some(1),
-                    promoted: g == 1 || g == 70,
-                }
+                let mut t = trend(g, 0., 0., g == 1 || g == 70);
+                t.best[0] = if tier == 0 { 4.0 } else { 1.0 };
+                t.mean[0] = if tier == 0 { 2.0 } else { 0.5 };
+                t.spread[0] = 0.5;
+                t.cases = 4;
+                t.mix = mix;
+                t.tier = Some(tier);
+                t.graduated_to = (g == 60).then_some(1);
+                t.champion_worse_exits = if tier == 0 { 3 } else { 1 };
+                t
             })
             .collect();
-        // All scope labels curriculum graduation with "T1" and normalizes exits to 0..=100%.
-        let full = plot_scaled(&history, 0, 400., true);
+        let full = build_view(&history, ChartView::Terms, 0, BehaviorGroup::Skills, 400.);
         assert_eq!(full.maximum, 100.0);
         assert_eq!(full.mix_changes.len(), 1);
         assert_eq!(full.mix_changes[0].1, "T1");
         assert_eq!(percent_scale_label(full.maximum), "100%");
-        // CurrentTier scope isolates Tier 1 (gens 61..=120) and rescales Y cleanly to 25%.
+
         let tier_only = ChartScope::CurrentTier.slice(&history);
         assert_eq!(tier_only.len(), 60);
         assert_eq!(tier_only[0].generation, 61);
-        let tier_plot = plot_scaled(tier_only, 0, 400., true);
+        let tier_plot = build_view(tier_only, ChartView::Terms, 0, BehaviorGroup::Skills, 400.);
         assert!((tier_plot.maximum - 25.0).abs() < 1e-6);
         assert!(tier_plot.mix_changes.is_empty());
-        // Last100 scope slices the trailing 100 generations.
+
         assert_eq!(ChartScope::Last100.slice(&history).len(), 100);
-        // Shaded spread band paints translucent pixels onto the chart image.
         let img = tier_plot.image(100, 60, 1.0);
         assert!(img.as_slice().iter().any(|p| p.a > 20 && p.a < 120));
         history.clear();

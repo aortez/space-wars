@@ -21,6 +21,7 @@ export struct ScoreboardRow { player: string, controller: string, wins: string, 
 export struct DuckOutput { value: float, applied: float, rising: bool }
 export struct DuckScoreTerm { name: string, value: string, fraction: float }
 export struct DuckMixMarker { fraction: float, label: string }
+export struct DuckLegendItem { label: string, color: color, dot: bool }
 export struct TrainingPoint { best: float, median: float }
 
 component ScoreboardTable inherits Rectangle {
@@ -927,9 +928,15 @@ export component MainWindow inherits Window {
     in property <string> duck-inspect-status;
     in property <string> duck-door-exits;
     in property <string> duck-chart-range;
+    in property <string> duck-chart-title: "Progress";
+    in property <string> duck-chart-view-label: "Progress";
+    in property <string> duck-chart-sub-label;
     in property <string> duck-chart-scope-label: "All";
+    in property <string> duck-chart-empty-text: "Waiting for generation 1";
     in property <bool> duck-chart-zero;
+    in property <bool> duck-chart-terms-active;
     in property <[DuckMixMarker]> duck-mix-markers;
+    in property <[DuckLegendItem]> duck-chart-legend;
     in property <image> duck-plot;
     in property <string> duck-plot-top;
 
@@ -3561,25 +3568,26 @@ export component MainWindow inherits Window {
                 height: root.duck-wide ? parent.height : parent.height * 0.48 - 4px;
                 background: #101e2b; border-radius: 6px;
                 HorizontalLayout {
-                    x: 10px; y: 3px; width: parent.width - 16px; height: 27px; spacing: 6px;
+                    x: 10px; y: 3px; width: parent.width - 16px; height: 27px; spacing: 5px;
                     Text {
                         horizontal-stretch: 1;
-                        text: root.duck-wide ? "Worse door by generation" : "Worse door";
-                        color: #eef4f6; font-size: root.duck-xl ? 18px : root.duck-wide ? 17px : 14px;
+                        text: root.duck-chart-title;
+                        color: #eef4f6; font-size: root.duck-xl ? 18px : root.duck-wide ? 17px : 13px;
                         font-weight: 600; vertical-alignment: center; overflow: elide;
                     }
                     MenuButton {
-                        width: root.duck-xl ? 124px : root.duck-wide ? 108px : 100px; height: 27px;
-                        text: (root.duck-is-2d
-                            ? ["Exits", "Waypoints", "Hops", "Edge reached", "Geodesic", "Tick score"]
-                            : ["Exits", "Crossings", "Gaps", "Gap reached", "Progress", "Tick score"])[root.duck-term] + " ›";
-                        selected: root.training-focus == 6; text-size: root.duck-xl ? 13px : 12px; text-padding: 3px;
+                        width: root.duck-xl ? 112px : root.duck-wide ? 96px : (root.duck-chart-sub-label != "" ? 76px : 94px); height: 27px;
+                        text: root.duck-chart-view-label + " ›";
+                        selected: root.training-focus == 39; text-size: root.duck-xl ? 13px : root.duck-wide ? 12px : 11px; text-padding: 3px;
+                        activated => { root.training-command("training.duck.chart_view"); }
+                    }
+                    if root.duck-chart-sub-label != "": MenuButton {
+                        width: root.duck-xl ? 118px : root.duck-wide ? 104px : 78px; height: 27px;
+                        text: root.duck-chart-sub-label + " ›";
+                        selected: root.training-focus == 6; text-size: root.duck-xl ? 13px : root.duck-wide ? 12px : 11px; text-padding: 3px;
                         activated => { root.training-command("training.duck.term"); }
                     }
                 }
-                // The plot follows DirtSim's fitness plot: the champion in
-                // gray, the population mean in blue, and a pink marker at
-                // each new champion.
                 Rectangle {
                     x: 11px; y: 35px; width: parent.width - 22px; height: max(1px, parent.height - 61px);
                     background: #0b1520; clip: true;
@@ -3605,23 +3613,32 @@ export component MainWindow inherits Window {
                             text: marker.label; color: #add5c8; font-size: 10px; font-weight: 600;
                         }
                     }
-                    if root.training-points.length == 0 || root.duck-chart-zero: Text { width: parent.width; height: parent.height; horizontal-alignment: center; vertical-alignment: center; text: root.duck-chart-zero ? "Zero across these generations" : "Waiting for generation 1"; color: #91a7b8; font-size: 12px; }
+                    if root.training-points.length == 0 || root.duck-chart-zero: Text { width: parent.width; height: parent.height; horizontal-alignment: center; vertical-alignment: center; text: root.duck-chart-empty-text; color: #91a7b8; font-size: 12px; }
                 }
                 HorizontalLayout {
-                    x: 11px; y: parent.height - 23px; width: parent.width - 22px; height: 19px; spacing: 5px;
-                    Text { text: root.duck-chart-range; color: #b4c8d2; font-size: 11px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    x: 11px; y: parent.height - 23px; width: parent.width - 22px; height: 19px; spacing: root.duck-wide ? 5px : 3px;
+                    Text { text: root.duck-chart-range; color: #b4c8d2; font-size: root.duck-wide ? 11px : 10px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                     MenuButton {
-                        width: 44px; height: 18px;
+                        width: root.duck-wide ? 44px : 38px; height: 18px;
                         text: root.duck-chart-scope-label; text-size: 10px; text-padding: 2px;
                         selected: root.training-focus == 30;
                         activated => { root.training-command("training.duck.chart_scope"); }
                     }
-                    Rectangle { width: 10px; Rectangle { y: parent.height / 2 - 1px; height: 2px; background: #b9c3cb; } }
-                    Text { text: "Best"; color: #b4c8d2; font-size: 11px; vertical-alignment: center; }
-                    Rectangle { width: 10px; Rectangle { y: parent.height / 2 - 1px; height: 2px; background: #66bbff; } }
-                    Text { text: "Mean"; color: #b4c8d2; font-size: 11px; vertical-alignment: center; }
-                    Rectangle { width: 7px; Rectangle { y: parent.height / 2 - 3.5px; width: 7px; height: 7px; border-radius: 3.5px; background: #ff4fa3; } }
-                    Text { text: "New"; color: #b4c8d2; font-size: 11px; vertical-alignment: center; }
+                    for item in root.duck-chart-legend: HorizontalLayout {
+                        horizontal-stretch: 0;
+                        spacing: 3px;
+                        Rectangle {
+                            width: item.dot ? 7px : (root.duck-wide ? 10px : 8px);
+                            Rectangle {
+                                y: item.dot ? parent.height / 2 - 3.5px : parent.height / 2 - 1px;
+                                width: item.dot ? 7px : parent.width;
+                                height: item.dot ? 7px : 2px;
+                                border-radius: item.dot ? 3.5px : 0px;
+                                background: item.color;
+                            }
+                        }
+                        Text { text: item.label; color: #b4c8d2; font-size: root.duck-wide ? 11px : 10px; vertical-alignment: center; }
+                    }
                 }
             }
             score-card := Rectangle {
@@ -3644,10 +3661,12 @@ export component MainWindow inherits Window {
                 }
                 for term[index] in root.duck-terms: Rectangle {
                     x: 10px; y: score-card.header-height + index * score-card.row-height; width: parent.width - 20px; height: score-card.row-height;
+                    property <bool> plotted: root.duck-chart-terms-active && index == root.duck-term;
                     Text {
                         x: 0px; y: 0px; width: root.duck-xl ? 104px : 88px; height: parent.height;
-                        text: term.name; color: #c2d1dc;
+                        text: term.name; color: plotted ? #f4c676 : #c2d1dc;
                         font-size: root.duck-xl ? 14px : score-card.compact ? 10.5px : 12px;
+                        font-weight: plotted ? 600 : 400;
                         vertical-alignment: center; overflow: elide;
                     }
                     Rectangle {
@@ -3660,6 +3679,9 @@ export component MainWindow inherits Window {
                         text: term.value; color: #f6d49a;
                         font-size: root.duck-xl ? 15px : score-card.compact ? 11px : 13px;
                         vertical-alignment: center; horizontal-alignment: right;
+                    }
+                    TouchArea {
+                        clicked => { root.training-command("training.duck.term." + index); }
                     }
                 }
                 if root.duck-behavior-summary != "" || root.duck-behavior-alert != "": HorizontalLayout {
