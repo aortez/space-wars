@@ -247,6 +247,128 @@ fn cloned_geometry_shares_cache_until_terrain_changes() {
 }
 
 #[test]
+fn refresh_keeps_only_chunks_whose_reads_are_unchanged() {
+    // A sampled disc, so contour and interpolated chunks read their
+    // neighbours' materials and samples across every chunk border.
+    let (side, size, radius) = (101_u32, 0.5_f32, 22.0_f32);
+    let center = |c: CellCoord| {
+        Vec2::new(
+            c.x as f32 + 0.5 - side as f32 * 0.5,
+            c.y as f32 + 0.5 - side as f32 * 0.5,
+        ) * size
+    };
+    let materials = vec![
+        Material {
+            id: ROCK,
+            hardness: 10,
+        },
+        Material {
+            id: ORE,
+            hardness: 20,
+        },
+    ];
+    let disc = Terrain::generate(side, side, size, materials, |c| {
+        if radius - center(c).length() < 0.0 {
+            MaterialId::VOID
+        } else if (c.x / 8 + c.y / 8) % 3 == 0 {
+            ORE
+        } else {
+            ROCK
+        }
+    })
+    .unwrap()
+    .with_surface_distances(|p| radius - p.length())
+    .unwrap();
+    for surface in [
+        TerrainSurface::Blocks,
+        TerrainSurface::Contour,
+        TerrainSurface::Interpolated,
+    ] {
+        let mut terrain = disc.clone();
+        let mut geometry = TerrainGeometry::with_surface(&terrain, surface);
+        let mut random = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |n: u32| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            (random % u64::from(n)) as i32
+        };
+        let (mut stale, mut rebuilt) = (0, 0);
+        for edit in 0..400 {
+            let at = CellCoord::new(next(side), next(side));
+            match next(3) {
+                0 => {
+                    terrain
+                        .apply(circle(at.x, at.y, next(3) as u32, EditMode::Remove))
+                        .unwrap();
+                }
+                1 => {
+                    let damage = EditMode::Damage(1 + next(5) as u8);
+                    terrain
+                        .apply(circle(at.x, at.y, next(4) as u32, damage))
+                        .unwrap();
+                }
+                _ => {
+                    if terrain.cell(at).unwrap().material == MaterialId::VOID {
+                        let _ = terrain.deposit_cells(&[CellDeposit {
+                            coordinate: at,
+                            cell: Cell {
+                                material: ROCK,
+                                durability: 10,
+                            },
+                            cell_size: size,
+                        }]);
+                    }
+                }
+            }
+            stale += geometry
+                .chunks()
+                .iter()
+                .filter(|c| {
+                    c.dependencies
+                        .iter()
+                        .any(|&(id, revision)| terrain.chunk_revision(id) != Some(revision))
+                })
+                .count();
+            let identities: Vec<_> = geometry
+                .chunks()
+                .iter()
+                .map(|c| c.identity().clone())
+                .collect();
+            let changed = geometry.refresh(&terrain);
+            rebuilt += changed.len();
+            assert!(geometry.is_current(&terrain));
+            let fresh = TerrainGeometry::with_surface(&terrain, surface);
+            for ((chunk, expected), identity) in geometry
+                .chunks()
+                .iter()
+                .zip(fresh.chunks())
+                .zip(&identities)
+            {
+                assert_eq!(
+                    chunk.rectangles, expected.rectangles,
+                    "{surface:?} edit {edit}"
+                );
+                assert_eq!(chunk.polygons, expected.polygons, "{surface:?} edit {edit}");
+                assert_eq!(chunk.local_bounds(), expected.local_bounds());
+                assert_eq!(
+                    Arc::ptr_eq(identity, chunk.identity()),
+                    !changed.contains(&chunk.id)
+                );
+            }
+        }
+        if surface == TerrainSurface::Blocks {
+            assert_eq!(rebuilt, stale);
+        } else {
+            assert!(
+                rebuilt * 2 < stale,
+                "{surface:?}: rebuilt {rebuilt} of {stale}"
+            );
+        }
+    }
+}
+
+#[test]
 fn rectangle_cover_exactly_matches_material_after_cross_chunk_edits() {
     let mut terrain = field(71, 67);
     let mut geometry = TerrainGeometry::new(&terrain);
