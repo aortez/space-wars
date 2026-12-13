@@ -2136,6 +2136,121 @@ pub enum ClockDuckCoursePattern {
     Shortcut,
     /// Random long gaps, towers to catch and climb, and raised platforms.
     Parkour,
+    /// Tier 0: solid floor with low stepped tiers and magic door portals.
+    Steps,
+    /// Tier 1: two-story floating overhangs, climbable ledges, and switchbacks.
+    Overhangs,
+    /// Tier 2: multi-story branching forks with walls/caps and rare pits.
+    Forks,
+    /// Tier 3: full 2D parkour combining overhangs, forks, long gaps, and pits.
+    #[serde(rename = "parkour-2d")]
+    Parkour2d,
+    /// Tier 4: dense digit-scale bars and multi-story corridors.
+    #[serde(rename = "dense-2d")]
+    Dense2d,
+}
+
+impl ClockDuckCoursePattern {
+    pub const LEGACY: [Self; 5] = [
+        Self::Platforms,
+        Self::Terraces,
+        Self::TwoJump,
+        Self::Shortcut,
+        Self::Parkour,
+    ];
+
+    pub const CURRICULUM_2D: [Self; 5] = [
+        Self::Steps,
+        Self::Overhangs,
+        Self::Forks,
+        Self::Parkour2d,
+        Self::Dense2d,
+    ];
+
+    pub const ALL: [Self; 10] = [
+        Self::Platforms,
+        Self::Terraces,
+        Self::TwoJump,
+        Self::Shortcut,
+        Self::Parkour,
+        Self::Steps,
+        Self::Overhangs,
+        Self::Forks,
+        Self::Parkour2d,
+        Self::Dense2d,
+    ];
+
+    pub const fn is_2d(self) -> bool {
+        self.tier_2d().is_some()
+    }
+
+    pub const fn tier_2d(self) -> Option<u8> {
+        match self {
+            Self::Steps => Some(0),
+            Self::Overhangs => Some(1),
+            Self::Forks => Some(2),
+            Self::Parkour2d => Some(3),
+            Self::Dense2d => Some(4),
+            _ => None,
+        }
+    }
+
+    pub const fn from_tier_2d(tier: u8) -> Option<Self> {
+        match tier {
+            0 => Some(Self::Steps),
+            1 => Some(Self::Overhangs),
+            2 => Some(Self::Forks),
+            3 => Some(Self::Parkour2d),
+            4 => Some(Self::Dense2d),
+            _ => None,
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Platforms => "platforms",
+            Self::Terraces => "terraces",
+            Self::TwoJump => "two-jump",
+            Self::Shortcut => "shortcut",
+            Self::Parkour => "parkour",
+            Self::Steps => "steps",
+            Self::Overhangs => "overhangs",
+            Self::Forks => "forks",
+            Self::Parkour2d => "parkour-2d",
+            Self::Dense2d => "dense-2d",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Platforms => "Platforms",
+            Self::Terraces => "Terraces",
+            Self::TwoJump => "TwoJump",
+            Self::Shortcut => "Shortcut",
+            Self::Parkour => "Parkour",
+            Self::Steps => "Steps (2D T0)",
+            Self::Overhangs => "Overhangs (2D T1)",
+            Self::Forks => "Forks (2D T2)",
+            Self::Parkour2d => "Parkour 2D (T3)",
+            Self::Dense2d => "Dense 2D (T4)",
+        }
+    }
+
+    pub fn parse_slug(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "platforms" => Some(Self::Platforms),
+            "terraces" => Some(Self::Terraces),
+            "two-jump" | "two_jump" | "twojump" => Some(Self::TwoJump),
+            "shortcut" => Some(Self::Shortcut),
+            "parkour" => Some(Self::Parkour),
+            "steps" | "tier0" | "t0" => Some(Self::Steps),
+            "overhangs" | "tier1" | "t1" => Some(Self::Overhangs),
+            "forks" | "tier2" | "t2" => Some(Self::Forks),
+            "parkour-2d" | "parkour_2d" | "parkour2d" | "tier3" | "t3" => Some(Self::Parkour2d),
+            "dense-2d" | "dense_2d" | "dense2d" | "tier4" | "t4" => Some(Self::Dense2d),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

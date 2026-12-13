@@ -389,11 +389,11 @@ fn screen_relative_movement_back_wall_and_real_exit_work_in_both_directions() {
             directions[usize::from(direction > 0.0)] = true;
             // A flat authored fixture isolates entry, screen mirroring and exit
             // from obstacle planning. Movement still goes through real Rapier.
-            scene.terrain.course.as_mut().unwrap().surfaces = vec![Surface {
-                start: -scene.radius * 8.0,
-                end: scene.width + scene.radius * 8.0,
-                height: 0.0,
-            }];
+            scene.terrain.course.as_mut().unwrap().surfaces = vec![Surface::column(
+                -scene.radius * 8.0,
+                scene.width + scene.radius * 8.0,
+                0.0,
+            )];
             ticks(&mut state, 90);
             let initial_x = state
                 .player_duck_state()
@@ -439,16 +439,8 @@ fn missing_a_gap_falls_and_releases_player_resources() {
     let scene = state.duck_visit.as_mut().unwrap();
     let axis = (scene.direction * 1000.0) as i16;
     scene.terrain.course.as_mut().unwrap().surfaces = vec![
-        Surface {
-            start: -64.0,
-            end: scene.width * 0.3,
-            height: 0.0,
-        },
-        Surface {
-            start: scene.width * 0.7,
-            end: scene.width + 64.0,
-            height: 0.0,
-        },
+        Surface::column(-64.0, scene.width * 0.3, 0.0),
+        Surface::column(scene.width * 0.7, scene.width + 64.0, 0.0),
     ];
     ticks(&mut state, 90);
     state.preview_event(ClockEventKind::Marquee);

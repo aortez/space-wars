@@ -602,7 +602,7 @@ impl View {
             config.perturbations.to_string().into(),
             format!("{:.3}", config.sigma).into(),
             config.tournament.to_string().into(),
-            mix_label(&config.case_mix).into(),
+            mix_label(config).into(),
         ])));
         w.set_training_snapshot(serde_json::json!({
             "state": self.state.code(), "run_id": self.id, "run_dir": self.directory, "generation": self.generation,
@@ -715,15 +715,16 @@ impl View {
 fn door_caption(record: &GenerationSummary) -> String {
     let [left, right] = record.door_exits;
     let worse = record.champion.fitness.worse;
-    let score = if worse.crossings == 0 {
-        format!("{} exits, {} gaps", worse.exits, worse.gaps)
-    } else if worse.exits > 0
-        && worse.crossings == worse.exits * 3
+    let complete_batch = worse.exits > 0
+        && worse.exits >= record.config.cases_per_generation as u32
+        && (worse.crossings == 0 || worse.crossings == worse.exits * 3)
         && worse.gaps == 0
         && worse.gap_reached == 0
-        && worse.progress == 0
-    {
+        && worse.progress == 0;
+    let score = if complete_batch {
         format!("{} exits, {} tick score", worse.exits, worse.ticks)
+    } else if worse.crossings == 0 {
+        format!("{} exits, {} gaps", worse.exits, worse.gaps)
     } else {
         format!("{} exits, {} crossings", worse.exits, worse.crossings)
     };
@@ -741,13 +742,23 @@ fn number(x: f64) -> String {
     }
 }
 
-fn mix_label(patterns: &[Pattern]) -> String {
+fn mix_label(config: &TrainerConfig) -> String {
+    if config.auto_curriculum {
+        let tier = config
+            .case_mix
+            .first()
+            .map_or("Steps (2D T0)", |p| p.label());
+        return format!("2D Auto · {tier}");
+    }
+    let patterns = &config.case_mix;
     if patterns.len() == PATTERNS.len() {
         "All courses".into()
+    } else if patterns.as_slice() == Pattern::LEGACY {
+        "All 1D courses".into()
     } else {
         patterns
             .iter()
-            .map(|p| format!("{p:?}"))
+            .map(|p| p.label())
             .collect::<Vec<_>>()
             .join(" + ")
     }
@@ -783,7 +794,12 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32) {
         }
         3 => config.tournament = next(config.tournament, &[1, 2, 3, 4, 6, 8], direction),
         _ => {
-            let i = if config.case_mix.len() == 1 {
+            // Choices: 0 = All 1D, 1..=PATTERNS.len() = single pattern, last = 2D Auto Curriculum.
+            let auto_index = PATTERNS.len() as i32 + 1;
+            let total = auto_index + 1;
+            let i = if config.auto_curriculum {
+                auto_index
+            } else if config.case_mix.len() == 1 {
                 1 + PATTERNS
                     .iter()
                     .position(|p| Some(p) == config.case_mix.first())
@@ -791,12 +807,18 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32) {
             } else {
                 0
             };
-            let new = (i + direction).rem_euclid(PATTERNS.len() as i32 + 1);
-            config.case_mix = if new == 0 {
-                PATTERNS.to_vec()
+            let new = (i + direction).rem_euclid(total);
+            if new == auto_index {
+                config.auto_curriculum = true;
+                config.case_mix = vec![Pattern::Steps];
             } else {
-                vec![PATTERNS[(new - 1) as usize]]
-            };
+                config.auto_curriculum = false;
+                config.case_mix = if new == 0 {
+                    Pattern::LEGACY.to_vec()
+                } else {
+                    vec![PATTERNS[(new - 1) as usize]]
+                };
+            }
         }
     }
 }
@@ -832,6 +854,8 @@ mod tests {
             spread_terms: [0.; 6],
             elapsed_seconds: 1.,
             episodes_per_second: 1.,
+            curriculum_tier: None,
+            curriculum_graduation: None,
         }
     }
 
@@ -878,6 +902,35 @@ mod tests {
         assert_eq!(
             door_caption(&complete),
             "Exits L 4/4 · R 4/4 · Champ G7: 4 exits, 25200 tick score"
+        );
+
+        let complete_2d = summary_with_worse(
+            Score {
+                exits: 4,
+                crossings: 0,
+                ticks: 26_100,
+                ..Default::default()
+            },
+            [[4, 4], [4, 4]],
+        );
+        assert_eq!(
+            door_caption(&complete_2d),
+            "Exits L 4/4 · R 4/4 · Champ G7: 4 exits, 26100 tick score"
+        );
+
+        let partial_2d = summary_with_worse(
+            Score {
+                exits: 3,
+                crossings: 0,
+                gaps: 1,
+                ticks: 22_000,
+                ..Default::default()
+            },
+            [[3, 4], [4, 4]],
+        );
+        assert_eq!(
+            door_caption(&partial_2d),
+            "Exits L 3/4 · R 4/4 · Champ G7: 3 exits, 1 gaps"
         );
     }
 }

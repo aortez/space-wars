@@ -49,6 +49,8 @@ pub(super) struct CourseContext<'a> {
     pub width: f32,
     pub radius: f32,
     pub floor: f32,
+    /// Active `(surface, x)` target on 2D portal courses (waypoint or exit portal).
+    pub portal_target: Option<(usize, f32)>,
 }
 
 /// The pull a duck's moves were made for, in its radii a second squared. At
@@ -242,6 +244,11 @@ pub(super) struct Controller {
     trial: Option<JumpTrial>,
     previous_speed: f32,
     jumped: u8,
+    /// Calibration ticks spent on a 2D portal course so a duck spawning on a
+    /// narrow upper shelf falls back to conservative capabilities instead of
+    /// pacing forever without enough runway for 9 steady-speed samples.
+    portal_calibration_ticks: u32,
+    portal_fallback_caps: Option<Capabilities>,
 }
 
 impl Controller {
@@ -265,6 +272,8 @@ impl Controller {
             trial: None,
             previous_speed: 0.0,
             jumped: 0,
+            portal_calibration_ticks: 0,
+            portal_fallback_caps: None,
         }
     }
 
@@ -427,6 +436,7 @@ pub(super) struct Navigator {
     pub reason: Option<planner::Rejection>,
     airborne: bool,
     retry: u32,
+    last_portal_target: Option<(usize, f32)>,
 }
 
 impl Navigator {
@@ -461,9 +471,9 @@ impl Controller {
 
     pub fn ledge_ready(&self) -> bool {
         self.trial.is_none()
-            && self.heights.count >= 2
-            && self.speeds.count >= 9
             && !self.water_active()
+            && ((self.heights.count >= 2 && self.speeds.count >= 9)
+                || self.portal_fallback_caps.is_some())
             && self.capabilities().is_some()
     }
 
@@ -486,11 +496,170 @@ impl Controller {
     }
 
     pub fn capabilities(&self) -> Option<Capabilities> {
-        Some(Capabilities {
-            height: self.heights.median()?,
-            flight: self.flight_ticks.median()? * DT,
-            speed: self.speeds.median()?,
-            acceleration: self.accelerations.median()?,
+        if let (Some(height), Some(flight_ticks), Some(speed), Some(acceleration)) = (
+            self.heights.median(),
+            self.flight_ticks.median(),
+            self.speeds.median(),
+            self.accelerations.median(),
+        ) {
+            return Some(Capabilities {
+                height,
+                flight: flight_ticks * DT,
+                speed,
+                acceleration,
+            });
+        }
+        self.portal_fallback_caps
+    }
+
+    /// Bounded calibration for 2D portal courses where the duck may spawn on a
+    /// narrow elevated shelf or below an overhang. Stays inside its current
+    /// support slab while measuring jump/run capabilities, falling back to
+    /// conservative observed-pace capabilities if the shelf is too tight.
+    fn calibrate_portal(
+        &mut self,
+        observed: Observation,
+        context: CourseContext<'_>,
+    ) -> Option<Command> {
+        if (self.heights.count >= 2 && self.speeds.count >= 9)
+            || self.portal_fallback_caps.is_some()
+        {
+            return None;
+        }
+        let CourseContext {
+            course,
+            width,
+            radius,
+            ..
+        } = context;
+        self.portal_calibration_ticks += 1;
+        self.observe_jump(observed, radius);
+        if self.heights.count < 2 {
+            self.behavior = ClockDuckBehavior::WarmingUp;
+            let headroom = observed.support.is_some_and(|s| {
+                planner::graph::headroom_clear(course, s, observed.position.x, radius, 5.2)
+            });
+            if self.trial.is_none() && observed.grounded && headroom {
+                self.trial = Some(JumpTrial {
+                    start: observed.position,
+                    peak: observed.position.y,
+                    ticks: 0,
+                    airborne: false,
+                    clean: true,
+                });
+                return Some(Command {
+                    gait: Gait::Still,
+                    direction: self.direction,
+                    jump: true,
+                });
+            }
+            if self.portal_calibration_ticks > 360 && observed.grounded {
+                // Ceiling prevented a clean standing jump; fall back to room-pace envelope.
+                self.portal_fallback_caps =
+                    Some(planner::courses_2d::conservative_2d(width, radius));
+                self.trial = None;
+                return None;
+            }
+            // If standing under an overhang, step sideways within our slab to clear space.
+            if !headroom && let Some(s) = observed.support {
+                let (lo, hi) = course.surfaces[s]
+                    .inside(radius)
+                    .unwrap_or((observed.position.x, observed.position.x));
+                let ahead_blocked = observed.blocked
+                    || !planner::graph::walk_clear(
+                        course,
+                        s,
+                        observed.position.x,
+                        observed.position.x + self.direction * radius * 2.0,
+                        radius,
+                    );
+                if observed.position.x <= lo + radius {
+                    self.direction = 1.0;
+                } else if observed.position.x >= hi - radius {
+                    self.direction = -1.0;
+                } else if ahead_blocked {
+                    self.direction = -self.direction;
+                }
+                return Some(Command {
+                    gait: Gait::Pace(0.75),
+                    direction: self.direction,
+                    jump: false,
+                });
+            }
+            return Some(Command {
+                gait: Gait::Still,
+                direction: self.direction,
+                jump: false,
+            });
+        }
+        // Jump calibrated; collect speed/acceleration safely inside current slab.
+        // Under `push_delta`, `dv/dt = response * (run_speed - v)` decays
+        // exponentially near top speed, so only sample launch acceleration from
+        // low speed rather than diluting the median with the asymptotic tail.
+        let speed = observed.velocity.x.abs();
+        if self.behavior == ClockDuckBehavior::MeasuringRun
+            && observed.grounded
+            && !observed.blocked
+            && self.previous_speed < radius * 4.0
+            && speed - self.previous_speed > radius * 0.05
+        {
+            self.accelerations.push((speed - self.previous_speed) / DT);
+        }
+        if matches!(
+            self.behavior,
+            ClockDuckBehavior::MeasuringRun | ClockDuckBehavior::Running
+        ) && observed.grounded
+            && !observed.blocked
+            && speed > radius
+            && (speed - self.previous_speed).abs() < speed * 0.006
+            && observed.velocity.x * self.direction > 0.0
+        {
+            self.speeds.push(speed);
+        }
+        self.previous_speed = speed;
+        if self.speeds.count >= 9 && self.accelerations.count > 0 {
+            return None;
+        }
+        if self.portal_calibration_ticks > 420 && observed.grounded {
+            let base = planner::courses_2d::conservative_2d(width, radius);
+            let height = self.heights.median().unwrap_or(base.height);
+            let flight = self
+                .flight_ticks
+                .median()
+                .map_or(base.flight, |ticks| ticks * DT);
+            self.portal_fallback_caps = Some(Capabilities {
+                height,
+                flight,
+                speed: self.speeds.median().unwrap_or(base.speed),
+                acceleration: self.accelerations.median().unwrap_or(base.acceleration),
+            });
+            return None;
+        }
+        self.behavior = ClockDuckBehavior::MeasuringRun;
+        if let Some(s) = observed.support
+            && let Some((lo, hi)) = course.surfaces[s].inside(radius)
+        {
+            let margin = radius * 1.5;
+            let ahead_blocked = observed.blocked
+                || !planner::graph::walk_clear(
+                    course,
+                    s,
+                    observed.position.x,
+                    observed.position.x + self.direction * radius * 2.5,
+                    radius,
+                );
+            if observed.position.x >= hi - margin {
+                self.direction = -1.0;
+            } else if observed.position.x <= lo + margin {
+                self.direction = 1.0;
+            } else if ahead_blocked {
+                self.direction = -self.direction;
+            }
+        }
+        Some(Command {
+            gait: Gait::Pace(1.0),
+            direction: self.direction,
+            jump: false,
         })
     }
 
@@ -501,8 +670,13 @@ impl Controller {
             width,
             radius,
             floor,
+            portal_target,
         } = context;
-        if self.heights.count < 2 || self.speeds.count < 9 {
+        if portal_target.is_some() {
+            if let Some(cmd) = self.calibrate_portal(observed, context) {
+                return cmd;
+            }
+        } else if self.heights.count < 2 || self.speeds.count < 9 {
             return self.decide(observed, obstacles, width, radius);
         }
         let Some(capabilities) = self.capabilities() else {
@@ -518,14 +692,33 @@ impl Controller {
         }
         // A radius a second at the duck's full pace, as good as still.
         let crawl = radius * capabilities.pace(radius);
+        let is_portal = portal_target.is_some();
         let pace = |target: f32, maximum: f32| {
             let distance = target - observed.position.x;
+            if is_portal && observed.grounded && distance.abs() <= radius * 0.20 {
+                return Command {
+                    gait: Gait::Still,
+                    direction: distance.signum(),
+                    jump: false,
+                };
+            }
             let speed =
                 (2.0 * capabilities.acceleration * 0.65 * (distance.abs() - radius * 0.1).max(0.0))
                     .sqrt()
                     .min(maximum);
+            let mut share = speed / capabilities.speed;
+            // Under player `push_delta`, a ground push below `FLOOR_FRICTION`
+            // (0.1) cannot overcome floor friction from rest. Only apply this
+            // floor outside the stopping zone so the duck brakes cleanly to rest.
+            if is_portal
+                && observed.grounded
+                && distance.abs() > radius * 0.20
+                && observed.velocity.x.abs() < crawl * 0.4
+            {
+                share = share.clamp(0.22, 1.0);
+            }
             Command {
-                gait: Gait::Pace(speed / capabilities.speed),
+                gait: Gait::Pace(share),
                 direction: distance.signum(),
                 jump: false,
             }
@@ -534,7 +727,13 @@ impl Controller {
             self.behavior = ClockDuckBehavior::Jumping;
             self.navigator.flight_tick = Some(tick + 1);
             self.navigator.airborne |= !observed.grounded;
-            if self.navigator.airborne && observed.grounded && observed.velocity.y <= radius * 0.1 {
+            let landed_drop = plan.drop
+                && observed.grounded
+                && observed.support == Some(plan.target)
+                && observed.velocity.y <= radius * 0.1;
+            if (self.navigator.airborne && observed.grounded && observed.velocity.y <= radius * 0.1)
+                || landed_drop
+            {
                 let target = course.surfaces[plan.target];
                 let (left, right) = target.inside(radius).expect("planned landing interval");
                 if observed.support == Some(plan.target)
@@ -577,6 +776,32 @@ impl Controller {
                     direction: self.direction,
                     jump: false,
                 }
+            } else if is_portal {
+                // Closed-form `push_delta` air steering toward `plan.landing.x`
+                // using only ordinary `Pace`/`Sprint` player controls.
+                let rem = (plan.flight - tick as f32 * DT).max(DT * 2.0);
+                let a_rate = planner::graph::air_rate(radius, capabilities);
+                let e = (-a_rate * rem).exp();
+                let free_dx = observed.velocity.x * (1.0 - e) / a_rate;
+                let gain = rem - (1.0 - e) / a_rate;
+                let remaining_dx = plan.landing.x - observed.position.x;
+                let target_u = if gain > DT * 0.5 {
+                    (remaining_dx - free_dx) / gain
+                } else {
+                    remaining_dx / rem
+                };
+                let max_u = capabilities.speed * planner::SPRINT;
+                let clamped = target_u.clamp(-max_u, max_u);
+                let dir = if clamped.abs() < 1e-3 {
+                    self.direction
+                } else {
+                    clamped.signum()
+                };
+                Command {
+                    gait: cruise_gait(clamped.abs(), capabilities),
+                    direction: dir,
+                    jump: false,
+                }
             } else {
                 pace(plan.landing.x, plan.cruise)
             };
@@ -589,103 +814,190 @@ impl Controller {
                 jump: false,
             };
         };
-        self.prioritize_exit(observed, radius);
-        let last = course.surfaces.len() - 1;
-        self.cleared = if self.direction > 0.0 {
-            source
-        } else {
-            last - source
-        };
-        if (self.direction > 0.0 && source == last) || (self.direction < 0.0 && source == 0) {
-            let wall = if self.direction > 0.0 {
-                width - radius * 3.0
-            } else {
-                radius * 3.0
-            };
-            if self.exit.visible && self.direction > 0.0 {
-                self.behavior = ClockDuckBehavior::Exiting;
+        if let Some((goal_surface, goal_x)) = portal_target {
+            if self.navigator.last_portal_target != portal_target {
+                self.navigator.last_portal_target = portal_target;
+                self.navigator.plan = None;
+                self.navigator.retry = 0;
+            }
+            if source == goal_surface
+                && planner::graph::walk_clear(course, source, observed.position.x, goal_x, radius)
+            {
+                self.navigator.plan = None;
+                let dx = goal_x - observed.position.x;
+                if dx.abs() > radius * 0.05 {
+                    self.direction = dx.signum();
+                }
+                self.behavior = if self.exit.visible {
+                    ClockDuckBehavior::Exiting
+                } else {
+                    ClockDuckBehavior::Running
+                };
+                return pace(goal_x, capabilities.speed);
+            }
+            if self.navigator.retry > 0 {
+                self.navigator.retry -= 1;
+                self.behavior = ClockDuckBehavior::Blocked;
                 return Command {
-                    gait: Gait::Run,
+                    gait: Gait::Still,
                     direction: self.direction,
                     jump: false,
                 };
             }
-            // It tags the wall once it has stopped there, as still as a
-            // running jump back can start from.
-            if (observed.position.x - wall).abs() < radius * 0.3
-                && observed.velocity.x.abs() < crawl * 0.1
-            {
-                self.wall_tags[usize::from(self.direction > 0.0)] += 1;
-                self.direction = -self.direction;
-                self.navigator.plan = None;
-                self.cleared = 0;
-            } else {
-                self.behavior = ClockDuckBehavior::Turning;
-                return pace(wall, capabilities.speed);
+            if self.navigator.plan.is_none() {
+                let graph = planner::graph::Graph::build(course, radius, capabilities);
+                let field = graph.route_to(course, goal_surface, goal_x, radius);
+                match field
+                    .query(course, &graph, source, observed.position.x, radius)
+                    .and_then(|step| step.next_edge)
+                {
+                    Some(edge_idx) => {
+                        let plan = graph.edges[edge_idx].plan;
+                        self.direction = (plan.landing.x - plan.takeoff.x).signum();
+                        self.target_obstacle = Some(plan.target);
+                        self.navigator.plan = Some(plan);
+                        self.navigator.reason = None;
+                    }
+                    None => {
+                        // If the duck settled slightly inside a neighbor slab's
+                        // conservative walking clearance (`0.92r`), step to the
+                        // nearest clear point on this support before replanning.
+                        if !planner::graph::walk_clear(
+                            course,
+                            source,
+                            observed.position.x,
+                            observed.position.x,
+                            radius,
+                        ) && let Some((lo, hi)) = course.surfaces[source].inside(radius)
+                        {
+                            let escape = [0.6_f32, -0.6, 1.2, -1.2, 2.0, -2.0, 3.2, -3.2]
+                                .into_iter()
+                                .map(|off| (observed.position.x + off * radius).clamp(lo, hi))
+                                .chain(std::iter::once((lo + hi) * 0.5))
+                                .find(|&cand| {
+                                    planner::graph::walk_clear(course, source, cand, cand, radius)
+                                        && field
+                                            .query(course, &graph, source, cand, radius)
+                                            .is_some()
+                                });
+                            if let Some(target_x) = escape {
+                                self.behavior = ClockDuckBehavior::Approaching;
+                                return pace(target_x, capabilities.speed * 0.65);
+                            }
+                        }
+                        self.navigator.reason = Some(planner::Rejection::Range);
+                        self.navigator.rejected += 1;
+                        self.navigator.retry = (30.0 / capabilities.pace(radius)).round() as u32;
+                        self.behavior = ClockDuckBehavior::Blocked;
+                        return Command {
+                            gait: Gait::Still,
+                            direction: self.direction,
+                            jump: false,
+                        };
+                    }
+                }
             }
-        }
-        if self.navigator.retry > 0 {
-            self.navigator.retry -= 1;
-            self.behavior = ClockDuckBehavior::Blocked;
-            return Command {
-                gait: Gait::Still,
-                direction: self.direction,
-                jump: false,
-            };
-        }
-        if self.navigator.plan.is_none() {
-            let target = if self.direction > 0.0 {
-                source + 1
+        } else {
+            self.prioritize_exit(observed, radius);
+            let last = course.surfaces.len() - 1;
+            self.cleared = if self.direction > 0.0 {
+                source
             } else {
-                source - 1
+                last - source
             };
-            self.target_obstacle = Some(target);
-            let running = if self.profile == ClockDuckJumpProfile::Flowing {
-                let plan = flow::plan(
-                    course,
-                    flow::Start {
-                        surface: source,
-                        x: observed.position.x,
-                        velocity: observed.velocity.x,
-                        direction: self.direction,
-                    },
-                    radius,
-                    capabilities,
-                );
-                if plan.is_none() {
-                    self.navigator.flowing_fallbacks += 1;
-                }
-                plan
-            } else {
-                None
-            };
-            // A gap too wide to clear at running speed takes a jump from the
-            // edge at up to a sprint, as does a drop onto ground right below
-            // the edge, and a step too high to jump onto takes a climb.
-            match running
-                .map(Ok)
-                .unwrap_or_else(|| planner::plan(course, source, target, radius, capabilities))
-                .or_else(|reason| {
-                    planner::edge_jump(course, source, target, radius, capabilities)
-                        .or_else(|_| planner::climb(course, source, target, radius, capabilities))
-                        .map_err(|_| reason)
-                }) {
-                Ok(plan) => {
-                    self.target_obstacle = Some(plan.target);
-                    self.navigator.plan = Some(plan);
-                    self.navigator.reason = None;
-                }
-                Err(reason) => {
-                    self.navigator.reason = Some(reason);
-                    self.navigator.rejected += 1;
-                    // Half a second at its full pace before it plans again.
-                    self.navigator.retry = (30.0 / capabilities.pace(radius)).round() as u32;
-                    self.behavior = ClockDuckBehavior::Blocked;
+            if (self.direction > 0.0 && source == last) || (self.direction < 0.0 && source == 0) {
+                let wall = if self.direction > 0.0 {
+                    width - radius * 3.0
+                } else {
+                    radius * 3.0
+                };
+                if self.exit.visible && self.direction > 0.0 {
+                    self.behavior = ClockDuckBehavior::Exiting;
                     return Command {
-                        gait: Gait::Still,
+                        gait: Gait::Run,
                         direction: self.direction,
                         jump: false,
                     };
+                }
+                // It tags the wall once it has stopped there, as still as a
+                // running jump back can start from.
+                if (observed.position.x - wall).abs() < radius * 0.3
+                    && observed.velocity.x.abs() < crawl * 0.1
+                {
+                    self.wall_tags[usize::from(self.direction > 0.0)] += 1;
+                    self.direction = -self.direction;
+                    self.navigator.plan = None;
+                    self.cleared = 0;
+                } else {
+                    self.behavior = ClockDuckBehavior::Turning;
+                    return pace(wall, capabilities.speed);
+                }
+            }
+            if self.navigator.retry > 0 {
+                self.navigator.retry -= 1;
+                self.behavior = ClockDuckBehavior::Blocked;
+                return Command {
+                    gait: Gait::Still,
+                    direction: self.direction,
+                    jump: false,
+                };
+            }
+            if self.navigator.plan.is_none() {
+                let target = if self.direction > 0.0 {
+                    source + 1
+                } else {
+                    source - 1
+                };
+                self.target_obstacle = Some(target);
+                let running = if self.profile == ClockDuckJumpProfile::Flowing {
+                    let plan = flow::plan(
+                        course,
+                        flow::Start {
+                            surface: source,
+                            x: observed.position.x,
+                            velocity: observed.velocity.x,
+                            direction: self.direction,
+                        },
+                        radius,
+                        capabilities,
+                    );
+                    if plan.is_none() {
+                        self.navigator.flowing_fallbacks += 1;
+                    }
+                    plan
+                } else {
+                    None
+                };
+                // A gap too wide to clear at running speed takes a jump from the
+                // edge at up to a sprint, as does a drop onto ground right below
+                // the edge, and a step too high to jump onto takes a climb.
+                match running
+                    .map(Ok)
+                    .unwrap_or_else(|| planner::plan(course, source, target, radius, capabilities))
+                    .or_else(|reason| {
+                        planner::edge_jump(course, source, target, radius, capabilities)
+                            .or_else(|_| {
+                                planner::climb(course, source, target, radius, capabilities)
+                            })
+                            .map_err(|_| reason)
+                    }) {
+                    Ok(plan) => {
+                        self.target_obstacle = Some(plan.target);
+                        self.navigator.plan = Some(plan);
+                        self.navigator.reason = None;
+                    }
+                    Err(reason) => {
+                        self.navigator.reason = Some(reason);
+                        self.navigator.rejected += 1;
+                        // Half a second at its full pace before it plans again.
+                        self.navigator.retry = (30.0 / capabilities.pace(radius)).round() as u32;
+                        self.behavior = ClockDuckBehavior::Blocked;
+                        return Command {
+                            gait: Gait::Still,
+                            direction: self.direction,
+                            jump: false,
+                        };
+                    }
                 }
             }
         }
@@ -700,10 +1012,97 @@ impl Controller {
                 jump: false,
             };
         }
+        self.direction = (plan.landing.x - plan.takeoff.x).signum();
         self.behavior = ClockDuckBehavior::Approaching;
+        if plan.walk {
+            return pace(plan.landing.x, plan.cruise);
+        }
+        if plan.drop {
+            let from = course.surfaces[plan.source];
+            let edge_x = if self.direction > 0.0 {
+                from.end
+            } else {
+                from.start
+            };
+            let trigger_x = edge_x - self.direction * radius * 0.35;
+            let remaining = (trigger_x - observed.position.x) * self.direction;
+            if remaining <= plan.cruise * DT {
+                self.navigator.flight_tick = Some(0);
+                self.navigator.airborne = false;
+                self.behavior = ClockDuckBehavior::Jumping;
+                return Command {
+                    gait: cruise_gait(plan.cruise, capabilities),
+                    direction: self.direction,
+                    jump: false,
+                };
+            }
+            let speed = observed.velocity.x * self.direction;
+            let speeding_up = if is_portal {
+                planner::graph::push_accel_dist(speed, plan.cruise, radius, capabilities)
+            } else {
+                (plan.cruise.powi(2) - speed.max(0.0).powi(2)).max(0.0)
+                    / (2.0 * capabilities.acceleration * 0.65)
+            };
+            let run_dist = if is_portal {
+                planner::graph::push_run_up(plan.cruise, radius, capabilities)
+            } else {
+                planner::run_up(plan.cruise, radius, capabilities) * 0.6
+            };
+            let mut start = trigger_x - self.direction * run_dist;
+            if is_portal && let Some((lo, hi)) = from.inside(radius) {
+                start = start.clamp(lo, hi);
+            }
+            // Far from a slow drop edge, cross the slab at full run speed and
+            // only settle into `plan.cruise` once inside the approach run-up.
+            if is_portal && remaining > run_dist + radius * 3.0 {
+                return pace(start, capabilities.speed);
+            }
+            let can_back_up =
+                !is_portal || (observed.position.x - start) * self.direction > radius * 0.35;
+            if (speed < -radius * 0.1 * capabilities.pace(radius) || remaining < speeding_up)
+                && can_back_up
+            {
+                return pace(start, capabilities.speed);
+            }
+            let gait = if is_portal && speed < plan.cruise * 0.94 {
+                Gait::Sprint(1.0)
+            } else {
+                cruise_gait(plan.cruise, capabilities)
+            };
+            return Command {
+                gait,
+                direction: self.direction,
+                jump: false,
+            };
+        }
         if plan.edge {
             let remaining = (plan.takeoff.x - observed.position.x) * self.direction;
-            if remaining <= plan.cruise * DT {
+            let speed = observed.velocity.x * self.direction;
+            let speeding_up = if is_portal {
+                planner::graph::push_accel_dist(speed, plan.cruise, radius, capabilities)
+            } else {
+                (plan.cruise.powi(2) - speed.max(0.0).powi(2)).max(0.0)
+                    / (2.0 * capabilities.acceleration * 0.65)
+            };
+            let run_dist = if is_portal {
+                planner::graph::push_run_up(plan.cruise, radius, capabilities)
+            } else {
+                planner::run_up(plan.cruise, radius, capabilities)
+            };
+            let mut start = plan.takeoff.x - self.direction * run_dist;
+            if is_portal && let Some((lo, hi)) = course.surfaces[plan.source].inside(radius) {
+                start = start.clamp(lo, hi);
+            }
+            let can_back_up =
+                !is_portal || (observed.position.x - start) * self.direction > radius * 0.35;
+            // On 2D portal courses, require acquired running speed before
+            // committing an edge jump/climb; if stationary at takeoff, back up
+            // to the validated run-up position first.
+            let has_speed = !is_portal
+                || speed >= plan.cruise * 0.88
+                || !can_back_up
+                || (remaining < 0.0 && speed > plan.cruise * 0.5);
+            if remaining <= plan.cruise * DT && has_speed {
                 // Committed: too fast to stop before the edge.
                 self.navigator.flight_tick = Some(0);
                 self.navigator.airborne = false;
@@ -715,19 +1114,24 @@ impl Controller {
                     jump: true,
                 };
             }
+            if is_portal && remaining > run_dist + radius * 3.0 {
+                return pace(start, capabilities.speed);
+            }
             // Without room left to reach the cruise, or moving away from the
             // edge at more than a tenth of a radius a second at the duck's full
             // pace, back up and start again.
-            let speed = observed.velocity.x * self.direction;
-            let speeding_up = (plan.cruise.powi(2) - speed.max(0.0).powi(2)).max(0.0)
-                / (2.0 * capabilities.acceleration * 0.65);
-            if speed < -radius * 0.1 * capabilities.pace(radius) || remaining < speeding_up {
-                let start = plan.takeoff.x
-                    - self.direction * planner::run_up(plan.cruise, radius, capabilities);
+            if (speed < -radius * 0.1 * capabilities.pace(radius) || remaining < speeding_up)
+                && can_back_up
+            {
                 return pace(start, capabilities.speed);
             }
+            let gait = if is_portal && speed < plan.cruise * 0.94 {
+                Gait::Sprint(1.0)
+            } else {
+                cruise_gait(plan.cruise, capabilities)
+            };
             return Command {
-                gait: cruise_gait(plan.cruise, capabilities),
+                gait,
                 direction: self.direction,
                 jump: false,
             };
@@ -778,7 +1182,11 @@ impl Controller {
             self.navigator.airborne = false;
             self.behavior = ClockDuckBehavior::Jumping;
             command = Command {
-                gait: cruise_gait(plan.cruise, capabilities),
+                gait: if is_portal {
+                    Gait::Still
+                } else {
+                    cruise_gait(plan.cruise, capabilities)
+                },
                 direction: self.direction,
                 jump: true,
             };

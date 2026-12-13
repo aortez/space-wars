@@ -216,15 +216,7 @@ fn duck_jump_profile(value: Option<&str>) -> Option<engine_common::ClockDuckJump
 }
 
 fn duck_course_pattern(value: Option<&str>) -> Option<engine_common::ClockDuckCoursePattern> {
-    use engine_common::ClockDuckCoursePattern;
-    match value {
-        Some("platforms") => Some(ClockDuckCoursePattern::Platforms),
-        Some("terraces") => Some(ClockDuckCoursePattern::Terraces),
-        Some("two-jump") => Some(ClockDuckCoursePattern::TwoJump),
-        Some("shortcut") => Some(ClockDuckCoursePattern::Shortcut),
-        Some("parkour") => Some(ClockDuckCoursePattern::Parkour),
-        _ => None,
-    }
+    value.and_then(engine_common::ClockDuckCoursePattern::parse_slug)
 }
 
 impl ClientScenario for ClockClientScenario {
@@ -1279,6 +1271,11 @@ mod tests {
             ("two-jump", ClockDuckCoursePattern::TwoJump),
             ("shortcut", ClockDuckCoursePattern::Shortcut),
             ("parkour", ClockDuckCoursePattern::Parkour),
+            ("steps", ClockDuckCoursePattern::Steps),
+            ("overhangs", ClockDuckCoursePattern::Overhangs),
+            ("forks", ClockDuckCoursePattern::Forks),
+            ("parkour-2d", ClockDuckCoursePattern::Parkour2d),
+            ("dense-2d", ClockDuckCoursePattern::Dense2d),
         ] {
             assert_eq!(duck_course_pattern(Some(value)), Some(pattern));
         }

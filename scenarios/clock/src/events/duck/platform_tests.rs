@@ -828,42 +828,19 @@ fn planner_rejects_unreachable_narrow_and_obstructed_landings() {
         speed: 160.0,
         acceleration: 960.0,
     };
-    let base = Surface {
-        start: 0.0,
-        end: 100.0,
-        height: 0.0,
-    };
+    let base = Surface::column(0.0, 100.0, 0.0);
     for (target, expected) in [
-        (
-            Surface {
-                start: 120.0,
-                end: 180.0,
-                height: 40.0,
-            },
-            Rejection::High,
-        ),
-        (
-            Surface {
-                start: 120.0,
-                end: 130.0,
-                height: 0.0,
-            },
-            Rejection::Narrow,
-        ),
-        (
-            Surface {
-                start: 600.0,
-                end: 680.0,
-                height: 0.0,
-            },
-            Rejection::Range,
-        ),
+        (Surface::column(120.0, 180.0, 40.0), Rejection::High),
+        (Surface::column(120.0, 130.0, 0.0), Rejection::Narrow),
+        (Surface::column(600.0, 680.0, 0.0), Rejection::Range),
     ] {
         let course = Course {
             surfaces: vec![base, target],
             pattern: ClockDuckCoursePattern::Platforms,
             attempts: 0,
             fallback: false,
+            portals: None,
+            waypoints: Vec::new(),
         };
         assert_eq!(
             planner::plan(&course, 0, 1, 8.0, capabilities).unwrap_err(),
@@ -874,19 +851,13 @@ fn planner_rejects_unreachable_narrow_and_obstructed_landings() {
         pattern: ClockDuckCoursePattern::Platforms,
         surfaces: vec![
             base,
-            Surface {
-                start: 105.0,
-                end: 110.0,
-                height: 100.0,
-            },
-            Surface {
-                start: 120.0,
-                end: 180.0,
-                height: 0.0,
-            },
+            Surface::column(105.0, 110.0, 100.0),
+            Surface::column(120.0, 180.0, 0.0),
         ],
         attempts: 0,
         fallback: false,
+        portals: None,
+        waypoints: Vec::new(),
     };
     assert_eq!(
         planner::plan(&course, 0, 2, 8.0, capabilities).unwrap_err(),
@@ -901,11 +872,7 @@ fn parkour_course(event: &TestDuck, spans: &[(f32, f32, f32)]) -> Course {
     assert!((event.width - r * 100.0).abs() < 1.0e-4);
     let mut surfaces: Vec<_> = spans
         .iter()
-        .map(|&(start, end, height)| Surface {
-            start: start * r,
-            end: end * r,
-            height: height * r,
-        })
+        .map(|&(start, end, height)| Surface::column(start * r, end * r, height * r))
         .collect();
     surfaces.first_mut().unwrap().start = -r * 8.0;
     surfaces.last_mut().unwrap().end = event.width + r * 8.0;
@@ -914,6 +881,8 @@ fn parkour_course(event: &TestDuck, spans: &[(f32, f32, f32)]) -> Course {
         pattern: ClockDuckCoursePattern::Parkour,
         attempts: 0,
         fallback: false,
+        portals: None,
+        waypoints: Vec::new(),
     }
 }
 
@@ -988,15 +957,13 @@ fn edge_jumps_and_climbs_cover_only_what_a_plain_jump_cannot() {
     let course = |spans: &[(f32, f32, f32)]| Course {
         surfaces: spans
             .iter()
-            .map(|&(start, end, height)| Surface {
-                start: start * r,
-                end: end * r,
-                height: height * r,
-            })
+            .map(|&(start, end, height)| Surface::column(start * r, end * r, height * r))
             .collect(),
         pattern: ClockDuckCoursePattern::Parkour,
         attempts: 0,
         fallback: false,
+        portals: None,
+        waypoints: Vec::new(),
     };
     let level = |gap: f32| course(&[(0.0, 30.0, 0.0), (30.0 + gap, 60.0 + gap, 0.0)]);
     assert!(planner::plan(&level(8.0), 0, 1, r, capabilities).is_ok());

@@ -47,6 +47,10 @@ pub struct TrainerConfig {
     /// promotion check plays three more sets of this many.
     pub cases_per_generation: usize,
     pub workers: usize,
+    /// Advance automatically through the 2D course curriculum (Tiers 0–4) when
+    /// the champion's robust median reaches >= 75% worse-door exits.
+    #[serde(default)]
+    pub auto_curriculum: bool,
 }
 
 impl Default for TrainerConfig {
@@ -75,11 +79,22 @@ impl Default for TrainerConfig {
             // describes.
             cases_per_generation: 4,
             workers: 0,
+            auto_curriculum: false,
         }
     }
 }
 
 impl TrainerConfig {
+    /// Preset starting a progressive 2D curriculum run at Tier 0 (`Steps`),
+    /// advancing automatically through Tier 4 (`Dense2d`) as exits reach 75%.
+    pub fn curriculum_2d() -> Self {
+        Self {
+            case_mix: vec![ClockDuckCoursePattern::Steps],
+            auto_curriculum: true,
+            ..Self::default()
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if !(2..=256).contains(&self.population)
             || !(1..=self.population).contains(&self.tournament)
@@ -99,6 +114,9 @@ impl TrainerConfig {
             || !(0.0..=PARAMETER_LIMIT).contains(&self.sigma)
         {
             return Err("Choose 0–100000 perturbations and resets, and a sigma of 0–8".into());
+        }
+        if self.auto_curriculum && self.case_mix.iter().any(|p| !p.is_2d()) {
+            return Err("Auto curriculum requires 2D course patterns (steps..dense-2d)".into());
         }
         duck_recipe::training_cases(self.seed, 0, &self.case_mix, 1).map_err(reason)?;
         Ok(())
@@ -214,6 +232,22 @@ pub struct GenerationSummary {
     pub spread_terms: [f64; 6],
     pub elapsed_seconds: f64,
     pub episodes_per_second: f64,
+    /// Active 2D curriculum tier (`0..=4`) when `config.auto_curriculum` is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curriculum_tier: Option<u8>,
+    /// Recorded when this generation's champion graduated to the next 2D tier,
+    /// including its apples-to-apples re-baselined fitness on `to_tier`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curriculum_graduation: Option<CurriculumGraduation>,
+}
+
+/// An automatic 2D curriculum tier advance triggered at the end of a generation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CurriculumGraduation {
+    pub from_tier: u8,
+    pub to_tier: u8,
+    pub rebaselined: Fitness,
 }
 
 /// A genome that its robust check promoted.
@@ -405,7 +439,9 @@ impl Trainer {
 
     pub fn read_config(dir: &Path) -> Result<TrainerConfig, String> {
         let state = store::Checkpoint::load(dir)?;
-        Ok(state.edit(dir)?.map_or(state.config, |e| e.config))
+        Ok(state
+            .edit(dir)?
+            .map_or_else(|| state.effective_config(), |e| e.config))
     }
 
     /// The persistent edit mailbox is also available to a separate CLI process.
@@ -492,10 +528,36 @@ impl Trainer {
         }
         let start = Instant::now();
         let pending = store::schedule(&self.dir, &self.state)?;
-        let config = pending
+        let mut config = pending
             .as_ref()
             .map_or(&self.state.config, |e| &e.config)
             .clone();
+        // Resolve the active 2D curriculum tier when auto_curriculum is on.
+        // Only an edit that explicitly modified `case_mix` or `auto_curriculum`
+        // overrides the stored automatic tier (sparse edits of unrelated fields
+        // such as `sigma` preserve an automatic graduation).
+        let active_tier = if config.auto_curriculum {
+            let edit_changed_mix = pending.as_ref().is_some_and(|e| e.explicit_mix);
+            let tier = if edit_changed_mix {
+                config
+                    .case_mix
+                    .first()
+                    .and_then(|p| p.tier_2d())
+                    .unwrap_or(0)
+            } else {
+                self.state
+                    .curriculum_tier
+                    .or_else(|| config.case_mix.first().and_then(|p| p.tier_2d()))
+                    .unwrap_or(0)
+            }
+            .min((ClockDuckCoursePattern::CURRICULUM_2D.len() - 1) as u8);
+            config.case_mix = vec![
+                ClockDuckCoursePattern::from_tier_2d(tier).expect("clamped 2D curriculum tier"),
+            ];
+            Some(tier)
+        } else {
+            None
+        };
         self.pool
             .control()
             .configure(config.worker_config())
@@ -503,12 +565,21 @@ impl Trainer {
         let mutation = config.next_mutation(&self.state.phase, self.state.mutation);
         let (population, first_child) = self.breed(&config, generation, mutation)?;
         // Each course's two visits sit next to each other, left door first.
-        let cases: Vec<DuckCase> = duck_recipe::training_cases(
-            config.seed,
-            u64::from(generation),
-            &config.case_mix,
-            config.cases_per_generation,
-        )
+        let cases: Vec<DuckCase> = if let Some(tier) = active_tier {
+            duck_recipe::curriculum_training_cases(
+                config.seed,
+                u64::from(generation),
+                tier,
+                config.cases_per_generation,
+            )
+        } else {
+            duck_recipe::training_cases(
+                config.seed,
+                u64::from(generation),
+                &config.case_mix,
+                config.cases_per_generation,
+            )
+        }
         .map_err(reason)?
         .into_iter()
         .flatten()
@@ -561,9 +632,34 @@ impl Trainer {
             .collect();
         let ranked = selection::rank(&fitness, first_child);
         let leader = ranked[0];
-        let (robust, checked) =
-            self.robust_check(&config, generation, &population[leader], fitness[leader])?;
         let mut phase = self.state.phase.clone();
+        let mut checked = 0usize;
+        let mut effective_override = self.state.champion_override;
+        let prev_effective = self.state.effective_config();
+        let eval_changed = self.latest.is_some()
+            && (config.cases_per_generation != prev_effective.cases_per_generation
+                || config.auto_curriculum != prev_effective.auto_curriculum
+                || active_tier != self.state.curriculum_tier
+                || config.case_mix != prev_effective.case_mix);
+        if eval_changed && let Some(last) = self.latest.as_ref() {
+            let champ_genome = Arc::new(store::load_genome(&self.dir, &last.champion.genome)?);
+            let (rebaselined, extra) =
+                self.rebaseline_champion(&config, generation, active_tier, &champ_genome)?;
+            checked += extra;
+            effective_override = Some(rebaselined);
+            phase = selection::PhaseTracker::default();
+        }
+        let benchmark_fitness =
+            effective_override.or_else(|| self.latest.as_ref().map(|last| last.champion.fitness));
+        let (robust, robust_checked) = self.robust_check(
+            &config,
+            generation,
+            active_tier,
+            &population[leader],
+            fitness[leader],
+            benchmark_fitness,
+        )?;
+        checked += robust_checked;
         phase.update(robust.as_ref().map(|check| check.fitness));
         let leader_visits = &results[leader * cases.len()..][..cases.len()];
         let (champion, best) = match &robust {
@@ -583,8 +679,43 @@ impl Trainer {
             // A run's first robust check always promotes its leader.
             _ => {
                 let last = self.latest.as_ref().ok_or("No champion to keep")?;
-                (last.champion.clone(), last.best.clone())
+                let mut kept_champ = last.champion.clone();
+                if let Some(rebaselined) = effective_override {
+                    kept_champ.fitness = rebaselined;
+                }
+                (kept_champ, last.best.clone())
             }
+        };
+        // Check automatic 2D curriculum graduation (>= 75% worse-door exits).
+        let max_tier = (ClockDuckCoursePattern::CURRICULUM_2D.len() - 1) as u8;
+        let grad_threshold = (config.cases_per_generation * 3).div_ceil(4) as u32;
+        let (next_tier, next_override, curriculum_graduation) = if let Some(tier) = active_tier
+            && tier < max_tier
+            && champion.fitness.worse.exits >= grad_threshold
+        {
+            let next_t = tier + 1;
+            // Re-score the incumbent champion on fresh sets of the next tier so
+            // subsequent generations compare apples-to-apples on Tier `next_t`.
+            let champ_genome = if champion.genome == population[leader].id() {
+                population[leader].clone()
+            } else {
+                Arc::new(store::load_genome(&self.dir, &champion.genome)?)
+            };
+            let (rebaselined, extra) =
+                self.rebaseline_champion(&config, generation, Some(next_t), &champ_genome)?;
+            checked += extra;
+            phase = selection::PhaseTracker::default();
+            (
+                Some(next_t),
+                Some(rebaselined),
+                Some(CurriculumGraduation {
+                    from_tier: tier,
+                    to_tier: next_t,
+                    rebaselined,
+                }),
+            )
+        } else {
+            (active_tier, None, None)
         };
         let current = results[sample_slot * cases.len()].as_ref().clone();
         let last_index = latest.0.lock().unwrap().index;
@@ -622,6 +753,8 @@ impl Trainer {
                 spread_terms,
                 elapsed_seconds,
                 episodes_per_second: (tasks.len() + checked) as f64 / elapsed_seconds,
+                curriculum_tier: active_tier,
+                curriculum_graduation,
             },
             current,
             best,
@@ -634,11 +767,13 @@ impl Trainer {
             survivor_fitness,
             phase,
             pending.as_ref(),
+            next_tier,
+            next_override,
         )?;
         self.population = survivors;
         self.state = next;
         self.latest = Some(record.clone());
-        self.pending = None;
+        self.pending = self.state.edit(&self.dir)?;
         self.state.prune(&self.dir)?;
         Ok(record)
     }
@@ -651,22 +786,33 @@ impl Trainer {
         &self,
         config: &TrainerConfig,
         generation: u32,
+        active_tier: Option<u8>,
         leader: &Arc<C3Genome>,
         fitness: Fitness,
+        benchmark: Option<Fitness>,
     ) -> Result<(Option<RobustCheck>, usize), String> {
-        let champion = self.latest.as_ref().map(|last| &last.champion);
-        if champion.is_some_and(|c| fitness <= c.fitness) {
+        if benchmark.is_some_and(|best| fitness <= best) {
             return Ok((None, 0));
         }
         let cases: Vec<DuckCase> = (0..ROBUST_SAMPLES)
             .map(|sample| {
-                duck_recipe::robust_cases(
-                    config.seed,
-                    u64::from(generation),
-                    sample,
-                    &config.case_mix,
-                    config.cases_per_generation,
-                )
+                if let Some(tier) = active_tier {
+                    duck_recipe::curriculum_robust_cases(
+                        config.seed,
+                        u64::from(generation),
+                        sample,
+                        tier,
+                        config.cases_per_generation,
+                    )
+                } else {
+                    duck_recipe::robust_cases(
+                        config.seed,
+                        u64::from(generation),
+                        sample,
+                        &config.case_mix,
+                        config.cases_per_generation,
+                    )
+                }
             })
             .collect::<Result<Vec<_>, _>>()
             .map_err(reason)?
@@ -686,7 +832,7 @@ impl Trainer {
             .map(merged)
             .collect();
         let median = selection::median(&samples);
-        let promoted = champion.is_none_or(|c| median > c.fitness);
+        let promoted = benchmark.is_none_or(|best| median > best);
         Ok((
             Some(RobustCheck {
                 genome: leader.id().into(),
@@ -696,6 +842,57 @@ impl Trainer {
             }),
             visits.len(),
         ))
+    }
+
+    /// Re-scores the incumbent champion on three fresh robust sets for
+    /// `target_tier` (or `config.case_mix` when `None`) after a curriculum
+    /// graduation or 1D/2D mode switch so future promotions compare
+    /// apples-to-apples.
+    fn rebaseline_champion(
+        &self,
+        config: &TrainerConfig,
+        generation: u32,
+        target_tier: Option<u8>,
+        champion: &Arc<C3Genome>,
+    ) -> Result<(Fitness, usize), String> {
+        let cases: Vec<DuckCase> = (ROBUST_SAMPLES..2 * ROBUST_SAMPLES)
+            .map(|sample| {
+                if let Some(tier) = target_tier {
+                    duck_recipe::curriculum_robust_cases(
+                        config.seed,
+                        u64::from(generation),
+                        sample,
+                        tier,
+                        config.cases_per_generation,
+                    )
+                } else {
+                    duck_recipe::robust_cases(
+                        config.seed,
+                        u64::from(generation),
+                        sample,
+                        &config.case_mix,
+                        config.cases_per_generation,
+                    )
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(reason)?
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect();
+        let visits = self
+            .pool
+            .map(&cases, |&case| {
+                duck_recipe::run_model(case, champion, false).map_err(reason)
+            })
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
+        let samples: Vec<Fitness> = visits
+            .chunks(cases.len() / ROBUST_SAMPLES)
+            .map(merged)
+            .collect();
+        Ok((selection::median(&samples), visits.len()))
     }
 
     /// The genomes a generation scores: the kept ones, then as many children

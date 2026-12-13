@@ -6,7 +6,7 @@ use crate::{
     layout::Layout,
 };
 
-pub const MAX_SOIL_SURFACES: usize = 8;
+pub const MAX_SOIL_SURFACES: usize = crate::events::duck::planner::MAX_SURFACES;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Surface {
@@ -62,10 +62,15 @@ pub(crate) fn responsive(layout: Layout, floor: &ResponsiveFloor) -> Vec<Surface
         .collect()
 }
 pub(crate) fn course(course: &CourseGeometry) -> Vec<Surface> {
-    course
+    let portal = course.course.is_portal_course();
+    let mut surfaces: Vec<_> = course
         .course
         .surfaces
         .iter()
+        // On 2D portal courses, retained soil lives in the ground-level floor
+        // columns (`bottom.is_none()`). Floating slabs and divider walls sit
+        // above the floor and must not create horizontally overlapping soil bands.
+        .filter(|s| !portal || s.bottom.is_none())
         .map(|s| {
             let a = course.screen_position(Vec2::new(s.start.max(0.0), 0.0)).x;
             let b = course
@@ -79,7 +84,11 @@ pub(crate) fn course(course: &CourseGeometry) -> Vec<Surface> {
                 angle: 0.0,
             }
         })
-        .collect()
+        .collect();
+    if portal {
+        surfaces.sort_by(|a, b| a.left.total_cmp(&b.left));
+    }
+    surfaces
 }
 pub(crate) fn terrain(terrain: &ArenaTerrain) -> Vec<Surface> {
     if let Some(floor) = terrain.responsive_floor() {

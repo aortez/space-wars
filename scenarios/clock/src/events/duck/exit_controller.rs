@@ -86,25 +86,15 @@ mod tests {
     fn course() -> Course {
         Course {
             surfaces: vec![
-                planner::Surface {
-                    start: 0.0,
-                    end: 200.0,
-                    height: 0.0,
-                },
-                planner::Surface {
-                    start: 230.0,
-                    end: 350.0,
-                    height: 16.0,
-                },
-                planner::Surface {
-                    start: 380.0,
-                    end: 800.0,
-                    height: 0.0,
-                },
+                planner::Surface::column(0.0, 200.0, 0.0),
+                planner::Surface::column(230.0, 350.0, 16.0),
+                planner::Surface::column(380.0, 800.0, 0.0),
             ],
             pattern: ClockDuckCoursePattern::Platforms,
             attempts: 1,
             fallback: false,
+            portals: None,
+            waypoints: Vec::new(),
         }
     }
 
@@ -120,6 +110,7 @@ mod tests {
             width: 800.0,
             radius: 8.0,
             floor: 0.0,
+            portal_target: None,
         }
     }
 

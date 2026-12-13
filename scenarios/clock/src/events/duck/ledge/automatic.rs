@@ -108,7 +108,7 @@ impl DuckEvent {
             // A near miss belongs to the committed flight, even when the exit
             // opens behind it. Finish reaching safe support before rerouting.
             self.controller.direction
-        } else if self.exit_visible() {
+        } else if !self.uses_portals() && self.exit_visible() {
             1.0
         } else {
             self.controller.facing()
@@ -132,8 +132,8 @@ impl DuckEvent {
             }
             let anchor = edge.anchor(world).unwrap();
             // A jump still high enough to clear the top keeps its ordinary
-            // landing plan. Only an edge-only near miss requests an attachment.
-            if apex >= anchor.y + self.radius * 1.05 {
+            // landing plan unless the controller explicitly planned a climb.
+            if !self.controller.climbing() && apex >= anchor.y + self.radius * 1.05 {
                 continue;
             }
             let candidate_distance = (anchor - motion.position).length_squared();
