@@ -39,6 +39,7 @@ impl TankPhase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AssemblyStatus {
+    Neutral,
     BaseUnavailable,
     OutOfReach,
     Unsupported,
@@ -136,6 +137,19 @@ impl Tanks {
 }
 
 impl Tank {
+    fn factory_support(
+        &self,
+        world: &PhysicsWorld,
+        base: BaseObservation,
+        build: &mut TankAssembly,
+    ) -> AssemblyStatus {
+        if base.scaffold || base.support != Support::Usable {
+            AssemblyStatus::BaseUnavailable
+        } else {
+            self.assembly_support(world, base, build)
+        }
+    }
+
     fn assembly_support(
         &self,
         world: &PhysicsWorld,
@@ -204,6 +218,31 @@ impl Tank {
 }
 
 impl SpacewarsState {
+    /// Only the committed flag transition can transfer a build. The interval
+    /// ending in a capture was neutral, so recheck support without earning time.
+    pub(crate) fn change_build_owner(&mut self, base: BaseObservation, owner: Option<PlayerId>) {
+        let site = TankSite {
+            home: base.home,
+            base: base.id,
+        };
+        for tank in self.physics.tanks.actors.values_mut() {
+            let TankPhase::Assembling(mut build) = tank.phase else {
+                continue;
+            };
+            if build.site != site {
+                continue;
+            }
+            let status = if let Some(owner) = owner {
+                tank.allegiance = Allegiance::Player(owner);
+                tank.factory_support(&self.physics.world, base, &mut build)
+            } else {
+                AssemblyStatus::Neutral
+            };
+            build.advance(status, Duration::ZERO);
+            tank.phase = TankPhase::Assembling(build);
+        }
+    }
+
     /// Resolve after physics and damage and before the shared presence sample.
     pub(crate) fn advance_tank_assembly(
         &mut self,
@@ -225,13 +264,13 @@ impl SpacewarsState {
         build.distance = None;
         build.contact_work = 0;
         let status = match (base, owner) {
-            (Some(b), Some(owner)) if b.id == build.site.base && b.home == build.site.home => {
-                tank.allegiance = Allegiance::Player(owner);
-                if b.scaffold || b.support != Support::Usable {
-                    AssemblyStatus::BaseUnavailable
-                } else {
-                    tank.assembly_support(&self.physics.world, b, &mut build)
-                }
+            (_, None) => AssemblyStatus::Neutral,
+            (Some(b), Some(owner))
+                if b.id == build.site.base
+                    && b.home == build.site.home
+                    && tank.allegiance == Allegiance::Player(owner) =>
+            {
+                tank.factory_support(&self.physics.world, b, &mut build)
             }
             _ => AssemblyStatus::BaseUnavailable,
         };

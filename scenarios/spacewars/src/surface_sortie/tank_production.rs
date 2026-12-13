@@ -7,7 +7,7 @@ use crate::{
         BaseId,
         stores::{ENERGY_CAPACITY, MINERAL_CAPACITY, Shortage, TankCost},
     },
-    tanks::{AssemblyStatus, TankPhase},
+    tanks::{AssemblyStatus, TankDamageCause, TankPhase, TankSite},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -52,6 +52,16 @@ pub enum TankWait {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TankLossReason {
+    BaseDestroyed,
+    TankDestroyed,
+    Retired,
+}
+
+/// The job is the immutable receipt. Ownership comes from the live tank
+/// even if its outpost has changed hands or its original base is gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum TankProduction {
     Waiting {
@@ -60,21 +70,26 @@ pub enum TankProduction {
     },
     Building {
         job: TankJob,
+        owner: PlayerId,
         elapsed: Duration,
     },
     Paused {
         job: TankJob,
+        owner: Option<PlayerId>,
         elapsed: Duration,
         reason: AssemblyStatus,
     },
     Ready {
         job: TankJob,
+        owner: PlayerId,
     },
     Assigned {
         job: TankJob,
+        owner: PlayerId,
     },
     Lost {
         job: TankJob,
+        reason: TankLossReason,
     },
 }
 
@@ -85,8 +100,8 @@ impl TankProduction {
             Self::Waiting { .. } | Self::Lost { .. } => None,
             Self::Building { job, .. }
             | Self::Paused { job, .. }
-            | Self::Ready { job }
-            | Self::Assigned { job } => Some(job),
+            | Self::Ready { job, .. }
+            | Self::Assigned { job, .. } => Some(job),
         }
     }
 }
@@ -101,17 +116,11 @@ pub(super) struct Production {
 enum Slot {
     Waiting(TankWait),
     Paid(TankJob),
-    Lost { job: TankJob, tick: u64 },
-}
-
-impl Slot {
-    fn retire(&mut self, id: TankId, tick: u64) {
-        if let Self::Paid(job) = *self
-            && job.id == id
-        {
-            *self = Self::Lost { job, tick };
-        }
-    }
+    Lost {
+        job: TankJob,
+        tick: u64,
+        reason: TankLossReason,
+    },
 }
 
 impl SurfaceSortieState {
@@ -140,26 +149,57 @@ impl SurfaceSortieState {
                 recipe: production.recipe,
                 reason,
             },
-            Slot::Lost { job, .. } => Lost { job },
-            Slot::Paid(job) => match self.world.physics.tanks.phase(job.id) {
-                None => Lost { job },
-                Some(TankPhase::Operational { .. }) => Assigned { job },
-                Some(TankPhase::Assembling(build)) => {
-                    let elapsed = build.elapsed;
-                    if build.status != AssemblyStatus::Working {
-                        Paused {
-                            job,
-                            elapsed,
-                            reason: build.status,
-                        }
-                    } else if build.ready() {
-                        Ready { job }
-                    } else {
-                        Building { job, elapsed }
-                    }
-                }
-            },
+            Slot::Lost { job, reason, .. } => Lost { job, reason },
+            Slot::Paid(job) => self.paid_tank(job),
         })
+    }
+
+    fn paid_tank(&self, job: TankJob) -> TankProduction {
+        use TankProduction::*;
+        let tanks = &self.world.physics.tanks;
+        let Some(phase) = tanks.phase(job.id) else {
+            return Lost {
+                job,
+                reason: self.tank_loss_reason(job),
+            };
+        };
+        let Some(Allegiance::Player(owner)) = tanks.allegiance(job.id) else {
+            unreachable!("only player outposts buy tanks")
+        };
+        let TankPhase::Assembling(build) = phase else {
+            return Assigned { job, owner };
+        };
+        if build.ready() {
+            Ready { job, owner }
+        } else if build.status == AssemblyStatus::Working {
+            Building {
+                job,
+                owner,
+                elapsed: build.elapsed,
+            }
+        } else {
+            Paused {
+                job,
+                owner: (build.status != AssemblyStatus::Neutral).then_some(owner),
+                elapsed: build.elapsed,
+                reason: build.status,
+            }
+        }
+    }
+
+    fn tank_loss_reason(&self, job: TankJob) -> TankLossReason {
+        let site = TankSite {
+            home: job.home,
+            base: job.base,
+        };
+        let loss = self.tank_losses().iter().find(|loss| {
+            loss.id == job.id && loss.phase.site() == Some(site) && loss.damage.tick == self.tick()
+        });
+        match loss.map(|l| l.damage.cause) {
+            Some(TankDamageCause::BaseDestroyed) => TankLossReason::BaseDestroyed,
+            Some(_) => TankLossReason::TankDestroyed,
+            None => TankLossReason::Retired,
+        }
     }
 
     /// Called once by the construction step, after income and pilot care.
@@ -168,20 +208,17 @@ impl SurfaceSortieState {
             return;
         };
         let tick = self.tick();
-        for loss in self.tank_losses() {
-            if let Some(site) = loss.phase.site()
-                && self.world.physics.tanks.phase(loss.id).is_none()
-            {
-                production.slots[site.home].retire(loss.id, tick);
-            }
-        }
         for (home, slot) in production.slots.iter_mut().enumerate() {
             match *slot {
                 Slot::Paid(job) => {
                     // An explicit host retirement may have no damage record.
                     // Only removal from the canonical actor table is terminal.
                     if self.world.physics.tanks.phase(job.id).is_none() {
-                        slot.retire(job.id, tick);
+                        *slot = Slot::Lost {
+                            job,
+                            tick,
+                            reason: self.tank_loss_reason(job),
+                        };
                     }
                     continue;
                 }

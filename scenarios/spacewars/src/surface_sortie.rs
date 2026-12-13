@@ -69,7 +69,7 @@ pub use tank_assembly::{
 mod tank_control;
 pub use tank_control::SurfaceTankAction;
 mod tank_production;
-pub use tank_production::{TankJob, TankProduction, TankRecipe, TankWait};
+pub use tank_production::{TankJob, TankLossReason, TankProduction, TankRecipe, TankWait};
 pub mod transfer_environment;
 mod travel;
 pub use claim::{
@@ -1178,8 +1178,7 @@ impl Scenario for SurfaceSortieScenario {
         }
         // Resolve all claimants together, then service each eligible vehicle once.
         state.update_outpost(Duration::from_secs_f32(dt));
-        state.advance_tank_assemblies(match_dt);
-        state.update_planet_claims(Duration::from_secs_f32(dt));
+        state.update_planet_claims(match_dt);
         state.update_recovery(Duration::from_secs_f32(dt));
         state.update_mining();
         state.update_construction(match_dt);

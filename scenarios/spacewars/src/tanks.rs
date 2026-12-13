@@ -101,6 +101,8 @@ pub enum TankDamageCause {
     Contact,
     Laser,
     Round,
+    /// A factory failed while this chassis was still part of the build.
+    BaseDestroyed,
 }
 
 /// The last hit that cost a tank health.

@@ -5,13 +5,25 @@ fn direct_loss_of_a_finished_tank_requires_a_second_full_purchase_and_build() {
     let mut s = ready(TankRecipe::default());
     idle(&mut s, 6000);
     let old = status(&s).occupant().unwrap();
-    assert_eq!(status(&s), TankProduction::Assigned { job: old });
+    assert_eq!(
+        status(&s),
+        TankProduction::Assigned {
+            job: old,
+            owner: P1
+        }
+    );
     assert!(stock(&s).minerals.amount >= 50.);
     assembly::destroy(&mut s, old.id);
     let loss = s.tank_losses()[0];
     assert_eq!(loss.id, old.id);
     assert!(loss.phase.operational());
-    assert_eq!(status(&s), TankProduction::Lost { job: old });
+    assert_eq!(
+        status(&s),
+        TankProduction::Lost {
+            job: old,
+            reason: TankLossReason::TankDestroyed
+        }
+    );
     assert!(status(&s).occupant().is_none());
     let lost_tick = s.tick();
     let before = stock(&s);
@@ -84,7 +96,13 @@ fn direct_loss_of_a_finished_tank_requires_a_second_full_purchase_and_build() {
         }
         assert!(s.world.tank_guard(new.id).is_none());
     }
-    assert_eq!(status(&s), TankProduction::Assigned { job: new });
+    assert_eq!(
+        status(&s),
+        TankProduction::Assigned {
+            job: new,
+            owner: P1
+        }
+    );
     assert_eq!(s.world.tank_ids().collect::<Vec<_>>(), [new.id]);
     assert_eq!(s.world.tank_bodies(new.id), bodies);
     assert!(s.world.tank_guard(new.id).is_some());
@@ -100,7 +118,13 @@ fn destroyed_work_is_spent_and_only_new_starts_use_new_tuning() {
     s.enable_tank_production(next);
     assembly::destroy(&mut s, old.id);
     assert!(!s.tank_losses()[0].phase.operational());
-    assert_eq!(status(&s), TankProduction::Lost { job: old });
+    assert_eq!(
+        status(&s),
+        TankProduction::Lost {
+            job: old,
+            reason: TankLossReason::TankDestroyed
+        }
+    );
     accounted(stock(&s), 1., 1., 0.);
     idle(&mut s, 1);
     waiting(&s, TankWait::Resources(Shortage::Minerals));
@@ -115,7 +139,13 @@ fn destroyed_work_is_spent_and_only_new_starts_use_new_tuning() {
     assert!(s.world.remove_tank(job.id));
     idle(&mut s, 1);
     assert!(s.tank_losses().is_empty());
-    assert_eq!(status(&s), TankProduction::Lost { job });
+    assert_eq!(
+        status(&s),
+        TankProduction::Lost {
+            job,
+            reason: TankLossReason::Retired
+        }
+    );
     idle(&mut s, 1);
     assert!(status(&s).occupant().is_none());
     accounted(stock(&s), 3., 4., 0.);

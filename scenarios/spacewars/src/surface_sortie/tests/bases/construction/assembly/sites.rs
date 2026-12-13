@@ -80,7 +80,7 @@ fn blocked_pass_is_atomic_and_changed_ground_cannot_buy_an_early_retry() {
     assert_eq!(s.tank_search(0).unwrap().tick, blocked.tick + 30);
 }
 
-pub(super) fn trench(s: &mut SurfaceSortieState, l: f32, r: f32) {
+pub(crate) fn trench(s: &mut SurfaceSortieState, l: f32, r: f32) {
     let b = s.base(0).unwrap().motion;
     let f = motion::SurfaceFrame::read(&s.world.physics, 0);
     for d in 0..8 {

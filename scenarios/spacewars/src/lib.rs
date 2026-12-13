@@ -1659,12 +1659,17 @@ impl SpacewarsScenario {
         if let Some(forces) = surface_forces {
             forces.record_crew_support(state, surface_pilots);
         }
-        handle_tank_deaths(state, surface_pilots);
+        state.destroy_unfinished_tanks();
+        let outpost_wrecks = handle_tank_deaths(state, surface_pilots);
         state.finish_tank_shots();
         surface_sortie::combat::record_hits(state, surface_pilots);
         surface_sortie::impact::record_contacts(state, surface_pilots);
 
+        // Count impact chips against the budget, but keep the ordinary
+        // tank-before-chips insertion order for the next solver step.
+        let tank_wreck_start = state.debris.len();
         spawn_debris_breakup_fragments(state);
+        state.insert_outpost_tank_wreck(tank_wreck_start, outpost_wrecks);
         state.finish_base_damage(&mut lifecycle);
         let collision_time = collision_started.elapsed();
         remove_finished_debris(state);
@@ -5129,10 +5134,13 @@ fn handle_rover_deaths(state: &mut SpacewarsState) {
     state.debris.extend(fragments);
 }
 
-/// Breaks up each tank whose armor has failed. It leaves the world once, as six
-/// ownerless fragments in its side's color that keep its bodies' motion and
-/// share their mass, and nothing replaces it.
-fn handle_tank_deaths(state: &mut SpacewarsState, pilots: &mut [surface_sortie::SurfacePilot]) {
+/// Break each failed tank into six ownerless fragments that inherit its motion
+/// and share its mass. Outpost wrecks wait for the other debris to be counted.
+fn handle_tank_deaths(
+    state: &mut SpacewarsState,
+    pilots: &mut [surface_sortie::SurfacePilot],
+) -> Vec<DebrisState> {
+    let mut outpost_wrecks = Vec::new();
     let wrecks = state.physics.tanks.remove_failed(&mut state.physics.world);
     state.tank_losses = wrecks.iter().map(|wreck| wreck.loss).collect();
     for wreck in wrecks {
@@ -5159,10 +5167,13 @@ fn handle_tank_deaths(state: &mut SpacewarsState, pilots: &mut [surface_sortie::
             .find(|pilot| pilot.tank() == Some(wreck.loss.id))
         {
             pilot.pending_wreck = fragments;
+        } else if wreck.loss.phase.site().is_some() {
+            outpost_wrecks.extend(fragments);
         } else {
             state.debris.extend(fragments);
         }
     }
+    outpost_wrecks
 }
 
 fn update_rover_patrol(state: &mut SpacewarsState) {

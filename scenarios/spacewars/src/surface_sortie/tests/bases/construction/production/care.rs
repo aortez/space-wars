@@ -112,12 +112,23 @@ fn a_paid_tank_keeps_building_as_care_drains_the_battery() {
     assert_eq!(stock(&s).energy.amount, 0.);
     assert_eq!(service::care(&s, P1).status, CareStatus::Healing);
     for _ in 0..900 {
-        if status(&s) == (TankProduction::Assigned { job }) {
+        if status(&s)
+            == (TankProduction::Assigned {
+                job,
+                owner: job.payer,
+            })
+        {
             break;
         }
         idle(&mut s, 1);
     }
-    assert_eq!(status(&s), TankProduction::Assigned { job });
+    assert_eq!(
+        status(&s),
+        TankProduction::Assigned {
+            job,
+            owner: job.payer
+        }
+    );
     assert!(s.world.tank_guard(job.id).is_some());
     assert_eq!(service::care(&s, P1).status, CareStatus::Healing);
     let stores = stock(&s);

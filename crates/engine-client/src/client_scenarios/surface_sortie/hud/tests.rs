@@ -469,7 +469,10 @@ fn assembly_pictures(mut picture: impl FnMut(&str, &dyn crate::client_scenarios:
                 assert!(halfway);
                 assert_eq!(
                     client.state.tank_production(0),
-                    Some(TankProduction::Assigned { job })
+                    Some(TankProduction::Assigned {
+                        job,
+                        owner: job.payer
+                    })
                 );
                 capture("tank-active", &client);
                 // The same hatch is now usable. A change of driver leaves
@@ -488,7 +491,10 @@ fn assembly_pictures(mut picture: impl FnMut(&str, &dyn crate::client_scenarios:
                 assert_eq!(client.state.location(0), PilotLocation::InTank(id));
                 assert_eq!(
                     client.state.tank_production(0),
-                    Some(TankProduction::Assigned { job })
+                    Some(TankProduction::Assigned {
+                        job,
+                        owner: job.payer
+                    })
                 );
                 capture("tank-boarded", &client);
                 return;
