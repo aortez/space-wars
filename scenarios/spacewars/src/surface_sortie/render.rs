@@ -162,6 +162,11 @@ pub(super) fn frame_with_storage(
         }
         render_particles(&mut frame, &state.world);
     }
+    state
+        .world
+        .physics
+        .bases
+        .draw(&state.world.physics.world, &mut frame);
     // Tanks draw as in Spacewars, beneath pilots and ships.
     for id in state.world.tank_ids() {
         if let Some(tank) = state.world.tank_snapshot(id) {

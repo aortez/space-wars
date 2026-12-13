@@ -474,6 +474,10 @@ impl SurfaceSortieState {
         }
     }
 
+    pub(super) fn local_flag_position(&self, planet: usize) -> Option<Vec2> {
+        Some(self.claims.get(planet)?.flag?.anchor.position)
+    }
+
     pub(super) fn claim_observation(
         &self,
         planet: usize,
