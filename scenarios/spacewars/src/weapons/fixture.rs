@@ -73,7 +73,7 @@ pub fn capture(case: Case, camera_height: f32) -> Snapshot {
     let mut frame = RenderFrame::new(camera);
     render_ship(&mut frame, &ship);
     if let Some(round) = round {
-        render_debris(&mut frame, &round);
+        render_debris(&mut frame, &round, None);
     }
     ship.armament = None;
     let mut bare = RenderFrame::new(camera);

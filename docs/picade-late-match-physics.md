@@ -1,10 +1,13 @@
 # Picade late-match physics investigation
 
 The latest work, for #194 and #883, runs the match's updates on a simulation
-worker. On `sw-picade.local` it roughly halved the gaps over 50 ms and all but
-ended those over 100 ms, but the frame rate rose only to 44–46 frames a
-second, because drawing is now the UI thread's limit. See "Simulation worker
-for the match — December 5" at the end.
+worker and lightens the pictures that the UI thread draws. On
+`sw-picade.local` the worker roughly halved the gaps over 50 ms and all but
+ended those over 100 ms. With lighter pictures, a bot match ran at 49 frames a
+second, against 45–46 with the worker alone and 44 without it. Drawing is
+still the UI thread's limit, and the bots' ground surveys still hold back
+pictures in a 15-update rhythm. See "Simulation worker for the match —
+December 5" and "Lighter pictures on the UI thread — December 6" at the end.
 
 The October follow-up shares compound thickness across the complete physics
 step, saving a further 27.6% and 20.4% of physics time in the same two retained
@@ -781,3 +784,136 @@ python3 tools/match-frame-trace.py cost-model /path/to/runs worker
 The summary prints the whole runs, each part of the match and the final state,
 and compares the final pictures. The frame-trace tool also sorts frames by
 scene size and tests the refreshes without a new picture for a rhythm.
+
+## Lighter pictures on the UI thread — December 6
+
+For the second round of #883. With the worker, drawing is the UI thread's
+limit, and two changes lighten it:
+
+- A player's view leaves out the particles and debris that lie wholly outside
+  it, as it already left out loose terrain grains. The GPU scene had
+  tessellated and uploaded every one, on screen or off; only the cached
+  terrain was culled before that.
+- The GPU scene hands each drawn picture back to the match's worker, which
+  frees it on its own thread and reuses its point storage for the next
+  picture. The UI thread had freed each picture itself.
+
+### Method
+
+As on December 5, with two Yocto builds of main at `d44fec18` with the worker:
+one as it was, and one with this round's change, the same code as here
+formatted differently in three places. Each run was one whole bot match of
+seed 271828 on `sw-picade.local`, in the order worker alone, round 2, round 2,
+worker alone, two minutes apart, at 55–73 °C with no under-voltage and the
+cabinet's `up_threshold` of 95. All four runs ended on tick 26,128 with the
+same result and the same physics counts, and their final screenshots are
+identical to the pixel. The runs are kept on the owner's workstation, in
+`match-worker-20261205`.
+
+### Results
+
+| Build | Frames a second | Refreshes without a new picture | Gaps over 50 ms / over 100 ms | UI thread | Whole process |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Worker alone | 46.6, 45.9 | 22%, 23% | 265 / 1, 271 / 0 | 76% | 122% |
+| Round 2 | 49.1, 49.4 | 18%, 17% | 225 / 0, 212 / 2 | 70–71% | 115–116% |
+
+In two earlier sets, the worker-alone build ran this seed at 44.9–46.1 frames a
+second, so the gain of about three frames a second is larger than the spread
+between sets.
+
+| Ticks | Worker alone | Round 2 |
+| --- | ---: | ---: |
+| Under 9,000 | 49.2, 49.3 | 54.9, 55.0 |
+| 9,000–18,000 | 41.5, 40.5 | 42.7, 41.4 |
+| 18,000–26,128 | 49.5, 48.1 | 49.9, 51.9 |
+
+Before tick 9,000, 92–93% of the flips came on the next refresh, against 81%.
+Between ticks 9,000 and 18,000 the pictures were hardly smaller, at about
+6,200 shapes against 6,300, and the frame rate hardly rose.
+
+Over the traced frames (34,680 and 36,337), in ms a frame:
+
+| Part of the UI thread's frame | Worker alone | Round 2 |
+| --- | ---: | ---: |
+| Projecting the pictures into screen space | 2.1 | 2.3 |
+| Encoding geometry, mostly Lyon's tessellation | 5.2 | 3.9 |
+| Freeing the worker's pictures | 1.0 | 0.0 |
+| GL draw calls and buffer uploads | 1.4 | 1.5 |
+| The rest, mostly Slint's own drawing and FemtoVG | 6.4 | 6.5 |
+| CPU time in all | 16.2 | 14.2 |
+| Waiting for the display's previous flip | 2.6 | 3.4 |
+
+- The traced frames drew 14% fewer shapes, 4,296 against 4,979 a frame. In
+  seed 42's bot match on a workstation, the culling left out 37% of the
+  shapes, and the visible shapes in every view were the same at each of 38
+  samples. How much it saves depends on how many particles and debris lie
+  outside the views.
+- A least-squares fit over the traced frames gives 8.4 ms of fixed CPU time
+  and 1.5 µs a shape with round 2, against 8.6 ms and 1.6 µs.
+- The wait for the previous flip sits inside FemtoVG's buffer swap, so a
+  frame's drawing wall time counts it. It is time the UI thread has to spare.
+
+### Particle bursts
+
+In five bot matches played on a workstation with the cabinet's settings,
+sampled every 10 seconds of match time, an average picture held 5,830 shapes
+and the largest 27,256, about 72% of them off screen. Particles were 2,666 of
+the average, 96% of them off screen, and in 27% of the samples the two player
+views held over 5,000.
+
+The bursts came from debris resting against a planet. The contact rules
+sparked debris on a body from the contact's impulse on every step, and an
+asteroid sunk into a planet's body takes a support impulse of 2,300–4,200 each
+update at a closing speed of 0. That read as an impact of 30–40 damage, 150–200
+particles an update, and held the 5,000-particle cap for 20–50 seconds.
+Sparking only on a contact's first step, sized by how fast it closed, as a
+ship's contact does, ended the bursts in three such seeds on a workstation,
+with the same final ticks and the same navigation and strategy baselines. That
+change belongs to the contact rules, apart from this round, since it changes
+what the match shows.
+
+### The gaps' rhythm
+
+The refreshes without a new picture keep the bots' rhythm in both builds: the
+gaps after light frames recur every 250 ms, 15 updates, and at its harmonics.
+Each bot surveys the ground around it every 30 updates, the second bot 15
+updates after the first.
+
+Profiled on a workstation by the scenario's `sensor-profile` stages (seed
+271828, main at `4cef9854`), updates on those ticks took 4.4 ms on average,
+against 0.4–0.7 ms on every other tick, and all of the 300 slowest fell on
+them. In those 300, building the ground graph's edges took 73% of the time and
+its nodes 10%. An update on those ticks makes two to four surveys, for a bot's
+ground map, its rebuild previews and its landing objective, with about 8,300
+capsule tests and 2,700 floor rays for their edges. No two surveys in a tick
+repeat each other's inputs. On the cabinet, one bot's sensing makes the
+slowest update of nearly every two seconds, at 25–43 ms. An update holds back
+the next picture wherever the picture is built, so pacing the worker's
+pictures to the display would not recover these refreshes. The bots' budgets
+are #81's.
+
+### Limits
+
+- One seed on one cabinet. No seed tried on the cabinet ran past 26,128 ticks,
+  so the late match that began this investigation is still not covered.
+- The Pi 5 and the desktop were not measured. #883 asks for no regression
+  there. This round removes work on every target but has not been run on
+  them.
+- The fixed CPU time of about 8.4 ms a frame (Slint's HUD and FemtoVG, five
+  geometry passes, about 43 GL draws) and the bots' survey spikes remain.
+
+### Reproduction
+
+As for December 5, with this round's `engine-client` copied beside the other
+as `engine-client-round2` and named as `CLIENT`. With the runs named
+`round1-rN` and `round2-rN`:
+
+```sh
+python3 tools/match-live-summary.py /path/to/runs
+python3 tools/match-frame-trace.py cost-model /path/to/runs round2
+python3 tools/match-frame-trace.py scene-size /path/to/runs round2
+python3 tools/match-frame-trace.py gap-rhythm /path/to/runs round2
+```
+
+The workstation census and the sensor profile came from temporary tests that
+are not kept in the repository.
