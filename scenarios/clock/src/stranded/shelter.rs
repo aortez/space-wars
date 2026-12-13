@@ -6,14 +6,14 @@ use engine_water::WaterWorld;
 
 /// Five centimeters up the suit, for half a second in a row.
 const BOOT_HEIGHT: f32 = 0.05;
-const WET_TICKS: u32 = FIXED_HZ / 2;
+const WET_TICKS: u64 = SECOND / 2;
 /// A centimeter of water on either half of a ledge rules it out.
 const PUDDLE: f64 = 0.01;
 
 #[derive(Default)]
 pub(super) struct Shelter {
     runoff: [CellMask; DIGIT_SLOT_COUNT],
-    wet_ticks: u32,
+    wet_ticks: u64,
     pub(super) moved: bool,
 }
 
@@ -78,36 +78,50 @@ impl Stranded {
         if self.phase == Phase::Standing && self.place.block().is_some_and(|block| block.covered) {
             self.enter(Phase::Sheltering);
         }
-        let shelter = &mut self.shelter;
         if rain.tick == 1 {
-            *shelter = Shelter::default();
+            self.shelter = Shelter::default();
         }
         // One move for runoff per shower. A lost foothold, a crow or
         // rising floor water still gets its usual response.
-        if shelter.moved {
+        if self.shelter.moved {
             return None;
         }
-        shelter.watch(blocks, rain);
+        self.shelter.watch(blocks, rain);
+        let here = self.place.block();
+        let pool = here.and_then(|block| {
+            let (slot, cell) = block.spot();
+            rain.runoff(slot, cell)
+        });
+        let reached = |at| {
+            pool.is_some_and(|pool| {
+                WaterWorld::sample_pools(std::slice::from_ref(pool), at).is_some()
+            })
+        };
         let boots = self.feet + Vec2::Y.rotate_radians(self.angle) * BOOT_HEIGHT;
-        let wet = self.phase == Phase::Sheltering
-            && self.place.block().is_some_and(|here| {
-                let (slot, cell) = here.spot();
-                rain.runoff(slot, cell).is_some_and(|pool| {
-                    WaterWorld::sample_pools(std::slice::from_ref(pool), boots).is_some()
-                })
-            });
-        if !wet {
-            shelter.wet_ticks = 0;
+        if self.phase != Phase::Sheltering || !reached(boots) {
+            self.shelter.wet_ticks = 0;
             return None;
         }
-        shelter.wet_ticks += 1;
-        if shelter.wet_ticks < WET_TICKS {
+        self.shelter.wet_ticks += 1;
+        let wet = self.shelter.wet_ticks;
+        if wet < WET_TICKS {
             return None;
         }
+        let here = here?;
+        let away = |block: &Block| block.key[0].abs_diff(here.key[0]);
+        // A brief puddle can drain before the crossing is over. Only leave
+        // this digit for waist-deep water, after at least a second of wet
+        // boots and at least as long as the flight would take.
+        let leave_digit = wet >= SECOND && reached(self.motion().position);
+        let worth_trip = |block: &Block| match away(block) {
+            0 => true,
+            1 if leave_digit => {
+                wet >= Flight::duration(block.feet.distance_to(self.feet), self.scale)
+            }
+            _ => false,
+        };
         // Don't descend into the runoff, or trade for a higher roof.
         // Try the same digit first, then its immediate neighbors.
-        let here = self.place.block()?;
-        let away = |block: &Block| block.key[0].abs_diff(here.key[0]);
         blocks
             .iter()
             .copied()
@@ -116,8 +130,8 @@ impl Stranded {
                     && block.covered
                     && block.headroom <= here.headroom
                     && block.feet.y >= here.feet.y
-                    && away(block) <= 1
-                    && shelter.dry(*block)
+                    && self.shelter.dry(*block)
+                    && worth_trip(block)
                     && !around.near_crow(block.feet, self.layout.pitch)
                     && !around.wet(block.feet)
             })

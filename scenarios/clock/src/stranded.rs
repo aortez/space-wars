@@ -373,15 +373,19 @@ pub(crate) struct Flight {
 }
 
 impl Flight {
+    fn duration(distance: f32, scale: f32) -> u64 {
+        let ticks = (distance / (FLIGHT_SPEED * scale) * FIXED_HZ as f32).ceil() as u64;
+        ticks.clamp(FLIGHT_TICKS[0], FLIGHT_TICKS[1])
+    }
+
     fn new(from: Vec2, to: Vec2, angle: f32, scale: f32) -> Self {
         let distance = from.distance_to(to);
-        let ticks = (distance / (FLIGHT_SPEED * scale) * FIXED_HZ as f32).ceil() as u64;
         Self {
             from,
             to,
             arc: (ARC * scale + ARC_PER_DISTANCE * distance).min(ARC_MOST * scale),
             angle: wrapped(angle),
-            ticks: ticks.clamp(FLIGHT_TICKS[0], FLIGHT_TICKS[1]),
+            ticks: Self::duration(distance, scale),
         }
     }
 

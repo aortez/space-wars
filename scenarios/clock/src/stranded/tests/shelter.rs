@@ -1,10 +1,19 @@
 use super::*;
 use crate::rain::RAINING_TICKS;
-use engine_common::{ClockFont, ClockFontSettings, ClockLampMode};
+use engine_common::{ClockFont, ClockFontSettings, ClockLampMode, ClockRainAmount};
 
 /// The fight leaves its own visitor, with the ordinary rolls for getting
 /// out and staying. Let it finish landing before the shower.
 fn shower(font: ClockFont, seed: u64, time: [u8; 3]) -> ClockState {
+    shower_with_amount(font, seed, time, ClockRainAmount::Varied)
+}
+
+fn shower_with_amount(
+    font: ClockFont,
+    seed: u64,
+    time: [u8; 3],
+    rain_amount: ClockRainAmount,
+) -> ClockState {
     let mut state = ClockScenario::init(
         ClockConfig {
             aspect_ratio: 4. / 3.,
@@ -15,6 +24,7 @@ fn shower(font: ClockFont, seed: u64, time: [u8; 3]) -> ClockState {
             },
             lamps: ClockLampMode::Steady,
             event_profile: ClockEventProfile::Off,
+            rain_amount,
             ..Default::default()
         },
         seed,
@@ -32,17 +42,41 @@ fn shower(font: ClockFont, seed: u64, time: [u8; 3]) -> ClockState {
     }
     act(&mut state, ClockAction::preview_event(ClockEventKind::Rain));
     assert_eq!(state.event_kind(), Some(ClockEventKind::Rain));
+    until_phase(&mut state, Phase::Sheltering, FLIGHT_TICKS[1] + 1);
     state
 }
 
-fn wet_boot(state: &ClockState) -> bool {
+fn wet_at(state: &ClockState, at: Vec2) -> bool {
     let Some(ActiveEvent::Rain(rain)) = &state.active_event else {
         panic!("expected rain");
     };
+    rain.water.sample(at).is_some()
+}
+
+fn wet_boot(state: &ClockState) -> bool {
     let pilot = spaceling(state);
-    rain.water
-        .sample(pilot.feet + Vec2::Y.rotate_radians(pilot.angle) * 0.05)
-        .is_some()
+    wet_at(
+        state,
+        pilot.feet + Vec2::Y.rotate_radians(pilot.angle) * 0.05,
+    )
+}
+
+/// Expect it to stay put. Measure the longest stretch of wet boots
+/// and whether the water ever reached its waist.
+fn wait_in_place(state: &mut ClockState) -> (u64, bool) {
+    let flights = spaceling(state).flights;
+    let mut wet = 0;
+    let mut longest = 0;
+    let mut waist = false;
+    for _ in 0..RAINING_TICKS {
+        tick(state);
+        wet = if wet_boot(state) { wet + 1 } else { 0 };
+        longest = longest.max(wet);
+        let pilot = spaceling(state);
+        waist |= wet_at(state, pilot.motion().position);
+        assert_eq!(pilot.flights, flights);
+    }
+    (longest, waist)
 }
 
 #[test]
@@ -50,7 +84,6 @@ fn the_visitor_flies_from_a_flooding_perch_to_dry_cover() {
     // At 08:08, on the right side of the zero after the colon, the
     // roof sheds its water onto the pilot. The other side stays dry.
     let mut state = shower(ClockFont::Classic, 9715, [8, 8, 50]);
-    until_phase(&mut state, Phase::Sheltering, FLIGHT_TICKS[1] + 1);
     let first = spaceling(&state).place.block().unwrap();
     let flights = spaceling(&state).flights;
     assert_eq!(first.key, [2, 5, 3]);
@@ -100,7 +133,6 @@ fn it_can_reach_a_neighbor_but_does_not_hop_back_when_the_landing_floods() {
         (9715, [20, 50, 50], [3, 0, 3], [3, 5, 3], true),
     ] {
         let mut state = shower(ClockFont::Classic, seed, time);
-        until_phase(&mut state, Phase::Sheltering, FLIGHT_TICKS[1] + 1);
         let flights = spaceling(&state).flights;
         assert_eq!(spaceling(&state).diagnostics().perch, Some(first));
         let mut wet_again = 0;
@@ -120,6 +152,57 @@ fn it_can_reach_a_neighbor_but_does_not_hop_back_when_the_landing_floods() {
 }
 
 #[test]
+fn a_short_soaking_is_not_worth_a_long_flight() {
+    let mut state = shower(ClockFont::Classic, 8555, [8, 0, 50]);
+    let pilot = spaceling(&state);
+    assert_eq!(pilot.diagnostics().perch, Some([2, 0, 3]));
+    // The far side of the next zero looks dry, but the puddle underfoot
+    // will have cleared before it could get there.
+    let across = blocks_of(&state)
+        .into_iter()
+        .find(|b| b.key == [3, 5, 3])
+        .unwrap();
+    let flight = Flight::new(pilot.feet, across.feet, pilot.angle, pilot.scale);
+    assert!(flight.ticks > SECOND);
+    let (longest, waist) = wait_in_place(&mut state);
+    assert!(waist);
+    assert!((SECOND..flight.ticks).contains(&longest));
+}
+
+#[test]
+fn shallow_water_alone_does_not_send_it_across_digits() {
+    let mut state = shower(ClockFont::Classic, 7484, [8, 8, 50]);
+    let (longest, waist) = wait_in_place(&mut state);
+    assert!(!waist);
+    assert!(longest >= SECOND);
+}
+
+#[test]
+fn it_will_cross_a_long_gap_if_the_water_persists() {
+    let mut state = shower_with_amount(
+        ClockFont::Classic,
+        32265,
+        [20, 8, 50],
+        ClockRainAmount::Heavy,
+    );
+    assert_eq!(spaceling(&state).diagnostics().perch, Some([2, 5, 3]));
+    let mut wet = 0;
+    for _ in 0..RAINING_TICKS {
+        tick(&mut state);
+        wet = if wet_boot(&state) { wet + 1 } else { 0 };
+        let pilot = spaceling(&state);
+        if let Some(flight) = pilot.flight {
+            assert_eq!(pilot.diagnostics().perch, Some([1, 5, 3]));
+            assert!(wet_at(&state, pilot.motion().position));
+            assert!(flight.ticks > SECOND);
+            assert_eq!(wet, flight.ticks);
+            return;
+        }
+    }
+    panic!("expected a flight");
+}
+
+#[test]
 fn a_dry_landing_is_not_enough_when_runoff_is_on_its_way() {
     for (font, time, perch) in [
         // The roof of the lower ledge already holds water.
@@ -128,32 +211,27 @@ fn a_dry_landing_is_not_enough_when_runoff_is_on_its_way() {
         (ClockFont::Sans, [11, 11, 50], [3, 1, 0]),
     ] {
         let mut state = shower(font, 6889, time);
-        until_phase(&mut state, Phase::Sheltering, FLIGHT_TICKS[1] + 1);
-        let flights = spaceling(&state).flights;
-        let mut wet = 0;
-        let mut longest = 0;
-        for _ in 0..RAINING_TICKS {
-            tick(&mut state);
-            wet = if wet_boot(&state) { wet + 1 } else { 0 };
-            longest = longest.max(wet);
-        }
+        let (longest, _) = wait_in_place(&mut state);
         assert!(longest >= SECOND / 2);
-        let pilot = spaceling(&state);
-        assert_eq!(pilot.flights, flights);
-        assert_eq!(pilot.diagnostics().perch, Some(perch));
+        assert_eq!(spaceling(&state).diagnostics().perch, Some(perch));
     }
 }
 
 #[test]
 fn a_new_shower_finds_it_under_cover_and_it_can_move_again() {
-    let mut state = shower(ClockFont::Classic, 3243, [8, 8, 50]);
+    // The second shower sends it back to the ledge that flooded in the
+    // first. Both the move and the memory of runoff reset between them.
+    let mut state = shower(ClockFont::Classic, 8555, [20, 50, 50]);
+    let start = spaceling(&state).diagnostics();
+    assert_eq!(start.perch, Some([3, 0, 3]));
     while state.event_kind().is_some() {
         tick(&mut state);
     }
     tick(&mut state);
     let first = spaceling(&state).diagnostics();
     assert_eq!(first.phase, Phase::Standing);
-    assert_eq!(first.perch, Some([0, 0, 3]));
+    assert_eq!(first.perch, Some([3, 5, 3]));
+    assert_eq!(first.flights, start.flights + 1);
 
     act(&mut state, ClockAction::preview_event(ClockEventKind::Rain));
     tick(&mut state);
@@ -165,14 +243,13 @@ fn a_new_shower_finds_it_under_cover_and_it_can_move_again() {
     }
     let last = spaceling(&state).diagnostics();
     assert_eq!(last.phase, Phase::Sheltering);
-    assert_eq!(last.perch, Some([1, 5, 3]));
+    assert_eq!(last.perch, start.perch);
     assert_eq!(last.flights, first.flights + 1);
 }
 
 #[test]
 fn a_change_of_time_can_take_the_roof_without_using_the_runoff_flight() {
     let mut state = shower(ClockFont::Classic, 9715, [8, 8, 50]);
-    until_phase(&mut state, Phase::Sheltering, FLIGHT_TICKS[1] + 1);
     let here = spaceling(&state).place.block().unwrap();
     assert_eq!(here.key, [2, 5, 3]);
     assert!(here.covered);

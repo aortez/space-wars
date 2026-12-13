@@ -2148,17 +2148,23 @@ On a face with no cover, such as the dashes of an unknown time, it waits
 on top of a block.
 
 Some roofs drip. If water reaches 5 cm up its boots for half a second
-straight, it looks for a drier ledge on the same digit, then on either
-neighbor. It will fly level or up, to a gap no taller than its own, clear
-of crows and the floor pools. It remembers where it has seen a centimeter
-of water on the ledge or its roof, or a drop in the gap, and rules those
-places out for the shower. It takes the nearest remaining ledge.
+straight, it looks for a drier ledge on the same digit. A puddle can drain
+in the time it takes to cross to another digit. The pilot will try either
+neighbor only when the water reaches its waist and its boots have been wet
+for at least a second, or the flight time if that's longer.
+
+It will fly level or up, to a gap no taller than its own, clear of crows
+and the floor pools. It remembers where it has seen a centimeter of water
+on the ledge or its roof, or a drop in the gap, and rules those places out
+for the shower. It takes the nearest eligible ledge on its own digit if
+it can, then the nearest across the gap.
 
 It makes at most one such move per shower, even if its new ledge floods.
 A crow, a lost perch or rising floor water can still send it elsewhere.
-Once the rain clears it stands another 2–4 s.
+Runoff on a digit doesn't lift the suit or cost it air. Once the rain
+clears it stands another 2–4 s.
 
-**Swimming.** When a pool reaches its waist, the spaceling gives up its
+**Swimming.** When a basin reaches its waist, the spaceling gives up its
 perch and starts swimming. Water over the visor also interrupts a jetpack
 flight. The same capsule it walks in gets lift and drag from the pool, as
 a duck does. Fully submerged, the suit displaces its own weight. Kicking
@@ -2355,19 +2361,30 @@ wait three seconds before previewing Rain. Regenerate the strips with
 `SPACEWARS_TANKS_ARTIFACTS=<dir> cargo test --locked --profile ci -p engine-client
 --bin engine-client tanks_a_stranded_spaceling_moves_out_of_the_runoff`.
 
-In 630 paired visits across all four fonts, water reached the boots in
-545. The pilot changed ledges in 86, spending less time in pooled water
-at its boots in every one. The average for those 86 fell from 10.70 s to
-1.93 s. In 61 it stayed dry after landing. All 61 were on the Classic
-face. On the other faces few nearby ledges had stayed clear of runoff.
-One flight put the top of the suit in water for one extra tick, and in
-ten visits falling drops touched the suit for longer.
+Each trial replayed the same fight, face and shower with and without
+the move. The first 270 visits used four seeds and five readings. Another
+360 used five other seeds and six readings. Water reached the boots in
+545 of those 630 visits. The pilot moved 54 times on its own digit and
+16 times to a neighbor. On those 70 visits, time with water at the boots
+averaged 11.20 s before the change and 1.72 s after. In 51 it stayed dry
+from landing to the end of the rain, all on Classic. The other three
+fonts offered few ledges clear of runoff.
 
-The first 270 visits used four seeds and five readings. Another 360
-used five other seeds and six readings. Each pair used the same fight,
-face and shower with and without the move. The readings stayed fixed and
-the seeds favored a stranded visitor, so these counts describe the trials
-and do not predict how often a live clock will show a flight.
+In another 144 visits with Heavy rain, the pilot moved 67 times. After
+choosing the rule we tried 12 more seeds and 36 new readings on all four
+fonts. Of those 144 fights, 142 left a visitor. Eight of them moved.
+All the readings stayed fixed and the seeds favored a stranded visitor,
+so the counts describe these trials only.
+
+Across those 916 paired visits, all 145 moves reduced time in pooled
+water at both the boots and the top of the suit during the 20 s of rain.
+Falling drops touched the suit for longer in 16 visits.
+
+Counting the time it took the ledges to drain, two moves left the boots
+wet for longer. Both got the top of the suit clear sooner. At 08:08 on
+the portrait Sans face, seed 20362, the pilot traded 0.67 s more water
+at the boots for 11.90 s less at the top of the suit. At 19:02 on the
+5:3 Classic face, seed 105509, the trade was 4.70 s more for 2.52 s less.
 
 Six more visits ran with the clock advancing, starting the first shower
 at 08:08:50. Tanks left the pilot on the 4:3, 5:3, 16:9, 9:16 and 0.6
