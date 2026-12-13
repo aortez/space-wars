@@ -507,7 +507,9 @@ pub fn run_profiled_model(
     let mut observation = CreatureObservation::default();
     let mut observations = Vec::new();
     let mut captured_ticks = 0_u64;
-    run_profiled(episode, case, None, |episode| {
+    let mut behavior = duck_recipe::VisitBehavior::default();
+    let mut prev_jump = false;
+    let (mut visit, telemetry) = run_profiled(episode, case, None, |episode| {
         episode
             .observation_into(&sensor, &mut observation)
             .map_err(|e| EvolutionError(e.into()))?;
@@ -520,9 +522,20 @@ pub fn run_profiled_model(
         let output = model
             .infer(&observation)
             .map_err(|e| EvolutionError(e.to_string()))?;
-        Ok(CreatureControls::decode(&output, &body))
-    })
-    .map(|(visit, telemetry)| ProfiledVisit {
+        let decision = CreatureControls::decode(&output, &body);
+        duck_recipe::record_visit_behavior(
+            &mut behavior,
+            &observation,
+            episode.ledge_attached(),
+            decision.controls,
+            &mut prev_jump,
+        );
+        Ok(decision)
+    })?;
+    if behavior.active_ticks > 0 {
+        visit.behavior = Some(behavior);
+    }
+    Ok(ProfiledVisit {
         visit,
         telemetry,
         observations,
@@ -609,6 +622,7 @@ pub fn run_profiled_reference(
             invalid_decisions,
             decision_ticks: DECISION_TICKS,
             controls: Vec::new(),
+            behavior: None,
         },
         telemetry: state.finish(),
         observations,
@@ -656,6 +670,7 @@ fn run_profiled(
             invalid_decisions,
             decision_ticks: DECISION_TICKS,
             controls: Vec::new(),
+            behavior: None,
         },
         state.finish(),
     ))

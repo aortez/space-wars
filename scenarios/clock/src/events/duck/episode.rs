@@ -223,6 +223,14 @@ impl DuckEpisode {
             .is_some_and(|v| matches!(v.phase, EventPhase::Running | EventPhase::Exiting))
     }
 
+    /// True while the duck is attached to or climbing a ledge (O(1) read, no physics query).
+    pub fn ledge_attached(&self) -> bool {
+        self.state
+            .duck_visit
+            .as_ref()
+            .is_some_and(|v| v.ledge_attached())
+    }
+
     /// Read-only world-space kinematic sample for offline behavioral analysis.
     /// Returns `None` before the body spawns or after the arena is released.
     pub fn tick_sample(&self) -> Option<DuckTickSample> {
