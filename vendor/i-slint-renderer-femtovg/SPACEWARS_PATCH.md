@@ -24,5 +24,14 @@ physical framebuffer pixels independently of snapshots at 0/90/180/270 degrees,
 with and without a notifier and through repeated scene/menu transitions. The
 unpatched renderer fails 15 of the 20 rotation cases.
 
+- Avoid redundant full text measurement and per-call coverage allocations
+  during `Text` item layout (`fonts.rs` and `itemrenderer.rs`): count lines for
+  vertical alignment without measuring widths, use
+  `femtovg::TextContext::measure_text_width` when glyph positions are unused,
+  skip width measurement on left-aligned wrapped draw lines, and short-circuit
+  `FontCache::font` when all ASCII bytes are already known to be covered by the
+  primary face. Layout positions, font selection, line breaks and drawn text are
+  unchanged.
+
 Keep these patches isolated until an upstream version supplies equivalent
 fixes. They do not change the selected renderer, geometry policies or timing.
