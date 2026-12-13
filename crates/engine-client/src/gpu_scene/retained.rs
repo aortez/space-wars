@@ -83,6 +83,36 @@ pub(crate) struct Placement {
     /// Set when the plan left the group without draws, from `first` on.
     pub unprojected: Option<super::plan::Unprojected>,
 }
+/// Reusable projected draw buffer for unprojected groups, avoiding per-polygon
+/// point-vector allocations during cache misses and zoom fallbacks.
+///
+/// Tracks only `part: Option<usize>` (not which [`Placement`] produced it), so
+/// callers must scope each instance to a single placement or call
+/// [`ProjectedDraw::reset`] before switching placements.
+pub(crate) struct ProjectedDraw {
+    draw: Draw,
+    part: Option<usize>,
+}
+
+impl Default for ProjectedDraw {
+    fn default() -> Self {
+        Self {
+            draw: Draw {
+                shape: Shape::Polygon(Vec::new()),
+                fill: None,
+                stroke: None,
+            },
+            part: None,
+        }
+    }
+}
+
+impl ProjectedDraw {
+    pub(crate) fn reset(&mut self) {
+        self.part = None;
+    }
+}
+
 impl Placement {
     /// The end of the group's draws in its scene.
     pub fn end(&self) -> Option<usize> {
@@ -114,20 +144,21 @@ impl Placement {
 
     /// The draw for the group's polygon at `index`, given the group's draws
     /// in its scene: the plan's own, or, for an unprojected group, made once
-    /// into `projected`.
-    pub fn draw<'a>(
+    /// into `projected`, reusing its point storage across polygons.
+    pub fn draw_reusing<'a>(
         &self,
         index: usize,
         draws: &'a [Draw],
-        projected: &'a mut Option<Draw>,
+        projected: &'a mut ProjectedDraw,
     ) -> Result<&'a Draw, String> {
         let Some(unprojected) = &self.unprojected else {
             return Ok(&draws[index]);
         };
-        if projected.is_none() {
-            *projected = Some(unprojected.draw(&self.definition.polygons()[index])?);
+        if projected.part != Some(index) {
+            unprojected.draw_into(&self.definition.polygons()[index], &mut projected.draw)?;
+            projected.part = Some(index);
         }
-        Ok(projected.as_ref().unwrap())
+        Ok(&projected.draw)
     }
 
     pub fn valid(&self) -> bool {
@@ -618,9 +649,9 @@ impl Cache {
                     profile.exact_vertices += entry.vertices.len() as u64;
                 }
             } else {
+                let mut projected = ProjectedDraw::default();
                 for index in 0..p.definition.len() {
-                    let mut projected = None;
-                    let d = p.draw(index, &scene.draws[p.first..end], &mut projected)?;
+                    let d = p.draw_reusing(index, &scene.draws[p.first..end], &mut projected)?;
                     append_ordinary::<PROFILE>(output, d, &mut profile)?;
                 }
             }
@@ -788,7 +819,7 @@ impl Cache {
                 self.scalable.build(&p.definition, self.precise_outlines)?
             };
             if self.culling {
-                mesh.enable_culling();
+                mesh.enable_culling(&p.definition);
             }
             self.stats.build_reuses += mesh.build_reuses;
             Some(mesh)

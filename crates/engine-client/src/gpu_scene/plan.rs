@@ -340,21 +340,59 @@ pub(crate) struct Unprojected {
 
 impl Unprojected {
     /// The draw the plan would have made for one of the group's polygons.
+    #[cfg(test)]
     pub(crate) fn draw(&self, polygon: &RenderPolygon) -> Result<Draw, String> {
-        let points = polygon
-            .points
-            .iter()
-            .map(|&local| {
-                let world = world_point(self.position, self.rotation, local);
-                screen(self.viewport, self.camera.normalized(world))
-            })
-            .collect::<Result<_, _>>()?;
+        let mut draw = Draw {
+            shape: Shape::Polygon(Vec::new()),
+            fill: None,
+            stroke: None,
+        };
+        self.draw_into(polygon, &mut draw)?;
+        Ok(draw)
+    }
+
+    /// Projects one of the group's polygons into `draw`, reusing its point storage.
+    pub(crate) fn draw_into(&self, polygon: &RenderPolygon, draw: &mut Draw) -> Result<(), String> {
+        let points = match &mut draw.shape {
+            Shape::Polygon(points) => {
+                points.clear();
+                points
+            }
+            other => {
+                *other = Shape::Polygon(Vec::new());
+                match other {
+                    Shape::Polygon(points) => points,
+                    _ => unreachable!(),
+                }
+            }
+        };
+        points.reserve(polygon.points.len());
+        for &local in &polygon.points {
+            let world = world_point(self.position, self.rotation, local);
+            points.push(screen(self.viewport, self.camera.normalized(world))?);
+        }
         let (fill, stroke) = Self::styles(polygon);
-        Ok(Draw {
-            shape: Shape::Polygon(points),
-            fill,
-            stroke,
-        })
+        draw.fill = fill;
+        draw.stroke = stroke;
+        Ok(())
+    }
+
+    /// Precomputes an affine screen-space culler matching this projection's
+    /// camera, viewport and pose, for conservative rejection before projecting
+    /// individual vertices.
+    pub(crate) fn stroke_culler(&self) -> UnprojectedStrokeCuller {
+        UnprojectedStrokeCuller {
+            pos_x: f64::from(self.position.x),
+            pos_y: f64::from(self.position.y),
+            sin: f64::from(self.rotation.0),
+            cos: f64::from(self.rotation.1),
+            left: f64::from(self.camera.left),
+            top: f64::from(self.camera.top),
+            inv_w: f64::from(self.viewport.width) / f64::from(self.camera.width),
+            inv_h: f64::from(self.viewport.height) / f64::from(self.camera.height),
+            vp_x: f64::from(self.viewport.x),
+            vp_y: f64::from(self.viewport.y),
+        }
     }
 
     /// The styles the plan would have kept for one of the group's polygons:
@@ -362,6 +400,94 @@ impl Unprojected {
     /// in range and styles that show, which the plan keeps as they are.
     pub(crate) fn styles(polygon: &RenderPolygon) -> (Option<RenderColor>, Option<Stroke>) {
         (polygon.fill.map(|f| f.color), polygon.stroke)
+    }
+}
+
+/// Precomputed affine projection for conservative off-screen stroke rejection
+/// from local polygon bounds, without projecting each vertex or allocating.
+#[derive(Clone, Copy)]
+pub(crate) struct UnprojectedStrokeCuller {
+    pos_x: f64,
+    pos_y: f64,
+    sin: f64,
+    cos: f64,
+    left: f64,
+    top: f64,
+    inv_w: f64,
+    inv_h: f64,
+    vp_x: f64,
+    vp_y: f64,
+}
+
+impl UnprojectedStrokeCuller {
+    /// Returns true only when `stroke_culling::Bounds::for_draw` is guaranteed
+    /// to return `Some(bounds)` with `bounds.outside(clip) == true`.
+    pub(crate) fn stroke_outside(
+        &self,
+        local_min: [f32; 2],
+        local_max: [f32; 2],
+        stroke_width: f32,
+        clip: super::presentation::Clip,
+    ) -> bool {
+        if clip.width <= 0
+            || clip.height <= 0
+            || !(self.inv_w.is_finite() && self.inv_w > 0.0)
+            || !(self.inv_h.is_finite() && self.inv_h > 0.0)
+        {
+            return false;
+        }
+        let lx0 = f64::from(local_min[0]);
+        let lx1 = f64::from(local_max[0]);
+        let ly0 = f64::from(local_min[1]);
+        let ly1 = f64::from(local_max[1]);
+
+        let ax0 = lx0 * self.cos;
+        let ax1 = lx1 * self.cos;
+        let bx0 = -ly0 * self.sin;
+        let bx1 = -ly1 * self.sin;
+        let wx0 = self.pos_x + ax0.min(ax1) + bx0.min(bx1);
+        let wx1 = self.pos_x + ax0.max(ax1) + bx0.max(bx1);
+
+        let ay0 = lx0 * self.sin;
+        let ay1 = lx1 * self.sin;
+        let by0 = ly0 * self.cos;
+        let by1 = ly1 * self.cos;
+        let wy0 = self.pos_y + ay0.min(ay1) + by0.min(by1);
+        let wy1 = self.pos_y + ay0.max(ay1) + by0.max(by1);
+
+        let sx0 = self.vp_x + (wx0 - self.left) * self.inv_w;
+        let sx1 = self.vp_x + (wx1 - self.left) * self.inv_w;
+        let sy0 = self.vp_y + (self.top - wy1) * self.inv_h;
+        let sy1 = self.vp_y + (self.top - wy0) * self.inv_h;
+
+        let max_coord = sx0.abs().max(sx1.abs()).max(sy0.abs()).max(sy1.abs());
+        if !max_coord.is_finite() || max_coord > 16_000.0 {
+            return false;
+        }
+        let world_mag = self.pos_x.abs()
+            + self.pos_y.abs()
+            + self.left.abs()
+            + self.top.abs()
+            + lx0.abs().max(lx1.abs())
+            + ly0.abs().max(ly1.abs());
+        if !world_mag.is_finite() || world_mag > 1e20 || self.inv_w > 1e10 || self.inv_h > 1e10 {
+            return false;
+        }
+        let eps = 1.0
+            + 16.0 * f64::from(f32::EPSILON) * (world_mag * self.inv_w.max(self.inv_h) + max_coord);
+        if !eps.is_finite() || max_coord + eps > 16_384.0 {
+            return false;
+        }
+        let min_sx = sx0 - eps;
+        let max_sx = sx1 + eps;
+        let min_sy = sy0 - eps;
+        let max_sy = sy1 + eps;
+        // Same 4x(L1 diameter + width) + 2 bound as stroke_culling::Bounds::for_draw.
+        let pad = 4.0 * ((max_sx - min_sx) + (max_sy - min_sy) + f64::from(stroke_width)) + 2.0;
+        max_sx + pad < f64::from(clip.x) - 1.0
+            || max_sy + pad < f64::from(clip.y) - 1.0
+            || min_sx - pad > (i64::from(clip.x) + i64::from(clip.width)) as f64 + 1.0
+            || min_sy - pad > (i64::from(clip.y) + i64::from(clip.height)) as f64 + 1.0
     }
 }
 
