@@ -50,6 +50,7 @@ pub struct PlayerHud {
     pub base: Option<String>,
     pub base_integrity: Option<f32>,
     pub stores: Option<crate::bases::stores::BaseStores>,
+    pub production: Option<String>,
     pub prompt: Option<HudPrompt>,
 }
 
@@ -207,6 +208,7 @@ impl SurfaceSortieState {
                 .map(|project| base_label(project, claim.and_then(|p| p.service), self.tick())),
             base_integrity: base.and_then(|p| p.integrity),
             stores: base.and_then(|p| p.stores),
+            production: claim.and_then(|p| production_label(p.production?, p.base?)),
             prompt: self.hud_prompt(player, &observation),
         }
     }
@@ -402,6 +404,69 @@ fn recovery_prompt(r: &SurfaceRecoveryObservation) -> Option<HudPrompt> {
         NeedSupport => HudPrompt::new("Ship lost", "Reach solid ground to rebuild"),
         // Claim/landing prompts give the actionable next step in these states.
         ShipAvailable | Scuttling | LandPod | NeedOwnedPlanet => return None,
+    })
+}
+
+fn production_label(production: TankProduction, project: BaseProject) -> Option<String> {
+    use crate::{bases::stores::Shortage, tanks::AssemblyStatus};
+    use TankProduction::*;
+    let percent = |job: TankJob, elapsed: Duration| {
+        (100. * elapsed.as_secs_f64() / job.recipe.duration.as_secs_f64()).floor() as u32
+    };
+    Some(match production {
+        Waiting { recipe, reason } => {
+            let cost = recipe.cost;
+            match reason {
+                TankWait::Base => return None,
+                TankWait::Healing => "Tank · healing first".into(),
+                TankWait::Site => "Tank · needs a site".into(),
+                TankWait::Quota => "Tank slot full".into(),
+                TankWait::Capacity => "Tank · world full".into(),
+                TankWait::Resources(shortage) => {
+                    let stores = project.stores?;
+                    let energy = (f64::from(cost.energy) - stores.energy.amount).ceil() as u32;
+                    let minerals =
+                        (f64::from(cost.minerals) - stores.minerals.amount).ceil() as u32;
+                    match shortage {
+                        Shortage::Energy => format!("Tank · {energy} energy short"),
+                        Shortage::Minerals => format!(
+                            "Tank · {minerals} mineral{} short",
+                            if minerals == 1 { "" } else { "s" }
+                        ),
+                        Shortage::Both => format!("Tank · short {minerals}M {energy}E"),
+                    }
+                }
+            }
+        }
+        Building { job, elapsed } => {
+            let cost = job.recipe.cost;
+            format!(
+                "T{} {}% · paid {}M {}E",
+                job.id.number(),
+                percent(job, elapsed),
+                cost.minerals,
+                cost.energy
+            )
+        }
+        Paused {
+            job,
+            elapsed,
+            reason,
+        } => {
+            let reason = match reason {
+                AssemblyStatus::BaseUnavailable => "base paused",
+                AssemblyStatus::OutOfReach => "too far",
+                AssemblyStatus::Unsupported => "no support",
+                AssemblyStatus::Tilted => "tilted",
+                AssemblyStatus::Moving => "moving",
+                AssemblyStatus::Settling => "settling",
+                AssemblyStatus::Working => unreachable!("working builds have their own label"),
+            };
+            format!("T{} {}% · {reason}", job.id.number(), percent(job, elapsed))
+        }
+        Ready { job } => format!("T{} 100% · waiting", job.id.number()),
+        Assigned { job } => format!("Tank {} assigned", job.id.number()),
+        Lost { job } => format!("Tank {} lost", job.id.number()),
     })
 }
 

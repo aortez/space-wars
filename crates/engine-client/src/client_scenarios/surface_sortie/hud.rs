@@ -95,6 +95,17 @@ fn compose(players: &[PlayerHud], clock: Option<&str>, viewport: Viewport) -> Re
                 );
             }
         }
+        if let Some(status) = &hud.production {
+            label(
+                &mut frame,
+                (v.x, v.y - 19.),
+                status,
+                LIGHT,
+                12.,
+                false,
+                v.width,
+            );
+        }
         // Deliberately no panel/backing here: just labels and meter tracks.
         label(
             &mut frame,

@@ -250,7 +250,7 @@ impl SurfaceForces {
 impl SurfaceSortieState {
     /// A tank already in the world needs a place when it arms, even
     /// while its unfinished chassis is absent from the capture gate.
-    pub(super) fn room_for_ground_force(&self) -> bool {
+    pub(super) fn ground_force_slots_used(&self) -> usize {
         let unregistered = self
             .world
             .tank_ids()
@@ -261,7 +261,11 @@ impl SurfaceSortieState {
                     .contains_key(&PhysicsId::new(id.entity()))
             })
             .count();
-        self.surface_forces.ground.len() + unregistered < MAX_GROUND_FORCES
+        self.surface_forces.ground.len() + unregistered
+    }
+
+    pub(super) fn room_for_ground_force(&self) -> bool {
+        self.ground_force_slots_used() < MAX_GROUND_FORCES
     }
 
     /// Registers a ground actor, as every operational tank is registered.

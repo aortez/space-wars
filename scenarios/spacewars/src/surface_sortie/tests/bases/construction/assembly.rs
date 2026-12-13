@@ -9,6 +9,7 @@ use crate::{
     },
 };
 mod sites;
+pub(super) use sites::fill_ground_registry;
 
 fn base_ready() -> SurfaceSortieState {
     let mut s = fixture(DT);
@@ -28,7 +29,7 @@ fn build(s: &SurfaceSortieState, id: TankId) -> TankAssembly {
     build
 }
 
-fn physics_counts(s: &SurfaceSortieState) -> (usize, usize, usize) {
+pub(super) fn physics_counts(s: &SurfaceSortieState) -> (usize, usize, usize) {
     let w = &s.world.physics.world;
     (w.body_count(), w.collider_count(), w.joint_count())
 }
@@ -41,13 +42,13 @@ fn defenders(s: &SurfaceSortieState, id: TankId) -> Vec<Allegiance> {
         .collect()
 }
 
-fn launch(s: &mut SurfaceSortieState, id: TankId, v: Vec2) {
+pub(super) fn launch(s: &mut SurfaceSortieState, id: TankId, v: Vec2) {
     for body in s.world.tank_bodies(id).unwrap() {
         assert!(s.world.physics.world.set_velocity(body, v, 0., true));
     }
 }
 
-fn shoot(s: &mut SurfaceSortieState, id: TankId) {
+pub(super) fn shoot(s: &mut SurfaceSortieState, id: TankId) {
     let m = s.tank_snapshot(id).unwrap().assembly.chassis;
     let mut shell = DebrisState::new_shell(
         1,
@@ -245,6 +246,19 @@ fn a_captured_job_starts_its_guard_for_the_current_owner_only() {
     assert!(!targets.contains(&ShotBody::Spaceling(1)));
 }
 
+pub(super) fn destroy(s: &mut SurfaceSortieState, id: TankId) {
+    for _ in 0..8 {
+        shoot(s, id);
+        for _ in 0..15 {
+            idle(s, 1);
+            if s.tank_losses().iter().any(|loss| loss.id == id) {
+                return;
+            }
+        }
+    }
+    panic!("tank survived: {:?}", s.tank_snapshot(id));
+}
+
 #[test]
 fn direct_loss_has_one_identity_and_six_ownerless_pieces() {
     let mut s = base_ready();
@@ -252,18 +266,7 @@ fn direct_loss_has_one_identity_and_six_ownerless_pieces() {
     let bodies = s.world.tank_bodies(id).unwrap();
     idle(&mut s, 60);
     assert!(s.world.debris.is_empty());
-    for _ in 0..8 {
-        shoot(&mut s, id);
-        for _ in 0..15 {
-            idle(&mut s, 1);
-            if !s.tank_losses().is_empty() {
-                break;
-            }
-        }
-        if !s.tank_losses().is_empty() {
-            break;
-        }
-    }
+    destroy(&mut s, id);
     let [loss] = s.tank_losses() else {
         panic!("expected one loss")
     };

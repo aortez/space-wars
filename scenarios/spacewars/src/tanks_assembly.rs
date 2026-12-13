@@ -36,7 +36,8 @@ impl TankPhase {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AssemblyStatus {
     BaseUnavailable,
     OutOfReach,
@@ -58,10 +59,12 @@ pub struct TankAssembly {
     pub distance: Option<f32>,
     /// Pairs, manifolds and contacts visited across both wheels this step.
     pub contact_work: usize,
+    // Admission consumes its own tick. Repeated callbacks cannot add time.
+    last_step: u64,
 }
 
 impl TankAssembly {
-    pub(crate) fn new(site: TankSite, required: Duration) -> Self {
+    pub(crate) fn new(site: TankSite, required: Duration, tick: u64) -> Self {
         Self {
             site,
             status: AssemblyStatus::Unsupported,
@@ -70,11 +73,16 @@ impl TankAssembly {
             settled: Duration::ZERO,
             distance: None,
             contact_work: 0,
+            last_step: tick,
         }
     }
 
     pub fn progress(self) -> f32 {
         (self.elapsed.as_secs_f64() / self.required.as_secs_f64()) as f32
+    }
+
+    pub(crate) fn ready(self) -> bool {
+        self.status == AssemblyStatus::Working && self.elapsed == self.required
     }
 
     pub fn reach() -> f32 {
@@ -106,6 +114,11 @@ impl TankAssembly {
 }
 
 impl Tanks {
+    /// Assignment depends on actor membership, even when a physics lookup fails.
+    pub(crate) fn phase(&self, id: TankId) -> Option<TankPhase> {
+        Some(self.actors.get(&id)?.phase)
+    }
+
     pub(crate) fn built_for(&self, home: usize) -> bool {
         self.actors
             .values()
@@ -192,20 +205,23 @@ impl Tank {
 
 impl SpacewarsState {
     /// Resolve after physics and damage and before the shared presence sample.
-    /// Activation changes only authority. It cannot allocate or move a body.
     pub(crate) fn advance_tank_assembly(
         &mut self,
         id: TankId,
         base: Option<BaseObservation>,
         owner: Option<PlayerId>,
         dt: Duration,
-    ) {
+    ) -> bool {
         let Some(tank) = self.physics.tanks.actors.get_mut(&id) else {
-            return;
+            return false;
         };
         let TankPhase::Assembling(mut build) = tank.phase else {
-            return;
+            return false;
         };
+        if build.last_step == self.tick || dt.is_zero() {
+            return false;
+        }
+        build.last_step = self.tick;
         build.distance = None;
         build.contact_work = 0;
         let status = match (base, owner) {
@@ -220,17 +236,31 @@ impl SpacewarsState {
             _ => AssemblyStatus::BaseUnavailable,
         };
         build.advance(status, dt);
-        if build.elapsed == build.required
-            && build.status == AssemblyStatus::Working
-            && tank.health > 0.0
-        {
-            tank.phase = TankPhase::Operational {
-                built_at: Some(build.site),
-            };
-            assert!(self.guard_tank(id));
-        } else {
-            tank.phase = TankPhase::Assembling(build);
+        tank.phase = TankPhase::Assembling(build);
+        build.ready()
+    }
+
+    /// A late or repeated activation can never arm a different tank. A build
+    /// at full progress still needs fresh support on the activation step.
+    pub(crate) fn activate_tank_assembly(&mut self, id: TankId) -> bool {
+        let Some(tank) = self.physics.tanks.actors.get_mut(&id) else {
+            return false;
+        };
+        let TankPhase::Assembling(build) = tank.phase else {
+            return false;
+        };
+        if build.last_step != self.tick || !build.ready() || tank.health <= 0. {
+            return false;
         }
+        tank.phase = TankPhase::Operational {
+            built_at: Some(build.site),
+        };
+        if !self.guard_tank(id) {
+            let tank = self.physics.tanks.actors.get_mut(&id).unwrap();
+            tank.phase = TankPhase::Assembling(build);
+            return false;
+        }
+        true
     }
 }
 

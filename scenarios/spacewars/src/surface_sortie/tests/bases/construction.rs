@@ -1,4 +1,5 @@
 mod assembly;
+mod production;
 mod service;
 mod stores;
 
@@ -98,6 +99,13 @@ fn fixture(required: Duration) -> SurfaceSortieState {
 }
 
 fn fixture_at(required: Duration, y: f32) -> SurfaceSortieState {
+    let mut s = setup(required);
+    idle(&mut s, 1);
+    stand(&mut s, P1, y);
+    s
+}
+
+fn setup(required: Duration) -> SurfaceSortieState {
     let mut s = SurfaceSortieScenario::init_material(42, 2);
     s.enable_pilot_combat();
     s.enable_match_rules();
@@ -107,8 +115,6 @@ fn fixture_at(required: Duration, y: f32) -> SurfaceSortieState {
         ship.position = Vec2::new(0., if i == 0 { 530. } else { -530. }) - SHIP_PIVOT;
         ship.velocity = Vec2::ZERO;
     }
-    idle(&mut s, 1);
-    stand(&mut s, P1, y);
     s
 }
 

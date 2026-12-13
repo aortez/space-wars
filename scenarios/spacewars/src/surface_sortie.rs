@@ -68,6 +68,8 @@ pub use tank_assembly::{
 };
 mod tank_control;
 pub use tank_control::SurfaceTankAction;
+mod tank_production;
+pub use tank_production::{TankJob, TankProduction, TankRecipe, TankWait};
 pub mod transfer_environment;
 mod travel;
 pub use claim::{
@@ -234,6 +236,7 @@ pub struct SurfaceSortieState {
     claims: Vec<claim::SurfacePlanetClaim>,
     base_sites: base_sites::Requests,
     construction: Option<construction::Construction>,
+    production: Option<tank_production::Production>,
     surface_forces: surface_forces::SurfaceForces,
     mining: Option<material::SurfaceMining>,
     damage: impact::SurfaceDamageState,
@@ -1261,6 +1264,7 @@ impl SurfaceSortieScenario {
             claims: Vec::new(),
             base_sites: Default::default(),
             construction: None,
+            production: None,
             surface_forces: Default::default(),
             mining: None,
             damage: impact::SurfaceDamageState::default(),

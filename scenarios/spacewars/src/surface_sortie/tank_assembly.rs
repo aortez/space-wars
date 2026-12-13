@@ -1,5 +1,5 @@
-//! Explicit physical admission at an operational base. No purchase, timer
-//! for replacements or automatic production in a normal match.
+//! Physical admission for explicit fixtures and the paid scheduler. Only
+//! the scheduler owns payment, and normal matches still opt out.
 
 use super::{
     Allegiance, Duration, PlayerId, SurfaceSortieState, Vec2, physics,
@@ -22,6 +22,7 @@ const DOOR_CLEARANCE: f32 = bases::RAMP_RUN + 2.0 * pilot::RADIUS + 0.1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TankAdmissionError {
+    AutomaticProduction,
     InvalidDuration,
     BaseUnavailable,
     AlreadyAssigned,
@@ -58,6 +59,18 @@ impl SurfaceSortieState {
     /// and commit it on success in the same exclusive step. No queued work
     /// or automatic retry on failure.
     pub fn try_assemble_tank(
+        &mut self,
+        base: BaseId,
+        owner: PlayerId,
+        required: Duration,
+    ) -> Result<TankId, TankAdmissionError> {
+        if self.production.is_some() {
+            return Err(TankAdmissionError::AutomaticProduction);
+        }
+        self.admit_tank(base, owner, required)
+    }
+
+    pub(super) fn admit_tank(
         &mut self,
         base: BaseId,
         owner: PlayerId,
@@ -111,7 +124,7 @@ impl SurfaceSortieState {
         };
         let result = search.probe(self, self.base(home).unwrap());
         self.record_tank_search(home, search);
-        let build = TankAssembly::new(TankSite { home, base }, required);
+        let build = TankAssembly::new(TankSite { home, base }, required, self.tick());
         self.world
             .insert_ground_tank(
                 result?,
@@ -125,12 +138,17 @@ impl SurfaceSortieState {
     pub(super) fn advance_tank_assemblies(&mut self, dt: Duration) {
         let builds: Vec<_> = self.world.physics.tanks.assembling().collect();
         for (id, site) in builds {
-            self.world.advance_tank_assembly(
+            let ready = self.world.advance_tank_assembly(
                 id,
                 self.base(site.home),
                 self.committed_owner(site.home),
                 dt,
             );
+            // The chassis already owns its reservation. If the host has
+            // overcommitted the registry, keep the paid build at full work.
+            if ready && self.ground_force_slots_used() <= super::surface_forces::MAX_GROUND_FORCES {
+                self.world.activate_tank_assembly(id);
+            }
         }
     }
 }

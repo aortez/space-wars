@@ -154,7 +154,8 @@ Each advancing step follows the same order.
    and set the door contacts for each pilot. Step the physical world,
    including support, damage, destruction and wreckage. Pilot death ends
    the round before new claims or construction can proceed.
-2. Resolve claims through the planet-wide surface force check. Run existing
+2. Advance existing tank assemblies. A tank that finishes joins the
+   planet-wide surface force check before claims resolve. Run existing
    ship recovery and mining. Neither uses the base as a prerequisite.
 3. Record losses and ownership changes. A destroyed base leaves its slot
    empty for the rest of the tick. Only an owned planet can request another
@@ -167,8 +168,8 @@ Each advancing step follows the same order.
 5. Advance pending site searches. A new body starts with full integrity,
    zero progress and empty stores.
 6. Credit local production. Check the pilot's final position and spend
-   local energy for healing. Apply the existing time-limit scoring rule
-   at the end of the step.
+   local energy for healing. In matches with tank production enabled,
+   check for new purchases now. Time-limit scoring comes last.
 
 Read `state.base_project(planet)` or the corresponding claim's `base` field
 for ownership, ID, progress, support, integrity and phase.
@@ -485,13 +486,12 @@ step.
 
 ### Physical tank assembly (#247)
 
-**Automatic tank production is still off.** In a material match with an
-operational base, a fixture can call
+With automatic production off, a fixture with an operational base can call
 `state.try_assemble_tank(base_id, owner, duration)`. Success returns a
 single tank ID. It identifies the build, the finished tank and any eventual
 loss. A failed attempt leaves no body, joint, reservation or queued request.
-The call does no accounting. Paid starts and healing priority belong to
-#248, base loss and transition ordering to #249, and normal play to #233.
+The call does no accounting. It refuses requests in matches that use
+[paid production](#automatic-paid-tank-jobs-248).
 
 The [shared tank](tank-boarding.md) enters the world at full mass with its
 usual armor, three bodies, three colliders and two suspension joints. Each
@@ -540,8 +540,8 @@ The assembly tests run a claim, hit an unfinished tank with a round, push
 it out of reach and bring it down hard. A second run with a longer build
 compares the entire tank snapshot at activation. Only the phase differs.
 A separate case cuts a slab free under both wheels. Work stops even as the
-slab carries the tank. The HUD test above saves `tank-frame`, `tank-half`
-and `tank-active` views of a seed 31 match at each display size.
+slab carries the tank. The HUD test now captures these stages during
+the paid visit below.
 
 ```sh
 cargo test --locked --profile ci -p scenario-spacewars --lib bases::construction::assembly
@@ -558,6 +558,79 @@ original bases were destroyed. A replacement base has a different ID and
 cannot resume the old build. Those cases await the loss rule in #249.
 Successful placements took one to five candidates, 17 to 85 ground rays
 and 2,121 to 4,020 clearance units. Peak support work was 27 of 128 units.
+
+### Automatic paid tank jobs (#248)
+
+**Production remains off in ordinary matches until #233.** A material match
+fixture can call `state.enable_tank_production(TankRecipe::default())` at
+setup. The pilot only needs to claim a planet. Once its base is operational,
+the outpost automatically saves for one tank.
+
+- The default price is 50 minerals and 25 energy. Each base uses its own
+  ledger. A living owner inside gets treatment first, even if the battery
+  is empty. On the step the owner leaves or reaches full health, a purchase
+  can use the remaining balances.
+- A vacant outpost checks both balances before looking for a site. The
+  scheduler prepares a debit in integer units of the ledger and commits it
+  only when the full physical chassis enters the world. A blocked site or
+  full world leaves both balances intact. The search limits above still
+  apply. There is one slot per planet and no queue.
+- The purchase step contributes zero work. Both wheels must settle, then
+  the tank needs 20 seconds of eligible work. The base can spend its last
+  energy healing a pilot during construction. No further payment is due.
+  A pause preserves work and damage. Work at 100% can wait for a defender
+  slot if the host has overcommitted its registry.
+- The tank ID identifies the job through activation and loss. A live tank
+  keeps its slot even on its roof or away from home. Removal of the actor
+  releases the slot once. The earliest replacement check is the next step.
+  A replacement needs a fresh payment, site and full build time. Retuning
+  the recipe changes only future purchases.
+
+Read `state.tank_production(home)` or the claim's `production` field for the
+waiting reason, paid work, readiness, assigned tank or a one-step loss
+report. The receipt records the original payer, base, price, duration and
+start tick. The HUD shows shortages in whole units, the current obstruction
+or the job's progress. `M` means minerals and `E` means energy. The ledger's
+`expenses` shows how much of total spending went to healing and tank starts.
+`BaseLoss::lost` includes the same breakdown and only the unspent balances
+are lost with the base. Disposal of unfinished tanks when the base itself
+is destroyed and same-step capture races belong to #249.
+
+**Workstation checks**
+
+Run the shared-world cases with the following command. The HUD test under
+[normal match checks](#normal-match-checks-4) also runs a separate paid
+visit on seed 36. The pilot boards the finished tank with the ordinary
+interact button. The outpost keeps its assignment. The test saves
+`tank-saving`, `tank-frame`, `tank-half`, `tank-active` and `tank-boarded`
+views at each display size.
+
+```sh
+cargo test --locked --profile ci -p scenario-spacewars --lib \
+  bases::construction::production -- --nocapture
+```
+
+- On the flat test site at 60 Hz the base saved for 3,000 steps. It paid
+  on tick 3,219, first worked on tick 3,258 and activated the same tank
+  on tick 4,458. Each store had credited 70.65 units. The base held 20.65
+  minerals and 45.65 energy. The three bodies, three colliders and two
+  joints stayed the same through activation. Saving another 50 minerals
+  caused no new search.
+- One ledger increment short in either store prevented any purchase or
+  site search. In the treatment case, a final heal used 0.0625 energy on
+  the step income brought the battery to 25. Four more steps of income
+  covered the difference. With more energy, treatment and purchase
+  finished on the same step. In a separate run the pilot emptied the
+  battery after payment and the tank still finished while healing continued.
+- After the first tank was destroyed, the second full payment brought total
+  spending to 100 minerals and 50 energy. The base moved out of tolerance
+  for 102 steps during the replacement. With settling and interruption the
+  replacement took 1,371 steps for 20 seconds of work. Replaying the first
+  loss left the second job untouched.
+- In two copies of seed 2 with angular dirt, both pilots exited after
+  landing. The two bases in the enabled match paid on ticks 5,050 and
+  6,314. Each searched once. Tanks 2 and 3 activated on ticks 6,290 and
+  7,554. The control kept its savings and had two fewer tanks.
 
 ## Historical terrain stress fixtures
 
