@@ -68,7 +68,7 @@ impl Evergreen {
     /// A broken limb can stay green on its reserves. Check the whole
     /// chain immediately, even before the next six-second plant step.
     pub(super) fn connected<'a>(&'a self, world: &PhysicsWorld, mut branch: &'a Branch) -> bool {
-        if self.breaks == 0 {
+        if !self.loose_wood {
             return true;
         }
         loop {
@@ -147,9 +147,18 @@ impl Evergreen {
             .map(|t| (t, parents.get(&t.id).copied()))
             .collect();
         self.sync_plate(world, &roots);
-        // Shed wood keeps its mass, geometry, motion and any intact hinges.
+        // As in Garden Lab, a shed bough parts where it met the tree.
+        // Keep the hinges within the bough, its mass and its motion.
+        // A withered fragment has already lost its hinge at the break.
         for (&id, b) in &mut self.wood {
-            b.alive = by_id.get(&id).is_some_and(|t| t.health > 0);
+            let tissue = by_id.get(&id);
+            b.alive = tissue.is_some_and(|t| t.health > 0);
+            if tissue.is_none()
+                && by_id.contains_key(&b.parent)
+                && world.remove_connection(b.hinge())
+            {
+                self.loose_wood = true;
+            }
         }
         for t in o.tissues.iter().filter(|t| t.role == Role::Wood) {
             // A detached branch has no parent edge at the break. Its
@@ -355,7 +364,7 @@ impl Evergreen {
             self.separate(world, joint);
         }
         let below = layout.bounds_min.y - 3.;
-        if self.breaks > 0 {
+        if self.loose_wood {
             self.settle_fragments(world, below);
         }
         // Retire this tree only when the entire assembly has left the room.
@@ -420,6 +429,7 @@ impl Evergreen {
                 world.join_piece(entity, self.wood[&piece].body.entity.value());
             }
         }
+        self.loose_wood = !held.is_empty();
         let mut lost = BTreeSet::new();
         self.wood.retain(|id, b| {
             let piece = pieces[id];
@@ -461,6 +471,7 @@ impl Evergreen {
         } else if let Some((&id, b)) = self.wood.iter().find(|(_, b)| b.hinge() == joint) {
             world.remove_connection(joint);
             self.breaks += 1;
+            self.loose_wood = true;
             let o = self.plants.observe();
             if o.connections.contains(&(b.parent, id)) {
                 self.plants

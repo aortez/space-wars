@@ -181,6 +181,8 @@ pub(crate) struct Evergreen {
     root_links: Vec<(Vec2, Vec2)>,
     fallen: usize,
     breaks: usize,
+    /// A branch can come loose by shedding or by breaking under load.
+    loose_wood: bool,
     growth: [u64; 3],
     queries: usize,
     catches_snow: bool,
@@ -562,6 +564,7 @@ impl Evergreen {
             root_links: Vec::new(),
             fallen: 0,
             breaks: 0,
+            loose_wood: false,
             growth: [0; 3],
             queries: 0,
             catches_snow: false,

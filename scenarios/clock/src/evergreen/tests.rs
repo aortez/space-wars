@@ -652,6 +652,67 @@ fn the_second_hour_digit_shades_the_crown_at_noon() {
 }
 
 #[test]
+fn a_shed_bough_falls_together_and_leaves_room_for_replacement_wood() {
+    let mut s = grown();
+    advance(&mut s, 30);
+    let tree = &mut s.grove[0];
+    let world = s.arena.world_mut().unwrap();
+
+    // Shed the last two segments of the lowest right bough as one piece.
+    let at = |o: &Observation, x| {
+        o.tissues
+            .iter()
+            .find(|t| t.cell == [x, 3] && t.role == Role::Wood)
+            .unwrap()
+            .id
+    };
+    let before = tree.plants.observe();
+    let (parent, base, tip) = (at(&before, 4), at(&before, 5), at(&before, 6));
+    let body = tree.wood[&base].body;
+    let motion = world.motion(body).unwrap();
+    let mass = world.body_mass(body);
+    tree.plants
+        .tick(
+            before.tick,
+            false,
+            1,
+            &[plants::Intent::Shed { tissue: base }],
+            &biology::Habitat::at_rest(tree.tree.support),
+        )
+        .unwrap();
+    tree.sync(world);
+    let shed = tree.plants.observe();
+    assert!(shed.tissues.iter().all(|t| t.id != base && t.id != tip));
+    assert!(!world.contains_joint(tree.wood[&base].hinge()));
+    assert!(world.contains_joint(tree.wood[&parent].hinge()));
+    assert!(world.contains_joint(tree.wood[&tip].hinge()));
+    assert_eq!(world.motion(body).unwrap(), motion);
+    assert_eq!(world.body_mass(body), mass);
+    assert!(!tree.wood[&base].alive && !tree.wood[&tip].alive);
+    assert_eq!(tree.breaks, 0);
+
+    advance(&mut s, 60);
+    let tree = &mut s.grove[0];
+    let world = s.arena.world_mut().unwrap();
+    let fallen = world.motion(body).unwrap().position;
+    assert!(fallen.y < motion.position.y - 1.);
+    let piece = world.piece_of(body.entity);
+    assert_ne!(piece, world.piece_of(tree.plate().entity));
+    assert_eq!(piece, world.piece_of(tree.wood[&tip].body.entity));
+
+    // In full light the tree can spend its own stores on that site again.
+    for _ in 0..16 {
+        tree.grow_tick(world);
+    }
+    let replacement = &tree.wood[&at(&tree.plants.observe(), 5)];
+    assert_ne!(replacement.body, body);
+    assert!(world.contains_joint(replacement.hinge()));
+    let fresh = world.motion(replacement.body).unwrap().position;
+    assert!(fresh.distance_to(fallen) > 1.);
+    assert_eq!(world.motion(body).unwrap().position, fallen);
+}
+
+#[test]
 fn a_fallen_tip_frees_its_growth_site_but_keeps_its_wood() {
     let mut s = clock();
     s.config.lamps = engine_common::ClockLampMode::Steady;
