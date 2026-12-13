@@ -531,6 +531,7 @@ mod tests {
             invalid_decisions: 0,
             decision_ticks: DECISION_TICKS,
             controls: vec![worst_control; control_count],
+            behavior: None,
         };
         let genome_id = "a".repeat(64);
         let replay = Replay {
@@ -569,6 +570,7 @@ mod tests {
                 episodes_per_second: 16.0,
                 curriculum_tier: None,
                 curriculum_graduation: None,
+                behavior: None,
             },
             current: replay.clone(),
             best: replay.clone(),

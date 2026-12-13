@@ -216,6 +216,7 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
             invalid_decisions: 0,
             decision_ticks: spacewars_ai::c3::DECISION_TICKS,
             controls: vec![DuckControls::default()],
+            behavior: None,
         };
         Replay {
             generation,
@@ -280,6 +281,7 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
                 episodes_per_second: 10.0,
                 curriculum_tier: None,
                 curriculum_graduation: None,
+                behavior: None,
             },
             current: current.clone(),
             best: best_replay.clone(),

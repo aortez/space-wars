@@ -347,6 +347,23 @@ pub enum Reference {
     Random,
 }
 
+/// Lightweight per-visit motor and state counters accumulated during normal
+/// evaluation without extra physics queries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisitBehavior {
+    pub active_ticks: u32,
+    pub run_ticks: u32,
+    pub jump_ticks: u32,
+    pub dive_ticks: u32,
+    pub jump_presses: u32,
+    pub grounded_jump_presses: u32,
+    pub ledge_ticks: u32,
+    pub airborne_ticks: u32,
+    pub goal_far_ticks: u32,
+    pub goal_push_ticks: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Visit {
@@ -358,6 +375,8 @@ pub struct Visit {
     pub decision_ticks: u32,
     /// Entry n applies before stepping tick n * decision_ticks.
     pub controls: Vec<DuckControls>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behavior: Option<VisitBehavior>,
 }
 impl Visit {
     pub fn control_at(&self, tick: u64) -> DuckControls {
@@ -396,6 +415,35 @@ impl Visit {
     }
 }
 
+pub(crate) fn record_visit_behavior(
+    behavior: &mut VisitBehavior,
+    observation: &spacewars_ai::c3::CreatureObservation,
+    ledge: bool,
+    controls: DuckControls,
+    prev_jump: &mut bool,
+) {
+    let grounded = observation.self_goal[18] > 0.5;
+    behavior.active_ticks = behavior.active_ticks.saturating_add(1);
+    behavior.run_ticks += u32::from(controls.run);
+    behavior.jump_ticks += u32::from(controls.jump);
+    behavior.dive_ticks += u32::from(controls.dive);
+    behavior.ledge_ticks += u32::from(ledge);
+    behavior.airborne_ticks += u32::from(!grounded);
+    if controls.jump && !*prev_jump {
+        behavior.jump_presses += 1;
+        behavior.grounded_jump_presses += u32::from(grounded || ledge);
+    }
+    *prev_jump = controls.jump;
+    let goal_x = observation.self_goal[0];
+    // `self_goal[0]` is local goal x / (DISTANCE_SCALE * 2 * radius); > 1/75 means |dx| > radius.
+    if goal_x.abs() > (1.0 / 75.0) {
+        behavior.goal_far_ticks += 1;
+        if controls.move_milli.abs() >= 100 && f32::from(controls.move_milli) * goal_x > 0.0 {
+            behavior.goal_push_ticks += 1;
+        }
+    }
+}
+
 pub fn run_model(case: DuckCase, model: &C3Genome, capture: bool) -> Result<Visit, EvolutionError> {
     let body = BodyProfile::duck();
     model.binding().bind(&body).map_err(EvolutionError)?;
@@ -405,15 +453,29 @@ pub fn run_model(case: DuckCase, model: &C3Genome, capture: bool) -> Result<Visi
         .shared_sensor()
         .map_err(|e| EvolutionError(e.into()))?;
     let mut observation = Default::default();
-    run(episode, case, None, capture, |episode| {
+    let mut behavior = VisitBehavior::default();
+    let mut prev_jump = false;
+    let mut visit = run(episode, case, None, capture, |episode| {
         episode
             .observation_into(&sensor, &mut observation)
             .map_err(|e| EvolutionError(e.into()))?;
         let output = model
             .infer(&observation)
             .map_err(|e| EvolutionError(e.to_string()))?;
-        Ok(CreatureControls::decode(&output, &body))
-    })
+        let decision = CreatureControls::decode(&output, &body);
+        record_visit_behavior(
+            &mut behavior,
+            &observation,
+            episode.ledge_attached(),
+            decision.controls,
+            &mut prev_jump,
+        );
+        Ok(decision)
+    })?;
+    if behavior.active_ticks > 0 {
+        visit.behavior = Some(behavior);
+    }
+    Ok(visit)
 }
 
 pub fn run_reference(
@@ -477,6 +539,7 @@ fn run(
         invalid_decisions,
         decision_ticks: DECISION_TICKS,
         controls: trace,
+        behavior: None,
     })
 }
 

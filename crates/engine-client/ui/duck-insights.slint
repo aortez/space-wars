@@ -1,0 +1,342 @@
+export struct DuckInsightTierRow {
+    tier: string,
+    pattern: string,
+    champ-exit: float,
+    champ-label: string,
+    untrained-label: string,
+    scripted-label: string,
+    median-time: string,
+}
+
+export struct DuckInsightSenseRow {
+    pathway: string,
+    champ-frac: float,
+    untrained-frac: float,
+    ratio-label: string,
+    top-head: string,
+}
+
+export struct DuckInsightArchetypeRow {
+    role: string,
+    rank-label: string,
+    genome-short: string,
+    summary: string,
+    watch-index: int,
+    watch-enabled: bool,
+}
+
+component InsightActionButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> primary: false;
+    in property <bool> selected: false;
+    callback activated();
+    height: 26px;
+    border-radius: 4px;
+    border-width: root.selected ? 2px : 1px;
+    background: !root.enabled ? #14212e : root.selected ? #1f4860 : root.primary ? #1a4754 : #172b3d;
+    border-color: !root.enabled ? #253646 : root.selected ? #80d8ff : root.primary ? #4ca3b8 : #335068;
+    Text {
+        width: parent.width; height: parent.height;
+        text: root.text;
+        color: !root.enabled ? #6e8596 : #eaf3f7;
+        font-size: 11px; font-weight: 600;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    TouchArea {
+        enabled: root.enabled;
+        clicked => { root.activated(); }
+    }
+}
+
+export component DuckInsightsPanel inherits Rectangle {
+    in property <bool> loading;
+    in property <string> status;
+    in property <string> error-text;
+    in property <string> scope-label;
+    in property <string> overview-line;
+    in property <string> pop-summary;
+    in property <string> arc-line;
+    in property <string> diversity-line;
+    in property <string> alert-text;
+    in property <int> alert-tone;
+    in property <[DuckInsightTierRow]> tiers;
+    in property <[DuckInsightSenseRow]> senses;
+    in property <[DuckInsightArchetypeRow]> archetypes;
+    in property <string> distinct-pair-label;
+    in property <bool> has-distinct-pair;
+    in property <bool> watch-enabled: true;
+    in property <bool> distinct-watch-enabled: true;
+    in property <int> focus-index: -1;
+    callback refresh();
+    callback toggle-scope();
+    callback watch(int);
+    callback close();
+
+    changed focus-index => {
+        if (!root.wide) {
+            if (root.focus-index >= 34 && root.focus-index <= 38) {
+                cards-scroll.viewport-y = min(0px, cards-scroll.height - cards-scroll.viewport-height);
+            } else if (root.focus-index >= 31 && root.focus-index <= 33) {
+                cards-scroll.viewport-y = 0px;
+            }
+        }
+    }
+
+    private property <bool> wide: self.width >= 760px;
+    private property <length> body-y: 54px;
+    private property <length> body-h: max(80px, self.height - self.body-y - 4px);
+    private property <length> col-gap: 10px;
+    private property <length> row-gap: 10px;
+    private property <length> card-w: self.wide ? (self.width - self.col-gap) / 2 : self.width;
+    private property <length> top-h: max(180px, (self.body-h - self.row-gap) * 0.48);
+    private property <length> bot-h: max(196px, self.body-h - self.top-h - self.row-gap);
+    private property <length> stack-h1: max(124px, 38px + max(1, root.tiers.length) * 21px);
+    private property <length> stack-h2: max(174px, 38px + max(1, root.senses.length) * 20px);
+    private property <length> stack-h3: 174px;
+    private property <length> stack-h4: max(144px, 42px + max(1, root.archetypes.length) * 26px + (root.has-distinct-pair ? 32px : 0px));
+    private property <length> content-h: self.wide
+        ? (self.top-h + self.row-gap + self.bot-h)
+        : (self.stack-h1 + self.stack-h2 + self.stack-h3 + self.stack-h4 + 3 * self.row-gap + 4px);
+
+    background: #0b1420; clip: true;
+
+    // Header row
+    HorizontalLayout {
+        x: 0px; y: 0px; width: parent.width; height: 28px; spacing: 8px;
+        Text {
+            horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
+            text: "Population & Brain Insights";
+            color: #f1f6f8; font-size: root.wide ? 20px : 16px; font-weight: 700;
+        }
+        InsightActionButton {
+            width: 88px; text: "Scope: " + root.scope-label;
+            enabled: !root.loading; selected: root.focus-index == 31;
+            activated => { root.toggle-scope(); }
+        }
+        InsightActionButton {
+            width: 72px; text: root.loading ? "Running…" : "Refresh";
+            enabled: !root.loading; primary: true; selected: root.focus-index == 32;
+            activated => { root.refresh(); }
+        }
+        InsightActionButton {
+            width: 60px; text: "Close"; selected: root.focus-index == 33;
+            activated => { root.close(); }
+        }
+    }
+
+    // Status / error / overview subtitle (errors always take precedence)
+    HorizontalLayout {
+        x: 0px; y: 31px; width: parent.width; height: 19px; spacing: 8px;
+        Text {
+            horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
+            text: root.error-text != ""
+                ? root.error-text
+                : root.loading
+                    ? root.status
+                    : (root.overview-line != "" ? root.overview-line : root.status);
+            color: root.error-text != "" ? #ff9e8e : root.loading ? #edbd70 : #a6bac9;
+            font-size: 11px;
+        }
+        if root.alert-text != "": Rectangle {
+            background: root.alert-tone >= 2 ? #3d1d1c : #382c14;
+            border-color: root.alert-tone >= 2 ? #aa534b : #9c7a38;
+            border-width: 1px; border-radius: self.height / 2;
+            HorizontalLayout {
+                padding-left: 8px; padding-right: 8px;
+                Text {
+                    text: root.alert-text;
+                    color: root.alert-tone >= 2 ? #ffd2ca : #ffe3ad;
+                    font-size: 10.5px; font-weight: 700; vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    // Scrollable card grid: fits without scrolling at >= 1024x600 and scrolls cleanly at 800x480.
+    cards-scroll := Flickable {
+        x: 0px; y: root.body-y; width: parent.width; height: root.body-h;
+        viewport-width: self.width;
+        viewport-height: max(self.height, root.content-h);
+
+        // Card 1: Tier Generalization Ladder / Held-out Summary
+        Rectangle {
+            x: 0px; y: 0px;
+            width: root.card-w; height: root.wide ? root.top-h : root.stack-h1;
+            background: #101e2b; border-radius: 6px; clip: true;
+            VerticalLayout {
+                padding: 8px; spacing: 3px;
+                Text {
+                    height: 20px;
+                    text: "Held-out Generalization (Champ vs Untrained / Scripted)";
+                    color: #eef4f6; font-size: 12.5px; font-weight: 600; vertical-alignment: center; overflow: elide;
+                }
+                if root.tiers.length == 0: Text {
+                    vertical-stretch: 1;
+                    text: root.loading ? "Evaluating held-out courses…" : "No held-out summary yet";
+                    color: #88a0b2; font-size: 11.5px; horizontal-alignment: center; vertical-alignment: center;
+                }
+                for row in root.tiers: HorizontalLayout {
+                    height: 19px; spacing: 6px;
+                    Text {
+                        width: 94px;
+                        text: row.tier + " " + row.pattern; color: #c7d8e4; font-size: 10.5px; vertical-alignment: center; overflow: elide;
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        Rectangle {
+                            y: (parent.height - 6px) * 0.5; width: parent.width; height: 6px;
+                            background: #1d3041; border-radius: 3px;
+                            Rectangle {
+                                x: 0px; y: 0px; width: parent.width * clamp(row.champ-exit, 0, 1); height: parent.height;
+                                background: row.champ-exit >= 0.75 ? #58c7ac : row.champ-exit > 0 ? #edbd70 : #566e80;
+                                border-radius: 3px;
+                            }
+                        }
+                    }
+                    Text {
+                        width: 146px;
+                        text: row.champ-label + " · " + row.median-time + " (U " + row.untrained-label + ")";
+                        color: #d6e4ed; font-size: 10.5px; horizontal-alignment: right; vertical-alignment: center; overflow: elide;
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+
+        // Card 2: Sensory Pathway Reliance (Champion vs Untrained)
+        Rectangle {
+            x: root.wide ? root.card-w + root.col-gap : 0px;
+            y: root.wide ? 0px : root.stack-h1 + root.row-gap;
+            width: root.card-w; height: root.wide ? root.top-h : root.stack-h2;
+            background: #101e2b; border-radius: 6px; clip: true;
+            VerticalLayout {
+                padding: 8px; spacing: 2px;
+                Text {
+                    height: 20px;
+                    text: "Sensory Reliance (On-Manifold Permutation vs Untrained)";
+                    color: #eef4f6; font-size: 12.5px; font-weight: 600; vertical-alignment: center; overflow: elide;
+                }
+                if root.senses.length == 0: Text {
+                    vertical-stretch: 1;
+                    text: root.loading ? "Probing sensory pathways…" : "No sensory profile yet";
+                    color: #88a0b2; font-size: 11.5px; horizontal-alignment: center; vertical-alignment: center;
+                }
+                for row in root.senses: HorizontalLayout {
+                    height: 18px; spacing: 6px;
+                    Text {
+                        width: 78px;
+                        text: row.pathway; color: #c7d8e4; font-size: 10.5px; vertical-alignment: center; overflow: elide;
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        Rectangle {
+                            y: (parent.height - 6px) * 0.5; width: parent.width; height: 6px;
+                            background: #1d3041; border-radius: 3px;
+                            Rectangle {
+                                x: 0px; y: 0px; width: parent.width * clamp(row.champ-frac, 0, 1); height: parent.height;
+                                background: #66bbff; border-radius: 3px;
+                            }
+                            Rectangle {
+                                x: parent.width * clamp(row.untrained-frac, 0, 1) - 1px;
+                                y: -2px; width: 2px; height: parent.height + 4px; background: #edbd70;
+                            }
+                        }
+                    }
+                    Text {
+                        width: 116px;
+                        text: row.ratio-label + " · " + row.top-head;
+                        color: #d6e4ed; font-size: 10.5px; horizontal-alignment: right; vertical-alignment: center; overflow: elide;
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+
+        // Card 3: Population Health, Held-Out Arc & Diversity
+        Rectangle {
+            x: 0px;
+            y: root.wide ? root.top-h + root.row-gap : root.stack-h1 + root.stack-h2 + 2 * root.row-gap;
+            width: root.card-w; height: root.wide ? root.bot-h : root.stack-h3;
+            background: #101e2b; border-radius: 6px; clip: true;
+            VerticalLayout {
+                padding: 9px; spacing: 6px;
+                Text {
+                    height: 20px;
+                    text: "Population Spread, Held-Out Arc & Diversity";
+                    color: #eef4f6; font-size: 12.5px; font-weight: 600; vertical-alignment: center; overflow: elide;
+                }
+                Text {
+                    text: root.pop-summary != "" ? root.pop-summary : (root.loading ? "Scoring breeding population…" : "—");
+                    color: #c7d9e5; font-size: 11px; wrap: word-wrap;
+                }
+                if root.arc-line != "": Text {
+                    text: root.arc-line;
+                    color: #8be2cc; font-size: 10.5px; font-weight: 600; wrap: word-wrap;
+                }
+                if root.diversity-line != "": Text {
+                    text: root.diversity-line;
+                    color: #9cb7c9; font-size: 10.5px; wrap: word-wrap;
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+
+        // Card 4: Behavioral Archetypes with Watch buttons
+        Rectangle {
+            x: root.wide ? root.card-w + root.col-gap : 0px;
+            y: root.wide ? root.top-h + root.row-gap : root.stack-h1 + root.stack-h2 + root.stack-h3 + 3 * root.row-gap;
+            width: root.card-w; height: root.wide ? root.bot-h : root.stack-h4;
+            background: #101e2b; border-radius: 6px; clip: true;
+            VerticalLayout {
+                padding: 9px; spacing: 4px;
+                Text {
+                    height: 20px;
+                    text: "Behavioral Archetypes (Click Watch to compare live)";
+                    color: #eef4f6; font-size: 12.5px; font-weight: 600; vertical-alignment: center; overflow: elide;
+                }
+                if root.archetypes.length == 0: Text {
+                    vertical-stretch: 1;
+                    text: root.loading ? "Clustering population archetypes…" : "No archetypes yet";
+                    color: #88a0b2; font-size: 11.5px; horizontal-alignment: center; vertical-alignment: center;
+                }
+                for row[index] in root.archetypes: HorizontalLayout {
+                    height: 22px; spacing: 6px;
+                    Text {
+                        width: 100px;
+                        text: row.role + " " + row.rank-label; color: #f6d49a; font-size: 10.5px; font-weight: 600;
+                        vertical-alignment: center; overflow: elide;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: row.summary; color: #c7d9e5; font-size: 10.5px; vertical-alignment: center; overflow: elide;
+                    }
+                    InsightActionButton {
+                        width: 54px; height: 20px; text: "Watch";
+                        enabled: root.watch-enabled && row.watch-enabled;
+                        selected: root.focus-index == 34 + index;
+                        activated => { root.watch(row.watch-index); }
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+                if root.has-distinct-pair: Rectangle {
+                    height: 26px; background: #142535; border-radius: 4px;
+                    HorizontalLayout {
+                        padding-left: 6px; padding-right: 4px; padding-top: 3px; padding-bottom: 3px; spacing: 6px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.distinct-pair-label; color: #b9deed; font-size: 10px;
+                            vertical-alignment: center; overflow: elide;
+                        }
+                        InsightActionButton {
+                            width: 78px; height: 20px; text: "Watch pair";
+                            primary: true; enabled: root.distinct-watch-enabled;
+                            selected: root.focus-index == 38;
+                            activated => { root.watch(-1); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
