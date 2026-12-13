@@ -12,6 +12,14 @@
 # direct steps the match on the UI thread, worker on its simulation worker, and
 # free on the worker with its clock left free of the screen's
 # (SPACEWARS_WORKER_DISPLAY_PHASE=0).
+#
+# Set MATCH_CAPTURE_UNTRACED=1 (for example: sudo env MATCH_CAPTURE_UNTRACED=1
+# ./match-live-capture.sh ...; placing the variable before sudo is stripped by
+# sudo's default env reset) to omit periodic render-trace reads/restarts and
+# poll status sparsely (default every 10s, override via MATCH_CAPTURE_POLL_SECS)
+# so unmonitored match FPS can be measured separately from trace diagnostics.
+# Sparse polls detect game over up to poll_secs late, so exclude the trailing
+# post-game-over interval when comparing untraced runs.
 set -euo pipefail
 if [[ $EUID != 0 || $# -lt 5 || $# -gt 6 ]]; then
   echo "Usage (as root): $0 /tmp/spacewars-match-NAME RUN direct|worker|free SEED LIMIT_SECONDS [CLIENT]" >&2
@@ -23,6 +31,12 @@ simulation=$3
 seed=$4
 limit=$5
 client=${6:-engine-client}
+untraced=${MATCH_CAPTURE_UNTRACED:-0}
+default_poll=1
+if [[ "$untraced" == 1 ]]; then default_poll=10; fi
+poll_secs=${MATCH_CAPTURE_POLL_SECS:-$default_poll}
+[[ "$untraced" == 0 || "$untraced" == 1 ]]
+[[ "$poll_secs" =~ ^[0-9]+$ ]] && ((poll_secs >= 1 && poll_secs <= 60))
 [[ "$client" =~ ^engine-client[a-z0-9-]*$ && -x "$root/$client" ]]
 out="$root/$name"
 unit=spacewars-kiosk.service
@@ -66,6 +80,7 @@ worker=0
 # match starts from the launcher's Play, with the seed given here.
 args=(--fullscreen --config-dir "$out/config" --renderer raster --seed "$seed")
 printf '%s\n' "$simulation" > "$out/simulation.txt"
+printf 'untraced=%s\npoll_secs=%s\n' "$untraced" "$poll_secs" > "$out/capture-mode.txt"
 printf '%q ' "$root/$client" "${args[@]}" > "$out/command.txt"
 uname -a > "$out/device.txt"
 tr '\0' '\n' < /proc/device-tree/model >> "$out/device.txt"
@@ -93,7 +108,9 @@ done
 "${cli[@]}" --socket "$socket" ui wait --screen launcher.main --timeout 30s --json > "$out/ui-launcher.json"
 "${cli[@]}" --socket "$socket" ui activate launcher.start --expect-screen launcher.main --json > "$out/ui-play.json"
 "${cli[@]}" --socket "$socket" ui wait --screen gameplay --scenario spacewars --timeout 30s --json > "$out/ui-start.json"
-"${cli[@]}" --socket "$socket" host render-trace start-work > "$out/trace-start.txt"
+if [[ "$untraced" == 0 ]]; then
+  "${cli[@]}" --socket "$socket" host render-trace start-work > "$out/trace-start.txt"
+fi
 pid=$(systemctl show -p MainPID --value "$unit")
 # The kiosk service must be running the copied client.
 tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q "^$root/$client "
@@ -124,7 +141,7 @@ for ((i = 0; ; i++)); do
   if ! timeout 8 "${cli[@]}" --socket "$socket" status > "$out/status-$i.txt"; then
     echo "status $i failed" >> "$out/errors.txt"
   fi
-  if grep -q '^kms_trace_state=complete' "$out/status-$i.txt"; then
+  if [[ "$untraced" == 0 ]] && grep -q '^kms_trace_state=complete' "$out/status-$i.txt"; then
     "${cli[@]}" --socket "$socket" host render-trace read > "$out/trace-$i.txt" || true
     "${cli[@]}" --socket "$socket" host render-trace start-work > "$out/trace-start-$i.txt" || true
   fi
@@ -139,12 +156,14 @@ for ((i = 0; ; i++)); do
   if (($(cut -d. -f1 /proc/uptime) - started >= limit)); then
     break
   fi
-  sleep 1
+  sleep "$poll_secs"
 done
 # The round's last picture and the match's final report.
 sleep 2
 "${cli[@]}" --socket "$socket" status > "$out/status-final.txt" || true
-"${cli[@]}" --socket "$socket" host render-trace read > "$out/trace-final.txt" || true
+if [[ "$untraced" == 0 ]]; then
+  "${cli[@]}" --socket "$socket" host render-trace read > "$out/trace-final.txt" || true
+fi
 "${cli[@]}" --socket "$socket" screenshot "$out/final.png" > "$out/screenshot.txt" || true
 echo "game_over=$over" > "$out/end.txt"
 echo "$name complete"
