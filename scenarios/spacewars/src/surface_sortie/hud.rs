@@ -182,7 +182,8 @@ impl SurfaceSortieState {
         } else {
             observation.landing.phase.label().into()
         };
-        let base = observation.planet_claim.as_ref().and_then(|p| p.base);
+        let claim = observation.planet_claim.as_ref();
+        let base = claim.and_then(|p| p.base);
         PlayerHud {
             player,
             color: render_color(self.world.players[observation.owner.index()].color),
@@ -201,7 +202,8 @@ impl SurfaceSortieState {
             resource,
             rounds_loaded: supply.map(|s| s.rounds_loaded),
             note,
-            base: base.map(|project| base_label(project, self.tick())),
+            base: base
+                .map(|project| base_label(project, claim.and_then(|p| p.service), self.tick())),
             stores: base.and_then(|p| p.stores),
             prompt: self.hud_prompt(player, &observation),
         }
@@ -401,7 +403,7 @@ fn recovery_prompt(r: &SurfaceRecoveryObservation) -> Option<HudPrompt> {
     })
 }
 
-fn base_label(project: BaseProject, tick: u64) -> String {
+fn base_label(project: BaseProject, service: Option<BaseService>, tick: u64) -> String {
     use crate::bases::Support;
     use BasePhase::*;
     // Keep the loss legible even if a new site is found on the next step.
@@ -435,7 +437,18 @@ fn base_label(project: BaseProject, tick: u64) -> String {
         Settling => format!("{prefix} {percent}% · settling"),
         Building => format!("{prefix} · building {percent}%"),
         ClearanceBlocked => format!("{prefix} · obstructed"),
-        Operational => format!("{prefix} · ready"),
+        Operational => {
+            let note = match service.map(|s| s.status) {
+                Some(CareStatus::Outside) => "enter",
+                Some(CareStatus::Aboard) => "ready",
+                Some(CareStatus::OwnerOnly) => "owner only",
+                Some(CareStatus::Healing) => "healing",
+                Some(CareStatus::WaitingForEnergy) => "no energy",
+                Some(CareStatus::FullHealth) => "full health",
+                _ => "inactive",
+            };
+            format!("{prefix} · {note}")
+        }
     }
 }
 

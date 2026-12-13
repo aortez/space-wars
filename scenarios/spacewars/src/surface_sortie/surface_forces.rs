@@ -335,10 +335,7 @@ impl SurfaceSortieState {
                     id: SurfaceForceId::Pilot(pilot.id.0),
                     allegiance: Allegiance::Player(pilot.owner),
                     position: snapshot.motion.position,
-                    support: snapshot
-                        .support
-                        .and_then(|s| physics::planet_surface_support_index(s.collider))
-                        .filter(|&p| p < self.world.planets.len()),
+                    support: self.pilot_surface_planet(snapshot),
                     // Foreign support (including detached material) ends the
                     // old association instead of borrowing its source planet.
                     retain_contact_gap: snapshot.support.is_none(),
