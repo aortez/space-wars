@@ -74,7 +74,7 @@ with the velocity the hull gives the pivot, its spin as well as its motion.
 
 ## Armor and shells
 
-A tank's health is the integrity of one armor region, on a 0 to 100 scale.
+A living tank's health is the integrity of one armor region, on a 0 to 100 scale.
 Scorched, Clock and Spacewars take that region from `engine_rapier::tank`.
 The hull and both wheels draw on its 37,440 capacity. The
 [armor comparison](design/material-sources.md#spacewars-bodies) records
@@ -218,8 +218,8 @@ law consumed there. Pricing moves nothing, so Rapier still decides the bounce.
 
 - **Surfaces.** A tank's hull and wheels are its armor, plate 0.2 deep. A hull
   meets others with a corner of radius 0.5, about that of the rigid hull's
-  chamfered ends, and a wheel with its own radius, 0.65. Terrain, attached or
-  fallen, is rock as a half-space, which no impact wears.
+  chamfered ends, and a wheel with its own radius, 0.65. The bank has rock
+  behind it as deep as needed. A loose clump has only its own mass of rock.
 - **The ground gives first.** Rock yields at half the armor's stress, so it
   takes the work of settling, resting, driving and a landing on a hull's face
   or on a sprung tank's wheels. A wheel, of mass 2.9, strikes rock for
@@ -232,7 +232,7 @@ law consumed there. Pricing moves nothing, so Rapier still decides the bounce.
     corner's patch on flat rock is 0.25 wide, a twelfth of the hull's face.
     The rock there takes 390 of energy before the plate yields, which is the
     rigid tank's whole mass, 38.8, at 4.5 u/s.
-- **What isn't priced.**
+- **What doesn't charge armor.**
   - Supports, the steady loads of resting and driving.
   - Loose dirt, which has no region. A grain's mass is 0.25, and as rock it
     would have to strike a hull at 56 u/s to cost it anything. A burst throws
@@ -290,6 +290,26 @@ Drops of 5, 10 and 20 units land at about 13.5, 19 and 27 u/s. Few landings
 cost that much. A hull that lands level, or tilted so that more of it arrives
 within the step, is priced across what arrives, and the rock under the wider
 patch takes the work.
+
+### Crushing
+
+A sprung tank can lose its frame with armor to spare. Watch the dark
+creases run down the hull on either side of the turret as it weakens.
+Once the frame fails, both springs let go, the hull drops between the
+wheels and the tank loses the fight. The old rigid comparison hull has
+no suspension or separate frame.
+
+In the flat-course test a detached 32 tonne clump strikes at 30 m/s.
+On the ground the frame buckles and the plate stays intact. Ten metres
+up, the same hit sends the tank down more than three metres in 0.2 s
+with both frame and plate intact. If the clump follows it down, the tank
+buckles as it lands. Move the clump aside and the frame survives the
+landing. On the ground a slow strike at 4 m/s leaves the frame intact.
+
+[Clock](clock.md#tanks) and [Spacewars](tank-boarding.md) use the same
+[load and work limits](design/material-contact-charges.md#tank-frames).
+The six 60 s CPU replays with footing on, seeds 7, 42 and 91 on both
+round and angular dirt, matched the runs before the change.
 
 ### Contact review, 2026-11-25
 

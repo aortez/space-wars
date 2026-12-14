@@ -1306,8 +1306,11 @@ through the hole, and a plotting tank's trial shells can find it.
 
 **Fallen cells** ([#712](https://github.com/aortez/space-wars/issues/712))
 are solid. A 3.2 m square block of rock, one metre deep, weighs 25.6 tonnes.
-It can roll downhill, support a wheel, pin a tank, hurt its armor on landing
-or shelter it from a shot. A trial shot and a fired one see the same moving
+It can roll downhill, support a wheel, hurt a tank's armor on landing
+or shelter it from a shot. A tank can roll clear or get
+[crushed against the hill](scorched-earth.md#crushing). Watch the
+creases form under the turret when the frame takes a load it can only
+just survive. A trial shot and a fired one see the same moving
 square at the time of each trace. The burst sees its inscribed circle.
 Each piece in reach gets a push out of its own share of the burst.
 Only a direct hit adds the work left after that push to the crack. The dark
@@ -1331,9 +1334,10 @@ A block that falls out of view stops there. At each split, one piece
 carries the original surface and the other three get surfaces of their
 own. With the reading unchanged, the piece with the original surface
 grows back to a whole cell as the others merge away. A damaged
-digit re-forms when its reading changes. Every cell still loose flies home
-over the 1.5 s after the result is latched, while the loser blows up and
-the winners beam up.
+digit re-forms when its reading changes. Once the result is latched the
+loose cells fly home over 1.5 s. A crush keeps the blocks in play for
+the first second after the frame gives way so they can press the wreck
+into the dirt. That second can overlap the last shot's flight.
 Cells that a winner's parting shell knocks loose lie for a second after it
 lands, then fly home the same way. Both follow Exploding digits' return: each
 cell starts from where it lies or stands, and none appears in its place. A
@@ -1347,8 +1351,8 @@ does.
 | `beam-down` | 2 s, plus at most one 2 s retry | Tanks descend from above the frame, through clear digit gaps, to supported hill positions. A reading/font change that closes a lane replans and restarts transport; a second closure withdraws. |
 | `settling` | 2 s | Both hulls must actually be upright and supported before driving or firing. Failure withdraws the hills. |
 | `fighting` | 60 s, or 20 s for a sudden death | Fire is held while the tanks drive to their range, for at most 12 s, except in a sudden death. Then shared CPU driving and dodging, swept shells that burst on the lit face and knock cells loose, craters, loose dirt and weak-bank collapse. |
-| `finishing-shots` | 10 s | No new driving or fire; existing shells finish before deciding the result. |
-| `blowing-up` | 3 s | Each in-view loser blows apart, and each piece turns to dirt where it comes to rest. |
+| `finishing-shots` | 10 s | Driving and firing stop. A crushed tank comes apart immediately. Its last shot still counts. |
+| `blowing-up` | 3 s | Other losers break up. Each piece turns to dirt where it comes to rest. |
 | `aftermath` | 6 s, 8 s with a stowaway or a surrender, 10 s with a parting shot, or 12 s with a rebuild | A spaceling that got out finds its feet, then waves for the rescue beam, runs to the winner and climbs onto its roof, raises a white flag and is drawn to the winner's side, dodges the winner's parting shot and flees out of view, or rebuilds its tank from the tank's dirt and climbs in, and the fight reopens for a sudden death. One that will be left stranded waves as for the rescue beam. Skipped when none got out, or once each is ready to leave. |
 | `beam-up` | 2 s | Surviving winners depart with a stowaway on the roof or a spaceling that surrendered beside them, and a beam lifts out each other spaceling still in view, but for one left stranded, which stands where it is. |
 | `withdrawing` | 3 s | The remaining owned battlefield moves below the frame and is removed. A spaceling left stranded lifts off it on its jetpack, the clock's visitor from then on. |
@@ -1377,14 +1381,24 @@ neither tank survived. The original Pi measurements below cover contact
 capture before this change. Timing the extra bodies on a Pi remains open.
 
 Extending the same check to seeds 0–59 gave 240 fights. Letting quarters
-break reduced the number that went to time from 19 to 16. Cover can still
-decide a fight. At 16:9 on seeds 32 and 38, both tanks kept over 99 health.
+break reduced the number that went to time from 19 to 16. With the shared
+frame, 19 fights left creases and eight of those ended in a crush.
+The other 232 fights kept their results, shots and final health.
+Two winners changed, both at 16:9, on seeds 20 and 35. Thirteen fights
+went to time and total shots fell from 2,515 to 2,465. These checks ran on
+the workstation. Pi timing for compression is still open.
 
 To see the pieces in play, use seed 2 at 5:3, 24-hour time fixed at
 23:59:58 and automatic events off. Preview Tanks. Two cells break apart
 at ticks 1,633 and 2,254. A quarter breaks into chips at tick 2,858.
 A falling cell hits the left tank at tick 3,237, costing it 4.1 health.
-The pieces start home at tick 3,872.
+The frame has 12% left. A second cell finishes the job at tick 3,462.
+The pieces start home at tick 3,522.
+
+For a shorter example use seed 20 at 16:9. A block catches the right
+tank against the ground at tick 679. Its armor holds. The frame fails
+one tick later. The tank's last round is still in flight and the result
+waits until tick 760.
 
 On the Pi (`sw-picade`, kiosk running, load 2 to 3), over 12 fights at each
 shape, capture and pricing add about 0.1 ms to Clock's step in a fight, 5%:
@@ -1392,13 +1406,20 @@ shape, capture and pricing add about 0.1 ms to Clock's step in a fight, 5%:
 that. On the workstation, with other jobs loading it, they add 3 to 6%. A
 world that outlives the fight keeps capturing, with nothing bound.
 
-Each loser in view blows apart where it stands. A flash and a fireball burst
+A crush leaves cold metal. Four plates fill the space the original chassis
+occupied. They inherit the motion at their centres and the hull's spin.
+The two wheels come off their springs. The falling block, ground and
+other bodies move the pieces from there. A crush adds no launch, fire
+or smoke. Each piece returns four of the tank's 24 dirt cells. The upper
+middle plate supplies the turret's share if a spaceling rebuilds the tank.
+
+Other losers in view blow apart where they stand. A flash and a fireball burst
 from its hull, and the blast throws its turret up, spinning, its wheels off
 their springs and away to either side, and its hull, torn across in two or
 three pieces, up and outward. Each piece is a body of its own that lands on
 the hills, the dirt and the floor, and can strike the winner or a loose
 digit cell. The pieces pass through one another and the standing face.
-Each piece cools from
+Each burning piece cools from
 white-hot through orange and red to char over 1.5 s, trailing smoke, while a
 plume rises from the wreck, leaning with the wind, and spreads and thins over
 about 4.5 s. Once a piece has cooled and lain still for a quarter of a second,

@@ -387,7 +387,7 @@ impl Duel {
             playable && self.config.cpu_driving && !self.config.hillside && !self.config.roof;
         let mut drives = Vec::new();
         for (player, ground_check) in ground_checks.into_iter().enumerate() {
-            if self.retired[player].is_some() {
+            if self.retired[player].is_some() || self.tanks[player].frame.failed() {
                 continue;
             }
             let is_cpu = self.config.demo || player != self.selected;

@@ -77,6 +77,115 @@ fn a_falling_cell_charges_the_armor_through_contact_alone() {
 }
 
 #[test]
+fn a_cell_pins_the_right_tank_and_its_cold_panels_still_become_dirt() {
+    // Let the tanks fight. The first loose cell lands on the right tank
+    // while its own shot is still flying. The plate takes no damage.
+    let mut state = ready(16.0 / 9.0, 20, ClockTimeFormat::TwentyFourHour);
+    start_fighting(&mut state);
+    let mut pinned = false;
+    let mut waiting = false;
+    while tanks(&state).result.is_none() {
+        tick(&mut state);
+        let duel = &tanks(&state).duel;
+        let right = duel.tanks(arena(&state))[1];
+        if right.frame_integrity == 0.0 && duel.active_shells() > 0 {
+            assert!(!right.present);
+            assert_eq!(tanks(&state).wreck.pieces.len(), wreck::PIECES_PER_TANK);
+            waiting = true;
+        }
+        if let Some(hit) = duel.contacts().iter().find(|hit| {
+            hit.tanks.contains(&Some(1))
+                && hit
+                    .entities
+                    .iter()
+                    .any(|id| canonical::TANKS_CELLS.contains(&id.value()))
+        }) {
+            assert_eq!(hit.unpriced, None);
+            assert_eq!(hit.absorbed, [0.0; 2]);
+            pinned = true;
+        }
+    }
+    assert!(pinned && waiting);
+    let t = tanks(&state);
+    assert_eq!(t.result, Some(ResultKind::Left));
+    let right = t.duel.tanks(arena(&state))[1];
+    assert_eq!(right.frame_integrity, 0.0);
+    assert_eq!(right.health, 0.0);
+    assert!(!right.present);
+    assert!(t.wreck.blasts.is_empty());
+    assert_eq!(t.wreck.pieces.len(), wreck::PIECES_PER_TANK);
+    for piece in &t.wreck.pieces {
+        assert!(piece.crushed);
+        assert_eq!(piece.heat(t.tick), 0.0);
+        assert!(!matches!(piece.shape, wreck::Shape::Turret { .. }));
+    }
+    while state.event_phase() == Some(EventPhase::BlowingUp) {
+        tick(&mut state);
+        assert!(tanks(&state).wreck.puffs.is_empty());
+    }
+    assert!(tanks(&state).wreck.all_dirt(1));
+    assert_eq!(tanks(&state).converted.len(), DIRT_PER_TANK);
+    while state.event_kind().is_some() {
+        tick(&mut state);
+    }
+    assert!(state.arena.idle());
+}
+
+#[test]
+fn crumpling_carries_the_mass_motion_and_spin_of_the_tank_into_its_pieces() {
+    // About the same origin before and after releasing the joints.
+    fn balance(world: &PhysicsWorld, bodies: impl Iterator<Item = BodyId>) -> [f32; 7] {
+        let mut sum = [0.0; 7];
+        for body in bodies {
+            let m = world.body_mass(body).unwrap();
+            let i = world.dynamic_body_inertia(body).unwrap();
+            let p = world.center_of_mass(body).unwrap();
+            let motion = world.motion(body).unwrap();
+            let v = motion.linear_velocity;
+            let w = motion.angular_velocity;
+            sum[0] += m;
+            sum[1] += m * p.x;
+            sum[2] += m * p.y;
+            sum[3] += m * v.x;
+            sum[4] += m * v.y;
+            sum[5] += m * (p.x * v.y - p.y * v.x) + i * w;
+            sum[6] += 0.5 * (m * v.dot(v) + i * w * w);
+        }
+        sum
+    }
+
+    let mut state = ready(5.0 / 3.0, 2, ClockTimeFormat::TwentyFourHour);
+    start_fighting(&mut state);
+    let Some(ActiveEvent::Tanks(t)) = state.active_event.as_mut() else {
+        unreachable!()
+    };
+    let world = state.arena.held_mut(OWNER).unwrap();
+    for (i, body) in t.duel.tank_bodies(0).enumerate() {
+        let speed = i as f32 + 1.0;
+        assert!(world.set_velocity(body, Vec2::new(3.0, -speed), 2.5 * speed, true));
+    }
+    let before = balance(world, t.duel.tank_bodies(0));
+    let mut tank = t.duel.tanks(world)[0];
+    tank.frame_integrity = 0.0;
+    let gear = t.duel.running_gear(world, 0).unwrap();
+    t.duel.retire_tank(world, 0).unwrap();
+    let loser = wreck::Loser {
+        slot: 0,
+        tank,
+        gear,
+    };
+    t.wreck
+        .break_apart(world, loser, t.tick, &mut t.duel.conversion_ids());
+    let after = balance(world, t.wreck.pieces.iter().map(|p| p.body));
+    for (a, b) in before.into_iter().zip(after) {
+        assert!(
+            (a - b).abs() < 1.0e-5 * a.abs().max(1.0),
+            "{before:?} {after:?}"
+        );
+    }
+}
+
+#[test]
 fn only_a_hard_landing_chips_the_hill_and_conserves_the_dirt() {
     for (height, enabled) in [(0.1, true), (20.0, false), (20.0, true)] {
         let (mut state, id) = quiet();
@@ -308,8 +417,14 @@ fn the_four_pieces_keep_their_surfaces_into_the_return_then_merge() {
         .collect();
     let mut hit_a_quarter = false;
     let mut shared = false;
+    let mut weakened = false;
     while tanks(&state).result.is_none() {
         tick(&mut state);
+        let left = tanks(&state).duel.tanks(arena(&state))[0];
+        if left.frame_integrity > 0.0 && left.frame_integrity < 1.0 {
+            assert!(left.health > 0.0 && left.present);
+            weakened = true;
+        }
         for hit in tanks(&state).duel.impacts() {
             hit_a_quarter |= group
                 .iter()
@@ -323,6 +438,15 @@ fn the_four_pieces_keep_their_surfaces_into_the_return_then_merge() {
         }
     }
     assert!(hit_a_quarter && shared);
+    // The first blow leaves a crease, the next one buckles the tank.
+    // The blocks keep their bodies for a second against the wreck.
+    assert!(weakened && tanks(&state).wreck.fresh_crush(tanks(&state).tick));
+    for _ in 0..LIE_TICKS {
+        for piece in &group {
+            assert!(arena(&state).contains_body(piece.body.unwrap()));
+        }
+        tick(&mut state);
+    }
     let moving = assert_face_agreement(&state, "the pieces fly home");
     for piece in &group {
         assert!(!arena(&state).contains_body(piece.body.unwrap()));

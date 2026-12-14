@@ -158,6 +158,8 @@ struct Tank {
     /// The hull's armor, whose integrity sets `health`.
     #[serde(skip)]
     armor: Region,
+    #[serde(skip)]
+    frame: engine_rapier::tank::Frame,
 }
 impl Tank {
     fn direction(self) -> Vec2 {

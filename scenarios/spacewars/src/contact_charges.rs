@@ -10,9 +10,9 @@
 //! get regions for contacts with it. Bases also price steady loads, using
 //! the same material budget. Just after the contact rules deal damage,
 //! each asteroid loses the health its impacts consumed, and the rules no
-//! longer wear it. A tank has no contact rule, so its charges are all that its
-//! contacts cost it (#238). Every other body takes the contact rules' damage as
-//! before.
+//! longer wear it. Tank armor takes its impact charges (#238). A squeeze
+//! through the running gear can also buckle the frame (#766). Every other
+//! body takes the contact rules' damage as before.
 //! See `docs/design/material-contact-charges.md`.
 
 use super::*;
@@ -218,6 +218,7 @@ pub(super) fn bind(physics: &mut SpacewarsPhysics) {
     let Some(regions) = &physics.contacts else {
         return;
     };
+    physics.tanks.observe_frames(&mut physics.world);
     let parted: Vec<_> = regions
         .held
         .iter()
@@ -312,6 +313,8 @@ pub(super) fn price(state: &mut SpacewarsState, pilots: &[SurfacePilot]) -> Vec<
         .flat_map(|batch| &batch.events)
         .any(|event| event.transition == EpisodeTransition::Impact);
     if !impacts && physics.bases.live.is_empty() {
+        // A blow may only just have reached the wheels.
+        physics.tanks.load_frames(&mut physics.world, &[]);
         return wear;
     }
     let exposed = match_rules::exposed(state, pilots);
@@ -352,10 +355,10 @@ pub(super) fn price(state: &mut SpacewarsState, pilots: &[SurfacePilot]) -> Vec<
     let Some(regions) = &mut physics.contacts else {
         return wear;
     };
-    for charge in charges.unwrap_or_default() {
-        if regions.holds(&charge) {
-            continue;
-        }
+    let mut charges = charges.unwrap_or_default();
+    charges.retain(|charge| !regions.holds(charge));
+    physics.tanks.load_frames(&mut physics.world, &charges);
+    for charge in charges {
         BaseCharge::from_impact(&charge, &mut wear);
         let hit = surfaces.hit(charge, &normals);
         regions.diagnostics.unpriced += usize::from(hit.unpriced.is_some());
@@ -730,9 +733,8 @@ pub(super) fn wear_asteroids(state: &mut SpacewarsState) {
     state.contact_hits = hits;
 }
 
-/// Wears each tank by the health its impacts consumed in the step. A tank has
-/// no crash rule, so its charges are all that its contacts cost it. Runs with
-/// [`wear_asteroids`], just after the contact rules.
+/// Apply armor damage before retiring a tank whose frame has buckled.
+/// Runs with [`wear_asteroids`], just after the contact rules.
 pub(super) fn wear_tanks(state: &mut SpacewarsState) {
     let SpacewarsState {
         contact_hits,
@@ -760,6 +762,7 @@ pub(super) fn wear_tanks(state: &mut SpacewarsState) {
             }
         }
     }
+    physics.tanks.finish_frames(*tick + 1);
 }
 
 /// The entity value of the body behind `source`.

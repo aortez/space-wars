@@ -210,6 +210,7 @@ impl Duel {
                 facing: if index == 0 { 1.0 } else { -1.0 },
                 health: engine_rapier::tank::FULL_HEALTH,
                 armor: armor::armor(),
+                frame: Default::default(),
                 next_shot: if config.course.is_some() {
                     u64::MAX
                 } else if config.hillside || config.roof || index == config.first_to_fire {

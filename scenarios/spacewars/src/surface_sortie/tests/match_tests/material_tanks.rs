@@ -651,6 +651,10 @@ fn a_hard_landing_wears_a_tank_by_what_its_charges_priced() {
     let last = last_damage(&state, tank).unwrap();
     assert_eq!(last.cause, TankDamageCause::Contact);
     assert_eq!(last.source, None);
+    assert_eq!(
+        state.world.tank_snapshot(tank).unwrap().frame_integrity,
+        1.0
+    );
 }
 
 /// Puts a tank built to `spec` on the material under `up`, where `place` puts
@@ -679,24 +683,26 @@ fn place_built(state: &mut SurfaceSortieState, up: Vec2, spec: RoverSpec) -> Tan
     tank.expect("room for the tank")
 }
 
-/// A pebble of radius 1.5 closing at 80 m/s strikes a settled tank 60° from
-/// straight down. It throws a quarter-mass control more than 20 m up within
-/// ten seconds. The stock tank rises less than 5 m.
+/// The same rock strikes 60° or 65° from straight down. The steeper
+/// strike pins the stock tank against the planet. On a glancing hit the
+/// stock tank survives on the ground. Both throw the lighter tank clear.
 #[test]
-fn an_asteroid_that_throws_a_light_tank_off_leaves_the_stock_tank_on_the_ground() {
+fn a_rock_that_throws_a_light_tank_can_pin_and_crush_the_stock_one() {
     let light = physics::light_tank_spec();
-    for (spec, thrown) in [(light, true), (physics::tank_spec(), false)] {
+    let stock = physics::tank_spec();
+    for (spec, angle, thrown, crushed) in [
+        (light, 60.0_f32, true, false),
+        (stock, 60.0, false, true),
+        (light, 65.0, true, false),
+        (stock, 65.0, false, false),
+    ] {
         let mut state = ground();
         let tank = place_built(&mut state, Vec2::X, spec);
         idle(&mut state, 120);
         let planet = state.world.planets[0];
-        let altitude = |state: &SurfaceSortieState| {
-            let chassis = state.world.tank_snapshot(tank).unwrap().assembly.chassis;
-            chassis.position.distance_to(planet.position) - planet.radius
-        };
         let chassis = state.world.tank_snapshot(tank).unwrap().assembly.chassis;
         let down = (planet.position - chassis.position).normalized();
-        let travel = down.rotate_radians(-60_f32.to_radians());
+        let travel = down.rotate_radians(-angle.to_radians());
         state.world.debris.push(DebrisState::new(
             DebrisKind::Asteroid,
             chassis.position - travel * 9.5,
@@ -705,13 +711,41 @@ fn an_asteroid_that_throws_a_light_tank_off_leaves_the_stock_tank_on_the_ground(
             crate::ASTEROID_DAMAGE_SCALAR,
             Color::WHITE,
         ));
-        let mut peak = altitude(&state);
+        let altitude = |point: Vec2| point.distance_to(planet.position) - planet.radius;
+        let mut peak = altitude(chassis.position);
+        let mut charged = 0.0;
         for _ in 0..600 {
             idle(&mut state, 1);
-            peak = peak.max(altitude(&state));
+            charged += impacts(&state, tank)
+                .map(|(hit, side)| hit.health[side])
+                .sum::<f32>();
+            let Some(snapshot) = state.world.tank_snapshot(tank) else {
+                break;
+            };
+            peak = peak.max(altitude(snapshot.assembly.chassis.position));
         }
-        // The pebble struck the tank.
-        assert!(health(&state, tank) < TANK_HEALTH, "{thrown}");
+        assert!(charged > 0.0 && charged < TANK_HEALTH, "{charged}");
+        let hit = last_damage(&state, tank).unwrap();
+        if crushed {
+            assert_eq!(hit.cause, TankDamageCause::Crush);
+            assert_eq!(hit.source, None);
+            assert!(
+                (hit.amount + charged - TANK_HEALTH).abs() < 0.001,
+                "{hit:?} {charged}"
+            );
+            assert_eq!(state.world.tank_losses.len(), 1);
+            assert_eq!(state.world.tank_losses[0].id, tank);
+            assert!(state.world.tank_bodies(tank).is_none());
+            idle(&mut state, 1);
+            assert!(state.world.tank_losses.is_empty());
+        } else {
+            let snapshot = state.world.tank_snapshot(tank).unwrap();
+            assert_eq!(hit.cause, TankDamageCause::Contact);
+            assert!((snapshot.health + charged - TANK_HEALTH).abs() < 0.001);
+            if !thrown {
+                assert!((0.0..1.0).contains(&snapshot.frame_integrity));
+            }
+        }
         if thrown {
             assert!(peak > 20.0, "{peak}");
         } else {

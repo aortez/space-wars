@@ -1,12 +1,13 @@
-//! A loser blowing apart, from the blast to the dirt it leaves.
+//! A loser coming apart, from the final contact to the dirt it leaves.
 //!
 //! Once the result is latched, each loser in view comes apart where it
-//! stands. The blast throws its turret up spinning, its wheels off their
+//! stands. Under a crushing load the panels and wheels break free in place.
+//! Otherwise the blast throws its turret up spinning, its wheels off their
 //! springs and its hull in two or three pieces. Each piece is a body of its
 //! own that lands on the hills, the dirt and the floor, and meets the winner.
 //! The pieces pass one another and the standing face. They can strike loose
-//! digit cells just as the tanks can. Each burns as it flies
-//! and cools where it lands, then turns into its share of the tank's authored
+//! digit cells just as the tanks can. A blasted piece burns as it flies
+//! and cools where it lands. Each piece turns into its share of the authored
 //! dirt where it has come to rest. A piece that leaves the view retires there,
 //! and its share of the dirt with it.
 use super::*;
@@ -14,6 +15,8 @@ pub use engine_core::tank::{BARREL_WIDTH, TURRET_RADIUS};
 use engine_rapier::world::{BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use scenario_scorched_earth::host::{RunningGear, SCENERY, TankState};
+
+mod crush;
 
 /// The most pieces a tank comes apart into: its turret, both wheels and at
 /// most three pieces of hull.
@@ -93,13 +96,22 @@ impl Share {
     }
 }
 
-/// One piece of a blown-up tank.
+#[derive(Clone, Copy)]
+struct Breakup {
+    slot: usize,
+    tick: u64,
+    crushed: bool,
+}
+
+/// One piece of a tank.
 #[derive(Clone, Debug)]
 pub struct Piece {
     /// The tank it came from.
     pub slot: usize,
     pub body: BodyId,
     pub shape: Shape,
+    pub crushed: bool,
+    born: u64,
     /// The dirt it turns into, in columns and rows of half-unit cells.
     dirt: [usize; 2],
     /// The first of those cells' IDs, which follow on from it.
@@ -109,6 +121,15 @@ pub struct Piece {
 }
 
 impl Piece {
+    /// A crush leaves cold metal. A blast leaves it glowing for a while.
+    pub fn heat(&self, tick: u64) -> f32 {
+        if self.crushed {
+            0.0
+        } else {
+            (1.0 - (tick - self.born) as f32 / BURN_TICKS as f32).max(0.0)
+        }
+    }
+
     /// The cells of dirt it turns into.
     pub fn cells(&self) -> usize {
         self.dirt[0] * self.dirt[1]
@@ -171,16 +192,10 @@ impl Wreck {
         }
     }
 
-    /// How hot the pieces of the tank in `slot` still are at `tick`: one as
-    /// it blows up, cooling to none.
-    pub fn heat(&self, slot: usize, tick: u64) -> f32 {
-        self.blasts
+    pub(super) fn fresh_crush(&self, tick: u64) -> bool {
+        self.pieces
             .iter()
-            .rfind(|blast| blast.slot == slot)
-            .map_or(0.0, |blast| {
-                1.0 - (tick - blast.tick) as f32 / BURN_TICKS as f32
-            })
-            .clamp(0.0, 1.0)
+            .any(|p| p.crushed && tick - p.born < LIE_TICKS)
     }
 
     /// Whether the tank in `slot` has blown up and every piece of it has
@@ -196,10 +211,10 @@ impl Wreck {
                 == DIRT_PER_TANK
     }
 
-    /// Blows `loser` apart, retired from the duel just now, at the event's
+    /// Breaks `loser` apart, retired from the duel just now, at the event's
     /// `tick`. Its pieces turn into the dirt the first 24 of `ids` name, which
     /// it takes from them.
-    pub fn blow_up(
+    pub fn break_apart(
         &mut self,
         world: &mut PhysicsWorld,
         loser: Loser,
@@ -207,6 +222,29 @@ impl Wreck {
         ids: &mut std::ops::Range<u64>,
     ) {
         let Loser { slot, tank, gear } = loser;
+        self.shares.retain(|share| share.slot != slot);
+        let breakup = Breakup {
+            slot,
+            tick,
+            crushed: tank.frame_integrity == 0.0,
+        };
+        let start = ids.start;
+        if breakup.crushed {
+            self.crumple(world, breakup, tank.motion, gear, ids);
+        } else {
+            self.explode(world, breakup, tank, gear, ids);
+        }
+        debug_assert_eq!(ids.start - start, DIRT_PER_TANK as u64);
+    }
+
+    fn explode(
+        &mut self,
+        world: &mut PhysicsWorld,
+        breakup: Breakup,
+        tank: TankState,
+        gear: RunningGear,
+        ids: &mut std::ops::Range<u64>,
+    ) {
         let scale = self.scale;
         let hull = tank.motion;
         let along = Vec2::from_radians(hull.angle);
@@ -216,14 +254,12 @@ impl Wreck {
             hull.linear_velocity + Vec2::new(-arm.y, arm.x) * hull.angular_velocity
         };
         self.blasts.push(Blast {
-            slot,
+            slot: breakup.slot,
             point: hull.position,
-            tick,
+            tick: breakup.tick,
             pattern: self.rng.random(),
         });
-        self.shares.retain(|share| share.slot != slot);
         let mut index = 0;
-        let start = ids.start;
 
         // The turret, thrown highest, spinning. The blast throws every piece
         // up, whichever way the hull lies.
@@ -247,7 +283,7 @@ impl Wreck {
             angular_velocity: spin,
         };
         let piece = (Part::Turret, shape, motion, [2, 2]);
-        self.insert(world, slot, &mut index, piece, ids);
+        self.insert(world, breakup, &mut index, piece, ids);
 
         // Each wheel, off its spring, away to its own side.
         for (side, wheel) in gear.wheels.into_iter().enumerate() {
@@ -265,7 +301,7 @@ impl Wreck {
                 radius: gear.wheel_radius,
             };
             let piece = (Part::Wheel(side), shape, motion, [2, 2]);
-            self.insert(world, slot, &mut index, piece, ids);
+            self.insert(world, breakup, &mut index, piece, ids);
         }
 
         // The hull, torn across in two or three, each cut slanted and none
@@ -310,9 +346,8 @@ impl Wreck {
                 index: cut,
                 of: count,
             };
-            self.insert(world, slot, &mut index, (part, shape, motion, dirt), ids);
+            self.insert(world, breakup, &mut index, (part, shape, motion, dirt), ids);
         }
-        debug_assert_eq!(ids.start - start, DIRT_PER_TANK as u64);
     }
 
     /// Adds the piece of the tank in `slot` numbered `index`, then numbers the
@@ -321,11 +356,16 @@ impl Wreck {
     fn insert(
         &mut self,
         world: &mut PhysicsWorld,
-        slot: usize,
+        breakup: Breakup,
         index: &mut usize,
         (part, shape, motion, dirt): (Part, Shape, BodyMotion, [usize; 2]),
         ids: &mut std::ops::Range<u64>,
     ) {
+        let Breakup {
+            slot,
+            tick,
+            crushed,
+        } = breakup;
         let entity = PhysicsId::new(
             canonical::TANKS_PIECES.start + (slot * PIECES_PER_TANK + *index) as u64,
         );
@@ -343,7 +383,7 @@ impl Wreck {
             }
             Shape::Wheel { radius } => {
                 let mut tire = ColliderSpec::ball(collider(0), *radius);
-                tire.restitution = 0.3;
+                tire.restitution = if crushed { 0.0 } else { 0.3 };
                 vec![tire]
             }
             Shape::Hull { corners } => {
@@ -353,8 +393,16 @@ impl Wreck {
         for collider in &mut colliders {
             collider.collision_groups = GROUPS;
             collider.friction = 0.8;
-            // Iron, a little heavier than the dirt it lands in.
-            collider.density = 2.0;
+            collider.density = if crushed {
+                // The same physical box and wheels, with their joints gone.
+                let spec = engine_rapier::tank::spec(GROUPS);
+                match shape {
+                    Shape::Wheel { .. } => spec.wheel_density,
+                    _ => spec.chassis_density,
+                }
+            } else {
+                2.0
+            };
         }
         let body = BodyId::new(entity, BodyRole::PRIMARY);
         assert!(world.insert_body(
@@ -380,6 +428,8 @@ impl Wreck {
             slot,
             body,
             shape,
+            crushed,
+            born: tick,
             dirt,
             first_id: ids.start,
             still: 0,
@@ -417,7 +467,7 @@ impl Wreck {
                 self.shares.retain(|share| share.first_id != piece.first_id);
                 continue;
             }
-            let age = tick - self.blast(piece.slot).tick;
+            let age = tick - piece.born;
             if motion.linear_velocity.length() < REST_SPEED * self.scale
                 && motion.angular_velocity.abs() < REST_SPIN
             {
@@ -429,7 +479,7 @@ impl Wreck {
                 self.turn_to_dirt(world, &piece, motion, converted);
                 continue;
             }
-            if age.is_multiple_of(TRAIL_TICKS) && age < BURN_TICKS {
+            if age.is_multiple_of(TRAIL_TICKS) && piece.heat(tick) > 0.0 {
                 self.puffs.push(Puff {
                     point: motion.position,
                     tick,
@@ -438,14 +488,6 @@ impl Wreck {
             self.pieces.push(piece);
         }
         !self.pieces.is_empty()
-    }
-
-    fn blast(&self, slot: usize) -> Blast {
-        *self
-            .blasts
-            .iter()
-            .rfind(|blast| blast.slot == slot)
-            .expect("a piece's blast")
     }
 
     /// Replaces `piece`, at `motion`, with its dirt: a block of cells around

@@ -60,11 +60,12 @@ game builds its regions from them:
 | Spacewars | cannon shell | shell | what the shell weighed when fired | [Spacewars bodies](material-sources.md#spacewars-bodies) |
 | Spacewars | sun and planets | rock that nothing wears | a half-space | [Spacewars host](material-contact-charges.md#spacewars-host-330) |
 | Scorched, Clock and Spacewars | tank | armor | 3.744 m³ of plate shared by the hull and wheels | [Scorched tanks](material-sources.md#scorched-tanks) and [Spacewars bodies](material-sources.md#spacewars-bodies) |
-| Scorched and Clock | terrain | rock that nothing wears | a half-space | [Scorched host](material-contact-charges.md#scorched-host-331) |
+| Scorched, Clock and Spacewars | sprung tank frame | hull | 0.72 m³ within the chassis | [Tank frames](material-contact-charges.md#tank-frames) |
+| Scorched and Clock | terrain | shielded rock | a half-space for the bank, the clump's mass for detached terrain | [Scorched host](material-contact-charges.md#scorched-host-331) |
 
 Contact charges also take the radius each surface meets others with. A
 ship's hull uses 1 m and a tank's hull 0.5 m, both estimates. Each tank
-wheel uses its own radius, 0.75 m in Spacewars and 0.65 m in Scorched.
+wheel uses its own radius, 0.65 m on the shared tank.
 A pilot uses its capsule's radius, each rover body its wheels' 0.75 m,
 and debris its own radius.
 
@@ -154,10 +155,10 @@ measures. Spacewars and Scorched are the two worked hosts:
 | Spacewars asteroids | shells and lasers charge the rock | charged: an asteroid wears by its contacts | not priced | #330 |
 | Spacewars chips, breakup fragments and cannon shells | shells and lasers charge their rock or shell | not bound, so not priced | not priced | #330 |
 | Spacewars sun and planets | outside the model | rock that nothing wears | not priced | #330 |
-| Spacewars tanks | shells and lasers charge the armor | charged: a tank wears by its contacts | not priced | #238 |
+| Spacewars tanks | shells and lasers charge the armor | armor and frame | opposing loads can buckle the frame | #238, #766 |
 | Spacewars wreckage | outside the model | not bound, so not priced | not priced | none |
-| Scorched's tanks | shells charge the armor | charged | not priced | #331 |
-| Clock's tanks | as Scorched's, at the arena's scale | charged | not priced | #331 |
+| Scorched's tanks | shells charge the armor | armor and sprung frame | opposing loads can buckle the frame | #331, #766 |
+| Clock's tanks | as Scorched's, at the arena's scale | armor and frame | as Scorched's | #331, #766 |
 | Clock's face, wreck pieces and spacelings | outside the model | not bound, so not priced | not priced | none |
 | Terrain | outside the model; craters and chips stay the terrain's own | Scorched's hills are rock that nothing wears; loose terrain and dirt aren't bound | the terrain's own cantilever | stays, #333 and #16 |
 | Plant tissue | the tissue adapter, in Material Lab's shell through moss | not in a game yet | not in a game yet | #297, #302 and #311 |

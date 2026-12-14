@@ -28,6 +28,7 @@ mod ccd;
 pub mod ccd_diagnostics;
 mod clearance;
 pub(crate) use clearance::{SolidDependency, SolidObstacles};
+mod compression;
 mod connection;
 pub use connection::{
     AnchorSpec, ConnectionFailure, ConnectionLoadSample, ConnectionRejection, ConnectionSpec,
@@ -564,6 +565,7 @@ pub struct ContactEvent {
 #[derive(Default)]
 struct ContactEventCollector {
     events: Mutex<Vec<ContactEvent>>,
+    compression: compression::Probes,
 }
 
 impl ContactEventCollector {
@@ -596,11 +598,17 @@ impl EventHandler for ContactEventCollector {
     fn handle_contact_force_event(
         &self,
         _dt: f32,
-        _bodies: &RigidBodySet,
+        bodies: &RigidBodySet,
         colliders: &ColliderSet,
         contact_pair: &ContactPair,
         _total_force_magnitude: f32,
     ) {
+        if self.compression.active() {
+            self.compression.record(bodies, colliders, contact_pair);
+            if self.compression.private() {
+                return;
+            }
+        }
         let mut events = self
             .events
             .lock()
@@ -2222,6 +2230,7 @@ impl PhysicsWorld {
         if !dt_seconds.is_finite() || dt_seconds <= 0.0 {
             self.contact_events.clear();
             self.contact_event_collector.clear();
+            self.contact_event_collector.compression = Default::default();
             self.sensor_intersections.clear();
             return PhysicsStepMetrics::default();
         }
@@ -2295,8 +2304,10 @@ impl PhysicsWorld {
             hooks
                 .drives
                 .enable(&mut self.raw, &self.collider_indices, &self.colliders);
+        let probes = &mut self.contact_event_collector.compression;
+        probes.begin(self.collect_events);
         let started = Instant::now();
-        if self.collect_events {
+        if self.collect_events || probes.active() {
             self.contact_event_collector.clear();
             self.raw
                 .step_with_events(&hooks, &self.contact_event_collector);
