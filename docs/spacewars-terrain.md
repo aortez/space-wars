@@ -28,7 +28,7 @@ movement, contests, loss and recovery.
 | Turn aboard / walk on foot | Left stick or d-pad left/right | A / D | Numpad 4 / 6 |
 | Thrust aboard / jump or get up on foot | A (bottom face) | Space | Numpad 8 |
 | Exit / board the landed assigned vehicle | B (east face) | X | Numpad 2 |
-| Brake | D-pad down | S | Numpad 5 |
+| Brake aboard / tap to grip or release on foot | D-pad down | S | Numpad 5 |
 | Lift a tipped, grounded pod | A + d-pad down | Space + S | Numpad 8 + 5 |
 | Swept-wing cruise (release to open) | Hold RB | J | PageDown aboard |
 | Aim mining beam on foot | Right stick | Arrows (left/right also walk) | Facing direction |
@@ -74,6 +74,44 @@ The existing combat, travel, arena and main Space-Wars settings now include an
 optional [Loose dirt trial](shared-loose-terrain.md): cannon and natural asteroid
 impacts transfer broken cells into conserved physical grains. It defaults to
 Off while settling/deposition and the population fallback are developed.
+
+## Clear a blocked hatch
+
+Enable **Show all** in the launcher and choose **Space-Wars Grip**. Or start
+the single-player exercise directly.
+
+```sh
+cargo run -p engine-client -- --scenario spacewars-grip --seed 42
+```
+
+A 75 kg beam lies across the near entrance of a landed ship. Try boarding
+first. The other entrance is open, but too far away.
+
+1. Face the amber dot on the end of the beam. Tap **D-pad Down** or **S**.
+2. Give the beam a short tug to the right. A quarter second on the D-pad
+   or keyboard is enough. The pilot backs up, keeping hold of the same
+   end. Stop when the cyan chevron appears.
+3. When **Ready to board** appears, press **B** or **X**. Boarding opens
+   the hand, so the pilot can hold the entrance clear until the last moment.
+   To set the beam down first, tap **D-pad Down** or **S** again. If you're
+   out of reach, step toward the chevron and stand still before boarding.
+4. Hold **A** or **Space** to lift off. The beam stays on the planet.
+
+| Take hold of one end | Hold the entrance open |
+| --- | --- |
+| ![The pilot grips the beam across the boarding site.](screenshots/spacewars/hatch-grip.png) | ![A cyan chevron marks the clear floor between the ship and the beam.](screenshots/spacewars/hatch-clear.png) |
+
+The exercise has a close camera, no flag capture and its own prompts.
+Matches keep their usual starts. On foot, either player can grip loose
+grains or detached terrain within reach. Attached ground, ships and other
+pilots are out of bounds for the hand. Player 1's down arrow still aims
+the mining beam.
+
+If the load stalls, try approaching from another side. If the pilot
+loses footing, get back on the ground before trying again. A slip opens
+the hand, as does a knockdown or the removal of a loose piece. Release
+the button and tap again for another attempt. See
+[how the hand measures progress](design/spaceling-scavenging.md#can-the-pilot-move-it).
 
 ## Destruction, flags and recovery
 

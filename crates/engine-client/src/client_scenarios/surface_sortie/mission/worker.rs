@@ -26,7 +26,7 @@ use crate::client_scenarios::simulation_worker::{Boundary, Simulation, Simulatio
 use crate::client_scenarios::{ClientScenario, RenderBackend, ScenarioRegistration};
 use crate::gpu_scene::source_control::LIMIT_BYTES;
 use crate::host::fixed_step_duration;
-use crate::input::ClientInput;
+use crate::input::{ClientInput, SurfaceKeys};
 use crate::render::{FrameLayout, Viewport};
 use crate::scoreboard::RoundResult;
 
@@ -110,8 +110,8 @@ impl ClientScenario for MatchWorkerClientScenario {
     }
 
     fn map_input(&self, input: &mut ClientInput, _benchmark_active: bool) -> Vec<Action> {
-        let in_tank = self.worker.published().in_tank;
-        human_seat_actions(&self.controls.actions(input, &in_tank), self.bots)
+        let surface_keys = self.worker.published().surface_keys;
+        human_seat_actions(&self.controls.actions(input, &surface_keys), self.bots)
     }
 
     /// Takes the worker's latest picture, and tells the worker when, so that
@@ -303,7 +303,7 @@ impl Simulation for MatchSimulation {
             message: self.scenario.game_over_message(),
             result: self.scenario.round_result(),
             description: self.scenario.runtime_diagnostics(),
-            in_tank: self.scenario.sortie.in_tank(),
+            surface_keys: self.scenario.sortie.surface_keys(),
         }
     }
 
@@ -382,7 +382,7 @@ impl Simulation for MatchSimulation {
         if let Some(description) = description {
             published.description = description;
         }
-        published.in_tank = self.scenario.sortie.in_tank();
+        published.surface_keys = self.scenario.sortie.surface_keys();
     }
 
     /// Like the host, the worker stops updating once the round ends.
@@ -416,8 +416,8 @@ struct Published {
     result: Option<RoundResult>,
     /// The match's own lines of the runtime diagnostics.
     description: String,
-    /// Whether each seat is currently inside a tank, for input mapping.
-    in_tank: [bool; 2],
+    /// Which keyboard controls belong to each seat in its current body.
+    surface_keys: [SurfaceKeys; 2],
 }
 
 #[cfg(test)]
@@ -747,6 +747,7 @@ mod tests {
     #[test]
     fn the_live_match_maps_the_keyboard_and_pad_as_each_pilot_boards() {
         use crate::input::{GameKey, GamepadSeatInput as Pad, SharedGamepadInput};
+        use SurfaceKeys::{InTank, OnFoot, Standard};
         use scenario_spacewars::surface_sortie::PilotLocation;
 
         let mut scenario = manual_adapter(&Settings::default());
@@ -778,14 +779,15 @@ mod tests {
         // worker run through claim, construction and purchase while the
         // screen still holds its first picture.
         hold(31, &[], Pad::default());
+        assert_eq!(scenario.worker().published().surface_keys, [Standard; 2]);
         hold(1, &[GameKey::P1Reverse], board());
         hold(6568, &[], Pad::default());
-        assert_eq!(scenario.worker().published().in_tank, [false, false]);
+        assert_eq!(scenario.worker().published().surface_keys, [OnFoot; 2]);
         hold(8, &[GameKey::P1TurnRight], board());
-        assert_eq!(scenario.worker().published().in_tank, [false, true]);
+        assert_eq!(scenario.worker().published().surface_keys, [OnFoot, InTank]);
         hold(40, &[], Pad::default());
         hold(1, &[GameKey::P1Reverse], Pad::default());
-        assert_eq!(scenario.worker().published().in_tank, [true, true]);
+        assert_eq!(scenario.worker().published().surface_keys, [InTank; 2]);
         hold(20, &[], Pad::default());
         let pan = || Pad {
             right_stick_x: -1.,

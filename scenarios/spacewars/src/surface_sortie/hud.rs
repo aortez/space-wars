@@ -2,6 +2,7 @@
 //! presentation choices affect control, physics, or bot observations.
 
 use super::*;
+use engine_rapier::spaceling::grip::GripMotion;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct HudMeter {
@@ -157,6 +158,10 @@ impl SurfaceSortieState {
             )
         } else if ship.dead || ship.form == ShipForm::EscapePod {
             "Ship lost".into()
+        } else if self.is_grip_trial()
+            && let Some(SurfaceHand::Holding { force, motion, .. }) = observation.hand
+        {
+            format!("{} · {force:.2} kN", motion.label())
         } else if on_foot {
             format!("Ship {:.0}%", ship.life / ship.life_max.max(1.0) * 100.0)
         } else if let Some(supply) = supply
@@ -305,6 +310,9 @@ impl SurfaceSortieState {
                 return Some(prompt);
             }
         }
+        if let Some(prompt) = self.hand_prompt(player, o) {
+            return Some(prompt);
+        }
         // Use the same choice of hatch and the same checks as the next press.
         let boarding = (o.location == PilotLocation::OnFoot).then(|| self.transfer_target(player));
         // Feedback for an attempted action expires after three simulated
@@ -400,6 +408,12 @@ impl SurfaceSortieState {
                 }
                 _ => {}
             }
+            if matches!(o.hand, Some(SurfaceHand::Reachable { .. })) {
+                return Some(HudPrompt::new(
+                    "Loose material",
+                    format!("{} to grip", hand_button(player)),
+                ));
+            }
             if let Some(mining) = o.mining.as_ref().filter(|m| m.held) {
                 return Some(HudPrompt::new(
                     "Mining",
@@ -409,6 +423,9 @@ impl SurfaceSortieState {
             return None;
         }
         match o.landing.phase {
+            LandingPhase::Landed if self.is_grip_trial() => {
+                Some(HudPrompt::new("Pilot aboard", "A / Space to lift off"))
+            }
             LandingPhase::Landed => {
                 Some(HudPrompt::new("Landed", format!("{transfer_key} to exit")))
             }
@@ -419,6 +436,77 @@ impl SurfaceSortieState {
             )),
             LandingPhase::Flying => None,
         }
+    }
+
+    fn hand_prompt(&self, player: usize, o: &SurfaceSortieObservation) -> Option<HudPrompt> {
+        match o.hand {
+            Some(SurfaceHand::Lost(cause)) => {
+                return Some(HudPrompt::warning(cause.label(), "Get close and try again"));
+            }
+            Some(SurfaceHand::Missed) => {
+                return Some(HudPrompt::new(
+                    "Nothing in reach",
+                    "Face a loose piece of material",
+                ));
+            }
+            Some(SurfaceHand::Holding { motion, force, .. }) => {
+                let warning = matches!(motion, GripMotion::NeedFooting | GripMotion::Stalled);
+                if warning || !self.is_grip_trial() {
+                    let detail = format!("{force:.2} kN · {} to release", hand_button(player));
+                    return Some(if warning {
+                        HudPrompt::warning(motion.label(), detail)
+                    } else {
+                        HudPrompt::new(motion.label(), detail)
+                    });
+                }
+            }
+            _ => {}
+        }
+        if !self.is_grip_trial() || o.location != PilotLocation::OnFoot {
+            return None;
+        }
+        // The opposite entrance can be clear throughout the exercise.
+        // The near one may open while the pilot is still out of range.
+        let held = matches!(o.hand, Some(SurfaceHand::Holding { .. }));
+        let readiness = self.ship_readiness(player);
+        match readiness {
+            TransferResult::TooFar if self.boarding_access(player)[0].is_none() => {
+                let detail = match o.hand {
+                    Some(SurfaceHand::Holding { .. }) => "Pull right to clear the hatch",
+                    Some(SurfaceHand::Reachable { .. }) => "Pad Down / S to grip the beam",
+                    _ => "Step closer and face the beam",
+                };
+                Some(HudPrompt::new("Hatch blocked", detail))
+            }
+            TransferResult::Ready => {
+                // Boarding releases the hand. Let the pilot hold the way
+                // open if the beam would slide back as soon as they let go.
+                let detail = if held {
+                    "B/X boards · Pad Down/S lets go"
+                } else {
+                    "B / X to board the ship"
+                };
+                Some(HudPrompt::new("Ready to board", detail))
+            }
+            TransferResult::MustBeSupported | TransferResult::TooFar if held => {
+                Some(HudPrompt::new("Hatch clear", "Pad Down / S to let go"))
+            }
+            TransferResult::MustBeSupported => {
+                Some(HudPrompt::new("Hatch clear", "Stand still on the ground"))
+            }
+            TransferResult::TooFar => {
+                Some(HudPrompt::new("Hatch clear", "Walk toward the cyan marker"))
+            }
+            _ => None,
+        }
+    }
+}
+
+fn hand_button(player: usize) -> &'static str {
+    if player == 0 {
+        "Pad Down / S"
+    } else {
+        "Pad Down / Num 5"
     }
 }
 

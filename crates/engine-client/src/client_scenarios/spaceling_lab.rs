@@ -94,7 +94,7 @@ impl ClientScenario for SpacelingLabClientScenario {
 }
 
 fn spaceling_controls(input: &ClientInput) -> (f32, bool, bool, bool) {
-    let pilot = input.surface_pilot_input(0, false);
+    let pilot = input.surface_pilot_input(0, crate::input::SurfaceKeys::Standard);
     (
         pilot.horizontal,
         pilot.primary_held,

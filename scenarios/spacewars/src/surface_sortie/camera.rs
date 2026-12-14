@@ -37,7 +37,17 @@ pub(super) fn target(
     let (center, height) = if let Some(snapshot) = snapshot {
         let pilot = snapshot.motion.position;
         let ship_center = ship.position + physics::ship_pivot(ship.form);
-        if parked && pilot.distance_to(ship_center) < 32.0 {
+        if state.is_grip_trial() {
+            // Keep the hatch in place while the pilot pulls the beam past
+            // it. Follow the pilot again on a longer walk.
+            let right = Vec2::new(snapshot.up.y, -snapshot.up.x);
+            let hatch =
+                ship_center + hatch_offset(ship.form, 0).rotate_radians(ship.rotation_radians);
+            let along = (hatch - pilot)
+                .dot(right)
+                .clamp(-BOARDING_RANGE, BOARDING_RANGE);
+            (pilot + right * along + snapshot.up * 0.8, 8.0)
+        } else if parked && pilot.distance_to(ship_center) < 32.0 {
             // North-up framing keeps a nearby parked ship and pilot together,
             // including on the sides and underside of a planet.
             let separation = ship_center - pilot;

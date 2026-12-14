@@ -31,9 +31,12 @@ pub mod flight_policy_observation;
 pub mod flight_sensing;
 pub mod free_flight;
 pub mod garrison;
+mod grip_trial;
 mod ground_diagnostics;
 pub mod ground_navigation;
 pub mod ground_posture;
+mod hand;
+pub use hand::SurfaceHand;
 pub mod hud;
 pub mod impact;
 pub mod jetpack;
@@ -185,6 +188,7 @@ pub struct SurfaceSortieAction {
     /// Thrust aboard; fresh-press jump on foot.
     pub primary_held: bool,
     pub interact_held: bool,
+    /// Brake aboard. On foot each fresh press grips or releases, as in the Lab.
     pub brake_held: bool,
 }
 
@@ -228,6 +232,7 @@ impl SurfaceSortieAction {
 #[derive(Clone)]
 pub struct SurfaceSortieState {
     surface_comparison: Option<engine_terrain::TerrainSurface>,
+    grip_trial: bool,
     world: SpacewarsState,
     motion_preset: SurfaceMotionPreset,
     generated_case: Option<compatibility::GeneratedSurfaceCase>,
@@ -258,6 +263,8 @@ pub(super) struct SurfacePilot {
     input: SurfaceSortieAction,
     flight_input: Option<SurfaceFlightAction>,
     interact_was_held: bool,
+    brake_was_held: bool,
+    missed_grip: Option<u64>,
     controls_armed: bool,
     tank_input: tank_control::TankInputSource,
     wing_input: bool,
@@ -324,6 +331,8 @@ impl SurfacePilot {
             input: SurfaceSortieAction::default(),
             flight_input: None,
             interact_was_held: false,
+            brake_was_held: false,
+            missed_grip: None,
             controls_armed: false,
             tank_input: tank_control::TankInputSource::default(),
             wing_input: false,
@@ -413,6 +422,7 @@ impl SurfacePilot {
         debug_assert!(!self.on_foot(), "the pilot already has an external body");
         self.care.tagged = false;
         self.occupancy = Occupancy::OnFoot(body);
+        self.missed_grip = None;
     }
 
     /// Takes the pilot aboard `vehicle` if it is out on foot, and returns the
@@ -441,6 +451,7 @@ impl SurfacePilot {
                 self.facing,
                 self.gait_phase,
                 RenderColor::rgb(0.25, 0.93, 0.8),
+                None,
             );
         }
     }
@@ -506,6 +517,8 @@ pub struct SurfaceSortieObservation {
     pub grounded: bool,
     pub balance: &'static str,
     pub jumps: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hand: Option<SurfaceHand>,
     pub ship_position: Vec2,
     pub ship_health: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -646,6 +659,7 @@ impl SurfaceSortieState {
                 None => "ABOARD",
             },
             jumps: snapshot.map_or(0, |s| s.jumps),
+            hand: self.hand(player),
             ship_position: ship.position,
             ship_health: ship.life,
             pilot_vitals: self.pilots[player].vitals,
@@ -1091,9 +1105,7 @@ impl Scenario for SurfaceSortieScenario {
             } else {
                 SpacelingControl::default()
             };
-            if effective.horizontal.abs() > 0.01 {
-                pilot.facing = effective.horizontal.signum();
-            }
+            pilot.control_hand(&mut state.world, *effective);
             let ship = &mut state.world.ships[pilot.vehicle.0];
             let analog = if pilot.controls_armed {
                 pilot.flight_input
@@ -1255,6 +1267,7 @@ impl SurfaceSortieScenario {
             .collect();
         SurfaceSortieState {
             surface_comparison: None,
+            grip_trial: false,
             world,
             motion_preset,
             generated_case: None,

@@ -159,6 +159,92 @@ or trap the builder. Judge each event by what reaches the spaceling and
 whether it still has a way out. Before adding more building actions,
 look for a case where shelter actually changes the outcome.
 
+## Can the pilot move it?
+
+A peak force reading can mean the hand just took up the weight of a
+movable branch. To judge a pull, the [shared hand](../../crates/engine-rapier/src/spaceling/grip/pull.rs)
+tracks the load's center of mass along the requested walk direction in the
+frame of the pilot's support. A planet can spin under the camera all day
+without earning any progress.
+
+| Reading | What the pilot knows |
+| --- | --- |
+| Holding | The hand is closed and the pilot is at rest or has stopped walking. |
+| Pulling | The pilot has started walking and is still measuring travel. |
+| Load moving | The piece has advanced about one suit width (30 cm), less at a gentle walk. |
+| Load stalled | The pilot has footing but the piece is making too little headway. |
+| Find footing | The pilot has lost support long enough to interrupt the measurement. |
+
+A pull that covers less than half the target distance in half a second
+stalls. A pull between half and full distance gets up to a second to
+reach the target.
+The hand keeps measuring after either result. Stopping, changing direction
+or stepping onto another body starts a fresh measurement. If the hand
+opens involuntarily, it reports a slip, knockdown or missing object for
+one simulated second. None of these readings tells the pilot that a job
+is finished. Check the entrance, the roof or the route again.
+
+In Spacewars, `SurfaceSortieObservation` and `PilotObservationV1` expose
+the same optional `hand` reading. A reachable object has an ID and a
+visible contact point. A hold also reports the side of the suit, force
+in kN and recent motion. A missed press never catches a later arrival.
+A loose cell can settle into the planet during a pull, removing the joint.
+
+## Clearing a hatch in Spacewars
+
+[Space-Wars Grip](../spacewars-terrain.md#clear-a-blocked-hatch) places a
+2 m beam at a ship's near boarding site. The far side stays open. Only
+the practice setup supplies the beam. The normal boarding check still
+requires an open entrance within 3 m, balance and a settled ship.
+
+We placed the same beam on generated match planets for seeds 1 through
+256. The same 233 had a settled ship and a persistent obstruction on both
+approaches. On one run a script stopped the pilot as soon as it could
+reach the beam. On the other it walked until the contact point was
+within 50 cm of the suit's center, as in the exercise. At each distance
+all four attempts tried boarding on the same tick.
+
+| Attempt | Boarded from first reach | Boarded from closer up |
+| --- | ---: | ---: |
+| Grip, pull, release and return if needed | 231 of 233 | 231 of 233 |
+| Grip and release without walking | 199 of 233 | 17 of 233 |
+| Walk with the hand open | 1 of 233 | 1 of 233 |
+| Wait at the starting point | 2 of 233 | 4 of 233 |
+
+The ship checks three places to stand on each side. Just closing the hand
+at full reach shifted the beam by a median of 21 cm, often freeing the
+first spot. From closer up the median was 6 cm. A deliberate pull moved
+the beam about 1.3 m from either stance.
+
+On both approaches one entrance opened even though the hand missed.
+Of the 232 actual grips, 230 ended in boarding and liftoff. In one failure
+the returning pilot pushed the beam back across the entrance. In the
+other the ship had yet to settle. Match bots still follow their existing
+routines.
+
+Boarding opens the pilot's hand. A second script checked for a chance
+to board during the pull and took it immediately, keeping the beam out
+of the way. We tried the closer approach on fresh planets, seeds 257
+through 512. The simulation ran at 60 Hz throughout.
+
+| Checks per second during the pull | Walk input | Boarded and lifted off |
+| ---: | ---: | ---: |
+| 10 | Half | 243 of 244 |
+| 5 | Half | 183 of 244 |
+| 5 | Quarter | 243 of 244 |
+
+The slower checks let the pilot walk past the opening. Pulling more
+gently gave it time to stop. In the failed run at ten checks per second,
+the hand reported a stall. After the pilot let go, the beam continued
+to slide. Checking again a tenth of a second after the failed attempt
+found room to board.
+
+With a freshly loosened one-tonne cell instead, the pilot caught 189 of
+192 pieces across 96 seeds with round and angular grains. Only two pulls
+registered progress. One piece rolled back and the other slipped from
+the hand. A better route or a different grip is worth trying before
+deciding a task needs a tool.
+
 ## Starting over in Spacewars
 
 Try the same trip with a pilot stranded near a damaged outpost. The pilot

@@ -7,6 +7,17 @@ pub(crate) fn render_loose(
     state: &SpacewarsState,
     view: Option<engine_common::RenderRect>,
 ) {
+    for wood in state.terrain.wood.values() {
+        let pose = state.physics.world.motion(wood.body).expect("loose wood");
+        engine_common::draw_loose_wood(
+            frame,
+            render_point(pose.position),
+            pose.angle,
+            render_point(wood.half),
+            wood.rounded,
+            Stroke::new(RenderColor::rgb(1.0, 0.82, 0.25), 1.2),
+        );
+    }
     for grain in state.terrain.loose.iter().flat_map(LooseTerrain::iter) {
         let Some(motion) = state.physics.world.motion(grain.body()) else {
             continue;

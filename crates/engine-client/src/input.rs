@@ -46,6 +46,16 @@ pub(crate) fn new_shared_input() -> (SharedInput, SharedGamepadInput) {
     (input, gamepads)
 }
 
+/// Which P1 arrows also drive the pilot. On foot, Down aims the mining
+/// tool independently of S and the gamepad's grip button.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SurfaceKeys {
+    #[default]
+    Standard,
+    OnFoot,
+    InTank,
+}
+
 pub(crate) struct ClientInput {
     pressed: SharedKeyboardState,
     gamepads: SharedGamepadInput,
@@ -499,11 +509,15 @@ impl ClientInput {
         (walk, gamepad.south, gamepad.east)
     }
 
-    pub(crate) fn surface_pilot_input(&self, player: usize, in_tank: bool) -> SurfaceSortieAction {
+    pub(crate) fn surface_pilot_input(
+        &self,
+        player: usize,
+        mode: SurfaceKeys,
+    ) -> SurfaceSortieAction {
         let keys = [P1_CONTROLS, P2_CONTROLS][player];
         let (stick, primary, interact) = self.spaceling_gamepad_input(player);
         // Aboard a tank P1's arrows aim independently of the drive keys.
-        let arrows = player == 0 && !in_tank;
+        let arrows = player == 0 && mode != SurfaceKeys::InTank;
         let left = self.is_pressed(keys.turn_left) || (arrows && self.is_pressed(GameKey::NesLeft));
         let right =
             self.is_pressed(keys.turn_right) || (arrows && self.is_pressed(GameKey::NesRight));
@@ -518,7 +532,7 @@ impl ClientInput {
                 || (player == 1 && self.is_pressed(keys.thrust)),
             interact_held: interact || self.is_pressed(keys.reverse),
             brake_held: self.is_pressed(keys.brake)
-                || (arrows && self.is_pressed(GameKey::NesDown))
+                || (arrows && mode == SurfaceKeys::Standard && self.is_pressed(GameKey::NesDown))
                 || self
                     .gamepads
                     .borrow()
@@ -2160,7 +2174,7 @@ mod tests {
     }
 
     fn tank_input(input: &ClientInput, seat: usize) -> SurfaceTankAction {
-        input.surface_tank_input(seat, input.surface_pilot_input(seat, true))
+        input.surface_tank_input(seat, input.surface_pilot_input(seat, SurfaceKeys::InTank))
     }
 
     #[test]

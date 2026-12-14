@@ -342,10 +342,13 @@ claim. The existing rebuild progress/instruction UI is retained. See
 
 ## Handling loose objects
 
-The [grip experiment](../spaceling-lab.md#try-the-grip) gives the pilot one
-hand on a solid object. [From loose wood to shelter](spaceling-scavenging.md)
-describes what the pilot could do with that hand in Clock and on a
-Spacewars planet.
+[Spaceling Lab](../spaceling-lab.md#try-the-grip) and
+[Spacewars](../spacewars-terrain.md#clear-a-blocked-hatch) share one hand.
+A host selects eligible solids. The suit checks reach and line of sight,
+holds a point on the object and [measures its motion against the
+ground](spaceling-scavenging.md#can-the-pilot-move-it). On foot in Spacewars,
+a fresh brake press closes or opens the hand. The player and a pilot
+controller use the same action. Boarding leaves the load in the world.
 
 ## Planet and ship direction
 
