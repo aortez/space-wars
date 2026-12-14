@@ -12,6 +12,8 @@ use engine_common::{
 };
 use std::time::Duration;
 
+mod wood;
+
 const DIGIT_SLIDE_ONLY: ClockEvents = ClockEvents {
     falling: false,
     color_cycle: false,
@@ -385,6 +387,7 @@ fn it_stands_on_digits_walks_the_floor_and_flies_between_them() {
         last = visitor.phase;
     }
     assert!(block_stays >= 10 && floor_stays >= 3 && walked >= 3);
+    assert!(spaceling(&state).diagnostics().wood_trip.is_none());
     let published = state.stranded_state().unwrap().spaceling.unwrap();
     assert_eq!(published.knockdowns, 0);
     assert!(published.flights >= block_stays + floor_stays);

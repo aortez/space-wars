@@ -2166,6 +2166,7 @@ impl ClockState {
             },
             digits: self.display.digits,
             tick: self.schedule.tick,
+            grove: &[],
         }
     }
 
@@ -2204,6 +2205,7 @@ impl ClockState {
             return;
         }
         let around = stranded::Surroundings {
+            grove: &self.grove,
             surfaces: &self.published,
             pools: Self::stranded_pools(self.active_event.as_ref()),
             rain_step: match &self.active_event {

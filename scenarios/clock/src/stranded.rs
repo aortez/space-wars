@@ -24,6 +24,9 @@
 //! the moment, as while a duck's course lies over the floor and the digits'
 //! reels turn, its jetpack holds it aloft where it is.
 //!
+//! On a quiet floor it can use the same hand as in Spaceling Lab to haul
+//! one loose piece of evergreen to a clear spot.
+//!
 //! Falling's bars fall in its world. On a digit it takes off as its block
 //! drops away, and on the floor it runs from the bars it sees coming down
 //! at it. A blow hard enough kills it, as the change in its velocity says,
@@ -74,6 +77,8 @@ mod shelter;
 mod swimming;
 #[cfg(test)]
 mod tests;
+
+mod scavenging;
 
 /// The perches a stranded spaceling has in the arena: one, under the block
 /// it stands on or is going to.
@@ -446,6 +451,7 @@ pub(crate) struct Surroundings<'a> {
     pub birds: [Option<Vec2>; BIRDS],
     /// The digits the face shows.
     pub digits: [Option<u8>; DIGIT_SLOT_COUNT],
+    pub grove: &'a [crate::evergreen::Evergreen],
     /// The run's tick.
     pub tick: u64,
 }
@@ -596,6 +602,7 @@ pub(crate) struct Stranded {
     flags: u32,
     knockdowns: u32,
     dodges: u32,
+    trip: Option<scavenging::Trip>,
 }
 
 impl Stranded {
@@ -659,6 +666,7 @@ impl Stranded {
             flags: 0,
             knockdowns: 0,
             dodges: 0,
+            trip: None,
         };
         let nearest = blocks(layout, around.surfaces)
             .into_iter()
@@ -780,6 +788,7 @@ impl Stranded {
 
     /// Its body goes where it is taken, and meets nothing on the way.
     fn ghost(&mut self, world: &mut PhysicsWorld) {
+        self.abandon_wood(world);
         let body = self.spaceling.body();
         assert!(
             world.set_body_kind(body, BodyKind::KinematicPosition, true)
@@ -845,6 +854,13 @@ impl Stranded {
             },
         )?;
         (hit.distance > 1e-3 * self.scale).then_some(hit.point)
+    }
+
+    fn pause_on_floor(&mut self) {
+        self.place = Place::Floor(self.feet);
+        self.until = self.age + self.rng.random_range(FLOOR_PAUSE);
+        self.look = self.age + self.rng.random_range(LOOK);
+        self.enter(Phase::Standing);
     }
 
     /// How far across the floor it may stand: inside the frame's sides.
@@ -1010,6 +1026,9 @@ impl Stranded {
     fn react(&mut self, world: &mut PhysicsWorld, around: Surroundings<'_>) {
         if self.leaving.is_some() || self.phase == Phase::Dead {
             return;
+        }
+        if !around.floor || around.event.is_some() {
+            self.abandon_wood(world);
         }
         if around.event != Some(ClockEventKind::Tanks) {
             self.home = false;
@@ -1218,6 +1237,7 @@ impl Stranded {
                 {
                     // Limp, it takes the friction a body comes to rest by,
                     // for its grip was its controller's.
+                    self.abandon_wood(world);
                     self.spaceling.go_limp(world);
                     self.flight = None;
                     self.enter(Phase::Dead);
@@ -1274,6 +1294,7 @@ impl Stranded {
         self.still = if standing { self.still + 1 } else { 0 };
         self.control = SpacelingControl::default();
         if self.phase != Phase::GettingUp && snapshot.needs_get_up() {
+            self.abandon_wood(world);
             self.knockdowns += 1;
             self.pressed = None;
             return self.enter(Phase::GettingUp);
@@ -1283,6 +1304,9 @@ impl Stranded {
             && matches!(self.phase, Phase::Standing | Phase::Dodging)
         {
             return self.dodge(world, around);
+        }
+        if self.tend_wood(world, snapshot) {
+            return;
         }
         match self.phase {
             Phase::GettingUp => {
@@ -1346,10 +1370,7 @@ impl Stranded {
                 }
                 let stuck = self.age - self.headway.0 >= STUCK_TICKS;
                 if (gap.abs() <= REACH * scale && snapshot.grounded()) || stuck {
-                    self.place = Place::Floor(self.feet);
-                    self.until = self.age + self.rng.random_range(FLOOR_PAUSE);
-                    self.look = self.age + self.rng.random_range(LOOK);
-                    self.enter(Phase::Standing);
+                    self.pause_on_floor();
                 } else {
                     self.facing = gap.signum();
                     let pace = (gap.abs() / (SLOWING * scale)).clamp(0.5, 1.0);
@@ -1363,6 +1384,9 @@ impl Stranded {
                 }
                 // It waits out the rain where it is.
                 if self.age < self.until || raining {
+                    return;
+                }
+                if self.seek_wood(world, around) {
                     return;
                 }
                 match self.place {
@@ -1583,6 +1607,7 @@ impl Stranded {
             position_milli: [self.feet.x, self.feet.y].map(|v| (v * 1000.0).round() as i32),
             facing_right: self.facing > 0.0,
             perch: self.place.block().map(|block| block.key),
+            wood_trip: self.trip.map(|trip| trip.diagnostics()),
             flags: self.flags,
             flights: self.flights,
             knockdowns: self.knockdowns,

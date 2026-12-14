@@ -363,6 +363,7 @@ fn survivors(frame: &mut RenderFrame, event: &TanksEvent, world: &PhysicsWorld, 
         };
         let hopping = survivor.phase == Phase::Hopping;
         let pose = Pose {
+            hand: None,
             wave: (survivor.phase == Phase::Waving
                 || (survivor.phase == Phase::BeamedUp && survivor.stood_up && flag == 0.0))
                 .then_some(seconds),
@@ -524,6 +525,7 @@ pub(super) struct Pose {
     /// Seconds into a jetpack hop.
     pub jet: Option<f32>,
     pub plant: Option<f32>,
+    pub hand: Option<Vec2>,
 }
 
 /// A spaceling at `motion`, facing `facing`, in a suit of `color`, posed
@@ -573,6 +575,12 @@ pub(super) fn pilot(
             legs,
         );
         let shoulder = at(side * 0.2, 0.3);
+        if side == facing
+            && let Some(hand) = pose.hand
+        {
+            strip(frame, layer, shoulder, hand, 0.16 * size, bounds, color);
+            continue;
+        }
         // An arm's angle from the body's side, out across the way it faces
         // on this side and up from straight down.
         let arm = |lift: f32| {

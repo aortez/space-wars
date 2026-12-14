@@ -1103,6 +1103,85 @@ fn tanks_the_hills_leave_a_spaceling_stranded_on_the_clock() {
     }
 }
 
+/// The fight leaves a visitor. Falling breaks an evergreen and leaves a
+/// clear route away from the debris. No branch or pilot is placed by hand.
+#[test]
+fn tanks_a_stranded_spaceling_hauls_wood_after_falling() {
+    use ClockEventKind::{Evergreen, Falling, Snow, Tanks};
+    use engine_common::{ClockStrandedPhase as Phase, ClockWoodStage as Stage};
+
+    let camera = Camera::new();
+    let viewport = Viewport::new(1024., 768.);
+    camera.window.set_size(PhysicalSize::new(1024, 768));
+    let mut state = face_fight(viewport, 9715);
+    for kind in [Tanks, Evergreen, Snow, Snow, Falling] {
+        if kind != Tanks {
+            ClockScenario::step(
+                &mut state,
+                &[ClockAction::preview_event(kind)],
+                Duration::ZERO,
+            );
+        }
+        assert_eq!(state.event_kind(), Some(kind));
+        for _ in 0..3600 {
+            step(&mut state);
+            if state.event_kind().is_none() {
+                break;
+            }
+        }
+        assert!(state.event_kind().is_none());
+        if matches!(kind, Evergreen | Snow) {
+            for _ in 0..1200 {
+                step(&mut state);
+            }
+        }
+    }
+
+    // Take three shots of the same patch of floor, at pickup,
+    // halfway back and as the visitor leaves by jetpack.
+    let mut shots = Vec::new();
+    for _ in 0..1800 {
+        step(&mut state);
+        let visitor = state.stranded_state().unwrap().spaceling.unwrap();
+        let Some(trip) = visitor.wood_trip else {
+            continue;
+        };
+        assert_ne!(trip.stage, Stage::Abandoned);
+        let halfway =
+            trip.at_milli.abs_diff(trip.goal_milli) <= trip.at_milli.abs_diff(trip.from_milli);
+        let capture = match shots.len() {
+            0 => trip.stage == Stage::Pulling,
+            1 => trip.stage == Stage::Pulling && halfway,
+            _ => {
+                trip.stage == Stage::Delivered
+                    && visitor.phase == Phase::Flying
+                    && visitor.phase_tick >= 4
+            }
+        };
+        if !capture {
+            continue;
+        }
+        let mut frame = ClockScenario::render_frame(&state);
+        frame.camera.center.x = (trip.from_milli + trip.goal_milli) as f32 / 2000.;
+        frame.camera.center.y = -41.75;
+        frame.camera.height = 6.3;
+        shots.push(draw(&camera.ui, &camera.window, &frame, viewport, false));
+        if shots.len() == 3 {
+            break;
+        }
+    }
+    assert_eq!(shots.len(), 3);
+    camera.keep(
+        "1024x768-stranded-wood-zoom",
+        &zoom(
+            &[&shots[0], &shots[1], &shots[2]],
+            [512., 440.],
+            (980, 344),
+            1,
+        ),
+    );
+}
+
 #[test]
 fn tanks_a_spaceling_left_on_the_clock_runs_from_fallings_bars() {
     use engine_common::ClockStrandedPhase as Phase;
