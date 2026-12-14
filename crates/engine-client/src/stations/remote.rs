@@ -404,7 +404,7 @@ mod tests {
             scenario_name: "Space-Wars".into(),
             seats: seats.clone(),
         };
-        let mut guest_a = RemoteGuestHandle::connect(&offer, "GuestA".into(), (1024, 768)).unwrap();
+        let guest_a = RemoteGuestHandle::connect(&offer, "GuestA".into(), (1024, 768)).unwrap();
         let mut guest_b = RemoteGuestHandle::connect(&offer, "GuestB".into(), (800, 480)).unwrap();
 
         wait_until(Duration::from_secs(2), || host.attached_guest_count() == 2);

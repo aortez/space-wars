@@ -299,6 +299,9 @@ struct MatchSimulation {
     pictured: u64,
     /// The screen changed size, so the picture waiting for it is stale.
     resized: bool,
+    /// Remote seat bindings or bot control changed without changing viewport,
+    /// so the screen needs a new generation to take the rebuilt picture.
+    reconfigured: bool,
     /// The screen asked for a picture, if it has taken the last one.
     picture_requested: bool,
     /// The host paused, so the screen should show the latest tick.
@@ -323,6 +326,7 @@ impl MatchSimulation {
             controls: Vec::new(),
             viewport,
             resized: false,
+            reconfigured: false,
             picture_requested: false,
             paused: false,
             describe: false,
@@ -413,11 +417,11 @@ impl Simulation for MatchSimulation {
             } => {
                 self.scenario
                     .configure_remote_seats_inner(local_views, seat_labels);
-                self.resized = true;
+                self.reconfigured = true;
             }
             Command::HandSeatToBot(seat) => {
                 if self.scenario.hand_seat_to_bot_inner(seat) {
-                    self.resized = true;
+                    self.reconfigured = true;
                     self.describe = true;
                 }
             }
@@ -435,20 +439,23 @@ impl Simulation for MatchSimulation {
         let tick = self.scenario.sortie.state.tick();
         let ended = self.scenario.is_game_over() && !self.ended;
         self.ended |= ended;
-        // A picture of a tick the screen has not seen, which the host notices
-        // by its generation.
+        // A picture of a tick the screen has not seen, or of reconfigured
+        // seats/controllers, which the host notices by its generation.
+        let reconfigured = std::mem::take(&mut self.reconfigured);
         let new_tick = match after {
             Boundary::Update => taken || ended,
             Boundary::Commands => self.paused && self.pictured != tick,
         };
+        let new_picture = new_tick || reconfigured;
         self.paused = false;
         // A picture of the same tick, which the screen takes as it asks.
         let resized = std::mem::take(&mut self.resized);
         let requested = std::mem::take(&mut self.picture_requested);
         let guest_dirty = std::mem::take(&mut self.guest_views_dirty);
         let again = resized || (requested && taken);
-        let frames = (new_tick || again).then(|| self.picture(published));
-        let guest_frames = (!self.guest_targets.is_empty() && (new_tick || again || guest_dirty))
+        let frames = (new_picture || again).then(|| self.picture(published));
+        let guest_frames = (!self.guest_targets.is_empty()
+            && (new_picture || again || guest_dirty))
             .then(|| self.build_guest_frames());
         // A round ends once, so its result is read once.
         let result = ended.then(|| {
@@ -464,7 +471,7 @@ impl Simulation for MatchSimulation {
         if let Some(frames) = frames {
             published.frames = Some(frames);
             self.pictured = tick;
-            if new_tick {
+            if new_picture {
                 published.generation += 1;
             }
         }
@@ -1022,5 +1029,115 @@ mod tests {
         );
         scenario.set_realtime_paused(true);
         assert!(scenario.runtime_diagnostics().contains("match_tick=0\n"));
+    }
+
+    #[test]
+    fn paused_bot_takeover_advances_generation_so_host_and_guests_resume_rendering() {
+        let mut settings = Settings::default();
+        settings
+            .spacewars
+            .apply_match_mode(engine_common::SpacewarsMatchMode::TwoVsTwo);
+        settings.spacewars.player_1_controller = SpacewarsController::Human;
+        settings.spacewars.player_2_controller = SpacewarsController::Human;
+        settings.spacewars.player_3_controller = SpacewarsController::Human;
+        settings.spacewars.player_4_controller = SpacewarsController::ValueBot;
+        let roster = super::super::roster_from_settings(&settings.spacewars);
+        let state = SurfaceSortieScenario::init_material_match_roster(7, roster);
+        let base = with_seats(
+            state,
+            7,
+            &settings,
+            super::super::bot_seats(&settings),
+            true,
+            &MATCH_REGISTRATION,
+        );
+        let mut scenario = MatchWorkerClientScenario::spawn(base, VIEWPORT).unwrap();
+        scenario.worker().use_manual_pacing();
+        scenario.set_realtime_paused(false);
+
+        scenario.configure_remote_seats(
+            vec![0],
+            [
+                None,
+                Some("Guest1 · P1".into()),
+                Some("Guest2 · P1".into()),
+                None,
+            ],
+        );
+        let guest1 = GuestViewTarget {
+            guest_id: 1,
+            station: "Guest1".into(),
+            seats: vec![1],
+            viewport: (1024, 768),
+        };
+        let spectator = GuestViewTarget {
+            guest_id: 3,
+            station: "Guest2".into(),
+            seats: Vec::new(),
+            viewport: (1024, 768),
+        };
+
+        // Simulate host.rs's exact (generation, viewport) frame gating.
+        let mut presented_gen = None;
+        let present_if_new = |scenario: &mut MatchWorkerClientScenario,
+                              presented_gen: &mut Option<u64>,
+                              targets: &[GuestViewTarget]| {
+            let generation = scenario.simulation_worker_frame();
+            if generation != *presented_gen {
+                assert!(
+                    !scenario
+                        .render_frames(RenderBackend::Raster, VIEWPORT)
+                        .is_empty()
+                );
+                *presented_gen = generation;
+                scenario
+                    .render_guest_views(RenderBackend::Raster, targets)
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            }
+        };
+
+        present_if_new(&mut scenario, &mut presented_gen, &[guest1.clone()]);
+        scenario.worker().advance(10);
+        present_if_new(&mut scenario, &mut presented_gen, &[guest1.clone()]);
+
+        // Guest 2 drops: host pauses, takes the paused picture, hands seat 2 to
+        // a bot while still paused, then unpauses and Guest 2 rejoins as spectator.
+        scenario.set_realtime_paused(true);
+        present_if_new(&mut scenario, &mut presented_gen, &[guest1.clone()]);
+        let paused_gen = presented_gen.unwrap();
+
+        assert!(scenario.hand_seat_to_bot(2));
+        let takeover_gen = scenario.simulation_worker_frame().unwrap();
+        assert!(
+            takeover_gen > paused_gen,
+            "bot takeover must advance frame generation so host takes the rebuilt picture"
+        );
+        present_if_new(&mut scenario, &mut presented_gen, &[guest1.clone()]);
+
+        scenario.set_realtime_paused(false);
+        let targets = [guest1, spectator];
+        let mut spectator_frames = 0usize;
+        for _ in 0..10 {
+            scenario.worker().advance(1);
+            let before = presented_gen;
+            let views = present_if_new(&mut scenario, &mut presented_gen, &targets);
+            assert!(
+                presented_gen > before,
+                "host frame generation stalled after bot takeover"
+            );
+            if views
+                .iter()
+                .any(|(id, frames)| *id == 3 && frames.len() == 5)
+            {
+                spectator_frames += 1;
+            }
+        }
+        assert!(
+            spectator_frames >= 8,
+            "expected continuous spectator frames after rejoin, got {spectator_frames}"
+        );
+        scenario.shutdown_realtime();
     }
 }

@@ -1399,6 +1399,9 @@ pub(crate) fn install(
         let visible = w.get_stations_visible();
         if visible {
             let _ = roms_poll.borrow_mut().refresh();
+            if w.get_launcher_visible() {
+                w.set_remote_notice("".into());
+            }
         }
         if visible && worker.borrow().as_ref().is_none_or(Worker::stopped) {
             *worker.borrow_mut() = Some(Worker::start(dir.clone()));

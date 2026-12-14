@@ -455,6 +455,15 @@ impl RemoteHostBridge {
         input: &mut ClientInput,
         handoff: DisconnectHandoff,
     ) {
+        let host_name = self
+            .stations
+            .0
+            .borrow()
+            .as_ref()
+            .map(|w| w.snapshot().name)
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "Host".into());
+        let mut changed = false;
         for seat in handoff.seats {
             let _ = scenario.inner.hand_seat_to_bot(seat);
             self.remote_seats[seat] = None;
@@ -467,9 +476,24 @@ impl RemoteHostBridge {
                 .iter_mut()
                 .find(|s| usize::from(s.seat) == seat)
             {
+                summary.station = host_name.clone();
                 summary.is_bot = true;
                 summary.controller = "Bot".into();
+                changed = true;
             }
+        }
+        if changed
+            && let Some(host) = &self.broadcaster
+            && let Some(worker) = self.stations.0.borrow().as_ref()
+        {
+            worker.announce_remote(Some(HostAnnouncement {
+                session_id: host.session_id(),
+                tcp_port: host.tcp_port(),
+                scenario_id: self.scenario_id.clone(),
+                scenario_name: self.scenario_name.clone(),
+                seats: self.seat_summaries.clone(),
+                auto_join: false,
+            }));
         }
     }
 
