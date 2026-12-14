@@ -1570,7 +1570,7 @@ pub(crate) mod ids {
                 duck::planner::MAX_SURFACES,
                 explosion::MAX_EXPLOSION_CELLS,
                 meltdown::MAX_MELTDOWN_CELLS,
-                tanks::{MAX_LOOSE, MAX_PIECES, MAX_SURVIVOR_BODIES},
+                tanks::{MAX_BLOCKS, MAX_PIECES, MAX_SURVIVOR_BODIES},
             },
         };
 
@@ -1625,7 +1625,7 @@ pub(crate) mod ids {
         /// Tanks' digit compound, which shells burst on.
         pub(crate) const TANKS_DIGITS: Range<u64> = 6200..6201;
         /// The digit cells Tanks' shells have knocked loose.
-        pub(crate) const TANKS_CELLS: Range<u64> = 6201..6201 + MAX_LOOSE as u64;
+        pub(crate) const TANKS_CELLS: Range<u64> = 6400..6400 + MAX_BLOCKS as u64;
         /// The pieces Tanks' losers blow apart into.
         pub(crate) const TANKS_PIECES: Range<u64> = 6300..6300 + MAX_PIECES as u64;
         /// The losers' spacelings that get out, then their escape pods, by

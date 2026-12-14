@@ -15,6 +15,8 @@ use engine_rapier::world::{
 use scenario_scorched_earth::host::{Contact, ContactDiagnostics, Impact, SCENERY};
 use std::time::Duration;
 
+mod blocks;
+
 fn ready(aspect: f32, seed: u64, format: ClockTimeFormat) -> ClockState {
     let mut state = ClockScenario::init(
         ClockConfig {
@@ -255,7 +257,7 @@ fn entry_combat_and_departure_share_the_arena_and_keep_the_current_reading() {
 }
 
 #[test]
-fn the_tanks_contacts_are_priced_and_cost_them_nothing_in_a_fight() {
+fn the_tanks_ordinary_landings_and_driving_still_cost_them_nothing() {
     for (aspect, seed) in [(16.0 / 9.0, 6), (4.0 / 3.0, 13)] {
         let mut state = ready(aspect, seed, ClockTimeFormat::TwentyFourHour);
         state.preview_event(ClockEventKind::Tanks);
@@ -279,6 +281,16 @@ fn the_tanks_contacts_are_priced_and_cost_them_nothing_in_a_fight() {
             }
             stepped = event.duel.tick();
             for contact in event.duel.contacts() {
+                if contact
+                    .entities
+                    .iter()
+                    .any(|id| canonical::TANKS_CELLS.contains(&id.value()))
+                {
+                    // A loose cell can now hurt the tank. Check its own share.
+                    assert!(contact.unpriced.is_none(), "{aspect}: {contact:?}");
+                    assert!(contact.absorbed.iter().sum::<f32>() <= contact.energy);
+                    continue;
+                }
                 // Rock takes the work of a sprung tank's landings and driving.
                 assert_eq!(contact.absorbed, [0.0; 2], "{aspect}: {contact:?}");
                 match phase {
@@ -350,7 +362,7 @@ fn the_face_stops_shells_in_front_of_it_and_plotted_shots_clear_it() {
 }
 
 fn face_stops_shells(aspect: f32) {
-    let mut state = ready(aspect, 2, ClockTimeFormat::TwentyFourHour);
+    let mut state = ready(aspect, 5, ClockTimeFormat::TwentyFourHour);
     start_fighting(&mut state);
     assert_eq!(
         state.tanks_state().unwrap().cpu,
@@ -791,9 +803,8 @@ fn a_burst_knocks_loose_the_cells_beside_it_and_they_land_on_the_hills() {
             .filter(|surface| surface.source == SurfaceSource::Rigid)
             .count();
         assert_eq!(carried, loose.len(), "each block carries its surface");
-        // The blocks come to rest on the hills, where the duel's rays look
-        // straight through them to the ground beneath. A later burst may
-        // knock one about again, so each is judged the first time it rests.
+        // A duel ray meets the block itself. Only a second probe, excluding
+        // that block, sees what supports it. A later hit can move it again.
         let mut still = vec![0; loose.len()];
         let mut rested = vec![false; loose.len()];
         for _ in 0..600 {
@@ -814,17 +825,26 @@ fn a_burst_knocks_loose_the_cells_beside_it_and_they_land_on_the_hills() {
                     continue;
                 }
                 rested[index] = true;
+                let options = RayCastOptions {
+                    max_distance: 4.0 * layout.pitch,
+                    collision_groups: CollisionGroups {
+                        memberships: u32::MAX,
+                        filter: !SCENERY,
+                    },
+                    ..Default::default()
+                };
+                // Another block can be resting directly above it.
+                let stopped = world
+                    .cast_ray(motion.position, -Vec2::Y, options)
+                    .expect("a solid loose block");
+                assert_eq!(stopped.collider.entity, body.entity);
                 let ground = world
                     .cast_ray(
-                        motion.position + Vec2::Y * layout.pitch,
+                        motion.position,
                         -Vec2::Y,
                         RayCastOptions {
-                            max_distance: 4.0 * layout.pitch,
-                            collision_groups: CollisionGroups {
-                                memberships: u32::MAX,
-                                filter: !SCENERY,
-                            },
-                            ..Default::default()
+                            exclude_entity: Some(body.entity),
+                            ..options
                         },
                     )
                     .expect("ground under the block");
@@ -861,6 +881,14 @@ fn a_damaged_digit_re_forms_into_a_new_reading_from_where_its_cells_are() {
         .find(|slot| tanks(&state).damage.standing()[*slot].is_some())
         .expect("a damaged digit");
     let loose = tanks(&state).damage.blocks();
+    let bindings: Vec<_> = loose
+        .iter()
+        .map(|(_, body)| {
+            arena(&state)
+                .loading_binding(ColliderId::new(body.entity, ColliderRole::PRIMARY, 0))
+                .expect("a loose cell has a contact source")
+        })
+        .collect();
     let before = state.digit_surfaces();
     // The reading changes the damaged digit of 23:59.
     let mut digits = [2, 3, 5, 9];
@@ -880,6 +908,9 @@ fn a_damaged_digit_re_forms_into_a_new_reading_from_where_its_cells_are() {
     let world = state.arena.world().unwrap();
     for (_, body) in &loose {
         assert!(!world.contains_body(*body), "the blocks left the arena");
+    }
+    for binding in bindings {
+        assert!(!world.loading_region_is_live(binding.region));
     }
     // They start from where they lay and stood.
     let now = state.digit_surfaces();
@@ -958,7 +989,12 @@ fn every_loose_cell_rides_its_block_and_comes_home_before_the_tanks_leave() {
                 .count(),
         );
         if state.active_event.is_some() {
-            assert!(tanks(&state).damage.blocks().len() <= MAX_LOOSE);
+            let blocks = tanks(&state).damage.blocks();
+            assert!(blocks.len() <= MAX_BLOCKS);
+            let homes: usize = (0..DIGIT_SLOT_COUNT)
+                .map(|slot| tanks(&state).damage.loose_cells(slot).cells().count())
+                .sum();
+            assert!(homes <= MAX_LOOSE);
             for slot in 0..DIGIT_SLOT_COUNT {
                 assert!(
                     readable(&state, slot),
@@ -1774,7 +1810,13 @@ fn a_fight_cut_short_at_any_stage_of_a_survivor_leaves_nothing_behind() {
     for (ejection, ending, phases) in stages {
         // Each stage, then the empty pod going with the hills.
         for stage in 0..=phases.len() {
-            let (mut state, loser) = survival(5.0 / 3.0, 43, ejection, ending);
+            // A parting shot that ends in a jetpack hop.
+            let seed = if ending == Ending::PartingShot {
+                46
+            } else {
+                43
+            };
+            let (mut state, loser) = survival(5.0 / 3.0, seed, ejection, ending);
             if let Some(&phase) = phases.get(stage) {
                 until_phase(&mut state, loser, phase, 10 * 60);
                 for _ in 0..5 {
@@ -2485,7 +2527,7 @@ fn a_spaceling_the_parting_shell_knocks_over_gets_up_and_rises_out_of_view_on_it
     use survivor::{Ending, Phase};
     let (mut state, loser) = survival(
         16.0 / 9.0,
-        39,
+        256,
         survivor::Ejection::Thrown,
         Ending::PartingShot,
     );
@@ -2807,7 +2849,7 @@ fn win_for(slot: usize) -> ResultKind {
 #[test]
 fn a_spaceling_rebuilds_its_tank_from_its_dirt_and_the_fight_reopens_for_a_sudden_death() {
     use survivor::{Ending, Phase};
-    let (mut state, loser) = rebuilding(5.0 / 3.0, 2, false);
+    let (mut state, loser) = rebuilding(5.0 / 3.0, 5, false);
     let scale = tanks(&state).duel.placement().scale;
     let winner = 1 - loser;
     assert_eq!(survivor(&state, loser).drawn, Ending::Rebuild);
@@ -3467,7 +3509,7 @@ fn a_shell_in_flight_when_its_tank_is_destroyed_still_charges_the_other() {
         landed = impacts
             .iter()
             .find(|impact| impact.source.owner == owner && impact.source.id == shell)
-            .copied();
+            .cloned();
         if landed.is_some() {
             break;
         }

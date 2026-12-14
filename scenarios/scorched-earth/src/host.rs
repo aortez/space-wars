@@ -13,6 +13,7 @@
 //! binds their colliders and declares them through
 //! [`HostedDuel::finish_step_among`].
 use super::*;
+use engine_rapier::terrain::RadialImpulse;
 use engine_rapier::world::loading::charges::{ContactSurfaces, Unpriced};
 use engine_rapier::world::weapon::Recipients;
 use engine_rapier::world::{BodyMotion, CollisionGroups, RayHit, SurfaceDrive};
@@ -159,6 +160,21 @@ impl Placement {
         (point - self.origin) / self.scale
     }
 
+    /// The push on loose material at a shell's point of impact, in world
+    /// coordinates. A host can use it on its own loose bodies.
+    pub fn debris_impulse(&self, center: Vec2) -> RadialImpulse {
+        RadialImpulse {
+            center,
+            radius: (BLAST_RADIUS + 1.0) * self.scale,
+            speed: self.debris_speed(),
+        }
+    }
+
+    /// The speed limit for a burst's kick on loose material.
+    pub fn debris_speed(&self) -> f32 {
+        16.0 * self.scale
+    }
+
     pub(crate) fn drive_limit(&self) -> f32 {
         self.terrain_width as f32 * CELL_SIZE * 0.5 - 4.25
     }
@@ -197,7 +213,7 @@ pub struct ShotSource {
 /// One actual swept hard hit, published after native tank/terrain processing.
 /// Hosts can route it to resident material without repeating native damage.
 /// No target-specific HP rule is part of this interface.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Impact {
     pub source: ShotSource,
     pub collider: ColliderId,
@@ -215,6 +231,10 @@ pub struct Impact {
     /// than charged: the hit's, on terrain or any body that is not a tank,
     /// and the burst's shares on the host's bodies.
     pub unmodeled: f32,
+    /// Of `unmodeled`, the energy each host body declared as
+    /// `Recipient::Unmodeled` stopped, including any direct hit.
+    /// Each body's share can be spent independently, in Scorched's units.
+    pub intercepted: Vec<(BodyId, f32)>,
 }
 
 /// One new impact on a tank, as contact charges priced it after the step.
@@ -422,6 +442,13 @@ impl HostedDuel {
 
     pub fn set_firing(&mut self, enabled: bool) {
         self.duel.firing = enabled;
+    }
+
+    /// Allow the host's bound bodies in this range to chip the fixed hill
+    /// on impact. Off by default. Only the ground's share of a new contact
+    /// can release material, and the normal dirt and fragment limits apply.
+    pub fn set_ground_strikers(&mut self, entities: Range<u64>) {
+        self.duel.contacts.ground_strikers = entities;
     }
 
     /// Disable during entry/settling; both tanks remain physical passengers.

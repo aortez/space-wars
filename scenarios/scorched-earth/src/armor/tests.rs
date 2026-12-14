@@ -268,7 +268,7 @@ fn a_shell_stopped_by_terrain_reports_its_hit_without_charging_it() {
         }
     }
     assert_eq!(state.duel.impact_events.len(), 1);
-    let event = state.duel.impact_events[0];
+    let event = &state.duel.impact_events[0];
     assert_eq!(event.source.id, 500);
     assert!(event.unmodeled > 0.0);
     assert_eq!(event.absorbed, [0.0; 2]);

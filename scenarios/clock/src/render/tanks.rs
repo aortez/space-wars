@@ -17,6 +17,45 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 const EARTH: RenderColor = RenderColor::rgb(0.36, 0.27, 0.16);
 const GRAIN: RenderColor = RenderColor::rgb(0.69, 0.48, 0.25);
+
+/// A dark seam grows inward from the first strike. Its bends turn with
+/// the block and stay where they were as the next hit lengthens it.
+pub(super) fn cracks(
+    frame: &mut RenderFrame,
+    event: &TanksEvent,
+    layout: Layout,
+    palette: DigitPalette,
+) {
+    for (from, center, fraction) in event.cracks() {
+        let along = center - from;
+        let across = Vec2::new(-along.y, along.x);
+        let path = [
+            from,
+            from + along * 0.50 + across * 0.12,
+            center - across * 0.15,
+            center + along * 0.35 + across * 0.08,
+            center + along * 0.88,
+        ];
+        let width = (layout.pitch * 0.052 / layout.room_unit()).max(1.0);
+        for (i, pair) in path.windows(2).enumerate() {
+            let t = (4.0 * fraction - i as f32).min(1.0);
+            if t <= 0.0 {
+                break;
+            }
+            let a = pair[0];
+            let b = a + (pair[1] - a) * t;
+            frame.push_primitive(
+                ACTIVE_CELL_LAYER,
+                RenderPrimitive::Line(engine_common::RenderLine::new(
+                    RenderPoint::new(a.x, a.y),
+                    RenderPoint::new(b.x, b.y),
+                    Stroke::new(palette.unlit, width),
+                )),
+            );
+        }
+    }
+}
+
 pub(super) const TEAMS: [RenderColor; 2] = [
     RenderColor::rgb(0.35, 0.85, 0.68),
     RenderColor::rgb(0.98, 0.51, 0.27),

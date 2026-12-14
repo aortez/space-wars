@@ -174,12 +174,9 @@ impl Duel {
                     .map(|b| b.assembly.body()),
             )
             .collect();
-        RadialImpulse {
-            center: self.placement.point_to_world(point),
-            radius: (BLAST_RADIUS + 1.0) * self.placement.scale,
-            speed: 16.0 * self.placement.scale,
-        }
-        .apply(physics, bodies);
+        self.placement
+            .debris_impulse(self.placement.point_to_world(point))
+            .apply(physics, bodies);
         // Combat damage is independent of whether the bounded material pool
         // admitted this edit. Capacity cannot make a tank invulnerable.
         let push = cannon::BLAST.push.expect("the cannon's blast pushes");
@@ -256,6 +253,67 @@ impl Duel {
         if let Some(commit) = commit {
             self.register_yield(physics, commit);
         }
+    }
+
+    /// A falling host body chips only as much rock as the ground absorbed.
+    /// Keep shell queries on the solved geometry. If a shell already edited
+    /// this field or the whole transfer will not fit, discard the hit.
+    pub(super) fn chip_ground(
+        &mut self,
+        physics: &mut PhysicsWorld,
+        hit: armor::contacts::GroundImpact,
+    ) {
+        use engine_rapier::terrain::{ImpactFractureConfig, SlumpCommit};
+        let scale = self.placement.scale;
+        if !self.material_ids_available() {
+            return;
+        }
+        let capacity = MAX_TERRAIN_FRAGMENTS.saturating_sub(self.terrain.len() - 1);
+        let ground = self.placement.ground();
+        let field = self
+            .terrain
+            .iter_mut()
+            .find(|field| field.id == ground)
+            .unwrap();
+        if field.terrain.revision() != hit.revision {
+            return;
+        }
+        let cell = field.terrain.cell_size() / scale;
+        let cost = engine_material::ROCK.toughness
+            * cell
+            * cell
+            * engine_rapier::tank::ARMOR_SECTION.thickness;
+        let mut config = ImpactFractureConfig::default();
+        config.max_cells = config.max_cells.min((hit.work / cost) as usize);
+        if config.max_cells == 0 {
+            return;
+        }
+        let Ok(plan) =
+            PreparedRelease::impact_patch(&field.terrain, hit.contact, hit.speed, config)
+        else {
+            return;
+        };
+        if plan.grain_count() == 0
+            || !self.loose.can_admit(plan.grain_count())
+            || plan.fragment_count() > capacity
+        {
+            return;
+        }
+        let body = field.assembly.body();
+        let release = self
+            .loose
+            .commit(
+                physics,
+                TerrainBodyMut {
+                    terrain: &mut field.terrain,
+                    geometry: &mut field.geometry,
+                    assembly: &mut field.assembly,
+                },
+                plan,
+                &mut self.next_id,
+            )
+            .expect("pre-admitted ground impact");
+        self.register_yield(physics, SlumpCommit { body, release });
     }
 
     pub(super) fn fracture_banks(&mut self, physics: &mut PhysicsWorld) {

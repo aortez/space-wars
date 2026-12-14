@@ -2558,8 +2558,23 @@ body would, but the tanks' hulls and wheels never touch it, and none of the
 duel's rays meet it: shells' sweeps, support probes, drive checks and plotted
 trial shells pass through it. Bursts push only the duel's own grains and
 chunks, so they leave scenery where it lies, though it falls into a crater dug
-beneath it. Every other host body stays in the fight. Clock's loose digit cells
-are scenery.
+beneath it. Every other host body stays in the fight.
+
+Clock's fallen digit cells take part in the fight. A host that declares
+`Recipient::Unmodeled` circles gets each body's stopped energy in
+`Impact::intercepted`, part of the total in `unmodeled`. Only the struck
+body gets the direct hit. Each piece can spend its own share on the same
+push as loose dirt via `Placement::debris_impulse`. Clock puts the rest
+of a direct hit into a visible crack.
+
+A host can also call `set_ground_strikers` with the range of its bound
+bodies that can chip the fixed bank. This is off by default. The duel uses
+the strongest new impact by work on the ground above the shared 6 m/s
+threshold. The work buys at most 16 cells at the rock's toughness and the
+ground's thickness. The cut follows the contact inward using the same
+patch as a falling clump. Shells finish against the solved terrain first.
+If a shell changed the bank or the whole release cannot fit, the bank
+keeps its cells and the hit expires. Slumping and settling follow as usual.
 
 Clone `HostedDuel` together with its canonical world for a same-build replay
 checkpoint. `observe` retains the standalone diagnostic payload in duel-local

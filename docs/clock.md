@@ -1302,13 +1302,38 @@ colon and the AM/PM letters stop shells but never come loose. A digit gives up
 a cell only while every lit segment the cell is in keeps at least half its
 cells, and at most 12 cells lie loose at once, so the face still reads. Where a
 cell came loose the face draws a dim cell and holds no box, so later shells fly
-through the hole, and a plotting tank's trial shells can find it. Each loose
-cell is a block in the duel's [scenery](scorched-earth.md#host-owned-duel), as
-heavy as the dirt: the burst throws it onto the hills, where it comes to rest,
-and the tanks and shells pass through it. A block that falls out of view stops
-there. Each block carries its cell's digit surface. A damaged digit re-forms
-when its reading changes, and every cell still loose flies home over the 1.5 s
-after the result is latched, while the loser blows up and the winners beam up.
+through the hole, and a plotting tank's trial shells can find it.
+
+**Fallen cells** ([#712](https://github.com/aortez/space-wars/issues/712))
+are solid. A 3.2 m square block of rock, one metre deep, weighs 25.6 tonnes.
+It can roll downhill, support a wheel, pin a tank, hurt its armor on landing
+or shelter it from a shot. A trial shot and a fired one see the same moving
+square at the time of each trace. The burst sees its inscribed circle.
+Each piece in reach gets a push out of its own share of the burst.
+Only a direct hit adds the work left after that push to the crack. The dark
+line starts at the first strike and grows with that work. At a third of the
+shared cannon's payload the cell breaks into four squares of 6.4 tonnes
+each. How many hits that takes depends on where they land. A quarter
+can crack in turn. Its cut is half as long, so half as much work breaks
+it into four chips of 1.6 tonnes each. A chip can still stop a shot and
+strike a tank. It stays in one piece.
+
+A hard landing can chip the hill. The
+[hosted duel](scorched-earth.md#host-owned-duel) prices the contact once.
+Only the ground's share can loosen dirt, in one small patch at the contact.
+The block can then displace those grains and the bank can slump. A resting
+block doesn't keep digging. The Tanks event has dry hills. A separate test
+puts a released cell into a full pool with Rain's buoyancy forces and checks
+that it sinks.
+
+Up to 12 missing cells can occupy 192 bodies if all their quarters split.
+A block that falls out of view stops there. At each split, one piece
+carries the original surface and the other three get surfaces of their
+own. With the reading unchanged, the piece with the original surface
+grows back to a whole cell as the others merge away. A damaged
+digit re-forms when its reading changes. Every cell still loose flies home
+over the 1.5 s after the result is latched, while the loser blows up and
+the winners beam up.
 Cells that a winner's parting shell knocks loose lie for a second after it
 lands, then fly home the same way. Both follow Exploding digits' return: each
 cell starts from where it lies or stands, and none appears in its place. A
@@ -1335,12 +1360,31 @@ loser blows up too. A sudden death, below, ends the same way.
 The tanks' contacts charge their armor as a standalone duel's do
 ([Scorched Earth](scorched-earth.md#armor-and-contacts)): the event turns
 contact capture on in the arena's world before the duel moves in. On the
-hills' rock a sprung tank's landings and driving cost nothing. In 48 fights,
+hills' rock a sprung tank's ordinary landings and driving cost nothing.
+Before loose cells joined the fight, in 48 fights,
 24 seeds each at 16:9 and 4:3, the tanks' 4,487 impacts cost none of them
 anything, the fastest at 6.6 u/s in the duel's units, and 17 went unpriced
 ([qualification](design/material-qualification.md#clocks-tanks-event)).
-The face, the wrecks' pieces and the spacelings have no region, so the tanks'
-contacts with them are not priced.
+The standing face, the wrecks' pieces and the spacelings have no region,
+so the tanks' contacts with them are not priced.
+
+On the workstation, 48 fights at a fixed 23:59:58 (seeds 0–11 at 4:3,
+5:3, 16:9 and 3:5) knocked loose 111 cells. They and their pieces stopped
+83 later shots. Of 122 new contacts with tanks, all were priced and 34
+took armor. Three fights went to time, up from none with the old scenery
+rule. All 48 paired outcomes matched, including seven fights in which
+neither tank survived. The original Pi measurements below cover contact
+capture before this change. Timing the extra bodies on a Pi remains open.
+
+Extending the same check to seeds 0–59 gave 240 fights. Letting quarters
+break reduced the number that went to time from 19 to 16. Cover can still
+decide a fight. At 16:9 on seeds 32 and 38, both tanks kept over 99 health.
+
+To see the pieces in play, use seed 2 at 5:3, 24-hour time fixed at
+23:59:58 and automatic events off. Preview Tanks. Two cells break apart
+at ticks 1,633 and 2,254. A quarter breaks into chips at tick 2,858.
+A falling cell hits the left tank at tick 3,237, costing it 4.1 health.
+The pieces start home at tick 3,872.
 
 On the Pi (`sw-picade`, kiosk running, load 2 to 3), over 12 fights at each
 shape, capture and pricing add about 0.1 ms to Clock's step in a fight, 5%:
@@ -1352,9 +1396,9 @@ Each loser in view blows apart where it stands. A flash and a fireball burst
 from its hull, and the blast throws its turret up, spinning, its wheels off
 their springs and away to either side, and its hull, torn across in two or
 three pieces, up and outward. Each piece is a body of its own that lands on
-the hills, the dirt and the floor, and can strike the winner. The pieces pass
-one another. They pass the loose digit cells, as the tanks do, and the face,
-as the dirt and the tanks do, though none flies near it. Each piece cools from
+the hills, the dirt and the floor, and can strike the winner or a loose
+digit cell. The pieces pass through one another and the standing face.
+Each piece cools from
 white-hot through orange and red to char over 1.5 s, trailing smoke, while a
 plume rises from the wreck, leaning with the wind, and spreads and thins over
 about 4.5 s. Once a piece has cooled and lain still for a quarter of a second,
@@ -1874,7 +1918,8 @@ more at 5:3 in 12-hour time:
   at 4:3, 5:3 and 16:9, 1.4 ms in portrait and 1.8 ms at 4:1. The slowest
   tick was 8.2 ms, at 4:1.
 
-The same survey, run again with cells coming loose, found:
+The same survey ran again when loose cells were still scenery, before
+[#712](https://github.com/aortez/space-wars/issues/712).
 
 - Between 33% and 45% of the shells that burst on the face knocked nothing
   loose: they burst where a segment had already lost half its cells. The rest
@@ -2046,15 +2091,17 @@ engine-client tanks_spacelings_stow_away_or_surrender` regenerates all ten.
 | 1024×768 | ![The right tank's shell arcing over the valley and bursting where the left tank's spaceling stood, the spaceling standing clear of it](screenshots/clock/tanks-1024x768-parting-shot.png) | ![The left tank's spaceling running off the left side of the battlefield, the right tank's barrel still raised along its arc](screenshots/clock/tanks-1024x768-parting-escape.png) | ![The spaceling facing the winner as it fires, running clear, standing clear as the shell comes down and bursts where it stood, then running away over the hills](screenshots/clock/tanks-1024x768-parting-zoom.png) |
 | 800×480 | ![The right tank's shell arcing over the valley and bursting where the left tank's spaceling stood, the spaceling standing clear of it](screenshots/clock/tanks-800x480-parting-shot.png) | ![The left tank's spaceling rising past the face on its jetpack, trailing smoke](screenshots/clock/tanks-800x480-parting-escape.png) | ![The spaceling facing the winner as it fires, running clear, standing clear as the shell comes down and bursts where it stood, then rising on its jetpack](screenshots/clock/tanks-800x480-parting-zoom.png) |
 
-Seed 18182 throws the loser's spaceling clear, and the winner takes a parting
-shot at it, at both sizes. Each first picture keeps the shell's whole flight as
-a trail. At 4:3 the spaceling runs off the side; at 5:3 the side lies farther
-off, and it rises out of view on its jetpack. The escape shows it a fifth of a
-second before it leaves the view. Each strip shows the spaceling as the winner
-fires, a quarter of a second into its dodge, the shell a fifteenth of a second
-before it lands and the burst as long after, then the spaceling half a second
-into its escape. The frames at the shell are centered halfway between where the
-spaceling stood and where it is; the others on the spaceling.
+These pictures show seed 18182 before fallen cells joined the fight. Use
+seed 12454 to see both escapes now. The loser's spaceling is thrown clear
+and the winner takes a parting shot at it. Each first picture keeps the
+shell's whole flight as a trail. At 4:3 the spaceling runs off the side.
+At 5:3 the side lies farther off and it rises out of view on its jetpack.
+The escape shows it a fifth of a second before it leaves the view. Each
+strip shows the spaceling as the winner fires, a quarter of a second into
+its dodge, the shell a fifteenth of a second before it lands and the burst
+as long after, then the spaceling half a second into its escape. The two
+frames around the burst are centered halfway between the spaceling's old
+and new positions. The other frames follow the spaceling.
 `SPACEWARS_TANKS_ARTIFACTS=<dir> cargo test --locked --profile ci -p
 engine-client tanks_the_winner_takes_a_parting_shot` regenerates all six.
 
@@ -2369,9 +2416,10 @@ runs.
 | 1024×768 | ![The visitor lifts out of the runoff and lands on a dry ledge](screenshots/clock/tanks-1024x768-stranded-runoff-zoom.png) |
 | 800×480 | ![The same flight on the smaller screen](screenshots/clock/tanks-800x480-stranded-runoff-zoom.png) |
 
-To repeat the visit, use seed 9715, Classic digits, steady lamps, automatic
-events off and a fixed reading of 08:08:50. Preview Tanks, let it end and
-wait three seconds before previewing Rain. Regenerate the strips with
+To repeat the visit, use seed 9715 at 1024×768 or 16492 at 800×480, Classic
+digits, steady lamps, automatic events off and a fixed reading of 08:08:50.
+Preview Tanks, let it end and wait three seconds before previewing Rain.
+Regenerate the strips with
 `SPACEWARS_TANKS_ARTIFACTS=<dir> cargo test --locked --profile ci -p engine-client
 --bin engine-client tanks_a_stranded_spaceling_moves_out_of_the_runoff`.
 
