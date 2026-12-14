@@ -113,6 +113,7 @@ pub(crate) fn activate(window: &MainWindow, control_id: &str) -> bool {
         control_id,
         window.get_scenario_benchmark_available(),
         window.get_launcher_scenario() == "spacewars",
+        window.get_launcher_match_seat_count() as usize,
     ) else {
         return false;
     };
@@ -149,13 +150,24 @@ pub(crate) fn activate(window: &MainWindow, control_id: &str) -> bool {
 
 #[cfg(test)]
 pub(crate) fn supports(control_id: &str, benchmark_available: bool) -> bool {
-    activation_target(control_id, benchmark_available, false).is_some()
+    activation_target(control_id, benchmark_available, false, 2).is_some()
+        || activation_target(control_id, benchmark_available, true, 4).is_some()
+}
+
+#[cfg(test)]
+pub(crate) fn supports_for_seats(
+    control_id: &str,
+    benchmark_available: bool,
+    match_seat_count: usize,
+) -> bool {
+    activation_target(control_id, benchmark_available, true, match_seat_count).is_some()
 }
 
 fn activation_target(
     control_id: &str,
     benchmark_available: bool,
     material_match: bool,
+    match_seat_count: usize,
 ) -> Option<ActivationTarget> {
     if let Some(index) = [
         "clock.fonts.select.classic",
@@ -272,12 +284,16 @@ fn activation_target(
         "game-over.play-again" => game_over(0),
         "game-over.new-match" => game_over(1),
         "game-over.return-to-launcher" => game_over(if material_match { 2 } else { 1 }),
-        _ => return launcher_setting_target(control_id),
+        _ => return launcher_setting_target(control_id, material_match, match_seat_count),
     };
     Some(target)
 }
 
-fn launcher_setting_target(control_id: &str) -> Option<ActivationTarget> {
+fn launcher_setting_target(
+    control_id: &str,
+    material_match: bool,
+    match_seat_count: usize,
+) -> Option<ActivationTarget> {
     let (setting_id, action) = control_id
         .strip_suffix(".previous")
         .map(|id| (id, UiAction::Left))
@@ -286,35 +302,34 @@ fn launcher_setting_target(control_id: &str) -> Option<ActivationTarget> {
                 .strip_suffix(".next")
                 .map(|id| (id, UiAction::Right))
         })?;
+    if material_match
+        && let Some(index) = crate::ui_inventory::material_match_setting_ids(match_seat_count)
+            .iter()
+            .position(|&id| id == setting_id)
+    {
+        return Some(launcher_settings(Some(index as i32), action));
+    }
     let focus_index = match setting_id {
         "launcher.settings.renderer" | "launcher.settings.nes.cartridge" => 0,
         "launcher.settings.raster-scale" | "launcher.settings.nes.peer" => 1,
         "launcher.settings.spacewars.preset"
-        | "launcher.settings.match.player-1"
         | "launcher.settings.travel.asteroid-interval"
         | "launcher.settings.combat.break-interval"
         | "launcher.settings.expedition.players"
         | "launcher.settings.pizza.desired-balls" => 2,
         "launcher.settings.spacewars.planets"
-        | "launcher.settings.match.player-2"
         | "launcher.settings.travel.asteroid-strength"
         | "launcher.settings.combat.break-duration"
         | "launcher.settings.pizza.spawn-rate" => 3,
         "launcher.settings.pizza.automatic-events"
         | "launcher.settings.travel.loose-dirt"
         | "launcher.settings.spacewars.asteroids"
-        | "launcher.settings.match.break-interval"
         | "launcher.settings.combat.mission" => 4,
         "launcher.settings.pizza.live-ball-limit"
         | "launcher.settings.spacewars.player-health"
-        | "launcher.settings.match.break-duration"
         | "launcher.settings.combat.asteroid-interval" => 5,
-        "launcher.settings.spacewars.player-2"
-        | "launcher.settings.combat.asteroid-strength"
-        | "launcher.settings.match.asteroid-interval" => 6,
-        "launcher.settings.combat.loose-dirt" | "launcher.settings.match.asteroid-strength" => 7,
-        "launcher.settings.match.length" => 8,
-        "launcher.settings.match.loose-dirt" => 9,
+        "launcher.settings.spacewars.player-2" | "launcher.settings.combat.asteroid-strength" => 6,
+        "launcher.settings.combat.loose-dirt" => 7,
         _ => return None,
     };
     Some(launcher_settings(Some(focus_index), action))
@@ -369,19 +384,19 @@ mod tests {
     #[test]
     fn pause_targets_account_for_the_optional_benchmark() {
         assert_eq!(
-            activation_target("pause.controls", true, false),
+            activation_target("pause.controls", true, false, 2),
             Some(pause_main(3))
         );
         assert_eq!(
-            activation_target("pause.controls", false, false),
+            activation_target("pause.controls", false, false, 2),
             Some(pause_main(2))
         );
         assert_eq!(
-            activation_target("pause.return-to-launcher", true, false),
+            activation_target("pause.return-to-launcher", true, false, 2),
             Some(pause_main(4))
         );
         assert_eq!(
-            activation_target("pause.return-to-launcher", false, false),
+            activation_target("pause.return-to-launcher", false, false, 2),
             Some(pause_main(3))
         );
     }
@@ -392,17 +407,46 @@ mod tests {
             activation_target(
                 "launcher.settings.spacewars.player-health.previous",
                 false,
-                false
+                false,
+                2
             ),
             Some(launcher_settings(Some(5), UiAction::Left))
         );
         assert_eq!(
-            activation_target("launcher.settings.pizza.spawn-rate.next", false, false),
+            activation_target("launcher.settings.pizza.spawn-rate.next", false, false, 2),
             Some(launcher_settings(Some(3), UiAction::Right))
         );
         assert_eq!(
-            activation_target("launcher.settings.unknown.next", false, false),
+            activation_target("launcher.settings.unknown.next", false, false, 2),
             None
+        );
+    }
+
+    #[test]
+    fn material_match_targets_follow_the_active_seat_count() {
+        assert_eq!(
+            activation_target("launcher.settings.match.mode.next", false, true, 2),
+            Some(launcher_settings(Some(2), UiAction::Right))
+        );
+        assert_eq!(
+            activation_target("launcher.settings.match.player-3.next", false, true, 2),
+            None
+        );
+        assert_eq!(
+            activation_target("launcher.settings.match.player-3.next", false, true, 3),
+            Some(launcher_settings(Some(7), UiAction::Right))
+        );
+        assert_eq!(
+            activation_target("launcher.settings.match.side-3.previous", false, true, 3),
+            Some(launcher_settings(Some(8), UiAction::Left))
+        );
+        assert_eq!(
+            activation_target("launcher.settings.match.player-4.next", false, true, 4),
+            Some(launcher_settings(Some(9), UiAction::Right))
+        );
+        assert_eq!(
+            activation_target("launcher.settings.match.side-4.next", false, true, 4),
+            Some(launcher_settings(Some(10), UiAction::Right))
         );
     }
 }

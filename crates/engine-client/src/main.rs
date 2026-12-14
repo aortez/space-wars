@@ -1014,6 +1014,18 @@ fn show_launcher(
     window.set_launcher_p2_controller(SharedString::from(spacewars_controller_label(
         setup.player_2_controller,
     )));
+    window.set_launcher_p3_controller(SharedString::from(spacewars_controller_label(
+        setup.player_3_controller,
+    )));
+    window.set_launcher_p4_controller(SharedString::from(spacewars_controller_label(
+        setup.player_4_controller,
+    )));
+    window.set_launcher_match_seat_count(i32::from(setup.seat_count));
+    window.set_launcher_match_mode(SharedString::from(setup.match_mode_label()));
+    window.set_launcher_p1_side(SharedString::from(side_label(setup.side(0))));
+    window.set_launcher_p2_side(SharedString::from(side_label(setup.side(1))));
+    window.set_launcher_p3_side(SharedString::from(side_label(setup.side(2))));
+    window.set_launcher_p4_side(SharedString::from(side_label(setup.side(3))));
     let pizza = settings.pizza.normalized();
     window.set_launcher_pizza_automatic_events(pizza.automatic_events);
     window.set_launcher_pizza_live_ball_limit_text(pizza.live_ball_limit.to_string().into());
@@ -1814,14 +1826,21 @@ fn cycle_launcher_scenario(window: &MainWindow, delta: i32) {
 }
 
 fn launcher_settings_item_count(window: &MainWindow) -> i32 {
-    launcher_settings_item_count_for(window.get_launcher_scenario().as_str())
+    let scenario = window.get_launcher_scenario();
+    if scenario.as_str() == "spacewars" {
+        return ui_inventory::material_match_setting_ids(
+            window.get_launcher_match_seat_count().clamp(2, 4) as usize,
+        )
+        .len() as i32;
+    }
+    launcher_settings_item_count_for(scenario.as_str())
 }
 
 /// Confirm leaves the settings page on the final index, so this count decides
 /// where Back sits. The focus order in `ui_inventory` has to agree with it.
 pub(crate) fn launcher_settings_item_count_for(scenario: &str) -> i32 {
     match scenario {
-        "spacewars" => 11,
+        "spacewars" => ui_inventory::material_match_setting_ids(2).len() as i32,
         "spacewars-classic" => 8,
         "pizza" => 7,
         "spacewars-terrain-combat" | "spacewars-terrain-duel" => 9,
@@ -1863,7 +1882,6 @@ fn adjust_launcher_setting(window: &MainWindow, delta: i32) {
     }
 
     let loose_focus = match window.get_launcher_scenario().as_str() {
-        "spacewars" => Some(9),
         "spacewars-terrain-combat" | "spacewars-terrain-duel" => Some(7),
         "spacewars-terrain-travel"
         | "spacewars-terrain-travel-duel"
@@ -2016,6 +2034,44 @@ fn parse_remote_seat_label(label: &str) -> Option<host::RemoteSeatSpec> {
     })
 }
 
+fn side_label(side: u8) -> &'static str {
+    match side {
+        1 => "Side 1",
+        2 => "Side 2",
+        3 => "Side 3",
+        _ => "Side 4",
+    }
+}
+
+fn parse_side_label(label: &str) -> u8 {
+    match label.trim() {
+        "Side 1" => 1,
+        "Side 2" => 2,
+        "Side 3" => 3,
+        "Side 4" => 4,
+        _ => 1,
+    }
+}
+
+fn sync_match_mode_from_sides(window: &MainWindow) {
+    let mut probe = SpacewarsSettings {
+        seat_count: window.get_launcher_match_seat_count().clamp(2, 4) as u8,
+        seat_sides: [
+            parse_side_label(window.get_launcher_p1_side().as_str()),
+            parse_side_label(window.get_launcher_p2_side().as_str()),
+            parse_side_label(window.get_launcher_p3_side().as_str()),
+            parse_side_label(window.get_launcher_p4_side().as_str()),
+        ],
+        ..SpacewarsSettings::default()
+    };
+    probe = probe.normalized();
+    window.set_launcher_p1_side(SharedString::from(side_label(probe.side(0))));
+    window.set_launcher_p2_side(SharedString::from(side_label(probe.side(1))));
+    window.set_launcher_p3_side(SharedString::from(side_label(probe.side(2))));
+    window.set_launcher_p4_side(SharedString::from(side_label(probe.side(3))));
+    window.set_launcher_match_mode(SharedString::from(probe.match_mode_label()));
+}
+
 fn adjust_material_match_launcher_setting(window: &MainWindow, focus: i32, delta: i32) {
     let base = [
         "human",
@@ -2026,8 +2082,47 @@ fn adjust_material_match_launcher_setting(window: &MainWindow, focus: i32, delta
         "recovery v1",
         "learned flight v1",
     ];
-    match focus {
-        2 => {
+    let bot_only = [
+        "legacy bot",
+        "planner bot",
+        "mission v12",
+        "value v13",
+        "recovery v1",
+        "learned flight v1",
+    ];
+    let seat_count = window.get_launcher_match_seat_count().clamp(2, 4) as usize;
+    let Some(&control_id) =
+        ui_inventory::material_match_setting_ids(seat_count).get(focus as usize)
+    else {
+        return;
+    };
+    match control_id {
+        "launcher.settings.match.mode" => {
+            let modes: [&str; 4] = engine_common::SpacewarsMatchMode::ALL.map(|m| m.label());
+            let next_label = cycle_label(window.get_launcher_match_mode().as_str(), &modes, delta);
+            let mode = engine_common::SpacewarsMatchMode::from_label(next_label)
+                .unwrap_or(engine_common::SpacewarsMatchMode::OneVsOne);
+            let mut probe = SpacewarsSettings::default();
+            probe.apply_match_mode(mode);
+            window.set_launcher_match_seat_count(i32::from(probe.seat_count));
+            window.set_launcher_match_mode(SharedString::from(probe.match_mode_label()));
+            window.set_launcher_p1_side(SharedString::from(side_label(probe.side(0))));
+            window.set_launcher_p2_side(SharedString::from(side_label(probe.side(1))));
+            window.set_launcher_p3_side(SharedString::from(side_label(probe.side(2))));
+            window.set_launcher_p4_side(SharedString::from(side_label(probe.side(3))));
+            // Keep explicit custom lengths (15 min / Unlimited), while updating
+            // mode-default clocks to match the #885 per-seat defaults.
+            let current_len = window.get_launcher_match_length();
+            if matches!(current_len.as_str(), "5 min" | "6 min" | "10 min") {
+                let default_len = match probe.seat_count {
+                    2 => "10 min",
+                    3 => "6 min",
+                    _ => "5 min",
+                };
+                window.set_launcher_match_length(SharedString::from(default_len));
+            }
+        }
+        "launcher.settings.match.player-1" => {
             let choices = seat_controller_choices(window, &base);
             window.set_launcher_p1_controller(SharedString::from(cycle_owned_label(
                 window.get_launcher_p1_controller().as_str(),
@@ -2035,7 +2130,7 @@ fn adjust_material_match_launcher_setting(window: &MainWindow, focus: i32, delta
                 delta,
             )));
         }
-        3 => {
+        "launcher.settings.match.player-2" => {
             let choices = seat_controller_choices(window, &base);
             window.set_launcher_p2_controller(SharedString::from(cycle_owned_label(
                 window.get_launcher_p2_controller().as_str(),
@@ -2043,34 +2138,102 @@ fn adjust_material_match_launcher_setting(window: &MainWindow, focus: i32, delta
                 delta,
             )));
         }
-        4 => window.set_launcher_combat_break_interval(SharedString::from(cycle_label(
-            window.get_launcher_combat_break_interval().as_str(),
-            &["Off", "8", "15", "30"],
-            delta,
-        ))),
-        5 => window.set_launcher_combat_break_duration(SharedString::from(cycle_label(
-            window.get_launcher_combat_break_duration().as_str(),
-            &["2", "4", "6", "8"],
-            delta,
-        ))),
-        6 => window.set_launcher_combat_asteroid_interval(SharedString::from(cycle_label(
-            window.get_launcher_combat_asteroid_interval().as_str(),
-            &["Off", "8", "3", "1"],
-            delta,
-        ))),
-        7 => window.set_launcher_combat_asteroid_strength(SharedString::from(cycle_label(
-            window.get_launcher_combat_asteroid_strength().as_str(),
-            &["Light", "Mixed", "Heavy"],
-            delta,
-        ))),
-        8 => window.set_launcher_match_length(
+        "launcher.settings.match.player-3" => {
+            let choices = seat_controller_choices(window, &bot_only);
+            window.set_launcher_p3_controller(SharedString::from(cycle_owned_label(
+                window.get_launcher_p3_controller().as_str(),
+                &choices,
+                delta,
+            )));
+        }
+        "launcher.settings.match.player-4" => {
+            let choices = seat_controller_choices(window, &bot_only);
+            window.set_launcher_p4_controller(SharedString::from(cycle_owned_label(
+                window.get_launcher_p4_controller().as_str(),
+                &choices,
+                delta,
+            )));
+        }
+        "launcher.settings.match.side-1"
+        | "launcher.settings.match.side-2"
+        | "launcher.settings.match.side-3"
+        | "launcher.settings.match.side-4" => {
+            let seat = match control_id {
+                "launcher.settings.match.side-1" => 0,
+                "launcher.settings.match.side-2" => 1,
+                "launcher.settings.match.side-3" => 2,
+                _ => 3,
+            };
+            let mut sides = [
+                parse_side_label(window.get_launcher_p1_side().as_str()),
+                parse_side_label(window.get_launcher_p2_side().as_str()),
+                parse_side_label(window.get_launcher_p3_side().as_str()),
+                parse_side_label(window.get_launcher_p4_side().as_str()),
+            ];
+            let labels = ["Side 1", "Side 2", "Side 3", "Side 4"];
+            let mut next = parse_side_label(cycle_label(side_label(sides[seat]), &labels, delta));
+            sides[seat] = next;
+            if sides[..seat_count].iter().all(|&s| s == next) {
+                next = parse_side_label(cycle_label(side_label(next), &labels, delta));
+                sides[seat] = next;
+            }
+            match seat {
+                0 => window.set_launcher_p1_side(SharedString::from(side_label(next))),
+                1 => window.set_launcher_p2_side(SharedString::from(side_label(next))),
+                2 => window.set_launcher_p3_side(SharedString::from(side_label(next))),
+                _ => window.set_launcher_p4_side(SharedString::from(side_label(next))),
+            }
+            sync_match_mode_from_sides(window);
+        }
+        "launcher.settings.match.break-interval" => {
+            window.set_launcher_combat_break_interval(SharedString::from(cycle_label(
+                window.get_launcher_combat_break_interval().as_str(),
+                &["Off", "8", "15", "30"],
+                delta,
+            )))
+        }
+        "launcher.settings.match.break-duration" => {
+            window.set_launcher_combat_break_duration(SharedString::from(cycle_label(
+                window.get_launcher_combat_break_duration().as_str(),
+                &["2", "4", "6", "8"],
+                delta,
+            )))
+        }
+        "launcher.settings.match.asteroid-interval" => window
+            .set_launcher_combat_asteroid_interval(SharedString::from(cycle_label(
+                window.get_launcher_combat_asteroid_interval().as_str(),
+                &["Off", "8", "3", "1"],
+                delta,
+            ))),
+        "launcher.settings.match.asteroid-strength" => window
+            .set_launcher_combat_asteroid_strength(SharedString::from(cycle_label(
+                window.get_launcher_combat_asteroid_strength().as_str(),
+                &["Light", "Mixed", "Heavy"],
+                delta,
+            ))),
+        "launcher.settings.match.length" => window.set_launcher_match_length(
             cycle_label(
                 window.get_launcher_match_length().as_str(),
-                &["5 min", "10 min", "15 min", "Unlimited"],
+                &["5 min", "6 min", "10 min", "15 min", "Unlimited"],
                 delta,
             )
             .into(),
         ),
+        "launcher.settings.match.loose-dirt" => {
+            let current = if window.get_launcher_loose_dirt() {
+                window.get_launcher_dirt_mode()
+            } else {
+                "Off".into()
+            };
+            let labels: Vec<_> = std::iter::once("Off")
+                .chain(engine_common::DirtMode::ALL.map(|mode| mode.label()))
+                .collect();
+            let next = cycle_label(current.as_str(), &labels, delta);
+            window.set_launcher_loose_dirt(next != "Off");
+            if next != "Off" {
+                window.set_launcher_dirt_mode(next.into());
+            }
+        }
         _ => {}
     }
 }
@@ -2491,6 +2654,18 @@ fn set_spacewars_setup_fields(window: &MainWindow, setup: &SpacewarsSettings) {
     window.set_launcher_p2_controller(SharedString::from(spacewars_controller_label(
         setup.player_2_controller,
     )));
+    window.set_launcher_p3_controller(SharedString::from(spacewars_controller_label(
+        setup.player_3_controller,
+    )));
+    window.set_launcher_p4_controller(SharedString::from(spacewars_controller_label(
+        setup.player_4_controller,
+    )));
+    window.set_launcher_match_seat_count(i32::from(setup.seat_count));
+    window.set_launcher_match_mode(SharedString::from(setup.match_mode_label()));
+    window.set_launcher_p1_side(SharedString::from(side_label(setup.side(0))));
+    window.set_launcher_p2_side(SharedString::from(side_label(setup.side(1))));
+    window.set_launcher_p3_side(SharedString::from(side_label(setup.side(2))));
+    window.set_launcher_p4_side(SharedString::from(side_label(setup.side(3))));
     window.set_launcher_p1_zoom_text(SharedString::from(format_float_setting(
         setup.player_1_view_height,
     )));
@@ -2512,9 +2687,14 @@ fn spacewars_preset_from_label(label: &str) -> Result<Option<SpacewarsSettings>,
 
 fn preset_label_for_setup(setup: &SpacewarsSettings) -> &'static str {
     let mut setup = setup.normalized();
-    // Controller selection is orthogonal to the world/gameplay preset.
-    setup.player_1_controller = SpacewarsController::Human;
-    setup.player_2_controller = SpacewarsController::Human;
+    // Controller and multi-seat match selection are orthogonal to classic presets.
+    let defaults = SpacewarsSettings::default();
+    setup.player_1_controller = defaults.player_1_controller;
+    setup.player_2_controller = defaults.player_2_controller;
+    setup.player_3_controller = defaults.player_3_controller;
+    setup.player_4_controller = defaults.player_4_controller;
+    setup.seat_count = defaults.seat_count;
+    setup.seat_sides = defaults.seat_sides;
     if setup == original_spacewars_preset() {
         PRESET_ORIGINAL
     } else if setup == small_duel_spacewars_preset() {
@@ -2585,8 +2765,12 @@ fn launcher_selections_from_window(
             let mut setup = current_settings.spacewars.clone();
             let p1_label = window.get_launcher_p1_controller();
             let p2_label = window.get_launcher_p2_controller();
+            let p3_label = window.get_launcher_p3_controller();
+            let p4_label = window.get_launcher_p4_controller();
             let remote_p1 = parse_remote_seat_label(p1_label.as_str());
             let remote_p2 = parse_remote_seat_label(p2_label.as_str());
+            let remote_p3 = parse_remote_seat_label(p3_label.as_str());
+            let remote_p4 = parse_remote_seat_label(p4_label.as_str());
             setup.player_1_controller = if remote_p1.is_some() {
                 SpacewarsController::Human
             } else {
@@ -2597,6 +2781,24 @@ fn launcher_selections_from_window(
             } else {
                 spacewars_controller_from_label(p2_label.as_str())?
             };
+            setup.player_3_controller = if remote_p3.is_some() {
+                SpacewarsController::Human
+            } else {
+                spacewars_controller_from_label(p3_label.as_str())?
+            };
+            setup.player_4_controller = if remote_p4.is_some() {
+                SpacewarsController::Human
+            } else {
+                spacewars_controller_from_label(p4_label.as_str())?
+            };
+            setup.seat_count = window.get_launcher_match_seat_count().clamp(2, 4) as u8;
+            setup.seat_sides = [
+                parse_side_label(window.get_launcher_p1_side().as_str()),
+                parse_side_label(window.get_launcher_p2_side().as_str()),
+                parse_side_label(window.get_launcher_p3_side().as_str()),
+                parse_side_label(window.get_launcher_p4_side().as_str()),
+            ];
+            setup = setup.normalized();
             (
                 current_settings.clock,
                 setup,
@@ -2848,6 +3050,7 @@ fn spacewars_setup_from_values(
         )?,
         player_1_controller: SpacewarsController::Human,
         player_2_controller: SpacewarsController::Human,
+        ..SpacewarsSettings::default()
     };
 
     Ok(setup.normalized())
@@ -4415,7 +4618,7 @@ mod tests {
         let window = MainWindow::new().unwrap();
         // The same row in match, combat and travel must cycle in both directions.
         for (scenario, focus) in [
-            ("spacewars", 9),
+            ("spacewars", 10),
             ("spacewars-terrain-combat", 7),
             ("spacewars-terrain-travel", 4),
         ] {
@@ -4598,6 +4801,7 @@ mod tests {
                 player_2_view_height: 640.0,
                 player_1_controller: SpacewarsController::RuleBot,
                 player_2_controller: SpacewarsController::RuleBot,
+                ..SpacewarsSettings::default()
             },
             pizza: PizzaSettings {
                 live_ball_limit: 500,
@@ -4692,6 +4896,7 @@ mod tests {
             player_2_view_height: 640.0,
             player_1_controller: SpacewarsController::Human,
             player_2_controller: SpacewarsController::RuleBot,
+            ..SpacewarsSettings::default()
         };
 
         let config = spacewars_config_from_settings(&settings);

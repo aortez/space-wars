@@ -30,20 +30,32 @@ pub(crate) fn publish(window: &MainWindow, view: &View) {
     };
     window.set_stations_remote_guests(ModelRc::new(VecModel::from(guest_names.clone())));
     // Reset any stale remote seat choice in the launcher if its guest left.
-    for (current, setter) in [
+    for (current, fallback, setter) in [
         (
             window.get_launcher_p1_controller().to_string(),
+            "human",
             MainWindow::set_launcher_p1_controller as fn(&MainWindow, slint::SharedString),
         ),
         (
             window.get_launcher_p2_controller().to_string(),
+            "human",
             MainWindow::set_launcher_p2_controller as fn(&MainWindow, slint::SharedString),
+        ),
+        (
+            window.get_launcher_p3_controller().to_string(),
+            "value v13",
+            MainWindow::set_launcher_p3_controller as fn(&MainWindow, slint::SharedString),
+        ),
+        (
+            window.get_launcher_p4_controller().to_string(),
+            "value v13",
+            MainWindow::set_launcher_p4_controller as fn(&MainWindow, slint::SharedString),
         ),
     ] {
         if let Some((station, _)) = current.split_once(" · P")
             && !guest_names.iter().any(|g| g.as_str() == station)
         {
-            setter(window, "human".into());
+            setter(window, fallback.into());
         }
     }
     let mut rows = Vec::new();

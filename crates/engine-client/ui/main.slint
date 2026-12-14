@@ -18,7 +18,7 @@ export struct SettingsListRow { id: string, label: string, value: string, help: 
 // to More and to the settings: the top page, Look and Events. The launcher's
 // Scenario Settings show the settings alone.
 export struct ClockMenuPages { activities: [SettingsListRow], play: [SettingsListRow], invite: [SettingsListRow], start: [SettingsListRow], more: [SettingsListRow], top: [SettingsListRow], look: [SettingsListRow], events: [SettingsListRow] }
-export struct ScoreboardRow { player: string, controller: string, wins: string, losses: string, draws: string, won: bool }
+export struct ScoreboardRow { player: string, controller: string, wins: string, losses: string, draws: string, won: bool, accent: color }
 export struct DuckOutput { value: float, applied: float, rising: bool }
 export struct DuckScoreTerm { name: string, value: string, fraction: float }
 export struct DuckMixMarker { fraction: float, label: string }
@@ -27,6 +27,9 @@ export struct TrainingPoint { best: float, median: float }
 
 component ScoreboardTable inherits Rectangle {
     in property <[ScoreboardRow]> rows;
+    private property <bool> compact: root.rows.length > 2;
+    private property <length> row-height: root.compact ? 38px : 58px;
+    private property <length> row-stride: root.compact ? 41px : 64px;
 
     Text {
         x: 12px; y: 0px; height: 24px; width: parent.width * 0.46;
@@ -41,27 +44,31 @@ component ScoreboardTable inherits Rectangle {
         horizontal-alignment: center; vertical-alignment: center;
     }
     for row[index] in root.rows: Rectangle {
-        y: 28px + index * 64px; width: parent.width; height: 58px;
+        y: 26px + index * root.row-stride; width: parent.width; height: root.row-height;
         background: row.won ? #1b2436 : #111827;
         border-radius: 5px;
         Rectangle {
             x: 0px; y: 0px; width: 3px; height: parent.height;
-            background: index == 0 ? #80d8ff : #ffb88a;
+            background: row.accent;
         }
         Text {
-            x: 14px; y: 7px; width: parent.width * 0.46 - 20px; height: 24px;
-            text: row.player; color: index == 0 ? #80d8ff : #ffb88a;
-            font-size: 18px; font-weight: 700;
+            x: 12px; y: root.compact ? 2px : 7px; width: parent.width * 0.46 - 16px; height: root.compact ? 20px : 24px;
+            text: row.player; color: row.accent;
+            font-size: root.compact ? 13px : 18px; font-weight: 700;
+            vertical-alignment: center;
+            overflow: elide;
         }
         Text {
-            x: 14px; y: 32px; width: parent.width * 0.46 - 20px; height: 18px;
-            text: row.controller; color: #b9c7db; font-size: 13px;
+            x: 12px; y: root.compact ? 21px : 32px; width: parent.width * 0.46 - 16px; height: root.compact ? 15px : 18px;
+            text: row.controller; color: #b9c7db; font-size: root.compact ? 11px : 13px;
+            vertical-alignment: center;
+            overflow: elide;
         }
         for score[column] in [row.wins, row.losses, row.draws]: Text {
             x: parent.width * (0.46 + column * 0.18);
             width: parent.width * 0.18; height: parent.height;
             text: score; color: column == 0 ? #ffffff : #b9c7db;
-            font-size: 25px;
+            font-size: root.compact ? 18px : 25px;
             font-weight: column == 0 ? 700 : 400;
             horizontal-alignment: center; vertical-alignment: center;
             overflow: elide;
@@ -1222,6 +1229,14 @@ export component MainWindow inherits Window {
     in-out property <string> launcher-expedition-players: "1";
     in-out property <string> launcher-p1-controller: "human";
     in-out property <string> launcher-p2-controller: "human";
+    in-out property <string> launcher-p3-controller: "value v13";
+    in-out property <string> launcher-p4-controller: "value v13";
+    in-out property <int> launcher-match-seat-count: 2;
+    in-out property <string> launcher-match-mode: "1v1";
+    in-out property <string> launcher-p1-side: "Side 1";
+    in-out property <string> launcher-p2-side: "Side 2";
+    in-out property <string> launcher-p3-side: "Side 3";
+    in-out property <string> launcher-p4-side: "Side 4";
     in-out property <string> launcher-p1-zoom-text: "320";
     in-out property <string> launcher-p2-zoom-text: "320";
     in-out property <string> launcher-pizza-desired-balls-text: "24";
@@ -2019,18 +2034,19 @@ export component MainWindow inherits Window {
         background: #050514c8;
 
         Rectangle {
-            property <length> action-y: root.scoreboard-visible ? 340px : (root.launcher-material-match ? 180px : 150px);
+            private property <bool> compact-scoreboard: root.scoreboard-visible && root.scoreboard-rows.length > 2;
+            property <length> action-y: self.compact-scoreboard ? 368px : (root.scoreboard-visible ? 340px : (root.launcher-material-match ? 180px : 150px));
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             width: min(root.width - 32px, root.scoreboard-visible ? 640px : 560px);
-            height: root.scoreboard-visible ? 424px : (root.launcher-material-match ? 284px : 254px);
+            height: self.compact-scoreboard ? 456px : (root.scoreboard-visible ? 424px : (root.launcher-material-match ? 284px : 254px));
             background: #080a12f8;
             border-color: #f6f2a6;
             border-width: 2px;
             border-radius: 10px;
 
             Text {
-                y: root.scoreboard-visible ? 16px : 24px;
+                y: root.scoreboard-visible ? 14px : 24px;
                 width: parent.width;
                 text: "Round Complete";
                 color: #ffffff;
@@ -2041,7 +2057,7 @@ export component MainWindow inherits Window {
 
             Text {
                 x: 24px;
-                y: root.scoreboard-visible ? 50px : 72px;
+                y: root.scoreboard-visible ? 48px : 72px;
                 width: parent.width - 48px;
                 height: 38px;
                 text: root.spacewars-message-text;
@@ -2053,23 +2069,24 @@ export component MainWindow inherits Window {
             }
 
             if root.scoreboard-visible: Text {
-                x: 24px; y: 96px; width: parent.width - 48px; height: 20px;
+                x: 24px; y: 92px; width: parent.width - 48px; height: 20px;
                 text: root.scoreboard-round; color: #b9c7db; font-size: 14px;
                 horizontal-alignment: center;
             }
             if root.scoreboard-visible: ScoreboardTable {
-                x: 24px; y: 126px; width: parent.width - 48px; height: 150px;
+                x: 24px; y: parent.compact-scoreboard ? 112px : 126px; width: parent.width - 48px; height: parent.compact-scoreboard ? 192px : 150px;
                 rows: root.scoreboard-rows;
             }
             if root.scoreboard-visible: Text {
-                x: 24px; y: 286px; width: parent.width - 48px; height: 20px;
+                x: 24px; y: parent.compact-scoreboard ? 310px : 286px; width: parent.width - 48px; height: 20px;
                 text: root.scoreboard-planets; color: #b9c7db; font-size: 13px;
                 horizontal-alignment: center;
+                overflow: elide;
             }
 
             Text {
                 x: 24px;
-                y: root.scoreboard-visible ? 309px : 112px;
+                y: parent.compact-scoreboard ? 336px : (root.scoreboard-visible ? 309px : 112px);
                 width: parent.width - 48px;
                 text: root.scoreboard-visible || root.launcher-material-match ? "World seed: " + root.launcher-seed-text : "Tap a choice  ·  A selects  ·  Start plays again  ·  B returns to launcher";
                 color: #80d8ff;
@@ -2080,7 +2097,7 @@ export component MainWindow inherits Window {
             Text {
                 visible: root.launcher-material-match || root.scoreboard-visible;
                 x: 24px;
-                y: root.scoreboard-visible ? 398px : 140px;
+                y: parent.compact-scoreboard ? 426px : (root.scoreboard-visible ? 398px : 140px);
                 width: parent.width - 48px;
                 text: root.scoreboard-visible ? "A selects  ·  Start rematches  ·  Launcher resets scores" : "A selects  ·  Start rematches  ·  B returns to launcher";
                 color: #80d8ff;
@@ -2294,6 +2311,7 @@ export component MainWindow inherits Window {
                 private property <bool> clock-settings: root.launcher-settings-visible && root.launcher-scenario == "clock";
                 height: root.launcher-controls-visible && root.launcher-material-match ? root.match-controls-height
                     : self.clock-settings ? Math.min(root.height > root.width ? parent.height - 24px : Math.min(parent.height - 24px, 520px), 184px + root.clock-menu-list-height)
+                    : root.launcher-settings-visible && root.launcher-material-match && root.width < 600px ? Math.min(parent.height - 24px, 680px)
                     : Math.min(parent.height - 24px, root.launcher-controls-visible || root.launcher-settings-visible ? 440px : root.width < 600px ? 580px : 520px);
                 heading: root.launcher-settings-visible ? "Scenario Settings" : root.launcher-controls-visible ? "Controls" : "Space-Wars";
                 subtitle: root.launcher-error-text != "" ? root.launcher-error-text : self.show-save-error ? "Save failed. Retry Save in App Settings." : root.launcher-settings-visible && root.launcher-material-match ? "World seed: " + root.launcher-seed-text : self.clock-settings && root.clock-menu-page != "top" ? root.launcher-scenario-title + (root.clock-menu-page == "look" ? " › Look" : " › Events") : root.launcher-controls-visible || root.launcher-settings-visible ? root.launcher-scenario-title : root.autostart-caption != "" ? root.autostart-caption : "Choose a scenario";
@@ -2364,7 +2382,7 @@ export component MainWindow inherits Window {
                             height: 32px;
                             wrap: word-wrap;
                             overflow: elide;
-                            text: root.launcher-material-travel ? "Choose planet · travel · land · claim · recover · depart" : root.launcher-scenario == "spacewars-terrain-jetpack" ? "Exit · fly over the ship · claim · cross back and board" : root.launcher-scenario == "spacewars-terrain-duel" ? (root.launcher-combat-mission == "Capture" ? "P1: capture and depart · P2: intercept" : "Physical dogfight · pod landing · rebuild and return") : root.launcher-scenario == "spacewars-terrain-combat" ? (root.launcher-combat-mission == "Capture" ? "Intercept P2 as it lands, captures and departs" : "Laser and cannon · destructible ground · recover and rejoin") : root.launcher-scenario == "spacewars-terrain-recovery" ? "Ship loss, pod landing, rebuilding and departure" : root.launcher-scenario == "spacewars-terrain-ai" ? "Fast circuit, brake, land and claim · watch P2 goals" : root.launcher-scenario == "spacewars-terrain" ? "Physical landing · surface flags · mining · ship recovery" : root.launcher-material-match ? ("P1 " + root.launcher-p1-controller + "  ·  P2 " + root.launcher-p2-controller + "  ·  Pilot death ends the round") : root.launcher-classic-spacewars ? (root.launcher-spacewars-preset + "  ·  health " + root.launcher-player-health-text + "%  ·  planets " + root.launcher-use-planets + "  ·  asteroids " + root.launcher-asteroids-enabled + "  ·  P2 " + root.launcher-p2-controller) : root.launcher-scenario == "pizza" ? (root.launcher-pizza-desired-balls-text + " balls  ·  spawn rate " + root.launcher-pizza-spawn-rate-text) : root.launcher-scenario == "clock" ? root.clock-menu-summary : root.launcher-scenario == "falling" ? "256×224 native video  ·  bounded 48 kHz audio" : root.launcher-scenario == "nes" ? (root.launcher-nes-rom-name + "  ·  " + root.launcher-nes-rom-status) : root.launcher-scenario == "chess" ? "Easy, Normal or Hard  ·  continue an unfinished game" : root.launcher-surface-comparison ? (root.launcher-expedition-players + " player(s)  ·  Land, walk, mine and rebuild  ·  Collision outlines") : (root.launcher-scenario == "surface-expedition" || root.launcher-scenario == "spacewars-terrain") ? (root.launcher-expedition-players + " player(s)  ·  shared Surface V1 world  ·  no weapons") : "A semi-interactive mechanics scenario";
+                            text: root.launcher-material-travel ? "Choose planet · travel · land · claim · recover · depart" : root.launcher-scenario == "spacewars-terrain-jetpack" ? "Exit · fly over the ship · claim · cross back and board" : root.launcher-scenario == "spacewars-terrain-duel" ? (root.launcher-combat-mission == "Capture" ? "P1: capture and depart · P2: intercept" : "Physical dogfight · pod landing · rebuild and return") : root.launcher-scenario == "spacewars-terrain-combat" ? (root.launcher-combat-mission == "Capture" ? "Intercept P2 as it lands, captures and departs" : "Laser and cannon · destructible ground · recover and rejoin") : root.launcher-scenario == "spacewars-terrain-recovery" ? "Ship loss, pod landing, rebuilding and departure" : root.launcher-scenario == "spacewars-terrain-ai" ? "Fast circuit, brake, land and claim · watch P2 goals" : root.launcher-scenario == "spacewars-terrain" ? "Physical landing · surface flags · mining · ship recovery" : root.launcher-material-match ? (root.launcher-match-seat-count == 2 ? ("P1 " + root.launcher-p1-controller + "  ·  P2 " + root.launcher-p2-controller + "  ·  Pilot death ends the round") : root.launcher-match-seat-count == 3 ? (root.launcher-match-mode + "  ·  P1 " + root.launcher-p1-controller + " · P2 " + root.launcher-p2-controller + " · P3 " + root.launcher-p3-controller) : (root.launcher-match-mode + "  ·  P1 " + root.launcher-p1-controller + " · P2 " + root.launcher-p2-controller + " · P3 " + root.launcher-p3-controller + " · P4 " + root.launcher-p4-controller)) : root.launcher-classic-spacewars ? (root.launcher-spacewars-preset + "  ·  health " + root.launcher-player-health-text + "%  ·  planets " + root.launcher-use-planets + "  ·  asteroids " + root.launcher-asteroids-enabled + "  ·  P2 " + root.launcher-p2-controller) : root.launcher-scenario == "pizza" ? (root.launcher-pizza-desired-balls-text + " balls  ·  spawn rate " + root.launcher-pizza-spawn-rate-text) : root.launcher-scenario == "clock" ? root.clock-menu-summary : root.launcher-scenario == "falling" ? "256×224 native video  ·  bounded 48 kHz audio" : root.launcher-scenario == "nes" ? (root.launcher-nes-rom-name + "  ·  " + root.launcher-nes-rom-status) : root.launcher-scenario == "chess" ? "Easy, Normal or Hard  ·  continue an unfinished game" : root.launcher-surface-comparison ? (root.launcher-expedition-players + " player(s)  ·  Land, walk, mine and rebuild  ·  Collision outlines") : (root.launcher-scenario == "surface-expedition" || root.launcher-scenario == "spacewars-terrain") ? (root.launcher-expedition-players + " player(s)  ·  shared Surface V1 world  ·  no weapons") : "A semi-interactive mechanics scenario";
                             color: #9fb4cc;
                             font-size: 14px;
                         }
@@ -2480,9 +2498,10 @@ export component MainWindow inherits Window {
                     height: parent.height - 88px;
                     background: #00000000;
 
-                    // The Clock lists these two among its own rows.
+                    // The Clock and Spacewars match settings lay out their own
+                    // scrollable rows below.
                     ChoiceRow {
-                        visible: root.launcher-scenario != "falling" && root.launcher-scenario != "nes" && root.launcher-scenario != "clock";
+                        visible: root.launcher-scenario != "falling" && root.launcher-scenario != "nes" && root.launcher-scenario != "clock" && !root.launcher-material-match;
                         x: 0px;
                         y: 0px;
                         width: root.launcher-spacewars-settings ? (parent.width - 12px) / 2 : parent.width;
@@ -2502,7 +2521,7 @@ export component MainWindow inherits Window {
                     }
 
                     ChoiceRow {
-                        visible: root.launcher-scenario != "falling" && root.launcher-scenario != "nes" && root.launcher-scenario != "clock";
+                        visible: root.launcher-scenario != "falling" && root.launcher-scenario != "nes" && root.launcher-scenario != "clock" && !root.launcher-material-match;
                         x: root.launcher-spacewars-settings ? parent.width / 2 + 6px : 0px;
                         y: root.launcher-spacewars-settings ? 0px : 52px;
                         width: root.launcher-spacewars-settings ? (parent.width - 12px) / 2 : parent.width;
@@ -2520,30 +2539,312 @@ export component MainWindow inherits Window {
                         }
                     }
 
+                    if root.launcher-material-match: match-settings-panel := Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height - 54px;
+                        background: transparent;
+                        private property <bool> stacked: root.width < 600px;
+                        private property <int> seats: root.launcher-match-seat-count;
+                        private property <int> tuning-start: seats == 2 ? 5 : (seats == 3 ? 9 : 11);
+                        private property <length> tuning-y: self.stacked ? self.tuning-start * 52px : (seats == 2 ? 156px : (seats == 3 ? 260px : 312px));
+                        private property <length> total-height: self.stacked ? (self.tuning-start + 6) * 52px : (tuning-y + 156px);
+
+                        pure function focus-row-y(index: int) -> length {
+                            if self.stacked { return index * 52px; }
+                            if index <= 1 { return 0px; }
+                            if index == 2 { return 52px; }
+                            if self.seats == 2 {
+                                if index <= 4 { return 104px; }
+                                if index <= 6 { return 156px; }
+                                if index <= 8 { return 208px; }
+                                return 260px;
+                            }
+                            if index <= 4 { return 104px; }
+                            if index <= 6 { return 156px; }
+                            if index <= 8 { return 208px; }
+                            if self.seats == 4 && index <= 10 { return 260px; }
+                            if index < self.tuning-start + 2 { return self.tuning-y; }
+                            if index < self.tuning-start + 4 { return self.tuning-y + 52px; }
+                            return self.tuning-y + 104px;
+                        }
+
+                        match-scroll := Flickable {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width - (parent.total-height > parent.height ? 10px : 0px);
+                            height: parent.height;
+                            viewport-width: self.width;
+                            viewport-height: parent.total-height;
+                            property <int> focus-index: root.launcher-settings-focus-index;
+                            property <length> scroll-limit: Math.max(0px, self.viewport-height - self.height);
+
+                            function reveal-focus() {
+                                if self.focus-index >= 0 && self.focus-index < match-settings-panel.tuning-start + 6 {
+                                    let top = match-settings-panel.focus-row-y(self.focus-index);
+                                    let bottom = top + 48px;
+                                    if -self.viewport-y > top { self.viewport-y = -top; }
+                                    if -self.viewport-y + self.height < bottom { self.viewport-y = self.height - bottom; }
+                                }
+                                self.viewport-y = Math.max(-self.scroll-limit, Math.min(0px, self.viewport-y));
+                            }
+                            changed focus-index => { self.reveal-focus(); }
+                            changed scroll-limit => { self.reveal-focus(); }
+                            init => { self.reveal-focus(); }
+
+                            ChoiceRow {
+                                x: 0px; y: 0px;
+                                width: match-settings-panel.stacked ? parent.width : (parent.width - 12px) / 2;
+                                height: 48px;
+                                label: root.raster-only ? "Renderer (fixed)" : "Renderer";
+                                enabled: !root.raster-only;
+                                value: root.launcher-renderer;
+                                selected: root.launcher-settings-focus-index == 0;
+                                previous => { root.launcher-settings-focus-index = 0; root.ui-action(2); }
+                                next => { root.launcher-settings-focus-index = 0; root.ui-action(3); }
+                            }
+                            ChoiceRow {
+                                x: match-settings-panel.stacked ? 0px : parent.width / 2 + 6px;
+                                y: match-settings-panel.stacked ? 52px : 0px;
+                                width: match-settings-panel.stacked ? parent.width : (parent.width - 12px) / 2;
+                                height: 48px;
+                                label: "Raster Scale";
+                                value: root.launcher-raster-scale-text + "×";
+                                selected: root.launcher-settings-focus-index == 1;
+                                previous => { root.launcher-settings-focus-index = 1; root.ui-action(2); }
+                                next => { root.launcher-settings-focus-index = 1; root.ui-action(3); }
+                            }
+                            ChoiceRow {
+                                x: 0px; y: match-settings-panel.stacked ? 104px : 52px;
+                                width: parent.width; height: 48px;
+                                label: "Match mode";
+                                value: root.launcher-match-mode;
+                                selected: root.launcher-settings-focus-index == 2;
+                                previous => { root.launcher-settings-focus-index = 2; root.ui-action(2); }
+                                next => { root.launcher-settings-focus-index = 2; root.ui-action(3); }
+                            }
+
+                            // 2-seat (1v1): Player 1 and Player 2 side by side on wide displays, stacked on portrait.
+                            if match-settings-panel.seats == 2: ChoiceRow {
+                                x: 0px; y: match-settings-panel.stacked ? 156px : 104px;
+                                width: match-settings-panel.stacked ? parent.width : (parent.width - 12px) / 2;
+                                height: 48px;
+                                label: "Player 1";
+                                value: root.launcher-p1-controller;
+                                selected: root.launcher-settings-focus-index == 3;
+                                previous => { root.launcher-settings-focus-index = 3; root.ui-action(2); }
+                                next => { root.launcher-settings-focus-index = 3; root.ui-action(3); }
+                            }
+                            if match-settings-panel.seats == 2: ChoiceRow {
+                                x: match-settings-panel.stacked ? 0px : parent.width / 2 + 6px;
+                                y: match-settings-panel.stacked ? 208px : 104px;
+                                width: match-settings-panel.stacked ? parent.width : (parent.width - 12px) / 2;
+                                height: 48px;
+                                label: "Player 2";
+                                value: root.launcher-p2-controller;
+                                selected: root.launcher-settings-focus-index == 4;
+                                previous => { root.launcher-settings-focus-index = 4; root.ui-action(2); }
+                                next => { root.launcher-settings-focus-index = 4; root.ui-action(3); }
+                            }
+
+                            // 3- and 4-seat: each seat pairs its controller with its side (stacked on narrow portrait).
+                            if match-settings-panel.seats >= 3: ChoiceRow {
+                                x: 0px; y: match-settings-panel.stacked ? 156px : 104px;
+                                width: match-settings-panel.stacked ? parent.width : (parent.width - 12px) * 0.58;
+                                height: 48px;
+                                label-fraction: match-settings-panel.stacked ? 0.36 : 0.27;
+                                label: "Player 1";
+                                value: root.launcher-p1-controller;
+                                selected: root.launcher-settings-focus-index == 3;
+                                previous => { root.launcher-settings-focus-index = 3; root.ui-action(2); }
+                                next => { root.launcher-settings-focus-index = 3; root.ui-action(3); }
+                            }
+                            if match-settings-panel.seats >= 3: ChoiceRow {
+                                x: match-settings-panel.stacked ? 0px : (parent.width - 12px) * 0.58 + 12px;
+                                y: match-settings-panel.stacked ? 208px : 104px;
+                                width: match-settings-panel.stacked ? parent.width : (parent.width - 12px) * 0.42;
+                                height: 48px;
+                                label-fraction: match-settings-panel.stacked ? 0.36 : 0.22;
+                                label: match-settings-panel.stacked ? "Player 1 side" : "Side";
+                                value: root.launcher-p1-side;
+                                selected: root.launcher-settings-focus-index == 4;
+                                previous => { root.launcher-settings-focus-index = 4; root.ui-action(2); }
+                                next => { root.launcher-settings-focus-index = 4; root.ui-action(3); }
+                            }
+                            if match-settings-panel.seats >= 3: ChoiceRow {
+                                x: 0px; y: match-settings-panel.stacked ? 260px : 156px;
+                                width: match-settings-panel.stacked ? parent.width : (parent.width - 12px) * 0.58;
+                                height: 48px;
+                                label-fraction: match-settings-panel.stacked ? 0.36 : 0.27;
+                                label: "Player 2";
+                                value: root.launcher-p2-controller;
+                                selected: root.launcher-settings-focus-index == 5;
+                                previous => { root.launcher-settings-focus-index = 5; root.ui-action(2); }
+                                next => { root.launcher-settings-focus-index = 5; root.ui-action(3); }
+                            }
+                            if match-settings-panel.seats >= 3: ChoiceRow {
+                                x: match-settings-panel.stacked ? 0px : (parent.width - 12px) * 0.58 + 12px;
+                                y: match-settings-panel.stacked ? 312px : 156px;
+                                width: match-settings-panel.stacked ? parent.width : (parent.width - 12px) * 0.42;
+                                height: 48px;
+                                label-fraction: match-settings-panel.stacked ? 0.36 : 0.22;
+                                label: match-settings-panel.stacked ? "Player 2 side" : "Side";
+                                value: root.launcher-p2-side;
+                                selected: root.launcher-settings-focus-index == 6;
+                                previous => { root.launcher-settings-focus-index = 6; root.ui-action(2); }
+                                next => { root.launcher-settings-focus-index = 6; root.ui-action(3); }
+                            }
+                            if match-settings-panel.seats >= 3: ChoiceRow {
+                                x: 0px; y: match-settings-panel.stacked ? 364px : 208px;
+                                width: match-settings-panel.stacked ? parent.width : (parent.width - 12px) * 0.58;
+                                height: 48px;
+                                label-fraction: match-settings-panel.stacked ? 0.36 : 0.27;
+                                label: "Player 3";
+                                value: root.launcher-p3-controller;
+                                selected: root.launcher-settings-focus-index == 7;
+                                previous => { root.launcher-settings-focus-index = 7; root.ui-action(2); }
+                                next => { root.launcher-settings-focus-index = 7; root.ui-action(3); }
+                            }
+                            if match-settings-panel.seats >= 3: ChoiceRow {
+                                x: match-settings-panel.stacked ? 0px : (parent.width - 12px) * 0.58 + 12px;
+                                y: match-settings-panel.stacked ? 416px : 208px;
+                                width: match-settings-panel.stacked ? parent.width : (parent.width - 12px) * 0.42;
+                                height: 48px;
+                                label-fraction: match-settings-panel.stacked ? 0.36 : 0.22;
+                                label: match-settings-panel.stacked ? "Player 3 side" : "Side";
+                                value: root.launcher-p3-side;
+                                selected: root.launcher-settings-focus-index == 8;
+                                previous => { root.launcher-settings-focus-index = 8; root.ui-action(2); }
+                                next => { root.launcher-settings-focus-index = 8; root.ui-action(3); }
+                            }
+                            if match-settings-panel.seats == 4: ChoiceRow {
+                                x: 0px; y: match-settings-panel.stacked ? 468px : 260px;
+                                width: match-settings-panel.stacked ? parent.width : (parent.width - 12px) * 0.58;
+                                height: 48px;
+                                label-fraction: match-settings-panel.stacked ? 0.36 : 0.27;
+                                label: "Player 4";
+                                value: root.launcher-p4-controller;
+                                selected: root.launcher-settings-focus-index == 9;
+                                previous => { root.launcher-settings-focus-index = 9; root.ui-action(2); }
+                                next => { root.launcher-settings-focus-index = 9; root.ui-action(3); }
+                            }
+                            if match-settings-panel.seats == 4: ChoiceRow {
+                                x: match-settings-panel.stacked ? 0px : (parent.width - 12px) * 0.58 + 12px;
+                                y: match-settings-panel.stacked ? 520px : 260px;
+                                width: match-settings-panel.stacked ? parent.width : (parent.width - 12px) * 0.42;
+                                height: 48px;
+                                label-fraction: match-settings-panel.stacked ? 0.36 : 0.22;
+                                label: match-settings-panel.stacked ? "Player 4 side" : "Side";
+                                value: root.launcher-p4-side;
+                                selected: root.launcher-settings-focus-index == 10;
+                                previous => { root.launcher-settings-focus-index = 10; root.ui-action(2); }
+                                next => { root.launcher-settings-focus-index = 10; root.ui-action(3); }
+                            }
+
+                            // Match tuning rows below the seats.
+                            ChoiceRow {
+                                x: 0px; y: match-settings-panel.tuning-y;
+                                width: match-settings-panel.stacked ? parent.width : (parent.width - 12px) / 2;
+                                height: 48px;
+                                label: "Bot combat breaks";
+                                value: root.launcher-combat-break-interval == "Off" ? "Off" : "Every ~" + root.launcher-combat-break-interval + "s";
+                                selected: root.launcher-settings-focus-index == match-settings-panel.tuning-start;
+                                previous => { root.launcher-settings-focus-index = match-settings-panel.tuning-start; root.ui-action(2); }
+                                next => { root.launcher-settings-focus-index = match-settings-panel.tuning-start; root.ui-action(3); }
+                            }
+                            ChoiceRow {
+                                x: match-settings-panel.stacked ? 0px : parent.width / 2 + 6px;
+                                y: match-settings-panel.tuning-y + (match-settings-panel.stacked ? 52px : 0px);
+                                width: match-settings-panel.stacked ? parent.width : (parent.width - 12px) / 2;
+                                height: 48px;
+                                label: "Break duration";
+                                value: root.launcher-combat-break-duration + "s";
+                                selected: root.launcher-settings-focus-index == match-settings-panel.tuning-start + 1;
+                                previous => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 1; root.ui-action(2); }
+                                next => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 1; root.ui-action(3); }
+                            }
+                            ChoiceRow {
+                                x: 0px;
+                                y: match-settings-panel.tuning-y + (match-settings-panel.stacked ? 104px : 52px);
+                                width: match-settings-panel.stacked ? parent.width : (parent.width - 12px) / 2;
+                                height: 48px;
+                                label: "Asteroid arrivals";
+                                value: root.launcher-combat-asteroid-interval == "Off" ? "Off" : "Every ~" + root.launcher-combat-asteroid-interval + "s";
+                                selected: root.launcher-settings-focus-index == match-settings-panel.tuning-start + 2;
+                                previous => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 2; root.ui-action(2); }
+                                next => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 2; root.ui-action(3); }
+                            }
+                            ChoiceRow {
+                                x: match-settings-panel.stacked ? 0px : parent.width / 2 + 6px;
+                                y: match-settings-panel.tuning-y + (match-settings-panel.stacked ? 156px : 52px);
+                                width: match-settings-panel.stacked ? parent.width : (parent.width - 12px) / 2;
+                                height: 48px;
+                                label: "Asteroid strength";
+                                value: root.launcher-combat-asteroid-strength;
+                                selected: root.launcher-settings-focus-index == match-settings-panel.tuning-start + 3;
+                                previous => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 3; root.ui-action(2); }
+                                next => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 3; root.ui-action(3); }
+                            }
+                            ChoiceRow {
+                                x: 0px;
+                                y: match-settings-panel.tuning-y + (match-settings-panel.stacked ? 208px : 104px);
+                                width: match-settings-panel.stacked ? parent.width : (parent.width - 12px) / 2;
+                                height: 48px;
+                                label: "Match length";
+                                value: root.launcher-match-length;
+                                selected: root.launcher-settings-focus-index == match-settings-panel.tuning-start + 4;
+                                previous => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 4; root.ui-action(2); }
+                                next => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 4; root.ui-action(3); }
+                            }
+                            ChoiceRow {
+                                x: match-settings-panel.stacked ? 0px : parent.width / 2 + 6px;
+                                y: match-settings-panel.tuning-y + (match-settings-panel.stacked ? 260px : 104px);
+                                width: match-settings-panel.stacked ? parent.width : (parent.width - 12px) / 2;
+                                height: 48px;
+                                label: "Dirt physics (trial)";
+                                value: root.launcher-loose-dirt ? root.launcher-dirt-mode : "Off";
+                                selected: root.launcher-settings-focus-index == match-settings-panel.tuning-start + 5;
+                                previous => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 5; root.ui-action(2); }
+                                next => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 5; root.ui-action(3); }
+                            }
+                        }
+                        if match-scroll.scroll-limit > 0px: Rectangle {
+                            x: parent.width - 4px; y: 0px; width: 3px; height: match-scroll.height;
+                            background: #232b3a; border-radius: 2px;
+                            Rectangle {
+                                width: 3px;
+                                height: Math.max(20px, parent.height * match-scroll.height / match-scroll.viewport-height);
+                                y: (-match-scroll.viewport-y / match-scroll.scroll-limit) * (parent.height - self.height);
+                                background: #80d8ff; border-radius: 2px;
+                            }
+                        }
+                    }
+
                     ChoiceRow {
-                        visible: root.launcher-material-combat || root.launcher-material-match;
+                        visible: root.launcher-material-combat;
                         x: 0px;
                         y: 104px;
                         width: (parent.width - 12px) / 2;
                         height: 48px;
                         label: "Bot combat breaks";
                         value: root.launcher-combat-break-interval == "Off" ? "Off" : "Every ~" + root.launcher-combat-break-interval + "s";
-                        selected: root.launcher-settings-focus-index == (root.launcher-material-match ? 4 : 2);
-                        previous => { root.launcher-settings-focus-index = root.launcher-material-match ? 4 : 2; root.ui-action(2); }
-                        next => { root.launcher-settings-focus-index = root.launcher-material-match ? 4 : 2; root.ui-action(3); }
+                        selected: root.launcher-settings-focus-index == 2;
+                        previous => { root.launcher-settings-focus-index = 2; root.ui-action(2); }
+                        next => { root.launcher-settings-focus-index = 2; root.ui-action(3); }
                     }
 
                     ChoiceRow {
-                        visible: root.launcher-material-combat || root.launcher-material-match;
+                        visible: root.launcher-material-combat;
                         x: parent.width / 2 + 6px;
                         y: 104px;
                         width: (parent.width - 12px) / 2;
                         height: 48px;
                         label: "Break duration";
                         value: root.launcher-combat-break-duration + "s";
-                        selected: root.launcher-settings-focus-index == (root.launcher-material-match ? 5 : 3);
-                        previous => { root.launcher-settings-focus-index = root.launcher-material-match ? 5 : 3; root.ui-action(2); }
-                        next => { root.launcher-settings-focus-index = root.launcher-material-match ? 5 : 3; root.ui-action(3); }
+                        selected: root.launcher-settings-focus-index == 3;
+                        previous => { root.launcher-settings-focus-index = 3; root.ui-action(2); }
+                        next => { root.launcher-settings-focus-index = 3; root.ui-action(3); }
                     }
 
                     ChoiceRow {
@@ -2560,29 +2861,29 @@ export component MainWindow inherits Window {
                     }
 
                     ChoiceRow {
-                        visible: root.launcher-material-combat || root.launcher-material-travel || root.launcher-material-match;
+                        visible: root.launcher-material-combat || root.launcher-material-travel;
                         x: 0px;
-                        y: root.launcher-material-match ? 156px : root.launcher-material-travel ? 104px : 208px;
+                        y: root.launcher-material-travel ? 104px : 208px;
                         width: (parent.width - 12px) / 2;
                         height: 48px;
                         label: "Asteroid arrivals";
                         value: root.launcher-combat-asteroid-interval == "Off" ? "Off" : "Every ~" + root.launcher-combat-asteroid-interval + "s";
-                        selected: root.launcher-settings-focus-index == (root.launcher-material-match ? 6 : root.launcher-material-travel ? 2 : 5);
-                        previous => { root.launcher-settings-focus-index = root.launcher-material-match ? 6 : root.launcher-material-travel ? 2 : 5; root.ui-action(2); }
-                        next => { root.launcher-settings-focus-index = root.launcher-material-match ? 6 : root.launcher-material-travel ? 2 : 5; root.ui-action(3); }
+                        selected: root.launcher-settings-focus-index == (root.launcher-material-travel ? 2 : 5);
+                        previous => { root.launcher-settings-focus-index = root.launcher-material-travel ? 2 : 5; root.ui-action(2); }
+                        next => { root.launcher-settings-focus-index = root.launcher-material-travel ? 2 : 5; root.ui-action(3); }
                     }
 
                     ChoiceRow {
-                        visible: root.launcher-material-combat || root.launcher-material-travel || root.launcher-material-match;
+                        visible: root.launcher-material-combat || root.launcher-material-travel;
                         x: parent.width / 2 + 6px;
-                        y: root.launcher-material-match ? 156px : root.launcher-material-travel ? 104px : 208px;
+                        y: root.launcher-material-travel ? 104px : 208px;
                         width: (parent.width - 12px) / 2;
                         height: 48px;
                         label: "Asteroid strength";
                         value: root.launcher-combat-asteroid-strength;
-                        selected: root.launcher-settings-focus-index == (root.launcher-material-match ? 7 : root.launcher-material-travel ? 3 : 6);
-                        previous => { root.launcher-settings-focus-index = root.launcher-material-match ? 7 : root.launcher-material-travel ? 3 : 6; root.ui-action(2); }
-                        next => { root.launcher-settings-focus-index = root.launcher-material-match ? 7 : root.launcher-material-travel ? 3 : 6; root.ui-action(3); }
+                        selected: root.launcher-settings-focus-index == (root.launcher-material-travel ? 3 : 6);
+                        previous => { root.launcher-settings-focus-index = root.launcher-material-travel ? 3 : 6; root.ui-action(2); }
+                        next => { root.launcher-settings-focus-index = root.launcher-material-travel ? 3 : 6; root.ui-action(3); }
                     }
 
                     ChoiceRow {
@@ -2662,33 +2963,20 @@ export component MainWindow inherits Window {
                     }
 
                     ChoiceRow {
-                        visible: root.launcher-material-match;
+                        visible: root.launcher-classic-spacewars;
                         x: 0px;
-                        y: 52px;
-                        width: (parent.width - 12px) / 2;
-                        height: 48px;
-                        label: "Player 1";
-                        value: root.launcher-p1-controller;
-                        selected: root.launcher-settings-focus-index == 2;
-                        previous => { root.launcher-settings-focus-index = 2; root.ui-action(2); }
-                        next => { root.launcher-settings-focus-index = 2; root.ui-action(3); }
-                    }
-
-                    ChoiceRow {
-                        visible: root.launcher-spacewars-settings;
-                        x: root.launcher-material-match ? parent.width / 2 + 6px : 0px;
-                        y: root.launcher-material-match ? 52px : 156px;
-                        width: root.launcher-material-match ? (parent.width - 12px) / 2 : parent.width;
+                        y: 156px;
+                        width: parent.width;
                         height: 48px;
                         label: "Player 2";
                         value: root.launcher-p2-controller;
-                        selected: root.launcher-settings-focus-index == (root.launcher-material-match ? 3 : 6);
+                        selected: root.launcher-settings-focus-index == 6;
                         previous => {
-                            root.launcher-settings-focus-index = root.launcher-material-match ? 3 : 6;
+                            root.launcher-settings-focus-index = 6;
                             root.ui-action(2);
                         }
                         next => {
-                            root.launcher-settings-focus-index = root.launcher-material-match ? 3 : 6;
+                            root.launcher-settings-focus-index = 6;
                             root.ui-action(3);
                         }
                     }
@@ -2873,35 +3161,24 @@ export component MainWindow inherits Window {
                         vertical-alignment: center;
                     }
 
-                    if root.launcher-material-match: ChoiceRow {
-                        y: 208px;
-                        width: parent.width;
-                        height: 48px;
-                        label: "Match length";
-                        value: root.launcher-match-length;
-                        selected: root.launcher-settings-focus-index == 8;
-                        previous => { root.launcher-settings-focus-index = 8; root.ui-action(2); }
-                        next => { root.launcher-settings-focus-index = 8; root.ui-action(3); }
-                    }
-
-                    if root.launcher-material-match || root.launcher-material-combat || root.launcher-material-travel: ChoiceRow {
-                        y: root.launcher-material-match || root.launcher-material-combat ? 260px : 156px;
+                    if root.launcher-material-combat || root.launcher-material-travel: ChoiceRow {
+                        y: root.launcher-material-combat ? 260px : 156px;
                         width: parent.width;
                         height: 48px;
                         label: "Dirt physics (trial)";
                         value: root.launcher-loose-dirt ? root.launcher-dirt-mode : "Off";
-                        selected: root.launcher-settings-focus-index == (root.launcher-material-match ? 9 : root.launcher-material-combat ? 7 : 4);
-                        previous => { root.launcher-settings-focus-index = root.launcher-material-match ? 9 : root.launcher-material-combat ? 7 : 4; root.ui-action(2); }
-                        next => { root.launcher-settings-focus-index = root.launcher-material-match ? 9 : root.launcher-material-combat ? 7 : 4; root.ui-action(3); }
+                        selected: root.launcher-settings-focus-index == (root.launcher-material-combat ? 7 : 4);
+                        previous => { root.launcher-settings-focus-index = root.launcher-material-combat ? 7 : 4; root.ui-action(2); }
+                        next => { root.launcher-settings-focus-index = root.launcher-material-combat ? 7 : 4; root.ui-action(3); }
                     }
 
                     MenuButton {
                         x: 0px;
-                        y: root.launcher-scenario == "clock" ? parent.height - 44px : root.launcher-material-combat || root.launcher-material-match ? 322px : root.launcher-material-travel ? 218px : root.launcher-scenario == "pizza" ? 322px : root.launcher-spacewars-settings ? 218px : root.launcher-scenario == "falling" ? 114px : 166px;
+                        y: (root.launcher-scenario == "clock" || root.launcher-material-match) ? parent.height - 44px : root.launcher-material-combat ? 322px : root.launcher-material-travel ? 218px : root.launcher-scenario == "pizza" ? 322px : root.launcher-spacewars-settings ? 218px : root.launcher-scenario == "falling" ? 114px : 166px;
                         width: 150px;
                         height: 44px;
                         text: "Back";
-                        selected: root.launcher-settings-focus-index == (root.launcher-material-match ? 10 : root.launcher-classic-spacewars ? 7 : root.launcher-scenario == "clock" ? root.clock-menu-rows.length : root.launcher-material-combat ? 8 : root.launcher-material-travel ? 5 : root.launcher-scenario == "pizza" ? 6 : root.launcher-scenario == "falling" ? 0 : root.launcher-scenario == "nes" ? 2 : (root.launcher-scenario == "surface-expedition" || root.launcher-scenario == "spacewars-terrain" || root.launcher-surface-comparison) ? 3 : 2);
+                        selected: root.launcher-settings-focus-index == (root.launcher-material-match ? (root.launcher-match-seat-count == 2 ? 11 : root.launcher-match-seat-count == 3 ? 15 : 17) : root.launcher-classic-spacewars ? 7 : root.launcher-scenario == "clock" ? root.clock-menu-rows.length : root.launcher-material-combat ? 8 : root.launcher-material-travel ? 5 : root.launcher-scenario == "pizza" ? 6 : root.launcher-scenario == "falling" ? 0 : root.launcher-scenario == "nes" ? 2 : (root.launcher-scenario == "surface-expedition" || root.launcher-scenario == "spacewars-terrain" || root.launcher-surface-comparison) ? 3 : 2);
                         activated => {
                             if (root.launcher-scenario == "clock") {
                                 root.clock-menu-back();
@@ -2913,7 +3190,7 @@ export component MainWindow inherits Window {
 
                     MenuButton {
                         x: parent.width - 180px;
-                        y: root.launcher-scenario == "clock" ? parent.height - 44px : root.launcher-material-combat || root.launcher-material-match ? 322px : root.launcher-material-travel ? 218px : root.launcher-scenario == "pizza" ? 322px : root.launcher-spacewars-settings ? 218px : root.launcher-scenario == "falling" ? 114px : 166px;
+                        y: (root.launcher-scenario == "clock" || root.launcher-material-match) ? parent.height - 44px : root.launcher-material-combat ? 322px : root.launcher-material-travel ? 218px : root.launcher-scenario == "pizza" ? 322px : root.launcher-spacewars-settings ? 218px : root.launcher-scenario == "falling" ? 114px : 166px;
                         width: 180px;
                         height: 44px;
                         text: root.launcher-material-match ? "Play World" : "Start Game";

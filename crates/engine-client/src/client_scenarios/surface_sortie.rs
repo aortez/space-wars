@@ -520,22 +520,24 @@ fn capture_pilot(seed: u64, actor: PlayerId, settings: &Settings) -> Option<Tact
 }
 
 fn human_pilot_actions(actions: &[Action]) -> Vec<Action> {
-    human_seat_actions(actions, [false, true])
+    human_seat_actions(actions, &[false, true])
 }
 
-fn human_seat_actions(actions: &[Action], bots: [bool; 2]) -> Vec<Action> {
+fn human_seat_actions(actions: &[Action], bots: &[bool]) -> Vec<Action> {
+    let is_human = |seat: usize| !bots.get(seat).copied().unwrap_or(true);
     actions
         .iter()
         .filter(|action| {
-            SurfaceTankAction::decode(action).is_some_and(|(owner, _)| !bots[owner.index()])
+            SurfaceTankAction::decode(action).is_some_and(|(owner, _)| is_human(owner.index()))
                 || SurfaceWeaponAction::decode(action)
-                    .is_some_and(|(owner, _)| !bots[owner.index()])
+                    .is_some_and(|(owner, _)| is_human(owner.index()))
                 || SurfaceSortieAction::decode(action)
-                    .is_some_and(|(owner, _)| !bots[owner.index()])
-                || SurfaceWingAction::decode(action).is_some_and(|(owner, _)| !bots[owner.index()])
-                || SurfaceMiningAction::decode(action).is_some_and(|(seat, _)| !bots[seat])
+                    .is_some_and(|(owner, _)| is_human(owner.index()))
+                || SurfaceWingAction::decode(action)
+                    .is_some_and(|(owner, _)| is_human(owner.index()))
+                || SurfaceMiningAction::decode(action).is_some_and(|(seat, _)| is_human(seat))
                 || SurfaceImpactAction::decode(action)
-                    .is_some_and(|(owner, _)| !bots[owner.index()])
+                    .is_some_and(|(owner, _)| is_human(owner.index()))
         })
         .cloned()
         .collect()
@@ -860,9 +862,10 @@ impl ClientScenario for SurfaceSortieClientScenario {
         // Pause and completed rounds do not advance presentation history.
         if self.state.tick() != tick {
             for (player, camera) in self.cameras.iter_mut().enumerate() {
+                let viewed = self.state.spectate_target(player).unwrap_or(player);
                 let target = SurfaceSortieScenario::camera_target(
                     &self.state,
-                    player,
+                    viewed,
                     camera.framed_opponent,
                 );
                 camera.advance(target, dt);
@@ -979,12 +982,13 @@ impl SurfaceSortieClientScenario {
         mut points: Option<&mut engine_common::RenderPointPool>,
     ) -> Vec<RenderFrame> {
         let visible: Vec<usize> = if seats.is_empty() {
-            (0..self.state.player_count()).collect()
+            (0..self.state.player_count().min(2)).collect()
         } else {
             seats
                 .iter()
                 .copied()
                 .filter(|&seat| seat < self.state.player_count())
+                .take(2)
                 .collect()
         };
         let count = visible.len().max(1);
@@ -997,34 +1001,36 @@ impl SurfaceSortieClientScenario {
             viewport.height * crate::MIN_RASTER_SCALE,
         );
         let mut frames = Vec::with_capacity(count * 2 + 1);
-        for &player in &visible {
-            let mut camera = self.cameras[player].displayed(aspect);
+        for &viewer in &visible {
+            let viewed = self.state.spectate_target(viewer).unwrap_or(viewer);
+            let mut camera = self.cameras[viewer].displayed(aspect);
             if self.tour.is_some() && aspect > 0. {
                 // Keep the full log in view when the pilot turns away
                 // from the hatch, even on a narrow portrait display.
                 camera.height = camera.height.max(8. / aspect);
             }
-            let camera = crate::camera_probe::camera(camera, player, self.state.tick());
+            let camera = crate::camera_probe::camera(camera, viewed, self.state.tick());
             frames.push(match points.as_deref_mut() {
                 Some(points) => SurfaceSortieScenario::player_frame_with_storage(
                     &self.state,
-                    player,
+                    viewed,
                     camera,
                     cull.then_some(pane),
                     points,
                 ),
                 None => SurfaceSortieScenario::player_frame_with_camera(
                     &self.state,
-                    player,
+                    viewed,
                     camera,
                     cull.then_some(pane),
                 ),
             });
         }
-        for (pane_idx, &player) in visible.iter().enumerate() {
+        for (pane_idx, &viewer) in visible.iter().enumerate() {
+            let viewed = self.state.spectate_target(viewer).unwrap_or(viewer);
             frames.push(SurfaceSortieScenario::minimap_frame_with_camera(
                 &self.state,
-                player,
+                viewed,
                 aspect,
                 frames[pane_idx].camera,
             ));

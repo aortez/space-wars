@@ -138,6 +138,7 @@ fn round_result_from_wire(wire: &RoundResultWire) -> RoundResult {
         elapsed: Duration::from_millis(wire.elapsed_ms),
         planets: [wire.planets[0] as usize, wire.planets[1] as usize],
         controllers: wire.controllers.clone(),
+        seats: Vec::new(),
     }
 }
 

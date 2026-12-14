@@ -3086,6 +3086,44 @@ impl SpacewarsController {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpacewarsMatchMode {
+    #[default]
+    OneVsOne,
+    TwoVsTwo,
+    ThreePlayerFfa,
+    FourPlayerFfa,
+}
+
+impl SpacewarsMatchMode {
+    pub const ALL: [Self; 4] = [
+        Self::OneVsOne,
+        Self::TwoVsTwo,
+        Self::ThreePlayerFfa,
+        Self::FourPlayerFfa,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::OneVsOne => "1v1",
+            Self::TwoVsTwo => "2v2 Teams",
+            Self::ThreePlayerFfa => "3P FFA",
+            Self::FourPlayerFfa => "4P FFA",
+        }
+    }
+
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label.trim() {
+            "1v1" => Some(Self::OneVsOne),
+            "2v2 Teams" => Some(Self::TwoVsTwo),
+            "3P FFA" => Some(Self::ThreePlayerFfa),
+            "4P FFA" => Some(Self::FourPlayerFfa),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SpacewarsSettings {
@@ -3107,6 +3145,15 @@ pub struct SpacewarsSettings {
     pub player_1_controller: SpacewarsController,
     #[serde(default)]
     pub player_2_controller: SpacewarsController,
+    #[serde(default = "default_spacewars_extra_seat_controller")]
+    pub player_3_controller: SpacewarsController,
+    #[serde(default = "default_spacewars_extra_seat_controller")]
+    pub player_4_controller: SpacewarsController,
+    #[serde(default = "default_spacewars_seat_count")]
+    pub seat_count: u8,
+    /// 1-based side numbers (`1..=4`) for seats 1..=4.
+    #[serde(default = "default_spacewars_seat_sides")]
+    pub seat_sides: [u8; 4],
 }
 
 impl Default for SpacewarsSettings {
@@ -3121,12 +3168,28 @@ impl Default for SpacewarsSettings {
             player_2_view_height: DEFAULT_SPACEWARS_PLAYER_VIEW_HEIGHT,
             player_1_controller: SpacewarsController::Human,
             player_2_controller: SpacewarsController::Human,
+            player_3_controller: default_spacewars_extra_seat_controller(),
+            player_4_controller: default_spacewars_extra_seat_controller(),
+            seat_count: default_spacewars_seat_count(),
+            seat_sides: default_spacewars_seat_sides(),
         }
     }
 }
 
 impl SpacewarsSettings {
     pub fn normalized(&self) -> Self {
+        let seat_count = self.seat_count.clamp(2, 4);
+        let mut seat_sides = self.seat_sides.map(|side| side.clamp(1, 4));
+        if seat_count == 2 {
+            seat_sides[0] = 1;
+            seat_sides[1] = 2;
+        } else {
+            let active = usize::from(seat_count);
+            let first = seat_sides[0];
+            if seat_sides[..active].iter().all(|&side| side == first) {
+                seat_sides[active - 1] = if first == 1 { 2 } else { 1 };
+            }
+        }
         Self {
             universe_radius: self
                 .universe_radius
@@ -3144,8 +3207,106 @@ impl SpacewarsSettings {
             player_2_view_height: normalize_spacewars_player_view_height(self.player_2_view_height),
             player_1_controller: self.player_1_controller,
             player_2_controller: self.player_2_controller,
+            player_3_controller: self.player_3_controller,
+            player_4_controller: self.player_4_controller,
+            seat_count,
+            seat_sides,
         }
     }
+
+    pub fn active_seat_count(&self) -> usize {
+        usize::from(self.seat_count.clamp(2, 4))
+    }
+
+    pub fn controller(&self, seat: usize) -> SpacewarsController {
+        match seat {
+            0 => self.player_1_controller,
+            1 => self.player_2_controller,
+            2 => self.player_3_controller,
+            _ => self.player_4_controller,
+        }
+    }
+
+    pub fn set_controller(&mut self, seat: usize, controller: SpacewarsController) {
+        match seat {
+            0 => self.player_1_controller = controller,
+            1 => self.player_2_controller = controller,
+            2 => self.player_3_controller = controller,
+            3 => self.player_4_controller = controller,
+            _ => {}
+        }
+    }
+
+    pub fn side(&self, seat: usize) -> u8 {
+        self.seat_sides.get(seat).copied().unwrap_or(1).clamp(1, 4)
+    }
+
+    pub fn set_side(&mut self, seat: usize, side: u8) {
+        if seat < self.seat_sides.len() {
+            self.seat_sides[seat] = side.clamp(1, 4);
+        }
+    }
+
+    pub fn apply_match_mode(&mut self, mode: SpacewarsMatchMode) {
+        match mode {
+            SpacewarsMatchMode::OneVsOne => {
+                self.seat_count = 2;
+                self.seat_sides = [1, 2, 3, 4];
+            }
+            SpacewarsMatchMode::TwoVsTwo => {
+                self.seat_count = 4;
+                self.seat_sides = [1, 1, 2, 2];
+            }
+            SpacewarsMatchMode::ThreePlayerFfa => {
+                self.seat_count = 3;
+                self.seat_sides = [1, 2, 3, 4];
+            }
+            SpacewarsMatchMode::FourPlayerFfa => {
+                self.seat_count = 4;
+                self.seat_sides = [1, 2, 3, 4];
+            }
+        }
+    }
+
+    pub fn match_mode_label(&self) -> &'static str {
+        let normalized = self.normalized();
+        let active = &normalized.seat_sides[..normalized.active_seat_count()];
+        if active.len() == 2 {
+            return SpacewarsMatchMode::OneVsOne.label();
+        }
+        let mut counts = [0u8; 5];
+        for &side in active {
+            counts[usize::from(side)] += 1;
+        }
+        let distinct_sides = counts.iter().filter(|&&c| c > 0).count();
+        if active.len() == 4 && distinct_sides == 2 && counts.iter().all(|&c| c == 0 || c == 2) {
+            return SpacewarsMatchMode::TwoVsTwo.label();
+        }
+        if distinct_sides == active.len() {
+            return if active.len() == 3 {
+                SpacewarsMatchMode::ThreePlayerFfa.label()
+            } else {
+                SpacewarsMatchMode::FourPlayerFfa.label()
+            };
+        }
+        if active.len() == 3 {
+            "3P Custom"
+        } else {
+            "4P Custom"
+        }
+    }
+}
+
+const fn default_spacewars_extra_seat_controller() -> SpacewarsController {
+    SpacewarsController::ValueBot
+}
+
+const fn default_spacewars_seat_count() -> u8 {
+    2
+}
+
+const fn default_spacewars_seat_sides() -> [u8; 4] {
+    [1, 2, 3, 4]
 }
 
 const fn default_spacewars_universe_radius() -> u32 {

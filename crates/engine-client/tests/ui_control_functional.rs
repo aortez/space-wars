@@ -177,6 +177,8 @@ fn launcher_navigation_uses_the_public_control_api() {
                 "launcher.settings.renderer.next",
                 "launcher.settings.raster-scale.previous",
                 "launcher.settings.raster-scale.next",
+                "launcher.settings.match.mode.previous",
+                "launcher.settings.match.mode.next",
                 "launcher.settings.match.player-1.previous",
                 "launcher.settings.match.player-1.next",
                 "launcher.settings.match.player-2.previous",

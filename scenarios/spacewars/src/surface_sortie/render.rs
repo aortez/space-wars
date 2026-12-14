@@ -263,16 +263,32 @@ pub(super) fn minimap_with_camera(
             }),
         );
     }
+    let teams = state.world.has_teams();
     for planet in &state.world.planets {
+        let planet_radius = planet.radius * BODY_BOUNDS_RADIUS_SCALE;
         circle(
             &mut map,
             -10,
             planet.position,
-            planet.radius * BODY_BOUNDS_RADIUS_SCALE,
+            planet_radius,
             planet
                 .owner_id
                 .map_or(CYAN, |owner| render_color(state.world.players[owner].color)),
         );
+        if teams && let Some(owner) = planet.owner_id {
+            map.push_primitive(
+                -9,
+                RenderPrimitive::Circle(RenderCircle {
+                    center: render_point(planet.position),
+                    radius: planet_radius + (radius * 0.012).max(6.0),
+                    fill: None,
+                    stroke: Some(Stroke::new(
+                        render_color(state.world.seat_side_color(owner)),
+                        1.5,
+                    )),
+                }),
+            );
+        }
     }
     for claim in &state.claims {
         let observation = state
@@ -284,6 +300,11 @@ pub(super) fn minimap_with_camera(
         let half = (radius * 0.025).max(12.0);
         let marker = flag.position + flag.normal * (half * 2.0).max(35.0);
         let color = render_color(state.world.players[flag.player.index()].color);
+        let stroke = if teams {
+            render_color(state.world.seat_side_color(flag.player.index()))
+        } else {
+            LIGHT
+        };
         line(&mut map, 1, flag.position, marker, color, 1.0);
         map.push_primitive(
             2,
@@ -296,7 +317,7 @@ pub(super) fn minimap_with_camera(
                 .map(|point| render_point(marker + point))
                 .to_vec(),
                 fill: Some(Fill::new(color)),
-                stroke: Some(Stroke::new(LIGHT, 1.0)),
+                stroke: Some(Stroke::new(stroke, if teams { 1.2 } else { 1.0 })),
             }),
         );
     }
@@ -428,7 +449,14 @@ pub(super) fn minimap_with_camera(
                     })
                     .to_vec(),
                     fill: Some(Fill::new(render_color(state.world.players[player].color))),
-                    stroke: Some(Stroke::new(LIGHT, 1.0)),
+                    stroke: Some(Stroke::new(
+                        if teams {
+                            render_color(state.world.seat_side_color(player))
+                        } else {
+                            LIGHT
+                        },
+                        if teams { 1.4 } else { 1.0 },
+                    )),
                 }),
             );
         }
@@ -506,6 +534,12 @@ fn draw_planet_flag(
     let local = |x, y| flag.position + right * x + up * y;
     line(frame, 0, local(0.0, 0.0), local(0.0, 3.6), LIGHT, 1.5);
     let top = 0.9 + flag.raised_fraction * 2.7;
+    let teams = state.world.has_teams();
+    let flag_stroke = if teams {
+        render_color(state.world.seat_side_color(flag.player.index()))
+    } else {
+        LIGHT
+    };
     frame.push_primitive(
         1,
         RenderPrimitive::Polygon(RenderPolygon {
@@ -515,7 +549,7 @@ fn draw_planet_flag(
             fill: Some(Fill::new(render_color(
                 state.world.players[flag.player.index()].color,
             ))),
-            stroke: Some(Stroke::new(LIGHT, 1.0)),
+            stroke: Some(Stroke::new(flag_stroke, if teams { 1.2 } else { 1.0 })),
         }),
     );
 }

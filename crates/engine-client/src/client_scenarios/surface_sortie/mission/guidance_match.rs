@@ -146,7 +146,7 @@ pub(super) fn fork(source: &MaterialMissionClientScenario) -> MaterialMissionCli
     MaterialMissionClientScenario {
         sortie: SurfaceSortieClientScenario::new(source.sortie.state.clone()),
         pilots: source.pilots.clone(),
-        recovery_profiles: source.recovery_profiles,
+        recovery_profiles: source.recovery_profiles.clone(),
         bots: source.bots,
         registration: source.registration,
         seed: source.seed,
@@ -163,7 +163,7 @@ pub(super) fn fork(source: &MaterialMissionClientScenario) -> MaterialMissionCli
         // Forks are taken between direct steps, which never sense ahead.
         sensed: None,
         local_views: Vec::new(),
-        seat_labels: [None, None],
+        seat_labels: std::array::from_fn(|_| None),
     }
 }
 
@@ -311,7 +311,7 @@ pub(super) fn initial_record(run: &MaterialMissionClientScenario, case: &Case) -
         "case":case, "flight":flight(run,case.seat),
         "world_sha256":hash(&SurfaceSortieScenario::observe(&run.sortie.state).payload),
         "mission_sha256":hash(format!("{:?}",run.pilots).as_bytes()),
-        "mission":run.pilots.each_ref().map(|p|p.telemetry())
+        "mission":run.pilots.iter().map(|p|p.telemetry()).collect::<Vec<_>>()
     })
 }
 

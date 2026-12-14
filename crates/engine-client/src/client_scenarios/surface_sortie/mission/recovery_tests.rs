@@ -143,7 +143,7 @@ fn replay_retained(directory: PathBuf, handoff: bool) {
     // same conversion here, including the JSON parser's float rounding.
     let actual = serde_json::json!({
         "match": host.sortie.state.match_observation(),
-        "brains": host.pilots.each_ref().map(|p| p.telemetry()),
+        "brains": host.pilots.iter().map(|p| p.telemetry()).collect::<Vec<_>>(),
     });
     let actual: Value = serde_json::from_slice(&serde_json::to_vec(&actual).unwrap()).unwrap();
     assert_eq!(actual["match"], expected["match"]);
