@@ -18,7 +18,7 @@ use engine_core::Vec2;
 use scenario_clock::duck_training::{DuckDriver, DuckEpisode, DuckTickSample};
 use serde::{Deserialize, Serialize};
 use spacewars_ai::{
-    c3::{C3Genome, CREATURE_OBJECT_WIDTH, CreatureObservation, DECISION_TICKS},
+    c3::{C3Genome, C3State, CREATURE_OBJECT_WIDTH, CreatureObservation, DECISION_TICKS},
     evolution_draws::EvolutionDraws,
 };
 use std::{
@@ -533,6 +533,7 @@ pub fn run_profiled_model(
         .shared_sensor()
         .map_err(|e| EvolutionError(e.into()))?;
     let mut observation = CreatureObservation::default();
+    let mut state = C3State::default();
     let mut observations = Vec::new();
     let mut captured_ticks = 0_u64;
     let mut behavior = duck_recipe::VisitBehavior::default();
@@ -548,7 +549,7 @@ pub fn run_profiled_model(
             captured_ticks += 1;
         }
         let output = model
-            .infer(&observation)
+            .infer(&observation, &mut state)
             .map_err(|e| EvolutionError(e.to_string()))?;
         let decision = CreatureControls::decode(&output, &body);
         duck_recipe::record_visit_behavior(
@@ -986,9 +987,14 @@ pub fn analyze_sensory_sensitivity(
     genome: &C3Genome,
     probes: &[CreatureObservation],
 ) -> Result<(Vec<[f32; 4]>, SensoryProfile), String> {
+    let neutral_state = C3State::default();
     let raw: Vec<[f32; 4]> = probes
         .iter()
-        .map(|obs| genome.infer(obs).map_err(|e| e.to_string()))
+        .map(|obs| {
+            genome
+                .infer_with_state(obs, &neutral_state)
+                .map_err(|e| e.to_string())
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let m = probes.len();
     let shift = (m / 2).max(1);
@@ -1004,7 +1010,9 @@ pub fn analyze_sensory_sensitivity(
             } else {
                 pathway.zero(&mut scratch);
             }
-            let alt = genome.infer(&scratch).map_err(|e| e.to_string())?;
+            let alt = genome
+                .infer_with_state(&scratch, &neutral_state)
+                .map_err(|e| e.to_string())?;
             for a in 0..4 {
                 head_sum[a] += f64::from((raw[i][a] - alt[a]).abs());
             }

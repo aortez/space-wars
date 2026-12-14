@@ -12,7 +12,7 @@ use engine_agent::{
 };
 use engine_common::ClockDuckOutcome;
 use scenario_clock::duck_training::{DuckDriver, DuckEpisode};
-use spacewars_ai::c3::{C3Genome, DECISION_TICKS};
+use spacewars_ai::c3::{C3Genome, C3State, DECISION_TICKS};
 use std::{
     sync::{
         Arc,
@@ -151,6 +151,7 @@ fn trace_genome(
     let sensor = episode.shared_sensor()?;
     let mut held = DuckControls::default();
     let mut prev_jump = false;
+    let mut brain_state = C3State::default();
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Ok(());
@@ -163,7 +164,17 @@ fn trace_genome(
             let compute_attr = inspect.load(Ordering::Relaxed) && (hint == 0 || tick + 2 >= hint);
             let decision = episode
                 .controls_active()
-                .then(|| Decision::read(&episode, &sensor, &model, tick, prev_jump, compute_attr))
+                .then(|| {
+                    Decision::read(
+                        &episode,
+                        &sensor,
+                        &model,
+                        &mut brain_state,
+                        tick,
+                        prev_jump,
+                        compute_attr,
+                    )
+                })
                 .transpose()?;
             if let Some(d) = &decision {
                 held = d.applied;
@@ -915,6 +926,7 @@ impl Playback {
         }
         let target_tick = decision.tick;
         let raw_outputs = decision.outputs;
+        let prev_state = decision.prev_state;
         let case = self.case;
         let cached_model = self.loaded_genome.clone();
         let target = self.target.clone();
@@ -975,7 +987,8 @@ impl Playback {
                         return Err("cancelled".into());
                     }
                     let obs = ep.observation(&sensor)?;
-                    let attr = compute_single_tick_attribution(&model, &obs, raw_outputs)?;
+                    let attr =
+                        compute_single_tick_attribution(&model, &obs, &prev_state, raw_outputs)?;
                     Ok((attr, model))
                 })();
                 let _ = tx.send((idx, res));

@@ -12,7 +12,7 @@ use scenario_spacewars::surface_sortie::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub use crate::c3::ARCHITECTURE;
+pub const ARCHITECTURE: &str = "polar-conv8x8-coordinates-set-attention32-mlp64x64-v1";
 pub const GOAL_RESIDUAL_ARCHITECTURE: &str =
     "polar-conv8x8-coordinates-set-attention32-mlp64x64-goal16-v2";
 

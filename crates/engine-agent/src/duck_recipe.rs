@@ -10,7 +10,7 @@ use scenario_clock::duck_training::{DuckDriver, DuckEpisode, DuckProgress, VISIT
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use spacewars_ai::{
-    c3::{C3Genome, DECISION_TICKS},
+    c3::{C3Genome, C3State, DECISION_TICKS},
     evolution_draws::EvolutionDraws,
 };
 use std::{cmp::Ordering, ops::Add};
@@ -190,6 +190,9 @@ pub fn merged(pairs: impl IntoIterator<Item = [Score; 2]>) -> Fitness {
 const TRAINING: u64 = 0;
 const ROBUST: u64 = 1;
 const QUALIFICATION: u64 = 2;
+/// High index offset inside the `ROBUST` seed stream so primary-tier graduation
+/// exams never overlap with normal `ROBUST_SAMPLES` sets.
+const GRADUATION_CASE_OFFSET: usize = 1_000_000;
 
 fn case_seed(run: u64, generation: u64, index: usize, set: u64) -> u64 {
     let mut hash = Sha256::new();
@@ -282,6 +285,33 @@ pub fn curriculum_robust_cases(
     count: usize,
 ) -> Result<Vec<[DuckCase; 2]>, EvolutionError> {
     curriculum_courses(seed, generation, sample * count, tier, count, ROBUST)
+}
+
+/// Pure primary-tier courses for a 2D curriculum graduation exam (zero easier
+/// review courses) drawn from an independent offset in the `ROBUST` stream.
+pub fn curriculum_graduation_cases(
+    seed: u64,
+    generation: u64,
+    tier: u8,
+    count: usize,
+) -> Result<Vec<[DuckCase; 2]>, EvolutionError> {
+    if count == 0 {
+        return Err(EvolutionError("Choose at least one graduation case".into()));
+    }
+    let tier = tier.min((ClockDuckCoursePattern::CURRICULUM_2D.len() - 1) as u8);
+    let pattern = ClockDuckCoursePattern::from_tier_2d(tier).expect("clamped 2D curriculum tier");
+    Ok((0..count)
+        .map(|slot| {
+            let mut case = DuckCase::seeded(case_seed(
+                seed,
+                generation,
+                GRADUATION_CASE_OFFSET + slot,
+                ROBUST,
+            ));
+            case.pattern = pattern;
+            mirrored(case)
+        })
+        .collect())
 }
 
 fn curriculum_courses(
@@ -457,6 +487,7 @@ pub fn run_model(case: DuckCase, model: &C3Genome, capture: bool) -> Result<Visi
         .shared_sensor()
         .map_err(|e| EvolutionError(e.into()))?;
     let mut observation = Default::default();
+    let mut state = C3State::default();
     let mut behavior = VisitBehavior::default();
     let mut prev_jump = false;
     let mut visit = run(episode, case, None, capture, |episode| {
@@ -464,7 +495,7 @@ pub fn run_model(case: DuckCase, model: &C3Genome, capture: bool) -> Result<Visi
             .observation_into(&sensor, &mut observation)
             .map_err(|e| EvolutionError(e.into()))?;
         let output = model
-            .infer(&observation)
+            .infer(&observation, &mut state)
             .map_err(|e| EvolutionError(e.to_string()))?;
         let decision = CreatureControls::decode(&output, &body);
         record_visit_behavior(

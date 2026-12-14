@@ -4,7 +4,7 @@ use engine_common::{
     brain_controls::{BodyProfile, CreatureControls},
 };
 use scenario_clock::duck_training::{DuckCase, DuckControls, DuckDriver, DuckEpisode};
-use spacewars_ai::c3::{C3Genome, DECISION_TICKS};
+use spacewars_ai::c3::{C3Genome, C3State, DECISION_TICKS};
 use std::time::Instant;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -23,6 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut episode = DuckEpisode::new(case, DuckDriver::External)?;
         let sensor = episode.shared_sensor()?;
         let mut observation = Default::default();
+        let mut state = C3State::default();
         let mut held = DuckControls::default();
         loop {
             if episode.controls_active()
@@ -33,7 +34,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             {
                 episode.observation_into(&sensor, &mut observation)?;
                 let start = Instant::now();
-                let actions = genome.infer(&observation)?;
+                let actions = genome.infer(&observation, &mut state)?;
                 samples.push(start.elapsed().as_secs_f64() * 1e6);
                 held = CreatureControls::decode(&actions, &BodyProfile::duck()).controls;
             }

@@ -1043,3 +1043,69 @@ fn validated_champion_is_pinned_and_islands_record_portfolio_telemetry() {
             .contains(&g3_resumed.champion.genome)
     );
 }
+
+#[test]
+fn incumbent_champion_skips_self_robust_check_and_graduation_exam_scores_pure_tier() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let config = TrainerConfig {
+        population: 2,
+        tournament: 2,
+        generations: 3,
+        cases_per_generation: 2,
+        workers: 2,
+        ..TrainerConfig::curriculum_2d()
+    };
+    let mut job = Trainer::new(config.clone(), dir.into()).unwrap();
+    let g1 = job.run_generation().unwrap();
+    let champ = Arc::new(Trainer::read_genome(dir, &g1.champion.genome).unwrap());
+    let challenger = Arc::new(C3Genome::random(999, 0));
+    assert_ne!(champ.id(), challenger.id());
+
+    let high_fitness = Fitness {
+        worse: Score {
+            exits: 2,
+            ticks: 10_000,
+            ..Default::default()
+        },
+        better: Score {
+            exits: 2,
+            ticks: 10_000,
+            ..Default::default()
+        },
+    };
+    // Incumbent champion winning a noisy draw must NOT re-run robust_check on itself.
+    let (self_check, self_visits) = job
+        .robust_check(
+            &config,
+            2,
+            Some(0),
+            &champ,
+            high_fitness,
+            Some(g1.champion.fitness),
+        )
+        .unwrap();
+    assert!(self_check.is_none());
+    assert_eq!(self_visits, 0);
+
+    // A distinct challenger exceeding the benchmark DOES run the 3-sample robust check.
+    let (challenger_check, challenger_visits) = job
+        .robust_check(
+            &config,
+            2,
+            Some(0),
+            &challenger,
+            high_fitness,
+            Some(g1.champion.fitness),
+        )
+        .unwrap();
+    assert!(challenger_check.is_some());
+    assert_eq!(
+        challenger_visits,
+        ROBUST_SAMPLES * config.cases_per_generation * 2
+    );
+
+    // Primary-tier graduation exam runs GRADUATION_EXAM_CASES mirrored pairs (16 visits).
+    let (_exam_fit, exam_visits) = job.graduation_exam(&config, 2, 1, &champ).unwrap();
+    assert_eq!(exam_visits, GRADUATION_EXAM_CASES * 2);
+}

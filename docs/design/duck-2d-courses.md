@@ -9,11 +9,14 @@ Stage 1 of moving Clock duck training from 1D heightfield execution to genuine
 1. **No gameplay cheats.** The duck keeps its ordinary moveset and controls
    (`move`, `jump`, `run`, `dive`, ledge catch/climb/release) identically for
    brains, people, and the scripted baseline.
-2. **Unchanged C3 senses and genome contract.** Courses stay inside Clock's
-   `PhysicsWorld` and reuse `creature_polar_v2` and the `39,124`-parameter
-   `C3Genome` without changing input dimensions, so Parkour-trained genomes can
-   load directly via `--start-from` and `goal_com_y` plus full 360° polar
-   geometry finally drive decisions.
+2. **Unchanged C3 senses and recurrent working memory.** Courses stay inside Clock's
+   `PhysicsWorld` and reuse `creature_polar_v2` without changing input dimensions,
+   so `goal_com_y` plus full 360° polar geometry drive decisions directly. The v2
+   `42,740`-parameter `C3Genome` (`polar-conv8x8-coordinates-set-attention32-mgu16-mlp64x64-v2`)
+   adds a 16-unit minimal gated recurrent state (`rec_gate`, `rec_cand`, initialized
+   across fast to multi-second retention half-lives at 60 Hz) between `fusion1`
+   and `fusion2` so the duck can commit to multi-second detours around overhangs
+   instead of abusing `prev_ctrl` as a 1-tick oscillator.
 3. **Path to physical clock digits.** Clock's `800×480` room is `136.4 m` wide
    (`100r`) and `68.7 m` tall (`50.4r`) from `floor_y` to `canopy_y`. Keeping
    digits dimmed in the background during Stage 1 training keeps courses
@@ -147,9 +150,12 @@ Parkour runs and selectable via CLI or Training UI):
   generation's courses come from Tier `T` and 25% from earlier tiers `0..T`
   (with at least one course at Tier `T`), preventing decay of basic exits,
   hops, and climbs.
-- **Graduation and apples-to-apples re-baselining.** When a champion's robust
-  median reaches **≥ 75% exits from the worse door** (`worse.exits >= ceil(0.75 * cases_per_generation)`),
-  the trainer advances `curriculum_tier` to `T + 1`:
+- **Graduation and apples-to-apples re-baselining.** When a newly promoted (or
+  newly re-baselined) champion's mixed robust median reaches **≥ 75% exits from
+  the worse door** (`worse.exits >= ceil(0.75 * cases_per_generation)`), the
+  trainer runs a dedicated **8-pair (16-visit) pure primary-tier graduation exam**
+  with zero easier review courses. Only if the champion achieves **≥ 6/8 (75%)
+  worse-door exits on Tier `T` itself** does `curriculum_tier` advance to `T + 1`:
   1. Records the tier advance and re-baselined benchmark (`curriculum_graduation`) in `generations.jsonl`.
   2. Re-scores the incumbent champion on three fresh robust sets at Tier
      `T + 1` so future promotion checks compare on the new tier rather than
@@ -157,3 +163,5 @@ Parkour runs and selectable via CLI or Training UI):
      in the archive).
   3. Resets the stagnation `PhaseTracker` to `Normal` so mutation begins fresh
      on the new tier.
+  Also, an already-pinned incumbent champion never re-runs `robust_check` against
+  itself on noisy draws, preventing self-ratcheting and wasted visits.

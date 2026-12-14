@@ -13,12 +13,20 @@ pub use crate::evolution_draws::EvolutionDraws;
 pub(crate) mod encoder;
 pub(crate) mod layers;
 use encoder::{CompiledEncoder, Inputs, Tensor};
-use layers::DenseLinear;
+use layers::{DenseLinear, PackedLinear, all_finite, fast_sigmoid_16_into};
 use std::sync::Arc;
 
-pub const ARCHITECTURE: &str = "polar-conv8x8-coordinates-set-attention32-mlp64x64-v1";
+pub const ARCHITECTURE: &str = "polar-conv8x8-coordinates-set-attention32-mgu16-mlp64x64-v2";
 pub const DECISION_TICKS: u32 = 1;
 pub const PARAMETER_LIMIT: f32 = 8.0;
+pub const RECURRENT_UNITS: usize = 16;
+
+/// Per-episode recurrent working memory carried across ticks for one [`C3Genome`] rollout.
+/// Starts at zero on episode entry and resets between visits.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct C3State {
+    pub hidden: [f32; RECURRENT_UNITS],
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,6 +49,8 @@ pub struct C3Genome {
 #[derive(Debug)]
 struct CompiledGenome {
     encoder: CompiledEncoder,
+    rec_gate: PackedLinear,
+    rec_cand: PackedLinear,
     actor: DenseLinear,
 }
 
@@ -79,11 +89,18 @@ fn layer_budgets(sizes: &[usize], budget: usize) -> Vec<usize> {
 }
 
 fn shapes() -> BTreeMap<String, Vec<usize>> {
-    encoder::shapes(
+    let mut expected = encoder::shapes(
         CREATURE_SELF_FEATURES.len(),
         CREATURE_OBJECT_WIDTH,
         CREATURE_SLOTS.len(),
-    )
+    );
+    let rec_in = 64 + RECURRENT_UNITS;
+    expected.insert("fusion2.weight".into(), vec![64, rec_in]);
+    expected.insert("rec_gate.weight".into(), vec![RECURRENT_UNITS, rec_in]);
+    expected.insert("rec_gate.bias".into(), vec![RECURRENT_UNITS]);
+    expected.insert("rec_cand.weight".into(), vec![RECURRENT_UNITS, rec_in]);
+    expected.insert("rec_cand.bias".into(), vec![RECURRENT_UNITS]);
+    expected
 }
 
 impl C3Genome {
@@ -93,11 +110,17 @@ impl C3Genome {
             .into_iter()
             .map(|(name, shape)| {
                 // A fan-in scaled uniform initialization keeps large ray and fusion
-                // layers responsive to input. Biases start at zero.
+                // layers responsive to input. Retention gate biases span fast to
+                // multi-second half-lives at 60 Hz; all other biases start at zero.
                 let fan_in = shape[1..].iter().product::<usize>();
                 let limit = (3.0 / fan_in as f32).sqrt();
                 let count = shape.iter().product::<usize>();
-                let values = if shape.len() == 1 {
+                let values = if name == "rec_gate.bias" {
+                    let denom = count.saturating_sub(1).max(1) as f32;
+                    (0..count)
+                        .map(|i| -0.5 - 5.0 * (i as f32 / denom))
+                        .collect()
+                } else if shape.len() == 1 {
                     vec![0.0; count]
                 } else {
                     (0..count).map(|_| rng.signed() * limit).collect()
@@ -122,13 +145,28 @@ impl C3Genome {
         hash.update(b"spacewars.c3_genome.v1\0");
         hash.update(bytes);
         let encoder = CompiledEncoder::new(&file.weights).expect("validated C3 encoder weights");
+        let rec_gate = PackedLinear::from_tensors(
+            &file.weights["rec_gate.weight"],
+            &file.weights["rec_gate.bias"],
+        )
+        .expect("validated C3 rec_gate weights");
+        let rec_cand = PackedLinear::from_tensors(
+            &file.weights["rec_cand.weight"],
+            &file.weights["rec_cand.bias"],
+        )
+        .expect("validated C3 rec_cand weights");
         let actor =
             DenseLinear::from_tensors(&file.weights["actor.weight"], &file.weights["actor.bias"])
                 .expect("validated C3 actor weights");
         Self {
             file,
             id: format!("{:x}", hash.finalize()),
-            compiled: Arc::new(CompiledGenome { encoder, actor }),
+            compiled: Arc::new(CompiledGenome {
+                encoder,
+                rec_gate,
+                rec_cand,
+                actor,
+            }),
         }
     }
 
@@ -350,15 +388,37 @@ impl C3Genome {
     }
 
     /// The body decoder validates the four post-activation outputs together
-    /// and records a neutral decision if any slot is invalid.
-    pub fn infer(&self, observation: &CreatureObservation) -> Result<[f32; 4], ModelError> {
-        Ok(self.forward(observation)?.1)
+    /// and records a neutral decision if any slot is invalid. Advances `state`
+    /// in place with the new recurrent hidden vector.
+    pub fn infer(
+        &self,
+        observation: &CreatureObservation,
+        state: &mut C3State,
+    ) -> Result<[f32; 4], ModelError> {
+        let (_, actions, next_state) = self.forward(observation, state)?;
+        *state = next_state;
+        Ok(actions)
     }
 
-    /// Inspect the same forward pass as inference, retaining each output
-    /// unit's signed terms for the replay inspector.
-    pub fn inspect(&self, observation: &CreatureObservation) -> Result<ActionTrace, ModelError> {
-        let (hidden, outputs) = self.forward(observation)?;
+    /// Evaluates one decision against `state` without mutating it (for single-tick
+    /// sensory ablation and probe analysis).
+    pub fn infer_with_state(
+        &self,
+        observation: &CreatureObservation,
+        state: &C3State,
+    ) -> Result<[f32; 4], ModelError> {
+        Ok(self.forward(observation, state)?.1)
+    }
+
+    /// Inspect the same forward pass as inference, advancing `state` and retaining
+    /// each output unit's signed terms for the replay inspector.
+    pub fn inspect(
+        &self,
+        observation: &CreatureObservation,
+        state: &mut C3State,
+    ) -> Result<ActionTrace, ModelError> {
+        let (hidden, outputs, next_state) = self.forward(observation, state)?;
+        *state = next_state;
         let weights = self.compiled.actor.weights();
         let contributions = std::array::from_fn(|action| {
             let row = &weights[action * hidden.len()..][..hidden.len()];
@@ -379,11 +439,15 @@ impl C3Genome {
     fn forward(
         &self,
         observation: &CreatureObservation,
-    ) -> Result<([f32; 64], [f32; 4]), ModelError> {
-        let encoded = self
+        state: &C3State,
+    ) -> Result<([f32; 64], [f32; 4], C3State), ModelError> {
+        if !all_finite(&state.hidden) {
+            return Err(ModelError("invalid C3 recurrent state".into()));
+        }
+        let h1 = self
             .compiled
             .encoder
-            .encode(Inputs {
+            .encode_trunk(Inputs {
                 self_goal: &observation.self_goal,
                 cells: &observation.geometry.cells,
                 rays: &observation.geometry.rays,
@@ -391,9 +455,32 @@ impl C3Genome {
                 objects: &observation.objects,
             })
             .map_err(|err| ModelError(err.into()))?;
+
+        let mut rec_in = [0.0_f32; 64 + RECURRENT_UNITS];
+        rec_in[..64].copy_from_slice(&h1);
+        rec_in[64..].copy_from_slice(&state.hidden);
+
+        let mut gate_pre = [0.0_f32; RECURRENT_UNITS];
+        self.compiled
+            .rec_gate
+            .run_into(&rec_in, &mut gate_pre, false);
+        let mut gate = [0.0_f32; RECURRENT_UNITS];
+        fast_sigmoid_16_into(&gate_pre, &mut gate);
+
+        let mut cand = [0.0_f32; RECURRENT_UNITS];
+        self.compiled.rec_cand.run_into(&rec_in, &mut cand, true);
+
+        let mut next_h = [0.0_f32; RECURRENT_UNITS];
+        for i in 0..RECURRENT_UNITS {
+            let prev = state.hidden[i];
+            next_h[i] = (prev + gate[i] * (cand[i] - prev)).clamp(-1.0, 1.0);
+        }
+
+        rec_in[64..].copy_from_slice(&next_h);
+        let encoded = self.compiled.encoder.run_fusion2(&rec_in);
         let mut actions = [0.0_f32; 4];
         self.compiled.actor.run_into(&encoded, &mut actions, true);
-        Ok((encoded, actions))
+        Ok((encoded, actions, C3State { hidden: next_h }))
     }
 }
 
