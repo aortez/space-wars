@@ -241,3 +241,206 @@ fn test_shoves_stay_inside_the_bank_and_in_view() {
         assert!(state.spaceling_snapshot().grounded());
     }
 }
+
+fn builder_button() -> SpacelingLabAction {
+    SpacelingLabAction {
+        builder_held: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn the_builder_can_be_replayed_entirely_with_manual_inputs() {
+    use builder::Stage;
+    let mut state = bank();
+    let mut manual = bank();
+    let mut wet = false;
+    let mut crossed = false;
+    let mut gripped = false;
+    while state.tick < 3 * CYCLE {
+        // One press, then let the scenario drive even without further actions.
+        if state.builder.is_none() {
+            hold(&mut state, builder_button(), 1);
+        } else {
+            SpacelingLabScenario::step(&mut state, &[], Duration::from_secs_f64(STEP));
+        }
+        hold(
+            &mut manual,
+            SpacelingLabAction {
+                walk: state.control.walk,
+                jump_held: state.control.jump_held,
+                grip_held: state.grip_held,
+                ..Default::default()
+            },
+            1,
+        );
+        let suit = state.spaceling_snapshot();
+        assert_eq!(manual.spaceling_snapshot(), suit);
+        assert_eq!(manual.grip(), state.grip());
+        for piece in BOUGH {
+            assert_eq!(
+                manual.physics.motion(piece.body),
+                state.physics.motion(piece.body)
+            );
+        }
+        assert_eq!(trial(&manual).contact_ticks, trial(&state).contact_ticks);
+        match state.builder.unwrap().stage {
+            Stage::Test => wet |= trial(&state).hit,
+            Stage::Climb => {
+                assert!(wet);
+                crossed |= suit.support.is_some_and(|support| {
+                    BOUGH
+                        .iter()
+                        .any(|piece| piece.body.entity == support.collider.entity)
+                });
+            }
+            Stage::Push => {
+                assert!(crossed);
+                assert_eq!(state.grip().unwrap().collider.entity, BOUGH[0].body.entity);
+                gripped = true;
+            }
+            Stage::Stopped => panic!("builder gave up at tick {}", state.tick),
+            _ => {}
+        }
+    }
+    assert!(gripped);
+    assert_eq!(state.builder.unwrap().stage, Stage::Dry);
+    assert_standing_at_bank(&state);
+    assert!(state.physics.contains_joint(HINGE));
+    assert!(state.grip().is_none());
+    let [bank, open] = trial(&state).catches();
+    assert!(bank == 0 && open > 0);
+    assert_eq!(trial(&state).contact_ticks, 0);
+    walk(&mut state, 1., FIXED_HZ.into());
+    assert!(state.builder.is_none());
+    assert!(state.spaceling_snapshot().motion.position.x > 1.2);
+}
+
+#[test]
+fn a_wet_walk_to_an_existing_roof_does_not_trigger_construction() {
+    use builder::Stage;
+    let mut state = bank();
+    push(&mut state, 30);
+    hold(&mut state, builder_button(), 1);
+    wait_until(&mut state, CYCLE);
+    assert_standing_at_bank(&state);
+    assert!(trial(&state).contact_ticks > 0);
+    assert_eq!(state.builder.unwrap().stage, Stage::Test);
+    while state.tick < 2 * CYCLE {
+        walk(&mut state, 0., 1);
+        assert!(state.grip().is_none());
+    }
+    assert_eq!(state.builder.unwrap().stage, Stage::Dry);
+    assert_eq!(trial(&state).contact_ticks, 0);
+}
+
+#[test]
+fn only_rain_on_the_stationary_suit_prompts_a_repair() {
+    use builder::Stage;
+    for (ticks, leaks) in [(16, true), (20, false)] {
+        let mut state = bank();
+        push(&mut state, ticks);
+        enter(&mut state);
+        assert_standing_at_bank(&state);
+        assert!(trial(&state).catches()[0] > 0);
+        assert_eq!(trial(&state).contact_ticks > 0, leaks);
+        let original = state.physics.motion(BOUGH[1].body).unwrap().position;
+        // Start during runoff. A quiet spell alone cannot certify a roof.
+        wait_until(&mut state, 2 * CYCLE + SHOWER + 60);
+        hold(&mut state, builder_button(), 20);
+        wait_until(&mut state, 3 * CYCLE);
+        assert_eq!(state.builder.unwrap().stage, Stage::Test);
+        wait_until(&mut state, 7 * CYCLE);
+        assert_standing_at_bank(&state);
+        assert_eq!(state.builder.unwrap().stage, Stage::Dry);
+        assert_eq!(trial(&state).contact_ticks, 0);
+        let moved = state.physics.motion(BOUGH[1].body).unwrap().position.x - original.x;
+        if leaks {
+            assert!(moved > 0.1);
+            assert_eq!(trial(&state).catches()[0], 0);
+        } else {
+            assert!(moved.abs() < 0.001);
+            assert!(trial(&state).catches()[0] > 0);
+        }
+    }
+}
+
+#[test]
+fn builder_refuses_a_blocked_bank_even_with_a_dry_gauge() {
+    let mut state = bank();
+    push(&mut state, 50);
+    enter(&mut state);
+    assert_eq!(trial(&state).catches()[0], 0);
+    hold(&mut state, builder_button(), 1);
+    walk(&mut state, 0., CYCLE);
+    assert_eq!(state.builder.unwrap().stage, builder::Stage::Stopped);
+    assert_eq!(state.control, SpacelingControl::default());
+    assert!(state.grip().is_none());
+}
+
+#[test]
+fn manual_input_takes_over_the_actual_grip_and_switching_resets_the_builder() {
+    let mut state = bank();
+    hold(&mut state, builder_button(), 1);
+    while state.grip().is_none() && state.tick < CYCLE {
+        walk(&mut state, 0., 1);
+    }
+    assert!(state.grip().is_some());
+    walk(&mut state, -0.1, 1);
+    assert!(state.builder.is_none());
+    assert!(state.grip().is_some());
+    grip(&mut state);
+    assert!(state.grip().is_none());
+    hold(&mut state, builder_button(), 1);
+    assert!(state.builder.is_some());
+    switch(&mut state);
+    hold(&mut state, builder_button(), 5);
+    assert!(state.builder.is_none());
+    // A key held on the planet is not a new press when entering the bank.
+    hold(
+        &mut state,
+        SpacelingLabAction {
+            switch_held: true,
+            ..builder_button()
+        },
+        5,
+    );
+    assert!(matches!(state.ground, Ground::Bank(_)));
+    assert!(state.builder.is_none());
+}
+
+#[test]
+fn a_roof_that_slides_back_after_a_dry_shower_gets_repaired() {
+    use builder::Stage;
+    let mut state = bank();
+    hold(&mut state, builder_button(), 1);
+    wait_until(&mut state, 3 * CYCLE);
+    assert_eq!(state.builder.unwrap().stage, Stage::Dry);
+    assert_standing_at_bank(&state);
+
+    // An outside disturbance sends both halves sliding back along the ledge.
+    // The builder gets no notification. It must feel the rain again.
+    for piece in BOUGH {
+        state
+            .physics
+            .apply_velocity_delta(piece.body, Vec2::new(-2.5, 0.), true);
+    }
+    let mut detected = false;
+    let mut gripped = false;
+    while state.tick < 6 * CYCLE {
+        walk(&mut state, 0., 1);
+        if state.builder.unwrap().stage == Stage::StepOut {
+            assert!(trial(&state).contact_ticks > 0);
+            detected = true;
+        }
+        if state.grip().is_some() {
+            assert!(detected);
+            gripped = true;
+        }
+    }
+    assert!(gripped);
+    assert_eq!(state.builder.unwrap().stage, Stage::Dry);
+    assert_standing_at_bank(&state);
+    assert!(state.grip().is_none());
+    assert_eq!(trial(&state).contact_ticks, 0);
+}

@@ -24,6 +24,7 @@ const CONTROL_V1: u32 = 1;
 const CONTROL_V2: u32 = 2;
 const CONTROL_V3: u32 = 3;
 const CONTROL_V4: u32 = 4;
+const CONTROL_V5: u32 = 5;
 const PLANET_ID: PhysicsId = PhysicsId::new(1);
 const SPACELING_ID: PhysicsId = PhysicsId::new(2);
 const PLANET_RADIUS: f32 = 20.0;
@@ -84,6 +85,8 @@ pub struct SpacelingLabState {
     was_grounded: bool,
     ground: Ground,
     switch_held: bool,
+    builder_held: bool,
+    builder: Option<shelter::Builder>,
     spaceling: SpacelingAssembly,
     physics: PhysicsWorld,
     gravity_solver: GravitySolver,
@@ -155,6 +158,37 @@ impl SpacelingLabState {
         delta
     }
 
+    fn drive(&mut self, mut input: Option<SpacelingLabAction>) {
+        if let Some(action) = input {
+            let toggle_builder = action.builder_held && !self.builder_held;
+            if action.switch_held && !self.switch_held {
+                *self = Self::new(self.config, matches!(self.ground, Ground::Planet(_)));
+            }
+            self.switch_held = action.switch_held;
+            self.shove_held = action.shove_held;
+            if action.walk != 0. || action.jump_held || action.grip_held {
+                self.builder = None;
+            } else if toggle_builder && matches!(self.ground, Ground::Bank(_)) {
+                self.builder = self
+                    .builder
+                    .is_none()
+                    .then(|| shelter::Builder::new(self.tick));
+            }
+            self.builder_held = action.builder_held;
+        }
+        if let (Some(mut builder), Ground::Bank(trial)) = (self.builder, &self.ground) {
+            input = Some(builder.decide(self, trial.hit));
+            self.builder = Some(builder);
+        }
+        if let Some(action) = input {
+            self.control = SpacelingControl {
+                walk: action.walk,
+                jump_held: action.jump_held,
+            };
+            self.grip_held = action.grip_held;
+        }
+    }
+
     fn handle_grip(&mut self) {
         let gripping = self.grip().is_some();
         if !gripping && self.control.walk.abs() > 0.01 {
@@ -206,6 +240,7 @@ pub struct SpacelingLabAction {
     pub shove_held: bool,
     pub grip_held: bool,
     pub switch_held: bool,
+    pub builder_held: bool,
 }
 
 impl SpacelingLabAction {
@@ -238,10 +273,11 @@ impl SpacelingLabAction {
                 self.shove_held,
                 self.grip_held,
                 self.switch_held,
+                self.builder_held,
             ]
             .map(u8::from),
         );
-        Action::scenario(CONTROL_V4, payload)
+        Action::scenario(CONTROL_V5, payload)
     }
 
     pub fn decode(action: &Action) -> Option<Self> {
@@ -253,6 +289,7 @@ impl SpacelingLabAction {
             CONTROL_V2 => 6,
             CONTROL_V3 => 7,
             CONTROL_V4 => 8,
+            CONTROL_V5 => 9,
             _ => return None,
         };
         if payload.len() != expected_length || payload[4..].iter().any(|value| *value > 1) {
@@ -265,6 +302,7 @@ impl SpacelingLabAction {
             shove_held: payload.get(5).is_some_and(|value| *value != 0),
             grip_held: payload.get(6).is_some_and(|value| *value != 0),
             switch_held: payload.get(7).is_some_and(|value| *value != 0),
+            builder_held: payload.get(8).is_some_and(|value| *value != 0),
         })
     }
 }
@@ -346,6 +384,8 @@ impl SpacelingLabState {
             was_grounded: false,
             ground,
             switch_held: false,
+            builder_held: false,
+            builder: None,
             spaceling,
             physics,
             gravity_solver: GravitySolver::new(),
@@ -366,23 +406,12 @@ impl Scenario for SpacelingLabScenario {
         if dt <= 0.0 || !dt.is_finite() {
             return StepResult::default();
         }
-        if let Some(action) = actions
-            .iter()
-            .filter_map(SpacelingLabAction::decode)
-            .next_back()
-        {
-            if action.switch_held && !state.switch_held {
-                *state =
-                    SpacelingLabState::new(state.config, matches!(state.ground, Ground::Planet(_)));
-            }
-            state.switch_held = action.switch_held;
-            state.control = SpacelingControl {
-                walk: action.walk,
-                jump_held: action.jump_held,
-            };
-            state.shove_held = action.shove_held;
-            state.grip_held = action.grip_held;
-        }
+        state.drive(
+            actions
+                .iter()
+                .filter_map(SpacelingLabAction::decode)
+                .next_back(),
+        );
         state.handle_grip();
         let had_grip = state.grip().is_some();
         let delta = state.advance_ground(dt);
@@ -455,8 +484,9 @@ impl Scenario for SpacelingLabScenario {
     fn observe(state: &Self::State) -> Observation {
         let spaceling = state.spaceling_snapshot();
         let mut payload = vec![
-            5,
+            6,
             u8::from(state.switch_held),
+            u8::from(state.builder_held),
             u8::from(matches!(state.ground, Ground::Bank(_))),
         ];
         for value in [
@@ -549,6 +579,11 @@ impl Scenario for SpacelingLabScenario {
             }
             payload.push(u8::from(trial.clear(&state.physics)));
             payload.extend_from_slice(&trial.contact_ticks.to_le_bytes());
+            payload.push(u8::from(trial.hit));
+            payload.push(u8::from(state.builder.is_some()));
+            if let Some(builder) = state.builder {
+                builder.observe(&mut payload);
+            }
         }
         Observation { payload }
     }

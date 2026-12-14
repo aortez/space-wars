@@ -10,6 +10,9 @@ use engine_rapier::world::{
 };
 use engine_water::{Boundary, Parcel, PoolSpec, SolidBox, WaterConfig, WaterWorld};
 
+mod builder;
+pub(super) use builder::Builder;
+
 pub(super) const GRAVITY: Vec2 = Vec2::new(0., -engine_rapier::SURFACE_GRAVITY);
 pub(super) const HEIGHT: f32 = 1.2;
 pub(super) const START: Vec2 = Vec2::new(-2.55, HEIGHT + 0.48);
@@ -39,6 +42,7 @@ pub(super) struct Trial {
     rain: SpacewarsRng,
     pub water: WaterWorld,
     pub contact_ticks: u64,
+    pub hit: bool,
 }
 
 impl Trial {
@@ -124,6 +128,7 @@ impl Trial {
             rain: seeded_rng(0),
             water,
             contact_ticks: 0,
+            hit: false,
         }
     }
 
@@ -190,7 +195,7 @@ impl Trial {
         // Sample the physical capsule after both steps. Water keeps moving
         // through the suit so the ground gauges work even while occupied.
         let axis = Vec2::Y.rotate_radians(pilot.angle) * suit.half_segment;
-        let hit = self.water.parcels().iter().any(|drop| {
+        self.hit = self.water.parcels().iter().any(|drop| {
             let nearest = Vec2::closest_point_on_segment(
                 drop.position,
                 pilot.position - axis,
@@ -198,7 +203,7 @@ impl Trial {
             );
             (drop.position - nearest).length_squared() <= suit.radius * suit.radius
         });
-        self.contact_ticks += u64::from(hit);
+        self.contact_ticks += u64::from(self.hit);
     }
 }
 

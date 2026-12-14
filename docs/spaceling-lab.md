@@ -24,6 +24,8 @@ backend. Text diagnostics are a Slint overlay in either mode.
 - Tap **Down** on the D-pad, **S** or **↓** to grip. Tap again to release.
 - Tap **K** or the west face button to switch between the planet and
   [Rain Shelter](#rain-shelter). Each switch starts a fresh scene.
+- In Rain Shelter, tap **J** or the right bumper to toggle the builder.
+  Walking, jumping or gripping also returns control to you.
 - Gamepad B: apply a repeatable off-center test shove; release before repeating.
 - Keyboard A/D or left/right arrows: walk; Space: jump or get up when prone.
 - Keyboard X: the same test shove. It pushes outward and in the facing direction.
@@ -65,6 +67,10 @@ never repeats a grip, including after a miss or a slip.
 Can the spaceling keep dry with just a fallen bough and a rock ledge?
 The planet opens first. Press **K** to reach the bank.
 
+Press **J** to watch the spaceling try it. Start with the bare bank
+or leave a partly built roof for the pilot to inspect. To try it by hand,
+leave the builder off and follow these steps.
+
 1. **Try the bare bank.** Jump straight up, then hold right to clear
    the wood. Once you land, walk left to the bank. Let the readings
    reset and stand still through a whole shower.
@@ -104,6 +110,34 @@ Try a test shove just after jumping. The camera follows a high launch
 and returns to the gauges when the spaceling lands. The Lab has a ceiling
 12 m above the floor, well above the rain source. Repeated
 shoves cannot throw the spaceling out of the scene.
+
+### Watch the builder
+
+The pilot first walks to the foot of the bank. **Standing test** starts
+when it comes to rest there. The top line counts only the water that
+reaches the suit at that spot. **Suit contact** below still includes
+the trip through the rain.
+
+If the suit gets wet, the pilot steps out, jumps onto the bough and
+crosses it to reach the far end. It grips the wood, pushes it toward
+the edge, lets it settle and releases it. Watch the overhang keep
+growing for a moment after the pilot stops walking.
+
+The pilot returns to the same spot. It needs ten uninterrupted seconds
+without a hit, covering a full cycle of rain and runoff. A few drops in
+the bank tray are fine if the suit stays dry. The pilot keeps watch and
+can move the same wood again if a leak develops.
+
+| Testing the spot | Climbing back over the bough |
+| --- | --- |
+| ![Runoff wets the stationary suit at the bare bank](screenshots/spaceling-lab/builder-wet.png) | ![The pilot steps on the bough to cross the bank](screenshots/spaceling-lab/builder-climb.png) |
+| **Pushing from behind** | **Staying dry** |
+| ![A hand grips the rear of the bough as it starts to overhang](screenshots/spaceling-lab/builder-push.png) | ![The suit stayed dry under 43 cm of cover for a whole shower](screenshots/spaceling-lab/builder-dry.png) |
+
+The builder stops after a knockdown, a blocked exit, a stalled maneuver
+or two failed attempts. Tap **J** to take over. If the pilot was holding
+the wood, you still have it in hand. Tap **S** to release. Walk right to
+step out into the rain. Press **K** twice for a fresh bank.
 
 ## Planet diagnostics
 
@@ -258,16 +292,18 @@ gating. The rotating-planet lab regresses shoves in both directions at multiple
 locations. Get-up regressions cover both prone directions and all balance states,
 strong gravity on translating/rotating support, collider replacement, low-roof
 collision and crawling, held input, unsupported/zero-gravity requests, and
-interruption of an active lift. Version-1 walking/jumping actions remain readable;
-version-2 actions add held shove input. Version 3 adds the grip button
-and version 4 adds the scene switch. Observation version 5 identifies
-the scene and switch state, records the motion of that scene's wood
-alongside the pilot and grip diagnostics, and includes both catches,
-standing clearance and suit contact ticks on the bank.
+interruption of an active lift. Version 1 walking and jumping actions remain
+readable. Version 2 adds held shove input, version 3 adds the grip button,
+version 4 adds the scene switch and version 5 adds the builder toggle.
+Observation version 6 records the scene, switches, wood motion, pilot
+and grip diagnostics. On the bank it also includes both catches, standing
+clearance, suit contact ticks, the latest hit and builder state.
 
 Shelter tests use the ordinary controls to build, enter, leave and dismantle
 a shelter. They also check a collapse, the water budget across showers, and
-replay after switching scenes with a grip active.
+replay after switching scenes with a grip active. A second lab replays
+the builder's walk, jump and grip inputs with the builder off. The test
+compares the pilot, grip, wood and contact readings at every tick.
 
 The real-client functional workflow covers launcher selection, both renderers,
 pause, restart, return, and relaunch. It captures screenshots; use an existing

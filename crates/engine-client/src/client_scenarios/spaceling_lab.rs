@@ -25,7 +25,7 @@ pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
         captures_gamepad_start: false,
         captures_gamepad_select: false,
     },
-    controls_help: "Spaceling Lab: d-pad or left stick left/right walks; bottom face jumps or gets up; B applies a test shove. Tap down to grip or release. K or the west face button switches between the planet and the rain shelter trial. Back up to drag. Keyboard: A/D or arrows walk, Space jumps or gets up, X shoves, S or down arrow grips or releases. Start or Esc pauses; R restarts. Strong impacts cause knockdown. Tap jump to get up once supported; movement during recovery crawls at reduced speed. Cyan shows support; orange shows gravity.",
+    controls_help: "Spaceling Lab: d-pad or left stick left/right walks; bottom face jumps or gets up; B applies a test shove. Tap down to grip or release. K or the west face button switches between the planet and the rain shelter trial. J or the right bumper toggles the shelter builder. Walk, jump or grip to take over. Back up to drag. Keyboard: A/D or arrows walk, Space jumps or gets up, X shoves, S or down arrow grips or releases. Start or Esc pauses; R restarts. Strong impacts cause knockdown. Tap jump to get up once supported; movement during recovery crawls at reduced speed. Cyan shows support; orange shows gravity.",
     create,
 };
 
@@ -67,6 +67,7 @@ impl ClientScenario for SpacelingLabClientScenario {
                 shove_held: shove,
                 grip_held: grip,
                 switch_held: input.surface_impact_held(0),
+                builder_held: input.surface_wings_held(0),
             }
             .encode(),
         ]
@@ -252,6 +253,41 @@ mod tests {
                     },
                 );
             }
+        }
+    }
+
+    #[test]
+    fn keyboard_and_right_bumper_toggle_the_builder_once_per_press() {
+        let viewport = Viewport::new(800., 480.);
+        let mut lab = SpacelingLabClientScenario {
+            state: SpacelingLabScenario::init(Default::default(), 0),
+        };
+        let pads = Rc::new(RefCell::new(GamepadInput::default()));
+        let mut input = ClientInput::new(Rc::clone(&pads));
+        let dt = Duration::from_secs_f64(1. / 60.);
+        input.press(GameKey::P1Cannon);
+        lab.step(&lab.map_input(&mut input, false), dt);
+        input.release(GameKey::P1Cannon);
+        input.press(GameKey::P1Wing);
+        for title in ["SHELTER BUILDER", "RAIN SHELTER"] {
+            for _ in 0..30 {
+                lab.step(&lab.map_input(&mut input, false), dt);
+            }
+            let frames = lab.render_frames(RenderBackend::Vector, viewport);
+            assert_eq!(frames, lab.render_frames(RenderBackend::Raster, viewport));
+            let overlay = crate::render::raster_text_overlay(&frames, viewport, lab.frame_layout());
+            assert!(overlay.iter().any(|line| line.text == title));
+            assert!(overlay.iter().any(|line| line.text.starts_with("J / RB")));
+            input.release(GameKey::P1Wing);
+            lab.step(&lab.map_input(&mut input, false), dt);
+            pads.borrow_mut().set_seat(
+                0,
+                GamepadSeatInput {
+                    connected: true,
+                    right_bumper: true,
+                    ..GamepadSeatInput::default()
+                },
+            );
         }
     }
 
