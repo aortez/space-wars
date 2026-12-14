@@ -161,8 +161,8 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
     } else {
         "Face wood or a slope and tap Down / S to grip".to_owned()
     };
-    if matches!(state.ground, Ground::Bank(_)) {
-        bank::controls(&mut frame, prompt, state.builder.is_some());
+    if let Ground::Bank(trial) = &state.ground {
+        bank::controls(&mut frame, prompt, trial.layout, state.builder.is_some());
         return frame;
     }
     text(
@@ -182,7 +182,7 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
     text(
         &mut frame,
         center + Vec2::new(0.0, 2.94),
-        "B / X: test shove    K / West: rain shelter    R: restart",
+        "B / X  shove    K / West  rain shelter    W / Up  counterweight",
         LIGHT,
         14.0,
     );

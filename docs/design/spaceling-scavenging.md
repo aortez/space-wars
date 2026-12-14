@@ -113,10 +113,46 @@ In a separate test we gave the wood a shove back along the ledge after
 the pilot had confirmed the roof. Rain reached the suit again. The
 pilot came out, gripped the same end and restored cover.
 
-The pilot has one way to adjust this roof. A useful next experiment
-would give it a second loose piece to use as a brace when the first
-one tips. Check whether it can still get out and recover both pieces
-before giving it a way to cut or join wood.
+## Can a second piece hold the roof up?
+
+In [Counterweight](../spaceling-lab.md#counterweight) a rock step puts
+the pilot's feet 79 cm beyond the lip. The planet lab's 1.6 m branch
+weighs 60 kg. At 80 cm of overhang its center reaches the lip. A 75 kg
+half log on the rear can hold the branch down while it projects farther.
+The two pieces remain loose. We keep these bodies awake because the
+solver could put the branch to sleep partway through a slow tip.
+
+We used the hand to push the half log off a shelf and onto the branch.
+Friction carried the branch forward. After a 32-tick push at 60 Hz,
+the branch center was 14 cm beyond the lip and the combined center
+was 22 cm inside it. We jumped past the end and walked back to the step.
+
+| Roof | Overhang | Bank tray in one shower | Time with water on the standing suit |
+| --- | ---: | ---: | ---: |
+| Branch as found | 76 cm | 357 drops | 1.98 s |
+| Branch with half log | 94 cm | 3 drops | 0 s |
+
+Pushes of 30, 31 and 32 ticks all kept the pilot dry for three more
+showers with room to walk out. In a separate visit we pulled the log
+back after the 32-tick push. The branch fell across the standing spot.
+The tray stayed dry, but a spaceling could no longer fit.
+
+The builder knows the step, the lip and the two available pieces. It
+estimates the balance at the reach it needs, pushes by watching the tip
+and checks contact and balance again after release. We started it at
+half-second intervals throughout the ten-second cycle. All 20 visits
+ended with a dry standing test.
+
+A shorter push revealed a second solution. After 28 or 29 ticks the log
+leaned against the suit. When the pilot moved away, the log settled
+between the shelf and the rear corner of the branch. Both contact normals
+pointed up, with horizontal components in opposite directions. The
+builder now recognizes this brace once the pilot is clear and the pieces
+come to rest. It still aims for a flat counterweight when starting fresh.
+
+In a longer manual test, each push from 28 through 33 ticks kept the suit
+dry for 36 showers. A 34-tick push tipped the roof. Recovering the wood
+from below or finding a different weight elsewhere remain open problems.
 
 A roof that intercepts rain might collect snow, float away in a flood,
 or trap the builder. Judge each event by what reaches the spaceling and
