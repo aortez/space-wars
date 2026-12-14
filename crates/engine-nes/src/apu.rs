@@ -1598,7 +1598,16 @@ impl Apu {
         self.validate_state(include_output)
     }
 
-    pub(crate) fn copy_emulated_state_from(&mut self, source: &Self) {
+    pub(crate) fn set_audio_output(&mut self, audio_output: AudioOutput) {
+        if self.audio_output != audio_output {
+            self.audio_output = audio_output;
+            self.mix_accumulator = 0;
+            self.mix_count = 0;
+            self.frame_sample_count = 0;
+        }
+    }
+
+    pub(crate) fn copy_emulated_state_from(&mut self, source: &Self, include_output: bool) {
         let audio_output = self.audio_output;
         self.pulse1 = source.pulse1;
         self.pulse2 = source.pulse2;
@@ -1609,13 +1618,21 @@ impl Apu {
         self.cycles = source.cycles;
         self.sample_phase = source.sample_phase;
         self.total_samples = source.total_samples;
-        self.mix_accumulator = source.mix_accumulator;
-        self.mix_count = source.mix_count;
-        self.high_pass_previous_input = source.high_pass_previous_input;
-        self.high_pass_previous_output = source.high_pass_previous_output;
-        self.frame_samples
-            .copy_from_slice(&source.frame_samples[..]);
-        self.frame_sample_count = source.frame_sample_count;
+        if include_output {
+            self.mix_accumulator = source.mix_accumulator;
+            self.mix_count = source.mix_count;
+            self.high_pass_previous_input = source.high_pass_previous_input;
+            self.high_pass_previous_output = source.high_pass_previous_output;
+            self.frame_samples
+                .copy_from_slice(&source.frame_samples[..]);
+            self.frame_sample_count = source.frame_sample_count;
+        } else {
+            // Preserve the live high-pass filter memory so audio stays
+            // click-free when restoring for rollback replay.
+            self.mix_accumulator = 0;
+            self.mix_count = 0;
+            self.frame_sample_count = 0;
+        }
         self.audio_output = audio_output;
     }
 

@@ -618,7 +618,7 @@ fn nes_two_clients_play_pause_and_repair_a_divergence() {
     let (mut a, mut b) = nes_pair("NesPeer");
     for (client, role) in [(&a, 1), (&b, 2)] {
         let s = nes_status(client, |s| s["player"] == role && s["delay"] != 0);
-        assert!(matches!(s["delay"].as_u64(), Some(2 | 3)));
+        assert!(matches!(s["delay"].as_u64(), Some(1 | 2)));
     }
     for (client, button) in [
         (&a, InputButton::East),

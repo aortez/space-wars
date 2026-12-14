@@ -290,35 +290,44 @@ The host supplies controller 1 and the guest supplies controller 2.
 Each runs its own emulator at NTSC speed from reset.
 
 Before play, each client times 90 UDP probes spaced about one frame apart.
-Each station proposes two frames if all replies arrive in under 8 ms.
-Otherwise it proposes three frames if at most one reply is missing and
-the longest round trip is at most 49.917 ms. Both use the larger delay.
+If at most one reply is missing and the longest round trip is at most
+49.917 ms, each station proposes one frame of input delay when its 95th-percentile
+round trip is under 24 ms, or two frames otherwise. Both use the larger delay.
 A slower or lossier link fails the check. These probes cannot predict a
 later Wi-Fi outage.
 
-Each datagram carries the newest sample and seven previous samples. An
-emulator waits for both inputs and rebases its next deadline after waiting.
-It never predicts a missing input. Every 120 frames the two clients compare
-machine hashes. A mismatch counts as a defect even when the guest recovers
-from the host's validated save. A repair is limited to 128 KiB. While
-playing, `spacewars-cli status` includes an `nes=` JSON line with player,
-delay, frame, last agreed checkpoint, stall count and resync count. A
-stall counts once when the client is still waiting 80 ms after the last
-completed frame. Shorter delays and deliberate pauses do not count.
-The game ends after six seconds without progress during play.
+Each datagram carries the newest sample, seven previous samples, and a
+one-byte frame-advantage hint so a peer running ahead slows down gently
+without depending on link latency. When remote input is late, the emulator
+predicts by repeating the last confirmed remote buttons up to four frames
+ahead; if the real input differs, it restores a pre-allocated rollback slot,
+replays the corrected frames headlessly (keeping live audio smooth), and
+renders the present frame. Beyond four unconfirmed frames the emulator waits
+and rebases its deadline after waiting. Every 120 confirmed frames the two
+clients compare machine hashes. A mismatch counts as a defect even when the
+guest recovers from the host's validated save at that confirmed checkpoint. A
+repair is limited to 128 KiB. While playing, `spacewars-cli status` includes an
+`nes=` JSON line with player, delay, frame, last agreed checkpoint, stall
+count, resync count, rollback count, and peak rollback depth. A stall counts
+once when the client is still waiting 80 ms after the last completed frame.
+Shorter delays and deliberate pauses do not count. The game ends after six
+seconds without progress during play.
 
 ### Desktop checks
 
 `cargo test --locked -p engine-client --lib stations::nes` runs two cores
-over a simulated link with delayed, lost and reordered inputs and a long
-interruption. It checks both controller bytes and every resulting hash.
+over simulated links with delayed, lost and reordered inputs, multi-frame
+rollback bursts across 120-frame checkpoints, post-prediction divergence
+repair, and latency-cancelled frame-advantage pacing. It checks both
+controller bytes and every confirmed hash.
 The [two-client workflows](stations.md#checks) generate a test cartridge
 that reads both controller ports. They cover a different cartridge, a
 pause, a peer leaving and a forced divergence. The fault runs only on a
 debug loopback guest. It changes an input on frame 120, and the clients
 must agree again at frame 240 with exactly one repair.
 
-On December 13, 2026, two optimized Linux clients played the generated
+On December 13, 2026, two optimized Linux clients (under the initial lockstep
+build before rollback) played the generated
 cartridge in an isolated network namespace. Linux netem applied the
 following one-way delays and packet loss on loopback, including control
 traffic. Both clients started at 5 ms each way, chose three frames and

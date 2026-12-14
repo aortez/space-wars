@@ -10,7 +10,7 @@ use engine_common::{
 use engine_nes::{
     AudioOutput, CartridgeError, CartridgeImage, ControllerButtons, FRAME_HEIGHT, FRAME_WIDTH,
     FrameInput, FrameResult, MachineConfig, MachineError, NES_PALETTE_RGB565, NesMachine,
-    VideoOutput,
+    RollbackSlot, VideoOutput,
 };
 
 pub const NES_ACTION_VERSION: u16 = 1;
@@ -168,6 +168,43 @@ impl NesScenarioState {
                 emulated_ticks: self.machine.ppu().timing().clocks,
                 input_sequence_id: self.machine.last_applied_input().sequence_id,
             }),
+        }
+    }
+
+    pub fn rollback_slot(&self) -> RollbackSlot {
+        self.machine.rollback_slot()
+    }
+
+    pub fn save_rollback_into(&self, slot: &mut RollbackSlot) -> Result<(), String> {
+        self.machine
+            .save_rollback_into(slot)
+            .map_err(|err| err.to_string())
+    }
+
+    pub fn restore_rollback(&mut self, slot: &RollbackSlot) -> Result<(), String> {
+        self.machine
+            .restore_rollback(slot)
+            .map_err(|err| err.to_string())?;
+        let applied = self.machine.last_applied_input();
+        self.controllers = applied.controllers;
+        self.next_input_sequence = applied.sequence_id.wrapping_add(1);
+        Ok(())
+    }
+
+    pub fn advance_frame_headless(&mut self, input: FrameInput) -> Result<u64, String> {
+        if let Some(error) = &self.runtime_error {
+            return Err(error.clone());
+        }
+
+        self.controllers = input.controllers;
+        self.next_input_sequence = input.sequence_id.wrapping_add(1);
+        match self.machine.run_frame_headless(input) {
+            Ok(timing) => Ok(timing.ppu_clocks),
+            Err(error) => {
+                let detail = error.to_string();
+                self.runtime_error = Some(detail.clone());
+                Err(detail)
+            }
         }
     }
 

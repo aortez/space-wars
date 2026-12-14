@@ -17,7 +17,7 @@ use std::{
 };
 
 const OFFER_TIMEOUT: Duration = Duration::from_secs(60);
-const CORE: u16 = 1;
+const CORE: u16 = 2;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Peer {

@@ -314,13 +314,15 @@ impl NesBus {
         Ok(())
     }
 
-    pub(crate) fn copy_emulated_state_from(&mut self, source: &Self) {
+    pub(crate) fn copy_emulated_state_from(&mut self, source: &Self, include_output: bool) {
         debug_assert_eq!(self.cartridge.image(), source.cartridge.image());
         debug_assert_eq!(source.pending_ppu_dots, 0);
         debug_assert_eq!(source.pending_apu_cycles, 0);
         self.ram.copy_from_slice(&source.ram[..]);
-        self.ppu.copy_emulated_state_from(&source.ppu);
-        self.apu.copy_emulated_state_from(&source.apu);
+        self.ppu
+            .copy_emulated_state_from(&source.ppu, include_output);
+        self.apu
+            .copy_emulated_state_from(&source.apu, include_output);
         self.apu_io_registers = source.apu_io_registers;
         self.controllers = source.controllers;
         self.cartridge.copy_mutable_state_from(&source.cartridge);

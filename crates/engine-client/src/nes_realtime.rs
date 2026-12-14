@@ -1013,6 +1013,7 @@ fn run_linked<C: RealtimeNesCore>(
             let clocks = advance(core, shared, request)?;
             game.completed(core.station_state().unwrap())?;
             pacer.advance_ppu_clocks(clocks);
+            pacer.delay_by(game.pacing_delay());
         } else {
             waiting = true;
             if !quiet && !game.status().message.is_empty() {
@@ -1072,6 +1073,10 @@ impl RationalPacer {
     fn rebase(&mut self, now: Instant) {
         self.deadline = now;
         self.remainder = 0;
+    }
+
+    fn delay_by(&mut self, extra: Duration) {
+        self.deadline += extra;
     }
 }
 

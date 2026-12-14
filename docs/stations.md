@@ -67,10 +67,13 @@ stations. The host plays port 1 and the guest plays port 2. Starting a linked
 game closes the host to further joins. The two clients exchange cartridge
 identities, core and state format versions, game IDs and temporary UDP ports
 over the accepted TCP connection. Each station runs its own copy from reset.
-Each UDP packet carries the newest buttons and seven previous samples.
-Each client waits for both inputs before running a frame. Pauses, state
-hashes and any repair travel over TCP. A repair can transfer a host
-savestate after a mismatch. The cartridge image stays on each station.
+Each UDP packet carries the newest buttons, seven previous samples, and a
+one-byte frame-advantage hint for gentle clock pacing. Each client predicts up
+to four frames ahead by repeating the last confirmed remote input, restoring a
+pre-allocated rollback slot and replaying headlessly on misprediction. Pauses,
+confirmed 120-frame state hashes and any repair travel over TCP. A repair can
+transfer a host savestate from the confirmed checkpoint after a mismatch. The
+cartridge image stays on each station.
 
 On the kiosk the Stations worker takes the OS manager's renewable setup hold
 before opening a socket. It releases the hold after closing the session and
