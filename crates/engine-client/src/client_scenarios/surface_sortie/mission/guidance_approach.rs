@@ -120,6 +120,8 @@ fn fork(source: &MaterialMissionClientScenario) -> MaterialMissionClientScenario
             .map(|_| LearnedTransferHost::new(2).expect("the retained learned flight stack")),
         // Forks are taken between direct steps, which never sense ahead.
         sensed: None,
+        local_views: Vec::new(),
+        seat_labels: [None, None],
     })
 }
 

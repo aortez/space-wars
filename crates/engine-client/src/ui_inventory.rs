@@ -181,6 +181,7 @@ pub(crate) struct UiInventoryContext {
     pub(crate) pizza_event_status: String,
     pub(crate) nes_cartridge_name: String,
     pub(crate) nes_peer: String,
+    pub(crate) remote_guest_active: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -436,6 +437,20 @@ fn world_control(
 }
 
 fn game_over_inventory(context: &UiInventoryContext) -> UiInventory {
+    if context.remote_guest_active {
+        let mut controls = vec![UiControl::new(
+            "game-over.return-to-launcher",
+            "Leave",
+            true,
+        )];
+        controls.extend(context.scoreboard_controls.clone());
+        return UiInventory {
+            selected_control: Some("game-over.return-to-launcher".into()),
+            controls,
+            actions: vec![UiAction::Confirm, UiAction::Back],
+            error: context.scenario_error.clone(),
+        };
+    }
     let mut ids = vec!["game-over.play-again"];
     let mut controls = vec![world_control(
         "game-over.play-again",
@@ -924,6 +939,20 @@ fn launcher_controls_inventory(context: &UiInventoryContext) -> UiInventory {
 }
 
 fn pause_main_inventory(context: &UiInventoryContext) -> UiInventory {
+    if context.remote_guest_active {
+        let ids = ["pause.resume", "pause.return-to-launcher", "pause.sound"];
+        let controls = vec![
+            UiControl::new("pause.resume", "Resume", true),
+            UiControl::new("pause.return-to-launcher", "Leave Game", true),
+            UiControl::new("pause.sound", "App Settings", true),
+        ];
+        return UiInventory {
+            selected_control: selected_from_index(&ids, context.ingame_menu_focus_index),
+            controls,
+            actions: UiAction::ALL.to_vec(),
+            error: context.scenario_error.clone(),
+        };
+    }
     let mut ids = vec!["pause.resume", "pause.restart"];
     let mut controls = vec![
         UiControl::new("pause.resume", "Resume", true),
@@ -1805,6 +1834,32 @@ mod tests {
         assert_eq!(
             inventory_for_screen(UiScreen::LauncherTouchTest, &context).error,
             None
+        );
+    }
+
+    #[test]
+    fn remote_guest_menus_keep_host_actions_hidden() {
+        let mut context = context("remote");
+        context.remote_guest_active = true;
+        context.benchmark_available = true;
+        context.ingame_menu_focus_index = 1;
+        let pause = inventory_for_screen(UiScreen::PauseMain, &context);
+        let pause_ids: Vec<&str> = pause.controls.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(
+            pause_ids,
+            vec!["pause.resume", "pause.return-to-launcher", "pause.sound"]
+        );
+        assert_eq!(
+            pause.selected_control.as_deref(),
+            Some("pause.return-to-launcher")
+        );
+
+        let over = inventory_for_screen(UiScreen::GameOver, &context);
+        let over_ids: Vec<&str> = over.controls.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(over_ids, vec!["game-over.return-to-launcher"]);
+        assert_eq!(
+            over.selected_control.as_deref(),
+            Some("game-over.return-to-launcher")
         );
     }
 }

@@ -41,6 +41,9 @@ mod performance_overlay;
 #[cfg(test)]
 mod pizza_tests;
 mod profiling;
+pub(crate) mod remote;
+
+pub use remote::RemoteSeatSpec;
 
 const TIMER_INTERVAL: Duration = Duration::from_millis(16);
 pub(crate) const MAX_FIXED_STEPS_PER_TICK: usize = 5;
@@ -58,6 +61,7 @@ pub struct ScenarioLoopOptions {
     pub input: Option<SharedInput>,
     pub settings: Settings,
     pub asset: ScenarioAsset,
+    pub remote_seats: [Option<RemoteSeatSpec>; 2],
 }
 
 impl Default for ScenarioLoopOptions {
@@ -71,6 +75,7 @@ impl Default for ScenarioLoopOptions {
             input: None,
             settings: Settings::default(),
             asset: ScenarioAsset::None,
+            remote_seats: [None, None],
         }
     }
 }
@@ -801,6 +806,7 @@ pub fn start_scenario_loop(
         input,
         mut settings,
         asset,
+        remote_seats,
     } = options;
     let scenario_name = scenario.to_string();
     let mut seed = seed;
@@ -841,6 +847,16 @@ pub fn start_scenario_loop(
     scenario
         .inner
         .bind_stations(controls.borrow().stations.clone());
+    window.set_remote_guest_active(scenario_name == "remote");
+    window.set_remote_notice("".into());
+    let mut remote_host = remote::RemoteHostBridge::new(
+        &mut scenario,
+        &scenario_name,
+        &settings,
+        remote_seats,
+        controls.borrow().stations.clone(),
+        Rc::clone(&input),
+    );
     window.set_nes_notice("".into());
     if window.get_nes_linked()
         && let ScenarioAsset::NesRom(rom) = &asset
@@ -973,6 +989,7 @@ pub fn start_scenario_loop(
     let mut last_diagnostics_paused = paused;
     let mut last_diagnostics_game_over = initial_game_over;
     let mut last_diagnostics_benchmark_active = benchmark_active;
+    let mut last_remote_guests = false;
     timer.start(TimerMode::Repeated, TIMER_INTERVAL, move || {
         let Some(window) = weak_window.upgrade() else {
             return;
@@ -1020,6 +1037,19 @@ pub fn start_scenario_loop(
         }
 
         let mut input = input.borrow_mut();
+        if let Some(reason) = scenario.inner.remote_guest_ended() {
+            drop(input);
+            window.set_remote_notice(reason.into());
+            window.invoke_ingame_return_launcher();
+            return;
+        }
+        remote_host.sync_and_poll(
+            &mut scenario,
+            &mut paused,
+            &mut accumulator,
+            &mut input,
+            &window,
+        );
         let step_started = Instant::now();
         let step_trace = crate::frame_trace::Scope::new(crate::frame_trace::Stage::HostStep);
         let step_result = step_scenario(
@@ -1061,6 +1091,7 @@ pub fn start_scenario_loop(
                 window.invoke_match_world_changed();
             }
             scenario.inner.bind_stations(controls.borrow().stations.clone());
+            remote_host.apply_to_scenario(&mut scenario);
             scenario_revision = next_scenario_revision();
             window.set_scenario_instance(scenario_revision.to_string().into());
             performance = PerformanceStats::new(tick_model, now);
@@ -1155,16 +1186,40 @@ pub fn start_scenario_loop(
         }
         let game_over = scenario.is_game_over();
         let result_trace = crate::frame_trace::Scope::new(crate::frame_trace::Stage::HostResult);
-        if game_over && !scoreboard.has_recorded(scenario_revision)
+        let score_revision = scenario
+            .inner
+            .remote_host_revision()
+            .unwrap_or(scenario_revision);
+        if game_over && !scoreboard.has_recorded(score_revision)
             && let Some(result) = scenario.inner.round_result()
         {
-            scoreboard.record(scenario_revision, &result);
+            scoreboard.record(score_revision, &result);
             scoreboard.publish(&window, &result);
+        } else if !game_over && last_diagnostics_game_over && scenario_name == "remote" {
+            window.set_scoreboard_visible(false);
         }
         set_game_over(&window, game_over);
         set_ingame_menu(&window, paused && !game_over);
+        if scenario_name == "remote" {
+            window.set_compact_hud_visible(
+                scenario.frame_layout() == render::FrameLayout::PlayerViewsWithMinimaps,
+            );
+            let notice = scenario.inner.remote_guest_notice().unwrap_or_default();
+            if window.get_remote_notice().as_str() != notice.as_str() {
+                window.set_remote_notice(notice.into());
+            }
+        }
         window.set_scenario_pointer_enabled(scenario.registration().capabilities.pointer_input);
         drop(result_trace);
+        remote_host.publish_state(
+            &scenario,
+            scenario_revision,
+            paused,
+            benchmark_active,
+            &performance,
+            now.elapsed().as_secs_f32() * 1000.0,
+            &window,
+        );
         let worker_frame = scenario.inner.simulation_worker_frame().map(|frame| (frame, viewport));
         if scenario.has_realtime_runtime() {
             input_projections.clear();
@@ -1197,6 +1252,7 @@ pub fn start_scenario_loop(
             projection_viewport = viewport;
             let scene_cpu = scene_started.elapsed();
             drop(scene_trace);
+            remote_host.publish_frames(&mut scenario, renderer, &frames);
             let prepare_started = Instant::now();
             let publish_trace = crate::frame_trace::Scope::new(crate::frame_trace::Stage::HostPublish);
             present_and_recycle_frames(
@@ -1230,6 +1286,8 @@ pub fn start_scenario_loop(
                 }, [viewport.width as u32, viewport.height as u32,
                     internal.width.ceil() as u32, internal.height.ceil() as u32], primitives);
             }
+        } else if remote_host.has_attached_guests() {
+            remote_host.poll_worker_guest_views(&mut scenario, renderer);
         }
         // Sample submissions, not host polls: NES/Falling can submit several
         // frames between ticks, or none (including duplicate/paused polls).
@@ -1239,12 +1297,14 @@ pub fn start_scenario_loop(
         }
         let performance_sample_completed = performance.record_frame(now, submitted_frames, updates);
         let diagnostics_revision = input.runtime_diagnostics_revision();
+        let remote_guests_now = remote_host.has_attached_guests();
         if performance_sample_completed
             || diagnostics_revision != last_diagnostics_revision
             || scenario_revision != last_diagnostics_scenario_revision
             || paused != last_diagnostics_paused
             || game_over != last_diagnostics_game_over
             || benchmark_active != last_diagnostics_benchmark_active
+            || remote_guests_now != last_remote_guests
         {
             let input_diagnostics = if paused || game_over {
                 input.paused_runtime_diagnostics_text()
@@ -1266,6 +1326,10 @@ pub fn start_scenario_loop(
             if !details.is_empty() {
                 window.set_runtime_diagnostics(format!("{}\n{details}", window.get_runtime_diagnostics()).into());
             }
+            let remote_details = remote_host.diagnostics();
+            if !remote_details.is_empty() {
+                window.set_runtime_diagnostics(format!("{}\n{remote_details}", window.get_runtime_diagnostics()).into());
+            }
             window.set_performance_overlay_text(performance.overlay_text(paused, game_over).into());
             performance.publish_overlay_details(&window, paused, game_over, renderer,
                 scenario.registration().capabilities.native_video);
@@ -1274,6 +1338,7 @@ pub fn start_scenario_loop(
             last_diagnostics_paused = paused;
             last_diagnostics_game_over = game_over;
             last_diagnostics_benchmark_active = benchmark_active;
+            last_remote_guests = remote_guests_now;
         }
         let performance_text = performance.display_text();
         set_center_panel(
@@ -1518,6 +1583,9 @@ fn step_scenario_inner(
                 return HostStepResult::default();
             }
             ScenarioControlRequest::Restart | ScenarioControlRequest::NewMatch => {
+                if scenario_name == "remote" {
+                    return HostStepResult::default();
+                }
                 let new_match = request == ScenarioControlRequest::NewMatch;
                 if new_match && scenario_name != "spacewars" {
                     return HostStepResult::default();
@@ -1635,6 +1703,9 @@ fn step_scenario_inner(
     }
 
     if input.take_reset_requested() {
+        if scenario_name == "remote" {
+            return HostStepResult::default();
+        }
         return match restart_scenario(
             scenario,
             scenario_name,
@@ -1734,6 +1805,11 @@ fn step_scenario_inner(
     }
 
     if *paused || scenario.is_game_over() {
+        if scenario_name == "remote" {
+            // Release any held buttons while the guest's local pause or game-over menu is open.
+            let mut neutral = ClientInput::default();
+            let _ = scenario.actions(&mut neutral, false, input_projections);
+        }
         return HostStepResult::default();
     }
 

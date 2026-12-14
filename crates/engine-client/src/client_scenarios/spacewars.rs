@@ -204,6 +204,14 @@ impl ClientScenario for SpacewarsClientScenario {
         self.state.zoom_player_out(player);
     }
 
+    fn hand_seat_to_bot(&mut self, seat: usize) -> bool {
+        if seat == 1 && !self.player_2_rule_bot {
+            self.player_2_rule_bot = true;
+            return true;
+        }
+        false
+    }
+
     fn benchmark_counts(&self) -> Option<BenchmarkCounts> {
         let SpacewarsBenchmarkCounts {
             asteroids,

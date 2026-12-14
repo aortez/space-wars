@@ -945,9 +945,29 @@ impl SurfaceSortieClientScenario {
         &self,
         viewport: Viewport,
         cull: bool,
+        points: Option<&mut engine_common::RenderPointPool>,
+    ) -> Vec<RenderFrame> {
+        let all: Vec<usize> = (0..self.state.player_count()).collect();
+        self.frames_for_seats_with_storage(viewport, &all, cull, points)
+    }
+
+    fn frames_for_seats_with_storage(
+        &self,
+        viewport: Viewport,
+        seats: &[usize],
+        cull: bool,
         mut points: Option<&mut engine_common::RenderPointPool>,
     ) -> Vec<RenderFrame> {
-        let count = self.state.player_count();
+        let visible: Vec<usize> = if seats.is_empty() {
+            (0..self.state.player_count()).collect()
+        } else {
+            seats
+                .iter()
+                .copied()
+                .filter(|&seat| seat < self.state.player_count())
+                .collect()
+        };
+        let count = visible.len().max(1);
         let aspect = viewport.aspect_ratio() / count as f32;
         // Scene construction is independent of the selected raster scale. Use
         // its smallest supported size for conservative stroke/rounding padding;
@@ -957,7 +977,7 @@ impl SurfaceSortieClientScenario {
             viewport.height * crate::MIN_RASTER_SCALE,
         );
         let mut frames = Vec::with_capacity(count * 2 + 1);
-        for player in 0..count {
+        for &player in &visible {
             let camera = crate::camera_probe::camera(
                 self.cameras[player].displayed(aspect),
                 player,
@@ -979,15 +999,15 @@ impl SurfaceSortieClientScenario {
                 ),
             });
         }
-        for player in 0..count {
+        for (pane_idx, &player) in visible.iter().enumerate() {
             frames.push(SurfaceSortieScenario::minimap_frame_with_camera(
                 &self.state,
                 player,
                 aspect,
-                frames[player].camera,
+                frames[pane_idx].camera,
             ));
         }
-        frames.push(hud::frame(&self.state, viewport));
+        frames.push(hud::frame_for_seats(&self.state, viewport, &visible));
         frames
     }
 }

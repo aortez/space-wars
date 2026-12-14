@@ -119,6 +119,7 @@ pub(crate) struct GamepadSeatInput {
 pub(crate) struct GamepadInput {
     seats: [GamepadSeatInput; 2],
     simulated: Option<SimulatedSeat>,
+    remote_overrides: [Option<GamepadSeatInput>; 2],
 }
 
 #[derive(Debug)]
@@ -139,6 +140,9 @@ impl GamepadInput {
         player: usize,
         now: impl FnOnce() -> Instant,
     ) -> Option<&GamepadSeatInput> {
+        if let Some(remote) = self.remote_overrides.get(player).and_then(Option::as_ref) {
+            return Some(remote);
+        }
         if let Some(simulated) = &self.simulated {
             // Even if the IPC timer is delayed, expired input is never sampled
             // by gameplay. No clock read/allocation on the ordinary input path.
@@ -147,6 +151,22 @@ impl GamepadInput {
             }
         }
         self.seats.get(player)
+    }
+
+    pub(crate) fn is_remote_seat(&self, player: usize) -> bool {
+        self.remote_overrides
+            .get(player)
+            .is_some_and(Option::is_some)
+    }
+
+    pub(crate) fn set_remote_override(&mut self, player: usize, state: Option<GamepadSeatInput>) {
+        if let Some(slot) = self.remote_overrides.get_mut(player) {
+            *slot = state;
+        }
+    }
+
+    pub(crate) fn clear_remote_overrides(&mut self) {
+        self.remote_overrides = [None, None];
     }
 
     pub(crate) fn physical_seat(&self, player: usize) -> Option<&GamepadSeatInput> {
@@ -250,6 +270,74 @@ mod simulated_seat_tests {
                 .unwrap()
                 .south
         );
+    }
+
+    #[test]
+    fn remote_seat_override_isolates_local_keyboard_and_gamepad() {
+        use crate::stations::remote::RemoteGamepadState;
+        let (input, gamepads) = new_shared_input();
+        let mut input = input.borrow_mut();
+        // Hold local keyboard P1 thrust + local pad 0 south.
+        input.press(GameKey::P1Laser);
+        gamepads.borrow_mut().set_seat(
+            0,
+            GamepadSeatInput {
+                connected: true,
+                south: true,
+                dpad_right: true,
+                ..GamepadSeatInput::default()
+            },
+        );
+        // While seat 0 is remote with neutral held state, local inputs must not leak into it.
+        input.set_remote_seat_pad(0, Some(RemoteGamepadState::default()));
+        let pilot = input.surface_pilot_input(0, SurfaceKeys::Standard);
+        assert!(!pilot.primary_held);
+        assert_eq!(pilot.horizontal, 0.0);
+
+        // When remote pad holds South + Left, seat 0 receives exact remote actions.
+        input.set_remote_seat_pad(
+            0,
+            Some(RemoteGamepadState {
+                buttons: RemoteGamepadState::BIT_CONNECTED
+                    | RemoteGamepadState::BIT_SOUTH
+                    | RemoteGamepadState::BIT_DPAD_LEFT,
+                ..RemoteGamepadState::default()
+            }),
+        );
+        let pilot = input.surface_pilot_input(0, SurfaceKeys::Standard);
+        assert!(pilot.primary_held);
+        assert_eq!(pilot.horizontal, -1.0);
+
+        // Clearing remote seat restores ordinary local input.
+        input.clear_remote_seats();
+        let pilot = input.surface_pilot_input(0, SurfaceKeys::Standard);
+        assert!(pilot.primary_held);
+        assert_eq!(pilot.horizontal, 1.0);
+    }
+
+    #[test]
+    fn remote_held_pads_forwards_held_buttons_without_start_or_select() {
+        use crate::stations::remote::RemoteGamepadState;
+        let (input, gamepads) = new_shared_input();
+        gamepads.borrow_mut().set_seat(
+            0,
+            GamepadSeatInput {
+                connected: true,
+                south: true,
+                start: true,
+                select: true,
+                left_stick_x: -0.5,
+                ..GamepadSeatInput::default()
+            },
+        );
+        let pads = input.borrow().remote_held_pads();
+        assert_ne!(pads[0].buttons & RemoteGamepadState::BIT_CONNECTED, 0);
+        assert_ne!(pads[0].buttons & RemoteGamepadState::BIT_SOUTH, 0);
+        let unpacked = gamepad_seat_from_remote(pads[0]);
+        assert!(unpacked.south);
+        assert!(!unpacked.start);
+        assert!(!unpacked.select);
+        assert!((unpacked.left_stick_x + 0.5).abs() < 0.01);
     }
 }
 
@@ -514,13 +602,15 @@ impl ClientInput {
         player: usize,
         mode: SurfaceKeys,
     ) -> SurfaceSortieAction {
+        let local_keyboard = !self.gamepads.borrow().is_remote_seat(player);
         let keys = [P1_CONTROLS, P2_CONTROLS][player];
         let (stick, primary, interact) = self.spaceling_gamepad_input(player);
         // Aboard a tank P1's arrows aim independently of the drive keys.
-        let arrows = player == 0 && mode != SurfaceKeys::InTank;
-        let left = self.is_pressed(keys.turn_left) || (arrows && self.is_pressed(GameKey::NesLeft));
-        let right =
-            self.is_pressed(keys.turn_right) || (arrows && self.is_pressed(GameKey::NesRight));
+        let arrows = local_keyboard && player == 0 && mode != SurfaceKeys::InTank;
+        let left = (local_keyboard && self.is_pressed(keys.turn_left))
+            || (arrows && self.is_pressed(GameKey::NesLeft));
+        let right = (local_keyboard && self.is_pressed(keys.turn_right))
+            || (arrows && self.is_pressed(GameKey::NesRight));
         SurfaceSortieAction {
             horizontal: if left || right {
                 f32::from(right) - f32::from(left)
@@ -528,10 +618,11 @@ impl ClientInput {
                 stick
             },
             primary_held: primary
-                || self.is_pressed(keys.laser)
-                || (player == 1 && self.is_pressed(keys.thrust)),
-            interact_held: interact || self.is_pressed(keys.reverse),
-            brake_held: self.is_pressed(keys.brake)
+                || (local_keyboard
+                    && (self.is_pressed(keys.laser)
+                        || (player == 1 && self.is_pressed(keys.thrust)))),
+            interact_held: interact || (local_keyboard && self.is_pressed(keys.reverse)),
+            brake_held: (local_keyboard && self.is_pressed(keys.brake))
                 || (arrows && mode == SurfaceKeys::Standard && self.is_pressed(GameKey::NesDown))
                 || self
                     .gamepads
@@ -588,27 +679,31 @@ impl ClientInput {
     }
 
     pub(crate) fn surface_wings_held(&self, player: usize) -> bool {
-        self.is_pressed(if player == 0 {
-            GameKey::P1Wing
-        } else {
-            GameKey::P2Wing
-        }) || self
-            .gamepads
-            .borrow()
-            .seat(player)
-            .is_some_and(|pad| pad.connected && pad.right_bumper)
+        let pads = self.gamepads.borrow();
+        let local_keyboard = !pads.is_remote_seat(player);
+        (local_keyboard
+            && self.is_pressed(if player == 0 {
+                GameKey::P1Wing
+            } else {
+                GameKey::P2Wing
+            }))
+            || pads
+                .seat(player)
+                .is_some_and(|pad| pad.connected && pad.right_bumper)
     }
 
     pub(crate) fn surface_impact_held(&self, player: usize) -> bool {
-        self.is_pressed(if player == 0 {
-            GameKey::P1Cannon // K
-        } else {
-            GameKey::P2ZoomOut // Home; Delete already aliases thrust/jump.
-        }) || self
-            .gamepads
-            .borrow()
-            .seat(player)
-            .is_some_and(|pad| pad.connected && pad.west)
+        let pads = self.gamepads.borrow();
+        let local_keyboard = !pads.is_remote_seat(player);
+        (local_keyboard
+            && self.is_pressed(if player == 0 {
+                GameKey::P1Cannon // K
+            } else {
+                GameKey::P2ZoomOut // Home; Delete already aliases thrust/jump.
+            }))
+            || pads
+                .seat(player)
+                .is_some_and(|pad| pad.connected && pad.west)
     }
 
     pub(crate) fn spacewars_terrain_gamepad_tools(&self) -> (bool, bool) {
@@ -635,6 +730,10 @@ impl ClientInput {
                     pad.north,
                 )
             });
+        let local_keyboard = !self.gamepads.borrow().is_remote_seat(player);
+        if !local_keyboard {
+            return (aim, held, cycle);
+        }
         if player == 0 {
             let axis = |positive, negative| {
                 f32::from(self.is_pressed(positive)) - f32::from(self.is_pressed(negative))
@@ -947,6 +1046,143 @@ impl ClientInput {
 
     pub(crate) fn release(&mut self, key: GameKey) {
         self.pressed.borrow_mut().remove(&key);
+    }
+
+    /// Samples this guest station's local controllers as pure held state for
+    /// remote seats. Start/Select remain local to the guest's pause menu.
+    pub(crate) fn remote_held_pads(&self) -> [crate::stations::remote::RemoteGamepadState; 2] {
+        use crate::stations::remote::RemoteGamepadState;
+        let pads = self.gamepads.borrow();
+        let mut out = std::array::from_fn(|seat| {
+            let Some(pad) = pads.seat(seat) else {
+                return RemoteGamepadState::default();
+            };
+            if !pad.connected {
+                return RemoteGamepadState::default();
+            }
+            let mut buttons = RemoteGamepadState::BIT_CONNECTED;
+            if pad.dpad_up {
+                buttons |= RemoteGamepadState::BIT_DPAD_UP;
+            }
+            if pad.dpad_down {
+                buttons |= RemoteGamepadState::BIT_DPAD_DOWN;
+            }
+            if pad.dpad_left {
+                buttons |= RemoteGamepadState::BIT_DPAD_LEFT;
+            }
+            if pad.dpad_right {
+                buttons |= RemoteGamepadState::BIT_DPAD_RIGHT;
+            }
+            if pad.left_bumper {
+                buttons |= RemoteGamepadState::BIT_LEFT_BUMPER;
+            }
+            if pad.right_bumper {
+                buttons |= RemoteGamepadState::BIT_RIGHT_BUMPER;
+            }
+            if pad.south {
+                buttons |= RemoteGamepadState::BIT_SOUTH;
+            }
+            if pad.east {
+                buttons |= RemoteGamepadState::BIT_EAST;
+            }
+            if pad.north {
+                buttons |= RemoteGamepadState::BIT_NORTH;
+            }
+            if pad.west {
+                buttons |= RemoteGamepadState::BIT_WEST;
+            }
+            RemoteGamepadState {
+                buttons,
+                left_stick_x: RemoteGamepadState::pack_axis(pad.left_stick_x),
+                left_stick_y: RemoteGamepadState::pack_axis(pad.left_stick_y),
+                right_stick_x: RemoteGamepadState::pack_axis(pad.right_stick_x),
+                right_stick_y: RemoteGamepadState::pack_axis(pad.right_stick_y),
+                left_trigger: RemoteGamepadState::pack_trigger(pad.left_trigger),
+                right_trigger: RemoteGamepadState::pack_trigger(pad.right_trigger),
+            }
+        });
+        drop(pads);
+
+        // Merge local P1 keyboard held keys onto slot 0 so desktop guests can
+        // drive a remote seat without a physical gamepad.
+        let mut kb_buttons = 0u16;
+        if self.is_pressed(GameKey::P1TurnLeft) || self.is_pressed(GameKey::NesLeft) {
+            kb_buttons |= RemoteGamepadState::BIT_DPAD_LEFT;
+        }
+        if self.is_pressed(GameKey::P1TurnRight) || self.is_pressed(GameKey::NesRight) {
+            kb_buttons |= RemoteGamepadState::BIT_DPAD_RIGHT;
+        }
+        if self.is_pressed(GameKey::P1Thrust) || self.is_pressed(GameKey::NesUp) {
+            kb_buttons |= RemoteGamepadState::BIT_DPAD_UP;
+        }
+        if self.is_pressed(GameKey::P1Brake) || self.is_pressed(GameKey::NesDown) {
+            kb_buttons |= RemoteGamepadState::BIT_DPAD_DOWN;
+        }
+        if self.is_pressed(GameKey::P1Laser) {
+            kb_buttons |= RemoteGamepadState::BIT_SOUTH;
+        }
+        if self.is_pressed(GameKey::P1Reverse) {
+            kb_buttons |= RemoteGamepadState::BIT_EAST;
+        }
+        if self.is_pressed(GameKey::P1Wing) {
+            kb_buttons |= RemoteGamepadState::BIT_RIGHT_BUMPER;
+        }
+        if self.is_pressed(GameKey::P1Cannon) {
+            kb_buttons |= RemoteGamepadState::BIT_WEST;
+        }
+        if self.is_pressed(GameKey::TerrainDrill) {
+            kb_buttons |= RemoteGamepadState::BIT_LEFT_BUMPER;
+        }
+        if self.is_pressed(GameKey::TerrainTool) {
+            kb_buttons |= RemoteGamepadState::BIT_NORTH;
+        }
+        if kb_buttons != 0 {
+            out[0].buttons |= RemoteGamepadState::BIT_CONNECTED | kb_buttons;
+        }
+        out
+    }
+
+    pub(crate) fn set_remote_seat_pad(
+        &mut self,
+        seat: usize,
+        pad: Option<crate::stations::remote::RemoteGamepadState>,
+    ) {
+        self.gamepads
+            .borrow_mut()
+            .set_remote_override(seat, pad.map(gamepad_seat_from_remote));
+    }
+
+    pub(crate) fn clear_remote_seats(&mut self) {
+        self.gamepads.borrow_mut().clear_remote_overrides();
+    }
+}
+
+pub(crate) fn gamepad_seat_from_remote(
+    wire: crate::stations::remote::RemoteGamepadState,
+) -> GamepadSeatInput {
+    use crate::stations::remote::RemoteGamepadState as R;
+    let b = wire.buttons;
+    GamepadSeatInput {
+        connected: (b & R::BIT_CONNECTED) != 0,
+        name: "Remote".into(),
+        left_stick_x: R::unpack_axis(wire.left_stick_x),
+        left_stick_y: R::unpack_axis(wire.left_stick_y),
+        right_stick_x: R::unpack_axis(wire.right_stick_x),
+        right_stick_y: R::unpack_axis(wire.right_stick_y),
+        left_trigger: R::unpack_trigger(wire.left_trigger),
+        right_trigger: R::unpack_trigger(wire.right_trigger),
+        dpad_up: (b & R::BIT_DPAD_UP) != 0,
+        dpad_down: (b & R::BIT_DPAD_DOWN) != 0,
+        dpad_left: (b & R::BIT_DPAD_LEFT) != 0,
+        dpad_right: (b & R::BIT_DPAD_RIGHT) != 0,
+        left_bumper: (b & R::BIT_LEFT_BUMPER) != 0,
+        right_bumper: (b & R::BIT_RIGHT_BUMPER) != 0,
+        south: (b & R::BIT_SOUTH) != 0,
+        east: (b & R::BIT_EAST) != 0,
+        north: (b & R::BIT_NORTH) != 0,
+        west: (b & R::BIT_WEST) != 0,
+        start: false,
+        select: false,
     }
 }
 
@@ -1562,10 +1798,17 @@ enum SpacewarsControlMode {
 
 impl SpacewarsControls {
     fn new(pressed: SharedKeyboardState, gamepads: SharedGamepadInput) -> Self {
-        let mut p1 =
-            ControlSeat::with_source(KeyboardSource::new(Rc::clone(&pressed), P1_CONTROLS));
+        let mut p1 = ControlSeat::with_source(KeyboardSource::new(
+            Rc::clone(&pressed),
+            Rc::clone(&gamepads),
+            P1_CONTROLS,
+        ));
         p1.add_source(GamepadSource::new(Rc::clone(&gamepads), 0));
-        let mut p2 = ControlSeat::with_source(KeyboardSource::new(pressed, P2_CONTROLS));
+        let mut p2 = ControlSeat::with_source(KeyboardSource::new(
+            pressed,
+            Rc::clone(&gamepads),
+            P2_CONTROLS,
+        ));
         p2.add_source(GamepadSource::new(gamepads, 1));
         Self {
             seats: [p1, p2],
@@ -1958,17 +2201,29 @@ impl ControlSeat {
 
 struct KeyboardSource {
     pressed: SharedKeyboardState,
+    gamepads: SharedGamepadInput,
     controls: PlayerControlMap,
 }
 
 impl KeyboardSource {
-    fn new(pressed: SharedKeyboardState, controls: PlayerControlMap) -> Self {
-        Self { pressed, controls }
+    fn new(
+        pressed: SharedKeyboardState,
+        gamepads: SharedGamepadInput,
+        controls: PlayerControlMap,
+    ) -> Self {
+        Self {
+            pressed,
+            gamepads,
+            controls,
+        }
     }
 }
 
 impl ControlSource for KeyboardSource {
     fn intent(&mut self) -> ShipIntent {
+        if self.gamepads.borrow().is_remote_seat(self.controls.player) {
+            return ShipIntent::default();
+        }
         let pressed = self.pressed.borrow();
         let thrust = if pressed.contains(&self.controls.thrust) {
             1.0

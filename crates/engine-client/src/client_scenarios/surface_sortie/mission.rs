@@ -104,6 +104,10 @@ struct MaterialMissionClientScenario {
     learned: Option<LearnedTransferHost>,
     /// The bots' part of the next update, when it was sensed ahead.
     sensed: Option<Sensed>,
+    /// Player seats displayed on the host's own screen (empty = all seats).
+    local_views: Vec<usize>,
+    /// Optional remote-station display names for each seat's HUD and scoreboard.
+    seat_labels: [Option<String>; 2],
 }
 
 /// What the bots sensed and decided for the update from `tick`, with that
@@ -133,18 +137,82 @@ impl MaterialMissionClientScenario {
         }
     }
 
+    fn controller_display(&self, seat: usize) -> String {
+        if !self.bots[seat]
+            && let Some(label) = &self.seat_labels[seat]
+        {
+            return label.clone();
+        }
+        self.controller_name(seat).to_owned()
+    }
+
+    fn visible_seats(&self, seats: &[usize]) -> Vec<usize> {
+        if seats.is_empty() {
+            (0..self.sortie.state.player_count()).collect()
+        } else {
+            seats
+                .iter()
+                .copied()
+                .filter(|&seat| seat < self.sortie.state.player_count())
+                .collect()
+        }
+    }
+
     fn append_controller_hud(&self, frames: &mut [RenderFrame], viewport: Viewport) {
-        for seat in 0..2 {
-            let identity = self.controller_name(seat);
-            super::hud::append_controller_identity(frames, viewport, seat, identity);
+        self.append_controller_hud_for(frames, viewport, &self.local_views);
+    }
+
+    fn append_controller_hud_for(
+        &self,
+        frames: &mut [RenderFrame],
+        viewport: Viewport,
+        seats: &[usize],
+    ) {
+        let visible = self.visible_seats(seats);
+        for (pane_idx, seat) in visible.into_iter().enumerate() {
+            let identity = self.controller_display(seat);
+            super::hud::append_controller_identity(frames, viewport, pane_idx, &identity);
             if self.bots[seat] {
                 let label = match &self.sensed {
                     Some(sensed) => sensed.labels[seat].clone(),
                     None => self.bot_label(seat),
                 };
-                pilot_hud_for(frames, seat, &label);
+                pilot_hud_for(frames, pane_idx, &label);
             }
         }
+    }
+
+    pub(super) fn configure_remote_seats_inner(
+        &mut self,
+        local_views: Vec<usize>,
+        seat_labels: [Option<String>; 2],
+    ) {
+        self.local_views = local_views;
+        self.seat_labels = seat_labels;
+    }
+
+    pub(super) fn hand_seat_to_bot_inner(&mut self, seat: usize) -> bool {
+        if seat >= 2 || self.bots[seat] {
+            return false;
+        }
+        self.bots[seat] = true;
+        self.seat_labels[seat] = None;
+        // Leave any already-sensed tick intact: live planners reject being
+        // advanced twice at the same tick, so the bot begins on the next tick.
+        true
+    }
+
+    pub(super) fn frames_for_seats(
+        &self,
+        viewport: Viewport,
+        seats: &[usize],
+        points: Option<&mut engine_common::RenderPointPool>,
+    ) -> Vec<RenderFrame> {
+        let mut frames = self
+            .sortie
+            .frames_for_seats_with_storage(viewport, seats, true, points);
+        self.append_controller_hud_for(&mut frames, viewport, seats);
+        frames
     }
 
     fn bot_label(&self, seat: usize) -> String {
@@ -461,6 +529,8 @@ fn with_seats(
             .contains(&true)
             .then(|| LearnedTransferHost::new(2).expect("the retained learned flight stack")),
         sensed: None,
+        local_views: Vec::new(),
+        seat_labels: [None, None],
     }
 }
 
@@ -588,13 +658,16 @@ impl ClientScenario for MaterialMissionClientScenario {
     }
     fn render_frames_pooled(
         &self,
-        renderer: RenderBackend,
+        _renderer: RenderBackend,
         viewport: Viewport,
         points: &mut engine_common::RenderPointPool,
     ) -> Option<Vec<RenderFrame>> {
-        let mut frames = self
-            .sortie
-            .render_frames_pooled(renderer, viewport, points)?;
+        let mut frames = self.sortie.frames_for_seats_with_storage(
+            viewport,
+            &self.local_views,
+            true,
+            Some(points),
+        );
         self.append_controller_hud(&mut frames, viewport);
         Some(frames)
     }
@@ -618,8 +691,36 @@ impl ClientScenario for MaterialMissionClientScenario {
             outcome: round.outcome?,
             elapsed: Duration::from_secs_f64(round.elapsed_seconds),
             planets: round.owned_planets,
-            controllers: std::array::from_fn(|seat| self.controller_name(seat).into()),
+            controllers: std::array::from_fn(|seat| self.controller_display(seat)),
         })
+    }
+    fn configure_remote_seats(
+        &mut self,
+        local_views: Vec<usize>,
+        seat_labels: [Option<String>; 2],
+    ) {
+        self.configure_remote_seats_inner(local_views, seat_labels);
+    }
+    fn hand_seat_to_bot(&mut self, seat: usize) -> bool {
+        self.hand_seat_to_bot_inner(seat)
+    }
+    fn render_guest_views(
+        &mut self,
+        _renderer: RenderBackend,
+        targets: &[crate::stations::remote::GuestViewTarget],
+    ) -> Option<Vec<(u64, Vec<RenderFrame>)>> {
+        let mut out = Vec::with_capacity(targets.len());
+        for target in targets {
+            let vp = Viewport::new(
+                f32::from(target.viewport.0.max(160)),
+                f32::from(target.viewport.1.max(120)),
+            );
+            out.push((
+                target.guest_id,
+                self.frames_for_seats(vp, &target.seats, None),
+            ));
+        }
+        Some(out)
     }
     fn runtime_diagnostics(&self) -> String {
         let Some(round) = self.sortie.state.match_observation() else {
@@ -702,9 +803,7 @@ impl ClientScenario for MaterialMissionClientScenario {
 impl MaterialMissionClientScenario {
     /// The picture of the match, which both renderers draw.
     fn frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
-        let mut frames = self.sortie.frames_for_view(viewport, true);
-        self.append_controller_hud(&mut frames, viewport);
-        frames
+        self.frames_for_seats(viewport, &self.local_views, None)
     }
 
     /// The same picture, with its polygons' points in vectors from `points`.
@@ -713,11 +812,7 @@ impl MaterialMissionClientScenario {
         viewport: Viewport,
         points: &mut engine_common::RenderPointPool,
     ) -> Vec<RenderFrame> {
-        let mut frames = self
-            .sortie
-            .frames_with_storage(viewport, true, Some(points));
-        self.append_controller_hud(&mut frames, viewport);
-        frames
+        self.frames_for_seats(viewport, &self.local_views, Some(points))
     }
 
     fn learned_diagnostic(&self, seat: usize) -> String {
@@ -1697,4 +1792,98 @@ fn flag_surveys_preserve_v13_controls_evaluation_and_physics() {
         }
     }
     assert!(shadow_used_survey);
+}
+
+#[test]
+fn remote_seats_use_per_station_views_identical_actions_and_bot_takeover() {
+    use crate::stations::remote::{GuestViewTarget, RemoteGamepadState};
+
+    let mut settings = Settings::default();
+    settings.spacewars.player_1_controller = engine_common::SpacewarsController::Human;
+    settings.spacewars.player_2_controller = engine_common::SpacewarsController::RuleBot;
+    let vp = Viewport::new(800.0, 480.0);
+
+    let mut local_run = with_seats(
+        SurfaceSortieScenario::init_material_match(19),
+        19,
+        &settings,
+        bot_seats(&settings),
+        true,
+        &MATCH_REGISTRATION,
+    );
+    let mut remote_run = with_seats(
+        SurfaceSortieScenario::init_material_match(19),
+        19,
+        &settings,
+        bot_seats(&settings),
+        true,
+        &MATCH_REGISTRATION,
+    );
+
+    // Per-station views: 1-player view has 3 frames (camera + minimap + HUD),
+    // spectator view (empty seats) has 5 frames (2 cameras + 2 minimaps + HUD).
+    remote_run.configure_remote_seats(vec![], [Some("Guest · P1".into()), None]);
+    let guest_views = remote_run
+        .render_guest_views(
+            RenderBackend::Raster,
+            &[
+                GuestViewTarget {
+                    guest_id: 1,
+                    station: "Guest".into(),
+                    seats: vec![0],
+                    viewport: (800, 480),
+                },
+                GuestViewTarget {
+                    guest_id: 2,
+                    station: "Watcher".into(),
+                    seats: vec![],
+                    viewport: (480, 800),
+                },
+            ],
+        )
+        .unwrap();
+    assert_eq!(guest_views.len(), 2);
+    assert_eq!(guest_views[0].1.len(), 3);
+    assert_eq!(guest_views[1].1.len(), 5);
+    assert_eq!(remote_run.frames(vp).len(), 5);
+
+    // Drive seat 0 identically via local pad vs remote pad override.
+    let (local_input, local_pads) = crate::input::new_shared_input();
+    let (remote_input, _) = crate::input::new_shared_input();
+    local_pads.borrow_mut().set_seat(
+        0,
+        crate::input::GamepadSeatInput {
+            connected: true,
+            south: true,
+            dpad_left: true,
+            ..Default::default()
+        },
+    );
+    remote_input.borrow_mut().set_remote_seat_pad(
+        0,
+        Some(RemoteGamepadState {
+            buttons: RemoteGamepadState::BIT_CONNECTED
+                | RemoteGamepadState::BIT_SOUTH
+                | RemoteGamepadState::BIT_DPAD_LEFT,
+            ..Default::default()
+        }),
+    );
+    let dt = Duration::from_nanos(16_666_667);
+    for _ in 0..30 {
+        let a_local = local_run.map_input(&mut local_input.borrow_mut(), false);
+        let a_remote = remote_run.map_input(&mut remote_input.borrow_mut(), false);
+        assert_eq!(a_local, a_remote);
+        local_run.step(&a_local, dt);
+        remote_run.step(&a_remote, dt);
+    }
+    assert_eq!(
+        local_run.sortie.state.observation(0),
+        remote_run.sortie.state.observation(0)
+    );
+
+    // Lost remote guest hands seat 0 cleanly over to a bot.
+    assert!(!remote_run.bots[0]);
+    assert!(remote_run.hand_seat_to_bot(0));
+    assert!(remote_run.bots[0]);
+    assert!(remote_run.seat_labels[0].is_none());
 }

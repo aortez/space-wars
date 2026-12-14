@@ -3,6 +3,7 @@
 pub mod chess;
 mod discovery;
 pub mod nes;
+pub mod remote;
 mod session;
 #[cfg(test)]
 mod tests;
@@ -77,10 +78,14 @@ pub struct View {
     pub status: String,
     pub stations: Vec<(Station, bool)>,
     pub members: Vec<String>,
+    pub is_host: bool,
+    pub local_ip: Option<std::net::IpAddr>,
+    pub connected_peers: Vec<(String, std::net::IpAddr)>,
     pub request: Option<(u64, String)>,
     pub waiting: bool,
     pub chess: chess::View,
     pub nes: Option<nes::Peer>,
+    pub remote_offer: Option<remote::RemoteOffer>,
     pub processed: u64,
 }
 
@@ -90,6 +95,7 @@ pub enum Command {
     Leave,
     Chess(chess::Command),
     Nes(nes::Request),
+    RemoteAnnounce(Option<remote::HostAnnouncement>),
 }
 
 pub struct Worker {
@@ -152,6 +158,10 @@ impl Worker {
 
     pub fn stopped(&self) -> bool {
         self.commands.is_closed()
+    }
+
+    pub fn announce_remote(&self, announcement: Option<remote::HostAnnouncement>) -> bool {
+        self.send(Command::RemoteAnnounce(announcement))
     }
 }
 
@@ -306,7 +316,11 @@ impl Room {
             status: self.session.status.clone(),
             chess: self.chess.view.clone(),
             nes: self.session.nes_peer(),
+            remote_offer: self.session.remote_offer(),
             members: self.session.members().to_vec(),
+            is_host: self.session.is_host(),
+            local_ip: self.session.local_bind_ip(),
+            connected_peers: self.session.connected_peers(),
             request: self.session.request().map(|(id, name)| (id, name.into())),
             waiting: !self.session.idle() && self.session.members().is_empty(),
             ..View::default()
@@ -345,6 +359,7 @@ impl Room {
     fn command(&mut self, command: Command) {
         match command {
             Command::Nes(request) => self.session.play_nes(request),
+            Command::RemoteAnnounce(announcement) => self.session.announce_remote(announcement),
             Command::Chess(command) => self.chess.command(command, &mut self.session, &self.local),
             Command::Leave => self.session.leave(),
             Command::Decide(id, accept) => self.session.decide(id, accept, &self.local),

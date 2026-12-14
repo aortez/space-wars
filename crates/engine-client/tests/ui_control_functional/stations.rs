@@ -2,6 +2,8 @@
 mod recovery;
 #[path = "stations/refusal.rs"]
 mod refusal;
+#[path = "stations/remote_seats.rs"]
+mod remote_seats;
 
 use super::*;
 use std::net::{Ipv4Addr, TcpListener};

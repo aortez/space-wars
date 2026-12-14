@@ -1,0 +1,317 @@
+//! Remote seats: one authoritative host streams compact retained-geometry
+//! `RenderFrame`s and session panels to 1–2 joined stations, while remote
+//! seats send back 60 Hz held-state controller snapshots over UDP.
+
+pub mod codec;
+pub mod guest;
+pub mod host;
+pub mod protocol;
+
+use std::net::IpAddr;
+
+pub use guest::{GuestSnapshot, RemoteGuestDiagnostics, RemoteGuestHandle};
+pub use host::{
+    GuestViewTarget, HostFrameSubmission, HostRemoteEvent, INPUT_STALE_TIMEOUT, RemoteHostConfig,
+    RemoteHostDiagnostics, RemoteHostHandle, RemoteSeatBinding,
+};
+pub use protocol::{
+    CenterPanelWire, FrameLayoutWire, PlayerPanelWire, RemoteGamepadState, RoundResultWire,
+    SeatSummary, SessionStateWire, WirePacket,
+};
+
+/// Active watchable/playable remote session announced by the Stations host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteOffer {
+    pub session_id: u64,
+    pub host_name: String,
+    pub host_ip: IpAddr,
+    pub tcp_port: u16,
+    pub scenario_id: String,
+    pub scenario_name: String,
+    pub seats: Vec<SeatSummary>,
+}
+
+impl RemoteOffer {
+    /// Returns the 0-based seat indices assigned to `station` as a remote human player.
+    pub fn seats_for_station(&self, station: &str) -> Vec<u8> {
+        self.seats
+            .iter()
+            .filter(|s| !s.is_bot && s.station == station)
+            .map(|s| s.seat)
+            .collect()
+    }
+}
+
+/// Host-side announcement stored inside `stations::Session` so every connected
+/// guest (including late joiners!) learns about the active hosted scenario.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostAnnouncement {
+    pub session_id: u64,
+    pub tcp_port: u16,
+    pub scenario_id: String,
+    pub scenario_name: String,
+    pub seats: Vec<SeatSummary>,
+}
+
+impl HostAnnouncement {
+    pub fn to_wire(&self) -> WirePacket {
+        WirePacket::Announce {
+            session_id: self.session_id,
+            tcp_port: self.tcp_port,
+            scenario_id: self.scenario_id.clone(),
+            scenario_name: self.scenario_name.clone(),
+            seats: self.seats.clone(),
+        }
+    }
+}
+
+/// Validates a `WirePacket::Announce` received from the host over the 1 KiB
+/// Stations control wire.
+pub(super) fn valid_announcement(
+    session_id: u64,
+    tcp_port: u16,
+    scenario_id: &str,
+    scenario_name: &str,
+    seats: &[SeatSummary],
+) -> bool {
+    session_id != 0
+        && tcp_port >= 1024
+        && !scenario_id.is_empty()
+        && scenario_id.len() <= 48
+        && !scenario_name.is_empty()
+        && scenario_name.len() <= 64
+        && seats.len() <= 4
+        && seats
+            .iter()
+            .all(|s| s.station.len() <= 32 && s.controller.len() <= 32 && s.side.len() <= 24)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_common::{
+        Camera2, Fill, PolygonGeometry, PolygonGeometryHint, RenderCircle, RenderColor,
+        RenderFrame, RenderLayer, RenderPoint, RenderPolygon, RenderPrimitive,
+    };
+    use std::net::Ipv4Addr;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !pred() {
+            assert!(start.elapsed() < timeout, "timed out waiting for condition");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn loopback_host_streams_retained_frames_panels_and_receives_held_input() {
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let seats = vec![
+            SeatSummary {
+                seat: 0,
+                station: "Host".into(),
+                controller: "Human".into(),
+                side: "Player 1".into(),
+                is_bot: false,
+            },
+            SeatSummary {
+                seat: 1,
+                station: "Guest1".into(),
+                controller: "P1".into(),
+                side: "Player 2".into(),
+                is_bot: false,
+            },
+        ];
+        let mut host = RemoteHostHandle::start(RemoteHostConfig {
+            bind_ip: ip,
+            host_name: "Host".into(),
+            scenario_id: "spacewars".into(),
+            scenario_name: "Space-Wars".into(),
+            controls_help: "help".into(),
+            seats: seats.clone(),
+            remote_bindings: vec![RemoteSeatBinding {
+                seat: 1,
+                station: "Guest1".into(),
+                controller: 0,
+            }],
+            allowed_peers: vec![("Guest1".into(), ip)],
+        })
+        .unwrap();
+
+        let offer = RemoteOffer {
+            session_id: host.session_id(),
+            host_name: "Host".into(),
+            host_ip: ip,
+            tcp_port: host.tcp_port(),
+            scenario_id: "spacewars".into(),
+            scenario_name: "Space-Wars".into(),
+            seats: seats.clone(),
+        };
+        let mut guest = RemoteGuestHandle::connect(&offer, "Guest1".into(), (800, 480)).unwrap();
+
+        wait_until(Duration::from_secs(2), || host.attached_guest_count() == 1);
+        assert_eq!(host.view_targets().len(), 1);
+        assert_eq!(host.view_targets()[0].seats, vec![1]);
+        assert_eq!(host.view_targets()[0].viewport, (800, 480));
+
+        // Update panels + layout + game over state reliably.
+        host.update_session_state(SessionStateWire {
+            scenario_revision: 3,
+            layout: FrameLayoutWire::PlayerViewsWithMinimaps,
+            paused: false,
+            is_game_over: false,
+            game_over_message: Some("Round active".into()),
+            center_panel: None,
+            round_result: None,
+            host_frame_ms_x10: 62,
+            host_encode_ms_x10: 8,
+            seats: seats.clone(),
+            notice: None,
+        });
+
+        // Submit frames with retained polygon geometry.
+        let geom = Arc::new(
+            PolygonGeometry::new(vec![RenderPolygon {
+                points: vec![
+                    RenderPoint::new(0.0, 0.0),
+                    RenderPoint::new(5.0, 0.0),
+                    RenderPoint::new(2.5, 4.0),
+                ],
+                fill: Some(Fill::new(RenderColor::rgb(0.3, 0.7, 0.4))),
+                stroke: None,
+            }])
+            .unwrap(),
+        );
+        let frame = RenderFrame {
+            camera: Camera2::new(RenderPoint::ZERO, 60.0),
+            layers: vec![RenderLayer {
+                z: 0,
+                primitives: vec![
+                    RenderPrimitive::Polygon(geom.polygons()[0].clone()),
+                    RenderPrimitive::Circle(RenderCircle {
+                        center: RenderPoint::new(1.0, 2.0),
+                        radius: 2.0,
+                        fill: Some(Fill::new(RenderColor::rgb(1.0, 0.5, 0.2))),
+                        stroke: None,
+                    }),
+                ],
+            }],
+            geometry_hints: vec![PolygonGeometryHint {
+                layer: 0,
+                first: 0,
+                geometry: geom,
+                position: RenderPoint::ZERO,
+                angle: 0.0,
+            }],
+        };
+
+        // Hold South on guest controller 0 and verify host receives it.
+        guest.set_held_pads([
+            RemoteGamepadState {
+                buttons: RemoteGamepadState::BIT_CONNECTED | RemoteGamepadState::BIT_SOUTH,
+                left_stick_x: RemoteGamepadState::pack_axis(0.5),
+                ..RemoteGamepadState::default()
+            },
+            RemoteGamepadState::default(),
+        ]);
+
+        wait_until(Duration::from_secs(2), || {
+            let pad = host.remote_seat_pad(1);
+            (pad.buttons & RemoteGamepadState::BIT_SOUTH) != 0
+        });
+
+        // Stream frames and confirm guest receives decoded geometry + layout.
+        for _ in 0..3 {
+            host.submit_frames(HostFrameSubmission::Shared(vec![frame.clone()]));
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        wait_until(Duration::from_secs(2), || {
+            guest.with_snapshot(|s| {
+                s.frame_seq >= 1
+                    && s.frames.len() == 1
+                    && s.frames[0].layers[0].primitives.len() == 2
+                    && s.frames[0].geometry_hints.len() == 1
+                    && s.state.layout == FrameLayoutWire::PlayerViewsWithMinimaps
+            })
+        });
+
+        // Release button on guest -> host sees release cleanly.
+        guest.set_held_pads([
+            RemoteGamepadState {
+                buttons: RemoteGamepadState::BIT_CONNECTED,
+                ..RemoteGamepadState::default()
+            },
+            RemoteGamepadState::default(),
+        ]);
+        wait_until(Duration::from_secs(2), || {
+            let pad = host.remote_seat_pad(1);
+            (pad.buttons & RemoteGamepadState::BIT_SOUTH) == 0
+        });
+
+        // Guest leaves -> host detects SeatedGuestLost and releases pad; guest can reconnect!
+        guest.leave();
+        wait_until(Duration::from_secs(2), || {
+            host.attached_guest_count() == 0
+                && host
+                    .drain_events()
+                    .iter()
+                    .any(|e| matches!(e, HostRemoteEvent::SeatedGuestLost { station, seats } if station == "Guest1" && seats == &[1]))
+        });
+
+        // Reconnect and verify clean host exit propagates to guest.
+        let guest2 = RemoteGuestHandle::connect(&offer, "Guest1".into(), (1024, 768)).unwrap();
+        wait_until(Duration::from_secs(2), || host.attached_guest_count() == 1);
+        host.shutdown("Host returned to launcher");
+        wait_until(Duration::from_secs(2), || {
+            guest2.with_snapshot(|s| s.ended_reason.is_some())
+        });
+    }
+
+    #[test]
+    fn lost_messages_expire_remote_held_input_with_no_stuck_controls() {
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let host = RemoteHostHandle::start(RemoteHostConfig {
+            bind_ip: ip,
+            host_name: "Host".into(),
+            scenario_id: "spacewars".into(),
+            scenario_name: "Space-Wars".into(),
+            controls_help: String::new(),
+            seats: Vec::new(),
+            remote_bindings: vec![RemoteSeatBinding {
+                seat: 0,
+                station: "Guest1".into(),
+                controller: 0,
+            }],
+            allowed_peers: vec![("Guest1".into(), ip)],
+        })
+        .unwrap();
+        let offer = RemoteOffer {
+            session_id: host.session_id(),
+            host_name: "Host".into(),
+            host_ip: ip,
+            tcp_port: host.tcp_port(),
+            scenario_id: "spacewars".into(),
+            scenario_name: "Space-Wars".into(),
+            seats: Vec::new(),
+        };
+        let mut guest = RemoteGuestHandle::connect(&offer, "Guest1".into(), (800, 480)).unwrap();
+        guest.set_held_pads([
+            RemoteGamepadState {
+                buttons: RemoteGamepadState::BIT_CONNECTED | RemoteGamepadState::BIT_WEST,
+                ..RemoteGamepadState::default()
+            },
+            RemoteGamepadState::default(),
+        ]);
+        wait_until(Duration::from_secs(2), || {
+            (host.remote_seat_pad(0).buttons & RemoteGamepadState::BIT_WEST) != 0
+        });
+        // Abruptly stop sending (simulate dropped guest / 100% packet loss).
+        guest.leave();
+        // Wait past INPUT_STALE_TIMEOUT; control must return to neutral.
+        std::thread::sleep(INPUT_STALE_TIMEOUT + Duration::from_millis(50));
+        let pad = host.remote_seat_pad(0);
+        assert_eq!(pad, RemoteGamepadState::default());
+    }
+}

@@ -20,6 +20,32 @@ pub(crate) fn publish(window: &MainWindow, view: &View) {
         window.set_nes_connection(connection.into());
     }
     window.set_nes_peer(peer.map(|p| p.name.as_str()).unwrap_or_default().into());
+    let guest_names: Vec<slint::SharedString> = if view.is_host {
+        view.connected_peers
+            .iter()
+            .map(|(name, _)| slint::SharedString::from(name.as_str()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    window.set_stations_remote_guests(ModelRc::new(VecModel::from(guest_names.clone())));
+    // Reset any stale remote seat choice in the launcher if its guest left.
+    for (current, setter) in [
+        (
+            window.get_launcher_p1_controller().to_string(),
+            MainWindow::set_launcher_p1_controller as fn(&MainWindow, slint::SharedString),
+        ),
+        (
+            window.get_launcher_p2_controller().to_string(),
+            MainWindow::set_launcher_p2_controller as fn(&MainWindow, slint::SharedString),
+        ),
+    ] {
+        if let Some((station, _)) = current.split_once(" · P")
+            && !guest_names.iter().any(|g| g.as_str() == station)
+        {
+            setter(window, "human".into());
+        }
+    }
     let mut rows = Vec::new();
     let mut add = |id: String, label: &str, detail: &str| {
         rows.push(NetworkRow {
@@ -58,6 +84,38 @@ pub(crate) fn publish(window: &MainWindow, view: &View) {
                 peer.name, peer.name
             );
             status.push_str(&format!("\n{notice}"));
+        }
+        if !view.is_host
+            && let Some(offer) = &view.remote_offer
+            && !window.get_remote_guest_active()
+        {
+            let my_seats = offer.seats_for_station(&view.name);
+            let (action_label, detail, banner) = if my_seats.is_empty() {
+                (
+                    format!("Watch {}", offer.scenario_name),
+                    format!("Hosted by {}", offer.host_name),
+                    format!(
+                        "{} is running {}. Open Stations to watch.",
+                        offer.host_name, offer.scenario_name
+                    ),
+                )
+            } else {
+                let seat_text = my_seats
+                    .iter()
+                    .map(|s| format!("Player {}", s + 1))
+                    .collect::<Vec<_>>()
+                    .join(" & ");
+                (
+                    format!("Play {}", offer.scenario_name),
+                    format!("Hosted by {} · {}", offer.host_name, seat_text),
+                    format!(
+                        "{} is running {} ({}). Open Stations to join.",
+                        offer.host_name, offer.scenario_name, seat_text
+                    ),
+                )
+            };
+            notice = banner;
+            add("stations.remote.join".into(), &action_label, &detail);
         }
         add("stations.leave".into(), "Leave session", "");
     } else if view.waiting {
@@ -122,6 +180,10 @@ pub(crate) fn install(window: &MainWindow, dir: PathBuf, link: Link) {
             w.set_stations_visible(false);
             return;
         }
+        if id == "stations.remote.join" {
+            w.invoke_stations_watch_remote();
+            return;
+        }
         let session = session.borrow();
         let Some(worker) = session.as_ref() else {
             return;
@@ -162,6 +224,7 @@ pub(crate) fn install(window: &MainWindow, dir: PathBuf, link: Link) {
         };
         publish(&w, &view);
         let mut last = view;
+        let mut last_remote_guest = w.get_remote_guest_active();
         let session = worker.clone();
         let weak = w.as_weak();
         let stop = Rc::downgrade(&timer);
@@ -172,9 +235,11 @@ pub(crate) fn install(window: &MainWindow, dir: PathBuf, link: Link) {
                 return;
             };
             let view = worker.snapshot();
-            if view != last {
+            let remote_guest = w.get_remote_guest_active();
+            if view != last || remote_guest != last_remote_guest {
                 publish(&w, &view);
                 last = view;
+                last_remote_guest = remote_guest;
             }
             if worker.stopped() && !w.get_stations_visible() {
                 session.take();
