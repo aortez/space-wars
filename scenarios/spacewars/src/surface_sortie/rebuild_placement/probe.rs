@@ -180,7 +180,8 @@ mod tests {
         }
         state.enable_recovery();
         state.world.planets[0].owner_id = Some(0);
-        state.world.ships[0].translate_life(-state.world.ships[0].life_max);
+        let max_life = state.world.ships[0].life_max;
+        state.world.ships[0].translate_life(-max_life);
         for _ in 0..2 {
             SurfaceSortieScenario::step(&mut state, &[], dt);
         }

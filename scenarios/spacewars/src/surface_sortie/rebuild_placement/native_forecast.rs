@@ -175,7 +175,8 @@ pub(super) mod tests {
         }
         state.world.planets[0].owner_id = Some(0);
         state.set_rebuild_contact_frame(0, true);
-        state.world.ships[0].translate_life(-state.world.ships[0].life_max);
+        let max_life = state.world.ships[0].life_max;
+        state.world.ships[0].translate_life(-max_life);
         state
     }
 

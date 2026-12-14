@@ -74,7 +74,8 @@ mod tests {
             DT,
         );
         idle(&mut state, 120);
-        state.world.ships[0].translate_life(-state.world.ships[0].life_max);
+        let max_life = state.world.ships[0].life_max;
+        state.world.ships[0].translate_life(-max_life);
         idle(&mut state, 2);
         assert!(state.rebuild_candidate(0).is_ok());
         state
