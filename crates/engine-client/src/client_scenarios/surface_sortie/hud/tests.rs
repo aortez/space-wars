@@ -13,6 +13,8 @@ fn readout(player: usize) -> PlayerHud {
     };
     PlayerHud {
         player,
+        side: None,
+        spectating_for: None,
         color: if player == 0 {
             RenderColor::RED
         } else {

@@ -1,6 +1,12 @@
 use super::*;
 use engine_core::planning::Work;
-use scenario_spacewars::surface_sortie::live_planning::{FlagSurveyPlanner, LiveObjectivePlanner};
+use scenario_spacewars::{
+    MAX_SPACEWARS_SEATS, SideId,
+    surface_sortie::{
+        live_planning::{FlagSurveyPlanner, LiveObjectivePlanner},
+        match_rules::MatchRoster,
+    },
+};
 use spacewars_ai::mission_evaluation::{DEFAULT_WORK, FlagValueShadow, MissionEvaluator};
 use spacewars_ai::mission_learned_transfer::LearnedTransferHost;
 use spacewars_ai::mission_policy::{MissionBot, MissionPolicy, MissionRecoveryProfile};
@@ -89,9 +95,9 @@ pub(crate) const ARENA_DUEL_REGISTRATION: ScenarioRegistration = ScenarioRegistr
 
 struct MaterialMissionClientScenario {
     sortie: SurfaceSortieClientScenario,
-    pilots: [MissionBot; 2],
-    recovery_profiles: [MissionRecoveryProfile; 2],
-    bots: [bool; 2],
+    pilots: Vec<MissionBot>,
+    recovery_profiles: Vec<MissionRecoveryProfile>,
+    bots: [bool; MAX_SPACEWARS_SEATS],
     registration: &'static ScenarioRegistration,
     seed: u64,
     profile: profiling::Profile,
@@ -104,10 +110,10 @@ struct MaterialMissionClientScenario {
     learned: Option<LearnedTransferHost>,
     /// The bots' part of the next update, when it was sensed ahead.
     sensed: Option<Sensed>,
-    /// Player seats displayed on the host's own screen (empty = all seats).
+    /// Player seats displayed on the host's own screen (empty = auto up to 2).
     local_views: Vec<usize>,
     /// Optional remote-station display names for each seat's HUD and scoreboard.
-    seat_labels: [Option<String>; 2],
+    seat_labels: [Option<String>; MAX_SPACEWARS_SEATS],
 }
 
 /// What the bots sensed and decided for the update from `tick`, with that
@@ -119,7 +125,7 @@ struct Sensed {
     elapsed: Duration,
     /// The bots' HUD labels as they stood before sensing, which pictures of
     /// `tick` keep showing.
-    labels: [String; 2],
+    labels: [String; MAX_SPACEWARS_SEATS],
 }
 
 impl MaterialMissionClientScenario {
@@ -147,15 +153,33 @@ impl MaterialMissionClientScenario {
     }
 
     fn visible_seats(&self, seats: &[usize]) -> Vec<usize> {
-        if seats.is_empty() {
-            (0..self.sortie.state.player_count()).collect()
-        } else {
-            seats
+        let count = self.sortie.state.player_count();
+        if !seats.is_empty() {
+            return seats
                 .iter()
                 .copied()
-                .filter(|&seat| seat < self.sortie.state.player_count())
-                .collect()
+                .filter(|&seat| seat < count)
+                .take(2)
+                .collect();
         }
+        if count <= 2 {
+            return (0..count).collect();
+        }
+        // A station shows at most two views: local human seats first, then
+        // remaining seats in order so a 3- or 4-seat match fills both panes.
+        let mut chosen: Vec<usize> = (0..count)
+            .filter(|&seat| !self.bots[seat])
+            .take(2)
+            .collect();
+        for seat in 0..count {
+            if chosen.len() >= 2 {
+                break;
+            }
+            if !chosen.contains(&seat) {
+                chosen.push(seat);
+            }
+        }
+        chosen
     }
 
     fn append_controller_hud(&self, frames: &mut [RenderFrame], viewport: Viewport) {
@@ -169,7 +193,8 @@ impl MaterialMissionClientScenario {
         seats: &[usize],
     ) {
         let visible = self.visible_seats(seats);
-        for (pane_idx, seat) in visible.into_iter().enumerate() {
+        for (pane_idx, viewer) in visible.into_iter().enumerate() {
+            let seat = self.sortie.state.spectate_target(viewer).unwrap_or(viewer);
             let identity = self.controller_display(seat);
             super::hud::append_controller_identity(frames, viewport, pane_idx, &identity);
             if self.bots[seat] {
@@ -188,11 +213,12 @@ impl MaterialMissionClientScenario {
         seat_labels: [Option<String>; 2],
     ) {
         self.local_views = local_views;
-        self.seat_labels = seat_labels;
+        self.seat_labels[0] = seat_labels[0].clone();
+        self.seat_labels[1] = seat_labels[1].clone();
     }
 
     pub(super) fn hand_seat_to_bot_inner(&mut self, seat: usize) -> bool {
-        if seat >= 2 || self.bots[seat] {
+        if seat >= self.pilots.len() || self.bots[seat] {
             return false;
         }
         self.bots[seat] = true;
@@ -208,10 +234,11 @@ impl MaterialMissionClientScenario {
         seats: &[usize],
         points: Option<&mut engine_common::RenderPointPool>,
     ) -> Vec<RenderFrame> {
+        let visible = self.visible_seats(seats);
         let mut frames = self
             .sortie
-            .frames_for_seats_with_storage(viewport, seats, true, points);
-        self.append_controller_hud_for(&mut frames, viewport, seats);
+            .frames_for_seats_with_storage(viewport, &visible, true, points);
+        self.append_controller_hud_for(&mut frames, viewport, &visible);
         frames
     }
 
@@ -232,7 +259,7 @@ impl MaterialMissionClientScenario {
             return;
         }
         let labels = std::array::from_fn(|seat| {
-            if self.bots[seat] {
+            if seat < self.pilots.len() && self.bots[seat] {
                 self.bot_label(seat)
             } else {
                 String::new()
@@ -251,7 +278,7 @@ impl MaterialMissionClientScenario {
         let tick = self.sortie.state.tick();
         let mut sample = profiling::Sample::default();
         let mut actions = Vec::new();
-        for seat in (0..2).filter(|&seat| self.bots[seat]) {
+        for seat in (0..self.pilots.len()).filter(|&seat| self.bots[seat]) {
             let site = self.pilots[seat].site_request();
             let clock = Instant::now();
             let (mut o, intent) =
@@ -356,22 +383,46 @@ fn create(seed: u64, settings: &Settings, duel: bool, arena: bool) -> Box<dyn Cl
         (false, true) => &ARENA_REGISTRATION,
         (true, true) => &ARENA_DUEL_REGISTRATION,
     };
-    create_with_seats(seed, settings, [duel, true], arena, registration)
+    create_with_seats(
+        seed,
+        settings,
+        [duel, true, false, false],
+        arena,
+        registration,
+    )
 }
 
 /// The seats that the settings give to bots.
-fn bot_seats(settings: &Settings) -> [bool; 2] {
-    [
-        settings.spacewars.player_1_controller,
-        settings.spacewars.player_2_controller,
-    ]
-    .map(|controller| controller != engine_common::SpacewarsController::Human)
+fn bot_seats(settings: &Settings) -> [bool; MAX_SPACEWARS_SEATS] {
+    let setup = settings.spacewars.normalized();
+    std::array::from_fn(|seat| {
+        if seat >= setup.active_seat_count() {
+            false
+        } else {
+            setup.controller(seat) != engine_common::SpacewarsController::Human
+        }
+    })
+}
+
+fn roster_from_settings(setup: &engine_common::SpacewarsSettings) -> MatchRoster {
+    let setup = setup.normalized();
+    let count = setup.active_seat_count();
+    if count <= 2 {
+        return MatchRoster::one_vs_one();
+    }
+    let sides: Vec<SideId> = (0..count)
+        .map(|seat| {
+            SideId::from_index(usize::from(setup.side(seat).saturating_sub(1)))
+                .unwrap_or(SideId::SIDE_1)
+        })
+        .collect();
+    MatchRoster::teams(&sides)
 }
 
 fn create_with_seats(
     seed: u64,
     settings: &Settings,
-    bots: [bool; 2],
+    bots: [bool; MAX_SPACEWARS_SEATS],
     arena: bool,
     registration: &'static ScenarioRegistration,
 ) -> Box<dyn ClientScenario> {
@@ -408,7 +459,8 @@ pub(super) fn tank_lab(
     settings: &Settings,
 ) -> Box<dyn ClientScenario> {
     let bots = bot_seats(settings);
-    if !bots.contains(&true) {
+    let seat_count = state.player_count();
+    if !(0..seat_count).any(|seat| bots[seat]) {
         let mut scenario = SurfaceSortieClientScenario::new(state);
         scenario.tank_control_lab = true;
         return Box::new(scenario);
@@ -422,7 +474,7 @@ pub(super) fn tank_lab(
         &TANK_CONTROL_REGISTRATION,
     );
     host.sortie.tank_control_lab = true;
-    for seat in (0..2).filter(|&seat| bots[seat]) {
+    for seat in (0..host.pilots.len()).filter(|&seat| bots[seat]) {
         let view = host.sortie.state.mission_observation(seat, None);
         if let Some(tank) = view.tanks.iter().find(|tank| tank.station.is_some()) {
             host.pilots[seat].request_tank_trip(tank.id);
@@ -435,10 +487,14 @@ fn with_seats(
     mut state: SurfaceSortieState,
     seed: u64,
     settings: &Settings,
-    bots: [bool; 2],
+    mut bots: [bool; MAX_SPACEWARS_SEATS],
     arena: bool,
     registration: &'static ScenarioRegistration,
 ) -> MaterialMissionClientScenario {
+    let seat_count = state.player_count();
+    for seat in seat_count..MAX_SPACEWARS_SEATS {
+        bots[seat] = false;
+    }
     if arena {
         let seconds = settings.spacewars_match.normalized().time_limit_seconds;
         state.set_match_time_limit((seconds != 0).then(|| Duration::from_secs(seconds.into())));
@@ -452,39 +508,42 @@ fn with_seats(
         }
     }
     let uses_controllers = tank_lab || registration.id == MATCH_REGISTRATION.id;
-    let controllers = [
-        settings.spacewars.player_1_controller,
-        settings.spacewars.player_2_controller,
-    ];
-    let recovery_profiles = controllers.map(|controller| {
-        if uses_controllers
-            && matches!(
-                controller,
-                engine_common::SpacewarsController::RecoveryBot
-                    | engine_common::SpacewarsController::LearnedFlightBot
-            )
-        {
-            MissionRecoveryProfile::SupportedHatchOrdinaryOffsetsV1
-        } else {
-            MissionRecoveryProfile::Standard
-        }
-    });
+    let setup = settings.spacewars.normalized();
+    let controllers: Vec<_> = (0..seat_count).map(|seat| setup.controller(seat)).collect();
+    let recovery_profiles: Vec<_> = controllers
+        .iter()
+        .map(|&controller| {
+            if uses_controllers
+                && matches!(
+                    controller,
+                    engine_common::SpacewarsController::RecoveryBot
+                        | engine_common::SpacewarsController::LearnedFlightBot
+                )
+            {
+                MissionRecoveryProfile::SupportedHatchOrdinaryOffsetsV1
+            } else {
+                MissionRecoveryProfile::Standard
+            }
+        })
+        .collect();
     // The learned flight bot is the recovery bot with its transfer and climb
     // legs flown by the retained v2 stack; the stack loads only when a seat
     // uses it.
-    let learned_seats = controllers.map(|controller| {
-        uses_controllers && controller == engine_common::SpacewarsController::LearnedFlightBot
-    });
+    let learned_seats: Vec<bool> = controllers
+        .iter()
+        .map(|&controller| {
+            uses_controllers && controller == engine_common::SpacewarsController::LearnedFlightBot
+        })
+        .collect();
     MaterialMissionClientScenario {
         sortie: SurfaceSortieClientScenario::new(state),
         bots,
-        recovery_profiles,
         registration,
         seed,
         profile: profiling::Profile::default(),
-        evaluation: MissionEvaluator::new(2),
-        flag_value_shadow: FlagValueShadow::new(2),
-        surveys: LiveObjectivePlanner::new(2, OBSERVATION_WORK),
+        evaluation: MissionEvaluator::new(seat_count),
+        flag_value_shadow: FlagValueShadow::new(seat_count),
+        surveys: LiveObjectivePlanner::new(seat_count, OBSERVATION_WORK),
         flag_surveys: controllers
             .iter()
             .any(|controller| {
@@ -494,43 +553,49 @@ fn with_seats(
                         | engine_common::SpacewarsController::RecoveryBot
                 )
             })
-            .then(|| FlagSurveyPlanner::new(2)),
-        pilots: std::array::from_fn(|seat| {
-            MissionBot::new(
-                if uses_controllers {
-                    match controllers[seat] {
-                        engine_common::SpacewarsController::PlannerBot => MissionPolicy::Planner,
-                        engine_common::SpacewarsController::DestinationBot => {
-                            MissionPolicy::DestinationPlanner
+            .then(|| FlagSurveyPlanner::new(seat_count)),
+        pilots: (0..seat_count)
+            .map(|seat| {
+                MissionBot::new(
+                    if uses_controllers {
+                        match controllers[seat] {
+                            engine_common::SpacewarsController::PlannerBot => {
+                                MissionPolicy::Planner
+                            }
+                            engine_common::SpacewarsController::DestinationBot => {
+                                MissionPolicy::DestinationPlanner
+                            }
+                            engine_common::SpacewarsController::ValueBot
+                            | engine_common::SpacewarsController::RecoveryBot
+                            | engine_common::SpacewarsController::LearnedFlightBot => {
+                                MissionPolicy::ValuePlanner
+                            }
+                            _ => MissionPolicy::Legacy,
                         }
-                        engine_common::SpacewarsController::ValueBot
-                        | engine_common::SpacewarsController::RecoveryBot
-                        | engine_common::SpacewarsController::LearnedFlightBot => {
-                            MissionPolicy::ValuePlanner
-                        }
-                        _ => MissionPolicy::Legacy,
-                    }
-                } else {
-                    MissionPolicy::Legacy
-                },
-                BrainReset {
-                    actor: PlayerId::from_index(seat).unwrap(),
-                    episode_seed: seed,
-                },
-                settings.combat_breaks,
-            )
-            .with_recovery_profile(recovery_profiles[seat])
-            .with_hunt_clearance_handoff(
-                recovery_profiles[seat] == MissionRecoveryProfile::SupportedHatchOrdinaryOffsetsV1,
-            )
-            .with_learned_transfer(learned_seats[seat])
+                    } else {
+                        MissionPolicy::Legacy
+                    },
+                    BrainReset {
+                        actor: PlayerId::from_index(seat).unwrap(),
+                        episode_seed: seed,
+                    },
+                    settings.combat_breaks,
+                )
+                .with_recovery_profile(recovery_profiles[seat])
+                .with_hunt_clearance_handoff(
+                    recovery_profiles[seat]
+                        == MissionRecoveryProfile::SupportedHatchOrdinaryOffsetsV1,
+                )
+                .with_learned_transfer(learned_seats[seat])
+            })
+            .collect(),
+        recovery_profiles,
+        learned: learned_seats.contains(&true).then(|| {
+            LearnedTransferHost::new(seat_count).expect("the retained learned flight stack")
         }),
-        learned: learned_seats
-            .contains(&true)
-            .then(|| LearnedTransferHost::new(2).expect("the retained learned flight stack")),
         sensed: None,
         local_views: Vec::new(),
-        seat_labels: [None, None],
+        seat_labels: std::array::from_fn(|_| None),
     }
 }
 
@@ -541,8 +606,14 @@ fn create_match(
     mode: ScenarioStartMode,
     _: &ScenarioAsset,
 ) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
+    let roster = roster_from_settings(&settings.spacewars);
+    let state = if roster.is_standard_two_seat() {
+        SurfaceSortieScenario::init_material_match(seed)
+    } else {
+        SurfaceSortieScenario::init_material_match_roster(seed, roster)
+    };
     let scenario = with_seats(
-        SurfaceSortieScenario::init_material_match(seed),
+        state,
         seed,
         settings,
         bot_seats(settings),
@@ -639,7 +710,7 @@ impl ClientScenario for MaterialMissionClientScenario {
         let started = Instant::now();
         let mut sample = sensed.sample;
         // Human seats first, then the bots in seat order.
-        let mut actions = human_seat_actions(actions, self.bots);
+        let mut actions = human_seat_actions(actions, &self.bots);
         actions.extend(sensed.actions);
         let clock = Instant::now();
         let result = self.sortie.step(&actions, dt);
@@ -651,7 +722,7 @@ impl ClientScenario for MaterialMissionClientScenario {
         result
     }
     fn map_input(&self, input: &mut ClientInput, benchmark: bool) -> Vec<Action> {
-        human_seat_actions(&self.sortie.map_input(input, benchmark), self.bots)
+        human_seat_actions(&self.sortie.map_input(input, benchmark), &self.bots)
     }
     fn render_frames(&self, _renderer: RenderBackend, viewport: Viewport) -> Vec<RenderFrame> {
         self.frames(viewport)
@@ -662,13 +733,11 @@ impl ClientScenario for MaterialMissionClientScenario {
         viewport: Viewport,
         points: &mut engine_common::RenderPointPool,
     ) -> Option<Vec<RenderFrame>> {
-        let mut frames = self.sortie.frames_for_seats_with_storage(
-            viewport,
-            &self.local_views,
-            true,
-            Some(points),
-        );
-        self.append_controller_hud(&mut frames, viewport);
+        let visible = self.visible_seats(&self.local_views);
+        let mut frames =
+            self.sortie
+                .frames_for_seats_with_storage(viewport, &visible, true, Some(points));
+        self.append_controller_hud_for(&mut frames, viewport, &visible);
         Some(frames)
     }
     fn frame_layout(&self) -> FrameLayout {
@@ -687,11 +756,34 @@ impl ClientScenario for MaterialMissionClientScenario {
     }
     fn round_result(&self) -> Option<crate::scoreboard::RoundResult> {
         let round = self.sortie.state.match_observation()?;
+        let outcome = round.outcome?;
+        let seats = if let Some(roster) = &round.roster {
+            (0..self.sortie.state.player_count())
+                .map(|seat| {
+                    let alive = self.sortie.state.player_hud(seat).mode != "DEAD";
+                    crate::scoreboard::SeatRoundResult {
+                        seat,
+                        side: roster
+                            .seat_sides
+                            .get(seat)
+                            .copied()
+                            .unwrap_or_else(|| self.sortie.state.seat_side(seat)),
+                        controller: self.controller_display(seat),
+                        planets: roster.seat_planets.get(seat).copied().unwrap_or(0),
+                        alive,
+                        color: self.sortie.state.seat_color(seat),
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         Some(crate::scoreboard::RoundResult {
-            outcome: round.outcome?,
+            outcome,
             elapsed: Duration::from_secs_f64(round.elapsed_seconds),
             planets: round.owned_planets,
             controllers: std::array::from_fn(|seat| self.controller_display(seat)),
+            seats,
         })
     }
     fn configure_remote_seats(
@@ -765,9 +857,15 @@ impl ClientScenario for MaterialMissionClientScenario {
                     .unwrap_or("off"),
                 self.learned_diagnostic(0),
                 self.learned_diagnostic(1),
-                serde_json::to_string(&self.pilots.each_ref().map(|p| {
-                    spacewars_ai::mission_evaluation::model_for_policy(p.telemetry().policy)
-                }))
+                serde_json::to_string(
+                    &self
+                        .pilots
+                        .iter()
+                        .map(|p| {
+                            spacewars_ai::mission_evaluation::model_for_policy(p.telemetry().policy)
+                        })
+                        .collect::<Vec<_>>(),
+                )
                 .unwrap(),
                 self.evaluation.charged_total,
                 serde_json::to_string(&self.evaluation.latest(PlayerId::PLAYER_1)).unwrap(),
@@ -856,7 +954,7 @@ mod tests {
                 .downcast_mut::<MaterialMissionClientScenario>()
                 .unwrap();
             let bots = [first != Human, second != Human];
-            assert_eq!(host.bots, bots);
+            assert_eq!(&host.bots[..2], &bots);
             assert_eq!(
                 host.learned.is_some(),
                 [first, second].contains(&LearnedFlightBot)
@@ -996,8 +1094,8 @@ mod tests {
                             "seed {seed}, asteroid interval {interval}, tick {tick}"
                         );
                         assert_eq!(
-                            n.pilots.each_ref().map(|p| p.telemetry()),
-                            a.pilots.each_ref().map(|p| p.telemetry())
+                            n.pilots.iter().map(|p| p.telemetry()).collect::<Vec<_>>(),
+                            a.pilots.iter().map(|p| p.telemetry()).collect::<Vec<_>>()
                         );
                         assert_eq!(n.game_over_message(), a.game_over_message());
                         let audit = n.sortie.state.terrain_diagnostics();
@@ -1208,7 +1306,11 @@ mod tests {
                     policy.objective_planning()
                 );
             }
-            let before = client.pilots.each_ref().map(|p| p.telemetry().clone());
+            let before: Vec<_> = client
+                .pilots
+                .iter()
+                .map(|p| p.telemetry().clone())
+                .collect();
             let pads = Rc::new(RefCell::new(GamepadInput::default()));
             for seat in 0..2 {
                 pads.borrow_mut().set_seat(
@@ -1238,7 +1340,11 @@ mod tests {
             }
             client.step(&actions, Duration::ZERO);
             assert_eq!(
-                client.pilots.each_ref().map(|p| p.telemetry().clone()),
+                client
+                    .pilots
+                    .iter()
+                    .map(|p| p.telemetry().clone())
+                    .collect::<Vec<_>>(),
                 before
             );
             // The launch/transfer gate must see released controls before firing.
@@ -1323,7 +1429,11 @@ mod tests {
                 .unwrap();
             assert_eq!(reset.bots, client.bots);
             assert_eq!(
-                reset.pilots.each_ref().map(|p| p.telemetry().clone()),
+                reset
+                    .pilots
+                    .iter()
+                    .map(|p| p.telemetry().clone())
+                    .collect::<Vec<_>>(),
                 before
             );
             assert!(
@@ -1377,8 +1487,20 @@ mod tests {
     #[test]
     fn mission_timing_is_read_only_and_preserves_unprofiled_controls_and_state() {
         let settings = Settings::default();
-        let mut measured = create_with_seats(7, &settings, [true; 2], true, &MATCH_REGISTRATION);
-        let mut reference = create_with_seats(7, &settings, [true; 2], true, &MATCH_REGISTRATION);
+        let mut measured = create_with_seats(
+            7,
+            &settings,
+            [true, true, false, false],
+            true,
+            &MATCH_REGISTRATION,
+        );
+        let mut reference = create_with_seats(
+            7,
+            &settings,
+            [true, true, false, false],
+            true,
+            &MATCH_REGISTRATION,
+        );
         let reference = reference
             .as_any_mut()
             .downcast_mut::<MaterialMissionClientScenario>()
@@ -1405,8 +1527,16 @@ mod tests {
                 .downcast_ref::<MaterialMissionClientScenario>()
                 .unwrap();
             assert_eq!(
-                measured.pilots.each_ref().map(|p| p.telemetry()),
-                reference.pilots.each_ref().map(|p| p.telemetry())
+                measured
+                    .pilots
+                    .iter()
+                    .map(|p| p.telemetry())
+                    .collect::<Vec<_>>(),
+                reference
+                    .pilots
+                    .iter()
+                    .map(|p| p.telemetry())
+                    .collect::<Vec<_>>()
             );
             if tick % 30 == 0 {
                 let state = SurfaceSortieScenario::observe(&measured.sortie.state).payload;
@@ -1537,7 +1667,11 @@ mod tests {
             Some(expected_message.as_str())
         );
         let before = SurfaceSortieScenario::observe(&client.sortie.state);
-        let brains_before = client.pilots.each_ref().map(|p| p.telemetry().clone());
+        let brains_before: Vec<_> = client
+            .pilots
+            .iter()
+            .map(|p| p.telemetry().clone())
+            .collect();
         client.step(
             &[SurfaceSortieAction {
                 primary_held: true,
@@ -1551,7 +1685,11 @@ mod tests {
             before.payload
         );
         assert_eq!(
-            client.pilots.each_ref().map(|p| p.telemetry().clone()),
+            client
+                .pilots
+                .iter()
+                .map(|p| p.telemetry().clone())
+                .collect::<Vec<_>>(),
             brains_before
         );
         let reset = create_match(
@@ -1886,4 +2024,96 @@ fn remote_seats_use_per_station_views_identical_actions_and_bot_takeover() {
     assert!(remote_run.hand_seat_to_bot(0));
     assert!(remote_run.bots[0]);
     assert!(remote_run.seat_labels[0].is_none());
+}
+
+#[test]
+fn four_seat_team_and_ffa_matches_build_distinct_colors_views_and_results() {
+    use engine_common::{SpacewarsController, SpacewarsMatchMode};
+
+    let vp = Viewport::new(800.0, 480.0);
+    let dt = Duration::from_nanos(16_666_667);
+
+    // 2v2 Teams: 2 local humans on Side 1 vs 2 bots on Side 2.
+    let mut team_settings = Settings::default();
+    team_settings
+        .spacewars
+        .apply_match_mode(SpacewarsMatchMode::TwoVsTwo);
+    team_settings.spacewars.player_1_controller = SpacewarsController::Human;
+    team_settings.spacewars.player_2_controller = SpacewarsController::Human;
+    team_settings.spacewars.player_3_controller = SpacewarsController::ValueBot;
+    team_settings.spacewars.player_4_controller = SpacewarsController::RecoveryBot;
+
+    let mut team_box = MATCH_REGISTRATION
+        .create(11, &team_settings, vp, ScenarioStartMode::Normal)
+        .unwrap();
+    let team = team_box
+        .as_any_mut()
+        .downcast_mut::<MaterialMissionClientScenario>()
+        .unwrap();
+    assert_eq!(team.sortie.state.player_count(), 4);
+    assert!(team.sortie.state.has_teams());
+    assert_eq!(team.pilots.len(), 4);
+    assert_eq!(team.bots, [false, false, true, true]);
+    assert_eq!(
+        team.sortie.state.mission_observation(0, None).planets.len(),
+        5
+    );
+    // All four seats receive distinct colors.
+    let team_colors: Vec<_> = (0..4).map(|s| team.sortie.state.seat_color(s)).collect();
+    for i in 0..4 {
+        for j in (i + 1)..4 {
+            assert_ne!(team_colors[i], team_colors[j]);
+        }
+    }
+    // Single station still renders at most two panes (2 cameras + 2 minimaps + HUD).
+    let frames = team.frames(vp);
+    assert_eq!(frames.len(), 5);
+    let overlay_texts: Vec<&str> = frames
+        .last()
+        .unwrap()
+        .layers
+        .iter()
+        .flat_map(|l| &l.primitives)
+        .filter_map(|p| match p {
+            engine_common::RenderPrimitive::Text(t) => Some(t.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        overlay_texts.iter().any(|t| t.starts_with("P1 · T1 · ")),
+        "expected team tag on P1 HUD: {overlay_texts:?}"
+    );
+    assert!(
+        overlay_texts.iter().any(|t| t.starts_with("P2 · T1 · ")),
+        "expected team tag on P2 HUD: {overlay_texts:?}"
+    );
+    for _ in 0..30 {
+        team.step(&[], dt);
+    }
+
+    // 4P FFA: 1 human + 3 bots on 4 distinct sides.
+    let mut ffa_settings = Settings::default();
+    ffa_settings
+        .spacewars
+        .apply_match_mode(SpacewarsMatchMode::FourPlayerFfa);
+    ffa_settings.spacewars.player_1_controller = SpacewarsController::Human;
+    ffa_settings.spacewars.player_2_controller = SpacewarsController::ValueBot;
+    ffa_settings.spacewars.player_3_controller = SpacewarsController::RuleBot;
+    ffa_settings.spacewars.player_4_controller = SpacewarsController::RecoveryBot;
+
+    let mut ffa_box = MATCH_REGISTRATION
+        .create(11, &ffa_settings, vp, ScenarioStartMode::Normal)
+        .unwrap();
+    let ffa = ffa_box
+        .as_any_mut()
+        .downcast_mut::<MaterialMissionClientScenario>()
+        .unwrap();
+    assert_eq!(ffa.sortie.state.player_count(), 4);
+    assert!(!ffa.sortie.state.has_teams());
+    assert_eq!(ffa.bots, [false, true, true, true]);
+    let ffa_frames = ffa.frames(vp);
+    assert_eq!(ffa_frames.len(), 5);
+    for _ in 0..30 {
+        ffa.step(&[], dt);
+    }
 }

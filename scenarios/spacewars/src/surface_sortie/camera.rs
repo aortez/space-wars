@@ -97,15 +97,21 @@ pub(super) fn target(
         let opponent = state
             .combat_enabled()
             .then(|| {
-                state.pilots.iter().enumerate().find_map(|(seat, pilot)| {
-                    let other = &state.world.ships[pilot.vehicle.0];
-                    (seat != player
-                        && pilot.aboard_ship()
-                        && !other.dead
-                        && other.form == ShipForm::Ship
-                        && other.position.distance_to(ship.position) < range)
-                        .then_some(other.position)
-                })
+                state
+                    .pilots
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(seat, pilot)| {
+                        let other = &state.world.ships[pilot.vehicle.0];
+                        (!state.world.same_side(player, seat)
+                            && pilot.aboard_ship()
+                            && !other.dead
+                            && other.form == ShipForm::Ship)
+                            .then(|| (other.position.distance_to(ship.position), other.position))
+                            .filter(|&(dist, _)| dist < range)
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, pos)| pos)
             })
             .flatten();
         if let Some(opponent) = opponent {

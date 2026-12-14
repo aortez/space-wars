@@ -702,8 +702,12 @@ impl ClientInput {
         player: usize,
         mode: SurfaceKeys,
     ) -> SurfaceSortieAction {
-        let local_keyboard = !self.gamepads.borrow().is_remote_seat(player);
-        let keys = [P1_CONTROLS, P2_CONTROLS][player];
+        let local_keyboard = player < 2 && !self.gamepads.borrow().is_remote_seat(player);
+        let keys = if player == 0 {
+            P1_CONTROLS
+        } else {
+            P2_CONTROLS
+        };
         let (stick, primary, interact) = self.spaceling_gamepad_input(player);
         // Aboard a tank P1's arrows aim independently of the drive keys.
         let arrows = local_keyboard && player == 0 && mode != SurfaceKeys::InTank;
@@ -745,7 +749,7 @@ impl ClientInput {
             power: target.y,
             fire: laser || self.surface_impact_held(player),
             // Simulated presses must not trigger the physical reconnect gate.
-            pad_connected: pads.seats[player].connected,
+            pad_connected: pads.seats.get(player).is_some_and(|pad| pad.connected),
             ..Default::default()
         };
         if self.surface_wings_held(player) {
@@ -780,7 +784,7 @@ impl ClientInput {
 
     pub(crate) fn surface_wings_held(&self, player: usize) -> bool {
         let pads = self.gamepads.borrow();
-        let local_keyboard = !pads.is_remote_seat(player);
+        let local_keyboard = player < 2 && !pads.is_remote_seat(player);
         (local_keyboard
             && self.is_pressed(if player == 0 {
                 GameKey::P1Wing
@@ -794,7 +798,7 @@ impl ClientInput {
 
     pub(crate) fn surface_impact_held(&self, player: usize) -> bool {
         let pads = self.gamepads.borrow();
-        let local_keyboard = !pads.is_remote_seat(player);
+        let local_keyboard = player < 2 && !pads.is_remote_seat(player);
         (local_keyboard
             && self.is_pressed(if player == 0 {
                 GameKey::P1Cannon // K
@@ -830,7 +834,7 @@ impl ClientInput {
                     pad.north,
                 )
             });
-        let local_keyboard = !self.gamepads.borrow().is_remote_seat(player);
+        let local_keyboard = player < 2 && !self.gamepads.borrow().is_remote_seat(player);
         if !local_keyboard {
             return (aim, held, cycle);
         }

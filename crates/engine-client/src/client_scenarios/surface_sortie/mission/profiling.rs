@@ -2,7 +2,7 @@
 //! Rapier's existing timers are nested within world physics; reporting them
 //! adds no clocks or physical queries to the simulation.
 use scenario_spacewars::{
-    ShipForm, SpacewarsStepMetrics,
+    MAX_SPACEWARS_SEATS, ShipForm, SpacewarsStepMetrics,
     surface_sortie::{
         PilotLocation,
         mission::MissionObservationV1,
@@ -59,13 +59,13 @@ impl Seat {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Sample {
     pub tick: u64,
-    pub sensors: [Duration; 2],
-    pub policies: [Duration; 2],
+    pub sensors: [Duration; MAX_SPACEWARS_SEATS],
+    pub policies: [Duration; MAX_SPACEWARS_SEATS],
     pub scenario: Duration,
     pub planning: Duration,
     pub total: Duration,
     pub world: SpacewarsStepMetrics,
-    pub seats: [Option<Seat>; 2],
+    pub seats: [Option<Seat>; MAX_SPACEWARS_SEATS],
 }
 
 #[derive(Default)]
@@ -88,7 +88,7 @@ impl Profile {
         self.samples.push_back(sample);
     }
 
-    pub fn diagnostics(&self, pilots: &[MissionBot; 2]) -> String {
+    pub fn diagnostics(&self, pilots: &[MissionBot]) -> String {
         let Some(latest) = self.samples.back() else {
             return String::new();
         };
@@ -179,7 +179,7 @@ impl Profile {
                 select(latest),
             );
         }
-        for seat in 0..2 {
+        for seat in 0..pilots.len() {
             let actor = seat + 1;
             let count = self
                 .samples

@@ -1154,4 +1154,65 @@ enabled = true
 
         assert_eq!(resolved, dir.path());
     }
+
+    #[test]
+    fn spacewars_four_seat_settings_roundtrip_and_old_files_default_to_two_seat() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        fs::write(
+            &path,
+            "[spacewars]\nplayer_1_controller = \"human\"\nplayer_2_controller = \"planner-bot\"\n",
+        )
+        .unwrap();
+
+        let loaded = load_settings(&path).unwrap().settings;
+        assert_eq!(loaded.spacewars.active_seat_count(), 2);
+        assert_eq!(
+            loaded.spacewars.player_1_controller,
+            SpacewarsController::Human
+        );
+        assert_eq!(
+            loaded.spacewars.player_2_controller,
+            SpacewarsController::PlannerBot
+        );
+        assert_eq!(
+            loaded.spacewars.player_3_controller,
+            SpacewarsController::ValueBot
+        );
+        assert_eq!(
+            loaded.spacewars.player_4_controller,
+            SpacewarsController::ValueBot
+        );
+        assert_eq!(loaded.spacewars.seat_sides, [1, 2, 3, 4]);
+        assert_eq!(loaded.spacewars.match_mode_label(), "1v1");
+
+        let mut updated = loaded;
+        updated
+            .spacewars
+            .apply_match_mode(engine_common::SpacewarsMatchMode::TwoVsTwo);
+        updated.spacewars.player_3_controller = SpacewarsController::RuleBot;
+        updated.spacewars.player_4_controller = SpacewarsController::RecoveryBot;
+        assert_eq!(updated.spacewars.active_seat_count(), 4);
+        assert_eq!(updated.spacewars.seat_sides, [1, 1, 2, 2]);
+        assert_eq!(updated.spacewars.match_mode_label(), "2v2 Teams");
+
+        save_settings(&updated, &path).unwrap();
+        let reloaded = load_settings(&path).unwrap().settings;
+        assert_eq!(reloaded.spacewars, updated.spacewars.normalized());
+
+        let mut degenerate = updated.spacewars.clone();
+        degenerate.seat_sides = [1, 1, 1, 1];
+        let repaired = degenerate.normalized();
+        assert_eq!(repaired.seat_sides[..4], [1, 1, 1, 2]);
+
+        let mut three_ffa = SpacewarsSettings::default();
+        three_ffa.apply_match_mode(engine_common::SpacewarsMatchMode::ThreePlayerFfa);
+        assert_eq!(three_ffa.active_seat_count(), 3);
+        assert_eq!(three_ffa.match_mode_label(), "3P FFA");
+
+        let mut four_ffa = SpacewarsSettings::default();
+        four_ffa.apply_match_mode(engine_common::SpacewarsMatchMode::FourPlayerFfa);
+        assert_eq!(four_ffa.active_seat_count(), 4);
+        assert_eq!(four_ffa.match_mode_label(), "4P FFA");
+    }
 }

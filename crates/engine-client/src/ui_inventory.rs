@@ -172,6 +172,11 @@ pub(crate) struct UiInventoryContext {
     pub(crate) spacewars_player_health: String,
     pub(crate) spacewars_player_1: String,
     pub(crate) spacewars_player_2: String,
+    pub(crate) spacewars_player_3: String,
+    pub(crate) spacewars_player_4: String,
+    pub(crate) spacewars_seat_count: usize,
+    pub(crate) spacewars_match_mode: String,
+    pub(crate) spacewars_sides: [String; 4],
     pub(crate) pizza_desired_balls: String,
     pub(crate) pizza_live_ball_limit: String,
     pub(crate) pizza_spawn_rate: String,
@@ -572,69 +577,107 @@ fn launcher_main_inventory(context: &UiInventoryContext) -> UiInventory {
     inventory
 }
 
+pub(crate) fn material_match_setting_ids(seat_count: usize) -> &'static [&'static str] {
+    match seat_count {
+        3 => &[
+            "launcher.settings.renderer",
+            "launcher.settings.raster-scale",
+            "launcher.settings.match.mode",
+            "launcher.settings.match.player-1",
+            "launcher.settings.match.side-1",
+            "launcher.settings.match.player-2",
+            "launcher.settings.match.side-2",
+            "launcher.settings.match.player-3",
+            "launcher.settings.match.side-3",
+            "launcher.settings.match.break-interval",
+            "launcher.settings.match.break-duration",
+            "launcher.settings.match.asteroid-interval",
+            "launcher.settings.match.asteroid-strength",
+            "launcher.settings.match.length",
+            "launcher.settings.match.loose-dirt",
+            "launcher.settings.back",
+        ],
+        4 => &[
+            "launcher.settings.renderer",
+            "launcher.settings.raster-scale",
+            "launcher.settings.match.mode",
+            "launcher.settings.match.player-1",
+            "launcher.settings.match.side-1",
+            "launcher.settings.match.player-2",
+            "launcher.settings.match.side-2",
+            "launcher.settings.match.player-3",
+            "launcher.settings.match.side-3",
+            "launcher.settings.match.player-4",
+            "launcher.settings.match.side-4",
+            "launcher.settings.match.break-interval",
+            "launcher.settings.match.break-duration",
+            "launcher.settings.match.asteroid-interval",
+            "launcher.settings.match.asteroid-strength",
+            "launcher.settings.match.length",
+            "launcher.settings.match.loose-dirt",
+            "launcher.settings.back",
+        ],
+        _ => &[
+            "launcher.settings.renderer",
+            "launcher.settings.raster-scale",
+            "launcher.settings.match.mode",
+            "launcher.settings.match.player-1",
+            "launcher.settings.match.player-2",
+            "launcher.settings.match.break-interval",
+            "launcher.settings.match.break-duration",
+            "launcher.settings.match.asteroid-interval",
+            "launcher.settings.match.asteroid-strength",
+            "launcher.settings.match.length",
+            "launcher.settings.match.loose-dirt",
+            "launcher.settings.back",
+        ],
+    }
+}
+
 fn launcher_settings_inventory(context: &UiInventoryContext) -> UiInventory {
     let mut controls = Vec::new();
     let selected_ids: &[&str] = match context.selected_scenario.as_str() {
         "spacewars" => {
-            for (id, value) in [
-                ("launcher.settings.renderer", context.renderer.clone()),
-                (
-                    "launcher.settings.raster-scale",
-                    format!("{}×", context.raster_scale),
-                ),
-                (
-                    "launcher.settings.match.player-1",
-                    context.spacewars_player_1.clone(),
-                ),
-                (
-                    "launcher.settings.match.player-2",
-                    context.spacewars_player_2.clone(),
-                ),
-                (
-                    "launcher.settings.match.break-interval",
-                    context.combat_break_interval.clone(),
-                ),
-                (
-                    "launcher.settings.match.break-duration",
-                    context.combat_break_duration.clone(),
-                ),
-                (
-                    "launcher.settings.match.asteroid-interval",
-                    context.combat_asteroid_interval.clone(),
-                ),
-                (
-                    "launcher.settings.match.asteroid-strength",
-                    context.combat_asteroid_strength.clone(),
-                ),
-                (
-                    "launcher.settings.match.length",
-                    context.match_length.clone(),
-                ),
-            ] {
-                push_choice(&mut controls, id, &value);
+            let seats = context.spacewars_seat_count.clamp(2, 4);
+            let ids = material_match_setting_ids(seats);
+            let loose_value = if context.loose_dirt {
+                context.dirt_mode.as_str()
+            } else {
+                "Off"
+            };
+            let raster_value = format!("{}×", context.raster_scale);
+            for &id in ids {
+                let value = match id {
+                    "launcher.settings.renderer" => context.renderer.as_str(),
+                    "launcher.settings.raster-scale" => raster_value.as_str(),
+                    "launcher.settings.match.mode" => context.spacewars_match_mode.as_str(),
+                    "launcher.settings.match.player-1" => context.spacewars_player_1.as_str(),
+                    "launcher.settings.match.side-1" => context.spacewars_sides[0].as_str(),
+                    "launcher.settings.match.player-2" => context.spacewars_player_2.as_str(),
+                    "launcher.settings.match.side-2" => context.spacewars_sides[1].as_str(),
+                    "launcher.settings.match.player-3" => context.spacewars_player_3.as_str(),
+                    "launcher.settings.match.side-3" => context.spacewars_sides[2].as_str(),
+                    "launcher.settings.match.player-4" => context.spacewars_player_4.as_str(),
+                    "launcher.settings.match.side-4" => context.spacewars_sides[3].as_str(),
+                    "launcher.settings.match.break-interval" => {
+                        context.combat_break_interval.as_str()
+                    }
+                    "launcher.settings.match.break-duration" => {
+                        context.combat_break_duration.as_str()
+                    }
+                    "launcher.settings.match.asteroid-interval" => {
+                        context.combat_asteroid_interval.as_str()
+                    }
+                    "launcher.settings.match.asteroid-strength" => {
+                        context.combat_asteroid_strength.as_str()
+                    }
+                    "launcher.settings.match.length" => context.match_length.as_str(),
+                    "launcher.settings.match.loose-dirt" => loose_value,
+                    _ => continue,
+                };
+                push_choice(&mut controls, id, value);
             }
-            push_choice(
-                &mut controls,
-                "launcher.settings.match.loose-dirt",
-                if context.loose_dirt {
-                    &context.dirt_mode
-                } else {
-                    "Off"
-                },
-            );
-            &[
-                "launcher.settings.renderer",
-                "launcher.settings.raster-scale",
-                "launcher.settings.match.player-1",
-                "launcher.settings.match.player-2",
-                "launcher.settings.match.break-interval",
-                "launcher.settings.match.break-duration",
-                "launcher.settings.match.asteroid-interval",
-                "launcher.settings.match.asteroid-strength",
-                "launcher.settings.match.length",
-                "launcher.settings.match.loose-dirt",
-                "launcher.settings.back",
-            ]
+            ids
         }
         "spacewars-classic" => {
             push_choice(
@@ -1143,6 +1186,16 @@ mod tests {
             spacewars_player_health: "125".into(),
             spacewars_player_1: "human".into(),
             spacewars_player_2: "rule bot".into(),
+            spacewars_player_3: "value v13".into(),
+            spacewars_player_4: "value v13".into(),
+            spacewars_seat_count: 2,
+            spacewars_match_mode: "1v1".into(),
+            spacewars_sides: [
+                "Side 1".into(),
+                "Side 2".into(),
+                "Side 3".into(),
+                "Side 4".into(),
+            ],
             pizza_desired_balls: "75".into(),
             pizza_live_ball_limit: "500".into(),
             pizza_spawn_rate: "0.10".into(),
@@ -1415,7 +1468,7 @@ mod tests {
     #[test]
     fn settings_inventory_matches_each_scenario() {
         let cases = [
-            ("spacewars", 22, "launcher.settings.match.player-2"),
+            ("spacewars", 24, "launcher.settings.match.player-2"),
             (
                 "spacewars-classic",
                 16,
@@ -1455,7 +1508,7 @@ mod tests {
                 | "spacewars-surface-blocks"
                 | "spacewars-surface-contour"
                 | "spacewars-surface-round" => 2,
-                "spacewars" => 3,
+                "spacewars" => 4,
                 "spacewars-classic" => 6,
                 "pizza" => 5,
                 "rover-lab" => 1,
@@ -1861,5 +1914,59 @@ mod tests {
             over.selected_control.as_deref(),
             Some("game-over.return-to-launcher")
         );
+    }
+
+    #[test]
+    fn material_match_settings_inventory_tracks_two_three_and_four_seats() {
+        for seat_count in [2usize, 3, 4] {
+            let mut ctx = context("spacewars");
+            ctx.spacewars_seat_count = seat_count;
+            let expected_ids = material_match_setting_ids(seat_count);
+            let mut named = Vec::new();
+            for focus in 0..expected_ids.len() as i32 {
+                ctx.launcher_settings_focus_index = focus;
+                named.push(
+                    launcher_settings_inventory(&ctx)
+                        .selected_control
+                        .unwrap_or_else(|| {
+                            panic!("spacewars ({seat_count} seats) focus {focus} names no control")
+                        }),
+                );
+            }
+            assert_eq!(
+                named.iter().map(String::as_str).collect::<Vec<_>>(),
+                expected_ids
+            );
+            assert_eq!(
+                named.last().map(String::as_str),
+                Some("launcher.settings.back")
+            );
+
+            let inv = inventory_for_screen(UiScreen::LauncherSettings, &ctx);
+            let ids = control_ids(&inv);
+            assert_eq!(
+                ids.contains(&"launcher.settings.match.player-3.next"),
+                seat_count >= 3
+            );
+            assert_eq!(
+                ids.contains(&"launcher.settings.match.side-3.next"),
+                seat_count >= 3
+            );
+            assert_eq!(
+                ids.contains(&"launcher.settings.match.player-4.next"),
+                seat_count == 4
+            );
+            assert_eq!(
+                ids.contains(&"launcher.settings.match.side-4.next"),
+                seat_count == 4
+            );
+            for control in inv.controls.iter().filter(|c| c.enabled) {
+                assert!(
+                    crate::ui_activation::supports_for_seats(&control.id, false, seat_count),
+                    "{} missing activation target for {seat_count} seats",
+                    control.id
+                );
+            }
+        }
     }
 }

@@ -310,6 +310,7 @@ fn scoreboard_renders_and_buttons_work_on_device_layouts() {
             elapsed: Duration::from_secs(135),
             planets: [2, 1],
             controllers: ["Value bot v13".into(), "Destination bot v12".into()],
+            seats: Vec::new(),
         };
         for revision in 1..=12 {
             scores.record(revision, &result);
@@ -2221,5 +2222,252 @@ fn stations_request_keyboard_and_touch_on_cabinet_and_clock_layouts() {
             button: PointerEventButton::Left,
         });
         assert_eq!(pressed.borrow().as_str(), "stations.decline.7");
+    }
+}
+
+#[test]
+fn four_seat_spacewars_settings_and_scoreboard_render_and_click_on_all_layouts() {
+    use crate::scoreboard::{RoundResult, Scoreboard, SeatRoundResult};
+    use engine_common::RenderColor;
+    use scenario_spacewars::{PlayerId, SideId, surface_sortie::match_rules::MatchOutcome};
+    use slint::Model;
+    use slint::platform::{PointerEventButton, WindowEvent};
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    let windows = Rc::new(RefCell::new(Vec::new()));
+    slint::platform::set_platform(Box::new(TestPlatform(windows.clone()))).unwrap();
+    let ui = MainWindow::new().unwrap();
+    ui.show().unwrap();
+
+    let clicked = Rc::new(Cell::new(None));
+    let next = clicked.clone();
+    ui.on_ingame_restart(move || next.set(Some(0)));
+    let next = clicked.clone();
+    ui.on_ingame_new_match(move || next.set(Some(1)));
+    let next = clicked.clone();
+    ui.on_ingame_return_launcher(move || next.set(Some(2)));
+    let started = Rc::new(Cell::new(false));
+    let next_start = started.clone();
+    ui.on_launcher_start_game(move || next_start.set(true));
+
+    let output = std::env::var_os("SPACEWARS_FOUR_SEAT_ARTIFACTS").map(std::path::PathBuf::from);
+    if let Some(path) = &output {
+        std::fs::create_dir_all(path).unwrap();
+    }
+
+    let click_at = |x: f32, y: f32| {
+        for event in [
+            WindowEvent::PointerPressed {
+                position: slint::LogicalPosition::new(x, y),
+                button: PointerEventButton::Left,
+            },
+            WindowEvent::PointerReleased {
+                position: slint::LogicalPosition::new(x, y),
+                button: PointerEventButton::Left,
+            },
+        ] {
+            ui.window().dispatch_event(event);
+        }
+    };
+
+    for (width, height) in [(800, 480), (1024, 768), (480, 800)] {
+        windows.borrow()[0].set_size(PhysicalSize::new(width, height));
+
+        // 1. Spacewars Settings across 2, 3, and 4 seats (scrollable body + fixed bottom bar).
+        for (tag, seats, mode, focus) in [
+            ("settings-1v1", 2, "1v1", 2),
+            ("settings-3p-ffa", 3, "3P FFA", 8),
+            ("settings-2v2-top", 4, "2v2 Teams", 2),
+            ("settings-2v2-bottom", 4, "2v2 Teams", 16),
+        ] {
+            reset_panels(&ui);
+            ui.set_launcher_visible(true);
+            ui.set_launcher_settings_visible(true);
+            ui.set_launcher_scenario("spacewars".into());
+            ui.set_launcher_seed_text("42".into());
+            ui.set_launcher_match_seat_count(seats);
+            ui.set_launcher_match_mode(mode.into());
+            ui.set_launcher_p1_controller("human".into());
+            ui.set_launcher_p2_controller("human".into());
+            ui.set_launcher_p3_controller("value v13".into());
+            ui.set_launcher_p4_controller("recovery v1".into());
+            ui.set_launcher_p1_side("Side 1".into());
+            ui.set_launcher_p2_side(if seats == 4 { "Side 1" } else { "Side 2" }.into());
+            ui.set_launcher_p3_side(if seats == 4 { "Side 2" } else { "Side 3" }.into());
+            ui.set_launcher_p4_side("Side 2".into());
+            ui.set_launcher_settings_focus_index(focus);
+            slint::platform::update_timers_and_animations();
+
+            let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
+            windows.borrow()[0].request_redraw();
+            windows.borrow()[0].draw_if_needed(|renderer| {
+                renderer.render(pixels.make_mut_slice(), width as usize);
+            });
+            if let Some(path) = &output {
+                crate::thruster_visual_tests::write_png(
+                    &path.join(format!("{tag}-{width}x{height}.png")),
+                    &pixels,
+                );
+            }
+
+            let page_w = (width as f32 - 32.0).min(760.0);
+            let page_h = (height as f32 - 24.0).min(if width < 600 { 680.0 } else { 440.0 });
+            let bar_y = (height as f32 + page_h) / 2.0 - 38.0;
+
+            started.set(false);
+            let play_x = (width as f32 + page_w) / 2.0 - 114.0;
+            click_at(play_x, bar_y);
+            assert!(started.get(), "{tag} {width}x{height} Play World click");
+
+            let back_x = (width as f32 - page_w) / 2.0 + 99.0;
+            click_at(back_x, bar_y);
+            assert!(
+                !ui.get_launcher_settings_visible(),
+                "{tag} {width}x{height} Back click"
+            );
+        }
+
+        // 2. Game-over scoreboard for 2v2 Teams (side rows) and 4P FFA (compact 4 rows).
+        let team_result = RoundResult {
+            outcome: MatchOutcome::SideWinner(SideId::SIDE_1),
+            elapsed: Duration::from_secs(184),
+            planets: [3, 1],
+            controllers: ["Human".into(), "Value bot v13".into()],
+            seats: vec![
+                SeatRoundResult {
+                    seat: 0,
+                    side: SideId::SIDE_1,
+                    controller: "Human".into(),
+                    planets: 2,
+                    alive: true,
+                    color: RenderColor::rgb(0.96, 0.27, 0.27),
+                },
+                SeatRoundResult {
+                    seat: 1,
+                    side: SideId::SIDE_1,
+                    controller: "Value bot v13".into(),
+                    planets: 1,
+                    alive: false,
+                    color: RenderColor::rgb(1.0, 0.74, 0.22),
+                },
+                SeatRoundResult {
+                    seat: 2,
+                    side: SideId::SIDE_2,
+                    controller: "Value bot v13".into(),
+                    planets: 1,
+                    alive: false,
+                    color: RenderColor::rgb(0.22, 0.88, 0.44),
+                },
+                SeatRoundResult {
+                    seat: 3,
+                    side: SideId::SIDE_2,
+                    controller: "Recovery bot v1".into(),
+                    planets: 0,
+                    alive: false,
+                    color: RenderColor::rgb(0.25, 0.72, 1.0),
+                },
+            ],
+        };
+        let ffa_result = RoundResult {
+            outcome: MatchOutcome::Winner(PlayerId::PLAYER_3),
+            elapsed: Duration::from_secs(210),
+            planets: [1, 1],
+            controllers: ["Human".into(), "Human".into()],
+            seats: vec![
+                SeatRoundResult {
+                    seat: 0,
+                    side: SideId::SIDE_1,
+                    controller: "Human".into(),
+                    planets: 1,
+                    alive: false,
+                    color: RenderColor::rgb(0.95, 0.25, 0.25),
+                },
+                SeatRoundResult {
+                    seat: 1,
+                    side: SideId::SIDE_2,
+                    controller: "Human".into(),
+                    planets: 1,
+                    alive: false,
+                    color: RenderColor::rgb(0.25, 0.90, 0.35),
+                },
+                SeatRoundResult {
+                    seat: 2,
+                    side: SideId::SIDE_3,
+                    controller: "Value bot v13".into(),
+                    planets: 2,
+                    alive: true,
+                    color: RenderColor::rgb(0.28, 0.68, 1.0),
+                },
+                SeatRoundResult {
+                    seat: 3,
+                    side: SideId::SIDE_4,
+                    controller: "Recovery bot v1".into(),
+                    planets: 0,
+                    alive: false,
+                    color: RenderColor::rgb(1.0, 0.78, 0.22),
+                },
+            ],
+        };
+
+        for (tag, result, message, expected_rows, compact) in [
+            (
+                "scoreboard-2v2",
+                &team_result,
+                "Side 1 wins / last team standing",
+                2usize,
+                false,
+            ),
+            (
+                "scoreboard-4p-ffa",
+                &ffa_result,
+                "Player 3 wins / last pilot standing",
+                4usize,
+                true,
+            ),
+        ] {
+            reset_panels(&ui);
+            ui.set_launcher_scenario("spacewars".into());
+            ui.set_launcher_seed_text("42".into());
+            ui.set_game_over_visible(true);
+            let mut scores = Scoreboard::default();
+            scores.record(1, result);
+            scores.publish(&ui, result);
+            ui.set_spacewars_message_text(message.into());
+            assert_eq!(ui.get_scoreboard_rows().row_count(), expected_rows);
+            slint::platform::update_timers_and_animations();
+
+            let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
+            windows.borrow()[0].request_redraw();
+            windows.borrow()[0].draw_if_needed(|renderer| {
+                renderer.render(pixels.make_mut_slice(), width as usize);
+            });
+            if let Some(path) = &output {
+                crate::thruster_visual_tests::write_png(
+                    &path.join(format!("{tag}-{width}x{height}.png")),
+                    &pixels,
+                );
+            }
+
+            let panel_width = (width as f32 - 32.0).min(640.0);
+            let button_y = if compact {
+                height as f32 / 2.0 - 228.0 + 392.0
+            } else {
+                height as f32 / 2.0 - 212.0 + 364.0
+            };
+            for button in 0..3 {
+                clicked.set(None);
+                let x = (width as f32 - panel_width) / 2.0
+                    + 24.0
+                    + button as f32 * (panel_width - 38.0) / 3.0
+                    + (panel_width - 68.0) / 6.0;
+                click_at(x, button_y);
+                assert_eq!(
+                    clicked.get(),
+                    Some(button),
+                    "{tag} {width}x{height} button {button}"
+                );
+            }
+        }
     }
 }

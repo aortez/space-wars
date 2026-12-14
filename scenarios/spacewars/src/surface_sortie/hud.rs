@@ -43,6 +43,10 @@ impl HudPrompt {
 pub struct PlayerHud {
     pub player: usize,
     pub color: RenderColor,
+    /// 1-based side number in team matches; `None` in 1v1 and free-for-all.
+    pub side: Option<u8>,
+    /// Original eliminated seat index when this HUD is spectating `player`.
+    pub spectating_for: Option<usize>,
     pub mode: &'static str,
     pub health: HudMeter,
     pub resource: Option<HudMeter>,
@@ -73,6 +77,57 @@ impl SurfaceSortieState {
                 .filter(|_| !self.travel_enabled())
                 .map(|case| case.profile.label().into())
         })
+    }
+
+    /// When `viewer` is eliminated mid-round in a 3- or 4-seat match, selects a
+    /// living seat to spectate: a living teammate first, otherwise the leading
+    /// living player. Returns `None` while `viewer` is alive or in 2-seat play.
+    pub fn spectate_target(&self, viewer: usize) -> Option<usize> {
+        if self.player_count() <= 2 || viewer >= self.player_count() {
+            return None;
+        }
+        let alive = |seat: usize| self.pilots[seat].vitals.is_none_or(|v| v.alive());
+        if alive(viewer) {
+            return None;
+        }
+        let planet_counts = self.seat_owned_planet_counts();
+        let health = |seat: usize| self.pilots[seat].vitals.map_or(0.0_f32, |v| v.health);
+        let side_planets = |seat: usize| -> usize {
+            let side = self.world.seat_side(seat);
+            (0..self.player_count())
+                .filter(|&other| self.world.seat_side(other) == side)
+                .map(|other| planet_counts[other])
+                .sum()
+        };
+        let living = (0..self.player_count()).filter(|&seat| seat != viewer && alive(seat));
+        // Prefer a living teammate first, then the leading living contender.
+        living.max_by(|&a, &b| {
+            self.world
+                .same_side(viewer, a)
+                .cmp(&self.world.same_side(viewer, b))
+                .then_with(|| side_planets(a).cmp(&side_planets(b)))
+                .then_with(|| planet_counts[a].cmp(&planet_counts[b]))
+                .then_with(|| health(a).total_cmp(&health(b)))
+                .then_with(|| b.cmp(&a))
+        })
+    }
+
+    pub fn has_teams(&self) -> bool {
+        self.world.has_teams()
+    }
+
+    pub fn seat_color(&self, seat: usize) -> RenderColor {
+        render_color(self.world.seat_color(seat))
+    }
+
+    pub fn player_hud_for_viewer(&self, viewer: usize) -> PlayerHud {
+        if let Some(target) = self.spectate_target(viewer) {
+            let mut hud = self.player_hud(target);
+            hud.spectating_for = Some(viewer);
+            hud
+        } else {
+            self.player_hud(viewer)
+        }
     }
 
     pub fn player_hud(&self, player: usize) -> PlayerHud {
@@ -195,6 +250,11 @@ impl SurfaceSortieState {
         PlayerHud {
             player,
             color: render_color(self.world.players[observation.owner.index()].color),
+            side: self
+                .world
+                .has_teams()
+                .then(|| self.world.seat_side(player).index() as u8 + 1),
+            spectating_for: None,
             mode: if dead {
                 "DEAD"
             } else if on_foot {
@@ -857,5 +917,50 @@ mod tests {
         assert_eq!(pod.health.fraction, 0.45);
         assert_eq!(pod.note, "Pilot 73% · protected");
         assert_eq!(pod.rounds_loaded, None);
+    }
+
+    #[test]
+    fn eliminated_viewer_spectates_living_teammate_then_leading_contender() {
+        let mut team = SurfaceSortieScenario::init_material_match_roster(
+            11,
+            crate::surface_sortie::MatchRoster::two_vs_two(),
+        );
+        assert!(team.has_teams());
+        assert_eq!(team.spectate_target(0), None);
+        assert_eq!(team.player_hud_for_viewer(0).side, Some(1));
+        assert_eq!(team.player_hud_for_viewer(0).spectating_for, None);
+
+        // Give Side 2 (seat 2) an extra planet, then eliminate seat 0.
+        // Seat 0 should still spectate its living teammate (seat 1) first.
+        team.world.planets[0].owner_id = Some(2);
+        team.pilots[0].vitals.as_mut().unwrap().death_tick = Some(10);
+        assert_eq!(team.spectate_target(0), Some(1));
+        let spectating = team.player_hud_for_viewer(0);
+        assert_eq!(spectating.player, 1);
+        assert_eq!(spectating.side, Some(1));
+        assert_eq!(spectating.spectating_for, Some(0));
+
+        // Once seat 1 is also eliminated, seat 0 follows the leading living contender (seat 2).
+        team.pilots[1].vitals.as_mut().unwrap().death_tick = Some(20);
+        assert_eq!(team.spectate_target(0), Some(2));
+        let enemy_view = team.player_hud_for_viewer(0);
+        assert_eq!(enemy_view.player, 2);
+        assert_eq!(enemy_view.side, Some(2));
+        assert_eq!(enemy_view.spectating_for, Some(0));
+
+        // In 4-player FFA, team badge is absent and eliminated seat 0 follows the leading contender.
+        let mut ffa = SurfaceSortieScenario::init_material_match_roster(
+            11,
+            crate::surface_sortie::MatchRoster::free_for_all(4),
+        );
+        assert!(!ffa.has_teams());
+        assert_eq!(ffa.player_hud_for_viewer(0).side, None);
+        ffa.world.planets[0].owner_id = Some(3);
+        ffa.pilots[0].vitals.as_mut().unwrap().death_tick = Some(15);
+        assert_eq!(ffa.spectate_target(0), Some(3));
+        let ffa_view = ffa.player_hud_for_viewer(0);
+        assert_eq!(ffa_view.player, 3);
+        assert_eq!(ffa_view.side, None);
+        assert_eq!(ffa_view.spectating_for, Some(0));
     }
 }

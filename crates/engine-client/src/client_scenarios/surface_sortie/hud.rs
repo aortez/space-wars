@@ -29,7 +29,7 @@ pub(super) fn frame_for_seats(
         .copied()
         .filter(|&seat| seat < state.player_count())
         .map(|seat| {
-            let mut hud = state.player_hud(seat);
+            let mut hud = state.player_hud_for_viewer(seat);
             if seat == 0
                 && let Some(tour) = tour
             {
@@ -115,10 +115,27 @@ fn compose(players: &[PlayerHud], clock: Option<&str>, viewport: Viewport) -> Re
             row(0, base, LIGHT);
         }
         // Deliberately no panel/backing here: just labels and meter tracks.
+        let header = match (hud.spectating_for, hud.side) {
+            (Some(viewer), Some(side)) => format!(
+                "P{} out · Watching P{} (T{}) · {}",
+                viewer + 1,
+                hud.player + 1,
+                side,
+                hud.mode
+            ),
+            (Some(viewer), None) => format!(
+                "P{} out · Watching P{} · {}",
+                viewer + 1,
+                hud.player + 1,
+                hud.mode
+            ),
+            (None, Some(side)) => format!("P{} · T{} · {}", hud.player + 1, side, hud.mode),
+            (None, None) => format!("P{} · {}", hud.player + 1, hud.mode),
+        };
         label(
             &mut frame,
             (v.x, v.y),
-            &format!("P{} · {}", hud.player + 1, hud.mode),
+            &header,
             hud.color,
             14.0,
             false,

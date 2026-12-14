@@ -74,8 +74,16 @@ fn recovery_guidance_approach_census() {
                 observed.step(&[], STEP);
                 control.step(&[], STEP);
                 assert_eq!(
-                    observed.pilots.each_ref().map(|p| p.telemetry()),
-                    control.pilots.each_ref().map(|p| p.telemetry()),
+                    observed
+                        .pilots
+                        .iter()
+                        .map(|p| p.telemetry())
+                        .collect::<Vec<_>>(),
+                    control
+                        .pilots
+                        .iter()
+                        .map(|p| p.telemetry())
+                        .collect::<Vec<_>>(),
                     "census changed policy: seed {seed}, shape {shape:?}, tick {tick}"
                 );
                 assert_eq!(observed.is_game_over(), control.is_game_over());
@@ -155,7 +163,7 @@ fn recovery_guidance_approach_census() {
                 "match":observed.sortie.state.match_observation(),
                 "phases":phases, "local_transfer_ticks":local_transfer_ticks,
                 "free_transfer_ticks":free_transfer_ticks,
-                "brains":observed.pilots.each_ref().map(|p|p.telemetry()),
+                "brains":observed.pilots.iter().map(|p|p.telemetry()).collect::<Vec<_>>(),
                 "observed_and_control_matched":true
             });
             eprintln!(

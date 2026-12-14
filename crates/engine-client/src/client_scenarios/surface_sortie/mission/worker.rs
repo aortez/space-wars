@@ -54,7 +54,7 @@ pub(super) struct MatchWorkerClientScenario {
     registration: &'static ScenarioRegistration,
     tick_model: TickModel,
     controls: SortieControls,
-    bots: Cell<[bool; 2]>,
+    bots: Cell<[bool; scenario_spacewars::MAX_SPACEWARS_SEATS]>,
     /// Every human seat's controls released, as the host clears them when
     /// play pauses or resumes.
     released: Vec<Action>,
@@ -78,7 +78,7 @@ impl MatchWorkerClientScenario {
             tick_model,
             controls,
             bots: Cell::new(bots),
-            released: human_seat_actions(&controls.actions(&ClientInput::default(), &[]), bots),
+            released: human_seat_actions(&controls.actions(&ClientInput::default(), &[]), &bots),
             viewport,
             paused: Cell::new(true),
             guest_targets: Vec::new(),
@@ -118,7 +118,7 @@ impl ClientScenario for MatchWorkerClientScenario {
         let bots = published.bots;
         drop(published);
         self.bots.set(bots);
-        human_seat_actions(&self.controls.actions(input, &surface_keys), bots)
+        human_seat_actions(&self.controls.actions(input, &surface_keys), &bots)
     }
 
     /// Takes the worker's latest picture, and tells the worker when, so that
@@ -220,7 +220,7 @@ impl ClientScenario for MatchWorkerClientScenario {
     }
 
     fn hand_seat_to_bot(&mut self, seat: usize) -> bool {
-        if seat >= 2 {
+        if seat >= scenario_spacewars::MAX_SPACEWARS_SEATS {
             return false;
         }
         self.worker.submit(Command::HandSeatToBot(seat), true);
@@ -525,7 +525,7 @@ struct Published {
     /// Which keyboard controls belong to each seat in its current body.
     surface_keys: [SurfaceKeys; 2],
     /// Current bot flags (updated if a lost remote seat hands over to a bot).
-    bots: [bool; 2],
+    bots: [bool; scenario_spacewars::MAX_SPACEWARS_SEATS],
 }
 
 #[cfg(test)]
@@ -572,7 +572,14 @@ mod tests {
                 "{:?}",
                 SurfaceSortieScenario::observe(&scenario.sortie.state).payload
             ),
-            format!("{:?}", scenario.pilots.each_ref().map(|p| p.telemetry())),
+            format!(
+                "{:?}",
+                scenario
+                    .pilots
+                    .iter()
+                    .map(|p| p.telemetry())
+                    .collect::<Vec<_>>()
+            ),
             format!("{:?}", scenario.frames(VIEWPORT)),
         )
     }

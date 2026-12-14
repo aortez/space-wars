@@ -216,6 +216,10 @@ impl Launcher {
                 effective.spacewars.player_1_controller.automatic_bot();
             effective.spacewars.player_2_controller =
                 effective.spacewars.player_2_controller.automatic_bot();
+            effective.spacewars.player_3_controller =
+                effective.spacewars.player_3_controller.automatic_bot();
+            effective.spacewars.player_4_controller =
+                effective.spacewars.player_4_controller.automatic_bot();
         }
         self.begin(launch, effective, [None, None], false, false, true);
     }

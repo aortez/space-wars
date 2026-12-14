@@ -355,6 +355,54 @@ pub(crate) fn default_seat_color(seat: usize) -> Color {
     }
 }
 
+/// Distinct side accent used for team badges, overview halos, and HUD markers.
+pub fn side_color(side: SideId) -> Color {
+    match side.index() {
+        0 => Color::scale_255(255.0, 106.0, 74.0),
+        1 => Color::scale_255(54.0, 218.0, 174.0),
+        2 => Color::scale_255(96.0, 176.0, 255.0),
+        _ => Color::scale_255(255.0, 206.0, 78.0),
+    }
+}
+
+pub(crate) fn sides_have_teams(sides: &[SideId]) -> bool {
+    for (i, side) in sides.iter().enumerate() {
+        if sides[i + 1..].contains(side) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Assigns a distinct color to each seat while pairing teammates into matching
+/// warm/cool color families whenever any side has multiple seats.
+pub fn seat_color_for_sides(seat: usize, sides: &[SideId]) -> Color {
+    if !sides_have_teams(sides) {
+        return default_seat_color(seat);
+    }
+    let side = seat_side_in(sides, seat);
+    let rank = sides[..seat.min(sides.len())]
+        .iter()
+        .filter(|&&other| other == side)
+        .count();
+    match (side.index(), rank) {
+        // Side 1 (Warm): Crimson Red, Amber Gold, Coral Pink
+        (0, 0) => Color::scale_255(245.0, 68.0, 68.0),
+        (0, 1) => Color::scale_255(255.0, 188.0, 56.0),
+        (0, _) => Color::scale_255(255.0, 120.0, 168.0),
+        // Side 2 (Cool): Emerald Green, Sky Blue, Lavender
+        (1, 0) => Color::scale_255(56.0, 224.0, 112.0),
+        (1, 1) => Color::scale_255(64.0, 184.0, 255.0),
+        (1, _) => Color::scale_255(178.0, 132.0, 255.0),
+        // Side 3: Sky Blue, Violet
+        (2, 0) => Color::scale_255(64.0, 184.0, 255.0),
+        (2, _) => Color::scale_255(178.0, 132.0, 255.0),
+        // Side 4: Gold, Peach
+        (_, 0) => Color::scale_255(255.0, 196.0, 64.0),
+        _ => Color::scale_255(255.0, 140.0, 96.0),
+    }
+}
+
 /// Stable index for a planet. Spacewars planets persist for the episode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct PlanetId(u32);
@@ -1851,6 +1899,26 @@ impl SpacewarsState {
         self.ships.truncate(seat_count);
         self.player_view_heights.truncate(seat_count);
         self.sides = sides;
+        for seat in 0..seat_count {
+            let color = seat_color_for_sides(seat, &self.sides);
+            self.players[seat].color = color;
+            self.ships[seat].color = color;
+        }
+    }
+
+    pub fn has_teams(&self) -> bool {
+        sides_have_teams(&self.sides)
+    }
+
+    pub fn seat_color(&self, seat: usize) -> Color {
+        self.players
+            .get(seat)
+            .map(|p| p.color)
+            .unwrap_or_else(|| default_seat_color(seat))
+    }
+
+    pub fn seat_side_color(&self, seat: usize) -> Color {
+        side_color(self.seat_side(seat))
     }
 
     fn apply_action(&mut self, action: SpacewarsAction) {

@@ -450,7 +450,7 @@ impl SurfaceSortieState {
         })
     }
 
-    fn seat_owned_planet_counts(&self) -> Vec<usize> {
+    pub(super) fn seat_owned_planet_counts(&self) -> Vec<usize> {
         (0..self.player_count())
             .map(|seat| {
                 self.world
