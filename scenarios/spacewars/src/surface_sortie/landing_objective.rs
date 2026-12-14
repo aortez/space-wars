@@ -152,12 +152,21 @@ impl SurfaceSortieState {
     ) -> Option<LandingObjectiveSurvey> {
         #[cfg(feature = "sensor-profile")]
         let _profile = super::sensor_profile::Scope::new("landing_objective_survey");
+        if p.planet
+            .claim
+            .as_ref()
+            .and_then(|claim| claim.owner)
+            .is_some_and(|owner| self.world.same_side(owner.index(), player))
+        {
+            return None;
+        }
         let objective = LandingObjective::read(p)?;
         if !p.queries_ready
             || !matches!(p.location, PilotLocation::Aboard(_))
             || p.ship_form != ShipForm::Ship
             || !p.ship_available
-            || !(p.tick + player as u64 * 15).is_multiple_of(GROUND_REFRESH_TICKS)
+            || !(p.tick + ground_navigation::ground_refresh_offset(player))
+                .is_multiple_of(GROUND_REFRESH_TICKS)
         {
             return None;
         }

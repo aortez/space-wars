@@ -168,7 +168,7 @@ impl FlagValueShadow {
         // input before filtering; do not copy snapshots or captured area lists.
         let samples: Vec<_> = samples
             .iter()
-            .take(4)
+            .take(MAX_SPACEWARS_SEATS * 2)
             .copied()
             .filter(|s| s.actor == p.owner)
             .take(2)

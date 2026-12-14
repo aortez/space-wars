@@ -7,7 +7,7 @@ use engine_core::{
     planning::{JobLimits, JobPhase, PlanningJob, PlanningQueue, RequestToken, Work, WorkKind},
 };
 use scenario_spacewars::{
-    PlayerId, ShipForm,
+    MAX_SPACEWARS_SEATS, PlayerId, ShipForm,
     surface_sortie::{
         PilotLocation,
         mission::{MissionMatchContext, MissionObservationV1},
@@ -292,8 +292,8 @@ pub struct MissionEvaluator {
     pub charged_total: u64,
     pub cancelled_total: u64,
     pub completed_total: u64,
-    flag_cost_seats: [bool; 2],
-    current_neutral_seats: [bool; 2],
+    flag_cost_seats: [bool; MAX_SPACEWARS_SEATS],
+    current_neutral_seats: [bool; MAX_SPACEWARS_SEATS],
 }
 impl MissionEvaluator {
     pub fn new(capacity: usize) -> Self {
@@ -305,14 +305,16 @@ impl MissionEvaluator {
             charged_total: 0,
             cancelled_total: 0,
             completed_total: 0,
-            flag_cost_seats: [false; 2],
-            current_neutral_seats: [false; 2],
+            flag_cost_seats: [false; MAX_SPACEWARS_SEATS],
+            current_neutral_seats: [false; MAX_SPACEWARS_SEATS],
         }
     }
     pub fn reset(&mut self) {
-        *self = Self::new(self.capacity)
-            .with_flag_costs(self.flag_cost_seats)
-            .with_current_neutral_surveys(self.current_neutral_seats);
+        let flag_cost_seats = self.flag_cost_seats;
+        let current_neutral_seats = self.current_neutral_seats;
+        *self = Self::new(self.capacity);
+        self.flag_cost_seats = flag_cost_seats;
+        self.current_neutral_seats = current_neutral_seats;
     }
     /// Headless candidate configuration; all ordinary constructors remain off.
     /// Only v13 can consume these conditional historical route references.
@@ -322,11 +324,14 @@ impl MissionEvaluator {
             (0..2).all(|seat| !self.current_neutral_seats[seat] || seats[seat]),
             "current-neutral candidate requires published flag costs"
         );
-        self.flag_cost_seats = seats;
+        self.flag_cost_seats[..2].copy_from_slice(&seats);
         self
     }
     pub fn uses_flag_costs(&self, actor: PlayerId) -> bool {
-        self.flag_cost_seats[actor.index()]
+        self.flag_cost_seats
+            .get(actor.index())
+            .copied()
+            .unwrap_or(false)
     }
     /// Headless experiment: measure a neutral current target before arrival,
     /// alongside one neutral alternative within the existing four-site limit.
@@ -336,11 +341,14 @@ impl MissionEvaluator {
             (0..2).all(|seat| !seats[seat] || self.flag_cost_seats[seat]),
             "current-neutral candidate requires published flag costs"
         );
-        self.current_neutral_seats = seats;
+        self.current_neutral_seats[..2].copy_from_slice(&seats);
         self
     }
     pub fn surveys_current_neutral(&self, actor: PlayerId) -> bool {
-        self.current_neutral_seats[actor.index()]
+        self.current_neutral_seats
+            .get(actor.index())
+            .copied()
+            .unwrap_or(false)
     }
     pub fn latest(&self, actor: PlayerId) -> Option<&MissionEvaluation> {
         self.actors.get(&(actor.index() as u64))?.latest.as_ref()
@@ -357,15 +365,19 @@ impl MissionEvaluator {
         o: &MissionObservationV1,
         mission: &MissionTelemetry,
     ) -> Option<scenario_spacewars::surface_sortie::live_planning::FlagSurveyRequest> {
-        let actor = o.local.combat.recovery.flight.pilot.owner.index() as u64;
+        let o = crate::multi_seat::normalize_allied_claims(o);
+        let o = &*o;
+        let owner = o.local.combat.recovery.flight.pilot.owner;
+        let actor = owner.index() as u64;
         if !self.actors.contains_key(&actor) && self.actors.len() >= self.capacity {
             return None;
         }
+        let include_current = self.uses_flag_costs(owner) && flag_costs::enabled(mission.policy);
         flag_survey::request(
             &mut self.actors.entry(actor).or_default().flag_survey,
             o,
             mission,
-            self.flag_cost_seats[actor as usize] && flag_costs::enabled(mission.policy),
+            include_current,
         )
     }
     /// Optional demand for the host's existing remote-query dispatcher. Call
@@ -376,15 +388,20 @@ impl MissionEvaluator {
         mission: &MissionTelemetry,
     ) -> Option<scenario_spacewars::surface_sortie::destination_cover::DestinationCoverRequest>
     {
-        let actor = o.local.combat.recovery.flight.pilot.owner.index() as u64;
+        let o = crate::multi_seat::normalize_allied_claims(o);
+        let o = &*o;
+        let owner = o.local.combat.recovery.flight.pilot.owner;
+        let actor = owner.index() as u64;
         if !self.actors.contains_key(&actor) && self.actors.len() >= self.capacity {
             return None;
         }
+        let include_current =
+            self.surveys_current_neutral(owner) && flag_costs::enabled(mission.policy);
         survey::request(
             &mut self.actors.entry(actor).or_default().survey,
             o,
             mission,
-            self.current_neutral_seats[actor as usize] && flag_costs::enabled(mission.policy),
+            include_current,
         )
     }
     pub fn observe(&mut self, o: &MissionObservationV1, mission: &MissionTelemetry) {
@@ -401,6 +418,8 @@ impl MissionEvaluator {
         request: Option<scenario_spacewars::surface_sortie::live_planning::FlagSurveyRequest>,
         samples: &[&scenario_spacewars::surface_sortie::live_planning::FlagSurveySample],
     ) {
+        let o = crate::multi_seat::normalize_allied_claims(o);
+        let o = &*o;
         let p = &o.local.combat.recovery.flight.pilot;
         let actor = p.owner.index() as u64;
         let flag_costs = self.uses_flag_costs(p.owner) && flag_costs::enabled(mission.policy);
@@ -443,7 +462,7 @@ impl MissionEvaluator {
             finished: o
                 .match_context
                 .as_ref()
-                .is_some_and(|m| m.finished || !m.pilots_alive[p.owner.index()]),
+                .is_some_and(|m| crate::multi_seat::match_inactive(m, p.owner)),
             gravity: o.local.objective_gravity,
             selected_tick: selection_tick(mission),
             selected_site: mission.capture.as_ref().and_then(|c| c.site),
@@ -735,7 +754,7 @@ fn snapshot(
     } else if o
         .match_context
         .as_ref()
-        .is_some_and(|m| m.finished || !m.pilots_alive[p.owner.index()])
+        .is_some_and(|m| crate::multi_seat::match_inactive(m, p.owner))
     {
         Some("match finished or pilot dead")
     } else if !p.ship_available
@@ -763,7 +782,7 @@ fn snapshot(
                 .filter(|v| v.claim.as_ref().is_some_and(|c| c.owner == Some(p.owner)))
                 .count()
         },
-        |m| m.owned_planets[p.owner.index()],
+        |m| crate::multi_seat::side_owned_planets(m, p.owner),
     );
     let candidates = options
         .into_iter()

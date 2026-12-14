@@ -72,6 +72,8 @@ impl MissionEvaluator {
         o: &MissionObservationV1,
         mission: &MissionTelemetry,
     ) -> Option<CaptureSelection> {
+        let o = crate::multi_seat::normalize_allied_claims(o);
+        let o = &*o;
         let p = &o.local.combat.recovery.flight.pilot;
         let state = self.actors.get(&(p.owner.index() as u64))?;
         let report = state.latest.as_ref()?;
@@ -101,14 +103,16 @@ impl MissionEvaluator {
                 .as_ref()
                 .is_some_and(|source| !source.is_current(o))
             || (report.value_comparison.is_some()
-                && report.match_context.as_ref().map(|m| m.owned_planets)
-                    != o.match_context.as_ref().map(|m| m.owned_planets))
+                && crate::multi_seat::ownership_changed(
+                    report.match_context.as_ref(),
+                    o.match_context.as_ref(),
+                ))
             || !p.ship_available
             || p.ship_form != ShipForm::Ship
             || !matches!(p.location, PilotLocation::Aboard(_))
             || o.match_context
                 .as_ref()
-                .is_some_and(|m| m.finished || !m.pilots_alive[p.owner.index()])
+                .is_some_and(|m| crate::multi_seat::match_inactive(m, p.owner))
             || dependencies.planets.len() != o.planets.len()
             || dependencies
                 .planets

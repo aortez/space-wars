@@ -44,7 +44,8 @@ impl SurfaceSortieState {
             || !matches!(p.location, PilotLocation::Aboard(_))
             || p.ship_form != ShipForm::Ship
             || !p.ship_available
-            || !(p.tick + player as u64 * 15).is_multiple_of(GROUND_REFRESH_TICKS)
+            || !(p.tick + ground_navigation::ground_refresh_offset(player))
+                .is_multiple_of(GROUND_REFRESH_TICKS)
         {
             return Err("objective sensor unavailable at this tick");
         }

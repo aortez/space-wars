@@ -47,12 +47,22 @@ impl LandingSurveyCadence {
         if self == Self::EveryTick {
             return 0;
         }
-        let (period, stride) = if flag_approach {
-            (ground_navigation::GROUND_REFRESH_TICKS, 15)
+        let (period, offset) = if flag_approach {
+            (
+                ground_navigation::GROUND_REFRESH_TICKS,
+                ground_navigation::ground_refresh_offset(player),
+            )
         } else {
-            (15, 7)
+            let offset = match player {
+                0 => 0,
+                1 => 7,
+                2 => 4,
+                3 => 11,
+                other => (other as u64 % 15) * 7,
+            };
+            (15, offset)
         };
-        let phase = (tick % period + (player as u64 % period) * stride) % period;
+        let phase = (tick % period + offset) % period;
         let same_survey = last.is_some_and(|s| (s.planet, s.form) == context && s.tick < tick);
         if (flag_approach || same_survey) && phase != 0 {
             period - phase
@@ -1129,6 +1139,44 @@ mod tests {
         }
         assert_eq!(full[0], [1, 15, 30, 45, 60]);
         assert_eq!(full[1], [1, 8, 23, 38, 53]);
+    }
+
+    #[test]
+    fn four_seat_survey_phases_never_collide_on_any_tick() {
+        let last = Some(LandingSurveyStamp {
+            tick: 0,
+            planet: 0,
+            form: ShipForm::Ship,
+        });
+        for flag_approach in [false, true] {
+            let period = if flag_approach {
+                ground_navigation::GROUND_REFRESH_TICKS
+            } else {
+                15
+            };
+            let mut per_seat = [0usize; MAX_SPACEWARS_SEATS];
+            for tick in 1..=period {
+                let active: Vec<usize> = (0..MAX_SPACEWARS_SEATS)
+                    .filter(|&seat| {
+                        LandingSurveyCadence::FourHz.survey_delay_ticks(
+                            tick,
+                            seat,
+                            (0, ShipForm::Ship),
+                            last,
+                            flag_approach,
+                        ) == 0
+                    })
+                    .collect();
+                assert!(
+                    active.len() <= 1,
+                    "tick {tick} (flag={flag_approach}) had colliding seats: {active:?}"
+                );
+                for seat in active {
+                    per_seat[seat] += 1;
+                }
+            }
+            assert_eq!(per_seat, [1; MAX_SPACEWARS_SEATS]);
+        }
     }
 
     #[test]

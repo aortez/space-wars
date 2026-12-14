@@ -184,7 +184,7 @@ impl Source {
         }
         if o.match_context
             .as_ref()
-            .is_some_and(|m| m.finished || m.pilots_alive.iter().any(|alive| !alive))
+            .is_some_and(|m| crate::multi_seat::match_unavailable(m, self.actor))
         {
             return Err("match ended");
         }

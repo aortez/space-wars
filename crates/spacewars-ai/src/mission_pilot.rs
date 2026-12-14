@@ -208,6 +208,8 @@ pub struct MissionTelemetry {
     pub recovery: Option<RecoveryTelemetry>,
     pub avoidance: Option<MissionAvoidance>,
     pub opponent: Option<PlayerId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rival: Option<PlayerId>,
     pub combat: Option<CombatPilotTelemetry>,
     pub pursuit: Option<MissionPursuit>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -367,6 +369,7 @@ pub struct MaterialMissionPilot {
     /// When the launch that climbed out of a gap, as a launch does beside a
     /// tank, began, so that it goes on doing so for the rest of that launch.
     gap_launch: Option<u64>,
+    multi_seat: crate::multi_seat::MultiSeatView,
 }
 
 impl MaterialMissionPilot {
@@ -405,6 +408,7 @@ impl MaterialMissionPilot {
                 recovery: None,
                 avoidance: None,
                 opponent: None,
+                rival: None,
                 combat: None,
                 pursuit: None,
                 hunt_clearance_handoff: None,
@@ -466,6 +470,7 @@ impl MaterialMissionPilot {
             leaving: None,
             combat_withheld: None,
             gap_launch: None,
+            multi_seat: crate::multi_seat::MultiSeatView::default(),
         }
     }
     pub fn reset(&mut self, context: BrainReset) {
@@ -959,6 +964,29 @@ impl MaterialMissionPilot {
             }
             return self.previous_intent;
         }
+        if o.match_context
+            .as_ref()
+            .is_some_and(|m| m.seats.is_some() && !crate::multi_seat::seat_alive(m, p.owner))
+        {
+            self.leg = None;
+            self.capture = None;
+            self.recovery = None;
+            self.telemetry.target = None;
+            self.telemetry.opponent = None;
+            self.telemetry.rival = None;
+            self.telemetry.combat = None;
+            self.telemetry.reason = Some("pilot eliminated");
+            self.previous_tick = Some(p.tick);
+            self.previous_intent = CombatIntent::default();
+            return CombatIntent::default();
+        }
+        let view =
+            self.multi_seat
+                .project(o, self.telemetry.target, self.telemetry.pursuit.is_some());
+        let raw = o;
+        let o = &*view;
+        let p = &o.local.combat.recovery.flight.pilot;
+        self.telemetry.rival = self.multi_seat.rival();
         if let Some(intent) = self.tank_trip_intent(o) {
             self.leg = None;
             self.previous_tick = Some(p.tick);
@@ -987,6 +1015,7 @@ impl MaterialMissionPilot {
         );
         self.end_passed_over_assault(o);
         self.finish_escape_travel_frame(o, &mut result);
+        crate::multi_seat::suppress_friendly_fire(raw, &mut result);
         self.observe_landing_handoff(o);
         self.telemetry.capture = self.capture.as_ref().map(|c| c.telemetry().clone());
         self.telemetry.recovery = self.recovery.as_ref().map(|r| r.telemetry().clone());

@@ -25,7 +25,7 @@ pub(super) fn read(
     // before filtering, just as the historical shadow does.
     samples
         .iter()
-        .take(4)
+        .take(MAX_SPACEWARS_SEATS * 2)
         .copied()
         .filter(|s| s.actor == actor)
         .take(2)
