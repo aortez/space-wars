@@ -978,11 +978,13 @@ impl SurfaceSortieClientScenario {
         );
         let mut frames = Vec::with_capacity(count * 2 + 1);
         for player in 0..count {
-            let camera = crate::camera_probe::camera(
-                self.cameras[player].displayed(aspect),
-                player,
-                self.state.tick(),
-            );
+            let mut camera = self.cameras[player].displayed(aspect);
+            if self.tour.is_some() && aspect > 0. {
+                // Keep the full log in view when the pilot turns away
+                // from the hatch, even on a narrow portrait display.
+                camera.height = camera.height.max(8. / aspect);
+            }
+            let camera = crate::camera_probe::camera(camera, player, self.state.tick());
             frames.push(match points.as_deref_mut() {
                 Some(points) => SurfaceSortieScenario::player_frame_with_storage(
                     &self.state,

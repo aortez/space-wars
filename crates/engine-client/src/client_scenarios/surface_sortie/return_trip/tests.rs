@@ -54,6 +54,31 @@ fn each_live_trial_departs_before_the_next_preview() {
 }
 
 #[test]
+fn portrait_and_landscape_keep_the_short_log_in_view_during_the_shove() {
+    let mut host = HatchTour::start(42, 0, 0).unwrap();
+    let mut saw_log = false;
+    for _ in 0..600 {
+        host.step(&[], DT);
+        let tour = host.tour.as_ref().unwrap();
+        if tour.stage == Stage::Launch {
+            break;
+        }
+        if let Some(SurfaceHand::Holding { object, point, .. }) = host.state.hand(0)
+            && tour.first_hold.is_some_and(|first| first != object)
+        {
+            saw_log = true;
+            for viewport in [Viewport::new(480., 800.), Viewport::new(800., 480.)] {
+                let camera = host.frames_for_view(viewport, false)[0].camera;
+                let bounds = camera.world_bounds(viewport.aspect_ratio());
+                // The pilot grips the left end of the one-meter log.
+                assert!(bounds.min.x < point.x && point.x + 1. <= bounds.max.x);
+            }
+        }
+    }
+    assert!(saw_log);
+}
+
+#[test]
 fn change_and_replay_are_edges_and_pause_freezes_the_tour() {
     let mut host = HatchTour::start(42, 0, 0).unwrap();
     let button = |horizontal, primary_held| {
