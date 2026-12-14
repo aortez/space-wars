@@ -71,7 +71,7 @@ impl Frame {
             && !o
                 .match_context
                 .as_ref()
-                .is_some_and(|m| m.finished || !m.pilots_alive[context.actor.index()])
+                .is_some_and(|m| crate::multi_seat::match_inactive(m, context.actor))
             && o.planets.len() <= MAX_PLANETS
             && o.planets.iter().enumerate().all(|(i, planet)| {
                 !o.planets[..i]

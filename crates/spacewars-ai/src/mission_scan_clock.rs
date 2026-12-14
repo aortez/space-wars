@@ -52,8 +52,7 @@ impl TransferScanClock {
         } else if last_survey.is_some_and(|s| s.tick > p.tick) {
             Some("survey history later than source")
         } else if o.match_context.as_ref().is_some_and(|m| {
-            m.finished
-                || m.pilots_alive.iter().any(|alive| !alive)
+            crate::multi_seat::match_unavailable(m, p.owner)
                 || m.remaining_seconds
                     .is_some_and(|s| !s.is_finite() || s < 0.0)
         }) {

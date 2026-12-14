@@ -91,7 +91,7 @@ impl RulePilotV2 {
     pub fn new(context: BrainReset) -> Self {
         Self::with_direction(
             context,
-            if context.actor.index() == 0 {
+            if context.actor.index().is_multiple_of(2) {
                 1.0
             } else {
                 -1.0

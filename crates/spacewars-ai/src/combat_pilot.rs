@@ -360,7 +360,7 @@ impl RulePilotV4 {
             );
         }
         self.telemetry.goal = "patrol / opponent recovering";
-        let side = if self.context.actor.index() == 0 {
+        let side = if self.context.actor.index().is_multiple_of(2) {
             1.0
         } else {
             -1.0

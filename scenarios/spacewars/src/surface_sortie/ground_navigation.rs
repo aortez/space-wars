@@ -17,6 +17,19 @@ pub const GROUND_NEIGHBOR_SPAN: usize = 6;
 pub const GROUND_REFRESH_TICKS: u64 = 30;
 pub const HATCH_APPROACH_RANGE: f32 = BOARDING_RANGE - 0.2;
 
+/// Staggered phase offset within [`GROUND_REFRESH_TICKS`] so up to four seats
+/// never refresh ground maps, flag routes, or relocation previews on the same
+/// tick. Seats 0 and 1 retain their original 0 and 15 tick offsets.
+pub fn ground_refresh_offset(player: usize) -> u64 {
+    match player {
+        0 => 0,
+        1 => 15,
+        2 => 6,
+        3 => 21,
+        other => (other as u64 * 15) % GROUND_REFRESH_TICKS,
+    }
+}
+
 /// Threads that ground surveys share, once the host has given them any. A
 /// survey's map is the same on any number of threads: each bearing's footing
 /// and each footing's paths are measured on their own, and gathered in order.
@@ -308,7 +321,7 @@ impl GroundMap {
 
 impl SurfaceSortieState {
     pub fn ground_navigation_map(&self, player: usize) -> Option<GroundMap> {
-        if !(self.world.tick + player as u64 * 15).is_multiple_of(GROUND_REFRESH_TICKS)
+        if !(self.world.tick + ground_refresh_offset(player)).is_multiple_of(GROUND_REFRESH_TICKS)
             || self.location(player) != PilotLocation::OnFoot
             || self.world.physics.material_queries_dirty
         {

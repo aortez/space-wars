@@ -26,7 +26,7 @@ pub(super) fn request(
         && !o
             .match_context
             .as_ref()
-            .is_some_and(|m| m.finished || !m.pilots_alive[p.owner.index()])
+            .is_some_and(|m| crate::multi_seat::match_inactive(m, p.owner))
         && mission
             .capture
             .as_ref()

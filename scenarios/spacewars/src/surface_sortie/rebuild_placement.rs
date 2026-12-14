@@ -48,7 +48,9 @@ const RELOCATION_SURVEY_PHASE: u64 = 7;
 /// Whether `player` previews relocations at `tick`: once a ground survey cycle,
 /// at `RELOCATION_SURVEY_PHASE`.
 fn relocation_survey_tick(tick: u64, player: usize) -> bool {
-    (tick + player as u64 * 15) % ground_navigation::GROUND_REFRESH_TICKS == RELOCATION_SURVEY_PHASE
+    (tick + ground_navigation::ground_refresh_offset(player))
+        % ground_navigation::GROUND_REFRESH_TICKS
+        == RELOCATION_SURVEY_PHASE
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -740,8 +742,9 @@ mod tests {
 
     #[test]
     fn relocation_previews_share_no_update_with_either_seats_surveys() {
-        let ground = |tick: u64, seat: u64| {
-            (tick + seat * 15).is_multiple_of(ground_navigation::GROUND_REFRESH_TICKS)
+        let ground = |tick: u64, seat: usize| {
+            (tick + ground_navigation::ground_refresh_offset(seat))
+                .is_multiple_of(ground_navigation::GROUND_REFRESH_TICKS)
         };
         let landing = |tick: u64, seat: usize, flag_approach| {
             mission::LandingSurveyCadence::FourHz.survey_delay_ticks(
@@ -756,17 +759,18 @@ mod tests {
                 flag_approach,
             ) == 0
         };
-        for seat in 0..2 {
+        for seat in 0..MAX_SPACEWARS_SEATS {
             let ticks = (1..121)
                 .filter(|&tick| relocation_survey_tick(tick, seat))
                 .collect::<Vec<_>>();
             assert_eq!(ticks.len(), 4, "once a cycle for seat {seat}");
             for tick in ticks {
-                for other in 0..2 {
-                    assert!(!ground(tick, other as u64), "tick {tick}");
+                for other in 0..MAX_SPACEWARS_SEATS {
+                    assert!(!ground(tick, other), "tick {tick}");
                     if other != seat {
                         assert!(!landing(tick, other, false), "tick {tick}");
                         assert!(!landing(tick, other, true), "tick {tick}");
+                        assert!(!relocation_survey_tick(tick, other), "tick {tick}");
                     }
                 }
             }

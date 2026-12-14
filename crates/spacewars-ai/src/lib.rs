@@ -26,6 +26,7 @@ pub mod mission_learned_transfer;
 pub mod mission_pilot;
 pub mod mission_policy;
 pub mod model;
+pub mod multi_seat;
 pub mod pilot;
 pub mod recovery_pilot;
 pub mod recovery_task;

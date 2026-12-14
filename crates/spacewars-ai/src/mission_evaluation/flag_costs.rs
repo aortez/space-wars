@@ -20,11 +20,11 @@ pub(super) fn observe(
     let base = snapshot(o, mission, &state.evidence);
     let mut admissions = Vec::new();
     let mut accepted = Vec::new();
-    // The shared planner holds two sites for each of two actors. Bound the
-    // input before filtering, including malformed callers.
+    // The shared planner holds two sites per actor. Bound the input before
+    // filtering, including malformed callers.
     for sample in samples
         .iter()
-        .take(4)
+        .take(MAX_SPACEWARS_SEATS * 2)
         .copied()
         .filter(|s| s.actor == p.owner)
         .take(2)
@@ -113,7 +113,7 @@ mod tests {
             kind: "selected",
             reason: None,
         });
-        evaluator.flag_cost_seats = [enabled, false];
+        evaluator.flag_cost_seats[..2].copy_from_slice(&[enabled, false]);
         o.local.combat.recovery.flight.pilot.tick = 103;
         evaluator.flag_request(&o, &mission).unwrap();
         evaluator
@@ -234,7 +234,7 @@ mod tests {
         assert!(e.selection(&o, &m).is_none());
         m.target = Some(1);
         assert!(e.flag_request(&o, &m).is_none());
-        e.flag_cost_seats = [true, false];
+        e.flag_cost_seats[..2].copy_from_slice(&[true, false]);
         let request: FlagSurveyRequest = e.flag_request(&o, &m).unwrap();
         assert_eq!(request.objective.planet, 1);
         assert_ne!(request.candidates[0], request.candidates[1]);
