@@ -171,7 +171,7 @@ pub(super) fn build(name: &str, viewport: Viewport) -> Result<Fixture, Box<dyn s
             };
             ("clock", 600, 0)
         }
-        "pizza-300" | "pizza-1000" | "pizza-5000" | "pizza-10000" => {
+        "pizza-300" | "pizza-500" | "pizza-1000" | "pizza-5000" | "pizza-10000" => {
             let count = name.strip_prefix("pizza-").unwrap().parse()?;
             config.pizza = PizzaBenchmarkConfig {
                 ball_count: count,
@@ -179,6 +179,7 @@ pub(super) fn build(name: &str, viewport: Viewport) -> Result<Fixture, Box<dyn s
             };
             ("pizza", 120, count)
         }
+        "scorched-barrage" => ("scorched-barrage", 900, 0),
         "overlap-1" | "overlap-8" | "overlap-32" | "overlap-128" => {
             ("", 0, name.strip_prefix("overlap-").unwrap().parse()?)
         }
@@ -186,6 +187,33 @@ pub(super) fn build(name: &str, viewport: Viewport) -> Result<Fixture, Box<dyn s
     };
     let mut frames = if scenario_id.is_empty() {
         vec![overlap(objects, viewport.aspect_ratio())]
+    } else if scenario_id == "scorched-barrage" {
+        use engine_common::Scenario as _;
+        use engine_rapier::terrain::GrainShape;
+        use scenario_scorched_earth::{CpuPolicy, ScorchedConfig, ScorchedScenario};
+        let mut state = ScorchedScenario::init(
+            ScorchedConfig {
+                demo: true,
+                suspension: true,
+                cpu_footing: [true; 2],
+                cpu_policy: [CpuPolicy::Reactive; 2],
+                course_goal_driving: true,
+                bombardment_seconds: 30,
+                max_grains: 192,
+                shape: GrainShape::Hexagon,
+                ..Default::default()
+            },
+            42,
+        );
+        for _ in 0..tick {
+            ScorchedScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
+        }
+        let mut frame = ScorchedScenario::render_frame(&state);
+        frame.camera.height = frame
+            .camera
+            .height
+            .max(100.0 * viewport.height / viewport.width.max(1.0));
+        vec![frame]
     } else {
         let mut scenario = client_scenarios::registration(scenario_id)
             .unwrap()
@@ -219,7 +247,7 @@ pub(super) fn build(name: &str, viewport: Viewport) -> Result<Fixture, Box<dyn s
     let checksum = checksum(&serde_json::to_vec(&frames)?);
     Ok(Fixture {
         name: name.into(),
-        seed: 7,
+        seed: if name == "scorched-barrage" { 42 } else { 7 },
         frames,
         tick,
         objects,

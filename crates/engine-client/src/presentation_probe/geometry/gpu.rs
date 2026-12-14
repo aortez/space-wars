@@ -836,6 +836,38 @@ pub(in crate::presentation_probe) fn run(
                 } else {
                     None
                 };
+                if repeat == 0 && mode_index == 0 {
+                    for _ in 0..2 {
+                        let _ = raster.image_from_frames_with_layout(
+                            final_frames,
+                            viewport,
+                            FrameLayout::EqualHorizontal,
+                            RasterOptions::default(),
+                        );
+                    }
+                    let raster_started = Instant::now();
+                    for _ in 0..10 {
+                        let _ = raster.image_from_frames_with_layout(
+                            final_frames,
+                            viewport,
+                            FrameLayout::EqualHorizontal,
+                            RasterOptions::default(),
+                        );
+                    }
+                    let raster_avg_ms = raster_started.elapsed().as_secs_f64() * 1000.0 / 10.0;
+                    eprintln!(
+                        "raster_reference_ms: fixture={} width={} height={} primitives={} scale=1 avg_ms={:.3}",
+                        f.name,
+                        width,
+                        height,
+                        final_frames
+                            .iter()
+                            .flat_map(|fr| &fr.layers)
+                            .map(|l| l.primitives.len())
+                            .sum::<usize>(),
+                        raster_avg_ms
+                    );
+                }
                 let reference = raster
                     .image_from_frames_with_layout(
                         final_frames,
