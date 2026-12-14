@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use engine_common::{RenderFrame, Settings, SpacewarsController};
-use scenario_spacewars::{PlayerId, surface_sortie::match_rules::MatchOutcome};
+use scenario_spacewars::surface_sortie::match_rules::MatchOutcome;
 
 use crate::MainWindow;
 use crate::client_scenarios::{CenterPanelState, PlayerPanelState, RenderBackend};
@@ -594,9 +594,8 @@ fn center_panel_to_wire(panel: CenterPanelState) -> CenterPanelWire {
 
 fn round_result_to_wire(result: RoundResult) -> RoundResultWire {
     let winner = match result.outcome {
-        MatchOutcome::Winner(PlayerId::PLAYER_1) => Some(0),
-        MatchOutcome::Winner(PlayerId::PLAYER_2) => Some(1),
-        MatchOutcome::Draw => None,
+        MatchOutcome::Winner(player) => Some(player.index() as u8),
+        MatchOutcome::SideWinner(_) | MatchOutcome::Draw => None,
     };
     RoundResultWire {
         winner,
