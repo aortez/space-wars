@@ -2472,8 +2472,6 @@ fn four_seat_spacewars_settings_and_scoreboard_render_and_click_on_all_layouts()
     }
 }
 
-}
-
 #[test]
 fn multiplayer_lobby_and_launcher_fit_cabinet_and_clock_layouts() {
     use slint::platform::{Key, WindowEvent};

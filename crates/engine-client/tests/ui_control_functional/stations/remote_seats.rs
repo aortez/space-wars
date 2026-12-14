@@ -251,6 +251,7 @@ fn remote_watching_spacewars_fits_800x480_1024x768_and_480x800_on_both_backends(
 
     join(&mut guest_sw, "Host");
     choose(&mut host, "stations.accept.");
+    status(&host, "Connected · Host · First");
     join(&mut guest_gpu, "Host");
     choose(&mut host, "stations.accept.");
     status(&host, "Connected · Host · First · Second");
