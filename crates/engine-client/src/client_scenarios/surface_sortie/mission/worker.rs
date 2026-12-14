@@ -745,6 +745,75 @@ mod tests {
     }
 
     #[test]
+    fn the_live_match_maps_the_keyboard_and_pad_as_each_pilot_boards() {
+        use crate::input::{GameKey, GamepadSeatInput as Pad, SharedGamepadInput};
+        use scenario_spacewars::surface_sortie::PilotLocation;
+
+        let mut scenario = manual_adapter(&Settings::default());
+        let pads = SharedGamepadInput::default();
+        let mut input = ClientInput::new(pads.clone());
+        let mut hold = |ticks, keys: &[GameKey], pad: Pad| {
+            pads.borrow_mut().set_seat(
+                1,
+                Pad {
+                    connected: true,
+                    ..pad
+                },
+            );
+            for &key in keys {
+                input.press(key);
+            }
+            let actions = scenario.map_input(&mut input, false);
+            scenario.publish_realtime_actions(&actions, Instant::now());
+            scenario.worker().advance(ticks);
+            for &key in keys {
+                input.release(key);
+            }
+        };
+        let board = || Pad {
+            east: true,
+            ..Pad::default()
+        };
+        // The ordinary seed 7 landings, with loose dirt off. Let the
+        // worker run through claim, construction and purchase while the
+        // screen still holds its first picture.
+        hold(31, &[], Pad::default());
+        hold(1, &[GameKey::P1Reverse], board());
+        hold(6568, &[], Pad::default());
+        assert_eq!(scenario.worker().published().in_tank, [false, false]);
+        hold(8, &[GameKey::P1TurnRight], board());
+        assert_eq!(scenario.worker().published().in_tank, [false, true]);
+        hold(40, &[], Pad::default());
+        hold(1, &[GameKey::P1Reverse], Pad::default());
+        assert_eq!(scenario.worker().published().in_tank, [true, true]);
+        hold(20, &[], Pad::default());
+        let pan = || Pad {
+            right_stick_x: -1.,
+            ..Pad::default()
+        };
+        hold(12, &[GameKey::P1TurnRight], pan());
+        scenario.set_realtime_paused(true);
+        assert_eq!(
+            line(&scenario.runtime_diagnostics(), "match_tick"),
+            Some("6681")
+        );
+        scenario.set_realtime_paused(false);
+        hold(10, &[GameKey::P1TurnRight], pan());
+        let simulation = scenario.worker.stop().unwrap();
+        let s = &simulation.scenario.sortie.state;
+        let [driving, aiming] = [0, 1].map(|seat| {
+            let PilotLocation::InTank(id) = s.location(seat) else {
+                panic!("seat {seat}")
+            };
+            s.tank_snapshot(id).unwrap().command
+        });
+        assert_eq!(driving.drive, 1.);
+        assert_eq!(aiming.drive, 0.);
+        assert!((driving.elevation.to_degrees() - 45.).abs() < 0.01);
+        assert!((aiming.elevation.to_degrees() - 60.).abs() < 0.5);
+    }
+
+    #[test]
     fn the_adapter_reads_controls_for_human_seats_and_shows_each_picture() {
         let mut settings = Settings::default();
         settings.spacewars.player_2_controller = SpacewarsController::ValueBot;
