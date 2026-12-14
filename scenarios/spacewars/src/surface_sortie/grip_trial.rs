@@ -23,8 +23,12 @@ impl SurfaceSortieScenario {
         advance(state, 0.0, false, 36);
         state.lay_beam()?;
         advance(state, 0.0, false, 36);
+        // Start with a bent arm. From full reach, just closing the hand
+        // can shift the beam enough to clear a spot beside the hatch.
         for _ in 0..100 {
-            if matches!(state.hand(0), Some(SurfaceHand::Reachable { .. })) {
+            if let Some(SurfaceHand::Reachable { point, .. }) = state.hand(0)
+                && point.distance_to(state.spaceling_snapshot(0)?.motion.position) <= 0.5
+            {
                 break;
             }
             advance(state, -0.3, false, 1);

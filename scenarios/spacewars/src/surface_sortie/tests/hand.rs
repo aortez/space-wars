@@ -18,6 +18,31 @@ fn press(state: &mut SurfaceSortieState, down: bool, walk: f32, interact: bool, 
 }
 
 #[test]
+fn the_practice_hatch_needs_a_tug_even_after_the_hand_closes() {
+    let mut start = SurfaceSortieScenario::init_grip_trial(42).unwrap();
+    idle(&mut start, 120);
+    press(&mut start, true, 0., false, 6);
+    idle(&mut start, 72);
+    assert!(matches!(start.hand(0), Some(SurfaceHand::Holding { .. })));
+    assert!(start.boarding_access(0)[0].is_none());
+
+    // A quick press on the pad should work on either side of a quarter second.
+    for ticks in [0, 12, 15, 18] {
+        let mut s = start.clone();
+        press(&mut s, false, 1., false, ticks);
+        idle(&mut s, 30);
+        press(&mut s, true, 0., false, 6);
+        idle(&mut s, 72);
+        assert_eq!(s.boarding_access(0)[0].is_some(), ticks > 0, "{ticks}");
+        assert_eq!(
+            s.ship_readiness(0) == TransferResult::Ready,
+            ticks > 0,
+            "{ticks}"
+        );
+    }
+}
+
+#[test]
 fn a_grip_clears_the_near_hatch_and_the_same_walk_with_an_open_hand_does_not() {
     let mut start = SurfaceSortieScenario::init_grip_trial(42).unwrap();
     assert_eq!(start.player_hud(0).prompt.unwrap().title, "Hatch blocked");
@@ -39,7 +64,8 @@ fn a_grip_clears_the_near_hatch_and_the_same_walk_with_an_open_hand_does_not() {
         let mut state = start.clone();
         press(&mut state, grip, 0., false, 6);
         idle(&mut state, 72);
-        press(&mut state, false, 0.5, false, 34);
+        // Keep pulling past the first open spot to clear the center too.
+        press(&mut state, false, 0.5, false, 42);
         if grip {
             assert!(
                 matches!(state.hand(0), Some(SurfaceHand::Holding {
@@ -137,7 +163,7 @@ fn boarding_lets_go_and_a_held_button_cannot_reach_back_through_the_ship() {
     let mut state = SurfaceSortieScenario::init_grip_trial(7).unwrap();
     let before = state.world.physics.world.joint_count();
     press(&mut state, true, 0., false, 45);
-    press(&mut state, true, 0.5, false, 34);
+    press(&mut state, true, 0.5, false, 42);
     press(&mut state, true, 0., false, 60);
     assert!(matches!(state.hand(0), Some(SurfaceHand::Holding { .. })));
     press(&mut state, true, 0., true, 1);

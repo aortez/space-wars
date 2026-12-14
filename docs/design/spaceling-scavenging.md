@@ -185,22 +185,28 @@ A loose cell can settle into the planet during a pull, removing the joint.
 the practice setup supplies the beam. The normal boarding check still
 requires an open entrance within 3 m, balance and a settled ship.
 
-We also placed that beam on match planets for seeds 1 through 256. After
-excluding starts without a settled ship or a persisting obstruction, 233
-pilots tried the job. For each run we replayed the same walk with an open
-hand and also tried waiting in place. All three tried boarding on the
-same tick.
+We placed the same beam on generated match planets for seeds 1 through
+256. The same 233 had a settled ship and a persistent obstruction on both
+approaches. A script stopped the pilot when the end first came within
+reach, then repeated the experiment from closer up, as in the exercise.
+At each distance all four attempts tried boarding on the same tick.
 
-| Attempt | Boarded |
-| --- | ---: |
-| Try to grip, pull, release and return | 231 of 233 |
-| Walk with the hand open | 1 of 233 |
-| Wait at the starting point | 2 of 233 |
+| Attempt | Boarded from first reach | Boarded from closer up |
+| --- | ---: | ---: |
+| Grip, pull, release and return if needed | 231 of 233 | 231 of 233 |
+| Grip and release without walking | 199 of 233 | 17 of 233 |
+| Walk with the hand open | 1 of 233 | 1 of 233 |
+| Wait at the starting point | 2 of 233 | 4 of 233 |
 
-One entrance opened even though the hand missed. Of the 232 actual grips,
-230 ended in boarding and liftoff. In one failure the returning pilot pushed
-the beam back across the entrance. In the other the ship had yet to settle.
-A test script issued the controls. Match bots still follow their existing
+The ship checks three places to stand on each side. Just closing the hand
+at full reach shifted the beam by a median of 21 cm, often freeing the
+first spot. From closer up the median was 6 cm. A deliberate pull moved
+the beam about 1.3 m from either stance.
+
+On both approaches one entrance opened even though the hand missed.
+Of the 232 actual grips, 230 ended in boarding and liftoff. In one failure
+the returning pilot pushed the beam back across the entrance. In the
+other the ship had yet to settle. Match bots still follow their existing
 routines.
 
 With a freshly loosened one-tonne cell instead, the pilot caught 189 of

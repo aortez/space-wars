@@ -88,8 +88,9 @@ A 75 kg beam lies across the near entrance of a landed ship. Try boarding
 first. The other entrance is open, but too far away.
 
 1. Face the amber dot on the end of the beam. Tap **D-pad Down** or **S**.
-2. Walk right for about half a second. The pilot backs up, keeping hold
-   of the same end. Stop when the cyan chevron appears.
+2. Give the beam a short tug to the right. A quarter second on the D-pad
+   or keyboard is enough. The pilot backs up, keeping hold of the same
+   end. Stop when the cyan chevron appears.
 3. Tap **D-pad Down** or **S** again. If the pilot is too far away, take
    a short step toward the chevron. Watch for the beam sliding back.
 4. Stand still on the ground. Press **B** or **X** to board and hold
