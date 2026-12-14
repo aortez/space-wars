@@ -136,8 +136,9 @@ rising after the last opposing surface force has cleared. A contested or
 abandoned attempt starts nothing. The first clear site gets a physical
 scaffold. It needs 30 seconds of usable support while the planet is owned.
 There is no build command or resource cost. The HUD shows the local planet's
-base owner, progress or reason for waiting. The percentage on the structure
-itself shows integrity.
+base owner, progress or reason for waiting. The amber bar follows the
+scaffold roof as the frame moves. The number above the structure and the
+HUD's **Integrity** line show structural health, including during construction.
 
 The planet keeps one slot. Lowering a flag leaves the old owner in charge
 until the flag is down. The neutral interval that follows pauses work and
@@ -149,12 +150,16 @@ it never rights itself.
 
 Each advancing step follows the same order.
 
-1. Apply queued terrain edits and check flag footings. Step the physical
-   world, including support, damage, destruction and wreckage. Pilot death
-   ends the round before new claims or construction can proceed.
-2. Resolve claims through the planet-wide surface force check. Run existing
-   ship recovery and mining. Neither uses the base as a prerequisite.
-3. Record losses and ownership changes. A destroyed base leaves its slot
+1. Apply queued terrain edits and check flag footings. Resolve transfers
+   and set the door contacts for each pilot. Step the physical world,
+   including support, damage, destruction and wreckage. Pilot death ends
+   the round before new claims or construction can proceed.
+2. Free the places of destroyed ground actors, then advance existing
+   tank assemblies. A tank that finishes joins the planet-wide surface
+   force check before claims resolve. Run ship recovery and mining.
+   Neither uses the base as a prerequisite.
+3. Record losses and ownership changes. Transfer surviving unfinished
+   tanks with the committed flag. A destroyed base leaves its slot
    empty for the rest of the tick. Only an owned planet can request another
    site. A surviving scaffold gains the step's duration only when ownership
    was continuous and support is usable at the end of the step.
@@ -162,8 +167,11 @@ Each advancing step follows the same order.
    1 cm of contact skin. An obstruction holds the scaffold at full time
    until clear. A pilot standing in the open room can stay there. Completion
    changes only the finish and operating eligibility.
-5. Advance pending site searches. A new body starts with full integrity and
-   zero progress. Then apply the existing time-limit scoring rule.
+5. Advance pending site searches. A new body starts with full integrity,
+   zero progress and empty stores.
+6. Credit local production. Check the pilot's final position and spend
+   local energy for healing. In matches with tank production enabled,
+   check for new purchases now. Time-limit scoring comes last.
 
 Read `state.base_project(planet)` or the corresponding claim's `base` field
 for ownership, ID, progress, support, integrity and phase.
@@ -171,9 +179,9 @@ for ownership, ID, progress, support, integrity and phase.
 as its current owner. `state.base_events()` reports starts, ownership changes,
 completions and losses on the last advancing step. A pause preserves that
 step. A fresh match clears all projects, searches, elapsed time and events.
-Production, stores, entry and healing follow in separate changes.
 
-The normal match and its garrisoned layout enable construction at setup.
+The normal match and its garrisoned layout enable base construction and
+[paid tank production](#normal-match-tank-production-233) at setup.
 Historical trials and frozen comparison worlds keep explicit placement.
 An eligible material match can opt in at setup with
 `enable_base_construction(duration)`. Only manual fixtures may call
@@ -193,6 +201,74 @@ frame to exceed the tilt limit after 15.15 seconds of work. The clock
 stops and the original frame keeps the slot. Separate fixtures remove
 the ground, remove the flag footing or destroy the scaffold on the step
 when construction would otherwise finish.
+
+### Local energy and minerals (#245)
+
+Each physical base carries two stores. A working base supplies one unit of
+energy and one unit of minerals per simulated second. Each store holds 100
+units. These are gameplay quantities. The defaults live in
+`scenarios/spacewars/src/bases/stores.rs`. The generator works in darkness
+without fuel. Mineral income costs no energy and leaves the material field,
+ore and loose grains alone. Physical mining remains separate.
+
+The HUD shows whole units available, capacity and income for the local
+planet. A full store stops independently. Spending opens room for future
+income at the normal rate. An unfinished, neutral, tilted or unsupported
+structure earns nothing. It keeps what it had. Construction and capture
+finish at a step boundary, so the interval that ended there earns nothing.
+A base regaining usable support resumes on the first eligible step. Paused
+and full intervals never build up credit.
+
+The claim's `base.stores` reports the precise balances, capacities, current
+rates and lifetime credits and spending. Read the base phase for the reason
+both stores have paused. A consumer calls
+`state.spend_base_resource(id, player, resource, requested)` with the live
+ID from this match. It may use only the amount returned. An empty store
+pays zero. An invalid request, stale ID, wrong owner, inactive base or
+finished match returns `None`. Ship and pod rebuilding remain free.
+
+Claims preserve the same ledger. Destruction discards it once and records
+the final balances in `BaseLoss::lost`. There is no transfer to debris or
+to a new base. For each resource, all credits equal spending plus the amount
+still stored, or spending plus the final loss after destruction.
+
+The ledger counts billionths of a unit. At the default rates, one simulated
+nanosecond adds one increment up to capacity. Debits truncate to whole
+increments. The tests allow 10⁻⁸ units for accounting through floating-point
+observations. At 60 Hz, 600 steps of 16,666,667 ns give 10.0000002 units.
+Both stores reach 100 after 6,000 steps. A separate fixture spends from just
+one full store and checks the very next credit.
+
+### Owner entry and pilot healing (#246)
+
+Walk up either ramp into your finished base. Once the whole pilot is
+inside, healing starts automatically. Walk out either way. The HUD shows
+the owner, entry or service status, the pilot's health and the local
+energy balance. Each player's planet claim includes a `service` field
+for a live base. It reports `can_enter`, `inside`, `status` and the health
+restored in the last advancing step.
+
+The ramps bridge the 24 cm step from the pads to the floor. Both ramps and
+both door contacts ride on the same moving frame. They only interact with
+pilots and add no mass. The floor, roof and lintels stay solid for everyone.
+A pilot inside a grounded room continues to count against an opposing
+claim. The room grants no right to work the flag. A change of ownership or
+loss of support can end service while someone is still inside. The doors
+allow that pilot to leave and close behind the trailing edge of the capsule.
+
+The room test transforms both ends of the pilot's capsule into the current
+base frame. It allows 2.5 cm of resting penetration into the floor. A pilot
+on the roof or partly through a door receives no healing. A living owner
+inside an operational base recovers up to 5 health per simulated second,
+at 1 local energy per health point. The last payment is limited by missing
+health and available energy. A generator feeding an empty battery can
+sustain 1 health per second. Partial structural damage does not interrupt
+service. A nonlethal hit can be followed by paid healing on the same step.
+Death ends the round before any payment.
+
+Healing preserves the pilot's identity and uses the existing 100-point
+health pool. It never spends minerals or repairs the base or ship. The
+historical outpost trials retain their independent landed-ship repair rules.
 
 ### Physical placement and support (#242)
 
@@ -324,6 +400,400 @@ median step plus frame time of 219 µs empty and 279 µs with one settled
 scaffold. In ten pairs the extra time ranged from 59 to 62 µs, with a median
 of 60 µs. This includes support checks and the integrity label. Workstation
 load differed between runs, so compare the two cases within each pair.
+
+### Normal match checks (#4)
+
+The [player guide](spacewars-match.md#build-a-base-and-heal) describes
+the normal launcher entry. The HUD test starts that entry with seed 2,
+two humans and the ordinary garrison. The first pilot exits the landed
+ship, raises the flag and waits for the full build. Both stores start
+empty and reach 2 units after another two seconds. A short jetpack flight
+ends in a hard landing. The pilot walks through the right door, heals,
+leaves through the left door, crosses the room again and boards the same
+ship. The test uses keyboard input throughout and checks that the pilot
+keeps the same identity and pays only for the health restored. It pauses
+during construction and treatment, then checks a fresh start on the same
+seed. The two rendering paths get the same frames at 1024 × 768, 800 × 480
+and 480 × 800. At each size, the test also checks that the last word
+of the match instructions is visible in the launcher and pause menu.
+
+Run the checks from the repository root. Set `SPACEWARS_HUD_ARTIFACTS`
+to a directory outside the checkout to save the pictures.
+
+```sh
+export RUST_MIN_STACK=16777216
+cargo test --locked --profile ci -p engine-client --bin engine-client \
+  hud_visual_fixture_captures_production_ui_at_device_sizes
+cargo test --locked --profile ci -p scenario-spacewars --lib -- \
+  surface_sortie::tests::bases ship_recovery_keeps
+cargo test --locked --profile ci -p scenario-spacewars --lib \
+  paired_base_rollout_cost -- --ignored --nocapture --test-threads=1
+```
+
+The material tests also cover the following situations.
+
+- On stepped, sloped and rounded ground, a ship on the far shore blocks
+  the claim until takeoff. No site search runs during the contest.
+- A captured damaged frame keeps its ID, integrity and elapsed work.
+  A finished one also carries over its partial balances. An unfinished
+  one has earned nothing.
+- Removing a layer under the flag and both pads together drops the
+  frame. The impact costs integrity even while neutral. A settled frame
+  waits for the next successful claim before work or income resumes.
+- A fatal landing on the final construction step ends the round before
+  completion. A survivor can heal from the first income on the next step.
+  A destroyed stocked base loses both balances once. A new frame can
+  coexist with surviving debris and takes all 1,800 eligible steps.
+- With and without a scaffold, ship recovery takes eight seconds to
+  try placement. Seed 7 has room. Seed 2 needs a different spot.
+
+### Workstation cost of two automatic bases
+
+On a Ryzen 7 9800X3D with Rust 1.89.0 and the `ci` profile, the paired
+test alternated two seed 2 matches each tick. The control kept the same
+garrison, physics, flag rules and inputs with base construction disabled.
+Both sides of this comparison leave tank production disabled to isolate
+the cost of the bases.
+Both pilots exited once both ships had settled. Each timing window covers
+600 steps at 60 Hz. The first spans ticks 301–900 during construction.
+The second spans ticks 2,101–2,700 with both bases generating resources
+and nobody inside.
+
+The table gives the median / p95 in microseconds. Each column reports
+the median of each statistic over ten paired runs. The first set ran
+alongside other builds and tests. The second used the same binary under
+lighter load. The views include both 512 × 768 world frames, both
+minimaps and both HUD readouts. Timing excludes site admission,
+rasterization, display and bot planning.
+
+| Period | Work | Busy control | Busy with bases | Lighter control | Lighter with bases |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Building | Step | 295 / 459 | 518 / 3,530 | 162 / 221 | 297 / 403 |
+| Building | Step and views | 563 / 3,080 | 823 / 3,955 | 317 / 424 | 474 / 613 |
+| Operating | Step | 305 / 771 | 524 / 2,015 | 170 / 218 | 302 / 359 |
+| Operating | Step and views | 578 / 2,040 | 825 / 2,592 | 328 / 381 | 475 / 544 |
+
+Under lighter load, adding two bases increased the median time for a
+step and both views by 157 µs during construction (range 155–162 µs)
+and 147 µs during operation (145–149 µs), measured within each pair.
+The busier runs gave increases of 261 µs (182–272 µs) and 244 µs
+(177–257 µs). **Pi timing is deferred.** Workstation timings cannot
+establish device frame pacing.
+
+Both planets admitted a frame on tick 217 and finished on tick 2,048
+in all twenty runs. Each search can test at most four bearings per step,
+eight across this pair. The control had 12 bodies and 47 colliders at
+both window ends. The two bases raised those counts to 14 and 67.
+Each added one body, six structural colliders, two gates, two ramps and
+one ledger holding two balances. Support work peaked at 28 of the 64
+allowed units per base per tick. At most two base events arrived in a
+step.
+
+### Physical tank assembly (#247)
+
+With automatic production off, a fixture with an operational base can call
+`state.try_assemble_tank(base_id, owner, duration)`. Success returns a
+single tank ID. It identifies the build, the finished tank and any eventual
+loss. A failed attempt leaves no body, joint, reservation or queued request.
+The call does no accounting. It refuses requests in matches that use
+[paid production](#automatic-paid-tank-jobs-248).
+
+The [shared tank](tank-boarding.md) enters the world at full mass with its
+usual armor, three bodies, three colliders and two suspension joints. Each
+body inherits the ground's velocity at its center of mass and the ground's
+spin once. The bare chassis holds its parking brake. Amber braces give way
+to colored panels as the work strip fills. The separate health bar shows
+remaining armor. Damage persists through pauses and completion.
+
+`state.tank_snapshot(id)` exposes the phase. During assembly it includes
+the original base and home planet, elapsed and required work, settling
+time, support status, distance and contact work. The chassis can fall and
+take hits. Pilots cannot board it. It takes no drive, aim or firing commands,
+has no guard and cannot block a claim. On completion the same tank takes
+the current owner's side and gets its normal guard before the shared
+surface-force check. No body moves or changes shape in that transition.
+A finished tank counts on its roof too. Destruction is reported once in
+`state.tank_losses()` and leaves up to six ownerless pieces within the
+outpost wreckage limit.
+
+**Placement and work limits**
+
+- Try up to eight pairs of sites, alternating sides from the nearest
+  outward. Keep a pilot diameter plus 10 cm beyond the end of each ramp.
+  Reach is 6.4 m, twice the 3.2 m hull length, measured from the chassis
+  center to the nearest point on the base's bottom edge. The full span
+  across the tires is 3.7 m.
+- Fit both wheel bearings to retained ground in local gravity. Verify the
+  fitted wheel positions within suspension travel and sample 13 points
+  across the footprint using the tank's 60 cm step limit. Each candidate
+  uses at most 17 ground rays and one occupied-space check. The usual hull
+  and tire clearance checks share 131,072 traversal units across the pass.
+  Fresh wreckage waits for its first physics update before a placement
+  check can run.
+- `state.tank_search(home)` records the last pass. Allow another pass only
+  after half a second of eligible simulation time. Recompute from the
+  current base, material and occupants every time.
+- Require both wheels on retained home ground, an operational base and
+  half a second of continuous settling in reach. Use the tank's ordinary
+  support normal, 5 cm contact tolerance and stillness limits of 0.5 m/s
+  and 0.2 rad/s relative to the ground. Loss of support or reach resets
+  settling and preserves work. Contact traversal is capped at 128 units
+  across the two wheels per step.
+
+**Workstation checks**
+
+The assembly tests run a claim, hit an unfinished tank with a round, push
+it out of reach and bring it down hard. A second run with a longer build
+compares the entire tank snapshot at activation. Only the phase differs.
+A separate case cuts a slab free under both wheels. Work stops even as the
+slab carries the tank. The HUD test now captures these stages during
+the paid visit below.
+
+```sh
+cargo test --locked --profile ci -p scenario-spacewars --lib bases::construction::assembly
+cargo test --locked --profile ci -p scenario-spacewars --lib adjacent_tank_site_survey \
+  -- --ignored --nocapture --test-threads=1
+```
+
+The 90-second survey used seeds 1, 2, 7, 11, 13, 17, 31 and 42 with both
+round and angular dirt. Both pilots exited once landed. Each operational
+base got an explicit request for a 20-second build. Of 32 outposts, 30
+admitted a tank and 26 finished. The second base on seed 17 never became
+operational. On seeds 1 and 42, four unfinished tanks went down with
+their original bases. The replacement bases started empty.
+Successful placements took one to five candidates, 17 to 85 ground rays
+and 2,121 to 4,020 clearance units. Peak support work was 27 of 128 units.
+
+### Automatic paid tank jobs (#248)
+
+Normal matches call `state.enable_tank_production(TankRecipe::default())`
+at setup. The pilot only needs to claim a planet. Once its base is
+operational, the outpost automatically saves for one tank.
+
+- The default price is 50 minerals and 25 energy. Each base uses its own
+  ledger. A living owner inside gets treatment first, even if the battery
+  is empty. On the step the owner leaves or reaches full health, a purchase
+  can use the remaining balances.
+- A vacant outpost checks both balances before looking for a site. The
+  scheduler prepares a debit in integer units of the ledger and commits it
+  only when the full physical chassis enters the world. A blocked site or
+  full world leaves both balances intact. The search limits above still
+  apply. There is one slot per planet and no queue.
+- The purchase step contributes zero work. Both wheels must settle, then
+  the tank needs 20 seconds of eligible work. The base can spend its last
+  energy healing a pilot during construction. No further payment is due.
+  A pause preserves work and damage. Work at 100% can wait for a defender
+  slot if the host has overcommitted its registry.
+- The tank ID identifies the job through activation and loss. A live tank
+  keeps its slot even on its roof or away from home. Removal of the actor
+  releases the slot once. The earliest replacement check is the next step.
+  A replacement needs a fresh payment, site and full build time. Retuning
+  the recipe changes only future purchases.
+
+Read `state.tank_production(home)` or the claim's `production` field for the
+waiting reason, paid work, readiness, assigned tank or a one-step loss
+report. The receipt records the original payer, base, price, duration and
+start tick. The HUD shows shortages in whole units, the current obstruction
+or the job's progress. `M` means minerals and `E` means energy. The ledger's
+`expenses` shows how much of total spending went to healing and tank starts.
+`BaseLoss::lost` includes the same breakdown and only the unspent balances
+are lost with the base.
+
+**Workstation checks**
+
+Run the shared-world cases with the following command. The HUD test under
+[normal match checks](#normal-match-checks-4) also runs a separate paid
+visit on seed 36. The pilot boards the finished tank with the ordinary
+interact button. The outpost keeps its assignment. The test saves
+`tank-saving`, `tank-frame`, `tank-half`, `tank-active` and `tank-boarded`
+views at each display size.
+
+```sh
+cargo test --locked --profile ci -p scenario-spacewars --lib \
+  bases::construction::production -- --nocapture
+```
+
+- On the flat test site at 60 Hz the base saved for 3,000 steps. It paid
+  on tick 3,219, first worked on tick 3,258 and activated the same tank
+  on tick 4,458. Each store had credited 70.65 units. The base held 20.65
+  minerals and 45.65 energy. The three bodies, three colliders and two
+  joints stayed the same through activation. Saving another 50 minerals
+  caused no new search.
+- One ledger increment short in either store prevented any purchase or
+  site search. In the treatment case, a final heal used 0.0625 energy on
+  the step income brought the battery to 25. Four more steps of income
+  covered the difference. With more energy, treatment and purchase
+  finished on the same step. In a separate run the pilot emptied the
+  battery after payment and the tank still finished while healing continued.
+- After the first tank was destroyed, the second full payment brought total
+  spending to 100 minerals and 50 energy. The base moved out of tolerance
+  for 102 steps during the replacement. With settling and interruption the
+  replacement took 1,371 steps for 20 seconds of work. Replaying the first
+  loss left the second job untouched.
+- In two copies of seed 2 with angular dirt, both pilots exited after
+  landing. The two bases in the enabled match paid on ticks 5,050 and
+  6,314. Each searched once. Tanks 2 and 3 activated on ticks 6,290 and
+  7,554. The control kept its savings and had two fewer tanks.
+
+### Tank ownership and loss (#249)
+
+The outpost is the planet's production slot. A base body can be replaced.
+The slot keeps the original receipt until the tank leaves the simulation.
+
+| Event | Result |
+| --- | --- |
+| A pilot starts lowering a flag | The current owner keeps the build. A newly finished defender can still stop the last step of lowering. |
+| The flag comes down or loses its footing | Work pauses immediately. The chassis keeps moving and taking damage. Its last side still colors the frame. |
+| A pilot finishes raising the flag | The new owner gets the surviving unfinished chassis in place, with its damage, paid recipe and elapsed work. Settling starts from zero. |
+| The base or wheels lose support, or the tank moves out of reach | Work pauses until the base is usable and the tank settles on retained home ground in reach. The same checks apply at 100% while waiting to activate. |
+| The original base is destroyed before activation | Its unfinished tank breaks up where it is. The investment is lost. The next base must save for a new build. |
+| A finished tank survives a base loss or a legal takeover | It keeps its allegiance and its slot, even after leaving the planet. Only the tank's own destruction or retirement frees the slot. |
+
+The `owner` in the production observation follows the actor. It is null
+during a neutral build. The receipt's `payer` never changes. A loss reports
+`base_destroyed`, `tank_destroyed` or `retired` for one step. If both actors
+take lethal hits together, the direct tank hit keeps its cause. Each actor
+breaks up once. Outpost tanks share the base wreckage budget of 24 live
+pieces and a 30-second lifetime. Wreckage can obstruct another site. It
+has no mineral or energy value.
+
+**Workstation checks**
+
+The production command above also runs these cases at 60 Hz. The short
+recipes exercise specific transitions. The normal match checks below
+use the default recipe.
+
+- In both player orders a seven-second build changed hands on tick 780
+  with four seconds of work and 55.28 health. Its body motion matched a
+  run where the claimant stepped away. It finished on tick 990 with the
+  same damage and one payment.
+- On tick 555 an activating tank held lowering at 179 of 180 steps.
+  With a longer recipe the same chassis let the flag come down. A
+  separate full-registry case freed the last place through a tank death
+  on that very step and the waiting defender stopped the claim.
+- One displaced chassis broke up on tick 452. In the clear run the new
+  base paid on tick 605 and finished the three-second recipe on tick 824.
+  In the other run the falling pieces tipped the new base and work paused.
+- On seed 42, with a one-mineral, one-energy test price and the usual
+  20-second build, the second outpost paid on tick 2,108 and lost the base
+  and unfinished tank on tick 3,562. On both round and angular dirt the
+  replacement was still building with empty stores at 90 seconds. The
+  other outpost had finished its own tank.
+
+### Normal match tank production (#233)
+
+The [player guide](spacewars-match.md#let-your-base-build-a-tank) covers
+the automatic sequence. The normal launcher match and material arena use
+the default recipe. Training and evaluation layouts that omit the garrison
+still omit the outpost economy. The government's first tank has no base,
+receipt or replacement.
+
+The local readout shows the price and required time while saving. A site
+failure stays visible until the next probe. During assembly the readout
+shows progress or the reason for a pause, plus the current side and armor.
+When the tank finishes, its status distinguishes guarding, waiting for a
+pilot to board and piloted play. A loss stays on screen for two seconds
+of play, even if the next purchase is already under way. The simulation
+reports that loss only on the step when it happened.
+
+**Checks on generated planets**
+
+In the [launcher visit](#normal-match-checks-4) on seed 36, P1 exits a
+landed ship with the keyboard. The base takes one payment, the tank
+passes halfway and the game pauses. It resumes with the same progress.
+The guard activates before the pilot presses the transfer key again.
+Boarding keeps the same pilot, tank and payment. A fresh match on that
+seed starts with empty slots. The screenshots cover both seats, including
+the controller name above each pilot's meters.
+
+On seed 7 both players exit once and give no further commands. Both home
+planets orbit and turn. P2 pays on tick 5,044 and P1 on 5,237. During
+the overlap only the government tank appears in the bots' defender list.
+P2's guard activates on tick 6,284 and P1's on 6,477. Both plan on their
+own, exclude friendly pilots and ships, and block the other side's claims.
+At two minutes both pilots are alive. One planet apiece gives a draw on
+both dirt shapes.
+
+The longer survey ran 10,800 steps each on seeds 2, 7, 13, 31, 11, 42,
+1 and 17 with round and angular dirt. The same single exit per seat led
+to **24 paid tanks in 16 matches**. All 24 finished. Eight matches
+produced both tanks, six with overlapping construction. At three minutes
+the other eight outposts had three bases building, two sites blocked,
+one base without support and two still saving. A second run reproduced
+all purchase and activation ticks, final outpost states and peak counts.
+None of these visits lost a paid tank. The [loss cases](#tank-ownership-and-loss-249)
+cover that path.
+
+Across these matches the peaks were two occupied slots, three tanks
+including the garrison, 11 pieces of debris, 77 bodies, 216 colliders
+and six joints. At most one placement pass ran in a step in this sample.
+The largest pass counts were seven candidates, 119 ground rays and 4,011
+clearance work units. An unfinished chassis used at most 26 of its 128
+contact checks per step. The guards made at most one plan and three sight
+casts in a step. These are observed peaks. The admission, contact and
+guard budgets still apply when more work coincides.
+
+**A capture during a scripted match**
+
+The normal launcher and the arena agreed at all 1,080 one-second samples
+on seeds 0, 7 and 42, with asteroid arrivals off and at three seconds.
+On seed 7 without asteroids, the three-minute score changed from 2–1
+with bases alone to 1–1 with production. Both pilots were alive. P1's
+first guard activated on tick 8,467. One step later P2 switched from
+looking for a landing on that planet to visiting the former government
+planet. P1 was still claiming it at three minutes and took it on tick
+10,965, about three seconds later.
+
+Continuing this match with both scripted players gave two different
+ways to acquire a guard. P1's new outpost bought a tank on tick 15,794.
+P2 lowered the flag on 16,429 and claimed the planet on 16,609. The
+same tank kept its 9.97 seconds of work throughout neutrality and
+finished for P2 on 17,241. That base spent 50 minerals and 25 energy
+in total. Elsewhere, P2's first guard fell on 15,967. Its replacement
+started on 15,968 and activated on 17,207. That base spent 100 minerals
+and 50 energy. The round ended on 22,167 when P1's pilot died on impact.
+The visit tests the payments and capture without prescribing a winner.
+
+**Workstation timing**
+
+The paired test alternates the order of two seed 7 games on each tick.
+Both have the garrison, bases, income, healing and round dirt. Only the
+second buys tanks. Each window covers 600 steps at 60 Hz. The table gives
+the median and 95th percentile in microseconds, taking the median of each
+statistic over ten pairs on a Ryzen 7 9800X3D with Rust 1.89.0 and the
+`ci` profile. Views include both 512 × 768 world frames, minimaps and
+HUD readouts. The probe excludes bot planning, rasterization and display.
+
+| Period and ticks | Work | Bases only | With production |
+| --- | --- | ---: | ---: |
+| Saving, 3,901–4,500 | Step | 327 / 365 | 328 / 366 |
+| | Step and views | 474 / 524 | 476 / 525 |
+| Two builds, 5,401–6,000 | Step | 360 / 386 | 419 / 446 |
+| | Step and views | 510 / 543 | 598 / 633 |
+| Two guards, 6,901–7,500 | Step | 375 / 404 | 433 / 467 |
+| | Step and views | 539 / 578 | 643 / 689 |
+
+The two purchase steps fall outside the windows. Their median additional
+simulation costs were 116 and 163 microseconds respectively. Bodies,
+colliders and joints went from 14, 124 and 2 to 20, 130 and 6 during
+assembly. Activation kept those counts. **Pi timing is deferred** while
+the devices are in use. The workstation results give no Pi frame rate.
+
+Run the tests, scripted visits, survey and one timing pair from the repository root.
+Run the last command ten times to repeat the table.
+
+```sh
+export RUST_MIN_STACK=16777216
+cargo test --locked --profile ci -p scenario-spacewars --lib bases::rollout::tanks
+cargo test --locked --profile ci -p engine-client --bin engine-client -- \
+  scripted_outposts_change_hands_in_a_normal_match \
+  normal_match_reproduces_the_arena_in_bounded_physical_rounds \
+  --ignored --nocapture --test-threads=1
+cargo test --locked --profile ci -p scenario-spacewars --lib \
+  normal_tank_rollout_survey -- --ignored --nocapture --test-threads=1
+cargo test --locked --profile ci -p scenario-spacewars --lib \
+  paired_tank_rollout_cost -- --ignored --nocapture --test-threads=1
+```
 
 ## Historical terrain stress fixtures
 

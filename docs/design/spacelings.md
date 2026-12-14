@@ -340,6 +340,13 @@ failure cases retain automated coverage without a specific manual acceptance
 claim. The existing rebuild progress/instruction UI is retained. See
 [Expedition recovery](../surface-expedition.md#ship-loss-and-recovery).
 
+## Handling loose objects
+
+The [grip experiment](../spaceling-lab.md#try-the-grip) gives the pilot one
+hand on a solid object. [From loose wood to shelter](spaceling-scavenging.md)
+describes what the pilot could do with that hand in Clock and on a
+Spacewars planet.
+
 ## Planet and ship direction
 
 The continuous surface and external berth from PR #40 fix the interior-bay

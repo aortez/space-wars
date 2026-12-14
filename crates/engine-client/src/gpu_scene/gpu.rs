@@ -82,7 +82,7 @@ impl State {
     fn select_default(&mut self) {
         self.select_mode(Mode::RetainedCulled);
         self.stream = StreamMode::Bucketed;
-        self.plan_mode = PlanMode::Prepared;
+        self.plan_mode = PlanMode::Lazy;
         self.strokes = StrokeMode::Conservative;
         self.joins = JoinMode::Exact;
         self.writer = StrokeWriter::BulkStatic;
@@ -1018,7 +1018,7 @@ mod tests {
                 STATE.with_borrow(|s| {
                     assert_eq!(s.mode, Mode::RetainedCulled);
                     assert_eq!(s.stream, StreamMode::Bucketed);
-                    assert_eq!(s.plan_mode, PlanMode::Prepared);
+                    assert_eq!(s.plan_mode, PlanMode::Lazy);
                     assert_eq!(s.strokes, StrokeMode::Conservative);
                     assert_eq!(s.joins, JoinMode::Exact);
                     assert_eq!(s.writer, StrokeWriter::BulkStatic);
@@ -1059,7 +1059,7 @@ mod tests {
                     assert!(s.select_admission(AdmissionMode::Settled).is_err());
                     s.select_mode(Mode::RetainedCulled);
                     s.select_stream(StreamMode::Bucketed).unwrap();
-                    s.select_plan(PlanMode::Prepared).unwrap();
+                    s.select_plan(PlanMode::Lazy).unwrap();
                     s.select_writer(StrokeWriter::BulkStatic).unwrap();
                     s.applied_admission = Some(AdmissionMode::Repeated);
                     s.published.frames = 120;
@@ -1070,7 +1070,7 @@ mod tests {
                     s.select_admission(AdmissionMode::Settled).unwrap();
                     assert_eq!(s.window.frames, 7);
                     assert_eq!(s.stream, StreamMode::Bucketed);
-                    assert_eq!(s.plan_mode, PlanMode::Prepared);
+                    assert_eq!(s.plan_mode, PlanMode::Lazy);
                     assert_eq!(s.writer, StrokeWriter::BulkStatic);
                 });
                 let frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, 100.));
@@ -1133,7 +1133,7 @@ mod tests {
             assert!(s.select_writer(writer).is_err());
             s.select_mode(Mode::RetainedCulled);
             s.select_stream(StreamMode::Bucketed).unwrap();
-            s.select_plan(PlanMode::Prepared).unwrap();
+            s.select_plan(PlanMode::Lazy).unwrap();
             s.select_strokes(StrokeMode::Conservative).unwrap();
             s.select_joins(JoinMode::Exact).unwrap();
             s.applied_writer = Some(StrokeWriter::Stock);
@@ -1143,7 +1143,7 @@ mod tests {
             assert_eq!(s.applied_writer, Some(StrokeWriter::Stock));
             assert_eq!((s.window.frames, s.published.frames), (0, 0));
             assert_eq!(s.stream, StreamMode::Bucketed);
-            assert_eq!(s.plan_mode, PlanMode::Prepared);
+            assert_eq!(s.plan_mode, PlanMode::Lazy);
             assert_eq!(s.strokes, StrokeMode::Conservative);
             assert_eq!(s.joins, JoinMode::Exact);
             s.window.frames = 7;
@@ -1238,7 +1238,7 @@ mod tests {
         assert!(s.select_joins(JoinMode::Exact).is_err());
         s.select_mode(Mode::RetainedCulled);
         s.select_stream(StreamMode::Bucketed).unwrap();
-        s.select_plan(PlanMode::Prepared).unwrap();
+        s.select_plan(PlanMode::Lazy).unwrap();
         s.select_strokes(StrokeMode::Conservative).unwrap();
         s.applied_joins = Some(JoinMode::Reference);
         s.window.frames = 9;
@@ -1250,7 +1250,7 @@ mod tests {
         assert_eq!(s.published.frames, 0);
         assert_eq!(s.published.joins, RoundJoinStats::default());
         assert_eq!(s.stream, StreamMode::Bucketed);
-        assert_eq!(s.plan_mode, PlanMode::Prepared);
+        assert_eq!(s.plan_mode, PlanMode::Lazy);
         assert_eq!(s.strokes, StrokeMode::Conservative);
         s.window.frames = 7;
         s.select_joins(JoinMode::Exact).unwrap();
@@ -1342,7 +1342,7 @@ mod tests {
         assert_eq!(s.strokes, StrokeMode::Off);
         s.select_mode(Mode::RetainedCulled);
         s.select_stream(StreamMode::Bucketed).unwrap();
-        s.select_plan(PlanMode::Prepared).unwrap();
+        s.select_plan(PlanMode::Lazy).unwrap();
         s.applied_strokes = Some(StrokeMode::Off);
         s.window.frames = 9;
         s.published.frames = 120;
@@ -1352,7 +1352,7 @@ mod tests {
         assert_eq!(s.applied_strokes, Some(StrokeMode::Off));
         assert_eq!(s.mode, Mode::RetainedCulled);
         assert_eq!(s.stream, StreamMode::Bucketed);
-        assert_eq!(s.plan_mode, PlanMode::Prepared);
+        assert_eq!(s.plan_mode, PlanMode::Lazy);
         s.window.frames = 7;
         s.select_strokes(StrokeMode::Conservative).unwrap();
         assert_eq!(s.window.frames, 7);
@@ -1453,7 +1453,7 @@ mod tests {
     #[test]
     fn scratch_storage_covers_replaced_pending_plans_and_failure_cleanup() {
         std::thread::spawn(|| {
-            for mode in [PlanMode::Scratch, PlanMode::Prepared] {
+            for mode in [PlanMode::Scratch, PlanMode::Prepared, PlanMode::Lazy] {
                 let viewport = Viewport::new(640., 480.);
                 let f = RenderFrame::new(Camera2::new(RenderPoint::ZERO, 100.));
                 STATE.with_borrow_mut(|s| {

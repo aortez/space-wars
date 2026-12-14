@@ -1,3 +1,8 @@
+mod assembly;
+mod production;
+mod service;
+mod stores;
+
 use super::*;
 
 const P1: PlayerId = PlayerId::PLAYER_1;
@@ -94,6 +99,13 @@ fn fixture(required: Duration) -> SurfaceSortieState {
 }
 
 fn fixture_at(required: Duration, y: f32) -> SurfaceSortieState {
+    let mut s = setup(required);
+    idle(&mut s, 1);
+    stand(&mut s, P1, y);
+    s
+}
+
+fn setup(required: Duration) -> SurfaceSortieState {
     let mut s = SurfaceSortieScenario::init_material(42, 2);
     s.enable_pilot_combat();
     s.enable_match_rules();
@@ -103,8 +115,6 @@ fn fixture_at(required: Duration, y: f32) -> SurfaceSortieState {
         ship.position = Vec2::new(0., if i == 0 { 530. } else { -530. }) - SHIP_PIVOT;
         ship.velocity = Vec2::ZERO;
     }
-    idle(&mut s, 1);
-    stand(&mut s, P1, y);
     s
 }
 
@@ -213,13 +223,16 @@ fn depart(s: &mut SurfaceSortieState, player: PlayerId) {
 
 #[test]
 fn a_takeover_keeps_the_surviving_frame_and_all_its_work() {
-    for duration in [BASE_BUILD_TIME, Duration::from_secs(1)] {
-        let mut s = building(duration);
+    for complete in [false, true] {
+        let mut s = building(BASE_BUILD_TIME);
+        if complete {
+            idle(&mut s, 1799);
+        }
         damage::falling_piece(&mut s, 0.25, 12.);
         idle(&mut s, 90);
         let initial = project(&s);
         assert!(initial.integrity.unwrap() < 100.);
-        assert_eq!(initial.complete, duration == Duration::from_secs(1));
+        assert_eq!(initial.complete, complete);
         depart(&mut s, P1);
         stand(&mut s, P2, 6.3);
         wait_for(&mut s, |s| {
@@ -231,6 +244,12 @@ fn a_takeover_keeps_the_surviving_frame_and_all_its_work() {
         let neutral = project(&s);
         assert_eq!(neutral.phase, BasePhase::Neutral);
         assert!(!neutral.operational_for(P1) && !neutral.operational_for(P2));
+        let saved = neutral.stores.unwrap();
+        for store in [saved.energy, saved.minerals] {
+            assert_eq!(store.amount > 0., complete);
+            assert!(store.amount < store.capacity);
+            assert_eq!(store.income_per_second, 0.);
+        }
         assert_eq!(s.base_events().len(), 1);
         // The loose fragment can still strike the neutral frame. Account
         // for the exact work right through the handoff.
@@ -250,6 +269,9 @@ fn a_takeover_keeps_the_surviving_frame_and_all_its_work() {
         assert_eq!(taken.id, initial.id);
         assert_eq!(taken.complete, initial.complete);
         assert_eq!(taken.elapsed_seconds, neutral.elapsed_seconds);
+        let handed_over = taken.stores.unwrap();
+        assert_eq!(handed_over.energy.amount, saved.energy.amount);
+        assert_eq!(handed_over.minerals.amount, saved.minerals.amount);
         assert_eq!(s.base(0).unwrap().remaining_work, remaining);
         assert!(taken.integrity <= initial.integrity);
         assert_eq!(taken.operational_for(P2), initial.complete);
@@ -262,8 +284,18 @@ fn a_takeover_keeps_the_surviving_frame_and_all_its_work() {
         assert_eq!(project(&s), taken);
         idle(&mut s, 1);
         assert!(s.base_events().is_empty());
-        if !taken.complete {
-            assert!(project(&s).elapsed_seconds > taken.elapsed_seconds);
+        let next = project(&s);
+        if complete {
+            let stores = next.stores.unwrap();
+            for (after, before) in [
+                (stores.energy, saved.energy),
+                (stores.minerals, saved.minerals),
+            ] {
+                assert!((after.amount - before.amount - DT.as_secs_f64()).abs() < 1e-9);
+            }
+        } else {
+            assert_eq!(next.stores, neutral.stores);
+            assert!((next.elapsed_seconds - taken.elapsed_seconds - DT.as_secs_f64()).abs() < 1e-9);
         }
     }
 }
@@ -431,4 +463,61 @@ fn a_destroyed_neutral_base_waits_for_a_new_claim() {
     assert_eq!(project(&s).owner, Some(P1));
     assert_ne!(project(&s).id, Some(id));
     assert_eq!(project(&s).elapsed_seconds, 0.);
+}
+
+#[test]
+fn the_far_side_ship_holds_up_construction_until_takeoff_on_each_surface() {
+    for shape in [
+        TerrainSurface::Blocks,
+        TerrainSurface::Contour,
+        TerrainSurface::Interpolated,
+    ] {
+        let mut s = SurfaceSortieScenario::init_material_surface(42, 2, shape);
+        s.enable_pilot_combat();
+        s.enable_match_rules();
+        s.enable_base_construction(BASE_BUILD_TIME);
+        s.world.planets[0].wrapper_omega = 0.;
+        idle(&mut s, 240);
+        tick(
+            &mut s,
+            SurfaceSortieAction {
+                interact_held: true,
+                ..Default::default()
+            },
+        );
+        idle(&mut s, 240);
+        let claim = s.claim_observation(0, 0).unwrap();
+        assert_eq!(
+            claim.status,
+            PlanetClaimStatus::OpposingSurfaceForces,
+            "{shape:?}"
+        );
+        assert_eq!(claim.opposition.ships, 1);
+        assert_eq!(project(&s).phase, BasePhase::WaitingForClaim);
+        assert!(s.base_search(0).is_none() && s.base(0).is_none());
+
+        // The ship is still near the far shore on its first flying step.
+        let takeoff = SurfaceSortieAction {
+            primary_held: true,
+            ..Default::default()
+        };
+        for _ in 0..300 {
+            SurfaceSortieScenario::step(&mut s, &[takeoff.encode(P2)], DT);
+            let claim = s.claim_observation(0, 0).unwrap();
+            assert!(claim.opposition.is_empty());
+            if s.base(0).is_some() {
+                assert_eq!(claim.owner, Some(P1));
+                assert_eq!(claim.captures, 1);
+                assert_eq!(s.base_events()[0].change, BaseChange::Started);
+                break;
+            }
+            if claim.owner.is_none() {
+                assert!(s.base_search(0).is_none());
+            }
+        }
+        assert!(s.base(0).is_some(), "{shape:?}: {:?}", project(&s));
+        wait_for(&mut s, |s| project(s).phase == BasePhase::Building);
+        assert_eq!(project(&s).owner, Some(P1));
+        assert!(s.match_outcome().is_none());
+    }
 }

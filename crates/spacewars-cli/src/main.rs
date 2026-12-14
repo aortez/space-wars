@@ -367,9 +367,11 @@ enum HostCommand {
     },
 
     /// Session-only CPU plan preparation experiment; requires an active GPU scene.
-    /// Prepared adds per-camera/object transforms to bounded scratch; nothing is saved.
+    /// Prepared adds per-camera/object transforms to bounded scratch; lazy also
+    /// leaves cached groups' draws for the renderer to make when it reads
+    /// them. Nothing is saved.
     GpuPlan {
-        #[arg(value_parser = ["reference", "reserved", "scratch", "prepared"])]
+        #[arg(value_parser = ["reference", "reserved", "scratch", "prepared", "lazy"])]
         policy: String,
     },
     /// Session-only source point-buffer allocation experiment; no scene contents are cached.
@@ -1184,7 +1186,7 @@ mod tests {
 
     #[test]
     fn parses_only_explicit_gpu_plan_policies() {
-        for policy in ["reference", "reserved", "scratch", "prepared"] {
+        for policy in ["reference", "reserved", "scratch", "prepared", "lazy"] {
             let args = Args::try_parse_from(["spacewars-cli", "host", "gpu-plan", policy]).unwrap();
             assert!(
                 matches!(args.command, Command::Host { command: HostCommand::GpuPlan { policy: actual } } if actual == policy)

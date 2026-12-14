@@ -3,8 +3,10 @@
 
 use super::*;
 use crate::{
-    Allegiance, Color, DebrisKind, DebrisState, SpacewarsState, physics::PhysicsLifecycle,
+    Allegiance, Color, DebrisKind, DebrisState, SpacewarsState,
+    physics::PhysicsLifecycle,
     surface_sortie::asteroids,
+    tanks::{TANK_HEALTH, TankDamage, TankDamageCause},
 };
 use engine_material::Impact;
 use engine_rapier::world::loading::EpisodeId;
@@ -52,6 +54,8 @@ pub struct BaseLoss {
     pub last_hit: BaseDamage,
     pub motion: BodyMotion,
     pub pieces: usize,
+    /// Final economic balance. No inventory transfers to the wreckage.
+    pub lost: stores::BaseStores,
 }
 
 impl Bases {
@@ -112,6 +116,58 @@ impl Bases {
 }
 
 impl SpacewarsState {
+    /// Resolve the loss against the actual failing body, after all ordinary
+    /// hits but before retiring either actor. A lethal hit on the tank has
+    /// already spent its armor and so keeps its own cause of death.
+    pub(crate) fn destroy_unfinished_tanks(&mut self) {
+        let p = &mut self.physics;
+        let failed: Vec<_> = p
+            .tanks
+            .assembling()
+            .filter_map(|(id, site)| {
+                let base = p.bases.live.get(&site.home)?;
+                (base.id == site.base && base.region.failed()).then_some(id)
+            })
+            .collect();
+        for id in failed {
+            p.tanks.damage(
+                id,
+                TankDamage {
+                    tick: self.tick + 1,
+                    cause: TankDamageCause::BaseDestroyed,
+                    amount: TANK_HEALTH,
+                    source: None,
+                },
+            );
+        }
+    }
+
+    fn wreck_room(&self) -> usize {
+        let occupied = self
+            .debris
+            .iter()
+            .filter(|d| !d.dead && d.kind != DebrisKind::Shell)
+            .count();
+        asteroids::MAX_LIVE.saturating_sub(occupied)
+    }
+
+    /// Repeatable builds share the base rubble budget and expiry. Reserve
+    /// IDs now, keeping the normal next-step physics admission for a tank.
+    pub(crate) fn insert_outpost_tank_wreck(&mut self, at: usize, mut pieces: Vec<DebrisState>) {
+        if pieces.is_empty() {
+            return;
+        }
+        pieces.truncate(self.wreck_room());
+        for piece in &mut pieces {
+            piece.physics_id = self.physics.allocate_debris_id();
+            self.physics
+                .bases
+                .wrecks
+                .insert(piece.physics_id, piece.spawn_tick + 1);
+        }
+        self.debris.splice(at..at, pieces);
+    }
+
     pub(crate) fn finish_base_damage(&mut self, lifecycle: &mut PhysicsLifecycle) {
         let failed: Vec<_> = self
             .physics
@@ -126,16 +182,12 @@ impl SpacewarsState {
         }
         // Apply the material arena's live limit across planets. Count the
         // other physical rubble and arrivals before admitting any new piece.
-        let occupied = self
-            .debris
-            .iter()
-            .filter(|d| !d.dead && d.kind != DebrisKind::Shell)
-            .count();
-        let mut slots = asteroids::MAX_LIVE.saturating_sub(occupied);
+        let mut slots = self.wreck_room();
         for (home, id, last_hit) in failed {
             let motion = self.physics.world.motion(id.body()).unwrap();
             let mut pieces = breakup(&self.physics.world, id, motion, slots.min(8));
             slots -= pieces.len();
+            let lost = self.physics.bases.live[&home].stores.read(false);
             assert!(self.physics.retire_base(id));
             lifecycle.removed += 1;
             // Give the pieces real bodies now. A later site query must see
@@ -156,6 +208,7 @@ impl SpacewarsState {
                 last_hit,
                 motion,
                 pieces: pieces.len(),
+                lost,
             });
             self.debris.extend(pieces);
         }

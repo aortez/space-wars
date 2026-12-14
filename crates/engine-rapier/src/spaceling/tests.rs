@@ -9,6 +9,7 @@ const SPACELING: PhysicsId = PhysicsId::new(2);
 
 mod balance;
 mod get_up;
+mod grip;
 mod jetpack;
 
 fn tick(

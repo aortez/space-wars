@@ -7,6 +7,7 @@ use crate::world::{
     CollisionGroups, PhysicsId, PhysicsWorld, SurfaceContact,
 };
 
+pub mod grip;
 pub mod jetpack;
 mod recovery;
 
@@ -211,6 +212,7 @@ pub struct SpacelingAssembly {
     recoveries: u64,
     last_knockdown: Option<SpacelingDisturbance>,
     jetpack: Option<jetpack::Jetpack>,
+    held: Option<ColliderId>,
 }
 
 impl SpacelingAssembly {
@@ -276,6 +278,7 @@ impl SpacelingAssembly {
             recoveries: 0,
             last_knockdown: None,
             jetpack: None,
+            held: None,
         })
     }
 
@@ -360,6 +363,9 @@ impl SpacelingAssembly {
         };
         let motion = snapshot.motion;
         let severe = self.update_balance(physics, &snapshot, has_gravity, dt);
+        if self.held.is_some() {
+            self.check_reach(physics, motion.position);
+        }
         if let Some(pack) = &mut self.jetpack {
             pack.active = false;
             if snapshot.grounded() && !control.jump_held {
@@ -436,7 +442,13 @@ impl SpacelingAssembly {
         let normal = snapshot.support.map_or(self.up, |contact| contact.normal);
         let tangent = right(normal);
         let acceleration = if snapshot.grounded() {
-            self.spec.ground_acceleration * if recovering { strength } else { 1.0 }
+            if self.held.is_some() && walk != 0.0 {
+                // Ease into a pull. Full acceleration jerks a heavy load
+                // out of reach before it can start sliding.
+                self.spec.ground_acceleration.min(12.0)
+            } else {
+                self.spec.ground_acceleration * if recovering { strength } else { 1.0 }
+            }
         } else {
             if self
                 .jetpack
@@ -615,6 +627,9 @@ impl SpacelingAssembly {
     }
 
     fn set_balance(&mut self, physics: &mut PhysicsWorld, balance: SpacelingBalance) {
+        if balance != SpacelingBalance::Balanced && self.held.is_some() {
+            self.release_grip(physics);
+        }
         self.balance = balance;
         self.recovery_seconds = 0.0;
         self.unsupported_seconds = 0.0;

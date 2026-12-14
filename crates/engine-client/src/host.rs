@@ -85,6 +85,7 @@ pub struct ScenarioControls {
     clock_state: Option<spacewars_control::ClockState>,
     pizza_status: Option<PizzaStatus>,
     chess_status: Option<client_scenarios::ChessStatus>,
+    nes_status: Option<crate::stations::nes::Status>,
     chess_controls: Option<client_scenarios::ChessControls>,
     /// The number of the last activation of chess's controls asked for.
     chess_asked: u64,
@@ -168,6 +169,27 @@ impl PizzaStatus {
 impl ScenarioControls {
     pub(crate) fn pizza_status(&self) -> Option<&PizzaStatus> {
         self.pizza_status.as_ref()
+    }
+
+    pub(crate) fn nes_status(&self) -> Option<&crate::stations::nes::Status> {
+        self.nes_status.as_ref()
+    }
+
+    fn publish_nes(&mut self, scenario: &HostedScenario, window: &MainWindow) {
+        self.nes_status = scenario
+            .inner
+            .nes_runtime()
+            .and_then(|runtime| runtime.station_status());
+        let notice = match &self.nes_status {
+            Some(s) if s.message.is_empty() && s.delay != 0 && s.frame < 120 => {
+                format!("Player {}  ·  {} frames of input delay", s.player, s.delay)
+            }
+            Some(s) => s.message.clone(),
+            None => String::new(),
+        };
+        if window.get_nes_notice() != notice {
+            window.set_nes_notice(notice.into());
+        }
     }
 
     pub(crate) fn chess_status(&self) -> Option<&client_scenarios::ChessStatus> {
@@ -457,6 +479,7 @@ impl ScenarioControls {
         self.clock_activities.clear();
         self.pizza_status = None;
         self.chess_status = None;
+        self.nes_status = None;
         self.chess_controls = None;
     }
 
@@ -785,7 +808,7 @@ pub fn start_scenario_loop(
     let start_mode = if start_benchmark {
         ScenarioStartMode::Benchmark(benchmark_configuration)
     } else {
-        ScenarioStartMode::Normal
+        ScenarioStartMode::Live
     };
     let mut scenario = HostedScenario::new_with_asset(
         &scenario_name,
@@ -818,6 +841,22 @@ pub fn start_scenario_loop(
     scenario
         .inner
         .bind_stations(controls.borrow().stations.clone());
+    window.set_nes_notice("".into());
+    if window.get_nes_linked()
+        && let ScenarioAsset::NesRom(rom) = &asset
+        && let Some(runtime) = scenario.inner.nes_runtime()
+    {
+        let connection = window.get_nes_connection().parse().unwrap_or(0);
+        let stations = controls.borrow().stations.clone();
+        let game = stations
+            .0
+            .borrow()
+            .as_ref()
+            .ok_or_else(|| "Station disconnected".to_owned())
+            .and_then(|worker| worker.play_nes(connection, rom.image.identity()));
+        runtime.connect(game);
+    }
+    window.set_nes_linked(false);
     let mut scoreboard = crate::scoreboard::Scoreboard::default();
     window.set_scoreboard_visible(false);
 
@@ -910,13 +949,14 @@ pub fn start_scenario_loop(
             })?;
         presented_native_frame_id = Some(frame_id);
     } else {
-        present_frames(
+        present_and_recycle_frames(
             window,
             initial_frames,
             scenario.frame_layout(),
             renderer,
             raster_scale,
             &mut raster_renderer,
+            |frames| scenario.recycle_frames(frames),
         );
     }
 
@@ -1053,12 +1093,13 @@ pub fn start_scenario_loop(
             return;
         }
 
+        controls.borrow_mut().publish_nes(&scenario, &window);
         if let Some(error) = scenario.runtime_error() {
             paused = true;
             accumulator = Duration::ZERO;
             scenario.set_realtime_paused(true);
             window.set_scenario_error_text(SharedString::from(format!(
-                "Scenario stopped: {error}. Restart or return to the launcher."
+                "Scenario stopped: {}. Restart or return to the launcher.", error.trim_end_matches('.')
             )));
         }
 
@@ -1158,13 +1199,14 @@ pub fn start_scenario_loop(
             drop(scene_trace);
             let prepare_started = Instant::now();
             let publish_trace = crate::frame_trace::Scope::new(crate::frame_trace::Stage::HostPublish);
-            present_frames(
+            present_and_recycle_frames(
                 &window,
                 frames,
                 scenario.frame_layout(),
                 renderer,
                 raster_scale,
                 &mut raster_renderer,
+                |frames| scenario.recycle_frames(frames),
             );
             drop(publish_trace);
             submitted_frames = 1;
@@ -1766,7 +1808,7 @@ fn restart_scenario(
             seed,
             settings,
             viewport,
-            ScenarioStartMode::Normal,
+            ScenarioStartMode::Live,
             &asset,
         )
     })?;
@@ -2096,6 +2138,28 @@ pub(crate) fn present_frames(
     raster_scale: f32,
     raster_renderer: &mut raster::RasterRenderer,
 ) -> usize {
+    present_and_recycle_frames(
+        window,
+        frames,
+        layout,
+        renderer,
+        raster_scale,
+        raster_renderer,
+        crate::gpu_scene::source_control::recycle,
+    )
+}
+
+/// Presents `frames`. The GPU scene then hands them to `recycle`; the other
+/// presentations drop them.
+fn present_and_recycle_frames(
+    window: &MainWindow,
+    frames: Vec<RenderFrame>,
+    layout: render::FrameLayout,
+    renderer: RenderBackend,
+    raster_scale: f32,
+    raster_renderer: &mut raster::RasterRenderer,
+    recycle: impl FnOnce(Vec<RenderFrame>),
+) -> usize {
     window.set_compact_hud_visible(layout == render::FrameLayout::PlayerViewsWithMinimaps);
     let viewport = Viewport::from_window(window.window());
     window.set_native_video_visible(false);
@@ -2125,7 +2189,7 @@ pub(crate) fn present_frames(
                 // Make the existing end-of-function cleanup separately measurable.
                 let _source_drop =
                     crate::frame_trace::Scope::new(crate::frame_trace::Stage::SourceDrop);
-                crate::gpu_scene::source_control::recycle(frames);
+                recycle(frames);
                 return primitive_count;
             }
             let image = raster_renderer.image_from_frames_with_layout(
@@ -3004,6 +3068,14 @@ impl HostedScenario {
             return frames;
         }
         self.inner.render_frames(renderer, viewport)
+    }
+
+    /// Hands back a picture the GPU scene has drawn: to the scenario, whose
+    /// simulation worker may take it, or else to the pooled sources.
+    pub(crate) fn recycle_frames(&self, frames: Vec<RenderFrame>) {
+        if let Some(frames) = self.inner.recycle_frames(frames) {
+            crate::gpu_scene::source_control::recycle(frames);
+        }
     }
 
     pub(crate) fn native_video_frame(&self) -> Option<NativeVideoFrame<'_>> {

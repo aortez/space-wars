@@ -162,6 +162,7 @@ mod tests {
             scale: 1.,
             angle: 0.,
             translation: RenderPoint::ZERO,
+            unprojected: None,
         }
     }
     #[test]

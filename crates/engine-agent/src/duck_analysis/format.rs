@@ -1,0 +1,626 @@
+//! Readable Markdown/terminal report formatting for [`AnalysisReport`].
+
+use super::{
+    AnalysisReport, BehaviorProfile, LayerMetrics, RunAnalysis, ScalarSpread, SensoryPathway,
+    SensoryProfile,
+};
+use std::fmt::Write;
+
+/// Renders a complete analysis report as readable Markdown tables.
+pub fn render_markdown(report: &AnalysisReport) -> String {
+    let mut out = String::new();
+    let patterns: Vec<&str> = report.suite_patterns.iter().map(|p| p.slug()).collect();
+    let _ = writeln!(out, "# Clock Duck Behavior & Brain Analysis");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "- Suite: `{}` ({} mirrored pairs / {} visits per policy, seed `{}`)",
+        patterns.join(", "),
+        report.total_pairs,
+        report.total_pairs * 2,
+        report.seed
+    );
+    let _ = writeln!(
+        out,
+        "- Contract: `{}` / `{}` (cadence: {} tick{})",
+        report.recipe,
+        report.scoring,
+        report.decision_ticks,
+        if report.decision_ticks == 1 { "" } else { "s" }
+    );
+    let _ = writeln!(
+        out,
+        "- Shared probe observations: `{}` (`{}` neural, `{}` scripted; scripted probes carry neutral `prev_ctrl`) | Untrained C3 baselines: `{}`",
+        report.probe_observations,
+        report.probe_neural_observations,
+        report.probe_scripted_observations,
+        report.untrained_count
+    );
+    let _ = writeln!(out);
+
+    // 1. Top-level trained vs untrained vs reference comparison table.
+    let _ = writeln!(
+        out,
+        "## 1. Policy Overview (Trained vs. Untrained & References)"
+    );
+    let _ = writeln!(out);
+    write_behavior_header(&mut out);
+    write_behavior_row(&mut out, "Scripted duck", &report.scripted);
+    write_behavior_row(&mut out, "Random controls", &report.random);
+    write_behavior_row(
+        &mut out,
+        &format!("Untrained C3 (n={})", report.untrained_count),
+        &report.untrained,
+    );
+    for run in &report.runs {
+        if let Some(champ) = &run.champion {
+            let gen_tag = run
+                .champion_generation
+                .map_or_else(|| "?".into(), |g| format!("gen {g}"));
+            let name = if report.runs.len() == 1 {
+                format!("Champion ({gen_tag})")
+            } else {
+                format!("{} champ ({gen_tag})", run.label)
+            };
+            write_behavior_row(&mut out, &name, champ);
+        }
+    }
+    let _ = writeln!(out);
+    let untrained_exiting = report
+        .untrained_exit_rates
+        .iter()
+        .filter(|&&r| r > 0.0)
+        .count();
+    let _ = writeln!(
+        out,
+        "Untrained C3 exit rates: {untrained_exiting}/{} exited at least once (per-genome: {}).",
+        report.untrained_count,
+        report
+            .untrained_exit_rates
+            .iter()
+            .map(|r| pct(*r))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    if !report.untrained.failure_leg_counts.is_empty() {
+        let _ = writeln!(
+            out,
+            "Untrained non-exit termination legs: {}.",
+            fmt_legs(&report.untrained)
+        );
+    }
+    let _ = writeln!(out);
+
+    // 2. Per-run deep dives.
+    for (idx, run) in report.runs.iter().enumerate() {
+        write_run_section(&mut out, report, run, idx + 1);
+    }
+
+    // 3. Cross-run comparison when analyzing multiple runs.
+    if report.runs.len() >= 2 {
+        let _ = writeln!(out, "## Cross-Run Population Comparison");
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "| Run | Gen | Active Mix | Champ Exit | Pop Med Exit | Pop Q3 Exit | Champ Run% | Champ JumpHz | Within Pop Action Δ |"
+        );
+        let _ = writeln!(out, "|---|---:|---|---:|---:|---:|---:|---:|---:|");
+        for run in &report.runs {
+            let mix = run
+                .active_patterns
+                .iter()
+                .map(|p| p.slug())
+                .collect::<Vec<_>>()
+                .join(",");
+            let champ_exit = run
+                .champion
+                .as_ref()
+                .map_or("—".into(), |c| pct(c.exit_rate));
+            let champ_run = run
+                .champion
+                .as_ref()
+                .and_then(|c| c.controls.as_ref())
+                .map_or("—".into(), |c| pct(c.run_fraction));
+            let champ_jmp = run
+                .champion
+                .as_ref()
+                .and_then(|c| c.controls.as_ref())
+                .map_or("—".into(), |c| format!("{:.2}", c.jump_press_hz));
+            let within_act = run.diversity.as_ref().map_or("—".into(), |d| {
+                format!("{:.3}", d.action_disagreement.mean)
+            });
+            let _ = writeln!(
+                out,
+                "| {} | {} | `{}` | {} | {} | {} | {} | {} | {} |",
+                run.label,
+                run.completed,
+                mix,
+                champ_exit,
+                pct(run.population_spread.exit_rate.median),
+                pct(run.population_spread.exit_rate.q3),
+                champ_run,
+                champ_jmp,
+                within_act
+            );
+        }
+        let _ = writeln!(out);
+
+        if !report.comparisons.is_empty() {
+            let _ = writeln!(
+                out,
+                "| Pair | Champ Weight RMS | Champ Action Δ (M/J/R/D) | Between-Pop Weight RMS | Between-Pop Action Δ |"
+            );
+            let _ = writeln!(out, "|---|---:|---|---:|---:|");
+            for cmp in &report.comparisons {
+                let cw = cmp
+                    .champion_weight_distance
+                    .map_or("—".into(), |v| format!("{v:.4}"));
+                let ca = match (
+                    cmp.champion_action_disagreement,
+                    cmp.champion_action_disagreement_per_head,
+                ) {
+                    (Some(m), Some(h)) => {
+                        format!("{m:.3} ({:.2}/{:.2}/{:.2}/{:.2})", h[0], h[1], h[2], h[3])
+                    }
+                    _ => "—".into(),
+                };
+                let bw = cmp
+                    .between_population_weight_distance
+                    .map_or("—".into(), |v| format!("{v:.4}"));
+                let ba = cmp
+                    .between_population_action_disagreement
+                    .map_or("—".into(), |v| format!("{v:.3}"));
+                let _ = writeln!(
+                    out,
+                    "| {} vs {} | {} | {} | {} | {} |",
+                    cmp.a_label, cmp.b_label, cw, ca, bw, ba
+                );
+            }
+            let _ = writeln!(out);
+        }
+    }
+
+    out
+}
+
+fn write_run_section(out: &mut String, report: &AnalysisReport, run: &RunAnalysis, number: usize) {
+    let heading = if report.runs.len() == 1 {
+        format!("## 2. Run Deep Dive: `{}`", run.label)
+    } else {
+        format!("## Run {number}: `{}`", run.label)
+    };
+    let _ = writeln!(out, "{heading}");
+    let _ = writeln!(out);
+    let active_mix = run
+        .active_patterns
+        .iter()
+        .map(|p| p.slug())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let tier_str = run
+        .curriculum_tier
+        .map_or_else(|| "none".into(), |t| format!("Tier {t}"));
+    let _ = writeln!(
+        out,
+        "- Directory: `{}` | Completed gen: `{}` | Phase: `{:?}` | Active mix: `{}` (auto-curriculum: `{}`, {})",
+        run.directory, run.completed, run.phase, active_mix, run.auto_curriculum, tier_str
+    );
+    if let (Some(g), Some(id)) = (run.champion_generation, &run.champion_genome_id) {
+        let _ = writeln!(out, "- Latest champion: gen `{g}`, genome `{id}`");
+    }
+    if !run.graduations.is_empty() {
+        let grads = run
+            .graduations
+            .iter()
+            .map(|(generation, from, to)| format!("gen {generation} (T{from}->T{to})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(out, "- Curriculum graduations: {grads}");
+    }
+    if let Some(champ) = &run.champion
+        && !champ.failure_leg_counts.is_empty()
+    {
+        let _ = writeln!(
+            out,
+            "- Champion non-exit termination legs: {}",
+            fmt_legs(champ)
+        );
+    }
+    let _ = writeln!(out);
+
+    // 2D Generalization Ladder.
+    if !run.tier_ladder.is_empty() {
+        let _ = writeln!(out, "### 2D Curriculum Tier Generalization Ladder");
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "| Tier | Pattern | Champ Exit% | Both Doors% | Fall% | Med Exit | Untrained% | Scripted% |"
+        );
+        let _ = writeln!(out, "|---:|---|---:|---:|---:|---:|---:|---:|");
+        for row in &run.tier_ladder {
+            let tier = row
+                .pattern
+                .tier_2d()
+                .map_or_else(|| "—".into(), |t| format!("T{t}"));
+            let _ = writeln!(
+                out,
+                "| {} | `{}` | {} | {} | {} | {} | {} | {} |",
+                tier,
+                row.pattern.slug(),
+                pct(row.champion_exit_rate),
+                pct(row.champion_both_doors_rate),
+                pct(row.champion_fall_rate),
+                opt_sec(row.champion_median_exit_seconds),
+                pct(row.untrained_exit_rate),
+                pct(row.scripted_exit_rate),
+            );
+        }
+        let _ = writeln!(out);
+    }
+
+    // Developmental Arc (Archived Champions).
+    if !run.archive_arc.is_empty() {
+        let _ = writeln!(out, "### Champion Developmental Arc (Held-Out Suite)");
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "| Gen | Genome | Exit% | L/R% | Both% | Fall% | Med s | GoalPush | Run% | Jump% | JmpHz (Grnd%) | Dive% | Air% |"
+        );
+        let _ = writeln!(
+            out,
+            "|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---|---:|---:|"
+        );
+        for pt in &run.archive_arc {
+            let b = &pt.behavior;
+            let (gp, run_f, jmp_f, jmp_hz, dive_f) = ctrl_cols(b);
+            let _ = writeln!(
+                out,
+                "| {} | `{}` | {} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                pt.generation,
+                short_id(&pt.genome_id),
+                pct(b.exit_rate),
+                pct(b.left_door_exit_rate),
+                pct(b.right_door_exit_rate),
+                pct(b.both_doors_rate),
+                pct(b.fall_rate),
+                opt_sec(b.median_exit_seconds),
+                gp,
+                run_f,
+                jmp_f,
+                jmp_hz,
+                dive_f,
+                pct(b.airborne_fraction),
+            );
+        }
+        let _ = writeln!(out);
+    }
+
+    // Breeding Population Spread.
+    let ps = &run.population_spread;
+    let _ = writeln!(
+        out,
+        "### Breeding Population Spread ({}/{} evaluated; {} exiting, {} both-doors)",
+        ps.evaluated_count, ps.total_population, ps.exiting_members, ps.both_doors_members
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(out, "| Metric | Min | Q1 | Median | Q3 | Max | Mean |");
+    let _ = writeln!(out, "|---|---:|---:|---:|---:|---:|---:|");
+    write_spread_pct(out, "Exit rate", &ps.exit_rate);
+    write_spread_pct(out, "Both-doors rate", &ps.both_doors_rate);
+    write_spread_pct(out, "Fall rate", &ps.fall_rate);
+    write_spread_num(out, "Mean crossings/legs", &ps.mean_crossings, 2);
+    write_spread_pct(out, "Goal-aligned push", &ps.goal_push_fraction);
+    write_spread_pct(out, "Run held", &ps.run_fraction);
+    write_spread_pct(out, "Jump held", &ps.jump_fraction);
+    write_spread_num(out, "Jump presses / sec", &ps.jump_press_hz, 2);
+    write_spread_pct(out, "Grounded jump share", &ps.grounded_jump_fraction);
+    write_spread_pct(out, "Dive held", &ps.dive_fraction);
+    write_spread_pct(out, "Airborne time", &ps.airborne_fraction);
+    write_spread_pct(out, "Ledge hang time", &ps.ledge_fraction);
+    let _ = writeln!(out);
+
+    // Diversity & Archetypes.
+    if let Some(div) = &run.diversity {
+        let _ = writeln!(
+            out,
+            "### Population Diversity ({} pairwise comparisons on {} shared probes)",
+            div.pairs_compared, report.probe_observations
+        );
+        let _ = writeln!(out);
+        let corr = div
+            .geno_pheno_correlation
+            .map_or_else(|| "n/a".into(), |r| format!("{r:+.3}"));
+        let h = div.action_disagreement_per_head;
+        let _ = writeln!(
+            out,
+            "- Genotypic weight RMS: min `{:.4}` | med `{:.4}` | mean `{:.4}` | max `{:.4}`",
+            div.weight_distance.min,
+            div.weight_distance.median,
+            div.weight_distance.mean,
+            div.weight_distance.max
+        );
+        let _ = writeln!(
+            out,
+            "- Phenotypic action Δ: min `{:.3}` | med `{:.3}` | mean `{:.3}` | max `{:.3}` (heads M `{:.3}`, J `{:.3}`, R `{:.3}`, D `{:.3}`)",
+            div.action_disagreement.min,
+            div.action_disagreement.median,
+            div.action_disagreement.mean,
+            div.action_disagreement.max,
+            h[0],
+            h[1],
+            h[2],
+            h[3]
+        );
+        let _ = writeln!(
+            out,
+            "- Genotype–phenotype correlation (Pearson r): `{corr}`"
+        );
+        let _ = writeln!(out);
+    }
+
+    if let Some(arch) = &run.archetypes {
+        let _ = writeln!(
+            out,
+            "### Behavioral Archetypes (pool: {}, n={})",
+            arch.pool_label, arch.pool_size
+        );
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "| Role | Rank | Genome | Exit% | L/R% | Fall% | Med s | GoalPush | Run% | Jump% | JmpHz (Grnd%) | Dive% | Ledge% |"
+        );
+        let _ = writeln!(
+            out,
+            "|---|---:|---|---:|---|---:|---:|---:|---:|---:|---|---:|---:|"
+        );
+        for e in &arch.entries {
+            let b = &e.behavior;
+            let (gp, run_f, jmp_f, jmp_hz, dive_f) = ctrl_cols(b);
+            let _ = writeln!(
+                out,
+                "| `{}` | #{} | `{}` | {} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                e.role,
+                e.rank,
+                short_id(&e.genome_id),
+                pct(b.exit_rate),
+                pct(b.left_door_exit_rate),
+                pct(b.right_door_exit_rate),
+                pct(b.fall_rate),
+                opt_sec(b.median_exit_seconds),
+                gp,
+                run_f,
+                jmp_f,
+                jmp_hz,
+                dive_f,
+                pct(b.ledge_fraction),
+            );
+        }
+        if let Some(pair) = &arch.most_distinct_pair {
+            let h = pair.action_disagreement_per_head;
+            let _ = writeln!(out);
+            let _ = writeln!(
+                out,
+                "Most phenotypically distinct pair in pool: rank `#{} ({})` ({}) vs rank `#{} ({})` ({}) — weight RMS `{:.4}`, action Δ `{:.3}` (M `{:.2}`, J `{:.2}`, R `{:.2}`, D `{:.2}`).",
+                pair.a_rank,
+                short_id(&pair.a_genome_id),
+                pct(pair.a_exit_rate),
+                pair.b_rank,
+                short_id(&pair.b_genome_id),
+                pct(pair.b_exit_rate),
+                pair.weight_distance,
+                pair.action_disagreement,
+                h[0],
+                h[1],
+                h[2],
+                h[3]
+            );
+        }
+        let _ = writeln!(out);
+    }
+
+    // Brain Internals: Sensory Pathway Sensitivity.
+    if let Some(champ_s) = &run.champion_sensory {
+        write_sensory_table(
+            out,
+            &report.untrained_sensory,
+            champ_s,
+            run.population_mean_sensory.as_ref(),
+        );
+    }
+
+    // Brain Internals: Per-Layer Weight RMS & Drift.
+    if !run.layers.is_empty() {
+        write_layer_table(out, &run.layers);
+    }
+}
+
+fn write_behavior_header(out: &mut String) {
+    let _ = writeln!(
+        out,
+        "| Policy | Exit% | L/R% | Both% | Fall% | Med s | GoalPush | Vel->Goal | Abs Move | L/R Move | Flip/s | Run% | Jump% | JmpHz (Grnd%) | Dive% | Air% | Ledge% |"
+    );
+    let _ = writeln!(
+        out,
+        "|---|---:|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---|---:|---:|---:|"
+    );
+}
+
+fn write_behavior_row(out: &mut String, label: &str, b: &BehaviorProfile) {
+    let (gp, run_f, jmp_f, jmp_hz, dive_f) = ctrl_cols(b);
+    let (abs_mv, lr_mv, flip_hz) = match &b.controls {
+        Some(c) => (
+            format!("{:.2}", c.mean_abs_move),
+            format!(
+                "{:+.2}/{:+.2}",
+                c.left_door_signed_move, c.right_door_signed_move
+            ),
+            format!("{:.2}", c.direction_flip_hz),
+        ),
+        None => ("—".into(), "—".into(), "—".into()),
+    };
+    let _ = writeln!(
+        out,
+        "| {} | {} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+        label,
+        pct(b.exit_rate),
+        pct(b.left_door_exit_rate),
+        pct(b.right_door_exit_rate),
+        pct(b.both_doors_rate),
+        pct(b.fall_rate),
+        opt_sec(b.median_exit_seconds),
+        gp,
+        pct(b.vel_goal_aligned_fraction),
+        abs_mv,
+        lr_mv,
+        flip_hz,
+        run_f,
+        jmp_f,
+        jmp_hz,
+        dive_f,
+        pct(b.airborne_fraction),
+        pct(b.ledge_fraction),
+    );
+}
+
+fn write_sensory_table(
+    out: &mut String,
+    untrained: &SensoryProfile,
+    champion: &SensoryProfile,
+    pop_mean: Option<&SensoryProfile>,
+) {
+    let _ = writeln!(
+        out,
+        "### Brain Internals: Sensory Pathway Sensitivity (On-Manifold Permutation Mean |Δaction|)"
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "| Pathway | Untrained | Champion (vs Init) | Pop Mean | Champ Move | Champ Jump | Champ Run | Champ Dive |"
+    );
+    let _ = writeln!(out, "|---|---:|---|---:|---:|---:|---:|---:|");
+    let mut order: Vec<SensoryPathway> = SensoryPathway::ALL.to_vec();
+    order.sort_by(|a, b| {
+        let va = champion.get(*a).map_or(0.0, |p| p.mean_l1);
+        let vb = champion.get(*b).map_or(0.0, |p| p.mean_l1);
+        vb.total_cmp(&va)
+    });
+    for pathway in order {
+        let u = untrained.get(pathway).map_or(0.0, |p| p.mean_l1);
+        let c = champion.get(pathway).expect("pathway present");
+        let ratio = if u > 1e-6 {
+            format!("{:.3} ({:.2}x)", c.mean_l1, c.mean_l1 / u)
+        } else {
+            format!("{:.3}", c.mean_l1)
+        };
+        let pm = pop_mean
+            .and_then(|p| p.get(pathway))
+            .map_or_else(|| "—".into(), |p| format!("{:.3}", p.mean_l1));
+        let _ = writeln!(
+            out,
+            "| `{}` | {:.3} | {} | {} | {:.3} | {:.3} | {:.3} | {:.3} |",
+            pathway.label(),
+            u,
+            ratio,
+            pm,
+            c.per_action[0],
+            c.per_action[1],
+            c.per_action[2],
+            c.per_action[3],
+        );
+    }
+    let _ = writeln!(out);
+}
+
+fn write_layer_table(out: &mut String, layers: &[LayerMetrics]) {
+    let _ = writeln!(
+        out,
+        "### Brain Internals: Per-Layer Weight RMS, Drift & Spread"
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "| Layer | Init RMS | Champ RMS (ratio) | Drift (Archive 1->N) | Pop Spread |"
+    );
+    let _ = writeln!(out, "|---|---:|---|---:|---:|");
+    for l in layers {
+        let champ = match (l.champion_rms, l.rms_ratio) {
+            (Some(rms), Some(ratio)) => format!("{rms:.4} ({ratio:.2}x)"),
+            (Some(rms), None) => format!("{rms:.4}"),
+            (None, _) => "—".into(),
+        };
+        let drift = l
+            .drift_from_earliest_archive
+            .map_or_else(|| "—".into(), |v| format!("{v:.4}"));
+        let spread = l
+            .population_spread
+            .map_or_else(|| "—".into(), |v| format!("{v:.4}"));
+        let _ = writeln!(
+            out,
+            "| `{}` | {:.4} | {} | {} | {} |",
+            l.layer, l.untrained_rms, champ, drift, spread
+        );
+    }
+    let _ = writeln!(out);
+}
+
+fn ctrl_cols(b: &BehaviorProfile) -> (String, String, String, String, String) {
+    match &b.controls {
+        Some(c) => (
+            pct(c.goal_push_fraction),
+            pct(c.run_fraction),
+            pct(c.jump_fraction),
+            format!("{:.2} ({})", c.jump_press_hz, pct(c.grounded_jump_fraction)),
+            pct(c.dive_fraction),
+        ),
+        None => ("—".into(), "—".into(), "—".into(), "—".into(), "—".into()),
+    }
+}
+
+fn write_spread_pct(out: &mut String, label: &str, s: &ScalarSpread) {
+    let _ = writeln!(
+        out,
+        "| {} | {} | {} | {} | {} | {} | {} |",
+        label,
+        pct(s.min),
+        pct(s.q1),
+        pct(s.median),
+        pct(s.q3),
+        pct(s.max),
+        pct(s.mean)
+    );
+}
+
+fn write_spread_num(out: &mut String, label: &str, s: &ScalarSpread, decimals: usize) {
+    let _ = writeln!(
+        out,
+        "| {} | {:.d$} | {:.d$} | {:.d$} | {:.d$} | {:.d$} | {:.d$} |",
+        label,
+        s.min,
+        s.q1,
+        s.median,
+        s.q3,
+        s.max,
+        s.mean,
+        d = decimals
+    );
+}
+
+fn fmt_legs(b: &BehaviorProfile) -> String {
+    b.failure_leg_counts
+        .iter()
+        .map(|(leg, count)| format!("leg {leg}: {count}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn pct(v: f64) -> String {
+    format!("{:.1}%", v * 100.0)
+}
+
+fn opt_sec(v: Option<f64>) -> String {
+    v.map_or_else(|| "—".into(), |s| format!("{s:.1}s"))
+}
+
+fn short_id(id: &str) -> &str {
+    &id[..id.len().min(12)]
+}

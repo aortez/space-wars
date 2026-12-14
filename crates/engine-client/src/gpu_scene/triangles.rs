@@ -369,6 +369,9 @@ impl Presenter {
         self.resident_active = false;
         let capture = frame_profile::capture_mode();
         let mut profile = None;
+        if groups.is_none() && scene.retained.iter().any(|p| p.unprojected.is_some()) {
+            return Err("a lazy GPU plan needs a retained geometry mode".into());
+        }
         if let Some((groups, retain)) = groups {
             if matches!(
                 retain,
@@ -423,7 +426,7 @@ impl Presenter {
         let encode = started.elapsed();
         if capture.is_some() {
             frame_profile::record(&frame_profile::sample(
-                scene.draws.len(),
+                scene.shapes(),
                 self.mesh.buffers.vertices.len(),
                 self.mesh.buffers.indices.len(),
                 &self.retained_stats,

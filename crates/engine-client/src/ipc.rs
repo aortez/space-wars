@@ -758,6 +758,16 @@ fn handle_request(
         }
         ControlCommand::Status => {
             let mut diagnostics = window.get_runtime_diagnostics().to_string();
+            // Changing checkpoints must not invalidate a guarded controller press.
+            if !window.get_launcher_visible()
+                && !window.get_launcher_busy()
+                && let Some(status) = scenario_controls.borrow().nes_status()
+            {
+                diagnostics.push_str("\nnes=");
+                diagnostics.push_str(
+                    &serde_json::to_string(status).expect("bounded NES status serializes"),
+                );
+            }
             if !window.get_launcher_visible()
                 && !window.get_launcher_busy()
                 && let Some(status) = scenario_controls.borrow().pizza_status()
@@ -1105,6 +1115,16 @@ fn handle_request(
                 request
                     .response
                     .error("camera-zoom requires an active Spacewars scene");
+            } else if mode != crate::camera_probe::ZoomMode::Off
+                && window
+                    .get_runtime_diagnostics()
+                    .lines()
+                    .any(|line| line == "match_simulation_worker=1")
+            {
+                // The probe steers cameras drawn on the UI thread.
+                request.response.error(
+                    "camera-zoom requires the match on the UI thread; start the client with SPACEWARS_MATCH_SIMULATION_WORKER=0",
+                );
             } else {
                 crate::camera_probe::request(window, mode);
                 request.response.ok(format!(
@@ -1771,6 +1791,7 @@ fn ui_state(
             pizza_event_status: window.get_pizza_event_status().to_string(),
             expedition_players: window.get_launcher_expedition_players().to_string(),
             nes_cartridge_name: window.get_launcher_nes_rom_name().to_string(),
+            nes_peer: window.get_nes_choice().to_string(),
         },
     );
 
@@ -2288,6 +2309,7 @@ mod tests {
             crate::gpu_scene::PlanMode::Reserved,
             crate::gpu_scene::PlanMode::Scratch,
             crate::gpu_scene::PlanMode::Prepared,
+            crate::gpu_scene::PlanMode::Lazy,
         ] {
             assert!(
                 matches!(parse_command(&format!("host gpu-plan\n{}\n", mode.name())),

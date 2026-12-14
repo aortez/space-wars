@@ -1,6 +1,7 @@
-//! Session-only CPU preparation control. All paths produce the same owned plan;
-//! Reserved storage retains nothing; scratch reuses bounded CPU allocations,
-//! never geometry results or GPU resources.
+//! Session-only CPU preparation control. All paths draw the same picture, and
+//! all but lazy produce the same owned plan; Reserved storage retains nothing;
+//! scratch reuses bounded CPU allocations, never geometry results or GPU
+//! resources.
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum PlanMode {
@@ -10,6 +11,10 @@ pub(crate) enum PlanMode {
     Scratch,
     /// Scratch storage with camera bounds and hint rotations prepared once.
     Prepared,
+    /// Prepared, leaving a placed group's draws for the renderer to make from
+    /// its hint when it reads them: on a cache miss or for a zoom's fallback
+    /// pieces.
+    Lazy,
 }
 
 impl PlanMode {
@@ -19,6 +24,7 @@ impl PlanMode {
             Self::Reserved => "reserved",
             Self::Scratch => "scratch",
             Self::Prepared => "prepared",
+            Self::Lazy => "lazy",
         }
     }
 
@@ -28,12 +34,17 @@ impl PlanMode {
             "reserved" => Ok(Self::Reserved),
             "scratch" => Ok(Self::Scratch),
             "prepared" => Ok(Self::Prepared),
-            _ => Err("gpu-plan requires reference, reserved, scratch or prepared"),
+            "lazy" => Ok(Self::Lazy),
+            _ => Err("gpu-plan requires reference, reserved, scratch, prepared or lazy"),
         }
     }
 
     pub fn reuses_storage(self) -> bool {
-        matches!(self, Self::Scratch | Self::Prepared)
+        matches!(self, Self::Scratch | Self::Prepared | Self::Lazy)
+    }
+
+    pub fn prepares_camera(self) -> bool {
+        matches!(self, Self::Prepared | Self::Lazy)
     }
 }
 
@@ -49,11 +60,19 @@ mod tests {
             PlanMode::Reserved,
             PlanMode::Scratch,
             PlanMode::Prepared,
+            PlanMode::Lazy,
         ] {
             assert_eq!(PlanMode::parse(mode.name()), Ok(mode));
             assert_eq!(
                 mode.reuses_storage(),
-                matches!(mode, PlanMode::Scratch | PlanMode::Prepared)
+                matches!(
+                    mode,
+                    PlanMode::Scratch | PlanMode::Prepared | PlanMode::Lazy
+                )
+            );
+            assert_eq!(
+                mode.prepares_camera(),
+                matches!(mode, PlanMode::Prepared | PlanMode::Lazy)
             );
         }
         for value in ["", "auto", "on", "reserved\nstatus"] {

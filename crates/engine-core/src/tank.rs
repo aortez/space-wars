@@ -91,7 +91,14 @@ impl Drawing {
         );
     }
 
-    pub fn gear(&self, canvas: &mut impl Canvas) {
+    /// Full running gear and hull, before a turret is fitted.
+    pub fn draw_chassis(&self, frame: &mut RenderFrame, layer: i32) {
+        let mut canvas = Layer(frame, layer);
+        self.hull(&mut canvas);
+        self.wheels(&mut canvas);
+    }
+
+    fn wheels(&self, canvas: &mut impl Canvas) {
         let tire = RenderColor {
             a: self.color.a,
             ..TIRE
@@ -108,6 +115,10 @@ impl Drawing {
             );
             wheel(canvas, center, angle, self.wheel_radius, tire, self.color);
         }
+    }
+
+    pub fn gear(&self, canvas: &mut impl Canvas) {
+        self.wheels(canvas);
         let [pivot, muzzle] = self.barrel;
         let direction = (muzzle - pivot).normalized();
         strip(canvas, pivot, muzzle, BARREL_WIDTH * 0.68, self.color);

@@ -1,0 +1,81 @@
+# From loose wood to shelter
+
+A stranded spaceling finds a fallen branch, backs it under a digit and
+sets it down. If the branch catches on a stick, the spaceling can put
+the branch down, move the stick, then come back for the branch. That
+small choice is the first behavior worth looking for in Clock.
+
+[Spaceling Lab](../spaceling-lab.md) now lets a player try the individual
+moves. The Clock visit and construction below are proposals for
+[#733](https://github.com/aortez/space-wars/issues/733), part of
+[#728](https://github.com/aortez/space-wars/issues/728).
+
+## What the hand can do
+
+The [spaceling controller](../../crates/engine-rapier/src/spaceling/grip.rs)
+can test a surface for reach, close on a point, sense the pull and let go.
+The host supplies the eligible objects. A player and a decision routine
+can both use this interface. Letting go leaves the object with its own
+motion and all its existing connections.
+
+The lab's log has the dimensions and mass of one bare, size-one evergreen
+segment. The 150 kg segment weighs 2.7 kN under surface gravity. The hand
+can exert 2.2 kN along each suit axis. Upright, it can raise an end and
+slide the log. A bough with several connected segments and foliage may be
+too much for one spaceling.
+
+In a rotating-planet trial, the spaceling walked left for 21 ticks, waited
+36, took the log, waited 40 and backed up at full input for 70 ticks. We
+tried 40 start times, eight ticks apart beginning at tick 40. With the
+stick in the path, the hand slipped in 18 attempts. With it moved clear,
+the hand held through all 40. These were repeatable walks through one
+layout. They suggest that the route matters even for a piece the
+spaceling can move.
+
+## First Clock visit
+
+1. Find a single loose segment on the ground and a dry place a short walk
+   away. Use the evergreen's current connections. A broken tip can still
+   be green, and a shed bough can still have several segments hinged
+   together. Leave rooted wood and multi-segment pieces alone on this
+   first visit.
+2. Approach one exposed end. Check the actual solid wood from the suit,
+   excluding foliage. Keep the current body and its identity throughout
+   the trip. A miss or a vanished piece ends that attempt.
+3. Grip, back up, release and watch where the wood settles. If the suit
+   pulls hard with little progress, let go and change the approach or
+   choose a different piece. After a few failures, return to ordinary
+   activity. A survival need such as reaching air takes priority.
+4. Repeat with a stick in the path. Observe whether moving the stick
+   first makes the trip possible. A trip succeeds when the same piece
+   rests at the destination after release. A failed trip should leave a
+   visible, recoverable situation.
+
+Try a clear route, an obstruction, a knockdown and a visit without loose
+wood. Check that cleanup, rescue and removal of a tree or visitor cannot
+leave a joint behind. Compare the visit with an idle visitor on the same
+layout. Record the path, interruptions and final resting place.
+
+## When does a pile become shelter?
+
+First try leaning one end on existing terrain to make a dry pocket.
+Compare rain reaching the occupied space with and without the wood.
+Move a support or knock the roof loose and check that exposure returns.
+If a loose roof proves too unstable, the next experiment is one visible
+fastening between pieces that already touch. A fastening should take
+time and bear real load. It should be possible for the joint to break
+and the pieces to become useful again.
+
+A roof that intercepts rain might collect snow, float away in a flood,
+or trap the builder. Judge each event by what reaches the spaceling and
+whether it still has a way out. Before adding more building actions,
+look for a case where shelter actually changes the outcome.
+
+## Starting over in Spacewars
+
+Try the same trip with a pilot stranded near a damaged outpost. The pilot
+might brace a ramp with debris or haul material to a repair site. Keep the
+hand and the world scale the same. The scenario decides what a repair
+requires and how a delivered piece enters the base's stores. If a future
+recipe consumes a piece, remove it from the world exactly once. A beam
+still supporting a roof cannot also be spent on a repair.

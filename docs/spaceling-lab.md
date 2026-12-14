@@ -6,8 +6,8 @@ Run the small contact-based character experiment:
 cargo run -p engine-client -- --scenario spaceling-lab
 ```
 
-Or choose **spaceling-lab** in the ordinary launcher. It supports both vector and
-raster rendering and does not require any assets.
+Or enable **Show all** in the launcher and choose **spaceling-lab**.
+It supports both vector and raster rendering and does not require any assets.
 
 The creature is a **spaceling**, independent of whether a player or bot controls
 it. Saved launcher selections using the old `human-lab` name migrate to
@@ -21,6 +21,7 @@ backend. Text diagnostics are a Slint overlay in either mode.
 
 - D-pad or left stick left/right: walk relative to local gravity.
 - Gamepad bottom face (Xbox A / Switch B): jump or get up on press; release before repeating.
+- Tap **Down** on the D-pad, **S** or **↓** to grip. Tap again to release.
 - Gamepad B: apply a repeatable off-center test shove; release before repeating.
 - Keyboard A/D or left/right arrows: walk; Space: jump or get up when prone.
 - Keyboard X: the same test shove. It pushes outward and in the facing direction.
@@ -30,17 +31,41 @@ The camera follows the spaceling without rotating. Walking right goes clockwise
 around the planet; at the bottom, the spaceling is upside down on screen. The two
 orange slopes are real colliders. Short surface marks rotate with the planet,
 making moving-ground behavior visible. The spaceling is Spacewars' pilot,
-0.9 m tall, and the camera shows 12 m of the world's height.
+0.9 m tall, and the camera shows 8 m of the world's height.
 
 Press B/X after settling, then watch the spaceling tumble, land, and stand up.
 Try it facing either direction, on a slope, while jumping, or again during
 recovery. The red mark/line briefly shows the shove's application point and
 direction. This is a lab stimulus, not an attack or damage mechanic.
 
+## Try the grip
+
+Wait for the spaceling to land. A yellow ring marks a reachable point.
+Try each move from a fresh start with **R**.
+
+- Tap **S** to pick up the small stick on the right. Walk a few steps
+  and release it in motion. Watch where it lands.
+- Approach the long branch on the right. Grip one end, then back up.
+  The other end can catch on the ground. Press **X** while holding it
+  to see a knockdown release the branch.
+- Walk left to the log and back up to the right with it. The log can
+  slide along the ground. Watch what happens when you reach the stick.
+- Jump past the wood and grip either orange slope. Try to walk away.
+  The slope keeps turning with the planet and the hand eventually slips.
+
+![The spaceling backing up with one end of a 60 kg branch off the ground](screenshots/spaceling-lab/branch.png)
+
+The spaceling keeps facing its load while backing up. A held button
+never repeats a grip, including after a miss or a slip.
+
 ## Diagnostics
 
 The cyan foot marker and line show the selected physical support and its normal.
 The orange indicator beside the spaceling shows gravity direction.
+The yellow line names the target, shows the wood's mass and counts
+involuntary releases. While holding, **Pull** shows the stronger of the
+two forces along the suit axes in the last solver substep. A momentary
+jerk earlier in the step can be larger than the reading.
 
 - **Grounded/airborne:** a walkable contact beneath the body, not proximity to
   the planet or a landing sensor.
@@ -75,6 +100,17 @@ With no gravity it retains its last up direction, but applies no upright or
 movement correction; linear and angular momentum remain physical. A jump requires a fresh press
 and walkable support, so walls, ceilings, and speculative distant contacts do
 not allow jumps.
+
+The hand uses a spring on each suit axis with a 2.2 kN limit per axis.
+The spaceling can reach a visible point up to 0.65 m from its center,
+in front of the suit. That point stays on the object as it turns. The
+springs draw it toward a spot 0.40 m to the side and 0.06 m above the
+suit center. Contacts remain active and rotation is free. Ground drive
+eases into motion at up to 12 m/s² while gripping. The hand opens on
+knockdown, loss of the target, or a reach beyond 0.76 m.
+
+The [scavenging plan](design/spaceling-scavenging.md) describes the
+load trial and a possible first autonomous trip in Clock.
 
 ## Balance and recovery
 
@@ -131,17 +167,18 @@ its debug HUD and shows a normal-play hint when getting up is needed.
 Balanced airborne self-righting uses 15% of normal angular acceleration. The
 knockdown/recovery thresholds live in `SpacelingBalanceSpec`; Rapier still owns
 mass, inertia, integration, and contact response. The lab shove is a physical
-impulse applied 0.6 units above the body center, sized for a 4-unit/s sideways
-and 6-unit/s outward velocity change with the default body. Rapier computes its
+impulse applied 0.3 m toward the head from the body center, sized for a
+4 m/s sideways and 6 m/s outward velocity change with the default body. Rapier computes its
 rotational effect from the actual lever arm and inertia.
 
 ## Fixture
 
-The lab uses the shared gravity solver with one source-only planet and one
-target-only spaceling. The character controller accepts any resulting gravity
-vector and does not know about planets. The fixed fixture is intentionally
-unrandomized. Default tuning is walk speed 5, jump speed 8, surface gravity 18,
-planet radius 20, and rotation 0.025 radians/second.
+The lab uses the shared gravity solver with one source-only planet and four
+targets, the spaceling and three pieces of wood. The character controller
+accepts any resulting gravity vector and does not know about planets.
+The fixture is deterministic. The spaceling walks at 5 m/s and jumps at
+8 m/s. Surface gravity is 18 m/s². The planet has a radius of 20 m and
+rotates at 0.025 radians per second.
 
 This slice does not change Spacewars ships, bots, landing, ownership, or services.
 The external ship berth remains an interim mechanism; natural ship landing and
@@ -175,8 +212,10 @@ locations. Get-up regressions cover both prone directions and all balance states
 strong gravity on translating/rotating support, collider replacement, low-roof
 collision and crawling, held input, unsupported/zero-gravity requests, and
 interruption of an active lift. Version-1 walking/jumping actions remain readable;
-version-2 actions add held shove input. Observation version 3 includes explicit
-get-up diagnostics alongside balance and lab-shove state.
+version-2 actions add held shove input. Version 3 adds the grip button.
+Observation version 4 appends the grip button, facing, slip count,
+optional contact and pull, and each wood sample's motion to the previous
+balance, get-up and shove diagnostics.
 
 The real-client functional workflow covers launcher selection, both renderers,
 pause, restart, return, and relaunch. It captures screenshots; use an existing

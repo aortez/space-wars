@@ -11,7 +11,10 @@ use spacewars_ai::c3::{C3Genome, EvolutionDraws, PARAMETER_LIMIT};
 use std::{
     fs::{self, File},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Instant,
 };
 
@@ -230,6 +233,23 @@ impl LatestVisit {
     }
 }
 
+/// Population-wide behavioral telemetry summarized across every scored visit in a generation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GenerationBehavior {
+    pub run_fraction: f32,
+    pub jump_fraction: f32,
+    pub jump_press_hz: f32,
+    pub grounded_jump_fraction: f32,
+    pub dive_fraction: f32,
+    pub ledge_fraction: f32,
+    pub airborne_fraction: f32,
+    pub fall_fraction: f32,
+    pub goal_push_fraction: f32,
+    pub left_exit_fraction: f32,
+    pub right_exit_fraction: f32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GenerationSummary {
@@ -263,6 +283,9 @@ pub struct GenerationSummary {
     /// including its apples-to-apples re-baselined fitness on `to_tier`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub curriculum_graduation: Option<CurriculumGraduation>,
+    /// Population-wide motor and outcome rates aggregated across all scored visits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behavior: Option<GenerationBehavior>,
 }
 
 /// An automatic 2D curriculum tier advance triggered at the end of a generation.
@@ -295,6 +318,32 @@ pub struct RobustCheck {
     pub fitness: Fitness,
     /// The median beat the champion's, so the leader became champion.
     pub promoted: bool,
+}
+
+/// One member of a run's saved breeding population, in checkpoint rank order.
+#[derive(Debug, Clone)]
+pub struct PopulationMember {
+    pub rank: usize,
+    pub genome: Arc<C3Genome>,
+    pub training_fitness: Option<Fitness>,
+}
+
+/// Read-only snapshot of a saved (or live) training run for offline analysis.
+#[derive(Debug, Clone)]
+pub struct RunSnapshot {
+    pub directory: PathBuf,
+    pub run_id: String,
+    pub completed: u32,
+    pub config: TrainerConfig,
+    pub effective_config: TrainerConfig,
+    pub curriculum_tier: Option<u8>,
+    pub phase: Phase,
+    pub mutation: Mutation,
+    pub champion: Option<(Champion, Arc<C3Genome>)>,
+    pub population: Vec<PopulationMember>,
+    /// Archived promoted champions in ascending generation order.
+    pub archive: Vec<(Champion, Arc<C3Genome>)>,
+    pub history: Vec<GenerationSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -336,6 +385,80 @@ fn exits_by_entrance<'a>(visits: impl IntoIterator<Item = &'a Visit>) -> [[u32; 
         *total += 1;
     }
     doors
+}
+
+fn summarize_generation_behavior<'a>(
+    visits: impl IntoIterator<Item = &'a Visit>,
+) -> Option<GenerationBehavior> {
+    let mut total_visits = 0_u64;
+    let mut falls = 0_u64;
+    let mut left_exits = 0_u64;
+    let mut left_total = 0_u64;
+    let mut right_exits = 0_u64;
+    let mut right_total = 0_u64;
+    let mut active = 0_u64;
+    let mut run = 0_u64;
+    let mut jump = 0_u64;
+    let mut dive = 0_u64;
+    let mut presses = 0_u64;
+    let mut grounded_presses = 0_u64;
+    let mut ledge = 0_u64;
+    let mut airborne = 0_u64;
+    let mut goal_far = 0_u64;
+    let mut goal_push = 0_u64;
+
+    for visit in visits {
+        total_visits += 1;
+        let exited = visit.progress.outcome == Some(ClockDuckOutcome::Exited);
+        if visit.case.entrance_right {
+            right_total += 1;
+            right_exits += u64::from(exited);
+        } else {
+            left_total += 1;
+            left_exits += u64::from(exited);
+        }
+        falls += u64::from(visit.progress.outcome == Some(ClockDuckOutcome::Fell));
+        if let Some(b) = visit.behavior {
+            active += u64::from(b.active_ticks);
+            run += u64::from(b.run_ticks);
+            jump += u64::from(b.jump_ticks);
+            dive += u64::from(b.dive_ticks);
+            presses += u64::from(b.jump_presses);
+            grounded_presses += u64::from(b.grounded_jump_presses);
+            ledge += u64::from(b.ledge_ticks);
+            airborne += u64::from(b.airborne_ticks);
+            goal_far += u64::from(b.goal_far_ticks);
+            goal_push += u64::from(b.goal_push_ticks);
+        }
+    }
+    if active == 0 {
+        return None;
+    }
+    let ratio = |num: u64, den: u64| {
+        if den > 0 {
+            (num as f64 / den as f64) as f32
+        } else {
+            0.0
+        }
+    };
+    let active_seconds = active as f64 * f64::from(spacewars_ai::c3::DECISION_TICKS) / 60.0;
+    Some(GenerationBehavior {
+        run_fraction: ratio(run, active),
+        jump_fraction: ratio(jump, active),
+        jump_press_hz: if active_seconds > 0.0 {
+            (presses as f64 / active_seconds) as f32
+        } else {
+            0.0
+        },
+        grounded_jump_fraction: ratio(grounded_presses, presses),
+        dive_fraction: ratio(dive, active),
+        ledge_fraction: ratio(ledge, active),
+        airborne_fraction: ratio(airborne, active),
+        fall_fraction: ratio(falls, total_visits),
+        goal_push_fraction: ratio(goal_push, goal_far),
+        left_exit_fraction: ratio(left_exits, left_total),
+        right_exit_fraction: ratio(right_exits, right_total),
+    })
 }
 
 /// A genome's fitness on courses whose visits come in pairs, left door first.
@@ -522,6 +645,135 @@ impl Trainer {
         let state = store::Checkpoint::load(dir)?;
         let latest = state.latest(dir)?.ok_or("No generation has finished")?;
         Self::read_genome(dir, &latest.champion.genome)
+    }
+
+    /// Reads the sorted list of archived champions from `checkpoint.json`
+    /// without loading any genome JSON files.
+    pub fn read_archive_entries(dir: &Path) -> Result<Vec<Champion>, String> {
+        let state = store::Checkpoint::load(dir)?;
+        let mut entries = state.archive().to_vec();
+        entries.sort_by(|a, b| {
+            a.generation
+                .cmp(&b.generation)
+                .then_with(|| a.genome.cmp(&b.genome))
+        });
+        Ok(entries)
+    }
+
+    /// Read-only snapshot of a run's checkpoint, kept breeding population,
+    /// archived champions, and generation history without locking the run or
+    /// requiring the exact build `runtime_id`.
+    ///
+    /// Retries if a concurrent live trainer advances the checkpoint and prunes
+    /// superseded genomes while the snapshot is being read.
+    pub fn read_snapshot(dir: &Path) -> Result<RunSnapshot, String> {
+        Self::read_snapshot_cancellable(dir, None)
+    }
+
+    /// Like [`Self::read_snapshot`], but checks `cancel` before every retry
+    /// attempt, genome read, and history read so shutting down or superseding an
+    /// analysis stops promptly even on large populations or archives.
+    pub fn read_snapshot_cancellable(
+        dir: &Path,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<RunSnapshot, String> {
+        let is_cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed));
+        const MAX_ATTEMPTS: usize = 4;
+        for attempt in 0..MAX_ATTEMPTS {
+            if is_cancelled() {
+                return Err(crate::duck_analysis::ANALYSIS_CANCELLED.into());
+            }
+            let state = store::Checkpoint::load(dir)?;
+            let run_id = state.run_id.clone();
+            let completed = state.completed;
+            match Self::read_snapshot_from(dir, state, cancel) {
+                Ok(snapshot) => return Ok(snapshot),
+                Err(err) => {
+                    if is_cancelled() {
+                        return Err(crate::duck_analysis::ANALYSIS_CANCELLED.into());
+                    }
+                    let advanced = attempt + 1 < MAX_ATTEMPTS
+                        && store::Checkpoint::load(dir).is_ok_and(|latest| {
+                            latest.run_id != run_id || latest.completed != completed
+                        });
+                    if !advanced {
+                        return Err(err);
+                    }
+                }
+            }
+        }
+        unreachable!("snapshot retry loop always returns")
+    }
+
+    fn read_snapshot_from(
+        dir: &Path,
+        state: store::Checkpoint,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<RunSnapshot, String> {
+        let check_cancel = || -> Result<(), String> {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                Err(crate::duck_analysis::ANALYSIS_CANCELLED.into())
+            } else {
+                Ok(())
+            }
+        };
+        let mut cache: std::collections::HashMap<String, Arc<C3Genome>> =
+            std::collections::HashMap::new();
+        let mut load = |id: &str| -> Result<Arc<C3Genome>, String> {
+            check_cancel()?;
+            if let Some(genome) = cache.get(id) {
+                return Ok(Arc::clone(genome));
+            }
+            let genome = Arc::new(store::load_genome(dir, id)?);
+            cache.insert(id.to_owned(), Arc::clone(&genome));
+            Ok(genome)
+        };
+        let mut population = Vec::with_capacity(state.population.len());
+        for (rank, id) in state.population.iter().enumerate() {
+            population.push(PopulationMember {
+                rank,
+                genome: load(id)?,
+                training_fitness: state.fitness.get(rank).copied(),
+            });
+        }
+        let mut archive_entries: Vec<Champion> = state.archive().to_vec();
+        archive_entries.sort_by(|a, b| {
+            a.generation
+                .cmp(&b.generation)
+                .then_with(|| a.genome.cmp(&b.genome))
+        });
+        let mut archive = Vec::with_capacity(archive_entries.len());
+        for entry in archive_entries {
+            let genome = load(&entry.genome)?;
+            archive.push((entry, genome));
+        }
+        check_cancel()?;
+        let history = state.history(dir)?;
+        let champion = if state.completed > 0 {
+            let entry = history
+                .last()
+                .map(|summary| summary.champion.clone())
+                .or_else(|| archive.last().map(|(c, _)| c.clone()))
+                .ok_or("No champion found in completed run")?;
+            let genome = load(&entry.genome)?;
+            Some((entry, genome))
+        } else {
+            None
+        };
+        Ok(RunSnapshot {
+            directory: dir.to_path_buf(),
+            run_id: state.run_id.clone(),
+            completed: state.completed,
+            effective_config: state.effective_config(),
+            config: state.config,
+            curriculum_tier: state.curriculum_tier,
+            phase: state.phase.phase(),
+            mutation: state.mutation,
+            champion,
+            population,
+            archive,
+            history,
+        })
     }
 
     pub fn run_generation(&mut self) -> Result<Generation, String> {
@@ -773,6 +1025,7 @@ impl Trainer {
         // The kept genomes, and the children that the record replays.
         let replayed = [sample_slot, last_index / cases.len()].map(|i| population[i].clone());
         store::save_population(&self.dir, &[survivors.as_slice(), &replayed].concat())?;
+        let behavior = summarize_generation_behavior(results.iter().map(|r| &r.visit));
         let elapsed_seconds = start.elapsed().as_secs_f64();
         let record = Generation {
             report: GenerationSummary {
@@ -791,6 +1044,7 @@ impl Trainer {
                 episodes_per_second: (tasks.len() + checked) as f64 / elapsed_seconds,
                 curriculum_tier: active_tier,
                 curriculum_graduation,
+                behavior,
             },
             current,
             best,

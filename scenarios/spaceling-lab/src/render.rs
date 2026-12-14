@@ -3,9 +3,12 @@ use engine_common::{
     RenderPrimitive, RenderText, Stroke, TextAnchor,
 };
 use engine_core::Vec2;
-use engine_rapier::spaceling::SpacelingBalance;
+use engine_rapier::{
+    spaceling::{SpacelingBalance, grip::MAX_FORCE},
+    world::ColliderId,
+};
 
-use crate::{BUMPS, FIXED_HZ, SpacelingLabState};
+use crate::{BUMPS, FIXED_HZ, SpacelingLabState, WOOD};
 
 const TERRAIN: RenderColor = RenderColor::rgb(0.09, 0.16, 0.23);
 const OUTLINE: RenderColor = RenderColor::rgb(0.28, 0.51, 0.6);
@@ -15,7 +18,7 @@ const CYAN: RenderColor = RenderColor::rgb(0.25, 0.93, 0.8);
 const RED: RenderColor = RenderColor::rgb(1.0, 0.3, 0.3);
 const YELLOW: RenderColor = RenderColor::rgb(1.0, 0.85, 0.3);
 /// World height in view, m: the spaceling is 0.9 m tall.
-const VIEW_HEIGHT: f32 = 12.0;
+const VIEW_HEIGHT: f32 = 8.0;
 /// The suit is drawn on a frame twice the spaceling's size.
 const SUIT_SCALE: f32 = 0.5;
 
@@ -63,6 +66,24 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
         );
     }
 
+    let held = state.grip();
+    let target = if held.is_none() { state.target() } else { None };
+    let selected = held
+        .map(|grip| grip.collider)
+        .or_else(|| target.map(|(id, _)| id));
+    let label = draw_wood(&mut frame, state, selected);
+    if let Some((_, position)) = target {
+        frame.push_primitive(
+            5,
+            RenderPrimitive::Circle(RenderCircle {
+                center: point(position),
+                radius: 0.075,
+                fill: None,
+                stroke: Some(Stroke::new(YELLOW, 1.5)),
+            }),
+        );
+    }
+
     let local =
         |x, y| center + (Vec2::new(x, y) * SUIT_SCALE).rotate_radians(spaceling.motion.angle);
     let suit = match spaceling.balance {
@@ -92,13 +113,21 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
             LIGHT,
             0.13 * SUIT_SCALE,
         );
-        limb(
-            &mut frame,
-            local(side * 0.22, 0.32),
-            local(side * 0.36 - swing * 0.12, -0.1),
-            suit,
-            0.12 * SUIT_SCALE,
-        );
+        let shoulder = local(side * 0.22, 0.32);
+        if let Some(grip) = held.filter(|grip| grip.side == side) {
+            let elbow = shoulder.midpoint(grip.point) + local(0.0, -0.14) - center;
+            limb(&mut frame, shoulder, elbow, suit, 0.07);
+            limb(&mut frame, elbow, grip.point, LIGHT, 0.06);
+            circle(&mut frame, 5, grip.point, 0.065, YELLOW);
+        } else {
+            limb(
+                &mut frame,
+                shoulder,
+                local(side * 0.36 - swing * 0.12, -0.1),
+                suit,
+                0.12 * SUIT_SCALE,
+            );
+        }
     }
     frame.push_primitive(
         2,
@@ -131,7 +160,7 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
         );
     }
     if state.gravity.length_squared() > 0.001 {
-        let start = center + Vec2::new(0.65, 0.3);
+        let start = local(-state.facing * 1.3, 0.6);
         let end = start + state.gravity.normalized() * 0.55;
         line(&mut frame, 5, start, end, SUIT, 1.5);
         circle(&mut frame, 5, end, 0.035, SUIT);
@@ -153,25 +182,45 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
 
     text(
         &mut frame,
-        center + Vec2::new(0.0, 5.25),
+        center + Vec2::new(0.0, 3.50),
         "SPACELING LAB",
         LIGHT,
         20.0,
     );
     text(
         &mut frame,
-        center + Vec2::new(0.0, 4.8),
+        center + Vec2::new(0.0, 3.18),
         "D-pad / A,D / arrows: walk    A / Space: jump or get up",
         LIGHT,
         14.0,
     );
     text(
         &mut frame,
-        center + Vec2::new(0.0, 4.4),
+        center + Vec2::new(0.0, 2.94),
         "B / X: test shove    Start / Esc: pause    R: restart",
         LIGHT,
         14.0,
     );
+    let prompt = if spaceling.needs_get_up() {
+        "A / Space to get up when settled".to_owned()
+    } else if let Some(grip) = held {
+        format!(
+            "{label}    Pull {:.2} / {MAX_FORCE:.1} kN    Down / S to release",
+            grip.force
+        )
+    } else if target.is_some() {
+        format!("{label}    Down / S to grip")
+    } else {
+        "Face wood or a slope and tap Down / S to grip".to_owned()
+    };
+    text(
+        &mut frame,
+        center + Vec2::new(0.0, 2.46),
+        format!("{prompt}    Slips {}", state.slips),
+        YELLOW,
+        16.0,
+    );
+
     let balance = match spaceling.balance {
         SpacelingBalance::Balanced => "BALANCED",
         SpacelingBalance::KnockedDown => "KNOCKED DOWN",
@@ -179,7 +228,7 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
     };
     text(
         &mut frame,
-        center + Vec2::new(0.0, -4.15),
+        center + Vec2::new(0.0, -2.80),
         format!(
             "{balance}    recovery {:.0}%    knockdowns {}    recoveries {}    shoves {}",
             spaceling.recovery_progress * 100.0,
@@ -207,7 +256,7 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
     );
     text(
         &mut frame,
-        center + Vec2::new(0.0, -4.65),
+        center + Vec2::new(0.0, -3.10),
         format!(
             "{status}    support {support}    contacts {}    relative speed {:+.2}",
             spaceling.contacts, spaceling.relative_speed,
@@ -222,7 +271,7 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
     };
     text(
         &mut frame,
-        center + Vec2::new(0.0, -5.15),
+        center + Vec2::new(0.0, -3.40),
         format!(
             "gravity {:.1}    jumps {}    landings {}    air {:.2}s    planet {:.3} rad/s",
             state.gravity.length(),
@@ -235,6 +284,63 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
         14.0,
     );
     frame
+}
+
+fn draw_wood(
+    frame: &mut RenderFrame,
+    state: &SpacelingLabState,
+    selected: Option<ColliderId>,
+) -> String {
+    let mut label = String::new();
+    if selected.is_some_and(|id| id.entity == crate::PLANET_ID) {
+        label.push_str("Slope");
+    }
+    for sample in WOOD {
+        let motion = state.physics.motion(sample.body).unwrap();
+        let at = |x, y| {
+            motion.position
+                + Vec2::new(x * sample.half.x, y * sample.half.y).rotate_radians(motion.angle)
+        };
+        let highlight = selected.is_some_and(|id| id.entity == sample.body.entity);
+        if highlight {
+            let kg = state.physics.body_mass(sample.body).unwrap() * 1000.0;
+            label = format!("{}  {kg:.1} kg", sample.name);
+        }
+        let points = if sample.rounded {
+            // Two semicircles around the same endpoints as the capsule.
+            [1.0, -1.0]
+                .into_iter()
+                .flat_map(|side| {
+                    (0..=6).map(move |i| {
+                        let angle = (i as f32 - 3.0) * std::f32::consts::PI / 6.0;
+                        let x = 1.0 + (angle.cos() - 1.0) * sample.half.y / sample.half.x;
+                        point(at(x * side, angle.sin() * side))
+                    })
+                })
+                .collect()
+        } else {
+            [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)]
+                .map(|(x, y)| point(at(x, y)))
+                .to_vec()
+        };
+        frame.push_primitive(
+            -4,
+            RenderPrimitive::Polygon(RenderPolygon {
+                points,
+                fill: Some(Fill::new(RenderColor::rgb(0.55, 0.29, 0.16))),
+                stroke: Some(Stroke::new(
+                    if highlight { YELLOW } else { SUIT },
+                    if highlight { 2.0 } else { 1.0 },
+                )),
+            }),
+        );
+        let grain = RenderColor::rgb(0.91, 0.60, 0.32);
+        for (x, y, end) in [(-0.9, 0.42, 0.20), (-0.25, -0.36, 0.85)] {
+            line(frame, -3, at(x, y), at(end, y), grain, 1.3);
+        }
+        circle(frame, -3, at(0.46, 0.32), sample.half.y * 0.22, grain);
+    }
+    label
 }
 
 fn point(value: Vec2) -> RenderPoint {

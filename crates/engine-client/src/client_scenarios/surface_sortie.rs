@@ -831,54 +831,7 @@ impl ClientScenario for SurfaceSortieClientScenario {
         result
     }
     fn map_input(&self, input: &mut ClientInput, _benchmark: bool) -> Vec<Action> {
-        let mut actions = Vec::with_capacity(self.state.player_count());
-        for player in 0..self.state.player_count() {
-            let owner = PlayerId::from_index(player).expect("bounded player seat");
-            let in_tank = matches!(self.state.location(player), PilotLocation::InTank(_));
-            let pilot = input.surface_pilot_input(player, in_tank);
-            actions.push(pilot.encode(owner));
-            if in_tank {
-                actions.push(input.surface_tank_input(player, pilot).encode(owner));
-            }
-        }
-        if self.state.has_material_ground() {
-            for player in 0..self.state.player_count() {
-                let (aim, held, cycle) = input.surface_mining_input(player);
-                if self.state.combat_enabled() {
-                    actions.push(
-                        SurfaceWeaponAction {
-                            laser: held,
-                            cannon: input.surface_impact_held(player),
-                        }
-                        .encode(PlayerId::from_index(player).expect("bounded seat")),
-                    );
-                } else {
-                    actions.push(
-                        SurfaceImpactAction {
-                            held: input.surface_impact_held(player),
-                            kind: if input.surface_wings_held(player) {
-                                ImpactKind::Heavy
-                            } else {
-                                ImpactKind::Light
-                            },
-                            oblique: false,
-                        }
-                        .encode(PlayerId::from_index(player).expect("bounded seat")),
-                    );
-                }
-                actions.push(
-                    SurfaceWingAction {
-                        closed: input.surface_wings_held(player),
-                    }
-                    .encode(PlayerId::from_index(player).expect("bounded seat")),
-                );
-                actions.push(
-                    SurfaceMiningAction { aim, held, cycle }
-                        .encode(PlayerId::from_index(player).expect("bounded seat")),
-                );
-            }
-        }
-        actions
+        self.controls().actions(input, &self.in_tank())
     }
     fn render_frames(&self, _renderer: RenderBackend, viewport: Viewport) -> Vec<RenderFrame> {
         self.frames_for_view(viewport, true)
@@ -939,6 +892,21 @@ impl SurfaceSortieClientScenario {
         }
     }
 
+    fn controls(&self) -> SortieControls {
+        SortieControls {
+            players: self.state.player_count(),
+            material_ground: self.state.has_material_ground(),
+            combat: self.state.combat_enabled(),
+        }
+    }
+
+    fn in_tank(&self) -> [bool; 2] {
+        std::array::from_fn(|player| {
+            player < self.state.player_count()
+                && matches!(self.state.location(player), PilotLocation::InTank(_))
+        })
+    }
+
     fn frames_for_view(&self, viewport: Viewport, cull: bool) -> Vec<RenderFrame> {
         self.frames_with_storage(viewport, cull, None)
     }
@@ -994,6 +962,69 @@ impl SurfaceSortieClientScenario {
     }
 }
 
+/// The controls a sortie reads for each update. The layout is fixed when it
+/// starts; per-seat tank occupancy is passed from the latest state so input
+/// can be mapped away from the sortie's state.
+#[derive(Clone, Copy)]
+struct SortieControls {
+    players: usize,
+    material_ground: bool,
+    combat: bool,
+}
+
+impl SortieControls {
+    /// The state of every seat's controls now, as one update's actions.
+    fn actions(self, input: &ClientInput, in_tank: &[bool]) -> Vec<Action> {
+        let mut actions = Vec::with_capacity(self.players);
+        for player in 0..self.players {
+            let owner = PlayerId::from_index(player).expect("bounded player seat");
+            let player_in_tank = in_tank.get(player).copied().unwrap_or(false);
+            let pilot = input.surface_pilot_input(player, player_in_tank);
+            actions.push(pilot.encode(owner));
+            if player_in_tank {
+                actions.push(input.surface_tank_input(player, pilot).encode(owner));
+            }
+        }
+        if self.material_ground {
+            for player in 0..self.players {
+                let (aim, held, cycle) = input.surface_mining_input(player);
+                if self.combat {
+                    actions.push(
+                        SurfaceWeaponAction {
+                            laser: held,
+                            cannon: input.surface_impact_held(player),
+                        }
+                        .encode(PlayerId::from_index(player).expect("bounded seat")),
+                    );
+                } else {
+                    actions.push(
+                        SurfaceImpactAction {
+                            held: input.surface_impact_held(player),
+                            kind: if input.surface_wings_held(player) {
+                                ImpactKind::Heavy
+                            } else {
+                                ImpactKind::Light
+                            },
+                            oblique: false,
+                        }
+                        .encode(PlayerId::from_index(player).expect("bounded seat")),
+                    );
+                }
+                actions.push(
+                    SurfaceWingAction {
+                        closed: input.surface_wings_held(player),
+                    }
+                    .encode(PlayerId::from_index(player).expect("bounded seat")),
+                );
+                actions.push(
+                    SurfaceMiningAction { aim, held, cycle }
+                        .encode(PlayerId::from_index(player).expect("bounded seat")),
+                );
+            }
+        }
+        actions
+    }
+}
 #[cfg(test)]
 mod culling_tests;
 
