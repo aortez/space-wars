@@ -42,6 +42,7 @@ fn readout(player: usize) -> PlayerHud {
             expenses: Default::default(),
         }),
         production: None,
+        production_detail: None,
         prompt: (player == 0).then(|| HudPrompt {
             title: "Rebuild blocked".into(),
             detail: "Move to clear ground".into(),
@@ -88,6 +89,49 @@ fn instruments_mirror_beside_the_radars_and_leave_the_center_clear() {
                 } else {
                     assert!(layout.vitals.x + layout.vitals.width < layout.radar.x);
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn controller_and_outpost_labels_have_separate_rows_on_both_sides() {
+    for viewport in [
+        Viewport::new(1024., 768.),
+        Viewport::new(800., 480.),
+        Viewport::new(480., 800.),
+    ] {
+        let mut players = [readout(0), readout(1)];
+        players[0].production = Some("T2 50% · paid 50M 25E".into());
+        players[0].production_detail = Some("P1 · armor 100%".into());
+        let mut frames = vec![RenderFrame::default(); 4];
+        frames.push(compose(&players, None, viewport));
+        for (seat, name) in ["Human", "Learned flight bot v1"].into_iter().enumerate() {
+            append_controller_identity(&mut frames, viewport, seat, name);
+            let v = player_hud_layout(viewport.split_horizontally(2)[seat], seat).vitals;
+            let mut rows: Vec<_> = frames[4]
+                .layers
+                .iter()
+                .flat_map(|l| &l.primitives)
+                .filter_map(|p| match p {
+                    RenderPrimitive::Text(t)
+                        if t.color != SHADOW && t.position.x == v.x && -t.position.y < v.y =>
+                    {
+                        Some(t)
+                    }
+                    _ => None,
+                })
+                .collect();
+            rows.sort_by(|a, b| a.position.y.total_cmp(&b.position.y));
+            assert_eq!(rows.len(), if seat == 0 { 7 } else { 5 });
+            assert_eq!(rows[0].text, name);
+            for pair in rows.windows(2) {
+                assert!(
+                    pair[1].position.y - pair[0].position.y >= pair[1].size + 2.,
+                    "{} and {} overlap",
+                    pair[0].text,
+                    pair[1].text
+                );
             }
         }
     }
@@ -394,47 +438,44 @@ fn hud_visual_fixture_captures_production_ui_at_device_sizes() {
 }
 
 /// A separate two-seat match with the entrance in view even in portrait.
-/// The pilot disembarks normally. This fixture opts into paid production.
+/// Ordinary match production runs without a build action from the pilot.
 fn assembly_pictures(mut picture: impl FnMut(&str, &dyn crate::client_scenarios::ClientScenario)) {
-    use crate::{client_scenarios::ClientScenario, host::RenderBackend};
+    use super::super::mission::base_trip::{keyboard, pause, start, state};
+    use crate::{
+        client_scenarios::ClientScenario, host::RenderBackend,
+        input::GameKey::P1Reverse as Transfer,
+    };
+    use engine_common::{DirtMode, Settings};
     use scenario_spacewars::{
-        PlayerId,
-        surface_sortie::{
-            LandingPhase, PilotLocation, SurfaceSortieAction, SurfaceSortieScenario, TankProduction,
-        },
+        surface_sortie::{LandingPhase, PilotLocation, TankProduction, TankRecipe},
         tanks::TankPhase,
     };
-    use std::time::Duration;
-    let dt = Duration::from_nanos(16_666_667);
-    let mut state = SurfaceSortieScenario::init_material_match(36);
-    state.enable_dirt_mode(engine_common::DirtMode::Round);
-    assert!(state.tank_production(0).is_none());
-    state.enable_tank_production(Default::default());
-    let mut client = super::super::SurfaceSortieClientScenario::new(state);
+    let mut settings = Settings::default();
+    settings.material_combat.loose_dirt = true;
+    settings.material_combat.dirt_mode = DirtMode::Round;
+    let client = &mut *start(36, &settings);
+    let mut hold = keyboard();
+    let initial = state(client).tank_production(0).unwrap();
+    assert!(matches!(initial, TankProduction::Waiting { .. }));
+    let pilot = state(client).observation(0).spaceling;
     let mut exited = false;
     let mut saving = false;
     for _ in 0..6000 {
-        let exit = !exited && client.state.observation(0).landing.phase == LandingPhase::Landed;
+        let exit = !exited && state(client).observation(0).landing.phase == LandingPhase::Landed;
         exited |= exit;
-        let action = SurfaceSortieAction {
-            interact_held: exit,
-            ..Default::default()
-        };
-        client.step(&[action.encode(PlayerId::PLAYER_1)], dt);
-        let production = client.state.tank_production(0).unwrap();
+        hold(client, 1, if exit { &[Transfer] } else { &[] });
+        let production = state(client).tank_production(0).unwrap();
         if !saving
-            && client
-                .state
+            && state(client)
                 .base_project(0)
                 .unwrap()
                 .stores
                 .is_some_and(|s| s.minerals.amount >= 42.)
         {
-            assert_eq!(
-                client.state.player_hud(0).production.as_deref(),
-                Some("Tank · 8 minerals short")
-            );
-            picture("tank-saving", &client);
+            let hud = state(client).player_hud(0);
+            assert_eq!(hud.production.as_deref(), Some("Tank · 8 minerals short"));
+            assert_eq!(hud.production_detail.as_deref(), Some("Cost 50M 25E · 20s"));
+            picture("tank-saving", client);
             saving = true;
         }
         if production.occupant().is_some() {
@@ -442,61 +483,84 @@ fn assembly_pictures(mut picture: impl FnMut(&str, &dyn crate::client_scenarios:
         }
     }
     assert!(saving);
-    let job = client.state.tank_production(0).unwrap().occupant().unwrap();
+    let job = state(client)
+        .tank_production(0)
+        .unwrap()
+        .occupant()
+        .unwrap();
+    assert_eq!(job.recipe, TankRecipe::default());
     let id = job.id;
-    let mut capture = |name, client: &super::super::SurfaceSortieClientScenario| {
+    let mut capture = |name, client: &dyn ClientScenario| {
         let portrait = Viewport::new(480., 800.);
         let camera = client.render_frames(RenderBackend::Raster, portrait)[0].camera;
-        let chassis = client.state.tank_snapshot(id).unwrap().assembly.chassis;
+        let chassis = state(client).tank_snapshot(id).unwrap().assembly.chassis;
+        let hud = state(client).player_hud(0);
+        assert_eq!(hud.production_detail.as_deref(), Some("P1 · armor 100%"));
+        let paid = hud.stores.unwrap().expenses;
+        assert_eq!((paid.tank_minerals, paid.tank_energy), (50., 25.));
+        assert_eq!(state(client).observation(0).spaceling, pilot);
         // Leave 3.5 m either side for the wheels and the completed barrel.
         let edge = camera.visible_width(0.5 * portrait.width / portrait.height) * 0.5;
         assert!((chassis.position.x - camera.center.x).abs() + 3.5 < edge);
         picture(name, client);
     };
-    for _ in 0..12 {
-        client.step(&[], dt);
-    }
-    capture("tank-frame", &client);
+    hold(client, 12, &[]);
+    capture("tank-frame", client);
     let mut halfway = false;
     for _ in 0..1800 {
-        client.step(&[], dt);
-        match client.state.tank_snapshot(id).unwrap().phase {
+        hold(client, 1, &[]);
+        match state(client).tank_snapshot(id).unwrap().phase {
             TankPhase::Assembling(build) if !halfway && build.progress() >= 0.5 => {
                 halfway = true;
-                capture("tank-half", &client);
+                pause(client);
+                capture("tank-half", client);
             }
             TankPhase::Operational { .. } => {
                 assert!(halfway);
                 assert_eq!(
-                    client.state.tank_production(0),
+                    state(client).tank_production(0),
                     Some(TankProduction::Assigned {
                         job,
                         owner: job.payer
                     })
                 );
-                capture("tank-active", &client);
+                assert!(
+                    state(client)
+                        .player_hud(0)
+                        .production
+                        .unwrap()
+                        .ends_with("guarding")
+                );
+                capture("tank-active", client);
                 // The same hatch is now usable. A change of driver leaves
                 // the tank assigned to its outpost and the receipt intact.
-                let board = SurfaceSortieAction {
-                    interact_held: true,
-                    ..Default::default()
-                };
-                client.step(&[board.encode(PlayerId::PLAYER_1)], dt);
+                hold(client, 1, &[Transfer]);
                 for _ in 0..120 {
-                    if client.state.location(0) == PilotLocation::InTank(id) {
+                    if state(client).location(0) == PilotLocation::InTank(id) {
                         break;
                     }
-                    client.step(&[], dt);
+                    hold(client, 1, &[]);
                 }
-                assert_eq!(client.state.location(0), PilotLocation::InTank(id));
+                assert_eq!(state(client).location(0), PilotLocation::InTank(id));
                 assert_eq!(
-                    client.state.tank_production(0),
+                    state(client).tank_production(0),
                     Some(TankProduction::Assigned {
                         job,
                         owner: job.payer
                     })
                 );
-                capture("tank-boarded", &client);
+                assert!(
+                    state(client)
+                        .player_hud(0)
+                        .production
+                        .unwrap()
+                        .ends_with("piloted")
+                );
+                capture("tank-boarded", client);
+                let fresh = start(36, &settings);
+                assert_eq!(state(&*fresh).tank_production(0), Some(initial));
+                assert!(state(&*fresh).tank_snapshot(id).is_none());
+                assert!(state(&*fresh).base_project(0).unwrap().stores.is_none());
                 return;
             }
             _ => {}
@@ -504,6 +568,6 @@ fn assembly_pictures(mut picture: impl FnMut(&str, &dyn crate::client_scenarios:
     }
     panic!(
         "assembly did not finish: {:?}",
-        client.state.tank_snapshot(id).unwrap().phase
+        state(client).tank_snapshot(id).unwrap().phase
     );
 }

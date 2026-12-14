@@ -224,7 +224,7 @@ fn capacity_is_checked_before_search_and_a_reserved_chassis_can_finish_at_the_li
 fn adjacent_tank_site_survey() {
     for seed in [2, 42, 7, 1, 13, 31, 17, 11] {
         for mode in [DirtMode::Round, DirtMode::Angular] {
-            let mut s = SurfaceSortieScenario::init_material_match(seed);
+            let mut s = match_without_production(seed);
             s.enable_dirt_mode(mode);
             let mut exited = false;
             let mut ids = [None; 2];

@@ -47,7 +47,8 @@ pub(crate) const MATCH_REGISTRATION: ScenarioRegistration = ScenarioRegistration
         "PageDown cruise/size, End laser/mine, Home missile.\n",
         "Land on both feet. Exit and stand 3s to claim or 8s to rebuild on owned ground.\n",
         "Opposing surface forces block claims. Flying ships do not.\n",
-        "A claim starts a 30s build on stable ground. Walk in to heal for 1 energy per HP.\n",
+        "Bases take 30s on stable ground. Walk in to heal for 1 energy per HP.\n",
+        "Bases heal first, then build one tank for 50 minerals and 25 energy (20s).\n",
         "Hulls protect pilots. A broken pod releases its pilot. Boarding never heals.\n",
         "Ship ejection grants 3s protection. Pilot death ends the round."
     ),

@@ -166,7 +166,7 @@ fn the_wreck_and_an_occupied_opposite_door_block_repurchase_until_a_site_clears(
         }
     );
     idle(&mut s, 1);
-    waiting(&s, TankWait::Site);
+    waiting(&s, TankWait::Occupied);
     let attempt = s.tank_search(0).unwrap();
     assert_eq!(attempt.tick, s.tick());
     assert_eq!(attempt.candidates, TANK_CANDIDATES);

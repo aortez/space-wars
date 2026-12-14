@@ -54,6 +54,12 @@ fn only_a_committed_claim_gets_the_damaged_build_and_its_paid_progress() {
         idle(&mut s, 30);
         let damaged = s.tank_snapshot(id).unwrap();
         assert!(damaged.health < health);
+        let armor = (100. * damaged.health / crate::tanks::TANK_HEALTH).ceil();
+        assert!(armor < 100.);
+        assert_eq!(
+            s.player_hud(other.index()).production_detail,
+            Some(format!("Neutral · armor {armor:.0}%"))
+        );
         assert_ne!(damaged.assembly, pose);
         assert_eq!(damaged.allegiance, Allegiance::Player(owner));
         assert_eq!(status(&s), neutral);
@@ -82,6 +88,10 @@ fn only_a_committed_claim_gets_the_damaged_build_and_its_paid_progress() {
         assert_eq!(current.assembly, control.assembly);
         assert_eq!(current.last_damage, control.last_damage);
         assert_eq!(current.health, damaged.health);
+        assert_eq!(
+            s.player_hud(other.index()).production_detail,
+            Some(format!("P{} · armor {armor:.0}%", other.index() + 1))
+        );
         assert_eq!(s.world.tank_bodies(id), bodies);
         assert_eq!(
             status(&s),
