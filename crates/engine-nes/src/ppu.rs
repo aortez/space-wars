@@ -248,7 +248,11 @@ impl Ppu {
         }
     }
 
-    pub(crate) fn copy_emulated_state_from(&mut self, source: &Self) {
+    pub(crate) fn set_video_output(&mut self, video_output: VideoOutput) {
+        self.video_output = video_output;
+    }
+
+    pub(crate) fn copy_emulated_state_from(&mut self, source: &Self, include_framebuffer: bool) {
         debug_assert_eq!(
             self.observe_mapper_ppu_addresses,
             source.observe_mapper_ppu_addresses
@@ -279,7 +283,9 @@ impl Ppu {
             .copy_from_slice(&source.scanline_sprite_pixels[..]);
         self.scanline_has_sprites = source.scanline_has_sprites;
         self.scanline_has_sprite_zero = source.scanline_has_sprite_zero;
-        self.framebuffer.copy_from_slice(&source.framebuffer[..]);
+        if include_framebuffer {
+            self.framebuffer.copy_from_slice(&source.framebuffer[..]);
+        }
         self.frame_id = source.frame_id;
         self.scanline = source.scanline;
         self.dot = source.dot;

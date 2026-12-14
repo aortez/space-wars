@@ -1,10 +1,10 @@
 use std::fmt;
 
 use crate::{
-    Apu, BusAccess, BusAccessKind, BusSnapshot, Cartridge, CartridgeError, CartridgeIdentity,
-    CartridgeImage, ControllerButtons, Cpu, CpuBus, CpuSnapshot, DmcDmaKind, DmcDmaRequest,
-    FRAME_PIXELS, InstructionTrace, MachineConfig, MachineError, NesBus, OamDmaAlignment, Ppu,
-    PpuSnapshot, RamInit, Region, StateError,
+    Apu, AudioOutput, BusAccess, BusAccessKind, BusSnapshot, Cartridge, CartridgeError,
+    CartridgeIdentity, CartridgeImage, ControllerButtons, Cpu, CpuBus, CpuSnapshot, DmcDmaKind,
+    DmcDmaRequest, FRAME_PIXELS, InstructionTrace, MachineConfig, MachineError, NesBus,
+    OamDmaAlignment, Ppu, PpuSnapshot, RamInit, Region, StateError, VideoOutput,
     state_codec::{StateHasher, StateReader, StateSink, fnv1a64},
 };
 
@@ -138,6 +138,36 @@ impl MachineCheckpoint {
 
     pub fn state_hash(&self) -> StateHash {
         self.state_hash
+    }
+}
+
+/// Reusable allocation-free rollback snapshot of authoritative hardware state.
+/// Presentation buffers (framebuffer and per-frame audio samples) are omitted
+/// because rollback replays headlessly and re-renders the present frame.
+#[derive(Clone, Debug)]
+pub struct RollbackSlot {
+    machine: NesMachine,
+}
+
+impl RollbackSlot {
+    pub fn cartridge_identity(&self) -> CartridgeIdentity {
+        self.machine.bus.cartridge().image().identity()
+    }
+
+    pub fn frame_id(&self) -> u64 {
+        self.machine.ppu().frame_id()
+    }
+
+    pub fn state_hash(&self) -> StateHash {
+        self.machine.state_hash()
+    }
+
+    pub fn save_state(&self) -> Vec<u8> {
+        self.machine.save_state()
+    }
+
+    pub fn copy_from(&mut self, source: &Self) -> Result<(), StateError> {
+        source.machine.copy_into_machine(&mut self.machine, false)
     }
 }
 
@@ -376,29 +406,63 @@ impl NesMachine {
         }
     }
 
+    /// Allocates one reusable rollback slot sized for this cartridge.
+    pub fn rollback_slot(&self) -> RollbackSlot {
+        let mut machine = self.clone();
+        machine.config.video = VideoOutput::Disabled;
+        machine.config.audio = AudioOutput::Disabled;
+        machine
+            .bus
+            .ppu_mut()
+            .set_video_output(VideoOutput::Disabled);
+        machine
+            .bus
+            .apu_mut()
+            .set_audio_output(AudioOutput::Disabled);
+        RollbackSlot { machine }
+    }
+
+    /// Copies authoritative hardware state into a pre-allocated rollback slot
+    /// without allocating or hashing.
+    pub fn save_rollback_into(&self, slot: &mut RollbackSlot) -> Result<(), StateError> {
+        self.copy_into_machine(&mut slot.machine, false)
+    }
+
+    /// Restores authoritative hardware state from a rollback slot in place,
+    /// retaining host output policy and APU high-pass filter continuity.
+    pub fn restore_rollback(&mut self, slot: &RollbackSlot) -> Result<(), StateError> {
+        slot.machine.copy_into_machine(self, false)
+    }
+
     /// Restores same-build rollback state while retaining the target machine's
     /// video/audio output policy. A cartridge mismatch leaves `self` untouched.
     pub fn restore(&mut self, checkpoint: &MachineCheckpoint) -> Result<(), StateError> {
-        let expected = self.cartridge_identity();
-        let actual = checkpoint.cartridge_identity();
-        if self.bus.cartridge().image() != checkpoint.machine.bus.cartridge().image() {
+        checkpoint.machine.copy_into_machine(self, true)
+    }
+
+    fn copy_into_machine(&self, target: &mut Self, include_output: bool) -> Result<(), StateError> {
+        let expected = target.cartridge_identity();
+        let actual = self.cartridge_identity();
+        if target.bus.cartridge().image() != self.bus.cartridge().image() {
             return Err(StateError::CartridgeMismatch { expected, actual });
         }
 
-        let video = self.config.video;
-        let audio = self.config.audio;
+        let video = target.config.video;
+        let audio = target.config.audio;
         // Copy fixed-size hardware buffers in place so frequent rollback
-        // restores remain allocation-free after construction.
-        self.cpu = checkpoint.machine.cpu.clone();
-        self.bus.copy_emulated_state_from(&checkpoint.machine.bus);
-        self.config = checkpoint.machine.config;
-        self.cpu_slots = checkpoint.machine.cpu_slots;
-        self.apu_irq_line_sample = checkpoint.machine.apu_irq_line_sample;
-        self.oam_dma = checkpoint.machine.oam_dma;
-        self.dmc_dma = checkpoint.machine.dmc_dma;
-        self.last_applied_input = checkpoint.machine.last_applied_input;
-        self.config.video = video;
-        self.config.audio = audio;
+        // snapshots and restores remain allocation-free after construction.
+        target.cpu = self.cpu.clone();
+        target
+            .bus
+            .copy_emulated_state_from(&self.bus, include_output);
+        target.config = self.config;
+        target.cpu_slots = self.cpu_slots;
+        target.apu_irq_line_sample = self.apu_irq_line_sample;
+        target.oam_dma = self.oam_dma;
+        target.dmc_dma = self.dmc_dma;
+        target.last_applied_input = self.last_applied_input;
+        target.config.video = video;
+        target.config.audio = audio;
         Ok(())
     }
 
@@ -496,6 +560,20 @@ impl NesMachine {
     ) -> Result<FrameResult<'_>, MachineError> {
         let sequence_id = self.last_applied_input.sequence_id.wrapping_add(1);
         self.run_frame_with_input(FrameInput::new(sequence_id, controllers))
+    }
+
+    /// Runs one frame with video and audio output disabled so rollback replay
+    /// skips pixel rendering and sample mixing while preserving exact hardware
+    /// state and restoring the machine's output policy afterward.
+    pub fn run_frame_headless(&mut self, input: FrameInput) -> Result<FrameTiming, MachineError> {
+        let video = self.config.video;
+        let audio = self.config.audio;
+        self.bus.ppu_mut().set_video_output(VideoOutput::Disabled);
+        self.bus.apu_mut().set_audio_output(AudioOutput::Disabled);
+        let result = self.run_frame_with_input(input).map(|frame| frame.timing);
+        self.bus.ppu_mut().set_video_output(video);
+        self.bus.apu_mut().set_audio_output(audio);
+        result
     }
 
     /// Applies one caller-identified input snapshot and advances one completed
@@ -1586,5 +1664,77 @@ mod tests {
                 assert!(fast.bus().ram()[0x21] >= 1, "{label} IRQ did not fire");
             }
         }
+    }
+
+    #[test]
+    fn rollback_slot_and_headless_replay_match_uninterrupted_execution() {
+        let mut rom = NromBuilder::new_32k();
+        // Reads controller 1 & 2 once per NMI and mixes them into RAM and PPU palette.
+        rom.write(
+            0x8000,
+            &[
+                0xa9, 0x0f, 0x8d, 0x15, 0x40, // enable Pulse/Tri/Noise
+                0xa9, 0x9f, 0x8d, 0x00, 0x40, // Pulse 1 vol
+                0xa9, 0x40, 0x8d, 0x02, 0x40, // Pulse 1 period
+                0xa9, 0x18, 0x8d, 0x03, 0x40, // Pulse 1 len
+                0xa9, 0x80, 0x8d, 0x00, 0x20, // PPUCTRL NMI
+                0xa9, 0x1e, 0x8d, 0x01, 0x20, // PPUMASK render
+                0x4c, 0x1e, 0x80, // JMP spin
+            ],
+        );
+        rom.write(
+            0x9000,
+            &[
+                0xa9, 0x01, 0x8d, 0x16, 0x40, // strobe high
+                0xa9, 0x00, 0x8d, 0x16, 0x40, // strobe low
+                0xad, 0x16, 0x40, 0x18, 0x65, 0x10, 0x85, 0x10, // accumulate P1
+                0xad, 0x17, 0x40, 0x18, 0x65, 0x11, 0x85, 0x11, // accumulate P2
+                0x40, // RTI
+            ],
+        );
+        rom.set_vectors(0x9000, 0x8000, 0x8000);
+        let bytes = rom.build();
+
+        let real_inputs = [
+            FrameInput::new(1, [ControllerButtons::NONE, ControllerButtons::NONE]),
+            FrameInput::new(2, [ControllerButtons::A, ControllerButtons::NONE]),
+            FrameInput::new(3, [ControllerButtons::A, ControllerButtons::B]),
+            FrameInput::new(4, [ControllerButtons::RIGHT, ControllerButtons::B]),
+            FrameInput::new(5, [ControllerButtons::RIGHT, ControllerButtons::A]),
+        ];
+
+        let mut reference = NesMachine::from_ines(&bytes, MachineConfig::default()).unwrap();
+        let mut rolled = NesMachine::from_ines(&bytes, MachineConfig::default()).unwrap();
+        let mut slot = rolled.rollback_slot();
+
+        for input in real_inputs {
+            reference.run_frame_with_input(input).unwrap();
+        }
+
+        // Run frame 1, snapshot, mispredict frames 2..=4 with wrong P2 input,
+        // then restore, replay 2..=4 headlessly with real inputs, and run frame 5 live.
+        rolled.run_frame_with_input(real_inputs[0]).unwrap();
+        rolled.save_rollback_into(&mut slot).unwrap();
+        assert_eq!(slot.frame_id(), rolled.ppu().frame_id());
+        let saved_from_slot = slot.save_state();
+        let mut loaded = NesMachine::from_ines(&bytes, MachineConfig::default()).unwrap();
+        loaded.load_state(&saved_from_slot).unwrap();
+        assert_eq!(loaded.state_hash(), slot.state_hash());
+
+        for input in &real_inputs[1..4] {
+            let wrong = FrameInput::new(
+                input.sequence_id,
+                [input.controllers[0], ControllerButtons::START],
+            );
+            rolled.run_frame_with_input(wrong).unwrap();
+        }
+        rolled.restore_rollback(&slot).unwrap();
+        for &input in &real_inputs[1..4] {
+            rolled.run_frame_headless(input).unwrap();
+        }
+        let final_frame = rolled.run_frame_with_input(real_inputs[4]).unwrap();
+        assert_eq!(final_frame.video, reference.ppu().framebuffer());
+        assert!(!final_frame.audio_samples.is_empty());
+        assert_eq!(rolled.state_hash(), reference.state_hash());
     }
 }
