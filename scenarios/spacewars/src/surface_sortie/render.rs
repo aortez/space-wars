@@ -134,17 +134,18 @@ pub(super) fn frame_with_storage(
         }
     }
     terrain::render_loose(&mut frame, &state.world, view);
-    if let Some(mining) = &observation.mining {
-        if let Some((start, end)) = mining.beam {
-            line(
-                &mut frame,
-                8,
-                start,
-                end,
-                if mining.held { AMBER } else { CYAN },
-                if mining.held { 2.0 } else { 0.7 },
-            );
-        }
+    if let Some(mining) = &observation.mining
+        && (mining.held || !state.is_grip_trial())
+        && let Some((start, end)) = mining.beam
+    {
+        line(
+            &mut frame,
+            8,
+            start,
+            end,
+            if mining.held { AMBER } else { CYAN },
+            if mining.held { 2.0 } else { 0.7 },
+        );
     }
     for post in &observation.outposts {
         draw_outpost(&mut frame, state, post);
@@ -174,8 +175,13 @@ pub(super) fn frame_with_storage(
             render_tank(&mut frame, &tank, color);
         }
     }
-    for player in 0..state.player_count() {
-        draw_actor(&mut frame, state, player);
+    for seat in 0..state.player_count() {
+        let hand = if seat == player {
+            observation.hand
+        } else {
+            state.hand(seat)
+        };
+        draw_actor(&mut frame, state, seat, hand);
     }
     if state.surface_comparison.is_some() {
         for (&index, terrain) in &state.world.terrain.planets {
@@ -576,6 +582,7 @@ pub(super) fn draw_spaceling(
     facing: f32,
     phase: f32,
     color: RenderColor,
+    hand: Option<SurfaceHand>,
 ) {
     let center = snapshot.motion.position;
     let scale = spaceling_geometry::SCALE;
@@ -600,13 +607,28 @@ pub(super) fn draw_spaceling(
             LIGHT,
             0.13 * scale,
         );
-        limb(
-            frame,
-            local(side * 0.2, 0.3),
-            local(side * 0.36 - swing * 0.12, -0.12),
-            suit,
-            0.12 * scale,
-        );
+        let shoulder = local(side * 0.2, 0.3);
+        if let Some(SurfaceHand::Holding {
+            point, side: held, ..
+        }) = hand
+            && held == side
+        {
+            let elbow = shoulder.midpoint(point) - snapshot.up * (0.14 * scale);
+            limb(frame, shoulder, elbow, suit, 0.12 * scale);
+            limb(frame, elbow, point, LIGHT, 0.12 * scale);
+            circle(frame, 5, point, 0.13 * scale, AMBER);
+        } else {
+            limb(
+                frame,
+                shoulder,
+                local(side * 0.36 - swing * 0.12, -0.12),
+                suit,
+                0.12 * scale,
+            );
+        }
+    }
+    if let Some(SurfaceHand::Reachable { point, .. }) = hand {
+        circle(frame, 5, point, 0.12 * scale, AMBER);
     }
     frame.push_primitive(
         3,
@@ -713,13 +735,26 @@ fn pilot_color(state: &SurfaceSortieState, player: usize) -> RenderColor {
     }
 }
 
-fn draw_actor(frame: &mut RenderFrame, state: &SurfaceSortieState, player: usize) {
+fn draw_actor(
+    frame: &mut RenderFrame,
+    state: &SurfaceSortieState,
+    player: usize,
+    hand: Option<SurfaceHand>,
+) {
     let ship = &state.world.ships[state.pilots[player].vehicle.0];
     let snapshot = state.spaceling_snapshot(player);
     let parked = state.vehicle_settled(player);
     if parked && !ship.dead {
         for (point, up) in state.boarding_access(player).into_iter().flatten() {
-            circle(frame, -1, point + up * 0.12, 0.38, CYAN);
+            if state.is_grip_trial() && snapshot.is_some() {
+                let side = Vec2::new(up.y, -up.x);
+                let tip = point + up * 0.10;
+                for dir in [-1.0, 1.0] {
+                    line(frame, -1, tip, tip + (up + side * dir) * 0.18, CYAN, 3.0);
+                }
+            } else {
+                circle(frame, -1, point + up * 0.12, 0.38, CYAN);
+            }
         }
     }
     if !ship.dead {
@@ -744,6 +779,7 @@ fn draw_actor(frame: &mut RenderFrame, state: &SurfaceSortieState, player: usize
             state.pilots[player].facing,
             state.pilots[player].gait_phase,
             pilot_color(state, player),
+            hand,
         );
         if let Some(pack) = state.pilots[player].body().and_then(|body| body.jetpack()) {
             let position = snapshot.motion.position;

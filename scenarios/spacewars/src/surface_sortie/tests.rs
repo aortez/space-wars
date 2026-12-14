@@ -7,6 +7,7 @@ mod bases;
 mod camera_tests;
 mod compatibility_tests;
 mod flight_tests;
+mod hand;
 mod impact_tests;
 mod landing_gear_tests;
 mod loose_tests;
@@ -342,7 +343,7 @@ fn resized_pilot_physically_fits_a_cockpit_sized_clearance() {
     let mut snapshot = state.spaceling_snapshot(0).unwrap();
     snapshot.motion.position = center;
     snapshot.motion.angle = 0.0;
-    super::render::draw_spaceling(&mut frame, snapshot, 1.0, 0.0, RenderColor::RED);
+    super::render::draw_spaceling(&mut frame, snapshot, 1.0, 0.0, RenderColor::RED, None);
     for primitive in frame.layers.iter().flat_map(|layer| &layer.primitives) {
         match primitive {
             RenderPrimitive::Polygon(polygon) => assert!(

@@ -1,0 +1,373 @@
+//! Drive the same per-seat controls a player or controller can issue.
+use super::*;
+use engine_rapier::spaceling::grip::{GripLoss, GripMotion};
+use engine_rapier::terrain::{GrainShape, LooseTerrainConfig};
+
+fn press(state: &mut SurfaceSortieState, down: bool, walk: f32, interact: bool, ticks: usize) {
+    for _ in 0..ticks {
+        tick(
+            state,
+            SurfaceSortieAction {
+                brake_held: down,
+                horizontal: walk,
+                interact_held: interact,
+                ..Default::default()
+            },
+        );
+    }
+}
+
+#[test]
+fn a_grip_clears_the_near_hatch_and_the_same_walk_with_an_open_hand_does_not() {
+    let mut start = SurfaceSortieScenario::init_grip_trial(42).unwrap();
+    assert_eq!(start.player_hud(0).prompt.unwrap().title, "Hatch blocked");
+    let wood = start.world.terrain.wood.values().next().unwrap();
+    let load = wood.body;
+    let before = start.world.physics.world.joint_count();
+    assert!((start.world.physics.world.body_mass(load).unwrap() - 0.075).abs() < 1e-5);
+    assert!(
+        matches!(start.hand(0), Some(SurfaceHand::Reachable { object, .. }) if object == load.entity.value())
+    );
+    assert_eq!(start.hand(0), start.pilot_observation(0, None).hand);
+    assert_eq!(start.hand(0), start.observation(0).hand);
+    assert!(start.boarding_access(0)[0].is_none());
+    press(&mut start, false, 0., true, 6);
+    idle(&mut start, 72);
+    assert!(start.pilots[0].on_foot());
+
+    for grip in [false, true] {
+        let mut state = start.clone();
+        press(&mut state, grip, 0., false, 6);
+        idle(&mut state, 72);
+        press(&mut state, false, 0.5, false, 34);
+        if grip {
+            assert!(
+                matches!(state.hand(0), Some(SurfaceHand::Holding {
+                object, side: -1., motion: GripMotion::Moving, ..
+            }) if object == load.entity.value()),
+                "{:?}",
+                state.hand(0)
+            );
+            assert!(state.player_hud(0).note.contains("Load moving"));
+            assert_eq!(state.pilots[0].facing, -1.);
+            assert_eq!(state.world.physics.world.joint_count(), before + 1);
+        }
+        idle(&mut state, 30);
+        press(&mut state, grip, 0., false, 6);
+        idle(&mut state, 72);
+        assert_eq!(state.world.physics.world.joint_count(), before);
+        assert_eq!(state.ship_readiness(0) == TransferResult::Ready, grip);
+        assert_eq!(
+            state.player_hud(0).prompt.unwrap().title,
+            if grip {
+                "Ready to board"
+            } else {
+                "Hatch blocked"
+            }
+        );
+        press(&mut state, false, 0., true, 1);
+        assert_eq!(state.pilots[0].aboard_ship(), grip);
+        assert!(state.world.physics.world.contains_body(load));
+        if grip {
+            assert!(state.hand(0).is_none());
+            idle(&mut state, 36);
+            assert_eq!(state.player_hud(0).prompt.unwrap().title, "Pilot aboard");
+            let height = |s: &SurfaceSortieState| {
+                let ship = s.world.physics.ship_body(0);
+                s.world
+                    .physics
+                    .world
+                    .motion(ship)
+                    .unwrap()
+                    .position
+                    .distance_to(s.planet_motion(0).position)
+            };
+            let h = height(&state);
+            for _ in 0..60 {
+                tick(
+                    &mut state,
+                    SurfaceSortieAction {
+                        primary_held: true,
+                        ..Default::default()
+                    },
+                );
+            }
+            assert!(height(&state) > h + 5.);
+            assert!(state.world.physics.world.contains_body(load));
+        }
+    }
+}
+
+#[test]
+fn the_same_beam_works_in_a_match_without_the_practice_mode() {
+    let mut s = SurfaceSortieScenario::init_material_match(42);
+    assert!(s.world.terrain.wood.is_empty());
+    SurfaceSortieScenario::prepare_blocked_hatch(&mut s).unwrap();
+    assert!(!s.is_grip_trial());
+    assert_eq!(s.player_count(), 2);
+    assert!(s.hand(1).is_none());
+    assert_eq!(
+        s.pilot_observation(0, None).transfer,
+        TransferResult::TooFar
+    );
+    press(&mut s, false, 0., true, 1);
+    idle(&mut s, 45);
+    assert!(s.pilots[0].on_foot());
+    press(&mut s, true, 0., false, 1);
+    idle(&mut s, 44);
+    press(&mut s, false, 0.5, false, 37);
+    assert!(matches!(
+        s.hand(0),
+        Some(SurfaceHand::Holding {
+            motion: GripMotion::Moving,
+            ..
+        })
+    ));
+    idle(&mut s, 30);
+    press(&mut s, true, 0., false, 1);
+    idle(&mut s, 59);
+    assert!(s.pilot_observation(0, None).ship_transfer_ready());
+    press(&mut s, false, 0., true, 1);
+    assert!(s.pilots[0].aboard_ship());
+    assert_eq!(s.world.terrain.wood.len(), 1);
+}
+
+#[test]
+fn boarding_lets_go_and_a_held_button_cannot_reach_back_through_the_ship() {
+    let mut state = SurfaceSortieScenario::init_grip_trial(7).unwrap();
+    let before = state.world.physics.world.joint_count();
+    press(&mut state, true, 0., false, 45);
+    press(&mut state, true, 0.5, false, 34);
+    press(&mut state, true, 0., false, 60);
+    assert!(matches!(state.hand(0), Some(SurfaceHand::Holding { .. })));
+    press(&mut state, true, 0., true, 1);
+    assert!(
+        state.pilots[0].aboard_ship(),
+        "{:?}",
+        state.ship_readiness(0)
+    );
+    assert!(state.hand(0).is_none());
+    assert_eq!(state.world.physics.world.joint_count(), before);
+    press(&mut state, true, 0., false, 10);
+    assert!(!state.pilots[0].controls_armed);
+    idle(&mut state, 2);
+    assert!(state.pilots[0].controls_armed);
+    assert!(state.world.physics.world.identity_fault().is_none());
+}
+
+#[test]
+fn a_held_press_never_catches_an_object_that_comes_into_reach_later() {
+    let mut s = SurfaceSortieScenario::init_grip_trial(42).unwrap();
+    press(&mut s, true, 0.1, false, 1);
+    assert_eq!(s.hand(0), Some(SurfaceHand::Missed));
+    press(&mut s, true, -0.1, false, 4);
+    assert!(matches!(s.hand(0), Some(SurfaceHand::Reachable { .. })));
+    idle(&mut s, 2);
+    press(&mut s, true, 0., false, 1);
+    assert!(matches!(s.hand(0), Some(SurfaceHand::Holding { .. })));
+}
+
+// Release one existing cell on an ordinary rotating match planet. Let the
+// material system decide whether and when it can return to the terrain.
+fn excavated(seed: u64, shape: GrainShape) -> SurfaceSortieState {
+    let mut s = SurfaceSortieScenario::init_material_match(seed);
+    s.enable_loose_terrain_with_config(LooseTerrainConfig {
+        shape,
+        ..Default::default()
+    })
+    .unwrap();
+    idle(&mut s, 120);
+    press(&mut s, false, 0., true, 1);
+    idle(&mut s, 65);
+    let (foot, up) = s.boarding_access(0)[0].unwrap();
+    let frame = s.planet_motion(0);
+    let foot = (foot - frame.position).rotate_radians(-frame.angle);
+    let up = up.rotate_radians(-frame.angle);
+    let right = Vec2::new(up.y, -up.x);
+    press(&mut s, false, 1., false, 24);
+    idle(&mut s, 36);
+    let frame = s.planet_motion(0);
+    let pilot = (s.spaceling_snapshot(0).unwrap().motion.position - frame.position)
+        .rotate_radians(-frame.angle);
+    let start = foot + right * ((pilot - foot).dot(right) - 0.94) + up * 2.;
+    let hit = s
+        .world
+        .physics
+        .material_ground_ray(
+            0,
+            frame.position + start.rotate_radians(frame.angle),
+            -up.rotate_radians(frame.angle),
+            5.,
+        )
+        .unwrap();
+    let terrain = &s.world.terrain.planets[&0];
+    let coord = terrain
+        .geometry
+        .contact_cell(
+            &terrain.field,
+            (hit.point - frame.position).rotate_radians(-frame.angle),
+            hit.normal.rotate_radians(-frame.angle),
+        )
+        .unwrap();
+    let cell = terrain.field.cell_center(coord);
+    s.world.queue_fixture_release(0, cell, 0).unwrap();
+    idle(&mut s, 1);
+    for _ in 0..85 {
+        if matches!(s.hand(0), Some(SurfaceHand::Reachable { .. })) && s.pilots[0].facing < 0. {
+            break;
+        }
+        press(&mut s, false, -0.32, false, 1);
+    }
+    assert!(matches!(s.hand(0), Some(SurfaceHand::Reachable { .. })));
+    assert!(s.hand(1).is_none());
+    s
+}
+
+#[test]
+fn a_tonne_of_rock_can_stall_or_leave_the_pilot_without_footing() {
+    for (seed, shape, expected) in [
+        (42, GrainShape::Round, GripMotion::Stalled),
+        (11, GrainShape::Hexagon, GripMotion::Stalled),
+        (25, GrainShape::Round, GripMotion::NeedFooting),
+    ] {
+        let mut s = excavated(seed, shape);
+        let grain = s
+            .world
+            .loose_terrain()
+            .unwrap()
+            .iter()
+            .next()
+            .unwrap()
+            .body();
+        assert_eq!(s.world.physics.world.body_mass(grain), Some(1.0));
+        let before = s.world.physics.world.joint_count();
+        press(&mut s, true, 0., false, 12);
+        press(&mut s, false, 0.5, false, 55);
+        assert!(
+            matches!(s.hand(0), Some(SurfaceHand::Holding { motion, object, .. })
+            if motion == expected && object == grain.entity.value()),
+            "{:?}",
+            s.hand(0)
+        );
+        assert_eq!(s.hand(0), s.pilot_observation(0, None).hand);
+        press(&mut s, true, 0., false, 1);
+        assert!(
+            s.pilots[0]
+                .body()
+                .unwrap()
+                .grip(&s.world.physics.world)
+                .is_none()
+        );
+        assert_eq!(s.world.physics.world.joint_count(), before);
+        s.world
+            .loose_terrain()
+            .unwrap()
+            .audit(&s.world.physics.world)
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_slip_is_visible_and_a_held_button_cannot_automatically_regrip() {
+    let mut state = excavated(1, GrainShape::Round);
+    let before = state.world.physics.world.joint_count();
+    press(&mut state, true, 0., false, 12);
+    press(&mut state, true, 0.5, false, 36);
+    assert_eq!(state.hand(0), Some(SurfaceHand::Lost(GripLoss::Slipped)));
+    assert_eq!(state.world.physics.world.joint_count(), before);
+}
+
+#[test]
+fn a_grip_does_not_prevent_loose_rock_from_settling_back_into_terrain() {
+    let mut state = excavated(31, GrainShape::Round);
+    let before = state.world.physics.world.joint_count();
+    let grain = state
+        .world
+        .loose_terrain()
+        .unwrap()
+        .iter()
+        .next()
+        .unwrap()
+        .body();
+    press(&mut state, true, 0., false, 12);
+    assert!(matches!(state.hand(0), Some(SurfaceHand::Holding { .. })));
+    press(&mut state, false, 0.5, false, 40);
+    assert_eq!(state.hand(0), Some(SurfaceHand::Lost(GripLoss::Removed)));
+    assert!(!state.world.physics.world.contains_body(grain));
+    assert_eq!(state.world.physics.world.joint_count(), before);
+    assert!(state.world.physics.world.identity_fault().is_none());
+    state
+        .world
+        .loose_terrain()
+        .unwrap()
+        .audit(&state.world.physics.world)
+        .unwrap();
+}
+
+#[test]
+fn the_practice_prompt_distinguishes_a_clear_hatch_out_of_reach() {
+    let mut s = SurfaceSortieScenario::init_grip_trial(42).unwrap();
+    press(&mut s, true, 0., false, 6);
+    idle(&mut s, 72);
+    press(&mut s, false, 1., false, 40);
+    idle(&mut s, 30);
+    press(&mut s, true, 0., false, 6);
+    idle(&mut s, 72);
+    assert!(s.boarding_access(0)[0].is_some());
+    assert_eq!(s.ship_readiness(0), TransferResult::TooFar);
+    assert_eq!(s.player_hud(0).prompt.unwrap().title, "Hatch clear");
+}
+
+#[test]
+fn player_two_can_grip_the_southern_crust_only_after_it_breaks_free() {
+    use engine_terrain::{Brush, CellCoord, EditMode, TerrainEdit, TerrainSurface};
+
+    let mut s = SurfaceSortieScenario::init_material_surface(42, 2, TerrainSurface::Interpolated);
+    let second = |s: &mut SurfaceSortieState, interact_held, brake_held| {
+        let input = SurfaceSortieAction {
+            interact_held,
+            brake_held,
+            ..Default::default()
+        };
+        SurfaceSortieScenario::step(
+            s,
+            &[input.encode(PlayerId::PLAYER_2)],
+            Duration::from_nanos(16_666_667),
+        );
+    };
+    idle(&mut s, 120);
+    second(&mut s, true, false);
+    second(&mut s, false, false);
+    idle(&mut s, 64);
+    assert!(s.world.loose_terrain().is_none());
+    assert!(s.spaceling_snapshot(1).unwrap().up.y < -0.9);
+    second(&mut s, false, true);
+    assert_eq!(s.hand(1), Some(SurfaceHand::Missed));
+
+    // On this planet the south pole is on the field's left edge. Cut
+    // behind the pilot's footing, detaching the whole cap in one piece.
+    s.world
+        .queue_planet_edit(
+            0,
+            TerrainEdit {
+                brush: Brush::Capsule {
+                    start: CellCoord::new(4, 0),
+                    end: CellCoord::new(4, 120),
+                    radius: 0,
+                },
+                mode: EditMode::Remove,
+            },
+        )
+        .unwrap();
+    second(&mut s, false, false);
+    let fragment = s.world.terrain_fragments().next().unwrap().assembly.body();
+    assert!(
+        matches!(s.hand(1), Some(SurfaceHand::Reachable { object, .. }) if object == fragment.entity.value())
+    );
+    second(&mut s, false, true);
+    assert!(
+        matches!(s.hand(1), Some(SurfaceHand::Holding { object, .. }) if object == fragment.entity.value())
+    );
+    assert_eq!(s.hand(1), s.pilot_observation(1, None).hand);
+    assert!(s.hand(0).is_none());
+}

@@ -2904,13 +2904,15 @@ fn apply_world_gravity_with_pilots(
         ));
     }
 
-    for (&id, fragment) in &terrain.fragments {
+    for body in terrain
+        .fragments
+        .values()
+        .map(|fragment| fragment.assembly.body())
+        .chain(terrain.wood.values().map(|wood| wood.body))
+    {
         gravity_participants.push(GravityParticipant::target(
-            tagged_gravity_id(GRAVITY_TERRAIN_FRAGMENT_TAG, id),
-            physics
-                .world
-                .center_of_mass(fragment.assembly.body())
-                .expect("fragment mass"),
+            tagged_gravity_id(GRAVITY_TERRAIN_FRAGMENT_TAG, body.entity.value()),
+            physics.world.center_of_mass(body).expect("loose body mass"),
             1.0,
         ));
     }
