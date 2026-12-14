@@ -386,6 +386,16 @@ impl fmt::Debug for CpalAudioOutput {
 
 impl CpalAudioOutput {
     pub fn try_default() -> Result<Self, AudioStartError> {
+        Self::try_open(None)
+    }
+
+    pub fn try_default_with_endpoint(
+        endpoint: RealtimeAudioEndpoint,
+    ) -> Result<Self, AudioStartError> {
+        Self::try_open(Some(endpoint))
+    }
+
+    fn try_open(existing_endpoint: Option<RealtimeAudioEndpoint>) -> Result<Self, AudioStartError> {
         let host = cpal::default_host();
         let device = host
             .default_output_device()
@@ -398,7 +408,8 @@ impl CpalAudioOutput {
         let target_depth = MIN_PRIME_DEPTH_SAMPLES
             .max(requested_buffer_frames.saturating_mul(2))
             .min(AUDIO_RING_CAPACITY_SAMPLES);
-        let endpoint = RealtimeAudioEndpoint::new(target_depth);
+        let endpoint =
+            existing_endpoint.unwrap_or_else(|| RealtimeAudioEndpoint::new(target_depth));
         let (stream, buffer_frames) = match build_stream(
             &device,
             &config,
