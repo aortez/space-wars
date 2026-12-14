@@ -132,8 +132,13 @@ impl Observer {
         }
     }
 
+    #[inline]
     pub fn local(self, vector: Vec2) -> Vec2 {
-        vector.rotate_radians(-self.angle)
+        if self.angle == 0.0 {
+            vector
+        } else {
+            vector.rotate_radians(-self.angle)
+        }
     }
 
     pub fn displacement(self, delta: Vec2) -> Vec2 {
@@ -200,13 +205,18 @@ impl Observer {
         };
         let velocity = self.speed(velocity - self.origin_velocity);
         let angle = motion.angle - self.angle;
+        let (sin_a, cos_a) = if angle == 0.0 {
+            (0.0, 1.0)
+        } else {
+            angle.sin_cos()
+        };
         Ok([
             position.x,
             position.y,
             velocity.x,
             velocity.y,
-            angle.sin(),
-            angle.cos(),
+            sin_a,
+            cos_a,
             motion.angular_velocity / SPIN_SCALE,
             extent.radius / extent.distance_scale,
             extent.hazard_radius / extent.distance_scale,

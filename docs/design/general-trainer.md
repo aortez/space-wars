@@ -169,7 +169,18 @@ via [deploy/build-garden.sh](../../deploy/build-garden.sh) further brings
 throughput to 15.91 episodes/s (8.2 µs inference) on the workstation and 8.41
 episodes/s uncontended (15.7 µs inference; 5.48 vs 3.86 episodes/s under live
 12-worker SMT load) on Garden, with matching closed-loop observation and action
-digests across portable and AVX2 x86-64 builds.
+digests across portable and AVX2 x86-64 builds. A further pass factoring
+`PolarSensor`'s geometry tables from ~448 KiB down to ~7 KiB of L1d-resident
+angular wedges and radial `u64` bitmasks (with branchless radial threshold
+scans, direct power-of-two `0.25` cell encoding, and zero-angle `sin_cos`
+fast paths), widening `PackedLinear` to 16-wide strips with 4-object batching,
+interleaving 16- and 32-lane `fast_tanh`, and removing `conv1`'s per-row stack
+scatter raised full-generation Overhangs (800 visits on the 9800X3D workstation)
+from 65.9 ep/s (8w) / 60.0 ep/s (16w SMT, negative scaling) to 103.0 ep/s (8w)
+and 117.8 ep/s (16w SMT) under `+avx2,+popcnt` — and 136.8 ep/s (16w SMT, 2.08×
+over best baseline; 4.7 µs single-thread C3 inference) under non-FMA AVX-512
+(`+avx2,+popcnt,+avx512f,+avx512vl,+avx512dq,+avx512bw`), keeping bit-identical
+closed-loop action digests with portable SSE2 builds.
 Episode throughput varies with the time each candidate stays alive.
 [Clock C3 benchmark](../../crates/spacewars-ai/examples/duck_c3_benchmark.rs)
 
@@ -796,9 +807,11 @@ Build on the target when its system libraries differ from the workstation,
 with the toolchain that `rust-toolchain.toml` pins and CI uses, via
 [deploy/build-garden.sh](../../deploy/build-garden.sh) (which runs
 `cargo +1.89.0 build --locked --release -p engine-client -p spacewars-cli -p engine-agent`
-into `target-189` and adds `-C target-feature=+avx2` on AVX2 x86-64 hosts
-without `+fma` or `target-cpu=native` so IEEE-754 multiply/add rounding stays
-bit-exact with portable x86-64 SSE2 builds; pass `--portable` to omit `+avx2`,
+into `target-189` and enables non-FMA `+avx2,+popcnt` on AVX2 x86-64 hosts or
+`+avx2,+popcnt,+avx512f,+avx512vl,+avx512dq,+avx512bw` on AVX-512 hosts like
+Framework without `+fma` or `target-cpu=native` so IEEE-754 multiply/add
+rounding stays bit-exact with portable x86-64 SSE2 builds; pass `--avx2` to cap
+at AVX2 on an AVX-512 host or `--portable` to omit all extra target features,
 and unset inherited `CARGO_ENCODED_RUSTFLAGS` or `target-cpu`/`target-feature`
 `RUSTFLAGS` so the wrapper reports exact effective flags).
 Rust 1.94.0 and 1.94.1 miscompile this recipe's score in optimized builds and

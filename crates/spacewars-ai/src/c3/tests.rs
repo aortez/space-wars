@@ -247,7 +247,7 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
         *ray = [1.0, (i as f32) / 128.0, ((i as f32) * 0.1).cos(), -0.25];
     }
     obs.geometry.nearest = [1.0, 0.12, 0.08, -0.09, 0.02, -0.01];
-    for obj_i in [0, 5, 19, 31] {
+    for obj_i in [0, 5, 19, 23, 31] {
         obs.objects[obj_i][0] = 1.0;
         for j in 1..18 {
             obs.objects[obj_i][j] = ((obj_i * 19 + j) as f32 * 0.23).sin();
@@ -375,7 +375,7 @@ fn all_finite_rejects_every_non_finite_lane_and_accepts_subnormals() {
     ];
     assert!(all_finite(&[]));
     assert!(all_finite(&finite));
-    for len in 1..=20 {
+    for len in 1..=35 {
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             for pos in 0..len {
                 let mut buf = vec![1.25_f32; len];
@@ -424,5 +424,70 @@ fn layer_rms_and_layer_distance_cover_all_ten_layers() {
     for ((na, da), (nb, db)) in diff.iter().zip(&rev) {
         assert_eq!(na, nb);
         assert!((da - db).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn vectorized_fast_tanh_and_batched_linear_match_scalar_bit_for_bit() {
+    use super::layers::{PackedLinear, fast_tanh, fast_tanh_16_into, fast_tanh_pair16_into};
+
+    let sample_a: [f32; 16] = [
+        0.0,
+        -0.0,
+        0.125,
+        -0.5,
+        1.0,
+        -2.75,
+        5.7402925,
+        -5.7402925,
+        9.0,
+        -9.0,
+        12.5,
+        -12.5,
+        f32::MIN_POSITIVE,
+        -f32::MIN_POSITIVE,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    ];
+    let sample_b: [f32; 16] = std::array::from_fn(|i| (i as f32 - 7.5) * 0.93);
+    let mut out16 = [0.0_f32; 16];
+    fast_tanh_16_into(&sample_a, &mut out16);
+    for i in 0..16 {
+        assert_eq!(out16[i].to_bits(), fast_tanh(sample_a[i]).to_bits());
+    }
+    let mut pair_a = [0.0_f32; 16];
+    let mut pair_b = [0.0_f32; 16];
+    fast_tanh_pair16_into(&sample_a, &sample_b, &mut pair_a, &mut pair_b);
+    for i in 0..16 {
+        assert_eq!(pair_a[i].to_bits(), fast_tanh(sample_a[i]).to_bits());
+        assert_eq!(pair_b[i].to_bits(), fast_tanh(sample_b[i]).to_bits());
+    }
+    let mut nan_in = sample_a;
+    nan_in[7] = f32::NAN;
+    fast_tanh_16_into(&nan_in, &mut out16);
+    assert!(out16[7].is_nan());
+
+    let genome = C3Genome::random(13, 0)
+        .mutated(&mut EvolutionDraws::new(13, 1, 0, b"batch4"), 200, 20, 0.25)
+        .unwrap();
+    let w = &genome.file.weights["object_fc1.weight"];
+    let b = &genome.file.weights["object_fc1.bias"];
+    let layer = PackedLinear::from_tensors(w, b).unwrap();
+    let inputs: [[f32; 17]; 4] =
+        std::array::from_fn(|row| std::array::from_fn(|j| ((row * 17 + j) as f32 * 0.41).sin()));
+    for activate in [false, true] {
+        let mut batched = [[0.0_f32; 32]; 4];
+        layer.run_batch4_32_into(
+            [&inputs[0], &inputs[1], &inputs[2], &inputs[3]],
+            &mut batched,
+            activate,
+        );
+        for row in 0..4 {
+            let mut single = [0.0_f32; 32];
+            layer.run_into(&inputs[row], &mut single, activate);
+            for (actual, expected) in batched[row].iter().zip(&single) {
+                assert_eq!(actual.to_bits(), expected.to_bits());
+            }
+        }
     }
 }

@@ -133,6 +133,41 @@ struct RaySpec {
     inv_dir: Vector,
 }
 
+/// Factored angular geometry for one angular sub-sector `ai = sector * angular_samples + a`,
+/// shared across all radial sub-bands. Keeps the hot cuboid SAT table at ~6 KiB in L1d
+/// instead of streaming 448 KiB of per-subcell polygons on every tick.
+#[derive(Clone, Copy)]
+struct AngularWedge {
+    u: Vector,
+    inv_u: Vector,
+    n_lo: Vector,
+    n_hi: Vector,
+    ux_min: f32,
+    ux_max: f32,
+    uy_min: f32,
+    uy_max: f32,
+    inv_ux_min: f32,
+    inv_ux_max: f32,
+    inv_uy_min: f32,
+    inv_uy_max: f32,
+}
+
+/// Factored monotonic radial geometry for `rb = band * radial_samples + r`,
+/// shared across all angular sub-sectors (~1 KiB in L1d). Padded 48-element
+/// arrays allow branchless 3×16-wide SIMD threshold counting for standard
+/// sensors (`num_rad <= 48`, e.g. 23 bands × 2 = 46) with zero binary searches.
+struct RadialTables {
+    inv_cos_half: f32,
+    low_r: Vec<f32>,
+    low_cos: Vec<f32>,
+    middle: Vec<f32>,
+    high: Vec<f32>,
+    high_sec: Vec<f32>,
+    low_r_48: [f32; 48],
+    middle_48: [f32; 48],
+    high_sec_48: [f32; 48],
+}
+
 pub struct PolarSensor {
     config: PolarConfig,
     per_cell: usize,
@@ -144,13 +179,47 @@ pub struct PolarSensor {
     cells: Vec<CellBounds>,
     bands: Vec<BandBounds>,
     rays: Vec<RaySpec>,
+    wedges: Vec<AngularWedge>,
+    radial: RadialTables,
     max_arc_overreach: f32,
 }
 
 const STACK_SUBCELLS: usize = 5_888;
 const STACK_RAYS: usize = 128;
+const BITMASK_MAX_RAD: usize = 64;
+const BITMASK_MAX_ANG: usize = 256;
 
 type RayHit = (ColliderId, f32, bool);
+
+struct Candidate<'a> {
+    id: Option<ColliderId>,
+    world_pose: Pose,
+    local_aabb: Aabb,
+    /// Exact sensor-local rectangle when both sensor and collider are
+    /// axis-aligned (`angle == 0` and unrotated `Cuboid`), enabling
+    /// direct 2D SAT without rotation rounding.
+    local_rect: Option<Aabb>,
+    /// Cuboid half-extents when both sensor and collider have identity
+    /// rotation (`angle == 0` and `world_pose.rotation == identity`),
+    /// enabling direct local slab raycasts with zero vtable dispatch or
+    /// normal calculation.
+    identity_cuboid_half: Option<Vector>,
+    shape: &'a dyn rapier2d::parry::shape::Shape,
+    min_r: f32,
+    max_r: f32,
+    cull_pad: f32,
+    angular_span: Option<(f32, f32)>,
+    is_fixed: bool,
+}
+
+enum SubcellResults<'a> {
+    Bitmasks {
+        pts: &'a [u64],
+        ovl: &'a [u64],
+        deinterleaved_2x2: bool,
+    },
+    Bytes(&'a [u8]),
+}
 
 #[allow(clippy::large_enum_variant)]
 enum SubcellScratch {
@@ -198,20 +267,20 @@ impl RayScratch {
     }
 }
 
-const FRAC4: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
-
 #[inline]
 pub(super) fn all_finite(values: &[f32]) -> bool {
-    let mut acc = [0.0_f32; 4];
-    let chunks = values.chunks_exact(4);
+    let mut acc = [0.0_f32; 16];
+    let chunks = values.chunks_exact(16);
     let rem = chunks.remainder();
     for chunk in chunks {
-        acc[0] += chunk[0] * 0.0;
-        acc[1] += chunk[1] * 0.0;
-        acc[2] += chunk[2] * 0.0;
-        acc[3] += chunk[3] * 0.0;
+        for (a, &v) in acc.iter_mut().zip(chunk) {
+            *a += v * 0.0;
+        }
     }
-    let mut ok = (acc[0] + acc[1]) + (acc[2] + acc[3]);
+    let mut ok = 0.0_f32;
+    for a in acc {
+        ok += a;
+    }
     for &v in rem {
         ok += v * 0.0;
     }
@@ -371,6 +440,78 @@ impl PolarSensor {
                 }
             })
             .collect();
+        let wedges = (0..ray_count)
+            .map(|ai| {
+                let bearing = ai as f32 * delta + half;
+                let u = Vector::new(bearing.cos(), bearing.sin());
+                let lo_a = bearing - half;
+                let hi_a = bearing + half;
+                let dir_lo = Vector::new(lo_a.cos(), lo_a.sin());
+                let dir_hi = Vector::new(hi_a.cos(), hi_a.sin());
+                let ux_min = dir_lo.x.min(dir_hi.x);
+                let ux_max = dir_lo.x.max(dir_hi.x);
+                let uy_min = dir_lo.y.min(dir_hi.y);
+                let uy_max = dir_lo.y.max(dir_hi.y);
+                let inv_safe = |v: f32| if v.abs() > 1e-6 { 1.0 / v } else { 0.0 };
+                AngularWedge {
+                    u,
+                    inv_u: Vector::new(inv_safe(u.x), inv_safe(u.y)),
+                    n_lo: Vector::new(dir_lo.y, -dir_lo.x),
+                    n_hi: Vector::new(-dir_hi.y, dir_hi.x),
+                    ux_min,
+                    ux_max,
+                    uy_min,
+                    uy_max,
+                    inv_ux_min: inv_safe(ux_min),
+                    inv_ux_max: inv_safe(ux_max),
+                    inv_uy_min: inv_safe(uy_min),
+                    inv_uy_max: inv_safe(uy_max),
+                }
+            })
+            .collect();
+        let num_rad = band_count * config.radial_samples;
+        let cos_half = half.cos();
+        let mut rad_low_r = Vec::with_capacity(num_rad);
+        let mut rad_low_cos = Vec::with_capacity(num_rad);
+        let mut rad_middle = Vec::with_capacity(num_rad);
+        let mut rad_high = Vec::with_capacity(num_rad);
+        let mut rad_high_sec = Vec::with_capacity(num_rad);
+        for band in config.radial_edges.windows(2) {
+            let b0 = f64::from(band[0]);
+            let b1 = f64::from(band[1]);
+            let radius = |fraction: f64| (b0 * b0 + fraction * (b1 * b1 - b0 * b0)).sqrt() as f32;
+            for r in 0..config.radial_samples {
+                let inner = radius(r as f64 / config.radial_samples as f64);
+                let outer = radius((r + 1) as f64 / config.radial_samples as f64);
+                let middle = radius((r as f64 + 0.5) / config.radial_samples as f64);
+                let low = (inner - margin).max(0.0);
+                let high = outer + margin;
+                rad_low_r.push(low);
+                rad_low_cos.push(low * cos_half);
+                rad_middle.push(middle);
+                rad_high.push(high);
+                rad_high_sec.push(high / cos_half);
+            }
+        }
+        let mut low_r_48 = [f32::INFINITY; 48];
+        let mut middle_48 = [f32::INFINITY; 48];
+        let mut high_sec_48 = [f32::INFINITY; 48];
+        if num_rad <= 48 {
+            low_r_48[..num_rad].copy_from_slice(&rad_low_r);
+            middle_48[..num_rad].copy_from_slice(&rad_middle);
+            high_sec_48[..num_rad].copy_from_slice(&rad_high_sec);
+        }
+        let radial = RadialTables {
+            inv_cos_half: 1.0 / cos_half,
+            low_r: rad_low_r,
+            low_cos: rad_low_cos,
+            middle: rad_middle,
+            high: rad_high,
+            high_sec: rad_high_sec,
+            low_r_48,
+            middle_48,
+            high_sec_48,
+        };
         Ok(Self {
             config,
             per_cell,
@@ -382,6 +523,8 @@ impl PolarSensor {
             cells,
             bands,
             rays,
+            wedges,
+            radial,
             max_arc_overreach,
         })
     }
@@ -415,44 +558,16 @@ impl PolarSensor {
             origin,
             angle,
             options,
-            |subcell_state, best_hits, nearest, native_queries| {
-                let cells = if self.per_cell == 4 {
-                    subcell_state
-                        .chunks_exact(4)
-                        .map(|chunk| {
-                            let [s0, s1, s2, s3] = [chunk[0], chunk[1], chunk[2], chunk[3]];
-                            let points = usize::from(s0 == 2)
-                                + usize::from(s1 == 2)
-                                + usize::from(s2 == 2)
-                                + usize::from(s3 == 2);
-                            let overlaps = usize::from(s0 > 0)
-                                + usize::from(s1 > 0)
-                                + usize::from(s2 > 0)
-                                + usize::from(s3 > 0);
-                            PolarCell {
-                                sampled_occupancy: FRAC4[points],
-                                overlap_coverage: FRAC4[overlaps],
-                            }
-                        })
-                        .collect()
-                } else {
-                    let inv_per_cell = 1.0 / self.per_cell as f32;
-                    subcell_state
-                        .chunks_exact(self.per_cell)
-                        .map(|states| {
-                            let mut points = 0_u32;
-                            let mut overlaps = 0_u32;
-                            for &s in states {
-                                points += u32::from(s == 2);
-                                overlaps += u32::from(s > 0);
-                            }
-                            PolarCell {
-                                sampled_occupancy: points as f32 * inv_per_cell,
-                                overlap_coverage: overlaps as f32 * inv_per_cell,
-                            }
-                        })
-                        .collect()
-                };
+            |subcell_results, best_hits, nearest, native_queries| {
+                let mut cell_pairs = vec![[0.0_f32; 2]; self.cells.len()];
+                self.encode_cells(subcell_results, &mut cell_pairs);
+                let cells = cell_pairs
+                    .into_iter()
+                    .map(|[sampled_occupancy, overlap_coverage]| PolarCell {
+                        sampled_occupancy,
+                        overlap_coverage,
+                    })
+                    .collect();
 
                 let velocity_at =
                     |id: ColliderId, is_fixed: bool, point: Vec2| -> Result<Vec2, &'static str> {
@@ -523,39 +638,11 @@ impl PolarSensor {
             origin,
             angle,
             options,
-            |subcell_state, best_hits, nearest, _native_queries| {
+            |subcell_results, best_hits, nearest, _native_queries| {
                 if out.cells.len() != self.cells.len() {
                     out.cells.resize(self.cells.len(), [0.0; 2]);
                 }
-                if self.per_cell == 4 {
-                    for (dst, chunk) in out.cells.iter_mut().zip(subcell_state.chunks_exact(4)) {
-                        let [s0, s1, s2, s3] = [chunk[0], chunk[1], chunk[2], chunk[3]];
-                        let points = usize::from(s0 == 2)
-                            + usize::from(s1 == 2)
-                            + usize::from(s2 == 2)
-                            + usize::from(s3 == 2);
-                        let overlaps = usize::from(s0 > 0)
-                            + usize::from(s1 > 0)
-                            + usize::from(s2 > 0)
-                            + usize::from(s3 > 0);
-                        *dst = [FRAC4[points], FRAC4[overlaps]];
-                    }
-                } else {
-                    let inv_per_cell = 1.0 / self.per_cell as f32;
-                    for (dst, states) in out
-                        .cells
-                        .iter_mut()
-                        .zip(subcell_state.chunks_exact(self.per_cell))
-                    {
-                        let mut points = 0_u32;
-                        let mut overlaps = 0_u32;
-                        for &s in states {
-                            points += u32::from(s == 2);
-                            overlaps += u32::from(s > 0);
-                        }
-                        *dst = [points as f32 * inv_per_cell, overlaps as f32 * inv_per_cell];
-                    }
-                }
+                self.encode_cells(subcell_results, &mut out.cells);
 
                 let fixed_rel_speed = observer.speed(Vec2::ZERO - observer.origin_velocity);
                 let ray_count = self.rays.len();
@@ -624,6 +711,100 @@ impl PolarSensor {
         )
     }
 
+    #[inline]
+    fn encode_cells(&self, results: SubcellResults<'_>, dst: &mut [[f32; 2]]) {
+        let sectors = self.config.sectors;
+        let band_count = self.bands.len();
+        if let SubcellResults::Bitmasks {
+            pts,
+            ovl,
+            deinterleaved_2x2: true,
+        } = results
+        {
+            let (pts_a0, pts_a1) = pts[..sectors * 2].split_at(sectors);
+            let (ovl_a0, ovl_a1) = ovl[..sectors * 2].split_at(sectors);
+            for band in 0..band_count {
+                let shift = band * 2;
+                let dst_row = &mut dst[band * sectors..(band + 1) * sectors];
+                for (((&pa0, &pa1), (&oa0, &oa1)), cell_dst) in pts_a0
+                    .iter()
+                    .zip(pts_a1)
+                    .zip(ovl_a0.iter().zip(ovl_a1))
+                    .zip(dst_row.iter_mut())
+                {
+                    let p0 = ((pa0 >> shift) as u32) & 3;
+                    let p1 = ((pa1 >> shift) as u32) & 3;
+                    let o0 = ((oa0 >> shift) as u32) & 3;
+                    let o1 = ((oa1 >> shift) as u32) & 3;
+                    let points = (p0 & 1) + (p0 >> 1) + (p1 & 1) + (p1 >> 1);
+                    let overlaps = (o0 & 1) + (o0 >> 1) + (o1 & 1) + (o1 >> 1);
+                    *cell_dst = [points as f32 * 0.25, overlaps as f32 * 0.25];
+                }
+            }
+            return;
+        }
+        self.encode_cells_general(results, dst);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn encode_cells_general(&self, results: SubcellResults<'_>, dst: &mut [[f32; 2]]) {
+        let sectors = self.config.sectors;
+        let band_count = self.bands.len();
+        match results {
+            SubcellResults::Bitmasks { pts, ovl, .. } => {
+                let rs = self.config.radial_samples;
+                let ang_s = self.config.angular_samples;
+                let r_mask = (1_u64 << rs) - 1;
+                let inv_per_cell = 1.0 / self.per_cell as f32;
+                for band in 0..band_count {
+                    let shift = band * rs;
+                    let dst_row = &mut dst[band * sectors..(band + 1) * sectors];
+                    for (sector, cell_dst) in dst_row.iter_mut().enumerate() {
+                        let base_ai = sector * ang_s;
+                        let mut points = 0_u32;
+                        let mut overlaps = 0_u32;
+                        for a in 0..ang_s {
+                            points += ((pts[base_ai + a] >> shift) & r_mask).count_ones();
+                            overlaps += ((ovl[base_ai + a] >> shift) & r_mask).count_ones();
+                        }
+                        *cell_dst = [points as f32 * inv_per_cell, overlaps as f32 * inv_per_cell];
+                    }
+                }
+            }
+            SubcellResults::Bytes(subcell_state) => {
+                if self.per_cell == 4 {
+                    for (cell_dst, chunk) in dst.iter_mut().zip(subcell_state.chunks_exact(4)) {
+                        let [s0, s1, s2, s3] = [chunk[0], chunk[1], chunk[2], chunk[3]];
+                        let points = u32::from(s0 == 2)
+                            + u32::from(s1 == 2)
+                            + u32::from(s2 == 2)
+                            + u32::from(s3 == 2);
+                        let overlaps = u32::from(s0 > 0)
+                            + u32::from(s1 > 0)
+                            + u32::from(s2 > 0)
+                            + u32::from(s3 > 0);
+                        *cell_dst = [points as f32 * 0.25, overlaps as f32 * 0.25];
+                    }
+                } else {
+                    let inv_per_cell = 1.0 / self.per_cell as f32;
+                    for (cell_dst, states) in dst
+                        .iter_mut()
+                        .zip(subcell_state.chunks_exact(self.per_cell))
+                    {
+                        let mut points = 0_u32;
+                        let mut overlaps = 0_u32;
+                        for &s in states {
+                            points += u32::from(s == 2);
+                            overlaps += u32::from(s > 0);
+                        }
+                        *cell_dst = [points as f32 * inv_per_cell, overlaps as f32 * inv_per_cell];
+                    }
+                }
+            }
+        }
+    }
+
     fn observe_core<R>(
         &self,
         world: &PhysicsWorld,
@@ -631,7 +812,7 @@ impl PolarSensor {
         angle: f32,
         options: PolarFilter<'_>,
         finish: impl FnOnce(
-            &[u8],
+            SubcellResults<'_>,
             &[Option<RayHit>],
             Option<(ColliderId, Vec2, f32, bool)>,
             usize,
@@ -663,27 +844,6 @@ impl PolarSensor {
             origin_r - Vector::splat(self.outer_bound + 0.01 + origin_pad),
             origin_r + Vector::splat(self.outer_bound + 0.01 + origin_pad),
         );
-
-        struct Candidate<'a> {
-            id: Option<ColliderId>,
-            world_pose: Pose,
-            local_aabb: Aabb,
-            /// Exact sensor-local rectangle when both sensor and collider are
-            /// axis-aligned (`angle == 0` and unrotated `Cuboid`), enabling
-            /// direct 2D SAT without rotation rounding.
-            local_rect: Option<Aabb>,
-            /// Cuboid half-extents when both sensor and collider have identity
-            /// rotation (`angle == 0` and `world_pose.rotation == identity`),
-            /// enabling direct local slab raycasts with zero vtable dispatch or
-            /// normal calculation.
-            identity_cuboid_half: Option<Vector>,
-            shape: &'a dyn rapier2d::parry::shape::Shape,
-            min_r: f32,
-            max_r: f32,
-            cull_pad: f32,
-            angular_span: Option<(f32, f32)>,
-            is_fixed: bool,
-        }
 
         let mut candidates = Vec::with_capacity(16);
         for (_, collider) in query.intersect_aabb_conservative(sensor_aabb) {
@@ -746,178 +906,64 @@ impl PolarSensor {
         candidates.sort_unstable_by(|a, b| a.min_r.total_cmp(&b.min_r));
 
         let mut native_queries = 1_usize; // broad-phase AABB pre-query
-        // 0 = clear, 1 = overlap only, 2 = center point inside (implies overlap).
-        let subcell_count = self.subcell_bounds.len();
-        let mut subcell_scratch = SubcellScratch::zeroed(subcell_count);
-        let subcell_state = subcell_scratch.as_mut_slice(subcell_count);
-        let sectors = self.config.sectors;
-        let inv_sector_angle = sectors as f32 / TAU;
+        let ang_s = self.config.angular_samples;
+        let rad_s = self.config.radial_samples;
+        let num_rad = self.radial.middle.len();
+        let num_ang = self.wedges.len();
+        let use_bitmasks = num_rad <= BITMASK_MAX_RAD && num_ang <= BITMASK_MAX_ANG;
+        let deinterleaved_2x2 = use_bitmasks && ang_s == 2 && rad_s == 2;
 
-        for candidate in &candidates {
-            let (s_start, s_count) = match candidate.angular_span {
-                None => (0, sectors),
-                Some((a_lo, a_hi)) => {
-                    let lo = (a_lo.rem_euclid(TAU) * inv_sector_angle).floor() as isize - 1;
-                    let span_sectors = ((a_hi - a_lo) * inv_sector_angle).ceil() as usize + 3;
-                    if span_sectors >= sectors {
-                        (0, sectors)
+        let mut pts_buf = [0_u64; BITMASK_MAX_ANG];
+        let mut ovl_buf = [0_u64; BITMASK_MAX_ANG];
+        let mut subcell_scratch = if use_bitmasks {
+            SubcellScratch::Heap(Vec::new())
+        } else {
+            SubcellScratch::zeroed(self.subcell_bounds.len())
+        };
+
+        if use_bitmasks {
+            let pts = &mut pts_buf[..num_ang];
+            let ovl = &mut ovl_buf[..num_ang];
+            for candidate in &candidates {
+                if let Some(rect) = candidate.local_rect {
+                    if deinterleaved_2x2 && num_rad <= 48 {
+                        self.rasterize_cuboid_bitmasks_48(
+                            candidate,
+                            rect,
+                            frame,
+                            pts,
+                            ovl,
+                            &mut native_queries,
+                        );
                     } else {
-                        (lo.rem_euclid(sectors as isize) as usize, span_sectors)
+                        self.rasterize_cuboid_bitmasks_generic(
+                            candidate,
+                            rect,
+                            frame,
+                            pts,
+                            ovl,
+                            deinterleaved_2x2,
+                            &mut native_queries,
+                        );
                     }
-                }
-            };
-            // Split the circular sector window into at most two contiguous ranges
-            // to eliminate integer modulo divisions inside the hot band×sector loop.
-            let first_end = (s_start + s_count).min(sectors);
-            let wrap_end = (s_start + s_count).saturating_sub(sectors);
-            let sector_ranges = [s_start..first_end, 0..wrap_end];
-
-            if let Some(rect) = candidate.local_rect {
-                let pad = candidate.cull_pad;
-                let inner_min_x = rect.mins.x + pad;
-                let inner_max_x = rect.maxs.x - pad;
-                let inner_min_y = rect.mins.y + pad;
-                let inner_max_y = rect.maxs.y - pad;
-                let outer_min_x = rect.mins.x - pad;
-                let outer_max_x = rect.maxs.x + pad;
-                let outer_min_y = rect.mins.y - pad;
-                let outer_max_y = rect.maxs.y + pad;
-                for (band_idx, band) in self.bands.iter().enumerate() {
-                    if candidate.min_r > band.max_r {
-                        continue;
-                    }
-                    if candidate.max_r < band.min_r {
-                        break;
-                    }
-                    let band_cell_base = band_idx * sectors;
-                    for range in sector_ranges.iter().cloned() {
-                        for sector in range {
-                            let cell_idx = band_cell_base + sector;
-                            let sub_base = cell_idx * self.per_cell;
-                            if self.per_cell == 4
-                                && subcell_state[sub_base..sub_base + 4] == [2, 2, 2, 2]
-                            {
-                                continue;
-                            }
-                            let cell_aabb = self.cells[cell_idx].aabb;
-                            if !cell_aabb.intersects(&candidate.local_aabb) {
-                                continue;
-                            }
-                            if cell_aabb.mins.x >= inner_min_x
-                                && cell_aabb.maxs.x <= inner_max_x
-                                && cell_aabb.mins.y >= inner_min_y
-                                && cell_aabb.maxs.y <= inner_max_y
-                            {
-                                subcell_state[sub_base..sub_base + self.per_cell].fill(2);
-                                continue;
-                            }
-                            for sub_offset in 0..self.per_cell {
-                                let sub_idx = sub_base + sub_offset;
-                                let state = subcell_state[sub_idx];
-                                if state == 2 {
-                                    continue;
-                                }
-                                let sub = self.subcell_bounds[sub_idx];
-                                if !sub.aabb.intersects(&candidate.local_aabb) {
-                                    continue;
-                                }
-                                native_queries += 1;
-                                let pt = sub.center_rapier;
-                                let pt_inside = if pt.x >= inner_min_x
-                                    && pt.x <= inner_max_x
-                                    && pt.y >= inner_min_y
-                                    && pt.y <= inner_max_y
-                                {
-                                    true
-                                } else if pt.x < outer_min_x
-                                    || pt.x > outer_max_x
-                                    || pt.y < outer_min_y
-                                    || pt.y > outer_max_y
-                                {
-                                    false
-                                } else {
-                                    candidate
-                                        .shape
-                                        .contains_point(&candidate.world_pose, frame * pt)
-                                };
-                                if pt_inside {
-                                    subcell_state[sub_idx] = 2;
-                                    continue;
-                                }
-                                if state == 0 {
-                                    native_queries += 1;
-                                    if subcell_intersects_rect(
-                                        &sub.aabb,
-                                        &self.subcell_edges[sub_idx],
-                                        &rect,
-                                    ) {
-                                        subcell_state[sub_idx] = 1;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                for (band_idx, band) in self.bands.iter().enumerate() {
-                    if candidate.min_r > band.max_r {
-                        continue;
-                    }
-                    if candidate.max_r < band.min_r {
-                        break;
-                    }
-                    let band_cell_base = band_idx * sectors;
-                    for range in sector_ranges.iter().cloned() {
-                        for sector in range {
-                            let cell_idx = band_cell_base + sector;
-                            let sub_base = cell_idx * self.per_cell;
-                            if self.per_cell == 4
-                                && subcell_state[sub_base..sub_base + 4] == [2, 2, 2, 2]
-                            {
-                                continue;
-                            }
-                            if !self.cells[cell_idx].aabb.intersects(&candidate.local_aabb) {
-                                continue;
-                            }
-                            for sub_offset in 0..self.per_cell {
-                                let sub_idx = sub_base + sub_offset;
-                                let state = subcell_state[sub_idx];
-                                if state == 2 {
-                                    continue;
-                                }
-                                let sub = self.subcell_bounds[sub_idx];
-                                if !sub.aabb.intersects(&candidate.local_aabb) {
-                                    continue;
-                                }
-                                native_queries += 1;
-                                let world_point = frame * sub.center_rapier;
-                                if candidate
-                                    .shape
-                                    .contains_point(&candidate.world_pose, world_point)
-                                {
-                                    subcell_state[sub_idx] = 2;
-                                    continue;
-                                }
-                                if state == 0 {
-                                    native_queries += 1;
-                                    let shape = &self.subcell_shapes[sub_idx];
-                                    let world_sub_pose = frame * shape.pose;
-                                    if intersection_test(
-                                        &world_sub_pose,
-                                        shape.shape.as_ref(),
-                                        &candidate.world_pose,
-                                        candidate.shape,
-                                    )
-                                    .unwrap_or(false)
-                                    {
-                                        subcell_state[sub_idx] = 1;
-                                    }
-                                }
-                            }
-                        }
-                    }
+                } else {
+                    self.rasterize_general_bitmasks(
+                        candidate,
+                        frame,
+                        pts,
+                        ovl,
+                        deinterleaved_2x2,
+                        &mut native_queries,
+                    );
                 }
             }
+        } else {
+            self.rasterize_bytes_fallback(
+                &candidates,
+                frame,
+                subcell_scratch.as_mut_slice(self.subcell_bounds.len()),
+                &mut native_queries,
+            );
         }
 
         let ray_count = self.rays.len();
@@ -1069,8 +1115,1010 @@ impl PolarSensor {
             }
         }
 
-        finish(subcell_state, best_hits, nearest, native_queries)
+        let results = if use_bitmasks {
+            SubcellResults::Bitmasks {
+                pts: &pts_buf[..num_ang],
+                ovl: &ovl_buf[..num_ang],
+                deinterleaved_2x2,
+            }
+        } else {
+            SubcellResults::Bytes(subcell_scratch.as_mut_slice(self.subcell_bounds.len()))
+        };
+        finish(results, best_hits, nearest, native_queries)
     }
+
+    /// Hot L1-resident cuboid rasterizer for standard 2×2 sensors with `num_rad <= 48`.
+    /// Replaces binary searches with branchless 3×16-wide SIMD radial threshold counts
+    /// and updates all 46 radial sub-bands of each angular wedge with a single bitmask OR.
+    #[inline]
+    fn rasterize_cuboid_bitmasks_48(
+        &self,
+        candidate: &Candidate<'_>,
+        rect: Aabb,
+        frame: Pose,
+        pts: &mut [u64],
+        ovl: &mut [u64],
+        native_queries: &mut usize,
+    ) {
+        let sectors = self.config.sectors;
+        let num_rad = self.radial.middle.len();
+        let num_ang = self.wedges.len();
+        let pad = candidate.cull_pad;
+        let inv_cos_half = self.radial.inv_cos_half;
+        let bound_cap = self.outer_bound + 1.0;
+
+        let (rb_cand_lo, rb_cand_end) = (
+            count_lt_48(&self.radial.high_sec_48, candidate.min_r - pad).min(num_rad),
+            count_le_48(
+                &self.radial.low_r_48,
+                ((candidate.max_r + pad) * inv_cos_half).min(bound_cap),
+            )
+            .min(num_rad),
+        );
+        if rb_cand_lo >= rb_cand_end {
+            return;
+        }
+        let cand_rad_mask = range_mask(rb_cand_lo, rb_cand_end);
+        let inv_ang_angle = num_ang as f32 / TAU;
+        let (a_start, a_count) = match candidate.angular_span {
+            None => (0, num_ang),
+            Some((a_lo, a_hi)) => {
+                let lo = (a_lo.rem_euclid(TAU) * inv_ang_angle).floor() as isize - 1;
+                let span = ((a_hi - a_lo) * inv_ang_angle).ceil() as usize + 3;
+                if span >= num_ang {
+                    (0, num_ang)
+                } else {
+                    (lo.rem_euclid(num_ang as isize) as usize, span)
+                }
+            }
+        };
+        let a_first_end = (a_start + a_count).min(num_ang);
+        let a_wrap_end = (a_start + a_count).saturating_sub(num_ang);
+        let ang_ranges = [a_start..a_first_end, 0..a_wrap_end];
+
+        let rx0 = rect.mins.x;
+        let rx1 = rect.maxs.x;
+        let ry0 = rect.mins.y;
+        let ry1 = rect.maxs.y;
+        let inner_x0 = rx0 + pad;
+        let inner_x1 = rx1 - pad;
+        let inner_y0 = ry0 + pad;
+        let inner_y1 = ry1 - pad;
+        let outer_x0 = rx0 - pad;
+        let outer_x1 = rx1 + pad;
+        let outer_y0 = ry0 - pad;
+        let outer_y1 = ry1 + pad;
+        let has_inner_rect = inner_x0 <= inner_x1 && inner_y0 <= inner_y1;
+        let scale = self.outer_bound.max(candidate.max_r);
+        let sat_eps = 1e-3_f32.max(scale * 2e-5);
+        let t_eps = 1e-5_f32.max(scale * 2e-5);
+        let axis_zero_pad = self.outer_bound * 2e-6;
+
+        for range in ang_ranges {
+            for ai in range {
+                let slot = (ai & 1) * sectors + (ai >> 1);
+                if (pts[slot] & cand_rad_mask) == cand_rad_mask {
+                    continue;
+                }
+                let w = &self.wedges[ai];
+                let d_lo = (if w.n_lo.x > 0.0 { rx0 } else { rx1 }) * w.n_lo.x
+                    + (if w.n_lo.y > 0.0 { ry0 } else { ry1 }) * w.n_lo.y;
+                if d_lo > sat_eps {
+                    continue;
+                }
+                let d_hi = (if w.n_hi.x > 0.0 { rx0 } else { rx1 }) * w.n_hi.x
+                    + (if w.n_hi.y > 0.0 { ry0 } else { ry1 }) * w.n_hi.y;
+                if d_hi > sat_eps {
+                    continue;
+                }
+                *native_queries += 1;
+
+                // 1. Center-point containment along ray `w.u`: test `outer` slab first
+                // so wedges whose center ray misses the cuboid do zero radial scans.
+                if let Some((ot0, ot1)) = ray_slab_interval(
+                    outer_x0,
+                    outer_x1,
+                    outer_y0,
+                    outer_y1,
+                    w.u,
+                    w.inv_u,
+                    axis_zero_pad,
+                    false,
+                ) {
+                    let o_lo_t = (ot0 - t_eps).max(0.0);
+                    let o_hi_t = (ot1 + t_eps).min(bound_cap);
+                    let (i_lo_t, i_hi_t) = if has_inner_rect
+                        && let Some((it0, it1)) = ray_slab_interval(
+                            inner_x0,
+                            inner_x1,
+                            inner_y0,
+                            inner_y1,
+                            w.u,
+                            w.inv_u,
+                            axis_zero_pad,
+                            true,
+                        ) {
+                        let lo = it0 + t_eps;
+                        let hi = (it1 - t_eps).min(bound_cap);
+                        if lo <= hi {
+                            (lo, hi)
+                        } else {
+                            (bound_cap, -1.0)
+                        }
+                    } else {
+                        (bound_cap, -1.0)
+                    };
+                    let (p_out_lo, p_out_hi, p_in_lo, p_in_hi) =
+                        count_4_middle_48(&self.radial.middle_48, o_lo_t, o_hi_t, i_lo_t, i_hi_t);
+                    let in_mask = range_mask(p_in_lo, p_in_hi) & cand_rad_mask;
+                    pts[slot] |= in_mask;
+                    ovl[slot] |= in_mask;
+                    let mut rem = (range_mask(p_out_lo, p_out_hi) & cand_rad_mask) & !pts[slot];
+                    while rem != 0 {
+                        let rb = rem.trailing_zeros() as usize;
+                        rem &= rem - 1;
+                        let sub_idx =
+                            (((rb >> 1) * sectors + (ai >> 1)) << 2) | ((rb & 1) << 1) | (ai & 1);
+                        let pt = self.subcell_bounds[sub_idx].center_rapier;
+                        *native_queries += 1;
+                        if candidate
+                            .shape
+                            .contains_point(&candidate.world_pose, frame * pt)
+                        {
+                            let bit = 1_u64 << rb;
+                            pts[slot] |= bit;
+                            ovl[slot] |= bit;
+                        }
+                    }
+                }
+
+                if (ovl[slot] & cand_rad_mask) == cand_rad_mask {
+                    continue;
+                }
+
+                // 2. Tangential + AABB SAT overlap along wedge `ai` using only
+                // two branchless 3×16-wide SIMD counts on `high_sec_48` and `low_r_48`.
+                let p_min = (if w.u.x > 0.0 { rx0 } else { rx1 }) * w.u.x
+                    + (if w.u.y > 0.0 { ry0 } else { ry1 }) * w.u.y;
+                let p_max = (if w.u.x > 0.0 { rx1 } else { rx0 }) * w.u.x
+                    + (if w.u.y > 0.0 { ry1 } else { ry0 }) * w.u.y;
+
+                let mut min_hs_out = ((p_min - sat_eps) * inv_cos_half).max(0.0);
+                let mut max_lr_out = ((p_max + sat_eps) * inv_cos_half).min(bound_cap);
+                if max_lr_out < 0.0
+                    || !apply_axis_bounds_outer(
+                        w.ux_min,
+                        w.ux_max,
+                        w.inv_ux_min,
+                        w.inv_ux_max,
+                        rx0,
+                        rx1,
+                        sat_eps,
+                        axis_zero_pad,
+                        &mut min_hs_out,
+                        &mut max_lr_out,
+                    )
+                    || !apply_axis_bounds_outer(
+                        w.uy_min,
+                        w.uy_max,
+                        w.inv_uy_min,
+                        w.inv_uy_max,
+                        ry0,
+                        ry1,
+                        sat_eps,
+                        axis_zero_pad,
+                        &mut min_hs_out,
+                        &mut max_lr_out,
+                    )
+                {
+                    continue;
+                }
+                max_lr_out = max_lr_out.min(bound_cap);
+                if min_hs_out > bound_cap || max_lr_out < 0.0 {
+                    continue;
+                }
+
+                let (min_hs_in, max_lr_in) = if d_lo < -sat_eps && d_hi < -sat_eps {
+                    let mut hs = ((p_min + sat_eps) * inv_cos_half).max(0.0);
+                    let mut lr = ((p_max - sat_eps) * inv_cos_half).min(bound_cap);
+                    if lr > 0.0
+                        && apply_axis_bounds_inner(
+                            w.ux_min,
+                            w.ux_max,
+                            w.inv_ux_min,
+                            w.inv_ux_max,
+                            rx0,
+                            rx1,
+                            sat_eps,
+                            axis_zero_pad,
+                            &mut hs,
+                            &mut lr,
+                        )
+                        && apply_axis_bounds_inner(
+                            w.uy_min,
+                            w.uy_max,
+                            w.inv_uy_min,
+                            w.inv_uy_max,
+                            ry0,
+                            ry1,
+                            sat_eps,
+                            axis_zero_pad,
+                            &mut hs,
+                            &mut lr,
+                        )
+                    {
+                        (hs, lr.min(bound_cap))
+                    } else {
+                        (bound_cap, -1.0)
+                    }
+                } else {
+                    (bound_cap, -1.0)
+                };
+
+                let (o_lo, i_lo) = count_lt_le_48(&self.radial.high_sec_48, min_hs_out, min_hs_in);
+                let (i_hi, o_hi) = count_lt_le_48(&self.radial.low_r_48, max_lr_in, max_lr_out);
+                let outer_mask = range_mask(o_lo, o_hi) & cand_rad_mask;
+                if outer_mask == 0 {
+                    continue;
+                }
+                ovl[slot] |= range_mask(i_lo, i_hi) & outer_mask;
+
+                let mut rem = outer_mask & !ovl[slot];
+                while rem != 0 {
+                    let rb = rem.trailing_zeros() as usize;
+                    rem &= rem - 1;
+                    let sub_idx =
+                        (((rb >> 1) * sectors + (ai >> 1)) << 2) | ((rb & 1) << 1) | (ai & 1);
+                    *native_queries += 1;
+                    if subcell_intersects_rect(
+                        &self.subcell_bounds[sub_idx].aabb,
+                        &self.subcell_edges[sub_idx],
+                        &rect,
+                    ) {
+                        ovl[slot] |= 1_u64 << rb;
+                    }
+                }
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn rasterize_cuboid_bitmasks_generic(
+        &self,
+        candidate: &Candidate<'_>,
+        rect: Aabb,
+        frame: Pose,
+        pts: &mut [u64],
+        ovl: &mut [u64],
+        deinterleaved_2x2: bool,
+        native_queries: &mut usize,
+    ) {
+        let sectors = self.config.sectors;
+        let ang_s = self.config.angular_samples;
+        let rad_s = self.config.radial_samples;
+        let num_rad = self.radial.middle.len();
+        let num_ang = self.wedges.len();
+        let pad = candidate.cull_pad;
+        let rb_cand_lo = first_ge(&self.radial.high_sec, 0, num_rad, candidate.min_r - pad);
+        let rb_cand_end = first_gt(
+            &self.radial.low_cos,
+            rb_cand_lo,
+            num_rad,
+            candidate.max_r + pad,
+        );
+        if rb_cand_lo >= rb_cand_end {
+            return;
+        }
+        let cand_rad_mask = range_mask(rb_cand_lo, rb_cand_end);
+        let inv_ang_angle = num_ang as f32 / TAU;
+        let (a_start, a_count) = match candidate.angular_span {
+            None => (0, num_ang),
+            Some((a_lo, a_hi)) => {
+                let lo = (a_lo.rem_euclid(TAU) * inv_ang_angle).floor() as isize - 1;
+                let span = ((a_hi - a_lo) * inv_ang_angle).ceil() as usize + 3;
+                if span >= num_ang {
+                    (0, num_ang)
+                } else {
+                    (lo.rem_euclid(num_ang as isize) as usize, span)
+                }
+            }
+        };
+        let a_first_end = (a_start + a_count).min(num_ang);
+        let a_wrap_end = (a_start + a_count).saturating_sub(num_ang);
+        let ang_ranges = [a_start..a_first_end, 0..a_wrap_end];
+
+        let rx0 = rect.mins.x;
+        let rx1 = rect.maxs.x;
+        let ry0 = rect.mins.y;
+        let ry1 = rect.maxs.y;
+        let inner_x0 = rx0 + pad;
+        let inner_x1 = rx1 - pad;
+        let inner_y0 = ry0 + pad;
+        let inner_y1 = ry1 - pad;
+        let outer_x0 = rx0 - pad;
+        let outer_x1 = rx1 + pad;
+        let outer_y0 = ry0 - pad;
+        let outer_y1 = ry1 + pad;
+        let has_inner_rect = inner_x0 <= inner_x1 && inner_y0 <= inner_y1;
+        let scale = self.outer_bound.max(candidate.max_r);
+        let sat_eps = 1e-3_f32.max(scale * 2e-5);
+        let t_eps = 1e-5_f32.max(scale * 2e-5);
+        let axis_zero_pad = self.outer_bound * 2e-6;
+
+        for range in ang_ranges {
+            for ai in range {
+                let slot = if deinterleaved_2x2 {
+                    (ai & 1) * sectors + (ai >> 1)
+                } else {
+                    ai
+                };
+                if (pts[slot] & cand_rad_mask) == cand_rad_mask {
+                    continue;
+                }
+                let w = &self.wedges[ai];
+                let d_lo = (if w.n_lo.x > 0.0 { rx0 } else { rx1 }) * w.n_lo.x
+                    + (if w.n_lo.y > 0.0 { ry0 } else { ry1 }) * w.n_lo.y;
+                if d_lo > sat_eps {
+                    continue;
+                }
+                let d_hi = (if w.n_hi.x > 0.0 { rx0 } else { rx1 }) * w.n_hi.x
+                    + (if w.n_hi.y > 0.0 { ry0 } else { ry1 }) * w.n_hi.y;
+                if d_hi > sat_eps {
+                    continue;
+                }
+                *native_queries += 1;
+
+                if let Some((t0, t1)) = ray_slab_interval(
+                    outer_x0,
+                    outer_x1,
+                    outer_y0,
+                    outer_y1,
+                    w.u,
+                    w.inv_u,
+                    axis_zero_pad,
+                    false,
+                ) {
+                    if has_inner_rect
+                        && let Some((it0, it1)) = ray_slab_interval(
+                            inner_x0,
+                            inner_x1,
+                            inner_y0,
+                            inner_y1,
+                            w.u,
+                            w.inv_u,
+                            axis_zero_pad,
+                            true,
+                        )
+                    {
+                        let lo_t = it0 + t_eps;
+                        let hi_t = it1 - t_eps;
+                        if lo_t <= hi_t {
+                            let p_lo = first_ge(&self.radial.middle, rb_cand_lo, rb_cand_end, lo_t);
+                            let p_hi = first_gt(&self.radial.middle, p_lo, rb_cand_end, hi_t);
+                            let m = range_mask(p_lo, p_hi);
+                            pts[slot] |= m;
+                            ovl[slot] |= m;
+                        }
+                    }
+                    let lo_t = (t0 - t_eps).max(0.0);
+                    let hi_t = t1 + t_eps;
+                    let p_lo = first_ge(&self.radial.middle, rb_cand_lo, rb_cand_end, lo_t);
+                    let p_hi = first_gt(&self.radial.middle, p_lo, rb_cand_end, hi_t);
+                    let mut rem = range_mask(p_lo, p_hi) & !pts[slot];
+                    while rem != 0 {
+                        let rb = rem.trailing_zeros() as usize;
+                        rem &= rem - 1;
+                        let sub_idx = self.subcell_index(rb, ai, sectors, rad_s, ang_s);
+                        let pt = self.subcell_bounds[sub_idx].center_rapier;
+                        *native_queries += 1;
+                        if candidate
+                            .shape
+                            .contains_point(&candidate.world_pose, frame * pt)
+                        {
+                            let bit = 1_u64 << rb;
+                            pts[slot] |= bit;
+                            ovl[slot] |= bit;
+                        }
+                    }
+                }
+
+                if (ovl[slot] & cand_rad_mask) == cand_rad_mask {
+                    continue;
+                }
+
+                let p_min = (if w.u.x > 0.0 { rx0 } else { rx1 }) * w.u.x
+                    + (if w.u.y > 0.0 { ry0 } else { ry1 }) * w.u.y;
+                let p_max = (if w.u.x > 0.0 { rx1 } else { rx0 }) * w.u.x
+                    + (if w.u.y > 0.0 { ry1 } else { ry0 }) * w.u.y;
+                let mut min_hs_out = 0.0_f32;
+                let mut max_lr_out = f32::INFINITY;
+                if !apply_axis_bounds_outer(
+                    w.ux_min,
+                    w.ux_max,
+                    w.inv_ux_min,
+                    w.inv_ux_max,
+                    rx0,
+                    rx1,
+                    sat_eps,
+                    axis_zero_pad,
+                    &mut min_hs_out,
+                    &mut max_lr_out,
+                ) || !apply_axis_bounds_outer(
+                    w.uy_min,
+                    w.uy_max,
+                    w.inv_uy_min,
+                    w.inv_uy_max,
+                    ry0,
+                    ry1,
+                    sat_eps,
+                    axis_zero_pad,
+                    &mut min_hs_out,
+                    &mut max_lr_out,
+                ) {
+                    continue;
+                }
+                let o_lo1 = first_ge(&self.radial.high, rb_cand_lo, rb_cand_end, p_min - sat_eps);
+                let o_lo2 = first_ge(&self.radial.high_sec, o_lo1, rb_cand_end, min_hs_out);
+                let o_hi1 = first_gt(&self.radial.low_cos, o_lo2, rb_cand_end, p_max + sat_eps);
+                let o_hi2 = first_gt(&self.radial.low_r, o_lo2, o_hi1, max_lr_out);
+                if o_lo2 >= o_hi2 {
+                    continue;
+                }
+                let outer_mask = range_mask(o_lo2, o_hi2);
+
+                if d_lo < -sat_eps && d_hi < -sat_eps {
+                    let mut min_hs_in = 0.0_f32;
+                    let mut max_lr_in = f32::INFINITY;
+                    if apply_axis_bounds_inner(
+                        w.ux_min,
+                        w.ux_max,
+                        w.inv_ux_min,
+                        w.inv_ux_max,
+                        rx0,
+                        rx1,
+                        sat_eps,
+                        axis_zero_pad,
+                        &mut min_hs_in,
+                        &mut max_lr_in,
+                    ) && apply_axis_bounds_inner(
+                        w.uy_min,
+                        w.uy_max,
+                        w.inv_uy_min,
+                        w.inv_uy_max,
+                        ry0,
+                        ry1,
+                        sat_eps,
+                        axis_zero_pad,
+                        &mut min_hs_in,
+                        &mut max_lr_in,
+                    ) {
+                        let i_lo1 = first_gt(&self.radial.high, o_lo2, o_hi2, p_min + sat_eps);
+                        let i_lo2 = first_gt(&self.radial.high_sec, i_lo1, o_hi2, min_hs_in);
+                        let i_hi1 = first_ge(&self.radial.low_cos, i_lo2, o_hi2, p_max - sat_eps);
+                        let i_hi2 = first_ge(&self.radial.low_r, i_lo2, i_hi1, max_lr_in);
+                        ovl[slot] |= range_mask(i_lo2, i_hi2);
+                    }
+                }
+
+                let mut rem = outer_mask & !ovl[slot];
+                while rem != 0 {
+                    let rb = rem.trailing_zeros() as usize;
+                    rem &= rem - 1;
+                    let sub_idx = self.subcell_index(rb, ai, sectors, rad_s, ang_s);
+                    *native_queries += 1;
+                    if subcell_intersects_rect(
+                        &self.subcell_bounds[sub_idx].aabb,
+                        &self.subcell_edges[sub_idx],
+                        &rect,
+                    ) {
+                        ovl[slot] |= 1_u64 << rb;
+                    }
+                }
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn rasterize_general_bitmasks(
+        &self,
+        candidate: &Candidate<'_>,
+        frame: Pose,
+        pts: &mut [u64],
+        ovl: &mut [u64],
+        deinterleaved_2x2: bool,
+        native_queries: &mut usize,
+    ) {
+        let sectors = self.config.sectors;
+        let ang_s = self.config.angular_samples;
+        let rad_s = self.config.radial_samples;
+        let inv_sector_angle = sectors as f32 / TAU;
+        let (s_start, s_count) = match candidate.angular_span {
+            None => (0, sectors),
+            Some((a_lo, a_hi)) => {
+                let lo = (a_lo.rem_euclid(TAU) * inv_sector_angle).floor() as isize - 1;
+                let span_sectors = ((a_hi - a_lo) * inv_sector_angle).ceil() as usize + 3;
+                if span_sectors >= sectors {
+                    (0, sectors)
+                } else {
+                    (lo.rem_euclid(sectors as isize) as usize, span_sectors)
+                }
+            }
+        };
+        let first_end = (s_start + s_count).min(sectors);
+        let wrap_end = (s_start + s_count).saturating_sub(sectors);
+        let sector_ranges = [s_start..first_end, 0..wrap_end];
+        for (band_idx, band) in self.bands.iter().enumerate() {
+            if candidate.min_r > band.max_r {
+                continue;
+            }
+            if candidate.max_r < band.min_r {
+                break;
+            }
+            let band_cell_base = band_idx * sectors;
+            let band_rb_base = band_idx * rad_s;
+            for range in sector_ranges.iter().cloned() {
+                for sector in range {
+                    let cell_idx = band_cell_base + sector;
+                    if !self.cells[cell_idx].aabb.intersects(&candidate.local_aabb) {
+                        continue;
+                    }
+                    let sub_base = cell_idx * self.per_cell;
+                    for r in 0..rad_s {
+                        let rb = band_rb_base + r;
+                        let bit = 1_u64 << rb;
+                        for a in 0..ang_s {
+                            let slot = if deinterleaved_2x2 {
+                                a * sectors + sector
+                            } else {
+                                sector * ang_s + a
+                            };
+                            if (pts[slot] & bit) != 0 {
+                                continue;
+                            }
+                            let sub_idx = sub_base + r * ang_s + a;
+                            let sub = self.subcell_bounds[sub_idx];
+                            if !sub.aabb.intersects(&candidate.local_aabb) {
+                                continue;
+                            }
+                            *native_queries += 1;
+                            let world_point = frame * sub.center_rapier;
+                            if candidate
+                                .shape
+                                .contains_point(&candidate.world_pose, world_point)
+                            {
+                                pts[slot] |= bit;
+                                ovl[slot] |= bit;
+                                continue;
+                            }
+                            if (ovl[slot] & bit) == 0 {
+                                *native_queries += 1;
+                                let shape = &self.subcell_shapes[sub_idx];
+                                let world_sub_pose = frame * shape.pose;
+                                if intersection_test(
+                                    &world_sub_pose,
+                                    shape.shape.as_ref(),
+                                    &candidate.world_pose,
+                                    candidate.shape,
+                                )
+                                .unwrap_or(false)
+                                {
+                                    ovl[slot] |= bit;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn rasterize_bytes_fallback(
+        &self,
+        candidates: &[Candidate<'_>],
+        frame: Pose,
+        subcell_state: &mut [u8],
+        native_queries: &mut usize,
+    ) {
+        let sectors = self.config.sectors;
+        let inv_sector_angle = sectors as f32 / TAU;
+
+        for candidate in candidates {
+            let (s_start, s_count) = match candidate.angular_span {
+                None => (0, sectors),
+                Some((a_lo, a_hi)) => {
+                    let lo = (a_lo.rem_euclid(TAU) * inv_sector_angle).floor() as isize - 1;
+                    let span_sectors = ((a_hi - a_lo) * inv_sector_angle).ceil() as usize + 3;
+                    if span_sectors >= sectors {
+                        (0, sectors)
+                    } else {
+                        (lo.rem_euclid(sectors as isize) as usize, span_sectors)
+                    }
+                }
+            };
+            let first_end = (s_start + s_count).min(sectors);
+            let wrap_end = (s_start + s_count).saturating_sub(sectors);
+            let sector_ranges = [s_start..first_end, 0..wrap_end];
+
+            if let Some(rect) = candidate.local_rect {
+                let pad = candidate.cull_pad;
+                let inner_min_x = rect.mins.x + pad;
+                let inner_max_x = rect.maxs.x - pad;
+                let inner_min_y = rect.mins.y + pad;
+                let inner_max_y = rect.maxs.y - pad;
+                let outer_min_x = rect.mins.x - pad;
+                let outer_max_x = rect.maxs.x + pad;
+                let outer_min_y = rect.mins.y - pad;
+                let outer_max_y = rect.maxs.y + pad;
+                for (band_idx, band) in self.bands.iter().enumerate() {
+                    if candidate.min_r > band.max_r {
+                        continue;
+                    }
+                    if candidate.max_r < band.min_r {
+                        break;
+                    }
+                    let band_cell_base = band_idx * sectors;
+                    for range in sector_ranges.iter().cloned() {
+                        for sector in range {
+                            let cell_idx = band_cell_base + sector;
+                            let sub_base = cell_idx * self.per_cell;
+                            if self.per_cell == 4
+                                && subcell_state[sub_base..sub_base + 4] == [2, 2, 2, 2]
+                            {
+                                continue;
+                            }
+                            let cell_aabb = self.cells[cell_idx].aabb;
+                            if !cell_aabb.intersects(&candidate.local_aabb) {
+                                continue;
+                            }
+                            if cell_aabb.mins.x >= inner_min_x
+                                && cell_aabb.maxs.x <= inner_max_x
+                                && cell_aabb.mins.y >= inner_min_y
+                                && cell_aabb.maxs.y <= inner_max_y
+                            {
+                                subcell_state[sub_base..sub_base + self.per_cell].fill(2);
+                                continue;
+                            }
+                            for sub_offset in 0..self.per_cell {
+                                let sub_idx = sub_base + sub_offset;
+                                let state = subcell_state[sub_idx];
+                                if state == 2 {
+                                    continue;
+                                }
+                                let sub = self.subcell_bounds[sub_idx];
+                                if !sub.aabb.intersects(&candidate.local_aabb) {
+                                    continue;
+                                }
+                                *native_queries += 1;
+                                let pt = sub.center_rapier;
+                                let pt_inside = if pt.x >= inner_min_x
+                                    && pt.x <= inner_max_x
+                                    && pt.y >= inner_min_y
+                                    && pt.y <= inner_max_y
+                                {
+                                    true
+                                } else if pt.x < outer_min_x
+                                    || pt.x > outer_max_x
+                                    || pt.y < outer_min_y
+                                    || pt.y > outer_max_y
+                                {
+                                    false
+                                } else {
+                                    candidate
+                                        .shape
+                                        .contains_point(&candidate.world_pose, frame * pt)
+                                };
+                                if pt_inside {
+                                    subcell_state[sub_idx] = 2;
+                                    continue;
+                                }
+                                if state == 0 {
+                                    *native_queries += 1;
+                                    if subcell_intersects_rect(
+                                        &sub.aabb,
+                                        &self.subcell_edges[sub_idx],
+                                        &rect,
+                                    ) {
+                                        subcell_state[sub_idx] = 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                for (band_idx, band) in self.bands.iter().enumerate() {
+                    if candidate.min_r > band.max_r {
+                        continue;
+                    }
+                    if candidate.max_r < band.min_r {
+                        break;
+                    }
+                    let band_cell_base = band_idx * sectors;
+                    for range in sector_ranges.iter().cloned() {
+                        for sector in range {
+                            let cell_idx = band_cell_base + sector;
+                            let sub_base = cell_idx * self.per_cell;
+                            if self.per_cell == 4
+                                && subcell_state[sub_base..sub_base + 4] == [2, 2, 2, 2]
+                            {
+                                continue;
+                            }
+                            if !self.cells[cell_idx].aabb.intersects(&candidate.local_aabb) {
+                                continue;
+                            }
+                            for sub_offset in 0..self.per_cell {
+                                let sub_idx = sub_base + sub_offset;
+                                let state = subcell_state[sub_idx];
+                                if state == 2 {
+                                    continue;
+                                }
+                                let sub = self.subcell_bounds[sub_idx];
+                                if !sub.aabb.intersects(&candidate.local_aabb) {
+                                    continue;
+                                }
+                                *native_queries += 1;
+                                let world_point = frame * sub.center_rapier;
+                                if candidate
+                                    .shape
+                                    .contains_point(&candidate.world_pose, world_point)
+                                {
+                                    subcell_state[sub_idx] = 2;
+                                    continue;
+                                }
+                                if state == 0 {
+                                    *native_queries += 1;
+                                    let shape = &self.subcell_shapes[sub_idx];
+                                    let world_sub_pose = frame * shape.pose;
+                                    if intersection_test(
+                                        &world_sub_pose,
+                                        shape.shape.as_ref(),
+                                        &candidate.world_pose,
+                                        candidate.shape,
+                                    )
+                                    .unwrap_or(false)
+                                    {
+                                        subcell_state[sub_idx] = 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn subcell_index(
+        &self,
+        rb: usize,
+        ai: usize,
+        sectors: usize,
+        rad_s: usize,
+        ang_s: usize,
+    ) -> usize {
+        let band = rb / rad_s;
+        let r = rb % rad_s;
+        let sector = ai / ang_s;
+        let a = ai % ang_s;
+        ((band * sectors + sector) * rad_s + r) * ang_s + a
+    }
+}
+
+#[inline(always)]
+fn count_lt_48(vals: &[f32; 48], threshold: f32) -> usize {
+    let mut sum = 0_u32;
+    for &v in vals {
+        sum += u32::from(v < threshold);
+    }
+    sum as usize
+}
+
+#[inline(always)]
+fn count_le_48(vals: &[f32; 48], threshold: f32) -> usize {
+    let mut sum = 0_u32;
+    for &v in vals {
+        sum += u32::from(v <= threshold);
+    }
+    sum as usize
+}
+
+/// Branchlessly counts how many entries in `vals[..48]` satisfy `< t_lt` and `<= t_le`.
+#[inline(always)]
+fn count_lt_le_48(vals: &[f32; 48], t_lt: f32, t_le: f32) -> (usize, usize) {
+    let mut s0 = 0_u32;
+    let mut s1 = 0_u32;
+    for &v in vals {
+        s0 += u32::from(v < t_lt);
+        s1 += u32::from(v <= t_le);
+    }
+    (s0 as usize, s1 as usize)
+}
+
+/// Branchlessly computes `[out_lo, out_hi)` and `[in_lo, in_hi)` on `middle_48` in one pass.
+#[inline(always)]
+fn count_4_middle_48(
+    vals: &[f32; 48],
+    o_lo: f32,
+    o_hi: f32,
+    i_lo: f32,
+    i_hi: f32,
+) -> (usize, usize, usize, usize) {
+    let mut s0 = 0_u32;
+    let mut s1 = 0_u32;
+    let mut s2 = 0_u32;
+    let mut s3 = 0_u32;
+    for &v in vals {
+        s0 += u32::from(v < o_lo);
+        s1 += u32::from(v <= o_hi);
+        s2 += u32::from(v < i_lo);
+        s3 += u32::from(v <= i_hi);
+    }
+    (s0 as usize, s1 as usize, s2 as usize, s3 as usize)
+}
+
+#[inline]
+fn range_mask(lo: usize, hi: usize) -> u64 {
+    if lo >= hi {
+        return 0;
+    }
+    let len = hi - lo;
+    let bits = if len >= 64 {
+        u64::MAX
+    } else {
+        (1_u64 << len) - 1
+    };
+    bits << lo
+}
+
+#[inline]
+fn first_ge(vals: &[f32], lo: usize, hi: usize, threshold: f32) -> usize {
+    lo + vals[lo..hi].partition_point(|&v| v < threshold)
+}
+
+#[inline]
+fn first_gt(vals: &[f32], lo: usize, hi: usize, threshold: f32) -> usize {
+    lo + vals[lo..hi].partition_point(|&v| v <= threshold)
+}
+
+/// Ray-slab interval `[t_enter, t_exit]` (`t >= 0`) of ray `t * u` against
+/// `[x0, x1] × [y0, y1]`. When `strict_inner` is true, near-zero ray components
+/// require strict containment inside the slab; when false, they stay conservative.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn ray_slab_interval(
+    x0: f32,
+    x1: f32,
+    y0: f32,
+    y1: f32,
+    u: Vector,
+    inv_u: Vector,
+    axis_zero_pad: f32,
+    strict_inner: bool,
+) -> Option<(f32, f32)> {
+    let mut tmin = 0.0_f32;
+    let mut tmax = f32::INFINITY;
+    if inv_u.x == 0.0 {
+        if strict_inner {
+            if x0 + axis_zero_pad >= 0.0 || x1 - axis_zero_pad <= 0.0 {
+                return None;
+            }
+        } else if x0 - axis_zero_pad > 0.0 || x1 + axis_zero_pad < 0.0 {
+            return None;
+        }
+    } else {
+        let mut a = x0 * inv_u.x;
+        let mut b = x1 * inv_u.x;
+        if a > b {
+            std::mem::swap(&mut a, &mut b);
+        }
+        tmin = tmin.max(a);
+        tmax = tmax.min(b);
+        if tmin > tmax {
+            return None;
+        }
+    }
+    if inv_u.y == 0.0 {
+        if strict_inner {
+            if y0 + axis_zero_pad >= 0.0 || y1 - axis_zero_pad <= 0.0 {
+                return None;
+            }
+        } else if y0 - axis_zero_pad > 0.0 || y1 + axis_zero_pad < 0.0 {
+            return None;
+        }
+    } else {
+        let mut a = y0 * inv_u.y;
+        let mut b = y1 * inv_u.y;
+        if a > b {
+            std::mem::swap(&mut a, &mut b);
+        }
+        tmin = tmin.max(a);
+        tmax = tmax.min(b);
+        if tmin > tmax {
+            return None;
+        }
+    }
+    let _ = u;
+    Some((tmin, tmax))
+}
+
+/// Tightens necessary (`outer`) bounds on `high_sec[rb]` and `low_r[rb]` from
+/// one AABB axis (`sub_max >= r_min - eps` and `sub_min <= r_max + eps`).
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn apply_axis_bounds_outer(
+    u_min: f32,
+    u_max: f32,
+    inv_u_min: f32,
+    inv_u_max: f32,
+    r_min: f32,
+    r_max: f32,
+    eps: f32,
+    axis_zero_pad: f32,
+    min_high_sec: &mut f32,
+    max_low_r: &mut f32,
+) -> bool {
+    if inv_u_max == 0.0 {
+        if eps + axis_zero_pad < r_min {
+            return false;
+        }
+    } else if u_max > 0.0 {
+        *min_high_sec = min_high_sec.max((r_min - eps) * inv_u_max);
+    } else {
+        *max_low_r = max_low_r.min((r_min - eps) * inv_u_max);
+    }
+    if inv_u_min == 0.0 {
+        if -(eps + axis_zero_pad) > r_max {
+            return false;
+        }
+    } else if u_min > 0.0 {
+        *max_low_r = max_low_r.min((r_max + eps) * inv_u_min);
+    } else {
+        *min_high_sec = min_high_sec.max((r_max + eps) * inv_u_min);
+    }
+    true
+}
+
+/// Tightens sufficient (`inner`) bounds on `high_sec[rb]` and `low_r[rb]` from
+/// one AABB axis (`sub_max > r_min + eps` and `sub_min < r_max - eps`).
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn apply_axis_bounds_inner(
+    u_min: f32,
+    u_max: f32,
+    inv_u_min: f32,
+    inv_u_max: f32,
+    r_min: f32,
+    r_max: f32,
+    eps: f32,
+    axis_zero_pad: f32,
+    min_high_sec: &mut f32,
+    max_low_r: &mut f32,
+) -> bool {
+    if inv_u_max == 0.0 {
+        if r_min >= -(eps + axis_zero_pad) {
+            return false;
+        }
+    } else if u_max > 0.0 {
+        *min_high_sec = min_high_sec.max((r_min + eps) * inv_u_max);
+    } else {
+        *max_low_r = max_low_r.min((r_min + eps) * inv_u_max);
+    }
+    if inv_u_min == 0.0 {
+        if r_max <= eps + axis_zero_pad {
+            return false;
+        }
+    } else if u_min > 0.0 {
+        *max_low_r = max_low_r.min((r_max - eps) * inv_u_min);
+    } else {
+        *min_high_sec = min_high_sec.max((r_max - eps) * inv_u_min);
+    }
+    true
 }
 
 /// Exact solid ray-AABB intersection matching Parry's `clip_aabb_line` +
