@@ -141,15 +141,24 @@ fn the_same_beam_works_in_a_match_without_the_practice_mode() {
     assert!(s.pilots[0].on_foot());
     press(&mut s, true, 0., false, 1);
     idle(&mut s, 44);
-    press(&mut s, false, 0.5, false, 37);
-    assert!(matches!(
-        s.hand(0),
-        Some(SurfaceHand::Holding {
-            motion: GripMotion::Moving,
-            ..
-        })
-    ));
+    // Pulling past one opening can leave it out of reach before the next one clears.
+    let opened = (0..60).any(|_| {
+        press(&mut s, false, 0.5, false, 1);
+        let pilot = s.pilot_observation(0, None);
+        let position = pilot.actor.expect("pilot on foot").position;
+        matches!(
+            pilot.hand,
+            Some(SurfaceHand::Holding {
+                motion: GripMotion::Moving,
+                ..
+            })
+        ) && pilot
+            .nearest_boarding_hatch(position)
+            .is_some_and(|hatch| position.distance_to(hatch) <= BOARDING_RANGE)
+    });
+    assert!(opened, "no hatch in reach while moving the beam");
     idle(&mut s, 30);
+    assert!(s.pilot_observation(0, None).ship_transfer_ready());
     press(&mut s, true, 0., false, 1);
     idle(&mut s, 59);
     assert!(s.pilot_observation(0, None).ship_transfer_ready());
