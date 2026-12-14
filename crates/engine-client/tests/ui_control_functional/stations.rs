@@ -79,13 +79,15 @@ fn status(h: &FunctionalHarness, text: &str) -> UiState {
 }
 
 fn choose(h: &mut FunctionalHarness, prefix: &str) {
+    // Async peer and lobby updates can bump UI revision between reads while
+    // the control ID itself still identifies the same request or seat row.
     let state = wait(h, |s| s.controls.iter().any(|c| c.id.starts_with(prefix)));
     let control = state
         .controls
         .iter()
         .find(|c| c.id.starts_with(prefix))
         .unwrap();
-    h.activate_guarded(&control.id, &state);
+    h.activate(&control.id, Some(state.screen), None);
 }
 
 fn join(h: &mut FunctionalHarness, name: &str) {
