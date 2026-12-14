@@ -864,9 +864,13 @@ impl ClientInput {
     /// Separate track control from the right-stick turret. The cabinet's
     /// single joystick drives while Tank is held and aims otherwise.
     pub(crate) fn scorched_gamepad_motion(&self) -> (f32, f32) {
+        self.scorched_gamepad_motion_for(0)
+    }
+
+    pub(crate) fn scorched_gamepad_motion_for(&self, player: usize) -> (f32, f32) {
         self.gamepads
             .borrow()
-            .seat(0)
+            .seat(player)
             .filter(|pad| pad.connected)
             .map_or((0.0, 0.0), |pad| {
                 let dpad = f32::from(pad.dpad_right) - f32::from(pad.dpad_left);
@@ -877,6 +881,45 @@ impl ClientInput {
                 };
                 (drive, if pad.west { 0.0 } else { dpad })
             })
+    }
+
+    pub(crate) fn is_gamepad_seat_connected(&self, player: usize) -> bool {
+        self.gamepads
+            .borrow()
+            .seat(player)
+            .is_some_and(|pad| pad.connected)
+    }
+
+    pub(crate) fn is_remote_seat(&self, player: usize) -> bool {
+        self.gamepads.borrow().is_remote_seat(player)
+    }
+
+    /// Reads Scorched Earth drive, aim, power, and fire for seat `player`
+    /// (works identically for local P1/P2 controllers and remote seats).
+    pub(crate) fn scorched_seat_gamepad(&self, player: usize) -> (f32, f32, f32, bool) {
+        let gamepads = self.gamepads.borrow();
+        let Some(pad) = gamepads.seat(player).filter(|pad| pad.connected) else {
+            return (0.0, 0.0, 0.0, false);
+        };
+        let dpad_x = f32::from(pad.dpad_right) - f32::from(pad.dpad_left);
+        let dpad_y = f32::from(pad.dpad_up) - f32::from(pad.dpad_down);
+        let drive = if pad.west && (pad.dpad_left || pad.dpad_right) {
+            dpad_x
+        } else {
+            shape_stick(pad.left_stick_x)
+        };
+        let rstick_x = shape_stick(pad.right_stick_x);
+        let rstick_y = shape_stick(pad.right_stick_y);
+        let aim = if rstick_x != 0.0 {
+            rstick_x
+        } else if pad.west {
+            0.0
+        } else {
+            dpad_x
+        };
+        let power = if rstick_y != 0.0 { rstick_y } else { dpad_y };
+        let fire = pad.south || shape_trigger(pad.right_trigger) > 0.0;
+        (drive, aim, power, fire)
     }
 
     pub(crate) fn terrain_gamepad_tools(&self) -> TerrainGamepadTools {

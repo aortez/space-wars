@@ -818,3 +818,91 @@ fn roof_controls_reset_the_scene_and_preserve_shared_preset_selection() {
     s.command(Command::Roof);
     assert!(s.config.roof && s.config.demo);
 }
+
+#[test]
+fn retained_terrain_hints_reuse_geometry_across_ticks_and_isolate_carved_chunks() {
+    let mut s = ScorchedState::new(ScorchedConfig::default(), 42);
+    let f1 = ScorchedScenario::render_frame(&s);
+    assert!(
+        f1.geometry_hints.len() > 2,
+        "expected static ridge + foreground terrain chunk hints"
+    );
+    // Every terrain polygon on layer -5 is covered by a retained hint.
+    let terrain_layer = f1.layers.iter().position(|l| l.z == -5).unwrap();
+    let covered: usize = f1
+        .geometry_hints
+        .iter()
+        .filter(|h| h.layer == terrain_layer)
+        .map(|h| h.geometry.polygons().len())
+        .sum();
+    assert_eq!(covered, f1.layers[terrain_layer].primitives.len());
+
+    // Without terrain deformation, every hint reuses the exact same Arc<PolygonGeometry>.
+    step(&mut s, &[]);
+    let f2 = ScorchedScenario::render_frame(&s);
+    assert_eq!(f1.geometry_hints.len(), f2.geometry_hints.len());
+    for (a, b) in f1.geometry_hints.iter().zip(&f2.geometry_hints) {
+        assert!(std::sync::Arc::ptr_eq(&a.geometry, &b.geometry));
+    }
+}
+
+#[test]
+fn two_player_seats_drive_aim_and_fire_both_tanks_independently() {
+    let mut s = ScorchedState::new(
+        ScorchedConfig {
+            suspension: true,
+            ..Default::default()
+        },
+        19,
+    );
+    let (_, elev1_before, power1_before, _) = s.tank_summary(0);
+    let (_, elev2_before, power2_before, _) = s.tank_summary(1);
+
+    // Engaging Seat 1 promotes the duel into two-player mode cleanly.
+    let p1_action = ScorchedAction::Controls(Controls {
+        aim: 1.0,
+        power: 1.0,
+        fire: true,
+        ..Default::default()
+    })
+    .encode();
+    let p2_action = ScorchedAction::SeatControls {
+        player: 1,
+        controls: SeatControls {
+            drive: -1.0,
+            aim: -1.0,
+            power: -1.0,
+            fire: true,
+        },
+    }
+    .encode();
+    assert_eq!(
+        ScorchedAction::decode(&p2_action),
+        Some(ScorchedAction::SeatControls {
+            player: 1,
+            controls: SeatControls {
+                drive: -1.0,
+                aim: -1.0,
+                power: -1.0,
+                fire: true,
+            },
+        })
+    );
+    for _ in 0..10 {
+        step(&mut s, &[p1_action.clone(), p2_action.clone()]);
+    }
+    assert!(s.config.two_player);
+    assert!(!s.is_cpu_controlled(0) && !s.is_cpu_controlled(1));
+    let (_, elev1_after, power1_after, shots1) = s.tank_summary(0);
+    let (_, elev2_after, power2_after, shots2) = s.tank_summary(1);
+    assert!(elev1_after > elev1_before && power1_after > power1_before && shots1 >= 1);
+    assert!(elev2_after < elev2_before && power2_after < power2_before && shots2 >= 1);
+
+    // Select does not steal Tank 2 in two-player mode.
+    s.command(Command::Select);
+    assert_eq!(s.selected, 0);
+
+    // Handing Tank 2 back to CPU disables two_player cleanly.
+    s.set_two_player(false);
+    assert!(!s.is_cpu_controlled(0) && s.is_cpu_controlled(1));
+}

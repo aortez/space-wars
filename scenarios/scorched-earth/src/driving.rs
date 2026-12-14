@@ -374,7 +374,7 @@ impl Duel {
     pub(super) fn prepare_driving(
         &mut self,
         physics: &mut PhysicsWorld,
-        manual: f32,
+        manual: [f32; 2],
         override_axis: Option<(usize, f32)>,
         ground_checks: [GroundCheckFn; 2],
         support_checks: [SupportCheckFn; 2],
@@ -390,7 +390,7 @@ impl Duel {
             if self.retired[player].is_some() {
                 continue;
             }
-            let is_cpu = self.config.demo || player != self.selected;
+            let is_cpu = self.is_cpu_controlled(player);
             let axis = if self.config.course.is_some() && player == 1 {
                 self.driving[player].diagnostics.mode = "parked";
                 0.0
@@ -411,7 +411,11 @@ impl Duel {
                 }
             } else if playable && !is_cpu {
                 self.driving[player].diagnostics.mode = "manual";
-                manual
+                if self.config.two_player {
+                    manual[player]
+                } else {
+                    manual[0]
+                }
             } else {
                 0.0
             };

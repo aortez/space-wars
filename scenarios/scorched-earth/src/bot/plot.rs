@@ -423,7 +423,7 @@ impl Duel {
     pub(crate) fn advance_plot(&mut self, physics: &PhysicsWorld, player: usize) {
         if self.config.cpu_policy[player] != CpuPolicy::Plotted
             || !self.calibrated_cpu(player)
-            || !(self.config.demo || player != self.selected)
+            || !self.is_cpu_controlled(player)
         {
             return;
         }

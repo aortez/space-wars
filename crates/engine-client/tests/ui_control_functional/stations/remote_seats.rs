@@ -650,3 +650,98 @@ fn remote_pizza_shared_sandbox_drives_multiple_hands_across_stations() {
             && status_field(s, "pizza_held_balls") == Some("0")
     });
 }
+
+#[test]
+#[ignore = "requires an explicit display and two isolated loopback clients"]
+fn remote_scorched_earth_two_player_duel_uses_retained_terrain_and_cpu_takeover() {
+    let (mut host, port) =
+        open_remote_client("Host", "ScorchedHost", None, "winit-software", 1024, 768);
+    let (mut guest, _) = open_remote_client(
+        "First",
+        "ScorchedGuest",
+        Some(port),
+        "winit-software",
+        800,
+        480,
+    );
+
+    join(&mut guest, "Host");
+    choose(&mut host, "stations.accept.");
+    status(&host, "Connected · Host · First");
+    status(&guest, "Connected · Host · First");
+
+    // Host starts Scorched Earth: joined guest is seated as Tank 2 automatically.
+    let launcher = return_from_stations_to_launcher(&mut host);
+    let selected = host.activate_until_scenario("scorched-earth", launcher);
+    host.activate_guarded("launcher.start", &selected);
+    host.wait_for(
+        UiStatePredicate {
+            screen: Some(UiScreen::Gameplay),
+            scenario: Some("scorched-earth".into()),
+            ..Default::default()
+        },
+        TRANSITION_TIMEOUT,
+    );
+
+    let offer = wait(&guest, |s| {
+        s.controls.iter().any(|c| c.id == "stations.remote.join")
+    });
+    let join_row = offer
+        .controls
+        .iter()
+        .find(|c| c.id == "stations.remote.join")
+        .unwrap();
+    assert!(join_row.label.contains("Play"));
+    assert!(
+        join_row
+            .value
+            .as_deref()
+            .is_some_and(|v| v.contains("Player 2"))
+    );
+    guest.activate("stations.remote.join", Some(offer.screen), None);
+    guest.wait_for(
+        UiStatePredicate {
+            screen: Some(UiScreen::Gameplay),
+            scenario: Some("remote".into()),
+            ..Default::default()
+        },
+        TRANSITION_TIMEOUT,
+    );
+
+    // Retained terrain chunk geometry must cross via TCP DefineGeometry (>0 defs).
+    let guest_diag = wait_status(&guest, |s| {
+        status_field(s, "remote_connected") == Some("true")
+            && status_field(s, "remote_seats") == Some("p2")
+            && status_field(s, "remote_geom_defs")
+                .and_then(|v| v.parse::<u64>().ok())
+                .is_some_and(|n| n > 0)
+            && status_field(s, "remote_frames_presented")
+                .and_then(|v| v.parse::<u64>().ok())
+                .is_some_and(|n| n >= 5)
+    });
+    assert_eq!(status_field(&guest_diag, "remote_decode_errors"), Some("0"));
+    wait_status(&host, |s| {
+        status_field(s, "scorched_two_player") == Some("true")
+    });
+
+    // Guest fires Tank 2 via remote South button.
+    let g_state = guest.state();
+    let mut fire = InputPressRequest::new(&g_state, InputButton::South);
+    fire.hold_ms = 600;
+    guest
+        .client
+        .input_press_before(&fire, Instant::now() + Duration::from_secs(4))
+        .unwrap();
+    wait_status(&host, |s| {
+        status_field(s, "scorched_t2_shots")
+            .and_then(|v| v.parse::<u64>().ok())
+            .is_some_and(|n| n >= 1)
+    });
+
+    // Abruptly lose the guest: host pauses briefly and hands Tank 2 back to CPU.
+    guest.terminate_child();
+    wait_status(&host, |s| {
+        status_field(s, "scorched_two_player") == Some("false")
+            && status_field(s, "paused") == Some("false")
+    });
+}

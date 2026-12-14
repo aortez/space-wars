@@ -73,19 +73,45 @@ impl RemoteHostBridge {
         let reg = scenario.registration();
         let eligible =
             scenario_id != "remote" && scenario_id != "chess" && !reg.capabilities.native_video;
-        let local_human_seats = [
-            remote_seats[0].is_none()
-                && settings.spacewars.player_1_controller == SpacewarsController::Human,
-            remote_seats[1].is_none()
-                && settings.spacewars.player_2_controller == SpacewarsController::Human,
-        ];
-        let host_name = stations
+        let (host_name, first_peer) = stations
             .0
             .borrow()
             .as_ref()
-            .map(|w| w.snapshot().name)
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| "Host".into());
+            .map(|w| {
+                let snap = w.snapshot();
+                let peer = snap
+                    .is_host
+                    .then(|| snap.connected_peers.first().map(|(name, _)| name.clone()))
+                    .flatten();
+                (snap.name, peer)
+            })
+            .unwrap_or_else(|| ("Host".into(), None));
+        let host_name = if host_name.is_empty() {
+            "Host".into()
+        } else {
+            host_name
+        };
+        let mut remote_seats = remote_seats;
+        if scenario_id == "scorched-earth"
+            && remote_seats[0].is_none()
+            && remote_seats[1].is_none()
+            && let Some(guest_name) = first_peer
+        {
+            remote_seats[1] = Some(RemoteSeatSpec {
+                station: guest_name,
+                controller: 0,
+            });
+        }
+        let local_human_seats = if scenario_id == "scorched-earth" {
+            [remote_seats[0].is_none(), false]
+        } else {
+            [
+                remote_seats[0].is_none()
+                    && settings.spacewars.player_1_controller == SpacewarsController::Human,
+                remote_seats[1].is_none()
+                    && settings.spacewars.player_2_controller == SpacewarsController::Human,
+            ]
+        };
         let seat_summaries = build_seat_summaries(scenario_id, settings, &host_name, &remote_seats);
 
         let bridge = Self {
@@ -552,7 +578,10 @@ fn build_seat_summaries(
     host_name: &str,
     remote_seats: &[Option<RemoteSeatSpec>; 2],
 ) -> Vec<SeatSummary> {
-    if !matches!(scenario_id, "spacewars" | "spacewars-classic") {
+    if !matches!(
+        scenario_id,
+        "spacewars" | "spacewars-classic" | "scorched-earth"
+    ) {
         return Vec::new();
     }
     let controllers = [
@@ -569,6 +598,15 @@ fn build_seat_summaries(
                     controller: format!("P{}", remote.controller + 1),
                     side,
                     is_bot: false,
+                }
+            } else if scenario_id == "scorched-earth" {
+                let is_bot = seat == 1;
+                SeatSummary {
+                    seat: seat as u8,
+                    station: host_name.to_owned(),
+                    controller: if is_bot { "CPU".into() } else { "Human".into() },
+                    side,
+                    is_bot,
                 }
             } else {
                 let is_bot = controllers[seat] != SpacewarsController::Human;
