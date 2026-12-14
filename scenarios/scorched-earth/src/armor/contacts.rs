@@ -7,8 +7,9 @@
 //! - A tank's hull and wheels are its armor, with the same plate depth. A hull
 //!   meets others with a corner of radius `HULL_RADIUS`, and a wheel with its
 //!   own radius.
-//! - Terrain, attached or fallen, is rock as a half-space, which no impact
-//!   wears.
+//! - Terrain, attached or fallen, prices as a fresh half-space of rock.
+//!   A host can nominate bodies whose impacts chip the fixed bank. The
+//!   bank spends its share of the strongest new impact after shell traces.
 //!
 //! Each impact charges the armor of the tanks it involves with the work the
 //! law consumed there, and the step lists it in the duel's contacts. Rock
@@ -45,11 +46,12 @@ use super::*;
 use crate::host::{Contact, ContactDiagnostics, ContactTimes};
 use engine_material::ROCK;
 use engine_rapier::tank::HULL_RADIUS;
+use engine_rapier::world::ContactPoint;
 use engine_rapier::world::loading::charges::{
     ContactCharge, ContactSurface, ContactSurfaces, Depth,
 };
 use engine_rapier::world::loading::{
-    CaptureConfig, ContactSource, EpisodeTransition, RegionId, RegionToken,
+    CaptureConfig, ContactSource, EpisodeId, EpisodeTransition, RegionId, RegionToken,
 };
 
 /// The rock behind the terrain's surface: the most a region holds, so that no
@@ -79,6 +81,65 @@ pub(crate) struct Contacts {
     prune_at: usize,
     pub(crate) diagnostics: ContactDiagnostics,
     pub(crate) times: ContactTimes,
+    pub(crate) ground_strikers: std::ops::Range<u64>,
+}
+
+/// One new impact on the fixed bank. Its point and outward normal are
+/// local to that field. Speed and work are in Scorched's units.
+pub(crate) struct GroundImpact {
+    pub revision: u64,
+    pub contact: ContactPoint,
+    pub speed: f32,
+    pub work: f32,
+}
+
+/// The ground's share in world units. Look up a point only for the one
+/// charge that can change the bank this step.
+struct GroundStrike {
+    episode: EpisodeId,
+    side: usize,
+    speed: f32,
+    work: f32,
+}
+
+impl GroundStrike {
+    fn locate(self, duel: &Duel, world: &PhysicsWorld) -> Option<GroundImpact> {
+        let Self {
+            episode,
+            side,
+            speed,
+            work,
+        } = self;
+        let scale = duel.placement.scale;
+        let ground = duel.placement.ground();
+        let batch = world.loading_batches().iter().find(|batch| {
+            batch
+                .events
+                .iter()
+                .any(|e| e.id == episode && e.transition == EpisodeTransition::Impact)
+        })?;
+        let hit = batch
+            .contacts
+            .iter()
+            .filter(|c| c.episode == Some(episode))
+            .max_by(|a, b| a.closing_speed.total_cmp(&b.closing_speed))?;
+        let field = duel.terrain.iter().find(|field| field.id == ground)?;
+        let id = field.assembly.body();
+        if world.body_kind(id) != Some(BodyKind::Fixed) {
+            return None;
+        }
+        let pose = world.motion(id)?;
+        let outward = if side == 0 { hit.normal } else { -hit.normal };
+        Some(GroundImpact {
+            revision: field.terrain.revision(),
+            contact: ContactPoint {
+                position: (hit.point - pose.position).rotate_radians(-pose.angle),
+                normal: outward.rotate_radians(-pose.angle),
+            },
+            speed: speed / scale,
+            work: (f64::from(work) * f64::from(scale).powi(-4)) as f32,
+        })
+    }
 }
 
 impl Contacts {
@@ -343,11 +404,12 @@ impl Duel {
         &mut self,
         world: &mut PhysicsWorld,
         host: &mut impl ContactSurfaces,
-    ) {
+    ) -> Option<GroundImpact> {
         if !world.admits_speculative_arrivals() {
-            return;
+            return None;
         }
         let scale = self.placement.scale;
+        let ground = self.placement.ground();
         let Self {
             contacts,
             contact_events,
@@ -363,7 +425,7 @@ impl Duel {
             .flat_map(|batch| &batch.events)
             .any(|event| event.transition == EpisodeTransition::Impact);
         if !impacts {
-            return;
+            return None;
         }
         let mut surfaces = Surfaces {
             parts: &contacts.parts,
@@ -372,15 +434,14 @@ impl Duel {
             scale,
             host,
         };
-        let Ok(charges) = world.charge_contact_impacts(&mut surfaces) else {
-            return;
-        };
+        let charges = world.charge_contact_impacts(&mut surfaces).ok()?;
         let slot = |source: ContactSource| match contacts.parts.get(&source.region) {
             Some(&(Part::Hull(slot) | Part::Wheel(slot))) => Some(slot),
             _ => None,
         };
         // Work and energy in Scorched's units.
         let back = f64::from(scale).powi(-4);
+        let mut strongest: Option<GroundStrike> = None;
         for charge in charges {
             let (ContactCharge::Charged {
                 sources,
@@ -395,6 +456,28 @@ impl Duel {
             let (sources, closing_speed) = (*sources, *closing_speed);
             let slots = sources.map(slot);
             if slots == [None, None] {
+                // Keep only the strongest fresh hit on the bank. A
+                // support, a loose clump or a refused charge cuts nothing.
+                if !contacts.ground_strikers.is_empty()
+                    && let ContactCharge::Charged {
+                        episode, outcome, ..
+                    } = charge
+                    && let Some(side) = sources.iter().position(|s| s.region.id.entity == ground)
+                    && contacts
+                        .ground_strikers
+                        .contains(&sources[1 - side].region.id.entity.value())
+                    && closing_speed
+                        > engine_rapier::terrain::ImpactFractureConfig::default().yield_speed
+                            * scale
+                    && outcome.consumed[side] > strongest.as_ref().map_or(0.0, |hit| hit.work)
+                {
+                    strongest = Some(GroundStrike {
+                        episode,
+                        side,
+                        speed: closing_speed,
+                        work: outcome.consumed[side],
+                    });
+                }
                 continue;
             }
             let mut contact = Contact {
@@ -421,6 +504,7 @@ impl Duel {
             }
             contact_events.push(contact);
         }
+        strongest?.locate(self, world)
     }
 }
 

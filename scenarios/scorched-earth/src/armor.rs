@@ -111,7 +111,7 @@ impl Tank {
 }
 
 /// What one shell's hit and burst did to the tanks' armor.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Struck {
     /// Work each tank's armor absorbed, by slot.
     pub absorbed: [f32; 2],
@@ -121,6 +121,8 @@ pub(crate) struct Struck {
     /// Energy stopped by bodies outside the material model: the hard hit's,
     /// on what the shell struck, and the burst's shares on the host's bodies.
     pub unmodeled: f32,
+    /// Shares of unmodeled energy that individual host bodies stopped.
+    pub intercepted: Vec<(BodyId, f32)>,
 }
 
 /// A burst's push on one tank: the velocity change it gives the tank's body in
@@ -342,6 +344,7 @@ impl Duel {
         // the directions its other bodies fill.
         let mut tissue = Vec::new();
         let mut blocked = 0.0;
+        let mut intercepted = Vec::new();
         for reach in reaches.iter().filter(|reach| reach.key >= 2) {
             let recipient = guests
                 .iter()
@@ -354,7 +357,12 @@ impl Duel {
             };
             match proxy {
                 Some(proxy) => tissue.push((reach, proxy)),
-                None => blocked += reach.coupling,
+                None => {
+                    blocked += reach.coupling;
+                    if let Some(Recipient::Unmodeled(body)) = recipient {
+                        intercepted.push((body, reach.coupling));
+                    }
+                }
             }
         }
         let tanks = reaches.iter().filter(|reach| reach.key < 2);
@@ -385,6 +393,10 @@ impl Duel {
         };
         released.pushed = pushed;
         released.unmodeled = payload as f32 * blocked;
+        for (_, share) in &mut intercepted {
+            *share *= payload as f32;
+        }
+        released.intercepted = intercepted;
         let mut outcomes = outcomes.into_iter();
         for (reach, outcome) in tanks.zip(outcomes.by_ref()) {
             let slot = reach.key as usize;
@@ -471,6 +483,18 @@ impl Duel {
             *absorbed += released;
         }
         struck.pushed = released.pushed;
+        struck.intercepted = released.intercepted;
+        // Add the hard hit only to the struck body. Other bodies in reach
+        // keep just their share of the burst, even in a pile.
+        if struck.unmodeled > 0.0
+            && let Some(id) = physics.collider_body(hit.collider)
+        {
+            if let Some((_, work)) = struck.intercepted.iter_mut().find(|(body, _)| *body == id) {
+                *work += struck.unmodeled;
+            } else if shell.keys.0.contains_key(&Recipient::Unmodeled(id)) {
+                struck.intercepted.push((id, struck.unmodeled));
+            }
+        }
         struck.unmodeled += released.unmodeled;
         struck
     }

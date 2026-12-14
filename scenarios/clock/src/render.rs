@@ -924,6 +924,7 @@ fn render_segments(frame: &mut RenderFrame, state: &ClockState, layout: Layout) 
                 palette,
             );
         }
+        tanks::cracks(frame, event, layout, palette);
     }
 }
 

@@ -769,7 +769,7 @@ fn tanks_spacelings_stow_away_or_surrender() {
 fn tanks_the_winner_takes_a_parting_shot_and_the_spaceling_flees() {
     use engine_common::{ClockTanksEnding as Ending, ClockTanksSurvivorPhase as Phase};
     let camera = Camera::new();
-    let seed = 1325;
+    let seed = 12454;
     // At both sizes this fight's loser is thrown clear and draws the parting
     // shot, so the winner fires one last shell at its spaceling, which dodges
     // it, then runs off the side of the battlefield at 4:3, and rises out of
@@ -1324,10 +1324,10 @@ fn tanks_a_spaceling_left_on_the_clock_runs_from_fallings_bars() {
 fn tanks_a_stranded_spaceling_moves_out_of_the_runoff() {
     use engine_common::ClockStrandedPhase as Phase;
     let camera = Camera::new();
-    for (width, height, flooded) in [(1024, 768, 400), (800, 480, 390)] {
+    for (width, height, seed, flooded) in [(1024, 768, 9715, 400), (800, 480, 16492, 607)] {
         let viewport = Viewport::new(width as f32, height as f32);
         camera.window.set_size(PhysicalSize::new(width, height));
-        let mut state = face_fight_at(viewport, 9715, [8, 8, 50]);
+        let mut state = face_fight_at(viewport, seed, [8, 8, 50]);
         while state.tanks_state().is_some() {
             step(&mut state);
         }

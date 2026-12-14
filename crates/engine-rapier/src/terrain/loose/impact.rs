@@ -242,7 +242,9 @@ impl LooseTerrain {
             // Connectivity work can span the source field: attempt only one
             // fresh patch per boundary, including capacity-refused patches.
             self.impact.diagnostics.budget_skips += (count - index - 1) as u64;
-            let plan = impact_patch(field.terrain, hit, config).map_err(ReleaseError::Invalid)?;
+            let plan =
+                PreparedRelease::impact_patch(field.terrain, hit.contact, hit.severity(), config)
+                    .map_err(ReleaseError::Invalid)?;
             if plan.grain_count() == 0 {
                 return Ok(None);
             }
@@ -339,52 +341,67 @@ impl LooseTerrain {
     }
 }
 
-fn impact_patch(
-    source: &Terrain,
-    hit: Hit,
-    config: ImpactFractureConfig,
-) -> Result<PreparedRelease, TerrainError> {
-    let mut terrain = source.clone();
-    let cell = source.cell_size();
-    let normal = hit.contact.normal.normalized();
-    let entry = hit.contact.position - normal * (0.6 * cell);
-    let mut selected = Vec::new();
-    if let Some(start) = source.local_to_cell(entry) {
-        let depth = (hit.severity() / config.yield_speed).clamp(1.0, 3.0);
-        let end = source
-            .local_to_cell(entry - normal * (depth * cell))
-            .unwrap_or(start);
-        selected = source
-            .brush_cells(Brush::Capsule {
-                start,
-                end,
-                radius: 1,
-            })?
-            .map(|(c, _)| c)
-            .collect();
-        selected.sort_by(|a, b| {
-            source
-                .cell_center(*a)
-                .distance_to(entry)
-                .total_cmp(&source.cell_center(*b).distance_to(entry))
-                .then((a.y, a.x).cmp(&(b.y, b.x)))
-        });
-        selected.truncate(config.max_cells);
+impl PreparedRelease {
+    /// Plan the same bounded, inward cut on a clump or a fixed bank. The
+    /// caller has priced the impact, selected a severity in speed units and
+    /// limited `max_cells` to what that impact can release. The contact is
+    /// local to the terrain, normal pointing out. Nothing moves until commit.
+    pub fn impact_patch(
+        source: &Terrain,
+        contact: ContactPoint,
+        severity: f32,
+        config: ImpactFractureConfig,
+    ) -> Result<PreparedRelease, TerrainError> {
+        if !config.valid()
+            || !severity.is_finite()
+            || severity <= config.yield_speed
+            || !contact.position.length_squared().is_finite()
+            || !(0.99..=1.01).contains(&contact.normal.length_squared())
+        {
+            return Err(TerrainError("invalid impact patch"));
+        }
+        let mut terrain = source.clone();
+        let cell = source.cell_size();
+        let normal = contact.normal.normalized();
+        let entry = contact.position - normal * (0.6 * cell);
+        let mut selected = Vec::new();
+        if let Some(start) = source.local_to_cell(entry) {
+            let depth = (severity / config.yield_speed).clamp(1.0, 3.0);
+            let end = source
+                .local_to_cell(entry - normal * (depth * cell))
+                .unwrap_or(start);
+            selected = source
+                .brush_cells(Brush::Capsule {
+                    start,
+                    end,
+                    radius: 1,
+                })?
+                .map(|(c, _)| c)
+                .collect();
+            selected.sort_by(|a, b| {
+                source
+                    .cell_center(*a)
+                    .distance_to(entry)
+                    .total_cmp(&source.cell_center(*b).distance_to(entry))
+                    .then((a.y, a.x).cmp(&(b.y, b.x)))
+            });
+            selected.truncate(config.max_cells);
+        }
+        let grains = terrain.extract_individual_cells(&selected)?;
+        let detached = if grains.is_empty() {
+            Vec::new()
+        } else {
+            terrain.detach_disconnected()?
+        };
+        Ok(PreparedRelease {
+            source: source.clone(),
+            terrain,
+            changed_cells: grains.len() as u64,
+            grains,
+            detached,
+            discarded_cells: 0,
+        })
     }
-    let grains = terrain.extract_individual_cells(&selected)?;
-    let detached = if grains.is_empty() {
-        Vec::new()
-    } else {
-        terrain.detach_disconnected()?
-    };
-    Ok(PreparedRelease {
-        source: source.clone(),
-        terrain,
-        changed_cells: grains.len() as u64,
-        grains,
-        detached,
-        discarded_cells: 0,
-    })
 }
 
 #[cfg(test)]

@@ -102,6 +102,36 @@ fn quantity(terrain: &Terrain) -> (usize, u64) {
 }
 
 #[test]
+fn a_priced_patch_obeys_the_contact_and_cell_budget_before_commit() {
+    let (_, field, _) = fixture(2.0, 0.0, config());
+    let source = &field.terrain;
+    let before = source.hash();
+    let target = CellCoord::new(5, 5);
+    let contact = ContactPoint {
+        position: source.cell_center(target) + Vec2::Y * 0.5,
+        normal: Vec2::Y,
+    };
+    let limit = ImpactFractureConfig {
+        max_cells: 1,
+        ..Default::default()
+    };
+    let patch = PreparedRelease::impact_patch(source, contact, 20.0, limit).unwrap();
+    assert_eq!(patch.grain_count(), 1);
+    assert_eq!(patch.discarded_cells(), 0);
+    assert_eq!(
+        patch.terrain.cell(target).unwrap().material,
+        MaterialId::VOID
+    );
+    assert_eq!(source.hash(), before);
+    assert!(PreparedRelease::impact_patch(source, contact, limit.yield_speed, limit).is_err());
+    let invalid = ContactPoint {
+        normal: Vec2::ZERO,
+        ..contact
+    };
+    assert!(PreparedRelease::impact_patch(source, invalid, 20.0, limit).is_err());
+}
+
+#[test]
 fn hard_landings_chip_locally_preserve_damage_and_inherit_solved_motion() {
     for shape in [GrainShape::Round, GrainShape::Hexagon] {
         for angle in [0.0, 0.7] {
