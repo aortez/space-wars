@@ -210,11 +210,10 @@ impl MaterialMissionClientScenario {
     pub(super) fn configure_remote_seats_inner(
         &mut self,
         local_views: Vec<usize>,
-        seat_labels: [Option<String>; 2],
+        seat_labels: [Option<String>; MAX_SPACEWARS_SEATS],
     ) {
         self.local_views = local_views;
-        self.seat_labels[0] = seat_labels[0].clone();
-        self.seat_labels[1] = seat_labels[1].clone();
+        self.seat_labels = seat_labels;
     }
 
     pub(super) fn hand_seat_to_bot_inner(&mut self, seat: usize) -> bool {
@@ -789,7 +788,7 @@ impl ClientScenario for MaterialMissionClientScenario {
     fn configure_remote_seats(
         &mut self,
         local_views: Vec<usize>,
-        seat_labels: [Option<String>; 2],
+        seat_labels: [Option<String>; MAX_SPACEWARS_SEATS],
     ) {
         self.configure_remote_seats_inner(local_views, seat_labels);
     }
@@ -1960,7 +1959,7 @@ fn remote_seats_use_per_station_views_identical_actions_and_bot_takeover() {
 
     // Per-station views: 1-player view has 3 frames (camera + minimap + HUD),
     // spectator view (empty seats) has 5 frames (2 cameras + 2 minimaps + HUD).
-    remote_run.configure_remote_seats(vec![], [Some("Guest · P1".into()), None]);
+    remote_run.configure_remote_seats(vec![], [Some("Guest · P1".into()), None, None, None]);
     let guest_views = remote_run
         .render_guest_views(
             RenderBackend::Raster,
@@ -2116,4 +2115,158 @@ fn four_seat_team_and_ffa_matches_build_distinct_colors_views_and_results() {
     for _ in 0..30 {
         ffa.step(&[], dt);
     }
+}
+
+#[test]
+fn three_station_four_seat_match_drives_all_four_seats_renders_per_station_views_and_hands_off() {
+    use crate::stations::remote::{GuestViewTarget, RemoteGamepadState};
+    use engine_common::{SpacewarsController, SpacewarsMatchMode};
+
+    let vp = Viewport::new(800.0, 480.0);
+    let dt = Duration::from_nanos(16_666_667);
+
+    // 4-seat 2v2 across 3 stations:
+    //   Host:   P1 (local human, Side 1)
+    //   GuestB: P2 (remote human, Side 1) at 800x480
+    //   GuestA: P3 & P4 (two remote humans sharing a cabinet, Side 2) at 1024x768
+    let mut settings = Settings::default();
+    settings
+        .spacewars
+        .apply_match_mode(SpacewarsMatchMode::TwoVsTwo);
+    settings.spacewars.player_1_controller = SpacewarsController::Human;
+    settings.spacewars.player_2_controller = SpacewarsController::Human;
+    settings.spacewars.player_3_controller = SpacewarsController::Human;
+    settings.spacewars.player_4_controller = SpacewarsController::Human;
+
+    let mut match_box = MATCH_REGISTRATION
+        .create(23, &settings, vp, ScenarioStartMode::Normal)
+        .unwrap();
+    let host = match_box
+        .as_any_mut()
+        .downcast_mut::<MaterialMissionClientScenario>()
+        .unwrap();
+    assert_eq!(host.bots, [false, false, false, false]);
+
+    host.configure_remote_seats(
+        vec![0],
+        [
+            None,
+            Some("GuestB · P1".into()),
+            Some("GuestA · P1".into()),
+            Some("GuestA · P2".into()),
+        ],
+    );
+
+    // Host has 1 local human -> 1 full-screen pane (3 frames).
+    assert_eq!(host.frames(vp).len(), 3);
+
+    // GuestA (2 seats) gets 5 frames; GuestB (1 seat) gets 3 frames.
+    let guest_views = host
+        .render_guest_views(
+            RenderBackend::Raster,
+            &[
+                GuestViewTarget {
+                    guest_id: 1,
+                    station: "GuestA".into(),
+                    seats: vec![2, 3],
+                    viewport: (1024, 768),
+                },
+                GuestViewTarget {
+                    guest_id: 2,
+                    station: "GuestB".into(),
+                    seats: vec![1],
+                    viewport: (800, 480),
+                },
+            ],
+        )
+        .unwrap();
+    assert_eq!(guest_views.len(), 2);
+    assert_eq!(guest_views[0].1.len(), 5);
+    assert_eq!(guest_views[1].1.len(), 3);
+
+    // Drive all 4 seats simultaneously (local pad 0 + remote pads 1, 2, 3).
+    let (input, local_pads) = crate::input::new_shared_input();
+    local_pads.borrow_mut().set_seat(
+        0,
+        crate::input::GamepadSeatInput {
+            connected: true,
+            dpad_left: true,
+            ..Default::default()
+        },
+    );
+    input.borrow_mut().set_remote_seat_pad(
+        1,
+        Some(RemoteGamepadState {
+            buttons: RemoteGamepadState::BIT_CONNECTED | RemoteGamepadState::BIT_DPAD_RIGHT,
+            ..Default::default()
+        }),
+    );
+    input.borrow_mut().set_remote_seat_pad(
+        2,
+        Some(RemoteGamepadState {
+            buttons: RemoteGamepadState::BIT_CONNECTED | RemoteGamepadState::BIT_SOUTH,
+            ..Default::default()
+        }),
+    );
+    input.borrow_mut().set_remote_seat_pad(
+        3,
+        Some(RemoteGamepadState {
+            buttons: RemoteGamepadState::BIT_CONNECTED | RemoteGamepadState::BIT_DPAD_LEFT,
+            ..Default::default()
+        }),
+    );
+
+    let actions = host.map_input(&mut input.borrow_mut(), false);
+    let moves: Vec<_> = actions
+        .iter()
+        .filter_map(SurfaceSortieAction::decode)
+        .collect();
+    assert_eq!(moves.len(), 4);
+    assert_eq!(
+        moves
+            .iter()
+            .find(|(p, _)| *p == PlayerId::PLAYER_1)
+            .unwrap()
+            .1
+            .horizontal,
+        -1.0
+    );
+    assert_eq!(
+        moves
+            .iter()
+            .find(|(p, _)| *p == PlayerId::PLAYER_2)
+            .unwrap()
+            .1
+            .horizontal,
+        1.0
+    );
+    assert!(
+        moves
+            .iter()
+            .find(|(p, _)| *p == PlayerId::PLAYER_3)
+            .unwrap()
+            .1
+            .primary_held
+    );
+    assert_eq!(
+        moves
+            .iter()
+            .find(|(p, _)| *p == PlayerId::PLAYER_4)
+            .unwrap()
+            .1
+            .horizontal,
+        -1.0
+    );
+    for _ in 0..20 {
+        let a = host.map_input(&mut input.borrow_mut(), false);
+        host.step(&a, dt);
+    }
+
+    // Lost GuestA hands both of its seats (2 and 3) over to bots cleanly.
+    assert!(host.hand_seat_to_bot(2));
+    assert!(host.hand_seat_to_bot(3));
+    assert_eq!(host.bots, [false, false, true, true]);
+    assert!(host.seat_labels[2].is_none());
+    assert!(host.seat_labels[3].is_none());
+    assert_eq!(host.seat_labels[1].as_deref(), Some("GuestB · P1"));
 }

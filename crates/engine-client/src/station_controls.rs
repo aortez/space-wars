@@ -956,13 +956,18 @@ fn publish_inner(
                         .map(|s| format!("Player {}", s + 1))
                         .collect::<Vec<_>>()
                         .join(" & ");
+                    let screen_note = if my_seats.len() >= 2 {
+                        " (shared screen)"
+                    } else {
+                        ""
+                    };
                     let verb = if dismissed { "Rejoin" } else { "Play" };
                     (
                         format!("{verb} {}", offer.scenario_name),
-                        format!("Hosted by {} · {}", offer.host_name, seat_text),
+                        format!("Hosted by {} · {seat_text}{screen_note}", offer.host_name),
                         format!(
-                            "{} is running {} ({}). Open Multiplayer to join.",
-                            offer.host_name, offer.scenario_name, seat_text
+                            "{} is running {} ({seat_text}{screen_note}). Open Multiplayer to join.",
+                            offer.host_name, offer.scenario_name
                         ),
                     )
                 } else if offer.scenario_id == "pizza" {

@@ -131,7 +131,7 @@ pub(crate) struct GamepadSeatInput {
 pub(crate) struct GamepadInput {
     seats: [GamepadSeatInput; 2],
     simulated: Option<SimulatedSeat>,
-    remote_overrides: [Option<GamepadSeatInput>; 2],
+    remote_overrides: [Option<GamepadSeatInput>; 4],
 }
 
 #[derive(Debug)]
@@ -178,7 +178,7 @@ impl GamepadInput {
     }
 
     pub(crate) fn clear_remote_overrides(&mut self) {
-        self.remote_overrides = [None, None];
+        self.remote_overrides = [None, None, None, None];
     }
 
     pub(crate) fn physical_seat(&self, player: usize) -> Option<&GamepadSeatInput> {
@@ -749,7 +749,14 @@ impl ClientInput {
             power: target.y,
             fire: laser || self.surface_impact_held(player),
             // Simulated presses must not trigger the physical reconnect gate.
-            pad_connected: pads.seats.get(player).is_some_and(|pad| pad.connected),
+            pad_connected: pads
+                .remote_overrides
+                .get(player)
+                .and_then(Option::as_ref)
+                .map_or_else(
+                    || pads.seats.get(player).is_some_and(|pad| pad.connected),
+                    |pad| pad.connected,
+                ),
             ..Default::default()
         };
         if self.surface_wings_held(player) {
@@ -1286,6 +1293,39 @@ impl ClientInput {
         }
         if kb_buttons != 0 {
             out[0].buttons |= RemoteGamepadState::BIT_CONNECTED | kb_buttons;
+        }
+        // Merge local P2 keyboard held keys onto slot 1 so two players on a
+        // desktop guest can drive both assigned seats without gamepads.
+        let mut p2_kb = 0u16;
+        if self.is_pressed(GameKey::P2TurnLeft) {
+            p2_kb |= RemoteGamepadState::BIT_DPAD_LEFT;
+        }
+        if self.is_pressed(GameKey::P2TurnRight) {
+            p2_kb |= RemoteGamepadState::BIT_DPAD_RIGHT;
+        }
+        if self.is_pressed(GameKey::P2Thrust) {
+            p2_kb |= RemoteGamepadState::BIT_DPAD_UP | RemoteGamepadState::BIT_SOUTH;
+        }
+        if self.is_pressed(GameKey::P2Brake) {
+            p2_kb |= RemoteGamepadState::BIT_DPAD_DOWN;
+        }
+        if self.is_pressed(GameKey::P2Laser) {
+            p2_kb |= RemoteGamepadState::BIT_SOUTH;
+        }
+        if self.is_pressed(GameKey::P2Reverse) {
+            p2_kb |= RemoteGamepadState::BIT_EAST;
+        }
+        if self.is_pressed(GameKey::P2Wing) {
+            p2_kb |= RemoteGamepadState::BIT_RIGHT_BUMPER;
+        }
+        if self.is_pressed(GameKey::P2Cannon) {
+            p2_kb |= RemoteGamepadState::BIT_LEFT_BUMPER;
+        }
+        if self.is_pressed(GameKey::P2ZoomOut) {
+            p2_kb |= RemoteGamepadState::BIT_WEST;
+        }
+        if p2_kb != 0 {
+            out[1].buttons |= RemoteGamepadState::BIT_CONNECTED | p2_kb;
         }
         out
     }

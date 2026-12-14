@@ -61,7 +61,7 @@ pub struct ScenarioLoopOptions {
     pub input: Option<SharedInput>,
     pub settings: Settings,
     pub asset: ScenarioAsset,
-    pub remote_seats: [Option<RemoteSeatSpec>; 2],
+    pub remote_seats: [Option<RemoteSeatSpec>; scenario_spacewars::MAX_SPACEWARS_SEATS],
     pub remote_auto_join: bool,
 }
 
@@ -76,7 +76,7 @@ impl Default for ScenarioLoopOptions {
             input: None,
             settings: Settings::default(),
             asset: ScenarioAsset::None,
-            remote_seats: [None, None],
+            remote_seats: std::array::from_fn(|_| None),
             remote_auto_join: false,
         }
     }
@@ -819,6 +819,20 @@ pub fn start_scenario_loop(
     } else {
         ScenarioStartMode::Live
     };
+    if matches!(scenario_name.as_str(), "spacewars" | "spacewars-classic") {
+        let active_seats = if scenario_name == "spacewars" {
+            settings.spacewars.active_seat_count()
+        } else {
+            2
+        };
+        for (seat, remote) in remote_seats.iter().enumerate().take(active_seats) {
+            if remote.is_some() {
+                settings
+                    .spacewars
+                    .set_controller(seat, engine_common::SpacewarsController::Human);
+            }
+        }
+    }
     let mut scenario = HostedScenario::new_with_asset(
         &scenario_name,
         seed,
@@ -994,7 +1008,7 @@ pub fn start_scenario_loop(
     let mut last_diagnostics_game_over = initial_game_over;
     let mut last_diagnostics_benchmark_active = benchmark_active;
     let mut last_remote_guests = false;
-    let mut last_remote_seat_buttons = [0u16; 2];
+    let mut last_remote_seat_buttons = [0u16; scenario_spacewars::MAX_SPACEWARS_SEATS];
     timer.start(TimerMode::Repeated, TIMER_INTERVAL, move || {
         let Some(window) = weak_window.upgrade() else {
             return;

@@ -69,7 +69,7 @@ struct PendingLaunch {
     receiver: mpsc::Receiver<PreparationMessage>,
     launch: EffectiveLaunch,
     settings: Settings,
-    remote_seats: [Option<host::RemoteSeatSpec>; 2],
+    remote_seats: [Option<host::RemoteSeatSpec>; scenario_spacewars::MAX_SPACEWARS_SEATS],
     remote_auto_join: bool,
     benchmark: bool,
     started_at: Instant,
@@ -232,7 +232,8 @@ impl Launcher {
             window.get_raster_only(),
             "lobby_launch",
         );
-        let mut remote_seats = [None, None];
+        let mut remote_seats: [Option<host::RemoteSeatSpec>;
+            scenario_spacewars::MAX_SPACEWARS_SEATS] = std::array::from_fn(|_| None);
         let mut remote_auto_join = false;
         match scenario_id {
             "spacewars" => {
@@ -319,7 +320,15 @@ impl Launcher {
                 effective.spacewars.player_4_controller.automatic_bot();
         }
         window.set_lobby_return_active(false);
-        self.begin(launch, effective, [None, None], false, false, false, true);
+        self.begin(
+            launch,
+            effective,
+            std::array::from_fn(|_| None),
+            false,
+            false,
+            false,
+            true,
+        );
     }
 
     pub(crate) fn cancel_automatic(&self) {
@@ -337,7 +346,7 @@ impl Launcher {
         self: &Rc<Self>,
         launch: EffectiveLaunch,
         candidate: Settings,
-        remote_seats: [Option<host::RemoteSeatSpec>; 2],
+        remote_seats: [Option<host::RemoteSeatSpec>; scenario_spacewars::MAX_SPACEWARS_SEATS],
         remote_auto_join: bool,
         benchmark: bool,
         save_needed: bool,
@@ -824,7 +833,7 @@ mod tests {
             Rc::clone(&harness.launcher.input),
             settings,
             ScenarioAsset::None,
-            [None, None],
+            std::array::from_fn(|_| None),
             false,
         )
         .unwrap();

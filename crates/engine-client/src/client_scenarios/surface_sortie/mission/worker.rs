@@ -208,7 +208,7 @@ impl ClientScenario for MatchWorkerClientScenario {
     fn configure_remote_seats(
         &mut self,
         local_views: Vec<usize>,
-        seat_labels: [Option<String>; 2],
+        seat_labels: [Option<String>; scenario_spacewars::MAX_SPACEWARS_SEATS],
     ) {
         self.worker.submit(
             Command::ConfigureRemoteSeats {
@@ -499,7 +499,7 @@ enum Command {
     Paused(Vec<Action>),
     ConfigureRemoteSeats {
         local_views: Vec<usize>,
-        seat_labels: [Option<String>; 2],
+        seat_labels: [Option<String>; scenario_spacewars::MAX_SPACEWARS_SEATS],
     },
     HandSeatToBot(usize),
     GuestViews(Vec<GuestViewTarget>),
@@ -523,7 +523,7 @@ struct Published {
     /// The match's own lines of the runtime diagnostics.
     description: String,
     /// Which keyboard controls belong to each seat in its current body.
-    surface_keys: [SurfaceKeys; 2],
+    surface_keys: [SurfaceKeys; scenario_spacewars::MAX_SPACEWARS_SEATS],
     /// Current bot flags (updated if a lost remote seat hands over to a bot).
     bots: [bool; scenario_spacewars::MAX_SPACEWARS_SEATS],
 }
@@ -894,15 +894,27 @@ mod tests {
         // worker run through claim, construction and purchase while the
         // screen still holds its first picture.
         hold(31, &[], Pad::default());
-        assert_eq!(scenario.worker().published().surface_keys, [Standard; 2]);
+        assert_eq!(
+            &scenario.worker().published().surface_keys[..2],
+            &[Standard; 2]
+        );
         hold(1, &[GameKey::P1Reverse], board());
         hold(6568, &[], Pad::default());
-        assert_eq!(scenario.worker().published().surface_keys, [OnFoot; 2]);
+        assert_eq!(
+            &scenario.worker().published().surface_keys[..2],
+            &[OnFoot; 2]
+        );
         hold(8, &[GameKey::P1TurnRight], board());
-        assert_eq!(scenario.worker().published().surface_keys, [OnFoot, InTank]);
+        assert_eq!(
+            &scenario.worker().published().surface_keys[..2],
+            &[OnFoot, InTank]
+        );
         hold(40, &[], Pad::default());
         hold(1, &[GameKey::P1Reverse], Pad::default());
-        assert_eq!(scenario.worker().published().surface_keys, [InTank; 2]);
+        assert_eq!(
+            &scenario.worker().published().surface_keys[..2],
+            &[InTank; 2]
+        );
         hold(20, &[], Pad::default());
         let pan = || Pad {
             right_stick_x: -1.,

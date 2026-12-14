@@ -84,7 +84,7 @@ pub struct RemoteHostDiagnostics {
     pub tx_kib_s: f32,
     pub geom_defs_sent: u64,
     pub rx_input_packets: u64,
-    pub active_seat_buttons: [u16; 2],
+    pub active_seat_buttons: [u16; 4],
 }
 
 /// Live held-state controller and pointer snapshot from one connected guest station.
@@ -515,11 +515,12 @@ fn run_host_worker(
             }
             // Replace any prior connection from the same station cleanly.
             guests.retain(|g| g.station != hello.station_name);
-            let assigned_seats: Vec<u8> = bindings
+            let mut station_bindings: Vec<&RemoteSeatBinding> = bindings
                 .iter()
                 .filter(|b| b.station == hello.station_name)
-                .map(|b| b.seat)
                 .collect();
+            station_bindings.sort_by_key(|b| (b.controller, b.seat));
+            let assigned_seats: Vec<u8> = station_bindings.iter().map(|b| b.seat).collect();
             let mut tcp = conn.tcp;
             let welcome = ServerWelcome {
                 session_id,
@@ -668,15 +669,19 @@ fn run_host_worker(
             let mut guard = shared.0.lock().unwrap();
             guard.view_targets = guests
                 .iter()
-                .map(|g| GuestViewTarget {
-                    guest_id: g.id,
-                    station: g.station.clone(),
-                    seats: bindings
-                        .iter()
-                        .filter(|b| b.station == g.station)
-                        .map(|b| usize::from(b.seat))
-                        .collect(),
-                    viewport: g.viewport,
+                .map(|g| {
+                    let mut station_bindings: Vec<&RemoteSeatBinding> =
+                        bindings.iter().filter(|b| b.station == g.station).collect();
+                    station_bindings.sort_by_key(|b| (b.controller, b.seat));
+                    GuestViewTarget {
+                        guest_id: g.id,
+                        station: g.station.clone(),
+                        seats: station_bindings
+                            .iter()
+                            .map(|b| usize::from(b.seat))
+                            .collect(),
+                        viewport: g.viewport,
+                    }
                 })
                 .collect();
         }
@@ -820,7 +825,7 @@ fn run_host_worker(
             let active_seat_buttons = {
                 let live = inputs.lock().unwrap();
                 let t = Instant::now();
-                [live.seat_state(0, t).buttons, live.seat_state(1, t).buttons]
+                std::array::from_fn(|seat| live.seat_state(seat, t).buttons)
             };
             let mut guard = shared.0.lock().unwrap();
             guard.diagnostics = RemoteHostDiagnostics {
@@ -845,7 +850,7 @@ fn run_host_worker(
             let active_seat_buttons = {
                 let live = inputs.lock().unwrap();
                 let t = Instant::now();
-                [live.seat_state(0, t).buttons, live.seat_state(1, t).buttons]
+                std::array::from_fn(|seat| live.seat_state(seat, t).buttons)
             };
             let mut guard = shared.0.lock().unwrap();
             guard.diagnostics.rx_input_packets = total_rx_inputs;
