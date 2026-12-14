@@ -162,6 +162,11 @@ fn the_same_beam_works_in_a_match_without_the_practice_mode() {
     press(&mut s, true, 0., false, 1);
     idle(&mut s, 59);
     assert!(s.pilot_observation(0, None).ship_transfer_ready());
+    // The nearby beam must leave room for both the claim and boarding prompts.
+    assert_eq!(s.player_hud(0).prompt.unwrap().title, "Raising your flag");
+    idle(&mut s, 180);
+    assert!(matches!(s.hand(0), Some(SurfaceHand::Reachable { .. })));
+    assert_eq!(s.player_hud(0).prompt.unwrap().title, "At your hatch");
     press(&mut s, false, 0., true, 1);
     assert!(s.pilots[0].aboard_ship());
     assert_eq!(s.world.terrain.wood.len(), 1);

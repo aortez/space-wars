@@ -121,6 +121,24 @@ fn runs_from_another_build_are_deleted_and_this_builds_last_run_reopens() {
         );
     }
 
+    // B5 regression: a paused run with Compare active (11 rail buttons, including
+    // End compare) must also keep Back inside the viewport at 800×480 and 1024×600.
+    window.set_duck_compare(true);
+    for (width, height, pad, rail_w) in [(800., 480., 10., 106.), (1024., 600., 18., 136.)] {
+        window.set_training_visible(true);
+        window
+            .window()
+            .set_size(slint::LogicalSize::new(width, height));
+        window.window().take_snapshot().unwrap();
+        // Bottom of rail is `height - pad - 4`; click 12px above that bottom edge.
+        click(&window, pad + rail_w / 2., height - pad - 16.);
+        assert!(
+            !window.get_training_visible(),
+            "Back must remain reachable on a paused comparison at {width}×{height}"
+        );
+    }
+    window.set_duck_compare(false);
+
     // The UI Stop button requires a second press within 3s to confirm, and
     // leaving the training screen via Back disarms it.
     window.invoke_training_open();
@@ -488,4 +506,469 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
     assert_eq!(viewer.get_duck_inspect(), -1);
     assert_eq!(viewer.get_training_preview_mode(), 2);
     assert_eq!(viewer.get_duck_best_details(), inspected_visit);
+}
+
+#[test]
+fn training_ui_exposes_behavior_sensory_drivers_scrubber_comparisons_and_insights() {
+    slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let run_dir = root.path().join("duck-clock/run-insights-test");
+    let mut trainer = engine_agent::trainer::Trainer::new(
+        engine_agent::trainer::TrainerConfig {
+            population: 4,
+            tournament: 2,
+            cases_per_generation: 1,
+            generations: 2,
+            workers: 2,
+            case_mix: vec![engine_common::ClockDuckCoursePattern::Steps],
+            auto_curriculum: true,
+            ..Default::default()
+        },
+        run_dir.clone(),
+    )
+    .unwrap();
+    let _g1 = trainer.run_generation().unwrap();
+    let g2 = trainer.run_generation().unwrap();
+    let history = trainer.history().unwrap();
+    assert!(
+        g2.behavior.is_some(),
+        "scored generation must record population behavior"
+    );
+    drop(trainer);
+
+    let viewer = MainWindow::new().unwrap();
+    viewer
+        .window()
+        .set_size(slint::LogicalSize::new(1440., 900.));
+    viewer.set_launcher_visible(true);
+    let viewer_root = tempfile::tempdir().unwrap();
+    let _job = training_controls::install_with_replay(
+        &viewer,
+        viewer_root.path().to_owned(),
+        Some((run_dir.clone(), g2, history)),
+    )
+    .unwrap();
+    viewer.show().unwrap();
+
+    let wait = |condition: &dyn Fn() -> bool| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while !condition() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out: status={} err={}",
+                viewer.get_duck_insights_status(),
+                viewer.get_training_error()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    let activate = |id| assert!(ui_activation::activate(&viewer, id), "{id}");
+    let preview_dir = std::env::var_os("SPACEWARS_UI_PREVIEW_DIR").map(std::path::PathBuf::from);
+    if let Some(dir) = &preview_dir {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let save_shot = |name: &str| {
+        if let Some(dir) = &preview_dir {
+            let pixels = viewer.window().take_snapshot().unwrap();
+            let file = std::fs::File::create(dir.join(format!("{name}.png"))).unwrap();
+            let mut encoder = png::Encoder::new(file, pixels.width(), pixels.height());
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(pixels.as_bytes())
+                .unwrap();
+        }
+    };
+    let save_all_viewports = |prefix: &str| {
+        if preview_dir.is_some() {
+            for (w, h) in [(800., 480.), (1024., 600.), (1024., 768.), (1440., 900.)] {
+                viewer.window().set_size(slint::LogicalSize::new(w, h));
+                slint::platform::update_timers_and_animations();
+                save_shot(&format!("{prefix}-{}x{}", w as u32, h as u32));
+            }
+            viewer
+                .window()
+                .set_size(slint::LogicalSize::new(1440., 900.));
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    let parse_tick_of = |details: SharedString| -> Option<u64> {
+        let (_, rest) = details.rsplit_once("Tick ")?;
+        rest.split_whitespace().next()?.parse().ok()
+    };
+    let parse_timeline = || -> (u64, u64, bool) {
+        let label = viewer.get_duck_timeline_label();
+        let parts: Vec<&str> = label.split_whitespace().collect();
+        let now = parts[0].parse::<u64>().unwrap();
+        let total = parts[2].parse::<u64>().unwrap();
+        let seeking = label.contains('(');
+        (now, total, seeking)
+    };
+    let reachable_actions = || -> std::collections::BTreeSet<&'static str> {
+        use std::collections::{BTreeSet, VecDeque};
+        let start = viewer.get_training_focus();
+        let mut seen_focus = BTreeSet::new();
+        let mut seen_ids = BTreeSet::new();
+        let mut queue = VecDeque::new();
+        seen_focus.insert(start);
+        queue.push_back(start);
+        while let Some(f) = queue.pop_front() {
+            viewer.set_training_focus(f);
+            seen_ids.insert(training_controls::selected_id(&viewer));
+            for action in [
+                UiAction::Up,
+                UiAction::Down,
+                UiAction::Left,
+                UiAction::Right,
+            ] {
+                viewer.set_training_focus(f);
+                handle_ui_action(&viewer, action);
+                let next = viewer.get_training_focus();
+                if seen_focus.insert(next) {
+                    queue.push_back(next);
+                }
+            }
+        }
+        viewer.set_training_focus(start);
+        seen_ids
+    };
+    install_ui_navigation(&viewer);
+
+    // 1. Default view shows population behavior summary, cycles chart scope, and exposes all controls via D-pad.
+    wait(&|| viewer.get_duck_best_frame().size().width > 0);
+    save_all_viewports("01-default");
+    assert!(
+        viewer.get_duck_behavior_summary().contains("Run "),
+        "behavior summary: {}",
+        viewer.get_duck_behavior_summary()
+    );
+    let best_nav = reachable_actions();
+    for expected in [
+        "training.duck.lens",
+        "training.duck.term",
+        "training.duck.chart_scope",
+        "training.duck.insights",
+        "training.duck.brain.best",
+    ] {
+        assert!(
+            best_nav.contains(expected),
+            "expected {expected} reachable via D-pad on Best view; got {best_nav:?}"
+        );
+    }
+    activate("training.preview.current");
+    let latest_nav = reachable_actions();
+    assert!(
+        latest_nav.contains("training.duck.brain.vs_scripted"),
+        "expected Vs Scripted reachable on Latest view; got {latest_nav:?}"
+    );
+    activate("training.preview.best");
+
+    assert_eq!(viewer.get_duck_chart_scope_label(), "All");
+    activate("training.duck.chart_scope");
+    assert_eq!(viewer.get_duck_chart_scope_label(), "Tier");
+    activate("training.duck.chart_scope");
+    assert_eq!(viewer.get_duck_chart_scope_label(), "100g");
+    activate("training.duck.chart_scope");
+    assert_eq!(viewer.get_duck_chart_scope_label(), "All");
+
+    // 2. B2 regression: toggling Challenge -> Best -> Inspector must NOT reset the
+    //    paused Best replay when the background Challenge search finishes later.
+    assert_eq!(viewer.get_duck_best_lens_label(), "Best");
+    activate("training.duck.lens");
+    assert_eq!(viewer.get_duck_best_lens_label(), "Challenge");
+    activate("training.duck.lens");
+    assert_eq!(viewer.get_duck_best_lens_label(), "Best");
+
+    // 3. Brain Inspector: B1 exact midpoint seek, delayed trace convergence, Next Event,
+    //    and full D-pad reachability across timeline & comparison controls.
+    activate("training.duck.brain.best");
+    activate("training.duck.brain.step");
+    wait(&|| viewer.get_duck_drivers().row_count() == 7);
+    assert_eq!(viewer.get_duck_units().row_count(), 64);
+    assert!(!viewer.get_duck_timeline_label().is_empty());
+
+    let brain_nav = reachable_actions();
+    for expected in [
+        "training.duck.brain.step_back",
+        "training.duck.brain.next_event",
+        "training.duck.brain.vs_scripted",
+        "training.duck.brain.archive",
+        "training.duck.brain.close",
+    ] {
+        assert!(
+            brain_nav.contains(expected),
+            "expected {expected} reachable via D-pad in Brain Inspector; got {brain_nav:?}"
+        );
+    }
+
+    // B1: Scrub to exact midpoint and verify asynchronous seek converges all the way
+    // past the 96-tick buffer ceiling while paused.
+    viewer.invoke_duck_scrub(0.5);
+    wait(&|| {
+        let (_, _, seeking) = parse_timeline();
+        !seeking && viewer.get_duck_drivers().row_count() == 7
+    });
+    let (mid_tick, total_ticks, _) = parse_timeline();
+    let expected_mid = (0.5 * total_ticks as f64).round() as u64;
+    assert_eq!(
+        mid_tick, expected_mid,
+        "scrub(0.5) must arrive at exact midpoint {expected_mid}/{total_ticks}, got {mid_tick}"
+    );
+    save_all_viewports("02-brain-inspector");
+
+    // B2 continued: poll extra time so any in-flight Challenge search completes,
+    // verifying it does not reset the paused Best Inspector replay.
+    let settle = std::time::Instant::now() + Duration::from_millis(400);
+    while std::time::Instant::now() < settle {
+        std::thread::sleep(Duration::from_millis(10));
+        slint::platform::update_timers_and_animations();
+    }
+    assert_eq!(
+        parse_timeline().0,
+        expected_mid,
+        "late Challenge result must not reset paused Best Inspector replay"
+    );
+
+    activate("training.duck.brain.step_back");
+    wait(&|| !parse_timeline().2);
+    assert_eq!(parse_timeline().0, mid_tick - 10);
+
+    // Next Event jumps asynchronously to a future event without error.
+    let before_event = parse_timeline().0;
+    activate("training.duck.brain.next_event");
+    wait(&|| !parse_timeline().2);
+    assert_eq!(viewer.get_training_error(), "");
+    assert_ne!(
+        parse_timeline().0,
+        before_event,
+        "Next Event should move to a different event tick"
+    );
+
+    // B3: Champion vs Scripted blocks inspecting Scripted on every path.
+    activate("training.duck.brain.vs_scripted");
+    assert!(viewer.get_duck_compare());
+    assert_eq!(viewer.get_duck_compare_mode(), 2);
+    assert_eq!(viewer.get_duck_inspect(), 0);
+    assert_eq!(viewer.get_duck_right_heading(), "Scripted");
+    assert!(
+        !ui_activation::activate(&viewer, "training.duck.brain.best"),
+        "Inspecting Scripted pane must be disabled"
+    );
+    assert!(
+        !ui_activation::activate(&viewer, "training.preview.best"),
+        "Selecting Scripted rail button while inspecting must be disabled"
+    );
+    assert_eq!(viewer.get_duck_inspect(), 0);
+    wait(&|| viewer.get_duck_current_frame().size().width > 0);
+    save_all_viewports("03-vs-scripted");
+
+    // B1 paired seek sync: scrub in Archive mode and verify both panes land on the exact same tick.
+    activate("training.duck.brain.archive");
+    assert_eq!(viewer.get_duck_compare_mode(), 3);
+    assert!(viewer.get_duck_left_heading().starts_with("Archive G"));
+    let archive_nav = reachable_actions();
+    for expected in [
+        "training.duck.brain.archive_prev",
+        "training.duck.brain.archive_next",
+    ] {
+        assert!(
+            archive_nav.contains(expected),
+            "expected {expected} reachable in Archive mode; got {archive_nav:?}"
+        );
+    }
+    wait(&|| {
+        parse_tick_of(viewer.get_duck_current_details()).is_some()
+            && parse_tick_of(viewer.get_duck_best_details()).is_some()
+    });
+    let (_, arch_total, _) = parse_timeline();
+    let expected_arch_tick = (0.1 * arch_total as f64).round() as u64;
+    assert!(
+        expected_arch_tick > 150,
+        "archive timeline total should allow forward scrub past buffer ceiling, got {arch_total}"
+    );
+    viewer.invoke_duck_scrub(0.1);
+    wait(&|| {
+        !parse_timeline().2
+            && parse_tick_of(viewer.get_duck_current_details()) == Some(expected_arch_tick)
+            && parse_tick_of(viewer.get_duck_best_details()) == Some(expected_arch_tick)
+    });
+    save_all_viewports("03b-archive");
+    activate("training.duck.brain.archive_next");
+    assert_eq!(viewer.get_duck_compare_mode(), 3);
+    activate("training.duck.brain.close");
+    assert!(!viewer.get_duck_compare());
+    assert_eq!(viewer.get_duck_inspect(), -1);
+
+    // 4. Insights panel: runs read-only duck_analysis, D-pad reaches header buttons,
+    //    and B4 Watch still works even if the member's genome file is pruned from disk.
+    activate("training.duck.insights");
+    assert!(viewer.get_duck_insights());
+    wait(&|| {
+        !viewer.get_duck_insights_loading() && viewer.get_duck_insights_senses().row_count() == 7
+    });
+    assert!(viewer.get_duck_insights_tiers().row_count() >= 1);
+    assert!(viewer.get_duck_insights_archetypes().row_count() >= 1);
+    assert!(viewer.get_duck_insights_watch_enabled());
+    assert_eq!(viewer.get_duck_insights_error(), "");
+    assert!(!viewer.get_duck_insights_pop().is_empty());
+    assert!(!viewer.get_duck_insights_arc().is_empty());
+    let insights_nav = reachable_actions();
+    for expected in [
+        "training.duck.insights.scope",
+        "training.duck.insights.refresh",
+        "training.duck.insights",
+        "training.duck.insights.watch.0",
+    ] {
+        assert!(
+            insights_nav.contains(expected),
+            "expected {expected} reachable via D-pad in Insights; got {insights_nav:?}"
+        );
+    }
+    if viewer.get_duck_insights_has_distinct() {
+        assert!(
+            insights_nav.contains("training.duck.insights.watch_pair"),
+            "expected Watch pair reachable via D-pad in Insights; got {insights_nav:?}"
+        );
+    }
+    save_all_viewports("04-insights");
+
+    // B4 + N1: Simulate live retention pruning every genome file on disk, then
+    // navigate via D-pad at 800×480 to Watch archetype 0 and press Confirm!
+    let genomes_dir = run_dir.join("genomes");
+    let backup_dir = root.path().join("genomes-backup");
+    std::fs::rename(&genomes_dir, &backup_dir).unwrap();
+    viewer
+        .window()
+        .set_size(slint::LogicalSize::new(800., 480.));
+    slint::platform::update_timers_and_animations();
+    for _ in 0..32 {
+        if training_controls::selected_id(&viewer) == "training.duck.insights.watch.0" {
+            break;
+        }
+        handle_ui_action(&viewer, UiAction::Down);
+    }
+    assert_eq!(
+        training_controls::selected_id(&viewer),
+        "training.duck.insights.watch.0"
+    );
+    handle_ui_action(&viewer, UiAction::Confirm);
+    assert!(!viewer.get_duck_insights());
+    assert!(viewer.get_duck_compare());
+    assert_eq!(viewer.get_duck_compare_mode(), 4);
+    assert_eq!(viewer.get_training_error(), "");
+    // N1: Watch immediately displays the watched archetype (left pane) and focuses its rail button.
+    assert_eq!(viewer.get_training_preview_mode(), 1);
+    assert_eq!(viewer.get_training_focus(), 4);
+    assert_eq!(
+        training_controls::selected_id(&viewer),
+        "training.preview.current"
+    );
+    wait(&|| viewer.get_duck_current_frame().size().width > 0);
+
+    // N1: At 800x480, tapping the Compare rail buttons switches panes without ending comparison.
+    viewer
+        .window()
+        .set_size(slint::LogicalSize::new(800., 480.));
+    slint::platform::update_timers_and_animations();
+    viewer.window().take_snapshot().unwrap();
+    // Rail starts at x=10, y=62; padding 5/4, title 17+4=21 => button 0 center y ≈ 62+4+17+4+15 = 102, button 1 y ≈ 136, End compare y ≈ 170.
+    click(&viewer, 63., 102.);
+    assert!(
+        viewer.get_duck_compare(),
+        "tapping Compare left rail button at 800x480 must keep comparison active"
+    );
+    assert_eq!(viewer.get_training_preview_mode(), 1);
+    click(&viewer, 63., 136.);
+    assert!(
+        viewer.get_duck_compare(),
+        "tapping Compare right rail button at 800x480 must keep comparison active"
+    );
+    assert_eq!(viewer.get_training_preview_mode(), 2);
+    click(&viewer, 63., 170.);
+    assert!(
+        !viewer.get_duck_compare(),
+        "tapping End compare rail button at 800x480 must exit comparison"
+    );
+    assert_eq!(viewer.get_duck_compare_mode(), 0);
+    // N1: Exiting comparison restores focus to the visible return_mode rail button (5 = Best),
+    // so pressing Confirm again does NOT unexpectedly launch Both doors.
+    assert_eq!(viewer.get_training_focus(), 5);
+    assert_eq!(
+        training_controls::selected_id(&viewer),
+        "training.preview.best"
+    );
+    handle_ui_action(&viewer, UiAction::Confirm);
+    assert!(
+        !viewer.get_duck_compare(),
+        "Confirm after End compare must stay on Best, not start Both doors"
+    );
+
+    // N4: Failed Insights refresh after scope change surfaces error prominently,
+    // keeps analyzed scope label honest, and disables stale Watch buttons.
+    // (`genomes/` is still moved aside, so switching scope triggers a failing refresh.)
+    activate("training.duck.insights");
+    activate("training.duck.insights.scope");
+    wait(&|| !viewer.get_duck_insights_loading());
+    assert!(
+        viewer
+            .get_duck_insights_error()
+            .starts_with("Showing Active G2 (Watch off)"),
+        "failed refresh must place retained scope/gen before error detail, got: {}",
+        viewer.get_duck_insights_error()
+    );
+    assert!(
+        !viewer.get_duck_insights_watch_enabled()
+            && !viewer.get_duck_insights_distinct_watch_enabled(),
+        "stale/errored Insights must disable Watch and Watch pair buttons"
+    );
+    assert!(
+        viewer.get_duck_insights_overview().contains("Active"),
+        "retained overview must still identify analyzed scope (Active), got {}",
+        viewer.get_duck_insights_overview()
+    );
+    viewer.invoke_duck_insights_watch(0);
+    assert!(
+        !viewer.get_duck_compare(),
+        "Watch must be refused while Insights snapshot is stale/errored"
+    );
+
+    // Restore genomes directory and verify B4 historical replay (Gen 1 of 2-gen run)
+    // explicitly states Checkpoint Gen 2 vs replay Gen 1.
+    std::fs::rename(&backup_dir, &genomes_dir).unwrap();
+    let (g1_rec, g1_hist) = engine_agent::trainer::Trainer::read_replay(&run_dir, Some(1)).unwrap();
+    let hist_viewer = MainWindow::new().unwrap();
+    hist_viewer
+        .window()
+        .set_size(slint::LogicalSize::new(1024., 768.));
+    hist_viewer.set_launcher_visible(true);
+    let hist_root = tempfile::tempdir().unwrap();
+    let _hist_job = training_controls::install_with_replay(
+        &hist_viewer,
+        hist_root.path().to_owned(),
+        Some((run_dir, g1_rec, g1_hist)),
+    )
+    .unwrap();
+    hist_viewer.show().unwrap();
+    assert!(ui_activation::activate(
+        &hist_viewer,
+        "training.duck.insights"
+    ));
+    let hist_deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while hist_viewer.get_duck_insights_loading()
+        || hist_viewer.get_duck_insights_overview().is_empty()
+    {
+        assert!(std::time::Instant::now() < hist_deadline);
+        std::thread::sleep(Duration::from_millis(5));
+        slint::platform::update_timers_and_animations();
+    }
+    assert!(
+        hist_viewer
+            .get_duck_insights_overview()
+            .contains("Checkpoint Gen 2 (replay Gen 1)"),
+        "historical replay Insights must distinguish checkpoint vs replay gen: {}",
+        hist_viewer.get_duck_insights_overview()
+    );
 }

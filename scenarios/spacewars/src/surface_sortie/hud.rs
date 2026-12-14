@@ -49,7 +49,10 @@ pub struct PlayerHud {
     pub rounds_loaded: Option<u8>,
     pub note: String,
     pub base: Option<String>,
+    pub base_integrity: Option<f32>,
     pub stores: Option<crate::bases::stores::BaseStores>,
+    pub production: Option<String>,
+    pub production_detail: Option<String>,
     pub prompt: Option<HudPrompt>,
 }
 
@@ -187,7 +190,8 @@ impl SurfaceSortieState {
         } else {
             observation.landing.phase.label().into()
         };
-        let base = observation.planet_claim.as_ref().and_then(|p| p.base);
+        let claim = observation.planet_claim.as_ref();
+        let base = claim.and_then(|p| p.base);
         PlayerHud {
             player,
             color: render_color(self.world.players[observation.owner.index()].color),
@@ -206,8 +210,12 @@ impl SurfaceSortieState {
             resource,
             rounds_loaded: supply.map(|s| s.rounds_loaded),
             note,
-            base: base.map(|project| base_label(project, self.tick())),
+            base: base
+                .map(|project| base_label(project, claim.and_then(|p| p.service), self.tick())),
+            base_integrity: base.and_then(|p| p.integrity),
             stores: base.and_then(|p| p.stores),
+            production: claim.and_then(|p| self.production_label(p.production?, p.base?)),
+            production_detail: claim.and_then(|p| self.production_detail(p.production?, p.planet)),
             prompt: self.hud_prompt(player, &observation),
         }
     }
@@ -220,7 +228,11 @@ impl SurfaceSortieState {
         if !o.controls_armed {
             return Some(HudPrompt::new(
                 "Release controls",
-                "Then continue in the new body",
+                if matches!(o.location, PilotLocation::InTank(_)) {
+                    "Then drive or aim"
+                } else {
+                    "Then continue in the new body"
+                },
             ));
         }
         if let Some(heat) = o.solar.filter(|h| h.intensity > 0.0) {
@@ -241,6 +253,42 @@ impl SurfaceSortieState {
                 ),
             ));
         }
+        let transfer_key = if player == 0 { "B / X" } else { "B / Num 2" };
+        let pilot = &self.pilots[player];
+        let ship = &self.world.ships[pilot.vehicle.0];
+        // The parked ship can be lost while the pilot drives. Its rebuild
+        // status and the last failed exit say nothing about the hatch now.
+        if matches!(o.location, PilotLocation::InTank(_)) {
+            // A terrain edit may block the press and finish reindexing all
+            // in one step. Explain the refusal until the button comes up.
+            if pilot.interact_was_held && o.last_transfer == TransferResult::ExitBlocked {
+                return Some(HudPrompt::warning("Exit blocked", "Release and try again"));
+            }
+            return Some(match self.transfer_readiness(player) {
+                TransferResult::TankNotSettled => HudPrompt::new("Tank moving", "Brake to get out"),
+                TransferResult::ExitBlocked => {
+                    HudPrompt::warning("Exit blocked", "Find clear ground")
+                }
+                _ if ship.dead => {
+                    let title = match ship.form {
+                        ShipForm::Ship => "Parked ship lost",
+                        ShipForm::EscapePod => "Parked pod lost",
+                    };
+                    HudPrompt::warning(title, format!("{transfer_key} to get out"))
+                }
+                _ => HudPrompt::new(
+                    "In your tank",
+                    if player == 0 {
+                        "RB / J aim · B / X exit"
+                    } else {
+                        "RB / PgDn aim · B / Num 2 exit"
+                    },
+                ),
+            });
+        }
+        if pilot.tank_boarding.is_some() {
+            return Some(HudPrompt::new("Tank braking", "Stand still at its hatch"));
+        }
         if let Some(recovery) = &o.recovery {
             if recovery.scuttle_progress > 0.0 {
                 return Some(
@@ -248,9 +296,8 @@ impl SurfaceSortieState {
                         .progress(recovery.scuttle_progress),
                 );
             }
-            let ship = &self.world.ships[self.pilots[player].vehicle.0];
             if let Some(righting) =
-                self.pilots[player].pod_righting_observation(&self.world.physics, ship, &o.landing)
+                pilot.pod_righting_observation(&self.world.physics, ship, &o.landing)
             {
                 if righting.remaining_seconds > 0.0 {
                     return Some(HudPrompt::new("Pod recovery lift", "Turn upright"));
@@ -266,53 +313,47 @@ impl SurfaceSortieState {
         if let Some(prompt) = self.hand_prompt(player, o) {
             return Some(prompt);
         }
+        // Use the same choice of hatch and the same checks as the next press.
+        let boarding = (o.location == PilotLocation::OnFoot).then(|| self.transfer_target(player));
         // Feedback for an attempted action expires after three simulated
         // seconds (and freezes while paused). Unlike ongoing rebuild warnings,
         // old transfer errors must not permanently mask capture or flight.
-        let transfer = self.pilots[player]
+        let transfer = pilot
             .last_transfer_tick
             .filter(|tick| o.tick.saturating_sub(*tick) < 180)
+            .filter(|_| !matches!(boarding, Some((_, TransferResult::Ready))))
             .and_then(|_| match o.last_transfer {
                 TransferResult::ExitBlocked
                     if o.landing.phase == LandingPhase::Landed
-                        || matches!(o.location, PilotLocation::InTank(_)) =>
+                        && (pilot.interact_was_held
+                            || self.ship_readiness(player) == TransferResult::ExitBlocked) =>
                 {
                     Some(HudPrompt::warning(
                         "Exit blocked",
-                        "Clear the hatch; B to retry",
+                        "Clear the hatch to retry",
                     ))
                 }
-                TransferResult::MustBeSupported if o.location == PilotLocation::OnFoot => Some(
-                    HudPrompt::new("Settle at the hatch", "Stand on the ship's planet"),
-                ),
-                TransferResult::TooFar if o.location == PilotLocation::OnFoot => {
-                    match self.tank_target(player) {
-                        Some(tank) => (self.tank_boarding_readiness(player, tank)
-                            == TransferResult::TooFar)
-                            .then(|| {
-                                HudPrompt::new("Too far to board", "Return to your tank's hatch")
-                            }),
-                        None => (o.position.distance_to(o.access_position) > BOARDING_RANGE).then(
-                            || HudPrompt::new("Too far to board", "Return to your ship's hatch"),
-                        ),
-                    }
-                }
+                TransferResult::TooFar => match boarding {
+                    Some((tank, TransferResult::TooFar)) => Some(HudPrompt::new(
+                        "Too far to board",
+                        if tank.is_some() {
+                            "Return to your tank's hatch"
+                        } else {
+                            "Return to your ship's hatch"
+                        },
+                    )),
+                    _ => None,
+                },
                 TransferResult::ShipNotSettled if o.landing.phase != LandingPhase::Landed => Some(
                     HudPrompt::new("Not landed yet", "Land and settle before transfer"),
                 ),
                 TransferResult::VehicleUnavailable if o.recovery.is_none() => Some(
                     HudPrompt::warning("Vehicle lost", "Restart this experiment"),
                 ),
-                TransferResult::BoardingRequested => {
-                    Some(HudPrompt::new("Tank braking", "Stand still at its hatch"))
-                }
                 TransferResult::BoardingTimedOut => Some(HudPrompt::warning(
                     "Boarding timed out",
-                    "Settle at a hatch; B to retry",
+                    "Settle at a hatch to retry",
                 )),
-                TransferResult::TankNotSettled => {
-                    Some(HudPrompt::new("Tank moving", "It must stand still"))
-                }
                 TransferResult::TankLost => {
                     Some(HudPrompt::warning("Tank lost", "It was destroyed"))
                 }
@@ -321,23 +362,7 @@ impl SurfaceSortieState {
         if transfer.is_some() {
             return transfer;
         }
-        if matches!(o.location, PilotLocation::InTank(_)) {
-            return Some(match self.transfer_readiness(player) {
-                TransferResult::TankNotSettled => HudPrompt::new("Tank moving", "Brake to get out"),
-                TransferResult::ExitBlocked => {
-                    HudPrompt::warning("Exit blocked", "Find clear ground")
-                }
-                _ => HudPrompt::new(
-                    "In your tank",
-                    if player == 0 {
-                        "B / X to get out"
-                    } else {
-                        "B / Num 2 to get out"
-                    },
-                ),
-            });
-        }
-        if o.location == PilotLocation::OnFoot {
+        if let Some((tank, readiness)) = boarding {
             if let Some(claim) = &o.planet_claim {
                 if let Some(prompt) = claim_prompt(claim) {
                     return Some(prompt);
@@ -355,29 +380,39 @@ impl SurfaceSortieState {
                     .progress(post.capture_progress),
                 );
             }
+            match (tank, readiness) {
+                (
+                    Some(_),
+                    TransferResult::Ready
+                    | TransferResult::MustBeSupported
+                    | TransferResult::TankNotSettled,
+                ) => {
+                    return Some(HudPrompt::new(
+                        "At your tank's hatch",
+                        format!("{transfer_key} to board"),
+                    ));
+                }
+                (None, TransferResult::Ready) => {
+                    return Some(HudPrompt::new(
+                        "At your hatch",
+                        format!("{transfer_key} to board"),
+                    ));
+                }
+                (None, TransferResult::MustBeSupported) => {
+                    let detail = if o.pilot_support_planet == Some(pilot.planet) {
+                        "Stand still to board"
+                    } else {
+                        "Stand on the ship's planet"
+                    };
+                    return Some(HudPrompt::new("At your hatch", detail));
+                }
+                _ => {}
+            }
             if matches!(o.hand, Some(SurfaceHand::Reachable { .. })) {
                 return Some(HudPrompt::new(
                     "Loose material",
                     format!("{} to grip", hand_button(player)),
                 ));
-            }
-            // A press goes to the tank `tank_target` names rather than to the
-            // ship, so the prompt names that tank, once the press would board
-            // it or ask it to wait.
-            if let Some(tank) = self.tank_target(player) {
-                if matches!(
-                    self.tank_boarding_readiness(player, tank),
-                    TransferResult::Ready
-                        | TransferResult::MustBeSupported
-                        | TransferResult::TankNotSettled
-                ) {
-                    return Some(HudPrompt::new("At your tank's hatch", "B: board"));
-                }
-            } else if o.position.distance_to(o.access_position) <= BOARDING_RANGE
-                && self.vehicle_accessible(player)
-                && o.landing.phase == LandingPhase::Landed
-            {
-                return Some(HudPrompt::new("At your hatch", "B: board"));
             }
             if let Some(mining) = o.mining.as_ref().filter(|m| m.held) {
                 return Some(HudPrompt::new(
@@ -391,7 +426,9 @@ impl SurfaceSortieState {
             LandingPhase::Landed if self.is_grip_trial() => {
                 Some(HudPrompt::new("Pilot aboard", "A / Space to lift off"))
             }
-            LandingPhase::Landed => Some(HudPrompt::new("Landed", "B: exit at the hatch")),
+            LandingPhase::Landed => {
+                Some(HudPrompt::new("Landed", format!("{transfer_key} to exit")))
+            }
             LandingPhase::Settling => Some(HudPrompt::new("Settling", "Hold steady to land")),
             LandingPhase::Assisted => Some(HudPrompt::new(
                 "Landing assist",
@@ -489,13 +526,154 @@ fn recovery_prompt(r: &SurfaceRecoveryObservation) -> Option<HudPrompt> {
     })
 }
 
-fn base_label(project: BaseProject, tick: u64) -> String {
+fn loss_label(id: TankId, reason: TankLossReason) -> String {
+    let event = match reason {
+        TankLossReason::BaseDestroyed => "lost with base",
+        TankLossReason::TankDestroyed => "destroyed",
+        TankLossReason::Retired => "retired",
+    };
+    format!("T{} {event}", id.number())
+}
+
+impl SurfaceSortieState {
+    fn production_detail(&self, production: TankProduction, home: usize) -> Option<String> {
+        use TankProduction::*;
+        // Keep a loss legible for two seconds, including when another
+        // chassis is bought immediately. Never extend the actual event.
+        if let Some(loss) = self.last_production_loss(home)
+            && (1..120).contains(&self.tick().saturating_sub(loss.tick))
+        {
+            return Some(loss_label(loss.job.id, loss.reason));
+        }
+        let (job, owner) = match production {
+            Waiting {
+                reason: TankWait::Base,
+                ..
+            }
+            | Lost { .. } => return None,
+            Waiting { recipe, .. } => {
+                let cost = recipe.cost;
+                return Some(format!(
+                    "Cost {}M {}E · {}s",
+                    cost.minerals,
+                    cost.energy,
+                    recipe.duration.as_secs_f32()
+                ));
+            }
+            Building { job, owner, .. } | Ready { job, owner } | Assigned { job, owner } => {
+                (job, Some(owner))
+            }
+            Paused { job, owner, .. } => (job, owner),
+        };
+        let health = self.world.physics.tanks.health(job.id)?;
+        let armor = (100. * health / crate::tanks::TANK_HEALTH).ceil();
+        let side = owner.map_or_else(|| "Neutral".to_owned(), |p| format!("P{}", p.index() + 1));
+        Some(format!("{side} · armor {armor:.0}%"))
+    }
+
+    fn production_label(&self, production: TankProduction, project: BaseProject) -> Option<String> {
+        use crate::{bases::stores::Shortage, tanks::AssemblyStatus};
+        use TankProduction::*;
+        let percent = |job: TankJob, elapsed: Duration| {
+            (100. * elapsed.as_secs_f64() / job.recipe.duration.as_secs_f64()).floor() as u32
+        };
+        Some(match production {
+            Waiting { recipe, reason } => {
+                let cost = recipe.cost;
+                match reason {
+                    TankWait::Base => return None,
+                    TankWait::Healing => "Tank · healing first".into(),
+                    TankWait::Site => "Tank · checking site".into(),
+                    TankWait::Occupied => "Tank · site blocked".into(),
+                    TankWait::Unsupported => "Tank · no footing".into(),
+                    TankWait::OutOfReach => "Tank · site too far".into(),
+                    TankWait::SearchLimit => "Tank · search limit".into(),
+                    TankWait::Quota => "Tank slot full".into(),
+                    TankWait::Capacity => "Tank · world full".into(),
+                    TankWait::Resources(shortage) => {
+                        let stores = project.stores?;
+                        let energy = (f64::from(cost.energy) - stores.energy.amount).ceil() as u32;
+                        let minerals =
+                            (f64::from(cost.minerals) - stores.minerals.amount).ceil() as u32;
+                        match shortage {
+                            Shortage::Energy => format!("Tank · {energy} energy short"),
+                            Shortage::Minerals => format!(
+                                "Tank · {minerals} mineral{} short",
+                                if minerals == 1 { "" } else { "s" }
+                            ),
+                            Shortage::Both => format!("Tank · short {minerals}M {energy}E"),
+                        }
+                    }
+                }
+            }
+            Building {
+                job,
+                owner,
+                elapsed,
+            } if owner != job.payer => format!(
+                "T{} {}% · now P{}",
+                job.id.number(),
+                percent(job, elapsed),
+                owner.index() + 1
+            ),
+            Building { job, elapsed, .. } => {
+                let cost = job.recipe.cost;
+                format!(
+                    "T{} {}% · paid {}M {}E",
+                    job.id.number(),
+                    percent(job, elapsed),
+                    cost.minerals,
+                    cost.energy
+                )
+            }
+            Paused {
+                job,
+                owner,
+                elapsed,
+                reason,
+            } => {
+                let reason = match reason {
+                    AssemblyStatus::Neutral => "neutral",
+                    AssemblyStatus::BaseUnavailable => "base paused",
+                    AssemblyStatus::OutOfReach => "too far",
+                    AssemblyStatus::Unsupported => "no support",
+                    AssemblyStatus::Tilted => "tilted",
+                    AssemblyStatus::Moving => "moving",
+                    AssemblyStatus::Settling => "settling",
+                    AssemblyStatus::Working => unreachable!("working builds have their own label"),
+                };
+                let prefix = match owner {
+                    Some(owner) if owner != job.payer => format!("P{} ", owner.index() + 1),
+                    _ => String::new(),
+                };
+                format!(
+                    "{prefix}T{} {}% · {reason}",
+                    job.id.number(),
+                    percent(job, elapsed)
+                )
+            }
+            Ready { job, .. } => format!("T{} 100% · at capacity", job.id.number()),
+            Assigned { job, .. } => {
+                let duty = match self.world.physics.tanks.lease(job.id)? {
+                    TankLease::Ai => "guarding",
+                    TankLease::Boarding(_) => "boarding",
+                    TankLease::Crewed(_) => "piloted",
+                };
+                format!("Tank {} {duty}", job.id.number())
+            }
+            Lost { job, reason } => loss_label(job.id, reason),
+        })
+    }
+}
+
+fn base_label(project: BaseProject, service: Option<BaseService>, tick: u64) -> String {
     use crate::bases::Support;
     use BasePhase::*;
-    // Keep the loss legible even if a new site is found on the next step.
-    if project
-        .last_loss_tick
-        .is_some_and(|lost| tick.saturating_sub(lost) < 120)
+    // Keep a loss legible while searching, but never label a replacement destroyed.
+    if project.id.is_none()
+        && project
+            .last_loss_tick
+            .is_some_and(|lost| tick.saturating_sub(lost) < 120)
     {
         return "Base destroyed".into();
     }
@@ -511,6 +689,7 @@ fn base_label(project: BaseProject, tick: u64) -> String {
             SiteStatus::WaitingForGround => format!("{prefix} · needs ground"),
         },
         Destroyed => "Base destroyed".into(),
+        Neutral if project.complete => "Base · neutral".into(),
         Neutral => format!("Base {percent}% · neutral"),
         Unsupported => {
             let reason = match project.support {
@@ -518,12 +697,28 @@ fn base_label(project: BaseProject, tick: u64) -> String {
                 Some(Support::Moving) => "moving",
                 _ => "no support",
             };
-            format!("{prefix} {percent}% · {reason}")
+            if project.complete {
+                format!("{prefix} · {reason}")
+            } else {
+                format!("{prefix} {percent}% · {reason}")
+            }
         }
+        Settling if project.complete => format!("{prefix} · settling"),
         Settling => format!("{prefix} {percent}% · settling"),
         Building => format!("{prefix} · building {percent}%"),
         ClearanceBlocked => format!("{prefix} · obstructed"),
-        Operational => format!("{prefix} · ready"),
+        Operational => {
+            let note = match service.map(|s| s.status) {
+                Some(CareStatus::Outside) => "walk in",
+                Some(CareStatus::Aboard) => "ready",
+                Some(CareStatus::OwnerOnly) => "owner only",
+                Some(CareStatus::Healing) => "healing",
+                Some(CareStatus::WaitingForEnergy) => "no energy",
+                Some(CareStatus::FullHealth) => "full health",
+                _ => "inactive",
+            };
+            format!("{prefix} · {note}")
+        }
     }
 }
 

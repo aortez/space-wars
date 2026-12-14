@@ -1,8 +1,8 @@
 //! Seat-independent tanks in the canonical Spacewars physics world.
 //!
 //! The host owns stepping and gravity. Material admission uses completed-world
-//! queries; raw assembly admission validates geometry only. No tank stores a
-//! remembered planet or performs frame transport.
+//! queries. Raw assembly admission validates geometry only. A build records
+//! its home for work eligibility. Gravity and contact carry the chassis.
 //!
 //! Each tank keeps what is left of its armor. The host's weapons and contact
 //! charges wear it, and the host breaks up a tank whose armor fails (#238).
@@ -32,6 +32,10 @@ use engine_rapier::{
 
 use crate::{Allegiance, DebrisState, surface_sortie::SpacelingId};
 
+#[path = "tanks_assembly.rs"]
+mod construction;
+pub use construction::{AssemblyStatus, TANK_SETTLE_TIME, TankAssembly, TankPhase, TankSite};
+
 #[path = "tanks_shot_records.rs"]
 mod shot_records;
 pub use shot_records::{
@@ -56,7 +60,12 @@ pub use guard::{
 
 pub const MAX_TANKS: usize = 16;
 pub use engine_rapier::tank::FULL_HEALTH as TANK_HEALTH;
-const CONTACT_BUDGET: usize = 128;
+pub const CONTACT_BUDGET: usize = 128;
+pub(crate) const PLACEMENT_NORMAL: f32 = 0.85;
+pub(crate) const PLACEMENT_GAP: f32 = 0.08;
+pub(crate) const SUPPORT_NORMAL: f32 = 0.7;
+pub(crate) const SUPPORT_GAP: f32 = 0.05;
+pub(crate) const STEP_HEIGHT: f32 = 0.6;
 const SPATIAL_BUDGET: usize = 8192;
 const ADMISSION_BUDGET: usize = 8192;
 pub(super) const ENTITY_BASE: u64 = 1 << 60;
@@ -92,6 +101,8 @@ pub enum TankDamageCause {
     Contact,
     Laser,
     Round,
+    /// A factory failed while this chassis was still part of the build.
+    BaseDestroyed,
 }
 
 /// The last hit that cost a tank health.
@@ -113,6 +124,8 @@ pub struct TankDamage {
 pub struct TankLoss {
     pub id: TankId,
     pub allegiance: Allegiance,
+    /// The job can identify an unfinished loss by this phase and the same ID.
+    pub phase: TankPhase,
     /// The hit that failed its armor.
     pub damage: TankDamage,
     /// Its chassis's motion as it left the world, or none if the world no
@@ -207,7 +220,8 @@ pub struct TankRound {
 #[derive(Debug, Clone)]
 struct Tank {
     assembly: RoverAssembly,
-    /// Fixed when the tank is placed. Planet ownership never changes it.
+    phase: TankPhase,
+    /// Fixed at activation. A live defender never changes sides.
     allegiance: Allegiance,
     /// What is left of its armor, out of [`TANK_HEALTH`].
     health: f32,
@@ -246,6 +260,7 @@ impl Tank {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TankSnapshot {
     pub id: TankId,
+    pub phase: TankPhase,
     pub allegiance: Allegiance,
     /// Out of [`TANK_HEALTH`].
     pub health: f32,
@@ -423,19 +438,26 @@ impl Tanks {
         amount
     }
 
-    /// Each live tank's chassis, its colliders with the chassis's first, and
+    pub(crate) fn operational(&self, id: TankId) -> bool {
+        self.actors.get(&id).is_some_and(|t| t.phase.operational())
+    }
+
+    /// Each live defender's chassis, its colliders with the chassis's first, and
     /// its allegiance: what the surface presence gate needs to count it (#234).
     pub(crate) fn ground_forces(
         &self,
     ) -> impl Iterator<Item = (BodyId, [ColliderId; 3], Allegiance)> + '_ {
-        self.actors.values().map(|tank| {
-            let [left, right] = tank.assembly.wheel_colliders();
-            (
-                tank.assembly.bodies()[0],
-                [tank.assembly.chassis_collider(), left, right],
-                tank.allegiance,
-            )
-        })
+        self.actors
+            .values()
+            .filter(|tank| tank.phase.operational())
+            .map(|tank| {
+                let [left, right] = tank.assembly.wheel_colliders();
+                (
+                    tank.assembly.bodies()[0],
+                    [tank.assembly.chassis_collider(), left, right],
+                    tank.allegiance,
+                )
+            })
     }
 
     pub fn len(&self) -> usize {
@@ -453,6 +475,23 @@ impl Tanks {
         spec: RoverSpec,
         allegiance: Allegiance,
     ) -> Option<TankId> {
+        self.insert_in_phase(
+            physics,
+            pose,
+            spec,
+            allegiance,
+            TankPhase::Operational { built_at: None },
+        )
+    }
+
+    fn insert_in_phase(
+        &mut self,
+        physics: &mut PhysicsWorld,
+        pose: RoverSpawnPose,
+        spec: RoverSpec,
+        allegiance: Allegiance,
+        phase: TankPhase,
+    ) -> Option<TankId> {
         if self.len() >= MAX_TANKS {
             return None;
         }
@@ -466,9 +505,13 @@ impl Tanks {
             Tank {
                 assembly,
                 allegiance,
+                phase,
                 health: TANK_HEALTH,
                 last_damage: None,
-                command: TankCommand::default(),
+                command: TankCommand {
+                    brake: !phase.operational(),
+                    ..TankCommand::default()
+                },
                 blocked: false,
                 gravity: [Vec2::ZERO; 3],
                 reloaded: 0,
@@ -481,8 +524,8 @@ impl Tanks {
 
     /// Apply source-independent motor intent; no simulation step or gravity is applied.
     /// Each value is held to its range, and a command with a value that is
-    /// not a finite number is refused, as is any command while a pilot holds
-    /// the tank's lease.
+    /// not a finite number is refused. The tank refuses commands during
+    /// assembly and while a pilot holds its lease.
     pub fn command(
         &mut self,
         physics: &mut PhysicsWorld,
@@ -515,7 +558,10 @@ impl Tanks {
         let Some(tank) = self.actors.get_mut(&id) else {
             return false;
         };
-        if tank.lease != lease || matches!(lease, TankLease::Boarding(_)) {
+        if !tank.phase.operational()
+            || tank.lease != lease
+            || matches!(lease, TankLease::Boarding(_))
+        {
             return false;
         }
         let max_elevation = match lease {
@@ -553,6 +599,7 @@ impl Tanks {
         let remaining = std::cell::Cell::new(CONTACT_BUDGET);
         Some(TankSnapshot {
             id,
+            phase: tank.phase,
             allegiance: tank.allegiance,
             health: tank.health,
             last_damage: tank.last_damage,
@@ -568,8 +615,8 @@ impl Tanks {
                 .into_iter()
                 .flat_map(|c| physics.surface_contacts_bounded(c, &remaining))
                 .find(|c| {
-                    c.normal.dot(Vec2::Y.rotate_radians(assembly.chassis.angle)) > 0.7
-                        && c.separation <= 0.05
+                    c.normal.dot(Vec2::Y.rotate_radians(assembly.chassis.angle)) > SUPPORT_NORMAL
+                        && c.separation <= SUPPORT_GAP
                 }),
             mount_position: barrel.pivot,
             mount_velocity,
@@ -593,6 +640,18 @@ impl Tanks {
             ..TankWork::default()
         };
         for tank in self.actors.values_mut() {
+            // A build has only a parking brake. Its own support check
+            // samples the integrated contacts once, after the solve.
+            if !tank.phase.operational() {
+                tank.assembly.set_control(
+                    physics,
+                    RoverControl {
+                        throttle: 0.,
+                        brake: true,
+                    },
+                );
+                continue;
+            }
             let Some(chassis) = physics.motion(tank.assembly.bodies()[0]) else {
                 continue;
             };
@@ -604,7 +663,7 @@ impl Tanks {
                 .into_iter()
                 .flat_map(|c| physics.surface_contacts_bounded(c, &remaining))
                 .inspect(|_| self.work.contacts += 1)
-                .filter(|c| c.normal.dot(up) > 0.7 && c.separation <= 0.05)
+                .filter(|c| c.normal.dot(up) > SUPPORT_NORMAL && c.separation <= SUPPORT_GAP)
                 .collect();
             // A wheel on loose grains has several different point normals.
             // Their actual contact frame avoids extrapolating one grain's flank
@@ -639,7 +698,7 @@ impl Tanks {
                 && !dirty
                 && remaining.get() > 0
                 && support.is_some_and(|support| {
-                    if support.normal.dot(-tank.gravity[0].normalized()) < 0.7 {
+                    if support.normal.dot(-tank.gravity[0].normalized()) < SUPPORT_NORMAL {
                         return false;
                     }
                     let tangent = Vec2::new(support.normal.y, -support.normal.x);
@@ -661,10 +720,10 @@ impl Tanks {
                     let spec = super::physics::tank_spec();
                     let chassis_height = (chassis.position - support.position).dot(support.normal);
                     let top = chassis_height + spec.chassis_half_height;
-                    let radius = ((top - 0.6) * 0.5).max(0.01);
+                    let radius = ((top - STEP_HEIGHT) * 0.5).max(0.01);
                     let center = chassis.position
                         + ahead
-                        + support.normal * ((top + 0.6) * 0.5 - chassis_height);
+                        + support.normal * ((top + STEP_HEIGHT) * 0.5 - chassis_height);
                     let mut budget = SPATIAL_BUDGET;
                     let mut normal_sum = Vec2::ZERO;
                     let mut route_safe = true;
@@ -687,7 +746,7 @@ impl Tanks {
                         match result {
                             Ok((Some(hit), true))
                                 if (hit.point - support.position).dot(support.normal).abs()
-                                    <= 0.6 =>
+                                    <= STEP_HEIGHT =>
                             {
                                 normal_sum += hit.normal;
                             }
@@ -754,7 +813,7 @@ impl Tanks {
         let Some(tank) = self.actors.get_mut(&id) else {
             return false;
         };
-        if tank.lease.pilot().is_some_and(|holder| holder != pilot) {
+        if !tank.phase.operational() || tank.lease.pilot().is_some_and(|holder| holder != pilot) {
             return false;
         }
         let control = RoverControl {
@@ -840,6 +899,7 @@ impl Tanks {
             wrecks.push(Wreck {
                 loss: TankLoss {
                     id,
+                    phase: tank.phase,
                     allegiance: tank.allegiance,
                     damage,
                     chassis: bodies[0].map(|(motion, _)| motion),
@@ -1616,13 +1676,45 @@ impl super::SpacewarsState {
             )
             .ok()?;
         let hit = hit?;
-        let spec = super::physics::tank_spec();
         let up = hit.normal;
-        if up.dot(-down.normalized()) < 0.85 {
+        if up.dot(-down.normalized()) < PLACEMENT_NORMAL {
             return None;
         }
+        let pose = self.clear_tank_pose(origin, down, hit.point, up, remaining)?;
+        // The tank starts moving as the planet under it does, so that it
+        // lands on the ground rather than having the ground run under it.
+        // Each of its bodies takes the planet's velocity at the body's center
+        // of mass, and the planet's spin. A ray that meets loose material
+        // takes the planet whose surface lies nearest, never the loose body's
+        // own motion, which a blast may have set spinning.
+        let planet = super::physics::planet_index(hit.collider.entity).or_else(|| {
+            let gap = |planet: &super::PlanetState| {
+                planet.position.distance_to(hit.point) - planet.radius
+            };
+            let planets = &self.planets;
+            (0..planets.len()).min_by(|&a, &b| gap(&planets[a]).total_cmp(&gap(&planets[b])))
+        });
+        self.insert_ground_tank(
+            pose,
+            planet,
+            allegiance,
+            TankPhase::Operational { built_at: None },
+        )
+    }
+
+    /// The same conservative hull and wheel checks for a garrison, an
+    /// explicitly placed tank and a base's unfinished chassis.
+    pub(crate) fn clear_tank_pose(
+        &self,
+        origin: Vec2,
+        down: Vec2,
+        point: Vec2,
+        up: Vec2,
+        remaining: &mut usize,
+    ) -> Option<RoverSpawnPose> {
+        let spec = super::physics::tank_spec();
         let tangent = Vec2::new(up.y, -up.x);
-        let wheel_center = hit.point + up * (spec.wheel_radius + 0.08);
+        let wheel_center = point + up * (spec.wheel_radius + PLACEMENT_GAP);
         let angle = up.y.atan2(up.x);
         let chassis =
             wheel_center + up * (spec.suspension_rest_length - spec.suspension_anchor_height);
@@ -1661,28 +1753,26 @@ impl super::SpacewarsState {
                 return None;
             }
         }
-        let id = self.physics.tanks.insert(
+        Some(RoverSpawnPose {
+            wheel_center,
+            up_angle: angle,
+        })
+    }
+
+    pub(crate) fn insert_ground_tank(
+        &mut self,
+        pose: RoverSpawnPose,
+        planet: Option<usize>,
+        allegiance: Allegiance,
+        phase: TankPhase,
+    ) -> Option<TankId> {
+        let id = self.physics.tanks.insert_in_phase(
             &mut self.physics.world,
-            RoverSpawnPose {
-                wheel_center,
-                up_angle: angle,
-            },
-            spec,
+            pose,
+            super::physics::tank_spec(),
             allegiance,
+            phase,
         )?;
-        // The tank starts moving as the planet under it does, so that it
-        // lands on the ground rather than having the ground run under it.
-        // Each of its bodies takes the planet's velocity at the body's center
-        // of mass, and the planet's spin. A ray that meets loose material
-        // takes the planet whose surface lies nearest, never the loose body's
-        // own motion, which a blast may have set spinning.
-        let planet = super::physics::planet_index(hit.collider.entity).or_else(|| {
-            let gap = |planet: &super::PlanetState| {
-                planet.position.distance_to(hit.point) - planet.radius
-            };
-            let planets = &self.planets;
-            (0..planets.len()).min_by(|&a, &b| gap(&planets[a]).total_cmp(&gap(&planets[b])))
-        });
         let ground = planet.map(|index| self.physics.planet_body(index));
         let world = &mut self.physics.world;
         if let Some(ground) = ground
@@ -1760,7 +1850,8 @@ impl super::SpacewarsState {
         let world = &self.physics.world;
         for (&id, tank) in actors {
             let own = flying.iter().filter(|&&tank| tank == id).count();
-            if !tank.command.fire
+            if !tank.phase.operational()
+                || !tank.command.fire
                 || cannon::may_fire(self.tick, tank.reloaded, own, flying.len()).is_err()
             {
                 continue;

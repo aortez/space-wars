@@ -2,6 +2,7 @@
 //! survives it. Socket I/O, Avahi and the kiosk lease live off the UI thread.
 pub mod chess;
 mod discovery;
+pub mod nes;
 mod session;
 #[cfg(test)]
 mod tests;
@@ -79,6 +80,7 @@ pub struct View {
     pub request: Option<(u64, String)>,
     pub waiting: bool,
     pub chess: chess::View,
+    pub nes: Option<nes::Peer>,
     pub processed: u64,
 }
 
@@ -87,6 +89,7 @@ pub enum Command {
     Decide(u64, bool),
     Leave,
     Chess(chess::Command),
+    Nes(nes::Request),
 }
 
 pub struct Worker {
@@ -302,6 +305,7 @@ impl Room {
             name: self.local.name.clone(),
             status: self.session.status.clone(),
             chess: self.chess.view.clone(),
+            nes: self.session.nes_peer(),
             members: self.session.members().to_vec(),
             request: self.session.request().map(|(id, name)| (id, name.into())),
             waiting: !self.session.idle() && self.session.members().is_empty(),
@@ -340,6 +344,7 @@ impl Room {
 
     fn command(&mut self, command: Command) {
         match command {
+            Command::Nes(request) => self.session.play_nes(request),
             Command::Chess(command) => self.chess.command(command, &mut self.session, &self.local),
             Command::Leave => self.session.leave(),
             Command::Decide(id, accept) => self.session.decide(id, accept, &self.local),
@@ -394,6 +399,7 @@ async fn serve(
         let mut view = room.view();
         view.processed = processed;
         *state.lock().unwrap() = view;
-        async_io::Timer::after(Duration::from_millis(40)).await;
+        let interval = if room.session.nes_active() { 2 } else { 40 };
+        async_io::Timer::after(Duration::from_millis(interval)).await;
     }
 }

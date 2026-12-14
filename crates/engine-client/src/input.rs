@@ -48,7 +48,7 @@ pub(crate) fn new_shared_input() -> (SharedInput, SharedGamepadInput) {
 
 /// Which P1 arrows also drive the pilot. On foot, Down aims the mining
 /// tool independently of S and the gamepad's grip button.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SurfaceKeys {
     #[default]
     Standard,

@@ -231,4 +231,22 @@ fn cpu_ppu_and_apu_steady_state_do_not_allocate() {
     assert_eq!(stats.bytes_allocated, 0);
     assert_eq!(stats.bytes_deallocated, 0);
     assert_eq!(stats.bytes_reallocated, 0);
+
+    let mut rollback_slot = switching.rollback_slot();
+    let stats = measure(|| {
+        for frame in 1..=4u64 {
+            switching.save_rollback_into(&mut rollback_slot).unwrap();
+            let input = engine_nes::FrameInput::new(frame, [ControllerButtons::A; 2]);
+            switching.run_frame_with_input(input).unwrap();
+            switching.restore_rollback(&rollback_slot).unwrap();
+            switching.run_frame_headless(input).unwrap();
+            switching.run_frame_with_input(input).unwrap();
+        }
+    });
+    assert_eq!(stats.allocations, 0);
+    assert_eq!(stats.deallocations, 0);
+    assert_eq!(stats.reallocations, 0);
+    assert_eq!(stats.bytes_allocated, 0);
+    assert_eq!(stats.bytes_deallocated, 0);
+    assert_eq!(stats.bytes_reallocated, 0);
 }

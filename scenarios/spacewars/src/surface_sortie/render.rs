@@ -168,6 +168,13 @@ pub(super) fn frame_with_storage(
         .physics
         .bases
         .draw(&state.world.physics.world, &mut frame);
+    for project in observation.planet_claims.iter().filter_map(|c| c.base) {
+        if !project.complete
+            && let Some(id) = project.id
+        {
+            draw_construction(&mut frame, state, id, project.progress());
+        }
+    }
     // Tanks draw as in Spacewars, beneath pilots and ships.
     for id in state.world.tank_ids() {
         if let Some(tank) = state.world.tank_snapshot(id) {
@@ -356,6 +363,17 @@ pub(super) fn minimap_with_camera(
                 stroke: Some(Stroke::new(LIGHT, 1.0)),
             }),
         );
+        if !tank.phase.operational() {
+            line(
+                &mut map,
+                2,
+                marker - across * half,
+                marker + across * half,
+                AMBER,
+                2.0,
+            );
+            continue;
+        }
         let turret = marker + tank.up * half * 0.4;
         let muzzle = turret + tank.muzzle_direction * half * 1.2;
         line(&mut map, 2, turret, muzzle, color, 2.0);
@@ -439,6 +457,43 @@ fn outpost_color(state: &SurfaceSortieState, owner: Option<PlayerId>) -> RenderC
     owner.map_or(AMBER, |owner| {
         render_color(state.world.players[owner.index()].color)
     })
+}
+
+// The percentage over the frame reports integrity. Attach the build
+// progress to the actual roof so it follows a falling or tilted scaffold.
+fn draw_construction(
+    frame: &mut RenderFrame,
+    state: &SurfaceSortieState,
+    id: bases::BaseId,
+    progress: f32,
+) {
+    let m = state
+        .world
+        .physics
+        .world
+        .motion(id.body())
+        .expect("live scaffold");
+    let roof = m.position + Vec2::Y.rotate_radians(m.angle) * (bases::HEIGHT * 0.5 + 0.22);
+    let span = Vec2::X.rotate_radians(m.angle) * bases::WIDTH;
+    let start = roof - span * 0.5;
+    line(
+        frame,
+        LABEL_LAYER,
+        start,
+        start + span,
+        RenderColor::rgb(0.07, 0.13, 0.2),
+        4.,
+    );
+    if progress > 0. {
+        line(
+            frame,
+            LABEL_LAYER,
+            start,
+            start + span * progress,
+            AMBER,
+            2.,
+        );
+    }
 }
 
 fn draw_planet_flag(

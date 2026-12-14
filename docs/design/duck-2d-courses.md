@@ -112,7 +112,7 @@ On 2D portal courses, each visit runs:
    on `wp.surface`), preventing ceiling-underside tagging.
 3. After the final waypoint, open the exit portal and point `goal` at it.
 
-Scoring preserves the six-term lexicographic `Score` layout (`clock_duck_arrival_v11`)
+Scoring preserves the six-term lexicographic `Score` layout (`clock_duck_arrival_v12`)
 so the existing UI plot, score table, and both-doors fitness ranking work across
 both legacy 1D and new 2D courses:
 
@@ -121,7 +121,7 @@ both legacy 1D and new 2D courses:
 | 1 · `exits` | 0 or 1 | 0 or 1 (entered open exit portal) |
 | 2 · `crossings` | Completed wall crossings on non-exited visits (0 on exit so mixed 1D/2D batches never ratchet) | Completed waypoints on non-exited visits (0 on exit so mixed-tier counts never ratchet promotion) |
 | 3 · `gaps` | Gaps cleared on active crossing | Surface-level minimum graph hops closed toward current target (0 on exit) |
-| 4 · `gap_reached` | Reached edge of gap ahead | Reached next hop's takeoff edge or target slab (0 on exit) |
+| 4 · `gap_reached` | Reached edge of gap ahead | Advanced at least `2r` along the hop's geodesic and reached its takeoff edge (or advanced halfway on the target surface; 0 on exit) |
 | 5 · `progress` | Horizontal `0..1000` on active crossing | Monotonic geodesic `0..1000` on active leg (0 on exit) |
 | 6 · `ticks` | Ticks alive, or `VISIT_TICKS + spare` on exit | Same |
 
@@ -132,7 +132,7 @@ without altering duck physics:
 
 | Tier | Pattern | Geometry & Verticality | Pits | Waypoints → Exit |
 | --- | --- | --- | --- | --- |
-| 0 | `steps` | Solid floor + low stepped tiers (`1–3r`), 1–2 levels | None | 1 → portal exit |
+| 0 | `steps` | Solid floor + low stepped tiers (`1.6–3r`), 1–2 levels | None | 1 elevated ahead → round-trip portal exit |
 | 1 | `overhangs` | Solid floor + 2-story floating slabs (`~15r`), `5.5–6.5r` climbs | None | 2 (forced switchback + drop) → portal exit |
 | 2 | `forks` | 2–3 stories (`~25r`), high/low branches with one capped/walled | Rare (~25%, short) | 2 → portal exit |
 | 3 | `parkour-2d` | 2–3 stories + overhangs + forks + sprint long gaps + drops over pits | Common | 2 → portal exit |

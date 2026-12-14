@@ -346,3 +346,41 @@ fn all_finite_rejects_every_non_finite_lane_and_accepts_subnormals() {
         }
     }
 }
+
+#[test]
+fn layer_rms_and_layer_distance_cover_all_ten_layers() {
+    let a = C3Genome::random(7, 0);
+    let mut draws = EvolutionDraws::new(7, 1, 0, b"layer_distance_test");
+    let b = a.mutated(&mut draws, 200, 1, 0.05).unwrap();
+
+    let rms = a.layer_rms();
+    let expected_layers = [
+        "actor",
+        "conv1",
+        "conv2",
+        "fusion1",
+        "fusion2",
+        "map_fc",
+        "object_fc1",
+        "object_fc2",
+        "query",
+        "rays_fc",
+    ];
+    let names: Vec<&str> = rms.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, expected_layers);
+    assert!(rms.iter().all(|(_, v)| v.is_finite() && *v > 0.0));
+
+    let self_dist = a.layer_distance(&a);
+    assert_eq!(self_dist.len(), expected_layers.len());
+    assert!(self_dist.iter().all(|(_, d)| *d == 0.0));
+
+    let diff = a.layer_distance(&b);
+    assert_eq!(diff.len(), expected_layers.len());
+    assert!(diff.iter().all(|(_, d)| d.is_finite() && *d > 0.0));
+    // Symmetry
+    let rev = b.layer_distance(&a);
+    for ((na, da), (nb, db)) in diff.iter().zip(&rev) {
+        assert_eq!(na, nb);
+        assert!((da - db).abs() < 1e-12);
+    }
+}

@@ -15,6 +15,8 @@ const LIGHT: RenderColor = RenderColor::rgb(0.86, 0.93, 0.97);
 const CYAN: RenderColor = RenderColor::rgb(0.25, 0.93, 0.8);
 const AMBER: RenderColor = RenderColor::rgb(1.0, 0.82, 0.25);
 const SHADOW: RenderColor = RenderColor::rgb(0.02, 0.025, 0.045);
+const CONTROLLER_OFFSET: f32 = 18.;
+const ROW_HEIGHT: f32 = 17.;
 
 pub(super) fn frame(state: &SurfaceSortieState, viewport: Viewport) -> RenderFrame {
     let players: Vec<_> = (0..state.player_count())
@@ -55,34 +57,46 @@ fn compose(players: &[PlayerHud], clock: Option<&str>, viewport: Viewport) -> Re
     for (hud, pane) in players.iter().zip(panes) {
         let layout = player_hud_layout(pane, hud.player);
         let v = layout.vitals;
-        if let Some(base) = &hud.base {
-            // Keep the local base separate from the pilot's own meters.
-            let height = if hud.stores.is_some() { 70.0 } else { 36.0 };
-            label(
-                &mut frame,
-                (v.x, v.y - height),
-                base,
+        // Six rows can cover the tank on a short display. If that stack
+        // would enter the middle quarter, put the stores and integrity
+        // beside the base and tank. Keep the controller above the meters.
+        let bottom = v.y - CONTROLLER_OFFSET;
+        let split = bottom - 6. * ROW_HEIGHT < pane.y + 0.625 * pane.height
+            && pane.width * 0.5 >= v.width + 16.;
+        let mut y = [bottom; 2];
+        let mut row = |column: usize, text: &str, color| {
+            let x = if split {
+                pane.x + (column as f32 + 0.5) * pane.width * 0.5 - v.width * 0.5
+            } else {
+                v.x
+            };
+            y[column] -= ROW_HEIGHT;
+            label(&mut frame, (x, y[column]), text, color, 12., false, v.width);
+        };
+        if let Some(detail) = &hud.production_detail {
+            row(0, detail, LIGHT);
+        }
+        if let Some(status) = &hud.production {
+            row(0, status, LIGHT);
+        }
+        let stores_column = usize::from(split);
+        if let Some(stores) = hud.stores {
+            row(
+                stores_column,
+                &store_line("Minerals", stores.minerals),
+                AMBER,
+            );
+            row(stores_column, &store_line("Energy", stores.energy), CYAN);
+        }
+        if let Some(health) = hud.base_integrity {
+            row(
+                stores_column,
+                &format!("Integrity {:.0}%", health.ceil()),
                 LIGHT,
-                12.0,
-                false,
-                v.width,
             );
         }
-        if let Some(stores) = hud.stores {
-            for (offset, name, store, color) in [
-                (53., "Energy", stores.energy, CYAN),
-                (36., "Minerals", stores.minerals, AMBER),
-            ] {
-                label(
-                    &mut frame,
-                    (v.x, v.y - offset),
-                    &store_line(name, store),
-                    color,
-                    12.,
-                    false,
-                    v.width,
-                );
-            }
+        if let Some(base) = &hud.base {
+            row(0, base, LIGHT);
         }
         // Deliberately no panel/backing here: just labels and meter tracks.
         label(
@@ -341,7 +355,7 @@ pub(super) fn append_controller_identity(
     // planner diagnostics and the pilot's ship/on-foot/recovery state.
     label(
         overlay,
-        (vitals.x, vitals.y - 18.0),
+        (vitals.x, vitals.y - CONTROLLER_OFFSET),
         text,
         LIGHT,
         12.0,

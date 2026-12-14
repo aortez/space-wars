@@ -10,6 +10,7 @@ use std::path::Path;
 
 pub const STATE_DIRECTORY: &str = "/data/spacewars-system/update-check";
 pub const DAILY_MS: u64 = 24 * 60 * 60_000;
+pub const REFUSAL_RETRY_MS: u64 = 5 * 60_000;
 pub const ADMISSION_MS: u64 = 30_000;
 pub const PREPARATION_MS: u64 = 120_000;
 pub const SESSION_MS: u64 = 30 * 60_000;
@@ -146,6 +147,9 @@ pub struct Schedule {
     store: Store<Record>,
     record: Record,
     last_ms: u64,
+    // A refused Check now must not bring tomorrow's automatic check forward.
+    // A restart interrupts the attempt and keeps the durable daily deadline.
+    due_before_manual: u64,
 }
 
 impl Schedule {
@@ -161,6 +165,7 @@ impl Schedule {
             store,
             record,
             last_ms: clock.ms,
+            due_before_manual: 0,
         };
         let mut next = schedule.record.clone();
         if next.boot_id != clock.boot_id {
@@ -184,19 +189,11 @@ impl Schedule {
 
     /// Only the worker calls this, after deriving the opportunity from current
     /// network state. There is no NTP retry counter or wall-clock deadline here.
-    pub fn automatic(
-        &mut self,
-        clock: &Clock,
-        partial_offline: bool,
-        opportunity: Opportunity,
-    ) -> Result<Status> {
+    pub fn automatic(&mut self, clock: &Clock, opportunity: Opportunity) -> Result<Status> {
         self.check(clock)?;
         let mut next = self.record.clone();
         expire(&mut next, clock);
-        if next.active.is_none()
-            && next.next_ms <= clock.ms
-            && (!partial_offline || opportunity != Opportunity::None)
-        {
+        if next.active.is_none() && next.next_ms <= clock.ms && opportunity != Opportunity::None {
             begin(&mut next, clock, clock, Trigger::Automatic)?;
         }
         self.commit(next, clock)?;
@@ -221,6 +218,7 @@ impl Schedule {
         let mut next = self.record.clone();
         expire(&mut next, clock);
         if next.active.is_none() {
+            self.due_before_manual = next.next_ms;
             begin(&mut next, clock, received, Trigger::Manual)?;
             expire(&mut next, clock);
         }
@@ -233,6 +231,29 @@ impl Schedule {
             active.admitted = true;
             Ok(())
         })
+    }
+
+    /// Only an explicit refusal before admission can return the daily
+    /// allowance. No worker, HTTP request or payload can exist for this id.
+    pub fn refused(&mut self, clock: &Clock, id: u64) -> Result<bool> {
+        self.check(clock)?;
+        let mut next = self.record.clone();
+        expire(&mut next, clock);
+        let refused = next
+            .active
+            .as_ref()
+            .is_some_and(|a| a.id == id && !a.admitted);
+        if refused {
+            let retry = after(clock.ms, REFUSAL_RETRY_MS)?;
+            let active = next.active.take().expect("matched attempt");
+            next.next_ms = match active.trigger {
+                Trigger::Automatic => retry,
+                Trigger::Manual => self.due_before_manual.max(retry),
+            };
+            next.completion = Some(Completion::Failed);
+        }
+        self.commit(next, clock)?;
+        Ok(refused)
     }
 
     /// The fast downloader callback timestamps first payload progress after feed

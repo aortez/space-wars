@@ -11,7 +11,9 @@ use engine_rapier::{
 use crate::tanks::{TankId, TankLease};
 
 pub mod asteroids;
+mod base_service;
 mod base_sites;
+pub use base_service::{BaseService, CareStatus, ENERGY_PER_HEALTH, HEALING_PER_SECOND};
 mod construction;
 pub use construction::{BASE_BUILD_TIME, BaseChange, BaseEvent, BasePhase, BaseProject};
 pub mod camera;
@@ -63,8 +65,14 @@ pub mod sensor_profile;
 pub(crate) mod solar;
 pub mod surface_forces;
 mod tank_access;
+mod tank_assembly;
+pub use tank_assembly::{
+    TANK_CANDIDATES, TANK_RETRY, TANK_SEARCH_WORK, TankAdmissionError, TankSearch,
+};
 mod tank_control;
 pub use tank_control::SurfaceTankAction;
+mod tank_production;
+pub use tank_production::{TankJob, TankLossReason, TankProduction, TankRecipe, TankWait};
 pub mod transfer_environment;
 mod travel;
 pub use claim::{
@@ -233,6 +241,7 @@ pub struct SurfaceSortieState {
     claims: Vec<claim::SurfacePlanetClaim>,
     base_sites: base_sites::Requests,
     construction: Option<construction::Construction>,
+    production: Option<tank_production::Production>,
     surface_forces: surface_forces::SurfaceForces,
     mining: Option<material::SurfaceMining>,
     damage: impact::SurfaceDamageState,
@@ -263,6 +272,7 @@ pub(super) struct SurfacePilot {
     flight_control_mode: flight::FlightControlMode,
     pub(super) combat: Option<combat::CombatSeat>,
     vitals: Option<match_rules::PilotVitals>,
+    care: base_service::PilotCare,
     damage: impact::SurfaceDamageObservation,
     transfers: u64,
     last_transfer: TransferResult,
@@ -330,6 +340,7 @@ impl SurfacePilot {
             flight_control_mode: flight::FlightControlMode::default(),
             combat: None,
             vitals: None,
+            care: Default::default(),
             damage: impact::SurfaceDamageObservation::default(),
             transfers: 0,
             last_transfer: TransferResult::Ready,
@@ -409,6 +420,7 @@ impl SurfacePilot {
     /// Puts the pilot out on foot in `body`, its external body.
     fn set_on_foot(&mut self, body: SpacelingAssembly) {
         debug_assert!(!self.on_foot(), "the pilot already has an external body");
+        self.care.tagged = false;
         self.occupancy = Occupancy::OnFoot(body);
         self.missed_grip = None;
     }
@@ -1124,6 +1136,7 @@ impl Scenario for SurfaceSortieScenario {
             ship.set_cannon(armed && weapons.cannon);
             state.control_occupied_tank(player, tank_input, dt.as_secs_f32());
         }
+        state.update_base_doors();
         // Schedule terrain, solve gravity, and step Rapier exactly once for all seats.
         let match_dt = dt;
         let dt = dt.as_secs_f32();
@@ -1177,7 +1190,7 @@ impl Scenario for SurfaceSortieScenario {
         }
         // Resolve all claimants together, then service each eligible vehicle once.
         state.update_outpost(Duration::from_secs_f32(dt));
-        state.update_planet_claims(Duration::from_secs_f32(dt));
+        state.update_planet_claims(match_dt);
         state.update_recovery(Duration::from_secs_f32(dt));
         state.update_mining();
         state.update_construction(match_dt);
@@ -1263,6 +1276,7 @@ impl SurfaceSortieScenario {
             claims: Vec::new(),
             base_sites: Default::default(),
             construction: None,
+            production: None,
             surface_forces: Default::default(),
             mining: None,
             damage: impact::SurfaceDamageState::default(),

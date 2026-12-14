@@ -12,6 +12,8 @@ const OBSERVATION_WORK: Work = Work {
 };
 
 #[cfg(test)]
+pub(super) mod base_trip;
+#[cfg(test)]
 mod guidance_approach;
 #[cfg(test)]
 mod guidance_census;
@@ -30,25 +32,27 @@ mod learned_transfer_matches;
 mod profiling;
 #[cfg(test)]
 mod recovery_tests;
+#[cfg(test)]
+pub(super) mod tank_trip;
 mod worker;
 
 pub(crate) const MATCH_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     id: "spacewars",
     launcher_category: crate::client_scenarios::LauncherCategory::Main(1),
     controls_help: concat!(
-        "Pad: Left/right turn/walk, A thrust/jump, Down brake, B board/exit.\n",
-        "Hold A in air: jetpack. RB cruise, RT/LB laser/mining, X missile.\n",
-        "Mining: right stick aim, Y size. Release controls after transfers.\n",
-        "On foot tap D-pad Down, S or Num 5 to grip or release loose material.\n",
-        "P1: A/D move, Space thrust/jump, S brake, X transfer, J cruise.\n",
-        "E laser/mine, K missile, arrows aim, T size.\n",
-        "P2: num4/6 move, 8 thrust/jump, 5 brake, 2 transfer;\n",
-        "PageDown cruise/size, End laser/mine, Home missile.\n",
-        "Land on both feet, exit, stand 3s to claim; owned ground 8s rebuild.\n",
-        "Opposing surface forces, like the government tank, block claims; flying ships do not.\n",
-        "Ship and pod hulls fully protect the pilot. On foot is most fragile.\n",
-        "A broken pod releases the pilot. Boarding never repairs hull or health.\n",
-        "Ship ejection grants 3s protection. Pilot death ends the round."
+        "Pad   Left/right, A thrust/jump, Down brake/grip, B board/exit.\n",
+        "Hold A in air for jetpack. RB cruise, RT/LB laser/mine, X missile, Y cut size.\n",
+        "P1    A/D move, Space thrust/jump, S brake/grip, X board/exit.\n",
+        "J cruise, E laser/mine, K missile, T cut size. Aim with right stick or P1 arrows.\n",
+        "P2    Num 4/6 move, 8 thrust/jump, 5 brake/grip, 2 board/exit.\n",
+        "PageDown cruise/size, End laser/mine, Home missile. Release after transfers.\n",
+        "Land on both feet. Stand 3s to claim or 8s to rebuild on owned ground.\n",
+        "Enemy ground forces block claims. Bases take 30s. Walk in to heal (1 energy/HP).\n",
+        "After healing, a base builds one tank for 50 minerals and 25 energy (20s).\n",
+        "Board your finished tank. Left reverses, right drives forward. Release to coast.\n",
+        "Pan left/right, up/down for power. Hold cruise to use steering and thrust/brake.\n",
+        "Either fire button shoots. Brake, then exit to leave the tank on guard.\n",
+        "Ship/tank ejection protects for 3s. Pilot death ends the round."
     ),
     create: create_match,
     ..ARENA_REGISTRATION
@@ -98,7 +102,22 @@ struct MaterialMissionClientScenario {
     /// Present when a seat's transfer and climb legs are flown by the
     /// learned stack.
     learned: Option<LearnedTransferHost>,
+    /// The bots' part of the next update, when it was sensed ahead.
+    sensed: Option<Sensed>,
 }
+
+/// What the bots sensed and decided for the update from `tick`, with that
+/// part of the update's timings.
+struct Sensed {
+    tick: u64,
+    actions: Vec<Action>,
+    sample: profiling::Sample,
+    elapsed: Duration,
+    /// The bots' HUD labels as they stood before sensing, which pictures of
+    /// `tick` keep showing.
+    labels: [String; 2],
+}
+
 impl MaterialMissionClientScenario {
     fn controller_name(&self, seat: usize) -> &'static str {
         if !self.bots[seat] {
@@ -119,12 +138,146 @@ impl MaterialMissionClientScenario {
             let identity = self.controller_name(seat);
             super::hud::append_controller_identity(frames, viewport, seat, identity);
             if self.bots[seat] {
-                let mut label = self.pilots[seat].label();
-                if let Some(line) = self.learned.as_ref().and_then(|host| host.label(seat)) {
-                    label = format!("{label} | {line}");
-                }
+                let label = match &self.sensed {
+                    Some(sensed) => sensed.labels[seat].clone(),
+                    None => self.bot_label(seat),
+                };
                 pilot_hud_for(frames, seat, &label);
             }
+        }
+    }
+
+    fn bot_label(&self, seat: usize) -> String {
+        let mut label = self.pilots[seat].label();
+        if let Some(line) = self.learned.as_ref().and_then(|host| host.label(seat)) {
+            label = format!("{label} | {line}");
+        }
+        label
+    }
+
+    /// Senses the bots' next update ahead of it, so that the update itself
+    /// only steps the world. Nothing but an update changes what the bots
+    /// read, so they decide as they would at the update, and pictures of the
+    /// current tick show what they did before.
+    pub(super) fn sense_ahead(&mut self) {
+        if self.sensed.is_some() || self.is_game_over() {
+            return;
+        }
+        let labels = std::array::from_fn(|seat| {
+            if self.bots[seat] {
+                self.bot_label(seat)
+            } else {
+                String::new()
+            }
+        });
+        self.sensed = Some(Sensed {
+            labels,
+            ..self.sense()
+        });
+    }
+
+    /// Reads each bot's sensors and decides its actions for the update from
+    /// the current tick, then advances the live planners.
+    fn sense(&mut self) -> Sensed {
+        let started = Instant::now();
+        let tick = self.sortie.state.tick();
+        let mut sample = profiling::Sample::default();
+        let mut actions = Vec::new();
+        for seat in (0..2).filter(|&seat| self.bots[seat]) {
+            let site = self.pilots[seat].site_request();
+            let clock = Instant::now();
+            let (mut o, intent) =
+                if self.recovery_profiles[seat] != MissionRecoveryProfile::Standard {
+                    let (o, intent, sensors, policy) = self.pilots[seat]
+                        .decide_with_terrain_recovery_timed(
+                            &mut self.sortie.state,
+                            Default::default(),
+                            &self.evaluation,
+                        );
+                    sample.sensors[seat] = sensors;
+                    sample.policies[seat] = policy;
+                    (o, intent)
+                } else {
+                    let o = self.sortie.state.mission_observation_with_cadence(
+                        seat,
+                        self.pilots[seat].sensor_request(),
+                        Default::default(),
+                    );
+                    sample.sensors[seat] = clock.elapsed();
+                    let clock = Instant::now();
+                    let intent = self.pilots[seat].intent_with_evaluation(&o, &self.evaluation);
+                    sample.policies[seat] = clock.elapsed();
+                    (o, intent)
+                };
+            if let Some(learned) = &mut self.learned
+                && self.pilots[seat].learned_transfer()
+            {
+                let clock = Instant::now();
+                let leg = self.pilots[seat].flight_leg();
+                actions.extend(learned.actions(seat, &mut self.sortie.state, leg, intent));
+                sample.policies[seat] += clock.elapsed();
+            } else {
+                actions.extend(intent.encode(PlayerId::from_index(seat).unwrap()));
+            }
+            sample.seats[seat] = Some(profiling::Seat::read(&o, site));
+            let clock = Instant::now();
+            let request = self
+                .evaluation
+                .alternative_request(&o, self.pilots[seat].telemetry());
+            self.surveys
+                .observe_destination_cover(&self.sortie.state, seat, &mut o, request);
+            self.evaluation.observe(&o, self.pilots[seat].telemetry());
+            if let Some(flags) = &mut self.flag_surveys {
+                let request = if self.pilots[seat].policy() == MissionPolicy::ValuePlanner {
+                    self.evaluation
+                        .flag_request(&o, self.pilots[seat].telemetry())
+                } else {
+                    None
+                };
+                flags.observe(&self.sortie.state, seat, &o, request);
+                self.flag_value_shadow
+                    .observe(&o, &self.evaluation, request, &flags.samples());
+            }
+            sample.planning += clock.elapsed();
+        }
+        let clock = Instant::now();
+        let allocation = self.surveys.advance_with_state(&self.sortie.state).unwrap();
+        let evaluated = self.evaluation.advance(
+            self.sortie.state.tick(),
+            Work {
+                graph: OBSERVATION_WORK.graph - allocation.charged.graph,
+                physics_queries: OBSERVATION_WORK.physics_queries
+                    - allocation.charged.physics_queries,
+            },
+        );
+        if let Some(flags) = &mut self.flag_surveys {
+            let busy: Vec<_> = allocation
+                .jobs
+                .iter()
+                .filter(|j| j.charged.physics_queries > 0)
+                .map(|j| j.request.actor as usize)
+                .collect();
+            let remaining = Work {
+                graph: OBSERVATION_WORK.graph - allocation.charged.graph - evaluated.graph,
+                physics_queries: OBSERVATION_WORK.physics_queries
+                    - allocation.charged.physics_queries,
+            };
+            let surveyed = flags.advance(&self.sortie.state, remaining, &busy).unwrap();
+            self.flag_value_shadow.advance(
+                self.sortie.state.tick(),
+                Work {
+                    graph: remaining.graph - surveyed.charged.graph,
+                    physics_queries: 0,
+                },
+            );
+        }
+        sample.planning += clock.elapsed();
+        Sensed {
+            tick,
+            actions,
+            sample,
+            elapsed: started.elapsed(),
+            labels: Default::default(),
         }
     }
 }
@@ -307,6 +460,7 @@ fn with_seats(
         learned: learned_seats
             .contains(&true)
             .then(|| LearnedTransferHost::new(2).expect("the retained learned flight stack")),
+        sensed: None,
     }
 }
 
@@ -403,102 +557,24 @@ impl ClientScenario for MaterialMissionClientScenario {
         if dt.is_zero() || self.is_game_over() {
             return self.sortie.step(&[], dt);
         }
+        // Sensing advances the bots and planners, so what was sensed ahead is
+        // used, never sensed again.
+        let sensed = match self.sensed.take() {
+            Some(sensed) => {
+                debug_assert_eq!(sensed.tick, self.sortie.state.tick());
+                sensed
+            }
+            None => self.sense(),
+        };
         let started = Instant::now();
-        let mut sample = profiling::Sample::default();
+        let mut sample = sensed.sample;
+        // Human seats first, then the bots in seat order.
         let mut actions = human_seat_actions(actions, self.bots);
-        for seat in (0..2).filter(|&seat| self.bots[seat]) {
-            let site = self.pilots[seat].site_request();
-            let clock = Instant::now();
-            let (mut o, intent) =
-                if self.recovery_profiles[seat] != MissionRecoveryProfile::Standard {
-                    let (o, intent, sensors, policy) = self.pilots[seat]
-                        .decide_with_terrain_recovery_timed(
-                            &mut self.sortie.state,
-                            Default::default(),
-                            &self.evaluation,
-                        );
-                    sample.sensors[seat] = sensors;
-                    sample.policies[seat] = policy;
-                    (o, intent)
-                } else {
-                    let o = self.sortie.state.mission_observation_with_cadence(
-                        seat,
-                        self.pilots[seat].sensor_request(),
-                        Default::default(),
-                    );
-                    sample.sensors[seat] = clock.elapsed();
-                    let clock = Instant::now();
-                    let intent = self.pilots[seat].intent_with_evaluation(&o, &self.evaluation);
-                    sample.policies[seat] = clock.elapsed();
-                    (o, intent)
-                };
-            if let Some(learned) = &mut self.learned
-                && self.pilots[seat].learned_transfer()
-            {
-                let clock = Instant::now();
-                let leg = self.pilots[seat].flight_leg();
-                actions.extend(learned.actions(seat, &mut self.sortie.state, leg, intent));
-                sample.policies[seat] += clock.elapsed();
-            } else {
-                actions.extend(intent.encode(PlayerId::from_index(seat).unwrap()));
-            }
-            sample.seats[seat] = Some(profiling::Seat::read(&o, site));
-            let clock = Instant::now();
-            let request = self
-                .evaluation
-                .alternative_request(&o, self.pilots[seat].telemetry());
-            self.surveys
-                .observe_destination_cover(&self.sortie.state, seat, &mut o, request);
-            self.evaluation.observe(&o, self.pilots[seat].telemetry());
-            if let Some(flags) = &mut self.flag_surveys {
-                let request = if self.pilots[seat].policy() == MissionPolicy::ValuePlanner {
-                    self.evaluation
-                        .flag_request(&o, self.pilots[seat].telemetry())
-                } else {
-                    None
-                };
-                flags.observe(&self.sortie.state, seat, &o, request);
-                self.flag_value_shadow
-                    .observe(&o, &self.evaluation, request, &flags.samples());
-            }
-            sample.planning += clock.elapsed();
-        }
-        let clock = Instant::now();
-        let allocation = self.surveys.advance_with_state(&self.sortie.state).unwrap();
-        let evaluated = self.evaluation.advance(
-            self.sortie.state.tick(),
-            Work {
-                graph: OBSERVATION_WORK.graph - allocation.charged.graph,
-                physics_queries: OBSERVATION_WORK.physics_queries
-                    - allocation.charged.physics_queries,
-            },
-        );
-        if let Some(flags) = &mut self.flag_surveys {
-            let busy: Vec<_> = allocation
-                .jobs
-                .iter()
-                .filter(|j| j.charged.physics_queries > 0)
-                .map(|j| j.request.actor as usize)
-                .collect();
-            let remaining = Work {
-                graph: OBSERVATION_WORK.graph - allocation.charged.graph - evaluated.graph,
-                physics_queries: OBSERVATION_WORK.physics_queries
-                    - allocation.charged.physics_queries,
-            };
-            let surveyed = flags.advance(&self.sortie.state, remaining, &busy).unwrap();
-            self.flag_value_shadow.advance(
-                self.sortie.state.tick(),
-                Work {
-                    graph: remaining.graph - surveyed.charged.graph,
-                    physics_queries: 0,
-                },
-            );
-        }
-        sample.planning += clock.elapsed();
+        actions.extend(sensed.actions);
         let clock = Instant::now();
         let result = self.sortie.step(&actions, dt);
         sample.scenario = clock.elapsed();
-        sample.total = started.elapsed();
+        sample.total = sensed.elapsed + started.elapsed();
         sample.world = self.sortie.state.last_step_metrics();
         sample.tick = self.sortie.state.tick();
         self.profile.record(sample);

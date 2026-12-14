@@ -53,9 +53,10 @@ stand. An enemy flag must first be approached and lowered. Destroying or
 detaching its footing removes the flag and makes the planet neutral.
 
 Clear **opposing surface forces anywhere on the planet** before capturing it.
-Live enemy pilots, occupied or empty landed ships, and registered government
-ground units block flag work. Friendly units, wrecks and nearby flying ships
-do not. Defenders need not stand still, balance or approach the flag.
+Live enemy pilots, occupied or empty enemy ships on the ground, and finished
+enemy or government tanks on the surface block flag work. Friendly units,
+unfinished tanks, wrecks and flying ships leave the claim clear. Defenders
+can be moving, overturned or on the far side of the planet.
 The HUD shows **Opposing surface forces** when this prevents a claim.
 
 Opposition pauses an eligible claimant's unfinished lowering or raising stage.
@@ -75,13 +76,94 @@ ordinary transfer and takeoff controls. The
 [surface-force contract and replay command](surface-expedition.md#flag-and-contest-rules)
 describe continuity, retirement and future ground-unit registration.
 
+### Build a base and heal
+
+Once your flag is up, a scaffold appears at the first clear site. You can
+leave while it builds. The amber bar on the roof and the **building**
+percentage show progress toward 30 seconds of steady support. The number
+above the structure and **Integrity** show how much damage it can still
+take. Check the base readout next to your radar if the site is occupied,
+the ground gives way or the frame is still settling.
+
+A finished base starts empty. While owned and stable it gains **1 energy
+and 1 mineral per second**, even in darkness. Each store holds 100.
+Walk your pilot fully inside from either ramp to heal automatically.
+You recover up to **5 health per second** at **1 energy per point**. If
+energy runs out, stay inside to use the next charge. Walk out either way
+to stop. Enemy pilots cannot enter. If service stops while you are inside,
+you can still leave.
+
+A neutral base keeps its progress, damage and stores. Reclaim the planet
+to resume work once the frame settles. Capturing a rival's planet gives
+you its surviving base as it stands. Destruction loses both stores. A
+replacement needs an owner, a clear site and the full build time.
+See [physical bases](spacewars-terrain.md#physical-bases-in-the-material-match)
+for the rules. Classic spaceports and the old circular outpost trials
+keep their own ship repair rules.
+
+### Let your base build a tank
+
+Each outpost maintains **one guard tank**. Once you claim the planet,
+you can leave. A finished base normally takes 50 seconds to afford the
+**50 minerals and 25 energy** for its first tank. If you need healing
+inside, you get it first. The base pays both costs together when it has
+room to start. Check the readout next to the radar for shortages and
+obstructions. **M** means minerals and **E** means energy.
+
+Watch for a bare chassis beside a ramp. After its wheels settle, assembly
+takes **20 seconds** on stable ground within reach of the base. Healing
+can use the remaining energy. Assembly continues on an empty battery.
+The readout shows the tank number, progress, owner and armor. Work
+pauses if the chassis tips, loses support or moves out of reach. It can
+take damage, but it cannot drive, fire, defend the flag or take a pilot
+yet.
+
+The finished tank guards on its own. You can also [board and drive
+it](tank-boarding.md). A surviving tank keeps its place even if it rolls
+over, leaves home or outlives the base. If it is destroyed, the outpost
+has to pay and build again.
+
+Taking a planet transfers any surviving unfinished tank with its progress
+and damage. Neutrality pauses work. Losing the base destroys unfinished
+work without a refund. A finished tank stays on the side it joined
+when it entered service.
+See the [normal match tests and timing](spacewars-terrain.md#normal-match-tank-production-233).
+
+### Drive your tank
+
+Leave the guard to defend the planet or take it for a drive. Land and
+get out with **B** on your pad, **X** on P1's keyboard or **Num 2** on
+P2's. Walk until the prompt says **At your tank's hatch**. The same
+button boards it. If the tank is moving, wait at the hatch while it
+brakes. Release your controls after each transfer.
+
+Right drives forward and left reverses. Let go to coast. Use the right
+stick or P1's arrows to pan left or right and adjust power up or down.
+You can also hold cruise (**RB**, **J** or **PageDown**) and use the
+steering controls to pan, thrust to add power and brake to reduce it.
+Reversing leaves your aim alone. Either ship fire button shoots.
+
+To see a hit throw dirt out of the crater, open Scenario Settings
+and change **Dirt physics (trial)** from **Off** to **Round grains**
+or **Angular grains**. With the default Off setting, shots can still
+cut the ground.
+
+Release cruise, brake to a stop and press the transfer button to get
+out. The guard now defends that spot. Walk or jump back to your ship
+and look for **At your hatch** before boarding. Your parked ship can
+still take damage. See [tank controls and survival](tank-boarding.md#player-rule)
+for blocked hatches and vehicle loss.
+
+### Pilot health and ship recovery
+
 A ship's destruction leaves its living pilot in an escape pod or on foot.
 Land the pod, exit, claim ground if necessary, then stand still on an owned
-planet for eight seconds to rebuild. Board the replacement after it settles.
-Losing every ship and flag does not eliminate a living pilot. Pilot health
-persists through transfers and rebuilding; pilot death ends that player's
-round, even with owned planets. Simultaneous deaths draw. **Rematch** starts
-the same seed with fresh health, terrain, ownership and bot state.
+planet for eight seconds to rebuild. You need no base or stored resources.
+Board the replacement after it settles. A pilot can survive losing every
+ship and flag. Pilot health persists through transfers and rebuilding.
+Pilot death ends that player's round, even with owned planets.
+Simultaneous deaths draw. **Rematch** starts the same seed with fresh
+health, terrain, ownership and bot state.
 
 The full ship is the strongest form. Both its **Hull** and the separate
 **Pod hull** absorb damage without harming the pilot inside. A fresh pod has
@@ -106,6 +188,8 @@ The hit that destroys an occupied hull never spills into the pilot's health. See
 [durability measurements](durability-balance.md) for heat and impacts, and the
 [weapons' calibration](design/material-sources.md#spacewars-bodies) for lasers
 and rounds.
+
+### Round length and scoring
 
 **Match length** defaults to ten minutes of gameplay time. Settings offers
 5, 10, or 15 minutes and Unlimited. The HUD shows the remaining time; pausing
@@ -142,6 +226,8 @@ and CLI against the build bundle, with no unexpected service restarts during
 the check. Original settings and the running Clock were restored afterward.
 
 ![Scoreboard after three bot rounds on the Pi](screenshots/spacewars/scoreboard-device.png)
+
+### Controls
 
 | Action | Assigned gamepad | P1 keyboard | P2 keyboard |
 | --- | --- | --- | --- |
@@ -188,15 +274,18 @@ take the other two planets as before. The tank fights for no player, so no
 pilot can board it; [Boarding a pilot's own tank](tank-boarding.md) gives the
 rules for a tank of the pilot's side.
 
-The tank fires its cannon at either player's pilots, pods and ships, landed or
-flying, within 120 units of its barrel, one round at a time. It drives only for
-a shot it can't take from where it stands, at an opponent within 40 units of its
-barrel, and stops about 12 units from where it first settled, or after about 30
-units in all. It doesn't patrol or drive back. Eight cannon rounds closing at
-300 units a second, or about 9 seconds of laser from 40 units off, destroy a
-fresh tank. Once it is destroyed, its planet can be claimed like any other.
-Nothing replaces it, and its loss alone doesn't end the round: pilot death and
-the time limit decide the round as before. Breaking the ground under a flag
+The guard can target either player's pilots, tanks, pods and ships, including
+ships in flight, within 120 m of its barrel. It fires one round at a time.
+It drives only for a shot it can't take from where it stands, at an opponent
+within 40 m of its barrel. It stops about 12 m from where it first settled
+or after traveling about 30 m in all. It doesn't patrol or drive back. In the
+[stationary armor test](design/material-sources.md#spacewars-bodies), a
+fresh tank breaks up on the sixth full hit at 300 m/s or after 6.05 seconds
+of continuous laser fire from 40 m.
+
+The government never replaces its tank. Once it is destroyed, opposing
+surface forces still block claims as on any other planet. Pilot death and
+the time limit still decide the round. Breaking the ground under a flag
 still neutralizes that planet, and leaves the tank as it was. A tank knocked off
 its planet is still a tank. The planet stops counting it once it has been off
 the ground for a second or 8 units from where it last touched it, and it holds
@@ -239,9 +328,9 @@ by hand:
    flag. That planet goes neutral, and the tank holds its own as before.
 5. Fly the second player's ship over the tank, about 50 units above it. The
    tank fires on it.
-6. Destroy the tank with the first player's laser from beyond its reach, which
-   takes about 23 seconds from 160 units off. Nothing replaces it, the round
-   goes on, and the first player can claim the tank's planet.
+6. Destroy the tank with the first player's laser from beyond its reach.
+   At 160 m the stationary test takes about 15 seconds of continuous hits.
+   The round goes on and the first player can claim the tank's planet.
 7. Pause, then play on, or choose Rematch, which places a fresh tank at the
    same site.
 

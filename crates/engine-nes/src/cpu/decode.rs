@@ -182,16 +182,58 @@ impl Operation {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum InstructionKind {
+    Read,
+    Write,
+    Rmw,
+    Branch,
+    Special,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Instruction {
     pub operation: Operation,
     pub mode: AddressingMode,
+    pub kind: InstructionKind,
 }
 
 const fn instruction(operation: Operation, mode: AddressingMode) -> Instruction {
-    Instruction { operation, mode }
+    let kind = if operation.is_read() {
+        InstructionKind::Read
+    } else if operation.is_write() {
+        InstructionKind::Write
+    } else if operation.is_rmw() {
+        InstructionKind::Rmw
+    } else if operation.is_branch() {
+        InstructionKind::Branch
+    } else {
+        InstructionKind::Special
+    };
+    Instruction {
+        operation,
+        mode,
+        kind,
+    }
 }
 
+const DECODE_TABLE: [Option<Instruction>; 256] = build_decode_table();
+
+const fn build_decode_table() -> [Option<Instruction>; 256] {
+    let mut table = [None; 256];
+    let mut opcode = 0usize;
+    while opcode < 256 {
+        table[opcode] = decode_const(opcode as u8);
+        opcode += 1;
+    }
+    table
+}
+
+#[inline]
 pub(super) const fn decode(opcode: u8) -> Option<Instruction> {
+    DECODE_TABLE[opcode as usize]
+}
+
+const fn decode_const(opcode: u8) -> Option<Instruction> {
     use AddressingMode as M;
     use Operation as O;
 

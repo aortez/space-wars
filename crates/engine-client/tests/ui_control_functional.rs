@@ -813,6 +813,28 @@ fn launch(
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(stderr_log));
+    if matches!(test_name, "NesHost" | "NesPeer" | "NesMismatch") {
+        // Original NROM loop strobes both controllers, reads each A
+        // button and remembers presses in separate zero-page bytes.
+        let mut rom = engine_nes::test_rom::NromBuilder::new_16k();
+        rom.write(
+            0x8000,
+            &[
+                0xa9, 1, 0x8d, 0x16, 0x40, 0xa9, 0, 0x8d, 0x16, 0x40, 0xad, 0x16, 0x40, 0x29, 1,
+                0x05, 0, 0x85, 0, 0xad, 0x17, 0x40, 0x29, 1, 0x05, 1, 0x85, 1, 0x4c, 0, 0x80,
+            ],
+        );
+        rom.set_vectors(0x8000, 0x8000, 0x8000);
+        if test_name == "NesMismatch" {
+            rom.write(0x8100, &[1]);
+        }
+        let dir = run_directory.join("config/roms");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Two ports.nes"), rom.build()).unwrap();
+        if test_name == "NesPeer" {
+            command.env("SPACEWARS_TEST_NES_DIVERGE", "1");
+        }
+    }
     stations::configure_test_bus(test_name, &mut command);
     let child = OwnedChild(
         command

@@ -12,6 +12,8 @@ use engine_common::{
 };
 use std::time::Duration;
 
+mod wood;
+
 const DIGIT_SLIDE_ONLY: ClockEvents = ClockEvents {
     falling: false,
     color_cycle: false,
@@ -385,6 +387,7 @@ fn it_stands_on_digits_walks_the_floor_and_flies_between_them() {
         last = visitor.phase;
     }
     assert!(block_stays >= 10 && floor_stays >= 3 && walked >= 3);
+    assert!(spaceling(&state).diagnostics().wood_trip.is_none());
     let published = state.stranded_state().unwrap().spaceling.unwrap();
     assert_eq!(published.knockdowns, 0);
     assert!(published.flights >= block_stays + floor_stays);
@@ -482,11 +485,9 @@ fn with_the_time_unknown_its_beam_comes_a_little_after_its_stay_is_up() {
 #[test]
 fn an_event_that_leaves_it_no_digit_to_stand_on_brings_its_beam_first() {
     for kind in [
-        ClockEventKind::Meltdown,
         ClockEventKind::Explosion,
         ClockEventKind::Coins,
         ClockEventKind::Marquee,
-        ClockEventKind::Aquarium,
         ClockEventKind::Tanks,
     ] {
         let mut state = stranded(5.0 / 3.0, 42);
@@ -959,6 +960,8 @@ fn a_digit_slide_moves_it_off_the_digit_that_slides_and_no_other() {
         assert!(blocks_of(&state).iter().any(|block| block.key[0] == 3));
     }
 }
+
+mod shelter;
 
 #[test]
 fn it_shelters_from_the_rain_under_a_lit_block_of_a_digit() {
@@ -1433,7 +1436,7 @@ fn its_beam_comes_once_it_has_had_nowhere_to_stand_for_as_long_as_it_hovers() {
     loop {
         let world = state.arena.held_mut(Owner::Stranded).unwrap();
         let visitor = state.stranded.spaceling.as_mut().unwrap();
-        visitor.drive(world);
+        visitor.drive(world, &[]);
         if let Some(gone) = visitor.step(world, nowhere, &mut flag) {
             assert_eq!(gone, Gone::Left(Departure::NoPlace));
             break;
@@ -1446,4 +1449,103 @@ fn its_beam_comes_once_it_has_had_nowhere_to_stand_for_as_long_as_it_hovers() {
     }
     // Its beam comes that long after it last had a place, a tick ago.
     assert_eq!(aloft + 1, hover);
+}
+#[test]
+fn a_flood_lifts_it_off_its_digit_and_it_returns_when_a_dry_top_emerges() {
+    for aspect in [4. / 3., 5. / 3., 9. / 16.] {
+        let mut state = stranded(aspect, 42);
+        until_phase(&mut state, Phase::Standing, 600);
+        let before = spaceling(&state).flights;
+        act(
+            &mut state,
+            ClockAction::preview_event(ClockEventKind::Aquarium),
+        );
+        until_phase(&mut state, Phase::Swimming, 360);
+        let start = spaceling(&state).feet;
+        let mut deepest = 0;
+        for _ in 0..30 * 60 {
+            tick(&mut state);
+            let visitor = spaceling(&state);
+            assert_eq!(visitor.phase, Phase::Swimming);
+            assert_eq!(visitor.flights, before);
+            assert!(visitor.place.block().is_none());
+            deepest = deepest.max(visitor.swim.breath_used);
+        }
+        assert!(deepest > 0);
+        let visitor = spaceling(&state);
+        assert!(visitor.feet.y > start.y + 1.);
+        assert_eq!(visitor.swim.breath_used, 0);
+        let water = state.scene_water().unwrap();
+        assert!(water.sample(visitor.feet).is_some());
+        assert!(water.sample(visitor.feet + Vec2::Y * 0.75).is_none());
+        until_phase(&mut state, Phase::Flying, 40 * 60);
+        let block = spaceling(&state).place.block().unwrap();
+        assert!(state.scene_water().unwrap().sample(block.feet).is_none());
+        until_phase(&mut state, Phase::Standing, 300);
+        assert_eq!(spaceling(&state).place, Place::Block(block));
+        assert_eq!(spaceling(&state).flights, before + 1);
+        while state.event_kind().is_some() {
+            tick(&mut state);
+        }
+        assert!(spaceling(&state).leaving.is_none());
+        assert!(state.arena.holds(Owner::Stranded));
+    }
+}
+
+#[test]
+fn the_beam_rescues_it_only_when_it_has_used_its_last_breath() {
+    // The long ascent from the floor in portrait outlasts its air.
+    let mut state = stranded(9. / 16., 42);
+    until_phase(&mut state, Phase::Standing, 600);
+    send_to_floor(&mut state);
+    act(
+        &mut state,
+        ClockAction::preview_event(ClockEventKind::Aquarium),
+    );
+    until_phase(&mut state, Phase::Swimming, 360);
+    for _ in 0..swimming::AIR_TICKS {
+        if spaceling(&state).swim.breath_used == swimming::AIR_TICKS - 1 {
+            break;
+        }
+        tick(&mut state);
+    }
+    let before = spaceling(&state).diagnostics();
+    assert_eq!(before.breath_used_ticks, swimming::AIR_TICKS - 1);
+    assert_eq!(before.phase, Phase::Swimming);
+    // Publishing the same time while paused costs no air.
+    read(&mut state, [12, 34, 5]);
+    assert_eq!(spaceling(&state).diagnostics(), before);
+    tick(&mut state);
+    assert_eq!(
+        spaceling(&state).diagnostics().leaving,
+        Some(Departure::OutOfAir)
+    );
+    for _ in 0..BEAM_TICKS {
+        tick(&mut state);
+    }
+    assert!(state.stranded.spaceling.is_none());
+    assert!(!state.arena.holds(Owner::Stranded));
+    assert_eq!(state.stranded.accounting.out_of_air, 1);
+    assert_eq!(state.stranded.accounting.died, 0);
+}
+
+#[test]
+fn it_can_wait_out_a_meltdown_above_the_water_on_its_pack() {
+    let mut state = stranded(5. / 3., 42);
+    until_phase(&mut state, Phase::Standing, 600);
+    send_to_floor(&mut state);
+    act(
+        &mut state,
+        ClockAction::preview_event(ClockEventKind::Meltdown),
+    );
+    until_phase(&mut state, Phase::Hovering, 300);
+    while state.event_kind().is_some() {
+        tick(&mut state);
+        assert_eq!(spaceling(&state).swim.breath_used, 0);
+    }
+    until_phase(&mut state, Phase::Standing, 300);
+    // The ordinary floor and the digits both make dry landings again.
+    let visitor = spaceling(&state);
+    assert!(visitor.holds(&blocks_of(&state), state.stranded_view()));
+    assert!(visitor.leaving.is_none());
 }
