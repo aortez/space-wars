@@ -72,6 +72,21 @@ fn read(path: &Path) -> io::Result<String> {
     Ok(data)
 }
 
+/// Host's live Multiplayer Lobby selection mirrored to connected guests.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LobbySelection {
+    pub mode: String,
+    pub summary: String,
+}
+
+pub(super) fn valid_lobby(selection: &LobbySelection) -> bool {
+    !selection.mode.is_empty()
+        && selection.mode.len() <= 32
+        && selection.summary.len() <= 160
+        && !selection.mode.chars().any(char::is_control)
+        && !selection.summary.chars().any(char::is_control)
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct View {
     pub name: String,
@@ -86,6 +101,7 @@ pub struct View {
     pub chess: chess::View,
     pub nes: Option<nes::Peer>,
     pub remote_offer: Option<remote::RemoteOffer>,
+    pub lobby: Option<LobbySelection>,
     pub processed: u64,
 }
 
@@ -96,6 +112,7 @@ pub enum Command {
     Chess(chess::Command),
     Nes(nes::Request),
     RemoteAnnounce(Option<remote::HostAnnouncement>),
+    UpdateLobby(LobbySelection),
 }
 
 pub struct Worker {
@@ -162,6 +179,10 @@ impl Worker {
 
     pub fn announce_remote(&self, announcement: Option<remote::HostAnnouncement>) -> bool {
         self.send(Command::RemoteAnnounce(announcement))
+    }
+
+    pub fn update_lobby(&self, selection: LobbySelection) -> bool {
+        self.send(Command::UpdateLobby(selection))
     }
 }
 
@@ -317,6 +338,7 @@ impl Room {
             chess: self.chess.view.clone(),
             nes: self.session.nes_peer(),
             remote_offer: self.session.remote_offer(),
+            lobby: self.session.lobby(),
             members: self.session.members().to_vec(),
             is_host: self.session.is_host(),
             local_ip: self.session.local_bind_ip(),
@@ -360,6 +382,7 @@ impl Room {
         match command {
             Command::Nes(request) => self.session.play_nes(request),
             Command::RemoteAnnounce(announcement) => self.session.announce_remote(announcement),
+            Command::UpdateLobby(selection) => self.session.update_lobby(selection),
             Command::Chess(command) => self.chess.command(command, &mut self.session, &self.local),
             Command::Leave => self.session.leave(),
             Command::Decide(id, accept) => self.session.decide(id, accept, &self.local),

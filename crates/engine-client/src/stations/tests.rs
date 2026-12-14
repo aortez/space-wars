@@ -32,7 +32,7 @@ fn pump(session: &mut Session, until: impl Fn(&Session) -> bool) {
     }
 }
 
-const HELLO: &str = r#"{"type":"hello","name":"Peer","port":43587,"version":4}"#;
+const HELLO: &str = r#"{"type":"hello","name":"Peer","port":43587,"version":5}"#;
 
 #[test]
 fn untrusted_input_cannot_admit_a_station() {
@@ -60,13 +60,13 @@ fn untrusted_input_cannot_admit_a_station() {
 #[test]
 fn both_directions_name_the_older_station_before_join() {
     for guest in [true, false] {
-        for (version, older) in [(0, "Peer"), (5, "Here")] {
+        for (version, older) in [(0, "Peer"), (6, "Here")] {
             let mut session = Session::default();
             let mut socket = peer(&mut session, guest);
             writeln!(
                 socket,
                 "{}",
-                HELLO.replace("version\":4", &format!("version\":{version}"))
+                HELLO.replace("version\":5", &format!("version\":{version}"))
             )
             .unwrap();
             pump(&mut session, Session::idle);
@@ -176,6 +176,81 @@ fn guest_cannot_announce_remote_session_to_host() {
     pump(&mut session, Session::idle);
     assert!(session.members().is_empty());
     assert!(session.remote_offer().is_none());
+}
+
+#[test]
+fn host_broadcasts_lobby_selection_to_connected_guests_and_rejects_guest_lobby() {
+    let mut host = Session::default();
+    let mut guest = Session::default();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let guest_stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    let (host_stream, _) = listener.accept().unwrap();
+    let host_station = Station {
+        name: "Host".into(),
+        address: Address::new(Ipv4Addr::LOCALHOST, port),
+    };
+    let guest_station = Station {
+        name: "Guest".into(),
+        address: Address::new(Ipv4Addr::LOCALHOST, 43588),
+    };
+    host.attach(host_stream, guest_station.clone(), &host_station, false)
+        .unwrap();
+    guest
+        .attach(guest_stream, host_station.clone(), &guest_station, true)
+        .unwrap();
+    let start = Instant::now();
+    while host.request().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(2));
+        host.tick(&host_station);
+        guest.tick(&guest_station);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let id = host.request().unwrap().0;
+    host.update_lobby(super::LobbySelection {
+        mode: "spacewars".into(),
+        summary: "P1 Host · P2 Guest".into(),
+    });
+    host.decide(id, true, &host_station);
+    while guest.lobby().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(2));
+        host.tick(&host_station);
+        guest.tick(&guest_station);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        guest.lobby(),
+        Some(super::LobbySelection {
+            mode: "spacewars".into(),
+            summary: "P1 Host · P2 Guest".into(),
+        })
+    );
+    // Live update reaches connected guest.
+    host.update_lobby(super::LobbySelection {
+        mode: "scorched-earth".into(),
+        summary: "2-player tank duel".into(),
+    });
+    while guest.lobby().as_ref().map(|l| l.mode.as_str()) != Some("scorched-earth") {
+        assert!(start.elapsed() < Duration::from_secs(2));
+        host.tick(&host_station);
+        guest.tick(&guest_station);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // Guest cannot send Lobby messages to Host.
+    let mut rogue = Session::default();
+    let mut socket = peer(&mut rogue, false);
+    writeln!(socket, "{HELLO}\n{{\"type\":\"join\"}}").unwrap();
+    pump(&mut rogue, |s| s.request().is_some());
+    let rid = rogue.request().unwrap().0;
+    rogue.decide(rid, true, &station("Here"));
+    writeln!(
+        socket,
+        "{{\"type\":\"lobby\",\"mode\":\"pizza\",\"summary\":\"spoof\"}}"
+    )
+    .unwrap();
+    pump(&mut rogue, Session::idle);
+    assert!(rogue.members().is_empty());
+    assert!(rogue.lobby().is_none());
 }
 
 #[path = "chess_tests.rs"]

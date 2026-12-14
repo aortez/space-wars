@@ -5,7 +5,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-pub(super) const VERSION: u16 = 4;
+pub(super) const VERSION: u16 = 5;
 const LIMIT: usize = 1024;
 const SILENCE: Duration = Duration::from_secs(12);
 
@@ -35,6 +35,10 @@ pub(super) enum Message {
     },
     Remote {
         packet: super::remote::WirePacket,
+    },
+    Lobby {
+        mode: String,
+        summary: String,
     },
 }
 

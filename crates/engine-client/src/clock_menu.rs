@@ -363,8 +363,8 @@ pub(crate) fn rows(menu: Menu, page: Page, settings: &ClockSettings) -> Vec<Sett
             rows.page(
                 "more",
                 "More…",
-                "Controls · Restart · Launcher · App Settings",
-                "Controls, Restart, Return to Launcher and App Settings.",
+                "Controls · Restart · Launcher · System",
+                "Controls, Restart, Return to Launcher and System.",
             );
         }
         Page::More => {
@@ -381,7 +381,7 @@ pub(crate) fn rows(menu: Menu, page: Page, settings: &ClockSettings) -> Vec<Sett
             );
             rows.action(
                 "sound",
-                "App Settings",
+                "System",
                 "Sound, controllers, the network and more, for every scenario.",
             );
         }

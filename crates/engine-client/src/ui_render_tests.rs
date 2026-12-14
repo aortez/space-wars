@@ -2471,3 +2471,123 @@ fn four_seat_spacewars_settings_and_scoreboard_render_and_click_on_all_layouts()
         }
     }
 }
+
+}
+
+#[test]
+fn multiplayer_lobby_and_launcher_fit_cabinet_and_clock_layouts() {
+    use slint::platform::{Key, WindowEvent};
+    let windows = Rc::new(RefCell::new(Vec::new()));
+    slint::platform::set_platform(Box::new(TestPlatform(windows.clone()))).unwrap();
+    let ui = MainWindow::new().unwrap();
+    crate::install_ui_navigation(&ui);
+    crate::install_keyboard_navigation(&ui, crate::input::new_shared_input().0);
+    let opened_lobby = Rc::new(RefCell::new(false));
+    let opened_flag = opened_lobby.clone();
+    ui.on_stations_open_from_launcher(move || *opened_flag.borrow_mut() = true);
+    let adjusted = Rc::new(RefCell::new(Vec::new()));
+    let adj_sink = adjusted.clone();
+    ui.on_stations_adjust(move |id, delta| adj_sink.borrow_mut().push((id.to_string(), delta)));
+    ui.show().unwrap();
+    ui.set_launcher_visible(true);
+    ui.set_launcher_scenario("spacewars".into());
+    ui.set_launcher_scenario_title("Space-Wars".into());
+    ui.set_launcher_p1_controller("human".into());
+    ui.set_launcher_p2_controller("human".into());
+
+    let host_view = crate::stations::View {
+        name: "sw-picade-3".into(),
+        members: vec!["sw-picade-3".into(), "sw-picade".into()],
+        is_host: true,
+        connected_peers: vec![(
+            "sw-picade".into(),
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+        )],
+        ..Default::default()
+    };
+    let guest_view = crate::stations::View {
+        name: "sw-picade".into(),
+        members: vec!["sw-picade-3".into(), "sw-picade".into()],
+        is_host: false,
+        lobby: Some(crate::stations::LobbySelection {
+            mode: "spacewars".into(),
+            summary: "P1 sw-picade-3 · P2 sw-picade".into(),
+        }),
+        ..Default::default()
+    };
+
+    for (width, height) in [(800, 480), (1024, 768), (480, 800)] {
+        windows.borrow()[0].set_size(PhysicalSize::new(width, height));
+
+        // 1. Launcher main screen with Options | Controls | Multiplayer | System.
+        ui.set_stations_visible(false);
+        ui.set_sound_visible(false);
+        crate::station_controls::publish(&ui, &host_view);
+        ui.set_launcher_focus_index(10);
+        *opened_lobby.borrow_mut() = false;
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Return.into(),
+        });
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Return.into(),
+        });
+        assert!(
+            *opened_lobby.borrow(),
+            "confirm on focus 10 opens Multiplayer"
+        );
+        slint::platform::update_timers_and_animations();
+        let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
+        windows.borrow()[0].request_redraw();
+        windows.borrow()[0].draw_if_needed(|renderer| {
+            renderer.render(pixels.make_mut_slice(), width as usize);
+        });
+        if let Some(dir) = std::env::var_os("SPACEWARS_STATION_ARTIFACTS") {
+            std::fs::create_dir_all(&dir).unwrap();
+            crate::thruster_visual_tests::write_png(
+                &std::path::PathBuf::from(&dir).join(format!("launcher-{width}x{height}.png")),
+                &pixels,
+            );
+        }
+
+        // 2. Host Multiplayer Lobby (opened directly without sound_visible!).
+        ui.set_stations_visible(true);
+        crate::station_controls::publish(&ui, &host_view);
+        ui.set_stations_focus_index(0);
+        adjusted.borrow_mut().clear();
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::RightArrow.into(),
+        });
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::RightArrow.into(),
+        });
+        assert_eq!(
+            adjusted.borrow().as_slice(),
+            &[("stations.lobby.mode".to_owned(), 1)]
+        );
+        slint::platform::update_timers_and_animations();
+        windows.borrow()[0].request_redraw();
+        windows.borrow()[0].draw_if_needed(|renderer| {
+            renderer.render(pixels.make_mut_slice(), width as usize);
+        });
+        if let Some(dir) = std::env::var_os("SPACEWARS_STATION_ARTIFACTS") {
+            crate::thruster_visual_tests::write_png(
+                &std::path::PathBuf::from(&dir).join(format!("lobby-host-{width}x{height}.png")),
+                &pixels,
+            );
+        }
+
+        // 3. Guest Multiplayer Lobby (live host mirror).
+        crate::station_controls::publish(&ui, &guest_view);
+        slint::platform::update_timers_and_animations();
+        windows.borrow()[0].request_redraw();
+        windows.borrow()[0].draw_if_needed(|renderer| {
+            renderer.render(pixels.make_mut_slice(), width as usize);
+        });
+        if let Some(dir) = std::env::var_os("SPACEWARS_STATION_ARTIFACTS") {
+            crate::thruster_visual_tests::write_png(
+                &std::path::PathBuf::from(&dir).join(format!("lobby-guest-{width}x{height}.png")),
+                &pixels,
+            );
+        }
+    }
+}

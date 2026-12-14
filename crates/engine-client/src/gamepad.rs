@@ -435,7 +435,7 @@ impl GamepadPump {
             window.set_controller_disconnected_text(SharedString::from(""));
         } else if window.get_controller_disconnected_visible() {
             window.set_controller_disconnected_text(format!(
-                "{} controller disconnected — slot reserved. Use App Settings → Controllers to replace it; keyboard/touch still work.",
+                "{} controller disconnected — slot reserved. Use System → Controllers to replace it; keyboard/touch still work.",
                 self.controllers.borrow().disconnected_player_labels(),
             ).into());
         }

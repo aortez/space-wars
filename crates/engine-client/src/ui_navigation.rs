@@ -13,17 +13,20 @@ pub(crate) fn moved_launcher_selection(current: i32, action: UiAction) -> i32 {
     if let Some(next) = show_all_selection(current, action) {
         return next;
     }
+    if let Some(next) = multiplayer_row_selection(current, action, false) {
+        return next;
+    }
     if let Some(next) = training_footer_selection(current, action) {
         return next;
     }
-    // Scenario, Play, [Settings, Controls, App Settings], Quit footer.
+    // Scenario, Play, [Options, Controls, Multiplayer (10), System], Quit footer.
     // Keep old control indices stable even though their layout has changed.
     let current = current.clamp(0, 5);
     match action {
         UiAction::Up => [4, 0, 1, 1, 2, 1][current as usize],
         UiAction::Down => [1, 2, 4, 4, 0, 4][current as usize],
-        UiAction::Left => [0, 1, 5, 2, 4, 3][current as usize],
-        UiAction::Right => [0, 1, 3, 5, 4, 2][current as usize],
+        UiAction::Left => [0, 1, 5, 2, 4, 10][current as usize],
+        UiAction::Right => [0, 1, 3, 10, 4, 2][current as usize],
         _ => current,
     }
 }
@@ -33,6 +36,9 @@ pub(crate) fn moved_match_launcher_selection(current: i32, action: UiAction) -> 
     if let Some(next) = show_all_selection(current, action) {
         return next;
     }
+    if let Some(next) = multiplayer_row_selection(current, action, true) {
+        return next;
+    }
     if let Some(next) = training_footer_selection(current, action) {
         return next;
     }
@@ -40,10 +46,29 @@ pub(crate) fn moved_match_launcher_selection(current: i32, action: UiAction) -> 
     match action {
         UiAction::Up => [4, 0, 1, 1, 2, 6, 0][current],
         UiAction::Down => [1, 2, 4, 4, 0, 4, 5][current],
-        UiAction::Left => [0, 6, 5, 2, 4, 3, 1][current],
-        UiAction::Right => [0, 6, 3, 5, 4, 2, 1][current],
+        UiAction::Left => [0, 6, 5, 2, 4, 10, 1][current],
+        UiAction::Right => [0, 6, 3, 10, 4, 2, 1][current],
         _ => current as i32,
     }
+}
+
+fn multiplayer_row_selection(current: i32, action: UiAction, material_match: bool) -> Option<i32> {
+    if current != 10 {
+        return None;
+    }
+    Some(match action {
+        UiAction::Up => {
+            if material_match {
+                6
+            } else {
+                1
+            }
+        }
+        UiAction::Down => 7,
+        UiAction::Left => 3,
+        UiAction::Right => 5,
+        _ => 10,
+    })
 }
 
 // The new control keeps its own index so existing API focus meanings stay stable.
@@ -155,11 +180,14 @@ mod tests {
         assert_eq!(moved_launcher_selection(9, UiAction::Down), 1);
         assert_eq!(moved_launcher_selection(1, UiAction::Down), 2);
         assert_eq!(moved_launcher_selection(2, UiAction::Right), 3);
-        assert_eq!(moved_launcher_selection(3, UiAction::Right), 5);
+        assert_eq!(moved_launcher_selection(3, UiAction::Right), 10);
+        assert_eq!(moved_launcher_selection(10, UiAction::Right), 5);
         assert_eq!(moved_launcher_selection(5, UiAction::Right), 2);
         assert_eq!(moved_launcher_selection(2, UiAction::Down), 4);
+        assert_eq!(moved_launcher_selection(10, UiAction::Down), 7);
         assert_eq!(moved_launcher_selection(4, UiAction::Down), 0);
-        assert_eq!(moved_launcher_selection(5, UiAction::Left), 3);
+        assert_eq!(moved_launcher_selection(5, UiAction::Left), 10);
+        assert_eq!(moved_launcher_selection(10, UiAction::Left), 3);
         assert_eq!(moved_match_launcher_selection(1, UiAction::Right), 6);
         assert_eq!(moved_match_launcher_selection(6, UiAction::Down), 5);
         assert_eq!(moved_match_launcher_selection(5, UiAction::Down), 4);

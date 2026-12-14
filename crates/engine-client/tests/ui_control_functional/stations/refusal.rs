@@ -30,7 +30,7 @@ fn chess_refuses_invalid_turns_from_an_accepted_station() {
     writeln!(
         socket,
         "{}",
-        json!({"type":"hello","name":"Peer","port":43587,"version":3})
+        json!({"type":"hello","name":"Peer","port":43587,"version":5})
     )
     .unwrap();
     writeln!(socket, "{}", json!({"type":"join"})).unwrap();

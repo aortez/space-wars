@@ -91,6 +91,7 @@ default-filter = '''
         | test(=stations::chess_two_clients_play_timed_moves_and_pause)
         | test(=stations::nes_different_cartridges_never_start)
         | test(=stations::nes_two_clients_play_pause_and_repair_a_divergence)
+        | test(=stations::remote_seats::multiplayer_lobby_launches_auto_pulls_returns_to_lobby_and_switches_games)
         | test(=stations::remote_seats::remote_pizza_shared_sandbox_drives_multiple_hands_across_stations)
         | test(=stations::remote_seats::remote_scorched_earth_two_player_duel_uses_retained_terrain_and_cpu_takeover)
         | test(=stations::remote_seats::remote_seat_drives_spacewars_with_spectator_host_and_bot_takeover_on_loss)

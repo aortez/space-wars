@@ -51,6 +51,8 @@ pub enum WirePacket {
         scenario_id: String,
         scenario_name: String,
         seats: Vec<SeatSummary>,
+        #[serde(default)]
+        auto_join: bool,
     },
     Closed {
         session_id: u64,

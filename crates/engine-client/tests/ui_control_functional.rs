@@ -128,6 +128,7 @@ fn launcher_navigation_uses_the_public_control_api() {
             UiAction::Down,
             UiAction::Left,
             UiAction::Left,
+            UiAction::Left,
             UiAction::Down,
             UiAction::Right,
             UiAction::Right,
@@ -140,6 +141,7 @@ fn launcher_navigation_uses_the_public_control_api() {
             reached,
             BTreeSet::from([
                 "launcher.controls".into(),
+                "launcher.multiplayer".into(),
                 "launcher.quit".into(),
                 "launcher.scenario".into(),
                 "launcher.scenarios.show_all".into(),
@@ -1478,6 +1480,7 @@ fn assert_launcher_main(state: &UiState) {
             "launcher.start",
             "launcher.settings",
             "launcher.controls",
+            "launcher.multiplayer",
             "launcher.sound",
             "launcher.quit",
             "launcher.genomes",

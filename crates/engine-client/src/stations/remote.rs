@@ -29,6 +29,7 @@ pub struct RemoteOffer {
     pub scenario_id: String,
     pub scenario_name: String,
     pub seats: Vec<SeatSummary>,
+    pub auto_join: bool,
 }
 
 impl RemoteOffer {
@@ -51,6 +52,7 @@ pub struct HostAnnouncement {
     pub scenario_id: String,
     pub scenario_name: String,
     pub seats: Vec<SeatSummary>,
+    pub auto_join: bool,
 }
 
 impl HostAnnouncement {
@@ -61,6 +63,7 @@ impl HostAnnouncement {
             scenario_id: self.scenario_id.clone(),
             scenario_name: self.scenario_name.clone(),
             seats: self.seats.clone(),
+            auto_join: self.auto_join,
         }
     }
 }
@@ -148,6 +151,7 @@ mod tests {
             scenario_id: "spacewars".into(),
             scenario_name: "Space-Wars".into(),
             seats: seats.clone(),
+            auto_join: false,
         };
         let mut guest = RemoteGuestHandle::connect(&offer, "Guest1".into(), (800, 480)).unwrap();
 
@@ -306,6 +310,7 @@ mod tests {
             scenario_id: "spacewars".into(),
             scenario_name: "Space-Wars".into(),
             seats: Vec::new(),
+            auto_join: false,
         };
         let mut guest = RemoteGuestHandle::connect(&offer, "Guest1".into(), (800, 480)).unwrap();
         guest.set_held_pads([

@@ -218,7 +218,7 @@ fn stations_require_approval_and_track_three_clients_across_page_changes() {
     choose(&mut host, "stations.accept.");
     status(&first, "Connected · Host · First");
     let joined = status(&host, "Connected · Host · First");
-    let settings = host.activate_guarded("stations.back", &joined);
+    let settings = host.activate("stations.back", Some(joined.screen), None);
     assert_eq!(settings.screen, UiScreen::LauncherSound);
     assert_eq!(selected_control(&settings), "settings.stations");
 
@@ -298,7 +298,7 @@ fn stations_require_approval_and_track_three_clients_across_page_changes() {
 
 fn open_chess(h: &mut FunctionalHarness) {
     let state = status(h, "Connected");
-    let settings = h.activate_guarded("stations.back", &state);
+    let settings = h.activate("stations.back", Some(state.screen), None);
     let launcher = h.activate_guarded("sound.back", &settings);
     let game = h.activate_until_scenario("chess", launcher);
     h.activate_guarded("launcher.start", &game);
@@ -582,7 +582,7 @@ fn nes_pair(peer: &'static str) -> (FunctionalHarness, FunctionalHarness) {
     choose(&mut a, "stations.accept.");
     for (h, other) in [(&mut a, "Peer"), (&mut b, "Host")] {
         let state = status(h, "Connected");
-        let settings = h.activate_guarded("stations.back", &state);
+        let settings = h.activate("stations.back", Some(state.screen), None);
         let launcher = h.activate_guarded("sound.back", &settings);
         let selected = h.activate_until_scenario("nes", launcher);
         let page = h.activate_guarded("launcher.settings", &selected);

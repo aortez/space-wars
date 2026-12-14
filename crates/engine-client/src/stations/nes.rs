@@ -24,6 +24,7 @@ pub struct Peer {
     pub name: String,
     pub connection: u64,
     pub invited: bool,
+    pub offered_cart: Option<(u32, u64)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -132,6 +133,12 @@ pub(super) struct Lobby {
 impl Lobby {
     pub fn invited(&self) -> bool {
         self.remote.is_some() && self.local.is_none()
+    }
+
+    pub fn offered_cart(&self) -> Option<(u32, u64)> {
+        self.remote
+            .filter(|_| self.local.is_none())
+            .map(|(offer, _)| (offer.len, offer.identity))
     }
 
     pub fn busy(&self) -> bool {
