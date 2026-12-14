@@ -2142,14 +2142,29 @@ team's color. The flag stands until its block goes, when that digit changes
 or an event moves it or takes it apart, whether or not the spaceling is
 still here.
 
-**Rain.** While Rain is under way it shelters on a block with another lit
-block of its column over it: first one with a single free cell between them,
-as the top of a digit's lower stroke has under its upper one, and of those
-the nearest. It stays there, off the floor's pools, until the event is
-over, and stands 2–4 s more. A face with no such block, as the dashes of an
-unknown time have none, leaves it on top of a block.
+**Rain.** The spaceling shelters on a lit block under another in the same
+column. It favors the smallest gap overhead, then the nearest such ledge.
+On a face with no cover, such as the dashes of an unknown time, it waits
+on top of a block.
 
-**Swimming.** When a pool reaches its waist, the spaceling gives up its
+Some roofs drip. If water reaches 5 cm up its boots for half a second
+straight, it looks for a drier ledge on the same digit. A puddle can drain
+in the time it takes to cross to another digit. The pilot will try either
+neighbor only when the water reaches its waist and its boots have been wet
+for at least a second, or the flight time if that's longer.
+
+It will fly level or up, to a gap no taller than its own, clear of crows
+and the floor pools. It remembers where it has seen a centimeter of water
+on the ledge or its roof, or a drop in the gap, and rules those places out
+for the shower. It takes the nearest eligible ledge on its own digit if
+it can, then the nearest across the gap.
+
+It makes at most one such move per shower, even if its new ledge floods.
+A crow, a lost perch or rising floor water can still send it elsewhere.
+Runoff on a digit doesn't lift the suit or cost it air. Once the rain
+clears it stands another 2–4 s.
+
+**Swimming.** When a basin reaches its waist, the spaceling gives up its
 perch and starts swimming. Water over the visor also interrupts a jetpack
 flight. The same capsule it walks in gets lift and drag from the pool, as
 a duck does. Fully submerged, the suit displaces its own weight. Kicking
@@ -2162,8 +2177,9 @@ The suit holds 24 seconds of air. The pilot uses it while the visor is
 underwater and recovers four seconds per second above water. If it runs out,
 the rescue beam takes it home. Rain, melting snow, Meltdown and Aquarium all
 use the same test against the floor and course pools. Rain also stores
-runoff on individual digit cells until enough collects to drip. A pilot
-sheltering there keeps its perch. Swimming does not change the water level.
+runoff on individual digit cells until enough collects to drip. This water
+can prompt a change of shelter without lifting the suit or costing it air.
+Swimming does not change the water level.
 
 **The crow.** It keeps 3 pitches clear of a crow and of where the crow is
 going: when either comes within that of where it stands or is going, it
@@ -2325,6 +2341,57 @@ Regenerate them with `SPACEWARS_TANKS_ARTIFACTS=<dir> cargo test --locked
 | --- | --- |
 | 1024×768 | ![Pilot under water, then at the surface and back on a digit](screenshots/clock/tanks-1024x768-stranded-swim-zoom.png) |
 | 800×480 | ![The same swim and landing on the smaller screen](screenshots/clock/tanks-800x480-stranded-swim-zoom.png) |
+
+**A leaking roof.** At 08:08 the visitor shelters on the right of the
+zero after the colon. Water collects around its boots. It flies across the
+zero and lands under the left stroke, which stays dry. At 1024×768 it
+took off on tick 424 of the shower and landed on tick 467. In a replay
+of the same 20 seconds, the move cut the time with water at its boots
+from 12.15 s to 0.55 s. The water on both ledges was the same in both
+runs.
+
+| Screen | Water at the boots, crossing the digit and back under cover |
+| --- | --- |
+| 1024×768 | ![The visitor lifts out of the runoff and lands on a dry ledge](screenshots/clock/tanks-1024x768-stranded-runoff-zoom.png) |
+| 800×480 | ![The same flight on the smaller screen](screenshots/clock/tanks-800x480-stranded-runoff-zoom.png) |
+
+To repeat the visit, use seed 9715, Classic digits, steady lamps, automatic
+events off and a fixed reading of 08:08:50. Preview Tanks, let it end and
+wait three seconds before previewing Rain. Regenerate the strips with
+`SPACEWARS_TANKS_ARTIFACTS=<dir> cargo test --locked --profile ci -p engine-client
+--bin engine-client tanks_a_stranded_spaceling_moves_out_of_the_runoff`.
+
+Each trial replayed the same fight, face and shower with and without
+the move. The first 270 visits used four seeds and five readings. Another
+360 used five other seeds and six readings. Water reached the boots in
+545 of those 630 visits. The pilot moved 54 times on its own digit and
+16 times to a neighbor. On those 70 visits, time with water at the boots
+averaged 11.20 s before the change and 1.72 s after. In 51 it stayed dry
+from landing to the end of the rain, all on Classic. The other three
+fonts offered few ledges clear of runoff.
+
+In another 144 visits with Heavy rain, the pilot moved 67 times. After
+choosing the rule we tried 12 more seeds and 36 new readings on all four
+fonts. Of those 144 fights, 142 left a visitor. Eight of them moved.
+All the readings stayed fixed and the seeds favored a stranded visitor,
+so the counts describe these trials only.
+
+Across those 916 paired visits, all 145 moves reduced time in pooled
+water at both the boots and the top of the suit during the 20 s of rain.
+Falling drops touched the suit for longer in 16 visits.
+
+Counting the time it took the ledges to drain, two moves left the boots
+wet for longer. Both got the top of the suit clear sooner. At 08:08 on
+the portrait Sans face, seed 20362, the pilot traded 0.67 s more water
+at the boots for 11.90 s less at the top of the suit. At 19:02 on the
+5:3 Classic face, seed 105509, the trade was 4.70 s more for 2.52 s less.
+
+Six more visits ran with the clock advancing, starting the first shower
+at 08:08:50. Tanks left the pilot on the 4:3, 5:3, 16:9, 9:16 and 0.6
+faces. At 4:1 the fight had no room, so that visit began with a stranded
+pilot. Each faced four showers, first Varied, then Light, Medium and Heavy,
+four minutes apart. All six stayed through them without spending air and
+left on their usual timer.
 
 **Earlier visits.** Before the spaceling could swim, a local survey fought
 60 seeds at each of five shapes, 4:3, 5:3, 16:9, portrait (0.6) and 4:1,

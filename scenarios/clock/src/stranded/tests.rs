@@ -958,6 +958,8 @@ fn a_digit_slide_moves_it_off_the_digit_that_slides_and_no_other() {
     }
 }
 
+mod shelter;
+
 #[test]
 fn it_shelters_from_the_rain_under_a_lit_block_of_a_digit() {
     let mut state = stranded(5.0 / 3.0, 42);

@@ -2139,6 +2139,7 @@ impl ClockState {
         stranded::Surroundings {
             surfaces: &[],
             pools: &[],
+            rain_step: None,
             event,
             // A course, an open drain or an event's own panels are not the
             // floor it walks, nor are a fight's hills over it.
@@ -2205,6 +2206,10 @@ impl ClockState {
         let around = stranded::Surroundings {
             surfaces: &self.published,
             pools: Self::stranded_pools(self.active_event.as_ref()),
+            rain_step: match &self.active_event {
+                Some(ActiveEvent::Rain(rain)) if advance => Some(rain),
+                _ => None,
+            },
             ..self.stranded_view()
         };
         let world = self
