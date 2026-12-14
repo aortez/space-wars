@@ -342,6 +342,7 @@ fn remote_watching_spacewars_fits_800x480_1024x768_and_480x800_on_both_backends(
     host.activate_guarded("settings.stations", &h_sound);
     join(&mut guest_portrait, "Host");
     choose(&mut host, "stations.accept.");
+    status(&host, "Connected · Host · Second · Third");
     let h_st = wait(&host, |s| s.screen == UiScreen::PauseStations);
     let h_sound = host.activate_guarded("stations.back", &h_st);
     let h_pause = host.activate_guarded("sound.back", &h_sound);
@@ -467,7 +468,7 @@ fn remote_seat_drives_spacewars_with_spectator_host_and_bot_takeover_on_loss() {
     // the held state and then sees it release cleanly with nothing stuck.
     let p_state = player.state();
     let mut press = InputPressRequest::new(&p_state, InputButton::South);
-    press.hold_ms = 500;
+    press.hold_ms = 900;
     let host_client = host.client.clone();
     let observed_held = thread::spawn(move || {
         let until = Instant::now() + Duration::from_secs(4);

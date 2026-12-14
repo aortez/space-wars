@@ -101,11 +101,13 @@ impl RemoteHostBridge {
             last_state_sent: Instant::now() - Duration::from_secs(1),
             last_reported_host_frame_ms_x10: 0,
         };
-        bridge.apply_to_scenario(scenario);
+        let mut input = bridge.input.borrow_mut();
+        bridge.apply_to_scenario(scenario, &mut input);
+        drop(input);
         bridge
     }
 
-    pub(crate) fn apply_to_scenario(&self, scenario: &mut HostedScenario) {
+    pub(crate) fn apply_to_scenario(&self, scenario: &mut HostedScenario, input: &mut ClientInput) {
         let any_remote = self.remote_seats.iter().any(Option::is_some);
         let local_views = if self.scenario_id == "spacewars" && any_remote {
             let locals: Vec<usize> = (0..2).filter(|&s| self.local_human_seats[s]).collect();
@@ -124,7 +126,6 @@ impl RemoteHostBridge {
                 .map(RemoteSeatSpec::display_label)
         });
         scenario.inner.configure_remote_seats(local_views, labels);
-        let mut input = self.input.borrow_mut();
         for seat in 0..2 {
             if self.remote_seats[seat].is_some() {
                 input.set_remote_seat_pad(seat, Some(Default::default()));
@@ -138,6 +139,16 @@ impl RemoteHostBridge {
         self.broadcaster
             .as_ref()
             .is_some_and(|b| b.attached_guest_count() > 0)
+    }
+
+    pub(crate) fn active_seat_buttons(&self) -> [u16; 2] {
+        let Some(host) = &self.broadcaster else {
+            return [0; 2];
+        };
+        [
+            host.remote_seat_pad(0).buttons,
+            host.remote_seat_pad(1).buttons,
+        ]
     }
 
     pub(crate) fn sync_and_poll(
@@ -501,7 +512,9 @@ impl Drop for RemoteHostBridge {
         if let Some(worker) = self.stations.0.borrow().as_ref() {
             worker.announce_remote(None);
         }
-        self.input.borrow_mut().clear_remote_seats();
+        if let Ok(mut input) = self.input.try_borrow_mut() {
+            input.clear_remote_seats();
+        }
     }
 }
 

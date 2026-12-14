@@ -990,6 +990,7 @@ pub fn start_scenario_loop(
     let mut last_diagnostics_game_over = initial_game_over;
     let mut last_diagnostics_benchmark_active = benchmark_active;
     let mut last_remote_guests = false;
+    let mut last_remote_seat_buttons = [0u16; 2];
     timer.start(TimerMode::Repeated, TIMER_INTERVAL, move || {
         let Some(window) = weak_window.upgrade() else {
             return;
@@ -1091,7 +1092,7 @@ pub fn start_scenario_loop(
                 window.invoke_match_world_changed();
             }
             scenario.inner.bind_stations(controls.borrow().stations.clone());
-            remote_host.apply_to_scenario(&mut scenario);
+            remote_host.apply_to_scenario(&mut scenario, &mut input);
             scenario_revision = next_scenario_revision();
             window.set_scenario_instance(scenario_revision.to_string().into());
             performance = PerformanceStats::new(tick_model, now);
@@ -1298,6 +1299,7 @@ pub fn start_scenario_loop(
         let performance_sample_completed = performance.record_frame(now, submitted_frames, updates);
         let diagnostics_revision = input.runtime_diagnostics_revision();
         let remote_guests_now = remote_host.has_attached_guests();
+        let remote_seat_buttons_now = remote_host.active_seat_buttons();
         if performance_sample_completed
             || diagnostics_revision != last_diagnostics_revision
             || scenario_revision != last_diagnostics_scenario_revision
@@ -1305,6 +1307,7 @@ pub fn start_scenario_loop(
             || game_over != last_diagnostics_game_over
             || benchmark_active != last_diagnostics_benchmark_active
             || remote_guests_now != last_remote_guests
+            || remote_seat_buttons_now != last_remote_seat_buttons
         {
             let input_diagnostics = if paused || game_over {
                 input.paused_runtime_diagnostics_text()
@@ -1339,6 +1342,7 @@ pub fn start_scenario_loop(
             last_diagnostics_game_over = game_over;
             last_diagnostics_benchmark_active = benchmark_active;
             last_remote_guests = remote_guests_now;
+            last_remote_seat_buttons = remote_seat_buttons_now;
         }
         let performance_text = performance.display_text();
         set_center_panel(
