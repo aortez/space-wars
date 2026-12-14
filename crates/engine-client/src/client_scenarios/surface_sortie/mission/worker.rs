@@ -311,6 +311,12 @@ impl Simulation for MatchSimulation {
         self.scenario.step(&self.controls, dt);
     }
 
+    /// The bots sense the next update while the screen shows this one, so
+    /// that a survey tick's sensing doesn't hold back its picture.
+    fn prepare(&mut self) {
+        self.scenario.sense_ahead();
+    }
+
     fn apply(&mut self, command: Command) {
         match command {
             Command::Controls(controls) => self.controls = controls,
@@ -489,6 +495,8 @@ mod tests {
         for _ in 0..240 {
             direct.step(&[], DT);
         }
+        // The worker's bots have already sensed the update after its last.
+        direct.sense_ahead();
         let mut worker = manual_worker(new_match(&bot_settings()));
         worker.advance(240);
         assert_eq!(worker.updates(), 240);
@@ -504,6 +512,48 @@ mod tests {
         let simulation = worker.stop().unwrap();
         assert_eq!(simulation.scenario.sortie.state.tick(), 240);
         assert_eq!(snapshot(&simulation.scenario), snapshot(&direct));
+    }
+
+    #[test]
+    fn sensing_ahead_keeps_the_picture_and_the_next_update() {
+        // The cabinet's bots, which survey ground on foot from tick 2,220 of
+        // this seed and a landing objective from tick 3,030.
+        let mut settings = Settings::default();
+        settings.spacewars.player_1_controller = SpacewarsController::ValueBot;
+        settings.spacewars.player_2_controller = SpacewarsController::RecoveryBot;
+        let mut inline = new_match(&settings);
+        let mut ahead = new_match(&settings);
+        let (mut ground, mut objective) = (0, 0);
+        for tick in 0..3_300 {
+            ahead.sense_ahead();
+            // A picture built between updates, such as after a resize, on
+            // ticks that meet every phase of the bots' 30-tick survey rhythm.
+            if tick % 11 == 0 {
+                assert_eq!(
+                    format!("{:?}", ahead.frames(VIEWPORT)),
+                    format!("{:?}", inline.frames(VIEWPORT)),
+                    "tick {tick}"
+                );
+            }
+            inline.step(&[], DT);
+            ahead.step(&[], DT);
+            for seat in ahead
+                .profile
+                .latest_sample()
+                .unwrap()
+                .seats
+                .iter()
+                .flatten()
+            {
+                ground += usize::from(seat.ground_nodes() > 0);
+                objective += usize::from(seat.objective());
+            }
+            if tick % 300 == 0 {
+                assert_eq!(snapshot(&ahead), snapshot(&inline), "tick {tick}");
+            }
+        }
+        assert_eq!(snapshot(&ahead), snapshot(&inline));
+        assert!(ground > 0 && objective > 0, "{ground} {objective}");
     }
 
     #[test]
@@ -692,6 +742,75 @@ mod tests {
         };
         assert_eq!(snapshot(&simulation.scenario), run(&released));
         assert_ne!(snapshot(&simulation.scenario).0, run(&held(0.0, true)).0);
+    }
+
+    #[test]
+    fn the_live_match_maps_the_keyboard_and_pad_as_each_pilot_boards() {
+        use crate::input::{GameKey, GamepadSeatInput as Pad, SharedGamepadInput};
+        use scenario_spacewars::surface_sortie::PilotLocation;
+
+        let mut scenario = manual_adapter(&Settings::default());
+        let pads = SharedGamepadInput::default();
+        let mut input = ClientInput::new(pads.clone());
+        let mut hold = |ticks, keys: &[GameKey], pad: Pad| {
+            pads.borrow_mut().set_seat(
+                1,
+                Pad {
+                    connected: true,
+                    ..pad
+                },
+            );
+            for &key in keys {
+                input.press(key);
+            }
+            let actions = scenario.map_input(&mut input, false);
+            scenario.publish_realtime_actions(&actions, Instant::now());
+            scenario.worker().advance(ticks);
+            for &key in keys {
+                input.release(key);
+            }
+        };
+        let board = || Pad {
+            east: true,
+            ..Pad::default()
+        };
+        // The ordinary seed 7 landings, with loose dirt off. Let the
+        // worker run through claim, construction and purchase while the
+        // screen still holds its first picture.
+        hold(31, &[], Pad::default());
+        hold(1, &[GameKey::P1Reverse], board());
+        hold(6568, &[], Pad::default());
+        assert_eq!(scenario.worker().published().in_tank, [false, false]);
+        hold(8, &[GameKey::P1TurnRight], board());
+        assert_eq!(scenario.worker().published().in_tank, [false, true]);
+        hold(40, &[], Pad::default());
+        hold(1, &[GameKey::P1Reverse], Pad::default());
+        assert_eq!(scenario.worker().published().in_tank, [true, true]);
+        hold(20, &[], Pad::default());
+        let pan = || Pad {
+            right_stick_x: -1.,
+            ..Pad::default()
+        };
+        hold(12, &[GameKey::P1TurnRight], pan());
+        scenario.set_realtime_paused(true);
+        assert_eq!(
+            line(&scenario.runtime_diagnostics(), "match_tick"),
+            Some("6681")
+        );
+        scenario.set_realtime_paused(false);
+        hold(10, &[GameKey::P1TurnRight], pan());
+        let simulation = scenario.worker.stop().unwrap();
+        let s = &simulation.scenario.sortie.state;
+        let [driving, aiming] = [0, 1].map(|seat| {
+            let PilotLocation::InTank(id) = s.location(seat) else {
+                panic!("seat {seat}")
+            };
+            s.tank_snapshot(id).unwrap().command
+        });
+        assert_eq!(driving.drive, 1.);
+        assert_eq!(aiming.drive, 0.);
+        assert!((driving.elevation.to_degrees() - 45.).abs() < 0.01);
+        assert!((aiming.elevation.to_degrees() - 60.).abs() < 0.5);
     }
 
     #[test]

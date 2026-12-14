@@ -374,7 +374,8 @@ toughness raised, for the laser, as [Lasers as beams](#lasers-as-beams) says.
 - **Tank armor.** In the match fixture the tank is held still before
   each round. The 3.7 m tank loses 19.84 health per full hit and breaks
   up on the sixth. A ship in the same test breaks up on the fourth.
-  The laser from 40 m away takes 6.05 seconds to destroy the tank.
+  The ship's laser takes 6.05 seconds of continuous hits from 40 m and
+  14.67 seconds from 160 m, the distance a mission bot tries to hold.
   For comparison, the 4.4 m tank with the same 37,440 capacity lost 21.99
   health per hit, broke up on the fifth and lasted 6.0 seconds under the
   laser. Before the armor change it carried 4.48 m³ at toughness 13,000,

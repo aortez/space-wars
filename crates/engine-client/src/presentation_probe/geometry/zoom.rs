@@ -139,6 +139,7 @@ pub(super) fn validate(context: &Context, options: &Options) -> Result<(), Error
                         scale,
                         angle,
                         translation: RenderPoint::new(160.25, 120.125),
+                        unprojected: None,
                     };
                     let (s, c) = angle.sin_cos();
                     let draws = definition
@@ -268,6 +269,7 @@ fn validate_uniform_overflow(context: &Context) -> Result<(), Error> {
                 scale: 1.,
                 angle: 0.,
                 translation: RenderPoint::new(x, y),
+                unprojected: None,
             });
             scene.draws.push(Draw {
                 shape: Shape::Polygon(points),

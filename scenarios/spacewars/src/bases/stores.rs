@@ -17,6 +17,21 @@ pub enum Resource {
     Minerals,
 }
 
+/// A tank start is all or nothing. Prices are in whole game units.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct TankCost {
+    pub energy: u32,
+    pub minerals: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shortage {
+    Energy,
+    Minerals,
+    Both,
+}
+
 /// Read-only amounts in game units for one resource over this base's life.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Store {
@@ -32,6 +47,22 @@ pub struct Store {
 pub struct BaseStores {
     pub energy: Store,
     pub minerals: Store,
+    /// Included in each store's total spent, even on the final loss record.
+    #[serde(skip_serializing_if = "Expenses::empty")]
+    pub expenses: Expenses,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct Expenses {
+    pub healing_energy: f64,
+    pub tank_energy: f64,
+    pub tank_minerals: f64,
+}
+
+impl Expenses {
+    fn empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -49,7 +80,7 @@ impl Balance {
         self.credited += added;
     }
 
-    fn debit(&mut self, requested: f64) -> Option<f64> {
+    fn debit(&mut self, requested: f64) -> Option<u64> {
         if !requested.is_finite() || requested < 0.0 {
             return None;
         }
@@ -60,7 +91,7 @@ impl Balance {
             (requested * SCALE as f64) as u64
         };
         self.amount -= paid;
-        Some(paid as f64 / SCALE as f64)
+        Some(paid)
     }
 
     fn read(&self, active: bool, rate: u32, capacity: u64) -> Store {
@@ -82,6 +113,9 @@ impl Balance {
 pub(crate) struct Ledger {
     energy: Balance,
     minerals: Balance,
+    healing_energy: u128,
+    tank_energy: u128,
+    tank_minerals: u128,
 }
 
 impl Ledger {
@@ -92,10 +126,36 @@ impl Ledger {
     }
 
     pub(crate) fn debit(&mut self, resource: Resource, requested: f64) -> Option<f64> {
-        match resource {
+        let paid = match resource {
             Resource::Energy => self.energy.debit(requested),
             Resource::Minerals => self.minerals.debit(requested),
+        }?;
+        Some(paid as f64 / SCALE as f64)
+    }
+
+    pub(crate) fn heal(&mut self, requested: f64) -> Option<f64> {
+        let paid = self.energy.debit(requested)?;
+        self.healing_energy += u128::from(paid);
+        Some(paid as f64 / SCALE as f64)
+    }
+
+    /// Prepare a complete payment without touching either balance. The caller
+    /// installs the result only after physical admission in the same step.
+    pub(crate) fn after_tank_purchase(&self, cost: TankCost) -> Result<Self, Shortage> {
+        let energy = u64::from(cost.energy) * SCALE;
+        let minerals = u64::from(cost.minerals) * SCALE;
+        match (self.energy.amount < energy, self.minerals.amount < minerals) {
+            (true, true) => return Err(Shortage::Both),
+            (true, false) => return Err(Shortage::Energy),
+            (false, true) => return Err(Shortage::Minerals),
+            (false, false) => {}
         }
+        let mut paid = self.clone();
+        paid.energy.amount -= energy;
+        paid.minerals.amount -= minerals;
+        paid.tank_energy += u128::from(energy);
+        paid.tank_minerals += u128::from(minerals);
+        Ok(paid)
     }
 
     pub(crate) fn read(&self, active: bool) -> BaseStores {
@@ -104,6 +164,11 @@ impl Ledger {
             minerals: self
                 .minerals
                 .read(active, MINERALS_PER_SECOND, MINERAL_CAPACITY),
+            expenses: Expenses {
+                healing_energy: self.healing_energy as f64 / SCALE as f64,
+                tank_energy: self.tank_energy as f64 / SCALE as f64,
+                tank_minerals: self.tank_minerals as f64 / SCALE as f64,
+            },
         }
     }
 }

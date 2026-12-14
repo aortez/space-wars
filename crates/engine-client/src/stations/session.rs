@@ -17,6 +17,7 @@ enum Phase {
 struct Link {
     id: u64,
     wire: Wire,
+    nes: super::nes::Lobby,
     station: Station,
     phase: Phase,
     joined_at: u64,
@@ -41,8 +42,33 @@ impl Session {
         &self.roster
     }
 
+    pub fn nes_peer(&self) -> Option<super::nes::Peer> {
+        let link = self.links.iter().find(|l| l.phase == Phase::Connected)?;
+        (self.roster.len() == 2).then(|| super::nes::Peer {
+            name: link.station.name.clone(),
+            connection: link.id,
+            invited: link.nes.invited(),
+        })
+    }
+
+    pub fn nes_active(&self) -> bool {
+        self.links.iter().any(|l| l.nes.busy())
+    }
+
+    pub fn play_nes(&mut self, request: super::nes::Request) {
+        if self.roster.len() == 2
+            && let Some(link) = self
+                .links
+                .iter_mut()
+                .find(|l| l.id == request.connection && l.phase == Phase::Connected)
+            && link.nes.begin(request, &mut link.wire).is_err()
+        {
+            self.status = "Could not start NES link".into();
+        }
+    }
+
     pub fn joinable(&self) -> bool {
-        !self.guest && self.links.len() < 2
+        !self.guest && self.links.len() < 2 && !self.nes_active()
     }
 
     pub fn idle(&self) -> bool {
@@ -82,6 +108,7 @@ impl Session {
         self.links.push(Link {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             wire,
+            nes: Default::default(),
             station: remote,
             phase: Phase::Hello,
             joined_at: 0,
@@ -98,7 +125,7 @@ impl Session {
         let Some(index) = self.links.iter().position(|l| l.id == id) else {
             return;
         };
-        if allow {
+        if allow && !self.nes_active() {
             self.links[index].phase = Phase::Connected;
             self.links[index].joined_at = self.revision + 1;
             self.announce(local);
@@ -134,7 +161,11 @@ impl Session {
             let result = if link.started.elapsed() >= timeout {
                 Err("Request expired".into())
             } else {
-                match link.wire.receive() {
+                match link
+                    .nes
+                    .tick(&mut link.wire, !self.guest)
+                    .and_then(|_| link.wire.receive())
+                {
                     Ok(None) => continue,
                     Ok(Some(message)) => self.handle(i, message, local),
                     Err(_) => Err("Station disconnected".into()),
@@ -291,6 +322,9 @@ impl Session {
                 } else {
                     self.route(&from, &to, packet)?;
                 }
+            }
+            (Phase::Connected, Message::Nes { packet }) if self.roster.len() == 2 => {
+                self.links[i].nes.receive(packet)?;
             }
             (Phase::Waiting | Phase::Connected, Message::Pulse {}) => {}
             _ => return Err(invalid()),

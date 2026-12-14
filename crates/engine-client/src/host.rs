@@ -85,6 +85,7 @@ pub struct ScenarioControls {
     clock_state: Option<spacewars_control::ClockState>,
     pizza_status: Option<PizzaStatus>,
     chess_status: Option<client_scenarios::ChessStatus>,
+    nes_status: Option<crate::stations::nes::Status>,
     chess_controls: Option<client_scenarios::ChessControls>,
     /// The number of the last activation of chess's controls asked for.
     chess_asked: u64,
@@ -168,6 +169,27 @@ impl PizzaStatus {
 impl ScenarioControls {
     pub(crate) fn pizza_status(&self) -> Option<&PizzaStatus> {
         self.pizza_status.as_ref()
+    }
+
+    pub(crate) fn nes_status(&self) -> Option<&crate::stations::nes::Status> {
+        self.nes_status.as_ref()
+    }
+
+    fn publish_nes(&mut self, scenario: &HostedScenario, window: &MainWindow) {
+        self.nes_status = scenario
+            .inner
+            .nes_runtime()
+            .and_then(|runtime| runtime.station_status());
+        let notice = match &self.nes_status {
+            Some(s) if s.message.is_empty() && s.delay != 0 && s.frame < 120 => {
+                format!("Player {}  ·  {} frames of input delay", s.player, s.delay)
+            }
+            Some(s) => s.message.clone(),
+            None => String::new(),
+        };
+        if window.get_nes_notice() != notice {
+            window.set_nes_notice(notice.into());
+        }
     }
 
     pub(crate) fn chess_status(&self) -> Option<&client_scenarios::ChessStatus> {
@@ -457,6 +479,7 @@ impl ScenarioControls {
         self.clock_activities.clear();
         self.pizza_status = None;
         self.chess_status = None;
+        self.nes_status = None;
         self.chess_controls = None;
     }
 
@@ -818,6 +841,22 @@ pub fn start_scenario_loop(
     scenario
         .inner
         .bind_stations(controls.borrow().stations.clone());
+    window.set_nes_notice("".into());
+    if window.get_nes_linked()
+        && let ScenarioAsset::NesRom(rom) = &asset
+        && let Some(runtime) = scenario.inner.nes_runtime()
+    {
+        let connection = window.get_nes_connection().parse().unwrap_or(0);
+        let stations = controls.borrow().stations.clone();
+        let game = stations
+            .0
+            .borrow()
+            .as_ref()
+            .ok_or_else(|| "Station disconnected".to_owned())
+            .and_then(|worker| worker.play_nes(connection, rom.image.identity()));
+        runtime.connect(game);
+    }
+    window.set_nes_linked(false);
     let mut scoreboard = crate::scoreboard::Scoreboard::default();
     window.set_scoreboard_visible(false);
 
@@ -1054,12 +1093,13 @@ pub fn start_scenario_loop(
             return;
         }
 
+        controls.borrow_mut().publish_nes(&scenario, &window);
         if let Some(error) = scenario.runtime_error() {
             paused = true;
             accumulator = Duration::ZERO;
             scenario.set_realtime_paused(true);
             window.set_scenario_error_text(SharedString::from(format!(
-                "Scenario stopped: {error}. Restart or return to the launcher."
+                "Scenario stopped: {}. Restart or return to the launcher.", error.trim_end_matches('.')
             )));
         }
 

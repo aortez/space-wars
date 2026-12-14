@@ -273,6 +273,7 @@ impl Producer {
                         scale: viewport.height / height,
                         angle,
                         translation: RenderPoint::new(p.x * viewport.width, p.y * viewport.height),
+                        unprojected: None,
                     });
                 }
                 // This calls the actual producer in BOTH paths and remains

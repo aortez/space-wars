@@ -1714,7 +1714,7 @@ pub(crate) fn launcher_settings_item_count_for(scenario: &str) -> i32 {
         | "spacewars-terrain-arena"
         | "spacewars-terrain-arena-duel" => 6,
         "falling" => 1,
-        "nes" => 2,
+        "nes" => 3,
         "surface-expedition"
         | "spacewars-terrain"
         | "spacewars-surface-blocks"
@@ -1732,6 +1732,8 @@ fn adjust_launcher_setting(window: &MainWindow, delta: i32) {
     if window.get_launcher_scenario() == "nes" {
         if focus == 0 {
             window.invoke_launcher_nes_rom_cycle(delta);
+        } else if focus == 1 && !window.get_nes_peer().is_empty() {
+            window.set_nes_linked(!window.get_nes_linked());
         }
         return;
     }

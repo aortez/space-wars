@@ -5,7 +5,7 @@
 use super::*;
 use crate::bases::{
     self, BaseId, Support,
-    stores::{BaseStores, Resource},
+    stores::{BaseStores, Ledger, Resource},
 };
 
 pub const BASE_BUILD_TIME: Duration = Duration::from_secs(30);
@@ -72,6 +72,7 @@ struct History {
     // Only for detecting transitions. Permission always reads the claim.
     previous_owner: Option<PlayerId>,
     last_loss_tick: Option<u64>,
+    tank_search: Option<TankSearch>,
 }
 
 #[derive(Clone)]
@@ -104,6 +105,15 @@ impl SurfaceSortieState {
             .as_ref()
             .filter(|c| c.last_tick == Some(self.tick()))
             .map_or(&[], |c| c.events.as_slice())
+    }
+
+    /// The last actual search, including a failed pass. No site is cached.
+    pub fn tank_search(&self, home: usize) -> Option<TankSearch> {
+        self.construction.as_ref()?.history.get(home)?.tank_search
+    }
+
+    pub(super) fn record_tank_search(&mut self, home: usize, pass: TankSearch) {
+        self.construction.as_mut().unwrap().history[home].tank_search = Some(pass);
     }
 
     pub fn base_project(&self, home: usize) -> Option<BaseProject> {
@@ -153,6 +163,15 @@ impl SurfaceSortieState {
         resource: Resource,
         requested: f64,
     ) -> Option<f64> {
+        self.operational_ledger(id, owner)?
+            .debit(resource, requested)
+    }
+
+    pub(super) fn operational_ledger(
+        &mut self,
+        id: BaseId,
+        owner: PlayerId,
+    ) -> Option<&mut Ledger> {
         if self.match_outcome().is_some() {
             return None;
         }
@@ -166,13 +185,7 @@ impl SurfaceSortieState {
         if !self.base_project(home)?.operational_for(owner) {
             return None;
         }
-        self.world
-            .physics
-            .bases
-            .live
-            .get_mut(&home)?
-            .stores
-            .debit(resource, requested)
+        Some(&mut self.world.physics.bases.live.get_mut(&home)?.stores)
     }
 
     /// Production follows the final claim and construction decisions. The
@@ -213,6 +226,8 @@ impl SurfaceSortieState {
             construction.advance(self, dt);
             self.construction = Some(construction);
             self.produce_base_resources(dt);
+            self.heal_base_occupants(dt);
+            self.update_tank_production();
         } else if self.match_outcome().is_none() {
             self.update_base_sites(|_, _| {});
         }
@@ -255,8 +270,17 @@ impl Construction {
                 }
                 continue;
             };
+            if previous == owner
+                && owner.is_some()
+                && !base.scaffold
+                && base.support == Support::Usable
+                && let Some(search) = &mut history.tank_search
+            {
+                search.retry_in = search.retry_in.saturating_sub(dt);
+            }
             let change = if previous != owner {
                 // Never count the neutral interval ending in a claim.
+                state.world.change_build_owner(base, owner);
                 BaseChange::Ownership { previous }
             } else if owner.is_some() && base.scaffold && base.support == Support::Usable {
                 let p = &mut state.world.physics;

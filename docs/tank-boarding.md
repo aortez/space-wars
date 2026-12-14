@@ -1,6 +1,6 @@
 # Boarding a pilot's own tank
 
-A pilot on foot can board a tank of its own side and get out of it again
+A pilot on foot can board a finished tank of its own side and get out of it again
 ([#250](https://github.com/aortez/space-wars/issues/250)). In the
 `spacewars-tank-control` lab, each pilot starts aboard a ship a short
 walk from a friendly tank. Land, get out, walk to its hatch and board.
@@ -12,7 +12,8 @@ The lab, Scorched Earth and Clock use the same 3.7 m chassis,
 [drawing](scorched-earth.md#sprung-wheel-comparison). The spokes show how
 fast the wheels turn, even when the tank slips on loose dirt.
 
-Outpost production (#233) will supply friendly tanks in ordinary matches.
+In an ordinary match, [your outpost builds a tank](spacewars-match.md#let-your-base-build-a-tank)
+from local stores. Wait until assembly finishes before boarding.
 The government's garrison tank fights for no player, so no pilot can board it.
 
 ## What a pilot occupies
@@ -31,9 +32,10 @@ its guard plans nothing for it, and it can't be taken out of the world.
 
 ## Player rule
 
-**Which press boards what.** B or X on foot boards the nearest of the pilot's
-ship entrances and its own tanks' hatches that the pilot stands within reach
-of. A hatch reaches 2 units from the floor beside it, and a ship's entrance 3.
+**Which press boards what.** Press B on the pad, X for P1 or Num 2 for
+P2. On foot, the pilot boards at the nearest reachable entrance to its
+ship or hatch on one of its own tanks. A hatch reaches 2 units from
+the floor beside it, and a ship's entrance 3.
 A hatch with no floor beside it can't be boarded at. A tank resting on its end
 on level ground has floor at neither hatch, so a pilot can get out of it but
 not board it. If the pilot stands within reach of none, the press goes to the
@@ -41,8 +43,9 @@ one it is nearest to reaching. Of two as near, the ship comes first, then the
 tank with the lower id.
 
 The HUD shows "At your tank's hatch" where the press would board a tank or ask
-it to wait. Where the press goes to the ship instead, the HUD shows "At your
-hatch" within reach of the hatch the pilot gets out at, if the ship is landed.
+it to wait. Where the press goes to the landed ship, the HUD shows
+"At your hatch" at either usable entrance. It asks a moving pilot to
+stand still, then shows the board button as soon as the pilot settles.
 A planet's claim or an outpost's capture shows ahead of either.
 
 **Which tanks.** A pilot may board a tank that is live, fights for its side,
@@ -108,7 +111,10 @@ moving"). It can't get out in a step in which the ground changed, nor when every
 way out is blocked ("Exit blocked"). A way out is blocked by anything in the
 space a pilot's body needs there, and by another pilot on foot standing within
 about a pilot's height of it. The pilot gets out moving as the ground there
-does, with the health and jetpack charge it had.
+does, with the health and jetpack charge it had. A refused press on
+changing ground shows "Exit blocked" until you release the button. The
+prompt then follows the current motion and clearance, so you can retry
+as soon as the way is clear.
 
 **Losing the tank.** A living pilot leaves the destroyed tank on foot with
 the same health and jetpack charge. The pilot takes the hull's spin and the
@@ -126,8 +132,10 @@ same limits on time and distance since the last ground contact.
 
 **Losing the ship.** A parked ship destroyed while its pilot rides a tank is
 lost as it would be with the pilot on foot. It leaves no pod. The driver keeps
-control of the tank. A free rebuild still requires the pilot to get out and
-stand on owned ground. If the ship survives, the pilot can board it as usual.
+control of the tank. At a safe stop the prompt shows "Parked ship lost"
+or "Parked pod lost" and the exit button. A free rebuild still requires
+the pilot to get out and stand on owned ground. If the ship survives,
+the pilot can board it as usual.
 
 After every transfer, and after losing a tank, the controls must return to
 neutral before the new context takes them, as for the ship.
@@ -155,11 +163,13 @@ each: three short rays at each hatch, and a clearance test for each floor they
 find. A forced release can also test up to ten places over the hull and nine
 within the crew compartment.
 
-## Until later issues
+## During construction
 
-- **[#233](https://github.com/aortez/space-wars/issues/233):** its chain builds
-  tanks. Until then there are no unfinished tanks to refuse, and a destroyed
-  tank leaves debris rather than a tank, so no press boards it.
+A [tank under construction](spacewars-terrain.md#physical-tank-assembly-247)
+has no usable hatch. It stays out of the pilot’s transfer choices and the
+bots’ boarding observations, even when it is stationary and belongs to that
+pilot. The ordinary boarding rule starts when the tank is finished. A
+destroyed tank leaves only debris.
 
 ## Player bots
 
@@ -180,7 +190,7 @@ Both bots use the same scripted ground decisions. The learned flight stack
 flies transfer and climb legs only. This short trip exercises the handoff
 without a flight leg. Choosing targets, firing from the tank and training a
 tank policy are future work. In ordinary matches the bots still plan their
-usual missions. Outpost production in #233 will supply player tanks.
+usual missions and leave their outpost tanks on guard.
 
 `MissionObservationV1.tanks` records who holds each seat. A braking request
 leaves the pilot on foot. Once the pilot boards, the opponent and combat
@@ -207,6 +217,79 @@ mixed human and bot game, the client test is
 - `scenarios/spacewars/src/surface_sortie/tank_control.rs` applies the riding
   pilot's input and sets up the two-seat lab.
 - `scenarios/spacewars/src/surface_sortie/hud.rs`: the prompts.
+
+## Normal match checks
+
+[#236](https://github.com/aortez/space-wars/issues/236) follows both
+human seats through the regular `spacewars` launcher on seed 7. Each pilot
+lands on a different moving planet, gets out and claims it. Each base
+takes 50 minerals and 25 energy from local income. Both tanks are on
+guard by tick 6,477 with loose dirt enabled. Both trips use the ordinary
+vehicle placements and construction times.
+
+P1 starts nearer the ship entrance and walks toward the tank. P2 starts
+nearer the tank hatch. Both board, drive, try to get out while moving,
+brake, aim and fire. After they get out the guards take over. The pilots
+jump back over them as the shots throw dirt, then board their original
+ships. Each has the same identity and health after four transfers. Each
+outpost still has the receipt for that same tank.
+
+The keyboard trip uses round dirt. The assigned gamepads use angular dirt
+and disconnect while coasting. Reconnecting with drive, fire and exit
+held keeps the brakes on until a neutral sample. The client checks both
+cameras, the prompts, pause and restart. The HUD test takes pictures at
+1024 × 768, 800 × 480 and 480 × 800 at both raster scales, and compares
+the raster and vector frame descriptions. The live simulation worker
+also runs the default match with loose dirt off, P1 on keys and P2 on
+a pad. They board at different times and resume after a pause with
+one driving and the other panning.
+
+A separate test applies lethal damage to P1's occupied tank and P2's
+parked ship in the same step after both guards enter service. It checks
+the surviving pilot bodies, health, protection deadline, opposing forces
+and production slots. P2 drives on, gets out and leaves the guard at
+its new post. The [access tests](#verification) cover the later return
+to danger and free ship replacement.
+
+### Workstation timing
+
+The paired probe copies the match at the hatches. In one copy both
+pilots stay on foot beside the guards. In the other they board, brake
+for the first sample, then drive, aim, fire once each and brake again
+in the second. After 60 warmup steps each sample covers 600 steps.
+The copies alternate which goes first on each tick. The table gives
+median / 95th percentile in microseconds, taking the median of each
+statistic over ten pairs on a Ryzen 7 9800X3D, Rust 1.89.0, `ci` profile.
+Views include both 512 × 768 world frames, minimaps and HUD readouts.
+Pixel rendering, display and bot planning are excluded.
+
+| Period | Work | On foot with guards | In the tanks |
+| --- | --- | ---: | ---: |
+| Stopped | Step | 431 / 468 | 395 / 433 |
+| Stopped | Step and views | 649 / 700 | 570 / 620 |
+| Drive and fire | Step | 443 / 481 | 463 / 1,230 |
+| Drive and fire | Step and views | 660 / 709 | 633 / 1,421 |
+
+Boarding reduced the world from 20 bodies and 130 colliders to 18 and
+128. With two shots and loose dirt, the second sample peaked at 109
+bodies, 219 colliders and six joints. The three tanks together reached
+12 route queries, two barrel casts and 61 contact traversal steps in
+their busiest ticks. No route exhausted its spatial budget. These
+counters cover tank control, separate from [hatch checks](#pause-restart-and-clones).
+Pi timing is deferred while the devices are busy.
+
+These commands repeat the visits and the paired probe on the workstation.
+
+```sh
+export RUST_MIN_STACK=16777216
+SPACEWARS_HUD_ARTIFACTS=/tmp/spacewars-boarding cargo +1.89.0 test \
+  --locked --profile ci -p engine-client --bin engine-client -- \
+  hud_visual_fixture_captures_production_ui_at_device_sizes \
+  two_gamepads_drive_their_outposts_tanks the_live_match_maps_the_keyboard \
+  --test-threads=1
+cargo +1.89.0 test --locked --profile ci -p scenario-spacewars --lib \
+  bases::rollout::tanks::boarding -- --include-ignored --nocapture --test-threads=1
+```
 
 ## Verification
 

@@ -1,13 +1,16 @@
 # Picade late-match physics investigation
 
 The latest work, for #194 and #883, runs the match's updates on a simulation
-worker and lightens the pictures that the UI thread draws. On
-`sw-picade.local` the worker roughly halved the gaps over 50 ms and all but
-ended those over 100 ms. With lighter pictures, a bot match ran at 49 frames a
-second, against 45–46 with the worker alone and 44 without it. Drawing is
-still the UI thread's limit, and the bots' ground surveys still hold back
-pictures in a 15-update rhythm. See "Simulation worker for the match —
-December 5" and "Lighter pictures on the UI thread — December 6" at the end.
+worker, lightens the pictures that the UI thread draws, keeps the worker's
+updates in step with the screen and has the bots sense each update ahead of
+it. On `sw-picade.local` the worker roughly halved the gaps over 50 ms and all
+but ended those over 100 ms. With lighter pictures, a bot match ran at 49
+frames a second, against 45–46 with the worker alone and 44 without it. On the
+cabinet's later test stack, seed 271828 ran at 57.2 frames a second with the
+worker in step with the screen, and at 58.5 with the bots sensing ahead, when
+2.5% of the refreshes showed no new picture. Half of those now follow slow UI
+frames. See the sections from "Simulation worker for the match — December 5"
+on, at the end.
 
 The October follow-up shares compound thickness across the complete physics
 step, saving a further 27.6% and 20.4% of physics time in the same two retained
@@ -1007,3 +1010,164 @@ The match's status lines `match_worker_display_locked`,
 `match_worker_take_period_us` report the alignment, and
 `tools/match-live-summary.py` and `tools/match-frame-trace.py` read the runs as
 before.
+
+## The bots' sensing ahead of each update — December 11
+
+For #883. With the worker in step with the screen, about three quarters of the
+refreshes without a new picture still followed light UI frames, and 96–99% of
+those fell in two 50 ms windows of the bots' 250 ms survey cycle. An update ran
+both bots' sensing and planning before it stepped the world, so on a survey
+tick its picture came out only after the survey. In a traced match on
+December 6, a bot's navigation survey took 8.6 ms at the median and 11.5 ms at
+the 90th percentile, and the rest of that update 5.1 ms.
+
+Sensing for an update reads only what the last update left, and nothing
+changes that between updates. The worker now lets the bots sense the next
+update as soon as it has published a picture and applied any request made
+meanwhile, in the time it would otherwise wait for the next update
+(`Simulation::prepare`). The update then only steps the world and builds its
+picture. The match plays exactly as before. A picture built between updates
+keeps the bots' HUD labels from before the sensing, and a description made
+between updates shows their planners after it.
+
+### Method
+
+Two Yocto builds: the build of the section above with the in-place deposit
+refresh (#943) and the moved relocation preview (#945), and that build with
+this change. Each run was one whole bot match of seed 271828 on
+`sw-picade.local` as on December 6, the two builds alternating two minutes
+apart, at 70.1–74.5 °C and the cabinet's `up_threshold` of 95. All four runs
+ended on tick 27,103 with Player 1's win and the same physics counts, and
+their final screenshots are identical to the pixel. The runs are kept on the
+owner's workstation, in `match-worker-20261205`.
+
+On a workstation, two whole bot matches with the cabinet's settings played the
+same with the bots sensing ahead and sensing in the update, compared every
+3,000 ticks by a fingerprint of the match's observation and both bots'
+telemetry: seed 987654321 to its end on tick 31,502 and seed
+12616578969279246616 to the time limit on tick 54,000.
+
+### Results
+
+| Sensing | Frames a second | Refreshes without a new picture | Flips on the next refresh | UI thread | Whole process |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| In the update | 57.2, 57.3 | 4.7%, 4.3% | 95.2%, 95.7% | 70% | 116% |
+| Ahead | 58.6, 58.5 | 2.5%, 2.6% | 97.5%, 97.5% | 72% | 118% |
+
+| Ticks | Without a new picture, in the update | Without a new picture, ahead |
+| --- | ---: | ---: |
+| Under 9,000 | 4.7%, 4.2% | 3.7%, 3.8% |
+| 9,000–18,000 | 4.4%, 4.3% | 2.9%, 3.1% |
+| 18,000–27,000 | 4.9%, 4.3% | 1.0%, 0.8% |
+
+- The refreshes missed after light UI frames fell from 1,521 to 548 over each
+  pair of runs. Those after heavy frames, over 16 ms, stayed at 544 and 555,
+  and are now half of what remains.
+- The survey rhythm has nearly gone. The traces with four or more of the
+  worker's gaps after light UI frames fell from 96, which held 747 such gaps,
+  to 5, which held 28.
+- The worker stayed in step with the screen in 94–95% of the status samples
+  after the first minute, with a phase error of about 29 µs. The share of
+  stray takes fell from about 5% to 2%.
+- The UI thread was busy 72% of the time against 70%, showing more pictures.
+  The worker's share stayed at 38–39%: its work moved, but didn't grow.
+
+### Limits
+
+- One seed on one cabinet. The Pi 5 and the desktop were not measured.
+- A sensing longer than about 20 ms can still hold the next picture past its
+  take. A bot's slowest sensor reading took about 11 ms in these runs.
+- The early match improved least.
+
+### Reproduction
+
+As for December 6, with this build's `engine-client` copied beside the other
+and named as `CLIENT`. The workstation comparison came from a temporary test
+that is not kept in the repository.
+
+## Cached terrain projected only when read — December 12
+
+For #883. With the bots sensing ahead, half of the refreshes without a new
+picture followed UI frames of 16 ms or more. Most of those frames come where
+the bots' views zoom out and show the most terrain: in seed 271828's match,
+under tick 3,000 and from tick 12,200 to 15,400. There 10–19% of the UI
+thread's frames took 16 ms or more, against 0.5–1.0% in the rest of the match,
+and projecting the scene took 2.4–2.6 ms of each. The cached terrain is 97–99%
+of such a picture's primitives. The GPU scene's plan projected every chunk's
+points and then checked the chunk against its hint, but the renderer draws a
+chunk that hits its cache exactly from the cache and never reads those points.
+
+The plan now makes those checks before it projects a layer. A chunk whose
+points and styles are bit for bit its hint's gets no draws, and the renderer
+makes them from the hint only when it reads them: on a cache miss and for a
+zoom's fallback pieces. The pictures are exactly the same. The
+[GPU renderer notes](gpu-renderer-prototype.md#projecting-cached-groups-only-when-read)
+describe the plan, and `spacewars-cli host gpu-plan prepared` selects the
+previous one in a running client.
+
+### Method
+
+Two Yocto builds: the sensing-ahead build of the section above, and that build
+with this change. Each run was one whole bot match of seed 271828 on
+`sw-picade.local` as on December 11, the two builds alternating two minutes
+apart, at 68.7–73.5 °C and the cabinet's `up_threshold` of 95. All four runs
+ended on tick 27,103 with Player 1's win and the same physics counts. Three of
+their final screenshots are identical to the pixel, and to those of
+December 11. The fourth, from a run without this change, differs from them in
+24 pixels of the "Player 1 wins" banners, as a run of an older build did on
+December 6. The runs are kept on the owner's workstation, in
+`match-worker-20261205`.
+
+On a workstation, the release build's prepared and lazy plans took turns on
+seed 271828's pictures at eight ticks from 300 to 3,000, with the cabinet's
+settings.
+
+### Results
+
+| Plan | Frames a second | Refreshes without a new picture | Flips on the next refresh | UI thread | Whole process |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Prepared | 58.7, 58.6 | 2.4%, 2.4% | 97.6%, 97.7% | 72% | 118–119% |
+| Lazy | 59.1, 59.0 | 1.7%, 1.6% | 98.3%, 98.4% | 69% | 115–116% |
+
+| Ticks | UI frames of 16 ms or more, prepared | UI frames of 16 ms or more, lazy | Projection, prepared | Projection, lazy |
+| --- | ---: | ---: | ---: | ---: |
+| Under 3,000 | 18.7%, 17.0% | 12.8%, 11.5% | 2.62, 2.56 ms | 1.13, 1.12 ms |
+| 3,000–12,200 | 1.0%, 1.0% | 0.6%, 0.6% | 1.26, 1.33 ms | 0.65, 0.64 ms |
+| 12,200–15,400 | 11.8%, 10.1% | 4.2%, 3.9% | 2.45, 2.40 ms | 1.16, 1.16 ms |
+| 15,400–27,103 | 0.5%, 0.5% | 0.2%, 0.5% | 0.85, 0.82 ms | 0.46, 0.46 ms |
+
+- Projecting the scene took 45–56% less time throughout: 1.46 ms less a frame
+  under tick 3,000, and 1.26 ms less from 12,200 to 15,400. On the
+  workstation, the lazy plan took 56–61% less time than the prepared plan at
+  every tick, 0.103 against 0.264 ms at tick 900, which predicted about 1.6 ms.
+- The UI thread's CPU time a frame fell by 1.14 and 0.97 ms in those two
+  stretches, and by 0.3–0.5 ms elsewhere: its other stages took 0–10% longer.
+  With less to do, the CPU held its top clock in 37–42% of the readings,
+  against 43–44%, and the text drawing, which this change doesn't touch, took
+  3–9% longer.
+- The scene's encoding now also makes the draws that the plan no longer makes.
+  While the views zoom in, the renderer draws thousands of polygons a frame
+  from their draws rather than their zoom templates. In the frames with 1,500
+  or more such polygons, 2,700 on average, encoding took 13.7–14.3 ms against
+  12.1–12.3 ms, though the whole frame took 25.3–26.0 ms against
+  27.3–27.4 ms.
+- In the traces, the UI frames of 16 ms or more fell from 1,582 to 887 over
+  each pair of runs, and the refreshes missed after them from 495 to 303.
+  Those missed after lighter frames fell from 543 to 413.
+- The worker stayed in step with the screen in 98% of the status samples after
+  the first minute, against 95–96%.
+- Under tick 3,000, 11–13% of the UI thread's frames still take 16 ms or more.
+  Encoding the scene, 4.4–4.5 ms a frame there, is now its largest stage.
+
+### Limits
+
+- One seed on one cabinet. The Pi 5 and the desktop were not measured.
+- The plan still checks every placed chunk's points and styles against its
+  hint. On the workstation that is 38% of the prepared plan's time, and nearly
+  all of the lazy plan's.
+
+### Reproduction
+
+As for December 11, with this build's `engine-client` copied beside the other
+and named as `CLIENT`. The workstation timing came from a temporary test that
+is not kept in the repository.

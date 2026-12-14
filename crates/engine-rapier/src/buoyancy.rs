@@ -1,5 +1,5 @@
 //! Opt-in pool -> body forces, with explicit restricted box-displacement feedback.
-//! This first adapter owns one centered box/circle collider per dynamic body.
+//! A body owns a centered box or circle, or lends its spaceling capsule for one step.
 use crate::world::{
     BodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec, PhysicsId,
     PhysicsWorld,
@@ -196,6 +196,31 @@ impl BuoyantBody {
         config: BuoyancyConfig,
         dt: f64,
     ) -> Option<BuoyancyReport> {
+        Self::apply_hull_forces(world, self.body, &self.hull, water.pools(), config, dt)
+    }
+
+    /// Apply the same lift and drag to an existing spaceling. Its spec and
+    /// collider always agree, including after a change of walking pace.
+    pub fn apply_spaceling_forces(
+        world: &mut PhysicsWorld,
+        spaceling: &crate::spaceling::SpacelingAssembly,
+        pools: &[engine_water::Pool],
+        config: BuoyancyConfig,
+        dt: f64,
+    ) -> Option<BuoyancyReport> {
+        let spec = spaceling.spec();
+        let hull = WaterHull::capsule(spec.half_segment, spec.radius).ok()?;
+        Self::apply_hull_forces(world, spaceling.body(), &hull, pools, config, dt)
+    }
+
+    fn apply_hull_forces(
+        world: &mut PhysicsWorld,
+        body: BodyId,
+        hull: &WaterHull,
+        pools: &[engine_water::Pool],
+        config: BuoyancyConfig,
+        dt: f64,
+    ) -> Option<BuoyancyReport> {
         let gravity = world.gravity();
         if !dt.is_finite()
             || dt <= 0.0
@@ -209,26 +234,25 @@ impl BuoyantBody {
         {
             return None;
         }
-        let motion = world.motion(self.body)?;
-        let center = world.center_of_mass(self.body)?;
-        let mass = world.body_mass(self.body)? as f64;
-        let inertia = world.dynamic_body_inertia(self.body)? as f64;
+        let motion = world.motion(body)?;
+        let center = world.center_of_mass(body)?;
+        let mass = world.body_mass(body)? as f64;
+        let inertia = world.dynamic_body_inertia(body)? as f64;
         if mass <= 0.0 || inertia <= 0.0 {
             return None;
         }
-        let m = self
-            .hull
-            .measure(water, motion.position, motion.angle, center)
+        let m = hull
+            .measure_pools(pools, motion.position, motion.angle, center)
             .ok()?;
         // Overlapping water regions are not meaningful pressure layers. Reject
         // obvious double-counting, rather than applying more than full lift.
-        if m.area > self.hull.area() * (1.0 + 1.0e-6) {
+        if m.area > hull.area() * (1.0 + 1.0e-6) {
             return None;
         }
         if m.area <= 1.0e-10 {
             return Some(BuoyancyReport::default());
         }
-        let fraction = (m.area / self.hull.area()).clamp(0.0, 1.0);
+        let fraction = (m.area / hull.area()).clamp(0.0, 1.0);
         let k = config.density as f64 * config.drag as f64 * dt;
         // The coupled translation/rotation block's trace bounds the eigenvalues
         // of the mass-weighted drag matrix (the other translation mode is A/m).
@@ -249,8 +273,8 @@ impl BuoyantBody {
         if !force.x.is_finite() || !force.y.is_finite() || !torque.is_finite() {
             return None;
         }
-        world.apply_force(self.body, force, true);
-        world.apply_torque(self.body, torque, true);
+        world.apply_force(body, force, true);
+        world.apply_torque(body, torque, true);
         Some(BuoyancyReport {
             submerged_area: m.area,
             submerged_fraction: fraction,

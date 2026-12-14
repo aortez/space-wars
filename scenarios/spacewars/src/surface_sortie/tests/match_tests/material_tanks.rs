@@ -18,15 +18,15 @@ const FIRST_SEAT: Allegiance = Allegiance::Player(PlayerId::PLAYER_1);
 /// target, 200 units over the first planet with gravity off, and seat 0's
 /// ship 40 units off, facing it. Seat 1's ship waits behind the attack.
 fn fixture() -> (SurfaceSortieState, TankId) {
-    fixture_for(GOVERNMENT)
+    fixture_for(GOVERNMENT, 40.0)
 }
 
-fn fixture_for(side: Allegiance) -> (SurfaceSortieState, TankId) {
+fn fixture_for(side: Allegiance, distance: f32) -> (SurfaceSortieState, TankId) {
     let mut state = round();
     weightless(&mut state);
     let center = state.world.planets[0].position + Vec2::Y * 200.0;
     let shooter = &mut state.world.ships[0];
-    shooter.position = center - Vec2::X * 40.0 - SHIP_PIVOT;
+    shooter.position = center - Vec2::X * distance - SHIP_PIVOT;
     shooter.velocity = Vec2::ZERO;
     shooter.omega = 0.0;
     shooter.direction = Vec2::X;
@@ -102,7 +102,7 @@ fn launch_round(state: &mut SurfaceSortieState, owner: Option<usize>) {
 
 #[test]
 fn the_round_and_blast_that_break_the_tank_only_charge_its_armor() {
-    let (mut state, tank) = fixture_for(Allegiance::Player(PlayerId::PLAYER_2));
+    let (mut state, tank) = fixture_for(Allegiance::Player(PlayerId::PLAYER_2), 40.0);
     let pilot = &mut state.pilots[1];
     let id = pilot.id;
     let physics = &mut state.world.physics;
@@ -282,12 +282,17 @@ fn a_blast_charges_a_tank_beside_it_as_a_round_and_names_the_seat_that_fired() {
     assert_eq!(last.tick, state.world.tick);
 }
 
-/// From 40 units off, the laser fails a tank in 6.05 seconds, sooner than the
-/// 13.87 it takes to fail a ship's hull. A round's work grows with the depth
-/// of plate behind the face it strikes, and a beam's does not.
+/// Check the stationary comparison and the distance a bot holds off a guard.
+/// A round's work grows with the depth of plate behind the face it strikes,
+/// and a beam's does not.
 #[test]
 fn the_laser_fails_a_tank_and_names_the_seat_that_fired() {
-    let (mut state, tank) = fixture();
+    check_laser_loss(40.0, 6.05);
+    check_laser_loss(160.0, 14.67);
+}
+
+fn check_laser_loss(distance: f32, expected_seconds: f32) {
+    let (mut state, tank) = fixture_for(GOVERNMENT, distance);
     let start = state.world.tick;
     while health(&state, tank) > 0.0 {
         assert!(state.world.tick - start < 60 * 60, "the tank must fail");
@@ -306,7 +311,10 @@ fn the_laser_fails_a_tank_and_names_the_seat_that_fired() {
         );
     }
     let seconds = (state.world.tick - start) as f32 / 60.0;
-    assert!((seconds - 6.05).abs() < 0.05, "{seconds}");
+    assert!(
+        (seconds - expected_seconds).abs() < 0.05,
+        "{distance} m: {seconds} s"
+    );
     let last = last_damage(&state, tank).unwrap();
     assert_eq!(last.cause, TankDamageCause::Laser);
     assert_eq!(last.source, Some(FIRST_SEAT));
@@ -357,6 +365,7 @@ fn a_failed_tank_leaves_once_as_wreckage_that_keeps_its_motion_and_the_round_goe
     }
     let loss = TankLoss {
         id: tank,
+        phase: crate::tanks::TankPhase::Operational { built_at: None },
         allegiance: GOVERNMENT,
         damage: hit,
         chassis: Some(motions[0]),

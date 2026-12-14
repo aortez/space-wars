@@ -53,9 +53,15 @@ impl SurfaceSortieState {
     }
 
     pub(super) fn pilot_support_planet(&self, player: usize) -> Option<usize> {
-        let support = self.spaceling_snapshot(player)?.support?;
-        physics::planet_surface_support_index(support.collider)
+        self.pilot_surface_planet(self.spaceling_snapshot(player)?)
+    }
+
+    pub(super) fn pilot_surface_planet(&self, snapshot: SpacelingSnapshot) -> Option<usize> {
+        snapshot
+            .support
+            .and_then(|s| physics::planet_surface_support_index(s.collider))
             .filter(|&index| index < self.world.planets.len())
+            .or_else(|| self.supporting_base_planet(snapshot))
     }
 
     pub(super) fn motion_planet_index(&self, player: usize) -> usize {

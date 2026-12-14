@@ -272,6 +272,7 @@ fn a_pilot_goes_from_its_ship_to_its_tank_and_back_as_one_spaceling() {
     transfer(&mut state, TransferResult::ExitBlocked);
     assert_eq!(state.player_hud(0).prompt.unwrap().title, "Exit blocked");
     wait(&mut state, 1);
+    assert_eq!(state.player_hud(0).prompt.unwrap().title, "In your tank");
     assert!(state.tank_hatches(tank, None).unwrap().1[0].is_none());
     transfer(&mut state, TransferResult::Exited);
     assert!(out_of(&state, 0, tank).x < 0.0);

@@ -32,6 +32,28 @@ cargo run -p engine-client -- --rom /path/to/game.nes
 `--scenario`. A direct launch still uses the normal pause, restart, audio, and
 return-to-launcher lifecycle.
 
+## Play at two stations
+
+1. Put the same two-player cartridge in both libraries and connect the two
+   devices in [App Settings → Stations](stations.md). The station that
+   accepts the connection is Player 1.
+2. On both devices open **NES Library → Settings**, choose the cartridge,
+   and change **Play with** from **Local** to the other station’s name.
+3. Choose **Start Game** on both within a minute. The game starts from
+   reset after the cartridge and connection checks. Use each station’s
+   Player 1 controls. Select two-player mode in the game itself.
+
+The library cannot tell which games support two players. Each player needs
+a local copy. The connection checks the cartridge contents, so the names
+can differ. There is no spectator mode or joining a game in progress.
+
+Opening host controls with Start and Select together, or pressing Esc,
+pauses play at both stations. Resume at the station that paused. If both
+paused, both must resume. Start alone goes to the cartridge. A brief
+network interruption makes both games wait. After a timeout or departure,
+restart for local play or return to the launcher to start a fresh match.
+See [network test results](nes-validation.md#two-station-play).
+
 ## Sync cartridges to the kiosk
 
 The repository reserves `data/` for local runtime data and ignores the entire

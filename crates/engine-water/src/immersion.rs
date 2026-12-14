@@ -71,6 +71,35 @@ impl WaterHull {
         Ok(hull)
     }
 
+    /// A vertical capsule for sampling pressure and drag on a swimmer.
+    /// Two semicircles joined at their tangents, weighted to the exact
+    /// area of the straight section and both caps together.
+    pub fn capsule(half_segment: f32, radius: f32) -> Result<Self, WaterError> {
+        if ![half_segment, radius]
+            .iter()
+            .all(|v| (0.001..=1000.0).contains(v))
+        {
+            return Err(WaterError::InvalidGeometry);
+        }
+        let (h, r) = (f64::from(half_segment), f64::from(radius));
+        let mut points = [[0.; 2]; SIDES];
+        let half = SIDES / 2;
+        for i in 0..half {
+            let angle = std::f64::consts::PI * i as f64 / (half - 1) as f64;
+            let (sin, cos) = angle.sin_cos();
+            points[i] = [r * cos, h + r * sin];
+            points[i + half] = [-r * cos, -h - r * sin];
+        }
+        let area = 4. * r * h + std::f64::consts::PI * r * r;
+        Ok(Self {
+            points,
+            len: SIDES,
+            circle: false,
+            area,
+            weight: area / moments(&points).area,
+        })
+    }
+
     pub fn area(&self) -> f64 {
         self.area
     }
@@ -84,6 +113,18 @@ impl WaterHull {
     pub fn measure(
         &self,
         water: &WaterWorld,
+        position: Vec2,
+        angle: f32,
+        center: Vec2,
+    ) -> Result<Immersion, WaterError> {
+        self.measure_pools(water.pools(), position, angle, center)
+    }
+
+    /// Measure just the pools the body can enter. A world can also hold
+    /// water on separate surfaces, such as runoff on the clock face.
+    pub fn measure_pools(
+        &self,
+        pools: &[crate::Pool],
         position: Vec2,
         angle: f32,
         center: Vec2,
@@ -111,7 +152,7 @@ impl WaterHull {
             right = right.max(dest[0] + center.x as f64);
         }
         let mut result = Immersion::default();
-        for pool in water.pools() {
+        for pool in pools {
             for column in pool.columns_in_range(left, right) {
                 if column.volume <= 0.0 {
                     continue;

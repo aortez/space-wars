@@ -141,16 +141,24 @@ impl Mesh {
                 output,
             )
         };
-        for (part, draw) in self.parts.iter().zip(draws) {
+        for (index, part) in self
+            .parts
+            .iter()
+            .enumerate()
+            .take(placement.draw_count(draws))
+        {
+            let (fill_style, stroke_style) = placement.styles(index, draws);
             let mut fallback = false;
+            let mut projected = None;
             for (piece, fill) in [(&part.fill, true), (&part.stroke, false)] {
-                if (fill && draw.fill.is_none()) || (!fill && draw.stroke.is_none()) {
+                if (fill && fill_style.is_none()) || (!fill && stroke_style.is_none()) {
                     continue;
                 }
                 if placement.scale < piece.minimum_scale {
                     if let Some(range) = pending.take() {
                         flush(&range, frame, output)?;
                     }
+                    let draw = placement.draw(index, draws, &mut projected)?;
                     output.append_draw_with_styles(
                         draw,
                         if fill { draw.fill } else { None },
@@ -244,16 +252,20 @@ impl Mesh {
         let (s, c) = placement.angle.sin_cos();
         let mut counts = Counts::default();
         let mut pending: Option<Piece> = None;
-        for (part_index, (part, draw)) in self.parts.iter().zip(draws).enumerate() {
+        let parts = self.parts.iter().enumerate();
+        for (part_index, part) in parts.take(placement.draw_count(draws)) {
+            let (fill_style, stroke_style) = placement.styles(part_index, draws);
             let mut fallback = false;
+            let mut projected = None;
             for (piece, fill) in [(&part.fill, true), (&part.stroke, false)] {
-                if (fill && draw.fill.is_none()) || (!fill && draw.stroke.is_none()) {
+                if (fill && fill_style.is_none()) || (!fill && stroke_style.is_none()) {
                     continue;
                 }
                 if placement.scale < piece.minimum_scale {
                     if let Some(range) = pending.take() {
                         self.expand::<PROFILE>(&range, placement, (s, c), output, profile)?;
                     }
+                    let draw = placement.draw(part_index, draws, &mut projected)?;
                     if !fill
                         && output.stroke_culling != super::stroke_culling::Control::Off
                         && let Some(clip) = clip
@@ -900,6 +912,7 @@ mod tests {
             scale: 1.,
             angle: 0.,
             translation: RenderPoint::ZERO,
+            unprojected: None,
         };
         let draws: Vec<_> = polygons
             .iter()
@@ -1029,6 +1042,7 @@ mod tests {
             scale: 1.,
             angle: 0.,
             translation: RenderPoint::ZERO,
+            unprojected: None,
         };
         let draws: Vec<_> = polygons
             .iter()
