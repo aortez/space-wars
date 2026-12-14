@@ -29,6 +29,10 @@ pub use motion_trace::{
 
 pub(super) const FRAGMENT_ID_BASE: u64 = 1 << 50;
 const ROCK: MaterialId = MaterialId(1);
+const SURFACE_ROCK: Material = Material {
+    id: ROCK,
+    hardness: 100,
+};
 const ORE: MaterialId = MaterialId(2);
 const CANNON_WORK: u8 = 160;
 const CANNON_RADIUS: u32 = 6;
@@ -311,10 +315,7 @@ fn generate_field(radius: f32, seed: u64) -> Result<Terrain, TerrainError> {
         (r * 2 + 1) as u32,
         1.0,
         vec![
-            Material {
-                id: ROCK,
-                hardness: 100,
-            },
+            SURFACE_ROCK,
             Material {
                 id: ORE,
                 hardness: 180,
@@ -339,6 +340,44 @@ fn generate_field(radius: f32, seed: u64) -> Result<Terrain, TerrainError> {
             }
         },
     )
+}
+
+/// A loose block made of the same rock as a material planet. Once placed it
+/// participates in exactly the same lifecycle as a detached fragment.
+pub(super) fn place_rock(state: &mut SpacewarsState, motion: BodyMotion) {
+    let terrain =
+        Terrain::generate(2, 1, 1.0, vec![SURFACE_ROCK], |_| ROCK).expect("two rock cells");
+    let piece = engine_terrain::DetachedTerrain {
+        terrain,
+        parent_offset: Vec2::ZERO,
+    };
+    insert_fragment(state, piece, motion, motion.position);
+}
+
+fn insert_fragment(
+    state: &mut SpacewarsState,
+    piece: engine_terrain::DetachedTerrain,
+    motion: BodyMotion,
+    center: Vec2,
+) {
+    state.physics.material_queries_dirty = true;
+    let id = state.terrain.next_fragment;
+    state.terrain.next_fragment = id.checked_add(1).expect("terrain identity exhausted");
+    let fragment = TerrainFragment::insert(
+        &mut state.physics.world,
+        PhysicsId::new(id),
+        piece,
+        motion,
+        center,
+        engine_rapier::terrain::TerrainSpec {
+            surface: state.terrain.surface,
+            colliders: state.terrain.colliders,
+            ..physics::terrain_spec()
+        },
+    )
+    .expect("valid fragment");
+    state.physics.terrain_fragments.insert(id);
+    state.terrain.fragments.insert(id, fragment);
 }
 
 /// Complete every edit against its sampled field before any body is cropped or
@@ -441,24 +480,7 @@ pub(super) fn commit(state: &mut SpacewarsState) {
             });
         }
         for piece in detached {
-            state.physics.material_queries_dirty = true;
-            let id = state.terrain.next_fragment;
-            state.terrain.next_fragment = id.checked_add(1).expect("terrain identity exhausted");
-            let fragment = TerrainFragment::insert(
-                &mut state.physics.world,
-                PhysicsId::new(id),
-                piece,
-                motion,
-                center,
-                engine_rapier::terrain::TerrainSpec {
-                    surface: state.terrain.surface,
-                    colliders: state.terrain.colliders,
-                    ..physics::terrain_spec()
-                },
-            )
-            .expect("valid fragment");
-            state.physics.terrain_fragments.insert(id);
-            state.terrain.fragments.insert(id, fragment);
+            insert_fragment(state, piece, motion, center);
         }
     }
     #[cfg(feature = "ccd-diagnostics")]

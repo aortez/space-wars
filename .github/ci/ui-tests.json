@@ -204,6 +204,10 @@
       "reason": "The full UI run exercises the optional blocked hatch in both renderers. PRs cover the shared launcher in Spaceling Lab and the grip through the surface controls and physics tests."
     },
     {
+      "test": "spaceling_lab::spacewars_return_launch_pause_restart_and_both_renderers",
+      "reason": "The full UI run checks the autonomous return in both renderers. PRs exercise the four trips through the client and the shared recovery task."
+    },
+    {
       "test": "spaceling_lab::surface_expedition_launch_pause_restart_and_both_renderers",
       "reason": "Additional expedition/sortie variant of the shared lifecycle; Spaceling Lab and both two-player expedition settings workflows stay on PRs."
     },

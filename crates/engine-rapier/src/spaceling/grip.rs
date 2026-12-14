@@ -49,6 +49,25 @@ pub struct GripSnapshot {
     pub motion: GripMotion,
 }
 
+/// One reachable point or one actual hold. Object numbers are stable entity
+/// identities, with no access to the physics world.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub enum HandObservation {
+    Reachable {
+        object: u64,
+        point: Vec2,
+    },
+    Holding {
+        object: u64,
+        point: Vec2,
+        side: f32,
+        force: f32,
+        motion: GripMotion,
+    },
+    Lost(GripLoss),
+    Missed,
+}
+
 // Like a spider's foothold, a grip is tied to one instance of a collider.
 // Terrain edits can replace the shape without changing its logical ID.
 #[derive(Clone, Copy)]
@@ -77,6 +96,33 @@ impl Hold {
 impl SpacelingAssembly {
     fn grip_id(&self) -> JointId {
         JointId::new(self.body.entity, JointRole::new(30))
+    }
+
+    /// Pass no targets while queries are unavailable. A live grip and its
+    /// loss remain observable even then.
+    pub fn observe_hand(
+        &self,
+        world: &PhysicsWorld,
+        facing: f32,
+        targets: Option<impl Fn(ColliderId) -> bool>,
+    ) -> Option<HandObservation> {
+        if let Some(grip) = self.grip(world) {
+            return Some(HandObservation::Holding {
+                object: grip.collider.entity.value(),
+                point: grip.point,
+                side: grip.side,
+                force: grip.force,
+                motion: grip.motion,
+            });
+        }
+        if let Some(loss) = self.grip_loss() {
+            return Some(HandObservation::Lost(loss));
+        }
+        let (id, point) = self.grip_target(world, facing, targets?)?;
+        Some(HandObservation::Reachable {
+            object: id.entity.value(),
+            point,
+        })
     }
 
     /// The closest reachable point among the solids this world lets a hand

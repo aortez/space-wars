@@ -31,6 +31,12 @@ impl SurfaceSortieState {
         self.recovery_task_observation_with_query(player, query)
     }
 
+    /// On-foot traversal and return use the current ship's entrances. Skip
+    /// surveying prospective landing sites on every step of the walk.
+    pub fn ground_task_observation(&self, player: usize) -> RecoveryTaskObservationV1 {
+        self.recovery_task_observation_with_query(player, LandingSiteQuery::NotRequested)
+    }
+
     pub fn recovery_task_observation(
         &self,
         player: usize,

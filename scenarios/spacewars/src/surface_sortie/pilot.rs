@@ -151,6 +151,14 @@ impl PilotObservationV1 {
         self.transfer_tank.is_none() && self.transfer == TransferResult::Ready
     }
 
+    /// Doors fixed to the hull, even if neither has anywhere to stand.
+    /// Only `boarding_hatches` measures the clear spots at those doors.
+    pub fn hatch_positions(&self) -> [Vec2; 2] {
+        [0, 1].map(|side| {
+            self.ship.position + hatch_offset(self.ship_form, side).rotate_radians(self.ship.angle)
+        })
+    }
+
     pub fn nearest_boarding_hatch(&self, point: Vec2) -> Option<Vec2> {
         self.boarding_hatches
             .into_iter()

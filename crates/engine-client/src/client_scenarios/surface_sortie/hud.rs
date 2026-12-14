@@ -22,12 +22,21 @@ pub(super) fn frame_for_seats(
     state: &SurfaceSortieState,
     viewport: Viewport,
     seats: &[usize],
+    tour: Option<&super::return_trip::HatchTour>,
 ) -> RenderFrame {
     let players: Vec<_> = seats
         .iter()
         .copied()
         .filter(|&seat| seat < state.player_count())
-        .map(|seat| state.player_hud(seat))
+        .map(|seat| {
+            let mut hud = state.player_hud(seat);
+            if seat == 0
+                && let Some(tour) = tour
+            {
+                tour.describe(&mut hud);
+            }
+            hud
+        })
         .collect();
     compose(&players, state.hud_title().as_deref(), viewport)
 }

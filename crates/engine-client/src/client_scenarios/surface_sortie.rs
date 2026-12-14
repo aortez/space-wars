@@ -21,6 +21,8 @@ use spacewars_ai::{
 };
 
 mod camera;
+mod return_trip;
+pub(super) use return_trip::RETURN_REGISTRATION;
 mod comparison;
 pub(super) use comparison::{
     SURFACE_BLOCKS_REGISTRATION, SURFACE_CONTOUR_REGISTRATION, SURFACE_ROUND_REGISTRATION,
@@ -96,6 +98,7 @@ struct SurfaceSortieClientScenario {
     state: SurfaceSortieState,
     cameras: Vec<camera::PlayerCamera>,
     tank_control_lab: bool,
+    tour: Option<Box<return_trip::HatchTour>>,
 }
 
 pub(super) const TERRAIN_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
@@ -803,6 +806,9 @@ fn create_world(
 
 impl ClientScenario for SurfaceSortieClientScenario {
     fn registration(&self) -> &'static ScenarioRegistration {
+        if self.tour.is_some() {
+            return &RETURN_REGISTRATION;
+        }
         if self.state.is_grip_trial() {
             return &GRIP_REGISTRATION;
         }
@@ -839,6 +845,16 @@ impl ClientScenario for SurfaceSortieClientScenario {
         SurfaceSortieScenario::tick_model()
     }
     fn step(&mut self, actions: &[Action], dt: Duration) -> StepResult {
+        let automatic;
+        let actions = if self.tour.is_some() && !dt.is_zero() {
+            let Some(action) = self.tour_action(actions) else {
+                return StepResult::default();
+            };
+            automatic = [action];
+            &automatic[..]
+        } else {
+            actions
+        };
         let tick = self.state.tick();
         let result = SurfaceSortieScenario::step(&mut self.state, actions, dt);
         // Pause and completed rounds do not advance presentation history.
@@ -873,6 +889,9 @@ impl ClientScenario for SurfaceSortieClientScenario {
     }
     fn runtime_diagnostics(&self) -> String {
         let mut text = String::new();
+        if let Some(tour) = &self.tour {
+            text.push_str(&tour.diagnostics());
+        }
         for player in 0..self.state.player_count() {
             let seat = player + 1;
             let Some(pilot) = self.state.spaceling_snapshot(player) else {
@@ -913,6 +932,7 @@ impl SurfaceSortieClientScenario {
             state,
             cameras,
             tank_control_lab: false,
+            tour: None,
         }
     }
 
@@ -978,11 +998,13 @@ impl SurfaceSortieClientScenario {
         );
         let mut frames = Vec::with_capacity(count * 2 + 1);
         for &player in &visible {
-            let camera = crate::camera_probe::camera(
-                self.cameras[player].displayed(aspect),
-                player,
-                self.state.tick(),
-            );
+            let mut camera = self.cameras[player].displayed(aspect);
+            if self.tour.is_some() && aspect > 0. {
+                // Keep the full log in view when the pilot turns away
+                // from the hatch, even on a narrow portrait display.
+                camera.height = camera.height.max(8. / aspect);
+            }
+            let camera = crate::camera_probe::camera(camera, player, self.state.tick());
             frames.push(match points.as_deref_mut() {
                 Some(points) => SurfaceSortieScenario::player_frame_with_storage(
                     &self.state,
@@ -1007,7 +1029,12 @@ impl SurfaceSortieClientScenario {
                 frames[pane_idx].camera,
             ));
         }
-        frames.push(hud::frame_for_seats(&self.state, viewport, &visible));
+        frames.push(hud::frame_for_seats(
+            &self.state,
+            viewport,
+            &visible,
+            self.tour.as_deref(),
+        ));
         frames
     }
 }

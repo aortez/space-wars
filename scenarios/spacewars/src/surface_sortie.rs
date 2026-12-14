@@ -32,6 +32,7 @@ pub mod flight_sensing;
 pub mod free_flight;
 pub mod garrison;
 mod grip_trial;
+pub use grip_trial::HatchTrial;
 mod ground_diagnostics;
 pub mod ground_navigation;
 pub mod ground_posture;

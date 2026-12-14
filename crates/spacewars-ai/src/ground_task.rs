@@ -18,6 +18,7 @@ use serde::Serialize;
 mod claim;
 mod flag_approach;
 pub use flag_approach::FlagApproach;
+mod hatch;
 mod jetpack;
 mod posture;
 mod rejoin;
@@ -54,6 +55,7 @@ pub enum GroundGoal {
     JetpackLand,
     Settle,
     WaitForShip,
+    ClearHatch,
     Arrived,
     Blocked,
 }
@@ -71,6 +73,7 @@ impl GroundGoal {
             Self::JetpackCross => "jetpack: crossing toward the objective",
             Self::JetpackLand => "jetpack: landing to resume the route",
             Self::Settle => "waiting for stable footing",
+            Self::ClearHatch => "clearing the hatch",
             Self::WaitForShip => "waiting for the assigned ship to land",
             Self::Arrived => "at the ground destination",
             Self::Blocked => "ground route blocked",
@@ -116,6 +119,8 @@ pub struct GroundTelemetry {
     pub claim_target: Option<Vec2>,
     pub return_failure: Option<ShipReturnFailure>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub clearance: Option<engine_rapier::spaceling::clearance::ClearanceStep>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub flag_approach: Option<FlagApproach>,
 }
 #[derive(Debug, Clone)]
@@ -152,6 +157,7 @@ pub struct GroundNavigationTask {
     crawl_origin: Option<Vec2>,
     crawl_step: Option<(u64, u64, CrawlStep)>,
     claim_relocation: claim::ClaimRelocation,
+    hatch: Option<hatch::HatchWork>,
     hatch_missing_since: Option<u64>,
     hatch_unsettled_since: Option<u64>,
     rejoin: Option<rejoin::GroundRejoin>,
@@ -203,6 +209,7 @@ impl GroundNavigationTask {
                 claim_relocations: 0,
                 claim_target: None,
                 return_failure: None,
+                clearance: None,
                 flag_approach: None,
             },
             map: None,
@@ -221,6 +228,7 @@ impl GroundNavigationTask {
             crawl_origin: None,
             crawl_step: None,
             claim_relocation: claim::ClaimRelocation::default(),
+            hatch: None,
             hatch_missing_since: None,
             hatch_unsettled_since: None,
             rejoin: None,
@@ -323,6 +331,8 @@ impl GroundNavigationTask {
         self.hatch_missing_since = None;
         self.hatch_unsettled_since = None;
         self.telemetry.return_failure = None;
+        self.hatch = None;
+        self.telemetry.clearance = None;
         self.claim_relocation = claim::ClaimRelocation::default();
         self.telemetry.claim_target = None;
         self.telemetry.target = None;
@@ -525,6 +535,10 @@ impl GroundNavigationTask {
             self.telemetry.last_progress_tick = p.tick;
         }
         if !p.balanced && p.supported_planet == Some(p.planet.index) {
+            // A knockdown opens the hand. Reassess both doors and what
+            // is still reachable from the place where we get back up.
+            self.hatch = None;
+            self.telemetry.clearance = None;
             if p.tick.saturating_sub(start) > 90 * 60 {
                 self.block("ground traversal exceeded ninety seconds");
                 return action;
@@ -545,6 +559,11 @@ impl GroundNavigationTask {
             self.crawl_step = None;
             self.telemetry.crawl_direction = None;
             self.telemetry.crawl_target = None;
+        }
+        if self.telemetry.destination == GroundDestination::Hatch
+            && let Some(action) = self.clear_hatch(p, actor.position)
+        {
+            return action;
         }
         if !self.update_map(o) {
             return action;
