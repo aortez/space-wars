@@ -180,6 +180,7 @@ pub(crate) struct UiInventoryContext {
     pub(crate) pizza_event_can_trigger: bool,
     pub(crate) pizza_event_status: String,
     pub(crate) nes_cartridge_name: String,
+    pub(crate) nes_peer: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -845,7 +846,16 @@ fn launcher_settings_inventory(context: &UiInventoryContext) -> UiInventory {
                 "launcher.settings.nes.cartridge",
                 &context.nes_cartridge_name,
             );
-            &["launcher.settings.nes.cartridge", "launcher.settings.back"]
+            push_choice(
+                &mut controls,
+                "launcher.settings.nes.peer",
+                &context.nes_peer,
+            );
+            &[
+                "launcher.settings.nes.cartridge",
+                "launcher.settings.nes.peer",
+                "launcher.settings.back",
+            ]
         }
         _ => {
             push_choice(
@@ -1112,6 +1122,7 @@ mod tests {
             pizza_event_can_trigger: false,
             pizza_event_status: String::new(),
             nes_cartridge_name: "Demo Cartridge".into(),
+            nes_peer: "Local".into(),
             ..Default::default()
         }
     }
@@ -1399,7 +1410,7 @@ mod tests {
                 "launcher.settings.expedition.players",
             ),
             ("falling", 2, "launcher.settings.back"),
-            ("nes", 4, "launcher.settings.nes.cartridge"),
+            ("nes", 6, "launcher.settings.nes.cartridge"),
             (
                 "surface-expedition",
                 8,

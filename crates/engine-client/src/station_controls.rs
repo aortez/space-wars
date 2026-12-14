@@ -13,6 +13,13 @@ fn join_id(station: &Station) -> String {
 }
 
 pub(crate) fn publish(window: &MainWindow, view: &View) {
+    let peer = view.nes.as_ref();
+    let connection = peer.map(|p| p.connection.to_string()).unwrap_or_default();
+    if window.get_nes_connection().as_str() != connection {
+        window.set_nes_linked(false);
+        window.set_nes_connection(connection.into());
+    }
+    window.set_nes_peer(peer.map(|p| p.name.as_str()).unwrap_or_default().into());
     let mut rows = Vec::new();
     let mut add = |id: String, label: &str, detail: &str| {
         rows.push(NetworkRow {
@@ -43,6 +50,13 @@ pub(crate) fn publish(window: &MainWindow, view: &View) {
         {
             chess_notice = true;
             notice = format!("{peer} invited you to play. Open Chess to reply.");
+            status.push_str(&format!("\n{notice}"));
+        }
+        if let Some(peer) = peer.filter(|p| p.invited) {
+            notice = format!(
+                "{} is waiting. Open NES Library and choose Play with {}.",
+                peer.name, peer.name
+            );
             status.push_str(&format!("\n{notice}"));
         }
         add("stations.leave".into(), "Leave session", "");

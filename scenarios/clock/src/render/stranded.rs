@@ -115,7 +115,10 @@ pub(super) fn render(frame: &mut RenderFrame, scene: &Scene, tick: u64, layout: 
         narrow_beam(frame, feet, descent, beam, scale, bounds);
     }
     let pose = Pose {
+        hand: spaceling.hand(),
         stride: spaceling.stride(),
+        swim: (spaceling.phase == Phase::Swimming)
+            .then(|| (spaceling.age - spaceling.since) as f32 / FIXED_HZ as f32),
         jet: spaceling.jet(),
         plant: spaceling.planting().map(|(_, raised)| raised),
         ..Pose::default()

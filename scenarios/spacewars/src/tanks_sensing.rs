@@ -39,6 +39,9 @@ pub enum Sight {
 impl Tank {
     /// Where the barrel turns, from the chassis as the world holds it.
     fn pivot(&self, world: &PhysicsWorld) -> Option<Vec2> {
+        if !self.phase.operational() {
+            return None;
+        }
         let chassis = world.motion(self.assembly.bodies()[0])?;
         Some(self.barrel(chassis.position, chassis.angle).1.pivot)
     }
@@ -83,7 +86,13 @@ impl SpacewarsState {
     /// first of their bodies where two are as near. A unit counts as it does
     /// among a tank's opponents.
     pub fn tank_friend_near(&self, id: TankId, point: Vec2, range: f32) -> Option<ShotBody> {
-        let side = self.physics.tanks.actors.get(&id)?.allegiance;
+        let side = self
+            .physics
+            .tanks
+            .actors
+            .get(&id)
+            .filter(|t| t.phase.operational())?
+            .allegiance;
         let friends = self
             .units()
             .filter(|&(body, unit)| unit == side && body != ShotBody::Tank(id));
@@ -111,7 +120,12 @@ impl SpacewarsState {
         let rovers = self.rovers.iter().filter(|rover| !rover.dead);
         let rovers = rovers
             .filter_map(move |rover| Some((ShotBody::Rover(rover.id), player(rover.owner_id)?)));
-        let tanks = self.physics.tanks.actors.iter();
+        let tanks = self
+            .physics
+            .tanks
+            .actors
+            .iter()
+            .filter(|(_, t)| t.phase.operational());
         let tanks = tanks.map(|(&other, tank)| (ShotBody::Tank(other), tank.allegiance));
         ships
             .chain(pilots)

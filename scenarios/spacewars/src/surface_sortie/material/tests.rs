@@ -234,6 +234,39 @@ fn both_boarding_entrances_preserve_identity_exit_side_and_shared_physics() {
 }
 
 #[test]
+fn the_other_ship_entrance_prompts_again_as_soon_as_the_pilot_settles() {
+    let mut s = claimed_surface(TerrainSurface::Interpolated);
+    stand_at_entrance(&mut s, 0, 1);
+    let prompt = |s: &SurfaceSortieState| {
+        let p = s.player_hud(0).prompt.unwrap();
+        assert_eq!(p.title, "At your hatch");
+        p.detail
+    };
+    assert_eq!(prompt(&s), "B / X to board");
+    let walk = SurfaceSortieAction {
+        horizontal: 1.,
+        ..Default::default()
+    };
+    for _ in 0..6 {
+        step(&mut s, &[walk.encode(PlayerId::PLAYER_1)]);
+    }
+    let press = SurfaceSortieAction {
+        interact_held: true,
+        ..Default::default()
+    };
+    step(&mut s, &[press.encode(PlayerId::PLAYER_1)]);
+    assert_eq!(
+        s.observation(0).last_transfer,
+        TransferResult::MustBeSupported
+    );
+    assert_eq!(prompt(&s), "Stand still to board");
+    idle(&mut s, 40);
+    assert_eq!(prompt(&s), "B / X to board");
+    transfer(&mut s, 0);
+    assert_eq!(s.location(0), PilotLocation::Aboard(VehicleId(0)));
+}
+
+#[test]
 fn obstructing_or_excavating_one_entrance_leaves_the_other_boardable() {
     for blocked_side in 0..2 {
         for excavate in [false, true] {

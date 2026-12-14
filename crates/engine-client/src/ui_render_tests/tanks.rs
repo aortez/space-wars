@@ -201,6 +201,14 @@ fn tanks_render_both_adapters_and_controls_without_covering_the_reading() {
 /// A Tanks fight at `seed` on the Picade's 4:3 screen, where the tanks stand
 /// far enough apart for shells to reach the face.
 fn face_fight(viewport: Viewport, seed: u64) -> scenario_clock::ClockState {
+    face_fight_at(viewport, seed, [12, 39, 50])
+}
+
+fn face_fight_at(
+    viewport: Viewport,
+    seed: u64,
+    [hour, minute, second]: [u8; 3],
+) -> scenario_clock::ClockState {
     let mut state = ClockScenario::init(
         ClockConfig {
             lamps: engine_common::ClockLampMode::Steady,
@@ -213,7 +221,7 @@ fn face_fight(viewport: Viewport, seed: u64) -> scenario_clock::ClockState {
     ClockScenario::step(
         &mut state,
         &[
-            ClockAction::set_reading(ClockReading::new(12, 39, 50).unwrap()),
+            ClockAction::set_reading(ClockReading::new(hour, minute, second).unwrap()),
             ClockAction::preview_event(ClockEventKind::Tanks),
         ],
         Duration::ZERO,
@@ -1095,6 +1103,85 @@ fn tanks_the_hills_leave_a_spaceling_stranded_on_the_clock() {
     }
 }
 
+/// The fight leaves a visitor. Falling breaks an evergreen and leaves a
+/// clear route away from the debris. No branch or pilot is placed by hand.
+#[test]
+fn tanks_a_stranded_spaceling_hauls_wood_after_falling() {
+    use ClockEventKind::{Evergreen, Falling, Snow, Tanks};
+    use engine_common::{ClockStrandedPhase as Phase, ClockWoodStage as Stage};
+
+    let camera = Camera::new();
+    let viewport = Viewport::new(1024., 768.);
+    camera.window.set_size(PhysicalSize::new(1024, 768));
+    let mut state = face_fight(viewport, 9715);
+    for kind in [Tanks, Evergreen, Snow, Snow, Falling] {
+        if kind != Tanks {
+            ClockScenario::step(
+                &mut state,
+                &[ClockAction::preview_event(kind)],
+                Duration::ZERO,
+            );
+        }
+        assert_eq!(state.event_kind(), Some(kind));
+        for _ in 0..3600 {
+            step(&mut state);
+            if state.event_kind().is_none() {
+                break;
+            }
+        }
+        assert!(state.event_kind().is_none());
+        if matches!(kind, Evergreen | Snow) {
+            for _ in 0..1200 {
+                step(&mut state);
+            }
+        }
+    }
+
+    // Take three shots of the same patch of floor, at pickup,
+    // halfway back and as the visitor leaves by jetpack.
+    let mut shots = Vec::new();
+    for _ in 0..1800 {
+        step(&mut state);
+        let visitor = state.stranded_state().unwrap().spaceling.unwrap();
+        let Some(trip) = visitor.wood_trip else {
+            continue;
+        };
+        assert_ne!(trip.stage, Stage::Abandoned);
+        let halfway =
+            trip.at_milli.abs_diff(trip.goal_milli) <= trip.at_milli.abs_diff(trip.from_milli);
+        let capture = match shots.len() {
+            0 => trip.stage == Stage::Pulling,
+            1 => trip.stage == Stage::Pulling && halfway,
+            _ => {
+                trip.stage == Stage::Delivered
+                    && visitor.phase == Phase::Flying
+                    && visitor.phase_tick >= 4
+            }
+        };
+        if !capture {
+            continue;
+        }
+        let mut frame = ClockScenario::render_frame(&state);
+        frame.camera.center.x = (trip.from_milli + trip.goal_milli) as f32 / 2000.;
+        frame.camera.center.y = -41.75;
+        frame.camera.height = 6.3;
+        shots.push(draw(&camera.ui, &camera.window, &frame, viewport, false));
+        if shots.len() == 3 {
+            break;
+        }
+    }
+    assert_eq!(shots.len(), 3);
+    camera.keep(
+        "1024x768-stranded-wood-zoom",
+        &zoom(
+            &[&shots[0], &shots[1], &shots[2]],
+            [512., 440.],
+            (980, 344),
+            1,
+        ),
+    );
+}
+
 #[test]
 fn tanks_a_spaceling_left_on_the_clock_runs_from_fallings_bars() {
     use engine_common::ClockStrandedPhase as Phase;
@@ -1228,5 +1315,122 @@ fn tanks_a_spaceling_left_on_the_clock_runs_from_fallings_bars() {
             &format!("{name}-stranded-falling-zoom"),
             &follow(&frames, patch, scale),
         );
+    }
+}
+
+/// The zero after the colon has two ledges under the same amount of
+/// cover. Show the runoff on the right, the crossing and the dry left.
+#[test]
+fn tanks_a_stranded_spaceling_moves_out_of_the_runoff() {
+    use engine_common::ClockStrandedPhase as Phase;
+    let camera = Camera::new();
+    for (width, height, flooded) in [(1024, 768, 400), (800, 480, 390)] {
+        let viewport = Viewport::new(width as f32, height as f32);
+        camera.window.set_size(PhysicalSize::new(width, height));
+        let mut state = face_fight_at(viewport, 9715, [8, 8, 50]);
+        while state.tanks_state().is_some() {
+            step(&mut state);
+        }
+        for _ in 0..180 {
+            step(&mut state);
+        }
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::preview_event(ClockEventKind::Rain)],
+            Duration::ZERO,
+        );
+        let mut shots = Vec::new();
+        for tick in 1..=20 * 60 {
+            step(&mut state);
+            let pilot = state.stranded_state().unwrap().spaceling.unwrap();
+            let above = match shots.len() {
+                0 if tick == flooded => {
+                    assert_eq!(pilot.phase, Phase::Sheltering);
+                    assert_eq!(pilot.perch, Some([2, 5, 3]));
+                    2.4
+                }
+                1 if pilot.phase == Phase::Flying && pilot.phase_tick == 21 => 0.5,
+                2 if pilot.phase == Phase::Sheltering && pilot.phase_tick == 60 => {
+                    assert_eq!(pilot.perch, Some([2, 0, 3]));
+                    2.4
+                }
+                _ => continue,
+            };
+            let mut frame = ClockScenario::render_frame(&state);
+            frame.camera.center.x = pilot.position_milli[0] as f32 / 1000.;
+            frame.camera.center.y = pilot.position_milli[1] as f32 / 1000. + above;
+            frame.camera.height = 10.8;
+            shots.push(draw(&camera.ui, &camera.window, &frame, viewport, false));
+            if shots.len() == 3 {
+                break;
+            }
+        }
+        assert_eq!(shots.len(), 3);
+        camera.keep(
+            &format!("{width}x{height}-stranded-runoff-zoom"),
+            &zoom(
+                &[&shots[0], &shots[1], &shots[2]],
+                [width as f32 / 2., height as f32 / 2.],
+                (width as usize / 2, height as usize * 2 / 3),
+                1,
+            ),
+        );
+    }
+}
+
+#[test]
+fn tanks_a_stranded_spaceling_surfaces_and_lands_as_the_aquarium_drains() {
+    use engine_common::ClockStrandedPhase as Phase;
+    let camera = Camera::new();
+    for (size, patch, scale) in [((1024, 768), (72, 60), 5), ((800, 480), (60, 48), 6)] {
+        let viewport = Viewport::new(size.0 as f32, size.1 as f32);
+        camera.window.set_size(PhysicalSize::new(size.0, size.1));
+        let name = format!("{}x{}-stranded-swim", size.0, size.1);
+        let mut state = face_fight(viewport, 9715);
+        while state.tanks_state().is_some() {
+            step(&mut state);
+        }
+        let pilot =
+            |state: &scenario_clock::ClockState| state.stranded_state().unwrap().spaceling.unwrap();
+        let shot = |state: &scenario_clock::ClockState| {
+            let frame = ClockScenario::render_frame(state);
+            let pixels = draw(&camera.ui, &camera.window, &frame, viewport, false);
+            let feet = on_screen(state, size, pilot(state).position_milli);
+            (pixels, [feet[0], feet[1] - patch.1 as f32 * 0.1])
+        };
+        let mut shots = vec![shot(&state)];
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::preview_event(ClockEventKind::Aquarium)],
+            Duration::ZERO,
+        );
+        for _ in 0..80 * 60 {
+            step(&mut state);
+            let visitor = pilot(&state);
+            match shots.len() {
+                1 if visitor.breath_used_ticks >= 30 => {
+                    assert_eq!(visitor.phase, Phase::Swimming);
+                    shots.push(shot(&state));
+                }
+                2 if visitor.breath_used_ticks == 0 && visitor.phase == Phase::Swimming => {
+                    shots.push(shot(&state));
+                    camera.keep(&name, &shots[2].0);
+                }
+                3 if visitor.phase == Phase::Flying && visitor.phase_tick == 10 => {
+                    shots.push(shot(&state));
+                }
+                4 if visitor.phase == Phase::Standing && visitor.perch.is_some() => {
+                    shots.push(shot(&state));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(shots.len(), 5, "{name}");
+        let frames: Vec<_> = shots
+            .iter()
+            .map(|(image, centre)| (image, *centre))
+            .collect();
+        camera.keep(&format!("{name}-zoom"), &follow(&frames, patch, scale));
     }
 }

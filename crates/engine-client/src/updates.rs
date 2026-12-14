@@ -66,8 +66,13 @@ pub(crate) fn install(
     });
 }
 
-/// Install is focus 0, Back (or Cancel) is focus 1 and Automatic install, left
-/// of Back, is focus 2. The cursor reaches Install only while an offer stands,
+fn check_id(window: &MainWindow) -> Option<slint::SharedString> {
+    let id = window.get_updates_check_id();
+    (!id.is_empty() && !window.get_install_fenced()).then_some(id)
+}
+
+/// The primary action is focus 0, Back (or Cancel) is focus 1 and Automatic
+/// install is focus 2. The cursor reaches Install only while an offer stands,
 /// and never by itself: a button that turned live under a resting cursor could
 /// otherwise take the next press.
 pub(crate) fn handle_action(window: &MainWindow, action: UiAction) {
@@ -77,7 +82,7 @@ pub(crate) fn handle_action(window: &MainWindow, action: UiAction) {
     let can_confirm = window.get_updates_can_confirm();
     let focus = window.get_updates_focus();
     match action {
-        UiAction::Up if can_confirm => window.set_updates_focus(0),
+        UiAction::Up if can_confirm || check_id(window).is_some() => window.set_updates_focus(0),
         UiAction::Down if focus == 0 => window.set_updates_focus(1),
         UiAction::Left if focus != 0 && window.get_updates_automatic_available() => {
             window.set_updates_focus(2)
@@ -86,7 +91,9 @@ pub(crate) fn handle_action(window: &MainWindow, action: UiAction) {
         UiAction::Confirm if focus == 0 => {
             // A press on a disabled Install button does nothing; it must not
             // fall through to Back.
-            if can_confirm {
+            if check_id(window).is_some() {
+                window.invoke_updates_check();
+            } else if can_confirm {
                 window.invoke_updates_confirm();
             }
         }
@@ -133,7 +140,7 @@ pub(crate) fn close_automatic(window: &MainWindow) {
 /// disabled it: for Install a press, an outcome, an abort or its expiry.
 pub(crate) fn settle_focus(window: &MainWindow) {
     let focus = window.get_updates_focus();
-    if (focus == 0 && !window.get_updates_can_confirm())
+    if (focus == 0 && !window.get_updates_can_confirm() && check_id(window).is_none())
         || (focus == 2 && !window.get_updates_automatic_available())
     {
         window.set_updates_focus(1);
@@ -162,11 +169,19 @@ pub(crate) fn inventory(window: &MainWindow) -> Vec<UiControl> {
         return controls;
     }
     let mut controls = vec![
-        UiControl::new(
-            "updates.confirm",
-            window.get_updates_confirm_label().to_string(),
-            window.get_updates_can_confirm(),
-        ),
+        if let Some(id) = check_id(window) {
+            UiControl::new(
+                id.to_string(),
+                window.get_updates_check_label().to_string(),
+                true,
+            )
+        } else {
+            UiControl::new(
+                "updates.confirm",
+                window.get_updates_confirm_label().to_string(),
+                window.get_updates_can_confirm(),
+            )
+        },
         UiControl::new(
             "updates.cancel",
             if window.get_install_fenced() {
@@ -189,6 +204,12 @@ pub(crate) fn inventory(window: &MainWindow) -> Vec<UiControl> {
 
 /// The control under the cursor, by the focus numbers above.
 pub(crate) fn selected(window: &MainWindow) -> Option<String> {
+    if !window.get_updates_automatic_visible()
+        && window.get_updates_focus() == 0
+        && let Some(id) = check_id(window)
+    {
+        return Some(id.to_string());
+    }
     let (ids, focus): (&[&str], i32) = if window.get_updates_automatic_visible() {
         (
             &[
@@ -220,6 +241,7 @@ pub(crate) fn activate(window: &MainWindow, control_id: &str) -> bool {
         return false;
     }
     match control_id {
+        "updates.check" | "updates.resume" => window.invoke_updates_check(),
         "updates.confirm" => window.invoke_updates_confirm(),
         "updates.cancel" => window.invoke_updates_cancel(),
         "updates.automatic" => window.invoke_updates_automatic_open(),

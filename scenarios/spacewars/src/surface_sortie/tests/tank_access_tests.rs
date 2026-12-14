@@ -182,7 +182,7 @@ fn turn_tank(state: &mut SurfaceSortieState, tank: TankId, angle: f32, rise: f32
 
 /// Turns tank `tank` over onto its roof where it stands, and lets it come to
 /// rest there.
-fn roll_over(state: &mut SurfaceSortieState, tank: TankId) {
+pub(super) fn roll_over(state: &mut SurfaceSortieState, tank: TankId) {
     let up = planet_up(state, chassis(state, tank).position);
     turn_tank(state, tank, std::f32::consts::PI, 1.0);
     idle(state, 150);
@@ -1024,6 +1024,7 @@ fn a_pilot_gets_out_over_the_hull_when_both_hatches_are_blocked() {
     assert!(state.world.physics.world.remove_entity(blocks[2]));
     idle(&mut state, 2);
     assert_eq!(state.transfer_readiness(0), TransferResult::Ready);
+    assert_eq!(state.player_hud(0).prompt.unwrap().title, "In your tank");
     interact(&mut state);
     assert_eq!(state.pilots[0].last_transfer, TransferResult::Exited);
     let hull = chassis(&state, tank);
@@ -1120,6 +1121,10 @@ fn a_pilot_in_a_moving_tank_hears_its_exit_is_blocked_as_the_ground_changes() {
     assert_eq!(state.pilots[0].last_transfer, TransferResult::ExitBlocked);
     assert_eq!(state.location(0), PilotLocation::InTank(tank));
     assert_eq!(state.player_hud(0).prompt.unwrap().title, "Exit blocked");
+    idle(&mut state, 1);
+    lift(&mut state, tank);
+    assert_eq!(state.transfer_readiness(0), TransferResult::TankNotSettled);
+    assert_eq!(state.player_hud(0).prompt.unwrap().title, "Tank moving");
 }
 
 /// A pilot can't get out of its tank in the air, though the tank hangs still

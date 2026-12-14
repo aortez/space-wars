@@ -97,40 +97,29 @@ fn prepared_rotations_keep_exact_hint_validation() {
                 position,
                 angle,
             };
-            for mode in [PlanMode::Scratch, PlanMode::Prepared] {
-                assert!(hint_matches(
-                    &hint,
-                    &[RenderPrimitive::Polygon(world.clone())],
-                    mode
-                ));
-                let mut changed = world.clone();
-                changed.points[0].x = f32::from_bits(changed.points[0].x.to_bits() ^ 1);
-                assert!(!hint_matches(
-                    &hint,
-                    &[RenderPrimitive::Polygon(changed)],
-                    mode
-                ));
-                let mut changed = world.clone();
-                changed.fill = Some(Fill::new(RenderColor::GREEN));
-                assert!(!hint_matches(
-                    &hint,
-                    &[RenderPrimitive::Polygon(changed)],
-                    mode
-                ));
-                let mut changed = world.clone();
-                changed.points.pop();
-                assert!(!hint_matches(
-                    &hint,
-                    &[RenderPrimitive::Polygon(changed)],
-                    mode
-                ));
-                let mut invalid = hint.clone();
-                invalid.angle = f32::NAN;
-                assert!(!hint_matches(
-                    &invalid,
-                    &[RenderPrimitive::Polygon(world.clone())],
-                    mode
-                ));
+            let mut moved = world.clone();
+            moved.points[0].x = f32::from_bits(moved.points[0].x.to_bits() ^ 1);
+            let mut recolored = world.clone();
+            recolored.fill = Some(Fill::new(RenderColor::GREEN));
+            let mut shorter = world.clone();
+            shorter.points.pop();
+            let mut invalid = hint.clone();
+            invalid.angle = f32::NAN;
+            for (hint, polygon, matches) in [
+                (&hint, &world, true),
+                (&hint, &moved, false),
+                (&hint, &recolored, false),
+                (&hint, &shorter, false),
+                (&invalid, &world, false),
+            ] {
+                let primitives = [RenderPrimitive::Polygon(polygon.clone())];
+                for mode in [PlanMode::Scratch, PlanMode::Prepared, PlanMode::Lazy] {
+                    assert_eq!(hint_matches(hint, &primitives, mode), matches);
+                }
+                // The lazy plan's own check places the same groups.
+                let position = Vec2::new(hint.position.x, hint.position.y);
+                let compared = compare(hint, &primitives, position, hint.angle.sin_cos());
+                assert_eq!(!matches!(compared, Match::No), matches);
             }
         }
     }

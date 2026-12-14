@@ -136,7 +136,9 @@ fn the_new_owner_gets_the_existing_balances_after_a_neutral_interval() {
 
 #[test]
 fn loss_accounts_for_only_unspent_stock_and_a_fresh_base_is_empty() {
-    let mut s = ready();
+    let mut s = building(BASE_BUILD_TIME);
+    idle(&mut s, 1799);
+    assert!(project(&s).operational_for(P1));
     let id = project(&s).id.unwrap();
     idle(&mut s, 180);
     assert_eq!(s.spend_base_resource(id, P1, Energy, 0.125), Some(0.125));
@@ -147,17 +149,35 @@ fn loss_accounts_for_only_unspent_stock_and_a_fresh_base_is_empty() {
     idle(&mut s, 1);
     assert!(project(&s).stores.is_none());
     assert_eq!(s.spend_base_resource(id, P1, Energy, 1.), None);
-    let lost = s.base_losses()[0].lost;
+    assert_eq!(s.base_losses().len(), 1);
+    let loss = s.base_losses()[0];
+    assert!(loss.pieces > 0);
+    assert_eq!(s.world.physics.bases.wreck_count(), loss.pieces);
+    let lost = loss.lost;
     assert_eq!(lost.energy.amount, last.energy.amount);
     assert_eq!(lost.minerals.amount, last.minerals.amount);
     assert_eq!(lost.energy.income_per_second, 0.);
     accounted(lost.energy);
     accounted(lost.minerals);
     s.update_construction(DT);
-    assert_eq!(s.base_losses().len(), 1);
-    wait_for(&mut s, |s| project(s).operational_for(P1));
+    assert_eq!(s.base_losses(), &[loss]);
+    wait_for(&mut s, |s| project(s).id.is_some());
+    let replacement = project(&s);
     assert!(s.base_losses().is_empty());
-    assert_ne!(project(&s).id, Some(id));
+    assert_ne!(replacement.id, Some(id));
+    assert_eq!(replacement.elapsed_seconds, 0.);
+    assert!(s.world.physics.bases.wreck_count() > 0);
+    assert!(s.pilots[0].on_foot());
+    let hud = s.player_hud(0);
+    assert!(!hud.base.unwrap().contains("destroyed"));
+    assert_eq!(hud.base_integrity, replacement.integrity);
+    wait_for(&mut s, |s| project(s).phase == BasePhase::Building);
+    idle(&mut s, 1798);
+    assert_eq!(s.base(0).unwrap().elapsed, DT * 1799);
+    assert!(!project(&s).complete);
+    idle(&mut s, 1);
+    assert_eq!(project(&s).id, replacement.id);
+    assert!(project(&s).operational_for(P1));
     assert_eq!(stock(&s).energy.credited, 0.);
     assert_eq!(stock(&s).minerals.credited, 0.);
     idle(&mut s, 60);
@@ -294,4 +314,60 @@ fn a_frozen_round_accepts_neither_steps_nor_service_debits() {
     assert_eq!(s.spend_base_resource(id, P1, Energy, 1.), None);
     idle(&mut s, 60);
     assert_eq!(stock(&s), frozen);
+}
+
+#[test]
+fn a_fall_while_neutral_needs_both_a_new_claim_and_settled_pads() {
+    for complete in [false, true] {
+        let mut s = fixture_at(BASE_BUILD_TIME, 7.3);
+        wait_for(&mut s, |s| project(s).phase == BasePhase::Building);
+        idle(&mut s, if complete { 1920 } else { 120 });
+        let before = project(&s);
+        assert_eq!(before.complete, complete);
+        let origin = local(&s);
+        let saved = stock(&s);
+        assert_eq!(saved.energy.amount > 0., complete);
+        // Take one layer from under the flag and both pads in one edit.
+        remove_strip(&mut s, 6., 16.);
+        idle(&mut s, 1);
+        assert_eq!(project(&s).phase, BasePhase::Neutral);
+        assert_eq!(project(&s).support, Some(Support::Unsupported));
+        let mut settling = false;
+        let mut resting = false;
+        for _ in 0..600 {
+            let now = project(&s);
+            assert_eq!(now.id, before.id);
+            assert_eq!(now.elapsed_seconds, before.elapsed_seconds);
+            assert_eq!(stock(&s).energy.amount, saved.energy.amount);
+            assert_eq!(stock(&s).minerals.amount, saved.minerals.amount);
+            if now.owner.is_some() {
+                break;
+            }
+            assert_eq!(now.phase, BasePhase::Neutral);
+            settling |= now.support == Some(Support::Settling);
+            resting |= now.support == Some(Support::Usable);
+            idle(&mut s, 1);
+        }
+        assert!(settling && resting);
+        assert!((local(&s) - origin).length() > 0.75);
+        let reclaimed = project(&s);
+        assert_eq!(reclaimed.owner, Some(P1), "{reclaimed:?}");
+        assert_eq!(s.claim_observation(0, 0).unwrap().captures, 2);
+        assert!(reclaimed.integrity.unwrap() < before.integrity.unwrap());
+        assert_eq!(reclaimed.support, Some(Support::Usable));
+        idle(&mut s, 1);
+        let next = project(&s);
+        assert_eq!(next.integrity, reclaimed.integrity);
+        if complete {
+            assert!(next.operational_for(P1));
+            assert!(
+                (stock(&s).minerals.amount - saved.minerals.amount - DT.as_secs_f64()).abs() < 1e-9
+            );
+        } else {
+            assert_eq!(next.phase, BasePhase::Building);
+            assert!(
+                (next.elapsed_seconds - before.elapsed_seconds - DT.as_secs_f64()).abs() < 1e-9
+            );
+        }
+    }
 }

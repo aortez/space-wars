@@ -123,6 +123,22 @@ fn install_inner(
         }
     });
     let weak = window.as_weak();
+    let duck_scrub = duck.client.clone();
+    window.on_duck_scrub(move |fraction| {
+        if let Some(window) = weak.upgrade() {
+            duck_scrub.scrub(&window, fraction);
+        }
+    });
+    let weak = window.as_weak();
+    let duck_watch = duck.client.clone();
+    window.on_duck_insights_watch(move |index| {
+        if let Some(window) = weak.upgrade()
+            && let Err(error) = duck_watch.watch_insight(&window, index)
+        {
+            window.set_training_error(error.into());
+        }
+    });
+    let weak = window.as_weak();
     let commands = control.clone();
     let duck_commands = duck.client.clone();
     window.on_training_command(move |id| {
@@ -138,9 +154,11 @@ fn install_inner(
         }
         let is_duck_view =
             window.get_duck_job() && !window.get_training_setup() && !window.get_training_history();
-        // Back from Steer's settings returns to the replays, as the Back key does.
+        // Back from Steer or Insights returns to the replays, as the Back key does.
         let id = if is_duck_view && window.get_duck_steering() && id == "training.back" {
             "training.duck.steer".into()
+        } else if is_duck_view && window.get_duck_insights() && id == "training.back" {
+            "training.duck.insights".into()
         } else {
             id
         };

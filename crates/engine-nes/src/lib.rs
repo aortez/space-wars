@@ -41,7 +41,7 @@ pub use error::{CartridgeError, CpuError, MachineError, StateError};
 pub use machine::{
     AppliedInput, DmcDmaPhase, DmcDmaSnapshot, FrameInput, FrameResult, FrameTiming,
     InstructionStep, MAX_SAVESTATE_PAYLOAD_BYTES, MachineCheckpoint, MachineCycle,
-    MachineCycleSource, MachineSnapshot, NesMachine, OamDmaPhase, OamDmaSnapshot,
+    MachineCycleSource, MachineSnapshot, NesMachine, OamDmaPhase, OamDmaSnapshot, RollbackSlot,
     SAVESTATE_FORMAT_VERSION, STATE_HASH_VERSION, StateHash,
 };
 pub use ppu::{

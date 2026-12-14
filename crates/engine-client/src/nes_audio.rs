@@ -16,6 +16,10 @@ use engine_nes::AUDIO_SAMPLE_RATE_HZ;
 const AUDIO_RING_CAPACITY_SAMPLES: usize = 4_096;
 const DESIRED_DEVICE_BUFFER_FRAMES: u32 = 256;
 const MIN_PRIME_DEPTH_SAMPLES: usize = 768;
+// At 48 kHz an NTSC frame supplies about 799 samples. Keep a second
+// frame in reserve for a late packet, without enlarging the ring.
+const LINK_PRIME_DEPTH_SAMPLES: usize = 1_536;
+const FADE_SAMPLES: usize = 96;
 const FULL_VOLUME_Q15: u32 = 1 << 15;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -111,6 +115,22 @@ impl RealtimeAudioEndpoint {
         self.shared.muted.store(muted, Ordering::Release);
     }
 
+    // A runtime is either linked or local for its entire lifetime.
+    pub fn set_link_waiting(&self, waiting: bool) {
+        self.shared.linked.store(true, Ordering::Relaxed);
+        self.shared.waiting.store(waiting, Ordering::Release);
+    }
+
+    fn prime_depth(&self) -> usize {
+        if self.shared.linked.load(Ordering::Relaxed) {
+            self.shared
+                .target_depth_samples
+                .max(LINK_PRIME_DEPTH_SAMPLES)
+        } else {
+            self.shared.target_depth_samples
+        }
+    }
+
     pub fn set_volume(&self, volume: f32) {
         let volume = if volume.is_finite() {
             volume.clamp(0.0, 1.0)
@@ -130,7 +150,7 @@ impl RealtimeAudioEndpoint {
             primed: self.shared.primed.load(Ordering::Acquire),
             muted: self.shared.muted.load(Ordering::Acquire),
             capacity_samples: self.shared.ring.capacity(),
-            target_depth_samples: self.shared.target_depth_samples,
+            target_depth_samples: self.prime_depth(),
             current_depth_samples: self.shared.ring.depth(),
             high_water_samples: self.shared.high_water_samples.load(Ordering::Relaxed) as usize,
             consumed_samples: self.shared.consumed_samples.load(Ordering::Relaxed),
@@ -159,8 +179,9 @@ impl RealtimeAudioEndpoint {
 
         let (mut read, write) = self.shared.ring.begin_read(&self.shared);
         let available = write.saturating_sub(read) as usize;
-        if !self.shared.primed.load(Ordering::Acquire) {
-            if available < self.shared.target_depth_samples {
+        let priming = !self.shared.primed.load(Ordering::Acquire);
+        if priming {
+            if available < self.prime_depth() {
                 fill_silence(output);
                 return;
             }
@@ -169,8 +190,13 @@ impl RealtimeAudioEndpoint {
 
         let muted = self.shared.muted.load(Ordering::Acquire);
         let volume = self.shared.volume_q15.load(Ordering::Acquire) as f32 / FULL_VOLUME_Q15 as f32;
-        let frames_to_copy = frame_count.min(write.saturating_sub(read) as usize);
-        for frame in output.chunks_mut(channels).take(frames_to_copy) {
+        let frames_to_copy = frame_count.min(available);
+        // If the simulation is waiting for input, finish the queued sound
+        // with a short ramp and prime again. Never replay a stale sample.
+        let fade_out = self.shared.waiting.load(Ordering::Acquire)
+            && available <= frame_count.saturating_add(FADE_SAMPLES);
+        let fade_in = priming && self.shared.linked.load(Ordering::Relaxed);
+        for (i, frame) in output.chunks_mut(channels).take(frames_to_copy).enumerate() {
             let sample = self.shared.ring.sample(read);
             read += 1;
             let normalized = if muted {
@@ -178,7 +204,14 @@ impl RealtimeAudioEndpoint {
             } else {
                 f32::from(sample) / 32_768.0 * volume
             };
-            let sample = T::from_sample(normalized);
+            let gain = if fade_out && frames_to_copy - i <= FADE_SAMPLES {
+                (frames_to_copy - i - 1) as f32 / FADE_SAMPLES.min(frames_to_copy) as f32
+            } else if fade_in && i < FADE_SAMPLES {
+                i as f32 / FADE_SAMPLES as f32
+            } else {
+                1.0
+            };
+            let sample = T::from_sample(normalized * gain);
             frame.fill(sample);
         }
         self.shared.ring.commit_read(read);
@@ -186,6 +219,10 @@ impl RealtimeAudioEndpoint {
             .consumed_samples
             .fetch_add(frames_to_copy as u64, Ordering::Relaxed);
 
+        if fade_out {
+            self.shared.ring.commit_read(write);
+            self.shared.primed.store(false, Ordering::Release);
+        }
         if frames_to_copy < frame_count {
             fill_silence(&mut output[frames_to_copy * channels..]);
             self.shared
@@ -202,6 +239,8 @@ struct AudioShared {
     target_depth_samples: usize,
     active: AtomicBool,
     primed: AtomicBool,
+    linked: AtomicBool,
+    waiting: AtomicBool,
     muted: AtomicBool,
     volume_q15: AtomicU32,
     high_water_samples: AtomicU64,
@@ -219,6 +258,8 @@ impl AudioShared {
             target_depth_samples,
             active: AtomicBool::new(false),
             primed: AtomicBool::new(false),
+            linked: AtomicBool::new(false),
+            waiting: AtomicBool::new(false),
             muted: AtomicBool::new(false),
             volume_q15: AtomicU32::new(FULL_VOLUME_Q15),
             high_water_samples: AtomicU64::new(0),
@@ -508,6 +549,42 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linked_audio_covers_one_late_frame_then_fades_and_reprimes() {
+        let endpoint = RealtimeAudioEndpoint::new(MIN_PRIME_DEPTH_SAMPLES);
+        endpoint.set_link_waiting(false);
+        endpoint.set_paused(false);
+        let mut out = [0.0_f32; 256];
+        endpoint.push_samples(&[16_384; 800]);
+        endpoint.write_output(&mut out, 1);
+        assert_eq!(out, [0.0; 256]);
+        endpoint.push_samples(&[16_384; 800]);
+        endpoint.write_output(&mut out, 1);
+        assert_eq!(out[0], 0.0);
+        assert_eq!(out[255], 0.5);
+        endpoint.set_link_waiting(true);
+        for _ in 0..4 {
+            endpoint.write_output(&mut out, 1);
+            assert_eq!(out, [0.5; 256]);
+        }
+        endpoint.write_output(&mut out, 1);
+        assert_eq!(out[0], 0.5);
+        assert_eq!(out[255], 0.0);
+        assert!(!endpoint.telemetry().primed);
+        for _ in 0..80 {
+            endpoint.write_output(&mut out, 1);
+            assert_eq!(out, [0.0; 256]);
+        }
+        endpoint.set_link_waiting(false);
+        endpoint.push_samples(&[-16_384; 1600]);
+        endpoint.write_output(&mut out, 1);
+        assert_eq!(out[0], 0.0);
+        assert_eq!(out[255], -0.5);
+        let t = endpoint.telemetry();
+        assert_eq!((t.underrun_samples, t.overflow_samples), (0, 0));
+        assert!(t.high_water_samples <= t.capacity_samples);
+    }
 
     #[test]
     fn full_ring_drops_overflow_without_exceeding_capacity() {

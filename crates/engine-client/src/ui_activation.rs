@@ -263,7 +263,7 @@ fn launcher_setting_target(control_id: &str) -> Option<ActivationTarget> {
         })?;
     let focus_index = match setting_id {
         "launcher.settings.renderer" | "launcher.settings.nes.cartridge" => 0,
-        "launcher.settings.raster-scale" => 1,
+        "launcher.settings.raster-scale" | "launcher.settings.nes.peer" => 1,
         "launcher.settings.spacewars.preset"
         | "launcher.settings.match.player-1"
         | "launcher.settings.travel.asteroid-interval"
