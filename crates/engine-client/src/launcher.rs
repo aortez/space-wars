@@ -69,6 +69,7 @@ struct PendingLaunch {
     receiver: mpsc::Receiver<PreparationMessage>,
     launch: EffectiveLaunch,
     settings: Settings,
+    remote_seats: [Option<host::RemoteSeatSpec>; 2],
     benchmark: bool,
     started_at: Instant,
     stage: Stage,
@@ -177,7 +178,14 @@ impl Launcher {
         }
 
         let save_needed = crate::apply_launcher_selections(&mut candidate, &selections);
-        self.begin(selections.launch, candidate, benchmark, save_needed, false);
+        self.begin(
+            selections.launch,
+            candidate,
+            selections.remote_seats,
+            benchmark,
+            save_needed,
+            false,
+        );
     }
 
     pub(crate) fn start_automatic(self: &Rc<Self>, activity: &crate::autostart::Activity) {
@@ -209,7 +217,7 @@ impl Launcher {
             effective.spacewars.player_2_controller =
                 effective.spacewars.player_2_controller.automatic_bot();
         }
-        self.begin(launch, effective, false, false, true);
+        self.begin(launch, effective, [None, None], false, false, true);
     }
 
     pub(crate) fn cancel_automatic(&self) {
@@ -226,6 +234,7 @@ impl Launcher {
         self: &Rc<Self>,
         launch: EffectiveLaunch,
         candidate: Settings,
+        remote_seats: [Option<host::RemoteSeatSpec>; 2],
         benchmark: bool,
         save_needed: bool,
         automatic: bool,
@@ -251,6 +260,7 @@ impl Launcher {
             receiver,
             launch: launch.clone(),
             settings: candidate.clone(),
+            remote_seats,
             benchmark,
             started_at,
             stage: Stage::Preparing,
@@ -322,6 +332,7 @@ impl Launcher {
                 Rc::clone(&self.input),
                 pending.settings.clone(),
                 asset,
+                pending.remote_seats.clone(),
             )
             .map_err(|error| error.to_string());
             pending.timings.start = start.elapsed();
@@ -707,6 +718,7 @@ mod tests {
             Rc::clone(&harness.launcher.input),
             settings,
             ScenarioAsset::None,
+            [None, None],
         )
         .unwrap();
         assert_clock_is_raster(&harness.window);

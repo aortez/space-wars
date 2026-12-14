@@ -1792,6 +1792,7 @@ fn ui_state(
             expedition_players: window.get_launcher_expedition_players().to_string(),
             nes_cartridge_name: window.get_launcher_nes_rom_name().to_string(),
             nes_peer: window.get_nes_choice().to_string(),
+            remote_guest_active: window.get_remote_guest_active(),
         },
     );
 
