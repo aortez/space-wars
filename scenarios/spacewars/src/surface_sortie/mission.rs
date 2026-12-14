@@ -715,6 +715,7 @@ impl SurfaceSortieState {
             && matches!(pilot.location, PilotLocation::Aboard(_));
         self.world
             .tank_ids()
+            .filter(|&id| self.world.physics.tanks.operational(id))
             .filter_map(|id| {
                 let tank = self.world.tank_snapshot(id)?;
                 let chassis = tank.assembly.chassis;

@@ -1,4 +1,4 @@
-use super::decision::Decision;
+use super::decision::{Decision, compute_single_tick_attribution};
 use crate::{
     raster::{RasterOptions, RasterRenderer},
     render::{FrameLayout, Viewport},
@@ -7,15 +7,17 @@ use engine_agent::{
     duck_recipe::{DuckCase, DuckControls},
     trainer::{Replay, Trainer},
 };
+use engine_common::ClockDuckOutcome;
 use scenario_clock::duck_training::{DuckDriver, DuckEpisode};
-use spacewars_ai::c3::DECISION_TICKS;
+use spacewars_ai::c3::{C3Genome, DECISION_TICKS};
 use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender, TryRecvError},
     },
-    thread,
+    thread::{self, JoinHandle},
     time::Duration,
 };
 
@@ -23,33 +25,152 @@ use std::{
 /// extra headroom so uncached 4× playback stays ahead across 100 ms polls.
 const BUFFER_TICKS: usize = 96;
 const DECISION_BUFFER: usize = BUFFER_TICKS.div_ceil(DECISION_TICKS as usize);
+/// Three seconds of decision output history at 60 Hz (`DECISION_TICKS == 1`).
+const SIGNAL_WINDOW_DECISIONS: usize = 180;
+/// Maximum ticks advanced per UI poll while completing an asynchronous seek or
+/// forward event search so the UI thread stays responsive.
+pub(super) const SEEK_TICKS_PER_POLL: usize = 120;
+
+/// Event markers placed along the Brain Inspector timeline scrubber.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TimelineEventKind {
+    Jump = 0,
+    Ledge = 1,
+    Waypoint = 2,
+    Terminal = 3,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct TimelineEvent {
+    pub tick: u64,
+    pub kind: TimelineEventKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct InspectionKey {
+    pub tick: u64,
+    pub decision_tick: Option<u64>,
+    pub action: usize,
+    pub has_error: bool,
+    pub has_attr: bool,
+    pub pending_seek: Option<u64>,
+    pub searching_event: bool,
+    pub total_ticks: u64,
+    pub events_len: usize,
+}
+
+#[derive(Clone)]
+pub(super) enum PlaybackTarget {
+    Recorded {
+        replay: Arc<Replay>,
+        dir: PathBuf,
+    },
+    LiveGenome {
+        label: String,
+        generation: u32,
+        genome: Arc<C3Genome>,
+        case: DuckCase,
+    },
+    /// Loads a single archived champion genome asynchronously on the playback
+    /// worker thread so entering or cycling Archive never blocks the UI thread.
+    ArchiveGenome {
+        label: String,
+        generation: u32,
+        dir: PathBuf,
+        genome_id: String,
+        case: DuckCase,
+    },
+    Scripted {
+        case: DuckCase,
+    },
+}
+
+impl PlaybackTarget {
+    pub fn key(&self, entrance_right: bool) -> (String, u32, DuckCase) {
+        match self {
+            Self::Recorded { replay, .. } => (
+                replay.genome_id.clone(),
+                replay.generation,
+                DuckCase {
+                    entrance_right,
+                    ..replay.case
+                },
+            ),
+            Self::LiveGenome {
+                generation,
+                genome,
+                case,
+                ..
+            } => (
+                genome.id().to_owned(),
+                *generation,
+                DuckCase {
+                    entrance_right,
+                    ..*case
+                },
+            ),
+            Self::ArchiveGenome {
+                generation,
+                genome_id,
+                case,
+                ..
+            } => (
+                genome_id.clone(),
+                *generation,
+                DuckCase {
+                    entrance_right,
+                    ..*case
+                },
+            ),
+            Self::Scripted { case } => (
+                "scripted".into(),
+                0,
+                DuckCase {
+                    entrance_right,
+                    ..*case
+                },
+            ),
+        }
+    }
+}
 
 /// Each displayed visit reads its own genome and works a few decisions ahead.
-/// Dropping the receiver stops the worker when the operator switches replays.
-fn trace(
-    source: &Replay,
+/// Dropping the receiver or setting `cancel` stops the worker immediately.
+fn trace_genome(
+    model: Arc<C3Genome>,
+    recorded: Option<Arc<Replay>>,
     case: DuckCase,
-    dir: &Path,
+    inspect: Arc<AtomicBool>,
+    seek_hint: Arc<AtomicU64>,
+    cancel: Arc<AtomicBool>,
     tx: &SyncSender<Result<Option<Decision>, String>>,
 ) -> Result<(), String> {
-    let model = match source.live_genome() {
-        Some(genome) => genome,
-        None => Arc::new(Trainer::read_genome(dir, &source.genome_id)?),
-    };
     let mut episode = DuckEpisode::new(case, DuckDriver::External)?;
-    let sensor = episode.sensor()?;
+    let sensor = episode.shared_sensor()?;
     let mut held = DuckControls::default();
+    let mut prev_jump = false;
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         let tick = episode.progress().tick;
         if tick.is_multiple_of(u64::from(DECISION_TICKS)) {
+            let hint = seek_hint.load(Ordering::Relaxed);
+            // Skip expensive 7-pathway ablation on intermediate ticks during a
+            // fast-forward seek; compute it again near/at the destination tick.
+            let compute_attr = inspect.load(Ordering::Relaxed) && (hint == 0 || tick + 2 >= hint);
             let decision = episode
                 .controls_active()
-                .then(|| Decision::read(&episode, &sensor, &model, tick))
+                .then(|| Decision::read(&episode, &sensor, &model, tick, prev_jump, compute_attr))
                 .transpose()?;
             if let Some(d) = &decision {
                 held = d.applied;
+                prev_jump = held.jump;
             }
-            if case == source.case && source.controls_at(tick) != held {
+            if let Some(src) = &recorded
+                && case == src.case
+                && src.controls_at(tick) != held
+            {
                 return Err(format!(
                     "Recomputed controls differ from the recorded decision at tick {tick}"
                 ));
@@ -64,72 +185,373 @@ fn trace(
     }
 }
 
+fn load_model(source: &Replay, dir: &Path) -> Result<Arc<C3Genome>, String> {
+    match source.live_genome() {
+        Some(genome) => Ok(genome),
+        None => Ok(Arc::new(Trainer::read_genome(dir, &source.genome_id)?)),
+    }
+}
+
+fn load_target_genome(target: &PlaybackTarget) -> Result<Option<Arc<C3Genome>>, String> {
+    match target {
+        PlaybackTarget::Recorded { replay, dir } => load_model(replay, dir).map(Some),
+        PlaybackTarget::LiveGenome { genome, .. } => Ok(Some(Arc::clone(genome))),
+        PlaybackTarget::ArchiveGenome { dir, genome_id, .. } => {
+            Ok(Some(Arc::new(Trainer::read_genome(dir, genome_id)?)))
+        }
+        PlaybackTarget::Scripted { .. } => Ok(None),
+    }
+}
+
+struct AttributionJob {
+    idx: usize,
+    cancel: Arc<AtomicBool>,
+    rx: Receiver<(usize, Result<([[f32; 4]; 7], Arc<C3Genome>), String>)>,
+    handle: Option<JoinHandle<()>>,
+}
+
 pub(super) struct Playback {
-    pub source: Arc<Replay>,
+    pub source: Option<Arc<Replay>>,
+    target: PlaybackTarget,
     case: DuckCase,
+    driver: DuckDriver,
     episode: DuckEpisode,
     renderer: RasterRenderer,
     last_frame: Option<(u64, u32, u32)>,
-    receiver: Receiver<Result<Option<Decision>, String>>,
+    receiver: Option<Receiver<Result<Option<Decision>, String>>>,
+    trace_cancel: Arc<AtomicBool>,
+    seek_hint: Arc<AtomicU64>,
     decisions: Vec<Option<Decision>>,
+    events: Vec<TimelineEvent>,
+    last_recorded_event_tick: u64,
+    prev_ledge: bool,
+    prev_waypoints: u32,
+    terminal_outcome: Option<(u64, ClockDuckOutcome)>,
+    pending_seek: Option<u64>,
+    pending_event_after: Option<u64>,
+    attr_job: Option<AttributionJob>,
+    retired_attr_handles: Vec<JoinHandle<()>>,
     pub error: Option<String>,
     pub terminal_time: Duration,
-    pub shown_inspection: Option<(Option<u64>, usize, bool)>,
+    pub shown_inspection: Option<InspectionKey>,
+    loaded_genome: Option<Arc<C3Genome>>,
 }
+
+impl Drop for Playback {
+    fn drop(&mut self) {
+        self.trace_cancel.store(true, Ordering::Relaxed);
+        self.receiver = None;
+        self.cancel_attribution_job();
+        for handle in self.retired_attr_handles.drain(..) {
+            let _ = handle.join();
+        }
+    }
+}
+
 impl Playback {
-    pub fn new(source: Arc<Replay>, entrance_right: bool, dir: PathBuf) -> Result<Self, String> {
+    pub fn new(
+        source: Arc<Replay>,
+        entrance_right: bool,
+        dir: PathBuf,
+        inspect: Arc<AtomicBool>,
+    ) -> Result<Self, String> {
         let case = DuckCase {
             entrance_right,
             ..source.case
         };
+        let target = PlaybackTarget::Recorded {
+            replay: Arc::clone(&source),
+            dir: dir.clone(),
+        };
         let episode = DuckEpisode::new(case, DuckDriver::External)?;
         let (tx, receiver) = mpsc::sync_channel(DECISION_BUFFER);
-        let replay = source.clone();
+        let replay = Arc::clone(&source);
+        let trace_cancel = Arc::new(AtomicBool::new(false));
+        let seek_hint = Arc::new(AtomicU64::new(0));
+        let cancel = Arc::clone(&trace_cancel);
+        let hint = Arc::clone(&seek_hint);
         thread::Builder::new()
             .name("duck-replay-brain".into())
             .spawn(move || {
-                if let Err(e) = trace(&replay, case, &dir, &tx) {
+                let res = load_model(&replay, &dir).and_then(|model| {
+                    trace_genome(model, Some(replay), case, inspect, hint, cancel, &tx)
+                });
+                if let Err(e) = res {
                     let _ = tx.send(Err(e));
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Self::from_receiver(source, case, episode, receiver))
+        Ok(Self::from_parts(
+            Some(source),
+            target,
+            case,
+            DuckDriver::External,
+            episode,
+            Some(receiver),
+            trace_cancel,
+            seek_hint,
+            None,
+        ))
     }
 
+    pub fn new_live(
+        label: String,
+        generation: u32,
+        genome: Arc<C3Genome>,
+        case: DuckCase,
+        inspect: Arc<AtomicBool>,
+    ) -> Result<Self, String> {
+        let target = PlaybackTarget::LiveGenome {
+            label,
+            generation,
+            genome: Arc::clone(&genome),
+            case,
+        };
+        let episode = DuckEpisode::new(case, DuckDriver::External)?;
+        let (tx, receiver) = mpsc::sync_channel(DECISION_BUFFER);
+        let model = Arc::clone(&genome);
+        let trace_cancel = Arc::new(AtomicBool::new(false));
+        let seek_hint = Arc::new(AtomicU64::new(0));
+        let cancel = Arc::clone(&trace_cancel);
+        let hint = Arc::clone(&seek_hint);
+        thread::Builder::new()
+            .name("duck-live-replay".into())
+            .spawn(move || {
+                if let Err(e) = trace_genome(model, None, case, inspect, hint, cancel, &tx) {
+                    let _ = tx.send(Err(e));
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self::from_parts(
+            None,
+            target,
+            case,
+            DuckDriver::External,
+            episode,
+            Some(receiver),
+            trace_cancel,
+            seek_hint,
+            Some(genome),
+        ))
+    }
+
+    pub fn new_archive(
+        label: String,
+        generation: u32,
+        dir: PathBuf,
+        genome_id: String,
+        case: DuckCase,
+        inspect: Arc<AtomicBool>,
+    ) -> Result<Self, String> {
+        let target = PlaybackTarget::ArchiveGenome {
+            label,
+            generation,
+            dir: dir.clone(),
+            genome_id: genome_id.clone(),
+            case,
+        };
+        let episode = DuckEpisode::new(case, DuckDriver::External)?;
+        let (tx, receiver) = mpsc::sync_channel(DECISION_BUFFER);
+        let trace_cancel = Arc::new(AtomicBool::new(false));
+        let seek_hint = Arc::new(AtomicU64::new(0));
+        let cancel = Arc::clone(&trace_cancel);
+        let hint = Arc::clone(&seek_hint);
+        thread::Builder::new()
+            .name("duck-archive-replay".into())
+            .spawn(move || {
+                let res = Trainer::read_genome(&dir, &genome_id)
+                    .map(Arc::new)
+                    .and_then(|model| trace_genome(model, None, case, inspect, hint, cancel, &tx));
+                if let Err(e) = res {
+                    let _ = tx.send(Err(e));
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self::from_parts(
+            None,
+            target,
+            case,
+            DuckDriver::External,
+            episode,
+            Some(receiver),
+            trace_cancel,
+            seek_hint,
+            None,
+        ))
+    }
+
+    pub fn new_scripted(case: DuckCase) -> Result<Self, String> {
+        let target = PlaybackTarget::Scripted { case };
+        let episode = DuckEpisode::new(case, DuckDriver::Scripted)?;
+        Ok(Self::from_parts(
+            None,
+            target,
+            case,
+            DuckDriver::Scripted,
+            episode,
+            None,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicU64::new(0)),
+            None,
+        ))
+    }
+
+    #[cfg(test)]
     fn from_receiver(
         source: Arc<Replay>,
         case: DuckCase,
         episode: DuckEpisode,
         receiver: Receiver<Result<Option<Decision>, String>>,
     ) -> Self {
+        let target = PlaybackTarget::Recorded {
+            replay: Arc::clone(&source),
+            dir: PathBuf::new(),
+        };
+        Self::from_parts(
+            Some(source),
+            target,
+            case,
+            DuckDriver::External,
+            episode,
+            Some(receiver),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicU64::new(0)),
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_parts(
+        source: Option<Arc<Replay>>,
+        target: PlaybackTarget,
+        case: DuckCase,
+        driver: DuckDriver,
+        episode: DuckEpisode,
+        receiver: Option<Receiver<Result<Option<Decision>, String>>>,
+        trace_cancel: Arc<AtomicBool>,
+        seek_hint: Arc<AtomicU64>,
+        loaded_genome: Option<Arc<C3Genome>>,
+    ) -> Self {
         Self {
             source,
+            target,
             case,
+            driver,
             episode,
             renderer: RasterRenderer::new(),
             last_frame: None,
             receiver,
+            trace_cancel,
+            seek_hint,
             decisions: vec![],
+            events: vec![],
+            last_recorded_event_tick: 0,
+            prev_ledge: false,
+            prev_waypoints: 0,
+            terminal_outcome: None,
+            pending_seek: None,
+            pending_event_after: None,
+            attr_job: None,
+            retired_attr_handles: Vec::new(),
             error: None,
             terminal_time: Duration::ZERO,
             shown_inspection: None,
+            loaded_genome,
         }
     }
 
-    pub fn matches(&self, source: &Replay) -> bool {
-        self.source.generation == source.generation
-            && self.source.genome_id == source.genome_id
-            && self.source.case == source.case
+    pub fn is_scripted(&self) -> bool {
+        self.driver == DuckDriver::Scripted
     }
+
+    pub fn target(&self) -> &PlaybackTarget {
+        &self.target
+    }
+
+    pub fn entrance_right(&self) -> bool {
+        self.case.entrance_right
+    }
+
+    pub fn matches(&self, source: &Replay) -> bool {
+        self.source.as_ref().is_some_and(|s| {
+            s.generation == source.generation
+                && s.genome_id == source.genome_id
+                && s.case == source.case
+        })
+    }
+
+    pub fn matches_target(&self, target: &PlaybackTarget, entrance_right: bool) -> bool {
+        self.target.key(self.case.entrance_right) == target.key(entrance_right)
+    }
+
+    pub fn current_tick(&self) -> u64 {
+        self.episode.progress().tick
+    }
+
+    pub fn total_ticks(&self) -> u64 {
+        let base = if let Some(src) = &self.source
+            && self.case == src.case
+        {
+            src.ticks().max(1)
+        } else if let Some((tick, _)) = self.terminal_outcome {
+            tick.max(1)
+        } else {
+            scenario_clock::DUCK_TICKS.max(1)
+        };
+        if let Some(target) = self.pending_seek {
+            base.max(target)
+        } else {
+            base
+        }
+    }
+
+    fn seek_upper_bound(&self) -> u64 {
+        if let Some(src) = &self.source
+            && self.case == src.case
+        {
+            src.ticks()
+        } else if let Some((term, _)) = self.terminal_outcome {
+            term
+        } else {
+            scenario_clock::DUCK_TICKS
+        }
+    }
+
+    pub fn timeline_events(&self) -> &[TimelineEvent] {
+        &self.events
+    }
+
+    pub fn pending_seek_target(&self) -> Option<u64> {
+        self.pending_seek
+    }
+
+    pub fn searching_event(&self) -> bool {
+        self.pending_event_after.is_some()
+    }
+
+    pub fn has_pending_navigation(&self) -> bool {
+        self.pending_seek.is_some() || self.pending_event_after.is_some()
+    }
+
+    pub fn cancel_navigation(&mut self) {
+        self.pending_seek = None;
+        self.pending_event_after = None;
+        self.seek_hint.store(0, Ordering::Relaxed);
+    }
+
     pub fn terminal(&self) -> bool {
         let progress = self.episode.progress();
         progress.outcome.is_some()
-            || (self.case == self.source.case && progress.tick >= self.source.ticks())
-            || (self.case != self.source.case && self.error.is_some())
+            || self
+                .source
+                .as_ref()
+                .is_some_and(|s| self.case == s.case && progress.tick >= s.ticks())
+            || (self.source.as_ref().is_none_or(|s| self.case != s.case) && self.error.is_some())
     }
+
     pub fn reset(&mut self) {
-        self.episode =
-            DuckEpisode::new(self.case, DuckDriver::External).expect("validated replay case");
+        self.cancel_navigation();
+        self.episode = DuckEpisode::new(self.case, self.driver).expect("validated replay case");
         self.invalidate_display();
         self.terminal_time = Duration::ZERO;
     }
@@ -140,13 +562,26 @@ impl Playback {
     }
 
     pub fn ready(&mut self) -> bool {
-        if self.terminal() {
+        if self.terminal() || self.driver == DuckDriver::Scripted {
             return true;
         }
         let index = (self.episode.progress().tick / u64::from(DECISION_TICKS)) as usize;
+        self.drain_to_index(index)
+    }
+
+    fn drain_to_index(&mut self, index: usize) -> bool {
         while self.decisions.len() <= index && self.error.is_none() {
-            match self.receiver.try_recv() {
-                Ok(Ok(decision)) => self.decisions.push(decision),
+            let next = match &self.receiver {
+                Some(rx) => rx.try_recv(),
+                None => return true,
+            };
+            match next {
+                Ok(Ok(decision)) => {
+                    if let Some(d) = &decision {
+                        self.record_decision_events(d);
+                    }
+                    self.decisions.push(decision);
+                }
                 Ok(Err(e)) => self.error = Some(e),
                 Err(TryRecvError::Empty) => return false,
                 Err(TryRecvError::Disconnected) => {
@@ -156,22 +591,401 @@ impl Playback {
         }
         true
     }
+
+    fn record_decision_events(&mut self, d: &Decision) {
+        if d.tick < self.last_recorded_event_tick {
+            return;
+        }
+        self.last_recorded_event_tick = d.tick;
+        if d.jump_rising {
+            self.events.push(TimelineEvent {
+                tick: d.tick,
+                kind: TimelineEventKind::Jump,
+            });
+        }
+        if d.ledge_attached && !self.prev_ledge {
+            self.events.push(TimelineEvent {
+                tick: d.tick,
+                kind: TimelineEventKind::Ledge,
+            });
+        }
+        self.prev_ledge = d.ledge_attached;
+        if d.waypoints > self.prev_waypoints {
+            self.events.push(TimelineEvent {
+                tick: d.tick,
+                kind: TimelineEventKind::Waypoint,
+            });
+            self.prev_waypoints = d.waypoints;
+        }
+    }
+
     pub fn step(&mut self) {
         if self.terminal() {
             return;
         }
         let tick = self.episode.progress().tick;
-        let controls = if self.case == self.source.case {
-            self.source.controls_at(tick)
+        let controls = if self.driver == DuckDriver::Scripted {
+            DuckControls::default()
+        } else if let Some(src) = &self.source
+            && self.case == src.case
+        {
+            src.controls_at(tick)
         } else {
-            self.decisions[(tick / u64::from(DECISION_TICKS)) as usize]
-                .as_ref()
+            self.decisions
+                .get((tick / u64::from(DECISION_TICKS)) as usize)
+                .and_then(|d| d.as_ref())
                 .map_or_else(DuckControls::default, |d| d.applied)
         };
         let progress = self.episode.step(controls);
-        if self.case == self.source.case && self.terminal() && progress != self.source.progress {
+        if let Some(outcome) = progress.outcome {
+            if self.terminal_outcome.is_none() {
+                self.terminal_outcome = Some((progress.tick, outcome));
+                self.events.push(TimelineEvent {
+                    tick: progress.tick,
+                    kind: TimelineEventKind::Terminal,
+                });
+            }
+        }
+        if let Some(src) = &self.source
+            && self.case == src.case
+            && self.terminal()
+            && progress != src.progress
+        {
             self.error =
                 Some("Terminal physics differs from the scored visit in this build".into());
+        }
+    }
+
+    /// Requests an asynchronous seek to `target_tick`. Advances up to
+    /// `SEEK_TICKS_PER_POLL` immediately and retains `pending_seek` across polls
+    /// until the trace worker delivers all decisions through `target_tick`.
+    pub fn request_seek(&mut self, target_tick: u64) {
+        let target = target_tick.min(self.seek_upper_bound());
+        self.pending_event_after = None;
+        self.pending_seek = Some(target);
+        if target > self.episode.progress().tick {
+            self.seek_hint.store(target, Ordering::Relaxed);
+        } else {
+            self.seek_hint.store(0, Ordering::Relaxed);
+        }
+        if target < self.episode.progress().tick {
+            self.episode = DuckEpisode::new(self.case, self.driver).expect("validated replay case");
+            self.terminal_time = Duration::ZERO;
+            self.invalidate_display();
+        }
+        self.advance_seek_budget(SEEK_TICKS_PER_POLL);
+    }
+
+    fn event_targets_sorted(&self) -> Vec<u64> {
+        let mut targets: Vec<u64> = self
+            .events
+            .iter()
+            .map(|ev| match ev.kind {
+                TimelineEventKind::Terminal => ev.tick.saturating_sub(30).max(1),
+                TimelineEventKind::Ledge
+                | TimelineEventKind::Waypoint
+                | TimelineEventKind::Jump => ev.tick,
+            })
+            .collect();
+        targets.sort_unstable();
+        targets.dedup();
+        targets
+    }
+
+    fn next_buffered_event_after(&self, after_tick: u64) -> Option<u64> {
+        self.event_targets_sorted()
+            .into_iter()
+            .find(|&t| t + 1 > after_tick)
+            .map(|t| t + 1)
+    }
+
+    fn first_buffered_event(&self) -> Option<u64> {
+        self.event_targets_sorted()
+            .into_iter()
+            .next()
+            .map(|t| t + 1)
+    }
+
+    /// Jumps to the next interesting event (jump press, ledge catch, waypoint,
+    /// or 30 ticks before termination). If no buffered event lies ahead and the
+    /// episode has not terminated yet, continues searching asynchronously across
+    /// polls until a real future event arrives instead of skipping ahead to wrap.
+    ///
+    /// Returns `Some(dest_tick)` when a concrete destination tick has been chosen.
+    pub fn request_next_event(&mut self) -> Option<u64> {
+        let after = self.episode.progress().tick + 2;
+        if let Some(dest) = self.next_buffered_event_after(after) {
+            self.request_seek(dest);
+            return Some(dest);
+        }
+        if self.terminal_outcome.is_some() || self.driver == DuckDriver::Scripted {
+            if let Some(first) = self.first_buffered_event() {
+                self.request_seek(first);
+                return Some(first);
+            }
+            return None;
+        }
+        // Keep scanning forward asynchronously for the next real event.
+        self.pending_seek = None;
+        self.pending_event_after = Some(after);
+        self.seek_hint
+            .store(scenario_clock::DUCK_TICKS, Ordering::Relaxed);
+        self.advance_event_search_budget(SEEK_TICKS_PER_POLL)
+    }
+
+    /// Advances any active pending seek or future-event search by at most
+    /// `max_ticks`. Returns `Some(dest)` when a pending event search just
+    /// resolved to a concrete destination tick (so a paired pane can sync to it).
+    pub fn advance_navigation_budget(&mut self, max_ticks: usize) -> Option<u64> {
+        if self.pending_event_after.is_some() {
+            return self.advance_event_search_budget(max_ticks);
+        }
+        if self.pending_seek.is_some() {
+            self.advance_seek_budget(max_ticks);
+        }
+        None
+    }
+
+    fn advance_seek_budget(&mut self, max_ticks: usize) {
+        let Some(target) = self.pending_seek else {
+            return;
+        };
+        if self.error.is_some() {
+            self.cancel_navigation();
+            self.invalidate_display();
+            return;
+        }
+        let target = target.min(self.seek_upper_bound());
+        self.pending_seek = Some(target);
+        let mut progressed = false;
+        if target < self.episode.progress().tick {
+            self.episode = DuckEpisode::new(self.case, self.driver).expect("validated replay case");
+            self.terminal_time = Duration::ZERO;
+            progressed = true;
+        }
+        let mut stepped = 0;
+        while self.episode.progress().tick < target && !self.terminal() && stepped < max_ticks {
+            if !self.ready() {
+                break;
+            }
+            self.step();
+            stepped += 1;
+            progressed = true;
+        }
+        if self.episode.progress().tick >= target || self.terminal() || self.error.is_some() {
+            self.pending_seek = None;
+            self.seek_hint.store(0, Ordering::Relaxed);
+            progressed = true;
+        }
+        if progressed {
+            self.invalidate_display();
+        }
+    }
+
+    fn advance_event_search_budget(&mut self, max_ticks: usize) -> Option<u64> {
+        let after = self.pending_event_after?;
+        if self.error.is_some() {
+            self.cancel_navigation();
+            self.invalidate_display();
+            return None;
+        }
+        if let Some(dest) = self.next_buffered_event_after(after) {
+            self.request_seek(dest);
+            return Some(dest);
+        }
+        let mut stepped = 0;
+        let mut progressed = false;
+        while !self.terminal() && stepped < max_ticks {
+            if !self.ready() {
+                break;
+            }
+            self.step();
+            stepped += 1;
+            progressed = true;
+            if let Some(dest) = self.next_buffered_event_after(after) {
+                self.request_seek(dest);
+                return Some(dest);
+            }
+        }
+        if self.terminal() {
+            self.pending_event_after = None;
+            self.seek_hint.store(0, Ordering::Relaxed);
+            // Terminal step may have recorded a Terminal event (`term - 30`).
+            let chosen = self
+                .next_buffered_event_after(after)
+                .or_else(|| self.first_buffered_event());
+            if let Some(dest) = chosen {
+                self.request_seek(dest);
+                return Some(dest);
+            }
+            self.invalidate_display();
+            return None;
+        }
+        if progressed {
+            self.invalidate_display();
+        }
+        None
+    }
+
+    fn reap_finished_attr_handles(&mut self) {
+        let mut remaining = Vec::new();
+        for handle in self.retired_attr_handles.drain(..) {
+            if handle.is_finished() {
+                let _ = handle.join();
+            } else {
+                remaining.push(handle);
+            }
+        }
+        self.retired_attr_handles = remaining;
+    }
+
+    fn cancel_attribution_job(&mut self) {
+        if let Some(mut job) = self.attr_job.take() {
+            job.cancel.store(true, Ordering::Relaxed);
+            if let Some(handle) = job.handle.take() {
+                if handle.is_finished() {
+                    let _ = handle.join();
+                } else {
+                    self.retired_attr_handles.push(handle);
+                }
+            }
+        }
+    }
+
+    /// Polls any in-flight off-UI-thread attribution reconstruction job.
+    pub fn poll_attribution(&mut self) -> bool {
+        self.reap_finished_attr_handles();
+        let Some(job) = &self.attr_job else {
+            return false;
+        };
+        match job.rx.try_recv() {
+            Ok((idx, result)) => {
+                if let Some(mut finished) = self.attr_job.take()
+                    && let Some(handle) = finished.handle.take()
+                {
+                    if handle.is_finished() {
+                        let _ = handle.join();
+                    } else {
+                        self.retired_attr_handles.push(handle);
+                    }
+                }
+                if let Ok((attr, model)) = result {
+                    self.loaded_genome = Some(model);
+                    if let Some(Some(d)) = self.decisions.get_mut(idx) {
+                        d.attribution = Some(attr);
+                    }
+                    self.shown_inspection = None;
+                    return true;
+                }
+                false
+            }
+            Err(TryRecvError::Empty) => false,
+            Err(TryRecvError::Disconnected) => {
+                self.cancel_attribution_job();
+                false
+            }
+        }
+    }
+
+    /// Schedules single-tick 7-pathway causal attribution reconstruction on a
+    /// background worker thread if the currently displayed decision was buffered
+    /// without attribution (never blocks the UI event loop).
+    pub fn request_current_attribution(&mut self) {
+        let _ = self.poll_attribution();
+        if self.driver == DuckDriver::Scripted
+            || self.error.is_some()
+            || self.has_pending_navigation()
+        {
+            return;
+        }
+        let Some(tick) = self.episode.progress().tick.checked_sub(1) else {
+            return;
+        };
+        let idx = (tick / u64::from(DECISION_TICKS)) as usize;
+        let Some(Some(decision)) = self.decisions.get(idx) else {
+            return;
+        };
+        if decision.attribution.is_some() {
+            return;
+        }
+        if self.attr_job.as_ref().is_some_and(|job| job.idx == idx) {
+            return;
+        }
+        let target_tick = decision.tick;
+        let raw_outputs = decision.outputs;
+        let case = self.case;
+        let cached_model = self.loaded_genome.clone();
+        let target = self.target.clone();
+        let recorded = self
+            .source
+            .as_ref()
+            .filter(|src| self.case == src.case)
+            .cloned();
+        let controls_prefix: Vec<DuckControls> = if recorded.is_some() {
+            Vec::new()
+        } else {
+            let count = (target_tick / u64::from(DECISION_TICKS)) as usize;
+            (0..count)
+                .map(|i| {
+                    self.decisions
+                        .get(i)
+                        .and_then(|d| d.as_ref())
+                        .map_or_else(DuckControls::default, |d| d.applied)
+                })
+                .collect()
+        };
+        self.cancel_attribution_job();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let (tx, rx) = mpsc::channel();
+        let handle = thread::Builder::new()
+            .name("duck-attr".into())
+            .spawn(move || {
+                let res = (|| -> Result<([[f32; 4]; 7], Arc<C3Genome>), String> {
+                    if worker_cancel.load(Ordering::Relaxed) {
+                        return Err("cancelled".into());
+                    }
+                    let model = match cached_model {
+                        Some(m) => m,
+                        None => load_target_genome(&target)?
+                            .ok_or_else(|| "No neural model for attribution".to_string())?,
+                    };
+                    let mut ep = DuckEpisode::new(case, DuckDriver::External)?;
+                    let sensor = ep.shared_sensor()?;
+                    while ep.progress().tick < target_tick {
+                        let t = ep.progress().tick;
+                        if t.is_multiple_of(64) && worker_cancel.load(Ordering::Relaxed) {
+                            return Err("cancelled".into());
+                        }
+                        let controls = if let Some(src) = &recorded {
+                            src.controls_at(t)
+                        } else {
+                            controls_prefix
+                                .get((t / u64::from(DECISION_TICKS)) as usize)
+                                .copied()
+                                .unwrap_or_default()
+                        };
+                        if ep.step(controls).outcome.is_some() {
+                            return Err("Episode ended before target tick".into());
+                        }
+                    }
+                    if worker_cancel.load(Ordering::Relaxed) {
+                        return Err("cancelled".into());
+                    }
+                    let obs = ep.observation(&sensor)?;
+                    let attr = compute_single_tick_attribution(&model, &obs, raw_outputs)?;
+                    Ok((attr, model))
+                })();
+                let _ = tx.send((idx, res));
+            })
+            .ok();
+        if handle.is_some() {
+            self.attr_job = Some(AttributionJob {
+                idx,
+                cancel,
+                rx,
+                handle,
+            });
         }
     }
 
@@ -195,7 +1009,7 @@ impl Playback {
             .decisions
             .len()
             .min((tick / u64::from(DECISION_TICKS)) as usize + 1);
-        self.decisions[end.saturating_sub(32)..end]
+        self.decisions[end.saturating_sub(SIGNAL_WINDOW_DECISIONS)..end]
             .iter()
             .flatten()
             .map(|d| d.outputs[action])
@@ -225,24 +1039,63 @@ impl Playback {
                 RasterOptions::default(),
             ))
         };
-        let id = format!(
-            "Gen {} · {}",
-            self.source.generation,
-            self.source.genome_id.chars().take(8).collect::<String>()
-        );
+        let id = match &self.target {
+            PlaybackTarget::Recorded { replay, .. } => format!(
+                "Gen {} · {}",
+                replay.generation,
+                replay.genome_id.chars().take(8).collect::<String>()
+            ),
+            PlaybackTarget::LiveGenome {
+                label,
+                generation,
+                genome,
+                ..
+            } => format!(
+                "{label} · G{generation} · {}",
+                genome.id().chars().take(8).collect::<String>()
+            ),
+            PlaybackTarget::ArchiveGenome {
+                label,
+                generation,
+                genome_id,
+                ..
+            } => format!(
+                "{label} · G{generation} · {}",
+                genome_id.chars().take(8).collect::<String>()
+            ),
+            PlaybackTarget::Scripted { .. } => "Scripted reference".into(),
+        };
         let side = if case.entrance_right { "Right" } else { "Left" };
-        let clock = if case == self.source.case {
-            format!("{} / {}", progress.tick, self.source.ticks())
+        let clock = if let Some(src) = &self.source
+            && case == src.case
+        {
+            format!("{} / {}", progress.tick, src.ticks())
+        } else if let Some((term, _)) = self.terminal_outcome {
+            format!("{} / {}", progress.tick, term)
         } else {
             progress.tick.to_string()
         };
+        let posture = self
+            .decision()
+            .map(|d| format!(" · {}", d.state_badge()))
+            .unwrap_or_else(|| {
+                if self.driver == DuckDriver::Scripted && self.episode.controls_active() {
+                    if self.episode.ledge_attached() {
+                        " · Ledge".into()
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    String::new()
+                }
+            });
         let terminal = progress
             .outcome
             .map_or(String::new(), |o| format!(" · {o:?}"));
         (
             id,
             format!(
-                "{:?} · {side} door · Case {} · Tick {clock}{terminal}",
+                "{:?} · {side} door · Case {} · Tick {clock}{posture}{terminal}",
                 case.pattern, case.seed
             ),
             image,
@@ -285,6 +1138,7 @@ mod tests {
                 DuckControls::default();
                 ticks.div_ceil(u64::from(DECISION_TICKS)) as usize
             ],
+            behavior: None,
         };
         let mut value = serde_json::to_value(&visit).unwrap();
         let obj = value.as_object_mut().unwrap();
@@ -311,5 +1165,161 @@ mod tests {
         }
         assert_eq!(player.error, None);
         assert_eq!(player.episode.progress().tick, 60);
+    }
+
+    #[test]
+    fn live_seek_and_scripted_playback_advance_and_rewind_cleanly() {
+        let case = DuckCase {
+            pattern: ClockDuckCoursePattern::Steps,
+            entrance_right: false,
+            ..DuckCase::seeded(1)
+        };
+        let genome = Arc::new(C3Genome::random(5, 0));
+        let inspect = Arc::new(AtomicBool::new(true));
+        let mut live = Playback::new_live("Test".into(), 1, genome, case, inspect).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while live.current_tick() < 120 {
+            assert!(std::time::Instant::now() < deadline);
+            if live.ready() {
+                live.step();
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert!(live.decision().is_some());
+        assert!(live.decision().unwrap().attribution.is_some());
+        let back_target = live.current_tick().saturating_sub(20);
+        live.request_seek(back_target);
+        assert_eq!(live.current_tick(), 100);
+
+        // Request an asynchronous forward seek well past the 96-tick buffer
+        // ceiling and verify bounded polls arrive at the exact destination.
+        live.request_seek(320);
+        while live.has_pending_navigation() {
+            assert!(std::time::Instant::now() < deadline);
+            let _ = live.advance_navigation_budget(SEEK_TICKS_PER_POLL);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(live.current_tick(), 320);
+        assert_eq!(live.error, None);
+
+        let mut scripted = Playback::new_scripted(case).unwrap();
+        for _ in 0..60 {
+            scripted.step();
+        }
+        assert_eq!(scripted.current_tick(), 60);
+    }
+
+    #[test]
+    fn off_ui_thread_attribution_populates_previously_unattributed_decision() {
+        let case = DuckCase {
+            pattern: ClockDuckCoursePattern::Steps,
+            entrance_right: false,
+            ..DuckCase::seeded(2)
+        };
+        let genome = Arc::new(C3Genome::random(21, 0));
+        // Buffer decisions with Inspector closed (`inspect = false`).
+        let inspect = Arc::new(AtomicBool::new(false));
+        let mut live = Playback::new_live("Test".into(), 1, genome, case, inspect).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while live.current_tick() < 80 {
+            assert!(std::time::Instant::now() < deadline);
+            if live.ready() {
+                live.step();
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert!(live.decision().is_some());
+        assert!(
+            live.decision().unwrap().attribution.is_none(),
+            "decision buffered with inspector closed should start without attribution"
+        );
+        live.request_current_attribution();
+        while live.decision().unwrap().attribution.is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            let _ = live.poll_attribution();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(live.decision().unwrap().attribution.is_some());
+    }
+
+    #[test]
+    fn future_event_search_crosses_buffer_ceiling_without_wrapping() {
+        let case = DuckCase {
+            pattern: ClockDuckCoursePattern::Steps,
+            entrance_right: false,
+            ..DuckCase::seeded(9)
+        };
+        let genome = Arc::new(C3Genome::random(31, 0));
+        let inspect = Arc::new(AtomicBool::new(false));
+        let mut live = Playback::new_live("Test".into(), 1, genome, case, inspect).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while live.current_tick() < 40 {
+            assert!(std::time::Instant::now() < deadline);
+            if live.ready() {
+                live.step();
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        // Step through `request_next_event` until we either find a future event
+        // past tick 40 or reach the terminal pre-end marker (never prematurely wrapping).
+        let start = live.current_tick();
+        let _ = live.request_next_event();
+        while live.has_pending_navigation() {
+            assert!(std::time::Instant::now() < deadline);
+            let _ = live.advance_navigation_budget(SEEK_TICKS_PER_POLL);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            live.current_tick() > start + 2,
+            "Next Event should advance to a real future event (start={start}, landed={})",
+            live.current_tick()
+        );
+        assert_eq!(live.error, None);
+    }
+
+    #[test]
+    fn pending_seek_persists_across_delayed_trace_delivery_and_finds_future_events() {
+        let case = DuckCase {
+            pattern: ClockDuckCoursePattern::Steps,
+            entrance_right: false,
+            ..DuckCase::seeded(7)
+        };
+        let genome = Arc::new(C3Genome::random(13, 0));
+        let visit = duck_recipe::run_model(case, &genome, true).unwrap();
+        let total = visit.progress.tick;
+        assert!(total > 200, "expected episode > 200 ticks, got {total}");
+
+        let mut value = serde_json::to_value(&visit).unwrap();
+        let obj = value.as_object_mut().unwrap();
+        obj.insert("generation".into(), serde_json::json!(1));
+        obj.insert("genome_id".into(), serde_json::json!(genome.id()));
+        let replay: Arc<Replay> = Arc::new(serde_json::from_value(value).unwrap());
+
+        // Feed decisions in small delayed chunks smaller than the seek target.
+        let (tx, rx) = mpsc::sync_channel(DECISION_BUFFER);
+        let episode = DuckEpisode::new(case, DuckDriver::External).unwrap();
+        let mut player = Playback::from_receiver(replay, case, episode, rx);
+
+        let target = (total / 2).min(260);
+        player.request_seek(target);
+        assert_eq!(player.pending_seek_target(), Some(target));
+        assert_eq!(player.current_tick(), 0);
+
+        // Deliver decisions in 40-tick waves and verify player converges cleanly.
+        let mut sent = 0_u64;
+        while player.has_pending_navigation() {
+            let chunk = 40.min(target + 1 - sent);
+            for _ in 0..chunk {
+                tx.try_send(Ok(None)).unwrap();
+                sent += 1;
+            }
+            let _ = player.advance_navigation_budget(SEEK_TICKS_PER_POLL);
+        }
+        assert_eq!(player.current_tick(), target);
+        assert_eq!(player.pending_seek_target(), None);
+        assert_eq!(player.error, None);
     }
 }

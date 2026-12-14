@@ -640,7 +640,13 @@ impl WaterWorld {
     /// Sample only occupied water, including separately defined lower basins.
     /// This is a fluid query, not a solid-water collider.
     pub fn sample(&self, point: Vec2) -> Option<WaterSample> {
-        self.pools
+        Self::sample_pools(&self.pools, point)
+    }
+
+    /// Limit the query to the pools the body can enter, as in
+    /// [`immersion::WaterHull::measure_pools`].
+    pub fn sample_pools(pools: &[Pool], point: Vec2) -> Option<WaterSample> {
+        pools
             .iter()
             .filter_map(|pool| {
                 let i = pool.index(point.x as f64)?;

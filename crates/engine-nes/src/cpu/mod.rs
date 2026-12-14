@@ -485,18 +485,31 @@ impl Cpu {
     }
 
     pub fn clock<B: CpuBus>(&mut self, bus: &mut B) -> Result<CpuCycle, CpuError> {
+        self.clock_inner::<true>(bus)
+    }
+
+    #[inline]
+    pub(crate) fn clock_untraced<B: CpuBus>(&mut self, bus: &mut B) -> Result<(), CpuError> {
+        self.clock_inner::<false>(bus).map(|_| ())
+    }
+
+    #[inline]
+    fn clock_inner<const TRACE: bool>(
+        &mut self,
+        bus: &mut impl CpuBus,
+    ) -> Result<CpuCycle, CpuError> {
         if let CpuState::Faulted { pc, opcode } = self.state {
             return Err(CpuError::UnsupportedOpcode { pc, opcode });
         }
         let cycle = self.cycles;
         let result = match self.state {
-            CpuState::Reset { step, vector_lo } => {
-                let (access, completed) = self.clock_reset(bus, step, vector_lo);
-                Ok((access, None, completed))
-            }
-            CpuState::Fetch => self.clock_fetch(bus, cycle),
+            CpuState::Fetch => self.clock_fetch::<TRACE>(bus, cycle),
             CpuState::Execute(execution) => {
                 let (access, completed) = self.clock_execution(bus, execution);
+                Ok((access, None, completed))
+            }
+            CpuState::Reset { step, vector_lo } => {
+                let (access, completed) = self.clock_reset(bus, step, vector_lo);
                 Ok((access, None, completed))
             }
             CpuState::Interrupt {
@@ -521,9 +534,10 @@ impl Cpu {
         )
     }
 
-    fn clock_fetch<B: CpuBus>(
+    #[inline]
+    fn clock_fetch<const TRACE: bool>(
         &mut self,
-        bus: &mut B,
+        bus: &mut impl CpuBus,
         cycle: u64,
     ) -> Result<(BusAccess, Option<InstructionTrace>, bool), CpuError> {
         if self.nmi_pending {
@@ -562,7 +576,7 @@ impl Cpu {
         }
 
         let pc = self.registers.program_counter;
-        let registers = self.registers;
+        let registers = if TRACE { Some(self.registers) } else { None };
         let (opcode, access) = Self::read(bus, pc, BusAccessKind::Read);
         self.registers.program_counter = self.registers.program_counter.wrapping_add(1);
         let Some(instruction) = decode(opcode) else {
@@ -570,14 +584,14 @@ impl Cpu {
             return Err(CpuError::UnsupportedOpcode { pc, opcode });
         };
         self.state = CpuState::Execute(Execution::new(instruction, opcode));
-        let trace = InstructionTrace {
+        let trace = registers.map(|registers| InstructionTrace {
             cycle,
             pc,
             opcode,
             mnemonic: instruction.operation.mnemonic(),
             registers,
-        };
-        Ok((access, Some(trace), false))
+        });
+        Ok((access, trace, false))
     }
 
     fn clock_reset<B: CpuBus>(
@@ -702,19 +716,17 @@ impl Cpu {
         execution: Execution,
     ) -> (BusAccess, bool) {
         let operation = execution.instruction.operation;
+        let kind = execution.instruction.kind;
         let interrupt_disable_before_cycle =
             self.registers.status.contains(Status::INTERRUPT_DISABLE);
-        let branch_poll = operation.is_branch() && matches!(execution.step, 0 | 2);
-        let (access, execution, completed) = if operation.is_read() {
-            self.clock_read_instruction(bus, execution)
-        } else if operation.is_write() {
-            self.clock_write_instruction(bus, execution)
-        } else if operation.is_rmw() {
-            self.clock_rmw_instruction(bus, execution)
-        } else if operation.is_branch() {
-            self.clock_branch(bus, execution)
-        } else {
-            self.clock_special(bus, execution)
+        let is_branch = kind == decode::InstructionKind::Branch;
+        let branch_poll = is_branch && matches!(execution.step, 0 | 2);
+        let (access, execution, completed) = match kind {
+            decode::InstructionKind::Read => self.clock_read_instruction(bus, execution),
+            decode::InstructionKind::Write => self.clock_write_instruction(bus, execution),
+            decode::InstructionKind::Rmw => self.clock_rmw_instruction(bus, execution),
+            decode::InstructionKind::Branch => self.clock_branch(bus, execution),
+            decode::InstructionKind::Special => self.clock_special(bus, execution),
         };
 
         // The 6502 normally polls IRQ before the final instruction cycle. In
@@ -722,7 +734,7 @@ impl Cpu {
         // effect is therefore delayed; RTI restores I early enough to affect
         // its final-cycle poll. Branches poll before the offset fetch and, for
         // a page crossing, again before the high-byte fixup.
-        let regular_poll = completed && !operation.is_branch() && operation != Operation::Brk;
+        let regular_poll = completed && !is_branch && operation != Operation::Brk;
         if branch_poll || regular_poll {
             self.poll_nmi_edge();
             if self.irq_line && !interrupt_disable_before_cycle {

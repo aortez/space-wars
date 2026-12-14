@@ -94,6 +94,12 @@ pub(crate) struct RainEvent {
 }
 
 impl RainEvent {
+    /// Basins on the floor or course. The remaining pools batch runoff
+    /// on individual digit cells until it can fall as drops.
+    pub fn floor_pools(&self) -> &[engine_water::Pool] {
+        &self.water.pools()[..self.surfaces.floor_pools]
+    }
+
     pub fn own_world(&self) -> Option<&engine_rapier::world::PhysicsWorld> {
         self.floats.as_ref().map(|f| &f.world)
     }
@@ -318,7 +324,7 @@ impl RainEvent {
     }
 
     fn entry_surface(&self) -> f32 {
-        self.water.pools()[..self.surfaces.floor_pools]
+        self.floor_pools()
             .iter()
             .flat_map(|p| {
                 p.columns_in_range(
@@ -591,7 +597,7 @@ impl RainEvent {
             floor_load_milli: (self.course().map_or_else(
                 || self.responsive_floor().unwrap().load,
                 |geometry| {
-                    self.water.pools()[..self.surfaces.floor_pools]
+                    self.floor_pools()
                         .iter()
                         .flat_map(|p| p.columns())
                         .map(|c| c.volume)

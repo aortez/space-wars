@@ -37,7 +37,7 @@ fn passive_status_and_offline_due_work_never_start_a_session_or_write() {
         assert!(status.active.is_none());
         assert!(
             schedule
-                .automatic(&clock(ms), true, Opportunity::None)
+                .automatic(&clock(ms), Opportunity::None)
                 .unwrap()
                 .active
                 .is_none()
@@ -52,7 +52,7 @@ fn normal_network_startup_and_daily_checks_do_not_follow_ntp_retries() {
     let mut updates = open(&temp, 100);
     let first = active(
         updates
-            .automatic(&clock(100), false, Opportunity::None)
+            .automatic(&clock(100), Opportunity::Connected)
             .unwrap(),
     );
     assert_eq!(first.trigger, Trigger::Automatic);
@@ -79,22 +79,22 @@ fn normal_network_startup_and_daily_checks_do_not_follow_ntp_retries() {
         )
         .unwrap();
         let status = updates
-            .automatic(&clock(ms), true, Opportunity::TimeCheck)
+            .automatic(&clock(ms), Opportunity::TimeCheck)
             .unwrap();
         assert!(status.active.is_none());
         assert_eq!(status.next_ms, due);
     }
-    // A policy toggle is not another update allowance either.
+    // An existing connection is not another update allowance either.
     assert!(
         updates
-            .automatic(&clock(due - 1), false, Opportunity::Connected)
+            .automatic(&clock(due - 1), Opportunity::Connected)
             .unwrap()
             .active
             .is_none()
     );
     let second = active(
         updates
-            .automatic(&clock(due), true, Opportunity::TimeCheck)
+            .automatic(&clock(due), Opportunity::TimeCheck)
             .unwrap(),
     );
     assert_eq!(second.id, first.id + 1);
@@ -108,18 +108,18 @@ fn due_partial_offline_checks_join_existing_connections_or_time_work() {
         let mut schedule = open(&temp, 100);
         assert!(
             schedule
-                .automatic(&clock(100), true, Opportunity::None)
+                .automatic(&clock(100), Opportunity::None)
                 .unwrap()
                 .active
                 .is_none()
         );
-        let attempt = active(schedule.automatic(&clock(1000), true, opportunity).unwrap());
+        let attempt = active(schedule.automatic(&clock(1000), opportunity).unwrap());
         assert_eq!(attempt.started_ms, 1000);
         assert_eq!(attempt.admission_deadline_ms, 1000 + PREPARATION_MS);
         assert_eq!(attempt.deadline_ms, 1000 + SESSION_MS);
         for ms in [1001, 5000, 10000] {
             assert_eq!(
-                active(schedule.automatic(&clock(ms), true, opportunity).unwrap()),
+                active(schedule.automatic(&clock(ms), opportunity).unwrap()),
                 attempt
             );
         }
@@ -144,7 +144,7 @@ fn repeated_check_now_joins_work_and_explicit_retry_retains_daily_limits() {
         .unwrap();
     assert!(
         schedule
-            .automatic(&clock(ADMISSION_MS), false, Opportunity::Connected)
+            .automatic(&clock(ADMISSION_MS), Opportunity::Connected)
             .unwrap()
             .active
             .is_none()
@@ -189,7 +189,7 @@ fn queue_delay_counts_toward_admission_and_association_has_no_fresh_window() {
     assert!(!schedule.admitted(&clock(30_101), 1).unwrap());
     assert!(
         schedule
-            .automatic(&clock(30_101), true, Opportunity::TimeCheck)
+            .automatic(&clock(30_101), Opportunity::TimeCheck)
             .unwrap()
             .active
             .is_none()
@@ -292,7 +292,7 @@ fn all_download_outcomes_wait_for_the_next_day_without_retaining_connection_work
             .unwrap();
         assert!(schedule.finish(&clock(500), a.id, completion).unwrap());
         let status = schedule
-            .automatic(&clock(1000), false, Opportunity::Connected)
+            .automatic(&clock(1000), Opportunity::Connected)
             .unwrap();
         assert_eq!(status.completion, Some(completion));
         assert!(status.active.is_none());
@@ -316,7 +316,7 @@ fn process_restart_never_replays_a_session_or_refreshes_download_limits() {
         for ms in [500, 1000, 5000, 100_000] {
             let mut schedule = open(&temp, ms);
             let status = schedule
-                .automatic(&clock(ms), true, Opportunity::TimeCheck)
+                .automatic(&clock(ms), Opportunity::TimeCheck)
                 .unwrap();
             assert!(status.active.is_none());
             assert_eq!(status.completion, Some(Completion::Interrupted));
@@ -346,7 +346,7 @@ fn channel_changes_invalidate_old_requests_and_do_not_modify_installed_identity(
     );
     let new = active(
         schedule
-            .automatic(&clock(103), true, Opportunity::Connected)
+            .automatic(&clock(103), Opportunity::Connected)
             .unwrap(),
     );
     assert_eq!(new.id, original.id + 1);
@@ -360,7 +360,7 @@ fn channel_changes_invalidate_old_requests_and_do_not_modify_installed_identity(
     assert!(release.due);
     assert!(
         schedule
-            .automatic(&clock(106), true, Opportunity::None)
+            .automatic(&clock(106), Opportunity::None)
             .unwrap()
             .active
             .is_none()
@@ -399,7 +399,7 @@ fn new_boot_offers_one_check_and_rejects_old_boot_callbacks() {
     );
     let new = active(
         schedule
-            .automatic(&new_clock, true, Opportunity::TimeCheck)
+            .automatic(&new_clock, Opportunity::TimeCheck)
             .unwrap(),
     );
     assert_eq!(new.id, old.id + 1);
@@ -414,7 +414,7 @@ fn long_sleep_collapses_overdue_days_without_replaying_checks() {
     let later = 20 * DAILY_MS;
     let next = active(
         schedule
-            .automatic(&clock(later), true, Opportunity::Connected)
+            .automatic(&clock(later), Opportunity::Connected)
             .unwrap(),
     );
     assert_eq!(next.id, first.id + 1);
@@ -438,7 +438,7 @@ fn uncertain_flush_does_not_authorize_work_and_restart_honors_the_committed_allo
         schedule.store.fail_at = Some(point);
         assert!(
             schedule
-                .automatic(&clock(100), false, Opportunity::None)
+                .automatic(&clock(100), Opportunity::Connected)
                 .is_err()
         );
         assert!(schedule.status(&clock(100)).is_err());
@@ -497,7 +497,7 @@ fn bad_clock_receipt_overflow_and_invalid_completion_leave_state_unchanged() {
     assert!(schedule.status(&clock(100)).is_err());
     assert!(
         schedule
-            .automatic(&clock(u64::MAX), false, Opportunity::Connected)
+            .automatic(&clock(u64::MAX), Opportunity::Connected)
             .is_err()
     );
     assert_eq!(
@@ -506,4 +506,38 @@ fn bad_clock_receipt_overflow_and_invalid_completion_leave_state_unchanged() {
     );
     drop(schedule);
     assert!(Schedule::open(&temp.path().join("updates"), &clock(99)).is_err());
+}
+
+#[test]
+fn only_a_live_unadmitted_refusal_can_restore_the_daily_allowance() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut schedule = open(&temp, 100);
+    let first = active(
+        schedule
+            .automatic(&clock(100), Opportunity::Connected)
+            .unwrap(),
+    );
+    assert!(!schedule.refused(&clock(101), first.id + 1).unwrap());
+    assert!(schedule.refused(&clock(102), first.id).unwrap());
+    let retry = 102 + REFUSAL_RETRY_MS;
+    drop(schedule);
+    let mut schedule = open(&temp, retry - 1);
+    assert_eq!(schedule.status(&clock(retry - 1)).unwrap().next_ms, retry);
+    let second = active(
+        schedule
+            .automatic(&clock(retry), Opportunity::Connected)
+            .unwrap(),
+    );
+    assert_ne!(first.id, second.id);
+    assert!(schedule.admitted(&clock(retry), second.id).unwrap());
+    assert!(!schedule.refused(&clock(retry), second.id).unwrap());
+    schedule
+        .finish(&clock(retry), second.id, Completion::NoCandidate)
+        .unwrap();
+    let check = manual(&mut schedule, retry + 10);
+    assert!(schedule.refused(&clock(retry + 20), check.id).unwrap());
+    assert_eq!(
+        schedule.status(&clock(retry + 20)).unwrap().next_ms,
+        retry + DAILY_MS
+    );
 }

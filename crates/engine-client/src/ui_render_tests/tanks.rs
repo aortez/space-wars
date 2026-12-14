@@ -1309,3 +1309,60 @@ fn tanks_a_spaceling_left_on_the_clock_runs_from_fallings_bars() {
         );
     }
 }
+
+#[test]
+fn tanks_a_stranded_spaceling_surfaces_and_lands_as_the_aquarium_drains() {
+    use engine_common::ClockStrandedPhase as Phase;
+    let camera = Camera::new();
+    for (size, patch, scale) in [((1024, 768), (72, 60), 5), ((800, 480), (60, 48), 6)] {
+        let viewport = Viewport::new(size.0 as f32, size.1 as f32);
+        camera.window.set_size(PhysicalSize::new(size.0, size.1));
+        let name = format!("{}x{}-stranded-swim", size.0, size.1);
+        let mut state = face_fight(viewport, 9715);
+        while state.tanks_state().is_some() {
+            step(&mut state);
+        }
+        let pilot =
+            |state: &scenario_clock::ClockState| state.stranded_state().unwrap().spaceling.unwrap();
+        let shot = |state: &scenario_clock::ClockState| {
+            let frame = ClockScenario::render_frame(state);
+            let pixels = draw(&camera.ui, &camera.window, &frame, viewport, false);
+            let feet = on_screen(state, size, pilot(state).position_milli);
+            (pixels, [feet[0], feet[1] - patch.1 as f32 * 0.1])
+        };
+        let mut shots = vec![shot(&state)];
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::preview_event(ClockEventKind::Aquarium)],
+            Duration::ZERO,
+        );
+        for _ in 0..80 * 60 {
+            step(&mut state);
+            let visitor = pilot(&state);
+            match shots.len() {
+                1 if visitor.breath_used_ticks >= 30 => {
+                    assert_eq!(visitor.phase, Phase::Swimming);
+                    shots.push(shot(&state));
+                }
+                2 if visitor.breath_used_ticks == 0 && visitor.phase == Phase::Swimming => {
+                    shots.push(shot(&state));
+                    camera.keep(&name, &shots[2].0);
+                }
+                3 if visitor.phase == Phase::Flying && visitor.phase_tick == 10 => {
+                    shots.push(shot(&state));
+                }
+                4 if visitor.phase == Phase::Standing && visitor.perch.is_some() => {
+                    shots.push(shot(&state));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(shots.len(), 5, "{name}");
+        let frames: Vec<_> = shots
+            .iter()
+            .map(|(image, centre)| (image, *centre))
+            .collect();
+        camera.keep(&format!("{name}-zoom"), &follow(&frames, patch, scale));
+    }
+}

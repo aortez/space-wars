@@ -3,6 +3,7 @@
 
 mod construction;
 mod damage;
+mod rollout;
 use super::*;
 use crate::{
     bases::{self as building, BaseObservation, CONTACT_BUDGET, Support},
@@ -16,6 +17,14 @@ use engine_terrain::{Brush, EditMode, TerrainEdit, TerrainSurface};
 fn manual_match() -> SurfaceSortieState {
     let mut state = SurfaceSortieScenario::init_material_match_without_garrison(42);
     state.enable_garrisons();
+    state
+}
+
+/// The #4 rules for paired measurements and manual assembly fixtures.
+fn match_without_production(seed: u64) -> SurfaceSortieState {
+    let mut state = SurfaceSortieScenario::init_material_match_without_garrison(seed);
+    state.enable_garrisons();
+    state.enable_base_construction(BASE_BUILD_TIME);
     state
 }
 

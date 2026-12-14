@@ -1,6 +1,7 @@
 //! Command-line access to the job owner used by the Training view.
 use clap::{Args, Subcommand, ValueEnum};
 use engine_agent::{
+    duck_analysis::{self, AnalysisConfig, AnalysisSuite},
     duck_recipe,
     trainer::{Trainer, TrainerConfig},
     training_workers::{EpisodePool, WorkerConfig},
@@ -71,6 +72,58 @@ pub(super) enum Command {
         #[command(flatten)]
         settings: Settings,
     },
+    /// Analyze trained vs. untrained behavior, sensory reliance, weight drift,
+    /// and population diversity across one or more saved runs (read-only).
+    Analyze {
+        /// One or more Clock duck training run directories.
+        #[arg(required = true)]
+        directories: Vec<PathBuf>,
+        /// Restrict the held-out suite to a single course pattern.
+        #[arg(long, value_parser = pattern, conflicts_with = "suite")]
+        pattern: Option<ClockDuckCoursePattern>,
+        /// Course suite preset when `--pattern` is not specified.
+        #[arg(long, value_enum, default_value_t = AnalyzeSuiteArg::Auto)]
+        suite: AnalyzeSuiteArg,
+        /// Independent qualification seed.
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Mirrored course pairs per evaluated pattern.
+        #[arg(long, default_value_t = 4)]
+        cases: usize,
+        /// Stratified sample size from the kept breeding population (`0` = all).
+        #[arg(long, default_value_t = 12)]
+        population_sample: usize,
+        /// Number of historical archived champions to evaluate (`0` = skip).
+        #[arg(long, default_value_t = 5)]
+        archive_points: usize,
+        /// Number of independent untrained C3 random baselines to pool.
+        #[arg(long, default_value_t = 5)]
+        untrained: usize,
+        /// Shared probe observations for sensory sensitivity and action diversity.
+        #[arg(long, default_value_t = 128)]
+        probes: usize,
+        /// Output format (`table` renders Markdown tables; `json` writes full structured data).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Table)]
+        format: OutputFormat,
+        /// Fixed worker count. Omit to use the normal CPU target.
+        #[arg(long)]
+        workers: Option<usize>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(super) enum AnalyzeSuiteArg {
+    Auto,
+    #[value(name = "2d")]
+    Curriculum2d,
+    #[value(name = "1d")]
+    Classic1d,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(super) enum OutputFormat {
+    Table,
+    Json,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -267,6 +320,52 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("Accepted settings for generation {generation}.");
             Ok(())
         }
+        Command::Analyze {
+            directories,
+            pattern,
+            suite,
+            seed,
+            cases,
+            population_sample,
+            archive_points,
+            untrained,
+            probes,
+            format,
+            workers,
+        } => {
+            let pool = EpisodePool::new(workers.map_or_else(WorkerConfig::default, |workers| {
+                WorkerConfig::Fixed { workers }
+            }))?;
+            let resolved_suite = match pattern {
+                Some(p) => AnalysisSuite::Pattern(p),
+                None => match suite {
+                    AnalyzeSuiteArg::Auto => AnalysisSuite::Auto,
+                    AnalyzeSuiteArg::Curriculum2d => AnalysisSuite::Curriculum2d,
+                    AnalyzeSuiteArg::Classic1d => AnalysisSuite::Classic1d,
+                },
+            };
+            let config = AnalysisConfig {
+                suite: resolved_suite,
+                seed,
+                cases_per_pattern: cases,
+                population_sample,
+                archive_points,
+                untrained_count: untrained,
+                probe_observations: probes,
+            };
+            let report = duck_analysis::analyze_runs(&directories, &config, Some(&pool))?;
+            let mut out = io::stdout().lock();
+            match format {
+                OutputFormat::Table => {
+                    write!(out, "{}", duck_analysis::format::render_markdown(&report))?;
+                }
+                OutputFormat::Json => {
+                    serde_json::to_writer(&mut out, &report)?;
+                    writeln!(out)?;
+                }
+            }
+            Ok(())
+        }
     }
 }
 
@@ -345,5 +444,56 @@ mod tests {
         settings.apply(&mut config);
         assert!(config.auto_curriculum);
         assert_eq!(config.case_mix, ClockDuckCoursePattern::CURRICULUM_2D);
+    }
+
+    #[test]
+    fn analyze_cli_parses_single_multi_and_rejects_pattern_plus_suite() {
+        let parsed = crate::Args::try_parse_from([
+            "engine-agent",
+            "analyze",
+            "/tmp/run-a",
+            "/tmp/run-b",
+            "--pattern",
+            "steps",
+            "--population-sample",
+            "0",
+            "--format",
+            "json",
+            "--workers",
+            "2",
+        ])
+        .unwrap();
+        let Some(Command::Analyze {
+            directories,
+            pattern,
+            population_sample,
+            format,
+            workers,
+            ..
+        }) = parsed.command
+        else {
+            panic!("analyze")
+        };
+        assert_eq!(
+            directories,
+            vec![PathBuf::from("/tmp/run-a"), PathBuf::from("/tmp/run-b")]
+        );
+        assert_eq!(pattern, Some(ClockDuckCoursePattern::Steps));
+        assert_eq!(population_sample, 0);
+        assert!(matches!(format, OutputFormat::Json));
+        assert_eq!(workers, Some(2));
+
+        assert!(
+            crate::Args::try_parse_from([
+                "engine-agent",
+                "analyze",
+                "/tmp/run-a",
+                "--pattern",
+                "steps",
+                "--suite",
+                "2d",
+            ])
+            .is_err()
+        );
     }
 }

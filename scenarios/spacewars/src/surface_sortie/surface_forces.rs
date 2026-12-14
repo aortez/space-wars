@@ -72,6 +72,8 @@ struct Presence {
 pub(crate) struct SurfaceForces {
     present: BTreeMap<SurfaceForceId, Presence>,
     ground: BTreeMap<PhysicsId, GroundSurfaceForce>,
+    #[cfg(test)]
+    pub(super) reverse_samples: bool,
 }
 
 struct ForceSample {
@@ -248,12 +250,34 @@ impl SurfaceForces {
 }
 
 impl SurfaceSortieState {
-    /// Registers a ground actor other than a pilot or ship, as every live tank
-    /// is registered. Registration cannot fabricate support or duplicate a
+    /// A tank already in the world needs a place when it arms, even
+    /// while its unfinished chassis is absent from the capture gate.
+    pub(super) fn ground_force_slots_used(&self) -> usize {
+        let unregistered = self
+            .world
+            .tank_ids()
+            .filter(|id| {
+                !self
+                    .surface_forces
+                    .ground
+                    .contains_key(&PhysicsId::new(id.entity()))
+            })
+            .count();
+        self.surface_forces.ground.len() + unregistered
+    }
+
+    pub(super) fn room_for_ground_force(&self) -> bool {
+        self.ground_force_slots_used() < MAX_GROUND_FORCES
+    }
+
+    /// Registers a ground actor, as every operational tank is registered.
+    /// Registration cannot fabricate support or duplicate a
     /// pilot/ship; the next completed step samples real contacts.
     pub fn register_ground_surface_force(&mut self, force: GroundSurfaceForce) -> bool {
         let id = force.body.entity;
-        if force.colliders.is_empty()
+        let tank = self.world.physics.tanks.by_entity(id.value());
+        if tank.is_some_and(|id| !self.world.physics.tanks.operational(id))
+            || force.colliders.is_empty()
             || force.colliders.len() > MAX_FORCE_COLLIDERS
             || self.world.physics.world.motion(force.body).is_none()
             || force
@@ -265,7 +289,8 @@ impl SurfaceSortieState {
                     || self.world.physics.ship_body(p.vehicle.0).entity == id
             })
             || (!self.surface_forces.ground.contains_key(&id)
-                && self.surface_forces.ground.len() >= MAX_GROUND_FORCES)
+                && (self.surface_forces.ground.len() >= MAX_GROUND_FORCES
+                    || (tank.is_none() && !self.room_for_ground_force())))
         {
             return false;
         }
@@ -296,10 +321,15 @@ impl SurfaceSortieState {
         self.surface_forces.observations()
     }
 
+    pub(super) fn prune_ground_forces(&mut self) {
+        self.surface_forces
+            .ground
+            .retain(|_, force| self.world.physics.world.motion(force.body).is_some());
+    }
+
     pub(super) fn update_surface_forces(&mut self, dt: Duration) {
-        // Every live tank is a ground force of its own allegiance, registered
-        // the first step it is seen. A tank that has left the world has no
-        // bodies, so the prune below drops it.
+        // Every operational tank registers under its own allegiance on
+        // the first step it is seen, including one just activated.
         let unregistered: Vec<_> = self
             .world
             .physics
@@ -335,10 +365,7 @@ impl SurfaceSortieState {
                     id: SurfaceForceId::Pilot(pilot.id.0),
                     allegiance: Allegiance::Player(pilot.owner),
                     position: snapshot.motion.position,
-                    support: snapshot
-                        .support
-                        .and_then(|s| physics::planet_surface_support_index(s.collider))
-                        .filter(|&p| p < self.world.planets.len()),
+                    support: self.pilot_surface_planet(snapshot),
                     // Foreign support (including detached material) ends the
                     // old association instead of borrowing its source planet.
                     retain_contact_gap: snapshot.support.is_none(),
@@ -375,9 +402,6 @@ impl SurfaceSortieState {
                 retain_contact_gap: false,
             });
         }
-        self.surface_forces
-            .ground
-            .retain(|_, force| self.world.physics.world.motion(force.body).is_some());
         for (&id, force) in &self.surface_forces.ground {
             let Some(allegiance) = force.allegiance else {
                 continue;
@@ -405,6 +429,10 @@ impl SurfaceSortieState {
         let frames: Vec<_> = (0..self.world.planets.len())
             .map(|p| motion::SurfaceFrame::read(&self.world.physics, p))
             .collect();
+        #[cfg(test)]
+        if self.surface_forces.reverse_samples {
+            samples.reverse();
+        }
         self.surface_forces.update(&samples, &frames, dt);
     }
 }

@@ -2149,6 +2149,22 @@ the nearest. It stays there, off the floor's pools, until the event is
 over, and stands 2–4 s more. A face with no such block, as the dashes of an
 unknown time have none, leaves it on top of a block.
 
+**Swimming.** When a pool reaches its waist, the spaceling gives up its
+perch and starts swimming. Water over the visor also interrupts a jetpack
+flight. The same capsule it walks in gets lift and drag from the pool, as
+a duck does. Fully submerged, the suit displaces its own weight. Kicking
+lifts the pilot, and as the visor comes clear it eases off and treads water.
+It paddles toward the nearest of the highest ledges clear of the crows.
+Half a second with the visor clear lets it light the jetpack again. It
+flies to a dry top as soon as one is available.
+
+The suit holds 24 seconds of air. The pilot uses it while the visor is
+underwater and recovers four seconds per second above water. If it runs out,
+the rescue beam takes it home. Rain, melting snow, Meltdown and Aquarium all
+use the same test against the floor and course pools. Rain also stores
+runoff on individual digit cells until enough collects to drip. A pilot
+sheltering there keeps its perch. Swimming does not change the water level.
+
 **The crow.** It keeps 3 pitches clear of a crow and of where the crow is
 going: when either comes within that of where it stands or is going, it
 flies to a place clear of both, if there is one, and looks again a second
@@ -2215,14 +2231,17 @@ about twice as long as Falling lasts.
 | Digit Slide | Leaves a digit that slides, at once, for another block. The other digits hold it as before, and the one that slid does again once it rests. |
 | Cell Swap or Slot Machine | Has no block to stand on while cells are on their way or the reels turn, so it goes down to the floor until they rest, or hovers where it is if the floor is not there either. |
 | Falling | Takes off from its digit as its block drops away, or runs from the bars on the floor, which may knock it down or kill it. With no room for the bars in the arena, they fall in a world of their own and it leaves in its beam as the event begins. |
-| Meltdown, Explosion, Coins, Marquee or Aquarium | Leaves in its beam as the event begins. |
+| Meltdown | Rides out the melt on its jetpack if it can, then lands when the digits or the floor return. |
+| Aquarium | Swims as the water rises, then takes off for a dry ledge as it drains. |
+| Explosion, Coins or Marquee | Leaves in its beam as the event begins. |
 | The next Tanks fight | Leaves in its beam as the hills rise. |
 
 **Leaving.** It leaves in a beam, as a spaceling the rescue beam finds does:
 a narrow beam in its team's color comes down on it over half a second, then
 lifts it 10 units over 1.5 s as it fades. The beam comes when an event it
 does not stay for begins (`event`), when it has had nowhere to stand for the
-22 s its jetpack holds it aloft (`no-place`), and at the first change of the
+22 s its jetpack holds it aloft (`no-place`), when its air runs out
+(`out-of-air`), and at the first change of the
 time once it has stayed 20 minutes (`time-up`), or 90 s after that if the
 time has not changed, as an unknown time does not. A resize ends its stay at
 once and takes the flag, and a restart begins with neither.
@@ -2257,20 +2276,21 @@ them.
 `clock state` reports `stranded` once a fight has left a spaceling behind.
 `spaceling`, while one stays, gives the fight it came from (`fight_id`), its
 side (`slot`), its phase (`flying`, `hovering`, `standing`, `walking`,
-`dodging`, `planting`, `sheltering`, `getting-up`, `beamed-up` or `dead`),
+`dodging`, `planting`, `sheltering`, `swimming`, `getting-up`, `beamed-up` or `dead`),
 its age, where its feet are, the block it stands on or is going to (`perch`,
-as digit slot, column and row, and null for the floor), its flags, flights,
-knockdowns and dodges, and why it is `leaving`. `flag`, while one stands,
+as digit slot, column and row, and null away from the digits), its flags, flights,
+knockdowns and dodges, the air used (`breath_used_ticks` at 60 ticks per
+second), and why it is `leaving`. `flag`, while one stands,
 gives its block and its age. `accounting` counts the spacelings the run's
-fights have left behind and what became of them: `time_up`, `event` and
-`no_place` for those a beam lifted out, `cleared` by a resize, `lost` out of
-view, and `died` of a blow. Seven seconds into a stay, `spacewars-cli clock
+fights have left behind and what became of them: `time_up`, `event`,
+`out_of_air` and `no_place` for those a beam lifted out, `cleared` by a resize,
+`lost` out of view, and `died` of a blow. Seven seconds into a stay, `spacewars-cli clock
 state` printed:
 
 ```text
-Stranded spaceling: right tank's, from fight 1, standing, age=437 phase tick=222, position=[187733, 85079], facing right=true, perch=Some([2, 5, 7]), flags=1 flights=1 knockdowns=0 dodges=0
+Stranded spaceling: right tank's, from fight 1, standing, age=437 phase tick=222, position=[187733, 85079], facing right=true, perch=Some([2, 5, 7]), flags=1 flights=1 knockdowns=0 dodges=0 breath-used-ticks=0
 Stranded flag: right tank's, on block [2, 5, 7], age=222
-Stranded so far: 1 left behind; beamed out time-up=0 event=0 no-place=0; cleared=0 lost=0 died=0
+Stranded so far: 1 left behind; beamed out time-up=0 event=0 no-place=0 out-of-air=0; cleared=0 lost=0 died=0
 ```
 
 `cargo test --locked -p scenario-clock stranded` covers the blocks a face
@@ -2295,9 +2315,35 @@ comes to rest, where one left on its feet glides on. The fight's side is
 under `events::tanks`: the even draw among six endings, and the beam for a
 spaceling that is not on its feet when the winner goes up.
 
-A local survey fought 60 seeds at each of five shapes, 4:3, 5:3, 16:9,
-portrait (0.6) and 4:1, once with every loser's spaceling thrown clear and
-once with every one in a pod, each drawing no beam, and followed each
+**Flood trials.** In 96 local visits the fight left one pilot behind by
+design. Each of eight seeds (41–48) had its own fixed reading, from 10:00
+through 17:49 in steps of 67 minutes. At 4:3, 5:3 and 9:16 the pilot started
+each event twice, first from its digit and then from the floor below it.
+
+- In all 48 Meltdowns the pilot hovered above the melt and stayed.
+- In Aquarium all 24 digit starts and the 16 landscape floor starts reached
+  the surface and returned to dry ground. The median air use at its peak
+  was 5.3 seconds, with a range of 1.9 to 15.8 seconds.
+- In the eight portrait floor starts the rising water overtook the jetpack.
+  The pilot was about 148 m below the surface at the deepest point. All
+  eight needed rescue. These trials deliberately gave each starting place
+  equal weight, so they do not estimate how often a pilot needs rescue in
+  ordinary play.
+
+The following two strips track the pilot in seed 9715. From left to right
+it stands near its flag, kicks upward, treads water, takes off and lands.
+Regenerate them with `SPACEWARS_TANKS_ARTIFACTS=<dir> cargo test --locked
+--profile ci -p engine-client tanks_a_stranded_spaceling_surfaces`.
+
+| Screen | Aquarium close-ups |
+| --- | --- |
+| 1024×768 | ![Pilot under water, then at the surface and back on a digit](screenshots/clock/tanks-1024x768-stranded-swim-zoom.png) |
+| 800×480 | ![The same swim and landing on the smaller screen](screenshots/clock/tanks-800x480-stranded-swim-zoom.png) |
+
+**Earlier visits.** Before the spaceling could swim, a local survey fought
+60 seeds at each of five shapes, 4:3, 5:3, 16:9, portrait (0.6) and 4:1,
+once with every loser's spaceling thrown clear and once with every one in
+a pod, each drawing no beam, and followed each
 spaceling the hills left behind for two minutes with no events and the time
 standing still. Longer stays ran with the time moving: 20 seeds at each
 shape with only the events it stays through, on the calm profile and again
@@ -2331,8 +2377,8 @@ as they fall:
 - A crow came within 3 pitches of it as the crow flew in or out, before it
   looked again, 0.89 pitches at the closest, and while it hovered with
   nowhere to go, 0.15 pitches at the closest.
-- With every event on the calm profile, 197 of the 200 stays ended in its
-  beam as an event it does not stay for began, a median of 2.2 minutes after
+- With every event on the calm profile, an incoming event summoned the
+  rescue beam in 197 of 200 stays, a median of 2.2 minutes after
   the hills left it and at most 8.0: Meltdown 50 times, Aquarium 45, Marquee
   and Explosion 35 each, Coins 22 and the next Tanks fight 10. The other 3,
   one fight's at three shapes, died in Falling. While it left for Falling
@@ -7488,7 +7534,7 @@ captures, run wait and screenshot in the same SSH session; do not manually race
 the animation or sleep a guessed duration. A screenshot captures the next
 available rendered frame, not an exact simulation tick.
 
-`clock state` uses schema version **34** and reports scenario-instance revision,
+`clock state` uses schema version **35** and reports scenario-instance revision,
 event ID, lifecycle (`idle`, `active`, `cooldown`), active event kind, event-local
 phase (`falling`, `reforming`, `cycling`, `melting`, `draining`, `opening`, `running`,
 `exiting`, `resetting`, `presenting`, `sliding`, `raining`, `snowing`, `settling`, `clearing`, `warning`, `exploding`), pause state, profile, schedule, current
@@ -7621,7 +7667,7 @@ arena's counts, claims, run totals and last step, and `clock events` shows each
 event's refusal.
 
 `clock message TEXT` requires a paused active Clock. Its raw request includes
-schema version 34, `message`, `expected_scenario_revision`, and `expected_message`.
+schema version 35, `message`, `expected_scenario_revision`, and `expected_message`.
 The CLI fetches both guards automatically; `--expect-scenario-revision` can pin
 the instance explicitly. Only the message is changed, using the latest values
 for other settings. Invalid text, a changed instance/message, an unpaused or
@@ -7638,7 +7684,7 @@ a pending trigger. `clock wait` binds to the current instance by default and
 fails if it changes. `--timeout` bounds the entire CLI operation. Structured
 failures retain the current Clock state when available, including on timeout.
 Wait predicates can combine lifecycle, kind, phase, event ID, and minimum phase
-tick. A raw `clock trigger` request must include schema version 34, `event`
+tick. A raw `clock trigger` request must include schema version 35, `event`
 (`falling`, `color-cycle`, `meltdown`, `duck`, `marquee`, `digit-slide`, `rain`, `crow`, `explosion`, `aquarium`, `cell-swap`, `grass`, `slot-machine`, `spider`, `coins`, `tanks`, or `chess`), `expected_scenario_revision`, and
 `expected_event_id`. Unknown events, missing guards, and old schemas are rejected.
 

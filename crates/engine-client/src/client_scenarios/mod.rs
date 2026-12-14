@@ -326,6 +326,10 @@ pub trait ClientScenario {
 
     fn bind_stations(&mut self, _link: crate::station_controls::Link) {}
 
+    fn nes_runtime(&self) -> Option<&crate::nes_realtime::NesRealtimeRuntime> {
+        None
+    }
+
     /// Chess's state for the control API's `status`.
     fn chess_status(&self) -> Option<ChessStatus> {
         None

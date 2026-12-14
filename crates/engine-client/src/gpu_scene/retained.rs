@@ -9,7 +9,7 @@ use super::{
     resident, scalable,
 };
 pub(crate) use engine_common::PolygonGeometry as Definition;
-use engine_common::RenderPoint;
+use engine_common::{RenderColor, RenderPoint, Stroke};
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{Arc, Weak},
@@ -80,8 +80,56 @@ pub(crate) struct Placement {
     pub scale: f32,
     pub angle: f32,
     pub translation: RenderPoint,
+    /// Set when the plan left the group without draws, from `first` on.
+    pub unprojected: Option<super::plan::Unprojected>,
 }
 impl Placement {
+    /// The end of the group's draws in its scene.
+    pub fn end(&self) -> Option<usize> {
+        if self.unprojected.is_some() {
+            Some(self.first)
+        } else {
+            self.first.checked_add(self.definition.len())
+        }
+    }
+
+    /// How many of the group's polygons draw, given its draws in its scene.
+    pub fn draw_count(&self, draws: &[Draw]) -> usize {
+        if self.unprojected.is_some() {
+            self.definition.len()
+        } else {
+            draws.len()
+        }
+    }
+
+    /// The styles of the draw for the group's polygon at `index`, given the
+    /// group's draws in its scene.
+    pub fn styles(&self, index: usize, draws: &[Draw]) -> (Option<RenderColor>, Option<Stroke>) {
+        if self.unprojected.is_some() {
+            super::plan::Unprojected::styles(&self.definition.polygons()[index])
+        } else {
+            (draws[index].fill, draws[index].stroke)
+        }
+    }
+
+    /// The draw for the group's polygon at `index`, given the group's draws
+    /// in its scene: the plan's own, or, for an unprojected group, made once
+    /// into `projected`.
+    pub fn draw<'a>(
+        &self,
+        index: usize,
+        draws: &'a [Draw],
+        projected: &'a mut Option<Draw>,
+    ) -> Result<&'a Draw, String> {
+        let Some(unprojected) = &self.unprojected else {
+            return Ok(&draws[index]);
+        };
+        if projected.is_none() {
+            *projected = Some(unprojected.draw(&self.definition.polygons()[index])?);
+        }
+        Ok(projected.as_ref().unwrap())
+    }
+
     pub fn valid(&self) -> bool {
         [
             self.scale,
@@ -405,10 +453,7 @@ impl Cache {
         self.culling = culling;
         let mut cursor = 0;
         for p in groups {
-            let end = p
-                .first
-                .checked_add(p.definition.len())
-                .ok_or("retained range overflow")?;
+            let end = p.end().ok_or("retained range overflow")?;
             if !p.valid() || p.first < cursor || end > scene.draws.len() {
                 return Err("invalid or unordered retained geometry range".into());
             }
@@ -573,7 +618,9 @@ impl Cache {
                     profile.exact_vertices += entry.vertices.len() as u64;
                 }
             } else {
-                for d in &scene.draws[p.first..end] {
+                for index in 0..p.definition.len() {
+                    let mut projected = None;
+                    let d = p.draw(index, &scene.draws[p.first..end], &mut projected)?;
                     append_ordinary::<PROFILE>(output, d, &mut profile)?;
                 }
             }
@@ -784,6 +831,7 @@ impl Cache {
                         scale: p.scale,
                         angle: 0.,
                         translation: RenderPoint::ZERO,
+                        unprojected: None,
                     },
                     &draws().collect::<Vec<_>>(),
                     &mut self.scratch,
@@ -1014,16 +1062,15 @@ mod tests {
             scale: 2.,
             angle: 0.,
             translation: RenderPoint::new(10., 10.),
+            unprojected: None,
         }
     }
-    #[test]
-    fn culling_removes_only_offscreen_triangles_through_zoom_promotion_and_reveal() {
-        use super::super::presentation::Clip;
+    /// Interleaved safe, wide and duplicate-point paths, in all styles.
+    fn varied_art() -> Arc<Definition> {
         let mut polygons = Vec::new();
         for i in 0..160 {
             let mut p =
                 source(RenderColor::rgba(1., i as f32 / 160., 0., 0.4)).polygons()[0].clone();
-            // Interleave safe, wide and duplicate-point paths, all styles.
             if i % 3 == 0 {
                 p.stroke.as_mut().unwrap().width = 12.;
             }
@@ -1042,7 +1089,13 @@ mod tests {
             }
             polygons.push(p);
         }
-        let mut p = placement(Arc::new(Definition::new(polygons).unwrap()));
+        Arc::new(Definition::new(polygons).unwrap())
+    }
+
+    #[test]
+    fn culling_removes_only_offscreen_triangles_through_zoom_promotion_and_reveal() {
+        use super::super::presentation::Clip;
+        let mut p = placement(varied_art());
         let mut baseline = Cache::default();
         let mut culled = Cache::default();
         let mut a = MeshBuilder::default();
@@ -1131,6 +1184,147 @@ mod tests {
         a.rebuild(&scene(&p)).unwrap();
         assert_eq!(a.buffers.vertices, b.buffers.vertices);
         assert_eq!(a.buffers.indices, b.buffers.indices);
+    }
+
+    #[test]
+    fn unprojected_groups_draw_the_same_triangles_through_hits_zooms_and_misses() {
+        use super::super::{PlanMode, presentation, stroke_culling::Control};
+        use crate::render::{FrameLayout, Viewport};
+        use engine_common::{
+            Camera2, PolygonGeometryHint, RenderCircle, RenderFrame, RenderLine, RenderPrimitive,
+        };
+        use engine_core::Vec2;
+        let art = varied_art();
+        let viewport = Viewport::new(100., 100.);
+        let frame = |step: usize| {
+            let height = [1.0e5, 500., 100., 100., 50., 50., 32., 31., 500., 100.][step % 10];
+            let mut frame = RenderFrame::new(Camera2::new(RenderPoint::new(40., -30.), height));
+            // Ordinary draws on both sides of the group keep painter order in play.
+            frame.push_primitive(
+                0,
+                RenderPrimitive::Circle(RenderCircle::filled(
+                    RenderPoint::new(30., -20.),
+                    4.,
+                    RenderColor::GREEN,
+                )),
+            );
+            let position = RenderPoint::new(3. - (step % 5) as f32 * 9., 2.5);
+            let angle = step as f32 * 0.07;
+            let first = frame.layers[0].primitives.len();
+            for polygon in art.polygons() {
+                let mut world = polygon.clone();
+                for p in &mut world.points {
+                    let v = Vec2::new(position.x, position.y)
+                        + Vec2::new(p.x, p.y).rotate_radians(angle);
+                    *p = RenderPoint::new(v.x, v.y);
+                }
+                frame.push_primitive(0, RenderPrimitive::Polygon(world));
+            }
+            frame.push_primitive(
+                0,
+                RenderPrimitive::Line(RenderLine::new(
+                    RenderPoint::new(0., 0.),
+                    RenderPoint::new(80., -60.),
+                    Stroke::new(RenderColor::WHITE, 3.),
+                )),
+            );
+            frame.geometry_hints.push(PolygonGeometryHint {
+                layer: 0,
+                first,
+                geometry: art.clone(),
+                position,
+                angle,
+            });
+            frame
+        };
+        let policies = [
+            Policy::HybridCulled,
+            Policy::HybridRanges,
+            Policy::ScaleIndependent,
+            Policy::Adaptive,
+            Policy::Always,
+            Policy::HybridResident,
+        ];
+        let mut caches: Vec<[Cache; 2]> = policies.iter().map(|_| Default::default()).collect();
+        let mut meshes: Vec<[MeshBuilder; 2]> =
+            policies.iter().map(|_| Default::default()).collect();
+        let mut residents: [resident::Frame; 2] = Default::default();
+        let mut totals = Stats::default();
+        for step in 0..40 {
+            let frames = [frame(step)];
+            let plans = [PlanMode::Prepared, PlanMode::Lazy].map(|mode| {
+                presentation::build_reusing(
+                    &frames,
+                    viewport,
+                    FrameLayout::EqualHorizontal,
+                    1.,
+                    true,
+                    mode,
+                    None,
+                )
+                .unwrap()
+            });
+            let scenes = plans.each_ref().map(|plan| plan.single_scene().unwrap());
+            assert!(scenes[0].retained.iter().all(|p| p.unprojected.is_none()));
+            assert_eq!(scenes[1].retained.len(), 1);
+            assert!(scenes[1].retained[0].unprojected.is_some());
+            for (policy, (caches, meshes)) in
+                policies.iter().zip(caches.iter_mut().zip(&mut meshes))
+            {
+                let mut stats = [Stats::default(); 2];
+                let mut triangles: [(Vec<u32>, Vec<u32>); 2] = Default::default();
+                for k in 0..2 {
+                    let (cache, mesh, scene) = (&mut caches[k], &mut meshes[k], scenes[k]);
+                    mesh.stroke_culling = Control::Conservative;
+                    cache.begin_frame();
+                    let expanded;
+                    let output = if *policy == Policy::HybridResident {
+                        residents[k].begin_frame();
+                        cache
+                            .rebuild_resident(scene, &scene.retained, mesh, &mut residents[k])
+                            .unwrap();
+                        expanded = residents[k].expand_reference().unwrap();
+                        residents[k].uploaded();
+                        &expanded
+                    } else {
+                        // A pane narrower than the target, in alternating halves.
+                        let clip = presentation::Clip {
+                            x: if step % 2 == 0 { 0 } else { 50 },
+                            y: 0,
+                            width: 50,
+                            height: 100,
+                        };
+                        cache
+                            .rebuild_clipped(scene, &scene.retained, mesh, *policy, clip)
+                            .unwrap();
+                        &*mesh
+                    };
+                    triangles[k] = (
+                        output
+                            .buffers
+                            .vertices
+                            .iter()
+                            .flatten()
+                            .map(|v| v.to_bits())
+                            .collect(),
+                        output.buffers.indices.clone(),
+                    );
+                    stats[k] = Stats {
+                        build_ns: 0,
+                        max_build_ns: 0,
+                        ..cache.stats
+                    };
+                }
+                assert!(triangles[0] == triangles[1], "{policy:?} step {step}");
+                assert!(stats[0] == stats[1], "{policy:?} step {step}");
+                totals.accumulate(stats[1]);
+            }
+        }
+        // Every path that reads a group's draws ran: misses, guarded zoom pieces
+        // and their stroke bounds, beside exact hits that read none.
+        assert!(totals.hybrid_exact_groups > 0 && totals.hybrid_zoom_groups > 0);
+        assert!(totals.zoom_fallback_polygons > 0 && totals.stroke_bound_rejections > 0);
+        assert!(totals.bypasses > 0 && totals.culled_indices > 0);
     }
 
     fn scene(p: &Placement) -> Scene {
@@ -1286,6 +1480,7 @@ mod tests {
                     scale: p.scale,
                     angle: -p.angle,
                     translation: RenderPoint::new(70., 40.),
+                    unprojected: None,
                     definition: p.definition.clone(),
                 };
                 s.draws.extend(scene(&other).draws);
@@ -1295,6 +1490,7 @@ mod tests {
                     scale: p.scale,
                     angle: p.angle,
                     translation: p.translation,
+                    unprojected: None,
                 });
                 baseline.begin_frame();
                 candidate.begin_frame();

@@ -1,3 +1,25 @@
+export struct DuckSenseDriver { label: string, value: float }
+export struct DuckTimelinePin { fraction: float, kind: int }
+
+component BrainToolButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> active: false;
+    in property <bool> selected: false;
+    in property <length> font-size: 9.5px;
+    callback clicked();
+    background: root.selected ? #1f4860 : root.active ? #1c4c57 : #172b3d;
+    border-color: root.selected ? #80d8ff : root.active ? #58b8cc : #325068;
+    border-width: root.selected ? 2px : 1px;
+    border-radius: 3px;
+    Text {
+        width: parent.width; height: parent.height;
+        text: root.text; color: #eef6fa;
+        font-size: root.font-size; font-weight: 600;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
 // Both plots use a centered zero axis. Unit order stays fixed as the duck moves.
 component SignedPlot inherits Rectangle {
     in property <string> heading;
@@ -5,21 +27,34 @@ component SignedPlot inherits Rectangle {
     in property <string> last;
     in property <[float]> values;
     in property <float> scale: 1;
+    in property <string> toggle-label: "";
+    callback toggle-clicked();
     private property <bool> narrow: self.width < 151px;
-    background: #0c1723; border-radius: 4px;
+    background: #0c1723; border-radius: 4px; clip: true;
 
     Text {
-        x: 8px; y: 3px; width: parent.width - (root.narrow ? 16px : 62px); height: 19px;
-        text: root.heading; color: #dee8ef; font-size: 12px; font-weight: 600; overflow: elide;
+        x: 8px; y: 3px;
+        width: parent.width - (root.toggle-label != "" ? 124px : (root.narrow ? 16px : 62px));
+        height: 18px;
+        text: root.heading; color: #dee8ef; font-size: 11.5px; font-weight: 600; overflow: elide;
+    }
+    if root.toggle-label != "": Rectangle {
+        x: parent.width - 114px; y: 3px; width: 58px; height: 17px;
+        background: #172b3d; border-color: #325068; border-width: 1px; border-radius: 3px;
+        Text {
+            width: parent.width; height: parent.height; text: root.toggle-label;
+            color: #d6e6f0; font-size: 9.5px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center;
+        }
+        TouchArea { clicked => { root.toggle-clicked(); } }
     }
     Text {
         x: root.narrow ? (parent.width - 35px) / 2 : parent.width - 54px;
-        y: root.narrow ? parent.height - 17px : 4px; width: root.narrow ? 35px : 46px; height: 16px;
+        y: root.narrow ? parent.height - 16px : 4px; width: root.narrow ? 35px : 46px; height: 15px;
         text: root.scale < 0.001 ? "<0.001" : "±" + round(root.scale * 1000) / 1000;
-        color: #9fb5c3; font-size: 10px; horizontal-alignment: root.narrow ? center : right;
+        color: #9fb5c3; font-size: 9.5px; horizontal-alignment: root.narrow ? center : right;
     }
     Rectangle {
-        x: 8px; y: 26px; width: parent.width - 16px; height: max(4px, parent.height - 45px);
+        x: 8px; y: 24px; width: parent.width - 16px; height: max(4px, parent.height - 42px);
         background: #09111a; clip: true;
         Rectangle { x: 0px; y: parent.height * 0.5; width: parent.width; height: 1px; background: #78909d; }
         for value[index] in root.values: Rectangle {
@@ -32,12 +67,72 @@ component SignedPlot inherits Rectangle {
         }
     }
     Text {
-        x: 8px; y: parent.height - 17px; width: parent.width * 0.47; height: 14px;
-        text: root.first; color: #a3b7c8; font-size: 10px;
+        x: 8px; y: parent.height - 16px; width: parent.width * 0.47; height: 14px;
+        text: root.first; color: #a3b7c8; font-size: 9.5px;
     }
     Text {
-        x: parent.width * 0.48; y: parent.height - 17px; width: parent.width * 0.52 - 8px; height: 14px;
-        text: root.last; color: #a3b7c8; font-size: 10px; horizontal-alignment: right;
+        x: parent.width * 0.48; y: parent.height - 16px; width: parent.width * 0.52 - 8px; height: 14px;
+        text: root.last; color: #a3b7c8; font-size: 9.5px; horizontal-alignment: right;
+    }
+}
+
+component SensoryDriversCard inherits Rectangle {
+    in property <[DuckSenseDriver]> drivers;
+    in property <float> scale: 1;
+    callback show-units();
+    background: #0c1723; border-radius: 4px; clip: true;
+    private property <bool> compact: self.height < 160px;
+    private property <length> header-h: self.compact ? 20px : 24px;
+    private property <int> count: max(1, root.drivers.length);
+    private property <length> row-h: max(1px, (self.height - self.header-h - 2px) / self.count);
+    private property <length> bar-h: self.compact ? 5px : 7px;
+
+    Text {
+        x: 8px; y: 2px; width: parent.width - 76px; height: root.header-h - 2px;
+        text: "Sensory drivers (causal Δ)"; color: #dee8ef;
+        font-size: root.compact ? 11px : 12px; font-weight: 600; vertical-alignment: center; overflow: elide;
+    }
+    Rectangle {
+        x: parent.width - 66px; y: 2px; width: 58px; height: root.compact ? 16px : 18px;
+        background: #172b3d; border-color: #325068; border-width: 1px; border-radius: 3px;
+        Text {
+            width: parent.width; height: parent.height; text: "64 Units";
+            color: #c7d9e5; font-size: 9.5px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center;
+        }
+        TouchArea { clicked => { root.show-units(); } }
+    }
+    if root.drivers.length == 0: Text {
+        x: 8px; y: root.header-h; width: parent.width - 16px; height: parent.height - root.header-h - 2px;
+        text: "Waiting for decision…"; color: #7e96a8; font-size: 11px; horizontal-alignment: center; vertical-alignment: center;
+    }
+    for row[index] in root.drivers: Rectangle {
+        x: 8px; y: root.header-h + index * root.row-h; width: parent.width - 16px; height: root.row-h;
+        private property <float> norm: clamp(row.value / max(0.01, root.scale), -1, 1);
+        Text {
+            x: 0px; y: 0px; width: 52px; height: parent.height;
+            text: row.label; color: #c8dae6;
+            font-size: root.compact ? 9.5px : 11px; font-weight: 600; vertical-alignment: center; overflow: elide;
+        }
+        Rectangle {
+            x: 56px; y: (parent.height - root.bar-h) * 0.5; width: max(16px, parent.width - 100px); height: root.bar-h;
+            background: #142434; border-radius: 3px;
+            Rectangle {
+                x: parent.width * 0.5 * (1 + min(0, norm));
+                y: 0px;
+                width: parent.width * 0.5 * abs(norm);
+                height: parent.height;
+                border-radius: 3px;
+                background: norm >= 0 ? #65d5bb : #f1a073;
+            }
+            Rectangle { x: parent.width * 0.5; y: -1px; width: 1px; height: parent.height + 2px; background: #8da6b8; }
+        }
+        Text {
+            x: parent.width - 40px; y: 0px; width: 40px; height: parent.height;
+            private property <int> cents: round(row.value * 100);
+            text: self.cents == 0 ? "0.00" : (self.cents > 0 ? "+" : "") + self.cents / 100;
+            color: row.value >= 0.02 ? #8be2cc : row.value <= -0.02 ? #f5b48e : #8da4b4;
+            font-size: root.compact ? 9.5px : 10.5px; font-weight: 600; horizontal-alignment: right; vertical-alignment: center;
+        }
     }
 }
 
@@ -50,50 +145,222 @@ export component DuckBrainPanel inherits Rectangle {
     in property <[float]> signal;
     in property <float> unit-scale: 1;
     in property <float> signal-scale: 1;
+    in property <[DuckSenseDriver]> drivers;
+    in property <float> driver-scale: 1;
+    in property <float> timeline-fraction: 0;
+    in property <string> timeline-label;
+    in property <[DuckTimelinePin]> timeline-pins;
+    in property <int> compare-mode: 0;
+    in property <string> archive-label;
+    in property <int> focus-index: -1;
+    callback scrub(float);
+    callback brain-action(string);
+
+    private property <bool> show-raw-units: false;
     private property <bool> wide: self.width > 620px;
-    private property <length> body-top: self.wide ? 36px : 60px;
-    private property <length> body-height: self.height - self.body-top - 25px;
-    private property <length> map-width: self.wide ? min(190px, self.width * 0.23) : (self.width - 18px) * 0.46;
-    private property <length> map-height: self.wide ? self.body-height : self.body-height * 0.52;
-    background: #101e2b; border-radius: 6px;
+    private property <bool> short: self.height < 230px;
+    private property <length> body-top: self.wide ? (self.short ? 26px : 32px) : 48px;
+    private property <length> scrubber-h: self.wide ? 22px : 44px;
+    private property <length> footer-h: 16px;
+    private property <length> body-height: max(40px, self.height - self.body-top - self.scrubber-h - self.footer-h - 6px);
+    private property <length> map-width: self.wide ? min(200px, self.width * 0.25) : (self.width - 18px) * 0.46;
+    private property <length> map-height: self.wide ? self.body-height : self.body-height * 0.44;
+    private property <length> mid-x: self.map-width + 13px;
+    private property <length> right-area: max(40px, self.width - self.mid-x - 7px);
+    private property <length> mid-w: (self.right-area - 6px) * 0.55;
+    background: #101e2b; border-radius: 6px; clip: true;
+
     Text {
-        x: 10px; y: 4px; width: root.wide ? parent.width * 0.35 : parent.width - 20px; height: 24px;
+        x: 10px; y: 2px; width: root.wide ? parent.width * 0.34 : parent.width - 20px;
+        height: root.short && root.wide ? 22px : 24px;
         text: root.identity + " brain  /  " + root.action; color: #eef4f6;
-        font-size: root.wide ? 17px : 15px; font-weight: 600; vertical-alignment: center; overflow: elide;
+        font-size: root.wide ? (root.short ? 14px : 16px) : 13.5px; font-weight: 600; vertical-alignment: center; overflow: elide;
     }
     Text {
-        x: root.wide ? parent.width * 0.33 : 10px; y: root.wide ? 4px : 28px;
+        x: root.wide ? parent.width * 0.33 : 10px; y: root.wide ? 2px : 24px;
         width: root.wide ? parent.width * 0.67 - 10px : parent.width - 20px;
-        height: root.wide ? 24px : 28px; vertical-alignment: center; horizontal-alignment: root.wide ? right : left;
-        text: root.status; color: #bad0da; font-size: 11px; wrap: word-wrap; overflow: elide;
+        height: root.short && root.wide ? 22px : 22px; vertical-alignment: center; horizontal-alignment: root.wide ? right : left;
+        text: root.status; color: #bad0da; font-size: root.wide ? 11px : 10px; overflow: elide;
     }
     Rectangle {
-        x: 7px; y: root.body-top; width: root.map-width; height: root.map-height; background: #0c1723; border-radius: 4px;
-        Text { x: 7px; y: 3px; width: parent.width - 14px; height: 17px; text: "Polar senses"; font-size: 12px; font-weight: 600; color: #dee8ef; }
-        Image { x: 3px; y: 21px; width: parent.width - 6px; height: parent.height - 39px; source: root.polar; image-fit: contain; }
-        for label[index] in ["Terrain", "Goal", "Duck"]: Text {
-            x: index * parent.width / 3; y: parent.height - 15px; width: parent.width / 3; height: 13px;
-            text: label; color: [#7ddbe2, #ffc159, #eff8fa][index]; font-size: 10px;
+        x: 7px; y: root.body-top; width: root.map-width; height: root.map-height; background: #0c1723; border-radius: 4px; clip: true;
+        Text { x: 7px; y: 2px; width: parent.width - 14px; height: 16px; text: "Polar senses"; font-size: 11.5px; font-weight: 600; color: #dee8ef; }
+        Image { x: 3px; y: 18px; width: parent.width - 6px; height: max(8px, parent.height - 34px); source: root.polar; image-fit: contain; }
+        for label[index] in ["Cells", "Rays", "Goal", "Vel"]: Text {
+            x: index * parent.width / 4; y: parent.height - 14px; width: parent.width / 4; height: 13px;
+            text: label; color: [#7ddbe2, #8aecfc, #ffc159, #f284a8][index]; font-size: 9px;
             horizontal-alignment: center;
         }
     }
-    SignedPlot {
-        x: root.wide ? root.map-width + 13px : 7px;
+    // Center card defaults to causal Sensory Drivers, with a 1-click toggle to raw 64 fusion2 units.
+    if !root.show-raw-units: SensoryDriversCard {
+        x: root.wide ? root.mid-x : 7px;
         y: root.wide ? root.body-top : root.body-top + root.map-height + 5px;
-        width: root.wide ? (parent.width - root.map-width - 25px) * 0.62 : parent.width - 14px;
+        width: root.wide ? root.mid-w : parent.width - 14px;
+        height: root.wide ? root.body-height : root.body-height - root.map-height - 5px;
+        drivers: root.drivers; scale: root.driver-scale;
+        show-units => { root.show-raw-units = true; }
+    }
+    if root.show-raw-units: SignedPlot {
+        x: root.wide ? root.mid-x : 7px;
+        y: root.wide ? root.body-top : root.body-top + root.map-height + 5px;
+        width: root.wide ? root.mid-w : parent.width - 14px;
         height: root.wide ? root.body-height : root.body-height - root.map-height - 5px;
         heading: "64 unit contributions"; values: root.units; scale: root.unit-scale;
+        toggle-label: "Drivers";
+        toggle-clicked => { root.show-raw-units = false; }
         first: "Unit 1"; last: "Unit 64";
     }
     SignedPlot {
-        x: root.wide ? root.map-width + 18px + (parent.width - root.map-width - 25px) * 0.62 : root.map-width + 12px;
-        y: root.body-top; width: parent.width - self.x - 7px; height: root.map-height;
-        heading: "Output history"; values: root.signal; scale: root.signal-scale;
-        first: "Earlier"; last: "Now";
+        x: root.wide ? root.mid-x + root.mid-w + 6px : root.map-width + 12px;
+        y: root.body-top;
+        width: parent.width - self.x - 7px;
+        height: root.map-height;
+        heading: "Output history (3s)"; values: root.signal; scale: root.signal-scale;
+        first: "-3s"; last: "Now";
     }
+
+    // Wide layout: single timeline + toolbar row.
+    if root.wide: Rectangle {
+        x: 7px; y: parent.height - root.scrubber-h - root.footer-h - 2px;
+        width: parent.width - 14px; height: root.scrubber-h;
+        background: #0c1723; border-radius: 4px; clip: true;
+        HorizontalLayout {
+            x: 6px; y: 2px; width: parent.width - 12px; height: parent.height - 4px; spacing: 4px;
+            Text {
+                width: 78px;
+                text: root.timeline-label != "" ? root.timeline-label : "Timeline";
+                color: #b7cad6; font-size: 10px; font-weight: 600; vertical-alignment: center; overflow: elide;
+            }
+            Rectangle {
+                horizontal-stretch: 1; height: parent.height;
+                background: #142434; border-radius: 3px; clip: true;
+                Rectangle {
+                    x: 0px; y: 0px;
+                    width: parent.width * clamp(root.timeline-fraction, 0, 1);
+                    height: parent.height;
+                    background: #1d3c52;
+                }
+                for pin in root.timeline-pins: Rectangle {
+                    x: clamp(pin.fraction, 0, 1) * (parent.width - 2px);
+                    y: pin.kind == 3 ? 0px : 2px;
+                    width: pin.kind == 3 ? 3px : 2px;
+                    height: pin.kind == 3 ? parent.height : parent.height - 4px;
+                    background: [#58c7ac, #edbd70, #66bbff, #ff7096][clamp(pin.kind, 0, 3)];
+                }
+                Rectangle {
+                    x: clamp(root.timeline-fraction, 0, 1) * (parent.width - 2px);
+                    y: 0px; width: 2px; height: parent.height; background: #eef6fa;
+                }
+                TouchArea {
+                    width: parent.width; height: parent.height;
+                    clicked => { root.scrub(clamp(self.mouse-x / max(1px, parent.width), 0, 1)); }
+                }
+            }
+            BrainToolButton {
+                width: 34px; text: "-10t"; selected: root.focus-index == 20;
+                clicked => { root.brain-action("training.duck.brain.step_back"); }
+            }
+            BrainToolButton {
+                width: 40px; text: "Event"; selected: root.focus-index == 21;
+                clicked => { root.brain-action("training.duck.brain.next_event"); }
+            }
+            BrainToolButton {
+                width: 58px; text: "Vs Script"; active: root.compare-mode == 2; selected: root.focus-index == 22;
+                clicked => { root.brain-action("training.duck.brain.vs_scripted"); }
+            }
+            BrainToolButton {
+                width: 50px; text: "Archive"; active: root.compare-mode == 3; selected: root.focus-index == 23;
+                clicked => { root.brain-action("training.duck.brain.archive"); }
+            }
+            if root.compare-mode == 3: BrainToolButton {
+                width: 22px; text: "‹"; font-size: 12px; selected: root.focus-index == 24;
+                clicked => { root.brain-action("training.duck.brain.archive_prev"); }
+            }
+            if root.compare-mode == 3: BrainToolButton {
+                width: 22px; text: "›"; font-size: 12px; selected: root.focus-index == 25;
+                clicked => { root.brain-action("training.duck.brain.archive_next"); }
+            }
+        }
+    }
+
+    // Compact layout (e.g. 800x480): dedicated row for the scrub track + separate row for controls.
+    if !root.wide: Rectangle {
+        x: 7px; y: parent.height - root.scrubber-h - root.footer-h - 2px;
+        width: parent.width - 14px; height: root.scrubber-h;
+        background: #0c1723; border-radius: 4px; clip: true;
+        VerticalLayout {
+            x: 5px; y: 2px; width: parent.width - 10px; height: parent.height - 4px; spacing: 3px;
+            HorizontalLayout {
+                height: 18px; spacing: 4px;
+                Text {
+                    width: 62px;
+                    text: root.timeline-label != "" ? root.timeline-label : "Timeline";
+                    color: #b7cad6; font-size: 9.5px; font-weight: 600; vertical-alignment: center; overflow: elide;
+                }
+                Rectangle {
+                    horizontal-stretch: 1; height: parent.height;
+                    background: #142434; border-radius: 3px; clip: true;
+                    Rectangle {
+                        x: 0px; y: 0px;
+                        width: parent.width * clamp(root.timeline-fraction, 0, 1);
+                        height: parent.height;
+                        background: #1d3c52;
+                    }
+                    for pin in root.timeline-pins: Rectangle {
+                        x: clamp(pin.fraction, 0, 1) * (parent.width - 2px);
+                        y: pin.kind == 3 ? 0px : 2px;
+                        width: pin.kind == 3 ? 3px : 2px;
+                        height: pin.kind == 3 ? parent.height : parent.height - 4px;
+                        background: [#58c7ac, #edbd70, #66bbff, #ff7096][clamp(pin.kind, 0, 3)];
+                    }
+                    Rectangle {
+                        x: clamp(root.timeline-fraction, 0, 1) * (parent.width - 2px);
+                        y: 0px; width: 2px; height: parent.height; background: #eef6fa;
+                    }
+                    TouchArea {
+                        width: parent.width; height: parent.height;
+                        clicked => { root.scrub(clamp(self.mouse-x / max(1px, parent.width), 0, 1)); }
+                    }
+                }
+            }
+            HorizontalLayout {
+                height: 19px; spacing: 3px;
+                BrainToolButton {
+                    horizontal-stretch: 1; text: "-10t"; font-size: 9px; selected: root.focus-index == 20;
+                    clicked => { root.brain-action("training.duck.brain.step_back"); }
+                }
+                BrainToolButton {
+                    horizontal-stretch: 1; text: "Event"; font-size: 9px; selected: root.focus-index == 21;
+                    clicked => { root.brain-action("training.duck.brain.next_event"); }
+                }
+                BrainToolButton {
+                    horizontal-stretch: 1; text: "Script"; font-size: 9px;
+                    active: root.compare-mode == 2; selected: root.focus-index == 22;
+                    clicked => { root.brain-action("training.duck.brain.vs_scripted"); }
+                }
+                BrainToolButton {
+                    horizontal-stretch: 1; text: "Arch"; font-size: 9px;
+                    active: root.compare-mode == 3; selected: root.focus-index == 23;
+                    clicked => { root.brain-action("training.duck.brain.archive"); }
+                }
+                if root.compare-mode == 3: BrainToolButton {
+                    width: 20px; text: "‹"; font-size: 11px; selected: root.focus-index == 24;
+                    clicked => { root.brain-action("training.duck.brain.archive_prev"); }
+                }
+                if root.compare-mode == 3: BrainToolButton {
+                    width: 20px; text: "›"; font-size: 11px; selected: root.focus-index == 25;
+                    clicked => { root.brain-action("training.duck.brain.archive_next"); }
+                }
+            }
+        }
+    }
+
     Text {
-        x: 10px; y: parent.height - 19px; width: parent.width - 20px; height: 16px;
-        text: root.wide ? "Unit × weight · Teal positive · Orange negative · Midline zero" : "Unit × weight · Teal + · Orange − · Midline 0";
-        color: #b3c7d3; font-size: 10px; overflow: elide;
+        x: 10px; y: parent.height - root.footer-h; width: parent.width - 20px; height: root.footer-h - 1px;
+        text: root.wide
+            ? "Teal + / Orange - · Timeline pins: Jump (teal) · Ledge (gold) · Leg (blue) · End (pink) · Click track to scrub"
+            : "Teal + / Orange - · Click timeline to scrub";
+        color: #9db5c4; font-size: 9.5px; overflow: elide;
     }
 }

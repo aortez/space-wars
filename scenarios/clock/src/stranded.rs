@@ -16,9 +16,10 @@
 //! plants one, which stands until that block goes, whether or not the
 //! spaceling is still here. While it rains it shelters on a block with
 //! another lit block of its column over it, if the face has one, and keeps
-//! off the floor's pools. It keeps clear of a crow. A block that goes from
-//! under it, a floor that opens or takes a course, or a knock that leaves it
-//! down sends it to another place on its jetpack. With nowhere to stand for
+//! off the floor's pools. When a pool reaches it, it swims for the
+//! surface and waits for a dry ledge. It keeps clear of a crow. Losing
+//! its block or the floor under it, or a knock that leaves it down, sends
+//! it to another place on its jetpack. With nowhere to stand for
 //! the moment, as while a duck's course lies over the floor and the digits'
 //! reels turn, its jetpack holds it aloft where it is.
 //!
@@ -31,10 +32,10 @@
 //! and its remains turn to dirt in the floor's soil, where a grass seed may
 //! take root.
 //!
-//! It leaves in a beam, as a spaceling the rescue beam finds does: when an
-//! event that leaves it no digit to stand on begins, when it has had nowhere
-//! to stand for as long as its jetpack holds it up, or at the first change of
-//! the time once it has stayed 20 minutes. A resize ends its stay at once.
+//! The beam comes for it at the start of an event it cannot stay for,
+//! when it has hovered too long, when it runs out of air underwater, or
+//! at the first change of time once it has stayed 20 minutes. A resize
+//! ends its stay at once.
 use std::{
     f32::consts::{PI, SQRT_2},
     ops::RangeInclusive,
@@ -71,6 +72,7 @@ use crate::{
     layout::Layout,
 };
 
+mod swimming;
 #[cfg(test)]
 mod tests;
 
@@ -339,6 +341,8 @@ enum Place {
     Block(Block),
     /// The floor, with its feet here.
     Floor(Vec2),
+    /// Swimming in a pool.
+    Water(Vec2),
     /// The air, with its feet about here, while it has nowhere to stand.
     Air(Vec2),
 }
@@ -347,14 +351,14 @@ impl Place {
     fn feet(self) -> Vec2 {
         match self {
             Self::Block(block) => block.feet,
-            Self::Floor(feet) | Self::Air(feet) => feet,
+            Self::Water(feet) | Self::Floor(feet) | Self::Air(feet) => feet,
         }
     }
 
     fn block(self) -> Option<Block> {
         match self {
             Self::Block(block) => Some(block),
-            Self::Floor(_) | Self::Air(_) => None,
+            Self::Water(_) | Self::Floor(_) | Self::Air(_) => None,
         }
     }
 }
@@ -421,6 +425,8 @@ pub(crate) struct Flag {
 pub(crate) struct Surroundings<'a> {
     /// The lit digit cells as the face last published them.
     pub surfaces: &'a [DigitSurface],
+    /// The pools after the active event has stepped.
+    pub pools: &'a [engine_water::Pool],
     /// The event under way.
     pub event: Option<ClockEventKind>,
     /// Whether the ordinary floor lies closed, with no visit's course in its
@@ -442,6 +448,13 @@ pub(crate) struct Surroundings<'a> {
 }
 
 impl Surroundings<'_> {
+    fn near_crow(&self, at: Vec2, pitch: f32) -> bool {
+        self.birds
+            .iter()
+            .flatten()
+            .any(|bird| bird.distance_to(at) <= BIRD_CLEAR * pitch)
+    }
+
     fn raining(&self) -> bool {
         self.event == Some(ClockEventKind::Rain)
     }
@@ -528,6 +541,7 @@ pub(crate) struct Stranded {
     spaceling: SpacelingAssembly,
     /// What its body is told at the next step.
     control: SpacelingControl,
+    swim: swimming::Swim,
     /// Where its feet are, and its angle from upright.
     pub feet: Vec2,
     pub angle: f32,
@@ -613,6 +627,7 @@ impl Stranded {
             since: 0,
             spaceling,
             control: SpacelingControl::default(),
+            swim: swimming::Swim::default(),
             feet,
             angle,
             facing: strand.facing,
@@ -809,6 +824,7 @@ impl Stranded {
                 self.until = self.age + self.rng.random_range(FLOOR_PAUSE);
                 self.enter(Phase::Standing);
             }
+            Place::Water(_) => unreachable!("a jetpack landing needs dry ground"),
             Place::Air(_) => self.enter(Phase::Hovering),
         }
     }
@@ -858,14 +874,7 @@ impl Stranded {
         blocks: &[Block],
         around: Surroundings<'_>,
     ) -> Option<Place> {
-        let reach = BIRD_CLEAR * self.layout.pitch;
-        let clear = |at: Vec2| {
-            around
-                .birds
-                .iter()
-                .flatten()
-                .all(|bird| bird.distance_to(at) > reach)
-        };
+        let clear = |at: Vec2| !around.near_crow(at, self.layout.pitch) && !around.wet(at);
         let from = self.feet;
         let nearer = |a: &Block, b: &Block| {
             a.feet
@@ -918,7 +927,7 @@ impl Stranded {
                 !around.bars_falling() && blocks.iter().any(|block| block.surface == own.surface)
             }
             Place::Floor(spot) => self.floor_holds(around, spot.x),
-            Place::Air(_) => false,
+            Place::Water(_) | Place::Air(_) => false,
         }
     }
 
@@ -961,7 +970,7 @@ impl Stranded {
     }
 
     /// Whether the event under way leaves it no digit to stand on: one that
-    /// takes the digits apart or away, floods them, or the next fight.
+    /// takes the digits apart or away, or the next fight.
     /// Falling's bars it can meet are no reason to go, and it stays to dodge
     /// them.
     fn evicted(&self, around: Surroundings<'_>) -> bool {
@@ -970,11 +979,7 @@ impl Stranded {
             Some(ClockEventKind::Falling) => !around.falling,
             Some(kind) => matches!(
                 kind,
-                ClockEventKind::Meltdown
-                    | ClockEventKind::Explosion
-                    | ClockEventKind::Coins
-                    | ClockEventKind::Marquee
-                    | ClockEventKind::Aquarium
+                ClockEventKind::Explosion | ClockEventKind::Coins | ClockEventKind::Marquee
             ),
             None => false,
         }
@@ -985,7 +990,8 @@ impl Stranded {
     fn off_place(&self) -> bool {
         let pitch = self.layout.pitch;
         match (self.phase, self.place) {
-            (Phase::Flying | Phase::BeamedUp | Phase::Dead, _) | (_, Place::Air(_)) => false,
+            (Phase::Flying | Phase::BeamedUp | Phase::Dead, _)
+            | (_, Place::Water(_) | Place::Air(_)) => false,
             (_, Place::Floor(spot)) => self.feet.y < spot.y - BELOW_BLOCK * pitch,
             (Phase::GettingUp, _) => false,
             (_, Place::Block(block)) => {
@@ -1032,19 +1038,15 @@ impl Stranded {
             }
         }
         let blocks = blocks(self.layout, around.surfaces);
+        if self.swim(world, around, &blocks) {
+            return;
+        }
         let held = self.holds(&blocks, around);
         if held {
             self.placed = self.age;
         }
         // A crow too near where it stands, or where it is going.
-        let reach = BIRD_CLEAR * self.layout.pitch;
-        let near = |at: Vec2| {
-            around
-                .birds
-                .iter()
-                .flatten()
-                .any(|bird| bird.distance_to(at) <= reach)
-        };
+        let near = |at: Vec2| around.near_crow(at, self.layout.pitch);
         let crowded = self.age >= self.wary && (near(self.place.feet()) || near(self.feet));
         // In the rain with no block over it, while one it could shelter on
         // is there.
@@ -1053,7 +1055,7 @@ impl Stranded {
             && !covered
             && blocks
                 .iter()
-                .any(|block| block.covered && !near(block.feet));
+                .any(|block| block.covered && !near(block.feet) && !around.wet(block.feet));
         if held && !crowded && !exposed {
             if self.off_place() {
                 self.fly(world, self.place);
@@ -1078,7 +1080,7 @@ impl Stranded {
     /// Its part of the tick before the arena's step: its perch goes under
     /// the block it stands on or is going to, and its body takes what its
     /// jetpack, its beam or its own legs do next.
-    pub fn drive(&mut self, world: &mut PhysicsWorld) {
+    pub fn drive(&mut self, world: &mut PhysicsWorld, pools: &[engine_water::Pool]) {
         self.bring_perch(world);
         let body = self.spaceling.body();
         let ticks = self.age + 1 - self.since;
@@ -1107,6 +1109,9 @@ impl Stranded {
                         Vec2::new(0.0, -self.fall),
                         DT,
                     );
+                }
+                if !pools.is_empty() {
+                    self.water_forces(world, pools);
                 }
                 self.expected = world
                     .motion(body)
@@ -1189,6 +1194,7 @@ impl Stranded {
                 }
             }
             _ => {
+                world.clear_body_forces(self.spaceling.body());
                 let snapshot = self
                     .spaceling
                     .snapshot(world)
@@ -1222,16 +1228,18 @@ impl Stranded {
                     self.enter(Phase::Dead);
                     return None;
                 }
+                self.breathe(around);
                 self.react(world, around);
                 if !matches!(
                     self.phase,
-                    Phase::Flying | Phase::Hovering | Phase::BeamedUp
+                    Phase::Swimming | Phase::Flying | Phase::Hovering | Phase::BeamedUp
                 ) {
                     self.act(world, around, snapshot, flag);
                 }
                 return None;
             }
         }
+        self.breathe(around);
         self.react(world, around);
         None
     }
@@ -1383,7 +1391,12 @@ impl Stranded {
                     }
                 }
             }
-            Phase::Flying | Phase::Hovering | Phase::BeamedUp | Phase::Dodging | Phase::Dead => {}
+            Phase::Flying
+            | Phase::Hovering
+            | Phase::BeamedUp
+            | Phase::Swimming
+            | Phase::Dodging
+            | Phase::Dead => {}
         }
     }
 
@@ -1584,6 +1597,7 @@ impl Stranded {
             flights: self.flights,
             knockdowns: self.knockdowns,
             dodges: self.dodges,
+            breath_used_ticks: self.swim.breath_used,
             leaving: self.leaving.map(|(why, _)| why),
         }
     }
@@ -1653,6 +1667,7 @@ impl Scene {
         let count = match gone {
             Gone::Left(Departure::TimeUp) => &mut self.accounting.time_up,
             Gone::Left(Departure::Event) => &mut self.accounting.event,
+            Gone::Left(Departure::OutOfAir) => &mut self.accounting.out_of_air,
             Gone::Left(Departure::NoPlace) => &mut self.accounting.no_place,
             Gone::Lost => &mut self.accounting.lost,
             Gone::Cleared => &mut self.accounting.cleared,

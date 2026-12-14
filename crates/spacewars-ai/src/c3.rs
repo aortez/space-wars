@@ -3,9 +3,8 @@ use crate::model::{MAX_MODEL_BYTES, ModelError};
 use engine_common::brain_controls::{
     BrainBinding, CREATURE_PROFILE, CREATURE_SENSES, CREATURE_SLOTS,
 };
-use engine_rapier::world::polar::policy::{
-    CREATURE_OBJECT_WIDTH, CREATURE_SELF_FEATURES, CreatureObservation,
-};
+use engine_rapier::world::polar::policy::CREATURE_SELF_FEATURES;
+pub use engine_rapier::world::polar::policy::{CREATURE_OBJECT_WIDTH, CreatureObservation};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -191,6 +190,54 @@ impl C3Genome {
                 (sum + (f64::from(*a) - f64::from(*b)).powi(2), count + 1)
             });
         (sum / count.max(1) as f64).sqrt()
+    }
+
+    /// Root mean square magnitude of each logical layer (weights and biases grouped by prefix),
+    /// in deterministic layer-name order.
+    pub fn layer_rms(&self) -> Vec<(String, f64)> {
+        let mut grouped: Vec<(&str, f64, usize)> = Vec::new();
+        for (name, tensor) in &self.file.weights {
+            let layer = name.split('.').next().unwrap_or(name);
+            let sum_sq: f64 = tensor.values.iter().map(|&v| f64::from(v).powi(2)).sum();
+            match grouped.last_mut() {
+                Some((last, sum, count)) if *last == layer => {
+                    *sum += sum_sq;
+                    *count += tensor.values.len();
+                }
+                _ => grouped.push((layer, sum_sq, tensor.values.len())),
+            }
+        }
+        grouped
+            .into_iter()
+            .map(|(layer, sum, count)| (layer.to_owned(), (sum / count.max(1) as f64).sqrt()))
+            .collect()
+    }
+
+    /// Root mean square parameter difference per logical layer between two genomes,
+    /// in deterministic layer-name order.
+    pub fn layer_distance(&self, other: &Self) -> Vec<(String, f64)> {
+        let mut grouped: Vec<(&str, f64, usize)> = Vec::new();
+        for ((name, a), (_, b)) in self.file.weights.iter().zip(other.file.weights.iter()) {
+            let layer = name.split('.').next().unwrap_or(name);
+            let sum_sq: f64 = a
+                .values
+                .iter()
+                .zip(&b.values)
+                .map(|(&va, &vb)| (f64::from(va) - f64::from(vb)).powi(2))
+                .sum();
+            let count = a.values.len().min(b.values.len());
+            match grouped.last_mut() {
+                Some((last, sum, total)) if *last == layer => {
+                    *sum += sum_sq;
+                    *total += count;
+                }
+                _ => grouped.push((layer, sum_sq, count)),
+            }
+        }
+        grouped
+            .into_iter()
+            .map(|(layer, sum, count)| (layer.to_owned(), (sum / count.max(1) as f64).sqrt()))
+            .collect()
     }
 
     pub fn id(&self) -> &str {

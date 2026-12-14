@@ -371,6 +371,7 @@ fn survivors(frame: &mut RenderFrame, event: &TanksEvent, world: &PhysicsWorld, 
             stride: running.then_some(seconds),
             jet: hopping.then_some(seconds),
             plant: None,
+            swim: None,
         };
         // Rising out of view, it passes in front of the face, as the shells
         // do.
@@ -519,6 +520,8 @@ pub(super) struct Pose {
     pub wave: Option<f32>,
     pub flag: Option<(f32, f32)>,
     pub stride: Option<f32>,
+    /// Seconds into a swim. Both hands scull as the legs kick in turn.
+    pub swim: Option<f32>,
     /// Seconds into a jetpack hop.
     pub jet: Option<f32>,
     pub plant: Option<f32>,
@@ -548,15 +551,19 @@ pub(super) fn pilot(
     for side in [-1.0, 1.0] {
         // Running, each leg swings forward and back, half a stride behind
         // the other, and lifts its foot as it comes forward.
-        let foot = match pose.stride {
-            Some(seconds) => {
+        let foot = match (pose.swim, pose.stride) {
+            (Some(seconds), _) => {
+                let kick = side * (seconds * TAU * 1.8).sin();
+                at(side * 0.24 + facing * 0.18 * kick, -0.72 + 0.15 * kick)
+            }
+            (_, Some(seconds)) => {
                 let swing = (seconds * TAU * STRIDE_HZ + (side + 1.0) * FRAC_PI_2).sin();
                 at(
                     side * 0.06 + facing * 0.3 * swing,
                     -0.8 + 0.15 * swing.max(0.0),
                 )
             }
-            None => at(side * 0.12, -0.8),
+            _ => at(side * 0.12, -0.8),
         };
         strip(
             frame,
@@ -580,17 +587,18 @@ pub(super) fn pilot(
             let angle = if side > 0.0 { lift } else { PI - lift };
             shoulder + Vec2::from_radians(angle + motion.angle) * (0.5 * size)
         };
-        let hand = match (pose.flag, pose.wave, pose.stride) {
+        let hand = match (pose.flag, pose.wave, pose.stride, pose.swim) {
             // The arm on the side it faces holds the flag, rising from its
             // side to high over its head.
-            (Some((raised, _)), _, _) if side == facing => arm(-1.2 + 2.5 * raised),
+            (Some((raised, _)), _, _, _) if side == facing => arm(-1.2 + 2.5 * raised),
             // The arm on the side it faces, raised and waving.
-            (_, Some(seconds), _) if side == facing => {
+            (_, Some(seconds), _, _) if side == facing => {
                 let swing = 0.35 * (seconds * TAU * 2.0).sin();
                 arm(FRAC_PI_2 - 0.45 - swing)
             }
+            (_, _, _, Some(seconds)) => arm(-0.2 + 0.75 * (seconds * TAU * 1.8).cos()),
             // Running, the arms swing against the legs.
-            (_, _, Some(seconds)) => {
+            (_, _, Some(seconds), _) => {
                 let swing = (seconds * TAU * STRIDE_HZ + (side + 1.0) * FRAC_PI_2).sin();
                 arm(-FRAC_PI_2 - side * facing * 0.6 * swing)
             }
