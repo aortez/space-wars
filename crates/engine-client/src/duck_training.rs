@@ -1,4 +1,5 @@
-//! The native Training view observes one headless Clock job and replays its scored controls.
+//! The native Training view observes one headless Clock job (local or remote) and replays its scored controls.
+mod backend;
 mod decision;
 mod insights;
 mod inspector;
@@ -6,10 +7,14 @@ mod navigation;
 mod owner;
 mod playback;
 mod plot;
+mod remote_session;
+mod remotes;
 
 use crate::{DuckLegendItem, DuckMixMarker, DuckScoreTerm, MainWindow, TrainingPoint};
+use backend::RunSource;
 use engine_agent::{
     duck_recipe::{DuckCase, PATTERNS},
+    remote::{RemoteEvent, RemoteRunState},
     trainer::{
         Champion, EditOutcome, GenerationBehavior, GenerationSummary, LatestVisit, Mutation,
         MutationArm, Phase, Replay, Trainer, TrainerConfig,
@@ -20,6 +25,8 @@ use engine_common::ClockDuckCoursePattern as Pattern;
 pub(crate) use navigation::{handle_action, inventory, selected_id};
 use owner::{Command, Event};
 use playback::Playback;
+use remote_session::{RemoteSession, field_to_edit_patch, map_remote_state};
+use remotes::RemoteRegistry;
 use slint::{ModelRc, VecModel};
 use spacewars_ai::c3::C3Genome;
 use std::{
@@ -89,17 +96,22 @@ pub(super) struct Client {
     cases_per_generation: Option<usize>,
 }
 
-pub(super) fn install(root: PathBuf, restore: bool) -> std::io::Result<Job> {
+pub(super) fn install(root: PathBuf, restore: bool, browse_lan: bool) -> std::io::Result<Job> {
     let (sender, commands) = mpsc::channel();
     let (events, receiver) = mpsc::channel();
+    let owner_root = root.join("duck-clock");
     let thread = thread::Builder::new()
         .name("clock-training".into())
         .stack_size(16 * 1024 * 1024)
-        .spawn(move || owner::serve(root.join("duck-clock"), commands, events, restore))?;
+        .spawn(move || owner::serve(owner_root, commands, events, restore))?;
     let plot_size = Rc::new(Cell::new((0., 0.)));
     let client = Client {
         sender,
-        view: Rc::new(RefCell::new(View::new(receiver, plot_size.clone()))),
+        view: Rc::new(RefCell::new(View::new(
+            receiver,
+            plot_size.clone(),
+            RemoteRegistry::load(&root, browse_lan),
+        ))),
         plot_size,
         #[cfg(test)]
         cases_per_generation: None,
@@ -112,6 +124,9 @@ pub(super) fn install(root: PathBuf, restore: bool) -> std::io::Result<Job> {
 
 #[derive(Clone, Copy, PartialEq)]
 enum State {
+    Connecting,
+    Reconnecting,
+    RemoteIdle,
     Starting,
     Running,
     Pausing,
@@ -126,6 +141,9 @@ enum State {
 impl State {
     fn code(self) -> &'static str {
         match self {
+            Self::Connecting => "connecting",
+            Self::Reconnecting => "reconnecting",
+            Self::RemoteIdle => "idle",
             Self::Starting => "starting",
             Self::Running => "running",
             Self::Pausing => "pause_requested",
@@ -139,6 +157,9 @@ impl State {
     }
     fn label(self) -> &'static str {
         match self {
+            Self::Connecting => "Connecting…",
+            Self::Reconnecting => "Reconnecting…",
+            Self::RemoteIdle => "Remote idle",
             Self::Starting => "Starting",
             Self::Running => "Running",
             Self::Pausing => "Pausing after this generation",
@@ -277,9 +298,11 @@ impl CompareMode {
 
 struct View {
     events: Receiver<Event>,
+    remotes: RemoteRegistry,
+    remote: Option<RemoteSession>,
     selected: bool,
     id: String,
-    directory: Option<PathBuf>,
+    source: Option<RunSource>,
     state: State,
     config: TrainerConfig,
     /// Configuration of the last completed generation, which owns `best_terms`,
@@ -367,8 +390,9 @@ impl Client {
         history: Vec<GenerationSummary>,
     ) {
         let mut view = self.view.borrow_mut();
+        view.remote = None;
         view.reset(w, record.config.clone());
-        view.directory = Some(directory);
+        view.source = Some(RunSource::Local(directory));
         view.set_history(history);
         view.event(w, Event::Finished(Box::new(record)));
         view.state = State::Watching;
@@ -378,14 +402,112 @@ impl Client {
         w.set_training_focus(5);
         view.publish(w);
     }
+
+    pub(super) fn attach_remote(
+        &self,
+        w: &MainWindow,
+        raw_addr: &str,
+        read_only: bool,
+    ) -> Result<(), String> {
+        let mut view = self.view.borrow_mut();
+        let saved = view.remotes.remember("", raw_addr)?;
+        let session = RemoteSession::connect(saved.address.clone(), saved.name.clone(), read_only);
+        let handle = session.handle.clone();
+        view.reset(w, TrainerConfig::curriculum_2d());
+        view.source = Some(RunSource::Remote(handle));
+        view.remote = Some(session);
+        view.state = State::Connecting;
+        w.set_training_visible(true);
+        w.set_training_setup(false);
+        w.set_training_recipe(RECIPE);
+        w.set_training_focus(4);
+        view.publish(w);
+        Ok(())
+    }
+
+    pub(super) fn detach_to_local(&self, w: &MainWindow) {
+        let mut view = self.view.borrow_mut();
+        if view.remote.take().is_none() {
+            return;
+        }
+        view.selected = false;
+        view.source = None;
+        view.stop_armed_until = None;
+        w.set_duck_stop_armed(false);
+        w.set_duck_job(false);
+        w.set_duck_remote_active(false);
+        w.set_duck_remote_host("".into());
+        w.set_duck_remote_read_only(false);
+        w.set_duck_remote_server_locked(false);
+        w.set_training_setup(true);
+        w.set_training_has_job(false);
+        view.sync_host_ui(w);
+        let _ = self.sender.send(Command::Reopen);
+    }
+
+    pub(super) fn cycle_host(&self, w: &MainWindow, direction: i32) -> Result<(), String> {
+        let (targets, current_addr, read_only) = {
+            let view = self.view.borrow();
+            let targets = view.remotes.targets();
+            let current = view.remote.as_ref().map(|r| r.address.clone());
+            let ro = view.remote.as_ref().is_some_and(|r| r.requested_read_only);
+            (targets, current, ro)
+        };
+        if targets.len() <= 1 {
+            return Ok(());
+        }
+        let idx = current_addr
+            .as_deref()
+            .and_then(|addr| {
+                targets
+                    .iter()
+                    .position(|t| t.address.as_deref() == Some(addr))
+            })
+            .unwrap_or(0) as i32;
+        let next = &targets[(idx + direction).rem_euclid(targets.len() as i32) as usize];
+        match &next.address {
+            None => {
+                self.detach_to_local(w);
+                Ok(())
+            }
+            Some(addr) => self.attach_remote(w, addr, read_only),
+        }
+    }
+
+    pub(super) fn is_remote(&self) -> bool {
+        self.view.borrow().remote.is_some()
+    }
+
+    pub(super) fn sync_host_picker(&self, w: &MainWindow) {
+        self.view.borrow().sync_host_ui(w);
+    }
+
     pub(super) fn poll(&self, w: &MainWindow) -> bool {
         let mut view = self.view.borrow_mut();
-        while let Ok(event) = view.events.try_recv() {
-            view.event(w, event);
-            if view.selected {
-                view.publish(w);
+        let mut changed = false;
+        if view.remote.is_some() {
+            // Drain local owner events without overwriting the remote view.
+            while view.events.try_recv().is_ok() {}
+            let mut remote_events = Vec::new();
+            if let Some(remote) = &view.remote {
+                while let Ok(ev) = remote.client.events().try_recv() {
+                    remote_events.push(ev);
+                }
+            }
+            for ev in remote_events {
+                view.handle_remote_event(w, ev);
+                changed = true;
+            }
+        } else {
+            while let Ok(event) = view.events.try_recv() {
+                view.event(w, event);
+                changed = true;
             }
         }
+        if changed && view.selected {
+            view.publish(w);
+        }
+        view.sync_host_ui(w);
         if view.selected {
             if (!w.get_training_visible()
                 || view
@@ -444,6 +566,18 @@ impl Client {
             cases_per_generation,
             ..Default::default()
         };
+        let remote_handle = self.view.borrow().remote.as_ref().map(|r| r.handle.clone());
+        if let Some(handle) = remote_handle {
+            handle.start(config.clone())?;
+            let mut view = self.view.borrow_mut();
+            let keep_source = Some(RunSource::Remote(handle));
+            view.reset(w, config);
+            view.source = keep_source;
+            w.set_training_setup(false);
+            w.set_training_focus(4);
+            view.publish(w);
+            return Ok(());
+        }
         self.sender
             .send(Command::Start(config.clone()))
             .map_err(|e| e.to_string())?;
@@ -581,9 +715,9 @@ impl Client {
                     if (view.insights.analyzed_generation != Some(completed)
                         || view.insights.viewing_generation != viewing_gen
                         || view.insights.is_stale())
-                        && let Some(dir) = view.directory.clone()
+                        && let Some(source) = view.source.clone()
                     {
-                        view.insights.start_refresh(dir, viewing_gen);
+                        view.insights.start_refresh(source, viewing_gen);
                     }
                     w.set_training_focus(26);
                 } else {
@@ -596,19 +730,50 @@ impl Client {
                 view.insights.publish(w);
             }
             "training.duck.insights.refresh" => {
-                if let Some(dir) = view.directory.clone() {
+                if let Some(source) = view.source.clone() {
                     let viewing_gen = (view.state == State::Watching).then_some(view.generation);
-                    view.insights.start_refresh(dir, viewing_gen);
+                    view.insights.start_refresh(source, viewing_gen);
                     view.insights.publish(w);
                 }
             }
             "training.duck.insights.scope" => {
                 view.insights.full_2d_suite = !view.insights.full_2d_suite;
-                if let Some(dir) = view.directory.clone() {
+                if let Some(source) = view.source.clone() {
                     let viewing_gen = (view.state == State::Watching).then_some(view.generation);
-                    view.insights.start_refresh(dir, viewing_gen);
+                    view.insights.start_refresh(source, viewing_gen);
                 }
                 view.insights.publish(w);
+            }
+            "training.duck.remote_read_only" => {
+                if let Some(remote) = &mut view.remote {
+                    if remote.server_locked_read_only {
+                        return Err("Remote trainer server is locked to read-only".into());
+                    }
+                    let next = !remote.requested_read_only;
+                    remote.requested_read_only = next;
+                    remote.effective_read_only = next;
+                    remote.handle.set_read_only(next)?;
+                    view.error.clear();
+                }
+            }
+            "training.duck.remote_run.next" | "training.duck.remote_run.previous" => {
+                let direction: i32 = if id.ends_with("previous") { -1 } else { 1 };
+                if let Some(remote) = &view.remote
+                    && remote.available_runs.len() > 1
+                {
+                    let idx = remote
+                        .available_runs
+                        .iter()
+                        .position(|r| r.selected)
+                        .unwrap_or(0) as i32;
+                    let len = remote.available_runs.len() as i32;
+                    let next_name = remote.available_runs
+                        [(idx + direction).rem_euclid(len) as usize]
+                        .name
+                        .clone();
+                    remote.handle.select_run(next_name)?;
+                    view.error.clear();
+                }
             }
             "training.duck.steer" => {
                 view.close_inspector(w);
@@ -641,27 +806,43 @@ impl Client {
                     .is_some_and(|until| Instant::now() < until)
                 {
                     view.stop_armed_until = None;
-                    self.sender.send(Command::Stop).map_err(|e| e.to_string())?;
+                    if let Some(remote) = &view.remote {
+                        remote.handle.stop()?;
+                    } else {
+                        self.sender.send(Command::Stop).map_err(|e| e.to_string())?;
+                    }
                     view.state = State::Stopping;
                 } else {
                     view.stop_armed_until = Some(Instant::now() + STOP_CONFIRM_WINDOW);
                 }
             }
             "training.pause" => {
-                self.sender
-                    .send(Command::Pause)
-                    .map_err(|e| e.to_string())?;
+                if let Some(remote) = &view.remote {
+                    remote.handle.pause()?;
+                } else {
+                    self.sender
+                        .send(Command::Pause)
+                        .map_err(|e| e.to_string())?;
+                }
                 view.state = State::Pausing;
             }
             "training.stop" => {
                 view.stop_armed_until = None;
-                self.sender.send(Command::Stop).map_err(|e| e.to_string())?;
+                if let Some(remote) = &view.remote {
+                    remote.handle.stop()?;
+                } else {
+                    self.sender.send(Command::Stop).map_err(|e| e.to_string())?;
+                }
                 view.state = State::Stopping;
             }
             "training.resume" => {
-                self.sender
-                    .send(Command::Resume)
-                    .map_err(|e| e.to_string())?;
+                if let Some(remote) = &view.remote {
+                    remote.handle.resume()?;
+                } else {
+                    self.sender
+                        .send(Command::Resume)
+                        .map_err(|e| e.to_string())?;
+                }
                 view.state = State::Starting;
             }
             _ => {
@@ -675,17 +856,36 @@ impl Client {
                 if field == 5 {
                     view.adjust_workers(w, direction)?;
                 } else {
-                    let directory = view
-                        .directory
-                        .as_deref()
-                        .ok_or("The run is still opening")?;
-                    let mut accepted = None;
-                    let generation = Trainer::modify_edit(directory, |config| {
-                        adjust(config, field, direction);
-                        accepted = Some(config.clone());
-                        Ok(())
-                    })?;
-                    view.pending = accepted.map(|config| (config, generation));
+                    let source = view.source.clone().ok_or("The run is still opening")?;
+                    match source {
+                        RunSource::Local(directory) => {
+                            let mut accepted = None;
+                            let generation = Trainer::modify_edit(&directory, |config| {
+                                adjust(config, field, direction);
+                                accepted = Some(config.clone());
+                                Ok(())
+                            })?;
+                            view.pending = accepted.map(|config| (config, generation));
+                        }
+                        RunSource::Remote(handle) => {
+                            let mut next = view
+                                .pending
+                                .as_ref()
+                                .map(|(cfg, _)| cfg.clone())
+                                .unwrap_or_else(|| view.config.clone());
+                            adjust(&mut next, field, direction);
+                            let patch = field_to_edit_patch(field, &next);
+                            let (outcome, pending) = handle.modify_edit(patch)?;
+                            match outcome {
+                                EditOutcome::Scheduled(generation) => {
+                                    view.pending = pending.or(Some((next, generation)));
+                                }
+                                EditOutcome::NoFutureGeneration => {
+                                    return Err("Completed run cannot accept edits".into());
+                                }
+                            }
+                        }
+                    }
                     view.error.clear();
                 }
             }
@@ -696,13 +896,19 @@ impl Client {
 }
 
 impl View {
-    fn new(events: Receiver<Event>, plot_size: Rc<Cell<(f32, f32)>>) -> Self {
+    fn new(
+        events: Receiver<Event>,
+        plot_size: Rc<Cell<(f32, f32)>>,
+        remotes: RemoteRegistry,
+    ) -> Self {
         Self {
             plot_size,
             events,
+            remotes,
+            remote: None,
             selected: false,
             id: String::new(),
-            directory: None,
+            source: None,
             state: State::Starting,
             config: TrainerConfig::default(),
             scored_config: None,
@@ -754,7 +960,7 @@ impl View {
     fn reset(&mut self, w: &MainWindow, config: TrainerConfig) {
         self.selected = true;
         self.id.clear();
-        self.directory = None;
+        self.source = None;
         self.state = State::Starting;
         self.config = config;
         self.scored_config = None;
@@ -860,17 +1066,55 @@ impl View {
     }
 
     fn adjust_workers(&mut self, w: &MainWindow, direction: i32) -> Result<(), String> {
-        let next_wc = step_worker_config(self.displayed_worker_config(), direction);
+        let capacity = self
+            .remote
+            .as_ref()
+            .map_or_else(engine_agent::training_workers::available_workers, |r| {
+                r.available_workers
+            });
+        let next_wc = step_worker_config_for(self.displayed_worker_config(), direction, capacity);
         let live_running = matches!(
             self.state,
             State::Starting | State::Running | State::Pausing | State::Stopping
         );
         let can_persist = matches!(self.state, State::Running | State::Pausing | State::Paused)
             && self.generation < self.config.generations;
+        if let Some(remote) = &mut self.remote {
+            let has_live_pool = remote.last_worker_snapshot.is_some();
+            if !(can_persist || live_running && has_live_pool) {
+                return Err("Workers cannot be changed while this run is inactive".into());
+            }
+            let (outcome, pending) = remote.handle.configure_workers(next_wc, can_persist)?;
+            match outcome {
+                EditOutcome::Scheduled(generation) => {
+                    if let Some(p) = pending {
+                        self.pending = Some(p);
+                    }
+                    self.live_workers_override = live_running.then_some((next_wc, generation));
+                }
+                EditOutcome::NoFutureGeneration if live_running && has_live_pool => {
+                    self.live_workers_override = Some((next_wc, u32::MAX));
+                }
+                EditOutcome::NoFutureGeneration if can_persist => {
+                    return Err("Completed run cannot accept edits".into());
+                }
+                EditOutcome::NoFutureGeneration => {
+                    self.live_workers_override = Some((next_wc, u32::MAX));
+                }
+            }
+            if let Some(ref mut snap) = remote.last_worker_snapshot {
+                snap.config = next_wc;
+            }
+            self.last_system_key.clear();
+            self.worker_status(w);
+            self.error.clear();
+            return Ok(());
+        }
         if can_persist {
             let directory = self
-                .directory
-                .as_deref()
+                .source
+                .as_ref()
+                .and_then(RunSource::local_dir)
                 .ok_or("The run is still opening")?;
             let mut accepted = None;
             match Trainer::try_modify_edit(directory, |config| {
@@ -945,7 +1189,7 @@ impl View {
                     w.set_training_setup(false);
                 }
                 self.reset(w, config);
-                self.directory = Some(path);
+                self.source = Some(RunSource::Local(path));
                 self.completed = completed;
                 self.generation = completed;
                 self.pending = pending;
@@ -1053,31 +1297,321 @@ impl View {
         }
     }
 
+    fn handle_remote_event(&mut self, w: &MainWindow, event: RemoteEvent) {
+        match event {
+            RemoteEvent::Connecting {
+                attempt,
+                last_error,
+                ..
+            } => {
+                if let Some(remote) = &mut self.remote {
+                    remote.connected = false;
+                }
+                self.state = if attempt <= 1 && self.history.is_empty() {
+                    State::Connecting
+                } else {
+                    State::Reconnecting
+                };
+                if let Some(err) = last_error {
+                    self.error = err;
+                }
+            }
+            RemoteEvent::Welcome(welcome) => {
+                let addr_to_remember = if let Some(remote) = &mut self.remote {
+                    remote.connected = true;
+                    remote.host_name = welcome.host_name.clone();
+                    remote.contract_match = welcome.contract_match;
+                    remote.capabilities = welcome.capabilities;
+                    remote.effective_read_only = welcome.effective_read_only;
+                    remote.server_locked_read_only =
+                        welcome.effective_read_only && !remote.requested_read_only;
+                    remote.available_workers = welcome.available_workers.max(1);
+                    Some((welcome.host_name.clone(), remote.address.clone()))
+                } else {
+                    None
+                };
+                if let Some((name, addr)) = addr_to_remember {
+                    let _ = self.remotes.remember(&name, &addr);
+                }
+                if !welcome.contract_match {
+                    self.error = format!(
+                        "Remote contract ({}) differs from this build — live telemetry works; local replay verification may reject mismatched physics",
+                        welcome.server_contract.recipe
+                    );
+                } else {
+                    self.error.clear();
+                }
+            }
+            RemoteEvent::Snapshot(snap) => {
+                let keep_source = self.source.clone();
+                if snap.history_from == 0 {
+                    let cfg = snap
+                        .config
+                        .clone()
+                        .unwrap_or_else(TrainerConfig::curriculum_2d);
+                    self.reset(w, cfg);
+                    self.source = keep_source;
+                    self.set_history(snap.history);
+                } else {
+                    for rec in &snap.history {
+                        if self
+                            .history
+                            .last()
+                            .is_none_or(|g| g.generation < rec.generation)
+                        {
+                            self.history.push(Trend::new(rec));
+                        }
+                    }
+                    if let Some(cfg) = snap.config {
+                        self.config = cfg;
+                    }
+                }
+                self.state = map_remote_state(snap.state);
+                self.completed = snap.completed;
+                self.generation = snap.scoring_generation.unwrap_or(snap.completed);
+                self.pending = snap.pending;
+                if let Some(run_id) = snap.run_id {
+                    self.id = run_id;
+                }
+                if let Some(err) = snap.error {
+                    self.error = err;
+                } else if self.remote.as_ref().is_none_or(|r| r.contract_match) {
+                    self.error.clear();
+                }
+                if let Some(gen_rec) = snap.latest_generation {
+                    let record = gen_rec.summary();
+                    self.id = record.run_id.clone();
+                    self.rate = record.episodes_per_second;
+                    self.best_terms = Some(record.best_terms);
+                    self.apply_summary(record);
+                    w.set_duck_door_exits(door_caption(record).into());
+                    self.latest = [
+                        Some(Arc::new(gen_rec.last_finished)),
+                        Some(Arc::new(gen_rec.best)),
+                    ];
+                } else if let Some(last) = self.history.last() {
+                    self.best_terms = Some(last.best);
+                }
+                if let Some(live) = snap.latest_visit {
+                    self.latest[0] = Some(Arc::new(*live));
+                }
+                if let Some(remote) = &mut self.remote {
+                    remote.last_worker_snapshot = snap.worker_snapshot;
+                    remote.last_host_cpu = snap.host_cpu_percent;
+                    remote.last_host_system = snap.host_system;
+                }
+                if self.best_lens_challenge {
+                    self.refresh_challenge_case();
+                }
+            }
+            RemoteEvent::StateChanged { state, error } => {
+                self.state = map_remote_state(state);
+                if let Some(err) = error {
+                    self.error = err;
+                }
+                if matches!(
+                    state,
+                    RemoteRunState::Paused
+                        | RemoteRunState::Stopped
+                        | RemoteRunState::Completed
+                        | RemoteRunState::Failed
+                        | RemoteRunState::Idle
+                ) {
+                    if let Some(remote) = &mut self.remote {
+                        remote.last_worker_snapshot = None;
+                    }
+                    self.live_workers_override = None;
+                    self.stop_armed_until = None;
+                    if matches!(state, RemoteRunState::Stopped | RemoteRunState::Completed) {
+                        self.pending_step = false;
+                        w.set_duck_review_playing(false);
+                    }
+                }
+            }
+            RemoteEvent::Scoring {
+                generation,
+                config,
+                worker_snapshot,
+            } => {
+                if let Some(remote) = &mut self.remote {
+                    remote.last_worker_snapshot = Some(worker_snapshot);
+                }
+                if let Some((_, effective_gen)) = self.live_workers_override
+                    && generation >= effective_gen
+                {
+                    self.live_workers_override = None;
+                }
+                self.last_progress.clear();
+                self.last_system_key.clear();
+                if !matches!(self.state, State::Pausing | State::Stopping) {
+                    self.state = State::Running;
+                }
+                self.generation = generation;
+                if self.pending.as_ref().is_some_and(|p| p.1 <= generation) {
+                    self.pending = None;
+                }
+                self.last_curriculum_tier = if config.auto_curriculum {
+                    config
+                        .case_mix
+                        .first()
+                        .and_then(|p| p.tier_2d())
+                        .or(self.last_curriculum_tier)
+                } else {
+                    None
+                };
+                self.config = config;
+                if self.best_lens_challenge {
+                    self.refresh_challenge_case();
+                }
+            }
+            RemoteEvent::Status {
+                worker_snapshot,
+                host_cpu_percent,
+                host_system,
+                latest_visit,
+            } => {
+                if let Some(remote) = &mut self.remote {
+                    if let Some(ws) = worker_snapshot {
+                        remote.last_worker_snapshot = Some(ws);
+                    }
+                    remote.last_host_cpu = host_cpu_percent;
+                    remote.last_host_system = host_system;
+                }
+                if let Some(replay) = latest_visit {
+                    self.latest[0] = Some(Arc::new(*replay));
+                }
+            }
+            RemoteEvent::GenerationFinished(generation) => {
+                self.event(w, Event::Finished(generation));
+            }
+            RemoteEvent::PendingChanged(pending) => {
+                self.pending = pending;
+            }
+            RemoteEvent::Runs(runs) => {
+                if let Some(remote) = &mut self.remote {
+                    remote.available_runs = runs;
+                }
+            }
+            RemoteEvent::Disconnected(reason) => {
+                if let Some(remote) = &mut self.remote {
+                    remote.connected = false;
+                }
+                self.state = State::Reconnecting;
+                self.error = format!("Disconnected ({reason}) · reconnecting…");
+            }
+        }
+    }
+
+    fn sync_host_ui(&self, w: &MainWindow) {
+        let targets = self.remotes.targets();
+        let has_remotes = targets.len() > 1;
+        let is_remote = self.remote.is_some();
+        let host_label = match &self.remote {
+            Some(r) => format!("Host: {}", r.host_name),
+            None => "Host: Local".into(),
+        };
+        if w.get_training_host_label().as_str() != host_label {
+            w.set_training_host_label(host_label.into());
+        }
+        let picker_visible = is_remote || has_remotes;
+        if w.get_training_host_picker_visible() != picker_visible {
+            w.set_training_host_picker_visible(picker_visible);
+        }
+        if w.get_duck_remote_available() != has_remotes {
+            w.set_duck_remote_available(has_remotes);
+        }
+        if let Some(remote) = &self.remote {
+            if !w.get_duck_remote_active() {
+                w.set_duck_remote_active(true);
+            }
+            if w.get_duck_remote_host().as_str() != remote.host_name {
+                w.set_duck_remote_host(remote.host_name.as_str().into());
+            }
+            if w.get_duck_remote_read_only() != remote.effective_read_only {
+                w.set_duck_remote_read_only(remote.effective_read_only);
+            }
+            if w.get_duck_remote_server_locked() != remote.server_locked_read_only {
+                w.set_duck_remote_server_locked(remote.server_locked_read_only);
+            }
+            let has_multi_runs = remote.available_runs.len() > 1;
+            if w.get_duck_remote_has_runs() != has_multi_runs {
+                w.set_duck_remote_has_runs(has_multi_runs);
+            }
+            let run_label = if let Some(active) = remote.active_run() {
+                if active.is_live {
+                    format!("{} · LIVE ›", active.name)
+                } else {
+                    format!("{} ›", active.name)
+                }
+            } else {
+                String::new()
+            };
+            if w.get_duck_remote_run_label().as_str() != run_label {
+                w.set_duck_remote_run_label(run_label.into());
+            }
+        } else {
+            if w.get_duck_remote_active() {
+                w.set_duck_remote_active(false);
+            }
+            if !w.get_duck_remote_host().is_empty() {
+                w.set_duck_remote_host("".into());
+            }
+            if w.get_duck_remote_read_only() {
+                w.set_duck_remote_read_only(false);
+            }
+            if w.get_duck_remote_server_locked() {
+                w.set_duck_remote_server_locked(false);
+            }
+            if w.get_duck_remote_has_runs() {
+                w.set_duck_remote_has_runs(false);
+            }
+            if !w.get_duck_remote_run_label().is_empty() {
+                w.set_duck_remote_run_label("".into());
+            }
+        }
+    }
+
     fn publish(&mut self, w: &MainWindow) {
+        self.sync_host_ui(w);
         w.set_training_has_job(true);
         w.set_training_run_id(self.id.as_str().into());
         let busy = matches!(
             self.state,
-            State::Starting | State::Running | State::Pausing | State::Stopping
+            State::Connecting
+                | State::Reconnecting
+                | State::Starting
+                | State::Running
+                | State::Pausing
+                | State::Stopping
         );
+        let remote_can_control = self.remote.as_ref().is_none_or(RemoteSession::can_control);
+        let remote_can_edit = self.remote.as_ref().is_none_or(RemoteSession::can_edit);
+        let remote_can_start = self.remote.as_ref().is_none_or(RemoteSession::can_start);
+        let has_active_pool = self.workers.is_some()
+            || self
+                .remote
+                .as_ref()
+                .is_some_and(|r| r.last_worker_snapshot.is_some());
         w.set_training_active(busy);
         w.set_training_status(self.state.label().into());
         w.set_training_status_code(self.state.code().into());
-        w.set_training_can_start(!busy);
-        w.set_training_can_pause(self.state == State::Running);
+        w.set_training_can_start(!busy && remote_can_start);
+        w.set_training_can_pause(self.state == State::Running && remote_can_control);
         let can_edit = matches!(self.state, State::Running | State::Paused)
-            && self.generation < self.config.generations;
+            && self.generation < self.config.generations
+            && remote_can_edit;
         w.set_duck_can_edit(can_edit);
         w.set_duck_can_edit_workers(
-            can_edit
-                || (matches!(self.state, State::Running | State::Pausing)
-                    && self.workers.is_some()),
+            remote_can_edit
+                && (can_edit
+                    || (matches!(self.state, State::Running | State::Pausing) && has_active_pool)),
         );
         w.set_training_can_resume(
             matches!(self.state, State::Paused | State::Stopped)
-                && self.completed < self.config.generations,
+                && self.completed < self.config.generations
+                && remote_can_control,
         );
-        let can_stop = matches!(self.state, State::Running | State::Paused);
+        let can_stop = matches!(self.state, State::Running | State::Paused) && remote_can_control;
         w.set_training_can_stop(can_stop);
         w.set_duck_stop_armed(
             can_stop
@@ -1089,19 +1623,38 @@ impl View {
         w.set_duck_is_2d(is_2d_config(score_cfg));
         w.set_training_error(self.error.as_str().into());
         w.set_training_launcher_label(
-            if busy {
-                "Training · Active"
+            if let Some(remote) = &self.remote {
+                format!("Training · {}", remote.host_name)
+            } else if busy {
+                "Training · Active".into()
             } else {
-                "Training · Saved run"
+                "Training · Saved run".into()
             }
             .into(),
         );
         w.set_training_progress(self.completed as f32 / self.config.generations.max(1) as f32);
         w.set_training_progress_label(
-            format!(
-                "Generation {} / {} · Pop {} · Seed {}",
-                self.generation, self.config.generations, self.config.population, self.config.seed
-            )
+            if self.state == State::RemoteIdle {
+                format!(
+                    "Connected to {} · Ready for a new run",
+                    self.remote
+                        .as_ref()
+                        .map_or("remote", |r| r.host_name.as_str())
+                )
+            } else if matches!(self.state, State::Connecting | State::Reconnecting) {
+                format!(
+                    "Remote host {}",
+                    self.remote.as_ref().map_or("", |r| r.address.as_str())
+                )
+            } else {
+                format!(
+                    "Generation {} / {} · Pop {} · Seed {}",
+                    self.generation,
+                    self.config.generations,
+                    self.config.population,
+                    self.config.seed
+                )
+            }
             .into(),
         );
         let pop_trend = rolling_pop_exit_trend(&self.history);
@@ -1129,9 +1682,15 @@ impl View {
             .into(),
         );
         let displayed_wc = self.displayed_worker_config();
-        if self.workers.is_none() {
+        if !has_active_pool {
             w.set_training_worker_status(
-                if matches!(
+                if self.state == State::Connecting {
+                    "Connecting to remote trainer…".into()
+                } else if self.state == State::Reconnecting {
+                    "Reconnecting to remote trainer…".into()
+                } else if self.state == State::RemoteIdle {
+                    "0 active workers · Idle".into()
+                } else if matches!(
                     self.state,
                     State::Completed | State::Stopped | State::Paused
                 ) {
@@ -1147,10 +1706,32 @@ impl View {
                 .into(),
             );
             if !busy {
-                if matches!(self.state, State::Watching | State::Failed)
-                    || self.system_history.is_empty()
+                if let Some(remote) = &self.remote
+                    && remote.connected
+                    && (remote.last_host_cpu.is_some()
+                        || remote.last_host_system != SystemMetrics::default())
+                {
+                    let idle_snap = WorkerSnapshot {
+                        config: displayed_wc,
+                        capacity: remote.available_workers.max(1),
+                        allowed: 0,
+                        active: 0,
+                        queued: 0,
+                        machine_cpu_percent: remote.last_host_cpu,
+                        system: remote.last_host_system,
+                        completed_episodes: 0,
+                        batch_completed: 0,
+                        batch_size: 0,
+                        episodes_per_second: self.rate,
+                    };
+                    self.publish_system(w, &idle_snap);
+                } else if matches!(
+                    self.state,
+                    State::Watching | State::Failed | State::RemoteIdle
+                ) || self.system_history.is_empty()
                 {
                     w.set_duck_system_visible(false);
+                    w.set_duck_system_badge("".into());
                 } else {
                     let target_pct = match displayed_wc {
                         WorkerConfig::Auto {
@@ -1172,16 +1753,22 @@ impl View {
                     );
                     w.set_duck_system_health_label("".into());
                     self.render_sparkline(w, target_pct, false);
+                    w.set_duck_system_badge("".into());
                 }
-                w.set_duck_system_badge("".into());
             }
         }
         let config = self.pending.as_ref().map(|p| &p.0).unwrap_or(&self.config);
         w.set_duck_edit_status(
             match &self.pending {
                 Some((_, g)) => format!("Settings accepted for generation {g}"),
+                None if self.remote.as_ref().is_some_and(|r| r.effective_read_only) => {
+                    "View-only mode · Switch to Control in header to steer".into()
+                }
                 None if self.state == State::Watching => {
                     format!("Recorded settings · Generation {}", self.generation)
+                }
+                None if self.state == State::RemoteIdle => {
+                    "No active run · Start a new run from New run".into()
                 }
                 None if self.completed >= self.config.generations => {
                     "Run complete · Checkpoint saved".into()
@@ -1207,8 +1794,10 @@ impl View {
             mix_label(config).into(),
             crate::training_controls::worker_label(displayed_wc).into(),
         ])));
+        let run_dir = self.source.as_ref().and_then(RunSource::local_dir);
+        let remote_addr = self.remote.as_ref().map(|r| r.address.as_str());
         w.set_training_snapshot(serde_json::json!({
-            "state": self.state.code(), "run_id": self.id, "run_dir": self.directory, "generation": self.generation,
+            "state": self.state.code(), "run_id": self.id, "run_dir": run_dir, "remote": remote_addr, "generation": self.generation,
             "completed_generations": self.completed, "settings": self.config, "pending": self.pending,
             "best_terms": self.best_terms, "episodes_per_second": self.rate,
         }).to_string().into());
@@ -1341,20 +1930,29 @@ impl View {
     }
 
     fn worker_status(&mut self, w: &MainWindow) {
-        let Some(workers) = self.workers.clone() else {
+        let snapshot = if let Some(workers) = self.workers.clone() {
+            workers.snapshot()
+        } else if let Some(remote) = &self.remote {
+            let Some(ws) = remote.last_worker_snapshot.clone() else {
+                return;
+            };
+            ws
+        } else {
             return;
         };
-        let s = workers.snapshot();
         // A generation runs its training visits, then any robust check.
         let progress = format!(
             "{}/{} visits · {} active workers · {:.1} episodes/s",
-            s.batch_completed, s.batch_size, s.active, s.episodes_per_second
+            snapshot.batch_completed,
+            snapshot.batch_size,
+            snapshot.active,
+            snapshot.episodes_per_second
         );
         if self.last_progress != progress {
             w.set_training_worker_status(progress.as_str().into());
             self.last_progress = progress;
         }
-        self.publish_system(w, &s);
+        self.publish_system(w, &snapshot);
     }
 
     fn render_sparkline(&mut self, w: &MainWindow, target_pct: Option<u8>, force: bool) {
@@ -1776,7 +2374,15 @@ fn worker_order(config: WorkerConfig) -> (u8, usize) {
 }
 
 fn step_worker_config(current: WorkerConfig, direction: i32) -> WorkerConfig {
-    let options = crate::training_controls::worker_options();
+    step_worker_config_for(
+        current,
+        direction,
+        engine_agent::training_workers::available_workers(),
+    )
+}
+
+fn step_worker_config_for(current: WorkerConfig, direction: i32, capacity: usize) -> WorkerConfig {
+    let options = crate::training_controls::worker_options_for(capacity);
     let key = worker_order(current);
     if direction > 0 {
         *options
@@ -2119,7 +2725,11 @@ mod tests {
         let _ = slint::platform::set_platform(Box::new(HeadlessPlatform));
         let w = MainWindow::new().unwrap();
         let (_tx, rx) = mpsc::channel();
-        let view = View::new(rx, Rc::new(Cell::new((0., 0.))));
+        let view = View::new(
+            rx,
+            Rc::new(Cell::new((0., 0.))),
+            RemoteRegistry::load(std::path::Path::new("/nonexistent-test-dir"), false),
+        );
         (w, view)
     }
 
@@ -2326,7 +2936,7 @@ mod tests {
         let _trainer = Trainer::new(cfg.clone(), dir.clone()).unwrap();
         let (w, mut view) = make_test_view();
         view.reset(&w, cfg.clone());
-        view.directory = Some(dir);
+        view.source = Some(RunSource::Local(dir));
         view.state = State::Running;
 
         let mut snap = WorkerSnapshot {
@@ -2619,7 +3229,7 @@ mod tests {
         w.set_training_preview_speed(3);
         w.set_duck_inspect(0);
         w.set_training_preview_mode(1);
-        view.directory = Some(PathBuf::from("."));
+        view.source = Some(RunSource::Local(PathBuf::from(".")));
 
         // Find a deterministic case where the untrained duck terminates strictly
         // earlier than the scripted reference (e.g. falls into a gap early).
@@ -2768,7 +3378,7 @@ mod tests {
         w.set_training_preview_speed(3);
         w.set_duck_inspect(1);
         w.set_training_preview_mode(2);
-        view.directory = Some(PathBuf::from("."));
+        view.source = Some(RunSource::Local(PathBuf::from(".")));
 
         // Pick two genomes on a Steps case where pane 1 has a future event well
         // past tick 441 so Next Event spans multiple asynchronous polls.
@@ -2987,7 +3597,7 @@ mod tests {
         w.set_training_preview_mode(2);
         w.set_training_preview_speed(3);
         w.set_training_preview_follow(true);
-        view.directory = Some(dir.path().to_path_buf());
+        view.source = Some(RunSource::Local(dir.path().to_path_buf()));
         view.event(&w, Event::Finished(Box::new(g1)));
 
         // Enable Challenge lens on Steps and wait for its Steps challenge course to load.
@@ -3159,9 +3769,10 @@ mod tests {
         w.set_training_history(false);
         w.set_duck_job(true);
         w.set_training_preview_mode(2);
-        view.directory = Some(dir.path().to_path_buf());
+        view.source = Some(RunSource::Local(dir.path().to_path_buf()));
         view.insights.open = true;
-        view.insights.start_refresh(dir.path().to_path_buf(), None);
+        view.insights
+            .start_refresh(RunSource::Local(dir.path().to_path_buf()), None);
         let deadline = Instant::now() + Duration::from_secs(60);
         while view.insights.loading {
             assert!(Instant::now() < deadline, "timed out on gen-0 insights");

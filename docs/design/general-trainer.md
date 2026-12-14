@@ -676,6 +676,62 @@ Back and close detach. Pause keeps the job resumable in memory. Save and stop
 checkpoints it and releases workers. Resume is explicit.
 [#757](https://github.com/aortez/space-wars/issues/757)
 
+### Headless remote training host
+
+On a dedicated headless training machine (such as a Framework desktop/laptop in
+another room), run `engine-agent serve` directly or under
+[spacewars-trainer.service](../../deploy/systemd/spacewars-trainer.service):
+
+```sh
+engine-agent serve \
+  --root /var/lib/spacewars-trainer/duck-clock \
+  --bind 0.0.0.0:7878 \
+  --name framework \
+  --auto-start
+```
+
+The server owns the run directory, rolls forward by deleting runs from older
+builds on startup, restores `last-run` (or starts a fresh 2D curriculum run with
+`--auto-start`), advertises `_spacewars-trainer._tcp` over Avahi mDNS when
+available, and streams structured telemetry, host CPU/thermal health, replays,
+and content-addressed genomes over a length-prefixed JSON TCP protocol. Multiple
+heads can attach simultaneously; closing or switching away from a head detaches
+without interrupting training.
+
+Ad-hoc CLI experiments can expose the same live protocol by passing
+`--serve [ADDR]` to `engine-agent train` or `engine-agent resume`.
+
+To watch **any existing live background run or old saved run** without
+restarting it or acquiring `worker.lock`, point `engine-agent watch` at a run
+directory or a parent folder of runs:
+
+```sh
+engine-agent watch ~/phase1-ablation-20261213 --bind 0.0.0.0:7878 --name experiments
+```
+
+`watch` probes `worker.lock` and `checkpoint.json` non-invasively, tails newly
+completed generations from running background trainers in real time, lets heads
+switch between multiple discovered live and saved runs from the header's run
+selector, and supports next-generation Steer edits on live background runs via
+the cross-process edit mailbox (unless started with `--read-only`).
+
+Attach from any workstation, laptop, or Pi kiosk either by picking a discovered
+or saved host in the Training screen's host selector (bookmarks persist in
+`training-remotes.toml`, separate from `settings.toml`) or directly from the
+command line:
+
+```sh
+engine-client --training-remote framework.local:7878
+engine-client --training-remote framework.local:7878 --training-read-only
+```
+
+Replays, scrubbing, multi-view charts, the Brain sensory inspector, and
+comparisons run locally on the attached head from deterministic physics and
+cached genomes; **Insights** executes on the remote server and returns its
+report with the watchable archetype genomes. Attached heads on a trusted LAN
+start with full control and can switch live between **Control** and **View only**
+in the header (unless the server itself is started with `--read-only`).
+
 ### Training on a machine with its own display
 
 Run the normal `engine-client` application on the training machine. In App

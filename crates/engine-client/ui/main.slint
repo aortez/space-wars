@@ -839,6 +839,15 @@ export component MainWindow inherits Window {
     in property <string> training-snapshot;
     in property <string> training-worker-label: "Auto 75%";
     in property <string> training-worker-status;
+    in property <string> training-host-label: "Host: Local";
+    in property <bool> training-host-picker-visible: false;
+    in property <bool> duck-remote-active: false;
+    in property <bool> duck-remote-available: false;
+    in property <string> duck-remote-host;
+    in property <bool> duck-remote-read-only: false;
+    in property <bool> duck-remote-server-locked: false;
+    in property <bool> duck-remote-has-runs: false;
+    in property <string> duck-remote-run-label;
     in property <string> training-error;
     in property <string> training-launcher-label: "Training";
     in property <bool> training-has-job: false;
@@ -968,13 +977,13 @@ export component MainWindow inherits Window {
     // Running is green, a pause or save in progress or done is amber, an
     // ended run is gray and a failed one red.
     private property <int> duck-run-tone: root.training-status-code == "running" || root.training-status-code == "starting" ? 0
-        : root.training-status-code == "pause_requested" || root.training-status-code == "paused" || root.training-status-code == "stop_requested" ? 1
+        : root.training-status-code == "pause_requested" || root.training-status-code == "paused" || root.training-status-code == "stop_requested" || root.training-status-code == "connecting" || root.training-status-code == "reconnecting" ? 1
         : root.training-status-code == "failed" ? 3 : 2;
     private property <color> duck-run-color: [#58c7ac, #edbd70, #9db0c0, #ff8a7a][root.duck-run-tone];
     // A dot while the run is live, two bars while it pauses or is paused,
     // and a square once it saves or ends.
     private property <int> duck-run-icon: root.training-status-code == "pause_requested" || root.training-status-code == "paused" ? 1
-        : root.training-status-code == "stop_requested" || root.training-status-code == "stopped" || root.training-status-code == "completed" || root.training-status-code == "watching" ? 2 : 0;
+        : root.training-status-code == "stop_requested" || root.training-status-code == "stopped" || root.training-status-code == "completed" || root.training-status-code == "watching" || root.training-status-code == "idle" ? 2 : 0;
     // The run's Pause and Save buttons keep their places while a request
     // waits for the generation to end.
     private property <bool> duck-run-live: root.training-can-pause || root.training-can-resume || root.training-status-code == "pause_requested"
@@ -3067,6 +3076,13 @@ export component MainWindow inherits Window {
             subtitle: root.training-setup ? root.training-budget : root.training-run-label;
             hint: root.training-setup ? "D-pad selects · Left / Right adjusts · A confirms" : "Back leaves this view · Job controls change the run";
 
+            if root.training-host-picker-visible: MenuButton {
+                x: parent.width - 374px; y: 16px; width: 130px; height: 32px;
+                text: root.training-host-label; text-size: 13px;
+                primary: root.duck-remote-active;
+                selected: root.training-focus == (root.training-setup ? 10 : 11);
+                activated => { root.training-command("training.host.next"); }
+            }
             MenuButton {
                 x: parent.width - 238px; y: 16px; width: 108px; height: 32px;
                 text: root.training-worker-label; text-size: 14px;
@@ -3302,11 +3318,12 @@ export component MainWindow inherits Window {
                     && root.training-status-code != "stop_requested"));
         Text {
             x: parent.pad; y: root.duck-xl ? 12px : root.duck-wide ? 10px : 3px;
-            width: root.duck-xl ? 400px : root.duck-wide ? 340px : parent.width * 0.50;
+            width: root.duck-xl ? 390px : root.duck-wide ? 330px : parent.width * 0.40;
             height: root.duck-xl ? 40px : root.duck-wide ? 38px : 30px;
-            text: "Training  /  Clock duck"; color: #f1f6f8;
-            font-size: root.duck-xl ? 29px : root.duck-wide ? 27px : 22px; font-weight: 700;
-            vertical-alignment: center;
+            text: root.duck-remote-active ? "Training  /  " + root.duck-remote-host : "Training  /  Clock duck";
+            color: #f1f6f8;
+            font-size: root.duck-xl ? 29px : root.duck-wide ? 27px : 20px; font-weight: 700;
+            vertical-alignment: center; overflow: elide;
         }
         Text {
             x: parent.pad; y: root.duck-xl ? 54px : root.duck-wide ? 49px : 32px;
@@ -3315,12 +3332,80 @@ export component MainWindow inherits Window {
             color: #a6bac9; font-size: root.duck-xl ? 15px : root.duck-wide ? 14px : 12px; vertical-alignment: center; overflow: elide;
         }
         HorizontalLayout {
-            x: root.duck-xl ? parent.pad + 404px : root.duck-wide ? parent.pad + 344px : parent.width * 0.42;
+            x: root.duck-xl ? parent.pad + 394px : root.duck-wide ? parent.pad + 334px : parent.width * 0.41;
             y: root.duck-xl ? 16px : root.duck-wide ? 14px : 4px;
             width: parent.width - self.x - parent.pad;
             height: root.duck-xl ? 34px : root.duck-wide ? 32px : 24px;
             alignment: end;
             spacing: root.duck-wide ? 8px : 6px;
+            if root.duck-remote-active || root.duck-remote-available: Rectangle {
+                background: root.training-focus == 40 ? #1d3c52 : root.duck-remote-active ? #152b3f : #132230;
+                border-color: root.training-focus == 40 ? #80d8ff : root.duck-remote-active ? #4d8fb8 : #31495e;
+                border-width: root.training-focus == 40 ? 2px : 1px;
+                border-radius: self.height / 2;
+                HorizontalLayout {
+                    padding-left: root.duck-wide ? 11px : 8px; padding-right: root.duck-wide ? 11px : 8px;
+                    Text {
+                        text: root.duck-remote-active
+                            ? (root.duck-wide ? "Remote · " + root.duck-remote-host + " ›" : root.duck-remote-host + " ›")
+                            : "Local ›";
+                        color: root.duck-remote-active ? #c8ecff : #b6cad9;
+                        font-size: root.duck-xl ? 13px : root.duck-wide ? 12px : 11px; font-weight: 600;
+                        vertical-alignment: center; overflow: elide;
+                    }
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.training-focus = 40;
+                        root.training-command("training.host.next");
+                    }
+                }
+            }
+            if root.duck-remote-active && root.duck-remote-has-runs: Rectangle {
+                background: root.training-focus == 42 ? #203b4a : #132836;
+                border-color: root.training-focus == 42 ? #80d8ff : #3e7a96;
+                border-width: root.training-focus == 42 ? 2px : 1px;
+                border-radius: self.height / 2;
+                HorizontalLayout {
+                    padding-left: root.duck-wide ? 10px : 7px; padding-right: root.duck-wide ? 10px : 7px;
+                    Text {
+                        text: root.duck-remote-run-label;
+                        color: #d0f0ff;
+                        font-size: root.duck-xl ? 13px : root.duck-wide ? 12px : 11px; font-weight: 600;
+                        vertical-alignment: center; overflow: elide;
+                    }
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.training-focus = 42;
+                        root.training-command("training.duck.remote_run.next");
+                    }
+                }
+            }
+            if root.duck-remote-active: Rectangle {
+                background: root.training-focus == 41 ? #2c3944 : root.duck-remote-read-only ? #382c14 : #113032;
+                border-color: root.training-focus == 41 ? #80d8ff : root.duck-remote-read-only ? #9c7a38 : #2f7d76;
+                border-width: root.training-focus == 41 ? 2px : 1px;
+                border-radius: self.height / 2;
+                HorizontalLayout {
+                    padding-left: root.duck-wide ? 10px : 7px; padding-right: root.duck-wide ? 10px : 7px;
+                    Text {
+                        text: root.duck-remote-read-only ? (root.duck-wide ? "View only" : "View") : (root.duck-wide ? "Control" : "Ctrl");
+                        color: root.duck-remote-read-only ? #ffe3ad : #bceee5;
+                        font-size: root.duck-xl ? 13px : root.duck-wide ? 12px : 11px; font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+                if !root.duck-remote-server-locked: TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.training-focus = 41;
+                        root.training-command("training.duck.remote_read_only");
+                    }
+                }
+            }
             if duck-view.show-header-curriculum: Rectangle {
                 background: #152b3b;
                 border-color: #3f7696;
@@ -3481,9 +3566,11 @@ export component MainWindow inherits Window {
                         spacing: root.duck-xl ? 5px : 4px;
                         HorizontalLayout {
                             height: root.duck-xl ? 19px : 16px;
+                            spacing: 4px;
                             Text {
-                                text: "SYSTEM"; color: #7d96aa;
-                                font-size: root.duck-xl ? 11px : 9.5px; font-weight: 700; vertical-alignment: center;
+                                text: root.duck-remote-active ? "SYSTEM · " + root.duck-remote-host : "SYSTEM";
+                                color: #7d96aa;
+                                font-size: root.duck-xl ? 11px : 9.5px; font-weight: 700; vertical-alignment: center; overflow: elide;
                             }
                             Text {
                                 horizontal-stretch: 1; horizontal-alignment: right; vertical-alignment: center;

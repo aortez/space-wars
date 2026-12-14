@@ -15,6 +15,25 @@ mod tests;
 
 pub use cpu::SystemMetrics;
 
+/// Samples host CPU utilization and health metrics independently of an active worker pool.
+pub struct HostSampler(cpu::Sampler);
+
+impl Default for HostSampler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HostSampler {
+    pub fn new() -> Self {
+        Self(cpu::Sampler::new())
+    }
+
+    pub fn sample(&mut self) -> (Option<f64>, SystemMetrics) {
+        self.0.sample()
+    }
+}
+
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_WORKERS: usize = 64;
 
@@ -66,7 +85,7 @@ impl WorkerConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkerSnapshot {
     pub config: WorkerConfig,
     pub capacity: usize,

@@ -99,6 +99,15 @@ fn enabled(w: &MainWindow, id: &str) -> bool {
         "training.duck.brain.step_back" | "training.duck.brain.next_event" => {
             !w.get_duck_steering() && !w.get_duck_insights() && w.get_duck_inspect() >= 0
         }
+        "training.host.next" | "training.host.previous" => {
+            w.get_duck_remote_active() || w.get_duck_remote_available()
+        }
+        "training.duck.remote_read_only" => {
+            w.get_duck_remote_active() && !w.get_duck_remote_server_locked()
+        }
+        "training.duck.remote_run.next" | "training.duck.remote_run.previous" => {
+            w.get_duck_remote_active() && w.get_duck_remote_has_runs()
+        }
         "training.duck.workers.next" | "training.duck.workers.previous" => {
             w.get_duck_can_edit_workers()
         }
@@ -149,6 +158,11 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
         ),
         ("training.new", "New run"),
         ("training.back", "Back"),
+        ("training.host.next", "Next training host"),
+        ("training.host.previous", "Previous training host"),
+        ("training.duck.remote_read_only", "Toggle remote view-only"),
+        ("training.duck.remote_run.next", "Next watched run"),
+        ("training.duck.remote_run.previous", "Previous watched run"),
         ("training.preview.current", first),
         ("training.preview.best", second),
         ("training.duck.chart_view", "Chart view"),
@@ -296,6 +310,9 @@ fn focus_id(w: &MainWindow, focus: i32) -> &'static str {
         37 => return "training.duck.insights.watch.3",
         38 => return "training.duck.insights.watch_pair",
         39 => return "training.duck.chart_view",
+        40 => return "training.host.next",
+        41 => return "training.duck.remote_read_only",
+        42 => return "training.duck.remote_run.next",
         _ => {}
     }
     let focus = focus as usize;
@@ -396,6 +413,15 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
                 score_content.push(6);
             }
             score_content.push(30);
+            if w.get_duck_remote_active() || w.get_duck_remote_available() {
+                score_content.push(40);
+            }
+            if w.get_duck_remote_active() && !w.get_duck_remote_server_locked() {
+                score_content.push(41);
+            }
+            if w.get_duck_remote_active() && w.get_duck_remote_has_runs() {
+                score_content.push(42);
+            }
 
             let (rail, content): (&[i32], &[i32]) = if steer {
                 (&replay_rail, &settings_rows)

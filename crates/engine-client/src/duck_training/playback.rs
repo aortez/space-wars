@@ -1,17 +1,19 @@
-use super::decision::{Decision, compute_single_tick_attribution};
+use super::{
+    backend::RunSource,
+    decision::{Decision, compute_single_tick_attribution},
+};
 use crate::{
     raster::{RasterOptions, RasterRenderer},
     render::{FrameLayout, Viewport},
 };
 use engine_agent::{
     duck_recipe::{DuckCase, DuckControls},
-    trainer::{Replay, Trainer},
+    trainer::Replay,
 };
 use engine_common::ClockDuckOutcome;
 use scenario_clock::duck_training::{DuckDriver, DuckEpisode};
 use spacewars_ai::c3::{C3Genome, DECISION_TICKS};
 use std::{
-    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -63,7 +65,7 @@ pub(super) struct InspectionKey {
 pub(super) enum PlaybackTarget {
     Recorded {
         replay: Arc<Replay>,
-        dir: PathBuf,
+        source: RunSource,
     },
     LiveGenome {
         label: String,
@@ -76,7 +78,7 @@ pub(super) enum PlaybackTarget {
     ArchiveGenome {
         label: String,
         generation: u32,
-        dir: PathBuf,
+        source: RunSource,
         genome_id: String,
         case: DuckCase,
     },
@@ -185,20 +187,20 @@ fn trace_genome(
     }
 }
 
-fn load_model(source: &Replay, dir: &Path) -> Result<Arc<C3Genome>, String> {
-    match source.live_genome() {
+fn load_model(replay: &Replay, source: &RunSource) -> Result<Arc<C3Genome>, String> {
+    match replay.live_genome() {
         Some(genome) => Ok(genome),
-        None => Ok(Arc::new(Trainer::read_genome(dir, &source.genome_id)?)),
+        None => source.read_genome(&replay.genome_id),
     }
 }
 
 fn load_target_genome(target: &PlaybackTarget) -> Result<Option<Arc<C3Genome>>, String> {
     match target {
-        PlaybackTarget::Recorded { replay, dir } => load_model(replay, dir).map(Some),
+        PlaybackTarget::Recorded { replay, source } => load_model(replay, source).map(Some),
         PlaybackTarget::LiveGenome { genome, .. } => Ok(Some(Arc::clone(genome))),
-        PlaybackTarget::ArchiveGenome { dir, genome_id, .. } => {
-            Ok(Some(Arc::new(Trainer::read_genome(dir, genome_id)?)))
-        }
+        PlaybackTarget::ArchiveGenome {
+            source, genome_id, ..
+        } => source.read_genome(genome_id).map(Some),
         PlaybackTarget::Scripted { .. } => Ok(None),
     }
 }
@@ -250,22 +252,22 @@ impl Drop for Playback {
 
 impl Playback {
     pub fn new(
-        source: Arc<Replay>,
+        replay: Arc<Replay>,
         entrance_right: bool,
-        dir: PathBuf,
+        source: RunSource,
         inspect: Arc<AtomicBool>,
     ) -> Result<Self, String> {
         let case = DuckCase {
             entrance_right,
-            ..source.case
+            ..replay.case
         };
         let target = PlaybackTarget::Recorded {
-            replay: Arc::clone(&source),
-            dir: dir.clone(),
+            replay: Arc::clone(&replay),
+            source: source.clone(),
         };
         let episode = DuckEpisode::new(case, DuckDriver::External)?;
         let (tx, receiver) = mpsc::sync_channel(DECISION_BUFFER);
-        let replay = Arc::clone(&source);
+        let replay_bg = Arc::clone(&replay);
         let trace_cancel = Arc::new(AtomicBool::new(false));
         let seek_hint = Arc::new(AtomicU64::new(0));
         let cancel = Arc::clone(&trace_cancel);
@@ -273,8 +275,8 @@ impl Playback {
         thread::Builder::new()
             .name("duck-replay-brain".into())
             .spawn(move || {
-                let res = load_model(&replay, &dir).and_then(|model| {
-                    trace_genome(model, Some(replay), case, inspect, hint, cancel, &tx)
+                let res = load_model(&replay_bg, &source).and_then(|model| {
+                    trace_genome(model, Some(replay_bg), case, inspect, hint, cancel, &tx)
                 });
                 if let Err(e) = res {
                     let _ = tx.send(Err(e));
@@ -282,7 +284,7 @@ impl Playback {
             })
             .map_err(|e| e.to_string())?;
         Ok(Self::from_parts(
-            Some(source),
+            Some(replay),
             target,
             case,
             DuckDriver::External,
@@ -338,7 +340,7 @@ impl Playback {
     pub fn new_archive(
         label: String,
         generation: u32,
-        dir: PathBuf,
+        source: RunSource,
         genome_id: String,
         case: DuckCase,
         inspect: Arc<AtomicBool>,
@@ -346,7 +348,7 @@ impl Playback {
         let target = PlaybackTarget::ArchiveGenome {
             label,
             generation,
-            dir: dir.clone(),
+            source: source.clone(),
             genome_id: genome_id.clone(),
             case,
         };
@@ -359,8 +361,8 @@ impl Playback {
         thread::Builder::new()
             .name("duck-archive-replay".into())
             .spawn(move || {
-                let res = Trainer::read_genome(&dir, &genome_id)
-                    .map(Arc::new)
+                let res = source
+                    .read_genome(&genome_id)
                     .and_then(|model| trace_genome(model, None, case, inspect, hint, cancel, &tx));
                 if let Err(e) = res {
                     let _ = tx.send(Err(e));
@@ -405,7 +407,7 @@ impl Playback {
     ) -> Self {
         let target = PlaybackTarget::Recorded {
             replay: Arc::clone(&source),
-            dir: PathBuf::new(),
+            source: RunSource::Local(std::path::PathBuf::new()),
         };
         Self::from_parts(
             Some(source),

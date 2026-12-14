@@ -1,9 +1,9 @@
 //! Linux aggregate CPU counters and lightweight host health metrics. Guest
 //! time is already included in user/nice; idle and I/O wait are excluded from
 //! busy time, like DirtSim's sampler.
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct SystemMetrics {
     /// 1-minute load average (`/proc/loadavg` on Linux).
     pub load_1m: Option<f64>,

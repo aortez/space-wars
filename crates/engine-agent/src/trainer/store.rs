@@ -31,15 +31,15 @@ const MANIFEST_LIMIT: usize = 1024 * 1024;
 const RECORD_LIMIT: usize = 2 * 1024 * 1024;
 const MODEL_LIMIT: usize = 2 * 1024 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct Contract {
-    recipe: String,
-    scoring: String,
-    senses: String,
-    profile: String,
-    architecture: String,
-    decision_ticks: u32,
-    selection: String,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Contract {
+    pub recipe: String,
+    pub scoring: String,
+    pub senses: String,
+    pub profile: String,
+    pub architecture: String,
+    pub decision_ticks: u32,
+    pub selection: String,
 }
 impl Default for Contract {
     fn default() -> Self {
@@ -134,6 +134,17 @@ pub(super) fn lock_run(dir: &Path) -> Result<File, String> {
         )
     })?;
     Ok(file)
+}
+/// Non-invasively checks whether another trainer process currently holds
+/// `worker.lock` in `dir`, without creating files or blocking writers.
+pub(super) fn is_run_locked(dir: &Path) -> bool {
+    let Ok(file) = File::open(dir.join("worker.lock")) else {
+        return false;
+    };
+    matches!(
+        file.try_lock_shared(),
+        Err(std::fs::TryLockError::WouldBlock)
+    )
 }
 pub(super) fn prepare(dir: &Path) -> Result<(), String> {
     for child in ["genomes", "replays"] {
@@ -419,6 +430,9 @@ fn boundary_lock(dir: &Path) -> Result<File, String> {
     let lock = lock_file(&dir.join("edit.lock"))?;
     lock.lock().map_err(reason)?;
     Ok(lock)
+}
+pub(super) fn active_generation(dir: &Path, state: &Checkpoint) -> Option<u32> {
+    active(dir, state).ok().flatten().map(|s| s.generation)
 }
 fn active(dir: &Path, state: &Checkpoint) -> Result<Option<Scheduled>, String> {
     let path = dir.join("active-generation.json");

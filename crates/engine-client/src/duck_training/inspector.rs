@@ -5,10 +5,7 @@ use super::{
     playback::{InspectionKey, PlaybackTarget, SEEK_TICKS_PER_POLL},
 };
 use crate::{DuckOutput, DuckSenseDriver, DuckTimelinePin, MainWindow};
-use engine_agent::{
-    duck_recipe::{self, DuckCase},
-    trainer::Trainer,
-};
+use engine_agent::duck_recipe::{self, DuckCase};
 use engine_common::ClockDuckCoursePattern as Pattern;
 use slint::{ModelRc, VecModel};
 use spacewars_ai::c3::C3Genome;
@@ -526,18 +523,15 @@ impl View {
     }
 
     fn load_current_champion(&self) -> Result<(u32, Arc<C3Genome>), String> {
-        let dir = self
-            .directory
-            .as_deref()
-            .ok_or("Run directory not available")?;
+        let source = self.source.as_ref().ok_or("Run source not available")?;
         if let Some(replay) = self.pinned[1].as_ref().or(self.latest[1].as_ref()) {
             let genome = match replay.live_genome() {
                 Some(g) => g,
-                None => Arc::new(Trainer::read_genome(dir, &replay.genome_id)?),
+                None => source.read_genome(&replay.genome_id)?,
             };
             return Ok((replay.generation, genome));
         }
-        let genome = Arc::new(Trainer::read_champion(dir)?);
+        let genome = source.read_champion()?;
         let gen_at = self.last_champion_gen.unwrap_or(self.completed);
         Ok((gen_at, genome))
     }
@@ -704,13 +698,10 @@ impl View {
                     if let Some(existing) = self.compare.take() {
                         self.restore_comparison(w, existing);
                     }
-                    let dir = self
-                        .directory
-                        .as_deref()
-                        .ok_or("Run directory not available")?;
-                    // Read metadata only from `checkpoint.json` (~0.3 ms) and
+                    let source = self.source.as_ref().ok_or("Run source not available")?;
+                    // Read metadata only (~0.3 ms local or one small RPC remote) and
                     // load each selected archived genome asynchronously on its worker.
-                    let entries = Trainer::read_archive_entries(dir)?;
+                    let entries = source.read_archive_entries()?;
                     if entries.is_empty() {
                         return Err("No archived champions saved yet".into());
                     }
@@ -955,7 +946,7 @@ impl View {
         {
             self.refresh_challenge_case();
         }
-        let Some(directory) = &self.directory else {
+        let Some(run_source) = &self.source else {
             return;
         };
         let wide = w.get_duck_wide();
@@ -976,14 +967,14 @@ impl View {
                     Some((
                         PlaybackTarget::Recorded {
                             replay: Arc::clone(champion),
-                            dir: directory.clone(),
+                            source: run_source.clone(),
                         },
                         false,
                     )),
                     Some((
                         PlaybackTarget::Recorded {
                             replay: Arc::clone(champion),
-                            dir: directory.clone(),
+                            source: run_source.clone(),
                         },
                         true,
                     )),
@@ -1023,7 +1014,7 @@ impl View {
                             PlaybackTarget::ArchiveGenome {
                                 label: "Archive".into(),
                                 generation: arch.generation,
-                                dir: directory.clone(),
+                                source: run_source.clone(),
                                 genome_id: arch.genome.clone(),
                                 case: *case,
                             },
@@ -1104,26 +1095,26 @@ impl View {
                             case.entrance_right,
                         ));
                     } else if self.playing[1].is_none()
-                        && let Some(source) = self.pinned[1].as_ref().or(self.latest[1].as_ref())
+                        && let Some(replay) = self.pinned[1].as_ref().or(self.latest[1].as_ref())
                     {
                         // Only fall back to Best when pane 1 is completely empty while the first search runs.
                         *out = Some((
                             PlaybackTarget::Recorded {
-                                replay: Arc::clone(source),
-                                dir: directory.clone(),
+                                replay: Arc::clone(replay),
+                                source: run_source.clone(),
                             },
-                            source.case.entrance_right,
+                            replay.case.entrance_right,
                         ));
                     }
                     continue;
                 }
-                if let Some(source) = self.pinned[i].as_ref().or(self.latest[i].as_ref()) {
+                if let Some(replay) = self.pinned[i].as_ref().or(self.latest[i].as_ref()) {
                     *out = Some((
                         PlaybackTarget::Recorded {
-                            replay: Arc::clone(source),
-                            dir: directory.clone(),
+                            replay: Arc::clone(replay),
+                            source: run_source.clone(),
                         },
-                        source.case.entrance_right,
+                        replay.case.entrance_right,
                     ));
                 }
             }
@@ -1151,10 +1142,10 @@ impl View {
             if replace {
                 let is_challenge_live = matches!(target, PlaybackTarget::LiveGenome { label, .. } if label == "Challenge");
                 let created = match target {
-                    PlaybackTarget::Recorded { replay, dir } => Playback::new(
+                    PlaybackTarget::Recorded { replay, source } => Playback::new(
                         Arc::clone(replay),
                         *side,
-                        dir.clone(),
+                        source.clone(),
                         Arc::clone(&self.inspect_active),
                     ),
                     PlaybackTarget::LiveGenome {
@@ -1172,13 +1163,13 @@ impl View {
                     PlaybackTarget::ArchiveGenome {
                         label,
                         generation,
-                        dir,
+                        source,
                         genome_id,
                         case,
                     } => Playback::new_archive(
                         label.clone(),
                         *generation,
-                        dir.clone(),
+                        source.clone(),
                         genome_id.clone(),
                         *case,
                         Arc::clone(&self.inspect_active),

@@ -1,0 +1,376 @@
+use super::*;
+use crate::{
+    duck_analysis::{AnalysisConfig, AnalysisSuite},
+    trainer::{EditOutcome, Trainer, TrainerConfig},
+    training_workers::WorkerConfig,
+};
+use engine_common::ClockDuckCoursePattern;
+use std::time::{Duration, Instant};
+
+fn fast_config(generations: u32) -> TrainerConfig {
+    TrainerConfig {
+        population: 4,
+        seed: 1,
+        generations,
+        cases_per_generation: 1,
+        case_mix: vec![ClockDuckCoursePattern::Platforms],
+        workers: 2,
+        islands: 1,
+        ..TrainerConfig::default()
+    }
+}
+
+fn wait_event<F>(client: &RemoteClient, timeout: Duration, mut pred: F) -> RemoteEvent
+where
+    F: FnMut(&RemoteEvent) -> bool,
+{
+    let deadline = Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "Timed out waiting for expected RemoteEvent"
+        );
+        match client.events().recv_timeout(remaining) {
+            Ok(ev) if pred(&ev) => return ev,
+            Ok(_) => continue,
+            Err(e) => panic!("RemoteClient channel error while waiting: {e}"),
+        }
+    }
+}
+
+#[test]
+fn managed_server_multi_client_stream_edit_read_only_and_insights() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = ManagedServer::start(ManagedServeOptions {
+        root: dir.path().to_path_buf(),
+        serve: ServeOptions {
+            bind: "127.0.0.1:0".into(),
+            host_name: Some("framework-test".into()),
+            advertise_mdns: false,
+            read_only: false,
+        },
+        auto_start: false,
+        default_config: fast_config(2),
+    })
+    .unwrap();
+    let addr = server.local_addr().to_string();
+
+    // Primary controller head attaches to an idle server.
+    let controller = RemoteClient::connect(addr.clone(), false);
+    let welcome = wait_event(&controller, Duration::from_secs(5), |e| {
+        matches!(e, RemoteEvent::Welcome(_))
+    });
+    match welcome {
+        RemoteEvent::Welcome(w) => {
+            assert_eq!(w.host_name, "framework-test");
+            assert!(w.contract_match);
+            assert!(w.capabilities.can_start_run);
+            assert!(w.capabilities.can_edit);
+            assert!(!w.effective_read_only);
+        }
+        _ => unreachable!(),
+    }
+    let snap = wait_event(&controller, Duration::from_secs(5), |e| {
+        matches!(e, RemoteEvent::Snapshot(_))
+    });
+    match snap {
+        RemoteEvent::Snapshot(s) => {
+            assert_eq!(s.state, RemoteRunState::Idle);
+            assert!(s.history.is_empty());
+        }
+        _ => unreachable!(),
+    }
+
+    // Second viewer attaches in read-only mode.
+    let viewer = RemoteClient::connect(addr.clone(), true);
+    let viewer_welcome = wait_event(&viewer, Duration::from_secs(5), |e| {
+        matches!(e, RemoteEvent::Welcome(_))
+    });
+    match viewer_welcome {
+        RemoteEvent::Welcome(w) => {
+            assert!(w.effective_read_only);
+            assert!(!w.capabilities.can_start_run);
+            assert!(!w.capabilities.can_edit);
+            assert!(!w.capabilities.can_control_lifecycle);
+        }
+        _ => unreachable!(),
+    }
+    // Read-only head is rejected on Start / Pause / ModifyEdit.
+    assert!(viewer.handle().start(fast_config(2)).is_err());
+    assert!(viewer.handle().pause().is_err());
+    assert!(
+        viewer
+            .handle()
+            .modify_edit(EditPatch {
+                sigma: Some(0.03),
+                ..Default::default()
+            })
+            .is_err()
+    );
+
+    // Controller starts a 2-generation run.
+    controller.handle().start(fast_config(2)).unwrap();
+
+    // Wait for generation 1 on controller and viewer alike.
+    wait_event(
+        &controller,
+        Duration::from_secs(60),
+        |e| matches!(e, RemoteEvent::GenerationFinished(g) if g.generation == 1),
+    );
+    wait_event(
+        &viewer,
+        Duration::from_secs(10),
+        |e| matches!(e, RemoteEvent::GenerationFinished(g) if g.generation == 1),
+    );
+
+    // Wait for run completion (gen 2).
+    wait_event(&controller, Duration::from_secs(60), |e| {
+        matches!(
+            e,
+            RemoteEvent::StateChanged {
+                state: RemoteRunState::Completed,
+                ..
+            }
+        )
+    });
+
+    // Read-only viewer can still fetch champion, genomes, archive, replay, and run server-side Insights.
+    let champ = viewer.handle().get_champion().unwrap();
+    let same = viewer.handle().get_genome(champ.id()).unwrap();
+    assert_eq!(champ.id(), same.id());
+
+    let archive = viewer.handle().get_archive().unwrap();
+    assert!(!archive.is_empty());
+
+    let replay = viewer.handle().get_replay(Some(1)).unwrap();
+    assert_eq!(replay.generation, 1);
+
+    let bundle = viewer
+        .handle()
+        .run_insights_cancellable(
+            AnalysisConfig {
+                suite: AnalysisSuite::Auto,
+                seed: 1,
+                cases_per_pattern: 1,
+                population_sample: 2,
+                archive_points: 2,
+                untrained_count: 1,
+                probe_observations: 16,
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(bundle.report.runs.len(), 1);
+    assert_eq!(bundle.report.runs[0].completed, 2);
+    assert!(bundle.genomes.contains_key(champ.id()));
+
+    // Late-joining third head receives the full 2-gen history snapshot immediately.
+    let late = RemoteClient::connect(addr, true);
+    let late_snap = wait_event(&late, Duration::from_secs(5), |e| {
+        matches!(e, RemoteEvent::Snapshot(_))
+    });
+    match late_snap {
+        RemoteEvent::Snapshot(s) => {
+            assert_eq!(s.state, RemoteRunState::Completed);
+            assert_eq!(s.completed, 2);
+            assert_eq!(s.history.len(), 2);
+            assert_eq!(s.history_from, 0);
+        }
+        _ => unreachable!(),
+    }
+
+    controller.disconnect();
+    viewer.disconnect();
+    late.disconnect();
+    server.shutdown();
+}
+
+#[test]
+fn attached_cli_server_supports_edit_worker_config_and_pause_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let run_dir = dir.path().join("cli-run");
+    let mut trainer = Trainer::new(fast_config(5), run_dir).unwrap();
+    let server = AttachedServer::start(ServeOptions {
+        bind: "127.0.0.1:0".into(),
+        host_name: Some("cli-box".into()),
+        advertise_mdns: false,
+        read_only: false,
+    })
+    .unwrap();
+    server.attach_trainer(&trainer).unwrap();
+
+    let client = RemoteClient::connect(server.local_addr().to_string(), false);
+    let welcome = wait_event(&client, Duration::from_secs(5), |e| {
+        matches!(e, RemoteEvent::Welcome(_))
+    });
+    match welcome {
+        RemoteEvent::Welcome(w) => {
+            assert!(!w.capabilities.can_start_run);
+            assert!(w.capabilities.can_control_lifecycle);
+            assert!(w.capabilities.can_edit);
+        }
+        _ => unreachable!(),
+    }
+    wait_event(&client, Duration::from_secs(5), |e| {
+        matches!(e, RemoteEvent::Snapshot(_))
+    });
+
+    // Propose a next-generation edit and worker adjustment remotely.
+    let (outcome, pending) = client
+        .handle()
+        .modify_edit(EditPatch {
+            sigma: Some(0.03),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(outcome, EditOutcome::Scheduled(1));
+    assert_eq!(pending.unwrap().0.sigma, 0.03);
+
+    let (w_outcome, _) = client
+        .handle()
+        .configure_workers(WorkerConfig::Fixed { workers: 1 }, true)
+        .unwrap();
+    assert_eq!(w_outcome, EditOutcome::Scheduled(1));
+
+    // Score gen 1 via live hook and verify client receives Scoring + GenerationFinished.
+    let workers = trainer.worker_control();
+    let gen1 = trainer
+        .run_generation_live(|gen_num, cfg, latest| {
+            server.on_scoring(gen_num, cfg.clone(), workers.clone(), latest);
+        })
+        .unwrap();
+    server.on_finished(&gen1);
+    assert_eq!(gen1.config.sigma, 0.03);
+    assert_eq!(gen1.config.workers, 1);
+
+    wait_event(
+        &client,
+        Duration::from_secs(10),
+        |e| matches!(e, RemoteEvent::GenerationFinished(g) if g.generation == 1),
+    );
+
+    // Remote stop causes `wait_between_generations` to return `false` cleanly.
+    client.handle().stop().unwrap();
+    assert!(!server.wait_between_generations());
+    wait_event(&client, Duration::from_secs(5), |e| {
+        matches!(
+            e,
+            RemoteEvent::StateChanged {
+                state: RemoteRunState::Stopped,
+                ..
+            }
+        )
+    });
+
+    client.disconnect();
+    server.shutdown();
+}
+
+#[test]
+fn watch_server_tails_live_background_run_and_switches_to_old_saved_run() {
+    let parent = tempfile::tempdir().unwrap();
+
+    // 1. An old completed background run sitting on disk from earlier.
+    let old_dir = parent.path().join("old-run");
+    {
+        let mut old_trainer = Trainer::new(fast_config(1), old_dir.clone()).unwrap();
+        old_trainer.run_generation().unwrap();
+    }
+
+    // 2. A live background run owned by an independent `Trainer` that knows nothing about `WatchServer`.
+    let live_dir = parent.path().join("live-run");
+    let mut live_trainer = Trainer::new(fast_config(3), live_dir.clone()).unwrap();
+    live_trainer.run_generation().unwrap();
+
+    // Point `WatchServer` at the parent directory containing both runs.
+    let server = WatchServer::start(WatchServeOptions {
+        paths: vec![parent.path().to_path_buf()],
+        serve: ServeOptions {
+            bind: "127.0.0.1:0".into(),
+            host_name: Some("watcher-box".into()),
+            advertise_mdns: false,
+            read_only: false,
+        },
+    })
+    .unwrap();
+
+    let client = RemoteClient::connect(server.local_addr().to_string(), false);
+    let welcome = wait_event(&client, Duration::from_secs(5), |e| {
+        matches!(e, RemoteEvent::Welcome(_))
+    });
+    match welcome {
+        RemoteEvent::Welcome(w) => {
+            assert_eq!(w.host_name, "watcher-box");
+            assert!(!w.capabilities.can_start_run);
+            assert!(!w.capabilities.can_control_lifecycle);
+            assert!(w.capabilities.can_edit);
+        }
+        _ => unreachable!(),
+    }
+
+    // Initial snapshot automatically opens onto the `[LIVE]` background run at gen 1.
+    let snap = wait_event(&client, Duration::from_secs(5), |e| {
+        matches!(e, RemoteEvent::Snapshot(_))
+    });
+    match snap {
+        RemoteEvent::Snapshot(s) => {
+            assert_eq!(s.state, RemoteRunState::Running);
+            assert_eq!(s.completed, 1);
+            assert_eq!(s.history.len(), 1);
+        }
+        _ => unreachable!(),
+    }
+
+    let runs_ev = wait_event(&client, Duration::from_secs(5), |e| {
+        matches!(e, RemoteEvent::Runs(_))
+    });
+    match runs_ev {
+        RemoteEvent::Runs(runs) => {
+            assert_eq!(runs.len(), 2);
+            assert_eq!(runs[0].name, "live-run");
+            assert!(runs[0].is_live);
+            assert!(runs[0].selected);
+            assert_eq!(runs[1].name, "old-run");
+            assert!(!runs[1].is_live);
+            assert!(!runs[1].selected);
+        }
+        _ => unreachable!(),
+    }
+
+    // Propose a next-gen Steer edit through `WatchServer` onto the live background run's mailbox.
+    let (outcome, _) = client
+        .handle()
+        .modify_edit(EditPatch {
+            sigma: Some(0.03),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(outcome, EditOutcome::Scheduled(2));
+
+    // The independent background trainer finishes gen 2; `WatchServer` tails it and streams it live!
+    let gen2 = live_trainer.run_generation().unwrap();
+    assert_eq!(gen2.config.sigma, 0.03);
+    wait_event(
+        &client,
+        Duration::from_secs(10),
+        |e| matches!(e, RemoteEvent::GenerationFinished(g) if g.generation == 2 && g.config.sigma == 0.03),
+    );
+
+    // Switch seamlessly to the old completed background run via `SelectRun`.
+    client.handle().select_run("old-run".into()).unwrap();
+    let old_snap = wait_event(&client, Duration::from_secs(5), |e| {
+        matches!(
+            e,
+            RemoteEvent::Snapshot(s) if s.state == RemoteRunState::Completed && s.completed == 1
+        )
+    });
+    assert!(matches!(old_snap, RemoteEvent::Snapshot(_)));
+    let old_champ = client.handle().get_champion().unwrap();
+    assert_eq!(old_champ.id().len(), 64);
+
+    // Dropping the live trainer releases `worker.lock`.
+    drop(live_trainer);
+    client.disconnect();
+    server.shutdown();
+}

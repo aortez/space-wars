@@ -220,6 +220,14 @@ struct Args {
     #[arg(long, requires = "training_replay")]
     training_generation: Option<u32>,
 
+    /// Attach the native Training view to a remote `engine-agent serve` host (`host[:port]`).
+    #[arg(long, conflicts_with_all = ["scenario", "training_replay"])]
+    training_remote: Option<String>,
+
+    /// Attach to `--training-remote` in view-only mode (disables pause/stop/steer edits).
+    #[arg(long, requires = "training_remote")]
+    training_read_only: bool,
+
     /// Presentation renderer to use for game frames.
     #[arg(long, value_enum)]
     renderer: Option<RendererArg>,
@@ -586,10 +594,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .transpose()
         .map_err(std::io::Error::other)?;
+    let remote_startup =
+        args.training_remote
+            .as_ref()
+            .map(|addr| training_controls::RemoteStartup {
+                address: addr.clone(),
+                read_only: args.training_read_only,
+            });
     let _training = training_controls::install_with_replay(
         &window,
         config_directory.join("training"),
         archive,
+        remote_startup,
     )?;
     let _genomes = genome_controls::install(&window, config_directory.join("training"))?;
     device_info::install(
@@ -607,6 +623,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Rc::clone(&rom_catalog),
         !launch_directly
             && args.training_replay.is_none()
+            && args.training_remote.is_none()
             && !args.uses_debug_render()
             && !args.uses_benchmark()
             && !args.touch_test,
@@ -3191,6 +3208,8 @@ mod tests {
             config_dir: None,
             training_replay: None,
             training_generation: None,
+            training_remote: None,
+            training_read_only: false,
             renderer: None,
             raster_scale: None,
             fullscreen: false,

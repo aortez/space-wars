@@ -24,6 +24,7 @@ mod store;
 mod tests;
 
 pub use selection::{ArmStats, MIGRATION_INTERVAL, Mutation, MutationArm, MutationStats, Phase};
+pub use store::Contract as TrainerContract;
 
 /// Outcome of attempting to persist a generation edit under the boundary lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -331,6 +332,18 @@ pub struct RobustCheck {
     pub promoted: bool,
 }
 
+/// Read-only status probe of any saved or live-running Clock duck run directory.
+#[derive(Debug, Clone)]
+pub struct WatchedRunState {
+    pub run_id: String,
+    pub config: TrainerConfig,
+    pub pending: Option<(TrainerConfig, u32)>,
+    pub completed: u32,
+    pub active_generation: Option<u32>,
+    /// True when another trainer process currently holds `worker.lock`.
+    pub is_live: bool,
+}
+
 /// One member of a run's saved breeding population, in checkpoint rank order.
 #[derive(Debug, Clone)]
 pub struct PopulationMember {
@@ -573,6 +586,15 @@ impl Trainer {
         Ok(true)
     }
 
+    pub fn current_contract() -> TrainerContract {
+        TrainerContract::default()
+    }
+    pub fn run_id(&self) -> &str {
+        &self.state.run_id
+    }
+    pub fn directory(&self) -> &Path {
+        &self.dir
+    }
     pub fn completed(&self) -> u32 {
         self.state.completed
     }
@@ -628,6 +650,82 @@ impl Trainer {
     pub fn queue_edit(&mut self, config: TrainerConfig) -> Result<(), String> {
         self.pending = Some(store::submit_edit(&self.dir, config)?);
         Ok(())
+    }
+
+    /// Non-invasively probes a run directory's checkpoint, pending edit, and
+    /// live-process lock state without requiring a matching build `runtime_id`.
+    pub fn probe_run(dir: &Path) -> Result<WatchedRunState, String> {
+        let state = store::Checkpoint::load(dir)?;
+        let is_live = store::is_run_locked(dir);
+        let active_generation = is_live
+            .then(|| store::active_generation(dir, &state))
+            .flatten();
+        let pending = state
+            .edit(dir)
+            .ok()
+            .flatten()
+            .map(|e| (e.config, e.effective_generation));
+        Ok(WatchedRunState {
+            run_id: state.run_id.clone(),
+            config: state.effective_config(),
+            pending,
+            completed: state.completed,
+            active_generation,
+            is_live,
+        })
+    }
+
+    /// Reads a run's probe state, full summary history, and latest completed
+    /// generation (with its genomes held in memory), retrying briefly if a
+    /// concurrent background trainer is mid-checkpoint.
+    pub fn read_watched_state(
+        dir: &Path,
+    ) -> Result<(WatchedRunState, Vec<GenerationSummary>, Option<Generation>), String> {
+        let mut last_err = String::new();
+        for attempt in 0..3 {
+            match Self::read_watched_state_once(dir) {
+                Ok(v) => return Ok(v),
+                Err(err) => {
+                    last_err = err;
+                    if attempt < 2 {
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    }
+                }
+            }
+        }
+        Err(last_err)
+    }
+
+    fn read_watched_state_once(
+        dir: &Path,
+    ) -> Result<(WatchedRunState, Vec<GenerationSummary>, Option<Generation>), String> {
+        let state = store::Checkpoint::load(dir)?;
+        let is_live = store::is_run_locked(dir);
+        let active_generation = is_live
+            .then(|| store::active_generation(dir, &state))
+            .flatten();
+        let pending = state
+            .edit(dir)
+            .ok()
+            .flatten()
+            .map(|e| (e.config, e.effective_generation));
+        let history = state.history(dir)?;
+        let latest = match state.latest(dir)? {
+            Some(mut rec) => {
+                rec.hold_genomes(dir)?;
+                Some(rec)
+            }
+            None => None,
+        };
+        let probe = WatchedRunState {
+            run_id: state.run_id.clone(),
+            config: state.effective_config(),
+            pending,
+            completed: state.completed,
+            active_generation,
+            is_live,
+        };
+        Ok((probe, history, latest))
     }
 
     /// Watch a scored run without acquiring ownership or advancing a checkpoint.

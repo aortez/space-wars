@@ -1,18 +1,17 @@
 //! Background read-only population & brain analysis backing the in-app Insights panel.
 
+use super::backend::RunSource;
 use crate::{DuckInsightArchetypeRow, DuckInsightSenseRow, DuckInsightTierRow, MainWindow};
 use engine_agent::{
     duck_analysis::{
-        self, ANALYSIS_CANCELLED, AnalysisConfig, AnalysisReport, AnalysisSuite, AnalyzedRunBundle,
+        ANALYSIS_CANCELLED, AnalysisConfig, AnalysisReport, AnalysisSuite, AnalyzedRunBundle,
         SensoryPathway,
     },
     duck_recipe::{self, DuckCase},
-    training_workers::{EpisodePool, WorkerConfig},
 };
 use slint::{ModelRc, VecModel};
 use spacewars_ai::c3::C3Genome;
 use std::{
-    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -162,7 +161,7 @@ impl InsightsState {
                 .is_some_and(|analyzed| analyzed != self.full_2d_suite)
     }
 
-    pub fn start_refresh(&mut self, dir: PathBuf, viewing_generation: Option<u32>) {
+    pub fn start_refresh(&mut self, source: RunSource, viewing_generation: Option<u32>) {
         self.cancel_in_flight();
         self.reap_finished();
 
@@ -186,21 +185,7 @@ impl InsightsState {
         match thread::Builder::new()
             .name("duck-insights".into())
             .spawn(move || {
-                let outcome = if worker_cancel.load(Ordering::Relaxed) {
-                    Err(ANALYSIS_CANCELLED.into())
-                } else {
-                    // Keep worker count low so on-demand analysis never starves live training.
-                    EpisodePool::new(WorkerConfig::Fixed { workers: 2 })
-                        .map_err(|e| e.to_string())
-                        .and_then(|pool| {
-                            duck_analysis::analyze_runs_cancellable(
-                                &[dir],
-                                &config,
-                                Some(&pool),
-                                Some(&worker_cancel),
-                            )
-                        })
-                };
+                let outcome = source.run_insights_cancellable(&config, &worker_cancel);
                 let _ = tx.send(InsightsJobResult {
                     request_id,
                     full_2d_suite,
