@@ -195,15 +195,16 @@ fn adaptive_portfolio_scales_mutation_only_when_enabled() {
         phase.update(None);
     }
     assert_eq!(phase.phase(), Phase::Stuck);
-    let adaptive = TrainerConfig::default();
-    assert!(adaptive.adaptive_mutation);
+    let fixed = TrainerConfig::default();
+    assert!(!fixed.adaptive_mutation);
+    assert_eq!(fixed.islands, 2);
+    let adaptive = TrainerConfig {
+        adaptive_mutation: true,
+        ..fixed.clone()
+    };
     let portfolio = selection::MutationPortfolio::default();
     let effective = portfolio.effective_mutation(adaptive.mutation(), phase.phase());
     assert!(effective.perturbations > adaptive.perturbations && effective.sigma > adaptive.sigma);
-    let fixed = TrainerConfig {
-        adaptive_mutation: false,
-        ..adaptive.clone()
-    };
     assert_eq!(fixed.mutation(), adaptive.mutation());
 }
 

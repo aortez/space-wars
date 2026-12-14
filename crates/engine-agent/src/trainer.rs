@@ -80,7 +80,7 @@ fn default_target_cpu_percent() -> u8 {
 }
 
 fn default_islands() -> usize {
-    5
+    2
 }
 
 impl Default for TrainerConfig {
@@ -96,7 +96,7 @@ impl Default for TrainerConfig {
             perturbations: 200,
             resets: 1,
             sigma: 0.05,
-            adaptive_mutation: true,
+            adaptive_mutation: false,
             tournament: 3,
             // The duck trains on Parkour, the courses with challenges. The
             // other patterns stay available to a run's mix.
