@@ -9,6 +9,11 @@ rust-version.workspace = true
 [features]
 terrain-recovery = ["scenario-spacewars/terrain-recovery"]
 sensor-profile = ["terrain-recovery", "scenario-spacewars/sensor-profile"]
+render-hints = ["scenario-spacewars/render-hints"]
+
+[[example]]
+name = "remote_seats_probe"
+required-features = ["render-hints"]
 
 [dependencies]
 engine-common = { workspace = true }
@@ -20,4 +25,9 @@ serde_json = { workspace = true, features = ["float_roundtrip"] }
 sha2 = { workspace = true }
 
 [dev-dependencies]
+bincode = { workspace = true }
+flate2 = { version = "1.1.9", default-features = false, features = ["rust_backend"] }
 scenario-clock = { workspace = true }
+scenario-pizza = { workspace = true }
+scenario-scorched-earth = { workspace = true }
+zstd = { version = "=0.13.3", default-features = false }
