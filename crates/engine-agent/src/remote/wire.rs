@@ -3,8 +3,9 @@
 
 use crate::{
     duck_analysis::{AnalysisConfig, AnalysisReport},
+    duck_recipe::DuckCase,
     trainer::{
-        Champion, EditOutcome, Generation, GenerationSummary, Replay, TrainerConfig,
+        Champion, EditOutcome, Generation, GenerationSummary, Phase, Replay, TrainerConfig,
         TrainerContract,
     },
     training_workers::{SystemMetrics, WorkerConfig, WorkerSnapshot},
@@ -20,9 +21,10 @@ pub const MDNS_SERVICE: &str = "_spacewars-trainer._tcp";
 /// bounding allocations against malformed length prefixes.
 pub const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Compact dashboard summary of one discoverable run on a remote or local host.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct WatchableRun {
+pub struct RunCardSummary {
     pub name: String,
     pub run_id: String,
     pub completed: u32,
@@ -30,7 +32,38 @@ pub struct WatchableRun {
     pub is_live: bool,
     pub is_managed: bool,
     pub selected: bool,
+    pub state: RemoteRunState,
+    pub seed: u64,
+    pub population: usize,
+    pub cases_per_generation: usize,
+    pub islands: usize,
+    pub adaptive_mutation: bool,
+    pub auto_curriculum: bool,
+    #[serde(default)]
+    pub curriculum_tier: Option<u8>,
+    pub mix_label: String,
+    #[serde(default)]
+    pub phase: Option<Phase>,
+    #[serde(default)]
+    pub champion_generation: Option<u32>,
+    pub champion_worse_exits: u32,
+    pub champion_better_exits: u32,
+    pub episodes_per_second: f64,
+    #[serde(default)]
+    pub left_exit_rate: Option<f32>,
+    #[serde(default)]
+    pub right_exit_rate: Option<f32>,
+    #[serde(default)]
+    pub fall_rate: Option<f32>,
+    #[serde(default)]
+    pub run_rate: Option<f32>,
+    /// Compact 0..=100 continuous progress sparkline (<= 36 points).
+    #[serde(default)]
+    pub progress_sparkline: Vec<u8>,
 }
+
+/// Backward-friendly alias while callers adopt the richer card summary.
+pub type WatchableRun = RunCardSummary;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -214,10 +247,22 @@ pub enum ClientMsg {
     CancelInsights {
         request_id: u64,
     },
-    /// Switch which discovered/saved run the server is streaming to heads.
+    /// Switch which discovered/saved run THIS client session is watching.
     SelectRun {
         request_id: u64,
         name: String,
+    },
+    /// Statelessly fetch full generation history for any run in the catalog
+    /// (used for multi-run overlay race charts without switching active view).
+    GetRunHistory {
+        request_id: u64,
+        run_name: String,
+    },
+    /// Statelessly fetch a run's latest champion genome + representative course
+    /// case (used for side-by-side Run A vs Run B champion playback).
+    GetRunChampion {
+        request_id: u64,
+        run_name: String,
     },
 }
 
@@ -277,7 +322,7 @@ pub enum ServerMsg {
         pending: Option<(TrainerConfig, u32)>,
     },
     Runs {
-        runs: Vec<WatchableRun>,
+        runs: Vec<RunCardSummary>,
     },
     Response {
         request_id: u64,
@@ -308,6 +353,17 @@ pub enum ResponsePayload {
         report: Box<AnalysisReport>,
         /// Distinct genomes referenced by `report` watch buttons (`(id, canonical_json)`).
         genomes: Vec<(String, String)>,
+    },
+    RunHistory {
+        run_name: String,
+        history: Vec<GenerationSummary>,
+    },
+    RunChampion {
+        run_name: String,
+        generation: u32,
+        genome_id: String,
+        genome_json: String,
+        sample_case: Option<DuckCase>,
     },
     Error {
         message: String,

@@ -380,7 +380,7 @@ impl View {
             }) => (
                 left_heading.clone(),
                 right_heading.clone(),
-                format!("Population comparison: {left_heading} vs. {right_heading}"),
+                format!("{left_heading} vs. {right_heading} on the same course"),
                 4,
                 String::new(),
             ),

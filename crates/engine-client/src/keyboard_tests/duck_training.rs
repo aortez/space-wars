@@ -1020,6 +1020,7 @@ fn remote_head_attaches_streams_toggles_read_only_steers_and_detaches_without_st
     let server =
         engine_agent::remote::ManagedServer::start(engine_agent::remote::ManagedServeOptions {
             root: server_root.path().to_path_buf(),
+            watch_dirs: Vec::new(),
             serve: engine_agent::remote::ServeOptions {
                 bind: "127.0.0.1:0".into(),
                 host_name: Some("framework".into()),
@@ -1274,5 +1275,242 @@ fn remote_head_attaches_streams_toggles_read_only_steers_and_detaches_without_st
 
     drop(_watch_job);
     drop(live_t);
+    watch_server.shutdown();
+}
+
+#[test]
+fn runs_dashboard_cards_overlay_race_and_ab_champion_compare() {
+    use slint::Model;
+    let _ = slint::platform::set_platform(Box::new(TestPlatform));
+
+    let watch_parent = tempfile::tempdir().unwrap();
+    let base_cfg = engine_agent::trainer::TrainerConfig {
+        population: 4,
+        tournament: 2,
+        cases_per_generation: 1,
+        generations: 10,
+        workers: 2,
+        islands: 1,
+        case_mix: vec![engine_common::ClockDuckCoursePattern::Steps],
+        auto_curriculum: true,
+        adaptive_mutation: false,
+        ..Default::default()
+    };
+
+    // Completed earlier run (`s1-A-pin-only`: 2/2 gens).
+    {
+        let mut cfg = base_cfg.clone();
+        cfg.seed = 1;
+        cfg.generations = 2;
+        let mut t =
+            engine_agent::trainer::Trainer::new(cfg, watch_parent.path().join("s1-A-pin-only"))
+                .unwrap();
+        t.run_generation().unwrap();
+        t.run_generation().unwrap();
+    }
+
+    // Two concurrent live runs (`s2-A-pin-only`: 3/10 gens, `s2-B-portfolio`: 2/10 gens with adaptive portfolio).
+    let mut live_a = {
+        let mut cfg = base_cfg.clone();
+        cfg.seed = 2;
+        engine_agent::trainer::Trainer::new(cfg, watch_parent.path().join("s2-A-pin-only")).unwrap()
+    };
+    live_a.run_generation().unwrap();
+    live_a.run_generation().unwrap();
+    live_a.run_generation().unwrap();
+
+    let mut live_b = {
+        let mut cfg = base_cfg;
+        cfg.seed = 2;
+        cfg.adaptive_mutation = true;
+        cfg.islands = 2;
+        engine_agent::trainer::Trainer::new(cfg, watch_parent.path().join("s2-B-portfolio"))
+            .unwrap()
+    };
+    live_b.run_generation().unwrap();
+    live_b.run_generation().unwrap();
+
+    let watch_server =
+        engine_agent::remote::WatchServer::start(engine_agent::remote::WatchServeOptions {
+            paths: vec![watch_parent.path().to_path_buf()],
+            serve: engine_agent::remote::ServeOptions {
+                bind: "127.0.0.1:0".into(),
+                host_name: Some("garden".into()),
+                advertise_mdns: false,
+                read_only: false,
+            },
+        })
+        .unwrap();
+
+    let viewer = MainWindow::new().unwrap();
+    viewer
+        .window()
+        .set_size(slint::LogicalSize::new(1440., 900.));
+    viewer.set_launcher_visible(true);
+    let client_root = tempfile::tempdir().unwrap();
+    let _job = training_controls::install_with_remote(
+        &viewer,
+        client_root.path().to_owned(),
+        training_controls::RemoteStartup {
+            address: watch_server.local_addr().to_string(),
+            read_only: false,
+        },
+    )
+    .unwrap();
+    viewer.show().unwrap();
+
+    let wait = |condition: &dyn Fn() -> bool, label: &str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !condition() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "runs dashboard timed out waiting for {label}: count={} open={} cards={} legend={} err={}",
+                viewer.get_duck_runs_count(),
+                viewer.get_duck_runs_open(),
+                viewer.get_duck_runs_cards().row_count(),
+                viewer.get_duck_runs_race_legend().row_count(),
+                viewer.get_training_error()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            slint::platform::update_timers_and_animations();
+        }
+    };
+
+    // Wait for all 3 runs to be discovered and the Runs rail button to appear.
+    wait(
+        &|| viewer.get_duck_runs_count() == 3 && viewer.get_training_points().row_count() >= 1,
+        "3 runs catalog received",
+    );
+
+    // Open Runs Dashboard via rail command; Overlay Race auto-fills all 3 runs and fetches histories off-thread.
+    assert!(ui_activation::activate(&viewer, "training.duck.runs"));
+    wait(
+        &|| {
+            viewer.get_duck_runs_open()
+                && viewer.get_duck_runs_cards().row_count() == 3
+                && viewer.get_duck_runs_race_legend().row_count() == 3
+                && viewer.get_duck_runs_race_plot().size().width > 0
+                && viewer.get_duck_runs_race_empty().is_empty()
+        },
+        "runs dashboard cards and overlay race chart rendered",
+    );
+
+    // Every card has a non-empty sparkline image and distinct metadata.
+    for i in 0..3 {
+        let row = viewer.get_duck_runs_cards().row_data(i).unwrap();
+        assert!(row.sparkline.size().width > 0, "card {i} sparkline missing");
+        assert!(!row.config_tags.is_empty());
+        assert!(!row.progress_label.is_empty());
+    }
+
+    // Optional visual preview capture at both 1440x900 and 800x480.
+    let save_preview = |name: &str, w: f32, h: f32| {
+        if let Some(dir) =
+            std::env::var_os("SPACEWARS_UI_PREVIEW_DIR").map(std::path::PathBuf::from)
+        {
+            std::fs::create_dir_all(&dir).unwrap();
+            viewer.window().set_size(slint::LogicalSize::new(w, h));
+            slint::platform::update_timers_and_animations();
+            let pixels = viewer.window().take_snapshot().unwrap();
+            let file =
+                std::fs::File::create(dir.join(format!("{name}-{}x{}.png", w as u32, h as u32)))
+                    .unwrap();
+            let mut encoder = png::Encoder::new(file, pixels.width(), pixels.height());
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(pixels.as_bytes())
+                .unwrap();
+        }
+    };
+    save_preview("runs-dashboard", 1440., 900.);
+    save_preview("runs-dashboard", 800., 480.);
+    viewer
+        .window()
+        .set_size(slint::LogicalSize::new(1440., 900.));
+    slint::platform::update_timers_and_animations();
+
+    // Cycle race metric across Progress -> Champ % -> Pop % -> Fall % -> Run % -> Progress.
+    for expected in ["Champ %", "Pop %", "Fall %", "Run %", "Progress"] {
+        assert!(ui_activation::activate(
+            &viewer,
+            "training.duck.runs.metric"
+        ));
+        assert_eq!(viewer.get_duck_runs_race_metric(), expected);
+    }
+
+    // Toggle card 0 out of and back into the Overlay Race.
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.runs.race.0"
+    ));
+    assert_eq!(viewer.get_duck_runs_race_legend().row_count(), 2);
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.runs.race.0"
+    ));
+    assert_eq!(viewer.get_duck_runs_race_legend().row_count(), 3);
+
+    // One-click Open on the completed run (`s1-A-pin-only`, last card after the two LIVE runs).
+    let completed_idx = (0..3)
+        .find(|&i| viewer.get_duck_runs_cards().row_data(i).unwrap().name == "s1-A-pin-only")
+        .expect("s1-A-pin-only card");
+    assert!(ui_activation::activate(
+        &viewer,
+        &format!("training.duck.runs.open.{completed_idx}")
+    ));
+    wait(
+        &|| {
+            !viewer.get_duck_runs_open()
+                && viewer.get_duck_remote_run_label() == "s1-A-pin-only ›"
+                && viewer.get_training_status_code() == "completed"
+        },
+        "open completed run from dashboard",
+    );
+
+    // Re-open Runs Dashboard and launch 2-click Run A vs Run B Champion Compare!
+    assert!(ui_activation::activate(&viewer, "training.duck.runs"));
+    wait(&|| viewer.get_duck_runs_open(), "reopen runs dashboard");
+
+    let live_idx = (0..3)
+        .find(|&i| viewer.get_duck_runs_cards().row_data(i).unwrap().name == "s2-A-pin-only")
+        .expect("s2-A-pin-only card");
+    assert!(ui_activation::activate(
+        &viewer,
+        &format!("training.duck.runs.compare.{live_idx}")
+    ));
+    assert_eq!(viewer.get_duck_runs_compare_a(), "s2-A-pin-only");
+
+    assert!(ui_activation::activate(
+        &viewer,
+        &format!("training.duck.runs.compare.{completed_idx}")
+    ));
+    wait(
+        &|| {
+            !viewer.get_duck_runs_open()
+                && viewer.get_duck_compare()
+                && viewer.get_duck_compare_mode() == 4
+                && viewer.get_duck_current_frame().size().width > 0
+                && viewer.get_duck_best_frame().size().width > 0
+        },
+        "Run A vs Run B champion playback active",
+    );
+    assert!(viewer.get_duck_left_heading().contains("s2-A-pin-only"));
+    assert!(viewer.get_duck_right_heading().contains("s1-A-pin-only"));
+    assert!(viewer.get_duck_compare_banner().contains(" vs. "));
+    save_preview("runs-compare-ab", 1440., 900.);
+
+    // End compare restores cleanly.
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.brain.compare"
+    ));
+    assert!(!viewer.get_duck_compare());
+
+    drop(_job);
+    drop(live_a);
+    drop(live_b);
     watch_server.shutdown();
 }

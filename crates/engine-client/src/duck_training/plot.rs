@@ -1144,6 +1144,230 @@ pub(super) fn system_sparkline(
     canvas.pixels
 }
 
+pub(super) const RACE_COLORS: [[u8; 3]; 4] = [CYAN, CHAMP, NEW, GREEN];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RaceMetric {
+    /// Continuous 0–100% course progress (exits + partial waypoints/geodesic).
+    Progress,
+    /// Validated champion worse-door exit rate (0–100%, step curve).
+    ChampExits,
+    /// Population mean worse-door exit rate (0–100%).
+    PopExits,
+    /// Population fall rate (0–100%).
+    Falls,
+    /// Population run-held rate (0–100%).
+    Run,
+}
+
+impl RaceMetric {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Progress => Self::ChampExits,
+            Self::ChampExits => Self::PopExits,
+            Self::PopExits => Self::Falls,
+            Self::Falls => Self::Run,
+            Self::Run => Self::Progress,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Progress => "Progress",
+            Self::ChampExits => "Champ %",
+            Self::PopExits => "Pop %",
+            Self::Falls => "Fall %",
+            Self::Run => "Run %",
+        }
+    }
+
+    pub fn is_step(self) -> bool {
+        matches!(self, Self::ChampExits)
+    }
+
+    pub fn show_grad_guide(self) -> bool {
+        matches!(self, Self::Progress | Self::ChampExits | Self::PopExits)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct RaceSeries {
+    pub color: [u8; 3],
+    pub step: bool,
+    /// Ordered `(generation, value_percent)` pairs in `0.0..=100.0`.
+    pub points: Vec<(u32, f64)>,
+    /// Generations where auto-curriculum graduated to a higher tier.
+    pub graduations: Vec<u32>,
+}
+
+/// Renders up to 4 runs overlaid on a shared generation X-axis (`1..=max_gen`).
+/// Returns `(pixel_buffer, y_axis_max_percent, max_generation)`.
+pub(super) fn render_race_chart(
+    series: &[RaceSeries],
+    show_grad_guide: bool,
+    width: u32,
+    height: u32,
+    scale: f32,
+) -> (SharedPixelBuffer<Rgba8Pixel>, f64, u32) {
+    let mut canvas = Canvas {
+        pixels: SharedPixelBuffer::new(width, height),
+        width: width as usize,
+        height: height as usize,
+    };
+    let max_gen = series
+        .iter()
+        .filter_map(|s| s.points.last().map(|(g, _)| *g))
+        .max()
+        .unwrap_or(0);
+    if width < 8 || height < 8 || series.is_empty() || max_gen == 0 {
+        return (canvas.pixels, 0.0, max_gen);
+    }
+
+    let raw_max = series
+        .iter()
+        .flat_map(|s| s.points.iter().map(|(_, v)| *v))
+        .fold(0.0_f64, f64::max)
+        .min(100.0);
+    let max_y = if (show_grad_guide && raw_max >= 25.0) || raw_max >= 55.0 {
+        100.0
+    } else {
+        raw_max.max(10.0)
+    };
+
+    let (w, h) = (width as f32, height as f32);
+    let inset = INSET * scale;
+    let span_x = (w - 2. * inset).max(1.0);
+    let span_y = (h - 2. * inset).max(1.0);
+    let gen_span = max_gen.saturating_sub(1).max(1) as f32;
+    let x_of = |g: u32| {
+        if max_gen <= 1 {
+            w * 0.5
+        } else {
+            inset + (g.saturating_sub(1) as f32 / gen_span).clamp(0.0, 1.0) * span_x
+        }
+    };
+    let y_of = |val: f64| inset + (1.0 - (val / max_y).clamp(0.0, 1.0) as f32) * span_y;
+    let center = |p: f32| p.floor() + 0.5;
+
+    // Horizontal grid lines (0%, 50%, 100%).
+    let grid_lines = [0.0, max_y * 0.5, max_y].map(|v| {
+        let y = center(y_of(v));
+        [(0.0, y), (w, y)]
+    });
+    canvas.segments(grid_lines, 0.5 * scale, GRID);
+
+    // 75% curriculum graduation target guide.
+    if show_grad_guide && max_y >= 75.0 {
+        let gy = center(y_of(75.0));
+        canvas.dashed_segments([[(0.0, gy), (w, gy)]], 0.65 * scale, TARGET, scale);
+    }
+
+    let budget = ((width as f32 / scale.max(0.5)) / 2.0).clamp(8.0, POINTS as f32) as usize;
+    for s in series {
+        if s.points.is_empty() {
+            continue;
+        }
+        let chunk = s.points.len().div_ceil(budget).max(1);
+        let sampled: Vec<(f32, f32)> = s
+            .points
+            .chunks(chunk)
+            .map(|c| {
+                let g = c.last().unwrap().0;
+                let v = if s.step {
+                    c.last().unwrap().1
+                } else {
+                    c.iter().map(|(_, v)| *v).sum::<f64>() / c.len() as f64
+                };
+                (x_of(g), y_of(v))
+            })
+            .collect();
+        let mut segs: Vec<[(f32, f32); 2]> = Vec::new();
+        if let [only] = sampled[..] {
+            segs.push([(inset, only.1), (w - inset, only.1)]);
+        } else {
+            for pair in sampled.windows(2) {
+                if s.step {
+                    let corner = (pair[1].0, pair[0].1);
+                    segs.push([pair[0], corner]);
+                    segs.push([corner, pair[1]]);
+                } else {
+                    segs.push([pair[0], pair[1]]);
+                }
+            }
+        }
+        canvas.segments(segs, 1.2 * scale, s.color);
+        if let Some(&end_pt) = sampled.last() {
+            canvas.discs([end_pt], 2.6 * scale, s.color);
+        }
+        if !s.graduations.is_empty() {
+            let grad_pts = s.graduations.iter().filter_map(|&g| {
+                let val = s.points.iter().find(|(pg, _)| *pg >= g).map(|(_, v)| *v)?;
+                Some((x_of(g), y_of(val)))
+            });
+            canvas.discs(grad_pts, 3.2 * scale, s.color);
+        }
+    }
+
+    (canvas.pixels, max_y, max_gen)
+}
+
+/// Compact inline progress sparkline (`0..=100` samples) for a Run Card.
+pub(super) fn card_sparkline(
+    values: &[u8],
+    color: [u8; 3],
+    width: u32,
+    height: u32,
+    scale: f32,
+) -> SharedPixelBuffer<Rgba8Pixel> {
+    let mut canvas = Canvas {
+        pixels: SharedPixelBuffer::new(width, height),
+        width: width as usize,
+        height: height as usize,
+    };
+    if width < 6 || height < 6 || values.is_empty() {
+        return canvas.pixels;
+    }
+    let (w, h) = (width as f32, height as f32);
+    let pad = (2.0 * scale).min(h * 0.18);
+    let max_val = values.iter().copied().max().unwrap_or(0).max(25) as f32;
+    let y_max = if max_val >= 50.0 { 100.0 } else { max_val };
+    let y_of = |v: f32| pad + (1.0 - (v / y_max).clamp(0.0, 1.0)) * (h - 2.0 * pad);
+    let y_base = h - pad;
+
+    if y_max >= 75.0 {
+        let ty = y_of(75.0);
+        canvas.segments([[(0.0, ty), (w, ty)]], 0.5 * scale, GRID);
+    }
+
+    let n = values.len();
+    let pts: Vec<(f32, f32)> = values
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| {
+            let x = if n <= 1 {
+                w * 0.5
+            } else {
+                pad + (i as f32 / (n - 1) as f32) * (w - 2.0 * pad)
+            };
+            (x, y_of(f32::from(v)))
+        })
+        .collect();
+
+    if pts.len() == 1 {
+        let (_, y) = pts[0];
+        canvas.band(&[(pad, y, y_base), (w - pad, y, y_base)], 0.18, color);
+        canvas.segments([[(pad, y), (w - pad, y)]], scale, color);
+    } else {
+        let band_pts: Vec<(f32, f32, f32)> = pts.iter().map(|&(x, y)| (x, y, y_base)).collect();
+        canvas.band(&band_pts, 0.18, color);
+        canvas.segments(pts.windows(2).map(|p| [p[0], p[1]]), 1.05 * scale, color);
+        if let Some(&end) = pts.last() {
+            canvas.discs([end], 1.8 * scale, color);
+        }
+    }
+    canvas.pixels
+}
+
 struct Canvas {
     pixels: SharedPixelBuffer<Rgba8Pixel>,
     width: usize,
@@ -1624,5 +1848,44 @@ mod tests {
         assert!(img.as_slice().iter().any(|p| p.a > 20 && p.a < 120));
         history.clear();
         assert!(ChartScope::CurrentTier.slice(&history).is_empty());
+    }
+
+    #[test]
+    fn race_chart_and_card_sparkline_render_multi_run_curves() {
+        let s1 = RaceSeries {
+            color: RACE_COLORS[0],
+            step: false,
+            points: (1..=30).map(|g| (g, (g as f64 * 2.5).min(100.0))).collect(),
+            graduations: vec![25],
+        };
+        let s2 = RaceSeries {
+            color: RACE_COLORS[1],
+            step: false,
+            points: (1..=20).map(|g| (g, g as f64 * 1.5)).collect(),
+            graduations: Vec::new(),
+        };
+        let (img, max_y, max_gen) = render_race_chart(&[s1, s2], true, 240, 120, 1.0);
+        assert_eq!(max_y, 100.0);
+        assert_eq!(max_gen, 30);
+        // Both cyan (s1) and gold (s2) pixels should be visible.
+        let pixels = img.as_slice();
+        assert!(
+            pixels
+                .iter()
+                .any(|p| p.a > 200 && p.b > p.r.saturating_add(50) && p.g > p.r.saturating_add(40)),
+            "expected cyan pixels for series 1"
+        );
+        assert!(
+            pixels
+                .iter()
+                .any(|p| p.a > 200 && p.r > p.b.saturating_add(60) && p.g > p.b.saturating_add(30)),
+            "expected gold pixels for series 2"
+        );
+
+        let spark = card_sparkline(&[0, 10, 25, 40, 65, 80], COURSE, 80, 24, 1.0);
+        assert!(spark.as_slice().iter().any(|p| p.a > 200));
+        assert!(spark.as_slice().iter().any(|p| p.a > 10 && p.a < 100));
+        let empty = card_sparkline(&[], COURSE, 80, 24, 1.0);
+        assert!(empty.as_slice().iter().all(|p| p.a == 0));
     }
 }

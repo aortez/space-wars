@@ -157,6 +157,36 @@ fn install_inner(
         }
     });
     let weak = window.as_weak();
+    let duck_runs_plot = duck.client.clone();
+    window.on_duck_runs_race_plot_resized(move |width, height| {
+        if let Some(window) = weak.upgrade() {
+            duck_runs_plot.resize_runs_plot(&window, width, height);
+        }
+    });
+    let weak = window.as_weak();
+    let duck_runs_open = duck.client.clone();
+    window.on_duck_runs_open_index(move |index| {
+        if let Some(window) = weak.upgrade()
+            && let Err(error) = duck_runs_open.runs_open_index(&window, index)
+        {
+            window.set_training_error(error.into());
+        }
+    });
+    let weak = window.as_weak();
+    let duck_runs_race = duck.client.clone();
+    window.on_duck_runs_toggle_race(move |index| {
+        if let Some(window) = weak.upgrade() {
+            duck_runs_race.runs_toggle_race(&window, index);
+        }
+    });
+    let weak = window.as_weak();
+    let duck_runs_cmp = duck.client.clone();
+    window.on_duck_runs_pick_compare(move |index| {
+        if let Some(window) = weak.upgrade() {
+            duck_runs_cmp.runs_pick_compare(&window, index);
+        }
+    });
+    let weak = window.as_weak();
     let commands = control.clone();
     let duck_commands = duck.client.clone();
     window.on_training_command(move |id| {
@@ -181,11 +211,13 @@ fn install_inner(
             }
             return;
         }
-        // Back from Steer or Insights returns to the replays, as the Back key does.
+        // Back from Steer, Insights, or Runs Dashboard returns to the replays, as the Back key does.
         let id = if is_duck_view && window.get_duck_steering() && id == "training.back" {
             "training.duck.steer".into()
         } else if is_duck_view && window.get_duck_insights() && id == "training.back" {
             "training.duck.insights".into()
+        } else if is_duck_view && window.get_duck_runs_open() && id == "training.back" {
+            "training.duck.runs".into()
         } else {
             id
         };

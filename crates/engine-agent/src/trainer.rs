@@ -728,6 +728,24 @@ impl Trainer {
         Ok((probe, history, latest))
     }
 
+    /// Reads only `generations.jsonl` summary history for a run directory
+    /// without locking `worker.lock` or loading replays/genomes.
+    pub fn read_history(dir: &Path) -> Result<Vec<GenerationSummary>, String> {
+        let state = store::Checkpoint::load(dir)?;
+        state.history(dir)
+    }
+
+    /// Reads the latest champion genome, its promotion generation, and a
+    /// representative course case from the run's latest replay when available.
+    pub fn read_champion_with_case(
+        dir: &Path,
+    ) -> Result<(u32, C3Genome, Option<DuckCase>), String> {
+        let state = store::Checkpoint::load(dir)?;
+        let latest = state.latest(dir)?.ok_or("No generation has finished")?;
+        let genome = Self::read_genome(dir, &latest.champion.genome)?;
+        Ok((latest.champion.generation, genome, Some(latest.best.case)))
+    }
+
     /// Watch a scored run without acquiring ownership or advancing a checkpoint.
     pub fn read_replay(
         dir: &Path,

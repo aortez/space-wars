@@ -44,6 +44,7 @@ fn managed_server_multi_client_stream_edit_read_only_and_insights() {
     let dir = tempfile::tempdir().unwrap();
     let server = ManagedServer::start(ManagedServeOptions {
         root: dir.path().to_path_buf(),
+        watch_dirs: Vec::new(),
         serve: ServeOptions {
             bind: "127.0.0.1:0".into(),
             host_name: Some("framework-test".into()),
@@ -371,6 +372,169 @@ fn watch_server_tails_live_background_run_and_switches_to_old_saved_run() {
 
     // Dropping the live trainer releases `worker.lock`.
     drop(live_trainer);
+    client.disconnect();
+    server.shutdown();
+}
+
+#[test]
+fn watch_server_per_client_selection_is_independent_and_stateless_rpcs_work() {
+    let parent = tempfile::tempdir().unwrap();
+
+    // Old completed run with 2 generations.
+    let old_dir = parent.path().join("old-run");
+    {
+        let mut old_trainer = Trainer::new(fast_config(2), old_dir.clone()).unwrap();
+        old_trainer.run_generation().unwrap();
+        old_trainer.run_generation().unwrap();
+    }
+
+    // Live background run at generation 1 of 3.
+    let live_dir = parent.path().join("live-run");
+    let mut live_trainer = Trainer::new(fast_config(3), live_dir.clone()).unwrap();
+    live_trainer.run_generation().unwrap();
+
+    let server = WatchServer::start(WatchServeOptions {
+        paths: vec![parent.path().to_path_buf()],
+        serve: ServeOptions {
+            bind: "127.0.0.1:0".into(),
+            host_name: Some("multi-head-box".into()),
+            advertise_mdns: false,
+            read_only: false,
+        },
+    })
+    .unwrap();
+    let addr = server.local_addr().to_string();
+
+    let head_a = RemoteClient::connect(addr.clone(), false);
+    let head_b = RemoteClient::connect(addr, false);
+
+    // Both heads start on `live-run` and receive rich `RunCardSummary` cards.
+    for head in [&head_a, &head_b] {
+        wait_event(
+            head,
+            Duration::from_secs(5),
+            |e| matches!(e, RemoteEvent::Snapshot(s) if s.state == RemoteRunState::Running && s.completed == 1),
+        );
+        let runs_ev = wait_event(head, Duration::from_secs(5), |e| {
+            matches!(e, RemoteEvent::Runs(_))
+        });
+        let RemoteEvent::Runs(cards) = runs_ev else {
+            unreachable!();
+        };
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[0].name, "live-run");
+        assert!(cards[0].selected);
+        assert_eq!(cards[0].progress_sparkline.len(), 1);
+        assert_eq!(cards[1].name, "old-run");
+        assert!(!cards[1].selected);
+        assert_eq!(cards[1].progress_sparkline.len(), 2);
+    }
+
+    // Head B switches to `old-run`. Head A must remain on `live-run`!
+    head_b.handle().select_run("old-run".into()).unwrap();
+    wait_event(
+        &head_b,
+        Duration::from_secs(5),
+        |e| matches!(e, RemoteEvent::Snapshot(s) if s.state == RemoteRunState::Completed && s.completed == 2),
+    );
+    let b_runs = wait_event(&head_b, Duration::from_secs(5), |e| {
+        matches!(e, RemoteEvent::Runs(_))
+    });
+    if let RemoteEvent::Runs(cards) = b_runs {
+        assert!(
+            !cards
+                .iter()
+                .find(|c| c.name == "live-run")
+                .unwrap()
+                .selected
+        );
+        assert!(cards.iter().find(|c| c.name == "old-run").unwrap().selected);
+    }
+
+    // Advance `live-run` to gen 2: Head A receives `GenerationFinished(2)`, while Head B does NOT.
+    live_trainer.run_generation().unwrap();
+    wait_event(
+        &head_a,
+        Duration::from_secs(10),
+        |e| matches!(e, RemoteEvent::GenerationFinished(g) if g.generation == 2),
+    );
+    // Drain Head B's pending events briefly and confirm `old-run` was not replaced by `live-run`.
+    let drain_until = Instant::now() + Duration::from_millis(250);
+    while Instant::now() < drain_until {
+        if let Ok(ev) = head_b.events().recv_timeout(Duration::from_millis(50)) {
+            assert!(
+                !matches!(ev, RemoteEvent::GenerationFinished(_)),
+                "Head B subscribed to old-run should not receive live-run GenerationFinished"
+            );
+        }
+    }
+
+    // Stateless RPCs from Head B can fetch `live-run`'s full history and champion without switching away from `old-run`.
+    let live_hist = head_b.handle().get_run_history("live-run").unwrap();
+    assert_eq!(live_hist.len(), 2);
+    assert_eq!(live_hist[1].generation, 2);
+
+    let (champ_gen, champ_genome, sample_case) =
+        head_b.handle().get_run_champion("live-run").unwrap();
+    assert!((1..=2).contains(&champ_gen));
+    assert_eq!(champ_genome.id().len(), 64);
+    assert!(sample_case.is_some());
+
+    drop(live_trainer);
+    head_a.disconnect();
+    head_b.disconnect();
+    server.shutdown();
+}
+
+#[test]
+fn managed_server_watch_dirs_exposes_external_runs_alongside_managed() {
+    let managed_root = tempfile::tempdir().unwrap();
+    let external_root = tempfile::tempdir().unwrap();
+
+    let ext_dir = external_root.path().join("ablation-a");
+    {
+        let mut ext_trainer = Trainer::new(fast_config(1), ext_dir).unwrap();
+        ext_trainer.run_generation().unwrap();
+    }
+
+    let server = ManagedServer::start(ManagedServeOptions {
+        root: managed_root.path().to_path_buf(),
+        watch_dirs: vec![external_root.path().to_path_buf()],
+        serve: ServeOptions {
+            bind: "127.0.0.1:0".into(),
+            host_name: Some("hybrid-box".into()),
+            advertise_mdns: false,
+            read_only: false,
+        },
+        auto_start: false,
+        default_config: fast_config(1),
+    })
+    .unwrap();
+
+    let client = RemoteClient::connect(server.local_addr().to_string(), false);
+    let runs_ev = wait_event(
+        &client,
+        Duration::from_secs(5),
+        |e| matches!(e, RemoteEvent::Runs(r) if r.iter().any(|c| c.name == "ablation-a")),
+    );
+    let RemoteEvent::Runs(cards) = runs_ev else {
+        unreachable!();
+    };
+    let ext_card = cards.iter().find(|c| c.name == "ablation-a").unwrap();
+    assert_eq!(ext_card.completed, 1);
+    assert!(!ext_card.is_managed);
+
+    let hist = client.handle().get_run_history("ablation-a").unwrap();
+    assert_eq!(hist.len(), 1);
+
+    // Switching to external completed run via SelectRun works on ManagedServer too.
+    client.handle().select_run("ablation-a".into()).unwrap();
+    wait_event(
+        &client,
+        Duration::from_secs(5),
+        |e| matches!(e, RemoteEvent::Snapshot(s) if s.state == RemoteRunState::Completed && s.completed == 1),
+    );
+
     client.disconnect();
     server.shutdown();
 }

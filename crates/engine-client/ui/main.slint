@@ -1,6 +1,7 @@
 // Root window for the engine-client.
 import { DuckBrainPanel, DuckSenseDriver, DuckTimelinePin } from "duck-brain.slint";
 import { DuckInsightsPanel, DuckInsightTierRow, DuckInsightSenseRow, DuckInsightArchetypeRow } from "duck-insights.slint";
+import { DuckRunsPanel, DuckRunCardRow, DuckRaceLegendRow } from "duck-runs.slint";
 
 export struct DeviceInfoRow { id: string, label: string, value: string }
 export struct ControllerRow { id: string, label: string }
@@ -877,13 +878,31 @@ export component MainWindow inherits Window {
     in property <bool> duck-job;
     in property <bool> duck-can-edit;
     in property <bool> duck-can-edit-workers;
-    out property <bool> duck-can-follow: root.duck-inspect < 0 && !root.duck-steering && !root.duck-insights && root.duck-live-replays;
+    out property <bool> duck-can-follow: root.duck-inspect < 0 && !root.duck-steering && !root.duck-insights && !root.duck-runs-open && root.duck-live-replays;
     // New replays arrive while the run is open.
     private property <bool> duck-live-replays: root.training-status-code == "starting" || root.training-status-code == "running" ||
         root.training-status-code == "pause_requested" || root.training-status-code == "paused" ||
         root.training-status-code == "stop_requested";
     in-out property <bool> duck-steering;
     in-out property <bool> duck-insights;
+    in-out property <bool> duck-runs-open: false;
+    in property <int> duck-runs-count: 0;
+    in property <string> duck-runs-host;
+    in property <string> duck-runs-summary;
+    in property <string> duck-runs-status;
+    in property <string> duck-runs-error;
+    in property <string> duck-runs-compare-a;
+    in property <[DuckRunCardRow]> duck-runs-cards;
+    in property <string> duck-runs-race-metric: "Progress";
+    in property <string> duck-runs-race-y-top: "100%";
+    in property <string> duck-runs-race-range;
+    in property <string> duck-runs-race-empty;
+    in property <image> duck-runs-race-plot;
+    in property <[DuckRaceLegendRow]> duck-runs-race-legend;
+    callback duck-runs-open-index(int);
+    callback duck-runs-toggle-race(int);
+    callback duck-runs-pick-compare(int);
+    callback duck-runs-race-plot-resized(length, length);
     in property <bool> duck-insights-loading;
     in property <string> duck-insights-status;
     in property <string> duck-insights-error;
@@ -3288,6 +3307,7 @@ export component MainWindow inherits Window {
             + (root.duck-compare ? 1 : 0)
             + (root.duck-result ? 1 : 0)
             + (root.duck-live-replays ? 1 : 0)
+            + (root.duck-runs-count > 1 ? 1 : 0)
             + (root.duck-run-live ? 1 : 0)
             + (root.duck-run-live && !root.duck-result ? 1 : 0)
             + (root.training-can-start ? 1 : 0);
@@ -3493,7 +3513,7 @@ export component MainWindow inherits Window {
                 for label[index] in [root.duck-compare ? root.duck-left-heading : "Latest", root.duck-compare ? root.duck-right-heading : "Best"]: DuckRailButton {
                     height: rail.button-height; text-size: rail.button-text-size; text: label;
                     enabled: !(root.duck-inspect >= 0 && root.duck-compare-mode == 2 && index == 1);
-                    primary: !root.duck-steering && !root.duck-insights && root.training-preview-mode == index + 1;
+                    primary: !root.duck-steering && !root.duck-insights && !root.duck-runs-open && root.training-preview-mode == index + 1;
                     selected: root.training-focus == index + (root.duck-inspect >= 0 ? 10 : 4);
                     activated => { root.training-command(index == 0 ? "training.preview.current" : "training.preview.best"); }
                 }
@@ -3504,12 +3524,12 @@ export component MainWindow inherits Window {
                 }
                 if root.duck-inspect < 0: DuckRailButton {
                     height: rail.button-height; text-size: rail.button-text-size; text: "Speed  " + root.training-preview-speed-label; selected: root.training-focus == 8;
-                    enabled: !root.duck-steering && !root.duck-insights;
+                    enabled: !root.duck-steering && !root.duck-insights && !root.duck-runs-open;
                     activated => { root.training-command("training.preview.speed"); }
                 }
                 if root.duck-inspect < 0 && root.duck-result: DuckRailButton {
                     height: rail.button-height; text-size: rail.button-text-size; text: root.duck-replay-paused ? "Play replay" : "Pause replay";
-                    enabled: !root.duck-steering && !root.duck-insights && root.training-points.length > 0; selected: root.training-focus == 1;
+                    enabled: !root.duck-steering && !root.duck-insights && !root.duck-runs-open && root.training-points.length > 0; selected: root.training-focus == 1;
                     activated => { root.training-command("training.duck.replay.toggle"); }
                 }
                 if root.duck-inspect < 0 && root.duck-live-replays: DuckRailButton {
@@ -3538,6 +3558,12 @@ export component MainWindow inherits Window {
                     text: root.duck-insights-loading ? "Insights…" : "Insights";
                     selected: root.training-focus == 26;
                     activated => { root.training-command("training.duck.insights"); }
+                }
+                if root.duck-inspect < 0 && root.duck-runs-count > 1: DuckRailButton {
+                    height: rail.button-height; text-size: rail.button-text-size; primary: root.duck-runs-open;
+                    text: root.duck-wide ? "Runs (" + root.duck-runs-count + ")" : "Runs";
+                    selected: root.training-focus == 43;
+                    activated => { root.training-command("training.duck.runs"); }
                 }
                 if root.duck-inspect < 0 && root.duck-run-live: DuckRailButton {
                     height: rail.button-height; text-size: rail.button-text-size; enabled: root.training-can-pause || root.training-can-resume;
@@ -3619,7 +3645,7 @@ export component MainWindow inherits Window {
                 }
             }
         }
-        if !root.duck-steering && !root.duck-insights && (root.duck-paired || root.training-preview-mode != 2): DuckReplayPane {
+        if !root.duck-steering && !root.duck-insights && !root.duck-runs-open && (root.duck-paired || root.training-preview-mode != 2): DuckReplayPane {
             x: parent.work-x; y: parent.top; width: root.duck-pane-width; height: parent.deck-height;
             heading: root.duck-left-heading;
             accent: #86d6ed; frame: root.duck-current-frame;
@@ -3633,7 +3659,7 @@ export component MainWindow inherits Window {
             inspect => { root.training-command("training.duck.brain.current"); }
             identity: root.duck-current-id; details: root.duck-current-details;
         }
-        if !root.duck-steering && !root.duck-insights && (root.duck-paired || root.training-preview-mode == 2): DuckReplayPane {
+        if !root.duck-steering && !root.duck-insights && !root.duck-runs-open && (root.duck-paired || root.training-preview-mode == 2): DuckReplayPane {
             x: parent.work-x + (root.duck-paired ? root.duck-pane-width + root.duck-gap : 0px);
             y: parent.top; width: root.duck-pane-width; height: parent.deck-height;
             heading: root.duck-right-heading; accent: #f4c676; frame: root.duck-best-frame;
@@ -3648,7 +3674,7 @@ export component MainWindow inherits Window {
             inspect => { root.training-command("training.duck.brain.best"); }
             identity: root.duck-best-id; details: root.duck-best-details;
         }
-        if !root.duck-steering && !root.duck-insights && root.duck-inspect < 0: Rectangle {
+        if !root.duck-steering && !root.duck-insights && !root.duck-runs-open && root.duck-inspect < 0: Rectangle {
             x: parent.stats-x; y: parent.stats-y; width: parent.stats-width; height: parent.bottom - self.y;
             Rectangle {
                 x: 0px; y: 0px; width: root.duck-wide ? (parent.width - 12px) / 2 : parent.width;
@@ -3804,7 +3830,7 @@ export component MainWindow inherits Window {
                 }
             }
         }
-        if !root.duck-steering && !root.duck-insights && root.duck-inspect >= 0: DuckBrainPanel {
+        if !root.duck-steering && !root.duck-insights && !root.duck-runs-open && root.duck-inspect >= 0: DuckBrainPanel {
             x: parent.stats-x; y: parent.stats-y; width: parent.stats-width; height: parent.bottom - self.y;
             identity: root.duck-compare ? (root.duck-inspect == 0 ? root.duck-left-heading : root.duck-right-heading) : root.duck-inspect == 0 ? "Latest" : "Best";
             action: ["Move","Jump","Run","Dive"][root.duck-action];
@@ -3817,7 +3843,7 @@ export component MainWindow inherits Window {
             scrub(f) => { root.duck-scrub(f); }
             brain-action(cmd) => { root.training-command(cmd); }
         }
-        if root.duck-insights && !root.duck-steering: DuckInsightsPanel {
+        if root.duck-insights && !root.duck-steering && !root.duck-runs-open: DuckInsightsPanel {
             x: parent.work-x; y: parent.top; width: root.duck-work-width; height: parent.bottom - parent.top;
             loading: root.duck-insights-loading;
             status: root.duck-insights-status;
@@ -3842,6 +3868,30 @@ export component MainWindow inherits Window {
             watch(idx) => { root.duck-insights-watch(idx); }
             close => { root.training-command("training.duck.insights"); }
         }
+        if root.duck-runs-open && !root.duck-steering && !root.duck-insights: DuckRunsPanel {
+            x: parent.work-x; y: parent.top; width: root.duck-work-width; height: parent.bottom - parent.top;
+            host-label: root.duck-runs-host;
+            summary-line: root.duck-runs-summary;
+            status-text: root.duck-runs-status;
+            error-text: root.duck-runs-error;
+            compare-a-label: root.duck-runs-compare-a;
+            cards: root.duck-runs-cards;
+            race-metric-label: root.duck-runs-race-metric;
+            race-y-top: root.duck-runs-race-y-top;
+            race-range-label: root.duck-runs-race-range;
+            race-empty-text: root.duck-runs-race-empty;
+            race-plot: root.duck-runs-race-plot;
+            race-legend: root.duck-runs-race-legend;
+            focus-index: root.training-focus;
+            toggle-metric => { root.training-command("training.duck.runs.metric"); }
+            clear-race => { root.training-command("training.duck.runs.race_reset"); }
+            open-run(idx) => { root.duck-runs-open-index(idx); }
+            toggle-race(idx) => { root.duck-runs-toggle-race(idx); }
+            pick-compare(idx) => { root.duck-runs-pick-compare(idx); }
+            clear-compare => { root.training-command("training.duck.runs.clear_compare"); }
+            race-plot-resized(w, h) => { root.duck-runs-race-plot-resized(w, h); }
+            close => { root.training-command("training.duck.runs"); }
+        }
         if root.duck-steering: Rectangle {
             x: parent.work-x; y: parent.top; width: root.duck-work-width; height: parent.bottom - parent.top;
             Text { x: 0px; y: 0px; width: parent.width; height: 29px; text: "Generation settings"; color: white; font-weight: 700; font-size: 21px; }
@@ -3859,7 +3909,7 @@ export component MainWindow inherits Window {
         Text {
             x: parent.work-x; y: parent.bottom + 2px; width: root.duck-work-width; height: root.duck-wide ? 24px : 18px;
             text: root.training-error != "" ? root.training-error
-                : (root.duck-steering || root.duck-insights) ? ""
+                : (root.duck-steering || root.duck-insights || root.duck-runs-open) ? ""
                 : root.duck-compare-banner != "" ? root.duck-compare-banner
                 : root.duck-inspect >= 0 ? "" : root.duck-edit-status;
             color: root.training-error == "" ? #b2c6ce : #ffb8a7; font-size: 12px; vertical-alignment: center; overflow: elide;

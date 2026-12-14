@@ -59,6 +59,9 @@ pub(super) enum Command {
         /// Root directory where managed runs (`run-*`) and `last-run` are stored.
         #[arg(long)]
         root: PathBuf,
+        /// Additional run directories or parent folders to expose alongside the managed run.
+        #[arg(long = "watch-dir")]
+        watch_dirs: Vec<PathBuf>,
         /// TCP listen address (`host:port`, default `0.0.0.0:7878`).
         #[arg(long, default_value = "0.0.0.0:7878")]
         bind: String,
@@ -433,6 +436,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Serve {
             root,
+            watch_dirs,
             bind,
             name,
             advertise,
@@ -463,6 +467,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             };
             let server = ManagedServer::start(ManagedServeOptions {
                 root: root.clone(),
+                watch_dirs,
                 serve: ServeOptions {
                     bind: bind_addr,
                     host_name: name,
@@ -735,6 +740,10 @@ mod tests {
             "serve",
             "--root",
             "/var/lib/spacewars-trainer/duck-clock",
+            "--watch-dir",
+            "/tmp/ablation-a",
+            "--watch-dir",
+            "/tmp/ablation-b",
             "--bind",
             "0.0.0.0:7878",
             "--name",
@@ -746,6 +755,7 @@ mod tests {
         .unwrap();
         let Some(Command::Serve {
             root,
+            watch_dirs,
             bind,
             name,
             advertise,
@@ -758,6 +768,13 @@ mod tests {
             panic!("serve");
         };
         assert_eq!(root, PathBuf::from("/var/lib/spacewars-trainer/duck-clock"));
+        assert_eq!(
+            watch_dirs,
+            vec![
+                PathBuf::from("/tmp/ablation-a"),
+                PathBuf::from("/tmp/ablation-b")
+            ]
+        );
         assert_eq!(bind, "0.0.0.0:7878");
         assert_eq!(name.as_deref(), Some("framework"));
         assert!(advertise);

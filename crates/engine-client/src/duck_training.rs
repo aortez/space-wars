@@ -9,6 +9,7 @@ mod playback;
 mod plot;
 mod remote_session;
 mod remotes;
+mod runs_dashboard;
 
 use crate::{DuckLegendItem, DuckMixMarker, DuckScoreTerm, MainWindow, TrainingPoint};
 use backend::RunSource;
@@ -27,6 +28,7 @@ use owner::{Command, Event};
 use playback::Playback;
 use remote_session::{RemoteSession, field_to_edit_patch, map_remote_state};
 use remotes::RemoteRegistry;
+use runs_dashboard::{DashboardBackend, LoadedRunPair, RunsDashboardState, short_label};
 use slint::{ModelRc, VecModel};
 use spacewars_ai::c3::C3Genome;
 use std::{
@@ -92,6 +94,7 @@ pub(super) struct Client {
     view: Rc<RefCell<View>>,
     /// The plot's logical size. A resize can arrive while the view is busy.
     plot_size: Rc<Cell<(f32, f32)>>,
+    race_plot_size: Rc<Cell<(f32, f32)>>,
     #[cfg(test)]
     cases_per_generation: Option<usize>,
 }
@@ -100,19 +103,24 @@ pub(super) fn install(root: PathBuf, restore: bool, browse_lan: bool) -> std::io
     let (sender, commands) = mpsc::channel();
     let (events, receiver) = mpsc::channel();
     let owner_root = root.join("duck-clock");
+    let local_root = owner_root.clone();
     let thread = thread::Builder::new()
         .name("clock-training".into())
         .stack_size(16 * 1024 * 1024)
         .spawn(move || owner::serve(owner_root, commands, events, restore))?;
     let plot_size = Rc::new(Cell::new((0., 0.)));
+    let race_plot_size = Rc::new(Cell::new((0., 0.)));
     let client = Client {
         sender,
         view: Rc::new(RefCell::new(View::new(
             receiver,
             plot_size.clone(),
+            race_plot_size.clone(),
+            local_root,
             RemoteRegistry::load(&root, browse_lan),
         ))),
         plot_size,
+        race_plot_size,
         #[cfg(test)]
         cases_per_generation: None,
     };
@@ -298,8 +306,10 @@ impl CompareMode {
 
 struct View {
     events: Receiver<Event>,
+    local_root: PathBuf,
     remotes: RemoteRegistry,
     remote: Option<RemoteSession>,
+    runs_dash: RunsDashboardState,
     selected: bool,
     id: String,
     source: Option<RunSource>,
@@ -367,6 +377,43 @@ impl Client {
         }
     }
 
+    pub(super) fn resize_runs_plot(&self, w: &MainWindow, width: f32, height: f32) {
+        self.race_plot_size.set((width, height));
+        if let Ok(mut view) = self.view.try_borrow_mut() {
+            view.runs_dash.resize_race_plot(w, width, height);
+        }
+    }
+
+    pub(super) fn runs_open_index(&self, w: &MainWindow, index: i32) -> Result<(), String> {
+        if index < 0 {
+            return Ok(());
+        }
+        let mut view = self.view.borrow_mut();
+        view.open_run_at(w, index as usize)?;
+        view.publish(w);
+        Ok(())
+    }
+
+    pub(super) fn runs_toggle_race(&self, w: &MainWindow, index: i32) {
+        if index < 0 {
+            return;
+        }
+        let mut view = self.view.borrow_mut();
+        view.runs_dash.toggle_race_at(index as usize);
+        let backend = view.dashboard_backend();
+        let _ = view.runs_dash.poll(w, backend);
+    }
+
+    pub(super) fn runs_pick_compare(&self, w: &MainWindow, index: i32) {
+        if index < 0 {
+            return;
+        }
+        let mut view = self.view.borrow_mut();
+        let backend = view.dashboard_backend();
+        view.runs_dash.pick_compare_at(index as usize, backend);
+        view.runs_dash.publish(w);
+    }
+
     pub(super) fn scrub(&self, w: &MainWindow, fraction: f32) {
         if let Ok(mut view) = self.view.try_borrow_mut() {
             view.scrub(w, fraction);
@@ -414,6 +461,8 @@ impl Client {
         let session = RemoteSession::connect(saved.address.clone(), saved.name.clone(), read_only);
         let handle = session.handle.clone();
         view.reset(w, TrainerConfig::curriculum_2d());
+        view.runs_dash.reset_for_host(saved.name.clone());
+        view.runs_dash.publish_counts(w);
         view.source = Some(RunSource::Remote(handle));
         view.remote = Some(session);
         view.state = State::Connecting;
@@ -432,6 +481,8 @@ impl Client {
         }
         view.selected = false;
         view.source = None;
+        view.runs_dash.reset_for_host("Local".into());
+        view.runs_dash.publish_counts(w);
         view.stop_armed_until = None;
         w.set_duck_stop_armed(false);
         w.set_duck_job(false);
@@ -522,6 +573,25 @@ impl Client {
             }
             if view.insights.poll() {
                 view.insights.publish(w);
+            }
+            if view.remote.is_none() {
+                let active_dir = view
+                    .source
+                    .as_ref()
+                    .and_then(RunSource::local_dir)
+                    .map(PathBuf::from);
+                let local_state = local_state_to_remote(view.state);
+                let root = view.local_root.clone();
+                view.runs_dash.scan_local_if_due(
+                    &root,
+                    active_dir.as_deref(),
+                    Some(local_state),
+                    false,
+                );
+            }
+            let dash_backend = view.dashboard_backend();
+            if let Some(pair) = view.runs_dash.poll(w, dash_backend) {
+                view.launch_run_pair_compare(w, pair);
             }
             let _ = view.poll_challenge_case();
             view.worker_status(w);
@@ -622,6 +692,7 @@ impl Client {
                 view.insights.open = false;
                 view.insights.publish(w);
             }
+            view.close_runs_dash(w);
             let index = usize::from(id.ends_with(".best"));
             if view.compare.is_none()
                 && w.get_training_preview_mode() != index as i32 + 1
@@ -644,6 +715,7 @@ impl Client {
                 view.insights.open = false;
                 view.insights.publish(w);
             }
+            view.close_runs_dash(w);
             view.brain_command(w, id)?;
             view.play(w);
             return Ok(());
@@ -707,6 +779,7 @@ impl Client {
             }
             "training.duck.insights" => {
                 view.close_inspector(w);
+                view.close_runs_dash(w);
                 w.set_duck_steering(false);
                 view.insights.open = !view.insights.open;
                 if view.insights.open {
@@ -775,8 +848,87 @@ impl Client {
                     view.error.clear();
                 }
             }
+            "training.duck.runs" => {
+                view.close_inspector(w);
+                w.set_duck_steering(false);
+                if view.insights.open {
+                    view.insights.open = false;
+                    view.insights.publish(w);
+                }
+                let next_open = !view.runs_dash.open;
+                if next_open && view.remote.is_none() {
+                    let active_dir = view
+                        .source
+                        .as_ref()
+                        .and_then(RunSource::local_dir)
+                        .map(PathBuf::from);
+                    let root = view.local_root.clone();
+                    let local_state = local_state_to_remote(view.state);
+                    view.runs_dash.scan_local_if_due(
+                        &root,
+                        active_dir.as_deref(),
+                        Some(local_state),
+                        true,
+                    );
+                }
+                view.runs_dash.set_open(next_open);
+                if next_open {
+                    let backend = view.dashboard_backend();
+                    let _ = view.runs_dash.poll(w, backend);
+                    w.set_training_focus(43);
+                } else {
+                    view.runs_dash.publish_counts(w);
+                    w.set_training_focus(if w.get_training_preview_mode() == 2 {
+                        5
+                    } else {
+                        4
+                    });
+                }
+            }
+            "training.duck.runs.metric" => {
+                view.runs_dash.cycle_metric();
+                view.runs_dash.publish(w);
+            }
+            "training.duck.runs.race_reset" => {
+                view.runs_dash.toggle_or_fill_race();
+                let backend = view.dashboard_backend();
+                let _ = view.runs_dash.poll(w, backend);
+            }
+            "training.duck.runs.clear_compare" => {
+                view.runs_dash.clear_compare();
+                view.runs_dash.publish(w);
+            }
+            id if id.starts_with("training.duck.runs.open.") => {
+                if let Some(idx) = id
+                    .strip_prefix("training.duck.runs.open.")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    view.open_run_at(w, idx)?;
+                }
+            }
+            id if id.starts_with("training.duck.runs.race.") => {
+                if let Some(idx) = id
+                    .strip_prefix("training.duck.runs.race.")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    view.runs_dash.toggle_race_at(idx);
+                    let backend = view.dashboard_backend();
+                    let _ = view.runs_dash.poll(w, backend);
+                }
+            }
+            id if id.starts_with("training.duck.runs.compare.") => {
+                if let Some(idx) = id
+                    .strip_prefix("training.duck.runs.compare.")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    let backend = view.dashboard_backend();
+                    view.runs_dash.pick_compare_at(idx, backend);
+                    view.runs_dash.publish(w);
+                }
+            }
             "training.duck.steer" => {
                 view.close_inspector(w);
+                view.close_runs_dash(w);
                 if view.insights.open {
                     view.insights.open = false;
                     view.insights.publish(w);
@@ -899,13 +1051,17 @@ impl View {
     fn new(
         events: Receiver<Event>,
         plot_size: Rc<Cell<(f32, f32)>>,
+        race_plot_size: Rc<Cell<(f32, f32)>>,
+        local_root: PathBuf,
         remotes: RemoteRegistry,
     ) -> Self {
         Self {
             plot_size,
             events,
+            local_root,
             remotes,
             remote: None,
+            runs_dash: RunsDashboardState::new(race_plot_size),
             selected: false,
             id: String::new(),
             source: None,
@@ -1489,7 +1645,10 @@ impl View {
             }
             RemoteEvent::Runs(runs) => {
                 if let Some(remote) = &mut self.remote {
-                    remote.available_runs = runs;
+                    let host = remote.host_name.clone();
+                    remote.available_runs = runs.clone();
+                    self.runs_dash.set_remote_runs(&host, runs);
+                    self.runs_dash.publish_counts(w);
                 }
             }
             RemoteEvent::Disconnected(reason) => {
@@ -1979,6 +2138,106 @@ impl View {
         }
     }
 
+    fn dashboard_backend(&self) -> DashboardBackend {
+        match &self.remote {
+            Some(remote) => DashboardBackend::Remote(remote.handle.clone()),
+            None => DashboardBackend::Local,
+        }
+    }
+
+    fn close_runs_dash(&mut self, w: &MainWindow) {
+        if self.runs_dash.open {
+            self.runs_dash.set_open(false);
+            self.runs_dash.publish_counts(w);
+        }
+    }
+
+    fn open_run_at(&mut self, w: &MainWindow, index: usize) -> Result<(), String> {
+        let Some(name) = self.runs_dash.run_name_at(index).map(str::to_string) else {
+            return Ok(());
+        };
+        if let Some(remote) = &self.remote {
+            remote.handle.select_run(name)?;
+            self.close_runs_dash(w);
+            w.set_training_focus(if w.get_training_preview_mode() == 2 {
+                5
+            } else {
+                4
+            });
+            self.error.clear();
+            return Ok(());
+        }
+        let Some(dir) = self.runs_dash.local_dir_for(&name).map(PathBuf::from) else {
+            return Err(format!("Local run '{name}' directory not found"));
+        };
+        let already_active = self
+            .source
+            .as_ref()
+            .and_then(RunSource::local_dir)
+            .is_some_and(|cur| {
+                let ca = std::fs::canonicalize(cur).unwrap_or_else(|_| cur.to_path_buf());
+                let cb = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+                ca == cb
+            });
+        if already_active {
+            self.close_runs_dash(w);
+            w.set_training_focus(if w.get_training_preview_mode() == 2 {
+                5
+            } else {
+                4
+            });
+            return Ok(());
+        }
+        let (record, history) = Trainer::read_replay(&dir, None)?;
+        self.close_runs_dash(w);
+        self.reset(w, record.config.clone());
+        self.source = Some(RunSource::Local(dir));
+        self.set_history(history);
+        self.event(w, Event::Finished(Box::new(record)));
+        self.state = State::Watching;
+        w.set_training_preview_mode(2);
+        w.set_training_focus(5);
+        Ok(())
+    }
+
+    fn launch_run_pair_compare(&mut self, w: &MainWindow, pair: LoadedRunPair) {
+        self.close_runs_dash(w);
+        if self.insights.open {
+            self.insights.open = false;
+            self.insights.publish(w);
+        }
+        w.set_duck_steering(false);
+        if let Some(existing) = self.compare.take() {
+            let (return_mode, original) = existing.into_restore();
+            w.set_training_preview_mode(return_mode);
+            self.playing = original;
+        }
+        let return_mode = w.get_training_preview_mode();
+        let left_short = short_label(&pair.a_name);
+        let right_short = short_label(&pair.b_name);
+        self.compare = Some(CompareMode::ArchetypePair {
+            left_heading: format!("{left_short} G{}", pair.a_gen),
+            left_label: pair.a_name,
+            left_gen: pair.a_gen,
+            left_genome: pair.a_genome,
+            right_heading: format!("{right_short} G{}", pair.b_gen),
+            right_label: pair.b_name,
+            right_gen: pair.b_gen,
+            right_genome: pair.b_genome,
+            case: pair.case,
+            return_mode,
+            original: std::mem::take(&mut self.playing),
+        });
+        self.paired_nav = None;
+        self.fraction = 0.;
+        self.previous = Instant::now();
+        w.set_training_preview_mode(1);
+        w.set_training_focus(4);
+        self.sync_compare_properties(w);
+        self.play(w);
+        self.publish(w);
+    }
+
     fn publish_system(&mut self, w: &MainWindow, s: &WorkerSnapshot) {
         let target_pct = match s.config {
             WorkerConfig::Auto {
@@ -2033,6 +2292,19 @@ impl View {
             w.set_duck_system_health_label(health_label.into());
             w.set_duck_system_badge(badge.into());
         }
+    }
+}
+
+fn local_state_to_remote(state: State) -> RemoteRunState {
+    match state {
+        State::Starting | State::Running => RemoteRunState::Running,
+        State::Pausing => RemoteRunState::Pausing,
+        State::Paused => RemoteRunState::Paused,
+        State::Stopping => RemoteRunState::Stopping,
+        State::Stopped | State::Watching => RemoteRunState::Stopped,
+        State::Completed => RemoteRunState::Completed,
+        State::Failed => RemoteRunState::Failed,
+        State::Connecting | State::Reconnecting | State::RemoteIdle => RemoteRunState::Idle,
     }
 }
 
@@ -2728,6 +3000,8 @@ mod tests {
         let view = View::new(
             rx,
             Rc::new(Cell::new((0., 0.))),
+            Rc::new(Cell::new((0., 0.))),
+            PathBuf::from("/nonexistent-test-dir/duck-clock"),
             RemoteRegistry::load(std::path::Path::new("/nonexistent-test-dir"), false),
         );
         (w, view)

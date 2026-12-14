@@ -694,9 +694,11 @@ The server owns the run directory, rolls forward by deleting runs from older
 builds on startup, restores `last-run` (or starts a fresh 2D curriculum run with
 `--auto-start`), advertises `_spacewars-trainer._tcp` over Avahi mDNS when
 available, and streams structured telemetry, host CPU/thermal health, replays,
-and content-addressed genomes over a length-prefixed JSON TCP protocol. Multiple
-heads can attach simultaneously; closing or switching away from a head detaches
-without interrupting training.
+and content-addressed genomes over a length-prefixed JSON TCP protocol. Pass
+repeatable `--watch-dir <PATH>` flags to expose additional live or archived run
+directories alongside the managed run. Multiple heads can attach simultaneously
+and independently select different runs without affecting one another; closing
+or switching away from a head detaches without interrupting training.
 
 Ad-hoc CLI experiments can expose the same live protocol by passing
 `--serve [ADDR]` to `engine-agent train` or `engine-agent resume`.
@@ -709,11 +711,24 @@ directory or a parent folder of runs:
 engine-agent watch ~/phase1-ablation-20261213 --bind 0.0.0.0:7878 --name experiments
 ```
 
-`watch` probes `worker.lock` and `checkpoint.json` non-invasively, tails newly
-completed generations from running background trainers in real time, lets heads
-switch between multiple discovered live and saved runs from the header's run
-selector, and supports next-generation Steer edits on live background runs via
-the cross-process edit mailbox (unless started with `--read-only`).
+`watch` and `serve --watch-dir` share a cached run catalog that probes
+`worker.lock` and `checkpoint.json` non-invasively, tails newly completed
+generations from running background trainers in real time, and supports
+next-generation Steer edits on live background runs via the cross-process edit
+mailbox (unless started with `--read-only`).
+
+When two or more runs are available (on a remote server or in local storage),
+the Training screen's left rail reveals the **Runs Dashboard** (`Runs (N)`):
+
+- **Run Cards** show live/completed status, generation progress, throughput,
+  config/tier tags, validated champion exits, recent behavior rates, and a
+  compact progress sparkline, with one-click **Open**.
+- **Overlay Race Chart** plots up to 4 selected runs together on a shared
+  generation X-axis across **Progress**, **Champ %**, **Pop %**, **Fall %**,
+  and **Run %** without switching the active replay stream.
+- **Run A vs Run B Compare** picks any two runs' champions (`Cmp` → `Vs A`)
+  and plays them side by side on the exact same course with full Brain
+  inspection and timeline scrubbing.
 
 Attach from any workstation, laptop, or Pi kiosk either by picking a discovered
 or saved host in the Training screen's host selector (bookmarks persist in

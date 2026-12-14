@@ -3,10 +3,11 @@
 
 use super::wire::{
     ClientMsg, EditPatch, PROTOCOL_VERSION, RemoteEditOutcome, RemoteRunState, ResponsePayload,
-    ServerCapabilities, ServerMsg, WatchableRun, encode_frame, read_message,
+    RunCardSummary, ServerCapabilities, ServerMsg, encode_frame, read_message,
 };
 use crate::{
     duck_analysis::{ANALYSIS_CANCELLED, AnalysisConfig, AnalyzedRunBundle},
+    duck_recipe::DuckCase,
     trainer::{
         Champion, EditOutcome, Generation, GenerationSummary, Replay, Trainer, TrainerConfig,
         TrainerContract,
@@ -87,7 +88,7 @@ pub enum RemoteEvent {
     },
     GenerationFinished(Box<Generation>),
     PendingChanged(Option<(TrainerConfig, u32)>),
-    Runs(Vec<WatchableRun>),
+    Runs(Vec<RunCardSummary>),
     Disconnected(String),
 }
 
@@ -353,6 +354,61 @@ impl RemoteHandle {
             ResponsePayload::Ok => Ok(()),
             ResponsePayload::Error { message } => Err(message),
             other => Err(format!("Unexpected SelectRun response: {other:?}")),
+        }
+    }
+
+    /// Statelessly fetches the full generation history for any run in the
+    /// server's catalog without changing this client's active stream.
+    pub fn get_run_history(&self, run_name: &str) -> Result<Vec<GenerationSummary>, String> {
+        let name = run_name.to_string();
+        match self.shared.rpc(
+            |request_id| ClientMsg::GetRunHistory {
+                request_id,
+                run_name: name,
+            },
+            RPC_TIMEOUT,
+        )? {
+            ResponsePayload::RunHistory { history, .. } => Ok(history),
+            ResponsePayload::Error { message } => Err(message),
+            other => Err(format!("Unexpected GetRunHistory response: {other:?}")),
+        }
+    }
+
+    /// Statelessly fetches the latest champion genome and a representative
+    /// course case for any run in the server's catalog.
+    pub fn get_run_champion(
+        &self,
+        run_name: &str,
+    ) -> Result<(u32, Arc<C3Genome>, Option<DuckCase>), String> {
+        let name = run_name.to_string();
+        match self.shared.rpc(
+            |request_id| ClientMsg::GetRunChampion {
+                request_id,
+                run_name: name,
+            },
+            RPC_TIMEOUT,
+        )? {
+            ResponsePayload::RunChampion {
+                generation,
+                genome_id,
+                genome_json,
+                sample_case,
+                ..
+            } => {
+                let genome = C3Genome::from_json(genome_json.as_bytes())
+                    .map_err(|e| format!("Invalid remote genome {genome_id}: {e}"))?;
+                if genome.id() != genome_id {
+                    return Err(format!(
+                        "Remote genome content ID mismatch: expected {genome_id}, got {}",
+                        genome.id()
+                    ));
+                }
+                let arc = Arc::new(genome);
+                self.shared.cache_genome(genome_id, Arc::clone(&arc));
+                Ok((generation, arc, sample_case))
+            }
+            ResponsePayload::Error { message } => Err(message),
+            other => Err(format!("Unexpected GetRunChampion response: {other:?}")),
         }
     }
 
