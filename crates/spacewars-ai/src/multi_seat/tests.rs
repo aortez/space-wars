@@ -424,7 +424,7 @@ fn eliminated_multi_seat_bot_stops_acting_while_survivors_continue() {
     eval.observe(&o2, bots[2].telemetry());
 
     // Seats 0 and 1 still see an active match (against each other) and keep evaluating.
-    for seat in 0..2 {
+    for (seat, bot) in bots.iter_mut().enumerate().take(2) {
         let mut o = state.mission_observation(seat, None);
         o.match_context.as_mut().unwrap().seats.as_mut().unwrap()[2].alive = false;
         o.opponents.retain(|op| op.owner != PlayerId::PLAYER_3);
@@ -434,10 +434,10 @@ fn eliminated_multi_seat_bot_stops_acting_while_survivors_continue() {
             .retain(|t| t.owner != PlayerId::PLAYER_3);
         let actor = PlayerId::from_index(seat).unwrap();
         assert!(!match_unavailable(o.match_context.as_ref().unwrap(), actor));
-        let _ = bots[seat].intent_with_evaluation(&o, &eval);
-        assert!(bots[seat].telemetry().rival.is_some());
-        assert_ne!(bots[seat].telemetry().rival, Some(PlayerId::PLAYER_3));
-        eval.observe(&o, bots[seat].telemetry());
+        let _ = bot.intent_with_evaluation(&o, &eval);
+        assert!(bot.telemetry().rival.is_some());
+        assert_ne!(bot.telemetry().rival, Some(PlayerId::PLAYER_3));
+        eval.observe(&o, bot.telemetry());
     }
     for step in 1..=8 {
         eval.advance(state.tick() + step, DEFAULT_WORK);
