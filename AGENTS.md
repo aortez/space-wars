@@ -65,19 +65,26 @@ or propose compatibility, migration or carry-over code for training data from
 an earlier build. When a change makes saved training unusable, delete it. The
 Clock duck trainer deletes the runs that another build wrote.
 
-## Training runs on Garden
+## Training runs off the workstation
 
-Train on `garden`, the machine with its own display, and not on the
+Train on `framework`, the dedicated headless training host, and not on the
 development workstation, which other work keeps busy.
 
-- A long run goes through the app, so the owner can watch it on Garden's
-  screen. Build the tree there, install it and restart `spacewars-x11`.
-  Auto-start's Clock training then starts a run, or resumes the one that this
-  build wrote.
+- Long runs run headlessly on `framework` under `spacewars-trainer.service`
+  (`engine-agent serve --auto-start` inside a cgroup v2 slice whose `cpu.max`
+  quota the trainer polls dynamically). Build `+1.89.0` with
+  `deploy/build-garden.sh` and deploy to `framework` rather than training on
+  the workstation.
+  [Headless remote training host](docs/design/general-trainer.md#headless-remote-training-host)
+  describes the server, worker scaling and watch modes.
+- `garden` acts as the live display head: `spacewars-x11.service` opens
+  `engine-client` attached to `framework.local:7878` via
+  `SPACEWARS_TRAINING_REMOTE`, with local Clock auto-start disabled.
   [Training on a machine with its own display](docs/design/general-trainer.md#training-on-a-machine-with-its-own-display)
-  has the service, the build command and the toolchain.
-- A comparison of several builds or settings runs with `engine-agent` on
-  Garden's command line, because the app shows one run at a time. Say that
-  the screen will not show it, and give it few workers: the app's run gives
-  up its own workers to other load.
-- The workstation builds, runs the tests and plays single visits.
+  has the X11 service, session wrapper and local build steps.
+- A comparison of several builds or settings runs with `engine-agent` on the
+  command line (`--watch-dir` or `engine-agent watch` lets heads inspect and
+  overlay-race those runs alongside a live session). On a host also running
+  another trainer, give the extra job few workers.
+- The workstation builds, runs the tests, plays single visits and attaches
+  remote heads (`engine-client --training-remote framework.local:7878`).

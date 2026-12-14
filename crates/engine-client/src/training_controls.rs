@@ -37,12 +37,18 @@ pub(crate) fn autostart_clock(window: &MainWindow) {
     window.invoke_training_command("training.start".into());
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct RemoteStartup {
+    pub address: String,
+    pub read_only: bool,
+}
+
 #[cfg(test)]
 pub(crate) fn install(
     window: &MainWindow,
     root: PathBuf,
 ) -> Result<Training, engine_agent::evolution::EvolutionError> {
-    install_inner(window, root, None, None)
+    install_inner(window, root, None, None, None)
 }
 
 #[cfg(test)]
@@ -51,7 +57,16 @@ pub(crate) fn install_with_duck_cases(
     root: PathBuf,
     cases_per_generation: usize,
 ) -> Result<Training, engine_agent::evolution::EvolutionError> {
-    install_inner(window, root, None, Some(cases_per_generation))
+    install_inner(window, root, None, None, Some(cases_per_generation))
+}
+
+#[cfg(test)]
+pub(crate) fn install_with_remote(
+    window: &MainWindow,
+    root: PathBuf,
+    remote: RemoteStartup,
+) -> Result<Training, engine_agent::evolution::EvolutionError> {
+    install_inner(window, root, None, Some(remote), None)
 }
 
 pub(crate) fn install_with_replay(
@@ -62,14 +77,15 @@ pub(crate) fn install_with_replay(
         engine_agent::trainer::Generation,
         Vec<engine_agent::trainer::GenerationSummary>,
     )>,
+    remote: Option<RemoteStartup>,
 ) -> Result<Training, engine_agent::evolution::EvolutionError> {
     #[cfg(test)]
     {
-        install_inner(window, root, archive, None)
+        install_inner(window, root, archive, remote, None)
     }
     #[cfg(not(test))]
     {
-        install_inner(window, root, archive)
+        install_inner(window, root, archive, remote)
     }
 }
 
@@ -81,12 +97,14 @@ fn install_inner(
         engine_agent::trainer::Generation,
         Vec<engine_agent::trainer::GenerationSummary>,
     )>,
+    remote: Option<RemoteStartup>,
     #[cfg(test)] duck_cases: Option<usize>,
 ) -> Result<Training, engine_agent::evolution::EvolutionError> {
     let manager = TrainingManager::new(root.clone())?;
+    let restore_local = archive.is_none() && remote.is_none();
     #[cfg(test)]
     let duck = {
-        let mut duck = crate::duck_training::install(root.clone(), archive.is_none())
+        let mut duck = crate::duck_training::install(root.clone(), restore_local, false)
             .map_err(|e| engine_agent::evolution::EvolutionError(e.to_string()))?;
         if let Some(cases) = duck_cases {
             duck.client.set_cases_per_generation(cases);
@@ -94,7 +112,7 @@ fn install_inner(
         duck
     };
     #[cfg(not(test))]
-    let duck = crate::duck_training::install(root.clone(), archive.is_none())
+    let duck = crate::duck_training::install(root.clone(), restore_local, true)
         .map_err(|e| engine_agent::evolution::EvolutionError(e.to_string()))?;
     let history = crate::training_history::install(window, root)
         .map_err(|e| engine_agent::evolution::EvolutionError(e.to_string()))?;
@@ -139,6 +157,36 @@ fn install_inner(
         }
     });
     let weak = window.as_weak();
+    let duck_runs_plot = duck.client.clone();
+    window.on_duck_runs_race_plot_resized(move |width, height| {
+        if let Some(window) = weak.upgrade() {
+            duck_runs_plot.resize_runs_plot(&window, width, height);
+        }
+    });
+    let weak = window.as_weak();
+    let duck_runs_open = duck.client.clone();
+    window.on_duck_runs_open_index(move |index| {
+        if let Some(window) = weak.upgrade()
+            && let Err(error) = duck_runs_open.runs_open_index(&window, index)
+        {
+            window.set_training_error(error.into());
+        }
+    });
+    let weak = window.as_weak();
+    let duck_runs_race = duck.client.clone();
+    window.on_duck_runs_toggle_race(move |index| {
+        if let Some(window) = weak.upgrade() {
+            duck_runs_race.runs_toggle_race(&window, index);
+        }
+    });
+    let weak = window.as_weak();
+    let duck_runs_cmp = duck.client.clone();
+    window.on_duck_runs_pick_compare(move |index| {
+        if let Some(window) = weak.upgrade() {
+            duck_runs_cmp.runs_pick_compare(&window, index);
+        }
+    });
+    let weak = window.as_weak();
     let commands = control.clone();
     let duck_commands = duck.client.clone();
     window.on_training_command(move |id| {
@@ -154,11 +202,22 @@ fn install_inner(
         }
         let is_duck_view =
             window.get_duck_job() && !window.get_training_setup() && !window.get_training_history();
-        // Back from Steer or Insights returns to the replays, as the Back key does.
+        if matches!(id.as_str(), "training.host.next" | "training.host.previous") {
+            let direction = if id.ends_with("previous") { -1 } else { 1 };
+            if let Err(error) = duck_commands.cycle_host(&window, direction) {
+                window.set_training_error(error.into());
+            } else {
+                publish_setup(&window);
+            }
+            return;
+        }
+        // Back from Steer, Insights, or Runs Dashboard returns to the replays, as the Back key does.
         let id = if is_duck_view && window.get_duck_steering() && id == "training.back" {
             "training.duck.steer".into()
         } else if is_duck_view && window.get_duck_insights() && id == "training.back" {
             "training.duck.insights".into()
+        } else if is_duck_view && window.get_duck_runs_open() && id == "training.back" {
+            "training.duck.runs".into()
         } else {
             id
         };
@@ -204,6 +263,11 @@ fn install_inner(
             }
             "training.new" => {
                 duck_commands.disarm_stop(&window);
+                if duck_commands.is_remote() {
+                    window.set_training_recipe(crate::duck_training::RECIPE);
+                    window.set_training_population(DUCK_POPULATION);
+                    window.set_training_generations(9999);
+                }
                 window.set_training_setup(true);
                 window.set_training_focus(0);
                 publish_setup(&window);
@@ -268,6 +332,13 @@ fn install_inner(
     if let Some((directory, record, history)) = archive {
         window.invoke_training_open();
         duck.client.watch(window, directory, record, history);
+    } else if let Some(remote_cfg) = remote {
+        window.invoke_training_open();
+        duck.client
+            .attach_remote(window, &remote_cfg.address, remote_cfg.read_only)
+            .map_err(engine_agent::evolution::EvolutionError)?;
+    } else {
+        duck.client.sync_host_picker(window);
     }
     Ok(Training {
         _timer: timer,
@@ -279,6 +350,11 @@ fn install_inner(
 }
 
 pub(crate) fn worker_options() -> Vec<WorkerConfig> {
+    worker_options_for(available_workers())
+}
+
+pub(crate) fn worker_options_for(capacity: usize) -> Vec<WorkerConfig> {
+    let capacity = capacity.max(1);
     let mut options: Vec<_> = [50, 75, 90]
         .into_iter()
         .map(|target_cpu_percent| WorkerConfig::Auto {
@@ -286,7 +362,6 @@ pub(crate) fn worker_options() -> Vec<WorkerConfig> {
             max_workers: 0,
         })
         .collect();
-    let capacity = available_workers();
     let mut counts: Vec<_> = [1, 2, 4, 8, 16, 32, 64]
         .into_iter()
         .filter(|n| *n <= capacity)
@@ -646,6 +721,14 @@ pub(crate) fn inventory(window: &MainWindow) -> Vec<UiControl> {
         UiControl::new("training.workers.status", "Worker usage", false)
             .with_value(window.get_training_worker_status().to_string()),
     );
+    if window.get_training_host_picker_visible() {
+        for direction in ["previous", "next"] {
+            controls.push(
+                UiControl::new(format!("training.host.{direction}"), "Training host", true)
+                    .with_value(window.get_training_host_label().to_string()),
+            );
+        }
+    }
     if window.get_training_setup() {
         for (field, label, value) in [
             (
@@ -770,6 +853,7 @@ pub(crate) fn selected_id(window: &MainWindow) -> &'static str {
             7 => "training.current",
             8 => "training.history.open",
             9 => "training.workers.next",
+            10 if window.get_training_host_picker_visible() => "training.host.next",
             _ => "training.back",
         }
     } else {
@@ -785,6 +869,7 @@ pub(crate) fn selected_id(window: &MainWindow) -> &'static str {
             8 => "training.preview.follow",
             9 => "training.history.open",
             10 => "training.workers.next",
+            11 if window.get_training_host_picker_visible() => "training.host.next",
             _ => "training.back",
         }
     }
@@ -801,7 +886,9 @@ pub(crate) fn handle_action(window: &MainWindow, action: UiAction) {
     }
     let setup = window.get_training_setup();
     let current = window.get_training_focus();
-    let count = if setup { 10 } else { 11 };
+    let extra_host = i32::from(window.get_training_host_picker_visible());
+    let count = (if setup { 10 } else { 11 }) + extra_host;
+    let host_focus = if setup { 10 } else { 11 };
     let move_focus = |delta| {
         let mut next = crate::ui_navigation::moved_selection(current, count, delta);
         if setup && !window.get_training_has_job() && next == 7 {
@@ -816,6 +903,15 @@ pub(crate) fn handle_action(window: &MainWindow, action: UiAction) {
                 "training.workers.previous".into()
             } else {
                 "training.workers.next".into()
+            });
+        }
+        UiAction::Left | UiAction::Right
+            if window.get_training_host_picker_visible() && current == host_focus =>
+        {
+            window.invoke_training_command(if action == UiAction::Left {
+                "training.host.previous".into()
+            } else {
+                "training.host.next".into()
             });
         }
         UiAction::Left | UiAction::Right if setup && current < 4 => {

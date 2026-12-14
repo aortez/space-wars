@@ -23,7 +23,8 @@ mod store;
 #[cfg(test)]
 mod tests;
 
-pub use selection::{Mutation, Phase};
+pub use selection::{ArmStats, MIGRATION_INTERVAL, Mutation, MutationArm, MutationStats, Phase};
+pub use store::Contract as TrainerContract;
 
 /// Outcome of attempting to persist a generation edit under the boundary lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,10 +68,19 @@ pub struct TrainerConfig {
     /// the champion's robust median reaches >= 75% worse-door exits.
     #[serde(default)]
     pub auto_curriculum: bool,
+    /// Number of semi-isolated island demes that split the population for
+    /// breeding and selection, with periodic rotating ring migration. Clamped
+    /// at runtime so every island holds at least two genomes when possible.
+    #[serde(default = "default_islands")]
+    pub islands: usize,
 }
 
 fn default_target_cpu_percent() -> u8 {
     75
+}
+
+fn default_islands() -> usize {
+    2
 }
 
 impl Default for TrainerConfig {
@@ -86,7 +96,7 @@ impl Default for TrainerConfig {
             perturbations: 200,
             resets: 1,
             sigma: 0.05,
-            adaptive_mutation: true,
+            adaptive_mutation: false,
             tournament: 3,
             // The duck trains on Parkour, the courses with challenges. The
             // other patterns stay available to a run's mix.
@@ -101,6 +111,7 @@ impl Default for TrainerConfig {
             workers: 0,
             target_cpu_percent: default_target_cpu_percent(),
             auto_curriculum: false,
+            islands: default_islands(),
         }
     }
 }
@@ -116,12 +127,20 @@ impl TrainerConfig {
         }
     }
 
+    /// Effective island count for this population size (at least 1, and at most
+    /// `population / 2` so every island can hold a local leader and challenger).
+    pub fn effective_islands(&self) -> usize {
+        self.islands.clamp(1, (self.population / 2).max(1))
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if !(2..=256).contains(&self.population)
             || !(1..=self.population).contains(&self.tournament)
+            || !(1..=16).contains(&self.islands)
         {
             return Err(
-                "Population must be 2–256 and tournament size must fit the population".into(),
+                "Population must be 2–256, islands 1–16, and tournament size must fit the population"
+                    .into(),
             );
         }
         if !(1..=10000).contains(&self.generations)
@@ -152,16 +171,6 @@ impl TrainerConfig {
             perturbations: self.perturbations,
             resets: self.resets,
             sigma: self.sigma,
-        }
-    }
-
-    /// The mutation that breeds the next children. An adaptive run raises it
-    /// in a plateau or stuck `phase` and eases it back from `previous`.
-    fn next_mutation(&self, phase: &selection::PhaseTracker, previous: Mutation) -> Mutation {
-        if self.adaptive_mutation {
-            phase.mutation(self.mutation(), previous)
-        } else {
-            self.mutation()
         }
     }
 
@@ -286,6 +295,9 @@ pub struct GenerationSummary {
     /// Population-wide motor and outcome rates aggregated across all scored visits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub behavior: Option<GenerationBehavior>,
+    /// Island migration, champion pinning, and per-arm mutation effectiveness telemetry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mutation_stats: Option<MutationStats>,
 }
 
 /// An automatic 2D curriculum tier advance triggered at the end of a generation.
@@ -318,6 +330,18 @@ pub struct RobustCheck {
     pub fitness: Fitness,
     /// The median beat the champion's, so the leader became champion.
     pub promoted: bool,
+}
+
+/// Read-only status probe of any saved or live-running Clock duck run directory.
+#[derive(Debug, Clone)]
+pub struct WatchedRunState {
+    pub run_id: String,
+    pub config: TrainerConfig,
+    pub pending: Option<(TrainerConfig, u32)>,
+    pub completed: u32,
+    pub active_generation: Option<u32>,
+    /// True when another trainer process currently holds `worker.lock`.
+    pub is_live: bool,
 }
 
 /// One member of a run's saved breeding population, in checkpoint rank order.
@@ -562,6 +586,15 @@ impl Trainer {
         Ok(true)
     }
 
+    pub fn current_contract() -> TrainerContract {
+        TrainerContract::default()
+    }
+    pub fn run_id(&self) -> &str {
+        &self.state.run_id
+    }
+    pub fn directory(&self) -> &Path {
+        &self.dir
+    }
     pub fn completed(&self) -> u32 {
         self.state.completed
     }
@@ -617,6 +650,100 @@ impl Trainer {
     pub fn queue_edit(&mut self, config: TrainerConfig) -> Result<(), String> {
         self.pending = Some(store::submit_edit(&self.dir, config)?);
         Ok(())
+    }
+
+    /// Non-invasively probes a run directory's checkpoint, pending edit, and
+    /// live-process lock state without requiring a matching build `runtime_id`.
+    pub fn probe_run(dir: &Path) -> Result<WatchedRunState, String> {
+        let state = store::Checkpoint::load(dir)?;
+        let is_live = store::is_run_locked(dir);
+        let active_generation = is_live
+            .then(|| store::active_generation(dir, &state))
+            .flatten();
+        let pending = state
+            .edit(dir)
+            .ok()
+            .flatten()
+            .map(|e| (e.config, e.effective_generation));
+        Ok(WatchedRunState {
+            run_id: state.run_id.clone(),
+            config: state.effective_config(),
+            pending,
+            completed: state.completed,
+            active_generation,
+            is_live,
+        })
+    }
+
+    /// Reads a run's probe state, full summary history, and latest completed
+    /// generation (with its genomes held in memory), retrying briefly if a
+    /// concurrent background trainer is mid-checkpoint.
+    pub fn read_watched_state(
+        dir: &Path,
+    ) -> Result<(WatchedRunState, Vec<GenerationSummary>, Option<Generation>), String> {
+        let mut last_err = String::new();
+        for attempt in 0..3 {
+            match Self::read_watched_state_once(dir) {
+                Ok(v) => return Ok(v),
+                Err(err) => {
+                    last_err = err;
+                    if attempt < 2 {
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    }
+                }
+            }
+        }
+        Err(last_err)
+    }
+
+    fn read_watched_state_once(
+        dir: &Path,
+    ) -> Result<(WatchedRunState, Vec<GenerationSummary>, Option<Generation>), String> {
+        let state = store::Checkpoint::load(dir)?;
+        let is_live = store::is_run_locked(dir);
+        let active_generation = is_live
+            .then(|| store::active_generation(dir, &state))
+            .flatten();
+        let pending = state
+            .edit(dir)
+            .ok()
+            .flatten()
+            .map(|e| (e.config, e.effective_generation));
+        let history = state.history(dir)?;
+        let latest = match state.latest(dir)? {
+            Some(mut rec) => {
+                rec.hold_genomes(dir)?;
+                Some(rec)
+            }
+            None => None,
+        };
+        let probe = WatchedRunState {
+            run_id: state.run_id.clone(),
+            config: state.effective_config(),
+            pending,
+            completed: state.completed,
+            active_generation,
+            is_live,
+        };
+        Ok((probe, history, latest))
+    }
+
+    /// Reads only `generations.jsonl` summary history for a run directory
+    /// without locking `worker.lock` or loading replays/genomes.
+    pub fn read_history(dir: &Path) -> Result<Vec<GenerationSummary>, String> {
+        let state = store::Checkpoint::load(dir)?;
+        state.history(dir)
+    }
+
+    /// Reads the latest champion genome, its promotion generation, and a
+    /// representative course case from the run's latest replay when available.
+    pub fn read_champion_with_case(
+        dir: &Path,
+    ) -> Result<(u32, C3Genome, Option<DuckCase>), String> {
+        let state = store::Checkpoint::load(dir)?;
+        let latest = state.latest(dir)?.ok_or("No generation has finished")?;
+        let genome = Self::read_genome(dir, &latest.champion.genome)?;
+        Ok((latest.champion.generation, genome, Some(latest.best.case)))
     }
 
     /// Watch a scored run without acquiring ownership or advancing a checkpoint.
@@ -850,8 +977,10 @@ impl Trainer {
             .control()
             .configure(config.worker_config())
             .map_err(reason)?;
-        let mutation = config.next_mutation(&self.state.phase, self.state.mutation);
-        let (population, first_child) = self.breed(&config, generation, mutation)?;
+        let plan = self.breed(&config, generation)?;
+        let population = plan.population;
+        let first_child = plan.first_child;
+        let mutation = plan.effective_mutation;
         // Each course's two visits sit next to each other, left door first.
         let cases: Vec<DuckCase> = if let Some(tier) = active_tier {
             duck_recipe::curriculum_training_cases(
@@ -920,6 +1049,12 @@ impl Trainer {
             .collect();
         let ranked = selection::rank(&fitness, first_child);
         let leader = ranked[0];
+        let (leader_island, leader_arm) = if leader < first_child {
+            (selection::island_of(&plan.parent_ranges, leader), None)
+        } else {
+            let meta = &plan.children[leader - first_child];
+            (meta.island, Some(meta.arm))
+        };
         let mut phase = self.state.phase.clone();
         let mut checked = 0usize;
         let mut effective_override = self.state.champion_override;
@@ -1019,9 +1154,125 @@ impl Trainer {
                 / fitness.len() as f64)
                 .sqrt()
         });
-        let kept = selection::keep(&ranked, &fitness, &population, config.population);
-        let survivors: Vec<_> = kept.iter().map(|&i| population[i].clone()).collect();
-        let survivor_fitness: Vec<Fitness> = kept.iter().map(|&i| fitness[i]).collect();
+        let num_islands = plan.parent_ranges.len();
+        let mut survived_mask = vec![false; population.len()];
+        let mut island_survivors: Vec<Vec<(Arc<C3Genome>, Fitness)>> =
+            Vec::with_capacity(num_islands);
+        for island_idx in 0..num_islands {
+            let mut candidates: Vec<usize> = plan.parent_ranges[island_idx].clone().collect();
+            if let Some(c_range) = plan.child_ranges.get(island_idx) {
+                candidates.extend((first_child + c_range.start)..(first_child + c_range.end));
+            }
+            let target_len = plan
+                .child_ranges
+                .get(island_idx)
+                .map_or_else(|| plan.parent_ranges[island_idx].len(), |r| r.len());
+            let kept_idx =
+                selection::keep_subset(&candidates, &fitness, &population, first_child, target_len);
+            for &idx in &kept_idx {
+                survived_mask[idx] = true;
+            }
+            island_survivors.push(
+                kept_idx
+                    .into_iter()
+                    .map(|idx| (population[idx].clone(), fitness[idx]))
+                    .collect(),
+            );
+        }
+
+        // Pin the validated robust champion inside its home island so noisy
+        // single-generation draws never evict the best known policy.
+        let target_champion_island = if robust.as_ref().is_some_and(|check| check.promoted) {
+            leader_island.min(num_islands - 1)
+        } else {
+            self.state.champion_island.min(num_islands - 1)
+        };
+        let (champion_island, champion_pinned) = if let Some(isl) = island_survivors
+            .iter()
+            .position(|isl| isl.iter().any(|(g, _)| g.id() == champion.genome))
+        {
+            (isl, false)
+        } else {
+            let (champ_genome, champ_fitness) =
+                if let Some(idx) = population.iter().position(|g| g.id() == champion.genome) {
+                    (population[idx].clone(), fitness[idx])
+                } else {
+                    (
+                        Arc::new(store::load_genome(&self.dir, &champion.genome)?),
+                        champion.fitness,
+                    )
+                };
+            if let Some(slot) = island_survivors[target_champion_island].last_mut() {
+                *slot = (champ_genome, champ_fitness);
+            }
+            (target_champion_island, true)
+        };
+
+        // Periodic rotating ring migration shares island leaders without
+        // overwriting any island's local leader or the pinned champion.
+        let migrated = selection::migrate_ring(&mut island_survivors, generation, &champion.genome);
+
+        let mut survivors = Vec::with_capacity(config.population);
+        let mut survivor_fitness = Vec::with_capacity(config.population);
+        for island in island_survivors {
+            for (genome, fit) in island {
+                survivors.push(genome);
+                survivor_fitness.push(fit);
+            }
+        }
+
+        // Compute per-arm mutation effectiveness telemetry and update the
+        // adaptive portfolio's credit EMAs.
+        let mut arm_stats = std::array::from_fn(|i| ArmStats {
+            arm: MutationArm::ALL[i],
+            children: 0,
+            beat_parent: 0,
+            survived: 0,
+            share: plan.arm_shares[i] as f32,
+        });
+        let (mut total_beat_parent, mut total_survived) = (0u32, 0u32);
+        for (c_idx, meta) in plan.children.iter().enumerate() {
+            let slot = first_child + c_idx;
+            let entry = &mut arm_stats[meta.arm.index()];
+            entry.children += 1;
+            if fitness[slot] > fitness[meta.parent_slot] {
+                entry.beat_parent += 1;
+                total_beat_parent += 1;
+            }
+            if survived_mask[slot] {
+                entry.survived += 1;
+                total_survived += 1;
+            }
+        }
+        let child_count = plan.children.len() as f32;
+        let mutation_stats = Some(MutationStats {
+            islands: num_islands,
+            migrated,
+            champion_pinned,
+            child_beat_parent_fraction: if child_count > 0.0 {
+                total_beat_parent as f32 / child_count
+            } else {
+                0.0
+            },
+            child_survived_fraction: if child_count > 0.0 {
+                total_survived as f32 / child_count
+            } else {
+                0.0
+            },
+            leader_arm,
+            arms: if config.adaptive_mutation {
+                arm_stats.to_vec()
+            } else {
+                vec![arm_stats[MutationArm::Base.index()]]
+            },
+        });
+        let mut next_portfolio = self.state.portfolio.clone();
+        if eval_changed || curriculum_graduation.is_some() {
+            next_portfolio.reset();
+        } else if config.adaptive_mutation && !plan.children.is_empty() {
+            next_portfolio.observe(&arm_stats, leader_arm);
+        }
+
         // The kept genomes, and the children that the record replays.
         let replayed = [sample_slot, last_index / cases.len()].map(|i| population[i].clone());
         store::save_population(&self.dir, &[survivors.as_slice(), &replayed].concat())?;
@@ -1045,6 +1296,7 @@ impl Trainer {
                 curriculum_tier: active_tier,
                 curriculum_graduation,
                 behavior,
+                mutation_stats,
             },
             current,
             best,
@@ -1059,6 +1311,8 @@ impl Trainer {
             pending.as_ref(),
             next_tier,
             next_override,
+            next_portfolio,
+            champion_island,
         )?;
         self.population = survivors;
         self.state = next;
@@ -1185,16 +1439,11 @@ impl Trainer {
         Ok((selection::median(&samples), visits.len()))
     }
 
-    /// The genomes a generation scores: the kept ones, then as many children
-    /// as the run keeps, each a tournament winner among the kept genomes,
-    /// mutated. A run's first generation scores its starting genomes. Also
-    /// returns where the children start.
-    fn breed(
-        &self,
-        config: &TrainerConfig,
-        generation: u32,
-        mutation: Mutation,
-    ) -> Result<(Vec<Arc<C3Genome>>, usize), String> {
+    /// The genomes a generation scores: the kept ones laid out by island, then
+    /// as many children as `config.population`, each bred inside its own island
+    /// from a tournament winner and mutated according to the active arm.
+    fn breed(&self, config: &TrainerConfig, generation: u32) -> Result<BreedPlan, String> {
+        let baseline = config.mutation();
         if self.completed() == 0 {
             let mut result = self
                 .population
@@ -1207,24 +1456,111 @@ impl Trainer {
                     .map(|i| Arc::new(C3Genome::random(config.seed, i))),
             );
             let first_child = result.len();
-            return Ok((result, first_child));
+            let parent_ranges = selection::island_ranges(first_child, config.effective_islands());
+            let arm_shares = if config.adaptive_mutation {
+                self.state.portfolio.shares()
+            } else {
+                [0.0, 1.0, 0.0, 0.0]
+            };
+            return Ok(BreedPlan {
+                population: result,
+                first_child,
+                parent_ranges,
+                child_ranges: Vec::new(),
+                children: Vec::new(),
+                effective_mutation: baseline,
+                arm_shares,
+            });
         }
+        let parent_count = self.population.len();
+        let child_count = config.population;
+        let num_islands = config.effective_islands().min((parent_count / 2).max(1));
+        let parent_ranges = selection::island_ranges(parent_count, num_islands);
+        let child_ranges = selection::island_ranges(child_count, num_islands);
+        let phase_now = self.state.phase.phase();
+        let (arm_shares, arm_plan, effective_mutation) = if config.adaptive_mutation {
+            (
+                self.state.portfolio.shares(),
+                self.state.portfolio.assign_children(child_count),
+                self.state.portfolio.effective_mutation(baseline, phase_now),
+            )
+        } else {
+            (
+                [0.0, 1.0, 0.0, 0.0],
+                vec![MutationArm::Base; child_count],
+                baseline,
+            )
+        };
         let mut result = self.population.clone();
-        for child in 0..config.population {
-            let mut draws =
-                EvolutionDraws::new(config.seed, generation as usize, child, b"offspring");
-            let parent = selection::tournament(&self.state.fitness, config.tournament, &mut draws);
-            result.push(Arc::new(
-                self.population[parent]
-                    .mutated(
-                        &mut draws,
-                        mutation.perturbations,
-                        mutation.resets,
-                        mutation.sigma,
-                    )
-                    .map_err(reason)?,
-            ));
+        let mut children = Vec::with_capacity(child_count);
+        for (island_idx, (p_range, c_range)) in parent_ranges.iter().zip(&child_ranges).enumerate()
+        {
+            let p_fit = &self.state.fitness[p_range.clone()];
+            for child_idx in c_range.clone() {
+                let mut draws =
+                    EvolutionDraws::new(config.seed, generation as usize, child_idx, b"offspring");
+                let local_parent = selection::tournament(p_fit, config.tournament, &mut draws);
+                let parent_slot = p_range.start + local_parent;
+                let arm = arm_plan[child_idx];
+                let spec = if config.adaptive_mutation {
+                    selection::arm_spec(arm, baseline, phase_now)
+                } else {
+                    selection::MutationSpec {
+                        arm: MutationArm::Base,
+                        mutation: baseline,
+                        scope: selection::MutationScope::AllLayers,
+                    }
+                };
+                let child_genome = match spec.scope {
+                    selection::MutationScope::AllLayers => self.population[parent_slot]
+                        .mutated(
+                            &mut draws,
+                            spec.mutation.perturbations,
+                            spec.mutation.resets,
+                            spec.mutation.sigma,
+                        )
+                        .map_err(reason)?,
+                    selection::MutationScope::SingleLayer => self.population[parent_slot]
+                        .mutated_single_layer(
+                            &mut draws,
+                            spec.mutation.perturbations,
+                            spec.mutation.resets,
+                            spec.mutation.sigma,
+                        )
+                        .map_err(reason)?,
+                };
+                result.push(Arc::new(child_genome));
+                children.push(ChildOrigin {
+                    island: island_idx,
+                    parent_slot,
+                    arm,
+                });
+            }
         }
-        Ok((result, self.population.len()))
+        Ok(BreedPlan {
+            population: result,
+            first_child: parent_count,
+            parent_ranges,
+            child_ranges,
+            children,
+            effective_mutation,
+            arm_shares,
+        })
     }
+}
+
+struct ChildOrigin {
+    island: usize,
+    parent_slot: usize,
+    arm: MutationArm,
+}
+
+struct BreedPlan {
+    population: Vec<Arc<C3Genome>>,
+    first_child: usize,
+    parent_ranges: Vec<std::ops::Range<usize>>,
+    child_ranges: Vec<std::ops::Range<usize>>,
+    children: Vec<ChildOrigin>,
+    effective_mutation: Mutation,
+    arm_shares: [f64; 4],
 }

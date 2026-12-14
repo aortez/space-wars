@@ -414,6 +414,32 @@ pub struct TierLadderRow {
     pub scripted_exit_rate: f64,
 }
 
+/// Aggregated outcomes for one mutation arm across all observed generations of a run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArmTelemetrySummary {
+    pub arm: String,
+    pub children: u64,
+    pub beat_parent: u64,
+    pub survived: u64,
+    pub promotions: u64,
+    pub beat_parent_rate: f64,
+    pub survived_rate: f64,
+    pub latest_share: f64,
+}
+
+/// Aggregated island, champion-pinning, and mutation-portfolio telemetry from a run's history.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MutationTelemetrySummary {
+    pub islands: usize,
+    pub generations_observed: u32,
+    pub migrations: u32,
+    pub champion_pins: u32,
+    pub total_children: u64,
+    pub beat_parent_rate: f64,
+    pub survived_rate: f64,
+    pub arms: Vec<ArmTelemetrySummary>,
+}
+
 /// Complete analysis for a single training run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunAnalysis {
@@ -438,6 +464,8 @@ pub struct RunAnalysis {
     pub archetypes: Option<PopulationArchetypes>,
     pub population_members: Vec<PopulationMemberReport>,
     pub tier_ladder: Vec<TierLadderRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mutation_telemetry: Option<MutationTelemetrySummary>,
 }
 
 /// Cross-population comparison between two analyzed runs on the same suite and probes.
@@ -1409,6 +1437,8 @@ pub fn analyze_runs_cancellable(
             Vec::new()
         };
 
+        let mutation_telemetry = summarize_mutation_telemetry(&snap.history);
+
         runs.push(RunAnalysis {
             directory: snap.directory.display().to_string(),
             label: plan.label.clone(),
@@ -1431,6 +1461,7 @@ pub fn analyze_runs_cancellable(
             archetypes,
             population_members,
             tier_ladder,
+            mutation_telemetry,
         });
     }
 
@@ -1864,6 +1895,104 @@ fn build_layer_metrics(
             }
         })
         .collect()
+}
+
+fn summarize_mutation_telemetry(
+    history: &[crate::trainer::GenerationSummary],
+) -> Option<MutationTelemetrySummary> {
+    let mut generations_observed = 0u32;
+    let mut islands = 1usize;
+    let mut migrations = 0u32;
+    let mut champion_pins = 0u32;
+    let mut total_children = 0u64;
+    let mut total_beat = 0u64;
+    let mut total_survived = 0u64;
+    let mut arm_order: Vec<&'static str> = Vec::new();
+    let mut by_arm: BTreeMap<&'static str, (u64, u64, u64, u64, f64)> = BTreeMap::new();
+
+    for summary in history {
+        let Some(ms) = &summary.mutation_stats else {
+            continue;
+        };
+        generations_observed += 1;
+        islands = ms.islands;
+        if ms.migrated {
+            migrations += 1;
+        }
+        if ms.champion_pinned {
+            champion_pins += 1;
+        }
+        let promoted_arm = summary
+            .robust
+            .as_ref()
+            .filter(|r| r.promoted)
+            .and(ms.leader_arm)
+            .map(|a| a.label());
+        for a in &ms.arms {
+            let label = a.arm.label();
+            if !by_arm.contains_key(label) {
+                arm_order.push(label);
+            }
+            let entry = by_arm.entry(label).or_insert((0, 0, 0, 0, 0.0));
+            entry.0 += u64::from(a.children);
+            entry.1 += u64::from(a.beat_parent);
+            entry.2 += u64::from(a.survived);
+            if promoted_arm == Some(label) {
+                entry.3 += 1;
+            }
+            entry.4 = f64::from(a.share);
+            total_children += u64::from(a.children);
+            total_beat += u64::from(a.beat_parent);
+            total_survived += u64::from(a.survived);
+        }
+    }
+    if generations_observed == 0 {
+        return None;
+    }
+    let arms = arm_order
+        .into_iter()
+        .map(|label| {
+            let (children, beat_parent, survived, promotions, latest_share) = by_arm[label];
+            let denom = children.max(1) as f64;
+            ArmTelemetrySummary {
+                arm: label.to_owned(),
+                children,
+                beat_parent,
+                survived,
+                promotions,
+                beat_parent_rate: if children > 0 {
+                    beat_parent as f64 / denom
+                } else {
+                    0.0
+                },
+                survived_rate: if children > 0 {
+                    survived as f64 / denom
+                } else {
+                    0.0
+                },
+                latest_share,
+            }
+        })
+        .collect();
+    let denom = total_children.max(1) as f64;
+    Some(MutationTelemetrySummary {
+        islands,
+        generations_observed,
+        migrations,
+        champion_pins,
+        total_children,
+        beat_parent_rate: if total_children > 0 {
+            total_beat as f64 / denom
+        } else {
+            0.0
+        },
+        survived_rate: if total_children > 0 {
+            total_survived as f64 / denom
+        } else {
+            0.0
+        },
+        arms,
+    })
 }
 
 fn summarize_population_spread(

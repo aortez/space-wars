@@ -1,0 +1,22 @@
+[Unit]
+Description=Space Wars headless Clock duck trainer
+After=network-online.target avahi-daemon.service
+Wants=network-online.target avahi-daemon.service
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=spacewars
+Group=spacewars
+StateDirectory=spacewars-trainer
+StateDirectoryMode=0750
+WorkingDirectory=/var/lib/spacewars-trainer
+Environment=HOME=/var/lib/spacewars-trainer
+ExecStart=/opt/space-wars/bin/engine-agent serve --root /var/lib/spacewars-trainer/duck-clock --bind 0.0.0.0:7878 --auto-start
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

@@ -11,6 +11,7 @@ pub mod duck_recipe;
 pub mod evolution;
 pub mod genome_library;
 pub mod line_diagnostic;
+pub mod remote;
 pub mod ship_arrival;
 pub mod ship_curriculum;
 pub mod ship_perception;

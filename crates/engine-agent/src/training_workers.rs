@@ -15,13 +15,36 @@ mod tests;
 
 pub use cpu::SystemMetrics;
 
+/// Samples host CPU utilization and health metrics independently of an active worker pool.
+pub struct HostSampler(cpu::Sampler);
+
+impl Default for HostSampler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HostSampler {
+    pub fn new() -> Self {
+        Self(cpu::Sampler::new())
+    }
+
+    pub fn sample(&mut self) -> (Option<f64>, SystemMetrics) {
+        self.0.sample()
+    }
+}
+
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_WORKERS: usize = 64;
 
+/// Process CPU capacity used to size reusable worker pools. Uses the Linux
+/// affinity/cpuset count when available so a process launched inside a
+/// temporarily throttled cgroup v2 slice still scales up when quota is raised.
 pub fn available_workers() -> usize {
-    std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(MAX_WORKERS)
+    cpu::cpuset_parallelism()
+        .or_else(|| std::thread::available_parallelism().ok().map(usize::from))
+        .unwrap_or(1)
+        .clamp(1, MAX_WORKERS)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,7 +89,7 @@ impl WorkerConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkerSnapshot {
     pub config: WorkerConfig,
     pub capacity: usize,
@@ -89,6 +112,7 @@ pub struct WorkerSnapshot {
 struct State {
     config: WorkerConfig,
     capacity: usize,
+    cgroup_cap: Option<usize>,
     allowed: usize,
     active: usize,
     next: usize,
@@ -106,12 +130,28 @@ struct State {
 }
 
 impl State {
+    fn effective_limit(&self) -> usize {
+        let base = self.config.limit(self.capacity);
+        self.cgroup_cap.map_or(base, |cap| base.min(cap).max(1))
+    }
+
+    fn apply_cgroup_cap(&mut self, cap: Option<usize>) {
+        self.cgroup_cap = cap;
+        let limit = self.effective_limit();
+        match self.config {
+            WorkerConfig::Fixed { .. } => self.allowed = limit,
+            WorkerConfig::Auto { .. } => self.allowed = self.allowed.clamp(1, limit),
+        }
+    }
+
     fn observe(&mut self, percent: Option<f64>) {
         self.cpu_percent = percent.filter(|p| p.is_finite() && (0.0..=100.0).contains(p));
+        let limit = self.effective_limit();
         let WorkerConfig::Auto {
             target_cpu_percent, ..
         } = self.config
         else {
+            self.allowed = limit;
             return;
         };
         let Some(percent) = self.cpu_percent else {
@@ -122,9 +162,11 @@ impl State {
         };
         let target = f64::from(target_cpu_percent);
         if percent > target + 5.0 {
-            self.allowed = self.allowed.saturating_sub(1).max(1);
+            self.allowed = self.allowed.saturating_sub(1).clamp(1, limit);
         } else if percent < target - 5.0 && self.next < self.total {
-            self.allowed = (self.allowed + 1).min(self.config.limit(self.capacity));
+            self.allowed = (self.allowed + 1).min(limit);
+        } else {
+            self.allowed = self.allowed.clamp(1, limit);
         }
     }
 
@@ -133,6 +175,7 @@ impl State {
             self.last_sample = Instant::now();
             let (percent, system) = self.sampler.sample();
             self.system = system;
+            self.apply_cgroup_cap(self.sampler.cgroup_worker_cap());
             self.observe(percent);
         }
     }
@@ -155,15 +198,14 @@ impl WorkerControl {
             let was_auto = matches!(s.config, WorkerConfig::Auto { .. });
             let is_auto = matches!(config, WorkerConfig::Auto { .. });
             s.config = config;
+            let limit = s.effective_limit();
             s.allowed = match config {
-                WorkerConfig::Auto { .. } if was_auto => {
-                    s.allowed.clamp(1, config.limit(s.capacity))
-                }
+                WorkerConfig::Auto { .. } if was_auto => s.allowed.clamp(1, limit),
                 WorkerConfig::Auto { .. } => 1,
-                WorkerConfig::Fixed { .. } => config.limit(s.capacity),
+                WorkerConfig::Fixed { .. } => limit,
             };
             if !(was_auto && is_auto) {
-                s.sampler = cpu::Sampler::new();
+                s.sampler.reset_counters();
                 s.cpu_percent = None;
                 s.last_sample = Instant::now();
             }
@@ -210,10 +252,19 @@ pub struct EpisodePool {
 
 impl EpisodePool {
     pub fn new(config: WorkerConfig) -> Result<Self, EvolutionError> {
-        Self::with_capacity(config, available_workers())
+        Self::with_sampler(config, available_workers(), cpu::Sampler::new())
     }
 
+    #[cfg(test)]
     fn with_capacity(config: WorkerConfig, capacity: usize) -> Result<Self, EvolutionError> {
+        Self::with_sampler(config, capacity, cpu::Sampler::new_without_cgroup())
+    }
+
+    fn with_sampler(
+        config: WorkerConfig,
+        capacity: usize,
+        sampler: cpu::Sampler,
+    ) -> Result<Self, EvolutionError> {
         config.check()?;
         let workers = rayon::ThreadPoolBuilder::new()
             .num_threads(capacity)
@@ -221,15 +272,18 @@ impl EpisodePool {
             .stack_size(16 * 1024 * 1024)
             .build()
             .map_err(|e| EvolutionError(format!("training workers: {e}")))?;
-        let sampler = cpu::Sampler::new();
         let system = sampler.sample_system();
+        let cgroup_cap = sampler.cgroup_worker_cap();
+        let base_limit = config.limit(capacity);
+        let effective_limit = cgroup_cap.map_or(base_limit, |cap| base_limit.min(cap).max(1));
         let control = WorkerControl(Arc::new(Shared {
             state: Mutex::new(State {
                 config,
                 capacity,
+                cgroup_cap,
                 allowed: match config {
                     WorkerConfig::Auto { .. } => 1,
-                    WorkerConfig::Fixed { .. } => config.limit(capacity),
+                    WorkerConfig::Fixed { .. } => effective_limit,
                 },
                 active: 0,
                 next: 0,
@@ -284,8 +338,10 @@ impl EpisodePool {
         let _batch = self.batch.lock().unwrap_or_else(|e| e.into_inner());
         {
             let mut s = self.control.0.state.lock().unwrap();
+            let cgroup_cap = s.sampler.cgroup_worker_cap();
+            s.apply_cgroup_cap(cgroup_cap);
             if s.last_end.elapsed() >= SAMPLE_INTERVAL {
-                s.sampler = cpu::Sampler::new();
+                s.sampler.reset_counters();
                 s.cpu_percent = None;
                 s.system = s.sampler.sample_system();
                 s.last_sample = Instant::now();

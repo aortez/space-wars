@@ -15,6 +15,7 @@ pub(super) enum Command {
     Pause,
     Stop,
     Resume,
+    Reopen,
     Deselect,
     Shutdown,
 }
@@ -148,6 +149,49 @@ pub(super) fn serve(
                         }
                     }
                     running = active.is_some();
+                }
+                Command::Reopen => {
+                    if let Some(trainer) = &active
+                        && let Some(path) = &directory
+                    {
+                        if let Err(err) = opened(trainer, path, &events) {
+                            let _ = events.send(Event::Failed(err));
+                            continue;
+                        }
+                        if let Some(generation) = trainer.latest() {
+                            let _ = events.send(Event::Finished(Box::new(generation.clone())));
+                        }
+                        if !running {
+                            let state = if trainer.completed() >= trainer.config().generations {
+                                Event::Complete
+                            } else {
+                                Event::Paused
+                            };
+                            let _ = events.send(state);
+                        }
+                    } else if let Some(path) = &directory {
+                        match Trainer::resume(path.clone()) {
+                            Ok(trainer) => {
+                                if let Err(err) = opened(&trainer, path, &events) {
+                                    let _ = events.send(Event::Failed(err));
+                                    continue;
+                                }
+                                if let Some(generation) = trainer.latest() {
+                                    let _ =
+                                        events.send(Event::Finished(Box::new(generation.clone())));
+                                }
+                                if trainer.completed() >= trainer.config().generations {
+                                    let _ = events.send(Event::Complete);
+                                } else {
+                                    let _ = events.send(Event::Paused);
+                                    active = Some(trainer);
+                                }
+                            }
+                            Err(err) => {
+                                let _ = events.send(Event::Failed(err));
+                            }
+                        }
+                    }
                 }
             }
             continue;

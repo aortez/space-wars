@@ -1,0 +1,424 @@
+export struct DuckRunCardRow {
+    name: string,
+    status-label: string,
+    /// 0 = live green, 1 = paused amber, 2 = completed gold, 3 = stopped gray, 4 = failed red
+    status-tone: int,
+    managed: bool,
+    progress-frac: float,
+    progress-label: string,
+    config-tags: string,
+    stats-line: string,
+    sparkline: image,
+    is-selected: bool,
+    /// -1 if not in overlay race, else 0..3
+    race-slot: int,
+    race-color: color,
+    /// 0 = normal ("Cmp"), 1 = picked as A ("A ✓"), 2 = ready as B ("Vs A")
+    compare-role: int,
+    can-compare: bool,
+}
+
+export struct DuckRaceLegendRow {
+    label: string,
+    value: string,
+    color: color,
+}
+
+component RunsActionButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> primary: false;
+    in property <bool> selected: false;
+    in property <color> accent-dot: #00000000;
+    in property <bool> show-dot: false;
+    callback activated();
+    height: 24px;
+    border-radius: 4px;
+    border-width: root.selected ? 2px : 1px;
+    background: !root.enabled ? #14212e : root.selected ? #1f4860 : root.primary ? #1a4754 : #172b3d;
+    border-color: !root.enabled ? #253646 : root.selected ? #80d8ff : root.primary ? #4ca3b8 : #335068;
+    HorizontalLayout {
+        padding-left: 6px; padding-right: 6px; spacing: 5px;
+        alignment: center;
+        if root.show-dot: Rectangle {
+            width: 7px;
+            Rectangle {
+                y: (parent.height - 7px) / 2;
+                width: 7px; height: 7px; border-radius: 3.5px;
+                background: root.accent-dot;
+            }
+        }
+        Text {
+            text: root.text;
+            color: !root.enabled ? #6e8596 : #eaf3f7;
+            font-size: 11px; font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.activated(); }
+    }
+}
+
+component RunCardItem inherits Rectangle {
+    in property <DuckRunCardRow> card;
+    in property <bool> compact: false;
+    in property <int> card-index: 0;
+    in property <int> focus-index: -1;
+    callback open-clicked();
+    callback race-clicked();
+    callback compare-clicked();
+
+    private property <color> status-bg: [#113a33, #3b2f16, #352b14, #1d2a36, #3e1d1a][clamp(root.card.status-tone, 0, 4)];
+    private property <color> status-border: [#2f8f78, #a8843e, #9c7a38, #4b5f70, #b0574c][clamp(root.card.status-tone, 0, 4)];
+    private property <color> status-fg: [#8be2cc, #ffe4b0, #f6d49a, #c7d5e0, #ffd3ca][clamp(root.card.status-tone, 0, 4)];
+    private property <color> bar-color: [#58c7ac, #edbd70, #f4c676, #8aa0b2, #ff8a7a][clamp(root.card.status-tone, 0, 4)];
+
+    background: root.card.is-selected ? #132838 : #101e2b;
+    border-radius: 6px;
+    border-width: root.card.is-selected ? 1.5px : 1px;
+    border-color: root.card.is-selected ? #58c7ac : root.card.race-slot >= 0 ? root.card.race-color : #223547;
+    clip: true;
+
+    VerticalLayout {
+        padding-left: 9px; padding-right: 9px;
+        padding-top: root.compact ? 5px : 7px;
+        padding-bottom: root.compact ? 5px : 7px;
+        spacing: root.compact ? 3px : 4px;
+
+        // Row 1: Run name + status pill + sparkline
+        HorizontalLayout {
+            height: 22px; spacing: 6px;
+            Text {
+                horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
+                text: root.card.name;
+                color: #f1f6f8; font-size: root.compact ? 12px : 13px; font-weight: 700;
+            }
+            if root.card.managed: Rectangle {
+                horizontal-stretch: 0;
+                height: 18px; y: 2px;
+                background: #172e42; border-color: #3a688c; border-width: 1px; border-radius: 9px;
+                HorizontalLayout {
+                    padding-left: 6px; padding-right: 6px;
+                    Text { horizontal-stretch: 0; text: "MGD"; color: #9ed8ff; font-size: 9px; font-weight: 700; vertical-alignment: center; }
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 0;
+                height: 18px; y: 2px;
+                background: root.status-bg; border-color: root.status-border; border-width: 1px; border-radius: 9px;
+                HorizontalLayout {
+                    padding-left: 7px; padding-right: 7px; spacing: 4px;
+                    if root.card.status-tone == 0: Rectangle {
+                        horizontal-stretch: 0;
+                        width: 6px;
+                        Rectangle { y: (parent.height - 6px) / 2; width: 6px; height: 6px; border-radius: 3px; background: #58c7ac; }
+                    }
+                    Text {
+                        horizontal-stretch: 0;
+                        text: root.card.status-label;
+                        color: root.status-fg; font-size: 9.5px; font-weight: 700; vertical-alignment: center;
+                    }
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 0;
+                width: root.compact ? 72px : 84px; height: 22px;
+                background: #09121c; border-radius: 3px; border-width: 1px; border-color: #1c2d3d;
+                Image { width: parent.width; height: parent.height; source: root.card.sparkline; image-fit: fill; }
+            }
+        }
+
+        // Row 2: Progress bar + gen/speed
+        HorizontalLayout {
+            height: 15px; spacing: 8px;
+            Rectangle {
+                horizontal-stretch: 1;
+                Rectangle {
+                    y: (parent.height - 4px) / 2; width: parent.width; height: 4px;
+                    background: #1d3041; border-radius: 2px;
+                    Rectangle {
+                        x: 0px; y: 0px;
+                        width: parent.width * clamp(root.card.progress-frac, 0, 1);
+                        height: parent.height; border-radius: 2px;
+                        background: root.bar-color;
+                    }
+                }
+            }
+            Text {
+                text: root.card.progress-label;
+                color: #c2d6e3; font-size: 10.5px; font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+
+        // Row 3: Config + champion/behavior summary
+        HorizontalLayout {
+            height: 15px; spacing: 6px;
+            Text {
+                horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
+                text: root.card.config-tags + (root.card.stats-line != "" ? " · " + root.card.stats-line : "");
+                color: #9cb4c5; font-size: 10px;
+            }
+        }
+
+        // Row 4: Action buttons (Open, Race, Cmp A/B)
+        HorizontalLayout {
+            height: 23px; spacing: 6px;
+            RunsActionButton {
+                horizontal-stretch: 1; height: 23px;
+                text: root.card.is-selected ? "Watching" : "Open";
+                primary: root.card.is-selected;
+                selected: root.card-index < 6 && root.focus-index == 48 + root.card-index;
+                activated => { root.open-clicked(); }
+            }
+            RunsActionButton {
+                width: root.compact ? 68px : 78px; height: 23px;
+                text: "Race";
+                primary: root.card.race-slot >= 0;
+                show-dot: root.card.race-slot >= 0;
+                accent-dot: root.card.race-color;
+                selected: root.card-index < 6 && root.focus-index == 54 + root.card-index;
+                activated => { root.race-clicked(); }
+            }
+            RunsActionButton {
+                width: root.compact ? 66px : 74px; height: 23px;
+                text: root.card.compare-role == 1 ? "A ✓" : root.card.compare-role == 2 ? "Vs A" : "Cmp";
+                primary: root.card.compare-role > 0;
+                enabled: root.card.can-compare;
+                selected: root.card-index < 6 && root.focus-index == 60 + root.card-index;
+                activated => { root.compare-clicked(); }
+            }
+        }
+    }
+}
+
+export component DuckRunsPanel inherits Rectangle {
+    in property <string> host-label;
+    in property <string> summary-line;
+    in property <string> status-text;
+    in property <string> error-text;
+    in property <string> compare-a-label;
+    in property <[DuckRunCardRow]> cards;
+    in property <string> race-metric-label: "Progress";
+    in property <string> race-y-top: "100%";
+    in property <string> race-range-label;
+    in property <string> race-empty-text;
+    in property <image> race-plot;
+    in property <[DuckRaceLegendRow]> race-legend;
+    in property <int> focus-index: -1;
+
+    callback toggle-metric();
+    callback clear-race();
+    callback open-run(int);
+    callback toggle-race(int);
+    callback pick-compare(int);
+    callback clear-compare();
+    callback race-plot-resized(length, length);
+    callback close();
+
+    private property <bool> wide: self.width >= 760px;
+    private property <bool> two-col: self.width >= 960px;
+    private property <length> body-y: 52px;
+    private property <length> body-h: max(80px, self.height - self.body-y - 2px);
+    private property <length> race-h: self.wide ? clamp(self.body-h * 0.40, 192px, 272px) : 148px;
+    private property <length> list-y: self.body-y + self.race-h + (self.wide ? 10px : 6px);
+    private property <length> list-h: max(80px, self.height - self.list-y - 2px);
+    private property <length> col-gap: 10px;
+    private property <length> row-gap: self.wide ? 8px : 6px;
+    private property <length> card-h: self.wide ? 98px : 90px;
+    private property <length> scroll-w: self.width - 8px;
+    private property <length> card-w: self.two-col ? (self.scroll-w - self.col-gap) / 2 : self.scroll-w;
+    private property <int> num-rows: self.two-col ? Math.ceil(root.cards.length / 2) : root.cards.length;
+    private property <length> content-h: max(0px, self.num-rows * (self.card-h + self.row-gap));
+
+    changed focus-index => {
+        if (root.focus-index >= 48 && root.focus-index <= 65) {
+            let idx = root.focus-index >= 60 ? root.focus-index - 60
+                : root.focus-index >= 54 ? root.focus-index - 54
+                : root.focus-index - 48;
+            let row = root.two-col ? Math.floor(idx / 2) : idx;
+            let top = row * (root.card-h + root.row-gap);
+            let bot = top + root.card-h;
+            if (-cards-scroll.viewport-y > top) {
+                cards-scroll.viewport-y = -top;
+            } else if (-cards-scroll.viewport-y + cards-scroll.height < bot) {
+                cards-scroll.viewport-y = cards-scroll.height - bot;
+            }
+            let limit = max(0px, cards-scroll.viewport-height - cards-scroll.height);
+            cards-scroll.viewport-y = max(-limit, min(0px, cards-scroll.viewport-y));
+        }
+    }
+
+    background: #0b1420; clip: true;
+
+    // Header row
+    HorizontalLayout {
+        x: 0px; y: 0px; width: parent.width; height: 28px; spacing: 8px;
+        Text {
+            horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
+            text: root.host-label != "" ? "Runs · " + root.host-label : "Runs Dashboard";
+            color: #f1f6f8; font-size: root.wide ? 19px : 16px; font-weight: 700;
+        }
+        if root.compare-a-label != "": Rectangle {
+            horizontal-stretch: 0;
+            height: 24px;
+            background: #173446; border-color: #4ca3b8; border-width: 1px; border-radius: 4px;
+            HorizontalLayout {
+                padding-left: 8px; padding-right: 8px;
+                Text {
+                    horizontal-stretch: 0;
+                    text: "A: " + root.compare-a-label + " · pick B";
+                    color: #ccefff; font-size: 10.5px; font-weight: 600; vertical-alignment: center;
+                }
+            }
+        }
+        if root.compare-a-label != "": RunsActionButton {
+            width: 62px; text: "Clear A";
+            selected: root.focus-index == 47;
+            activated => { root.clear-compare(); }
+        }
+        RunsActionButton {
+            width: 60px; text: "Close";
+            selected: root.focus-index == 46;
+            activated => { root.close(); }
+        }
+    }
+
+    // Subtitle / status / error line
+    Text {
+        x: 0px; y: 31px; width: parent.width; height: 18px;
+        vertical-alignment: center; overflow: elide;
+        text: root.error-text != ""
+            ? root.error-text
+            : root.status-text != ""
+                ? root.status-text
+                : root.summary-line;
+        color: root.error-text != "" ? #ff9e8e : root.status-text != "" ? #edbd70 : #a6bac9;
+        font-size: 11px;
+    }
+
+    // Pinned Overlay Race Chart Card
+    Rectangle {
+        x: 0px; y: root.body-y; width: parent.width; height: root.race-h;
+        background: #101e2b; border-radius: 6px; border-width: 1px; border-color: #203445; clip: true;
+
+        HorizontalLayout {
+            x: 10px; y: 5px; width: parent.width - 20px; height: 24px; spacing: 8px;
+            Text {
+                horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
+                text: "Overlay Race (" + root.race-legend.length + "/4)";
+                color: #eef4f6; font-size: root.wide ? 13.5px : 12px; font-weight: 700;
+            }
+            RunsActionButton {
+                width: root.wide ? 124px : 108px; height: 24px;
+                text: "Metric: " + root.race-metric-label + " ›";
+                selected: root.focus-index == 44;
+                activated => { root.toggle-metric(); }
+            }
+            RunsActionButton {
+                width: 64px; height: 24px;
+                text: root.race-legend.length > 0 ? "Clear" : "Top 4";
+                selected: root.focus-index == 45;
+                activated => { root.clear-race(); }
+            }
+        }
+
+        // Plot canvas
+        Rectangle {
+            x: 10px; y: 33px; width: parent.width - 20px; height: max(20px, parent.height - 58px);
+            background: #0b1520; border-radius: 4px; clip: true;
+
+            if root.race-empty-text == "": Text {
+                x: 0px; y: 2px; width: 32px; height: 14px;
+                text: root.race-y-top; color: #9ab0c0; font-size: 9.5px; horizontal-alignment: right;
+            }
+            if root.race-empty-text == "": Text {
+                x: 0px; y: parent.height - 15px; width: 32px; height: 14px;
+                text: "0"; color: #9ab0c0; font-size: 9.5px; horizontal-alignment: right; vertical-alignment: bottom;
+            }
+
+            Rectangle {
+                x: 36px; y: 0px; width: max(1px, parent.width - 38px); height: parent.height;
+                property <float> pixels-wide: self.width / 1phx;
+                property <float> pixels-high: self.height / 1phx;
+                init => { root.race-plot-resized(self.width, self.height); }
+                changed pixels-wide => { root.race-plot-resized(self.width, self.height); }
+                changed pixels-high => { root.race-plot-resized(self.width, self.height); }
+                Image { width: parent.width; height: parent.height; source: root.race-plot; image-fit: fill; }
+            }
+
+            if root.race-empty-text != "": Text {
+                width: parent.width; height: parent.height;
+                horizontal-alignment: center; vertical-alignment: center;
+                text: root.race-empty-text; color: #8da5b8; font-size: 11.5px;
+            }
+        }
+
+        // Legend + generation range row
+        HorizontalLayout {
+            x: 10px; y: parent.height - 21px; width: parent.width - 20px; height: 17px; spacing: 8px;
+            Text {
+                text: root.race-range-label; color: #9eb4c4; font-size: 10px;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            for item in root.race-legend: HorizontalLayout {
+                horizontal-stretch: 0; spacing: 4px;
+                Rectangle {
+                    width: 10px;
+                    Rectangle {
+                        y: (parent.height - 2.5px) / 2; width: 10px; height: 2.5px;
+                        border-radius: 1px; background: item.color;
+                    }
+                }
+                Text {
+                    text: item.label + (item.value != "" ? " " + item.value : "");
+                    color: #cfe0ec; font-size: 10px; font-weight: 600; vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    // Scrollable Run Cards list / 2-column grid
+    cards-scroll := Flickable {
+        x: 0px; y: root.list-y; width: root.scroll-w; height: root.list-h;
+        viewport-width: self.width;
+        viewport-height: max(self.height, root.content-h);
+
+        if root.cards.length == 0: Text {
+            width: parent.width; height: parent.height;
+            horizontal-alignment: center; vertical-alignment: center;
+            text: "No Clock duck runs discovered yet";
+            color: #88a0b2; font-size: 12px;
+        }
+
+        for card[index] in root.cards: RunCardItem {
+            x: root.two-col ? Math.mod(index, 2) * (root.card-w + root.col-gap) : 0px;
+            y: (root.two-col ? Math.floor(index / 2) : index) * (root.card-h + root.row-gap);
+            width: root.card-w;
+            height: root.card-h;
+            card: card;
+            compact: !root.wide;
+            card-index: index;
+            focus-index: root.focus-index;
+            open-clicked => { root.open-run(index); }
+            race-clicked => { root.toggle-race(index); }
+            compare-clicked => { root.pick-compare(index); }
+        }
+    }
+
+    // Subtle scrollbar when cards overflow
+    if cards-scroll.viewport-height > cards-scroll.height: Rectangle {
+        x: parent.width - 4px; y: root.list-y; width: 3px; height: root.list-h;
+        background: #1b2c3d; border-radius: 1.5px;
+        Rectangle {
+            width: parent.width;
+            height: max(18px, parent.height * cards-scroll.height / cards-scroll.viewport-height);
+            y: (parent.height - self.height) * clamp(-cards-scroll.viewport-y / max(1px, cards-scroll.viewport-height - cards-scroll.height), 0, 1);
+            background: #58a8c7; border-radius: 1.5px;
+        }
+    }
+}

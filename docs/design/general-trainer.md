@@ -289,20 +289,58 @@ for both. [#754](https://github.com/aortez/space-wars/issues/754)
 ### Generations
 
 A generation scores the genomes kept from the last one and as many children,
-all on the same courses, so every genome is rated on the same scale. Rank
-them by fitness, children first on ties, so a neutral mutation outranks its
-parent. Keep the best, then DirtSim's diversity elite, which is the genome
-tied with the best whose weights are furthest from it, then the next best
-until the population is full. A run's first generation scores only its
-starting genomes.
+all on the same courses, so every genome is rated on the same scale. To keep distinct strategies alive without starving frontier progress at a
+50-genome population, the population is partitioned into **plain islands**
+(default `2` demes of `25` genomes for a 50-genome run; configurable via
+`--islands 1..16` and clamped to `population / 2` for small populations). Each
+island breeds its own children via three-genome tournaments among its own kept
+genomes and runs survival ranking locally (children first on ties, best plus
+tie-diversity elite, then rank order). Every 25 generations, a simultaneous
+**rotating ring migration** copies each island's local leader into the weakest
+non-leader, non-champion slot of another island so breakthroughs spread without
+erasing independent basins. A run's first generation scores only its starting
+genomes.
 [DirtSim survivors](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L1661-L1754) ·
 [diversity elite](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L306-L391)
 
-Each child copies the winner of a three-genome tournament among the kept
-genomes and changes a fixed budget of weights: 200 get N(0, 0.05) added and
-one is redrawn from N(0, 0.1), each clamped to ±8. Every layer gets at least
-one of the 200 and the rest go by layer size, so a small layer such as the
-action head still changes.
+The validated robust champion is **pinned** inside its home island: if a noisy
+single-generation course draw drops it below its island's survival cutoff, it
+replaces the island's weakest survivor instead of being evicted from the
+breeding pool. This prevents high mutation from drifting the entire gene pool
+below its own champion benchmark.
+
+By default (`--adaptive-mutation false`), every child uses the flat baseline
+mutation `(perturbations, resets, sigma)` (`200, 1, 0.05`) while still
+recording child-beats-parent and survival metrics; settings can be changed live
+mid-run via Steer or `engine-agent edit`. In our two-seed 300-generation 2D
+ablation (`~/phase1-ablation-20261213` on garden), flat baseline with champion
+pinning graduated T0→T1 on both seeds (gen 214 and gen 251; up to `87.5%`
+held-out T0 exits with unlatched Dive and `11.2%` ledge hanging on seed 2),
+whereas `5` islands of `10` genomes starved per-island progress (`0/2`
+graduations) and the optional portfolio over-allocated ~50% of children to
+`fine` micro-steps on noisy draws.
+
+Passing `--adaptive-mutation true` (at launch or mid-run via `engine-agent edit`)
+enables the optional **4-arm adaptive mutation portfolio** derived relative to
+the configured baseline, evenly interleaved across all islands:
+
+- **`fine`** (`0.25×` weights, `0` resets, `0.4× σ`, e.g. `50, 0, 0.02`):
+  local refinement for edge-takeoff timing and narrow skill ridges.
+- **`base`** (`1×` baseline, e.g. `200, 1, 0.05`): DirtSim's balanced step.
+- **`explore`** (`2.5×` weights, `4×` resets, `1.6× σ`, e.g. `500, 4, 0.08`):
+  large whole-network jumps to escape local optima.
+- **`layer`** (`1×` baseline, or `1.5× / 1.25× σ` when `Stuck`, focused into
+  one uniformly chosen logical layer): lets evolution adjust a decision head or
+  single sensory encoder without scrambling working layers elsewhere.
+
+Each generation measures every arm's **child-beats-parent rate** (strictly
+higher fitness than its own parent on the exact same courses) and **island
+survival rate**, records them in `generations.jsonl` (`mutation_stats`) and
+`engine-agent analyze`, and updates per-arm EMA credit (`α = 0.15`) mapped via
+softmax with a **12% minimum share floor per arm**. That way early runs and
+post-graduation tier jumps automatically lean into `base`/`explore`/`layer`,
+precision phases lean into `fine`/`layer`, and no regime is ever starved.
+Curriculum tier graduations reset the portfolio back to uniform shares.
 [DirtSim breeding](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L1756-L1834) ·
 [budget mutation](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/Mutation.cpp#L55-L166)
 
@@ -316,12 +354,10 @@ courses. Seeded courses repeat exactly, so the samples here use new seeds.
 [DirtSim candidate](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L1152-L1162) ·
 [promotion](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L1477-L1515)
 
-The robust checks also set the mutation, as in DirtSim. Five generations
-without a gain in robust fitness is a plateau, where children get 300
-perturbations, 2 resets and σ 0.0625. Ten is stuck: 500, 4 and 0.08. When
-fitness improves again, three generations ease the mutation back to the
-baseline. A generation without a robust check counts as no gain.
-`--adaptive-mutation false` keeps a run at its baseline.
+The robust checks also drive the stagnation phase (`Normal`, `Plateau` after 5
+generations without a gain in robust fitness, `Stuck` after 10, `Recovery` for
+3 generations after improving), surfaced in the Training UI status badge and
+boosting the `layer` arm's single-layer reach when `Stuck`.
 [DirtSim training phase](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/TrainingPhaseTracker.cpp#L67-L110) ·
 [adaptive mutation](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/AdaptiveMutation.cpp#L36-L154)
 
@@ -472,7 +508,7 @@ Measure time per generation on the Pi with the same command as on desktop.
 
 Build the runner with
 `cargo +1.89.0 build --locked --profile ci -p engine-agent`, the toolchain
-that CI uses. Train on garden or a Pi and choose a new directory for each
+that CI uses. Train on framework, garden or a Pi and choose a new directory for each
 run. These commands start a population, change settings during a run,
 explicitly resume a stopped run, and compare its champion against scripted
 and random play.
@@ -558,16 +594,15 @@ The desktop view shows the entrances side by side. At 800×480 the left column
 switches between the synchronized visits.
 [#756](https://github.com/aortez/space-wars/issues/756)
 
-The fitness plot shows one term of each genome's worse-door total: exits,
-crossings, gaps, gap reached, progress or ticks. The button beside its
-title moves to the next term. After DirtSim's plot, the gray **Best** line is
-the generation leader's total, the blue **Mean** line is the population's mean, and a pink marker shows each
-generation that promoted a new champion. The scale runs from zero to the run's largest value.
-The plot has at most one point per two pixels of its width and at most 200
-points, and a longer run merges neighboring generations into one point, so
-the plot always shows the whole run. A merged point shows the highest best
-among them and their mean. A **Mix** line marks a change of course mix. The
-plot is drawn into an image because the software
+The chart panel switches between five views (**Progress**, **Doors**,
+**Behavior** [`Skills` / `Motor`], **Mutation**, and raw **Terms**) via the
+buttons above it. **Progress** summarizes the whole run on a 0–100% scale
+(champion exit rate, leader/population progress, and fall rate); **Terms**
+keeps the raw worse-door totals (exits, crossings, gaps, gap reached, progress,
+and ticks) with DirtSim's gray **Best** line, blue **Mean** line, and pink
+champion markers. A longer run downsamples neighboring generations to fit the
+plot width, and vertical markers show course-mix changes and tier graduations.
+The plot is drawn into an image because the software
 renderer, which the tests and the kiosk's software recovery use, does not
 draw Slint paths.
 
@@ -647,6 +682,86 @@ Back and close detach. Pause keeps the job resumable in memory. Save and stop
 checkpoints it and releases workers. Resume is explicit.
 [#757](https://github.com/aortez/space-wars/issues/757)
 
+### Headless remote training host
+
+On a dedicated headless training machine (such as a Framework desktop/laptop in
+another room), run `engine-agent serve` directly or under
+[spacewars-trainer.service](../../deploy/systemd/spacewars-trainer.service):
+
+```sh
+engine-agent serve \
+  --root /var/lib/spacewars-trainer/duck-clock \
+  --bind 0.0.0.0:7878 \
+  --name framework \
+  --auto-start
+```
+
+The server owns the run directory, rolls forward by deleting runs from older
+builds on startup, restores `last-run` (or starts a fresh 2D curriculum run with
+`--auto-start`), advertises `_spacewars-trainer._tcp` over Avahi mDNS when
+available, and streams structured telemetry, host CPU/thermal health, replays,
+and content-addressed genomes over a length-prefixed JSON TCP protocol. Pass
+repeatable `--watch-dir <PATH>` flags to expose additional live or archived run
+directories alongside the managed run. Multiple heads can attach simultaneously
+and independently select different runs without affecting one another; closing
+or switching away from a head detaches without interrupting training.
+
+Ad-hoc CLI experiments can expose the same live protocol by passing
+`--serve [ADDR]` to `engine-agent train` or `engine-agent resume`.
+
+To watch **any existing live background run or old saved run** without
+restarting it or acquiring `worker.lock`, point `engine-agent watch` at a run
+directory or a parent folder of runs:
+
+```sh
+engine-agent watch ~/phase1-ablation-20261213 --bind 0.0.0.0:7878 --name experiments
+```
+
+`watch` and `serve --watch-dir` share a cached run catalog that probes
+`worker.lock` and `checkpoint.json` non-invasively, tails newly completed
+generations from running background trainers in real time, and supports
+next-generation Steer edits on live background runs via the cross-process edit
+mailbox (unless started with `--read-only`).
+
+When two or more runs are available (on a remote server or in local storage),
+the Training screen's left rail reveals the **Runs Dashboard** (`Runs (N)`):
+
+- **Run Cards** show live/completed status, generation progress, throughput,
+  config/tier tags, validated champion exits, recent behavior rates, and a
+  compact progress sparkline, with one-click **Open**.
+- **Overlay Race Chart** plots up to 4 selected runs together on a shared
+  generation X-axis across **Progress**, **Champ %**, **Pop %**, **Fall %**,
+  and **Run %** without switching the active replay stream.
+- **Run A vs Run B Compare** picks any two runs' champions (`Cmp` → `Vs A`)
+  and plays them side by side on the exact same course with full Brain
+  inspection and timeline scrubbing.
+
+Attach from any workstation, laptop, or Pi kiosk either by picking a discovered
+or saved host in the Training screen's host selector (bookmarks persist in
+`training-remotes.toml`, separate from `settings.toml`) or directly from the
+command line:
+
+```sh
+engine-client --training-remote framework.local:7878
+engine-client --training-remote framework.local:7878 --training-read-only
+```
+
+Replays, scrubbing, multi-view charts, the Brain sensory inspector, and
+comparisons run locally on the attached head from deterministic physics and
+cached genomes; **Insights** executes on the remote server and returns its
+report with the watchable archetype genomes. Attached heads on a trusted LAN
+start with full control and can switch live between **Control** and **View only**
+in the header (unless the server itself is started with `--read-only`).
+
+On Linux, the training worker pool (`EpisodePool`) sizes its thread capacity
+from the process's `Cpus_allowed_list` cpuset rather than a one-time cgroup
+quota check, and polls ancestor cgroup v2 `cpu.max` limits every 2 seconds and
+at each batch boundary to cap active workers to `ceil(quota / period).max(1)`
+for both `Fixed` and `Auto` configurations. A trainer hosted inside a managed
+systemd slice (such as `spacewars-training.slice` on `framework`) can therefore
+start while throttled and dynamically scale down and back up under an external
+CPU governor without restarting or dropping attached heads.
+
 ### Training on a machine with its own display
 
 Run the normal `engine-client` application on the training machine. In App
@@ -669,6 +784,13 @@ needs the video, input, tty and audio groups supplied by the unit. The host
 must permit this account to launch Xorg. Enable the service with
 `systemctl enable --now spacewars-x11`. Settings and runs live under
 `/var/lib/spacewars`. The app's Auto-start choice persists in `settings.toml`.
+To boot a display host directly into a remote trainer's live view (such as
+Garden watching `framework.local:7878`), set `SPACEWARS_TRAINING_REMOTE` in a
+systemd drop-in for `spacewars-x11.service` (with
+`After=network-online.target avahi-daemon.service`);
+[spacewars-x11-session](../../deploy/spacewars-x11-session) passes it as
+`--training-remote`, which reconnects automatically in the background while
+still allowing Back to return to the normal Space Wars launcher.
 
 Build on the target when its system libraries differ from the workstation,
 with the toolchain that `rust-toolchain.toml` pins and CI uses, via

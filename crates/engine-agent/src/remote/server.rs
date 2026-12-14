@@ -1,0 +1,2322 @@
+//! Headless TCP server hosting a live Clock duck `Trainer` (and/or a catalog
+//! of watched background & saved runs) for multiple independent remote UI heads.
+//!
+//! Each connected client carries its own `subscribed_run`, so two attached
+//! heads (for example, Garden's display and a workstation) can view completely
+//! different runs simultaneously without interfering with one another.
+
+use super::{
+    catalog::{CatalogEntry, RunCatalog, classify_probe_state},
+    discovery::{MdnsPublisher, default_host_name},
+    wire::{
+        ClientMsg, EditPatch, PROTOCOL_VERSION, RemoteEditOutcome, RemoteRunState, ResponsePayload,
+        RunCardSummary, ServerCapabilities, ServerMsg, SnapshotPayload, encode_frame, read_message,
+    },
+};
+use crate::{
+    duck_analysis::{self, ANALYSIS_CANCELLED, AnalysisConfig, AnalysisReport},
+    trainer::{
+        EditOutcome, Generation, GenerationSummary, LatestVisit, Replay, Trainer, TrainerConfig,
+        TrainerContract,
+    },
+    training_workers::{
+        EpisodePool, HostSampler, SystemMetrics, WorkerConfig, WorkerControl, available_workers,
+    },
+};
+use spacewars_ai::c3::C3Genome;
+use std::{
+    collections::{BTreeSet, HashMap, VecDeque},
+    fs,
+    io::{ErrorKind, Write},
+    net::{SocketAddr, TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{self, Receiver, Sender, SyncSender, TrySendError},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+const CLIENT_QUEUE_CAPACITY: usize = 64;
+const LIVE_GENOME_CACHE_LIMIT: usize = 16;
+const STATUS_TICK: Duration = Duration::from_secs(1);
+const ACCEPT_POLL: Duration = Duration::from_millis(100);
+const CLIENT_READ_TIMEOUT: Duration = Duration::from_millis(500);
+const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone)]
+pub struct ServeOptions {
+    pub bind: String,
+    pub host_name: Option<String>,
+    pub advertise_mdns: bool,
+    pub read_only: bool,
+}
+
+impl Default for ServeOptions {
+    fn default() -> Self {
+        Self {
+            bind: format!("0.0.0.0:{}", super::wire::DEFAULT_PORT),
+            host_name: None,
+            advertise_mdns: true,
+            read_only: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ManagedServeOptions {
+    pub root: PathBuf,
+    /// Optional additional run directories or parent folders exposed in the
+    /// Runs Dashboard alongside the managed run.
+    pub watch_dirs: Vec<PathBuf>,
+    pub serve: ServeOptions,
+    pub auto_start: bool,
+    pub default_config: TrainerConfig,
+}
+
+enum Outbound {
+    Critical(Arc<Vec<u8>>),
+    Droppable(Arc<Vec<u8>>),
+    Close,
+}
+
+struct ClientSink {
+    id: u64,
+    tx: SyncSender<Outbound>,
+    /// `None` tracks the server's managed run (or the first catalog run in watch mode).
+    subscribed_run: Option<String>,
+    /// Last completed generation pushed to this client when following an external catalog run.
+    watched_completed: u32,
+    watched_state: Option<RemoteRunState>,
+    watched_pending: Option<(TrainerConfig, u32)>,
+    read_only: bool,
+    contract_match: bool,
+}
+
+#[derive(Clone)]
+enum ResolvedTarget {
+    Managed,
+    Catalog(Box<CatalogEntry>),
+    None,
+}
+
+struct HubState {
+    has_managed_owner: bool,
+    run_state: RemoteRunState,
+    run_dir: Option<PathBuf>,
+    run_id: Option<String>,
+    config: Option<TrainerConfig>,
+    pending: Option<(TrainerConfig, u32)>,
+    completed: u32,
+    history: Vec<GenerationSummary>,
+    latest_generation: Option<Arc<Generation>>,
+    scoring_generation: Option<u32>,
+    workers: Option<WorkerControl>,
+    latest_visit_source: Option<LatestVisit>,
+    last_live_replay: Option<Arc<Replay>>,
+    live_genomes: VecDeque<(String, Arc<C3Genome>)>,
+    host_cpu_percent: Option<f64>,
+    host_system: SystemMetrics,
+    error: Option<String>,
+    catalog_entries: Vec<CatalogEntry>,
+    last_cards_signature: Vec<RunCardSummary>,
+    clients: Vec<ClientSink>,
+}
+
+impl HubState {
+    fn new(has_managed_owner: bool) -> Self {
+        Self {
+            has_managed_owner,
+            run_state: RemoteRunState::Idle,
+            run_dir: None,
+            run_id: None,
+            config: None,
+            pending: None,
+            completed: 0,
+            history: Vec::new(),
+            latest_generation: None,
+            scoring_generation: None,
+            workers: None,
+            latest_visit_source: None,
+            last_live_replay: None,
+            live_genomes: VecDeque::new(),
+            host_cpu_percent: None,
+            host_system: SystemMetrics::default(),
+            error: None,
+            catalog_entries: Vec::new(),
+            last_cards_signature: Vec::new(),
+            clients: Vec::new(),
+        }
+    }
+
+    fn managed_name(&self) -> Option<&str> {
+        self.catalog_entries
+            .iter()
+            .find(|e| e.is_managed)
+            .map(|e| e.name.as_str())
+    }
+
+    fn resolve_target(&self, subscribed_run: Option<&str>) -> ResolvedTarget {
+        match subscribed_run {
+            None => {
+                if self.has_managed_owner {
+                    ResolvedTarget::Managed
+                } else if let Some(first) = self.catalog_entries.first() {
+                    ResolvedTarget::Catalog(Box::new(first.clone()))
+                } else {
+                    ResolvedTarget::None
+                }
+            }
+            Some(name) => {
+                if let Some(entry) = self.catalog_entries.iter().find(|e| e.name == name) {
+                    if entry.is_managed && self.has_managed_owner {
+                        ResolvedTarget::Managed
+                    } else {
+                        ResolvedTarget::Catalog(Box::new(entry.clone()))
+                    }
+                } else if self.has_managed_owner {
+                    ResolvedTarget::Managed
+                } else if let Some(first) = self.catalog_entries.first() {
+                    ResolvedTarget::Catalog(Box::new(first.clone()))
+                } else {
+                    ResolvedTarget::None
+                }
+            }
+        }
+    }
+
+    fn active_run_name_for(&self, subscribed_run: Option<&str>) -> Option<String> {
+        match self.resolve_target(subscribed_run) {
+            ResolvedTarget::Managed => self.managed_name().map(str::to_string),
+            ResolvedTarget::Catalog(entry) => Some(entry.name),
+            ResolvedTarget::None => None,
+        }
+    }
+
+    fn personalized_runs(&self, subscribed_run: Option<&str>) -> Vec<RunCardSummary> {
+        let active = self.active_run_name_for(subscribed_run);
+        self.catalog_entries
+            .iter()
+            .map(|e| {
+                let mut card = e.card.clone();
+                card.selected = active.as_deref() == Some(card.name.as_str());
+                card
+            })
+            .collect()
+    }
+
+    fn cache_live_genome(&mut self, genome_id: &str, genome: Arc<C3Genome>) {
+        if self.live_genomes.iter().any(|(id, _)| id == genome_id) {
+            return;
+        }
+        if self.live_genomes.len() >= LIVE_GENOME_CACHE_LIMIT {
+            self.live_genomes.pop_front();
+        }
+        self.live_genomes.push_back((genome_id.to_string(), genome));
+    }
+
+    fn cache_generation_genomes(&mut self, generation: &Generation) {
+        for replay in [
+            &generation.current,
+            &generation.best,
+            &generation.last_finished,
+        ] {
+            if let Some(genome) = replay.live_genome() {
+                self.cache_live_genome(&replay.genome_id, genome);
+            }
+        }
+    }
+
+    fn find_live_genome(&self, genome_id: &str) -> Option<Arc<C3Genome>> {
+        self.live_genomes
+            .iter()
+            .find(|(id, _)| id == genome_id)
+            .map(|(_, g)| Arc::clone(g))
+    }
+
+    fn build_managed_snapshot(
+        &self,
+        known_run_id: Option<&str>,
+        since_generation: u32,
+    ) -> ServerMsg {
+        let same_run = known_run_id.is_some() && known_run_id == self.run_id.as_deref();
+        let (history_from, history) = if same_run && since_generation > 0 {
+            let slice: Vec<GenerationSummary> = self
+                .history
+                .iter()
+                .filter(|g| g.generation > since_generation)
+                .cloned()
+                .collect();
+            (since_generation, slice)
+        } else {
+            (0, self.history.clone())
+        };
+        ServerMsg::Snapshot(Box::new(SnapshotPayload {
+            state: self.run_state,
+            run_id: self.run_id.clone(),
+            config: self.config.clone(),
+            pending: self.pending.clone(),
+            completed: self.completed,
+            history_from,
+            history,
+            latest_generation: self
+                .latest_generation
+                .as_ref()
+                .map(|g| Box::new((**g).clone())),
+            scoring_generation: self.scoring_generation,
+            worker_snapshot: self.workers.as_ref().map(WorkerControl::snapshot),
+            host_cpu_percent: self.host_cpu_percent,
+            host_system: self.host_system,
+            latest_visit: self
+                .last_live_replay
+                .as_ref()
+                .map(|r| Box::new((**r).clone())),
+            error: self.error.clone(),
+        }))
+    }
+
+    /// Broadcasts `message` only to clients currently subscribed to the managed run.
+    fn broadcast_managed(&mut self, message: &ServerMsg, droppable: bool) {
+        let Ok(frame) = encode_frame(message) else {
+            return;
+        };
+        let frame = Arc::new(frame);
+        let managed_name = self.managed_name().map(str::to_string);
+        let has_managed = self.has_managed_owner;
+        self.clients.retain(|client| {
+            let follows_managed = match client.subscribed_run.as_deref() {
+                None => has_managed,
+                Some(name) => has_managed && managed_name.as_deref() == Some(name),
+            };
+            if !follows_managed {
+                return true;
+            }
+            let item = if droppable {
+                Outbound::Droppable(Arc::clone(&frame))
+            } else {
+                Outbound::Critical(Arc::clone(&frame))
+            };
+            match client.tx.try_send(item) {
+                Ok(()) => true,
+                Err(TrySendError::Full(_)) if droppable => true,
+                Err(_) => false,
+            }
+        });
+    }
+
+    /// Broadcasts host-level status (CPU/thermal health) to clients viewing non-managed runs.
+    fn broadcast_host_status_to_external(&mut self, message: &ServerMsg) {
+        let Ok(frame) = encode_frame(message) else {
+            return;
+        };
+        let frame = Arc::new(frame);
+        let managed_name = self.managed_name().map(str::to_string);
+        let has_managed = self.has_managed_owner;
+        self.clients.retain(|client| {
+            let follows_managed = match client.subscribed_run.as_deref() {
+                None => has_managed,
+                Some(name) => has_managed && managed_name.as_deref() == Some(name),
+            };
+            if follows_managed {
+                return true;
+            }
+            match client.tx.try_send(Outbound::Droppable(Arc::clone(&frame))) {
+                Ok(()) | Err(TrySendError::Full(_)) => true,
+                Err(_) => false,
+            }
+        });
+    }
+}
+
+enum OwnerCmd {
+    Start {
+        config: TrainerConfig,
+        reply: Sender<Result<(), String>>,
+    },
+    Pause {
+        reply: Sender<Result<(), String>>,
+    },
+    Resume {
+        reply: Sender<Result<(), String>>,
+    },
+    Stop {
+        reply: Sender<Result<(), String>>,
+    },
+    Shutdown,
+}
+
+#[derive(Default)]
+struct AttachedGate {
+    pause_requested: bool,
+    stop_requested: bool,
+    paused: bool,
+}
+
+pub(super) struct RemoteHub {
+    pub(super) host_name: String,
+    managed_capabilities: ServerCapabilities,
+    server_read_only: bool,
+    watch_paths: Vec<PathBuf>,
+    pub(super) stop: Arc<AtomicBool>,
+    next_client_id: AtomicU64,
+    state: Mutex<HubState>,
+    owner_tx: Mutex<Option<Sender<OwnerCmd>>>,
+    attached_gate: Mutex<AttachedGate>,
+    attached_cv: Condvar,
+    insights_cancels: Mutex<HashMap<(u64, u64), Arc<AtomicBool>>>,
+}
+
+impl RemoteHub {
+    pub(super) fn new_watcher(
+        host_name: String,
+        server_read_only: bool,
+        watch_paths: Vec<PathBuf>,
+    ) -> Arc<Self> {
+        let hub = Arc::new(Self {
+            host_name,
+            managed_capabilities: ServerCapabilities {
+                can_start_run: false,
+                can_control_lifecycle: false,
+                can_edit: true,
+            },
+            server_read_only,
+            watch_paths,
+            stop: Arc::new(AtomicBool::new(false)),
+            next_client_id: AtomicU64::new(1),
+            state: Mutex::new(HubState::new(false)),
+            owner_tx: Mutex::new(None),
+            attached_gate: Mutex::new(AttachedGate::default()),
+            attached_cv: Condvar::new(),
+            insights_cancels: Mutex::new(HashMap::new()),
+        });
+        let mut catalog = RunCatalog::new();
+        hub.refresh_catalog(&mut catalog);
+        hub
+    }
+
+    fn new_managed(
+        host_name: String,
+        capabilities: ServerCapabilities,
+        server_read_only: bool,
+        watch_paths: Vec<PathBuf>,
+        owner_tx: Option<Sender<OwnerCmd>>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            host_name,
+            managed_capabilities: capabilities,
+            server_read_only,
+            watch_paths,
+            stop: Arc::new(AtomicBool::new(false)),
+            next_client_id: AtomicU64::new(1),
+            state: Mutex::new(HubState::new(true)),
+            owner_tx: Mutex::new(owner_tx),
+            attached_gate: Mutex::new(AttachedGate::default()),
+            attached_cv: Condvar::new(),
+            insights_cancels: Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn capabilities_for_target(
+        &self,
+        target: &ResolvedTarget,
+        client_read_only: bool,
+    ) -> ServerCapabilities {
+        if self.server_read_only || client_read_only {
+            return ServerCapabilities {
+                can_start_run: false,
+                can_control_lifecycle: false,
+                can_edit: false,
+            };
+        }
+        match target {
+            ResolvedTarget::Managed => self.managed_capabilities,
+            ResolvedTarget::Catalog(entry) => ServerCapabilities {
+                can_start_run: false,
+                can_control_lifecycle: false,
+                can_edit: entry.probe.is_live,
+            },
+            ResolvedTarget::None => ServerCapabilities {
+                can_start_run: self.managed_capabilities.can_start_run,
+                can_control_lifecycle: false,
+                can_edit: false,
+            },
+        }
+    }
+
+    fn welcome_msg(
+        &self,
+        target: &ResolvedTarget,
+        contract_match: bool,
+        client_read_only: bool,
+    ) -> ServerMsg {
+        ServerMsg::Welcome {
+            protocol: PROTOCOL_VERSION,
+            host_name: self.host_name.clone(),
+            contract_match,
+            server_contract: Trainer::current_contract(),
+            capabilities: self.capabilities_for_target(target, client_read_only),
+            effective_read_only: self.server_read_only || client_read_only,
+            available_workers: available_workers(),
+        }
+    }
+
+    fn set_loaded_trainer(&self, trainer: &Trainer, state: RemoteRunState) -> Result<(), String> {
+        let history = trainer.history()?;
+        let mut hub = self.state.lock().unwrap();
+        hub.run_state = state;
+        hub.run_dir = Some(trainer.directory().to_path_buf());
+        hub.run_id = Some(trainer.run_id().to_string());
+        hub.config = Some(trainer.config().clone());
+        hub.pending = trainer.pending().cloned().zip(trainer.pending_generation());
+        hub.completed = trainer.completed();
+        hub.history = history;
+        hub.latest_generation = trainer.latest().cloned().map(Arc::new);
+        if let Some(latest) = hub.latest_generation.clone() {
+            hub.cache_generation_genomes(&latest);
+        }
+        hub.scoring_generation = None;
+        hub.workers = None;
+        hub.latest_visit_source = None;
+        hub.last_live_replay = None;
+        hub.error = None;
+        let snapshot = hub.build_managed_snapshot(None, 0);
+        hub.broadcast_managed(&snapshot, false);
+        Ok(())
+    }
+
+    fn on_scoring(
+        &self,
+        generation: u32,
+        config: TrainerConfig,
+        workers: WorkerControl,
+        visits: LatestVisit,
+    ) {
+        let snap = workers.snapshot();
+        let mut hub = self.state.lock().unwrap();
+        if !matches!(
+            hub.run_state,
+            RemoteRunState::Pausing | RemoteRunState::Stopping
+        ) {
+            hub.run_state = RemoteRunState::Running;
+        }
+        hub.config = Some(config.clone());
+        if hub.pending.as_ref().is_some_and(|(_, g)| *g <= generation) {
+            hub.pending = None;
+        }
+        hub.scoring_generation = Some(generation);
+        hub.workers = Some(workers);
+        hub.latest_visit_source = Some(visits);
+        hub.error = None;
+        hub.broadcast_managed(
+            &ServerMsg::Scoring {
+                generation,
+                config,
+                worker_snapshot: Box::new(snap),
+            },
+            false,
+        );
+    }
+
+    fn on_finished(&self, generation: &Generation) {
+        let mut hub = self.state.lock().unwrap();
+        hub.completed = generation.generation;
+        hub.config = Some(generation.config.clone());
+        if hub
+            .pending
+            .as_ref()
+            .is_some_and(|(_, g)| *g <= generation.generation)
+        {
+            hub.pending = None;
+        }
+        if hub
+            .history
+            .last()
+            .is_none_or(|last| last.generation < generation.generation)
+        {
+            hub.history.push(generation.summary().clone());
+        }
+        hub.cache_generation_genomes(generation);
+        hub.latest_generation = Some(Arc::new(generation.clone()));
+        hub.scoring_generation = None;
+        hub.latest_visit_source = None;
+        hub.broadcast_managed(
+            &ServerMsg::GenerationFinished {
+                generation: Box::new(generation.clone()),
+            },
+            false,
+        );
+    }
+
+    fn set_state(&self, state: RemoteRunState, error: Option<String>, clear_workers: bool) {
+        let mut hub = self.state.lock().unwrap();
+        hub.run_state = state;
+        hub.error = error.clone();
+        if clear_workers {
+            hub.workers = None;
+            hub.scoring_generation = None;
+            hub.latest_visit_source = None;
+        }
+        hub.broadcast_managed(&ServerMsg::StateChanged { state, error }, false);
+    }
+
+    /// Scans the unified run catalog, updates per-client watched run streams
+    /// lazily (only reading disk replays for external runs that at least one
+    /// client is actively watching), and pushes updated `Runs` cards.
+    fn refresh_catalog(&self, catalog: &mut RunCatalog) {
+        let (managed_dir, managed_state) = {
+            let hub = self.state.lock().unwrap();
+            (
+                hub.has_managed_owner.then(|| hub.run_dir.clone()).flatten(),
+                hub.has_managed_owner.then_some(hub.run_state),
+            )
+        };
+        if managed_dir.is_none() && self.watch_paths.is_empty() {
+            return;
+        }
+        let entries = catalog.scan(managed_dir.as_deref(), managed_state, &self.watch_paths);
+        let new_sig: Vec<RunCardSummary> = entries.iter().map(|e| e.card.clone()).collect();
+
+        // Determine which external catalog runs currently have subscribers needing live updates.
+        let mut external_updates: Vec<(String, PathBuf)> = Vec::new();
+        let runs_changed;
+        {
+            let mut hub = self.state.lock().unwrap();
+            runs_changed = hub.last_cards_signature != new_sig;
+            hub.catalog_entries = entries;
+            if runs_changed {
+                hub.last_cards_signature = new_sig;
+            }
+            for client in &hub.clients {
+                if let ResolvedTarget::Catalog(entry) =
+                    hub.resolve_target(client.subscribed_run.as_deref())
+                {
+                    let needs_gen = entry.probe.completed > client.watched_completed;
+                    let st = classify_probe_state(&entry.probe);
+                    let needs_meta = client.watched_state != Some(st)
+                        || client.watched_pending != entry.probe.pending;
+                    if (needs_gen || needs_meta)
+                        && !external_updates.iter().any(|(n, _)| *n == entry.name)
+                    {
+                        external_updates.push((entry.name, entry.dir));
+                    }
+                }
+            }
+        }
+
+        // Load newly completed generations outside the lock.
+        type LoadedExternal = (
+            crate::trainer::WatchedRunState,
+            Vec<GenerationSummary>,
+            Option<Generation>,
+        );
+        let mut loaded: HashMap<String, LoadedExternal> = HashMap::new();
+        for (name, dir) in external_updates {
+            if let Ok((probe, hist, latest)) = Trainer::read_watched_state(&dir) {
+                loaded.insert(name, (probe, hist, latest));
+            }
+        }
+
+        let mut hub = self.state.lock().unwrap();
+        let host_cpu = hub.host_cpu_percent;
+        let host_sys = hub.host_system;
+        let snapshot_entries = hub.catalog_entries.clone();
+        let has_managed = hub.has_managed_owner;
+        let managed_name = hub.managed_name().map(str::to_string);
+        let resolve_for = |sub: Option<&str>| -> ResolvedTarget {
+            match sub {
+                None => {
+                    if has_managed {
+                        ResolvedTarget::Managed
+                    } else {
+                        snapshot_entries
+                            .first()
+                            .cloned()
+                            .map_or(ResolvedTarget::None, |e| {
+                                ResolvedTarget::Catalog(Box::new(e))
+                            })
+                    }
+                }
+                Some(name) => {
+                    if let Some(entry) = snapshot_entries.iter().find(|e| e.name == name) {
+                        if entry.is_managed && has_managed {
+                            ResolvedTarget::Managed
+                        } else {
+                            ResolvedTarget::Catalog(Box::new(entry.clone()))
+                        }
+                    } else if has_managed {
+                        ResolvedTarget::Managed
+                    } else {
+                        snapshot_entries
+                            .first()
+                            .cloned()
+                            .map_or(ResolvedTarget::None, |e| {
+                                ResolvedTarget::Catalog(Box::new(e))
+                            })
+                    }
+                }
+            }
+        };
+
+        for client in &mut hub.clients {
+            if let ResolvedTarget::Catalog(entry) = resolve_for(client.subscribed_run.as_deref())
+                && let Some((probe, hist, latest)) = loaded.get(&entry.name)
+            {
+                let next_state = classify_probe_state(probe);
+                if probe.completed > client.watched_completed {
+                    if probe.completed == client.watched_completed.saturating_add(1)
+                        && let Some(gen_rec) = latest
+                    {
+                        client.watched_completed = gen_rec.generation;
+                        let _ = send_critical(
+                            &client.tx,
+                            &ServerMsg::GenerationFinished {
+                                generation: Box::new(gen_rec.clone()),
+                            },
+                        );
+                    } else {
+                        let since = client.watched_completed;
+                        let slice: Vec<GenerationSummary> = hist
+                            .iter()
+                            .filter(|s| s.generation > since)
+                            .cloned()
+                            .collect();
+                        client.watched_completed = probe.completed;
+                        let _ = send_critical(
+                            &client.tx,
+                            &ServerMsg::Snapshot(Box::new(SnapshotPayload {
+                                state: next_state,
+                                run_id: Some(probe.run_id.clone()),
+                                config: Some(probe.config.clone()),
+                                pending: probe.pending.clone(),
+                                completed: probe.completed,
+                                history_from: since,
+                                history: slice,
+                                latest_generation: latest.clone().map(Box::new),
+                                scoring_generation: probe.active_generation,
+                                worker_snapshot: None,
+                                host_cpu_percent: host_cpu,
+                                host_system: host_sys,
+                                latest_visit: None,
+                                error: None,
+                            })),
+                        );
+                    }
+                }
+                if client.watched_pending != probe.pending {
+                    client.watched_pending = probe.pending.clone();
+                    let _ = send_critical(
+                        &client.tx,
+                        &ServerMsg::PendingChanged {
+                            pending: probe.pending.clone(),
+                        },
+                    );
+                }
+                if client.watched_state != Some(next_state) {
+                    client.watched_state = Some(next_state);
+                    let _ = send_critical(
+                        &client.tx,
+                        &ServerMsg::StateChanged {
+                            state: next_state,
+                            error: None,
+                        },
+                    );
+                    let _ = send_critical(
+                        &client.tx,
+                        &self.welcome_msg(
+                            &ResolvedTarget::Catalog(entry.clone()),
+                            client.contract_match,
+                            client.read_only,
+                        ),
+                    );
+                }
+            }
+            if runs_changed {
+                let active_name = match resolve_for(client.subscribed_run.as_deref()) {
+                    ResolvedTarget::Managed => managed_name.clone(),
+                    ResolvedTarget::Catalog(e) => Some(e.name),
+                    ResolvedTarget::None => None,
+                };
+                let runs: Vec<RunCardSummary> = snapshot_entries
+                    .iter()
+                    .map(|e| {
+                        let mut c = e.card.clone();
+                        c.selected = active_name.as_deref() == Some(c.name.as_str());
+                        c
+                    })
+                    .collect();
+                let _ = send_critical(&client.tx, &ServerMsg::Runs { runs });
+            }
+        }
+    }
+
+    fn tick_status(&self, sampler: &mut HostSampler, catalog: &mut RunCatalog) {
+        self.refresh_catalog(catalog);
+        let (cpu_pct, sys) = sampler.sample();
+        let mut hub = self.state.lock().unwrap();
+        hub.host_cpu_percent = cpu_pct;
+        hub.host_system = sys;
+        let latest_visit = hub.latest_visit_source.as_ref().and_then(LatestVisit::take);
+        if let Some(ref replay) = latest_visit {
+            if let Some(genome) = replay.live_genome() {
+                hub.cache_live_genome(&replay.genome_id, genome);
+            }
+            hub.last_live_replay = Some(Arc::clone(replay));
+        }
+        if hub.clients.is_empty() {
+            return;
+        }
+        let worker_snapshot = hub.workers.as_ref().map(|w| Box::new(w.snapshot()));
+        let managed_msg = ServerMsg::Status {
+            worker_snapshot,
+            host_cpu_percent: cpu_pct,
+            host_system: sys,
+            latest_visit: latest_visit.map(|r| Box::new((*r).clone())),
+        };
+        hub.broadcast_managed(&managed_msg, true);
+        let ext_msg = ServerMsg::Status {
+            worker_snapshot: None,
+            host_cpu_percent: cpu_pct,
+            host_system: sys,
+            latest_visit: None,
+        };
+        hub.broadcast_host_status_to_external(&ext_msg);
+    }
+
+    fn unregister_client(&self, id: u64) {
+        self.state.lock().unwrap().clients.retain(|c| c.id != id);
+        let mut cancels = self.insights_cancels.lock().unwrap();
+        cancels.retain(|(cid, _), flag| {
+            if *cid == id {
+                flag.store(true, Ordering::Relaxed);
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    fn close_all_clients(&self) {
+        let mut hub = self.state.lock().unwrap();
+        for client in hub.clients.drain(..) {
+            let _ = client.tx.try_send(Outbound::Close);
+        }
+        for flag in self.insights_cancels.lock().unwrap().values() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn client_target_and_dir(&self, client_id: u64) -> (ResolvedTarget, Option<PathBuf>) {
+        let hub = self.state.lock().unwrap();
+        let sub = hub
+            .clients
+            .iter()
+            .find(|c| c.id == client_id)
+            .and_then(|c| c.subscribed_run.as_deref());
+        let target = hub.resolve_target(sub);
+        let dir = match &target {
+            ResolvedTarget::Managed => hub.run_dir.clone(),
+            ResolvedTarget::Catalog(entry) => Some(entry.dir.clone()),
+            ResolvedTarget::None => None,
+        };
+        (target, dir)
+    }
+
+    fn resolve_named_run_dir(&self, run_name: &str) -> Option<(PathBuf, bool)> {
+        let hub = self.state.lock().unwrap();
+        if let Some(entry) = hub.catalog_entries.iter().find(|e| e.name == run_name) {
+            return Some((entry.dir.clone(), entry.is_managed && hub.has_managed_owner));
+        }
+        if hub.has_managed_owner
+            && let Some(dir) = &hub.run_dir
+            && dir.file_name().and_then(|s| s.to_str()) == Some(run_name)
+        {
+            return Some((dir.clone(), true));
+        }
+        None
+    }
+
+    fn build_snapshot_for_target(
+        &self,
+        target: &ResolvedTarget,
+        known_run_id: Option<&str>,
+        since_generation: u32,
+    ) -> (
+        ServerMsg,
+        u32,
+        Option<RemoteRunState>,
+        Option<(TrainerConfig, u32)>,
+    ) {
+        match target {
+            ResolvedTarget::Managed => {
+                let hub = self.state.lock().unwrap();
+                let snap = hub.build_managed_snapshot(known_run_id, since_generation);
+                (
+                    snap,
+                    hub.completed,
+                    Some(hub.run_state),
+                    hub.pending.clone(),
+                )
+            }
+            ResolvedTarget::Catalog(entry) => {
+                let (cpu, sys) = {
+                    let hub = self.state.lock().unwrap();
+                    (hub.host_cpu_percent, hub.host_system)
+                };
+                match Trainer::read_watched_state(&entry.dir) {
+                    Ok((probe, history, latest)) => {
+                        let st = classify_probe_state(&probe);
+                        let same_run =
+                            known_run_id.is_some() && known_run_id == Some(probe.run_id.as_str());
+                        let (history_from, slice) = if same_run && since_generation > 0 {
+                            (
+                                since_generation,
+                                history
+                                    .into_iter()
+                                    .filter(|g| g.generation > since_generation)
+                                    .collect(),
+                            )
+                        } else {
+                            (0, history)
+                        };
+                        let completed = probe.completed;
+                        let pending = probe.pending.clone();
+                        let snap = ServerMsg::Snapshot(Box::new(SnapshotPayload {
+                            state: st,
+                            run_id: Some(probe.run_id),
+                            config: Some(probe.config),
+                            pending: probe.pending,
+                            completed,
+                            history_from,
+                            history: slice,
+                            latest_generation: latest.map(Box::new),
+                            scoring_generation: probe.active_generation,
+                            worker_snapshot: None,
+                            host_cpu_percent: cpu,
+                            host_system: sys,
+                            latest_visit: None,
+                            error: None,
+                        }));
+                        (snap, completed, Some(st), pending)
+                    }
+                    Err(err) => {
+                        let snap = ServerMsg::Snapshot(Box::new(SnapshotPayload {
+                            state: RemoteRunState::Failed,
+                            run_id: Some(entry.probe.run_id.clone()),
+                            config: Some(entry.probe.config.clone()),
+                            pending: None,
+                            completed: entry.probe.completed,
+                            history_from: 0,
+                            history: Vec::new(),
+                            latest_generation: None,
+                            scoring_generation: None,
+                            worker_snapshot: None,
+                            host_cpu_percent: cpu,
+                            host_system: sys,
+                            latest_visit: None,
+                            error: Some(err),
+                        }));
+                        (snap, 0, Some(RemoteRunState::Failed), None)
+                    }
+                }
+            }
+            ResolvedTarget::None => {
+                let (cpu, sys, err) = {
+                    let hub = self.state.lock().unwrap();
+                    (
+                        hub.host_cpu_percent,
+                        hub.host_system,
+                        if hub.has_managed_owner {
+                            hub.error.clone()
+                        } else {
+                            Some("No Clock duck runs found in watched directory yet".into())
+                        },
+                    )
+                };
+                let snap = ServerMsg::Snapshot(Box::new(SnapshotPayload {
+                    state: RemoteRunState::Idle,
+                    run_id: None,
+                    config: None,
+                    pending: None,
+                    completed: 0,
+                    history_from: 0,
+                    history: Vec::new(),
+                    latest_generation: None,
+                    scoring_generation: None,
+                    worker_snapshot: None,
+                    host_cpu_percent: cpu,
+                    host_system: sys,
+                    latest_visit: None,
+                    error: err,
+                }));
+                (snap, 0, Some(RemoteRunState::Idle), None)
+            }
+        }
+    }
+
+    fn handle_select_run(
+        &self,
+        client_id: u64,
+        name: String,
+        tx: &SyncSender<Outbound>,
+    ) -> ResponsePayload {
+        let (target, contract_match, client_read_only, runs) = {
+            let mut hub = self.state.lock().unwrap();
+            let Some(chosen) = hub.catalog_entries.iter().find(|e| e.name == name).cloned() else {
+                return ResponsePayload::Error {
+                    message: format!("Run '{name}' not found in catalog"),
+                };
+            };
+            let is_managed_target = chosen.is_managed && hub.has_managed_owner;
+            let Some(client) = hub.clients.iter_mut().find(|c| c.id == client_id) else {
+                return ResponsePayload::Error {
+                    message: "Client session closed".into(),
+                };
+            };
+            client.subscribed_run = if is_managed_target {
+                None
+            } else {
+                Some(name.clone())
+            };
+            let contract_match = client.contract_match;
+            let ro = client.read_only;
+            let sub_ref = client.subscribed_run.clone();
+            let target = hub.resolve_target(sub_ref.as_deref());
+            let runs = hub.personalized_runs(sub_ref.as_deref());
+            (target, contract_match, ro, runs)
+        };
+
+        let (snapshot, completed, st, pending) = self.build_snapshot_for_target(&target, None, 0);
+        {
+            let mut hub = self.state.lock().unwrap();
+            if let Some(client) = hub.clients.iter_mut().find(|c| c.id == client_id) {
+                client.watched_completed = completed;
+                client.watched_state = st;
+                client.watched_pending = pending;
+            }
+        }
+        let welcome = self.welcome_msg(&target, contract_match, client_read_only);
+        let _ = send_critical(tx, &welcome);
+        let _ = send_critical(tx, &snapshot);
+        if !runs.is_empty() {
+            let _ = send_critical(tx, &ServerMsg::Runs { runs });
+        }
+        ResponsePayload::Ok
+    }
+
+    fn handle_get_run_history(&self, run_name: &str) -> ResponsePayload {
+        let Some((dir, is_managed)) = self.resolve_named_run_dir(run_name) else {
+            return ResponsePayload::Error {
+                message: format!("Run '{run_name}' not found"),
+            };
+        };
+        if is_managed {
+            let hub = self.state.lock().unwrap();
+            if hub.run_dir.as_deref() == Some(dir.as_path()) {
+                return ResponsePayload::RunHistory {
+                    run_name: run_name.to_string(),
+                    history: hub.history.clone(),
+                };
+            }
+        }
+        match Trainer::read_history(&dir) {
+            Ok(history) => ResponsePayload::RunHistory {
+                run_name: run_name.to_string(),
+                history,
+            },
+            Err(message) => ResponsePayload::Error { message },
+        }
+    }
+
+    fn handle_get_run_champion(&self, run_name: &str) -> ResponsePayload {
+        let Some((dir, _)) = self.resolve_named_run_dir(run_name) else {
+            return ResponsePayload::Error {
+                message: format!("Run '{run_name}' not found"),
+            };
+        };
+        match Trainer::read_champion_with_case(&dir).and_then(
+            |(generation, genome, sample_case)| {
+                let genome_id = genome.id().to_string();
+                let genome_json = genome_to_wire_json(&genome)?;
+                Ok((generation, genome_id, genome_json, sample_case))
+            },
+        ) {
+            Ok((generation, genome_id, genome_json, sample_case)) => ResponsePayload::RunChampion {
+                run_name: run_name.to_string(),
+                generation,
+                genome_id,
+                genome_json,
+                sample_case,
+            },
+            Err(message) => ResponsePayload::Error { message },
+        }
+    }
+
+    fn handle_modify_edit(&self, client_id: u64, patch: EditPatch) -> ResponsePayload {
+        let (target, run_dir) = self.client_target_and_dir(client_id);
+        let Some(dir) = run_dir else {
+            return ResponsePayload::Error {
+                message: "No active training run to edit".into(),
+            };
+        };
+        match Trainer::try_modify_edit(&dir, |cfg| {
+            patch.apply(cfg);
+            Ok(())
+        }) {
+            Ok(outcome) => {
+                let pending = match outcome {
+                    EditOutcome::Scheduled(gen_num) => {
+                        Trainer::read_config(&dir).ok().map(|cfg| (cfg, gen_num))
+                    }
+                    EditOutcome::NoFutureGeneration => None,
+                };
+                if let Some(ref p) = pending
+                    && matches!(target, ResolvedTarget::Managed)
+                {
+                    let mut hub = self.state.lock().unwrap();
+                    hub.pending = Some(p.clone());
+                    hub.broadcast_managed(
+                        &ServerMsg::PendingChanged {
+                            pending: Some(p.clone()),
+                        },
+                        false,
+                    );
+                }
+                ResponsePayload::EditApplied {
+                    outcome: outcome.into(),
+                    pending,
+                }
+            }
+            Err(message) => ResponsePayload::Error { message },
+        }
+    }
+
+    fn handle_configure_workers(
+        &self,
+        client_id: u64,
+        config: WorkerConfig,
+        persist_edit: bool,
+    ) -> ResponsePayload {
+        let (target, run_dir) = self.client_target_and_dir(client_id);
+        let workers = if matches!(target, ResolvedTarget::Managed) {
+            self.state.lock().unwrap().workers.clone()
+        } else {
+            None
+        };
+        let mut outcome = RemoteEditOutcome::NoFutureGeneration;
+        let mut pending = None;
+        if persist_edit && let Some(dir) = run_dir {
+            match Trainer::try_modify_edit(&dir, |cfg| {
+                match config {
+                    WorkerConfig::Auto {
+                        target_cpu_percent, ..
+                    } => {
+                        cfg.workers = 0;
+                        cfg.target_cpu_percent = target_cpu_percent;
+                    }
+                    WorkerConfig::Fixed { workers } => {
+                        cfg.workers = workers;
+                    }
+                }
+                Ok(())
+            }) {
+                Ok(o) => {
+                    outcome = o.into();
+                    if let EditOutcome::Scheduled(gen_num) = o {
+                        pending = Trainer::read_config(&dir).ok().map(|c| (c, gen_num));
+                    }
+                }
+                Err(message) => return ResponsePayload::Error { message },
+            }
+        }
+        if let Some(pool) = workers
+            && let Err(e) = pool.configure(config)
+        {
+            return ResponsePayload::Error {
+                message: e.to_string(),
+            };
+        }
+        if let Some(ref p) = pending
+            && matches!(target, ResolvedTarget::Managed)
+        {
+            let mut hub = self.state.lock().unwrap();
+            hub.pending = Some(p.clone());
+            hub.broadcast_managed(
+                &ServerMsg::PendingChanged {
+                    pending: Some(p.clone()),
+                },
+                false,
+            );
+        }
+        ResponsePayload::EditApplied { outcome, pending }
+    }
+
+    fn handle_get_genome(&self, client_id: u64, genome_id: &str) -> ResponsePayload {
+        let (target, run_dir) = self.client_target_and_dir(client_id);
+        if matches!(target, ResolvedTarget::Managed) {
+            let cached = self.state.lock().unwrap().find_live_genome(genome_id);
+            if let Some(genome) = cached {
+                return match genome_to_wire_json(&genome) {
+                    Ok(genome_json) => ResponsePayload::Genome {
+                        genome_id: genome_id.to_string(),
+                        genome_json,
+                    },
+                    Err(message) => ResponsePayload::Error { message },
+                };
+            }
+        }
+        let Some(dir) = run_dir else {
+            return ResponsePayload::Error {
+                message: "No active training run".into(),
+            };
+        };
+        match Trainer::read_genome(&dir, genome_id).and_then(|g| genome_to_wire_json(&g)) {
+            Ok(genome_json) => ResponsePayload::Genome {
+                genome_id: genome_id.to_string(),
+                genome_json,
+            },
+            Err(message) => ResponsePayload::Error { message },
+        }
+    }
+
+    fn handle_get_champion(&self, client_id: u64) -> ResponsePayload {
+        let (_, run_dir) = self.client_target_and_dir(client_id);
+        let Some(dir) = run_dir else {
+            return ResponsePayload::Error {
+                message: "No active training run".into(),
+            };
+        };
+        match Trainer::read_champion(&dir).and_then(|g| {
+            let id = g.id().to_string();
+            let json = genome_to_wire_json(&g)?;
+            Ok((id, json))
+        }) {
+            Ok((genome_id, genome_json)) => ResponsePayload::Genome {
+                genome_id,
+                genome_json,
+            },
+            Err(message) => ResponsePayload::Error { message },
+        }
+    }
+
+    fn handle_get_archive(&self, client_id: u64) -> ResponsePayload {
+        let (_, run_dir) = self.client_target_and_dir(client_id);
+        let Some(dir) = run_dir else {
+            return ResponsePayload::Error {
+                message: "No active training run".into(),
+            };
+        };
+        match Trainer::read_archive_entries(&dir) {
+            Ok(entries) => ResponsePayload::Archive { entries },
+            Err(message) => ResponsePayload::Error { message },
+        }
+    }
+
+    fn handle_get_replay(&self, client_id: u64, generation: Option<u32>) -> ResponsePayload {
+        let (_, run_dir) = self.client_target_and_dir(client_id);
+        let Some(dir) = run_dir else {
+            return ResponsePayload::Error {
+                message: "No active training run".into(),
+            };
+        };
+        match Trainer::read_replay(&dir, generation) {
+            Ok((record, _)) => ResponsePayload::Replay {
+                generation: Box::new(record),
+            },
+            Err(message) => ResponsePayload::Error { message },
+        }
+    }
+
+    fn spawn_insights(
+        self: &Arc<Self>,
+        client_id: u64,
+        request_id: u64,
+        config: AnalysisConfig,
+        tx: SyncSender<Outbound>,
+    ) {
+        let (_, run_dir) = self.client_target_and_dir(client_id);
+        let Some(dir) = run_dir else {
+            send_response(
+                &tx,
+                request_id,
+                ResponsePayload::Error {
+                    message: "No active training run to analyze".into(),
+                },
+            );
+            return;
+        };
+        let clamped = clamp_analysis_config(config);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.insights_cancels
+            .lock()
+            .unwrap()
+            .insert((client_id, request_id), Arc::clone(&cancel));
+        let hub = Arc::clone(self);
+        let _ = thread::Builder::new()
+            .name(format!("remote-insights-{client_id}-{request_id}"))
+            .spawn(move || {
+                let payload = if cancel.load(Ordering::Relaxed) {
+                    ResponsePayload::Error {
+                        message: ANALYSIS_CANCELLED.into(),
+                    }
+                } else {
+                    match EpisodePool::new(WorkerConfig::Fixed { workers: 2 })
+                        .map_err(|e| e.to_string())
+                        .and_then(|pool| {
+                            duck_analysis::analyze_runs_cancellable(
+                                &[dir],
+                                &clamped,
+                                Some(&pool),
+                                Some(&cancel),
+                            )
+                        }) {
+                        Ok(bundle) => {
+                            let needed = referenced_insight_genome_ids(&bundle.report);
+                            let genomes = needed
+                                .into_iter()
+                                .filter_map(|id| {
+                                    bundle.genomes.get(&id).and_then(|g| {
+                                        genome_to_wire_json(g).ok().map(|json| (id, json))
+                                    })
+                                })
+                                .collect();
+                            ResponsePayload::Insights {
+                                report: Box::new(bundle.report),
+                                genomes,
+                            }
+                        }
+                        Err(message) => ResponsePayload::Error { message },
+                    }
+                };
+                hub.insights_cancels
+                    .lock()
+                    .unwrap()
+                    .remove(&(client_id, request_id));
+                send_response(&tx, request_id, payload);
+            });
+    }
+
+    fn cancel_insights(&self, client_id: u64, request_id: u64) {
+        if let Some(flag) = self
+            .insights_cancels
+            .lock()
+            .unwrap()
+            .remove(&(client_id, request_id))
+        {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn request_attached_pause(&self) -> Result<(), String> {
+        let mut gate = self.attached_gate.lock().unwrap();
+        if gate.stop_requested {
+            return Err("Run is already stopping".into());
+        }
+        gate.pause_requested = true;
+        drop(gate);
+        let is_scoring = self.state.lock().unwrap().scoring_generation.is_some();
+        if is_scoring {
+            self.set_state(RemoteRunState::Pausing, None, false);
+        }
+        self.attached_cv.notify_all();
+        Ok(())
+    }
+
+    fn request_attached_resume(&self) -> Result<(), String> {
+        let mut gate = self.attached_gate.lock().unwrap();
+        if gate.stop_requested {
+            return Err("Run has already been stopped".into());
+        }
+        gate.pause_requested = false;
+        gate.paused = false;
+        drop(gate);
+        self.set_state(RemoteRunState::Running, None, false);
+        self.attached_cv.notify_all();
+        Ok(())
+    }
+
+    fn request_attached_stop(&self) -> Result<(), String> {
+        let mut gate = self.attached_gate.lock().unwrap();
+        gate.stop_requested = true;
+        gate.pause_requested = false;
+        drop(gate);
+        let is_scoring = self.state.lock().unwrap().scoring_generation.is_some();
+        if is_scoring {
+            self.set_state(RemoteRunState::Stopping, None, false);
+        }
+        self.attached_cv.notify_all();
+        Ok(())
+    }
+}
+
+fn clamp_analysis_config(mut config: AnalysisConfig) -> AnalysisConfig {
+    config.cases_per_pattern = config.cases_per_pattern.clamp(1, 16);
+    config.population_sample = config.population_sample.min(64);
+    config.archive_points = config.archive_points.min(20);
+    config.untrained_count = config.untrained_count.clamp(1, 8);
+    config.probe_observations = config.probe_observations.clamp(8, 256);
+    config
+}
+
+fn genome_to_wire_json(genome: &C3Genome) -> Result<String, String> {
+    let bytes = genome.to_json().map_err(|e| e.to_string())?;
+    String::from_utf8(bytes).map_err(|e| e.to_string())
+}
+
+fn referenced_insight_genome_ids(report: &AnalysisReport) -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
+    for run in &report.runs {
+        if let Some(ref cid) = run.champion_genome_id {
+            ids.insert(cid.clone());
+        }
+        if let Some(ref arch) = run.archetypes {
+            for entry in &arch.entries {
+                ids.insert(entry.genome_id.clone());
+            }
+            if let Some(ref pair) = arch.most_distinct_pair {
+                ids.insert(pair.a_genome_id.clone());
+                ids.insert(pair.b_genome_id.clone());
+            }
+        }
+    }
+    ids
+}
+
+fn send_response(tx: &SyncSender<Outbound>, request_id: u64, payload: ResponsePayload) {
+    let msg = ServerMsg::Response {
+        request_id,
+        payload,
+    };
+    if let Ok(frame) = encode_frame(&msg) {
+        let _ = tx.try_send(Outbound::Critical(Arc::new(frame)));
+    }
+}
+
+fn send_critical(tx: &SyncSender<Outbound>, msg: &ServerMsg) -> bool {
+    match encode_frame(msg) {
+        Ok(frame) => tx.try_send(Outbound::Critical(Arc::new(frame))).is_ok(),
+        Err(_) => false,
+    }
+}
+
+fn spawn_client_session(hub: Arc<RemoteHub>, stream: TcpStream) {
+    let client_id = hub.next_client_id.fetch_add(1, Ordering::Relaxed);
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(CLIENT_READ_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(CLIENT_WRITE_TIMEOUT));
+    let Ok(mut writer_stream) = stream.try_clone() else {
+        return;
+    };
+    let mut reader_stream = stream;
+    let (tx, rx) = mpsc::sync_channel::<Outbound>(CLIENT_QUEUE_CAPACITY);
+
+    let writer_handle = thread::Builder::new()
+        .name(format!("remote-tx-{client_id}"))
+        .spawn(move || {
+            for item in rx {
+                match item {
+                    Outbound::Critical(bytes) | Outbound::Droppable(bytes) => {
+                        if writer_stream.write_all(&bytes).is_err()
+                            || writer_stream.flush().is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Outbound::Close => break,
+                }
+            }
+            let _ = writer_stream.shutdown(std::net::Shutdown::Both);
+        });
+    if writer_handle.is_err() {
+        return;
+    }
+
+    let _ = thread::Builder::new()
+        .name(format!("remote-rx-{client_id}"))
+        .spawn(move || {
+            client_reader_loop(&hub, client_id, &mut reader_stream, tx);
+            hub.unregister_client(client_id);
+        });
+}
+
+fn client_reader_loop(
+    hub: &Arc<RemoteHub>,
+    client_id: u64,
+    stream: &mut TcpStream,
+    tx: SyncSender<Outbound>,
+) {
+    let hello = read_initial_hello(hub, stream);
+    let Some((protocol, client_contract, known_run_id, since_generation, mut client_read_only)) =
+        hello
+    else {
+        let _ = tx.try_send(Outbound::Close);
+        return;
+    };
+    if protocol != PROTOCOL_VERSION {
+        send_response(
+            &tx,
+            0,
+            ResponsePayload::Error {
+                message: format!(
+                    "Unsupported remote protocol v{protocol} (server speaks v{PROTOCOL_VERSION})"
+                ),
+            },
+        );
+        let _ = tx.try_send(Outbound::Close);
+        return;
+    }
+    let server_contract = Trainer::current_contract();
+    let contract_match = client_contract == server_contract;
+
+    // Resolve initial target (`None` follows managed run, or first catalog run in watch mode).
+    let (initial_target, initial_sub, initial_runs) = {
+        let state = hub.state.lock().unwrap();
+        let target = state.resolve_target(None);
+        let sub = match &target {
+            ResolvedTarget::Catalog(e) => Some(e.name.clone()),
+            _ => None,
+        };
+        let runs = state.personalized_runs(sub.as_deref());
+        (target, sub, runs)
+    };
+
+    let welcome = hub.welcome_msg(&initial_target, contract_match, client_read_only);
+    if !send_critical(&tx, &welcome) {
+        return;
+    }
+    let (snapshot, completed, st, pending) =
+        hub.build_snapshot_for_target(&initial_target, known_run_id.as_deref(), since_generation);
+    if !send_critical(&tx, &snapshot) {
+        return;
+    }
+    if !initial_runs.is_empty() && !send_critical(&tx, &ServerMsg::Runs { runs: initial_runs }) {
+        return;
+    }
+    {
+        let mut state = hub.state.lock().unwrap();
+        state.clients.push(ClientSink {
+            id: client_id,
+            tx: tx.clone(),
+            subscribed_run: initial_sub,
+            watched_completed: completed,
+            watched_state: st,
+            watched_pending: pending,
+            read_only: client_read_only,
+            contract_match,
+        });
+    }
+
+    while !hub.stop.load(Ordering::Relaxed) {
+        let msg: ClientMsg = match read_message(stream) {
+            Ok(msg) => msg,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                continue;
+            }
+            Err(_) => break,
+        };
+        match msg {
+            ClientMsg::Hello { .. } => {
+                send_response(
+                    &tx,
+                    0,
+                    ResponsePayload::Error {
+                        message: "Duplicate Hello frame".into(),
+                    },
+                );
+            }
+            ClientMsg::SetReadOnly { read_only } => {
+                client_read_only = read_only;
+                let target = {
+                    let mut state = hub.state.lock().unwrap();
+                    if let Some(c) = state.clients.iter_mut().find(|c| c.id == client_id) {
+                        c.read_only = read_only;
+                    }
+                    let sub = state
+                        .clients
+                        .iter()
+                        .find(|c| c.id == client_id)
+                        .and_then(|c| c.subscribed_run.as_deref());
+                    state.resolve_target(sub)
+                };
+                let _ = send_critical(
+                    &tx,
+                    &hub.welcome_msg(&target, contract_match, client_read_only),
+                );
+            }
+            ClientMsg::Ping => {
+                if !send_critical(&tx, &ServerMsg::Pong) {
+                    break;
+                }
+            }
+            ClientMsg::Start { request_id, config } => {
+                let (target, _) = hub.client_target_and_dir(client_id);
+                if !hub
+                    .capabilities_for_target(&target, client_read_only)
+                    .can_start_run
+                {
+                    send_response(
+                        &tx,
+                        request_id,
+                        ResponsePayload::Error {
+                            message: "Starting a new run is disabled on this connection".into(),
+                        },
+                    );
+                    continue;
+                }
+                let payload = dispatch_owner_cmd(hub, |reply| OwnerCmd::Start { config, reply });
+                send_response(&tx, request_id, payload);
+            }
+            ClientMsg::Pause { request_id } => {
+                let (target, _) = hub.client_target_and_dir(client_id);
+                if !hub
+                    .capabilities_for_target(&target, client_read_only)
+                    .can_control_lifecycle
+                {
+                    send_response(
+                        &tx,
+                        request_id,
+                        ResponsePayload::Error {
+                            message: "Connection is read-only".into(),
+                        },
+                    );
+                    continue;
+                }
+                let payload = if let Some(owner_tx) = hub.owner_tx.lock().unwrap().clone() {
+                    let is_scoring = hub.state.lock().unwrap().scoring_generation.is_some();
+                    if is_scoring {
+                        hub.set_state(RemoteRunState::Pausing, None, false);
+                        let (reply_tx, _reply_rx) = mpsc::channel();
+                        if owner_tx.send(OwnerCmd::Pause { reply: reply_tx }).is_ok() {
+                            ResponsePayload::Ok
+                        } else {
+                            ResponsePayload::Error {
+                                message: "Trainer owner stopped".into(),
+                            }
+                        }
+                    } else {
+                        dispatch_owner_cmd(hub, |reply| OwnerCmd::Pause { reply })
+                    }
+                } else {
+                    match hub.request_attached_pause() {
+                        Ok(()) => ResponsePayload::Ok,
+                        Err(message) => ResponsePayload::Error { message },
+                    }
+                };
+                send_response(&tx, request_id, payload);
+            }
+            ClientMsg::Resume { request_id } => {
+                let (target, _) = hub.client_target_and_dir(client_id);
+                if !hub
+                    .capabilities_for_target(&target, client_read_only)
+                    .can_control_lifecycle
+                {
+                    send_response(
+                        &tx,
+                        request_id,
+                        ResponsePayload::Error {
+                            message: "Connection is read-only".into(),
+                        },
+                    );
+                    continue;
+                }
+                let payload = if hub.owner_tx.lock().unwrap().is_some() {
+                    dispatch_owner_cmd(hub, |reply| OwnerCmd::Resume { reply })
+                } else {
+                    match hub.request_attached_resume() {
+                        Ok(()) => ResponsePayload::Ok,
+                        Err(message) => ResponsePayload::Error { message },
+                    }
+                };
+                send_response(&tx, request_id, payload);
+            }
+            ClientMsg::Stop { request_id } => {
+                let (target, _) = hub.client_target_and_dir(client_id);
+                if !hub
+                    .capabilities_for_target(&target, client_read_only)
+                    .can_control_lifecycle
+                {
+                    send_response(
+                        &tx,
+                        request_id,
+                        ResponsePayload::Error {
+                            message: "Connection is read-only".into(),
+                        },
+                    );
+                    continue;
+                }
+                let payload = if let Some(owner_tx) = hub.owner_tx.lock().unwrap().clone() {
+                    let is_scoring = hub.state.lock().unwrap().scoring_generation.is_some();
+                    if is_scoring {
+                        hub.set_state(RemoteRunState::Stopping, None, false);
+                        let (reply_tx, _reply_rx) = mpsc::channel();
+                        if owner_tx.send(OwnerCmd::Stop { reply: reply_tx }).is_ok() {
+                            ResponsePayload::Ok
+                        } else {
+                            ResponsePayload::Error {
+                                message: "Trainer owner stopped".into(),
+                            }
+                        }
+                    } else {
+                        dispatch_owner_cmd(hub, |reply| OwnerCmd::Stop { reply })
+                    }
+                } else {
+                    match hub.request_attached_stop() {
+                        Ok(()) => ResponsePayload::Ok,
+                        Err(message) => ResponsePayload::Error { message },
+                    }
+                };
+                send_response(&tx, request_id, payload);
+            }
+            ClientMsg::ModifyEdit { request_id, patch } => {
+                let (target, _) = hub.client_target_and_dir(client_id);
+                if !hub
+                    .capabilities_for_target(&target, client_read_only)
+                    .can_edit
+                {
+                    send_response(
+                        &tx,
+                        request_id,
+                        ResponsePayload::Error {
+                            message: "Connection is read-only".into(),
+                        },
+                    );
+                    continue;
+                }
+                let payload = hub.handle_modify_edit(client_id, patch);
+                send_response(&tx, request_id, payload);
+            }
+            ClientMsg::ConfigureWorkers {
+                request_id,
+                config,
+                persist_edit,
+            } => {
+                let (target, _) = hub.client_target_and_dir(client_id);
+                if !hub
+                    .capabilities_for_target(&target, client_read_only)
+                    .can_edit
+                {
+                    send_response(
+                        &tx,
+                        request_id,
+                        ResponsePayload::Error {
+                            message: "Connection is read-only".into(),
+                        },
+                    );
+                    continue;
+                }
+                let payload = hub.handle_configure_workers(client_id, config, persist_edit);
+                send_response(&tx, request_id, payload);
+            }
+            ClientMsg::GetGenome {
+                request_id,
+                genome_id,
+            } => {
+                let payload = hub.handle_get_genome(client_id, &genome_id);
+                send_response(&tx, request_id, payload);
+            }
+            ClientMsg::GetChampion { request_id } => {
+                let payload = hub.handle_get_champion(client_id);
+                send_response(&tx, request_id, payload);
+            }
+            ClientMsg::GetArchive { request_id } => {
+                let payload = hub.handle_get_archive(client_id);
+                send_response(&tx, request_id, payload);
+            }
+            ClientMsg::GetReplay {
+                request_id,
+                generation,
+            } => {
+                let payload = hub.handle_get_replay(client_id, generation);
+                send_response(&tx, request_id, payload);
+            }
+            ClientMsg::StartInsights { request_id, config } => {
+                hub.spawn_insights(client_id, request_id, config, tx.clone());
+            }
+            ClientMsg::CancelInsights { request_id } => {
+                hub.cancel_insights(client_id, request_id);
+            }
+            ClientMsg::SelectRun { request_id, name } => {
+                let payload = hub.handle_select_run(client_id, name, &tx);
+                send_response(&tx, request_id, payload);
+            }
+            ClientMsg::GetRunHistory {
+                request_id,
+                run_name,
+            } => {
+                let payload = hub.handle_get_run_history(&run_name);
+                send_response(&tx, request_id, payload);
+            }
+            ClientMsg::GetRunChampion {
+                request_id,
+                run_name,
+            } => {
+                let payload = hub.handle_get_run_champion(&run_name);
+                send_response(&tx, request_id, payload);
+            }
+        }
+    }
+    let _ = tx.try_send(Outbound::Close);
+}
+
+fn read_initial_hello(
+    hub: &Arc<RemoteHub>,
+    stream: &mut TcpStream,
+) -> Option<(u16, TrainerContract, Option<String>, u32, bool)> {
+    for _ in 0..10 {
+        if hub.stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        match read_message::<_, ClientMsg>(stream) {
+            Ok(ClientMsg::Hello {
+                protocol,
+                contract,
+                known_run_id,
+                since_generation,
+                read_only,
+            }) => {
+                return Some((
+                    protocol,
+                    contract,
+                    known_run_id,
+                    since_generation,
+                    read_only,
+                ));
+            }
+            Ok(_) => return None,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => continue,
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+fn dispatch_owner_cmd(
+    hub: &Arc<RemoteHub>,
+    make: impl FnOnce(Sender<Result<(), String>>) -> OwnerCmd,
+) -> ResponsePayload {
+    let tx = hub.owner_tx.lock().unwrap().clone();
+    let Some(tx) = tx else {
+        return ResponsePayload::Error {
+            message: "Server does not manage run lifecycle".into(),
+        };
+    };
+    let (reply_tx, reply_rx) = mpsc::channel();
+    if tx.send(make(reply_tx)).is_err() {
+        return ResponsePayload::Error {
+            message: "Trainer owner stopped".into(),
+        };
+    }
+    match reply_rx.recv_timeout(Duration::from_secs(10)) {
+        Ok(Ok(())) => ResponsePayload::Ok,
+        Ok(Err(message)) => ResponsePayload::Error { message },
+        Err(_) => ResponsePayload::Error {
+            message: "Timed out waiting for trainer owner".into(),
+        },
+    }
+}
+
+pub(super) struct NetworkRuntime {
+    pub(super) local_addr: SocketAddr,
+    _mdns: Option<MdnsPublisher>,
+    accept_thread: Option<JoinHandle<()>>,
+    ticker_thread: Option<JoinHandle<()>>,
+}
+
+impl NetworkRuntime {
+    pub(super) fn start(hub: &Arc<RemoteHub>, options: &ServeOptions) -> Result<Self, String> {
+        let listener = TcpListener::bind(&options.bind)
+            .map_err(|e| format!("Failed to bind remote trainer on '{}': {e}", options.bind))?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("Failed to configure listener: {e}"))?;
+        let local_addr = listener
+            .local_addr()
+            .map_err(|e| format!("Failed to inspect bound address: {e}"))?;
+        let mdns = if options.advertise_mdns {
+            MdnsPublisher::start(&hub.host_name, local_addr.port())
+        } else {
+            None
+        };
+
+        let accept_hub = Arc::clone(hub);
+        let accept_thread = thread::Builder::new()
+            .name("remote-trainer-accept".into())
+            .spawn(move || {
+                while !accept_hub.stop.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((stream, _peer)) => {
+                            spawn_client_session(Arc::clone(&accept_hub), stream);
+                        }
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                            thread::sleep(ACCEPT_POLL);
+                        }
+                        Err(_) => {
+                            thread::sleep(ACCEPT_POLL);
+                        }
+                    }
+                }
+            })
+            .map_err(|e| format!("Failed to spawn accept thread: {e}"))?;
+
+        let tick_hub = Arc::clone(hub);
+        let ticker_thread = thread::Builder::new()
+            .name("remote-trainer-status".into())
+            .spawn(move || {
+                let mut sampler = HostSampler::new();
+                let mut catalog = RunCatalog::new();
+                while !tick_hub.stop.load(Ordering::Relaxed) {
+                    tick_hub.tick_status(&mut sampler, &mut catalog);
+                    for _ in 0..10 {
+                        if tick_hub.stop.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        thread::sleep(STATUS_TICK / 10);
+                    }
+                }
+            })
+            .map_err(|e| format!("Failed to spawn status ticker thread: {e}"))?;
+
+        Ok(Self {
+            local_addr,
+            _mdns: mdns,
+            accept_thread: Some(accept_thread),
+            ticker_thread: Some(ticker_thread),
+        })
+    }
+
+    pub(super) fn wait_for_stop(&mut self) {
+        if let Some(handle) = self.ticker_thread.take() {
+            let _ = handle.join();
+        }
+    }
+
+    pub(super) fn shutdown(&mut self, hub: &Arc<RemoteHub>) {
+        hub.stop.store(true, Ordering::Relaxed);
+        hub.attached_cv.notify_all();
+        hub.close_all_clients();
+        if let Some(handle) = self.accept_thread.take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.ticker_thread.take() {
+            let _ = handle.join();
+        }
+        self._mdns = None;
+    }
+}
+
+/// Server handle attached to an ad-hoc CLI `train` or `resume` loop.
+pub struct AttachedServer {
+    hub: Arc<RemoteHub>,
+    net: NetworkRuntime,
+}
+
+impl AttachedServer {
+    pub fn start(options: ServeOptions) -> Result<Self, String> {
+        let host_name = options.host_name.clone().unwrap_or_else(default_host_name);
+        let capabilities = ServerCapabilities {
+            can_start_run: false,
+            can_control_lifecycle: true,
+            can_edit: true,
+        };
+        let hub =
+            RemoteHub::new_managed(host_name, capabilities, options.read_only, Vec::new(), None);
+        let net = NetworkRuntime::start(&hub, &options)?;
+        Ok(Self { hub, net })
+    }
+
+    pub fn local_addr(&self) -> SocketAddr {
+        self.net.local_addr
+    }
+
+    pub fn host_name(&self) -> &str {
+        &self.hub.host_name
+    }
+
+    pub fn attach_trainer(&self, trainer: &Trainer) -> Result<(), String> {
+        self.hub
+            .set_loaded_trainer(trainer, RemoteRunState::Running)
+    }
+
+    pub fn on_scoring(
+        &self,
+        generation: u32,
+        config: TrainerConfig,
+        workers: WorkerControl,
+        visits: LatestVisit,
+    ) {
+        self.hub.on_scoring(generation, config, workers, visits);
+    }
+
+    pub fn on_finished(&self, generation: &Generation) {
+        self.hub.on_finished(generation);
+    }
+
+    pub fn on_complete(&self) {
+        self.hub.set_state(RemoteRunState::Completed, None, true);
+    }
+
+    pub fn on_failed(&self, error: String) {
+        self.hub
+            .set_state(RemoteRunState::Failed, Some(error), true);
+    }
+
+    /// Blocks while paused by an attached head; returns `false` if stopped.
+    pub fn wait_between_generations(&self) -> bool {
+        let mut gate = self.hub.attached_gate.lock().unwrap();
+        loop {
+            if self.hub.stop.load(Ordering::Relaxed) || gate.stop_requested {
+                drop(gate);
+                self.hub.set_state(RemoteRunState::Stopped, None, true);
+                return false;
+            }
+            if gate.pause_requested {
+                if !gate.paused {
+                    gate.paused = true;
+                    drop(gate);
+                    self.hub.set_state(RemoteRunState::Paused, None, true);
+                    gate = self.hub.attached_gate.lock().unwrap();
+                    continue;
+                }
+                gate = self.hub.attached_cv.wait(gate).unwrap();
+                continue;
+            }
+            return true;
+        }
+    }
+
+    pub fn shutdown(mut self) {
+        self.net.shutdown(&self.hub);
+    }
+}
+
+impl Drop for AttachedServer {
+    fn drop(&mut self) {
+        self.net.shutdown(&self.hub);
+    }
+}
+
+/// Persistent managed headless trainer daemon (`engine-agent serve`).
+pub struct ManagedServer {
+    hub: Arc<RemoteHub>,
+    net: NetworkRuntime,
+    owner_thread: Option<JoinHandle<()>>,
+}
+
+impl ManagedServer {
+    pub fn start(options: ManagedServeOptions) -> Result<Self, String> {
+        let host_name = options
+            .serve
+            .host_name
+            .clone()
+            .unwrap_or_else(default_host_name);
+        let capabilities = ServerCapabilities {
+            can_start_run: true,
+            can_control_lifecycle: true,
+            can_edit: true,
+        };
+        let (owner_tx, owner_rx) = mpsc::channel();
+        // Scan `root` (for past same-build `run-*` sessions) plus any `--watch-dir` folders.
+        let mut watch_paths = vec![options.root.clone()];
+        watch_paths.extend(options.watch_dirs.clone());
+        let hub = RemoteHub::new_managed(
+            host_name,
+            capabilities,
+            options.serve.read_only,
+            watch_paths,
+            Some(owner_tx),
+        );
+        let mut initial_catalog = RunCatalog::new();
+        hub.refresh_catalog(&mut initial_catalog);
+        let net = NetworkRuntime::start(&hub, &options.serve)?;
+        let owner_hub = Arc::clone(&hub);
+        let owner_thread = thread::Builder::new()
+            .name("remote-trainer-owner".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || {
+                managed_owner_loop(
+                    owner_hub,
+                    options.root,
+                    options.auto_start,
+                    options.default_config,
+                    owner_rx,
+                );
+            })
+            .map_err(|e| format!("Failed to spawn managed trainer owner: {e}"))?;
+        Ok(Self {
+            hub,
+            net,
+            owner_thread: Some(owner_thread),
+        })
+    }
+
+    pub fn local_addr(&self) -> SocketAddr {
+        self.net.local_addr
+    }
+
+    pub fn host_name(&self) -> &str {
+        &self.hub.host_name
+    }
+
+    /// Blocks until the owner thread exits or shutdown is signaled.
+    pub fn wait(mut self) {
+        if let Some(handle) = self.owner_thread.take() {
+            let _ = handle.join();
+        }
+        self.net.shutdown(&self.hub);
+    }
+
+    pub fn shutdown(mut self) {
+        self.hub.stop.store(true, Ordering::Relaxed);
+        if let Some(tx) = self.hub.owner_tx.lock().unwrap().take() {
+            let _ = tx.send(OwnerCmd::Shutdown);
+        }
+        if let Some(handle) = self.owner_thread.take() {
+            let _ = handle.join();
+        }
+        self.net.shutdown(&self.hub);
+    }
+}
+
+impl Drop for ManagedServer {
+    fn drop(&mut self) {
+        self.hub.stop.store(true, Ordering::Relaxed);
+        if let Some(tx) = self.hub.owner_tx.lock().unwrap().take() {
+            let _ = tx.send(OwnerCmd::Shutdown);
+        }
+        if let Some(handle) = self.owner_thread.take() {
+            let _ = handle.join();
+        }
+        self.net.shutdown(&self.hub);
+    }
+}
+
+fn managed_owner_loop(
+    hub: Arc<RemoteHub>,
+    root: PathBuf,
+    auto_start: bool,
+    default_config: TrainerConfig,
+    commands: Receiver<OwnerCmd>,
+) {
+    let pointer = root.join("last-run");
+    delete_stale_runs(&root);
+
+    let mut active: Option<Trainer> = None;
+    let mut directory: Option<PathBuf> = None;
+    let mut running = false;
+
+    if let Ok(id) = fs::read_to_string(&pointer) {
+        let trimmed = id.trim();
+        if Path::new(trimmed).components().count() == 1
+            && trimmed.starts_with("run-")
+            && root.join(trimmed).is_dir()
+        {
+            let path = root.join(trimmed);
+            match Trainer::resume(path.clone()) {
+                Ok(trainer) => {
+                    let complete = trainer.completed() >= trainer.config().generations;
+                    let initial_state = if complete {
+                        RemoteRunState::Completed
+                    } else if auto_start {
+                        RemoteRunState::Running
+                    } else {
+                        RemoteRunState::Paused
+                    };
+                    if let Err(err) = hub.set_loaded_trainer(&trainer, initial_state) {
+                        hub.set_state(RemoteRunState::Failed, Some(err), true);
+                    } else {
+                        directory = Some(path);
+                        if !complete {
+                            running = auto_start;
+                            active = Some(trainer);
+                        }
+                    }
+                }
+                Err(err) => {
+                    hub.set_state(
+                        RemoteRunState::Failed,
+                        Some(format!("Could not restore {trimmed}: {err}")),
+                        true,
+                    );
+                }
+            }
+        }
+    }
+
+    if directory.is_none() && auto_start {
+        match create_managed_run(&root, &pointer, default_config) {
+            Ok((trainer, path)) => {
+                if let Err(err) = hub.set_loaded_trainer(&trainer, RemoteRunState::Running) {
+                    hub.set_state(RemoteRunState::Failed, Some(err), true);
+                } else {
+                    directory = Some(path);
+                    active = Some(trainer);
+                    running = true;
+                }
+            }
+            Err(err) => {
+                hub.set_state(RemoteRunState::Failed, Some(err), true);
+            }
+        }
+    }
+
+    while !hub.stop.load(Ordering::Relaxed) {
+        let cmd = if running {
+            match commands.try_recv() {
+                Ok(c) => Some(c),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => return,
+            }
+        } else {
+            match commands.recv_timeout(Duration::from_millis(200)) {
+                Ok(c) => Some(c),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        };
+
+        if let Some(cmd) = cmd {
+            match cmd {
+                OwnerCmd::Shutdown => return,
+                OwnerCmd::Start { config, reply } => {
+                    if running {
+                        let _ = reply.send(Err(
+                            "Pause or stop the active run before starting a new one".into(),
+                        ));
+                        continue;
+                    }
+                    let res = config
+                        .validate()
+                        .and_then(|()| create_managed_run(&root, &pointer, config))
+                        .and_then(|(trainer, path)| {
+                            hub.set_loaded_trainer(&trainer, RemoteRunState::Running)?;
+                            Ok((trainer, path))
+                        });
+                    match res {
+                        Ok((trainer, path)) => {
+                            active = Some(trainer);
+                            directory = Some(path);
+                            running = true;
+                            let _ = reply.send(Ok(()));
+                        }
+                        Err(err) => {
+                            let _ = reply.send(Err(err));
+                        }
+                    }
+                }
+                OwnerCmd::Pause { reply } => {
+                    running = false;
+                    let complete = active
+                        .as_ref()
+                        .is_some_and(|t| t.completed() >= t.config().generations);
+                    if complete {
+                        active = None;
+                        hub.set_state(RemoteRunState::Completed, None, true);
+                    } else if active.is_some() || directory.is_some() {
+                        hub.set_state(RemoteRunState::Paused, None, true);
+                    }
+                    let _ = reply.send(Ok(()));
+                }
+                OwnerCmd::Stop { reply } => {
+                    running = false;
+                    let complete = active
+                        .as_ref()
+                        .is_some_and(|t| t.completed() >= t.config().generations);
+                    active = None;
+                    if complete {
+                        hub.set_state(RemoteRunState::Completed, None, true);
+                    } else if directory.is_some() {
+                        hub.set_state(RemoteRunState::Stopped, None, true);
+                    }
+                    let _ = reply.send(Ok(()));
+                }
+                OwnerCmd::Resume { reply } => {
+                    if active.is_none()
+                        && let Some(path) = &directory
+                    {
+                        match Trainer::resume(path.clone()) {
+                            Ok(trainer) => {
+                                if let Err(err) =
+                                    hub.set_loaded_trainer(&trainer, RemoteRunState::Running)
+                                {
+                                    let _ = reply.send(Err(err));
+                                    continue;
+                                }
+                                active = Some(trainer);
+                            }
+                            Err(err) => {
+                                hub.set_state(RemoteRunState::Failed, Some(err.clone()), true);
+                                let _ = reply.send(Err(err));
+                                continue;
+                            }
+                        }
+                    }
+                    if active.is_some() {
+                        running = true;
+                        hub.set_state(RemoteRunState::Running, None, false);
+                        let _ = reply.send(Ok(()));
+                    } else {
+                        let _ = reply.send(Err("No saved run to resume".into()));
+                    }
+                }
+            }
+            continue;
+        }
+
+        let Some(trainer) = active.as_mut() else {
+            running = false;
+            continue;
+        };
+        if trainer.completed() >= trainer.config().generations {
+            running = false;
+            active = None;
+            hub.set_state(RemoteRunState::Completed, None, true);
+            continue;
+        }
+
+        let workers = trainer.worker_control();
+        let scoring_hub = Arc::clone(&hub);
+        match trainer.run_generation_live(|generation, settings, latest| {
+            scoring_hub.on_scoring(generation, settings.clone(), workers.clone(), latest);
+        }) {
+            Ok(generation) => {
+                hub.on_finished(&generation);
+            }
+            Err(err) => {
+                running = false;
+                active = None;
+                hub.set_state(RemoteRunState::Failed, Some(err), true);
+            }
+        }
+    }
+}
+
+fn delete_stale_runs(root: &Path) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with("run-") && entry.path().is_dir() {
+            let _ = Trainer::delete_if_stale(&entry.path());
+        }
+    }
+}
+
+fn create_managed_run(
+    root: &Path,
+    pointer: &Path,
+    config: TrainerConfig,
+) -> Result<(Trainer, PathBuf), String> {
+    fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let id = format!("run-{nonce}");
+    let path = root.join(&id);
+    let trainer = Trainer::new(config, path.clone())?;
+    let mut latest = tempfile::NamedTempFile::new_in(root).map_err(|e| e.to_string())?;
+    latest.write_all(id.as_bytes()).map_err(|e| e.to_string())?;
+    latest.persist(pointer).map_err(|e| e.to_string())?;
+    Ok((trainer, path))
+}

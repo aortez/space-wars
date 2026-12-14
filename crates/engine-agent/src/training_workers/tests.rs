@@ -282,3 +282,61 @@ fn scheduling_changes_preserve_evolution_and_resume_bytes() {
     }
     assert!(actual.complete());
 }
+
+#[test]
+fn cgroup_quota_dynamically_caps_and_restores_fixed_and_auto_workers() {
+    // Pool sized to full 32-thread cpuset capacity even if slice starts paused/throttled.
+    let pool = EpisodePool::with_capacity(WorkerConfig::Fixed { workers: 24 }, 32).unwrap();
+    {
+        let mut s = pool.control.0.state.lock().unwrap();
+        s.total = 100;
+        assert_eq!(s.allowed, 24);
+
+        // Slice starts or drops to paused (5% -> 1 worker), then restores full (2400% -> 24).
+        s.apply_cgroup_cap(Some(1));
+        assert_eq!(s.allowed, 1);
+        s.apply_cgroup_cap(Some(24));
+        assert_eq!(s.allowed, 24);
+
+        // Strata activates -> Greenhouse throttles slice to 200% (2 workers).
+        s.apply_cgroup_cap(Some(2));
+        assert_eq!(s.allowed, 2);
+        s.observe(Some(15.0));
+        assert_eq!(s.allowed, 2, "fixed stays bounded by active cgroup quota");
+
+        // Quota lifted completely (max) -> returns to requested Fixed 24.
+        s.apply_cgroup_cap(None);
+        assert_eq!(s.allowed, 24);
+    }
+
+    // Auto mode also stays clamped to active cgroup quota even when host CPU is low
+    // (e.g., GPU-bound inference on Framework), and resumes scaling once quota rises.
+    pool.control
+        .configure(WorkerConfig::Auto {
+            target_cpu_percent: 75,
+            max_workers: 0,
+        })
+        .unwrap();
+    {
+        let mut s = pool.control.0.state.lock().unwrap();
+        s.total = 100;
+        s.next = 0;
+        s.apply_cgroup_cap(Some(24));
+        for _ in 0..30 {
+            s.observe(Some(20.0));
+        }
+        assert_eq!(s.allowed, 24, "auto respects 2400% cgroup ceiling");
+
+        s.apply_cgroup_cap(Some(2));
+        assert_eq!(s.allowed, 2, "throttle immediately clamps auto workers");
+        s.observe(Some(15.0));
+        assert_eq!(
+            s.allowed, 2,
+            "low host CPU cannot push auto past cgroup cap"
+        );
+
+        s.apply_cgroup_cap(Some(24));
+        s.observe(Some(15.0));
+        assert_eq!(s.allowed, 3, "auto resumes climbing after quota restores");
+    }
+}

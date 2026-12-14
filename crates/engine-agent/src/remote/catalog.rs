@@ -1,0 +1,374 @@
+//! Shared cached run catalog scanning Clock duck run directories (managed,
+//! live background CLI jobs, and completed/saved runs) into compact dashboard
+//! summaries (`RunCardSummary`) without re-reading unchanged history files.
+
+use super::wire::{RemoteRunState, RunCardSummary};
+use crate::trainer::{GenerationSummary, Phase, Trainer, WatchedRunState};
+use engine_common::ClockDuckCoursePattern;
+use std::{
+    collections::{BTreeSet, HashMap},
+    fs,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+const SPARKLINE_POINTS: usize = 36;
+const RECENT_BEHAVIOR_WINDOW: usize = 5;
+
+#[derive(Debug, Clone)]
+pub struct CatalogEntry {
+    pub name: String,
+    pub dir: PathBuf,
+    pub probe: WatchedRunState,
+    pub is_managed: bool,
+    pub mtime: SystemTime,
+    pub card: RunCardSummary,
+}
+
+#[derive(Clone)]
+struct CachedHistoryMetrics {
+    run_id: String,
+    completed: u32,
+    phase: Option<Phase>,
+    champion_generation: Option<u32>,
+    champion_worse_exits: u32,
+    champion_better_exits: u32,
+    episodes_per_second: f64,
+    curriculum_tier: Option<u8>,
+    left_exit_rate: Option<f32>,
+    right_exit_rate: Option<f32>,
+    fall_rate: Option<f32>,
+    run_rate: Option<f32>,
+    progress_sparkline: Vec<u8>,
+}
+
+#[derive(Default)]
+pub struct RunCatalog {
+    cache: HashMap<PathBuf, CachedHistoryMetrics>,
+}
+
+impl RunCatalog {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Scans `managed_dir` (if any) plus all `paths` (each either a single run
+    /// directory or a parent folder of run subdirectories).
+    pub fn scan(
+        &mut self,
+        managed_dir: Option<&Path>,
+        managed_state_override: Option<RemoteRunState>,
+        paths: &[PathBuf],
+    ) -> Vec<CatalogEntry> {
+        let mut seen_dirs: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut candidates: Vec<(PathBuf, bool)> = Vec::new();
+        let managed_canon = managed_dir.map(canonical_or_owned);
+
+        if let Some(mdir) = managed_dir
+            && mdir.join("checkpoint.json").is_file()
+        {
+            push_unique(mdir, true, &mut seen_dirs, &mut candidates);
+        }
+        for raw in paths {
+            if raw.join("checkpoint.json").is_file() {
+                let is_m = managed_canon
+                    .as_ref()
+                    .is_some_and(|mc| *mc == canonical_or_owned(raw));
+                push_unique(raw, is_m, &mut seen_dirs, &mut candidates);
+            } else if let Ok(entries) = fs::read_dir(raw) {
+                for entry in entries.flatten() {
+                    let child = entry.path();
+                    if child.is_dir() && child.join("checkpoint.json").is_file() {
+                        let is_m = managed_canon
+                            .as_ref()
+                            .is_some_and(|mc| *mc == canonical_or_owned(&child));
+                        push_unique(&child, is_m, &mut seen_dirs, &mut candidates);
+                    }
+                }
+            }
+        }
+
+        let mut active_keys = BTreeSet::new();
+        let mut raw_entries: Vec<(
+            PathBuf,
+            bool,
+            WatchedRunState,
+            SystemTime,
+            CachedHistoryMetrics,
+        )> = Vec::new();
+
+        for (dir, is_managed) in candidates {
+            let Ok(probe) = Trainer::probe_run(&dir) else {
+                continue;
+            };
+            let canon = canonical_or_owned(&dir);
+            active_keys.insert(canon.clone());
+            let mtime = fs::metadata(dir.join("checkpoint.json"))
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            let metrics = self.cached_or_compute(&canon, &dir, &probe);
+            raw_entries.push((dir, is_managed, probe, mtime, metrics));
+        }
+
+        // Drop cache entries for deleted directories.
+        self.cache.retain(|k, _| active_keys.contains(k));
+
+        // Sort: managed first, then live external runs, then newest checkpoint mtime.
+        raw_entries.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| b.2.is_live.cmp(&a.2.is_live))
+                .then_with(|| b.3.cmp(&a.3))
+                .then_with(|| a.0.file_name().cmp(&b.0.file_name()))
+        });
+
+        let mut used_names = BTreeSet::new();
+        let mut out = Vec::with_capacity(raw_entries.len());
+        for (dir, is_managed, probe, mtime, metrics) in raw_entries {
+            let base_name = dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("run")
+                .to_string();
+            let name = unique_name(base_name, &mut used_names);
+            let state = if is_managed {
+                managed_state_override.unwrap_or_else(|| classify_probe_state(&probe))
+            } else {
+                classify_probe_state(&probe)
+            };
+            let is_live = if is_managed {
+                matches!(
+                    state,
+                    RemoteRunState::Running | RemoteRunState::Pausing | RemoteRunState::Stopping
+                )
+            } else {
+                probe.is_live
+            };
+            let tier = metrics.curriculum_tier.or_else(|| {
+                probe.config.auto_curriculum.then(|| {
+                    probe
+                        .config
+                        .case_mix
+                        .iter()
+                        .filter_map(|p| p.tier_2d())
+                        .max()
+                        .unwrap_or(0)
+                })
+            });
+            let card = RunCardSummary {
+                name: name.clone(),
+                run_id: probe.run_id.clone(),
+                completed: probe.completed,
+                generations: probe.config.generations,
+                is_live,
+                is_managed,
+                selected: false,
+                state,
+                seed: probe.config.seed,
+                population: probe.config.population,
+                cases_per_generation: probe.config.cases_per_generation,
+                islands: probe.config.effective_islands(),
+                adaptive_mutation: probe.config.adaptive_mutation,
+                auto_curriculum: probe.config.auto_curriculum,
+                curriculum_tier: tier,
+                mix_label: short_mix_label(
+                    &probe.config.case_mix,
+                    probe.config.auto_curriculum,
+                    tier,
+                ),
+                phase: metrics.phase,
+                champion_generation: metrics.champion_generation,
+                champion_worse_exits: metrics.champion_worse_exits,
+                champion_better_exits: metrics.champion_better_exits,
+                episodes_per_second: metrics.episodes_per_second,
+                left_exit_rate: metrics.left_exit_rate,
+                right_exit_rate: metrics.right_exit_rate,
+                fall_rate: metrics.fall_rate,
+                run_rate: metrics.run_rate,
+                progress_sparkline: metrics.progress_sparkline,
+            };
+            out.push(CatalogEntry {
+                name,
+                dir,
+                probe,
+                is_managed,
+                mtime,
+                card,
+            });
+        }
+        out
+    }
+
+    fn cached_or_compute(
+        &mut self,
+        canon: &Path,
+        dir: &Path,
+        probe: &WatchedRunState,
+    ) -> CachedHistoryMetrics {
+        if let Some(hit) = self.cache.get(canon)
+            && hit.run_id == probe.run_id
+            && hit.completed == probe.completed
+        {
+            return hit.clone();
+        }
+        let history = Trainer::read_history(dir).unwrap_or_default();
+        let computed = summarize_history(&probe.run_id, probe.completed, &history);
+        self.cache.insert(canon.to_path_buf(), computed.clone());
+        computed
+    }
+}
+
+pub fn classify_probe_state(probe: &WatchedRunState) -> RemoteRunState {
+    if probe.is_live {
+        RemoteRunState::Running
+    } else if probe.completed >= probe.config.generations {
+        RemoteRunState::Completed
+    } else {
+        RemoteRunState::Stopped
+    }
+}
+
+fn summarize_history(
+    run_id: &str,
+    completed: u32,
+    history: &[GenerationSummary],
+) -> CachedHistoryMetrics {
+    let last = history.last();
+    let recent_start = history.len().saturating_sub(RECENT_BEHAVIOR_WINDOW);
+    let recent_beh: Vec<_> = history[recent_start..]
+        .iter()
+        .filter_map(|g| g.behavior)
+        .collect();
+    let avg = |f: fn(&crate::trainer::GenerationBehavior) -> f32| -> Option<f32> {
+        if recent_beh.is_empty() {
+            None
+        } else {
+            Some(recent_beh.iter().map(f).sum::<f32>() / recent_beh.len() as f32)
+        }
+    };
+    let sparkline = build_progress_sparkline(history, SPARKLINE_POINTS);
+    let curriculum_tier = last.and_then(|g| {
+        g.curriculum_graduation
+            .as_ref()
+            .map(|gr| gr.to_tier)
+            .or(g.curriculum_tier)
+    });
+    CachedHistoryMetrics {
+        run_id: run_id.to_string(),
+        completed,
+        phase: last.map(|g| g.phase),
+        champion_generation: last.map(|g| g.champion.generation),
+        champion_worse_exits: last.map_or(0, |g| g.champion.fitness.worse.exits),
+        champion_better_exits: last.map_or(0, |g| g.champion.fitness.better.exits),
+        episodes_per_second: last.map_or(0.0, |g| g.episodes_per_second),
+        curriculum_tier,
+        left_exit_rate: avg(|b| b.left_exit_fraction),
+        right_exit_rate: avg(|b| b.right_exit_fraction),
+        fall_rate: avg(|b| b.fall_fraction),
+        run_rate: avg(|b| b.run_fraction),
+        progress_sparkline: sparkline,
+    }
+}
+
+/// Computes a continuous 0..=100 progress score per generation (matching the
+/// Training UI Progress chart: exits + fractional crossing/geodesic progress)
+/// and averages into at most `max_points` bins.
+fn build_progress_sparkline(history: &[GenerationSummary], max_points: usize) -> Vec<u8> {
+    if history.is_empty() || max_points == 0 {
+        return Vec::new();
+    }
+    let raw: Vec<f32> = history.iter().map(continuous_progress_percent).collect();
+    if raw.len() <= max_points {
+        return raw
+            .into_iter()
+            .map(|v| v.round().clamp(0.0, 100.0) as u8)
+            .collect();
+    }
+    let mut out = Vec::with_capacity(max_points);
+    for i in 0..max_points {
+        let start = i * raw.len() / max_points;
+        let end = ((i + 1) * raw.len() / max_points)
+            .max(start + 1)
+            .min(raw.len());
+        let mean = raw[start..end].iter().sum::<f32>() / (end - start) as f32;
+        out.push(mean.round().clamp(0.0, 100.0) as u8);
+    }
+    out
+}
+
+pub fn continuous_progress_percent(g: &GenerationSummary) -> f32 {
+    let cases = g.config.cases_per_generation.max(1) as f64;
+    let exits = g.best_terms[0];
+    let crossings = g.best_terms[1];
+    let progress = g.best_terms[4];
+    let is_2d = g.config.auto_curriculum
+        || (!g.config.case_mix.is_empty() && g.config.case_mix.iter().all(|p| p.is_2d()));
+    let legs_per_visit = if is_2d { 4.0 } else { 3.0 };
+    let partial = (crossings + (progress / 1000.0).clamp(0.0, 1.0)) / legs_per_visit;
+    let total = (exits + partial.min((cases - exits).max(0.0))) / cases;
+    (total.clamp(0.0, 1.0) * 100.0) as f32
+}
+
+fn short_mix_label(
+    mix: &[ClockDuckCoursePattern],
+    auto_curriculum: bool,
+    tier_override: Option<u8>,
+) -> String {
+    if auto_curriculum {
+        let tier = tier_override
+            .unwrap_or_else(|| mix.iter().filter_map(|p| p.tier_2d()).max().unwrap_or(0));
+        let name = match tier {
+            0 => "Steps",
+            1 => "Overhangs",
+            2 => "Forks",
+            3 => "Parkour 2D",
+            _ => "Dense 2D",
+        };
+        return format!("T{tier} {name}");
+    }
+    if mix.len() == 1 {
+        return match mix[0] {
+            ClockDuckCoursePattern::Platforms => "Platforms",
+            ClockDuckCoursePattern::Terraces => "Terraces",
+            ClockDuckCoursePattern::TwoJump => "Two jump",
+            ClockDuckCoursePattern::Shortcut => "Shortcut",
+            ClockDuckCoursePattern::Parkour => "Parkour",
+            ClockDuckCoursePattern::Steps => "Steps",
+            ClockDuckCoursePattern::Overhangs => "Overhangs",
+            ClockDuckCoursePattern::Forks => "Forks",
+            ClockDuckCoursePattern::Parkour2d => "Parkour 2D",
+            ClockDuckCoursePattern::Dense2d => "Dense 2D",
+        }
+        .to_string();
+    }
+    format!("Mix ({})", mix.len())
+}
+
+fn canonical_or_owned(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn push_unique(
+    path: &Path,
+    is_managed: bool,
+    seen: &mut BTreeSet<PathBuf>,
+    out: &mut Vec<(PathBuf, bool)>,
+) {
+    let key = canonical_or_owned(path);
+    if seen.insert(key) {
+        out.push((path.to_path_buf(), is_managed));
+    }
+}
+
+fn unique_name(base: String, used: &mut BTreeSet<String>) -> String {
+    if used.insert(base.clone()) {
+        return base;
+    }
+    for suffix in 2..=999 {
+        let candidate = format!("{base}-{suffix}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+    }
+    base
+}

@@ -1,9 +1,9 @@
 //! Linux aggregate CPU counters and lightweight host health metrics. Guest
 //! time is already included in user/nice; idle and I/O wait are excluded from
 //! busy time, like DirtSim's sampler.
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct SystemMetrics {
     /// 1-minute load average (`/proc/loadavg` on Linux).
     pub load_1m: Option<f64>,
@@ -75,6 +75,143 @@ fn parse_millidegrees(text: &str) -> Option<f32> {
     let milli: i64 = text.trim().parse().ok()?;
     let celsius = milli as f32 / 1000.0;
     (celsius.is_finite() && (-20.0..=150.0).contains(&celsius)).then_some(celsius)
+}
+
+/// Parses a Linux CPU list string (e.g. `0-31` or `0-3,8-11,16`) into the count
+/// of logical CPUs allowed by affinity/cpuset.
+pub(super) fn parse_cpu_list(text: &str) -> Option<usize> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut total = 0usize;
+    for part in trimmed.split(',') {
+        let token = part.trim();
+        if token.is_empty() {
+            return None;
+        }
+        if let Some((start_s, end_s)) = token.split_once('-') {
+            let start: usize = start_s.trim().parse().ok()?;
+            let end: usize = end_s.trim().parse().ok()?;
+            if end < start {
+                return None;
+            }
+            total = total.checked_add(end - start + 1)?;
+        } else {
+            let _: usize = token.parse().ok()?;
+            total = total.checked_add(1)?;
+        }
+    }
+    (total > 0).then_some(total)
+}
+
+fn parse_cpus_allowed_list(status_text: &str) -> Option<usize> {
+    for line in status_text.lines() {
+        if let Some(rest) = line.strip_prefix("Cpus_allowed_list:") {
+            return parse_cpu_list(rest);
+        }
+    }
+    None
+}
+
+/// Returns the process's CPU affinity/cpuset parallelism, ignoring transient
+/// cgroup v2 `cpu.max` quotas so worker pools started under a throttled slice
+/// can scale up immediately once quota is restored.
+pub(super) fn cpuset_parallelism() -> Option<usize> {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| parse_cpus_allowed_list(&s))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// Extracts the unified cgroup v2 relative path (`0::/<rel>`) from `/proc/self/cgroup`.
+fn parse_cgroup_v2_rel_path(cgroup_text: &str) -> Option<String> {
+    for line in cgroup_text.lines() {
+        if let Some(rest) = line.strip_prefix("0::") {
+            let trimmed = rest.trim().trim_start_matches('/');
+            return Some(trimmed.to_string());
+        }
+    }
+    None
+}
+
+/// Parses a cgroup v2 `cpu.max` line (`"<quota> <period>"` or `"max <period>"`)
+/// into a worker-count cap (`ceil(quota / period)`, at least `1`), or `None`
+/// when unconstrained (`max`).
+fn parse_cpu_max_cap(text: &str) -> Option<usize> {
+    let mut parts = text.split_whitespace();
+    let quota_str = parts.next()?;
+    if quota_str == "max" {
+        return None;
+    }
+    let quota: u64 = quota_str.parse().ok()?;
+    let period: u64 = parts.next()?.parse().ok()?;
+    if period == 0 {
+        return None;
+    }
+    let cores = quota.div_ceil(period).max(1);
+    usize::try_from(cores).ok()
+}
+
+/// Collects every ancestor `cpu.max` file from `cgroup_root/<rel_path>` up to
+/// `cgroup_root` so parent slice quotas (e.g. `spacewars-training.slice`) are
+/// observed dynamically at runtime.
+fn discover_cgroup_cpu_max_paths_in(
+    cgroup_root: &std::path::Path,
+    cgroup_text: &str,
+) -> Vec<std::path::PathBuf> {
+    let Some(rel) = parse_cgroup_v2_rel_path(cgroup_text) else {
+        return Vec::new();
+    };
+    let mut dir = if rel.is_empty() {
+        cgroup_root.to_path_buf()
+    } else {
+        cgroup_root.join(rel)
+    };
+    let mut paths = Vec::new();
+    loop {
+        let candidate = dir.join("cpu.max");
+        if candidate.is_file() {
+            paths.push(candidate);
+        }
+        if dir == cgroup_root {
+            break;
+        }
+        let Some(parent) = dir.parent() else {
+            break;
+        };
+        if !parent.starts_with(cgroup_root) {
+            break;
+        }
+        dir = parent.to_path_buf();
+    }
+    paths
+}
+
+fn read_cgroup_cpu_cap(paths: &[std::path::PathBuf]) -> Option<usize> {
+    let mut tightest: Option<usize> = None;
+    for path in paths {
+        if let Ok(text) = std::fs::read_to_string(path)
+            && let Some(cap) = parse_cpu_max_cap(&text)
+        {
+            tightest = Some(tightest.map_or(cap, |cur| cur.min(cap)));
+        }
+    }
+    tightest
+}
+
+#[cfg(target_os = "linux")]
+fn discover_cgroup_cpu_max_paths() -> Vec<std::path::PathBuf> {
+    let Ok(text) = std::fs::read_to_string("/proc/self/cgroup") else {
+        return Vec::new();
+    };
+    discover_cgroup_cpu_max_paths_in(std::path::Path::new("/sys/fs/cgroup"), &text)
 }
 
 fn read() -> Option<Counters> {
@@ -202,25 +339,45 @@ fn read_system(thermal: &[std::path::PathBuf]) -> SystemMetrics {
 pub(super) struct Sampler {
     previous: Option<Counters>,
     thermal_paths: Vec<std::path::PathBuf>,
+    cgroup_cpu_max_paths: Vec<std::path::PathBuf>,
 }
 impl Sampler {
     pub(super) fn new() -> Self {
         #[cfg(target_os = "linux")]
-        let thermal_paths = discover_thermal_paths();
+        let (thermal_paths, cgroup_cpu_max_paths) =
+            (discover_thermal_paths(), discover_cgroup_cpu_max_paths());
         #[cfg(not(target_os = "linux"))]
-        let thermal_paths = Vec::new();
+        let (thermal_paths, cgroup_cpu_max_paths) = (Vec::new(), Vec::new());
         Self {
             previous: read(),
             thermal_paths,
+            cgroup_cpu_max_paths,
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn new_without_cgroup() -> Self {
+        let mut s = Self::new();
+        s.cgroup_cpu_max_paths.clear();
+        s
+    }
+
     pub(super) fn sample(&mut self) -> (Option<f64>, SystemMetrics) {
         let cpu = self.update(read());
         let sys = read_system(&self.thermal_paths);
         (cpu, sys)
     }
+
     pub(super) fn sample_system(&self) -> SystemMetrics {
         read_system(&self.thermal_paths)
+    }
+
+    pub(super) fn cgroup_worker_cap(&self) -> Option<usize> {
+        read_cgroup_cpu_cap(&self.cgroup_cpu_max_paths)
+    }
+
+    pub(super) fn reset_counters(&mut self) {
+        self.previous = read();
     }
     fn update(&mut self, current: Option<Counters>) -> Option<f64> {
         let previous = std::mem::replace(&mut self.previous, current)?;
@@ -241,6 +398,7 @@ mod tests {
         let mut sampler = Sampler {
             previous: None,
             thermal_paths: Vec::new(),
+            cgroup_cpu_max_paths: Vec::new(),
         };
         assert_eq!(sampler.update(Some(a)), None);
         assert_eq!(sampler.update(Some(b)), Some(30.0));
@@ -299,5 +457,52 @@ mod tests {
         // If all hwmon inputs become invalid, falls through to x86_pkg_temp.
         std::fs::write(hwmon.join("hwmon0/temp2_input"), "999000\n").unwrap();
         assert_eq!(read_temp_celsius(&paths), Some(78.0));
+    }
+
+    #[test]
+    fn cpuset_and_cgroup_v2_cpu_max_hierarchy_parse_and_track_dynamic_quota() {
+        assert_eq!(parse_cpu_list("0-31\n"), Some(32));
+        assert_eq!(parse_cpu_list("0-3,8-11,16"), Some(9));
+        assert_eq!(parse_cpu_list("7"), Some(1));
+        assert_eq!(parse_cpu_list(""), None);
+        assert_eq!(parse_cpu_list("5-2"), None);
+        assert_eq!(
+            parse_cpus_allowed_list("Name:\tengine-agent\nCpus_allowed_list:\t0-31\n"),
+            Some(32)
+        );
+
+        assert_eq!(parse_cpu_max_cap("max 100000\n"), None);
+        assert_eq!(parse_cpu_max_cap("2400000 100000\n"), Some(24));
+        assert_eq!(parse_cpu_max_cap("200000 100000\n"), Some(2));
+        assert_eq!(parse_cpu_max_cap("5000 100000\n"), Some(1));
+        assert_eq!(parse_cpu_max_cap("150000 100000\n"), Some(2));
+        assert_eq!(parse_cpu_max_cap("200000 0\n"), None);
+
+        // Simulate Framework's systemd cgroup v2 slice hierarchy:
+        // /sys/fs/cgroup/spacewars.slice/spacewars-training.slice/spacewars-trainer.service
+        let root = tempfile::tempdir().unwrap();
+        let parent_slice = root.path().join("spacewars.slice");
+        let training_slice = parent_slice.join("spacewars-training.slice");
+        let service_dir = training_slice.join("spacewars-trainer.service");
+        std::fs::create_dir_all(&service_dir).unwrap();
+        std::fs::write(parent_slice.join("cpu.max"), "max 100000\n").unwrap();
+        std::fs::write(training_slice.join("cpu.max"), "2400000 100000\n").unwrap();
+        std::fs::write(service_dir.join("cpu.max"), "max 100000\n").unwrap();
+
+        let proc_cgroup =
+            "0::/spacewars.slice/spacewars-training.slice/spacewars-trainer.service\n";
+        let paths = discover_cgroup_cpu_max_paths_in(root.path(), proc_cgroup);
+        assert_eq!(paths.len(), 3);
+        assert_eq!(read_cgroup_cpu_cap(&paths), Some(24));
+
+        // Greenhouse throttles slice to 200%, then pauses to 5%, then restores 2400%.
+        std::fs::write(training_slice.join("cpu.max"), "200000 100000\n").unwrap();
+        assert_eq!(read_cgroup_cpu_cap(&paths), Some(2));
+        std::fs::write(training_slice.join("cpu.max"), "5000 100000\n").unwrap();
+        assert_eq!(read_cgroup_cpu_cap(&paths), Some(1));
+        std::fs::write(training_slice.join("cpu.max"), "2400000 100000\n").unwrap();
+        assert_eq!(read_cgroup_cpu_cap(&paths), Some(24));
+        std::fs::write(training_slice.join("cpu.max"), "max 100000\n").unwrap();
+        assert_eq!(read_cgroup_cpu_cap(&paths), None);
     }
 }

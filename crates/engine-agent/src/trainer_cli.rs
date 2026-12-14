@@ -3,6 +3,10 @@ use clap::{Args, Subcommand, ValueEnum};
 use engine_agent::{
     duck_analysis::{self, AnalysisConfig, AnalysisSuite},
     duck_recipe,
+    remote::{
+        AttachedServer, DEFAULT_PORT, ManagedServeOptions, ManagedServer, ServeOptions,
+        WatchServeOptions, WatchServer, normalize_remote_addr,
+    },
     trainer::{Trainer, TrainerConfig},
     training_workers::{EpisodePool, WorkerConfig},
 };
@@ -38,6 +42,8 @@ pub(super) enum Command {
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         stop_after: Option<u32>,
         #[command(flatten)]
+        serve_args: AttachServeArgs,
+        #[command(flatten)]
         settings: Settings,
     },
     /// Continue an exact checkpoint from the same engine build.
@@ -45,6 +51,59 @@ pub(super) enum Command {
         directory: PathBuf,
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         stop_after: Option<u32>,
+        #[command(flatten)]
+        serve_args: AttachServeArgs,
+    },
+    /// Run a persistent headless trainer daemon that remote UI heads can attach to.
+    Serve {
+        /// Root directory where managed runs (`run-*`) and `last-run` are stored.
+        #[arg(long)]
+        root: PathBuf,
+        /// Additional run directories or parent folders to expose alongside the managed run.
+        #[arg(long = "watch-dir")]
+        watch_dirs: Vec<PathBuf>,
+        /// TCP listen address (`host:port`, default `0.0.0.0:7878`).
+        #[arg(long, default_value = "0.0.0.0:7878")]
+        bind: String,
+        /// Display name advertised over mDNS and shown in attached heads. Defaults to hostname.
+        #[arg(long)]
+        name: Option<String>,
+        /// Advertise `_spacewars-trainer._tcp` via Avahi mDNS when available.
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        advertise: bool,
+        /// Reject control and edit commands from attached heads (view-only server).
+        #[arg(long)]
+        read_only: bool,
+        /// Resume `last-run` (or start a fresh run with the configured settings) on boot.
+        #[arg(long)]
+        auto_start: bool,
+        #[arg(long)]
+        seed: Option<u64>,
+        #[arg(long)]
+        generations: Option<u32>,
+        #[arg(long)]
+        workers: Option<usize>,
+        #[command(flatten)]
+        settings: Settings,
+    },
+    /// Watch one or more existing live background or saved run directories over TCP
+    /// without acquiring `worker.lock` or interrupting running jobs.
+    Watch {
+        /// Run directories or parent folders containing run subdirectories.
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+        /// TCP listen address (`host:port`, default `0.0.0.0:7878`).
+        #[arg(long, default_value = "0.0.0.0:7878")]
+        bind: String,
+        /// Display name advertised over mDNS and shown in attached heads. Defaults to hostname.
+        #[arg(long)]
+        name: Option<String>,
+        /// Advertise `_spacewars-trainer._tcp` via Avahi mDNS when available.
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        advertise: bool,
+        /// Disallow next-generation Steer edits on watched live runs (strictly view-only).
+        #[arg(long)]
+        read_only: bool,
     },
     /// Score the last saved champion, scripted duck and random play on both
     /// doors of qualification courses, which no run trains or checks on.
@@ -140,6 +199,41 @@ fn pattern(value: &str) -> Result<ClockDuckCoursePattern, String> {
 }
 
 #[derive(Debug, Default, Args)]
+pub(super) struct AttachServeArgs {
+    /// Expose this CLI training run to remote UI heads (optional `host:port`, default `0.0.0.0:7878`).
+    #[arg(long, num_args = 0..=1, default_missing_value = "0.0.0.0:7878", value_name = "ADDR")]
+    serve: Option<String>,
+    /// Display name advertised when `--serve` is active. Defaults to hostname.
+    #[arg(long, requires = "serve")]
+    serve_name: Option<String>,
+    /// Advertise `_spacewars-trainer._tcp` over Avahi mDNS when `--serve` is active.
+    #[arg(long, requires = "serve", default_value_t = true, action = clap::ArgAction::Set)]
+    serve_advertise: bool,
+    /// Make attached heads read-only when `--serve` is active.
+    #[arg(long, requires = "serve")]
+    serve_read_only: bool,
+}
+
+impl AttachServeArgs {
+    fn into_options(self) -> Result<Option<ServeOptions>, String> {
+        let Some(bind) = self.serve else {
+            return Ok(None);
+        };
+        let normalized = if bind.contains(':') {
+            bind
+        } else {
+            normalize_remote_addr(&bind)?
+        };
+        Ok(Some(ServeOptions {
+            bind: normalized,
+            host_name: self.serve_name,
+            advertise_mdns: self.serve_advertise,
+            read_only: self.serve_read_only,
+        }))
+    }
+}
+
+#[derive(Debug, Default, Args)]
 pub(super) struct Settings {
     /// Genomes kept each generation. Each generation also scores as many children.
     #[arg(long)]
@@ -168,6 +262,9 @@ pub(super) struct Settings {
     /// Soft machine CPU target (%) when running with automatic workers (`workers = 0`).
     #[arg(long, value_parser = clap::value_parser!(u8).range(1..=100))]
     target_cpu: Option<u8>,
+    /// Number of semi-isolated island demes (`1` disables islands).
+    #[arg(long)]
+    islands: Option<usize>,
 }
 
 impl Settings {
@@ -205,6 +302,9 @@ impl Settings {
         if let Some(target_cpu) = self.target_cpu {
             config.target_cpu_percent = target_cpu;
         }
+        if let Some(islands) = self.islands {
+            config.islands = islands;
+        }
     }
 }
 
@@ -230,6 +330,7 @@ fn warm_genome(value: &str, store: &Path) -> Result<C3Genome, Box<dyn std::error
 fn advance(
     mut trainer: Trainer,
     stop_after: Option<u32>,
+    serve_options: Option<ServeOptions>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let until = match stop_after {
         Some(n) => trainer
@@ -238,12 +339,52 @@ fn advance(
             .min(trainer.config().generations),
         None => trainer.config().generations,
     };
+    let server = match serve_options {
+        Some(opts) => {
+            let s = AttachedServer::start(opts)?;
+            s.attach_trainer(&trainer)?;
+            eprintln!(
+                "Serving live Clock duck training '{}' on {}",
+                s.host_name(),
+                s.local_addr()
+            );
+            Some(s)
+        }
+        None => None,
+    };
     let mut out = io::stdout().lock();
     while trainer.completed() < until {
-        let generation = trainer.run_generation()?;
+        if let Some(ref s) = server
+            && !s.wait_between_generations()
+        {
+            break;
+        }
+        let generation = if let Some(ref s) = server {
+            let workers = trainer.worker_control();
+            match trainer.run_generation_live(|gen_num, cfg, latest| {
+                s.on_scoring(gen_num, cfg.clone(), workers.clone(), latest);
+            }) {
+                Ok(gen_rec) => {
+                    s.on_finished(&gen_rec);
+                    gen_rec
+                }
+                Err(err) => {
+                    s.on_failed(err.clone());
+                    return Err(err.into());
+                }
+            }
+        } else {
+            trainer.run_generation()?
+        };
         serde_json::to_writer(&mut out, generation.summary())?;
         writeln!(out)?;
         out.flush()?;
+    }
+    if let Some(s) = server {
+        if trainer.completed() >= trainer.config().generations {
+            s.on_complete();
+        }
+        s.shutdown();
     }
     Ok(())
 }
@@ -259,6 +400,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             start_from,
             genome_dir,
             stop_after,
+            serve_args,
             settings,
         } => {
             let mut config = TrainerConfig::default();
@@ -277,12 +419,103 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 .iter()
                 .map(|value| warm_genome(value, &store))
                 .collect::<Result<Vec<_>, _>>()?;
-            advance(Trainer::seeded(config, out, seeds)?, stop_after)
+            let serve_options = serve_args.into_options()?;
+            advance(
+                Trainer::seeded(config, out, seeds)?,
+                stop_after,
+                serve_options,
+            )
         }
         Command::Resume {
             directory,
             stop_after,
-        } => advance(Trainer::resume(directory)?, stop_after),
+            serve_args,
+        } => {
+            let serve_options = serve_args.into_options()?;
+            advance(Trainer::resume(directory)?, stop_after, serve_options)
+        }
+        Command::Serve {
+            root,
+            watch_dirs,
+            bind,
+            name,
+            advertise,
+            read_only,
+            auto_start,
+            seed,
+            generations,
+            workers,
+            settings,
+        } => {
+            let mut default_config = TrainerConfig::curriculum_2d();
+            default_config.generations = 9999;
+            if let Some(seed) = seed {
+                default_config.seed = seed;
+            }
+            if let Some(n) = generations {
+                default_config.generations = n;
+            }
+            if let Some(n) = workers {
+                default_config.workers = n;
+            }
+            settings.apply(&mut default_config);
+            default_config.validate()?;
+            let bind_addr = if bind.contains(':') {
+                bind
+            } else {
+                format!("{bind}:{DEFAULT_PORT}")
+            };
+            let server = ManagedServer::start(ManagedServeOptions {
+                root: root.clone(),
+                watch_dirs,
+                serve: ServeOptions {
+                    bind: bind_addr,
+                    host_name: name,
+                    advertise_mdns: advertise,
+                    read_only,
+                },
+                auto_start,
+                default_config,
+            })?;
+            eprintln!(
+                "Remote Clock duck trainer '{}' listening on {} (root: {})",
+                server.host_name(),
+                server.local_addr(),
+                root.display()
+            );
+            server.wait();
+            Ok(())
+        }
+        Command::Watch {
+            paths,
+            bind,
+            name,
+            advertise,
+            read_only,
+        } => {
+            let bind_addr = if bind.contains(':') {
+                bind
+            } else {
+                format!("{bind}:{DEFAULT_PORT}")
+            };
+            let server = WatchServer::start(WatchServeOptions {
+                paths: paths.clone(),
+                serve: ServeOptions {
+                    bind: bind_addr,
+                    host_name: name,
+                    advertise_mdns: advertise,
+                    read_only,
+                },
+            })?;
+            eprintln!(
+                "Watching Clock duck run(s) '{}' on {} ({} path(s))",
+                server.host_name(),
+                server.local_addr(),
+                paths.len()
+            );
+            server.wait();
+            Ok(())
+        }
         Command::Evaluate {
             directory,
             genome,
@@ -409,6 +642,8 @@ mod tests {
             "0.2",
             "--adaptive-mutation",
             "true",
+            "--islands",
+            "3",
         ])
         .unwrap();
         let Some(Command::Edit { settings, .. }) = parsed.command else {
@@ -417,6 +652,7 @@ mod tests {
         let expected = TrainerConfig {
             sigma: 0.2,
             adaptive_mutation: true,
+            islands: 3,
             ..config.clone()
         };
         settings.apply(&mut config);
@@ -495,5 +731,127 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn serve_and_attach_serve_cli_flags_parse() {
+        let parsed = crate::Args::try_parse_from([
+            "engine-agent",
+            "serve",
+            "--root",
+            "/var/lib/spacewars-trainer/duck-clock",
+            "--watch-dir",
+            "/tmp/ablation-a",
+            "--watch-dir",
+            "/tmp/ablation-b",
+            "--bind",
+            "0.0.0.0:7878",
+            "--name",
+            "framework",
+            "--auto-start",
+            "--islands",
+            "3",
+        ])
+        .unwrap();
+        let Some(Command::Serve {
+            root,
+            watch_dirs,
+            bind,
+            name,
+            advertise,
+            read_only,
+            auto_start,
+            settings,
+            ..
+        }) = parsed.command
+        else {
+            panic!("serve");
+        };
+        assert_eq!(root, PathBuf::from("/var/lib/spacewars-trainer/duck-clock"));
+        assert_eq!(
+            watch_dirs,
+            vec![
+                PathBuf::from("/tmp/ablation-a"),
+                PathBuf::from("/tmp/ablation-b")
+            ]
+        );
+        assert_eq!(bind, "0.0.0.0:7878");
+        assert_eq!(name.as_deref(), Some("framework"));
+        assert!(advertise);
+        assert!(!read_only);
+        assert!(auto_start);
+        assert_eq!(settings.islands, Some(3));
+
+        // `--serve` works both bare (default address) and with an explicit bind address.
+        let bare = crate::Args::try_parse_from([
+            "engine-agent",
+            "train",
+            "duck-clock",
+            "--out",
+            "/tmp/r1",
+            "--serve",
+        ])
+        .unwrap();
+        let Some(Command::Train { serve_args, .. }) = bare.command else {
+            panic!("train");
+        };
+        let opts = serve_args.into_options().unwrap().unwrap();
+        assert_eq!(opts.bind, "0.0.0.0:7878");
+        assert!(opts.advertise_mdns);
+
+        let custom = crate::Args::try_parse_from([
+            "engine-agent",
+            "resume",
+            "/tmp/r1",
+            "--serve",
+            "127.0.0.1:9001",
+            "--serve-name",
+            "lab",
+            "--serve-advertise",
+            "false",
+            "--serve-read-only",
+        ])
+        .unwrap();
+        let Some(Command::Resume { serve_args, .. }) = custom.command else {
+            panic!("resume");
+        };
+        let opts = serve_args.into_options().unwrap().unwrap();
+        assert_eq!(opts.bind, "127.0.0.1:9001");
+        assert_eq!(opts.host_name.as_deref(), Some("lab"));
+        assert!(!opts.advertise_mdns);
+        assert!(opts.read_only);
+
+        let watch = crate::Args::try_parse_from([
+            "engine-agent",
+            "watch",
+            "/tmp/phase1/s1-A",
+            "/tmp/phase1/s2-B",
+            "--bind",
+            "0.0.0.0:7879",
+            "--name",
+            "garden-watch",
+            "--read-only",
+        ])
+        .unwrap();
+        let Some(Command::Watch {
+            paths,
+            bind,
+            name,
+            read_only,
+            ..
+        }) = watch.command
+        else {
+            panic!("watch");
+        };
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from("/tmp/phase1/s1-A"),
+                PathBuf::from("/tmp/phase1/s2-B")
+            ]
+        );
+        assert_eq!(bind, "0.0.0.0:7879");
+        assert_eq!(name.as_deref(), Some("garden-watch"));
+        assert!(read_only);
     }
 }

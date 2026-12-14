@@ -49,7 +49,9 @@ const BRAIN_ACTIONS: [(&str, &str); 14] = [
 ];
 
 fn enabled(w: &MainWindow, id: &str) -> bool {
-    let scores = !w.get_duck_steering() && !w.get_duck_insights() && w.get_duck_inspect() < 0;
+    let runs_open = w.get_duck_runs_open();
+    let scores =
+        !w.get_duck_steering() && !w.get_duck_insights() && !runs_open && w.get_duck_inspect() < 0;
     let has_points = w.get_training_points().row_count() > 0;
     let vs_scripted = w.get_duck_compare_mode() == 2;
     match id {
@@ -59,9 +61,35 @@ fn enabled(w: &MainWindow, id: &str) -> bool {
         "training.new" => w.get_training_can_start(),
         "training.preview.follow" => w.get_duck_can_follow(),
         "training.preview.best" => !(w.get_duck_inspect() >= 0 && vs_scripted),
-        "training.preview.speed" | "training.duck.term" | "training.duck.chart_scope" => scores,
+        "training.preview.speed"
+        | "training.duck.term"
+        | "training.duck.chart_view"
+        | "training.duck.chart_scope" => scores,
+        id if id.starts_with("training.duck.term.") => scores,
         "training.duck.lens" => scores && !w.get_duck_compare() && has_points,
         "training.duck.insights" => true,
+        "training.duck.runs" => w.get_duck_runs_count() > 1 || runs_open,
+        "training.duck.runs.metric" | "training.duck.runs.race_reset" => runs_open,
+        "training.duck.runs.clear_compare" => runs_open && !w.get_duck_runs_compare_a().is_empty(),
+        id if id.starts_with("training.duck.runs.open.")
+            || id.starts_with("training.duck.runs.race.") =>
+        {
+            runs_open
+                && id
+                    .rsplit('.')
+                    .next()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .is_some_and(|idx| idx < w.get_duck_runs_cards().row_count())
+        }
+        id if id.starts_with("training.duck.runs.compare.") => {
+            runs_open
+                && id
+                    .rsplit('.')
+                    .next()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .and_then(|idx| w.get_duck_runs_cards().row_data(idx))
+                    .is_some_and(|row| row.can_compare)
+        }
         "training.duck.insights.refresh" | "training.duck.insights.scope" => {
             w.get_duck_insights() && !w.get_duck_insights_loading()
         }
@@ -79,21 +107,41 @@ fn enabled(w: &MainWindow, id: &str) -> bool {
                     .and_then(|idx| w.get_duck_insights_archetypes().row_data(idx))
                     .is_some_and(|row| row.watch_enabled)
         }
-        "training.duck.brain.current" => !w.get_duck_steering() && !w.get_duck_insights(),
+        "training.duck.brain.current" => {
+            !w.get_duck_steering() && !w.get_duck_insights() && !runs_open
+        }
         "training.duck.brain.best" => {
-            !w.get_duck_steering() && !w.get_duck_insights() && !vs_scripted
+            !w.get_duck_steering() && !w.get_duck_insights() && !runs_open && !vs_scripted
         }
         "training.duck.replay.toggle" => scores && has_points,
         "training.duck.brain.compare"
         | "training.duck.brain.vs_scripted"
         | "training.duck.brain.archive" => {
-            !w.get_duck_steering() && !w.get_duck_insights() && (w.get_duck_compare() || has_points)
+            !w.get_duck_steering()
+                && !w.get_duck_insights()
+                && !runs_open
+                && (w.get_duck_compare() || has_points)
         }
         "training.duck.brain.archive_prev" | "training.duck.brain.archive_next" => {
-            !w.get_duck_steering() && !w.get_duck_insights() && w.get_duck_compare_mode() == 3
+            !w.get_duck_steering()
+                && !w.get_duck_insights()
+                && !runs_open
+                && w.get_duck_compare_mode() == 3
         }
         "training.duck.brain.step_back" | "training.duck.brain.next_event" => {
-            !w.get_duck_steering() && !w.get_duck_insights() && w.get_duck_inspect() >= 0
+            !w.get_duck_steering()
+                && !w.get_duck_insights()
+                && !runs_open
+                && w.get_duck_inspect() >= 0
+        }
+        "training.host.next" | "training.host.previous" => {
+            w.get_duck_remote_active() || w.get_duck_remote_available()
+        }
+        "training.duck.remote_read_only" => {
+            w.get_duck_remote_active() && !w.get_duck_remote_server_locked()
+        }
+        "training.duck.remote_run.next" | "training.duck.remote_run.previous" => {
+            w.get_duck_remote_active() && w.get_duck_remote_has_runs()
         }
         "training.duck.workers.next" | "training.duck.workers.previous" => {
             w.get_duck_can_edit_workers()
@@ -145,15 +193,34 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
         ),
         ("training.new", "New run"),
         ("training.back", "Back"),
+        ("training.host.next", "Next training host"),
+        ("training.host.previous", "Previous training host"),
+        ("training.duck.remote_read_only", "Toggle remote view-only"),
+        ("training.duck.remote_run.next", "Next watched run"),
+        ("training.duck.remote_run.previous", "Previous watched run"),
         ("training.preview.current", first),
         ("training.preview.best", second),
-        ("training.duck.term", "Chart term"),
+        ("training.duck.chart_view", "Chart view"),
+        ("training.duck.term", "Chart term or group"),
+        ("training.duck.term.0", "Plot score term 1"),
+        ("training.duck.term.1", "Plot score term 2"),
+        ("training.duck.term.2", "Plot score term 3"),
+        ("training.duck.term.3", "Plot score term 4"),
+        ("training.duck.term.4", "Plot score term 5"),
+        ("training.duck.term.5", "Plot score term 6"),
         ("training.duck.chart_scope", "Chart scope"),
         ("training.duck.lens", "Best replay lens"),
         ("training.duck.steer", "Generation settings"),
         ("training.duck.insights", "Population and brain insights"),
         ("training.duck.insights.refresh", "Refresh insights"),
         ("training.duck.insights.scope", "Insights scope"),
+        ("training.duck.runs", "Runs dashboard"),
+        ("training.duck.runs.metric", "Overlay race metric"),
+        (
+            "training.duck.runs.race_reset",
+            "Clear or fill overlay race",
+        ),
+        ("training.duck.runs.clear_compare", "Clear compare A"),
         (
             "training.duck.brain.compare",
             "Compare entrances or end compare",
@@ -241,6 +308,24 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
             ));
         }
     }
+    if w.get_duck_runs_open() {
+        let count = w.get_duck_runs_cards().row_count().min(6);
+        for idx in 0..count {
+            for (prefix, label) in [
+                ("training.duck.runs.open.", "Open run"),
+                ("training.duck.runs.race.", "Toggle run in overlay race"),
+                ("training.duck.runs.compare.", "Compare run champion"),
+            ] {
+                let id = format!("{prefix}{idx}");
+                let is_enabled = enabled(w, &id);
+                controls.push(UiControl::new(
+                    id,
+                    format!("{label} {}", idx + 1),
+                    is_enabled,
+                ));
+            }
+        }
+    }
     if w.get_duck_steering() {
         for field in FIELDS {
             let field_enabled = if field == "workers" {
@@ -284,6 +369,32 @@ fn focus_id(w: &MainWindow, focus: i32) -> &'static str {
         36 => return "training.duck.insights.watch.2",
         37 => return "training.duck.insights.watch.3",
         38 => return "training.duck.insights.watch_pair",
+        39 => return "training.duck.chart_view",
+        40 => return "training.host.next",
+        41 => return "training.duck.remote_read_only",
+        42 => return "training.duck.remote_run.next",
+        43 | 46 => return "training.duck.runs",
+        44 => return "training.duck.runs.metric",
+        45 => return "training.duck.runs.race_reset",
+        47 => return "training.duck.runs.clear_compare",
+        48 => return "training.duck.runs.open.0",
+        49 => return "training.duck.runs.open.1",
+        50 => return "training.duck.runs.open.2",
+        51 => return "training.duck.runs.open.3",
+        52 => return "training.duck.runs.open.4",
+        53 => return "training.duck.runs.open.5",
+        54 => return "training.duck.runs.race.0",
+        55 => return "training.duck.runs.race.1",
+        56 => return "training.duck.runs.race.2",
+        57 => return "training.duck.runs.race.3",
+        58 => return "training.duck.runs.race.4",
+        59 => return "training.duck.runs.race.5",
+        60 => return "training.duck.runs.compare.0",
+        61 => return "training.duck.runs.compare.1",
+        62 => return "training.duck.runs.compare.2",
+        63 => return "training.duck.runs.compare.3",
+        64 => return "training.duck.runs.compare.4",
+        65 => return "training.duck.runs.compare.5",
         _ => {}
     }
     let focus = focus as usize;
@@ -353,6 +464,18 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
                 // Dedicated End compare button sits directly under the two Compare pane buttons.
                 replay_rail.insert(2, 27);
             }
+            if w.get_duck_runs_count() > 1
+                && let Some(pos) = replay_rail.iter().position(|&id| id == 26)
+            {
+                replay_rail.insert(pos + 1, 43);
+            }
+            let mut runs_content = vec![44, 45, 47, 46];
+            let card_slots = w.get_duck_runs_cards().row_count().min(6) as i32;
+            for i in 0..card_slots {
+                runs_content.push(48 + i);
+                runs_content.push(54 + i);
+                runs_content.push(60 + i);
+            }
             let settings_rows: Vec<i32> = if w.get_duck_can_edit() {
                 settings.collect()
             } else if w.get_duck_can_edit_workers() {
@@ -379,13 +502,27 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
                 score_content.push(28);
                 score_content.push(10);
             }
-            score_content.push(6);
+            score_content.push(39);
+            if !w.get_duck_chart_sub_label().is_empty() {
+                score_content.push(6);
+            }
             score_content.push(30);
+            if w.get_duck_remote_active() || w.get_duck_remote_available() {
+                score_content.push(40);
+            }
+            if w.get_duck_remote_active() && !w.get_duck_remote_server_locked() {
+                score_content.push(41);
+            }
+            if w.get_duck_remote_active() && w.get_duck_remote_has_runs() {
+                score_content.push(42);
+            }
 
             let (rail, content): (&[i32], &[i32]) = if steer {
                 (&replay_rail, &settings_rows)
             } else if w.get_duck_insights() {
                 (&replay_rail, &[31, 32, 33, 34, 35, 36, 37, 38])
+            } else if w.get_duck_runs_open() {
+                (&replay_rail, &runs_content)
             } else if w.get_duck_inspect() >= 0 {
                 (
                     &[10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
@@ -425,9 +562,11 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
             {
                 let anchor = if w.get_duck_insights() {
                     26
+                } else if w.get_duck_runs_open() {
+                    43
                 } else if w.get_duck_inspect() >= 0 {
                     12 + w.get_duck_action().clamp(0, 3)
-                } else if focus == 6 || focus == 30 {
+                } else if focus == 6 || focus == 30 || focus == 39 {
                     8
                 } else if selected_best {
                     5
@@ -455,6 +594,9 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
         }
         UiAction::Back | UiAction::Controls if w.get_duck_insights() => {
             w.invoke_training_command("training.duck.insights".into())
+        }
+        UiAction::Back | UiAction::Controls if w.get_duck_runs_open() => {
+            w.invoke_training_command("training.duck.runs".into())
         }
         UiAction::Back | UiAction::Controls if w.get_duck_inspect() >= 0 => {
             w.invoke_training_command("training.duck.brain.close".into())
