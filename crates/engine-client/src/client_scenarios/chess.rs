@@ -576,6 +576,7 @@ impl ClientScenario for ChessClientScenario {
     }
 
     fn bind_stations(&mut self, link: crate::station_controls::Link) {
+        self.network.set_opening(link.take_pending_chess_game());
         self.network.link = link;
         self.network.poll(&mut self.state);
     }

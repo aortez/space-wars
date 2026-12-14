@@ -55,6 +55,12 @@ impl Network {
         net
     }
 
+    pub fn set_opening(&mut self, game: Option<u64>) {
+        if game.is_some() {
+            self.opening = game;
+        }
+    }
+
     fn read(&mut self) {
         if let Some(path) = &self.directory {
             let file = Match::load(path);

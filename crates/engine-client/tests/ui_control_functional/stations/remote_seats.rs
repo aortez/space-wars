@@ -967,3 +967,131 @@ fn multiplayer_lobby_launches_auto_pulls_returns_to_lobby_and_switches_games() {
         status_field(s, "pizza_bounds_locked") == Some("true")
     });
 }
+
+#[test]
+#[ignore = "requires an explicit display and two isolated loopback clients"]
+fn multiplayer_lobby_starts_plays_returns_and_resumes_chess_directly() {
+    let (mut host, port) = open_lobby_directly("Host", "ChessLobbyHost", None, 1024, 768);
+    let (mut guest, _) = open_lobby_directly("First", "ChessLobbyGuest", Some(port), 800, 480);
+
+    join(&mut guest, "Host");
+    choose(&mut host, "stations.accept.");
+    status(&host, "Connected · Host · First");
+    status(&guest, "Connected · Host · First");
+
+    // Host switches to Chess in the Lobby, selects 3+2 clock, and invites Guest.
+    let host_lobby = wait(&host, |s| {
+        control_value(s, "stations.lobby.mode") == Some("Space-Wars")
+    });
+    host.activate(
+        "stations.lobby.mode.previous",
+        Some(host_lobby.screen),
+        None,
+    );
+    let host_chess = wait(&host, |s| {
+        control_value(s, "stations.lobby.mode") == Some("Chess")
+            && control_value(s, "stations.lobby.chess-side") == Some("White")
+            && control_value(s, "stations.lobby.chess-seat") == Some("Human")
+            && control_value(s, "stations.lobby.chess-clock") == Some("Untimed")
+    });
+    host.activate(
+        "stations.lobby.chess-clock.next",
+        Some(host_chess.screen),
+        None,
+    );
+    let host_timed = wait(&host, |s| {
+        control_value(s, "stations.lobby.chess-clock") == Some("3+2")
+    });
+    wait(&guest, |s| {
+        s.controls.iter().any(|c| {
+            c.id == "stations.lobby.waiting"
+                && c.label.contains("Chess")
+                && c.value.as_deref().is_some_and(|v| v.contains("3+2"))
+        })
+    });
+    host.activate("stations.lobby.start", Some(host_timed.screen), None);
+    wait(&host, |s| {
+        s.controls
+            .iter()
+            .any(|c| c.id == "stations.lobby.chess-cancel")
+    });
+
+    // Guest sees Join Chess directly in the Lobby and accepts with one press.
+    let guest_invite = wait(&guest, |s| {
+        s.controls
+            .iter()
+            .any(|c| c.id == "stations.lobby.chess-accept" && c.label == "Join Chess")
+            && control_value(s, "stations.lobby.chess-guest-seat") == Some("Human")
+    });
+    guest.activate(
+        "stations.lobby.chess-accept",
+        Some(guest_invite.screen),
+        None,
+    );
+
+    // Both cabinets jump straight onto the live Chess board without touching Chess's main menu.
+    for h in [&mut host, &mut guest] {
+        h.wait_for(
+            UiStatePredicate {
+                screen: Some(UiScreen::Gameplay),
+                scenario: Some("chess".into()),
+                ..Default::default()
+            },
+            TRANSITION_TIMEOUT,
+        );
+        wait(h, |s| control_ids(s).contains(&"gameplay.chess.square.e2"));
+        chess_status(h, |s| s["station"]["apart"] == false && s["actions"] == 0);
+    }
+
+    // Play 1. e4 e5 across stations.
+    tap_chess(&mut host, "square.e2");
+    tap_chess(&mut host, "square.e4");
+    chess_status(&guest, |s| s["actions"] == 1);
+    tap_chess(&mut guest, "square.e7");
+    tap_chess(&mut guest, "square.e5");
+    chess_status(&host, |s| s["actions"] == 2);
+
+    // Both return cleanly to the Multiplayer Lobby and see Resume Chess.
+    for h in [&mut host, &mut guest] {
+        let playing = h.state();
+        h.pause_guarded(&playing);
+        let pause = wait(h, |s| s.screen == UiScreen::PauseMain);
+        h.activate_guarded("pause.return-to-launcher", &pause);
+    }
+    let host_resume = wait(&host, |s| {
+        s.screen == UiScreen::LauncherStations
+            && s.controls
+                .iter()
+                .any(|c| c.id == "stations.lobby.chess-resume")
+    });
+    let guest_resume = wait(&guest, |s| {
+        s.screen == UiScreen::LauncherStations
+            && s.controls
+                .iter()
+                .any(|c| c.id == "stations.lobby.chess-resume")
+    });
+
+    // Both press Resume Chess and land straight back on the live board at move 2.
+    host.activate(
+        "stations.lobby.chess-resume",
+        Some(host_resume.screen),
+        None,
+    );
+    guest.activate(
+        "stations.lobby.chess-resume",
+        Some(guest_resume.screen),
+        None,
+    );
+    for h in [&mut host, &mut guest] {
+        h.wait_for(
+            UiStatePredicate {
+                screen: Some(UiScreen::Gameplay),
+                scenario: Some("chess".into()),
+                ..Default::default()
+            },
+            TRANSITION_TIMEOUT,
+        );
+        wait(h, |s| control_ids(s).contains(&"gameplay.chess.square.e4"));
+        chess_status(h, |s| s["station"]["apart"] == false && s["actions"] == 2);
+    }
+}

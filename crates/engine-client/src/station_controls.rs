@@ -1,13 +1,70 @@
 use crate::{
     MainWindow, NetworkRow, SharedNesRomCatalog,
-    stations::{Command, LobbySelection, Station, View, Worker},
+    match_world::fresh_seed,
+    stations::{
+        Command, LobbySelection, Station, View, Worker,
+        chess::{Command as ChessCommand, Invitation as ChessInvitation, Offer as ChessOffer},
+    },
 };
+use engine_chess_save::station::{Preset as ChessPreset, Seat as ChessSeat, Side as ChessSide};
 use sha2::{Digest, Sha256};
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use spacewars_control::{UiAction, UiControl};
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
 const SPACEWARS_BOT_CHOICES: &[&str] = &["legacy bot", "planner bot", "mission v12"];
+const CHESS_SIDES: [ChessSide; 2] = [ChessSide::White, ChessSide::Black];
+const CHESS_SEATS: [ChessSeat; 4] = [
+    ChessSeat::Human,
+    ChessSeat::EasyComputer,
+    ChessSeat::NormalComputer,
+    ChessSeat::HardComputer,
+];
+const CHESS_CLOCKS: [ChessPreset; 5] = [
+    ChessPreset::Off,
+    ChessPreset::ThreePlusTwo,
+    ChessPreset::FivePlusThree,
+    ChessPreset::TenPlusFive,
+    ChessPreset::FifteenPlusTen,
+];
+
+fn chess_side_label(side: ChessSide) -> &'static str {
+    match side {
+        ChessSide::White => "White",
+        ChessSide::Black => "Black",
+    }
+}
+
+fn chess_opposite_side(side: ChessSide) -> ChessSide {
+    match side {
+        ChessSide::White => ChessSide::Black,
+        ChessSide::Black => ChessSide::White,
+    }
+}
+
+fn chess_seat_label(seat: ChessSeat) -> &'static str {
+    match seat {
+        ChessSeat::Human => "Human",
+        ChessSeat::EasyComputer => "Easy AI",
+        ChessSeat::NormalComputer => "Normal AI",
+        ChessSeat::HardComputer => "Hard AI",
+    }
+}
+
+fn chess_clock_label(clock: ChessPreset) -> &'static str {
+    match clock {
+        ChessPreset::Off => "Untimed",
+        ChessPreset::ThreePlusTwo => "3+2",
+        ChessPreset::FivePlusThree => "5+3",
+        ChessPreset::TenPlusFive => "10+5",
+        ChessPreset::FifteenPlusTen => "15+10",
+    }
+}
+
+fn cycle_enum<T: Copy + PartialEq>(current: T, all: &[T], delta: i32) -> T {
+    let index = all.iter().position(|&item| item == current).unwrap_or(0) as i32;
+    all[(index + delta).rem_euclid(all.len() as i32) as usize]
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum LobbyMode {
@@ -79,15 +136,39 @@ fn supported_roms(catalog: &SharedNesRomCatalog) -> Vec<LobbyRom> {
         .collect()
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 struct LobbyState {
     mode: LobbyMode,
     p1: String,
     p2: String,
     scorched_p2: String,
     nes_rom_id: Option<String>,
+    chess_side: ChessSide,
+    chess_seat: ChessSeat,
+    chess_guest_seat: ChessSeat,
+    chess_clock: ChessPreset,
+    chess_seed: u64,
     had_guests: bool,
     last_broadcast: Option<LobbySelection>,
+}
+
+impl Default for LobbyState {
+    fn default() -> Self {
+        Self {
+            mode: LobbyMode::default(),
+            p1: String::new(),
+            p2: String::new(),
+            scorched_p2: String::new(),
+            nes_rom_id: None,
+            chess_side: ChessSide::White,
+            chess_seat: ChessSeat::Human,
+            chess_guest_seat: ChessSeat::Human,
+            chess_clock: ChessPreset::Off,
+            chess_seed: 1,
+            had_guests: false,
+            last_broadcast: None,
+        }
+    }
 }
 
 impl LobbyState {
@@ -178,10 +259,13 @@ impl LobbyState {
             LobbyMode::Chess => {
                 if view.members.len() != 2 {
                     "Requires 2 stations".into()
-                } else if let Some((peer, _)) = view.connected_peers.first() {
-                    format!("Play by moves with {peer}")
                 } else {
-                    "Play by moves".into()
+                    format!(
+                        "{} · {} · {}",
+                        chess_side_label(self.chess_side),
+                        chess_seat_label(self.chess_seat),
+                        chess_clock_label(self.chess_clock)
+                    )
                 }
             }
         };
@@ -191,7 +275,27 @@ impl LobbyState {
         }
     }
 
+    fn next_chess_offer(&mut self, saved_game: Option<u64>) -> ChessOffer {
+        let mut game = fresh_seed(self.chess_seed);
+        if game == 0 || Some(game) == saved_game {
+            game = fresh_seed(game.wrapping_add(1));
+        }
+        let seed = fresh_seed(game);
+        self.chess_seed = seed;
+        ChessOffer {
+            game,
+            seed,
+            side: self.chess_side,
+            player: self.chess_seat,
+            time: self.chess_clock,
+        }
+    }
+
     fn adjust(&mut self, id: &str, delta: i32, view: &View, roms: &[LobbyRom]) -> bool {
+        if id == "stations.lobby.chess-guest-seat" {
+            self.chess_guest_seat = cycle_enum(self.chess_guest_seat, &CHESS_SEATS, delta);
+            return true;
+        }
         if !view.is_host || view.connected_peers.is_empty() {
             return false;
         }
@@ -224,6 +328,18 @@ impl LobbyState {
                 let ids: Vec<String> = roms.iter().map(|rom| rom.id.clone()).collect();
                 let current = self.nes_rom_id.as_deref().unwrap_or("");
                 self.nes_rom_id = Some(cycle_value(current, &ids, delta));
+                true
+            }
+            "stations.lobby.chess-side" => {
+                self.chess_side = cycle_enum(self.chess_side, &CHESS_SIDES, delta);
+                true
+            }
+            "stations.lobby.chess-seat" => {
+                self.chess_seat = cycle_enum(self.chess_seat, &CHESS_SEATS, delta);
+                true
+            }
+            "stations.lobby.chess-clock" => {
+                self.chess_clock = cycle_enum(self.chess_clock, &CHESS_CLOCKS, delta);
                 true
             }
             _ => false,
@@ -281,6 +397,15 @@ fn join_id(station: &Station) -> String {
 struct RemoteSessionTracker {
     active_session_id: Option<u64>,
     dismissed_session_id: Option<u64>,
+    pending_chess: Option<(u64, u64)>,
+    launched_chess_game: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LobbyAutoAction {
+    None,
+    JoinRemote,
+    OpenChess,
 }
 
 #[derive(Clone, Default)]
@@ -307,6 +432,68 @@ impl Link {
 
     pub(crate) fn clear_dismissed_remote_session(&self) {
         self.1.borrow_mut().dismissed_session_id = None;
+    }
+
+    pub(crate) fn set_pending_chess_game(&self, game: u64, submitted_id: u64) {
+        let mut tracker = self.1.borrow_mut();
+        tracker.pending_chess = Some((game, submitted_id));
+        tracker.launched_chess_game = None;
+    }
+
+    pub(crate) fn take_pending_chess_game(&self) -> Option<u64> {
+        let mut tracker = self.1.borrow_mut();
+        tracker.launched_chess_game = None;
+        tracker.pending_chess.take().map(|(game, _)| game)
+    }
+
+    fn clear_pending_chess(&self) {
+        let mut tracker = self.1.borrow_mut();
+        tracker.pending_chess = None;
+        tracker.launched_chess_game = None;
+    }
+
+    fn sync_chess_pending(&self, view: &View) {
+        let mut tracker = self.1.borrow_mut();
+        let Some((game, submitted_id)) = tracker.pending_chess else {
+            return;
+        };
+        if view.processed < submitted_id {
+            return;
+        }
+        let still_invited = view
+            .chess
+            .invitation
+            .as_ref()
+            .is_some_and(|(_, offer, _)| offer.game == game);
+        let active_match = view.chess.active
+            && view
+                .chess
+                .saved
+                .as_ref()
+                .is_some_and(|m| m.tip().game == game);
+        if !still_invited && !active_match {
+            tracker.pending_chess = None;
+            tracker.launched_chess_game = None;
+        }
+    }
+
+    fn should_auto_open_chess(&self, view: &View) -> Option<u64> {
+        let tracker = self.1.borrow();
+        let (game, submitted_id) = tracker.pending_chess?;
+        if view.processed < submitted_id || tracker.launched_chess_game == Some(game) {
+            return None;
+        }
+        let active_match = view.chess.active
+            && view
+                .chess
+                .saved
+                .as_ref()
+                .is_some_and(|m| m.tip().game == game);
+        active_match.then_some(game)
+    }
+
+    fn mark_chess_launched(&self, game: u64) {
+        self.1.borrow_mut().launched_chess_game = Some(game);
     }
 
     fn sync_offer(&self, current_offer_session: Option<u64>) {
@@ -349,8 +536,8 @@ fn publish_inner(
     roms: &[LobbyRom],
     tracker: Option<&Link>,
     worker: Option<&Worker>,
-) -> bool {
-    let mut auto_join_now = false;
+) -> LobbyAutoAction {
+    let mut auto_action = LobbyAutoAction::None;
     let peer = view.nes.as_ref();
     let connection = peer.map(|p| p.connection.to_string()).unwrap_or_default();
     if window.get_nes_connection().as_str() != connection {
@@ -400,6 +587,15 @@ fn publish_inner(
     lobby.sync_with_view(view, roms);
     if let Some(link) = tracker {
         link.sync_offer(view.remote_offer.as_ref().map(|offer| offer.session_id));
+        link.sync_chess_pending(view);
+        if window.get_stations_visible()
+            && !window.get_launcher_busy()
+            && !window.get_install_fenced()
+            && let Some(game) = link.should_auto_open_chess(view)
+        {
+            link.mark_chess_launched(game);
+            auto_action = LobbyAutoAction::OpenChess;
+        }
     }
 
     if view.is_host && !view.connected_peers.is_empty() {
@@ -505,26 +701,106 @@ fn publish_inner(
             .collect();
         roster = format!("Players: {}", member_labels.join(" · "));
 
-        if let Some((peer_name, _, crate::stations::chess::Invitation::Received)) =
-            &view.chess.invitation
-        {
-            chess_notice = true;
-            notice = format!("{peer_name} invited you to Chess. Open Multiplayer to reply.");
-            status.push_str(&format!("\n{notice}"));
-        }
-        if let Some(peer) = peer.filter(|p| p.invited) {
-            notice = format!(
-                "{} is waiting for NES. Open Multiplayer to join.",
-                peer.name
-            );
-            status.push_str(&format!("\n{notice}"));
-        }
-
-        if view.is_host {
+        if let Some((peer_name, offer, invitation)) = &view.chess.invitation {
+            match invitation {
+                ChessInvitation::Received => {
+                    chess_notice = true;
+                    notice =
+                        format!("{peer_name} invited you to Chess. Open Multiplayer to reply.");
+                    status.push_str(&format!("\n{notice}"));
+                    let your_side = chess_opposite_side(offer.side);
+                    roster.push_str(&format!("\n{peer_name} invited you to Chess!"));
+                    push_choice(
+                        &mut rows,
+                        "stations.lobby.chess-guest-seat",
+                        "Your seat",
+                        chess_seat_label(lobby.chess_guest_seat),
+                        true,
+                    );
+                    let (accept_label, accept_detail) = if view.chess.needs_replacement() {
+                        (
+                            "Replace & Join Chess",
+                            format!(
+                                "Replaces saved game · {} · {}",
+                                chess_side_label(your_side),
+                                chess_clock_label(offer.time)
+                            ),
+                        )
+                    } else {
+                        (
+                            "Join Chess",
+                            format!(
+                                "Play {} vs {} ({}) · {}",
+                                chess_side_label(your_side),
+                                peer_name,
+                                chess_seat_label(offer.player),
+                                chess_clock_label(offer.time)
+                            ),
+                        )
+                    };
+                    push_button(
+                        &mut rows,
+                        "stations.lobby.chess-accept".into(),
+                        accept_label,
+                        &accept_detail,
+                        true,
+                        true,
+                    );
+                    push_button(
+                        &mut rows,
+                        "stations.lobby.chess-decline".into(),
+                        "Decline Chess",
+                        "",
+                        false,
+                        true,
+                    );
+                }
+                ChessInvitation::Sent => {
+                    roster.push_str(&format!("\nWaiting for {peer_name} to accept Chess…"));
+                    push_button(
+                        &mut rows,
+                        "stations.lobby.chess-waiting".into(),
+                        "Chess invite sent",
+                        &format!(
+                            "{} · {} · {} vs {peer_name}",
+                            chess_side_label(offer.side),
+                            chess_seat_label(offer.player),
+                            chess_clock_label(offer.time)
+                        ),
+                        false,
+                        false,
+                    );
+                    push_button(
+                        &mut rows,
+                        "stations.lobby.chess-cancel".into(),
+                        "Cancel Chess invite",
+                        "",
+                        false,
+                        true,
+                    );
+                }
+                ChessInvitation::Accepted(_) => {
+                    roster.push_str(&format!("\nStarting Chess with {peer_name}…"));
+                    push_button(
+                        &mut rows,
+                        "stations.lobby.chess-waiting".into(),
+                        "Starting Chess…",
+                        &format!("Connecting with {peer_name}"),
+                        false,
+                        false,
+                    );
+                }
+            }
+        } else if view.is_host {
             let selection = lobby.selection(view, roms);
             if !view.status.is_empty() {
                 roster.push('\n');
                 roster.push_str(&view.status);
+            } else if let Some(err) = &view.chess.error
+                && lobby.mode == LobbyMode::Chess
+            {
+                roster.push('\n');
+                roster.push_str(err);
             } else {
                 roster.push_str("\nPick a game below and press Start to launch together.");
             }
@@ -535,6 +811,7 @@ fn publish_inner(
                 lobby.mode.label(),
                 true,
             );
+            let mut chess_resumable = false;
             match lobby.mode {
                 LobbyMode::Spacewars => {
                     push_choice(
@@ -568,7 +845,7 @@ fn publish_inner(
                         );
                     }
                 }
-                LobbyMode::Pizza | LobbyMode::Chess => {}
+                LobbyMode::Pizza => {}
                 LobbyMode::Nes => {
                     let rom_label = lobby
                         .selected_rom(roms)
@@ -582,26 +859,84 @@ fn publish_inner(
                         !roms.is_empty(),
                     );
                 }
+                LobbyMode::Chess => {
+                    let two_station_peer = (view.members.len() == 2)
+                        .then(|| view.connected_peers.first().map(|(name, _)| name.as_str()))
+                        .flatten();
+                    if let Some(peer_name) = two_station_peer
+                        && let Some(saved) = view.chess.saved.as_deref()
+                        && saved.opponent() == peer_name
+                        && saved.game().outcome().is_none()
+                    {
+                        chess_resumable = true;
+                        let turn_note = if saved.local() == saved.on_move() {
+                            "Your move"
+                        } else {
+                            "Their move"
+                        };
+                        push_button(
+                            &mut rows,
+                            "stations.lobby.chess-resume".into(),
+                            "Resume Chess",
+                            &format!("Continue vs {peer_name} · {turn_note}"),
+                            true,
+                            true,
+                        );
+                    }
+                    push_choice(
+                        &mut rows,
+                        "stations.lobby.chess-side",
+                        "Side",
+                        chess_side_label(lobby.chess_side),
+                        view.members.len() == 2,
+                    );
+                    push_choice(
+                        &mut rows,
+                        "stations.lobby.chess-seat",
+                        "Seat",
+                        chess_seat_label(lobby.chess_seat),
+                        view.members.len() == 2,
+                    );
+                    push_choice(
+                        &mut rows,
+                        "stations.lobby.chess-clock",
+                        "Clock",
+                        chess_clock_label(lobby.chess_clock),
+                        view.members.len() == 2,
+                    );
+                }
             }
             let start_enabled = match lobby.mode {
                 LobbyMode::Nes => view.members.len() == 2 && lobby.selected_rom(roms).is_some(),
                 LobbyMode::Chess => view.members.len() == 2,
                 LobbyMode::Spacewars | LobbyMode::ScorchedEarth | LobbyMode::Pizza => true,
             };
-            let start_label = match lobby.mode {
-                LobbyMode::Chess => "Open Chess".to_owned(),
-                _ => format!("Start {}", lobby.mode.label()),
+            let (start_label, start_detail, start_primary) = match lobby.mode {
+                LobbyMode::Chess if view.chess.needs_replacement() => (
+                    "Start New Chess".to_owned(),
+                    if view.members.len() == 2 {
+                        format!("Replaces saved game · {}", selection.summary)
+                    } else {
+                        selection.summary.clone()
+                    },
+                    !chess_resumable,
+                ),
+                _ => (
+                    format!("Start {}", lobby.mode.label()),
+                    selection.summary.clone(),
+                    true,
+                ),
             };
             push_button(
                 &mut rows,
                 "stations.lobby.start".into(),
                 &start_label,
-                &selection.summary,
-                true,
+                &start_detail,
+                start_primary,
                 start_enabled,
             );
         } else {
-            // Guest view: mirror host's live lobby selection and offer join/rejoin actions.
+            // Guest view: mirror host's live lobby selection and offer join/rejoin/resume actions.
             if let Some(offer) = &view.remote_offer
                 && !window.get_remote_guest_active()
             {
@@ -612,7 +947,7 @@ fn publish_inner(
                     && !window.get_install_fenced()
                     && !dismissed
                 {
-                    auto_join_now = true;
+                    auto_action = LobbyAutoAction::JoinRemote;
                 }
                 let my_seats = offer.seats_for_station(&view.name);
                 let (action_label, detail, banner) = if !my_seats.is_empty() {
@@ -661,33 +996,64 @@ fn publish_inner(
                     true,
                     true,
                 );
-            } else if let Some(selection) = &view.lobby {
-                let mode_name = LobbyMode::from_id(&selection.mode)
-                    .map(LobbyMode::label)
-                    .unwrap_or(selection.mode.as_str());
-                roster.push_str(&format!("\nWaiting for {host_name} to start {mode_name}…"));
-                push_button(
-                    &mut rows,
-                    "stations.lobby.waiting".into(),
-                    &format!("Game: {mode_name}"),
-                    &selection.summary,
-                    false,
-                    false,
-                );
             } else {
-                roster.push_str(&format!("\nWaiting for {host_name} to choose a game…"));
-                push_button(
-                    &mut rows,
-                    "stations.lobby.waiting".into(),
-                    &format!("Waiting for {host_name}…"),
-                    "Host picks the game",
-                    false,
-                    false,
-                );
+                let host_picking_chess = view
+                    .lobby
+                    .as_ref()
+                    .is_some_and(|selection| selection.mode == "chess")
+                    || view.chess.error.is_some();
+                if host_picking_chess
+                    && let Some(saved) = view.chess.saved.as_deref()
+                    && saved.opponent() == host_name
+                    && saved.game().outcome().is_none()
+                {
+                    let turn_note = if saved.local() == saved.on_move() {
+                        "Your move"
+                    } else {
+                        "Their move"
+                    };
+                    push_button(
+                        &mut rows,
+                        "stations.lobby.chess-resume".into(),
+                        "Resume Chess",
+                        &format!("Continue vs {host_name} · {turn_note}"),
+                        true,
+                        true,
+                    );
+                }
+                if let Some(selection) = &view.lobby {
+                    let mode_name = LobbyMode::from_id(&selection.mode)
+                        .map(LobbyMode::label)
+                        .unwrap_or(selection.mode.as_str());
+                    roster.push_str(&format!("\nWaiting for {host_name} to start {mode_name}…"));
+                    push_button(
+                        &mut rows,
+                        "stations.lobby.waiting".into(),
+                        &format!("Game: {mode_name}"),
+                        &selection.summary,
+                        false,
+                        false,
+                    );
+                } else {
+                    roster.push_str(&format!("\nWaiting for {host_name} to choose a game…"));
+                    push_button(
+                        &mut rows,
+                        "stations.lobby.waiting".into(),
+                        &format!("Waiting for {host_name}…"),
+                        "Host picks the game",
+                        false,
+                        false,
+                    );
+                }
             }
         }
 
         if let Some(peer) = peer.filter(|p| p.invited) {
+            notice = format!(
+                "{} is waiting for NES. Open Multiplayer to join.",
+                peer.name
+            );
+            status.push_str(&format!("\n{notice}"));
             let matched = peer
                 .offered_cart
                 .and_then(|offered| roms.iter().find(|rom| rom.identity == Some(offered)));
@@ -703,18 +1069,6 @@ fn publish_inner(
                 "stations.lobby.join-nes".into(),
                 label,
                 &detail,
-                true,
-                true,
-            );
-        }
-        if let Some((peer_name, _, crate::stations::chess::Invitation::Received)) =
-            &view.chess.invitation
-        {
-            push_button(
-                &mut rows,
-                "stations.lobby.open-chess".into(),
-                "Open Chess",
-                &format!("{peer_name} invited you · Reply in Chess"),
                 true,
                 true,
             );
@@ -793,7 +1147,7 @@ fn publish_inner(
         .unwrap_or(0);
     window.set_stations_rows(ModelRc::new(VecModel::from(rows)));
     window.set_stations_focus_index(focus as i32);
-    auto_join_now
+    auto_action
 }
 
 pub(crate) fn install(
@@ -880,6 +1234,10 @@ pub(crate) fn install(
             || id == "stations.lobby.p2"
             || id == "stations.lobby.scorched-p2"
             || id == "stations.lobby.nes-rom"
+            || id == "stations.lobby.chess-side"
+            || id == "stations.lobby.chess-seat"
+            || id == "stations.lobby.chess-clock"
+            || id == "stations.lobby.chess-guest-seat"
         {
             let mut lobby_mut = lobby_cmd.borrow_mut();
             if lobby_mut.adjust(id.as_str(), 1, &view, &roms) {
@@ -941,17 +1299,56 @@ pub(crate) fn install(
                     }
                 }
                 LobbyMode::Chess => {
-                    if view.members.len() == 2 {
+                    if view.members.len() == 2
+                        && let Some((opponent, _)) = view.connected_peers.first()
+                    {
+                        let opponent = opponent.clone();
+                        let saved_id = view.chess.saved.as_ref().map(|m| m.tip().game);
                         drop(lobby_ref);
-                        drop(session);
-                        w.invoke_stations_lobby_start(
-                            "chess".into(),
-                            "".into(),
-                            "".into(),
-                            "".into(),
-                        );
+                        let offer = lobby_cmd.borrow_mut().next_chess_offer(saved_id);
+                        if let Some(cmd_id) =
+                            worker_ref.submit(Command::Chess(ChessCommand::Invite {
+                                opponent,
+                                offer,
+                                replace: true,
+                            }))
+                        {
+                            tracker.set_pending_chess_game(offer.game, cmd_id);
+                        }
                     }
                 }
+            }
+            return;
+        }
+        if id == "stations.lobby.chess-accept"
+            && let Some((_, offer, ChessInvitation::Received)) = &view.chess.invitation
+        {
+            let player = lobby_cmd.borrow().chess_guest_seat;
+            if let Some(cmd_id) = worker_ref.submit(Command::Chess(ChessCommand::Accept {
+                request: view.chess.request,
+                player,
+                replace: true,
+            })) {
+                tracker.set_pending_chess_game(offer.game, cmd_id);
+            }
+            return;
+        }
+        if (id == "stations.lobby.chess-decline" || id == "stations.lobby.chess-cancel")
+            && view.chess.invitation.is_some()
+        {
+            tracker.clear_pending_chess();
+            worker_ref.send(Command::Chess(ChessCommand::Decline {
+                request: view.chess.request,
+            }));
+            return;
+        }
+        if id == "stations.lobby.chess-resume"
+            && let Some(saved) = view.chess.saved.as_deref()
+            && saved.game().outcome().is_none()
+        {
+            let game = saved.tip().game;
+            if let Some(cmd_id) = worker_ref.submit(Command::Chess(ChessCommand::Resume { game })) {
+                tracker.set_pending_chess_game(game, cmd_id);
             }
             return;
         }
@@ -965,11 +1362,6 @@ pub(crate) fn install(
                 .unwrap_or_default();
             drop(session);
             w.invoke_stations_lobby_start("nes".into(), "".into(), "".into(), matched.into());
-            return;
-        }
-        if id == "stations.lobby.open-chess" {
-            drop(session);
-            w.invoke_stations_lobby_start("chess".into(), "".into(), "".into(), "".into());
             return;
         }
         if let Some((request, _)) = view.request {
@@ -1015,7 +1407,7 @@ pub(crate) fn install(
             let view = worker_ref.snapshot();
             let roms = supported_roms(&roms_poll);
             let mut lobby_mut = lobby_poll.borrow_mut();
-            let auto_join = publish_inner(
+            let auto_action = publish_inner(
                 &w,
                 &view,
                 &mut lobby_mut,
@@ -1025,9 +1417,15 @@ pub(crate) fn install(
             );
             drop(lobby_mut);
             drop(session);
-            if auto_join {
-                w.set_lobby_return_active(true);
-                w.invoke_stations_watch_remote();
+            match auto_action {
+                LobbyAutoAction::JoinRemote => {
+                    w.set_lobby_return_active(true);
+                    w.invoke_stations_watch_remote();
+                }
+                LobbyAutoAction::OpenChess => {
+                    w.invoke_stations_lobby_start("chess".into(), "".into(), "".into(), "".into());
+                }
+                LobbyAutoAction::None => {}
             }
             view
         };
@@ -1042,7 +1440,7 @@ pub(crate) fn install(
         let stop = Rc::downgrade(&timer);
         timer.start(TimerMode::Repeated, Duration::from_millis(80), move || {
             let Some(w) = weak.upgrade() else { return };
-            let auto_join = {
+            let auto_action = {
                 let mut session_mut = session.borrow_mut();
                 let Some(worker_ref) = session_mut.as_ref() else {
                     return;
@@ -1050,12 +1448,12 @@ pub(crate) fn install(
                 let view = worker_ref.snapshot();
                 let remote_guest = w.get_remote_guest_active();
                 let now_visible = w.get_stations_visible();
-                let mut trigger_auto_join = false;
+                let mut trigger_auto_action = LobbyAutoAction::None;
                 if view != last || remote_guest != last_remote_guest || now_visible != last_visible
                 {
                     let roms = supported_roms(&roms_tick);
                     let mut lobby_mut = lobby_tick.borrow_mut();
-                    trigger_auto_join = publish_inner(
+                    trigger_auto_action = publish_inner(
                         &w,
                         &view,
                         &mut lobby_mut,
@@ -1073,11 +1471,17 @@ pub(crate) fn install(
                         timer.stop();
                     }
                 }
-                trigger_auto_join
+                trigger_auto_action
             };
-            if auto_join {
-                w.set_lobby_return_active(true);
-                w.invoke_stations_watch_remote();
+            match auto_action {
+                LobbyAutoAction::JoinRemote => {
+                    w.set_lobby_return_active(true);
+                    w.invoke_stations_watch_remote();
+                }
+                LobbyAutoAction::OpenChess => {
+                    w.invoke_stations_lobby_start("chess".into(), "".into(), "".into(), "".into());
+                }
+                LobbyAutoAction::None => {}
             }
         });
     });
@@ -1150,7 +1554,9 @@ pub(crate) fn handle_action(window: &MainWindow, action: UiAction) {
             for row in rows.iter() {
                 if (row.id == "stations.lobby.start"
                     || row.id == "stations.remote.join"
-                    || row.id == "stations.lobby.join-nes")
+                    || row.id == "stations.lobby.join-nes"
+                    || row.id == "stations.lobby.chess-resume"
+                    || (row.id == "stations.lobby.chess-accept" && row.label == "Join Chess"))
                     && row.enabled
                 {
                     window.invoke_stations_command(row.id);

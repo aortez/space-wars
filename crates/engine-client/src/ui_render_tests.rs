@@ -2587,5 +2587,41 @@ fn multiplayer_lobby_and_launcher_fit_cabinet_and_clock_layouts() {
                 &pixels,
             );
         }
+
+        // 4. Guest Chess Invite Lobby (seat picker + Join Chess + Decline Chess).
+        let chess_invite_view = crate::stations::View {
+            name: "sw-picade".into(),
+            members: vec!["sw-picade-3".into(), "sw-picade".into()],
+            is_host: false,
+            chess: crate::stations::chess::View {
+                request: 4,
+                invitation: Some((
+                    "sw-picade-3".into(),
+                    crate::stations::chess::Offer {
+                        game: 99,
+                        seed: 100,
+                        side: engine_chess_save::station::Side::White,
+                        player: engine_chess_save::station::Seat::Human,
+                        time: engine_chess_save::station::Preset::FivePlusThree,
+                    },
+                    crate::stations::chess::Invitation::Received,
+                )),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        crate::station_controls::publish(&ui, &chess_invite_view);
+        slint::platform::update_timers_and_animations();
+        windows.borrow()[0].request_redraw();
+        windows.borrow()[0].draw_if_needed(|renderer| {
+            renderer.render(pixels.make_mut_slice(), width as usize);
+        });
+        if let Some(dir) = std::env::var_os("SPACEWARS_STATION_ARTIFACTS") {
+            crate::thruster_visual_tests::write_png(
+                &std::path::PathBuf::from(&dir)
+                    .join(format!("lobby-chess-invite-{width}x{height}.png")),
+                &pixels,
+            );
+        }
     }
 }
