@@ -6,6 +6,8 @@
 //! `GrassEnvironment`, so the tree lives by the rules grass does.
 mod structure;
 pub use structure::*;
+mod loose;
+pub use loose::LooseWood;
 
 use crate::{
     plant_light::PlantLight,

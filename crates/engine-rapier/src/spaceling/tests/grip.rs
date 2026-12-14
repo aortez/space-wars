@@ -109,6 +109,10 @@ fn pulling_against_a_fixed_point_tugs_the_suit_then_slips() {
     }
     assert!(pilot.grip(&world).is_none());
     assert_eq!(world.joint_count(), 0);
+    assert_eq!(
+        pilot.grip_loss(),
+        Some(crate::spaceling::grip::GripLoss::Slipped)
+    );
     assert_eq!(world.motion(BODY).unwrap(), fixed);
 }
 
@@ -130,7 +134,115 @@ fn removal_and_going_limp_leave_no_grip() {
     let (mut world, mut pilot) = fixture(BodyKind::Dynamic);
     assert!(pilot.try_grip(&mut world, FACE, 1.0));
     pilot.go_limp(&mut world);
+    assert_eq!(
+        pilot.grip_loss(),
+        Some(crate::spaceling::grip::GripLoss::KnockedDown)
+    );
     assert!(pilot.grip(&world).is_none());
     assert_eq!(world.joint_count(), 0);
     assert!(!pilot.try_grip(&mut world, FACE, 1.0));
+}
+
+#[test]
+fn the_hand_distinguishes_losing_the_load_from_letting_go() {
+    use crate::spaceling::grip::GripLoss;
+
+    let (mut world, mut pilot) = fixture(BodyKind::Dynamic);
+    let mut facing = 1.;
+    let allowed = |id| id == FACE;
+    assert!(pilot.grip_target(&world, facing, |_| false).is_none());
+    pilot.control_grip(&mut world, &mut facing, 0., true, allowed);
+    assert_eq!(pilot.grip(&world).unwrap().collider, FACE);
+    pilot.control_grip(&mut world, &mut facing, -1., true, allowed);
+    assert!(pilot.grip(&world).is_none());
+    assert_eq!(pilot.grip_loss(), None);
+    assert_eq!(facing, 1.);
+    pilot.control_grip(&mut world, &mut facing, 0., true, allowed);
+    assert!(world.remove_entity(OBJECT));
+    tick(
+        &mut world,
+        &mut pilot,
+        SpacelingControl::default(),
+        Vec2::ZERO,
+    );
+    assert_eq!(pilot.grip_loss(), Some(GripLoss::Removed));
+    for _ in 0..61 {
+        tick(
+            &mut world,
+            &mut pilot,
+            SpacelingControl::default(),
+            Vec2::ZERO,
+        );
+    }
+    assert_eq!(pilot.grip_loss(), None);
+    assert_eq!(world.joint_count(), 0);
+}
+
+#[test]
+fn rebuilding_a_shape_only_breaks_the_grip_if_the_held_point_disappears() {
+    let (mut world, mut pilot) = fixture(BodyKind::Dynamic);
+    assert!(pilot.try_grip(&mut world, FACE, 1.0));
+    for width in [0.18, 0.06] {
+        assert!(world.replace_colliders(
+            BODY,
+            ColliderRole::PRIMARY,
+            &[ColliderSpec::cuboid(FACE, width, 0.08)]
+        ));
+        pilot.apply_control(&mut world, SpacelingControl::default(), Vec2::ZERO, DT);
+        assert_eq!(pilot.grip(&world).is_some(), width == 0.18);
+    }
+    assert_eq!(
+        pilot.grip_loss(),
+        Some(crate::spaceling::grip::GripLoss::Removed)
+    );
+    assert!(world.contains_body(BODY));
+    assert_eq!(world.joint_count(), 0);
+}
+
+#[test]
+fn a_pull_tracks_the_load_relative_to_moving_ground_and_resets_when_reversing() {
+    use crate::spaceling::grip::GripMotion;
+    let drift = Vec2::new(-2., 0.);
+    let (mut world, mut pilot) = floor_fixture(0., drift);
+    settle(&mut world, &mut pilot);
+    let center = world.motion(pilot.body()).unwrap().position;
+    assert!(world.insert_body(
+        BODY,
+        BodySpec {
+            kind: BodyKind::KinematicVelocity,
+            position: center + Vec2::X * 0.5,
+            linear_velocity: drift,
+            ..Default::default()
+        },
+        &[ColliderSpec::cuboid(FACE, 0.10, 0.12)]
+    ));
+    tick(&mut world, &mut pilot, SpacelingControl::default(), GRAVITY);
+    assert!(pilot.try_grip(&mut world, FACE, 1.));
+    // A gentle pull stays in reach of the immovable handle long enough to
+    // see it start and stop. A full walk would pull the hand loose.
+    let walk = -0.05;
+    let mut pull = |world: &mut PhysicsWorld, walk, count| {
+        for _ in 0..count {
+            tick(
+                world,
+                &mut pilot,
+                SpacelingControl {
+                    walk,
+                    ..Default::default()
+                },
+                GRAVITY,
+            );
+        }
+        pilot.grip(world).unwrap().motion
+    };
+    let start = world.motion(BODY).unwrap().position;
+    assert_eq!(pull(&mut world, walk, 15), GripMotion::Trying);
+    assert_eq!(pull(&mut world, walk, 20), GripMotion::Stalled);
+    assert!(start.x - world.motion(BODY).unwrap().position.x > 1.);
+    assert!(world.set_velocity(BODY, drift - Vec2::X * 0.25, 0., true));
+    assert_eq!(pull(&mut world, walk, 20), GripMotion::Moving);
+    assert!(world.set_velocity(BODY, drift, 0., true));
+    assert_eq!(pull(&mut world, walk, 40), GripMotion::Stalled);
+    assert_eq!(pull(&mut world, -walk, 1), GripMotion::Trying);
+    assert_eq!(pull(&mut world, 0., 1), GripMotion::Holding);
 }

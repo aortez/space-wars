@@ -10,6 +10,8 @@ mod geometry;
 pub use geometry::{PolygonGeometry, PolygonGeometryHint};
 mod point_pool;
 pub use point_pool::RenderPointPool;
+mod wood;
+pub use wood::draw_loose_wood;
 
 /// Pixel storage carried directly from a scenario to a native-video host.
 ///

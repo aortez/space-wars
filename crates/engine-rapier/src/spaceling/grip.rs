@@ -1,8 +1,15 @@
 //! One hand, attached to the point it caught. Both bodies keep their
 //! colliders and the load can swing freely about that point.
 use super::*;
-use crate::world::{JointId, JointRole, RayCastOptions, from_rapier, to_rapier};
-use rapier2d::prelude::{GenericJointBuilder, JointAxesMask, JointAxis, MotorModel};
+use crate::world::{JointId, JointRole, NearbyOptions, RayCastOptions, from_rapier, to_rapier};
+use rapier2d::prelude::{
+    ColliderHandle, GenericJointBuilder, JointAxesMask, JointAxis, MotorModel,
+};
+use serde::Serialize;
+
+mod pull;
+pub use pull::GripMotion;
+pub(super) use pull::Pull;
 
 // Distances from the capsule center in meters. A little give after closing
 // the hand lets a branch snag briefly without dropping it immediately.
@@ -12,7 +19,25 @@ const HAND: Vec2 = Vec2::new(0.40, 0.06);
 /// Maximum pull on each suit axis, kN. A 0.15 t log weighs 2.7 kN on the ground.
 pub const MAX_FORCE: f32 = 2.2;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[repr(u8)]
+pub enum GripLoss {
+    Slipped = 1,
+    Removed,
+    KnockedDown,
+}
+
+impl GripLoss {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Slipped => "Grip slipped",
+            Self::Removed => "Material gone",
+            Self::KnockedDown => "Dropped on impact",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct GripSnapshot {
     pub collider: ColliderId,
     /// Which side of the suit reached out, even when walking backwards.
@@ -20,11 +45,94 @@ pub struct GripSnapshot {
     pub point: Vec2,
     /// Stronger of the two motor forces in the solver's last substep, kN.
     pub force: f32,
+    /// Movement along the requested walk direction relative to the footing.
+    pub motion: GripMotion,
+}
+
+// Like a spider's foothold, a grip is tied to one instance of a collider.
+// Terrain edits can replace the shape without changing its logical ID.
+#[derive(Clone, Copy)]
+pub(super) struct Hold {
+    collider: ColliderId,
+    handle: ColliderHandle,
+}
+
+impl Hold {
+    fn still_attached(&mut self, world: &PhysicsWorld, point: Vec2) -> bool {
+        let Some(handle) = world.collider_handle(self.collider) else {
+            return false;
+        };
+        if self.handle == handle {
+            return true;
+        }
+        // Only recheck a replacement. A point on an angular face can
+        // project slightly inside the shape as it turns.
+        self.handle = handle;
+        world
+            .nearest_boundary_point(self.collider, point)
+            .is_some_and(|(surface, inside)| inside || surface.distance_to(point) <= 0.01)
+    }
 }
 
 impl SpacelingAssembly {
     fn grip_id(&self) -> JointId {
         JointId::new(self.body.entity, JointRole::new(30))
+    }
+
+    /// The closest reachable point among the solids this world lets a hand
+    /// catch. Only query a completed physics step, as with `grip_point`.
+    pub fn grip_target(
+        &self,
+        world: &PhysicsWorld,
+        facing: f32,
+        eligible: impl Fn(ColliderId) -> bool,
+    ) -> Option<(ColliderId, Vec2)> {
+        let center = world.motion(self.body)?.position;
+        let nearby = world.colliders_within(
+            center,
+            REACH,
+            NearbyOptions {
+                collision_groups: self.spec.collision_groups,
+                exclude_entity: Some(self.body.entity),
+                max_visited: 128,
+                max_found: 32,
+            },
+            eligible,
+        );
+        nearby
+            .colliders
+            .into_iter()
+            .filter_map(|id| self.grip_point(world, id, facing).map(|p| (id, p)))
+            .min_by(|(a, p), (b, q)| {
+                p.distance_to(center)
+                    .total_cmp(&q.distance_to(center))
+                    .then(a.cmp(b))
+            })
+    }
+
+    /// While dragging, back away without turning the suit away from its load.
+    /// The host owns button edges and which objects are available.
+    pub fn control_grip(
+        &mut self,
+        world: &mut PhysicsWorld,
+        facing: &mut f32,
+        walk: f32,
+        toggle: bool,
+        eligible: impl Fn(ColliderId) -> bool,
+    ) {
+        if let Some(grip) = self.grip(world) {
+            *facing = grip.side;
+            if toggle {
+                self.release_grip(world);
+            }
+            return;
+        }
+        if walk.abs() > 0.01 {
+            *facing = walk.signum();
+        }
+        if toggle && let Some((collider, point)) = self.grip_target(world, *facing, eligible) {
+            self.close_grip(world, collider, point, *facing);
+        }
     }
 
     /// The host chooses which solids are handles. Query between steps,
@@ -77,7 +185,20 @@ impl SpacelingAssembly {
         let Some(point) = self.grip_point(world, collider, facing) else {
             return false;
         };
-        let Some(body) = world.collider_body(collider) else {
+        self.close_grip(world, collider, point, facing)
+    }
+
+    fn close_grip(
+        &mut self,
+        world: &mut PhysicsWorld,
+        collider: ColliderId,
+        point: Vec2,
+        facing: f32,
+    ) -> bool {
+        let (Some(body), Some(handle)) = (
+            world.collider_body(collider),
+            world.collider_handle(collider),
+        ) else {
             return false;
         };
         let Some(local) = world.world_point_to_body(body, point) else {
@@ -96,12 +217,14 @@ impl SpacelingAssembly {
         if !world.insert_raw_joint(self.grip_id(), self.body, body, joint.build()) {
             return false;
         }
-        self.held = Some(collider);
+        self.held = Some(Hold { collider, handle });
+        self.pull = Pull::default();
+        self.lost_grip = None;
         true
     }
 
     pub fn grip(&self, world: &PhysicsWorld) -> Option<GripSnapshot> {
-        let collider = self.held?;
+        let collider = self.held?.collider;
         let body = world.collider_body(collider)?;
         let joint = &world.impulse_joint(self.grip_id())?.data;
         let point = world.body_point_to_world(body, from_rapier(joint.local_anchor2()))?;
@@ -116,19 +239,49 @@ impl SpacelingAssembly {
             side: joint.local_anchor1().x.signum(),
             point,
             force: impulse * params.num_solver_iterations.max(1) as f32 / params.dt,
+            motion: self.pull.motion,
         })
     }
 
     pub fn release_grip(&mut self, world: &mut PhysicsWorld) -> bool {
+        self.pull = Pull::default();
         self.held.take().is_some() && world.remove_joint(self.grip_id())
     }
 
-    pub(super) fn check_reach(&mut self, world: &mut PhysicsWorld, center: Vec2) {
-        if self
-            .grip(world)
-            .is_none_or(|grip| grip.point.distance_to(center) > SLIP)
-        {
-            self.release_grip(world);
+    /// Brief feedback on an involuntary release. An intentional release is silent.
+    pub fn grip_loss(&self) -> Option<GripLoss> {
+        self.lost_grip.map(|(cause, _)| cause)
+    }
+
+    pub(super) fn lose_grip(&mut self, world: &mut PhysicsWorld, cause: GripLoss) {
+        self.release_grip(world);
+        self.lost_grip = Some((cause, 1.0));
+    }
+
+    pub(super) fn check_grip(
+        &mut self,
+        world: &mut PhysicsWorld,
+        snapshot: &SpacelingSnapshot,
+        walk: f32,
+        dt: f32,
+    ) {
+        if let Some((cause, left)) = self.lost_grip {
+            self.lost_grip = (left > dt).then_some((cause, left - dt));
         }
+        let grip = self.grip(world);
+        let Some(held) = &mut self.held else {
+            return;
+        };
+        let Some(grip) = grip.filter(|grip| held.still_attached(world, grip.point)) else {
+            self.lose_grip(world, GripLoss::Removed);
+            return;
+        };
+        if grip.point.distance_to(snapshot.motion.position) > SLIP {
+            self.lose_grip(world, GripLoss::Slipped);
+            return;
+        }
+        self.pull = self
+            .measure_pull(world, snapshot, grip.collider, walk, dt)
+            .unwrap_or_default();
     }
 }

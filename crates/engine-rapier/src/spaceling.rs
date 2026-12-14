@@ -212,7 +212,9 @@ pub struct SpacelingAssembly {
     recoveries: u64,
     last_knockdown: Option<SpacelingDisturbance>,
     jetpack: Option<jetpack::Jetpack>,
-    held: Option<ColliderId>,
+    held: Option<grip::Hold>,
+    pull: grip::Pull,
+    lost_grip: Option<(grip::GripLoss, f32)>,
 }
 
 impl SpacelingAssembly {
@@ -279,6 +281,8 @@ impl SpacelingAssembly {
             last_knockdown: None,
             jetpack: None,
             held: None,
+            pull: grip::Pull::default(),
+            lost_grip: None,
         })
     }
 
@@ -363,8 +367,8 @@ impl SpacelingAssembly {
         };
         let motion = snapshot.motion;
         let severe = self.update_balance(physics, &snapshot, has_gravity, dt);
-        if self.held.is_some() {
-            self.check_reach(physics, motion.position);
+        if self.held.is_some() || self.lost_grip.is_some() {
+            self.check_grip(physics, &snapshot, control.walk, dt);
         }
         if let Some(pack) = &mut self.jetpack {
             pack.active = false;
@@ -628,7 +632,7 @@ impl SpacelingAssembly {
 
     fn set_balance(&mut self, physics: &mut PhysicsWorld, balance: SpacelingBalance) {
         if balance != SpacelingBalance::Balanced && self.held.is_some() {
-            self.release_grip(physics);
+            self.lose_grip(physics, grip::GripLoss::KnockedDown);
         }
         self.balance = balance;
         self.recovery_seconds = 0.0;

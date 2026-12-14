@@ -196,40 +196,33 @@ impl SpacelingLabState {
         }
     }
 
+    fn handles(ground: &Ground) -> impl Fn(ColliderId) -> bool {
+        move |id| id.entity != PLANET_ID || (matches!(ground, Ground::Planet(_)) && id.part != 0)
+    }
+
     fn handle_grip(&mut self) {
-        let gripping = self.grip().is_some();
-        if !gripping && self.control.walk.abs() > 0.01 {
-            self.facing = self.control.walk.signum();
-        }
         let toggle = self.grip_held && !self.grip_was_held;
         self.grip_was_held = self.grip_held;
-        if toggle {
-            if gripping {
-                self.spaceling.release_grip(&mut self.physics);
-            } else if let Some((collider, _)) = self.target() {
-                self.spaceling
-                    .try_grip(&mut self.physics, collider, self.facing);
-            }
-        }
+        self.spaceling.control_grip(
+            &mut self.physics,
+            &mut self.facing,
+            self.control.walk,
+            toggle,
+            Self::handles(&self.ground),
+        );
     }
 
     fn target(&self) -> Option<(ColliderId, Vec2)> {
-        let center = self.physics.motion(self.spaceling.body())?.position;
-        self.physics
-            .collider_ids()
-            .filter(|id| {
-                id.entity != PLANET_ID || (matches!(self.ground, Ground::Planet(_)) && id.part != 0)
-            })
-            .filter_map(|id| {
-                self.spaceling
-                    .grip_point(&self.physics, id, self.facing)
-                    .map(|point| (id, point))
-            })
-            .min_by(|(_, a), (_, b)| a.distance_to(center).total_cmp(&b.distance_to(center)))
+        self.spaceling
+            .grip_target(&self.physics, self.facing, Self::handles(&self.ground))
     }
 
     pub fn grip(&self) -> Option<engine_rapier::spaceling::grip::GripSnapshot> {
         self.spaceling.grip(&self.physics)
+    }
+
+    pub fn grip_loss(&self) -> Option<engine_rapier::spaceling::grip::GripLoss> {
+        self.spaceling.grip_loss()
     }
 
     pub fn spaceling_snapshot(&self) -> SpacelingSnapshot {
@@ -496,7 +489,7 @@ impl Scenario for SpacelingLabScenario {
     fn observe(state: &Self::State) -> Observation {
         let spaceling = state.spaceling_snapshot();
         let mut payload = vec![
-            7,
+            8,
             u8::from(state.switch_held),
             u8::from(state.counterweight_held),
             u8::from(state.builder_held),
@@ -568,11 +561,13 @@ impl Scenario for SpacelingLabScenario {
         payload.push(u8::from(state.grip_held));
         payload.extend_from_slice(&state.facing.to_le_bytes());
         payload.extend_from_slice(&state.slips.to_le_bytes());
+        payload.push(state.grip_loss().map_or(0, |loss| loss as u8));
         let grip = state.grip();
         payload.push(u8::from(grip.is_some()));
         if let Some(grip) = grip {
             payload.extend_from_slice(&grip.collider.entity.value().to_le_bytes());
             payload.extend_from_slice(&grip.collider.part.to_le_bytes());
+            payload.push(grip.motion as u8);
             for value in [grip.point.x, grip.point.y, grip.force] {
                 payload.extend_from_slice(&value.to_le_bytes());
             }

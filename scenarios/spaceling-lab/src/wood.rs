@@ -1,7 +1,10 @@
 //! Loose, square-section wood samples. The log is one bare segment
 //! of the smallest evergreen, one meter long and half a meter wide.
-use super::{ColliderId, PLANET_RADIUS, PhysicsId, PhysicsWorld, Vec2};
-use engine_rapier::world::{BodyId, BodyRole, BodySpec, ColliderRole, ColliderSpec};
+use super::{PLANET_RADIUS, PhysicsId, PhysicsWorld, Vec2};
+use engine_rapier::{
+    tree::LooseWood,
+    world::{BodyId, BodyRole, BodySpec},
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct Sample {
@@ -44,16 +47,12 @@ impl Sample {
     }
 
     pub fn place(self, physics: &mut PhysicsWorld, body: BodySpec) {
-        let id = ColliderId::new(self.body.entity, ColliderRole::PRIMARY, 0);
-        let mut shape = if self.rounded {
-            let mut shape = ColliderSpec::capsule(id, self.half.x - self.half.y, self.half.y);
-            shape.local_angle = std::f32::consts::FRAC_PI_2;
-            shape
-        } else {
-            ColliderSpec::cuboid(id, self.half.x, self.half.y)
+        let wood = LooseWood {
+            body: self.body,
+            half: self.half,
+            rounded: self.rounded,
         };
-        shape.density = engine_material::WOOD.density * self.half.y * 2.0;
-        assert!(physics.insert_body(self.body, body, &[shape]));
+        assert!(wood.insert(physics, body));
     }
 }
 

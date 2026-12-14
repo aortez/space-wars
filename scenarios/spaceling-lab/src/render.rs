@@ -153,9 +153,12 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
         bank::hint(state, trial, center, held.map(|grip| grip.force), &label)
     } else if let Some(grip) = held {
         format!(
-            "{label}    Pull {:.2} / {MAX_FORCE:.1} kN    Down / S to release",
+            "{label}    {}    {:.2} / {MAX_FORCE:.1} kN    Down / S to release",
+            grip.motion.label(),
             grip.force
         )
+    } else if let Some(loss) = state.grip_loss() {
+        loss.label().to_owned()
     } else if target.is_some() {
         format!("{label}    Down / S to grip")
     } else {
@@ -315,10 +318,6 @@ fn draw_wood(
     }
     for sample in state.wood() {
         let motion = state.physics.motion(sample.body).unwrap();
-        let at = |x, y| {
-            motion.position
-                + Vec2::new(x * sample.half.x, y * sample.half.y).rotate_radians(motion.angle)
-        };
         let highlight = selected.is_some_and(|id| id.entity == sample.body.entity);
         if highlight {
             let mass = if state.physics.contains_joint(crate::shelter::HINGE) {
@@ -332,39 +331,18 @@ fn draw_wood(
             };
             label = format!("{}  {:.1} kg", sample.name, mass * 1000.);
         }
-        let points = if sample.rounded {
-            // Two semicircles around the same endpoints as the capsule.
-            [1.0, -1.0]
-                .into_iter()
-                .flat_map(|side| {
-                    (0..=6).map(move |i| {
-                        let angle = (i as f32 - 3.0) * std::f32::consts::PI / 6.0;
-                        let x = 1.0 + (angle.cos() - 1.0) * sample.half.y / sample.half.x;
-                        point(at(x * side, angle.sin() * side))
-                    })
-                })
-                .collect()
-        } else {
-            [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)]
-                .map(|(x, y)| point(at(x, y)))
-                .to_vec()
-        };
-        frame.push_primitive(
-            -4,
-            RenderPrimitive::Polygon(RenderPolygon {
-                points,
-                fill: Some(Fill::new(RenderColor::rgb(0.55, 0.29, 0.16))),
-                stroke: Some(Stroke::new(
-                    if highlight { YELLOW } else { SUIT },
-                    if highlight { 2.0 } else { 1.0 },
-                )),
-            }),
+        engine_common::draw_loose_wood(
+            frame,
+            point(motion.position),
+            motion.angle,
+            point(sample.half),
+            sample.rounded,
+            if highlight {
+                Stroke::new(YELLOW, 2.0)
+            } else {
+                Stroke::new(SUIT, 1.0)
+            },
         );
-        let grain = RenderColor::rgb(0.91, 0.60, 0.32);
-        for (x, y, end) in [(-0.9, 0.42, 0.20), (-0.25, -0.36, 0.85)] {
-            line(frame, -3, at(x, y), at(end, y), grain, 1.3);
-        }
-        circle(frame, -3, at(0.46, 0.32), sample.half.y * 0.22, grain);
     }
     label
 }

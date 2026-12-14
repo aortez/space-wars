@@ -1,4 +1,5 @@
 use super::*;
+use engine_rapier::spaceling::grip::GripMotion;
 
 fn step(state: &mut SpacelingLabState, walk: f32, jump: bool) {
     SpacelingLabScenario::step(
@@ -329,6 +330,8 @@ fn a_press_lifts_the_stick_and_a_second_press_drops_it() {
         assert_eq!(state.grip().unwrap().collider.entity, stick.entity);
     }
     assert!(height(&state) > WOOD[0].half.x);
+    assert_eq!(state.grip().unwrap().motion, GripMotion::Holding);
+    assert_eq!(SpacelingLabScenario::observe(&state).payload[0], 8);
     let start = state.physics.motion(stick).unwrap().position;
     for _ in 0..30 {
         step(&mut state, 1.0, false);
@@ -369,6 +372,10 @@ fn pulling_the_branch_raises_one_end_and_knockdown_releases_it() {
     assert_eq!(state.facing, 1.0);
     grip_step(&mut state, 0.0, true, true);
     assert_eq!(state.spaceling_snapshot().knockdowns, 1);
+    assert_eq!(
+        state.grip_loss(),
+        Some(engine_rapier::spaceling::grip::GripLoss::KnockedDown)
+    );
     for _ in 0..180 {
         grip_step(&mut state, 0.0, true, false);
     }
@@ -403,6 +410,7 @@ fn backing_up_drags_an_evergreen_segment_along_the_moving_ground() {
         assert!(local(&state).length() < PLANET_RADIUS + 0.34);
     }
     assert!(local(&state).x > start.x + 1.0);
+    assert_eq!(state.grip().unwrap().motion, GripMotion::Moving);
     assert_eq!(state.facing, -1.0);
 }
 
