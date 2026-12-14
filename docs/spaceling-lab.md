@@ -22,12 +22,14 @@ backend. Text diagnostics are a Slint overlay in either mode.
 - D-pad or left stick left/right: walk relative to local gravity.
 - Gamepad bottom face (Xbox A / Switch B): jump or get up on press; release before repeating.
 - Tap **Down** on the D-pad, **S** or **↓** to grip. Tap again to release.
+- Tap **K** or the west face button to switch between the planet and
+  [Rain Shelter](#rain-shelter). Each switch starts a fresh scene.
 - Gamepad B: apply a repeatable off-center test shove; release before repeating.
 - Keyboard A/D or left/right arrows: walk; Space: jump or get up when prone.
 - Keyboard X: the same test shove. It pushes outward and in the facing direction.
 - Start or Esc: pause. R or the pause menu: restart.
 
-The camera follows the spaceling without rotating. Walking right goes clockwise
+On the planet, the camera follows the spaceling without rotating. Walking right goes clockwise
 around the planet; at the bottom, the spaceling is upside down on screen. The two
 orange slopes are real colliders. Short surface marks rotate with the planet,
 making moving-ground behavior visible. The spaceling is Spacewars' pilot,
@@ -58,7 +60,52 @@ Try each move from a fresh start with **R**.
 The spaceling keeps facing its load while backing up. A held button
 never repeats a grip, including after a miss or a slip.
 
-## Diagnostics
+## Rain Shelter
+
+Can the spaceling keep dry with just a fallen bough and a rock ledge?
+The planet opens first. Press **K** to reach the bank.
+
+1. **Try the bare bank.** Jump straight up, then hold right to clear
+   the wood. Once you land, walk left to the bank. Let the readings
+   reset and stand still through a whole shower.
+2. **Build a roof.** Tap **K** twice to start over. Wait for the yellow
+   ring, tap **S** to grip and let the hand settle. Hold right for about
+   half a second. Stop with roughly half a meter sticking out, let the
+   bough settle, then tap **S** again to release.
+3. **Walk underneath.** Jump, move right and walk back left as before.
+   Compare the next full shower with the first one. Try a longer push
+   to see what happens when you jump past a poorly balanced roof.
+
+| Bare bank | With the bough overhead |
+| --- | --- |
+| ![Runoff hits the helmet and fills the bank tray](screenshots/spaceling-lab/bare-bank.png) | ![The same rain falls beyond the helmet and the tray stays dry](screenshots/spaceling-lab/shelter.png) |
+
+Each ten-second cycle repeats seven seconds of rain and allows three
+seconds for runoff. The gauges empty, the remaining water clears and the
+suit timer resets. The wood and the spaceling stay where you left them.
+
+- **Bank** and **Open** show how much rain reached two 40 cm trays, in
+  one-milliliter drops. Water running off the bare rock can make the
+  bank wetter than open ground.
+- **Room to stand** checks whether an upright suit fits over the bank
+  tray. A fallen bough can keep that tray dry and block the spot.
+- **Suit contact** counts time steps with at least one drop inside the
+  spaceling's physical capsule, including runoff after the rain stops.
+  Moving through the rain counts too. The suit lets drops through so
+  standing over a tray can't shelter it.
+
+Each half of the bough is a bare, one-meter evergreen segment weighing
+150 kg. The wood hinge between them can bend. The bank supports the
+bough by contact alone. The water solver sees the bank and the two
+moving boxes at their current poses. The rain exerts no load on the
+wood and the contact timer has no effect on health.
+
+Try a test shove just after jumping. The camera follows a high launch
+and returns to the gauges when the spaceling lands. The Lab has a ceiling
+12 m above the floor, well above the rain source. Repeated
+shoves cannot throw the spaceling out of the scene.
+
+## Planet diagnostics
 
 The cyan foot marker and line show the selected physical support and its normal.
 The orange indicator beside the spaceling shows gravity direction.
@@ -110,7 +157,7 @@ eases into motion at up to 12 m/s² while gripping. The hand opens on
 knockdown, loss of the target, or a reach beyond 0.76 m.
 
 The [scavenging plan](design/spaceling-scavenging.md) describes the
-load trial and a possible first autonomous trip in Clock.
+load trial, the shelter results and how they apply to Clock.
 
 ## Balance and recovery
 
@@ -212,10 +259,15 @@ locations. Get-up regressions cover both prone directions and all balance states
 strong gravity on translating/rotating support, collider replacement, low-roof
 collision and crawling, held input, unsupported/zero-gravity requests, and
 interruption of an active lift. Version-1 walking/jumping actions remain readable;
-version-2 actions add held shove input. Version 3 adds the grip button.
-Observation version 4 appends the grip button, facing, slip count,
-optional contact and pull, and each wood sample's motion to the previous
-balance, get-up and shove diagnostics.
+version-2 actions add held shove input. Version 3 adds the grip button
+and version 4 adds the scene switch. Observation version 5 identifies
+the scene and switch state, records the motion of that scene's wood
+alongside the pilot and grip diagnostics, and includes both catches,
+standing clearance and suit contact ticks on the bank.
+
+Shelter tests use the ordinary controls to build, enter, leave and dismantle
+a shelter. They also check a collapse, the water budget across showers, and
+replay after switching scenes with a grip active.
 
 The real-client functional workflow covers launcher selection, both renderers,
 pause, restart, return, and relaunch. It captures screenshots; use an existing
