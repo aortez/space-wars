@@ -200,6 +200,14 @@ impl ClientScenario for NativeNesClientScenario {
         self.runtime.set_audio_muted(settings.muted);
     }
 
+    fn release_realtime_audio(&mut self) -> bool {
+        self.runtime.release_audio_device()
+    }
+
+    fn reattach_realtime_audio(&mut self) {
+        self.runtime.reattach_audio_device();
+    }
+
     fn shutdown_realtime(&mut self) {
         self.runtime.stop_and_join();
     }

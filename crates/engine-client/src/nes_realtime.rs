@@ -811,8 +811,42 @@ impl NesRealtimeRuntime {
         lock_unpoisoned(&self.shared.runtime_error).clone()
     }
 
+    /// Releases the exclusive host audio stream (e.g. ALSA PCM on Raspberry Pi)
+    /// before constructing a replacement scenario so the replacement can open
+    /// the device without hitting EBUSY.
+    pub fn release_audio_device(&mut self) -> bool {
+        if let Some(audio) = &self.shared.audio {
+            audio.set_paused(true);
+        }
+        self._audio_device.take().is_some()
+    }
+
+    /// Reopens the host audio stream onto this runtime's existing audio
+    /// endpoint if a scenario replacement failed after releasing audio.
+    pub fn reattach_audio_device(&mut self) {
+        if self._audio_device.is_some() {
+            return;
+        }
+        let Some(endpoint) = self.shared.audio.clone() else {
+            return;
+        };
+        match CpalAudioOutput::try_default_with_endpoint(endpoint) {
+            Ok(device) => {
+                tracing::info!(
+                    output = %device.describe(),
+                    "reattached NES audio output after failed replacement."
+                );
+                self._audio_device = Some(device);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not reattach NES audio output after failed replacement.");
+            }
+        }
+    }
+
     pub fn stop_and_join(&mut self) {
         if self.worker.is_none() {
+            self._audio_device = None;
             return;
         }
         self.shared.input.neutralize();
@@ -825,6 +859,7 @@ impl NesRealtimeRuntime {
             *lock_unpoisoned(&self.shared.runtime_error) =
                 Some("NES realtime worker panicked during shutdown".into());
         }
+        self._audio_device = None;
     }
 }
 

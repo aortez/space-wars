@@ -407,6 +407,16 @@ pub trait ClientScenario {
     /// Sound-producing adapters must apply these to their playback endpoints.
     fn set_audio_settings(&self, _settings: engine_common::AudioSettings) {}
 
+    /// Releases an exclusive host audio stream before constructing a
+    /// replacement scenario; returns true when a stream was released.
+    fn release_realtime_audio(&mut self) -> bool {
+        false
+    }
+
+    /// Reopens a host audio stream released by `release_realtime_audio` if
+    /// replacement construction fails.
+    fn reattach_realtime_audio(&mut self) {}
+
     fn shutdown_realtime(&mut self) {}
 
     fn record_realtime_displayed_loop_iteration(&self) {}

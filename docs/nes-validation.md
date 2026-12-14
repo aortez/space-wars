@@ -412,5 +412,21 @@ and 298 (~6.2 ms) and 158 (~3.3 ms) underrun samples respectively.
 A subsequent six-minute hands-on two-player session between `sw-picade` and
 `sw-picade-3` ran with zero stalls and zero resyncs (236 audio underrun
 samples, zero overflows on `sw-picade`). The three-frame input lag was
-noticeable on a gamepad, but steady enough to play and adapt to. The
+noticeable on a gamepad, but steady enough to play and adapt to.
+
+After landing the `engine-nes` speedup and 4-frame rollback with p95 delay
+selection, `sw-picade` (Pi 4) and `sw-picade-3` (Pi 5) repeated the same
+two-player cartridge over home 5 GHz Wi-Fi. Both probes passed with zero
+missing replies (`sw-picade` 8.4 ms median / 18.8 ms p95 / 33.4 ms worst;
+`sw-picade-3` 10.3 ms median / 20.6 ms p95 / 29.3 ms worst) and negotiated
+one frame of input delay (16.6 ms). Over a continuous ~30-minute session
+(60-second scripted soak followed by live two-player play, 108,047 / 108,092
+frames total), both clients agreed at all 900 checkpoints through frame
+108,000 with zero stalls and zero resyncs. `sw-picade` absorbed 38 one-frame
+rollbacks (0.035% of frames) and `sw-picade-3` absorbed 10 (0.009%), with
+max rollback depth 1 on both. Across ~86.3 million audio samples per cabinet,
+`sw-picade` recorded 587 underrun samples (~12.2 ms total, zero overflows,
+one ALSA error) and `sw-picade-3` recorded zero underrun samples, 1,706
+overflow samples (~35.5 ms total), and zero ALSA errors. Both players judged
+the controls and responsiveness indistinguishable from local play. The
 HyperPixel Clock pairing still needs a successful timing check and playtest.

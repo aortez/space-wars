@@ -1828,12 +1828,22 @@ fn replace_scenario(
     // The current scenario pauses first, as the pause menu would pause it, so
     // that what it keeps reaches the disk before its replacement reads it.
     // R restarts without the pause menu, and chess would otherwise reopen its
-    // timed game with the clocks of its last action. Construction completes
-    // before assignment so failure leaves the current live scenario
-    // available for resume, another restart, or launcher return. The host
-    // pauses play when construction fails.
+    // timed game with the clocks of its last action. Any exclusive host audio
+    // stream (such as ALSA on Raspberry Pi) is released before constructing the
+    // replacement and reattached if construction fails, so failure still leaves
+    // the current live scenario available for resume, another restart, or
+    // launcher return. The host pauses play when construction fails.
     current.set_realtime_paused(true);
-    let replacement = create()?;
+    let released_audio = current.release_realtime_audio();
+    let replacement = match create() {
+        Ok(replacement) => replacement,
+        Err(error) => {
+            if released_audio {
+                current.reattach_realtime_audio();
+            }
+            return Err(error);
+        }
+    };
     current.shutdown_realtime();
     *current = replacement;
     Ok(())
@@ -3102,6 +3112,14 @@ impl HostedScenario {
         self.inner.set_realtime_paused(paused);
     }
 
+    fn release_realtime_audio(&mut self) -> bool {
+        self.inner.release_realtime_audio()
+    }
+
+    fn reattach_realtime_audio(&mut self) {
+        self.inner.reattach_realtime_audio();
+    }
+
     fn shutdown_realtime(&mut self) {
         self.inner.shutdown_realtime();
     }
@@ -3755,6 +3773,119 @@ mod tests {
 
         assert!(error.to_string().contains("missing-test-asset"));
         assert_eq!(spacewars_state(&scenario).tick, 73);
+    }
+
+    #[test]
+    fn replace_scenario_releases_audio_before_create_and_reattaches_on_failure() {
+        use std::sync::{Arc, Mutex};
+
+        struct AudioOrderScenario {
+            events: Arc<Mutex<Vec<&'static str>>>,
+            holds_audio: bool,
+        }
+
+        impl ClientScenario for AudioOrderScenario {
+            fn registration(&self) -> &'static client_scenarios::ScenarioRegistration {
+                client_scenarios::registration("falling").unwrap()
+            }
+
+            fn tick_model(&self) -> TickModel {
+                TickModel::EmulatorClock
+            }
+
+            fn step(&mut self, _actions: &[Action], _dt: Duration) -> StepResult {
+                StepResult::default()
+            }
+
+            fn map_input(&self, _input: &mut ClientInput, _benchmark_active: bool) -> Vec<Action> {
+                Vec::new()
+            }
+
+            fn render_frames(
+                &self,
+                _renderer: RenderBackend,
+                _viewport: Viewport,
+            ) -> Vec<RenderFrame> {
+                Vec::new()
+            }
+
+            fn frame_layout(&self) -> render::FrameLayout {
+                render::FrameLayout::EqualHorizontal
+            }
+
+            fn set_realtime_paused(&self, paused: bool) {
+                if paused {
+                    self.events.lock().unwrap().push("pause");
+                }
+            }
+
+            fn release_realtime_audio(&mut self) -> bool {
+                self.events.lock().unwrap().push("release_audio");
+                let had = self.holds_audio;
+                self.holds_audio = false;
+                had
+            }
+
+            fn reattach_realtime_audio(&mut self) {
+                self.events.lock().unwrap().push("reattach_audio");
+                self.holds_audio = true;
+            }
+
+            fn shutdown_realtime(&mut self) {
+                self.events.lock().unwrap().push("shutdown");
+            }
+
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+        }
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let mut current = HostedScenario {
+            inner: Box::new(AudioOrderScenario {
+                events: Arc::clone(&events),
+                holds_audio: true,
+            }),
+            asset: ScenarioAsset::None,
+        };
+
+        let failed = replace_scenario(&mut current, || {
+            events.lock().unwrap().push("create_fail");
+            Err(HostError::ScenarioCreation {
+                name: "falling".into(),
+                source: ScenarioCreateError::MissingAsset {
+                    name: "falling".into(),
+                    asset: "test".into(),
+                },
+            })
+        });
+        assert!(failed.is_err());
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec!["pause", "release_audio", "create_fail", "reattach_audio"]
+        );
+
+        events.lock().unwrap().clear();
+        let next_events = Arc::new(Mutex::new(Vec::new()));
+        replace_scenario(&mut current, || {
+            events.lock().unwrap().push("create_ok");
+            Ok(HostedScenario {
+                inner: Box::new(AudioOrderScenario {
+                    events: Arc::clone(&next_events),
+                    holds_audio: true,
+                }),
+                asset: ScenarioAsset::None,
+            })
+        })
+        .unwrap();
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec!["pause", "release_audio", "create_ok", "shutdown"]
+        );
     }
 
     #[test]
